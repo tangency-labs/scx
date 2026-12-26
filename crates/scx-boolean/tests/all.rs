@@ -2,6 +2,7 @@
 //! All of this crate's integration tests as one test program: each file of `tests/` is a module
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
+mod across_opening;
 mod algebra;
 mod apex_on_wall;
 mod apex_sectors;
@@ -77,11 +78,13 @@ mod imprint;
 mod imprint_curves;
 mod inherited_owed;
 mod interference;
+mod interference_pin;
 mod intersect;
 mod join;
 mod join_slit;
 mod leaning_gap;
 mod leaning_rims;
+mod lens_chain;
 mod lens_near_pole;
 mod lens_widths;
 mod like_features;
@@ -99,6 +102,7 @@ mod narrow_kerf;
 mod near_axes;
 mod near_records;
 mod near_touch_tilt;
+mod net_lenses;
 mod net_on_its_ball;
 mod nodal_mass;
 mod nurbs;
@@ -153,6 +157,7 @@ mod ring_lenses;
 mod ring_union;
 mod rod_sliver_mass;
 mod rod_under_top;
+mod rods_a_hair_apart;
 mod run_along;
 mod same_body;
 mod sc;
@@ -213,6 +218,7 @@ mod stitched_back;
 mod straight_tip;
 mod strip_cubes;
 mod strip_plane_cylinder;
+mod sunk_chamfers;
 mod tangent_block;
 mod tangent_node;
 mod tangent_tee;

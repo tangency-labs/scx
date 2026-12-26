@@ -627,6 +627,49 @@ impl<B: Bounds> BoxTree<B> {
         self.descend(q, tol, &mut space.stack, visit)
     }
 
+    /// Visit candidates with a changing cut-off. Before entering each node or
+    /// item, `keep` sees its bounds and the current state. Rejecting a node
+    /// rejects all its items, so only reject when the box excludes every one.
+    /// The second child is tested *after* visiting the first. `right_first`
+    /// is only a traversal hint and need not be conservative.
+    ///
+    /// Either callback can break the walk. Unplaced items (NaN bounds) are
+    /// always offered to `visit` at the end, without a call to `keep`.
+    pub fn visit_pruned<S, T>(
+        &self,
+        state: &mut S,
+        right_first: impl Fn(&B, &B) -> bool,
+        mut keep: impl FnMut(&mut S, &B) -> ControlFlow<T, bool>,
+        mut visit: impl FnMut(&mut S, usize) -> ControlFlow<T>,
+    ) -> ControlFlow<T> {
+        let mut stack = vec![0];
+        while let Some(k) = stack.pop() {
+            let Some(n) = self.nodes.get(k) else {
+                continue;
+            };
+            if !keep(state, &n.bounds)? {
+                continue;
+            }
+            if let Some((a, b)) = n.children {
+                let reverse = self
+                    .nodes
+                    .get(a)
+                    .zip(self.nodes.get(b))
+                    .is_some_and(|(l, r)| right_first(&l.bounds, &r.bounds));
+                stack.extend(if reverse { [a, b] } else { [b, a] });
+            } else {
+                for &i in self.items(n) {
+                    if let Some(bounds) = self.boxes.get(i)
+                        && keep(state, bounds)?
+                    {
+                        visit(state, i)?;
+                    }
+                }
+            }
+        }
+        self.unplaced.iter().try_for_each(|&i| visit(state, i))
+    }
+
     /// The one descent behind every query of a box.
     fn descend<T>(
         &self,
@@ -1018,6 +1061,34 @@ mod tests {
     use scx_num::hash::Rng;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+
+    #[test]
+    fn pruning_rechecks_the_second_child_and_propagates_breaks() {
+        let boxes: Vec<_> = (0..16)
+            .map(|i| Extent3d::from_point(Point3::new(f64::from(i), 0., 0.)).unwrap())
+            .collect();
+        let tree = BoxTree::new(&boxes);
+        let mut seen = Vec::new();
+        let walked: ControlFlow<()> = tree.visit_pruned(
+            &mut seen,
+            |a, b| a.max().x < b.max().x,
+            |seen, _| ControlFlow::Continue(seen.is_empty()),
+            |seen, i| {
+                seen.push(i);
+                ControlFlow::Continue(())
+            },
+        );
+        assert!(walked.is_continue());
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0] >= 12);
+        let stopped = tree.visit_pruned(
+            &mut (),
+            |_, _| false,
+            |(), _| ControlFlow::Break(7),
+            |(), _| ControlFlow::Break(0),
+        );
+        assert_eq!(stopped, ControlFlow::Break(7));
+    }
 
     fn random_boxes(rng: &mut Rng, n: usize) -> Vec<Extent3d> {
         (0..n)

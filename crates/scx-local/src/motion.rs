@@ -63,6 +63,10 @@
 //! the same body: a face left under the resolution is gone with a warning and a record, not
 //! refused.
 //!
+//! **Procedural walls (PF8753).** A moved face's neighbours on procedural surfaces other than
+//! blends (a coil's swept walls) are met on their nets, as an offset meets them
+//! ([`crate::read_nets`], the pin's `replace_implicit_offsets`).
+//!
 //! The cost is the tangency proofs of the edges between a moved and an unmoved face when one
 //! of the two is curved (none for planes alone), plus the replacement's own work, which
 //! carry lowers. When all the parallel ends of a straight extrusion turn
@@ -85,13 +89,14 @@ use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_surface::{OffsetError, Surface, same_surface};
+use scx_surface::{Definition, OffsetError, Surface, same_surface};
 
 use crate::blend::stored_supports;
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::left_standing::{Goes, say_left_standing};
 use crate::passes::{PassError, Squeezed};
+use crate::read_nets::{Pick, Read};
 use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, is_analytic, replace_carrying};
 use crate::swept::{Apart, Swept};
 
@@ -403,9 +408,13 @@ fn moved(
     sweep: Sweep,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
-    let done = moved_by_route(body, faces, by, sweep, cx)?;
-    if let Some(done) = &done {
+    let mut done = moved_by_route(body, faces, by, sweep, cx)?;
+    if let Some(done) = &mut done {
         something_left(&done.body, faces)?;
+        // a spline face's offset is given as the net fitted to it, which says nothing of its base
+        if matches!(by, Motion::Offset(_)) {
+            done.rest_on_poles_of(body, faces.iter().copied());
+        }
     }
     Ok(done)
 }
@@ -751,7 +760,14 @@ fn moved_as_given(
     }
     // A rigid motion carries the edges and vertices between the faces it moves (LO3s).
     let carry = map.map(|map| Carry { map, faces: moved });
-    let mut done = replace_carrying(body, &with, carry, cx)?;
+    let mut done = match read_beside(body, &with, cx)? {
+        Some(nets) => {
+            let done = replace_carrying(&nets.body, &with, carry, cx)?;
+            nets.back(|_| false, done, cx)
+                .map_err(LocalDefect::Finish)?
+        }
+        None => replace_carrying(body, &with, carry, cx)?,
+    };
     done.report.work += read;
     // The replacement already read this body's records in Done::new.
     // A clean report has exactly the work the move returns. For any
@@ -762,6 +778,36 @@ fn moved_as_given(
         Done::new(done.body, done.changes, Report::empty(done.report.work))
     };
     settled(body, &faces, done, sweep, clear, cx).map(Some)
+}
+
+/// `body` with the procedural faces beside the faces of `with`, none of them moved itself, put on
+/// their nets ([`crate::read_nets`], row `PF8753`), as an offset reads them; `None` where there is
+/// none. A blend is not read: its definition holds it to its supports
+/// ([`MoveRefusal::TouchesBlend`] where the move would tear it).
+fn read_beside(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    cx: &Cx<'_>,
+) -> Result<Option<Read>, LocalError> {
+    let moved: BTreeSet<FaceId> = with.iter().map(|w| w.0).collect();
+    let mut beside = BTreeSet::new();
+    for face in moved.iter().filter_map(|&f| body.face(f)) {
+        for u in face.uses() {
+            beside.extend(u.edge().fins().map(|x| x.face));
+        }
+    }
+    let blend = |f: FaceId| {
+        matches!(body.face(f).map(scx_brep::Face::surface), Some(Surface::Procedural(p))
+            if matches!(p.definition(), Definition::Blend(_)))
+    };
+    let picks = beside
+        .into_iter()
+        .filter(|f| !moved.contains(f) && !blend(*f))
+        .map(|face| Pick {
+            face,
+            estimated: false,
+        });
+    crate::read_nets::read(body, picks, cx).map_err(|c| LocalDefect::Finish(c).into())
 }
 
 /// The plain move `done` of `body` put right: a boss it cut open is whole again (PF8548), the
@@ -843,7 +889,7 @@ fn nurbs_offset(
     budget: &mut scx_num::budget::Budget,
     stop: &scx_num::budget::Stop,
 ) -> Result<Surface, LocalError> {
-    use scx_surface::{Definition, OffsetProof};
+    use scx_surface::OffsetProof;
     let (base, over) = continued(s, face)?;
     let (made, _) = base
         .offset(d, over, aim, budget, stop)

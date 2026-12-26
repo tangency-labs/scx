@@ -10,21 +10,28 @@
 //! It is followed in stretches. A stretch is taken only where a box of parameters is proved to hold
 //! it: the section's rates by `tau`, from the surface's first partials enclosed over the box, do not
 //! carry it out of the box from the stretch's end. In a direction the rate has one sign in, the
-//! section meets each knot line between the stretch's ends once and no other. In one where it has
-//! none, no line may be in the box, but for one the section is shown to run along, and one the box
-//! reaches past so little that the span beyond cannot have left the one before by more than a
-//! [`GROWN`] part of itself: a section that touches a line. A stretch that shows neither is halved. What is still not known at [`SHORTEST`] is not
-//! known, and the section does not read.
+//! section meets each knot line between the stretch's ends once and no other, but for one it is shown
+//! to run along and is found to meet nowhere ([`along`]). In one where it has none, no line may be in
+//! the box, but for one it is shown to run along, and one the box reaches past so little that the span
+//! beyond cannot have left the one before by more than a [`GROWN`] part of itself: a section that
+//! touches a line. A stretch that shows neither is halved. What is still not known at [`SHORTEST`] is
+//! not known, and the section does not read.
 //!
 //! Where no crossing of a line is found in a stretch, one of its ends stands for it only where the
 //! section is shown to run along the line, or to cross it no farther off than a node may stand
-//! ([`runs_along`], [`Graph::crossing`]); else the stretch is halved. Such a section is read
-//! on the span above the line. The line's points are both spans'
-//! own, so the length is the same from either side, on a crease too.
+//! ([`runs_along`], [`Graph::crossing`]); else the stretch is halved. Such a section is read on the
+//! span above the line. The line's points are both spans' own, so the length is the same from either
+//! side, on a crease too.
+//!
+//! Far from the origin a crossing may be told less nearly than a node may stand ([`Met::Rounded`]). It
+//! keeps how far it may be off along the chord ([`Crossed::part`]): the section is read only outside
+//! that, where its span is known, and not at all where another crossing or an end may be inside it.
+//! Where the section is shown to run along the line all over that part ([`runs_along`]), the crossing
+//! is no better located, but the section leaves the line by no more than a node may stand off, so it is
+//! read on the side sampled, as if the crossing were there.
 //!
 //! What is left to the nodes is the quadrature's error on spans they stand in, stated as sampled
 //! (`Owed::ChamferAlong`).
-
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -158,17 +165,25 @@ impl<'a> Graph<'a> {
     }
 
     /// Newton from `x` onto the node's point, and the system there; `None` where it does not settle.
+    /// A step small beside the parameters ends it only on the section: where one parameter is large
+    /// (a height on a cylinder whose frame stands far along its axis) it says nothing of the other.
     pub(super) fn settled(&self, mut x: Point2, node: f64) -> Option<Place> {
         for _ in 0..8 {
             let Read { g, inv, .. } = self.read(x, node, ABOVE)?;
             let du = inv[0] * g[0] + inv[1] * g[1];
             let dv = inv[2] * g[0] + inv[3] * g[1];
             x = Point2::new(x.x - du, x.y - dv);
-            if du.abs() + dv.abs() <= f64::EPSILON * (1.0 + x.x.abs() + x.y.abs()) {
-                break;
+            if du.abs() + dv.abs() <= f64::EPSILON * (1.0 + x.x.abs() + x.y.abs())
+                && let Some(at) = self.landed(x, node, self.read(x, node, ABOVE)?)
+            {
+                return Some(at);
             }
         }
-        let at = self.read(x, node, ABOVE)?;
+        self.landed(x, node, self.read(x, node, ABOVE)?)
+    }
+
+    /// The place `at`, read at `x`, where its point is the node's.
+    fn landed(&self, x: Point2, node: f64, at: Read) -> Option<Place> {
         let off = (at.g[0].abs() / self.d.length()).max(at.g[1].abs() / self.ee.sqrt());
         (off <= WALKED + 64.0 * f64::EPSILON * at.p.length()).then_some((node, x, at))
     }
@@ -220,6 +235,17 @@ impl<'a> Graph<'a> {
             out = Some(out.map_or([ru, rv], |[u, v]| [u.hull(ru), v.hull(rv)]));
         }
         out
+    }
+
+    /// How far the place `at` misses the section's two equations at its `tau`, by the surface's point
+    /// enclosed there, so with what the places' own arithmetic rounds away far out.
+    fn missed(&self, cut: &Cut, (tau, x, _): &Place, work: &mut Work<'_>) -> Option<[Ivl; 2]> {
+        work.charge(1)?;
+        let s = cut.net.as_ref().unwrap_or(self.s);
+        let p = Patch::at(s, *x)?.jet1(Ivl::from(x.x), Ivl::from(x.y))?.p;
+        let [c, d, from, e] = [self.c, self.d, self.from, self.e].map(|w| w.map(Ivl::from));
+        let gone = Ivl::from(*tau) * Ivl::from(self.ee);
+        Some([(p - c).dot(d), (p - from).dot(e) - gone])
     }
 
     /// Whether a pole of the surface is within `reach` of `p`.
@@ -310,13 +336,50 @@ impl<'a> Graph<'a> {
         }
     }
 
+    /// The longest bracket on a crossing over `over` that is still used where it is longer than
+    /// [`WALKED`] ([`Met::Rounded`]): 64 roundings at each of its ends, a threshold chosen, of the most
+    /// that the coordinates of one of the net's points there add up to along the plane's normal, each
+    /// taken without its sign. That is 3e-8 mm for a point 2^20 up the normal, 3e-5 mm at 2^30. It does
+    /// not say the points are uncertain by that, nor that no shorter bracket is to be had; the bracket
+    /// is proved without it and keeps its length. Past an open end of the net the points are its end
+    /// span's, which goes on there: a scale alone, as the surface is no mean of them there. `None` for a
+    /// surface read on no net.
+    // perf: visits the box's hulls once for a crossing not located to `WALKED`, which few are
+    fn coarse(&self, cut: &Cut, over: Extent2d) -> Option<f64> {
+        let Surface::Nurbs(n) = cut.net.as_ref().unwrap_or(self.s) else {
+            return None;
+        };
+        // past the net's end its end spans go on, by their own points
+        let on = |axis: ParamAxis, lo: f64, hi: f64| {
+            let (a, b) = n.knot_vector(axis).ends();
+            if n.period(axis).is_some() {
+                (lo, hi)
+            } else {
+                (lo.clamp(a, b), hi.clamp(a, b))
+            }
+        };
+        let (u0, u1) = on(ParamAxis::U, over.x_min(), over.x_max());
+        let (v0, v1) = on(ParamAxis::V, over.y_min(), over.y_max());
+        let over = Extent2d::from_bounds(u0, v0, u1, v1)?;
+        let d = self.d.to_array();
+        let mut most = 0.0_f64;
+        n.visit_hulls_over(&over, |h| {
+            for q in h.points() {
+                let high: f64 = q.iter().zip(d).map(|(x, d)| x.mag() * d.abs()).sum();
+                most = most.max(high);
+            }
+            Some(())
+        })?;
+        Some(128.0 * f64::EPSILON * most / self.d.length())
+    }
+
     /// Where the section crosses the line `k` of `axis` between the places `a` and `b`. `held` is the
     /// box proved to hold the section. In it the plane's distance goes one way along the line, so the
     /// line meets the plane there once at most. The meeting is kept in a bracket of the line that only
     /// a sure side of the plane shrinks ([`Graph::below`]); Newton's steps say where to ask, not where
     /// it is. [`Met::At`] where the bracket is no longer in space than [`WALKED`], by the partial along
-    /// the line enclosed over the box, else [`Met::Near`]. `None` where the plane does not meet the line
-    /// in the box.
+    /// the line enclosed over the box, [`Met::Rounded`] where it is no longer than [`Graph::coarse`]
+    /// allows, else [`Met::Near`]. `None` where the plane does not meet the line in the box.
     pub(super) fn crossing(
         &self,
         cut: &Cut,
@@ -426,10 +489,15 @@ impl<'a> Graph<'a> {
         let p = self.s.jet::<0>(on(w), ABOVE).get(0, 0)?;
         let tau = (p - self.from).dot(self.e) / self.ee;
         let (near, tight) = (tau.clamp(b.0, a.0), way.hi <= WALKED);
+        // far from the origin the bracket may not close to that (PF8352 with PF9050)
+        let rounded = !tight && self.coarse(cut, over).is_some_and(|by| way.hi <= by);
         let told = self.told();
+        let far = (tau - near).abs() + way.hi / self.ee.sqrt() + told;
         if (tau - near).abs() <= told {
             return Some(if tight {
                 Met::At(near, on(w))
+            } else if rounded {
+                Met::Rounded(near, on(w), far)
             } else {
                 Met::Near(near, on(w), way.hi / self.ee.sqrt() + told)
             });
@@ -437,8 +505,9 @@ impl<'a> Graph<'a> {
         let end = if tau > a.0 { a } else { b };
         Some(if tight && (end.2.p - p).length() <= WALKED {
             Met::At(end.0, end.1)
+        } else if rounded && (end.2.p - p).length() <= WALKED {
+            Met::Rounded(end.0, end.1, far)
         } else {
-            let far = (tau - near).abs() + way.hi / self.ee.sqrt() + told;
             Met::Near(end.0, end.1, far)
         })
     }
@@ -449,6 +518,9 @@ impl<'a> Graph<'a> {
 pub(super) enum Met {
     /// There, to [`WALKED`] along the line, or at the stretch's end no farther from it than that.
     At(f64, Point2),
+    /// No farther along the chord from there than the last, as a part of it: the proved bracket is
+    /// longer than [`WALKED`], but no longer than [`Graph::coarse`] allows.
+    Rounded(f64, Point2, f64),
     /// Somewhere no farther along the chord from there than the last, as a part of it: the points are
     /// not known well enough to say where, as where the section is at a small angle to the line.
     Near(f64, Point2, f64),
@@ -499,7 +571,14 @@ impl Cut {
             Surface::Procedural(p) => match p.definition() {
                 Definition::Revolution(r) => [Vec::new(), along(&r.generator())],
                 Definition::Extrusion(e) => [along(&e.generator()), Vec::new()],
-                Definition::DraftWall(w) => [along(&w.generator()), Vec::new()],
+                Definition::DraftWall(w) => {
+                    // a wall that closes repeats, as a closed net does (row PF8949); a conic's
+                    // own turn has no lines
+                    if w.closes() {
+                        period = [p.domain().u.period(), None];
+                    }
+                    [along(&w.generator()), Vec::new()]
+                }
                 Definition::Blend(b) => {
                     net = Some(Surface::Nurbs(b.shared_net().clone()));
                     both(b.net())
@@ -568,6 +647,48 @@ impl Cut {
         out
     }
 
+    /// The box `over` cut at the lines of `s`, and at the arcs a turn or a conic generator is read by,
+    /// each of which has a formula of its own ([`crate::Procedural::near_arcs`]).
+    fn parts(&self, s: &Surface, over: Extent2d) -> Option<Vec<(Ivl, Ivl)>> {
+        let mut parts = Vec::new();
+        if let Surface::Nurbs(n) = self.net.as_ref().unwrap_or(s) {
+            nurbs_jet_parts(n, over, &mut parts)?;
+            return Some(parts);
+        }
+        let arcs = match s {
+            Surface::Procedural(p) => p.near_arcs(),
+            _ => [None; 2],
+        };
+        let (lo, hi) = (over.min(), over.max());
+        let cuts = |axis: usize, lo: f64, hi: f64| {
+            let mut at = vec![lo];
+            at.extend(self.between(axis, lo, hi).iter().map(|(k, _)| *k));
+            if let Some(Some(arcs)) = arcs.get(axis) {
+                at.extend(arcs.breaks(lo, hi)?);
+                at.sort_by(f64::total_cmp);
+                at.dedup();
+            }
+            at.push(hi);
+            Some(at)
+        };
+        let (us, vs) = (cuts(0, lo.x, hi.x)?, cuts(1, lo.y, hi.y)?);
+        for u in us.windows(2) {
+            for v in vs.windows(2) {
+                if let (&[u0, u1], &[v0, v1]) = (u, v) {
+                    parts.push((Ivl::new(u0, u1), Ivl::new(v0, v1)));
+                }
+            }
+        }
+        Some(parts)
+    }
+
+    /// The place a part is picked by, the span and the arc above it: its middle, but its low end where
+    /// that rounds onto the high one, whose span and arc are the next part's.
+    fn inside(u: Ivl, v: Ivl) -> Point2 {
+        let [u, v] = [u, v].map(|x| if x.mid() < x.hi { x.mid() } else { x.lo });
+        Point2::new(u, v)
+    }
+
     /// The first partials of `s` over the box `over`, on each span it meets.
     fn partials(
         &self,
@@ -581,105 +702,204 @@ impl Cut {
             work.charge(1)?;
             return Some(vec![o.slopes_over(over)?]);
         }
+        let parts = self.parts(s, over)?;
         let s = self.net.as_ref().unwrap_or(s);
-        let mut parts = Vec::new();
-        if let Surface::Nurbs(n) = s {
-            nurbs_jet_parts(n, over, &mut parts)?;
-        } else {
-            let (lo, hi) = (over.min(), over.max());
-            let cuts = |axis: usize, lo: f64, hi: f64| {
-                let inner = self.between(axis, lo, hi);
-                let mut at = vec![lo];
-                at.extend(inner.iter().map(|(k, _)| *k));
-                at.push(hi);
-                at
-            };
-            let (us, vs) = (cuts(0, lo.x, hi.x), cuts(1, lo.y, hi.y));
-            for u in us.windows(2) {
-                for v in vs.windows(2) {
-                    if let (&[u0, u1], &[v0, v1]) = (u, v) {
-                        parts.push((Ivl::new(u0, u1), Ivl::new(v0, v1)));
-                    }
-                }
-            }
-        }
         work.charge(parts.len() as u64)?;
         (parts.into_iter())
             .map(|(u, v)| {
-                let j = Patch::at(s, Point2::new(u.mid(), v.mid()))?.jet1(u, v)?;
+                let j = Patch::at(s, Self::inside(u, v))?.jet1(u, v)?;
                 Some((j.su, j.sv))
             })
             .collect()
     }
+
+    /// `S_u . d` of a surface of revolution on each of those, in their order, by what the turn does to
+    /// `d` ([`crate::Revolution::turn_along`]): read coordinate by coordinate, the partial of a turned
+    /// one has a part along its own axis as wide as the box. `None` for any other.
+    fn turns(&self, s: &Surface, over: Extent2d, d: Vec3) -> Option<Vec<Ivl>> {
+        let Surface::Procedural(p) = s else {
+            return None;
+        };
+        let Definition::Revolution(r) = p.definition() else {
+            return None;
+        };
+        let parts = self.parts(s, over)?;
+        let read = |&(u, v): &(Ivl, Ivl)| r.turn_along((u, v), Self::inside(u, v), d);
+        Some(parts.iter().map(read).collect())
+    }
 }
 
-/// Whether the place `p` stands on the line `k` of `axis`, to what a place's parameters are known to.
-fn stands_on(axis: usize, k: f64, p: &Place) -> bool {
-    let x = if axis == 0 { p.1.x } else { p.1.y };
-    (x - k).abs() <= 1e3 * f64::EPSILON * (1.0 + k.abs())
-}
-
-/// Whether the section's way across from the place `p` to the line `k` of `axis` is no longer in space
-/// than [`WALKED`], how far each node may stand off its planes: by the partial across the line,
-/// enclosed over the box between them, `held` in the other direction. Nearness in the parameter says
-/// nothing of it: whole spans may lie within its rounding (t2 1277O).
-fn beside(
-    g: &Graph<'_>,
-    cut: &Cut,
-    (axis, k): (usize, f64),
-    p: &Place,
-    held: [Ivl; 2],
-    work: &mut Work<'_>,
-) -> bool {
-    let x = if axis == 0 { p.1.x } else { p.1.y };
-    let across = Ivl::new(x.min(k).next_down(), x.max(k).next_up());
-    let [u, v] = if axis == 0 {
-        [across, held[1]]
-    } else {
-        [held[0], across]
-    };
-    let over = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi);
-    let Some(parts) = over.and_then(|over| cut.partials(g.s, over, work)) else {
-        return false;
-    };
-    let way = (across.hi - across.lo).next_up();
-    parts.into_iter().all(|(su, sv)| {
-        let s = if axis == 0 { su } else { sv };
-        s.dot(s).hi.max(0.0).sqrt() * way <= WALKED
-    })
-}
-
-/// Whether the section runs along the line `k` of `axis` from `a` to `b`: both stand on it, in the
-/// parameter and in space ([`beside`]), and the whole line lies in the section's plane.
+/// Whether the section runs along the line `k` of `axis` from the place `a` over the `step` of its
+/// chord behind it: it leaves the line in space by no more than [`WALKED`], how far a node may stand
+/// off its planes. `held` is the box the stretch is proved in; `false` where a bound is not to be had.
+///
+/// How near the line lies to the section's plane does not say so, nor how near the places are to it in
+/// the parameter: a whole span may be that narrow, and the surface may climb almost along the plane
+/// there (t2 1290G, 1292R). There are two bounds ([`Reach`]), and what the surface is says which: how
+/// high a net's line stands over the plane is enclosed all along the reach ([`height`]), and the
+/// section leaves it by that times the reach's quotient. No other surface's line has that form, and
+/// there the section's own way across the lines is what is bounded.
+// perf: encloses the partials once more for each line asked about, and a net's line itself: up to
+// 3.1% of the wrapped slot's chamfer on nets, under 0.1% on its own faces (row PF8946).
 fn along(
     g: &Graph<'_>,
     cut: &Cut,
     (axis, k): (usize, f64),
-    [a, b]: [&Place; 2],
+    (a, step): (&Place, f64),
     held: [Ivl; 2],
     work: &mut Work<'_>,
 ) -> bool {
-    let mut on = |p| stands_on(axis, k, p) && beside(g, cut, (axis, k), p, held, work);
-    if !(on(a) && on(b)) {
+    let Some(reach) = Reach::of(g, cut, (axis, k), (a, step), held, work) else {
         return false;
+    };
+    let off = match cut.net.as_ref().unwrap_or(g.s) {
+        net @ Surface::Nurbs(_) => reach.off(g, net, (axis, k), work),
+        _ => Some(reach.way),
+    };
+    off.is_some_and(|off| off <= WALKED)
+}
+
+/// Where a stretch of the section goes, for a line `k` it is followed beside: the stretch from its first
+/// place, and from the section's own point there, which Newton ends beside ([`Graph::missed`]).
+struct Reach {
+    /// A box of the parameters shown to hold it all, and the line beside it.
+    over: [Ivl; 2],
+    /// How far the first place is off the plane, times the length of its normal.
+    missed: f64,
+    /// The most the surface goes in space across the lines, `|S'|`, for each `|S' . d|` it goes to the
+    /// plane, `S'` the partial that way, on any span met. `None` where `S' . d` may be none or has not
+    /// the one sign on every span: the way there and the way back would cancel.
+    quotient: Option<f64>,
+    /// The way across the lines in space from the line to the first place, from there to the section's
+    /// point and as far as the section's rate carries it, there and back again, on all spans together.
+    way: f64,
+}
+
+impl Reach {
+    /// `None` where the partials are not enclosed, the section may turn square to its chord or the box
+    /// is not shown to hold it.
+    fn of(
+        g: &Graph<'_>,
+        cut: &Cut,
+        (axis, k): (usize, f64),
+        (a, step): (&Place, f64),
+        [u, v]: [Ivl; 2],
+        work: &mut Work<'_>,
+    ) -> Option<Self> {
+        let missed = g.missed(cut, a, work)?;
+        // room for the way from the place to the section's point, as the place's own inverse has it
+        let [m, n] = missed.map(Ivl::mag);
+        let [p, q, r, s] = a.2.inv.map(f64::abs);
+        let start = [a.1.x, a.1.y].map(Ivl::from);
+        let line = Ivl::from(k);
+        let [mut u, mut v] = [(u, p * m + q * n), (v, r * m + s * n)]
+            .map(|(h, by)| Ivl::new(h.lo - 4.0 * by, h.hi + 4.0 * by));
+        if axis == 0 {
+            u = u.hull(line);
+        } else {
+            v = v.hull(line);
+        }
+        let over = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
+        let [d, e] = [g.d, g.e].map(|w| w.map(Ivl::from));
+        let back = Ivl::new(-step, 0.0) * Ivl::from(g.ee);
+        let zero = Ivl::from(0.0);
+        let (mut way, mut up, mut to_plane) = (zero, None, None);
+        let mut quotient = Some(0.0_f64);
+        // by axis, where the section's point may be from the place, and the section from there
+        let mut runs = [[zero; 2]; 2];
+        let partials = cut.partials(g.s, over, work)?;
+        let mut turns = cut.turns(g.s, over, g.d).into_iter().flatten();
+        for (su, sv) in partials {
+            let (mut a, b, cc, dd) = (su.dot(d), sv.dot(d), su.dot(e), sv.dot(e));
+            if let Some(turn) = turns.next() {
+                a = Ivl::new(a.lo.max(turn.lo), a.hi.min(turn.hi));
+                // both hold it, so they meet
+                if a.lo > a.hi {
+                    return None;
+                }
+            }
+            let det = a * dd - b * cc;
+            // one way round on every span, as in `Graph::rates`
+            if !(det.lo > 0.0 || det.hi < 0.0) || up.is_some_and(|up| up != (det.lo > 0.0)) {
+                return None;
+            }
+            up = Some(det.lo > 0.0);
+            let first = [
+                (dd * missed[0] - b * missed[1]) / det,
+                (a * missed[1] - cc * missed[0]) / det,
+            ]
+            .map(|by| Ivl::new(-by.mag(), by.mag()));
+            let then = [-(b * back / det), a * back / det];
+            for (run, (first, then)) in runs.iter_mut().zip(first.into_iter().zip(then)) {
+                *run = [run[0].hull(first), run[1].hull(then)];
+            }
+            let [su, sv] = [su, sv].map(|s| s.dot(s).sqrt());
+            let (speed, climb, gone) = if axis == 0 {
+                (su, a, [start[0] - line, first[0], then[0]])
+            } else {
+                (sv, b, [start[1] - line, first[1], then[1]])
+            };
+            for by in gone {
+                way = way + speed * Ivl::from(by.mag());
+            }
+            let one_way = climb.mig() > 0.0 && to_plane.is_none_or(|up| up == (climb.lo > 0.0));
+            to_plane = Some(climb.lo > 0.0);
+            quotient = quotient
+                .filter(|_| one_way)
+                .map(|most| most.max((speed / Ivl::from(climb.mig())).hi));
+        }
+        let inside = (start.iter().zip(runs).zip([u, v])).all(|((at, [first, then]), h)| {
+            let to = *at + first + then;
+            h.lo < to.lo && to.hi < h.hi
+        });
+        (inside && way.is_finite()).then_some(Self {
+            over: [u, v],
+            missed: m,
+            quotient,
+            way: way.hi,
+        })
     }
-    let net = match g.s {
-        Surface::Nurbs(n) => &**n,
-        Surface::Procedural(p) => p.net(),
-        _ => return false,
-    };
-    let line = if axis == 0 {
-        ParamAxis::U
+
+    /// How far in space the section leaves the line `k` of the net `n`, rounded up. Across the lines the
+    /// surface goes from the line to the section, from the line's height over the plane to none, so by no
+    /// more than that height times the quotient. The stretch followed from the first place keeps what
+    /// that is off the plane, which the quotient makes as much of.
+    fn off(
+        &self,
+        g: &Graph<'_>,
+        n: &Surface,
+        (axis, k): (usize, f64),
+        work: &mut Work<'_>,
+    ) -> Option<f64> {
+        let quotient = Ivl::from(self.quotient?);
+        let high = height(g, n, (axis, k), self.over, work)?;
+        let off = (Ivl::from(high.mag()) + Ivl::from(self.missed)) * quotient;
+        off.is_finite().then_some(off.hi)
+    }
+}
+
+/// The height of the line `k` of `axis` of the net `n` over the section's plane, times the length of the
+/// plane's normal, all along the box `over`: also past the net's knots, where its end spans go on and
+/// its row's own points hold nothing (t2 1300U). Read from the Bernstein form of `S . d` on a strip as
+/// wide as the box's rounding, which that form asks for.
+fn height(
+    g: &Graph<'_>,
+    n: &Surface,
+    (axis, k): (usize, f64),
+    [u, v]: [Ivl; 2],
+    work: &mut Work<'_>,
+) -> Option<Ivl> {
+    work.charge(1)?;
+    let strip = |h: Ivl| Ivl::new(k, (k + f64::EPSILON * (h.hi - h.lo)).max(k.next_up()));
+    let [u, v] = if axis == 0 {
+        [strip(u), v]
     } else {
-        ParamAxis::V
+        [u, strip(v)]
     };
-    let far = |q: &[f64; 3]| {
-        let p = Vec3::from_array(*q);
-        let off = (p - g.c).dot(g.d).abs() / g.d.length();
-        off > WALKED + 64.0 * f64::EPSILON * p.length()
-    };
-    net.iso(line, k)
-        .is_ok_and(|curve| !curve.points().iter().any(far))
+    let over = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
+    let at = n.jet_over_mapped(over, &[g.d.to_array(); 3])?.p.x;
+    let [c, d] = [g.c, g.d].map(|w| w.map(Ivl::from));
+    Some(at - c.dot(d))
 }
 
 /// Whether the section runs along a line of `axis` it meets, over the part `step` of its chord on
@@ -705,6 +925,24 @@ fn runs_along(
     })
 }
 
+/// A place the section is cut at: where it crosses a line of its surface's spans, or one of its ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Crossed {
+    pub(super) tau: f64,
+    /// Its parameters; none at a start on a pole.
+    pub(super) at: Option<Point2>,
+    /// How far along the chord to either side of `tau` it may be, as a part of the chord, where that is
+    /// more than [`WALKED`] ([`Met::Rounded`]); else none, and none where the section runs along the
+    /// line all over that part ([`runs_along`]), so that the side it is read on does not matter.
+    pub(super) part: f64,
+}
+
+impl Crossed {
+    const fn located(tau: f64, at: Option<Point2>) -> Self {
+        Self { tau, at, part: 0.0 }
+    }
+}
+
 /// The lines crossed in the stretch from `a` back to `b`, or `None` where the stretch is not proved.
 fn stretch(
     g: &Graph<'_>,
@@ -712,7 +950,7 @@ fn stretch(
     a: &Place,
     b: &Place,
     work: &mut Work<'_>,
-) -> Option<Vec<(f64, Point2)>> {
+) -> Option<Vec<Crossed>> {
     let step = a.0 - b.0;
     let sketch = g.ahead(a, b.0);
     let ends = [[a.1.x, b.1.x, sketch.x], [a.1.y, b.1.y, sketch.y]];
@@ -756,48 +994,61 @@ fn stretch(
             for (k, _) in cut.between(axis, lo, hi) {
                 // of a section along the line the plane may meet it past the stretch, by the ends' own
                 // rounding, or nowhere (row PF8352)
-                let met = match g.crossing(cut, (axis, k), [a, b], held, work)? {
-                    Met::At(tau, at) => (tau, at),
-                    Met::Near(tau, at, part)
+                match g.crossing(cut, (axis, k), [a, b], held, work) {
+                    Some(Met::At(tau, at)) => crossed.push(Crossed::located(tau, Some(at))),
+                    // not located by this: it lets the side be the one sampled, all over the part
+                    Some(Met::Near(tau, at, part) | Met::Rounded(tau, at, part))
                         if runs_along(g, cut, (axis, rate), held, part.min(step), work) =>
                     {
-                        (tau, at)
+                        crossed.push(Crossed::located(tau, Some(at)));
                     }
-                    Met::Near(..) => return None,
-                };
-                crossed.push(met);
+                    Some(Met::Rounded(tau, at, part)) => {
+                        let at = Some(at);
+                        crossed.push(Crossed { tau, at, part });
+                    }
+                    // row PF8946: a section along the line, its rate the plane's own rounding, steps
+                    // from one side of it to the other by an ulp, and meets it nowhere in particular
+                    _ if along(g, cut, (axis, k), (a, step), held, work) => {}
+                    _ => return None,
+                }
             }
             continue;
         }
-        let thin = |(k, [below, above]): &(f64, [f64; 2])| {
-            to.hi - k <= *above
-                || k - to.lo <= *below
-                || along(g, cut, (axis, *k), [a, b], held, work)
-        };
-        if !cut.between(axis, to.lo, to.hi).iter().all(thin) {
-            return None;
+        for (k, [below, above]) in cut.between(axis, to.lo, to.hi) {
+            let thin = to.hi - k <= above || k - to.lo <= below;
+            if !thin && !along(g, cut, (axis, k), (a, step), held, work) {
+                return None;
+            }
         }
     }
-    crossed.sort_by(|x, y| y.0.total_cmp(&x.0));
+    crossed.sort_by(|x, y| y.tau.total_cmp(&x.tau));
     Some(crossed)
 }
 
-/// Whether the place `at` at `tau` is one of its own after the last of `out`: not where the section
-/// between them is proved too short to count ([`Graph::one_place`]). `None` where it is not and the
-/// two are too near along the chord for a node between them: what lies there is not read.
+/// Whether the place `next` is one of its own after the last of `out`: not where the section between
+/// them is proved too short to count ([`Graph::one_place`]). `None` where it is not and the two are too
+/// near along the chord for a node between them: what lies there is not read. Nor is it where one is
+/// known only to a part of the chord ([`Crossed::part`]) and the other may be inside that: which comes
+/// first is not known, and they are not one place, since that part alone is longer than [`WALKED`].
 fn apart(
     g: &Graph<'_>,
     cut: &Cut,
-    out: &[(f64, Option<Point2>)],
-    (tau, at): (f64, Point2),
+    out: &[Crossed],
+    next: Crossed,
     work: &mut Work<'_>,
 ) -> Option<bool> {
-    let &(last, last_at) = out.last()?;
-    let gap = last - tau;
+    let last = out.last()?;
+    let gap = last.tau - next.tau;
+    if last.part > 0.0 || next.part > 0.0 {
+        // one located is so to `WALKED` in space
+        let least = WALKED / g.ee.sqrt() + g.told();
+        let wide = last.part.max(least) + next.part.max(least);
+        return (gap > wide + CLOSE.max(g.told())).then_some(true);
+    }
     if gap > CLOSE.max(g.told()) {
         return Some(true);
     }
-    if g.one_place(cut, [last_at?, at], gap.max(0.0), work) {
+    if g.one_place(cut, [last.at?, next.at?], gap.max(0.0), work) {
         return Some(false);
     }
     (gap > g.told()).then_some(true)
@@ -809,14 +1060,10 @@ fn apart(
 /// no parameters of its own where the section ends at a pole. `None` where the section is not
 /// followed to its start, where two lines are crossed too near each other to read the span between
 /// them ([`apart`]), or `work` ended first.
-pub(super) fn cover(
-    g: &Graph<'_>,
-    uv: Point2,
-    work: &mut Work<'_>,
-) -> Option<Vec<(f64, Option<Point2>)>> {
-    let mut out = vec![(1.0, Some(uv))];
+pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Vec<Crossed>> {
+    let mut out = vec![Crossed::located(1.0, Some(uv))];
     let Some(cut) = Cut::of(g.s) else {
-        out.push((0.0, None));
+        out.push(Crossed::located(0.0, None));
         return Some(out);
     };
     // the foot's place on the plane: one of Newton's iterates stands off it, and beside a line the way
@@ -826,7 +1073,7 @@ pub(super) fn cover(
         None => (1.0, uv, g.read(uv, 1.0, ABOVE)?),
     };
     if let Some(first) = out.first_mut() {
-        first.1 = Some(now.1);
+        first.at = Some(now.1);
     }
     // perf: the whole section first, which a flat one passes in one box
     let mut step = 1.0;
@@ -840,9 +1087,9 @@ pub(super) fn cover(
         let next = g.settled(g.ahead(&now, to), to);
         let taken = next.and_then(|b| Some((stretch(g, &cut, &now, &b, work)?, b)));
         if let Some((crossed, b)) = taken {
-            for (tau, at) in crossed {
-                if apart(g, &cut, &out, (tau, at), work)? {
-                    out.push((tau, Some(at)));
+            for next in crossed {
+                if apart(g, &cut, &out, next, work)? {
+                    out.push(next);
                 }
             }
             now = b;
@@ -873,14 +1120,28 @@ pub(super) fn cover(
         }
         now = g.node(&now, now.0 - over, work)?;
     }
-    let start = (now.0 == 0.0).then_some(now.1);
-    // a line met at the start itself has no span behind it
-    if let Some(at) = start
-        && out.len() > 1
-        && !apart(g, &cut, &out, (0.0, at), work)?
-    {
+    let start = Crossed::located(0.0, (now.0 == 0.0).then_some(now.1));
+    ended(g, &cut, out, start, work)
+}
+
+/// `out` with the section's `start` behind it, in place of a line met at the start itself, which has no
+/// span behind it. A start on a pole has no parameters to ask that by, but it is at 0 all the same: a
+/// last crossing known only to a part of the chord ([`Crossed::part`]) is held clear of it too. `None`
+/// as [`apart`].
+fn ended(
+    g: &Graph<'_>,
+    cut: &Cut,
+    mut out: Vec<Crossed>,
+    start: Crossed,
+    work: &mut Work<'_>,
+) -> Option<Vec<Crossed>> {
+    let asked = start.at.is_some() || out.last().is_some_and(|last| last.part > 0.0);
+    if asked && out.len() > 1 && !apart(g, cut, &out, start, work)? {
         out.pop();
     }
-    out.push((0.0, start));
+    out.push(start);
     Some(out)
 }
+
+#[cfg(test)]
+mod tests;

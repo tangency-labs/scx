@@ -26,7 +26,8 @@ use scx_num::fmath;
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    block, cut, cylinder, edge_at, extrude_in, frame, mm, polygon, union, vol, with_cx,
+    arc, block, cut, cylinder, edge_at, extrude_in, extrude_xy, frame, line, mm, polygon, union,
+    vol, with_cx,
 };
 
 /// Every case of a test, printed; those that went wrong said together at its end.
@@ -91,6 +92,17 @@ fn blended(
     size: Size,
     options: &BlendOptions,
 ) -> Result<(Brep, Vec<NotHonoured>), InsertError> {
+    let (body, said) = blended_naming(b, e, size, options)?;
+    Ok((body, said.into_iter().map(|(_, why)| why).collect()))
+}
+
+/// [`blended`], with what each warning is on.
+fn blended_naming(
+    b: &Brep,
+    e: EdgeId,
+    size: Size,
+    options: &BlendOptions,
+) -> Result<(Brep, Vec<(Entity, NotHonoured)>), InsertError> {
     let section = match size {
         Size::Radius(_) => Section::Circle,
         _ => Section::Chord,
@@ -107,7 +119,7 @@ fn blended(
             .warnings
             .iter()
             .filter_map(|w| match w.kind {
-                WarningKind::PickNotHonoured { why } => Some(why),
+                WarningKind::PickNotHonoured { why } => Some((w.entity, why)),
                 _ => None,
             })
             .collect();
@@ -1358,4 +1370,283 @@ fn two_feet_on_a_crowded_lip_leave_each_other_no_room() {
             assert!(matches!(e, InsertError::TooLarge { .. }), "{w}: {e:?}");
         }
     }
+}
+
+/// A plate 10 wide and 20 high whose side from (0, 0) to (0, 10) goes on as an arc of 30 turned in by
+/// `turned` degrees.
+fn plate_beside_an_arc(turned: f64) -> Brep {
+    let (t, back) = (turned.to_radians(), 15.885_280_65);
+    let c = [30.0 * fmath::cos(t), 10.0 - 30.0 * fmath::sin(t)];
+    let far = [c[0] - (900.0 - (back - c[1]) * (back - c[1])).sqrt(), back];
+    let from = fmath::atan2(far[1] - c[1], far[0] - c[0]);
+    let outer = vec![
+        line([0.0, 0.0], [10.0, 0.0]),
+        line([10.0, 0.0], [10.0, back]),
+        line([10.0, back], far),
+        arc(c, 30.0, from, PI - t - from),
+        line([0.0, 10.0], [0.0, 0.0]),
+    ];
+    extrude_xy(outer, Vec::new(), 0.0, 20.0)
+}
+
+/// A plate whose picked edge ends on an arc turned in by 0 or 5 degrees, its top 10 wide: a kept round wider
+/// than the top ends square at the edge's end (Brett D166), so it keeps the top's far edge there as anywhere,
+/// on exact faces as on nets, and has nothing to say: it takes the kept section times the edge's 10. (It
+/// rolled past the far edge there, as no plane is read at that end.)
+#[test]
+fn a_kept_round_that_ends_on_an_arc_keeps_its_far_edge_on_exact_faces_and_nets() {
+    let mut cases = Cases::default();
+    for turned in [0.0_f64, 5.0] {
+        let exact = plate_beside_an_arc(turned);
+        let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
+        for (on, b) in [("exact", &exact), ("nets", &nets)] {
+            let e = edge_at(b, [0.0, 5.0, 20.0]);
+            for r in [10.1_f64, 11.0, 15.0] {
+                let what = format!("in {turned}, {on}, round {r}");
+                let kept = blended(b, e, Size::Radius(mm(r)), &keeping());
+                cases.took(&what, b, kept, 10.0 * kept_section(r), &[]);
+            }
+        }
+    }
+    cases.done();
+}
+
+/// The same plate asked to roll past: the round goes over the top's far edge, says nothing, and takes more
+/// than the kept one, the same on nets as on exact faces.
+#[test]
+fn a_round_rolled_past_that_ends_on_an_arc_is_no_kept_one() {
+    for turned in [0.0_f64, 5.0] {
+        let exact = plate_beside_an_arc(turned);
+        let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
+        for r in [10.1_f64, 11.0, 15.0] {
+            let takes = |b: &Brep| {
+                let opts = BlendOptions {
+                    edge_overflow: EdgeOverflow::RollPast,
+                    ..BlendOptions::default()
+                };
+                let e = edge_at(b, [0.0, 5.0, 20.0]);
+                let (past, said) = blended(b, e, Size::Radius(mm(r)), &opts).unwrap();
+                assert_eq!(said, [], "in {turned}, round {r}");
+                let report = with_cx(|cx| scx_check::check(&past, cx, Scope::Full).unwrap());
+                assert!(report.is_clean(), "in {turned}, round {r}: {report:?}");
+                vol(b) - vol(&past)
+            };
+            let (on_exact, on_nets) = (takes(&exact), takes(&nets));
+            let kept = 10.0 * kept_section(r);
+            assert!(
+                on_exact > kept + 0.01,
+                "in {turned}, round {r}: {on_exact}, kept {kept}"
+            );
+            assert!(
+                (on_exact - on_nets).abs() < 1e-4,
+                "in {turned}, round {r}: {on_exact}, on nets {on_nets}"
+            );
+        }
+    }
+}
+
+/// Row `PF9623`: a wall 10 high under a top 20 wide whose outline has curved edges, a round wider than the
+/// wall. Clear of the line the ball rests on (a side that runs on in an arc, a hole past it or in the
+/// round's band), they do not keep the round from the wall's far edge. It rolled past that edge with nothing
+/// said, 382.721667 for 254.961634 beside the arc at 11.
+#[test]
+fn a_round_kept_on_a_face_with_curved_edges_keeps_the_walls_far_edge() {
+    let mut cases = Cases::default();
+    let (r, off) = (11.0_f64, 1.0_f64);
+    let level = (r * r - off * off).sqrt();
+    let mut parts: Vec<(String, Brep, f64)> = Vec::new();
+    for turned in [-5.0_f64, 0.0, 5.0] {
+        let (t, back) = (turned.to_radians(), 15.0);
+        let c = [30.0 * fmath::cos(t), 10.0 - 30.0 * fmath::sin(t)];
+        let far = [c[0] - (900.0 - (back - c[1]) * (back - c[1])).sqrt(), back];
+        let from = fmath::atan2(far[1] - c[1], far[0] - c[0]);
+        let outer = vec![
+            line([0.0, 0.0], [20.0, 0.0]),
+            line([20.0, 0.0], [20.0, back]),
+            line([20.0, back], far),
+            arc(c, 30.0, from, PI - t - from),
+            line([0.0, 10.0], [0.0, 0.0]),
+        ];
+        let b = extrude_xy(outer, Vec::new(), 0.0, 10.0);
+        parts.push((format!("arc in {turned}"), b, 10.0 * kept_section(r)));
+    }
+    for x in [15.0, 5.0] {
+        // what of the round's section the hole had taken already: its chords times the round's depth
+        let depth = |u: f64| {
+            if u < level {
+                r - (r * r - (u - level) * (u - level)).sqrt()
+            } else {
+                0.0
+            }
+        };
+        let n = 64;
+        let had: f64 = (0..n)
+            .map(|k| {
+                let a = PI * (f64::from(k) + 0.5) / f64::from(n);
+                let s = 1.5 * fmath::sin(a);
+                2.0 * s * s * depth(x - 1.5 * fmath::cos(a)) * PI / f64::from(n)
+            })
+            .sum();
+        let b = holed(x);
+        parts.push((format!("hole at {x}"), b, 10.0 * kept_section(r) - had));
+    }
+    for (name, exact, want) in &parts {
+        let nets = scx_bodyq::nurbs_twin(exact, &[]).unwrap().body;
+        for (on, b) in [("exact", exact), ("nets", &nets)] {
+            let e = edge_at(b, [0.0, 5.0, 10.0]);
+            let made = blended(b, e, Size::Radius(mm(r)), &keeping());
+            cases.took(&format!("{name}, {on}"), b, made, *want, &[]);
+        }
+    }
+    cases.done();
+}
+
+/// A block 20 by 10 and 10 high with a hole of 1.5 through it at `x`, midway along `y`.
+fn holed(x: f64) -> Brep {
+    let square = polygon(&[[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]]);
+    extrude_xy(square, vec![crate::sc::circle([x, 5.0], 1.5)], 0.0, 10.0)
+}
+
+/// Row `PF9623`: where the kept face's outline crosses the line the ball rests on, no one ball is kept over the
+/// edge: the round of 11 rolls past the wall's far edge and says so, whether a slanted straight edge crosses
+/// (a top cut from 9 to 13 along the edge) or a curved one (a hole on the line). It said nothing.
+#[test]
+fn a_round_says_it_rolls_past_where_the_kept_faces_outline_crosses_its_line() {
+    let wedge = polygon(&[[0.0, 0.0], [9.0, 0.0], [13.0, 10.0], [0.0, 10.0]]);
+    let mut wrong = Vec::new();
+    for (name, exact) in [
+        ("slanted", extrude_xy(wedge, Vec::new(), 0.0, 10.0)),
+        ("hole", holed(120.0_f64.sqrt())),
+    ] {
+        let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
+        for (on, b) in [("exact", &exact), ("nets", &nets)] {
+            let e = edge_at(b, [0.0, 5.0, 10.0]);
+            let size = || Size::Radius(mm(11.0));
+            let past = BlendOptions {
+                edge_overflow: EdgeOverflow::RollPast,
+                ..BlendOptions::default()
+            };
+            let asked = blended(b, e, size(), &keeping());
+            let rolled = blended(b, e, size(), &past);
+            let took = |r: Result<(Brep, Vec<NotHonoured>), InsertError>| {
+                r.map(|(o, said)| (vol(b) - vol(&o), said))
+                    .map_err(|e| format!("{e:.200}"))
+            };
+            match (took(asked), took(rolled)) {
+                (Ok((a, said)), Ok((p, none)))
+                    if (a - p).abs() < 1e-7
+                        && said == [NotHonoured::EdgeRolledPast]
+                        && none.is_empty() => {}
+                (a, p) => wrong.push(format!("{name}, {on}: {a:?}, rolled {p:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF9623`: a boss of 2 in the round's band and a hole on the line its ball rests on, in one top 20 by 10.
+/// The crossing tells, whichever of the two has the lower ids: the round of 11 rolls past the wall's far edge
+/// and says so, both ways round alike.
+#[test]
+fn a_hole_on_the_line_tells_beside_a_boss_in_the_band_in_either_order() {
+    let at = 120.0_f64.sqrt();
+    let boss = cylinder([5.0, 5.0, 8.0], [0.0, 0.0, 1.0], 2.0, 6.0);
+    let drill = cylinder([at, 5.0, -5.0], [0.0, 0.0, 1.0], 1.5, 20.0);
+    let plain = block([0.0; 3], [20.0, 10.0, 10.0]);
+    let hole_first = union(&holed(at), &boss);
+    let boss_first = cut(&union(&plain, &boss), &drill);
+    let mut wrong = Vec::new();
+    let mut took = Vec::new();
+    for (name, b, first) in [("hole", &hole_first, true), ("boss", &boss_first, false)] {
+        let (hole, foot) = (
+            edge_at(b, [at - 1.5, 5.0, 10.0]),
+            edge_at(b, [3.0, 5.0, 10.0]),
+        );
+        assert_eq!(hole < foot, first, "{name} first: {hole:?}, {foot:?}");
+        let e = edge_at(b, [0.0, 5.0, 10.0]);
+        let past = BlendOptions {
+            edge_overflow: EdgeOverflow::RollPast,
+            ..BlendOptions::default()
+        };
+        // once, and on the pick: the blend beside the boss and the whole one both read it
+        let once = vec![(Entity::Edge(e), NotHonoured::EdgeRolledPast)];
+        for (opts, says) in [(keeping(), once), (past, vec![])] {
+            match blended_naming(b, e, Size::Radius(mm(11.0)), &opts) {
+                Ok((o, said)) => {
+                    took.push(vol(b) - vol(&o));
+                    let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+                    if said != says || !report.is_clean() {
+                        wrong.push(format!("{name} first: {said:?}, {report:.200?}"));
+                    }
+                }
+                Err(x) => wrong.push(format!("{name} first: {x:.200}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{took:?} {wrong:#?}");
+    assert!(took.iter().all(|t| (t - took[0]).abs() < 1e-7), "{took:?}");
+}
+
+/// Row `PF9623`: a round wider than both its faces, 10 by 10, keeps neither far edge, since no ball touches
+/// one and rests on the other face: it rolls past both and says so. (It said nothing.)
+#[test]
+fn a_round_wider_than_both_its_faces_says_it_rolls_past() {
+    let mut cases = Cases::default();
+    let exact = block([0.0; 3], [10.0; 3]);
+    let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
+    for (on, b) in [("exact", &exact), ("nets", &nets)] {
+        let e = edge_at(b, [0.0, 5.0, 10.0]);
+        for r in [10.00002_f64, 10.1, 11.0, 14.0] {
+            // the ball leaves the square's side at `from`: all of the square short of that goes
+            let from = r - (r * r - (r - 10.0) * (r - 10.0)).sqrt();
+            let under = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r));
+            let section = 10.0 * from + r * (10.0 - from) - (under(r - from) - under(r - 10.0));
+            let made = blended(b, e, Size::Radius(mm(r)), &keeping());
+            let what = format!("{on}, round {r}");
+            cases.took(
+                &what,
+                b,
+                made,
+                10.0 * section,
+                &[NotHonoured::EdgeRolledPast],
+            );
+        }
+    }
+    cases.done();
+}
+
+/// Row `PF9187`: beside a side turned in by up to 10 degrees past the picked edge's end, a round wider than
+/// the top 10 wide, or than the wall 10 high, keeps that face's far edge and ends square, from a hair past
+/// the width on: the kept section times the edge's 10. It went on over the side with nothing said, 311.500871
+/// at 10.00002 for 214.602695 and 370.949667 at 11 for 254.961634.
+#[test]
+fn a_kept_round_ends_square_beside_a_straight_side_turned_in() {
+    let mut cases = Cases::default();
+    for (w, h) in [(10.0, 20.0), (20.0, 10.0)] {
+        for turned in [0.5_f64, 5.71, 9.9] {
+            let far = [5.0 * fmath::tan(turned.to_radians()), 15.0];
+            let outer = polygon(&[[0.0, 0.0], [w, 0.0], [w, 15.0], far, [0.0, 10.0]]);
+            let exact = extrude_xy(outer, Vec::new(), 0.0, h);
+            let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
+            for (on, b) in [("exact", &exact), ("nets", &nets)] {
+                let e = edge_at(b, [0.0, 5.0, h]);
+                for r in [10.00002_f64, 10.001, 10.1, 11.0, 14.0] {
+                    let what = format!("{w} by {h}, in {turned}, {on}, round {r}");
+                    let kept = blended(b, e, Size::Radius(mm(r)), &keeping());
+                    cases.took(&what, b, kept, 10.0 * kept_section(r), &[]);
+                }
+            }
+        }
+    }
+    cases.done();
+}
+
+/// The section a round of `r` wider than a face 10 wide takes, kept on that face's far edge: the ball
+/// stands on the other face and on that edge, its centre `off` past it. That is the centre's height
+/// over the 10 of the face less the area under the arc.
+fn kept_section(r: f64) -> f64 {
+    let off = r - 10.0;
+    let level = (r * r - off * off).sqrt();
+    let under = 0.5 * (r * r * (core::f64::consts::FRAC_PI_2 - fmath::asin(off / r)) - off * level);
+    10.0 * level - under
 }

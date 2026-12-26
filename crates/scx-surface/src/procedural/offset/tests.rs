@@ -922,7 +922,7 @@ fn a_ruled_continuation_is_a_kink_of_the_offset() {
     let ruled = crate::extend::extend_by_distance(
         &bend,
         boxed(0.0, 0.0, 1.0, 1.0),
-        scx_nurbs_surface::Boundary::UMax,
+        Boundary::UMax,
         0.5,
         crate::extend::ContinueAs::Ruled,
     )
@@ -1648,6 +1648,45 @@ fn a_smooth_pole_offsets_both_ways_and_folds_past_its_radius() {
     for d in [-1.0, 1.0] {
         let o = try_offset(&s, d, over, AIM).unwrap_or_else(|e| panic!("{d}: {e:?}"));
         assert_eq!(o.proof(), OffsetProof::Certified, "turned {d}");
+    }
+}
+
+/// The limit of the normals is a pole's on its own side alone, not elsewhere in its last span nor on the
+/// sides that end at it (row `PF9136`); an offset has its base's, whichever way it runs.
+#[test]
+fn a_poles_normal_is_read_on_its_own_side() {
+    let rows: [&[([f64; 3], f64)]; 3] = [
+        &[
+            ([1.0, 0.0, -0.4], 1.0),
+            ([0.5, 0.0, 0.0], 1.0),
+            ([0.0; 3], 1.0),
+        ],
+        &[
+            ([1.0, 1.0, -0.4], 1.0),
+            ([0.5, 0.5, 0.0], 1.0),
+            ([0.0; 3], 1.0),
+        ],
+        &[
+            ([0.0, 1.0, -0.4], 1.0),
+            ([0.0, 0.5, 0.0], 1.0),
+            ([0.0; 3], 1.0),
+        ],
+    ];
+    let s = rational(2, 2, &rows);
+    let o = try_offset(&s, 0.1, boxed(0.0, 0.0, 1.0, 1.0), 1e-3).unwrap();
+    let o = Surface::Procedural(Arc::new(Procedural::new(o).unwrap()));
+    for (what, s) in [("net", &s), ("offset", &o)] {
+        let at = |u, v| s.pole_normal(Point2::new(u, v)).unwrap();
+        for u in [0.0, 0.3, 1.0] {
+            let n = at(u, 1.0).unwrap_or_else(|| panic!("{what} {u}")).as_vec();
+            assert!(n.x.abs().max(n.y.abs()) < 1e-12, "{what} {u}: {n:?}");
+            assert!(at(u, 0.75).is_none(), "{what} {u}");
+            assert!(at(u, 0.999).is_none(), "{what} {u}");
+        }
+        for side in Boundary::ALL {
+            let pole = s.is_smooth_pole(side).unwrap();
+            assert_eq!(pole, side == Boundary::VMax, "{what} {side:?}");
+        }
     }
 }
 
@@ -3374,6 +3413,54 @@ fn a_pole_row_placed_onto_the_origin_is_not_taken_for_a_line() {
                 assert!(!s.may_collapse(uv, 0.4 * across).unwrap(), "{case}");
                 assert!(s.may_collapse(uv, 2.0 * across).unwrap(), "{case}");
             }
+        }
+    }
+}
+
+/// PF9436: an enclosure from the base's breaks alone is the one from the fit's whole source, bit
+/// for bit, and [`Offset::jet_beside`] refuses a box of no width on an inner break only, on an
+/// offset read either way.
+#[test]
+fn an_enclosure_needs_the_breaks_and_no_joints() {
+    let base = bend_then_straight();
+    let d = base.domain();
+    let over = |p: ParamDomain| match p {
+        ParamDomain::Bounded(e) => (e.min(), e.max()),
+        _ => panic!("a bounded net"),
+    };
+    let ((u0, u1), (v0, v1)) = (over(d.u), over(d.v));
+    let whole = boxed(u0, v0, u1, v1);
+    let plain = try_offset(&base, 0.1, whole, 1e-3).unwrap();
+    for o in [plain.reversed(ParamAxis::U), plain] {
+        let own = o.over();
+        let source = Source::new(o.def(), own).unwrap();
+        let inner = source.breaks(ParamAxis::U).to_vec();
+        assert!(!inner.is_empty());
+        let (lo, hi) = (own.min(), own.max());
+        let v = 0.5 * (lo.y + hi.y);
+        let mut read = 0;
+        for i in 0..8_u8 {
+            let at = |k: f64| lo.x + (hi.x - lo.x) * k / 8.0;
+            let (a, b) = (at(f64::from(i)), at(f64::from(i) + 1.0));
+            for uv in [
+                boxed(a, v, b, v),
+                boxed(a, lo.y, b, hi.y),
+                boxed(a, lo.y, a, hi.y),
+            ] {
+                let full = crate::approximate::jet_of(&Source::new(o.def(), uv).unwrap(), uv);
+                let same = |x: Option<crate::patch::Jet>, y: Option<crate::patch::Jet>| {
+                    assert_eq!(format!("{x:?}"), format!("{y:?}"));
+                };
+                same(o.defining_jet(uv), full);
+                if !inner.contains(&uv.min().x) || uv.min().x < uv.max().x {
+                    same(o.jet_beside(uv), full);
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 0);
+        for &k in &inner {
+            assert!(o.jet_beside(boxed(k, lo.y, k, hi.y)).is_none(), "{k}");
         }
     }
 }

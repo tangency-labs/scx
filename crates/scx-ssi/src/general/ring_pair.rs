@@ -113,16 +113,16 @@ use crate::SsiError;
 use core::f64::consts::{PI, TAU};
 
 /// One torus's own axes, as its STEP angles read them.
-struct Axes<'s> {
-    torus: &'s Torus,
-    o: Point3,
+pub(super) struct Axes<'s> {
+    pub(super) torus: &'s Torus,
+    pub(super) o: Point3,
     x: Vec3,
     y: Vec3,
-    z: Vec3,
+    pub(super) z: Vec3,
 }
 
 impl<'s> Axes<'s> {
-    fn of(torus: &'s Torus) -> Self {
+    pub(super) fn of(torus: &'s Torus) -> Self {
         let f = torus.frame();
         Self {
             torus,
@@ -134,7 +134,7 @@ impl<'s> Axes<'s> {
     }
 
     /// `p`'s STEP angles on the torus.
-    fn steps(&self, p: &Point3) -> [f64; 2] {
+    pub(super) fn steps(&self, p: &Point3) -> [f64; 2] {
         let big = self.torus.major().mm();
         let l = *p - self.o;
         let (x, y, h) = (l.dot(self.x), l.dot(self.y), l.dot(self.z));
@@ -143,7 +143,7 @@ impl<'s> Axes<'s> {
     }
 
     /// The torus's normal at `p` (its length from the tube's centre circle, sign free).
-    fn normal(&self, p: &Point3) -> Vec3 {
+    pub(super) fn normal(&self, p: &Point3) -> Vec3 {
         let big = self.torus.major().mm();
         let l = *p - self.o;
         let (x, y, h) = (l.dot(self.x), l.dot(self.y), l.dot(self.z));
@@ -155,7 +155,7 @@ impl<'s> Axes<'s> {
     }
 
     /// `p`'s distance to the torus, as computed.
-    fn distance(&self, p: &Point3) -> f64 {
+    pub(super) fn distance(&self, p: &Point3) -> f64 {
         let (big, small) = (self.torus.major().mm(), self.torus.minor().mm());
         let l = *p - self.o;
         let (x, y, h) = (l.dot(self.x), l.dot(self.y), l.dot(self.z));

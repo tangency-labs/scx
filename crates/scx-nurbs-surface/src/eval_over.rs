@@ -90,6 +90,9 @@ impl<const D: usize> NurbsSurface<D> {
             let t = if h == lo { t } else { at_value(t, lo, h) };
             return pieces(kv, t, side);
         }
+        if self.read_in_place(axis, lo, hi) {
+            return pieces(kv, t, side);
+        }
         let domain = self.param_domain(axis);
         let Some(wrapped) = domain.wrapped(lo, hi) else {
             return pieces(kv, t, side);
@@ -101,10 +104,17 @@ impl<const D: usize> NurbsSurface<D> {
         let p = self.period(axis)?;
         let turns = domain.turns(lo)?;
         let moved = |k: f64| t + T::lift(-k) * T::lift(p);
-        if hi - lo >= p {
-            return pieces(kv, moved(turns).join(moved(turns + 1.0)).clip(a, b), side);
-        }
         let mut out = Vec::new();
+        // The part on the knots is read as it is (row PF9314): moved by a period that does not
+        // meet the last knot, it misses the last spans.
+        if !self.period_meets_knots(axis) && lo <= b && a <= hi {
+            out.extend(pieces(kv, t.clip(a, b), side)?);
+        }
+        if hi - lo >= p {
+            let whole = moved(turns).join(moved(turns + 1.0)).clip(a, b);
+            out.extend(pieces(kv, whole, side)?);
+            return Some(out);
+        }
         for (k, (a, b)) in [turns, turns + 1.0].into_iter().zip(wrapped) {
             let part = moved(k);
             let (lo, hi) = part.ends();

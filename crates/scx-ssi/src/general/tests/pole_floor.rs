@@ -236,27 +236,17 @@ fn dome() -> Surface {
     ))
 }
 
-/// `ns` ([`dome`]) cut at `u1`, its low part, with the pole's control points written as the one
-/// point they stand for: the cut rounds each apart.
+/// `ns` ([`dome`]) cut at `u1`, its low part, whose pole the cut keeps one point (row `PF7215`).
 fn cut_with_its_pole(ns: &Surface, u1: f64) -> Surface {
     let Surface::Nurbs(n) = ns else {
         panic!("a net")
     };
     let c = n.split(ParamAxis::U, u1).unwrap().0;
     let cols = c.points().ncols();
-    let mut pts = c.points().points().to_vec();
-    for p in pts.iter_mut().skip(cols - 1).step_by(cols) {
-        *p = [0.0, 9.0, 0.0];
+    for p in c.points().points().iter().skip(cols - 1).step_by(cols) {
+        assert_eq!(*p, [0.0, 9.0, 0.0]);
     }
-    Surface::Nurbs(Arc::new(
-        NurbsSurface::new(
-            c.knot_vector(ParamAxis::U).clone(),
-            c.knot_vector(ParamAxis::V).clone(),
-            Net::new(c.points().nrows(), cols, pts).unwrap(),
-            c.weights().cloned(),
-        )
-        .unwrap(),
-    ))
+    Surface::Nurbs(Arc::new(c))
 }
 
 /// A dome revolved a full turn about the y axis (the net the joined sweep past a bend's axis

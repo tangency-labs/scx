@@ -44,7 +44,7 @@ fn tube_with_a_bar_on_top() -> Brep {
 /// The pin asserts for d in 0.5 and 0.99: the body's top is still z = 14, the point
 /// (0, -1.6, 12) in the bar is inside, and the volume is below the body's and above it less the
 /// triangle d^2/2 round the rim (`0.5 d^2 2 pi 5`); for d in 1.0 and 1.2 an error saying "would
-/// take off part of the body beyond its sheet" (scx's: the roll is blocked, `RollWhy::Blocked`).
+/// take off part of the body beyond its sheet" (scx's: `RollWhy::Loose`, `RollWhy::Blocked`).
 #[test]
 fn probe3_chamfer_never_removes_a_joined_bar() {
     let body = tube_with_a_bar_on_top();
@@ -73,15 +73,29 @@ fn probe3_chamfer_never_removes_a_joined_bar() {
             "{d}: volume {v} against {want}"
         );
     }
-    for d in [1.0, 1.2] {
-        // cut under the bar's feet: refused for the bar, the roll's new boundary crossing them
-        // (review 1218zz35: the reason is checked, not any error)
-        match crate::sc::chamfer_cut_under(&body, &[rim], d) {
-            Err(InsertError::Unrolled {
-                why: RollWhy::Blocked { .. },
-                ..
-            }) => {}
-            other => panic!("{d}: {other:?}, the pin refuses it as blocked by the bar"),
+    // cut under the bar's feet: refused for the bar (review 1218zz35: the reason is checked, not
+    // any error). As wide as the wall the chamfer leaves the bar on a line of the tube alone, so it is
+    // loose; wider, its boundary crosses the bar's underside. Both named the bar's top until row PF9205,
+    // which the chamfer does not reach
+    match crate::sc::chamfer_cut_under(&body, &[rim], 1.0) {
+        Err(InsertError::Unrolled {
+            why: RollWhy::Loose { edge },
+            ..
+        }) if edge == rim => {}
+        other => panic!("1: {other:?}, the bar is left loose"),
+    }
+    match crate::sc::chamfer_cut_under(&body, &[rim], 1.2) {
+        Err(InsertError::Unrolled {
+            why: RollWhy::Blocked { face },
+            ..
+        }) => {
+            let below = body.face(face).unwrap().surface().clone();
+            assert!(
+                matches!(&below, scx_surface::Surface::Plane(p)
+                    if (p.frame().origin().z - 10.0).abs() < 1e-9),
+                "1.2: {below:?}"
+            );
         }
+        other => panic!("1.2: {other:?}, the pin refuses it as blocked by the bar"),
     }
 }

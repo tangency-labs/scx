@@ -43,8 +43,10 @@
 //!   flat on a triangle, dipping past its hypotenuse, refused a wall the face allows). Past
 //!   the face's box the net is the definition to its bound, folded or not, the definition
 //!   proved to exist there before the fit (its base's normal, row PF3139: a Ruled
-//!   continuation that turns back on itself is refused `Unbounded` up front); a meet that lands
-//!   there is not proved regular, as the pin's is not. Within the box the fold is proved over
+//!   continuation that turns back on itself is refused `Unbounded` up front). What the built
+//!   face takes of it is asked again once the join is made ([`folds_past`], row PF9117; the pin
+//!   does not ask), and a crease that could not be made there is named for the fold
+//!   ([`fold_behind`]). Within the box the fold is proved over
 //!   the face's own part of it only (#20961, the pin's `TrimmedFace`, [`OnFace`]): a fill's
 //!   patch runs past its trimmed loop, where nothing holds its curvature.
 //! - **A whole turn.** The fit opens a periodic base, so its net has no period; where the box
@@ -84,13 +86,15 @@ use scx_local::Fit;
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    ApproximateError, ContinueAs, Definition, FaceRegion, OffsetError as SurfaceOffsetError, Place,
-    Procedural, ProceduralError, SideMargins, Surface, SurfaceError,
+    ApproximateError, ContinueAs, Definition, FaceRegion, FoldProof, Offset,
+    OffsetError as SurfaceOffsetError, Place, Procedural, ProceduralError, SideMargins, Surface,
+    SurfaceError,
 };
 
 use crate::error::{NetWhy, OffsetFacesError, OffsetSurfaceError};
@@ -428,6 +432,117 @@ pub(crate) fn folds_first(
         fold_on(face.surface(), along, over, &OnFace(face), budget, stop)
     })
     .map(|_| ())
+}
+
+/// The first face of `made`, a join's result (`changes` its faces'), on a net run on past its
+/// source face to a place where the offset has turned back on itself, as the refusal that names
+/// the source face (row PF9117). [`folds_first`] and the fit read the fold over the source face
+/// alone; the net past it need not be regular ("Folds on the face", module docs), but the part of
+/// it the result's face takes has to be, or that face lies over itself there. So the fold is asked
+/// again over the whole of each such face's own part ([`used`]), of the definition its net was
+/// fitted to (`exacts`, by source face, on the net's own `uv`).
+///
+/// A wall whose base bends tighter past the face than anywhere on it (a parabola cut short of
+/// its apex) folds there under a distance the face itself allows, and may still reach its
+/// neighbour beyond the fold, so nothing else in the join refuses it. The pin asks no such
+/// question (its `refuse_singular_or_folding_offset` reads the face's own domain).
+///
+/// Only a fold proved inside the face refuses ([`Offset::fold_proof`]). With the faces not proved
+/// clear: a search that ended undecided, a part that has no box or runs out of the definition's
+/// domain, a point with no normal.
+///
+/// # Errors
+///
+/// [`OffsetError::ContinuationUndefined`] with the source face and the box of the result's face;
+/// the budget and the stop.
+// perf: PF9117: one more fold check per face on a fitted net on every offset that builds, over
+// the result's face where `folds_first` read the source's. Instructions added to a whole shell:
+// 0.02% and 0.08% on two necks under a plate, 1.2% on one 1e-4 mm short of its fold,
+// 0.14% on two swept walls, 3.7% on a form's box of six bicubic faces.
+pub(crate) fn folds_past(
+    (made, changes): (&Brep, &scx_brep::EntityChanges<FaceId>),
+    nets: &[(FaceId, Surface)],
+    exacts: &BTreeMap<FaceId, Surface>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<FaceId>, crate::OffsetError> {
+    let mut open = Vec::new();
+    for (source, net) in nets {
+        // A closed form is met as it is, a revolution's or a moved round's net has no such
+        // definition: each is made by its own proof.
+        let Some(Surface::Procedural(p)) = exacts.get(source) else {
+            continue;
+        };
+        let Definition::Offset(o) = p.definition() else {
+            continue;
+        };
+        for id in changes.kept(*source) {
+            // A face the replacement put on another surface is not on this net's `uv`.
+            let Some(face) = made.face(id).filter(|f| f.surface() == net) else {
+                continue;
+            };
+            let Some((over, whole)) = used(face, &o.base().domain()) else {
+                open.push(id);
+                continue;
+            };
+            stop.check().map_err(|_| crate::OffsetError::Stopped)?;
+            let within = Within(OnFace(face));
+            match Offset::fold_proof(o.base(), o.distance(), (over, &within), budget, stop) {
+                Ok(FoldProof::Clear) if whole => {}
+                Ok(FoldProof::Folds { .. }) => {
+                    return Err(crate::OffsetError::ContinuationUndefined {
+                        face: *source,
+                        wall: Length::from_mm(o.distance().mm().abs()),
+                        cell: over,
+                    });
+                }
+                Err(ProceduralError::Fit(ApproximateError::Stopped(_))) => {
+                    return Err(crate::OffsetError::Stopped);
+                }
+                Err(ProceduralError::Fit(ApproximateError::Exhausted(_))) => {
+                    return Err(crate::OffsetError::Exhausted);
+                }
+                // clear, but not all of the face asked; or neither proved; or no normal at a point
+                Ok(FoldProof::Clear | FoldProof::Undecided { .. }) | Err(_) => open.push(id),
+            }
+        }
+    }
+    Ok(open)
+}
+
+/// The box holding all of `face` ([`Face::uv_cover`]: what runs past a closed net's cut too,
+/// however far its knots are from zero) within a base's `domain`, and whether nothing had to be
+/// taken off for that. A closed direction takes nothing off. `None` with no box, or none left.
+fn used(face: Face<'_>, domain: &UvDomain) -> Option<(Extent2d, bool)> {
+    let cover = face.uv_cover()?;
+    let (lo, hi) = (cover.min(), cover.max());
+    let end = |d: &ParamDomain, at: f64| match *d {
+        ParamDomain::Periodic { .. } | ParamDomain::Unbounded => at,
+        ParamDomain::Bounded(k) => at.clamp(k.min(), k.max()),
+        ParamDomain::AtLeast { from, .. } => at.max(from),
+        ParamDomain::AtMost { to, .. } => at.min(to),
+    };
+    let over = Extent2d::from_bounds(
+        end(&domain.u, lo.x),
+        end(&domain.v, lo.y),
+        end(&domain.u, hi.x),
+        end(&domain.v, hi.y),
+    )?;
+    Some((over, over == cover))
+}
+
+/// [`OnFace`] for a fold that is to be proved on the face: a point near its boundary is not told
+/// to be on it.
+struct Within<'a>(OnFace<'a>);
+
+impl FaceRegion for Within<'_> {
+    fn place(&self, piece: Extent2d) -> Place {
+        self.0.place(piece)
+    }
+
+    fn contains(&self, at: Point2) -> bool {
+        self.0.0.contains_uv(at) == Some(UvSide::Inside)
+    }
 }
 
 /// A surface query's refusal as the offset's: the stop, the budget, else no box to read.
@@ -2110,5 +2225,187 @@ mod tests {
         let (made, fits) = form_box_shelled(0.125);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(fits, 6);
+    }
+
+    /// The part `part` of `net` as a sheet of one face.
+    fn part_of(net: NurbsSurface<3>, part: Extent2d) -> Brep {
+        let doc = Document::default();
+        let bound = scx_make::Bound::Box(part);
+        scx_make::nurbs_sheet(net, Some(&bound), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// What [`folds_past`] says of the one face of `sheet`, its net moved by `d` as the definition
+    /// over `asked`: whether it is refused, else whether it is left open. No join is known to
+    /// build a face the refusal reaches, so the result is made by hand: the sheet stands for the
+    /// face the join wrote.
+    fn past(sheet: &Brep, asked: Extent2d, d: f64) -> Result<bool, ()> {
+        let face = sheet.faces().next().unwrap();
+        let (id, net) = (face.id(), face.surface().clone());
+        let exact = crate::surface::implicit(&net, Length::from_mm(d), asked).unwrap();
+        let said = folds_past(
+            (sheet, &scx_brep::Changes::default().faces),
+            &[(id, net)],
+            &BTreeMap::from([(id, exact)]),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        match said {
+            Ok(open) => {
+                assert!(open.iter().all(|f| *f == id), "{open:?}");
+                Ok(!open.is_empty())
+            }
+            Err(crate::OffsetError::ContinuationUndefined { face, .. }) if face == id => Err(()),
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    /// The sheet `y = -x^2 / 2` over `x` in `[-2, 2]`, 3 high, `u` its `x`: its least radius, 1,
+    /// is at `x = 0`.
+    fn parabola() -> NurbsSurface<3> {
+        let rows = [(-2.0, -2.0), (0.0, 2.0), (2.0, -2.0)];
+        let points = rows
+            .into_iter()
+            .flat_map(|(x, y)| [0.0, 3.0].map(|z| [x, y, z]))
+            .collect();
+        NurbsSurface::new(
+            KnotVector::new(2, vec![-2.0, -2.0, -2.0, 2.0, 2.0, 2.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 3.0, 3.0]).unwrap(),
+            Net::new(3, 2, points).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// Row PF9117: a face on a net is asked for a fold over the part of the net it takes. Moved
+    /// 1.2 toward its centres the parabola folds for `|x| < 0.36`.
+    #[test]
+    fn a_face_run_on_over_a_fold_is_refused_and_one_short_of_it_is_not() {
+        let whole = Extent2d::from_bounds(-2.0, 0.0, 2.0, 3.0).unwrap();
+        let asked = |to: f64, d: f64| {
+            let part = Extent2d::from_bounds(-2.0, 0.0, to, 3.0).unwrap();
+            past(&part_of(parabola(), part), whole, d)
+        };
+        let refused = [1.2, -1.2].map(|d| asked(2.0, d));
+        assert!(
+            refused.contains(&Err(())) && refused.contains(&Ok(false)),
+            "{refused:?}"
+        );
+        for d in [-1.2, -0.9, 0.9, 1.2] {
+            assert_eq!(asked(-0.5, d), Ok(false), "short of the fold, {d}");
+        }
+        for d in [-0.9, 0.9] {
+            assert_eq!(asked(2.0, d), Ok(false), "under the least radius, {d}");
+        }
+    }
+
+    /// Row PF9117: a move a rounding short of the least radius is regular all over, and the middle
+    /// on `x = 0` cannot be told from a fold. The face is not refused for it, it owes the proof
+    /// (`Owed::FoldPast`); a source face asked the same is refused as before.
+    #[test]
+    fn a_face_a_rounding_short_of_folding_owes_the_proof_and_is_not_refused() {
+        let whole = Extent2d::from_bounds(-2.0, 0.0, 2.0, 3.0).unwrap();
+        let d = 0.999_999_999_999_99;
+        let said = [d, -d].map(|d| past(&part_of(parabola(), whole), whole, d));
+        assert!(
+            said.contains(&Ok(true)) && said.contains(&Ok(false)),
+            "{said:?}"
+        );
+        let base = Surface::Nurbs(Arc::new(parabola()));
+        let refused = [d, -d].map(|d| {
+            Offset::fold_on(
+                &base,
+                Length::from_mm(d),
+                (whole, &scx_surface::WholeBox),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .is_err()
+        });
+        assert_eq!(refused.iter().filter(|r| **r).count(), 1, "{refused:?}");
+    }
+
+    /// Row PF9117: a face that runs a little past the cut of a closed net is asked there too,
+    /// however far the net's knots are from zero. On a net of period 1 with its knots about `2^45`
+    /// the uv box takes 1/32 past the cut for a rounding ([`Face::uv_cover`]). The net is a
+    /// rounded square, one corner tight (least radius 0.71, in the first 64th of the period), the
+    /// others wider than 7; the face runs from a third of the way to 3/256 past the cut, over the tight
+    /// corner's middle, so moved 1.2 inward it folds there and nowhere else.
+    #[test]
+    fn a_fold_just_past_the_cut_is_seen_however_far_the_knots_are() {
+        // Four corners, each a parabola from side to side of the square: where the corner's piece
+        // starts, in 64ths of the period, where on the side, and the corner.
+        let ring = [
+            (0.0, (0.0, 1.0), (0.0, 0.0)),
+            (1.0, (1.0, 0.0), (22.0, 0.0)),
+            (22.0, (22.0, 11.0), (22.0, 22.0)),
+            (43.0, (11.0, 22.0), (0.0, 22.0)),
+        ];
+        // The ring's net from its `first` corner round, on the same numbers.
+        let net = |from: f64, first: usize| {
+            let round: Vec<_> = ring
+                .iter()
+                .copied()
+                .chain(ring.iter().map(|&(k, a, b)| (k + 64.0, a, b)))
+                .skip(first)
+                .take(5)
+                .collect();
+            let mut knots = Vec::new();
+            let mut points = Vec::new();
+            for (i, &(k, on, corner)) in round.iter().enumerate() {
+                let end = i == 0 || i == 4;
+                knots.extend(vec![from + k / 64.0; if end { 3 } else { 2 }]);
+                points.push(on);
+                if i < 4 {
+                    points.push(corner);
+                }
+            }
+            let points = points
+                .into_iter()
+                .flat_map(|(x, y)| [0.0, 3.0].map(|z| [x, y, z]))
+                .collect();
+            NurbsSurface::new(
+                KnotVector::new(2, knots).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 3.0, 3.0]).unwrap(),
+                Net::new(9, 2, points).unwrap(),
+                None,
+            )
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap()
+        };
+        let (out, far) = [34, 45].map(|n| scx_num::fmath::powi(2.0, n)).into();
+        for from in [0.0, out, -out, far - 2.0, 2.0 - far] {
+            // whether the uv box loses what runs past the cut
+            let lost = from.abs() > out;
+            let said = |past_cut: f64| {
+                let part =
+                    Extent2d::from_bounds(from + 22.0 / 64.0, 0.0, from + 1.0 + past_cut, 3.0)
+                        .unwrap();
+                // a trim across the cut is not made, so it is cut from the net opened at its start
+                let sheet = part_of(net(from, 2), part);
+                let id = sheet.faces().next().unwrap().id();
+                let mut d = sheet.into_draft();
+                d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net(from, 0)));
+                let sheet = d.finish(&Document::default()).unwrap().0;
+                let ends = sheet.faces().next().unwrap().uv_box().unwrap().x_max();
+                (ends, [1.2, -1.2].map(|d| past(&sheet, part, d)))
+            };
+            assert_eq!(
+                said(0.0),
+                (from + 1.0, [Ok(false); 2]),
+                "to the cut, from {from}"
+            );
+            let (ends, over) = said(3.0 / 256.0);
+            assert_eq!(ends == from + 1.0, lost, "the uv box's end, from {from}");
+            // the way that folds is refused, or, where the parameters' own rounding leaves no proof
+            // of it, owed: never clear, as it is to the cut and as the other way is
+            let folds = if lost { Ok(true) } else { Err(()) };
+            assert!(
+                over.contains(&folds) && over.contains(&Ok(false)),
+                "past the cut, from {from}: {over:?}"
+            );
+        }
     }
 }

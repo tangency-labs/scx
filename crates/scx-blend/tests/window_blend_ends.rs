@@ -391,6 +391,34 @@ fn a_narrowing_window_s_blend_ends_alike_at_both_ends() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Rows `PF9250` and `PF9251`: a round higher than the wall over a window narrowing inwards, asked to stay on
+/// the wall, stays there or is refused, on planes and on nets. It took 831.34 on either
+/// for 263.34.
+#[test]
+fn a_round_past_the_wall_s_top_never_rolls_over_a_narrowing_window() {
+    let mut wrong = Vec::new();
+    for m in [[-0.2, 0.2], [-0.2, -0.2], [-1.5, -1.5]] {
+        let w = Window {
+            m,
+            at: WALL,
+            k: 0.0,
+        };
+        let planes = w.body();
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for (on, body) in [("planes", &planes), ("nets", &nets)] {
+            for d in [15.1, 15.5, 16.0, 17.0] {
+                if let Ok(done) = blended(body, d, true, WallFoot::Stop, Proofs::Sample) {
+                    let (took, want) = (vol(body) - vol(&done), w.taken(d, Across::Round, true));
+                    if (took - want).abs() > 1e-3 {
+                        wrong.push(format!("{m:?}, {on}, {d}: {took} for {want}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Row `PF6617`: square and widening sides, the chamfer deeper than the wall stopped on the
 /// filled corners, at 16 past the wall's top too (cut under them before: 1290 at slope 0 for
 /// 1287.7936).

@@ -483,10 +483,10 @@ fn the_two_rounds_just_past_meeting() {
 }
 
 /// Sizes a hair off the contact, the wall between the two contacts under 2e-5 wide (four times
-/// the plan's tolerance and the trace's own bound, within which a round's rail ends are one
-/// point) or as much gone: the
+/// the plan's tolerance, within which a round's rail ends are one point) or as much gone: the
 /// same faces as at it, in one operation and in two. Farther off, one face short of it, and
-/// strips rolled past it.
+/// strips rolled past it. The trace's own bound, under one tolerance here, does not widen that
+/// (row PF9100): a wall 2.3e-5 wide stays, and at 0.500022 one operation gives what two do.
 #[test]
 fn a_hair_off_the_contact_is_the_contact() {
     let b = body();
@@ -496,10 +496,11 @@ fn a_hair_off_the_contact_is_the_contact() {
     let whole = count(&together(&b, 1.0, 0.5, keep, Proofs::Sample).unwrap());
     for (r, met) in [
         (0.499_96, false),
-        (0.499_977, true),
+        (0.499_977, false),
         (0.499_98, true),
         (0.500_001, true),
         (0.500_02, true),
+        (0.500_022, false),
         (0.500_04, false),
     ] {
         for (what, got) in [
@@ -1044,8 +1045,8 @@ fn a_chamfer_either_side_of_the_rim_is_one_law() {
 
 /// The foot on the ball reaches the planes of the cube's sides, `x = 10`, level with its centre,
 /// `10 acos(0.9125) = 4.2144` round from the edge: refused a point's width short of it, naming a
-/// size that builds. Past it the ball on the feet's normals is wider than the tube, and the
-/// trace refuses it.
+/// size that builds. Past it the ball on the feet's normals is wider than the tube: refused the
+/// same way (row PF9405).
 #[test]
 fn a_chamfer_to_the_balls_middle_names_its_size() {
     let b = body();
@@ -1058,23 +1059,16 @@ fn a_chamfer_to_the_balls_middle_names_its_size() {
             Proofs::Sample,
         )
     };
-    let e = ask(4.205).unwrap_err();
-    let InsertError::TooLarge { fits, .. } = e else {
-        panic!("{e:?}");
-    };
     let most = 10.0 * scx_num::fmath::acos(0.9125);
-    // the foot is `10 (1 - cos t)` short of the plane at `t` from the middle: a point's width
-    assert!(fits < most && most - fits < 0.05, "{fits}, not {most}");
-    full_clean(&ask(fits).unwrap());
-    let e = ask(4.3).unwrap_err();
-    let tight = matches!(
-        &e,
-        InsertError::Plan(scx_blend::PlanError::Trace {
-            cause: scx_blend::TraceError::TooTight { .. },
-            ..
-        })
-    );
-    assert!(tight, "{e:?}");
+    for d in [4.205, 4.3] {
+        let e = ask(d).unwrap_err();
+        let InsertError::TooLarge { fits, .. } = e else {
+            panic!("{d}: {e:?}");
+        };
+        // the foot is `10 (1 - cos t)` short of the plane at `t` from the middle: a point's width
+        assert!(fits < most && most - fits < 0.05, "{d}: {fits}, not {most}");
+        full_clean(&ask(fits).unwrap());
+    }
 }
 
 /// The lower junction and both in one blend; the ball's seam turned; the part 2 m off.

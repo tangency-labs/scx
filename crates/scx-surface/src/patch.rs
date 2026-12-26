@@ -1036,7 +1036,14 @@ fn placed_jet<T>(
     }
     let (g, [g1, g2, g3]) = n.jet_over::<Ivl, 3>(t, Approach::Above);
     let m = 0.5 * (lo + hi);
-    let (_, [m1, m2, _]) = n.jet_over::<Ivl, 3>(Ivl::from(m), Approach::Above);
+    // The middle of two neighbouring `f64` rounds onto one of them. Where that is the upper end, and a
+    // knot, the derivatives above it are the next span's, and would cut this one's off (t2 1304W).
+    let side = if lo < m && m == hi {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let (_, [m1, m2, _]) = n.jet_over::<Ivl, 3>(Ivl::from(m), side);
     let dt = t - Ivl::from(m);
     let meet = |wide: [Ivl; 3], mid: [Ivl; 3], next: [Ivl; 3]| {
         Vec3::from_array(core::array::from_fn(|i| {

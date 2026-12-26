@@ -76,8 +76,10 @@ fn parts(kv: &KnotVector, t: Ivl, o: Ivl) -> Option<(Vec<Part>, bool)> {
     let p = kv.degree();
     let mut ends = vec![t.lo];
     let mut c1 = true;
-    for &k in kv.knots() {
-        if k > t.lo && k < t.hi && k > dlo && k < dhi && ends.last() != Some(&k) {
+    // perf: the knots past the box's low end, not all of them: a long net's are thousands
+    let first = kv.knots().partition_point(|&k| k <= t.lo);
+    for &k in kv.knots().iter().skip(first).take_while(|&&k| k < t.hi) {
+        if k > dlo && k < dhi && ends.last() != Some(&k) {
             ends.push(k);
             c1 &= p > kv.multiplicity(k);
         }

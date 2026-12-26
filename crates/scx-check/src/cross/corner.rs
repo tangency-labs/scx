@@ -2318,14 +2318,83 @@ fn far_end(faces: [Face<'_>; 2], vertex: VertexId, v: Point3) -> Option<f64> {
 /// A choice of method: the ball is any radius that leaves each edge before it ends.
 const FAR_SHARE: f64 = 0.9;
 
+/// A crossing pair's bands, corner balls and holes can all ask how the same
+/// NURBS edge leaves the same ball. Keep the last answer per oriented end.
+/// The pair belongs to one immutable body. The edge, vertex, end, centre and
+/// radius therefore fix both the run (even through a pass-through vertex)
+/// and every input of `leaving`. Neither calculation uses the proof budget.
+#[derive(Default)]
+pub(super) struct KeptCorners {
+    ends: std::collections::BTreeMap<(EdgeId, VertexId, bool), Departure>,
+    graphs: std::collections::BTreeMap<(scx_brep::FaceId, VertexId), KeptGraph>,
+}
+
+struct Departure {
+    ball: [u64; 4],
+    directions: Vec<Vec3<Ivl>>,
+}
+
+/// A band can ask for the same chart as the corner it leads to.
+/// Keep only a successful graph, for the same net, trim and exact box,
+/// foot, reach, centre, allowance and projection frame. No decision
+/// about a pair, the gap or a ball is reused.
+struct KeptGraph {
+    net: std::sync::Arc<scx_nurbs_surface::NurbsSurface<3>>,
+    inputs: [u64; 20],
+    graph: Graph,
+}
+
+impl KeptCorners {
+    fn directions(
+        &mut self,
+        edge: Edge<'_>,
+        vertex: VertexId,
+        start: bool,
+        v: Point3,
+        r: f64,
+    ) -> Option<Vec<Vec3<Ivl>>> {
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+            return None;
+        };
+        let read = || leaving(curve, run(edge, vertex, start, v, r)?, start, v, r);
+        if !matches!(curve, Curve::Nurbs(_)) {
+            return read();
+        }
+        let key = (edge.id(), vertex, start);
+        let ball = [v.x, v.y, v.z, r].map(f64::to_bits);
+        let ends = &mut self.ends;
+        if let Some(d) = ends.get(&key)
+            && d.ball == ball
+        {
+            return Some(d.directions.clone());
+        }
+        let directions = read()?;
+        ends.insert(
+            key,
+            Departure {
+                ball,
+                directions: directions.clone(),
+            },
+        );
+        Some(directions)
+    }
+}
+
 /// Face `f`'s passage through `vertex` (at `v`), or `None` where it is not one plain pass
 /// (module doc).
-fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> {
-    passage_of(pass_uses(f, vertex)?, vertex, v, r)
+fn passage(
+    corner_reads: &mut KeptCorners,
+    f: Face<'_>,
+    vertex: VertexId,
+    v: Point3,
+    r: f64,
+) -> Option<Passage> {
+    passage_of(corner_reads, pass_uses(f, vertex)?, vertex, v, r)
 }
 
 /// The passage of one pass `(w, u)` (its out use and in use, [`passes`]) through `vertex`.
 fn passage_of(
+    corner_reads: &mut KeptCorners,
     (w, u): (scx_brep::Use<'_>, scx_brep::Use<'_>),
     vertex: VertexId,
     v: Point3,
@@ -2350,7 +2419,7 @@ fn passage_of(
         } else {
             interval.max()
         };
-        let d = leaving(curve, run(e, vertex, at_start, v, r)?, at_start, v, r)?;
+        let d = corner_reads.directions(e, vertex, at_start, v, r)?;
         let at = curve.point(tv);
         if let (Some(slot), Some(x)) = (edges.get_mut(k), ends.get_mut(k)) {
             *slot = (d, (at - v).length());
@@ -3578,6 +3647,7 @@ pub(super) fn runs_on(
 /// parameters (a blend's placed net, row `PF1653`).
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(super) fn local(
+    corner_reads: &mut KeptCorners,
     body: &Brep,
     [a, b]: [Face<'_>; 2],
     [sa, sb]: [&Surface; 2],
@@ -3764,22 +3834,23 @@ pub(super) fn local(
     if r.is_nan() || r <= room {
         return Local::Open;
     }
-    let main = |ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)], i: usize| {
-        ways.get(i).and_then(|&p| passage_of(p, vertex, v, r))
+    let mut main = |ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)], i: usize| {
+        ways.get(i)
+            .and_then(|&p| passage_of(corner_reads, p, vertex, v, r))
     };
     let (Some(pa), Some(pb)) = (main(&ways_a, ia), main(&ways_b, ib)) else {
         return Local::Open;
     };
     // Each face's other passes, each with its gap piece (module doc, "A face passing twice").
-    let others = |ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)],
-                  js: &[Option<Jump>],
-                  i: usize|
+    let mut others = |ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)],
+                      js: &[Option<Jump>],
+                      i: usize|
      -> Option<Vec<(Passage, Option<Jump>)>> {
         ways.iter()
             .zip(js)
             .enumerate()
             .filter(|&(k, _)| k != i)
-            .map(|(_, (&p, &j))| Some((passage_of(p, vertex, v, r)?, j)))
+            .map(|(_, (&p, &j))| Some((passage_of(corner_reads, p, vertex, v, r)?, j)))
             .collect()
     };
     let (Some(xa), Some(xb)) = (others(&ways_a, &jas, ia), others(&ways_b, &jbs, ib)) else {
@@ -3936,14 +4007,63 @@ pub(super) fn local(
             };
             graph_over(s, wide, foot, [e1, e2, n], &boxed, covers_k, near)
         };
+        let read = || {
+            graph(0, Stretch::Least)
+                .or_else(|| graph(1, Stretch::Least))
+                .or_else(|| graph(0, Stretch::Each))
+                .or_else(|| graph(1, Stretch::Each))
+        };
+        let found = match (s, [a, b].get(k), charts.get(k)) {
+            (Surface::Nurbs(net), Some(face), Some(None)) => {
+                let key = (face.id(), vertex);
+                let inputs = [
+                    wide.x_min(),
+                    wide.y_min(),
+                    wide.x_max(),
+                    wide.y_max(),
+                    foot.x,
+                    foot.y,
+                    past,
+                    allowed,
+                    v.x,
+                    v.y,
+                    v.z,
+                    e1.x,
+                    e1.y,
+                    e1.z,
+                    e2.x,
+                    e2.y,
+                    e2.z,
+                    n.x,
+                    n.y,
+                    n.z,
+                ]
+                .map(f64::to_bits);
+                if let Some(g) = corner_reads.graphs.get(&key)
+                    && std::sync::Arc::ptr_eq(&g.net, net)
+                    && g.inputs == inputs
+                {
+                    Some(g.graph)
+                } else {
+                    read().inspect(|&graph| {
+                        corner_reads.graphs.insert(
+                            key,
+                            KeptGraph {
+                                net: net.clone(),
+                                inputs,
+                                graph,
+                            },
+                        );
+                    })
+                }
+            }
+            _ => read(),
+        };
         let Some(Graph {
             h,
             up,
             grad: (gx, gy),
-        }) = graph(0, Stretch::Least)
-            .or_else(|| graph(1, Stretch::Least))
-            .or_else(|| graph(0, Stretch::Each))
-            .or_else(|| graph(1, Stretch::Each))
+        }) = found
         else {
             return Local::Open;
         };
@@ -6775,6 +6895,7 @@ fn edge_lower(v: Point3, curve: &Curve, bx: &[Ivl; 3]) -> f64 {
 /// `None` where the face does not pass the vertex plainly, a speed is not finite or the
 /// foot lies too far.
 pub(super) fn hole(
+    corner_reads: &mut KeptCorners,
     f: Face<'_>,
     s: &Surface,
     uv: Extent2d,
@@ -6784,7 +6905,7 @@ pub(super) fn hole(
     toward: &[Extent2d],
     kept: &mut KeptSpeeds,
 ) -> Option<Extent2d> {
-    let p = passage(f, vertex, at, r)?;
+    let p = passage(corner_reads, f, vertex, at, r)?;
     // Where the face's seam runs into the vertex, the hole runs on past the box's end across
     // it ([`across_seam`]); [`seam_copies`] carries it to the other end.
     // The runs are read beside the foot ([`runs_about`], row `PF2838`).
@@ -7732,6 +7853,43 @@ mod tests {
     }
     use super::*;
 
+    #[test]
+    fn a_kept_departure_is_for_one_edge_end_and_one_ball() {
+        let doc = scx_brep::Document::default();
+        let Ok(body) = scx_record::read_text(
+            include_str!("../../tests/data/loft_tangent_tip.scx.txt"),
+            &doc,
+            scx_record::Limits::default(),
+        ) else {
+            panic!("the loft is read")
+        };
+        let mut kept = KeptCorners::default();
+        let mut checked = 0;
+        for e in body.edges() {
+            let EdgeShape::Curve {
+                curve: curve @ Curve::Nurbs(_),
+                ..
+            } = e.shape()
+            else {
+                continue;
+            };
+            for (start, end) in [(true, e.start()), (false, e.end())] {
+                let id = end.id();
+                let at = end.point();
+                for r in [0.1, 0.1, 0.5, 0.5, 0.1, 100.0] {
+                    let fresh = run(e, id, start, at, r)
+                        .and_then(|over| leaving(curve, over, start, at, r));
+                    assert_eq!(kept.directions(e, id, start, at, r), fresh);
+                    if fresh.is_some() {
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 0);
+        assert!(kept.ends.len() > 1);
+    }
+
     /// Row PF2913: a hole's copy a period across a seam holds the hole's points moved
     /// exactly. The hole's low side plus the period rounds up by an ulp (checked by the exact
     /// sum's error term), so a copy moved without rounding outward would lose the moved side.
@@ -8664,6 +8822,7 @@ mod tests {
                 panic!("both quads have edges")
             };
             local(
+                &mut KeptCorners::default(),
                 &body,
                 [a, b],
                 [a.surface(), b.surface()],
@@ -8728,6 +8887,7 @@ mod tests {
         };
         let ask = |least: f64| {
             let l = local(
+                &mut KeptCorners::default(),
                 &body,
                 [q0, q],
                 [q0.surface(), q.surface()],
@@ -8779,6 +8939,7 @@ mod tests {
             panic!("both quads have edges")
         };
         let Local::Ball { at, r, .. } = local(
+            &mut KeptCorners::default(),
             &body,
             [q0, q],
             [q0.surface(), q.surface()],
@@ -8798,6 +8959,7 @@ mod tests {
             panic!("a quad has a box")
         };
         let Some(h) = hole(
+            &mut KeptCorners::default(),
             q0,
             q0.surface(),
             uv,
@@ -8854,6 +9016,7 @@ mod tests {
             panic!("both quads have edges")
         };
         let Local::Ball { at, r, .. } = local(
+            &mut KeptCorners::default(),
             &body,
             [q0, q],
             [q0.surface(), q.surface()],
@@ -8884,7 +9047,17 @@ mod tests {
             into(f.y, uv.y_min(), uv.y_max()),
         );
         let s = q0.surface();
-        let Some(h) = hole(q0, s, uv, middle, at, r, &[], &mut KeptSpeeds::default()) else {
+        let Some(h) = hole(
+            &mut KeptCorners::default(),
+            q0,
+            s,
+            uv,
+            middle,
+            at,
+            r,
+            &[],
+            &mut KeptSpeeds::default(),
+        ) else {
             panic!("the quad has a hole")
         };
         let cells = spent(q0, s, uv, middle, at, r, h);
@@ -8983,6 +9156,7 @@ mod tests {
             panic!("both quads have edges")
         };
         let Local::Ball { at, r, .. } = local(
+            &mut KeptCorners::default(),
             &body,
             [q0, q],
             [q0.surface(), q.surface()],
@@ -9023,6 +9197,7 @@ mod tests {
         };
         let (Some(plain), Some(grown)) = (
             hole(
+                &mut KeptCorners::default(),
                 q0,
                 q0.surface(),
                 uv,
@@ -9033,6 +9208,7 @@ mod tests {
                 &mut KeptSpeeds::default(),
             ),
             hole(
+                &mut KeptCorners::default(),
                 q0,
                 q0.surface(),
                 uv,
@@ -9178,6 +9354,7 @@ mod tests {
                 };
                 for v in e.ends() {
                     let l = local(
+                        &mut KeptCorners::default(),
                         &body,
                         [a, b],
                         [a.surface(), b.surface()],
@@ -9285,6 +9462,7 @@ mod tests {
             panic!("both quads have edges")
         };
         let Local::Ball { at, r, .. } = local(
+            &mut KeptCorners::default(),
             &body,
             [q0, q],
             [q0.surface(), q.surface()],
@@ -9326,6 +9504,7 @@ mod tests {
         // The run's far corner at 0.999 r from the vertex.
         let run = run_to((0.999 * 0.999 - 1e-6_f64).sqrt() * r);
         let Some(square) = hole(
+            &mut KeptCorners::default(),
             q0,
             q0.surface(),
             uv,
@@ -9659,6 +9838,7 @@ mod tests {
                 panic!("walls have edges")
             };
             match local(
+                &mut KeptCorners::default(),
                 &body,
                 [*a, *b],
                 [a.surface(), b.surface()],
@@ -9712,7 +9892,7 @@ mod tests {
             let far = far_end([*a, *b], v.id(), at).unwrap_or(0.0);
             assert!((far - 2.0).abs() < 1e-9, "{far}");
             for f in [*a, *b] {
-                let Some(p) = passage(f, v.id(), at, 0.5) else {
+                let Some(p) = passage(&mut KeptCorners::default(), f, v.id(), at, 0.5) else {
                     panic!("no passage of {:?} at {:?}", f.id(), v.id())
                 };
                 // the seam is no boundary of the wall's points: both slots are the ring
@@ -9732,6 +9912,7 @@ mod tests {
                 panic!("faces have edges")
             };
             match local(
+                &mut KeptCorners::default(),
                 &body,
                 [*a, *b],
                 [a.surface(), b.surface()],
@@ -11244,6 +11425,7 @@ mod tests {
         };
         let ask = |allowed: f64| {
             local(
+                &mut KeptCorners::default(),
                 &body,
                 [a, b],
                 [a.surface(), b.surface()],

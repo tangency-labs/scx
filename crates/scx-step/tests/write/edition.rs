@@ -3,6 +3,7 @@
 //! `FILE_SCHEMA` and the year of the `APPLICATION_PROTOCOL_DEFINITION`, and in edition 1 no
 //! validation properties on a tolerance or an ordinary size, whose schema takes none there.
 
+use super::pmi::export_by;
 use super::*;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 use scx_step::write::{EditionChoice, Element, Material as Substance, Omitted, plan};
@@ -18,7 +19,7 @@ const EDITIONS: [Ap242Edition; 4] = [
 /// (40, 15), and PMI on it of every kind a designer gives such a part: datums on a face and on
 /// the hole's size, datum targets, a fit, deviations, a basic distance to the hole's centre, a
 /// composite position, a common datum and a form tolerance.
-pub(super) fn plate() -> (Brep, Pmi<On>) {
+pub(crate) fn plate() -> (Brep, Pmi<On>) {
     let b = block_less_cylinder([80.0, 40.0, 10.0], [40.0, 15.0, -1.0], 6.0, 12.0);
     let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
     let hole = cylinders(&b)[0].1;
@@ -39,7 +40,7 @@ pub(super) fn plate() -> (Brep, Pmi<On>) {
         Zone::Diameter,
         Some(Material::Maximum),
         vec![to("A", None), to("B", None)],
-        vec![wall],
+        vec![wall.clone()],
     );
     position.lower = vec![tol(
         ToleranceKind::Position,
@@ -48,7 +49,7 @@ pub(super) fn plate() -> (Brep, Pmi<On>) {
         Zone::Diameter,
         None,
         vec![to("A", None)],
-        vec![wall],
+        vec![wall.clone()],
     )];
     let mut pmi = Pmi {
         standard: Some(Standard::Asme2009),
@@ -57,7 +58,7 @@ pub(super) fn plate() -> (Brep, Pmi<On>) {
             dim(
                 Measured::Size {
                     size: Size::Diameter,
-                    items: vec![wall],
+                    items: vec![wall.clone()],
                 },
                 12.0,
                 Some(Limits::Fit {
@@ -106,7 +107,7 @@ pub(super) fn plate() -> (Brep, Pmi<On>) {
                 vec![face(1, 40.0)],
             ),
         ],
-        targets: vec![],
+        ..Pmi::default()
     };
     pmi.targets = vec![
         target(&pmi, "A", "1", TargetShape::Point),
@@ -384,7 +385,7 @@ const IN_EVERY_EDITION: &str = "
     CONSTRUCTIVE_GEOMETRY_REPRESENTATION CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP
     CONTEXT_DEPENDENT_SHAPE_REPRESENTATION CURVE CURVE_REPLICA CYLINDRICAL_SURFACE
     CYLINDRICITY_TOLERANCE DATUM DATUM_FEATURE DATUM_REFERENCE_COMPARTMENT DATUM_REFERENCE_ELEMENT
-    DATUM_SYSTEM DEFINITIONAL_REPRESENTATION DEGENERATE_TOROIDAL_SURFACE DERIVED_UNIT
+    DATUM_SYSTEM DEFAULT_TOLERANCE_TABLE DEFAULT_TOLERANCE_TABLE_CELL DEFINITIONAL_REPRESENTATION DEGENERATE_TOROIDAL_SURFACE DERIVED_UNIT
     DERIVED_UNIT_ELEMENT DESCRIPTIVE_REPRESENTATION_ITEM DIMENSIONAL_CHARACTERISTIC_REPRESENTATION
     DIMENSIONAL_LOCATION DIMENSIONAL_SIZE DIMENSIONAL_SIZE_WITH_DATUM_FEATURE DIRECTION DOCUMENT
     DOCUMENT_PRODUCT_EQUIVALENCE DOCUMENT_TYPE EDGE_CURVE EDGE_LOOP ELLIPSE FACE_BOUND
@@ -421,16 +422,23 @@ const IN_EVERY_EDITION: &str = "
     VERTEX_POINT VOLUME_UNIT
 ";
 
-/// Nothing the writer writes for the assembly is an entity edition 1 lacks, whatever edition the
+/// Nothing the writer writes for the assembly, or for general tolerances, is an entity edition 1 lacks, whatever edition the
 /// file states. A name missing here is to be looked up in the four schemas: one only a later
 /// edition has must not be written into an earlier one.
 #[test]
 fn every_entity_written_is_one_of_the_first_edition() {
     let known: Vec<&str> = IN_EVERY_EDITION.split_ascii_whitespace().collect();
     let file = assembly(&WriteOptions::default()).into_parts().0;
-    let mut unknown: Vec<&str> = file
-        .exchange
-        .instances()
+    let general = Pmi {
+        general: general::every_general(),
+        ..Pmi::default()
+    };
+    let general = export_by(&[plate().0], general, WriteOptions::default());
+    let general = general.unwrap().into_parts().0;
+    let files = [&file, &general];
+    let mut unknown: Vec<&str> = files
+        .iter()
+        .flat_map(|f| f.exchange.instances())
         .flat_map(|(_, e)| e.records())
         .map(|r| r.name.as_str())
         .filter(|n| !known.contains(n))
@@ -592,18 +600,18 @@ fn only_a_check_that_is_written_asks_for_an_edition() {
     let across = Measured::Distance {
         location: Location::Linear,
         from: vec![far],
-        to: vec![face],
+        to: vec![face.clone()],
     };
     let size = Some(Record::Dimension(0));
     let cases = [
         (
             "a size of a face",
-            of(vec![sized(vec![face], None)], vec![]),
+            of(vec![sized(vec![face.clone()], None)], vec![]),
             size,
         ),
         (
             "a size of a corner",
-            of(vec![sized(vec![corner], None)], vec![]),
+            of(vec![sized(vec![corner.clone()], None)], vec![]),
             None,
         ),
         (

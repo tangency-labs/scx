@@ -101,7 +101,7 @@ pub(crate) fn round(
     tubes_regular(body, &tubes, cx)?;
     let tubes: Vec<(EdgeId, f64)> = tubes.iter().map(|&(e, r, _)| (e, r)).collect();
     if tubes.is_empty() {
-        gate_as(&ext.body, offsetting, cx)?;
+        gate_as(&mut ext.body, offsetting, cx)?;
         return Ok(ext);
     }
     // The extended join keeps the faces' topology (a change of it is refused above), but it
@@ -157,7 +157,8 @@ pub(crate) fn round(
         edge_overflow: scx_blend::EdgeOverflow::RollPast,
         // a tube that reaches a cavity is refused, below; only a blend asked for opens one
         voids: scx_blend::Voids::Keep,
-        // the round's own faces carried on, as the pin's
+        // a tube ends on the face that stays carried on, level where it meets the edge or not: the
+        // points within `d` of the moved faces reach it (row PF9502), as the pin's
         surface_extension: scx_blend::SurfaceExtension::Follow,
         ..BlendOptions::default()
     };
@@ -174,8 +175,8 @@ pub(crate) fn round(
             }
             e => OffsetError::Round(e),
         })?;
-    let done = blended.done;
-    gate_as(&done.body, offsetting, cx)?;
+    let mut done = blended.done;
+    gate_as(&mut done.body, offsetting, cx)?;
     Ok(ext.then(done.kind()))
 }
 

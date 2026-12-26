@@ -28,9 +28,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_p21::error::{Counted, Limit};
+use scx_p21::Exchange;
 use scx_p21::part42::read::Reader;
-use scx_p21::{Exchange, P21Error};
 use scx_stitch::open_edges;
 use scx_surface::{Crossing, Surface};
 
@@ -38,12 +37,13 @@ use crate::assemble::{
     Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance, along,
     feature_reach, reversed, sew_on,
 };
+use crate::geom::trims::Trims;
 use crate::geom::{self, NotMade};
 use crate::import::{
     AsSurfaces, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
-use crate::read::read_with;
-use crate::skeleton::{boolean, get, reference, refs, wrong};
+use crate::read::{Whole, read_with};
+use crate::skeleton::{Loop, boolean, get, reference, refs, wrong};
 use crate::tessellated::Reads;
 use crate::{
     FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet,
@@ -54,6 +54,8 @@ mod curveless;
 mod ellipsoid;
 mod no_length;
 mod slivers;
+mod turned;
+mod uses;
 mod voids;
 
 use ellipsoid::{Ellipsoid, Ruled};
@@ -107,6 +109,7 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
 
 /// [`build`] on `work`.
 fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
+    uses::bounded(ex, body.entity, faces_of(body))?;
     if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
         return exterior(ex, body, keep, cx, work);
     }
@@ -315,6 +318,11 @@ fn exploded(body: &ImportedBody, mut keep: impl FnMut(&FacePlan) -> bool) -> Imp
     )
 }
 
+/// The faces of `body` as its shells list them.
+fn faces_of(body: &ImportedBody) -> impl Iterator<Item = &FacePlan> {
+    body.shells.iter().flat_map(|s| &s.faces)
+}
+
 /// `body` as a sheet of `shells`.
 fn sheet_of(body: &ImportedBody, shells: Vec<ShellPlan>) -> ImportedBody {
     ImportedBody {
@@ -415,14 +423,24 @@ fn as_surfaces(
             | BuildError::Mass { .. }
             | BuildError::Stitch(_)
     );
+    let listed = first_listed(&body.shells);
+    let seen: BTreeSet<u64> = listed.iter().map(|(_, f)| f.entity).collect();
+    if !faces_made {
+        // Where the faces that may be built have too many uses together, no sheet of them is
+        // made, and none is read or built alone to find that out. A face refused alone for what
+        // it lists is left out below, and does not count.
+        let kept = listed.iter().map(|&(_, f)| f);
+        let kept = kept.filter(|f| uses::alone(ex, body.entity, f).is_ok());
+        if uses::bounded(ex, body.entity, kept).is_err() {
+            return Err(refused);
+        }
+    }
     // Each face built alone is judged by the body's size, not its own (row PF2870).
     let outer = if faces_made {
         None
     } else {
         corners(ex, body, join, work, cx.stop)
     };
-    let listed = first_listed(&body.shells);
-    let seen: BTreeSet<u64> = listed.iter().map(|(_, f)| f.entity).collect();
     for (shell, plan) in listed.into_iter().filter(|_| !faces_made) {
         let alone = sheet_of(body, vec![alone_in(shell, plan)]);
         if let Err(why) = run(ex, &alone, cx, Some(join), outer, work) {
@@ -619,6 +637,8 @@ fn finished(
             scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)
         })
         .map_err(BuildError::Check)?;
+    let sides = turned::turned_sides(body, &body_out, stitch.is_some(), &parts);
+    parts.notes.extend(sides);
     // A gap kept within the file's stated uncertainty though past the body's size (row
     // PF2029) holds while the body's edges stay apart at the accuracies it gives them. Where
     // two edges (or an edge and a chain of two, PF2767) or vertices then lie within
@@ -829,6 +849,7 @@ fn run(
     outer: Option<Extent3d>,
     work: &mut Budget,
 ) -> Result<(Brep, Assembled)> {
+    uses::bounded(ex, body.entity, faces_of(body))?;
     run_under(ex, body, cx, (join, outer), Proofs::Prove, work).0
 }
 
@@ -1001,7 +1022,8 @@ pub fn build_body(
 }
 
 /// Reads `ex`, builds each body it lists, once, those of the layers of composite parts
-/// ([`Import::layers`]) among them, and reads each mesh it lists. A body that
+/// ([`Import::layers`]) and of its construction geometry ([`Import::construction`]) among them,
+/// and reads each mesh it lists. A body that
 /// cannot be built is [`Unbuilt`] with its cause, and the rest are built, until `cx.stop` is
 /// set: every body after that is [`BuildError::Cancelled`] without being started, and every mesh
 /// cancelled too. The report's [`raised`](crate::ImportReport::raised) holds every built body's
@@ -1015,7 +1037,9 @@ pub fn import(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> core::result::Result<Import, StepError> {
-    let (mut read, holders) = read_with(ex, opts, None)?;
+    let Whole {
+        mut read, holding, ..
+    } = read_with(ex, opts, None)?;
     let mut raised = Vec::new();
     let mut all = |bodies: &[ImportedBody]| {
         let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
@@ -1041,17 +1065,20 @@ pub fn import(
     };
     let (built, unbuilt) = all(&read.bodies);
     let (layers, layers_unbuilt) = all(&read.layers);
+    let (construction, construction_unbuilt) = all(&read.construction);
     raised.sort_by_key(|r: &Raise| r.entity);
     let mut meshes = Vec::new();
     if !read.meshes.is_empty() {
         let mut reads = Reads::new(ex, cx.doc, cx.stop);
-        if reads.fail(&read.meshes, &holders) {
+        if reads.fail(&read.meshes, &holding) {
             // What was left out for a solid or set that does not read is listed and placed too.
-            read = read_with(ex, opts, Some(&mut reads))?.0;
+            read = read_with(ex, opts, Some(&mut reads))?.read;
         }
         meshes = reads.of(&read.meshes);
     }
     read.report.raised = raised;
+    let (curves, left_out) = crate::curves::make(ex, &read.curves, cx);
+    read.report.warnings.extend(left_out);
     Ok(Import {
         read,
         built,
@@ -1059,6 +1086,9 @@ pub fn import(
         meshes,
         layers,
         layers_unbuilt,
+        construction,
+        construction_unbuilt,
+        curves,
     })
 }
 
@@ -1446,6 +1476,9 @@ impl Reading<'_> {
         let g = p.get(3)?.as_ref_id()?;
         let read = self.reader.curve(g).ok()?;
         let (curve, _) = geom::edge_curve(&read).ok()?;
+        let near = self.asm.allowance();
+        let run = geom::trims::run(&read, &curve, ends, same, near, budget, stop);
+        let same = run.ok()?.same;
         let [s, t] = if same { ends } else { [ends[1], ends[0]] };
         Assembler::length_at_most(&curve, [s, t], zone, g, budget, stop)
     }
@@ -1493,8 +1526,15 @@ impl Reading<'_> {
         } else {
             let g = reference(id, p, 3)?;
             let same = boolean(id, p, 4)?;
-            let curve = self.written_curve(id, g, ends, same, closed, rec)?;
-            (g, curve, same)
+            let (curve, run) = self.written_curve(id, g, ends, same, closed, rec)?;
+            match run.trims {
+                Trims::Agree => {}
+                Trims::Disagree { other } => {
+                    self.asm.note(Note::TrimsDisagree { edge: id, other });
+                }
+                Trims::Unread => self.asm.note(Note::TrimsUnread { edge: id }),
+            }
+            (g, curve, run.same)
         };
         self.asm.add_edge(
             EdgeSpec {
@@ -1511,7 +1551,8 @@ impl Reading<'_> {
     }
 
     /// The curve `g` the file gives `EDGE_CURVE` `id`, which runs between `ends` its
-    /// `same_sense` way (`closed`: from one vertex round to it), as the edge is built on it.
+    /// `same_sense` way (`closed`: from one vertex round to it), as the edge is built on it, and
+    /// how the edge runs along it.
     fn written_curve(
         &mut self,
         id: u64,
@@ -1520,16 +1561,18 @@ impl Reading<'_> {
         same: bool,
         closed: bool,
         rec: &mut geom::Recognize<'_>,
-    ) -> Result<Curve> {
+    ) -> Result<(Curve, geom::trims::Run)> {
         let read = self.reader.curve(g).map_err(|x| x.within(id))?;
         // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
         // vertices, so the line's parameter need not be the file's.
         let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
+        let near = self.asm.allowance();
+        let run = geom::trims::run(&read, &curve, ends, same, near, rec.budget, rec.stop)
+            .map_err(|e| made(g, NotMade::Bad(GeomCause::Curve(e))))?;
+        let same = run.same;
         // A rational spline that is exactly a circle is that circle's arc (PF1123).
-        Ok(
-            geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
-                .unwrap_or(curve),
-        )
+        let circle = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop);
+        Ok((circle.unwrap_or(curve), run))
     }
 
     /// The vertex at `CARTESIAN_POINT` `id` (a `POLY_LOOP`'s corner), one per point, keyed by
@@ -1626,7 +1669,7 @@ impl Reading<'_> {
         loops: &[BoundSpec],
         points: &[VertexId],
         mut refused: NotMade,
-    ) -> core::result::Result<Surface, NotMade> {
+    ) -> core::result::Result<(Surface, geom::Spindle), NotMade> {
         let sides = loops
             .iter()
             .flat_map(|l| l.uses.iter())
@@ -1662,13 +1705,7 @@ impl Reading<'_> {
         // `MAX_BOUNDS` in `solidcore_step::topology`, row PF5012). In a solid read as surfaces
         // the face is left out.
         if bounds.len() > MAX_BOUNDS {
-            return Err(P21Error::Exhausted(Limit::TooManyItems {
-                id,
-                what: Counted::Bounds,
-                count: bounds.len(),
-                limit: MAX_BOUNDS,
-            })
-            .into());
+            return Err(uses::too_many_bounds(id, bounds.len()));
         }
         let trimmed = self.reader.surface(surface).map_err(|x| x.within(id))?;
         // A face on a trimmed surface is on its basis, its normal turned by the senses.
@@ -1694,31 +1731,32 @@ impl Reading<'_> {
             let lid = reference(bid, bp, 1)?;
             let orientation = boolean(bid, bp, 2)?;
             let le = get(self.ex, lid)?;
-            if let Some(vp) = le.record("VERTEX_LOOP") {
-                // A point bound: the seam pass takes it where it is a pole.
-                let v = self.vertex(reference(lid, vp, 1)?)?;
-                points.push(v.id());
-                continue;
-            }
-            if let Some(pp) = le.record("POLY_LOOP") {
-                let (mut uses, mut keys) = self.poly_loop(lid, pp, rec)?;
-                if orientation == plan.reversed {
-                    uses = reversed(&uses);
-                    keys.reverse();
+            let lp = match Loop::of(le) {
+                Some(Loop::Vertex(vp)) => {
+                    // A point bound: the seam pass takes it where it is a pole.
+                    let v = self.vertex(reference(lid, vp, 1)?)?;
+                    points.push(v.id());
+                    continue;
                 }
-                for (&key, &(_, sense)) in keys.iter().zip(&uses) {
-                    self.asm.copy_use(key, sense);
+                Some(Loop::Poly(pp)) => {
+                    let (mut uses, mut keys) = self.poly_loop(lid, pp, rec)?;
+                    if orientation == plan.reversed {
+                        uses = reversed(&uses);
+                        keys.reverse();
+                    }
+                    for (&key, &(_, sense)) in keys.iter().zip(&uses) {
+                        self.asm.copy_use(key, sense);
+                    }
+                    loops.push(BoundSpec {
+                        uses,
+                        outer,
+                        pcurves: Vec::new(),
+                    });
+                    continue;
                 }
-                loops.push(BoundSpec {
-                    uses,
-                    outer,
-                    pcurves: Vec::new(),
-                });
-                continue;
-            }
-            let lp = le
-                .record("EDGE_LOOP")
-                .ok_or_else(|| wrong(le, lid, "EDGE_LOOP"))?;
+                Some(Loop::Edge(lp)) => lp,
+                None => return Err(wrong(le, lid, "EDGE_LOOP").into()),
+            };
             let mut uses = Vec::new();
             let mut keys = Vec::new();
             let mut dropped = None;
@@ -1899,10 +1937,21 @@ impl Reading<'_> {
             });
         }
         let surf = match alone {
-            Ok((surf, _)) => surf,
-            Err(refused) => self
-                .spindle(read, &loops, &points, refused)
-                .map_err(|n| made(surface, n))?,
+            Ok((surf, _)) => {
+                if matches!(surf, Surface::Nurbs(_))
+                    && let Some(part) = geom::spindle_named(read)
+                {
+                    self.asm.on_spindle(id, part);
+                }
+                surf
+            }
+            Err(refused) => {
+                let (surf, part) = self
+                    .spindle(read, &loops, &points, refused)
+                    .map_err(|n| made(surface, n))?;
+                self.asm.on_spindle(id, part);
+                surf
+            }
         };
         Ok(FaceSpec {
             entity: id,

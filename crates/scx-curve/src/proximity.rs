@@ -585,33 +585,37 @@ impl Reparam {
     }
 
     /// An upper bound on the largest distance between `a`'s control points and `b`'s paired
-    /// with them by the map; infinite where a coordinate is not finite.
-    fn control_gap(self, a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> f64 {
-        let gap = |&[px, py, pz]: &[f64; 3], &[qx, qy, qz]: &[f64; 3]| {
+    /// with them by the map, each a rational curve's stored numerator over its weight, as a point
+    /// is read (row PF8573); infinite where a coordinate is not finite.
+    fn control_gap<'a>(self, a: &'a NurbsCurve<3>, b: &'a NurbsCurve<3>) -> f64 {
+        let gap = |&[px, py, pz]: &[f64; 3], &[qx, qy, qz]: &[f64; 3], w: Option<&f64>| {
             // one point written twice is nought apart (the bound below rounds up past it)
             if [px, py, pz] == [qx, qy, qz] {
                 return 0.0;
             }
             let d = |x: f64, y: f64| Ivl::from(x).sub_ulp(Ivl::from(y));
             let (above, _) = length_bounds([d(px, qx), d(py, qy), d(pz, qz)]);
+            let above = match w {
+                Some(&w) => Ivl::from(above).div_ulp(Ivl::from(w)).hi,
+                None => above,
+            };
             if above.is_finite() {
                 above
             } else {
                 f64::INFINITY
             }
         };
-        let (pa, pb) = (a.points(), b.points());
-        if self.reversed {
-            pa.iter()
-                .zip(pb.iter().rev())
-                .map(|(p, q)| gap(p, q))
-                .fold(0.0, f64::max)
-        } else {
-            pa.iter()
-                .zip(pb)
-                .map(|(p, q)| gap(p, q))
-                .fold(0.0, f64::max)
-        }
+        let stored = |c: &'a NurbsCurve<3>| c.weighted_points().unwrap_or_else(|| c.points());
+        let (pa, pb) = (stored(a), stored(b));
+        let last = pb.len().saturating_sub(1);
+        // the two curves' weights are the same in the pairs' order
+        let weight = |k: usize| a.weights().and_then(|w| w.get(k));
+        (pa.iter().enumerate())
+            .filter_map(|(k, p)| {
+                let q = pb.get(if self.reversed { last - k } else { k })?;
+                Some(gap(p, q, weight(k)))
+            })
+            .fold(0.0, f64::max)
     }
 
     /// `b`'s parameter for `a`'s `t`, enclosed.
@@ -679,30 +683,25 @@ impl Reparam {
                     insert(&mut xb, &mut pb, p, u)?;
                 }
                 (xa == xb && pa.len() == pb.len()).then_some(())?;
-                Some((map, refined_gap(&pa, &pb, b)))
+                Some((map, refined_gap(&pa, &pb)))
             })
     }
 }
 
-/// A NURBS curve's homogeneous control points `(w P, w)`, enclosed, read backwards where
+/// A NURBS curve's homogeneous control points, enclosed: the stored numerators and weights a
+/// point is read from (a product that underflowed is not `w P`, row PF8573), read backwards where
 /// `reversed`; `None` where a weight is not positive.
 fn homogeneous(c: &NurbsCurve<3>, reversed: bool) -> Option<Vec<[Ivl; 4]>> {
     let one = vec![1.0; c.points().len()];
     let weights = c.weights().unwrap_or(&one);
     let mut out = c
-        .points()
+        .weighted_points()
+        .unwrap_or_else(|| c.points())
         .iter()
         .zip(weights)
         .map(|(&[x, y, z], &w)| {
             let v = Ivl::from(w);
-            (w > 0.0).then(|| {
-                [
-                    v.mul_ulp(Ivl::from(x)),
-                    v.mul_ulp(Ivl::from(y)),
-                    v.mul_ulp(Ivl::from(z)),
-                    v,
-                ]
-            })
+            (w > 0.0).then(|| [Ivl::from(x), Ivl::from(y), Ivl::from(z), v])
         })
         .collect::<Option<Vec<_>>>()?;
     if reversed {
@@ -755,11 +754,10 @@ fn insert(knots: &mut Vec<f64>, points: &mut Vec<[Ivl; 4]>, p: usize, u: f64) ->
 
 /// [`Reparam::stray_bounds`]' bound from the two curves' homogeneous points on one basis:
 /// infinite where a figure is not finite or a weight not proved positive.
-fn refined_gap(pa: &[[Ivl; 4]], pb: &[[Ivl; 4]], b: &NurbsCurve<3>) -> f64 {
-    let far = b
-        .points()
+fn refined_gap(pa: &[[Ivl; 4]], pb: &[[Ivl; 4]]) -> f64 {
+    let far = pb
         .iter()
-        .map(|&[x, y, z]| length_bounds([x, y, z].map(Ivl::from)).0)
+        .map(|&[x, y, z, w]| Ivl::from(length_bounds([x, y, z]).0).div_ulp(w).hi)
         .fold(0.0, f64::max);
     let least = pa
         .iter()

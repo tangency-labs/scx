@@ -2674,3 +2674,77 @@ fn an_edge_standing_for_anothers_states_how_far_it_stands_off_its_walls() {
     assert!(off > 0, "no recorded edge stands off the other's side");
     assert!(bad.is_empty(), "{} short:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// PF7546: a flat face of one operand that runs on in a flat face of the other is one face of the
+/// result where both are nets, as it is where both are planes: on the first operand's net, run on
+/// over the other's face. A block stands on another flush with three of its walls; and a step is cut
+/// down to the level of the step beside it, whose floor is the tool's face turned round.
+#[test]
+fn flat_nets_that_run_on_in_each_other_are_one_face() {
+    let doc = Document::default();
+    let low = cuboid([0.0, 0.0, 0.0], [4.0, 3.0, 2.0], doc);
+    let high = cuboid([0.0, 1.0, 2.0], [4.0, 3.0, 5.0], doc);
+    let corner = cuboid([2.0, -1.0, 2.0], [5.0, 4.0, 6.0], doc);
+    let step = run(
+        &cuboid([0.0, 0.0, 0.0], [4.0, 3.0, 5.0], doc),
+        &corner,
+        BooleanOp::Subtract,
+        doc,
+    )
+    .unwrap();
+    let next = cuboid([1.0, -1.0, 2.0], [2.0, 4.0, 6.0], doc);
+    for (what, a, b, op, want) in [
+        ("joined", &low, &high, BooleanOp::Union, 48.0),
+        ("cut", &step, &next, BooleanOp::Subtract, 33.0),
+    ] {
+        // with geometry promotion on, a Boolean writes its flat nets as planes
+        for (form, a, b, keeps, nets) in [
+            ("planes", a.clone(), b.clone(), false, 0),
+            ("nets", all(a), all(b), false, 0),
+            ("nets kept", all(a), all(b), true, 8),
+        ] {
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let settings = Settings::new().with_geometry_promotion_disabled(keeps);
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let body = boolean(&a, &b, op, &mut cx)
+                .unwrap_or_else(|e| panic!("{what} {form}: {e:?}"))
+                .body;
+            checked(&body);
+            assert_eq!(body.faces().count(), 8, "{what} {form}");
+            let v = volume(&body).unwrap();
+            assert!((v - want).abs() <= 1e-9 * want, "{what} {form}: {v}");
+            let got = body
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                .count();
+            assert_eq!(got, nets, "{what} {form}");
+        }
+    }
+}
+
+/// PF7546: a wall 4e-6 beside the wall it runs on in, a real shift, is one face with it where every
+/// face beside it stands square to it, from nets as from planes and in either order.
+#[test]
+fn a_flat_net_a_few_microns_beside_another_is_one_face_with_it() {
+    let doc = Document::default();
+    let low = cuboid([0.0, 0.0, 0.0], [4.0, 3.0, 2.0], doc);
+    let high = cuboid([0.0, 1.0, 2.0], [4.0, 3.0 + 4e-6, 5.0], doc);
+    for (order, a, b) in [("low first", &low, &high), ("high first", &high, &low)] {
+        for (form, a, b, keeps) in [
+            ("planes", a.clone(), b.clone(), false),
+            ("nets", all(a), all(b), true),
+        ] {
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let settings = Settings::new().with_geometry_promotion_disabled(keeps);
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let body = boolean(&a, &b, BooleanOp::Union, &mut cx)
+                .unwrap_or_else(|e| panic!("{order} {form}: {e:?}"))
+                .body;
+            checked(&body);
+            assert_eq!(body.faces().count(), 8, "{order} {form}");
+            // the wall is 4 by 5 and moves by no more than the shift
+            let v = volume(&body).unwrap();
+            assert!((v - 48.0).abs() <= 8.1e-5, "{order} {form}: {v}");
+        }
+    }
+}

@@ -8,3 +8,7 @@ intersector (`MateEdges`, `global_surface_intersect` over `get_create_extended_s
 takes each span by its sampled test. Owed: a certified bound of the cubic from both offsets
 between stations (an enclosure of the station solve's residual over each span, conditioned by
 the bend angle, which goes to zero at the tangent ends).
+
+The same debt stands on the mitre of a round moved in place (row `PF9011`): stations across the
+round's section, each a point of the round moved along its normals that lies on the neighbour's
+exact offset, and the same cubic judged the same way.

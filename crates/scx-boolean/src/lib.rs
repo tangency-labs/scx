@@ -129,7 +129,7 @@ pub use analytics::{
 };
 pub use boolean::{
     BooleanOp, Failed, NoItems, boolean, boolean_marked, boolean_proved, boolean_with, combine,
-    combine_with, manifold,
+    combine_with, manifold, uncontacted,
 };
 pub use cells::{Faces, Membership, Rule};
 pub use error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported, NurbsSite};

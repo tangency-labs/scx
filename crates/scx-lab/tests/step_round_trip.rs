@@ -378,7 +378,7 @@ const TRIPS: &[Trip] = &[
         &[
             "note Recognition",
             "note Recognized",
-            "surfaces {\"nurbs\": 14} -> {\"plane\": 14}",
+            "surfaces {\"nurbs\": 12} -> {\"plane\": 12}",
             OTHER,
         ],
     ),

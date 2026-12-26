@@ -38,9 +38,8 @@
 //! equator's own triangles could never meet). A plane, cylinder or cone gives
 //! none: developable, its curvature across a segment is at most the curve's own along it
 //! (the triangle test there must use the developable bound). A sphere gives `1/r`, a torus
-//! its tube's in a proved mesh: a hole narrower than the tube bends tighter round the axis, but
-//! the face bounds that apart ([`crate::curved::torus_line_length`]), and cuts a side it finds
-//! too long. A display takes the lesser of the tube's radius and the hole's.
+//! its tube's: a hole narrower than the tube bends tighter round the axis, but the face bounds
+//! that apart ([`crate::curved::torus_line_length`]), and cuts a side it finds too long.
 //!
 //! Every non-line edge has at least two segments and a closed one at least three, so no face
 //! closes into a sliver: but an open edge with no point found apart from both its vertices by
@@ -396,8 +395,6 @@ pub(crate) fn sample_edge_for(
         return Ok(EdgeSamples::collapsed());
     };
     let id = edge.id();
-    // The body's longest lattice side in a display mesh, infinite in a proved one.
-    let most = grids.map_or(f64::INFINITY, Grids::most);
     let mut face_len = f64::INFINITY;
     let mut bend_len = f64::INFINITY;
     // The pin's `edge_h`: the smaller pin size of the edge's faces (a plane none).
@@ -408,19 +405,19 @@ pub(crate) fn sample_edge_for(
     // rule and needs no grid. Skip its loop search even on a rim shared
     // with a curved face, which can still set a limit.
     for u in edge.uses_on(|f| meshed(f.id()) && !matches!(f.surface(), Surface::Plane(_))) {
-        match face_need(u.face().surface(), spec, most) {
+        match face_need(u.face().surface(), spec) {
             Ok(len) => {
                 // A ring torus's parallel or meridian: the turn along it, not the face's
                 // tightest (PF1697), which on a torus tighter round its axis than its tube may
                 // be the faster.
                 let along = if let UseGeom::Pcurve { curve, .. } = u.geom() {
-                    crate::curved::torus_line_length(u.face().surface(), spec, most, curve)
-                        .map_or(len, |t| chord_need(u.face().surface(), spec, most).min(t))
+                    crate::curved::torus_line_length(u.face().surface(), spec, curve)
+                        .map_or(len, |t| chord_need(u.face().surface(), spec).min(t))
                 } else {
                     len
                 };
-                let apart = !most.is_finite()
-                    && matches!(u.face().surface(), Surface::Torus(t) if tighter_round_axis(t));
+                let apart =
+                    matches!(u.face().surface(), Surface::Torus(t) if tighter_round_axis(t));
                 face_len = face_len.min(if apart { along } else { along.max(len) });
                 // The Sample arm's segments on the face: no longer than the side across its
                 // sharpest bend (the display cap before its stretch along a straight direction
@@ -443,7 +440,8 @@ pub(crate) fn sample_edge_for(
                 // A display mesh: the pin's size of the face (`mesher::size::face_size`), so
                 // the edge takes the smaller of its two faces' (the pin's `edge_h`) and the
                 // face's lattice meets its edges at about its own spacing.
-                if let Some(cap) = Some(most)
+                if let Some(cap) = grids
+                    .map(Grids::most)
                     .filter(|m| m.is_finite())
                     .and_then(|most| Rules::of(u.face().surface(), spec).map(|r| r.with_most(most)))
                     .and_then(|r| {
@@ -1215,11 +1213,10 @@ fn proved(
 ) -> Result<Plan, CurveSampleError> {
     match curve {
         Curve::Line(l) => line(l.direction().length() * (hi - lo), lo, hi, need),
-        Curve::Circle(c) => conic(c.radius().mm(), 1.0, lo, hi, need),
+        Curve::Circle(c) => conic(c.radius().mm(), c.radius().mm(), lo, hi, need),
         Curve::Ellipse(e) => {
             let (x, y) = (e.semi_x().mm(), e.semi_y().mm());
-            let (a, b) = if x >= y { (x, y) } else { (y, x) };
-            conic(a, b / a, lo, hi, need)
+            conic(x, y, lo, hi, need)
         }
         Curve::Parabola(p) => open_conic(Open::Parabola(p.focal().mm()), lo, hi, need),
         Curve::Hyperbola(h) => {
@@ -1234,12 +1231,14 @@ fn proved(
 }
 
 /// The longest segment of an edge by its face's curvature: `Err` names a kind with no bound.
-/// `most` as for [`Rules::with_most`].
-fn face_need(surface: &Surface, spec: &TessSpec, most: f64) -> Result<f64, SurfaceKind> {
+fn face_need(surface: &Surface, spec: &TessSpec) -> Result<f64, SurfaceKind> {
     let kappa = match surface {
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => return Ok(f64::INFINITY),
         Surface::Sphere(s) => 1.0 / s.radius().mm(),
-        Surface::Torus(t) => 1.0 / torus_radius(t, most),
+        // Round the axis a torus may bend tighter than its tube ([`tighter_round_axis`]), at a
+        // pole without bound: that bend is bounded at each triangle's own ring, and a parallel's
+        // segments by theirs ([`crate::curved::torus_line_length`]).
+        Surface::Torus(t) => 1.0 / t.minor().mm(),
         other => return Err(SurfaceKind::of(other)),
     };
     let rho = 1.0 / kappa;
@@ -1256,25 +1255,11 @@ fn chord_side(rho: f64, spec: &TessSpec) -> f64 {
     crate::curved::SIDE * sqrt(3.0) * sqrt(c * (2.0 * rho - c))
 }
 
-/// The radius of curvature that sizes the segments of a torus face's edges: its tube's. Round the
-/// axis it may bend tighter ([`tighter_round_axis`]), at a pole without bound: that bend is bounded
-/// at each triangle's own ring, and a parallel's segments by theirs
-/// ([`crate::curved::torus_line_length`]). A display mesh (a finite `most`) keeps the tighter of
-/// the two, a horn torus's tube, as its faces do ([`Rules::with_most`]).
-fn torus_radius(t: &scx_surface::Torus, most: f64) -> f64 {
-    let (major, minor) = (t.major().mm(), t.minor().mm());
-    if most.is_finite() && t.pole().is_none() {
-        minor.min(major - minor)
-    } else {
-        minor
-    }
-}
-
-/// [`face_need`]'s chord side alone, on a ring torus: the bound
+/// [`face_need`]'s chord side alone, on a ring torus (its tube's): the bound
 /// [`crate::curved::torus_line_length`] is read with.
-fn chord_need(surface: &Surface, spec: &TessSpec, most: f64) -> f64 {
+fn chord_need(surface: &Surface, spec: &TessSpec) -> f64 {
     match surface {
-        Surface::Torus(t) => chord_side(torus_radius(t, most), spec),
+        Surface::Torus(t) => chord_side(t.minor().mm(), spec),
         _ => f64::INFINITY,
     }
 }
@@ -1378,11 +1363,30 @@ fn line(length: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSampleE
     })
 }
 
-/// A circle (`ratio` 1) or ellipse over `[lo, hi]`: `a` the largest radius, `ratio` = `b/a`
-/// the least turning factor.
-fn conic(a: f64, ratio: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSampleError> {
+/// A circle or ellipse with semi-axes `x` and `y` over `[lo, hi]`. The
+/// larger semi-axis bounds the chord error even on a short trim.
+fn conic(x: f64, y: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSampleError> {
+    let a = x.max(y);
+    let ratio = x.min(y) / a;
     let span = hi - lo;
     let mut step = HALF_PI * ratio;
+    let mut speed = a;
+    // On a short trim near the tip of a long ellipse the fastest
+    // turn lasts for only a small fraction of the run. Enclose the
+    // dot product of *any two* tangents over this run in the ellipse's
+    // own frame. A positive lower bound proves the quarter turn rule
+    // over the entire arc. The upper bound encloses squared speed.
+    if ratio < 1.0 && span < HALF_PI && span > step {
+        use scx_num::trig::Trig;
+        let (sin, cos) = Ivl::new(lo, hi).sin_cos();
+        let u = sin * Ivl::from(x);
+        let v = cos * Ivl::from(y);
+        let dot = u * u + v * v;
+        if dot.lo > 0.0 {
+            step = HALF_PI;
+        }
+        speed = speed.min(dot.sqrt().hi);
+    }
     if need.chord < 2.0 * a {
         step = step.min(4.0 * asin(sqrt(need.chord / (2.0 * a))));
     }
@@ -1392,9 +1396,9 @@ fn conic(a: f64, ratio: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, Curv
         step = step.min(angle * ratio);
     }
     if let Some(l) = need.edge_length {
-        step = step.min(l / a);
+        step = step.min(l / speed);
     }
-    step = step.min(need.face_len / a);
+    step = step.min(need.face_len / speed);
     let mut count = whole(span / step)?.max(need.least);
     let sag = |n: u64| {
         let s = sin(span / n as f64 / 4.0);
@@ -2871,6 +2875,117 @@ mod tests {
         assert_eq!(run(&circle(5.0), 0.0, 1.0, &n).unwrap().segments(), 16);
     }
 
+    /// Ellipses of any flatness down to 1e-6, trimmed beside, across and away from their tips,
+    /// from many turns off as well: every segment holds the chord stated, the turn and the
+    /// lengths asked, and none is longer than a quarter turn.
+    #[test]
+    fn random_ellipse_trims_hold_what_was_asked() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut draw = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let ten = |x: f64| scx_num::fmath::powf(10.0, x);
+        let mut short = 0;
+        for i in 0..6000 {
+            let long = ten(draw() * 5.0 - 1.0);
+            let ratio = ten(-6.0 * draw());
+            let (x, y) = if i % 2 == 0 {
+                (long, long * ratio)
+            } else {
+                (long * ratio, long)
+            };
+            let sense = if draw() < 0.5 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            let curve = Curve::Ellipse(
+                Ellipse::new(frame(), Length::from_mm(x), Length::from_mm(y), sense).unwrap(),
+            );
+            let width = 1.7 * ten(-7.0 * draw());
+            let tip = ((draw() * 12.0).floor() - 6.0) * HALF_PI;
+            let lo = tip - width * [0.0, 1.0, draw(), -draw()][i % 4];
+            let hi = lo + width;
+            let mut ask = need(ten(-4.0 * draw()), 1);
+            ask.angle = (draw() < 0.3).then(|| 0.05 + 1.4 * draw());
+            ask.edge_length = (draw() < 0.3).then(|| long * ten(-2.0 * draw()));
+            ask.face_len = long * ten(-2.0 * draw());
+            // A flat ellipse under a small angle asks for more than any trim here needs.
+            let Ok(s) = run(&curve, lo, hi, &ask) else {
+                continue;
+            };
+            if s.segments() > 2000 {
+                continue;
+            }
+            short += usize::from(hi - lo < HALF_PI && hi - lo > HALF_PI * ratio);
+            let slack = 1e-12 * long;
+            assert!(s.chord().mm() <= ask.chord, "{i}");
+            assert!(
+                sampled_gap(&curve, lo, hi, &s, 8) <= s.chord().mm() + slack,
+                "{i}"
+            );
+            let mut ts = vec![lo];
+            ts.extend_from_slice(s.params());
+            ts.push(hi);
+            let run = |t: f64| (x * sin(t), y * cos(t));
+            for w in ts.windows(2) {
+                let ((a, b), (c, d)) = (run(w[0]), run(w[1]));
+                let turn = atan2((a * d - b * c).abs(), a * c + b * d);
+                assert!(turn <= ask.angle.unwrap_or(HALF_PI) + 1e-7, "{i}: {turn}");
+                let length = curve.point(w[0]).distance(curve.point(w[1]));
+                let most = ask.edge_length.unwrap_or(f64::INFINITY).min(ask.face_len);
+                assert!(length <= most * (1.0 + 1e-9) + slack, "{i}: {length}");
+            }
+        }
+        assert!(short > 500, "{short}");
+    }
+
+    #[test]
+    fn a_short_ellipse_trim_uses_its_own_speed_and_turn() {
+        // The tip of a long ellipse cut by a plane almost parallel to
+        // a cylinder's axis. The two axes and both senses give the
+        // same bounds. A trim straddling the tip can turn over 90 degrees.
+        for (x, y, tip) in [(10000., 0.5, PI), (0.5, 10000., HALF_PI)] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let curve = Curve::Ellipse(
+                    Ellipse::new(frame(), Length::from_mm(x), Length::from_mm(y), sense).unwrap(),
+                );
+                for (lo, hi) in [(tip, tip + 0.063), (tip - 0.063, tip)] {
+                    let mut ask = need(0.034, 2);
+                    ask.face_len = 2.;
+                    let s = run(&curve, lo, hi, &ask).unwrap();
+                    assert!(s.segments() <= 32);
+                    assert!(s.chord().mm() <= ask.chord);
+                    assert!(sampled_gap(&curve, lo, hi, &s, 32) <= s.chord().mm());
+                    assert!(
+                        polyline(&curve, lo, hi, &s)
+                            .windows(2)
+                            .all(|p| p[0].distance(p[1]) <= ask.face_len)
+                    );
+                }
+                for (lo, hi, angle) in
+                    [(tip - 0.012, tip + 0.014, HALF_PI), (tip, tip + 0.003, 0.2)]
+                {
+                    let mut ask = need(0.034, 2);
+                    ask.angle = Some(angle);
+                    ask.edge_length = Some(0.3);
+                    let s = run(&curve, lo, hi, &ask).unwrap();
+                    let mut ts = vec![lo];
+                    ts.extend_from_slice(s.params());
+                    ts.push(hi);
+                    let tangent = |t| curve.jet::<1>(t, Approach::Above).d[0];
+                    for w in ts.windows(2) {
+                        assert!(tangent(w[0]).angle_between(tangent(w[1])).unwrap() <= angle);
+                        assert!(curve.point(w[0]).distance(curve.point(w[1])) <= 0.3);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn ellipse_counts_hold_the_chord() {
         for (x, y) in [(5.0, 2.0), (2.0, 5.0), (30.0, 1.0)] {
@@ -3884,7 +3999,7 @@ mod tests {
         let fold = |order: &[usize]| {
             order
                 .iter()
-                .map(|&i| face_need(&surfaces[i], &spec, f64::INFINITY).unwrap())
+                .map(|&i| face_need(&surfaces[i], &spec).unwrap())
                 .fold(f64::INFINITY, f64::min)
         };
         let all = fold(&[0, 1, 2]);

@@ -13,9 +13,15 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{Chamfer, InsertError, Size};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size, SurfaceExtension, blend_with,
+};
 use scx_boolean::{Tool, split_faces};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Fullness, Rho, Section, SmoothOrder};
@@ -23,8 +29,8 @@ use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
 
 use crate::sc::{
-    Where, blended, block, chamfer, classify, common, cut, edge_at, mm, round, sound, union, vol,
-    with_cx,
+    Where, blended, block, chamfer, classify, common, cut, edge_at, extrude_xy, mm, polygon, round,
+    sound, union, vol, with_cx,
 };
 
 /// A block of 400 on the side of the plane through `at` that its normal `up` leaves, one of its
@@ -621,7 +627,7 @@ fn round_holds(
     ] {
         for z in [0.02, 0.1, 0.3] {
             let (y, z) = (y * r, z * r);
-            let past = scx_num::fmath::hypot(r - y, r - z) - r;
+            let past = fmath::hypot(r - y, r - z) - r;
             let above = if x < to { z + s * y - t * x } else { -1.0 };
             if past.abs() < 1e-3 || above.abs() < 1e-3 {
                 continue;
@@ -688,7 +694,7 @@ fn a_round_past_the_foot_s_end_keeps_the_same_either_side_of_a_smooth_end() {
     let mut wrong = Vec::new();
     for degrees in [9.0_f64, 9.9, 9.99, 10.01, 10.1, 11.0] {
         for s in [1.0, 2.0] {
-            let t = s * scx_num::fmath::tan(degrees.to_radians());
+            let t = s * fmath::tan(degrees.to_radians());
             for to in [14.0, 40.0] {
                 for way in [1.0, -1.0] {
                     let body = shelved(t, s, to, way);
@@ -795,4 +801,891 @@ fn a_blend_deeper_than_the_shelf_is_long_keeps_nothing_past_it() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `edge` of `body` chamfered by `size` under `proofs`.
+fn chamfer_under(
+    body: &Brep,
+    edge: EdgeId,
+    size: Chamfer,
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(size),
+        section: Section::Chord,
+    };
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(body, &[ask], &BlendOptions::default(), &mut cx).map(|b| b.done.body)
+}
+
+/// A prism 20 high and 10 wide whose side at x 0 turns out by `lean` over 5 past y 10.
+fn turned_side(lean: f64) -> Brep {
+    let far = [lean, 15.0];
+    extrude_xy(
+        polygon(&[[0.0, 0.0], [10.0, 0.0], [10.0, 15.0], far, [0.0, 10.0]]),
+        Vec::new(),
+        0.0,
+        20.0,
+    )
+}
+
+/// Row `PF8833`: the top's edge at x 0 is 10 long and the top 10 wide beside it. The side past the
+/// edge's end covers no station of it, however it leans, so a chamfer of 10 takes its whole triangle,
+/// 500, and one wider what of its triangle is over the top: `10 (d^2 - (d - 10)^2) / 2`. Turned out by 0.1
+/// it took 9.9333 at 10, and at a millionth either side. A strip of the top no wider than the
+/// resolution may go with it: `10 d` times that.
+#[test]
+fn a_chamfer_as_wide_as_its_face_takes_its_whole_section() {
+    let mut missed = Vec::new();
+    for lean in [-0.5, -0.1, 0.0, 0.1] {
+        let planes = turned_side(lean);
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for d in [
+            9.9,
+            10.0 - 1e-6,
+            10.0 - 1e-9,
+            10.0,
+            10.0 + 1e-9,
+            10.0 + 1e-6,
+            11.0,
+            15.0,
+        ] {
+            let over = (d - 10.0_f64).max(0.0);
+            let want = 5.0 * (d * d - over * over);
+            let strip = if d < 10.0 && 10.0 - d < 1.1e-6 {
+                10.0 * d * 1.1e-6
+            } else {
+                0.0
+            };
+            for (on, body) in [("planes", &planes), ("nets", &nets)] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("lean {lean}, {d} on {on}, {proofs:?}");
+                    let edge = edge_at(body, [0.0, 5.0, 20.0]);
+                    match chamfer_under(body, edge, Chamfer::Equal(mm(d)), proofs) {
+                        Ok(out) => {
+                            sound(&what, &out);
+                            let took = vol(body) - vol(&out);
+                            if (took - want).abs() > 1e-6 + strip {
+                                missed.push(format!("{what}: {took} for {want}"));
+                            }
+                        }
+                        Err(e) => missed.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+/// Row `PF8833` with a wall standing on the top along its far edge, a foot. A chamfer wider than the
+/// top is kept on that foot, the triangle from there to its size down the side, `5 * 10 d`, and says
+/// so (Brett, D134 to D136, row `PF7858`); rolled past, it is cut up to the wall,
+/// `10 (d^2 - (d - 10)^2) / 2`. The side turned out past the edge's end holds nothing of either. It
+/// took 10.9333 for 550 and 600.
+#[test]
+fn a_chamfer_wider_than_its_face_ends_at_the_wall_across_it() {
+    let body = union(
+        &turned_side(-0.1),
+        &block([10.0, 0.0, 0.0], [5.0, 15.0, 30.0]),
+    );
+    let edge = edge_at(&body, [0.0, 5.0, 20.0]);
+    for (d, kept, past) in [
+        (9.0, 405.0, 405.0),
+        (10.0, 500.0, 500.0),
+        (11.0, 550.0, 600.0),
+        (12.0, 600.0, 700.0),
+    ] {
+        for (overflow, want) in [
+            (EdgeOverflow::KeepEdges, kept),
+            (EdgeOverflow::RollPast, past),
+        ] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("{d}, {overflow:?}, {proofs:?}");
+                let ask = BlendAsk {
+                    edges: vec![edge],
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                };
+                let opts = BlendOptions {
+                    edge_overflow: overflow,
+                    ..BlendOptions::default()
+                };
+                let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = blend_with(&body, &[ask], &opts, &mut cx).unwrap().done;
+                sound(&what, &done.body);
+                let took = vol(&body) - vol(&done.body);
+                assert!((took - want).abs() < 1e-6, "{what}: {took} for {want}");
+                let stops = done.report.warnings.iter().any(|w| {
+                    w.entity == Entity::Edge(edge)
+                        && matches!(
+                            w.kind,
+                            WarningKind::PickNotHonoured {
+                                why: NotHonoured::DistanceStopsAtEdge { .. }
+                            }
+                        )
+                });
+                let on_foot = kept < past && overflow == EdgeOverflow::KeepEdges;
+                assert_eq!(stops, on_foot, "{what}");
+            }
+        }
+    }
+}
+
+/// Row `PF8833` with unequal legs, `top` along the top and `down` the side: the triangle's area less what
+/// of it is over the top. At 10 along the top and 5 down it took 2.4917 for 250.
+#[test]
+fn unequal_legs_as_wide_as_the_face_take_their_whole_section() {
+    let body = turned_side(-0.1);
+    let edge = edge_at(&body, [0.0, 5.0, 20.0]);
+    let level = |f: FaceId| {
+        let mut uses = body.face(f).unwrap().uses();
+        uses.all(|u| (u.start().point().z - 20.0).abs() < 1e-9)
+    };
+    let mut beside = body.edge(edge).unwrap().fins().map(|f| f.face);
+    let along = beside.find(|&f| level(f)).unwrap();
+    for [top, down] in [[10.0, 5.0], [5.0, 10.0], [12.0, 4.0], [10.0, 12.0]] {
+        let over = (top - 10.0_f64).max(0.0);
+        let want = 5.0 * down * (top - over * over / top);
+        let legs = Chamfer::Distances {
+            first: mm(top),
+            second: mm(down),
+            along,
+        };
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("{top} by {down}, {proofs:?}");
+            let out = chamfer_under(&body, edge, legs, proofs).unwrap();
+            sound(&what, &out);
+            let took = vol(&body) - vol(&out);
+            assert!((took - want).abs() < 1e-6, "{what}: {took} for {want}");
+        }
+    }
+}
+
+/// A block 40 deep and high, its side at x 0 `long` along y between two walls turned out by the angles
+/// `turns` (degrees) past y `long` and y 0.
+fn turned_ends(long: f64, turns: [f64; 2]) -> Brep {
+    let [a, b] = turns.map(f64::to_radians);
+    let (sa, ca, sb, cb) = (fmath::sin(a), fmath::cos(a), fmath::sin(b), fmath::cos(b));
+    let far = long + 10.0 * ca;
+    extrude_xy(
+        polygon(&[
+            [40.0, -10.0 * cb],
+            [40.0, far],
+            [-10.0 * sa, far],
+            [0.0, long],
+            [0.0, 0.0],
+            [-10.0 * sb, -10.0 * cb],
+        ]),
+        Vec::new(),
+        0.0,
+        40.0,
+    )
+}
+
+/// How far back, for each unit in from the side, a blend's end stands beside a wall turned by `turn` degrees:
+/// on the wall's plane past 10 degrees, square to the edge up to it.
+fn leans(turn: f64) -> f64 {
+    if turn > 10.0 {
+        1.0 / fmath::tan(turn.to_radians())
+    } else {
+        0.0
+    }
+}
+
+/// What a blend of `d` takes of an edge `long` whose ends stand `k` back in all for each unit in: its section
+/// between the two, as far in as they leave any of the edge.
+fn takes_between(round: bool, d: f64, long: f64, k: f64) -> f64 {
+    let m = if k > 0.0 { d.min(long / k) } else { d };
+    if !round {
+        // the integral of (d - x) (long - k x) up to m
+        return long * (d * m - m * m / 2.0) - k * (d * m * m / 2.0 - m * m * m / 3.0);
+    }
+    // of (d - sqrt(d^2 - u^2)) (long - k d + k u) over u = d - x
+    let u = d - m;
+    let left = (d * d - u * u).max(0.0);
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let arc = 0.5 * (d * d * (quarter - fmath::asin(u / d)) - u * left.sqrt());
+    (long - k * d) * (d * m - arc) + k * (d * left / 2.0 - left * left.sqrt() / 3.0)
+}
+
+/// `edge` of `body` rounded or chamfered by `d` under `proofs`: the body, and where it is told that the blend lost
+/// a contact line, up to what size it has it.
+fn told(
+    body: &Brep,
+    edge: EdgeId,
+    round: bool,
+    d: f64,
+    proofs: Proofs,
+) -> Result<(Brep, Option<f64>), InsertError> {
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: if round {
+            Size::Radius(mm(d))
+        } else {
+            Size::Chamfer(Chamfer::Equal(mm(d)))
+        },
+        section: if round {
+            Section::Circle
+        } else {
+            Section::Chord
+        },
+    };
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = blend_with(body, &[ask], &BlendOptions::default(), &mut cx)?.done;
+    let mut lost = done.report.warnings.iter().filter_map(|w| match w.kind {
+        WarningKind::BlendLostContact { face, up_to } => {
+            assert_eq!(w.entity, Entity::Edge(edge));
+            assert!(body.edge(edge).unwrap().fins().any(|f| f.face == face));
+            Some(up_to.expect("read").mm())
+        }
+        WarningKind::BlendContactsUnread => panic!("not read"),
+        _ => None,
+    });
+    let first = lost.next();
+    assert!(lost.next().is_none());
+    Ok((done.body, first))
+}
+
+/// What of a blend of `d` along `edge` of `body` is not `want`, nor told that its contact goes at `limit` where it is
+/// past that.
+fn missed(
+    what: &str,
+    (body, edge): (&Brep, EdgeId),
+    (round, d, proofs): (bool, f64, Proofs),
+    (want, limit): (f64, f64),
+) -> Option<String> {
+    let what = format!("{what}, round {round}, {d}, {proofs:?}");
+    let (out, lost) = match told(body, edge, round, d, proofs) {
+        Ok(made) => made,
+        Err(e) => return Some(format!("{what}: {e:?}")),
+    };
+    sound(&what, &out);
+    let took = vol(body) - vol(&out);
+    if (took - want).abs() > 1e-6 * want.max(1.0) {
+        return Some(format!("{what}: {took} for {want}"));
+    }
+    let right = match lost {
+        Some(at) => d > limit && (at - limit).abs() < 1e-5 * limit,
+        None => d <= limit,
+    };
+    (!right).then(|| format!("{what}: told {lost:?}, not {limit}"))
+}
+
+/// What of the blends at `turns` is wrong: every size takes its section between the two ends' planes, and one
+/// past where they meet is told so. With `all`, on nets and in both modes; else on planes in Sample.
+fn between_turned_walls(long: f64, turns: [f64; 2], all: bool) -> Vec<String> {
+    let k = leans(turns[0]) + leans(turns[1]);
+    let limit = if k > 0.0 { long / k } else { f64::INFINITY };
+    let planes = turned_ends(long, turns);
+    let mut bodies = vec![("planes", planes.clone())];
+    if all {
+        bodies.push(("nets", scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body));
+    }
+    let modes: &[Proofs] = if all {
+        &[Proofs::Sample, Proofs::Prove]
+    } else {
+        &[Proofs::Sample]
+    };
+    let top = limit.min(30.0);
+    let parts = [
+        0.05,
+        0.3,
+        0.6,
+        0.9,
+        0.99,
+        0.9999,
+        1.0 + 1e-5,
+        1.05,
+        1.8,
+        3.0,
+    ];
+    let mut wrong = Vec::new();
+    for (on, body) in &bodies {
+        let edge = edge_at(body, [0.0, long / 2.0, 40.0]);
+        for &proofs in modes {
+            for round in [false, true] {
+                for d in parts.map(|p| p * top).into_iter().filter(|d| *d <= 30.0) {
+                    wrong.extend(missed(
+                        &format!("long {long}, turns {turns:?}, {on}"),
+                        (body, edge),
+                        (round, d, proofs),
+                        (takes_between(round, d, long, k), limit),
+                    ));
+                }
+            }
+        }
+    }
+    wrong
+}
+
+/// Row `PF9124` (t2 1299D): past 10 degrees a side turned out past the edge's end ends the blend on its own
+/// plane. The blend is its section between its two ends' planes at every size, through the one at which they
+/// meet before its contact line; from there on it is told that the line is gone.
+#[test]
+fn a_blend_is_its_section_between_its_ends_past_where_they_meet() {
+    let mut wrong = Vec::new();
+    // (on nets and in both modes the row's own part; the others on planes)
+    for (long, turns, all) in [
+        (10.0, [10.8, 0.5], true),
+        (10.0, [10.8, 0.0], false),
+        (10.0, [30.0, 45.0], false),
+        (3.0, [0.0, 20.0], false),
+    ] {
+        wrong.extend(between_turned_walls(long, turns, all));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF9160`: a flat NURBS side turned out by little more than 10 degrees is carried on into the part as far as
+/// the blend is deep, over five sizes along the edge. On an edge of 60 a chamfer of 3.093 took 258.6438
+/// for 258.2998.
+#[test]
+fn a_net_beside_a_long_edge_is_carried_on_to_the_contact_line() {
+    let mut wrong = Vec::new();
+    for turns in [[10.8, 60.0], [60.0, 10.1]] {
+        let k = leans(turns[0]) + leans(turns[1]);
+        let nets = scx_bodyq::nurbs_twin(&turned_ends(60.0, turns), &[])
+            .unwrap()
+            .body;
+        let edge = edge_at(&nets, [0.0, 30.0, 40.0]);
+        for (round, d) in [(false, 2.0), (false, 3.093), (true, 3.0)] {
+            wrong.extend(missed(
+                &format!("turns {turns:?}"),
+                (&nets, edge),
+                (round, d, Proofs::Sample),
+                (takes_between(round, d, 60.0, k), 60.0 / k),
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF9251`: a side that turns out past the edge's end as an arc covers none of the edge either, so a
+/// chamfer as wide as the top, 10, and wider is its whole section there, as one of 9.9 is.
+#[test]
+fn a_side_turned_out_as_an_arc_ends_a_wide_chamfer_whole() {
+    for leave in [0.0_f64, 5.0] {
+        let a = leave.to_radians();
+        let c = [-30.0 * fmath::cos(a), 10.0 - 30.0 * fmath::sin(a)];
+        let far = [
+            c[0] + 30.0 * fmath::cos(a + 0.2),
+            c[1] + 30.0 * fmath::sin(a + 0.2),
+        ];
+        let line = crate::sc::line;
+        let planes = extrude_xy(
+            vec![
+                line([0.0, 0.0], [10.0, 0.0]),
+                line([10.0, 0.0], [10.0, far[1]]),
+                line([10.0, far[1]], far),
+                crate::sc::arc(c, 30.0, a + 0.2, -0.2),
+                line([0.0, 10.0], [0.0, 0.0]),
+            ],
+            Vec::new(),
+            0.0,
+            20.0,
+        );
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for (on, body) in [("planes", &planes), ("nets", &nets)] {
+            let edge = edge_at(body, [0.0, 5.0, 20.0]);
+            for d in [9.9, 9.999_999, 10.0, 11.0, 12.0] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("{on}, leaving by {leave}, {d}, {proofs:?}");
+                    let out = chamfer_under(body, edge, Chamfer::Equal(mm(d)), proofs)
+                        .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                    sound(&what, &out);
+                    let over = (d - 10.0_f64).max(0.0);
+                    let want = 5.0 * (d * d - over * over);
+                    let took = vol(body) - vol(&out);
+                    assert!((took - want).abs() < 1e-6, "{what}: {took} for {want}");
+                }
+            }
+        }
+    }
+}
+
+/// What a round of `d` takes of a right-angled edge along x 0 from y 0 to the circle of `r` about `c` (`way` 1 for
+/// its far arc in y, -1 for its near one), and how far in from the edge the circle meets y 0: over each x
+/// the height between the round and the top, by the length from y 0 to the circle there, none past where
+/// they meet. By Simpson's rule in the round's own angle, which leaves no root in it.
+fn follows(d: f64, (c, r, way): ([f64; 2], f64, f64)) -> (f64, f64) {
+    // (no number where the circle stays short of y 0: no size is past it)
+    let meet = way * (r * r - c[1] * c[1]).sqrt() + c[0];
+    let from = fmath::acos((1.0 - meet / d).max(0.0));
+    let n = 2000;
+    // the angle from the top's own contact, x being `d (1 - cos t)`
+    let step = from / f64::from(n);
+    let at = |k: i32| {
+        let t = step * f64::from(k);
+        let x = d * (1.0 - fmath::cos(t));
+        let long = c[1] + way * (r * r - (x - c[0]) * (x - c[0])).sqrt();
+        d * (1.0 - fmath::sin(t)) * long * d * fmath::sin(t)
+    };
+    let share = |k: i32| match k {
+        k if k == 0 || k == n => 1.0,
+        k if k % 2 == 1 => 4.0,
+        _ => 2.0,
+    };
+    let sum: f64 = (0..=n).map(|k| share(k) * at(k)).sum();
+    (sum * step / 3.0, meet)
+}
+
+/// t2's 1302Y: asked to follow, a round ends on the arc's own cylinder carried on and not on its tangent plane, which
+/// comes over the edge later or sooner. Past where the cylinder meets the edge's other end whether the top is
+/// still reached is not read, and that is said; before it nothing is.
+#[test]
+fn a_round_that_follows_a_turned_arc_is_not_told_by_its_tangent_plane() {
+    let line = crate::sc::line;
+    let mut wrong = Vec::new();
+    for (turn, r, way, d) in [
+        (30.0_f64, 30.0, 1.0, 2.0),
+        (30.0, 30.0, -1.0, 5.0),
+        (12.0, 100.0, -1.0, 2.0),
+        (12.0, 100.0, -1.0, 5.0),
+        (12.0, 12.0, -1.0, 5.0),
+    ] {
+        let a = turn.to_radians();
+        let c = [-way * r * fmath::cos(a), 10.0 - way * r * fmath::sin(a)];
+        let sweep = way * 6.0 / r;
+        let on = |t: f64| {
+            [
+                c[0] + way * r * fmath::cos(t),
+                c[1] + way * r * fmath::sin(t),
+            ]
+        };
+        let far = on(a + sweep);
+        let top = far[1] + 3.0;
+        let from = if way > 0.0 {
+            a
+        } else {
+            a + core::f64::consts::PI
+        };
+        let body = extrude_xy(
+            vec![
+                line([0.0, 0.0], [20.0, 0.0]),
+                line([20.0, 0.0], [20.0, top]),
+                line([20.0, top], [far[0], top]),
+                line([far[0], top], far),
+                crate::sc::arc(c, r, from + sweep, -sweep),
+                line([0.0, 10.0], [0.0, 0.0]),
+            ],
+            Vec::new(),
+            0.0,
+            20.0,
+        );
+        let ask = BlendAsk {
+            edges: vec![edge_at(&body, [0.0, 5.0, 20.0])],
+            size: Size::Radius(mm(d)),
+            section: Section::Circle,
+        };
+        let opts = BlendOptions {
+            surface_extension: SurfaceExtension::Follow,
+            ..BlendOptions::default()
+        };
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let what = format!("turn {turn}, arc {r} by {way}, round {d}");
+        let made =
+            blend_with(&body, &[ask], &opts, &mut cx).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        sound(&what, &made.done.body);
+        let took = vol(&body) - vol(&made.done.body);
+        let (want, meet) = follows(d, (c, r, way));
+        if (took - want).abs() > 1e-6 * want {
+            wrong.push(format!("{what}: {took} for {want}"));
+        }
+        let said = &made.done.report.warnings;
+        let lost = |w: &Warning| matches!(w.kind, WarningKind::BlendLostContact { .. });
+        let unread = |w: &Warning| w.kind == WarningKind::BlendContactsUnread;
+        if said.iter().any(lost) || said.iter().any(unread) != (d > meet) {
+            wrong.push(format!("{what}: {meet}, told {said:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF9251`, t2's 1301U: a side turned out by 30 degrees as an arc of 30 ends a round on its tangent plane at the edge's
+/// end, as the straight side does: the arc itself lies past the edge's end and off the round. The line on the
+/// top is gone from `10 tan 30`, 5.7735, and it is told so; the figures are the integral over the
+/// part, the round of 11 kept on the top's far edge.
+#[test]
+fn a_round_beside_a_side_turned_out_as_an_arc_is_told_of_its_lost_contact() {
+    let a = 30.0_f64.to_radians();
+    let c = [-30.0 * fmath::cos(a), 10.0 - 30.0 * fmath::sin(a)];
+    let far = [
+        c[0] + 30.0 * fmath::cos(a + 0.2),
+        c[1] + 30.0 * fmath::sin(a + 0.2),
+    ];
+    let line = crate::sc::line;
+    let planes = extrude_xy(
+        vec![
+            line([0.0, 0.0], [10.0, 0.0]),
+            line([10.0, 0.0], [10.0, far[1]]),
+            line([10.0, far[1]], far),
+            crate::sc::arc(c, 30.0, a + 0.2, -0.2),
+            line([0.0, 10.0], [0.0, 0.0]),
+        ],
+        Vec::new(),
+        0.0,
+        20.0,
+    );
+    let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+    let k = 1.0 / fmath::tan(a);
+    let mut wrong = Vec::new();
+    for (on, body) in [("planes", &planes), ("nets", &nets)] {
+        let edge = edge_at(body, [0.0, 5.0, 20.0]);
+        for d in [5.0, 5.7, 5.8, 9.9, 11.0] {
+            let want = if d > 10.0 {
+                152.858_925
+            } else {
+                takes_between(true, d, 10.0, k)
+            };
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                wrong.extend(missed(
+                    on,
+                    (body, edge),
+                    (true, d, proofs),
+                    (want, 10.0 / k),
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF9124`: on a part 10 wide whose side turns out by `x = -t (y - 10)`, the ends meet at `10 t`. The figures
+/// of the row and of t2's 1299D: a round of 5, 9.9 and 10 at 30 degrees, a chamfer of 6 where the ends meet at 1.9
+/// and at 10.8 degrees.
+#[test]
+fn a_blend_past_where_its_ends_meet_takes_the_figures_of_the_ruling() {
+    let tan = |degrees: f64| fmath::tan(degrees.to_radians());
+    let mut wrong = Vec::new();
+    for (t, round, d, want) in [
+        (tan(30.0), true, 5.0, 43.272_190_426),
+        (tan(30.0), true, 9.9, 131.923_313_436),
+        (tan(30.0), true, 10.0, 133.921_824_290),
+        (0.19, false, 6.0, 50.983_333_333),
+        (tan(10.8), false, 6.0, 51.163_151_540),
+    ] {
+        let planes = extrude_xy(
+            polygon(&[
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 15.0],
+                [-5.0 * t, 15.0],
+                [0.0, 10.0],
+            ]),
+            Vec::new(),
+            0.0,
+            20.0,
+        );
+        assert!((takes_between(round, d, 10.0, 1.0 / t) - want).abs() < 1e-7);
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for (on, body) in [("planes", &planes), ("nets", &nets)] {
+            let edge = edge_at(body, [0.0, 5.0, 20.0]);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let asked = (round, d, proofs);
+                wrong.extend(missed(on, (body, edge), asked, (want, 10.0 * t)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A part 20 high whose side at x 0, y 0..10, ends square at y 0 and runs on past y 10 along
+/// `y = 10 - 5 x`, its outline from the origin to (-1, 15) through `mid`.
+fn beside_a_slope(mid: &[[f64; 2]]) -> Brep {
+    let mut ring = vec![[0.0, 0.0]];
+    ring.extend_from_slice(mid);
+    ring.extend_from_slice(&[[-1.0, 15.0], [0.0, 10.0]]);
+    extrude_xy(polygon(&ring), Vec::new(), 0.0, 20.0)
+}
+
+/// What a chamfer of `d` takes of `body` along the 10 of its top edge at x 0, y 0..10, between y 0 and the
+/// plane `y = 10 - 5 x`: the part's share of the section between the two.
+fn band_share(body: &Brep, d: f64) -> f64 {
+    let band = extrude_xy(
+        polygon(&[[0.0, 0.0], [2.0, 0.0], [0.0, 10.0]]),
+        Vec::new(),
+        0.0,
+        20.0,
+    );
+    let under = behind(
+        Point3::new(0.0, 0.0, 20.0 - d),
+        Vec3::new(-1.0, 0.0, 1.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    vol(body) - vol(&cut(body, &cut(&band, &under)))
+}
+
+/// Chamfers the edge at x 0 of `body` by each of `sizes`: its [`band_share`], told past `limit` that its line
+/// on the top is gone.
+fn band_holds(what: &str, body: &Brep, sizes: &[f64], limit: f64, proofs: Proofs) {
+    let edge = edge_at(body, [0.0, 5.0, 20.0]);
+    for &d in sizes {
+        let want = band_share(body, d);
+        let wrong = missed(what, (body, edge), (false, d, proofs), (want, limit));
+        assert!(wrong.is_none(), "{wrong:?}");
+    }
+}
+
+/// Row `PF9124`, t2's 1297L: the plane past the edge's end crosses the other end's 2 in from the side. On a
+/// face narrower than that the chamfer ends on the face across it with its contact there, whatever
+/// the part does far off: a flange, drilled too.
+#[test]
+fn a_flange_far_from_the_edge_is_nothing_to_a_chamfer_on_a_narrow_face() {
+    let sizes = [2.1, 3.0, 6.0];
+    for w in [1.0, 1.5, 1.9] {
+        let plain = beside_a_slope(&[[w, 0.0], [w, 15.0]]);
+        let flanged = beside_a_slope(&[[w, 0.0], [w, 12.0], [20.0, 12.0], [20.0, 15.0]]);
+        for d in sizes {
+            // the integral of (d - x) (10 - 5 x) over the face
+            let want = 10.0 * d * w - (5.0 + 2.5 * d) * w * w + 5.0 * w * w * w / 3.0;
+            let share = band_share(&flanged, d);
+            assert!((share - want).abs() < 1e-9, "{w}, {d}: {share} for {want}");
+        }
+        band_holds("no flange", &plain, &sizes, f64::INFINITY, Proofs::Sample);
+        band_holds("flange", &flanged, &sizes, f64::INFINITY, Proofs::Sample);
+        if (w - 1.5).abs() < 0.1 {
+            band_holds("flange", &flanged, &[3.0], f64::INFINITY, Proofs::Prove);
+            let rod = crate::sc::cylinder([15.0, 13.5, -1.0], [0.0, 0.0, 1.0], 0.5, 30.0);
+            let drilled = cut(&flanged, &rod);
+            band_holds("drilled", &drilled, &[3.0], f64::INFINITY, Proofs::Prove);
+        }
+    }
+}
+
+/// Row `PF9124`: the chamfer is told that its line on the top is gone where the two ends' planes meet inside the
+/// material, 2 in from the side. A hole beside that place changes nothing; over a notch there the
+/// chamfer ends on the notch; a pocket 1 deep puts the place 1 down, first taken at 3. On nets alike.
+#[test]
+fn a_hole_or_a_notch_where_the_ends_meet_decides_what_is_told() {
+    let wide = beside_a_slope(&[[20.0, 0.0], [20.0, 15.0]]);
+    for (what, corner, size, limit) in [
+        ("hole", [0.5, 3.0, -1.0], [0.5, 2.0, 30.0], 2.0),
+        ("notch", [1.5, -1.0, -1.0], [1.5, 3.0, 30.0], f64::INFINITY),
+        ("notch before", [0.8, -1.0, -1.0], [0.4, 2.0, 30.0], 2.0),
+        ("pocket", [1.5, -1.0, 19.0], [1.5, 5.0, 30.0], 3.0),
+        ("undercut", [1.5, -1.0, -1.0], [1.5, 5.0, 20.0], 2.0),
+        // (t2's 1300K: a lip 0.00005 thick on the end's own face still reaches the place)
+        ("lip, pocket", [1.5, 0.000_05, 19.0], [1.5, 5.0, 2.0], 2.0),
+        ("lip, notch", [1.5, 0.000_05, -1.0], [1.5, 5.0, 30.0], 2.0),
+    ] {
+        let planes = cut(&wide, &block(corner, size));
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for (on, body) in [("planes", &planes), ("nets", &nets)] {
+            let sizes = [1.9, 2.1, 2.9, 3.1, 6.0];
+            band_holds(
+                &format!("{what}, {on}"),
+                body,
+                &sizes,
+                limit,
+                Proofs::Sample,
+            );
+        }
+    }
+}
+
+/// [`shelved`]'s shelf at t 0.6 and s 2, ended by the wall `x = to + q y`.
+fn short_shelf(to: f64, q: f64) -> Brep {
+    let beyond = behind(
+        Point3::new(to, 0.0, 0.0),
+        Vec3::new(-1.0, q, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let main = block([-30.0, 0.0, 0.0], [90.0, 30.0, 20.0]);
+    union(&main, &cut(&shelf([0.0, 0.6], 2.0, to + 6.0, 1.0), &beyond))
+}
+
+/// What a chamfer of `d` takes beside [`short_shelf`]: each point (y, z) of the triangle is kept up to the
+/// station the shelf's plane leaves it at, or to the wall that ends the shelf, or the foot's end where that wall leans on.
+fn takes_short(to: f64, q: f64, d: f64) -> f64 {
+    let n = 1500_u32;
+    let h = d / f64::from(n);
+    let half = h / 3.0;
+    let kept = |y: f64, z: f64| ((z + 2.0 * y) / 0.6).min(to).min(to + q * y);
+    let mut sum = 0.0;
+    for i in 0..n {
+        for j in 0..n - i {
+            let (y, z) = (f64::from(i) * h, f64::from(j) * h);
+            // the square's two triangles, each by its centroid
+            sum += 0.5 * (60.0 - kept(y + half, z + half));
+            if i + j + 1 < n {
+                sum += 0.5 * (60.0 - kept(y + 2.0 * half, z + 2.0 * half));
+            }
+        }
+    }
+    sum * h * h
+}
+
+/// Row `PF9065`: the shelf's edge on the bottom leaves the picked edge's line by 16.7 degrees, so the end is cut on
+/// the shelf's own face, and the plane of that face still crossed the section past the shelf's end: 900 for 906.48
+/// at 6 beside a shelf to 14. Either side of the size where the plane first reaches past it, on planes and nets.
+#[test]
+fn an_end_on_a_short_shelf_s_own_face_stops_where_the_shelf_does() {
+    let mut wrong = Vec::new();
+    for (to, q, sizes) in [
+        (5.0, 0.0, vec![1.5, 1.500_001, 1.6, 2.0, 2.9]),
+        (14.0, 0.0, vec![4.2, 4.200_001, 4.5, 6.0, 8.0]),
+        (14.0, 0.5, vec![4.0, 4.5, 6.0]),
+        (14.0, -0.5, vec![3.0, 4.0, 6.0]),
+    ] {
+        let planes = short_shelf(to, q);
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for (on, body) in [("planes", &planes), ("nets", &nets)] {
+            let edge = [edge_at(body, [50.0, 0.0, 0.0])];
+            for &d in &sizes {
+                let mut asks = vec![("chamfer", chamfer(body, &edge, d), takes_short(to, q, d))];
+                if q == 0.0 {
+                    let want = round_takes(0.6, 2.0, to, d);
+                    asks.push(("round", round(body, &edge, d), want));
+                }
+                for (kind, got, want) in asks {
+                    let what = format!("to {to} q {q} on {on}, {kind} {d}");
+                    match got {
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                        Ok(out) => {
+                            sound(&what, &out);
+                            let got = vol(body) - vol(&out);
+                            if (got - want).abs() >= 1e-3 {
+                                wrong.push(format!("{what}: takes {got}, not {want}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The points either side of the shelf's end, chamfered by 6.
+#[test]
+fn nothing_is_kept_past_a_short_shelf_s_end() {
+    let body = short_shelf(14.0, 0.0);
+    let out = cut_by(&body, 1.0, 6.0).unwrap();
+    assert_eq!(classify(&out, [13.5, 5.8, 0.1]), Where::Inside);
+    assert_eq!(classify(&out, [14.5, 5.8, 0.1]), Where::Outside);
+}
+
+/// A window through a plate 10 thick, its sides leaning in by 0.02 for each 1 down and two of them skew: a chamfer
+/// of one rim edge ends on the skew sides' planes, though they run out at the plate's bottom after 0.2
+/// of the edge. The triangle times the length between the planes at its centroid.
+#[test]
+fn a_leaning_window_s_side_carries_its_plane_on_past_the_plate() {
+    let (lean, l, h) = (0.02, 15.0, 12.0);
+    let sides = |skew: f64| {
+        [
+            (Point3::new(0.0, -h, 10.0), Vec3::new(0.0, 1.0, lean)),
+            (Point3::new(0.0, h, 10.0), Vec3::new(0.0, -1.0, lean)),
+            (Point3::new(-l, 0.0, 10.0), Vec3::new(1.0, -skew, lean)),
+            (Point3::new(l, 0.0, 10.0), Vec3::new(-1.0, skew, lean)),
+        ]
+    };
+    for skew in [-0.8, 0.3] {
+        let whole = block([-50.0, -50.0, -5.0], [100.0, 100.0, 20.0]);
+        let hole = sides(skew).iter().fold(whole, |b, &(at, into)| {
+            common(&b, &behind(at, -into, Vec3::new(into.y, -into.x, 0.0)))
+        });
+        let body = cut(&block([-60.0, -60.0, 0.0], [120.0, 120.0, 10.0]), &hole);
+        let edge = [edge_at(&body, [-h * skew, -h, 10.0])];
+        for d in [0.5, 2.0, 5.0] {
+            let what = format!("skew {skew} by {d}");
+            let out = chamfer(&body, &edge, d).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            sound(&what, &out);
+            let down = d / (1.0 + lean * lean).sqrt();
+            let want = 0.5 * d * down * (2.0 * l - 2.0 * lean * down / 3.0);
+            let got = vol(&body) - vol(&out);
+            assert!((got - want).abs() < 1e-6, "{what}: takes {got}, not {want}");
+        }
+    }
+}
+
+/// What a chamfer of 12 and one of 6 take beside a shelf on `z = 0.6 x - 2 y`, on its side of a block `high` up and
+/// ended by the wall x = `to` where that leaves any of it.
+fn beside_shelf_up_to(high: f64, to: f64) -> [f64; 2] {
+    let under = behind(
+        Point3::ORIGIN,
+        Vec3::new(-0.6, 2.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.6),
+    );
+    let ledge = cut(&block([-30.0, -5.0, 0.0], [to + 30.0, 5.0, high]), &under);
+    let body = union(&block([-30.0, 0.0, 0.0], [90.0, 30.0, high]), &ledge);
+    let edge = [edge_at(&body, [58.0, 0.0, 0.0])];
+    [12.0, 6.0].map(|d| {
+        let what = format!("{high} high, shelf to {to}, by {d}");
+        let out = chamfer(&body, &edge, d).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        sound(&what, &out);
+        vol(&body) - vol(&out)
+    })
+}
+
+/// Row `PF9696`: the shelf's foot runs out at the block's top, 20 up at x = 33.3, with no wall facing along the
+/// edge there. The shelf's plane closes the blend, up to x = 40 at the size 12: 2880 and 1440. A stop
+/// at the foot's end would take 2888.8889 and 1440.1958.
+#[test]
+fn a_shelf_that_runs_out_at_the_part_s_top_carries_its_plane_on() {
+    let planes = shelved(0.6, 2.0, 40.0, 1.0);
+    let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+    for (on, body) in [("planes", &planes), ("nets", &nets)] {
+        let edge = [edge_at(body, [58.0, 0.0, 0.0])];
+        for (kind, got, want) in [
+            ("chamfer", chamfer(body, &edge, 12.0), 2880.0),
+            ("round", round(body, &edge, 12.0), 1440.0),
+        ] {
+            let out = got.unwrap_or_else(|e| panic!("{kind} on {on}: {e:?}"));
+            sound(kind, &out);
+            let got = vol(body) - vol(&out);
+            assert!(
+                (got - want).abs() < 1e-3,
+                "{kind} on {on}: takes {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// Row `PF9696`: why no foot's end stops a blend by itself. A side turned from the edge by 0.18 whose foot runs
+/// straight up ends a chamfer of 5 on its plane, a plain mitre; leaned by 0.01 over the 20 of the block it takes all but
+/// the same, where a stop at the foot's end would take 749.875.
+#[test]
+fn a_slight_lean_leaves_a_mitre_a_mitre() {
+    for lean in [0.0, 0.01] {
+        let body = bent(0.18, lean);
+        let out = chamfer(&body, &[edge_at(&body, [50.0, 0.0, 0.0])], 5.0).unwrap();
+        sound("leaned", &out);
+        // the triangle over the stations off the plane, whose mean is at its centroid
+        let centroid = 5.0 / 3.0;
+        let want = 12.5 * (60.0 - centroid / 0.18 - lean * centroid / 20.0);
+        let got = vol(&body) - vol(&out);
+        assert!(
+            (got - want).abs() < 1e-6,
+            "lean {lean}: takes {got}, not {want}"
+        );
+    }
+}
+
+/// Row `PF9696`: either side of where the wall that ends the shelf is gone. In a block 14 high the foot runs out at x =
+/// 23.3333. A shelf to `to` short of that has a wall there, whose plane carried on cuts the section, though
+/// the wall starts above it: a chamfer of 12 takes `(24 - 0.6 to)^3 / 7.2` more than the shelf's plane alone, 2880.
+/// Past it no wall is left and nothing is taken more, a step of 138.88889. A chamfer of 6 leaves the plane at x = 20 and
+/// meets neither.
+#[test]
+fn a_shelf_s_end_wall_counts_down_to_its_last_sliver() {
+    for (to, ends) in [(23.1, true), (23.3, true), (23.4, false), (28.0, false)] {
+        let past = 24.0 - 0.6 * to;
+        let more = if ends { past * past * past / 7.2 } else { 0.0 };
+        let [deep, shallow] = beside_shelf_up_to(14.0, to);
+        assert!(
+            (deep - 2880.0 - more).abs() < 1e-6,
+            "to {to}: {deep}, {more} more"
+        );
+        assert!((shallow - 900.0).abs() < 1e-6, "to {to}, by 6: {shallow}");
+    }
 }

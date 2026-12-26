@@ -5872,3 +5872,118 @@ fn a_spans_hull_holds_a_curve_whose_numerators_underflow() {
     let plain = below(0.7);
     assert!(plain > 0.249_999 && plain <= 0.25, "{plain}");
 }
+
+#[test]
+fn matching_cubics_on_a_cylinder_enclose_the_gap_across_a_chart_break() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let tol = 1e-5;
+    for frame in [
+        tilted(),
+        frame_at(Point3::new(630000., -220500., 693000.), Vec3::Z, Vec3::X),
+    ] {
+        let s = cylinder(frame, 4.);
+        for mid in [-TAU * 4., 0., 0.5, FRAC_PI_2 * 4.] {
+            let k = KnotVector::new(3, vec![0., 0., 0., 0., 0.5, 1., 1., 1., 1.]).unwrap();
+            let uv: Vec<_> = [-2., -1., 0., 1., 2.]
+                .map(|u| [mid + u * 0.0005, u * 0.3])
+                .into();
+            let mut xyz: Vec<_> = uv
+                .iter()
+                .map(|&[u, v]| s.point(Point2::new(u, v)).to_array())
+                .collect();
+            let pc = Curve2::Nurbs(Arc::new(NurbsCurve::new(k.clone(), uv, None).unwrap()));
+            let edge =
+                |points| Curve::Nurbs(Arc::new(NurbsCurve::new(k.clone(), points, None).unwrap()));
+            let c = edge(xyz.clone());
+            for (lo, hi, work) in [(0., 1., 2), (0.1, 0.4, 1), (0.35, 0.75, 2)] {
+                let mut budget = Budget::new(work);
+                let b = pcurve_edge_gap(
+                    &s,
+                    &pc,
+                    &c,
+                    &over(lo, hi),
+                    Aim::near(tol),
+                    &mut budget,
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(budget.used(), work);
+                assert_eq!(b.exceeds(tol), Some(false));
+                for i in 0..=128 {
+                    let t = lo + (hi - lo) * f64::from(i) / 128.;
+                    assert!((s.point(pc.point(t)) - c.point(t)).length() <= b.upper());
+                }
+            }
+            // Matching ends do not imply a matching interior.
+            xyz[2][0] += 0.001;
+            let bad = edge(xyz);
+            assert!(cubic::gap(&s, &pc, &bad, (0., 1.), tol, &Stop::new()).is_none());
+            let b = pcurve_edge_gap(
+                &s,
+                &pc,
+                &bad,
+                &over(0., 1.),
+                Aim::near(tol),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(b.exceeds(tol), Some(true));
+            let stop = Stop::new();
+            stop.set();
+            assert!(cubic::gap(&s, &pc, &c, (0., 1.), tol, &stop).is_none());
+        }
+    }
+}
+
+#[test]
+fn a_long_cubic_starting_at_a_cylinder_break_keeps_its_span_budget() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let s = cylinder(tilted(), 10.);
+    let uv = [0., 0.12, 0.24, 0.36].map(|u| [u, u]);
+    // Interpolate at thirds. The first point lies at a chart break,
+    // so evaluating both continuations over the full span is loose.
+    let [a, b, c, d] = uv.map(|[u, v]| s.point(Point2::new(u, v)));
+    let p = a + ((b - a) * 18. - (c - a) * 9. + (d - a) * 2.) / 6.;
+    let q = d + ((c - d) * 18. - (b - d) * 9. + (a - d) * 2.) / 6.;
+    let k = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+    let pc = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(k.clone(), uv.into(), None).unwrap(),
+    ));
+    let xyz = [a, p, q, d].map(Point3::to_array);
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(k, xyz.into(), None).unwrap()));
+    let tol = 1e-5;
+    let b = pcurve_edge_gap(
+        &s,
+        &pc,
+        &curve,
+        &over(0., 1.),
+        Aim::near(tol),
+        &mut Budget::new(1),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(b.exceeds(tol), Some(false));
+    // A set stop ends the call: the pass gives nothing, and the search says it was stopped.
+    let stop = Stop::new();
+    stop.set();
+    let stopped = pcurve_edge_gap(
+        &s,
+        &pc,
+        &curve,
+        &over(0., 1.),
+        Aim::near(tol),
+        &mut Budget::unlimited(),
+        &stop,
+    );
+    assert!(
+        matches!(
+            stopped,
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            })
+        ),
+        "{stopped:?}"
+    );
+}

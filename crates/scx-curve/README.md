@@ -27,6 +27,11 @@ kernel uses.
 
 Angles are in radians, and a circle's parameter is its angle from the frame's x axis.
 
+For a trimmed ellipse, `Curve::invert_within` says whether the nearest point of the
+whole ellipse is on the arc. Pass that result to `Curve::foot_within_metered` for
+the nearest point on the arc. When the whole ellipse's nearest point lies outside,
+one extra unit covers checking the second local minimum against both ends.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-nurbs](../scx-nurbs/README.md) and

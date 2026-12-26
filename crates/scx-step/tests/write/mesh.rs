@@ -320,6 +320,16 @@ fn a_mesh_that_does_not_close_is_a_shell() {
     assert_eq!((faces(&imp.meshes[0]), faces(&imp.meshes[1])), (0, 5));
 }
 
+/// Two triangles back to back enclose nothing, though no edge of theirs is open.
+#[test]
+fn triangles_back_to_back_are_written_as_a_shell() {
+    let positions = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    let positions = positions.map(|[x, y, z]| Point3::new(x, y, z)).to_vec();
+    let face = MeshFace::new(vec![[0, 1, 2], [0, 2, 1]]);
+    let (_, _, imp) = with(&[], vec![Mesh::new("flat", positions, vec![face])]);
+    assert_eq!(imp.meshes[0].kind, MeshKind::Shell);
+}
+
 #[test]
 fn the_mesh_of_a_sheet_is_tied_to_its_shell() {
     let sheet = scx_make::sheet(

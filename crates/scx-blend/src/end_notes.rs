@@ -53,22 +53,64 @@ const PIECES: usize = 1024;
 pub(crate) fn said(
     body: &Brep,
     asks: &[BlendAsk],
+    opts: &crate::BlendOptions,
     mut made: Blended,
     cx: &Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
-    let mut found: BTreeMap<(EdgeId, VertexId), Rib> = BTreeMap::new();
+    // an end asked to go straight on (row PF9455: each end by its own choice)
+    let straight = |e: EdgeId, v: VertexId| {
+        let own = corner::extension_at(opts.surface_extension, &opts.edge_extensions, e, v);
+        own == Some(crate::SurfaceExtension::Tangent)
+    };
     let edges: BTreeSet<EdgeId> = (made.made.iter())
         // the choice is a round's: a chamfer has nothing to say of it
         .filter(|m| (asks.get(m.ask)).is_none_or(|a| a.section != Section::Chord))
         .map(|m| m.edge)
+        .filter(|&e| body.edge(e).is_some_and(|x| x.ends().into_iter().any(|v| straight(e, v))))
         .collect();
-    for e in edges {
+    let mut found = ends_that_follow(body, &made, &edges, &mut budget, cx.stop)?;
+    found.retain(|(e, why)| match why {
+        NotHonoured::EndFollowsFace { vertex } | NotHonoured::EndNotVerified { vertex } => {
+            straight(*e, *vertex)
+        }
+        _ => true,
+    });
+    let report = &mut made.done.report;
+    report.work += budget.used();
+    report
+        .warnings
+        .extend(found.into_iter().map(|(e, why)| Warning {
+            entity: Entity::Edge(e),
+            kind: WarningKind::PickNotHonoured { why },
+        }));
+    report.warnings.sort();
+    report.warnings.dedup();
+    Ok(made)
+}
+
+/// The ends of the rounds `made` of `edges` of `body` that follow a face which stopped at their
+/// wall (module docs): [`NotHonoured::EndFollowsFace`], or [`NotHonoured::EndNotVerified`] where
+/// neither is shown. [`crate::BlendOptions::surface_extension`] asks for them or not; a caller
+/// that puts back a round whose choice it does not know says so with these.
+///
+/// # Errors
+///
+/// [`InsertError::Stopped`] alone: a budget that runs out is an end not verified.
+pub fn ends_that_follow(
+    body: &Brep,
+    made: &Blended,
+    edges: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(EdgeId, NotHonoured)>, InsertError> {
+    let mut found: BTreeMap<(EdgeId, VertexId), Rib> = BTreeMap::new();
+    for &e in edges {
         let Some(edge) = body.edge(e) else {
             continue;
         };
         for v in edge.ends() {
-            let told = match told(body, &made, (e, v), &mut budget, cx.stop) {
+            let told = match told(body, made, (e, v), budget, stop) {
                 Ok(told) => told,
                 Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
                 // out of budget, or a search that failed: not known, and said so
@@ -79,23 +121,34 @@ pub(crate) fn said(
             }
         }
     }
-    let report = &mut made.done.report;
-    report.work += budget.used();
-    report
-        .warnings
-        .extend(found.into_iter().map(|((e, vertex), told)| Warning {
-            entity: Entity::Edge(e),
-            kind: WarningKind::PickNotHonoured {
-                why: if told == Rib::Off {
-                    NotHonoured::EndFollowsFace { vertex }
-                } else {
-                    NotHonoured::EndNotVerified { vertex }
-                },
-            },
-        }));
-    report.warnings.sort();
-    report.warnings.dedup();
-    Ok(made)
+    let why = |vertex, told| match told {
+        Rib::Off => NotHonoured::EndFollowsFace { vertex },
+        _ => NotHonoured::EndNotVerified { vertex },
+    };
+    Ok((found.into_iter().map(|((e, v), t)| (e, why(v, t)))).collect())
+}
+
+/// Whether a round of the edge `e` of `body` ends on a curved face that stops at its wall, at either
+/// end: where [`crate::BlendOptions::surface_extension`] decides its shape. An end that is not read
+/// counts as one.
+///
+/// # Errors
+///
+/// [`InsertError::Stopped`] alone.
+pub fn ends_by_choice(
+    body: &Brep,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+        match stopped(body, e, v, budget, stop) {
+            Ok(faces) if faces.is_empty() => {}
+            Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+            Ok(_) | Err(_) => return Ok(true),
+        }
+    }
+    Ok(false)
 }
 
 /// Where the curves a round meets a face in lie against that face as it was.
@@ -126,7 +179,7 @@ fn told(
 
 /// The curved faces that stop at a wall of the convex edge `e` at its end `v` (module docs), and
 /// those a read here leaves open: whether the round meets one is asked of each.
-fn stopped(
+pub(crate) fn stopped(
     body: &Brep,
     e: EdgeId,
     v: VertexId,
@@ -294,7 +347,7 @@ fn on_tangent(
     };
     let n = tangent_outward_by(body, f, v, None, budget, stop)?;
     Ok(n.is_some_and(|n| {
-        crate::free_cap::net_on_plane(now.surface(), over, (at.point(), n), tolerance(body))
+        scx_surface::net_on_plane(now.surface(), over, (at.point(), n), tolerance(body))
     }))
 }
 
@@ -399,7 +452,8 @@ fn products_formed(net: &NurbsSurface<3>, allow: f64) -> Option<NurbsSurface<3>>
         return None;
     }
     let [u, v] = [ParamAxis::U, ParamAxis::V].map(|x| net.knot_vector(x).clone());
-    NurbsSurface::new(u, v, net.points().clone(), Some(w.clone())).ok()
+    let sides = *net.side_origins();
+    NurbsSurface::remade(u, v, net.points().clone(), Some(w.clone()), sides).ok()
 }
 
 /// Where the curve `rib` over `over`, in the parameters of the face `was`, lies against that face.
@@ -668,7 +722,7 @@ mod tests {
             let mid = s.normal(uv.mid(), [scx_nurbs::Approach::Above; 2]).unwrap();
             let middle = (s.point(uv.mid()), mid.as_vec());
             assert!(
-                crate::free_cap::net_on_plane(s, trims(now).unwrap(), middle, tol),
+                scx_surface::net_on_plane(s, trims(now).unwrap(), middle, tol),
                 "{k}"
             );
             let ends = |x: f64| {

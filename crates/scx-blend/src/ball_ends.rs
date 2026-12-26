@@ -38,11 +38,11 @@ use scx_num::budget::Budget;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{ExactRound, Section};
 
 use crate::ball_filled::{self, Lump, Under, filled, meet};
 use crate::flat::{Flats, OnPlanes};
-use crate::insert::{Blended, RunOutWhy, project_cut, reported};
+use crate::insert::{Blended, MadeBlend, MadeFace, RunOutWhy, project_cut, reported};
 use crate::{BlendAsk, BlendOptions, InsertError, Size};
 
 /// How far the faces are moved out, in radii: past the ball at the far end of a segment, which
@@ -499,6 +499,7 @@ pub(crate) fn blend(
         vec![Origin::Operand(tool, e)]
     });
     let corners = crate::made_corner::traced(corners, &long.changes);
+    let made = named(body, asks, &made, &found, &cut.body);
     let changes = wide.changes.then(mapped, &cut.body, |o| o);
     let report = reported(&cut.body, work);
     Ok(Some(Blended::new(
@@ -506,6 +507,68 @@ pub(crate) fn blend(
         made,
         corners,
     )))
+}
+
+/// The made faces `made` of the rounds on the longer part, cut to `out`, as the rounds `asks` of
+/// `body`: each under its edge's own ask, and none of an edge not asked (the longer part's ends).
+/// An edge whose round has no length left at this size names none, as at any corner. Where that is
+/// every asked edge, only balls are left of the rounds, and each names the one it ends in, the one
+/// nearest its middle: rounds that made a face never name none (row `PF9473`).
+fn named(
+    body: &Brep,
+    asks: &[BlendAsk],
+    made: &[MadeFace],
+    found: &Ends,
+    out: &Brep,
+) -> Vec<MadeFace> {
+    let edges = || {
+        asks.iter()
+            .enumerate()
+            .flat_map(|(ask, a)| a.edges.iter().map(move |&edge| (ask, edge)))
+            .enumerate()
+    };
+    let named: Vec<MadeFace> = edges()
+        .flat_map(|(chain, (ask, edge))| {
+            let mine = made.iter().filter(move |m| m.edge == edge);
+            mine.map(move |m| MadeFace {
+                chain,
+                ask,
+                ..m.clone()
+            })
+        })
+        .collect();
+    if !named.is_empty() {
+        return named;
+    }
+    let balls: Vec<(FaceId, scx_surface::Sphere)> = out
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Sphere(s) => Some((f.id(), *s)),
+            _ => None,
+        })
+        .collect();
+    let size = scx_surface::blend::Size::Constant(Length::from_mm(found.radius));
+    edges()
+        .filter_map(|(chain, (ask, edge))| {
+            let e = body.edge(edge)?;
+            let (p, q) = (e.start().point(), e.end().point());
+            let middle = p + (q - p) * 0.5;
+            let far = |s: &scx_surface::Sphere| (s.frame().origin() - middle).length();
+            let (face, s) = balls
+                .iter()
+                .min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)))?;
+            Some(MadeFace {
+                face: *face,
+                edge,
+                chain,
+                ask,
+                blend: MadeBlend::Filled {
+                    round: ExactRound::Sphere(*s),
+                    size: size.clone(),
+                },
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

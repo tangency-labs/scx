@@ -24,6 +24,8 @@ use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
+use scx_surface::Surface;
+
 use super::footprint::Unread;
 use super::wrap;
 
@@ -34,6 +36,10 @@ pub(super) enum Rule {
     Square(Option<Vec3>),
     /// Along the axis of the bore the edge is on: a point of it and its direction.
     Bore(Point3, Vec3),
+    /// Along this way: the side of an opening of another section.
+    Along(Vec3),
+    /// On the cone of this apex about this axis.
+    Cone(Point3, Vec3),
 }
 
 /// An edge of the wall.
@@ -168,7 +174,8 @@ impl Side<'_> {
                 continue;
             }
             let along = match self.rule {
-                Rule::Bore(_, a) => Some(a),
+                Rule::Bore(_, a) | Rule::Along(a) => Some(a),
+                Rule::Cone(apex, _) => Some(p - apex),
                 Rule::Square(Some(n)) => Some(n),
                 Rule::Square(None) => match by.first() {
                     Some(r) => outward_normal_near(self.body, r.wall, p, budget, stop)?,
@@ -181,6 +188,21 @@ impl Side<'_> {
         Ok(out)
     }
 
+    /// The edge nearest to `at`.
+    fn nearest(
+        &self,
+        at: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<EdgeId>, BodyqError> {
+        let edges: Vec<EdgeId> = self.of.iter().map(|(e, _)| *e).collect();
+        let near = closest_to_point(self.body, &[], &edges, at, budget, stop)?;
+        Ok(near.and_then(|n| match n.member {
+            Entity::Edge(e) => Some(e),
+            _ => None,
+        }))
+    }
+
     /// The face across the edge whose stretch of the side `at` is in.
     fn across(
         &self,
@@ -190,19 +212,19 @@ impl Side<'_> {
     ) -> Result<Option<FaceId>, BodyqError> {
         let edge = match self.rule {
             // A point's nearest on the wall is the foot of its ruling.
-            Rule::Square(_) => {
-                let edges: Vec<EdgeId> = self.of.iter().map(|(e, _)| *e).collect();
-                closest_to_point(self.body, &[], &edges, at, budget, stop)?.and_then(|n| {
-                    match n.member {
-                        Entity::Edge(e) => Some(e),
-                        _ => None,
-                    }
-                })
+            Rule::Square(_) => self.nearest(at, budget, stop)?,
+            // Back along the way to the wall, the point is on the rim.
+            Rule::Along(way) => {
+                let wall = self.of.first().and_then(|(_, r)| self.body.face(r.wall));
+                match wall.and_then(|w| landed(w, way, at)) {
+                    Some(foot) => self.nearest(foot, budget, stop)?,
+                    None => None,
+                }
             }
             // The rim goes round the bore once, one way: an edge has the turn from its start to its end
             // that its middle is in. Where two edges with one face across meet, rounding can put `at` just
             // outside both: the nearest is taken.
-            Rule::Bore(foot, axis) => self
+            Rule::Bore(foot, axis) | Rule::Cone(foot, axis) => self
                 .of
                 .iter()
                 .filter_map(|&(e, _)| {
@@ -214,6 +236,31 @@ impl Side<'_> {
         };
         Ok(edge.and_then(|e| self.of.iter().find(|(of, _)| *of == e).map(|(_, r)| r.by)))
     }
+}
+
+/// Where the line through `at` along `way` meets the plane or cylinder of `wall` nearest to `at`.
+fn landed(wall: Face<'_>, way: Vec3, at: Point3) -> Option<Point3> {
+    let by = match wall.surface() {
+        Surface::Plane(p) => {
+            let n = Vec3::from(p.frame().z());
+            (p.frame().origin() - at).dot(n) / way.dot(n)
+        }
+        Surface::Cylinder(c) => {
+            let axis = Vec3::from(c.frame().z());
+            let square = |v: Vec3| v - axis * v.dot(axis);
+            let (w, d) = (square(at - c.frame().origin()), square(way));
+            let r = c.radius().mm();
+            // |w + s d| = r, its root of the lesser size in the form that does not cancel
+            let (a, b, k) = (d.dot(d), w.dot(d), w.dot(w) - r * r);
+            let root = b * b - a * k;
+            if root < 0.0 {
+                return None;
+            }
+            -k / (b + root.sqrt().copysign(b))
+        }
+        _ => return None,
+    };
+    by.is_finite().then(|| at + way * by)
 }
 
 /// The angle round the axis from `at` to the turn `e` takes; none where `at` is in it.

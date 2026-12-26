@@ -13,20 +13,24 @@
 //!   and a part placed wrong or turned wrong moves it.
 //! - **Centroid of an instance.** A `geometric validation property` on the shape of an
 //!   occurrence: the centre of all it places, in the frame of the assembly it is placed in.
+//!
+//! Each is of all that is placed, and compared only where all of it is in the tree: not where a
+//! use of a part was left out of it ([`ProductTree::lacking_uses`]).
 
 use std::collections::BTreeMap;
 
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
 use scx_p21::Exchange;
-use scx_p21::exchange::{Instance, Param};
+use scx_p21::exchange::Instance;
 
 use super::outcome::{Compared, Kind, Value, Why};
 use super::sums::{Total, norm};
 use super::{
-    Judged, Limits, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point,
+    Judged, Limits, Property, Sum, Totals, Unread, apart, count, counted, is_occurrence, item_name,
+    point,
 };
-use crate::products::ProductTree;
+use crate::products::{LackingUses, LeftOutUse, ProductTree};
 
 /// The name every assembly validation property carries.
 pub(crate) const NAME: &str = "assembly validation property";
@@ -68,8 +72,6 @@ pub(super) fn stated<'e>(
     let is = |wanted: Kind| name.trim().eq_ignore_ascii_case(wanted.item());
     if is(Kind::Children) {
         count(e)
-            .and_then(Param::as_i64)
-            .and_then(|n| u64::try_from(n).ok())
             .map(Stated::Children)
             .ok_or(Unread::Value(Kind::Children))
     } else if is(Kind::NotionalCentre) || name.trim().eq_ignore_ascii_case(NOTIONAL_NAME) {
@@ -80,21 +82,6 @@ pub(super) fn stated<'e>(
         Ok(Stated::Notional(at, unit))
     } else {
         Err(Unread::Name(name))
-    }
-}
-
-/// The number item `e` gives. A simple item has its name before it; a complex one has the name in
-/// its `REPRESENTATION_ITEM`, and an integer item's number in the `LITERAL_NUMBER` it is (some
-/// files have it in the `INTEGER_REPRESENTATION_ITEM`).
-fn count(e: &Instance) -> Option<&Param> {
-    let at = usize::from(!e.is_complex());
-    if let Some(item) = e.record("INTEGER_REPRESENTATION_ITEM") {
-        let own = item.get(at);
-        return own.or_else(|| e.record("LITERAL_NUMBER")?.first());
-    }
-    match e.record("VALUE_REPRESENTATION_ITEM")?.get(at)? {
-        Param::Typed { name, value } if name == "COUNT_MEASURE" => Some(value),
-        _ => None,
     }
 }
 
@@ -123,16 +110,20 @@ pub(super) struct Placed<'a> {
     occurrences: BTreeMap<u64, usize>,
     /// The instances placed in each instance, in order.
     children: Vec<Vec<usize>>,
-    /// The definition of each instance that does not have all the file places in it.
-    lacking: Vec<Option<u64>>,
+    /// The definition of each instance that lacks a use the tree does not say it lacks: one that
+    /// did not read.
+    short: Vec<Option<u64>>,
+    /// The uses left out of each instance.
+    lacking: BTreeMap<usize, &'a LackingUses>,
     /// What is placed in each definition that is an assembly.
     assemblies: BTreeMap<u64, Assembly>,
 }
 
 /// What occurrences of the kind the practice counts place in an assembly.
 struct Assembly {
-    /// How many there are, in the instance of it with the most: the count needs no place.
-    children: u64,
+    /// How many there are, in the instance of it with the most: the count needs no place. `Err`:
+    /// every instance lacks some.
+    children: Result<u64, Why>,
     /// Their notional solids; `Err`: one has no place, or is not there.
     notional: Result<Notional, Why>,
 }
@@ -145,7 +136,8 @@ impl<'a> Placed<'a> {
             parts: BTreeMap::new(),
             occurrences: BTreeMap::new(),
             children: vec![Vec::new(); n],
-            lacking: vec![None; n],
+            short: vec![None; n],
+            lacking: tree.lacking_uses.iter().map(|l| (l.instance, l)).collect(),
             assemblies: BTreeMap::new(),
         };
         for (i, instance) in tree.instances.iter().enumerate() {
@@ -168,15 +160,20 @@ impl<'a> Placed<'a> {
             }
         }
         let counted: Vec<u64> = (0..n).map(|i| out.counted(ex, i).count() as u64).collect();
-        for ((lacking, instance), &counted) in
-            out.lacking.iter_mut().zip(&tree.instances).zip(&counted)
-        {
+        for (i, (instance, &counted)) in tree.instances.iter().zip(&counted).enumerate() {
+            let left_out = out.lacking.get(&i).map_or(0, |l| l.number as u64);
             let definition = tree.parts.get(instance.part).map(|p| p.definition);
-            *lacking = definition.filter(|d| in_file.get(d).is_some_and(|&all| all > counted));
+            if let Some(short) = out.short.get_mut(i) {
+                let known = counted + left_out;
+                *short = definition.filter(|d| in_file.get(d).is_some_and(|&all| all > known));
+            }
         }
         // How many instances stand at and below each, and whether all do: they come after it.
         let mut below = vec![1_usize; n];
-        let mut whole: Vec<bool> = out.lacking.iter().map(Option::is_none).collect();
+        let short = out.short.iter().enumerate();
+        let mut whole: Vec<bool> = short
+            .map(|(i, short)| short.is_none() && !out.lacking.contains_key(&i))
+            .collect();
         for i in (0..n).rev() {
             let children = out.children.get(i).map_or(&[][..], Vec::as_slice);
             let sum: usize = children.iter().filter_map(|&c| below.get(c)).sum();
@@ -209,17 +206,21 @@ impl<'a> Placed<'a> {
                 keep(&mut out.occurrences, by.entity, i);
             }
         }
-        let mut most: BTreeMap<u64, u64> = BTreeMap::new();
-        for (instance, &counted) in tree.instances.iter().zip(&counted) {
+        // The most children an instance has, and the first use every one lacks, if so.
+        let mut most: BTreeMap<u64, (u64, Option<LeftOutUse>)> = BTreeMap::new();
+        for (i, (instance, &counted)) in tree.instances.iter().zip(&counted).enumerate() {
             if let Some(part) = tree.parts.get(instance.part) {
-                let most = most.entry(part.definition).or_default();
+                let lacks = out.lacking.get(&i).and_then(|l| l.counted);
+                let (most, all) = most.entry(part.definition).or_insert((counted, lacks));
                 *most = counted.max(*most);
+                *all = all.filter(|_| lacks.is_some());
             }
         }
         out.assemblies = most
             .into_iter()
-            .filter(|&(_, children)| children > 0)
-            .filter_map(|(definition, children)| {
+            .filter(|&(_, (children, lacks))| children > 0 || lacks.is_some())
+            .filter_map(|(definition, (children, lacks))| {
+                let children = lacks.map_or(Ok(children), |lacks| Err(lacks.into()));
                 let notional = out.notional(ex, *out.parts.get(&definition)?);
                 Some((definition, Assembly { children, notional }))
             })
@@ -242,6 +243,23 @@ impl<'a> Placed<'a> {
         Some(&self.tree.parts.get(part)?.name)
     }
 
+    /// The product tree.
+    pub(super) const fn tree(&self) -> &'a ProductTree {
+        self.tree
+    }
+
+    /// The definitions, in entity order, each with the instance it is looked at in.
+    pub(super) fn parts(&self) -> impl Iterator<Item = (u64, usize)> {
+        self.parts.iter().map(|(&definition, &i)| (definition, i))
+    }
+
+    /// The instance definition `#definition` is looked at in, and whether it is an assembly;
+    /// `None` where it was not read.
+    pub(super) fn part(&self, definition: u64) -> Option<(usize, bool)> {
+        let i = *self.parts.get(&definition)?;
+        Some((i, self.assemblies.contains_key(&definition)))
+    }
+
     /// The definitions that are assemblies, in entity order.
     pub(super) fn assemblies(&self) -> impl Iterator<Item = u64> {
         self.assemblies.keys().copied()
@@ -256,10 +274,18 @@ impl<'a> Placed<'a> {
         })
     }
 
-    /// Why nothing is said of all that instance `i` places: it does not have all of it.
-    fn incomplete(&self, i: usize) -> Option<Why> {
-        let definition = self.lacking.get(i).copied().flatten()?;
-        Some(Why::Incomplete { definition })
+    /// Why nothing is said of all that instance `i` places, where it does not have all of it:
+    /// `first` is the first of its uses left out that the value is of.
+    fn incomplete(
+        &self,
+        i: usize,
+        first: impl Fn(&LackingUses) -> Option<LeftOutUse>,
+    ) -> Option<Why> {
+        let known = self.lacking.get(&i).and_then(|&lacks| first(lacks));
+        known.map(Why::from).or_else(|| {
+            let definition = self.short.get(i).copied().flatten()?;
+            Some(Why::Incomplete { definition })
+        })
     }
 
     /// The notional solids of what is placed in instance `i`.
@@ -279,25 +305,15 @@ impl<'a> Placed<'a> {
                 }
             }
         }
-        self.incomplete(i).map_or(Ok(notional), Err)
+        self.incomplete(i, |l| l.counted).map_or(Ok(notional), Err)
     }
 
-    /// How far [`Self::local`] of instance `i` may be off by rounding: its origin, and what it
-    /// makes of the vector (1, 1, 1). A parent that does not scale every direction alike has the
-    /// more of it, by its conditioning.
+    /// How far [`Self::local`] of instance `i` may be off by rounding ([`rounding`]).
     fn rounding(&self, i: usize) -> Option<[f64; 2]> {
-        let size = |map: &Affine| {
-            norm([map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array())))
-        };
-        let from = |map: &Affine| norm(map.translation_part().to_array());
         let instance = self.tree.instances.get(i)?;
         let world = instance.world.placed()?;
         let parent = self.tree.instances.get(instance.parent?)?.world.placed()?;
-        let back = size(&parent.inverse()?);
-        // Three for a map that turns and scales alike.
-        let uneven = size(parent) * back / 3.0;
-        let each = ROUNDING * uneven * uneven * back;
-        Some([each * (from(world) + from(parent)), each * size(world)])
+        rounding(parent, world)
     }
 
     /// The map from the frame of what instance `i` places to that of the instance it is placed
@@ -340,18 +356,10 @@ impl<'a> Placed<'a> {
         }
         let assembly = self.assemblies.get(&definition);
         match stated {
-            Stated::Children(stated) => {
-                let found = assembly.map_or(0, |a| a.children);
-                if stated == found {
-                    Judged::Matches(None)
-                } else {
-                    Judged::Off {
-                        stated: Value::Count(stated),
-                        found: Value::Count(found),
-                        compared: None,
-                    }
-                }
-            }
+            Stated::Children(stated) => match assembly.map_or(Ok(0), |a| a.children) {
+                Ok(found) => counted(stated, found),
+                Err(why) => Judged::Skipped(why),
+            },
             Stated::Notional(stated, unit) => match assembly.map(|a| &a.notional) {
                 Some(Ok(found)) => judged_notional(stated, unit, found, limits),
                 Some(Err(why)) => Judged::Skipped(*why),
@@ -360,16 +368,17 @@ impl<'a> Placed<'a> {
         }
     }
 
-    /// What the bodies in and below each instance add up to, in its frame, when `own` has those
-    /// of a definition's own bodies in its frame.
-    pub(super) fn sums(&self, mut own: impl FnMut(u64) -> Totals) -> Vec<Totals> {
+    /// What the solids, or `sheets`, in and below each instance add up to, in its frame, when `own`
+    /// has those of a definition's own bodies in its frame.
+    pub(super) fn sums(&self, sheets: bool, mut own: impl FnMut(u64) -> Totals) -> Vec<Totals> {
+        let of_kind = |l: &LackingUses| if sheets { l.sheets } else { l.solids };
         let instances = &self.tree.instances;
         let mut out = vec![Totals::Known(Sum::NONE); instances.len()];
         // What an instance places stands after it, so it has its sum when the instance needs it.
         for (i, instance) in instances.iter().enumerate().rev() {
             let part = self.tree.parts.get(instance.part);
             let mut total = part.map_or(Totals::Unknown(Why::NotRead), |p| own(p.definition));
-            if let (Totals::Known(_), Some(why)) = (total, self.incomplete(i)) {
+            if let (Totals::Known(_), Some(why)) = (total, self.incomplete(i, of_kind)) {
                 total = Totals::Unknown(why);
             }
             for &c in self.children.get(i).map_or(&[][..], Vec::as_slice) {
@@ -395,6 +404,19 @@ impl<'a> Placed<'a> {
         }
     }
 
+    /// The definition of the assembly instance `i` is placed in, where the file means another
+    /// amount of the part than the one that has a place (four screws at the place of the first).
+    fn amount_elsewhere(&self, i: usize) -> Option<u64> {
+        let instance = self.tree.instances.get(i)?;
+        instance
+            .by
+            .as_ref()?
+            .quantity
+            .filter(|quantity| !quantity.is_one())?;
+        let assembly = self.tree.instances.get(instance.parent?)?.part;
+        self.tree.parts.get(assembly).map(|p| p.definition)
+    }
+
     /// The sum of instance `i` in the frame it is placed in.
     fn moved(&self, i: usize, sums: &[Totals]) -> Totals {
         let Some(&Totals::Known(sum)) = sums.get(i) else {
@@ -406,6 +428,9 @@ impl<'a> Placed<'a> {
         // Nothing there: where it is does not matter.
         if !sum.any {
             return Totals::Known(sum);
+        }
+        if let Some(definition) = self.amount_elsewhere(i) {
+            return Totals::Unknown(Why::Incomplete { definition });
         }
         let local = match self.local(i) {
             Ok(local) => local,
@@ -449,6 +474,12 @@ impl<'a> Placed<'a> {
     }
 }
 
+impl From<LeftOutUse> for Why {
+    fn from(LeftOutUse { occurrence, why }: LeftOutUse) -> Self {
+        Self::UseLeftOut { occurrence, why }
+    }
+}
+
 impl Sum {
     /// These bodies moved by `map`; `None` for a map that does not scale every direction alike,
     /// which gives no area from the area alone.
@@ -477,6 +508,20 @@ impl Sum {
             ..*self
         })
     }
+}
+
+/// How far the map from what stands at `world` to the frame of `parent` may be off by rounding, made
+/// of the two: its origin, and what it makes of the vector (1, 1, 1). A parent that does not scale
+/// every direction alike has the more of it, by its conditioning.
+pub(super) fn rounding(parent: &Affine, world: &Affine) -> Option<[f64; 2]> {
+    let size =
+        |map: &Affine| norm([map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array())));
+    let from = |map: &Affine| norm(map.translation_part().to_array());
+    let back = size(&parent.inverse()?);
+    // Three for a map that turns and scales alike.
+    let uneven = size(parent) * back / 3.0;
+    let each = ROUNDING * uneven * uneven * back;
+    Some([each * (from(world) + from(parent)), each * size(world)])
 }
 
 /// The assembly an occurrence the practice counts (`e`) is in: the definition's entity id.

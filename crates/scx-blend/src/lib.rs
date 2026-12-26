@@ -116,6 +116,7 @@ mod end_notes;
 mod end_read;
 mod end_sheet;
 mod end_tight;
+mod ends_shown;
 mod enters_past_end;
 mod error;
 mod far_edge;
@@ -125,8 +126,10 @@ mod fit;
 pub mod fit_search;
 mod flat;
 mod flat_corner;
+mod flat_end;
 mod foot;
 mod free_cap;
+mod gap_under;
 mod geom;
 mod groove_net;
 mod groove_rim;
@@ -146,6 +149,7 @@ mod law_split;
 mod law_turn;
 mod leave;
 mod link_edge;
+mod low_step;
 mod made_corner;
 mod made_merge;
 mod meridian;
@@ -193,6 +197,7 @@ mod run_on;
 mod runout;
 mod saddle_mitre;
 mod seam_pieces;
+mod set_aside;
 mod setback;
 mod short_box;
 mod short_seam;
@@ -219,6 +224,7 @@ mod touching_faces;
 mod trace;
 mod turn;
 mod turned_back;
+mod turned_wall;
 mod turns_passed;
 mod two_distance;
 mod unroll;
@@ -237,19 +243,23 @@ pub use chain::{Chain, Link, seam_continuation, sides};
 pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, ChamfersMeet, CornerAt, CornerChoice, CornerError, CornerEvent,
-    CornerRoute, CrossingMiss, EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetback,
-    LeastSetbackError, MixedChamfers, MixedPatch, NamedFit, Order2Fill, SetBack, SetbackError,
-    SetbackStyleWhy, SetbackWhy, SurfaceExtension, SweptRefusal, TakenWhole, TurnChoice, TurnKind,
-    WallFoot, classify, least_setback, patch_sphere, setbacks, vertex_least_setback,
+    CornerRoute, CrossingMiss, EdgeExtension, EdgeOverflow, EdgeSetback, EdgeTurn, EndPickWhy,
+    Fallback, LeastSetback, LeastSetbackError, MixedChamfers, MixedPatch, NamedFit, Order2Fill,
+    SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SmallTurns, SurfaceExtension, SweptRefusal,
+    TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback, patch_sphere, setbacks,
+    vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};
 pub use delete_later::delete_faces_past_later_round;
 pub use end_face::EndFaceStep;
+pub use end_notes::{ends_by_choice, ends_that_follow};
+pub use ends_shown::{EndsShown, Kept, ends_shown};
 pub use error::{PlanError, TraceError};
 pub use fill::{FillError, FillMade, GraphMade, SetbackFill, TooShortWhy, g1_scale, setback_fill};
 pub use fill_past_rim::{FillPastRim, FillPastRimError, RimBound, Unplanned, fill_past_rim};
 pub use fit::FIT_BASIS;
+pub use flat_end::{FlatEnd, flat_ends, with_flat_ends};
 pub use foot::Unread;
 pub use geom::{
     BlendFace, CapPiece, Crest, FaceEnd, FaceRail, FarCut, GeomError, Lens, NextValley, Rib,

@@ -34,6 +34,16 @@
 //!   without one is taken only where it is named, on a part, with one text, and is not listed
 //!   where it is not.
 //!
+//! - **Construction geometry** ([`ProductTree::construction`]) is a list of its own for each
+//!   part: the surfaces, curves, points and axes a file keeps beside a part's shape, each with
+//!   its entity id and its placement ([`ConstructionItem`]). None of it is a body. One that was
+//!   read as a body before keeps the number it had, and so do the bodies after it
+//!   ([`Imported::numbered`]).
+//!
+//! - **Free curves** ([`curves`]) are the curves and points a part's shape lists beside its
+//!   bodies or without any, as wireframe files do: each set with its part, its placement, its
+//!   name and its colour ([`ProductTree::curves`], [`Import::curves`]).
+//!
 //! - **The build** ([`build`], [`import`]) makes a [`Built`] body of planes, quadrics and tori
 //!   bounded by lines and conics: draft, then each enclosed gap past the file's uncertainty
 //!   raised and recorded ([`Raise`]), exact pcurves, parity and the certified volume sign,
@@ -54,6 +64,9 @@
 //! - **Persistent identifiers** ([`ids`]): the UUIDs an edition 4 file puts on its products,
 //!   versions, faces, edges and PMI records, and the relationships between them. The kernel
 //!   carries them and makes none.
+//! - **Unused records** ([`nets`]): what the file holds and the import report only counts
+//!   ([`ImportWarning::Unused`]), as records that a caller can keep and write back, each net of
+//!   them tied to the parts, faces and PMI it is about. They are not interpreted.
 //! - **Meshes** ([`tessellated`]) are read apart from the bodies: a file's tessellated solids,
 //!   shells, faces, surface, curve and point sets are [`Import::meshes`], each with the exact
 //!   geometry it stands for where the file ties them, and are placed by the product tree
@@ -80,8 +93,12 @@
 pub mod assemble;
 pub mod attributes;
 mod build;
+pub mod callouts;
 pub mod carriers;
+mod complete;
 pub mod composite;
+mod construction;
+pub mod curves;
 mod error;
 pub mod external;
 mod geom;
@@ -91,6 +108,7 @@ mod heal;
 pub mod ids;
 mod import;
 pub mod material;
+pub mod nets;
 pub mod pmi;
 pub mod presentation;
 mod products;
@@ -99,18 +117,27 @@ mod report;
 mod shapes;
 mod skeleton;
 pub mod tessellated;
+mod turned;
 pub mod units;
 mod unused;
 pub mod validation;
+pub mod views;
 pub mod write;
 
 pub use build::{MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_gaps, import};
+pub use construction::{ConstructionItem, ConstructionKind, MAX_CONSTRUCTION};
+pub use curves::{
+    CurvePiece, CurveSet, CurveSetKind, FreeCurve, FreePoint, ImportedCurves, PlacedCurves,
+};
 pub use error::StepError;
 pub use import::{
     Apart, AsSurfaces, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition, Unbuilt,
     Waits,
 };
-pub use products::{Instance, MAX_PLACED, Part, PlacedBody, ProductTree, Unplaced, Use, World};
+pub use products::{
+    BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED,
+    OldPlaces, Part, PlacedBody, ProductTree, Unplaced, Use, UseFault, World,
+};
 pub use read::{ClosedModels, Imported, ImportedBody, ProvedTo, ReadOptions, SolidOrSheet, read};
 pub use report::{
     AssumedUnits, GapKind, ImportReport, ImportWarning, MappedFault, Raise, SkipReason, Skipped,

@@ -36,8 +36,8 @@ use scx_step::pmi::{self, Datum, Dimension, Item, Measured, On, Pmi, Record, Siz
 use scx_step::presentation::presentation;
 use scx_step::write::{
     Attribute, Body, Child, Colour, Element, FileNames, Files, IdCause, IdPlace, Identifier, Ids,
-    Material, Omitted, Part, PmiCause, Target, WriteError, WriteOptions, Written, plan_files,
-    write, write_files,
+    Material, Mesh, MeshCause, MeshFace, Omitted, Part, PmiCause, Target, WriteError, WriteOptions,
+    Written, plan_files, write, write_files,
 };
 use scx_step::{
     Import, ImportWarning, Instance, PlacedBody, ProductTree, ReadOptions, Unplaced, World, import,
@@ -308,19 +308,14 @@ fn the_plan_of_the_files_is_what_the_write_leaves_out() {
     let mut parts = assembly(&plate, &brick, &pin);
     let face = brick.faces().next().unwrap().id();
     // A size of 0 is none.
-    parts[2].pmi.dimensions.push(Dimension {
-        measured: Measured::Size {
-            size: Size::Thickness,
-            items: vec![On {
-                body: 0,
-                item: Item::Face(face),
-            }],
-        },
-        value: 0.0,
-        limits: None,
-        qualifier: None,
-        datum: None,
-    });
+    let measured = Measured::Size {
+        size: Size::Thickness,
+        items: vec![On {
+            body: 0,
+            item: Item::Face(face),
+        }],
+    };
+    parts[2].pmi.dimensions.push(Dimension::new(measured, 0.0));
     let names = FileNames::of_parts("root.stp", &parts);
     let opts = WriteOptions::default();
     let f = split(&parts, &names);
@@ -430,6 +425,126 @@ fn an_occurrences_material_is_in_the_structure_file() {
     );
 }
 
+/// The block of `size` as twelve triangles, for part `part`.
+fn drawn(name: &str, size: V, part: usize) -> Mesh {
+    let corner = |k: usize| {
+        let on = |axis: usize| if k >> axis & 1 == 1 { size[axis] } else { 0.0 };
+        Point3::new(on(0), on(1), on(2))
+    };
+    let sides = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let faces = sides.map(|[a, b, c, d]| MeshFace::new(vec![[a, b, c], [a, c, d]]));
+    let mut mesh = Mesh::new(name, (0..8).map(corner).collect(), faces.to_vec());
+    mesh.part = part;
+    mesh
+}
+
+/// The name of each mesh of `i` with the extent of its points, and whether it is tied to a body.
+fn meshes(i: &Import) -> Vec<(&str, V, bool)> {
+    let read = i.meshes.iter().map(|m| {
+        let points = &m.mesh.as_ref().unwrap().positions;
+        let far = points.iter().fold([0.0_f64; 3], |far, p| {
+            [far[0].max(p.x), far[1].max(p.y), far[2].max(p.z)]
+        });
+        (m.name.as_str(), far, m.link.is_some())
+    });
+    read.collect()
+}
+
+/// PF9211: each part's file has the meshes of its part, and the structure file those of a part
+/// that has no file; what is said of a mesh names it by its place among all handed in.
+#[test]
+fn a_mesh_is_in_the_file_of_its_part() {
+    let [plate, brick, _] = solids();
+    let part = |name, body: Option<&'static str>, of| Part {
+        name,
+        bodies: body.map(|b| Body::new(b, of)).into_iter().collect(),
+        ..Part::default()
+    };
+    let mut parts = vec![
+        part("Root", None, &plate),
+        part("Plate", Some("plate"), &plate),
+        part("Brick", Some("brick"), &brick),
+        part("Drawn", None, &plate),
+    ];
+    parts[0].children = [1, 2, 3].map(|k| child(k, at([0.0, 0.0, 9.0]))).to_vec();
+    const DRAWN: V = [7.0, 5.0, 4.0];
+    let alone = drawn("alone", DRAWN, 3);
+    let loose = drawn("loose", BRICK, 2);
+    let mut far = drawn("far", PLATE, 1);
+    far.body = Some(0);
+    let mut tied = far.clone();
+    tied.name = "tied".to_owned();
+    far.positions[7].x = 1e9;
+    let mut second = loose.clone();
+    (second.name, second.body) = ("second".to_owned(), Some(0));
+
+    let names = FileNames::of_parts("root.stp", &parts);
+    let all = [alone, loose, far, tied, second];
+    let opts = WriteOptions::default().with_meshes(all.clone());
+    let f = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+    let read = read_all(&f, &names);
+    assert_eq!(meshes(&read[0].1), [("alone", DRAWN, false)]);
+    assert_eq!(meshes(&read[1].1), [("tied", PLATE, true)]);
+    let of_brick = [("loose", BRICK, false), ("second", BRICK, true)];
+    assert_eq!(meshes(&read[2].1), of_brick);
+    // Each file has the bodies and the meshes the one file of them all has.
+    let one = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let places = |w: &Written| w.meshes.iter().map(|m| m.0).collect::<Vec<_>>();
+    assert_eq!(places(&one), [3, 1, 4, 0]);
+    let [of_plate, of_brick] = &f.parts[..] else {
+        panic!("{} files", f.parts.len())
+    };
+    let written = [&f.structure, &of_plate.written, &of_brick.written].map(places);
+    assert_eq!(written, [vec![0], vec![3], vec![1, 4]]);
+    let cause = MeshCause::TooFar;
+    let left = [(0, Omitted::Mesh { mesh: 2, cause })];
+    assert_eq!(of_plate.written.omitted, left);
+    assert_eq!(of_brick.written.omitted, []);
+    assert_eq!(f.structure.omitted, []);
+    let planned = run(|cx| plan_files(&parts, 0, &names, &opts, cx)).unwrap();
+    assert_eq!(planned.parts[0].plan.omitted, left);
+    assert_eq!(planned.parts[1].plan.omitted, []);
+    assert_eq!(planned.structure.omitted, []);
+
+    // One that is refused: past a limit where that refuses, with a fault, or of no part.
+    let refused = |opts: &WriteOptions, mesh, cause| {
+        let e = Some(WriteError::Mesh { mesh, cause });
+        let w = run(|cx| write_files(&parts, 0, &names, opts, cx));
+        assert_eq!(w.err(), e);
+        let p = run(|cx| plan_files(&parts, 0, &names, opts, cx));
+        assert_eq!(p.err(), e);
+    };
+    refused(&opts.refusing_unwritable(), 2, MeshCause::TooFar);
+    let mut faulty = all.clone();
+    faulty[4].positions[0].x = f64::NAN;
+    let opts = WriteOptions::default().with_meshes(faulty);
+    refused(&opts, 4, MeshCause::Coordinate);
+    let mut faulty = all;
+    faulty[1].part = 4;
+    let opts = WriteOptions::default().with_meshes(faulty);
+    refused(&opts, 1, MeshCause::NotAPart);
+}
+
+/// PF9211: the meshes of the first part are in its file alone, also one tied to no body.
+#[test]
+fn a_mesh_of_the_first_part_is_in_no_other_file() {
+    let [plate, brick, pin] = solids();
+    let parts = assembly(&plate, &brick, &pin);
+    let names = FileNames::of_parts("root.stp", &parts);
+    let opts = WriteOptions::default().with_meshes([drawn("loose", PLATE, 0)]);
+    let f = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+    let read = read_all(&f, &names);
+    let found: Vec<_> = read.iter().map(|(_, i)| i.meshes.len()).collect();
+    assert_eq!(found, [0, 1, 0, 0]);
+}
+
 /// Each identifier is in the files that have what it stands on, under the place it was handed in
 /// at; what no file alone would find out is in the structure file's list.
 #[test]
@@ -451,12 +566,12 @@ fn an_identifier_is_in_the_file_of_what_it_stands_on() {
     let on = [
         vec![Target::Product { part: 2 }],
         vec![Target::Occurrence { part: 0, child: 0 }],
-        vec![on_pin],
-        vec![on_brick, Target::Version { part: 2 }],
+        vec![on_pin.clone()],
+        vec![on_brick.clone(), Target::Version { part: 2 }],
         vec![Target::Body { part: 3, body: 0 }],
         // On things of two files, on a vertex, and one UUID on two parts.
-        vec![on_brick, on_pin],
-        vec![of(3, corner.item)],
+        vec![on_brick.clone(), on_pin],
+        vec![of(3, corner.item.clone())],
         vec![of(2, edge)],
         vec![of(3, face(&pin))],
     ];
@@ -489,8 +604,13 @@ fn an_identifier_is_in_the_file_of_what_it_stands_on() {
     let repeated = |k: usize| IdCause::Repeated {
         uuid: ids.identifiers[k].uuid.clone(),
     };
-    let apart = IdCause::NotWritten { target: on_brick };
-    let vertex = |part| IdCause::Vertex { part, on: corner };
+    let apart = IdCause::NotWritten {
+        target: on_brick.clone(),
+    };
+    let vertex = |part| IdCause::Vertex {
+        part,
+        on: corner.clone(),
+    };
     // The parts with files are the root, the brick and the pin, each part 0 of its own.
     let plans = planned.parts.iter().map(|p| &p.plan);
     let files = f.parts.iter().map(|p| &p.written).zip(plans);

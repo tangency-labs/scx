@@ -9,6 +9,8 @@
 # PF7783: 4055-chamfer-bar-edge-over-joined-pin#3 (built at a wrong volume until 12-24)
 # PF8090: pt/pt-27e0da6e3b34640f#0 report-peg-concave-round-then-front-round-r2#3 (the same bodies as when they read held: the exact ones became Full-clean with PF7317, which shows the nets' one undecided pair; the volumes are right)
 # PF8091: bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 (no prior record, refused on every revision checked, as its r 1.9)
+# PF9493: 36165-round-a-rib-s-root-beside-a-boss-seam#6 36165-round-an-upright-edge-beside-a-cylinder-seam#4 (new in repin c32, no prior record: the same on a141f51a92; the bodies are right, the Full check leaves one pair undecided: faces 6/12 at (7.934, 6.087, 11.820), faces 1/5 at (8.315, 5.556, 18.000); any other finding is new)
+# PF9494: 38397-floor-round-a-hair-under-the-upright-ones#6 (new in repin c32, no prior record: refused on a141f51a92 too)
 # differs PF6008: 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 cov-fillet-section-chamfer-pipe-on-plate-2#3 pt/pt-2a9feb56ac5daa17#0 pt/pt-4952074070b19a50#0 pt/pt-7185e676043b4b4c#0 pt/pt-ac68784778b51b6f#0 pt/pt-fb315feef96198d4#0
 # differs PF6876: 32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4 32020-chamfer-ball-pocket-ends-meet-beside-seam#4
 # differs PF6877: pt/pt-a324a057b28c50aa#0
@@ -187,16 +189,19 @@
 3314-round-running-on-into-an-earlier-round#5 held
 334-fillet-top-outline-after-concave-rounds#3 held
 3369-fillet-edge-ends-on-tangent-seam#3 held
+36165-round-a-rib-s-root-beside-a-boss-seam#6 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(12), cause: Unresolved { at: Point3 { x: 7.934043907823781, y: 6.086948929424857, z: 11.820207179227284 }, size: Length(7.78498671838434...
+36165-round-an-upright-edge-beside-a-cylinder-seam#4 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(5), cause: Unresolved { at: Point3 { x: 8.314789128371496, y: 5.555563135269665, z: 18.00000869403938 }, size: Length(8.893510795360271e...
 3655-chamfer-edge-order-box#3 held
 3662-round-mirror-set-r0-5#2 refuses Crowded
 3753-circular-pattern-of-hole-and-its-rim-chamfer#3 held
 3779-chamfer-all-spline-spans#3 held
 3779-fillet-all-spline-spans#3 held
+38397-floor-round-a-hair-under-the-upright-ones#6 refuses trace_station (along the edge: the station at t = 1.2884453763805648 is not proved (residual 0.00000000033116975828306755))
 3868-chamfer-concave-edge-adds-material#3 held
 4055-chamfer-bar-edge-over-joined-pin#3 refuses blend_too_large
 4101-chamfer-tapered-plug-corners#3 held
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 held
-4143-fillet-notch-rim-on-bspline-ramp#3 invalid 1 findings, first SurfaceFlaw { face: FaceId(13), flaw: Folds, basis: Sampled { owed: SurfaceHealth } }
+4143-fillet-notch-rim-on-bspline-ramp#3 held
 4174-fillet-cylinder-base-arc-ending-at-block-edge#3 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(9), cause: Unresolved { at: Point3 { x: -10.499495108684652, y: 0.10296826131744785, z: 6.999994993899813 }, size: Length(6.932258692415...
 4265-chamfers-meeting-on-a-face-as-tall-as-both#3 held
 4332-two-distance-chamfer-of-spline-rim#3 held
@@ -565,7 +570,7 @@ pt/pt-07459d7b2fc7fcee#0 held
 pt/pt-078e0fc5f9a0574e#0 held
 pt/pt-0802f3451a9ca2f2#0 held
 pt/pt-0812e97cdc637ec3#0 held
-pt/pt-0858ea9f86bf9707#0 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+pt/pt-0858ea9f86bf9707#0 refuses trace_undecided (could not determine where the blend rail continues across the boundary or seam)
 pt/pt-085dd3592e7d0eb9#0 held
 pt/pt-08656c40dea68b9b#0 held
 pt/pt-08816c407045d0c7#0 refuses blend_mitre

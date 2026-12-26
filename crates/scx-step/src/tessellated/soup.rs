@@ -46,6 +46,23 @@ pub struct TessellatedMesh {
     pub curves: Vec<TessellatedCurve>,
     /// The points of point sets and of a wire's vertices.
     pub points: Vec<TessellatedPoints>,
+    /// How far a position may be from what the file states, mm ([`read_error`]), and how much of
+    /// that is not the same for all of one item.
+    pub(crate) off: [f64; 2],
+    /// How far the placements of its items may turn a side, as a part of its length, and whether
+    /// they may by more. That is no part of its size here, and is where a map stretches it.
+    pub(crate) turned: (f64, bool),
+}
+
+/// How far a number may be from the file's where it is `size` mm: by its digits, by the size of its
+/// unit and their product, and as a coordinate by one placement. Each takes a few roundings; the
+/// one below the smallest number with all its digits goes by no size.
+pub(crate) fn read_error(size: f64) -> f64 {
+    if size > 0.0 {
+        32.0 * f64::EPSILON * size + f64::from_bits(8)
+    } else {
+        0.0
+    }
 }
 
 /// A face of a [`TessellatedMesh`].
@@ -123,6 +140,8 @@ impl TessellatedMesh {
             closed: Err(MeshError::Refused(MeshRefusal::Empty)),
             curves: Vec::new(),
             points: Vec::new(),
+            off: [0.0; 2],
+            turned: (0.0, false),
         }
     }
 
@@ -134,8 +153,8 @@ impl TessellatedMesh {
         })
     }
 
-    /// The manifold mesh of the triangles, corners at exactly one point joined and triangles
-    /// with two such corners left out.
+    /// The manifold mesh of the triangles, corners at exactly one point joined, and triangles
+    /// with two such corners and those [`weld`] takes out left out.
     ///
     /// # Errors
     ///
@@ -165,10 +184,12 @@ pub(crate) fn welded<'a>(
         })
         .filter(|[a, b, c]| a != b && b != c && c != a)
         .collect();
-    if soup.is_empty() {
+    let mesh = weld(&soup, Weld::Exact, &doc)?;
+    // The weld takes out two triangles back to back, which may be all there are.
+    if mesh.triangles().is_empty() {
         return Err(MeshError::Refused(MeshRefusal::Empty));
     }
-    weld(&soup, Weld::Exact, &doc)
+    Ok(mesh)
 }
 
 /// Whether `triangles` on `positions` weld into a closed mesh ([`TessellatedMesh::closed`]).

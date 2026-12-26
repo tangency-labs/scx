@@ -82,6 +82,8 @@ fn eval(name: &str, x: f64, y: f64) -> Vec<(&'static str, f64, Option<f64>)> {
         "asinh" => one("asinh", fmath::asinh(x), mp::asinh(x)),
         "acosh" => one("acosh", fmath::acosh(x), mp::acosh(x)),
         "atanh" => one("atanh", fmath::atanh(x), mp::atanh(x)),
+        "erfc" => one("erfc", fmath::erfc(x), mp::erfc(x)),
+        "lgamma" => one("ln_gamma", fmath::ln_gamma(x), mp::ln_gamma(x)),
         "cbrt" => one("cbrt", fmath::cbrt(x), mp::cbrt(x)),
         "hypot" => one("hypot", fmath::hypot(x, y), mp::hypot(x, y)),
         "pow" => one("powf", fmath::powf(x, y), mp::pow(x, y)),
@@ -107,6 +109,17 @@ struct Outcome {
     misrounded: usize,
 }
 
+/// Whether C99's special values give the result of `erfc.wc`'s and `lgamma.wc`'s functions at `x`.
+/// No theorem known to us keeps their other results from lying halfway between two doubles, and the
+/// reference would leave such a one undecided: it must not pass as special.
+fn may_be_undecided(name: &str, x: f64) -> bool {
+    match name {
+        "erfc" => !x.is_finite(),
+        "lgamma" => !x.is_finite() || (x <= 0.0 && x == x.floor()) || x == 1.0 || x == 2.0,
+        _ => true,
+    }
+}
+
 /// Checks every input of a `.wc` file's text. A result that is neither the correctly
 /// rounded one nor its neighbour fails at once; neighbours are counted.
 fn check(name: &str, text: &str) -> Outcome {
@@ -117,6 +130,10 @@ fn check(name: &str, text: &str) -> Outcome {
         o.inputs += 1;
         for (f, got, reference) in eval(name, x, y) {
             let Some(want) = reference else {
+                assert!(
+                    may_be_undecided(name, x),
+                    "{f}({x:e}) [{line}] is undecided"
+                );
                 o.special += 1;
                 continue;
             };
@@ -173,7 +190,12 @@ macro_rules! worst {
                     .unwrap_or_else(|e| panic!("{name}.wc: {e}"));
                 // every file runs; the failures are listed at the end
                 match std::panic::catch_unwind(|| check(name, &text)) {
-                    Ok(o) => eprintln!("{name}: {o:?}"),
+                    Ok(o) => {
+                        eprintln!("{name}: {o:?}");
+                        if o.misrounded > 0 {
+                            failed.push(name);
+                        }
+                    }
                     Err(_) => failed.push(name),
                 }
             }
@@ -210,6 +232,8 @@ worst! {
     asinh => "asinh", 0;
     acosh => "acosh", 0;
     atanh => "atanh", 0;
+    erfc => "erfc", 0;
+    ln_gamma => "lgamma", 0;
     cbrt => "cbrt", 0;
     hypot => "hypot", 0;
     powf => "pow", 0;

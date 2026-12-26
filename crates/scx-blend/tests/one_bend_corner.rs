@@ -346,20 +346,21 @@ fn the_seams_at_the_sharp_edge_s_end_are_read_cheaply() {
 /// covers. What it takes off is the body over the footprint `[40 - u, 40] x [0, u]` outside the
 /// round's disc, cut here by a Boolean of exact primitives, no blend; and, to the error of a
 /// chordal mesh (chord 0.004 at r 2, scaled by 2 for r 4), the figures read off the set-back
-/// body's mesh, neither blend nor Boolean.
+/// body's mesh, neither blend nor Boolean (read again when the patch's degree became 9, row
+/// `PF8801`; before, r 4 u 2 gave 30.8337).
 #[test]
 fn a_later_round_of_the_sharp_upright_takes_the_cusp_s_patch() {
     let body = block([0.0; 3], [40.0; 3]);
     let at = [p3(40.0, 20.0, 40.0), p3(20.0, 0.0, 40.0)];
     for (r, u, mesh) in [
         (4.0, 1.7, None),
-        (4.0, 2.0, Some(30.8337)),
-        (4.0, 3.0, Some(70.2124)),
-        (4.0, 4.0, Some(126.0109)),
-        (4.0, 5.0, Some(198.4733)),
-        (4.0, 6.0, Some(287.7889)),
-        (2.0, 1.0, Some(8.1462)),
-        (2.0, 2.0, Some(32.9195)),
+        (4.0, 2.0, Some(30.9582)),
+        (4.0, 3.0, Some(70.7215)),
+        (4.0, 4.0, Some(127.0680)),
+        (4.0, 5.0, Some(200.0859)),
+        (4.0, 6.0, Some(289.8640)),
+        (2.0, 1.0, Some(8.1618)),
+        (2.0, 2.0, Some(33.0516)),
     ] {
         let picks = at.iter().map(|&p| edge_at(&body, p)).collect();
         let b = set_back(&body, &[round_ask(picks, r)]).done.body;

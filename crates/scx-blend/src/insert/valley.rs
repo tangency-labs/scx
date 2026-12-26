@@ -272,7 +272,7 @@ pub(super) fn owners(all: &[Vec<BlendFace>]) -> Vec<(EdgeId, f64, Rib, Surface)>
         .flatten()
         .filter_map(|f| match f.ends().get(1) {
             Some(FaceEnd::Valley { t, rib, .. }) => {
-                Some((f.sole(), *t, rib.clone(), f.surface().clone()))
+                Some((f.lead(), *t, rib.clone(), f.surface().clone()))
             }
             _ => None,
         })
@@ -489,7 +489,7 @@ impl Insert<'_> {
     /// time.
     fn valley_made(&mut self, f: &BlendFace, k: usize) -> Result<usize, InsertError> {
         let (t, lune) = valley_end(f, k).ok_or(InsertError::Full)?;
-        let edge = f.sole();
+        let edge = f.lead();
         if let Some(k) = self
             .valleys
             .iter()

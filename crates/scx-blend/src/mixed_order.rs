@@ -87,7 +87,7 @@ impl Order {
                     .iter()
                     .zip(&self.pass)
                     .filter(|(c, p)| c.ask() == i && **p == pass)
-                    .flat_map(|(c, _)| c.chain().links().iter().map(crate::chain::Link::sole))
+                    .flat_map(|(c, _)| c.chain().links().iter().flat_map(|l| l.pieces().iter()))
                     .collect();
                 edges.extend(
                     (plan.bridges().iter())
@@ -126,7 +126,7 @@ pub(crate) fn groups(plan: &Plan) -> Vec<Vec<EdgeId>> {
     let mut out = vec![Vec::new(); n];
     for (i, c) in plan.chains().iter().enumerate() {
         if let Some(edges) = out.get_mut(sets.of(i)) {
-            edges.extend(c.chain().links().iter().map(crate::chain::Link::sole));
+            edges.extend(c.chain().links().iter().flat_map(|l| l.pieces().iter()));
         }
     }
     out

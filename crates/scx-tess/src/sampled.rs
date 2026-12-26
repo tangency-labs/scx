@@ -8,7 +8,8 @@
 //! otherwise holds to bounds enclosed over cells of their nets (the costly part: the
 //! enclosures per cell and per failing triangle, rows SD12 and SD146), and the analytic ones
 //! (PF4407, `curved::sampled_bound`): their closed-form bound reads a torus's tube radius every
-//! way, so it cut rim sides the pin keeps whole. Every face is held as the pin's
+//! way, so it cut rim sides the pin keeps whole. Not a torus whose hole is narrower than its
+//! tube, which keeps its closed-form bound (PF8585). Every other face is held as the pin's
 //! `mesher::sag::refine` holds it, by the sag measured, and no boundary side is cut from a
 //! face: the edges' samples are shared by both their faces, so the mesh is closed as
 //! [`crate::plan`]'s is. Planes keep their exact triangles.

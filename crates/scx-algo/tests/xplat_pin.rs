@@ -15,16 +15,20 @@
 use core::fmt;
 
 use scx_algo::error::EvalError;
+use scx_algo::geom::datum::Line;
+use scx_algo::geom::placement_chain::{Chain, ChainError, Extreme, Link, Measure, Range, Verdict};
 use scx_algo::local_solve_nd::{LocalSolveNd, Outcome as OutcomeNd, jacobian};
 use scx_algo::local_solve1d::{Bracket3, Goal, LocalSolve1d, Sample};
 use scx_algo::polynomial::{solve_cubic, solve_quadratic, solve_quartic};
+use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::hash::{Rng, finalize};
+use scx_num::interval::Ivl;
 use scx_num::math::{Affine, circumcentre_2d, three_point_circle_2d};
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 /// Folds words into one hash, in order.
 struct Sink(u64);
@@ -373,6 +377,134 @@ fn solve_nd() -> u64 {
     s.0
 }
 
+/// `placement_chain`: the effects, the range and the verdict of random chains in space, with the
+/// inputs that reach the ends and the work each took. Every measure, budgets that run out and
+/// questions that are refused among them.
+fn placement_chains() -> u64 {
+    let mut r = Rng::new(7);
+    let mut s = Sink::new();
+    let refused = |s: &mut Sink, e: ChainError| {
+        for b in e.name().bytes() {
+            s.word(b.into());
+        }
+    };
+    let ivl = |s: &mut Sink, x: Ivl| s.fs(&[x.lo, x.hi]);
+    let range = |s: &mut Sink, found: &Range| {
+        for Extreme { bound, reached } in [&found.lowest, &found.highest] {
+            s.f(*bound);
+            match reached {
+                Some(reached) => {
+                    s.fs(&reached.at);
+                    ivl(s, reached.value);
+                }
+                None => s.word(0),
+            }
+        }
+    };
+    for round in 0..120 {
+        let links: Vec<Link> = (0..2 + r.next_u64() % 6)
+            .map(|_| {
+                let input = (r.next_u64() % 3) as usize;
+                match (r.next_u64() % 4, input) {
+                    // A mirror, which is refused.
+                    (0, 0) if round % 8 == 1 => Link::Fixed(Affine::from_axes(
+                        Vec3::X,
+                        Vec3::Y,
+                        -Vec3::Z,
+                        Point3::ORIGIN,
+                    )),
+                    (0, _) => {
+                        let turn = Affine::rotation(pt(&mut r), vec(&mut r), r.next_signed_unit());
+                        Link::Fixed(turn.unwrap_or(Affine::IDENTITY))
+                    }
+                    (_, 0) => Link::Turn {
+                        axis: vec(&mut r),
+                        input,
+                    },
+                    _ => Link::Shift {
+                        axis: vec(&mut r),
+                        input,
+                    },
+                }
+            })
+            .collect();
+        let chain = match Chain::new(links, 3) {
+            Ok(chain) => chain,
+            Err(e) => {
+                refused(&mut s, e);
+                continue;
+            }
+        };
+        let values = [
+            r.next_signed_unit() * 3.0,
+            r.next_signed_unit() * 40.0,
+            r.next_signed_unit() * 40.0,
+        ];
+        let widths = [0.3, 0.5, if round % 8 == 0 { -1.0 } else { 0.1 }];
+        let mut inputs = [Ivl::from(0.0); 3];
+        for ((input, value), width) in inputs.iter_mut().zip(values).zip(widths) {
+            *input = Ivl::new(value - width, value + width);
+        }
+        let axis = |r: &mut Rng| Line {
+            origin: pt(r),
+            direction: vec(r).normalized().unwrap_or(UnitVec3::Z),
+        };
+        for measure in [
+            Measure::Along(vec(&mut r)),
+            Measure::Distance,
+            Measure::Angle {
+                end: vec(&mut r),
+                start: vec(&mut r),
+            },
+            Measure::AxisOffset {
+                end: axis(&mut r),
+                station: r.next_signed_unit() * 60.0,
+                start: axis(&mut r),
+            },
+        ] {
+            let value = match chain.effects(measure, &values) {
+                Ok(effects) => {
+                    ivl(&mut s, effects.value);
+                    for effect in effects.by_input {
+                        ivl(&mut s, effect);
+                    }
+                    effects.value.mid()
+                }
+                Err(e) => {
+                    refused(&mut s, e);
+                    0.0
+                }
+            };
+            let mut budget = Budget::new(1500);
+            match chain.range(measure, &inputs, 1e-9, &mut budget, &Stop::new()) {
+                Ok(found) => range(&mut s, &found),
+                Err(e) => refused(&mut s, e),
+            }
+            s.word(budget.used());
+            let limits = Ivl::new(value - 0.4, value + 0.4);
+            let mut budget = Budget::new(if round % 2 == 0 { 1500 } else { 25 });
+            match chain.verdict(measure, &inputs, limits, 1e-9, &mut budget, &Stop::new()) {
+                Ok(Verdict::Within(found)) => {
+                    s.word(1);
+                    range(&mut s, &found);
+                }
+                Ok(Verdict::Outside(reached)) => {
+                    s.word(2);
+                    s.fs(&reached.at);
+                    ivl(&mut s, reached.value);
+                }
+                Ok(Verdict::Undecided(found)) => {
+                    s.word(3);
+                    range(&mut s, &found);
+                }
+                Err(e) => refused(&mut s, e),
+            }
+            s.word(budget.used());
+        }
+    }
+    s.0
+}
+
 fn table() -> Vec<(&'static str, u64)> {
     vec![
         ("circles", circles()),
@@ -381,6 +513,7 @@ fn table() -> Vec<(&'static str, u64)> {
         ("roots", roots()),
         ("solve1d", solve1d()),
         ("solve_nd", solve_nd()),
+        ("placement_chains", placement_chains()),
     ]
 }
 
@@ -392,6 +525,7 @@ const PINNED: &[(&str, u64)] = &[
     ("roots", 0x7d0fc5232d826a2c),
     ("solve1d", 0x31224adf78560453),
     ("solve_nd", 0x1ebe485c28af86e8),
+    ("placement_chains", 0x3a89bc324876b0a0),
 ];
 
 #[test]

@@ -409,6 +409,24 @@ pub enum Overflow {
     },
 }
 
+impl Overflow {
+    /// The same overflow with the edges it names as `to` gives them: those of a body made for the
+    /// blend as the picked edges they are pieces of.
+    #[must_use]
+    pub(crate) fn on(mut self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        match &mut self {
+            Self::Off { edge, .. }
+            | Self::UsesUp { edge, .. }
+            | Self::End {
+                met: Some(edge), ..
+            } => *edge = to(*edge),
+            Self::Unsettled { cause, .. } => *cause = cause.on(to),
+            _ => {}
+        }
+        self
+    }
+}
+
 impl fmt::Display for Overflow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -419,7 +437,7 @@ impl fmt::Display for Overflow {
                 "the round is wider than its face all across the first foot of the rail",
             ),
             Self::Unsettled { cause, .. } => {
-                write!(f, "the leaves of a run are not certified: {cause}")
+                write!(f, "where a run leaves its faces is not found: {cause}")
             }
             Self::End { .. } => {
                 f.write_str("the section a blend ends on does not lie on its end face")
@@ -619,7 +637,7 @@ impl Planned {
             .filter_map(|s| {
                 let run = runs.get(s.run)?;
                 Some(Back {
-                    edge: run.sole(),
+                    edge: run.lead(),
                     boundary: s.boundary,
                     off: *run.faces().get(s.at.rail)?,
                     onto: s.at.onto,
@@ -778,12 +796,8 @@ fn roll_on(
         boundary: l.edge(),
         face: l.onto(),
     };
-    let edge = t
-        .runs()
-        .get(k)
-        .map(Run::sole)
-        .ok_or(TraceError::EmptyChain)?;
-    let ends = body.edge(edge).ok_or(TraceError::NoEdge { edge })?.ends();
+    let along = t.runs().get(k).ok_or(TraceError::EmptyChain)?.along(body)?;
+    let (edge, ends) = (along.named(), along.ends(body)?);
     let vertex = *ends.get(l.end()).ok_or_else(|| refused(edge))?;
     // row PF2075: round a closed chain, the crossing over a slight crease within the zone
     let swing = match (round_closed, t.runs().get(k)) {
@@ -938,7 +952,8 @@ fn across_both(body: &Brep, runs: &[Run], k: usize, next: usize, at: Crossing) -
     };
     let shares = nx.faces().iter().any(|f| run.faces().contains(f));
     let on_onto = body
-        .edge(nx.sole())
+        // a pair's faces are the same on both its edges
+        .edge(nx.lead())
         .is_some_and(|x| x.fins().any(|fin| fin.face == at.onto));
     !shares && on_onto
 }
@@ -1118,14 +1133,8 @@ fn split_cross(
     else {
         return Ok(None);
     };
-    let edge = body
-        .edge(run.sole())
-        .ok_or_else(|| TraceError::NoEdge { edge: run.lead() })?;
-    let vertex = if l.end() == 0 {
-        edge.start().id()
-    } else {
-        edge.end().id()
-    };
+    let [start, end] = run.along(body)?.ends(body)?;
+    let vertex = if l.end() == 0 { start } else { end };
     let [lo, hi] = l.t();
     Ok(Some((
         SplitCross {
@@ -1188,7 +1197,7 @@ fn onto_ends(
         if !o || bridged.get(end).copied().unwrap_or(false) {
             continue;
         }
-        let at_smooth = rims.rolls_to_end(run.sole(), v);
+        let at_smooth = rims.rolls_to_end(run.at_vertex(body, v), v);
         let at_free = free_end_at(body, run, v, scale, bend_of, budget, stop)?.owing(&mut retried);
         if let (Some(s), Some(f)) = (smooth.get_mut(end), free.get_mut(end)) {
             (*s, *f) = (at_smooth, at_free);
@@ -1304,7 +1313,7 @@ fn onto_ends(
             to: Toward::End,
             swing: 0.0,
             beyond: end_reach(body, run, vertex, &l, scale),
-            capped: rims.rolls_to_end(run.sole(), vertex),
+            capped: rims.rolls_to_end(run.at_vertex(body, vertex), vertex),
             cut: end_cut(body, run, vertex, rims),
             owed: l.owed_along(),
         };
@@ -1373,7 +1382,8 @@ fn read_onto_ends(
         }
         // row PF8645: the rollover before the cap of an End at a smooth vertex, where the
         // march read the crossing itself (the foot's round a net): [`onto_ends`]' first gate
-        let to_cap = rims.rolls_to_end(run.sole(), vertex) && before_cap(body, run, vertex, l);
+        let to_cap = rims.rolls_to_end(run.at_vertex(body, vertex), vertex)
+            && before_cap(body, run, vertex, l);
         let held = mid_link(body, run, vertex, l)
             && holds_ball(body, run, l, scale, bend_of, budget, stop)?;
         if !to_cap && !held {
@@ -1389,7 +1399,7 @@ fn read_onto_ends(
             to: Toward::End,
             swing: 0.0,
             beyond: end_reach(body, run, vertex, l, scale),
-            capped: rims.rolls_to_end(run.sole(), vertex),
+            capped: rims.rolls_to_end(run.at_vertex(body, vertex), vertex),
             cut: end_cut(body, run, vertex, rims),
             owed: l.owed_along(),
         };
@@ -1420,7 +1430,7 @@ fn free_end_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
-    let e = run.sole();
+    let e = run.at_vertex(body, v);
     let Some(&mine) = bend_of.get(&e) else {
         return Ok(Retried::clean(false));
     };
@@ -1577,10 +1587,12 @@ fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<EndP
 /// smooth vertex, whose cap ends both rails on its own plane, and at a closed edge's vertex.
 fn end_cut(body: &Brep, run: &Run, v: VertexId, rims: &crate::closed::Rims<'_>) -> Option<FaceId> {
     // a closed edge has no end of its own at `v`
-    if rims.rolls_to_end(run.sole(), v) || crate::runout::end_at(body, run.sole(), v).is_none() {
+    if rims.rolls_to_end(run.at_vertex(body, v), v)
+        || crate::runout::end_at(body, run.at_vertex(body, v), v).is_none()
+    {
         return None;
     }
-    crate::runout::runs_out_onto(body, v, run.sole(), &run.faces())
+    crate::runout::runs_out_onto(body, v, run.at_vertex(body, v), &run.faces())
 }
 
 /// Row `PF4949`: whether `piece`, rolled on over seam `s` toward an end that end face `f` cuts
@@ -1737,7 +1749,7 @@ fn holds_ball(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
-    let bend = bend_of.get(&run.sole());
+    let bend = bend_of.get(&run.lead());
     let (Some(face), Some(&bend)) = (body.face(l.onto()), bend) else {
         return Ok(false);
     };
@@ -1868,13 +1880,17 @@ fn stall_named_too_large(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
-    match crate::insert::ends_past_side_before_trace(body, asks, ask, run.sole(), budget, stop) {
-        Ok(named) => Ok(named.is_some()),
-        Err(crate::InsertError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
-        Err(crate::InsertError::Stopped) => Err(PlanError::Stopped),
-        // a fit not read names nothing: the cap stands
-        Err(_) => Ok(false),
+    for e in run.pieces().iter() {
+        match crate::insert::ends_past_side_before_trace(body, asks, ask, e, budget, stop) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Ok(true),
+            Err(crate::InsertError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(crate::InsertError::Stopped) => return Err(PlanError::Stopped),
+            // a fit not read names nothing: the cap stands
+            Err(_) => return Ok(false),
+        }
     }
+    Ok(false)
 }
 
 /// Row `PF7178`: whether run `k`'s rails leave toward its end `end` at `v`, every smooth
@@ -1941,7 +1957,7 @@ fn cap_holds(
             return Ok(false);
         }
     }
-    let e = run.sole();
+    let e = run.at_vertex(body, v);
     let sin = crate::corner::PIN_TANGENCY_SIN;
     let read = ends_read(run.proofs()).is_some();
     for o in others_at(body, v, &[(e, Reach::of_run(run))])? {
@@ -1994,7 +2010,15 @@ fn past_the_cap(
     if held.is_some_and(|m| past_held(run, l, point, m).lo <= tol) {
         return Ok(Retried::clean(false));
     }
-    at_smooth_end(body, run.sole(), v, size, (bend_of, earlier), budget, stop)
+    at_smooth_end(
+        body,
+        run.at_vertex(body, v),
+        v,
+        size,
+        (bend_of, earlier),
+        budget,
+        stop,
+    )
 }
 
 /// Row `PF5638`: whether the smooth crossing `l` of a rail of `run`, past the End's plane at
@@ -2034,7 +2058,7 @@ fn cut_by_end_faces(
             cause,
         },
     };
-    if unasked_run_on(body, runs, run.sole(), v, budget, stop)
+    if unasked_run_on(body, runs, run.at_vertex(body, v), v, budget, stop)
         .map_err(trace)?
         .is_some()
     {
@@ -2042,7 +2066,7 @@ fn cut_by_end_faces(
     }
     own_beyond_continues(
         body,
-        (run.sole(), Reach::of_run(run)),
+        (run.at_vertex(body, v), Reach::of_run(run)),
         run.faces(),
         l.rail(),
         l.onto(),
@@ -2099,7 +2123,7 @@ fn ends_on_end_faces(
     if !crate::end_tight::rolls_a_ball(run) {
         return Ok(Retried::clean(false));
     }
-    let e = run.sole();
+    let e = run.at_vertex(body, v);
     let others = others_at(body, v, &[(e, Reach::of_run(run))])?;
     let Some((round, _)) = crate::corner::faces_round(body, &others, run.faces()) else {
         return Ok(Retried::clean(false));
@@ -2257,7 +2281,7 @@ fn section_end(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
-    let e = run.sole();
+    let e = run.at_vertex(body, v);
     if !rims.rolls_to_end(e, v) || !cap_cuts(body, run, v, l) {
         return Ok(Retried::clean(false));
     }
@@ -2358,7 +2382,11 @@ fn cap_cuts(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
 /// ([`crate::corner::held_out`]) alike, not before either by more than the approximation
 /// tolerance.
 fn cap_cuts_short_of(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
-    let (Some(edge), Some(vertex)) = (body.edge(run.sole()), body.vertex(v)) else {
+    // a pair a seam parts ends at a corner, not at a smooth vertex's cap
+    let Some(e) = run.pieces().single() else {
+        return false;
+    };
+    let (Some(edge), Some(vertex)) = (body.edge(e), body.vertex(v)) else {
         return false;
     };
     if body.edge(l.edge()).is_none_or(|g| g.ends().contains(&v)) {
@@ -2455,11 +2483,11 @@ fn past_held(run: &Run, l: &Leave, point: Point3, m: Vec3) -> Ivl {
 /// plane is the cap's own, through the vertex's stored point.
 fn ahead_of_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Ivl> {
     if ends_read(run.proofs()).is_none() {
-        return crate::end_tight::ahead_of_cap(body, run.sole(), v, l, 0.0);
+        return crate::end_tight::ahead_of_cap(body, run.at_vertex(body, v), v, l, 0.0);
     }
     let vertex = body.vertex(v)?;
     // the edge leaving `v` points back along the run
-    let into = crate::runout::leaving(body, run.sole(), v)?;
+    let into = crate::runout::leaving(body, run.at_vertex(body, v), v)?;
     Some(Ivl::from((l.point() - vertex.point()).dot(into)))
 }
 
@@ -2585,7 +2613,7 @@ fn unmet_pieces(seams: &[Seam], rolled: &[Run], tol: f64) -> Option<TraceError> 
         });
         if !met {
             return Some(TraceError::RollOn {
-                edge: piece(s).map_or(s.boundary, Run::sole),
+                edge: piece(s).map_or(s.boundary, Run::lead),
                 boundary: s.boundary,
                 face: s.at.onto,
             });
@@ -2922,6 +2950,8 @@ pub struct Plan {
     ledges: Vec<(VertexId, EdgeId, crate::free_cap::Ledge)>,
     /// Row `PF6136`: what the ends of the plan's rounds carry on past a face that stops at their wall.
     extension: SurfaceExtension,
+    /// Row `PF9455`: that of single ends ([`crate::BlendOptions::edge_extensions`]).
+    listed: Vec<crate::EdgeExtension>,
     /// The asks that are chamfers, by index: the choice is a round's ([`Self::follows`]).
     chamfers: Vec<usize>,
     /// Row `PF6638`: what held back the plan across seams this one was kept over
@@ -2940,6 +2970,9 @@ pub struct Plan {
     /// Its piece touches that net along its rail up to the End's plane, and nothing proves the
     /// two apart beside it: the body owes that.
     touch_owed: bool,
+    /// Row `PF9047`: the proof owed where a side of [`Self::rolled_over`] was decided at the
+    /// sections of its edge ([`crate::tangent_roll::Decided::sampled`]), whatever was retried.
+    rolls_owed: Option<Owed>,
 }
 
 /// What a pass of one blend meets of the blend's other passes: there the two are the corner
@@ -2972,6 +3005,11 @@ impl Plan {
         self.touch_owed
     }
 
+    /// The proof a roll-over decided at sections owes (the field's words).
+    pub(crate) const fn rolls_owed(&self) -> Option<Owed> {
+        self.rolls_owed
+    }
+
     /// Whether a blend's end at `v` was read on `face`, a cylinder whose arc, side edge `x`,
     /// turned back (row `PF7421`).
     pub(crate) fn turned(&self, v: VertexId, face: FaceId, x: EdgeId) -> bool {
@@ -2979,10 +3017,11 @@ impl Plan {
     }
 
     /// What a further plan of the same blend is read under: `proofs`, and this plan's choice.
-    pub(crate) const fn reads(&self, proofs: Proofs) -> Reads {
+    pub(crate) const fn reads(&self, proofs: Proofs) -> Reads<'_> {
         Reads {
             proofs,
             extension: self.extension,
+            listed: self.listed.as_slice(),
         }
     }
 
@@ -2992,14 +3031,15 @@ impl Plan {
         crate::corner::planned_of(self, e).is_some_and(|c| self.chamfers.contains(&c.ask()))
     }
 
-    /// Whether the round of `e` was asked to end on the face carried on.
-    pub(crate) fn follows(&self, e: EdgeId) -> bool {
-        self.extension == SurfaceExtension::Follow && !self.chamfered(e)
+    /// Whether the round of `e` was asked to end at `v` on the face carried on, one level at the wall
+    /// or not.
+    pub(crate) fn follows(&self, e: EdgeId, v: VertexId) -> bool {
+        self.extension(e, v).is_some_and(SurfaceExtension::follows) && !self.chamfered(e)
     }
 
-    /// What the ends of this plan's rounds carry on ([`crate::BlendOptions::surface_extension`]).
-    pub(crate) const fn extension(&self) -> SurfaceExtension {
-        self.extension
+    /// What the round of `e` carries on at `v` ([`crate::BlendOptions::surface_extension`]).
+    pub(crate) fn extension(&self, e: EdgeId, v: VertexId) -> Option<SurfaceExtension> {
+        crate::corner::extension_at(self.extension, &self.listed, e, v)
     }
 
     /// The ledge class of the round of `e` ending at `v` ([`crate::free_cap::ledges`]).
@@ -3217,19 +3257,22 @@ pub(crate) enum Character {
 
 /// The caller's choices a plan is read under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Reads {
+pub struct Reads<'a> {
     /// Proved, sampled or deferred reads.
     pub proofs: Proofs,
     /// What a round's end carries on ([`crate::BlendOptions::surface_extension`]).
     pub extension: SurfaceExtension,
+    /// That of single ends ([`crate::BlendOptions::edge_extensions`]): none, or every round's.
+    pub listed: &'a [crate::EdgeExtension],
 }
 
 /// Reads of these proofs under the default [`SurfaceExtension`].
-impl From<Proofs> for Reads {
+impl From<Proofs> for Reads<'_> {
     fn from(proofs: Proofs) -> Self {
         Self {
             proofs,
             extension: SurfaceExtension::default(),
+            listed: &[],
         }
     }
 }
@@ -3280,7 +3323,7 @@ pub fn plan_under(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3310,7 +3353,7 @@ pub(crate) fn plan_as(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3345,7 +3388,7 @@ pub(crate) fn plan_after(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3381,7 +3424,7 @@ pub(crate) fn plan_beside(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3410,7 +3453,7 @@ pub(crate) fn plan_past(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3439,7 +3482,7 @@ pub(crate) fn plan_walls(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3471,7 +3514,7 @@ pub(crate) fn plan_continuing(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3501,7 +3544,7 @@ pub(crate) fn plan_whole_round(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3610,7 +3653,7 @@ pub(crate) fn plan_across_seams_after(
     before: &Plan,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3650,7 +3693,7 @@ pub(crate) fn plan_run_out(
     ends: RunOut<'_>,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3682,7 +3725,7 @@ fn plan_ends(
     past: TracePast,
     before: Option<&Plan>,
     (earlier, laid): (Earlier<'_>, &[FaceId]),
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
@@ -3718,11 +3761,15 @@ fn plan_body(
     past: TracePast,
     before: Option<&Plan>,
     (earlier, laid): (Earlier<'_>, &[FaceId]),
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
-    let Reads { proofs, extension } = reads;
+    let Reads {
+        proofs,
+        extension,
+        listed,
+    } = reads;
     // The asked edges in first-appearance order, each with its ask and convexity.
     let mut order = Vec::new();
     let mut ask_of = BTreeMap::new();
@@ -3917,6 +3964,7 @@ fn plan_body(
     // Row PF80: the sides of the asked edges that roll over a smooth far edge onto the face
     // beyond (the `tangent_roll` module docs); the trace puts their supports there.
     let (mut rolled_over, mut folded) = (Vec::new(), Vec::new());
+    let mut rolls_owed = None;
     for &e in &order {
         let Some(a) = ask_of.get(&e).and_then(|&i| asks.get(i)) else {
             continue;
@@ -3924,6 +3972,9 @@ fn plan_body(
         let decided =
             crate::tangent_roll::decide(body, e, &a.size, a.section, tolerance, budget, stop)?;
         retried = retried.or(decided.retried);
+        if !decided.sampled.is_empty() {
+            rolls_owed = crate::tangent_roll::ROLL_BASIS.owed();
+        }
         rolled_over.extend(decided.rolled);
         folded.extend(decided.folded);
     }
@@ -3953,21 +4004,34 @@ fn plan_body(
     let mut built = Vec::new();
     // the chain of `edges`, `first`'s own, from the end they are given from, its joints read
     // for the blend's size: the one test whichever end it is walked from (row PF7176)
-    let walked = |first: EdgeId, ask: usize, edges: &[EdgeId], closed: bool| {
-        let rolled = |edges: &[EdgeId], open: bool| {
-            Chain::rolled(body, edges, size_of(first), open)
-                .map_err(|cause| PlanError::trace(ask, cause))
+    let walked =
+        |(first, ask): (EdgeId, usize), edges: &[EdgeId], closed: bool, budget: &mut Budget| {
+            let rolled = |edges: &[EdgeId], open: bool| {
+                Chain::rolled(body, edges, size_of(first), open)
+                    .map_err(|cause| PlanError::trace(ask, cause))
+            };
+            // a loop of two or more edges is closed only where its links close it: a single
+            // closed edge is its own loop
+            let mut chain = rolled(edges, !closed && edges.len() > 1)?
+                .joined_across(&across, &behind)
+                .cornered(!closed && edges.len() == 1 && at_a_corner(body, asks, first));
+            if !closed && let Some((group, open)) = wedge_chain(body, edges, &mitred)? {
+                chain = chain.wedged(Some(rolled(&group, open)?));
+            }
+            let constant = asks.get(ask).and_then(|a| match a.size {
+                Size::Radius(r) if a.section == Section::Circle => Some((r.mm(), a.section)),
+                Size::Chamfer(crate::Chamfer::Equal(d)) if a.section == Section::Chord => {
+                    Some((d.mm(), a.section))
+                }
+                _ => None,
+            });
+            if let Some(size) = constant {
+                chain =
+                    (chain.over_the_edge(body, size, |e| ask_of.contains_key(&e), budget, stop))
+                        .map_err(|cause| PlanError::trace(ask, cause))?;
+            }
+            Ok::<Chain, PlanError>(chain)
         };
-        // a loop of two or more edges is closed only where its links close it: a single
-        // closed edge is its own loop
-        let mut chain = rolled(edges, !closed && edges.len() > 1)?
-            .joined_across(&across, &behind)
-            .cornered(!closed && edges.len() == 1 && at_a_corner(body, asks, first));
-        if !closed && let Some((group, open)) = wedge_chain(body, edges, &mitred)? {
-            chain = chain.wedged(Some(rolled(&group, open)?));
-        }
-        Ok::<Chain, PlanError>(chain)
-    };
     for &first in &order {
         if placed.contains(&first) {
             continue;
@@ -4009,7 +4073,7 @@ fn plan_body(
         let edges: Vec<EdgeId> = edges.into_iter().collect();
         placed.extend(edges.iter().copied());
         let ask = ask_of.get(&first).copied().unwrap_or(0);
-        let chain = walked(first, ask, &edges, closed)?;
+        let chain = walked((first, ask), &edges, closed, budget)?;
         built.push((first, edges, chain));
     }
     let asked_chains: Vec<crate::closed::AskedChain> = built
@@ -4144,7 +4208,7 @@ fn plan_body(
                     && !crate::insert::along_every_link(body, &chain, face) =>
             {
                 let back: Vec<EdgeId> = edges.iter().rev().copied().collect();
-                let other = walked(first, ask, &back, false)?;
+                let other = walked((first, ask), &back, false, budget)?;
                 match crate::trace::first_link_off(
                     body, &other, &a.size, a.section, tolerance, neighbours, &rims, budget, stop,
                 ) {
@@ -4468,7 +4532,9 @@ fn plan_body(
                                     all_onto_next(body, t.runs(), k, &ls, end, v)
                                 });
                         let turn_end = match ev.get(end) {
-                            Some(&v) => turn_of_two(body, v, run.sole(), &order, &links)?,
+                            Some(&v) => {
+                                turn_of_two(body, v, run.at_vertex(body, v), &order, &links)?
+                            }
                             None => false,
                         };
                         let capped = match ev.get(end) {
@@ -5075,6 +5141,7 @@ fn plan_body(
         retried,
         ledges: Vec::new(),
         extension,
+        listed: listed.to_vec(),
         chamfers: (asks.iter().enumerate())
             .filter(|(_, a)| a.section == Section::Chord)
             .map(|(i, _)| i)
@@ -5084,7 +5151,16 @@ fn plan_body(
         meets: earlier.ends.to_vec(),
         ends_owed,
         touch_owed,
+        rolls_owed,
     };
+    // an end whose choice a pass before this one lost is refused, never given another's (row PF9455)
+    let lost = plan.corners().iter().find_map(|c| match c.blended() {
+        &[e] if plan.extension(e, c.vertex()).is_none() && !plan.chamfered(e) => Some(e),
+        _ => None,
+    });
+    if let Some(edge) = lost {
+        return Err(PlanError::EndChoice { edge });
+    }
     // the ledge classes read once, from the plan's own caps (row PF6272)
     plan.ledges = crate::free_cap::ledges(body, &plan, budget, stop).map_err(|e| match e {
         scx_surface::SurfaceError::Exhausted(x) => PlanError::Exhausted(x),
@@ -5104,7 +5180,7 @@ fn rolled_onto_neighbours(body: &Brep, planned: &Planned) -> Vec<crate::tangent_
         if planned.seams().iter().any(|s| s.run == i || s.piece == i) {
             continue;
         }
-        let Some(edge) = body.edge(run.sole()) else {
+        let Some(edge) = body.edge(run.lead()) else {
             continue;
         };
         let own: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
@@ -5125,7 +5201,7 @@ fn rolled_onto_neighbours(body: &Brep, planned: &Planned) -> Vec<crate::tangent_
             .collect();
         if let [far] = seams[..] {
             out.push(crate::tangent_roll::RolledOver {
-                edge: run.sole(),
+                edge: run.lead(),
                 off,
                 onto,
                 far,
@@ -5825,7 +5901,7 @@ fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
         .iter()
         .filter_map(|p| p.trace.as_ref())
         .flat_map(Trace::runs)
-        .filter(|r| blended.contains(&r.sole()))
+        .filter(|r| blended.iter().any(|&e| r.covers(e)))
         .collect();
     let at_v = |r: &Run| {
         r.ends().iter().all(|rail| {
@@ -6193,8 +6269,37 @@ fn character_by(
         Err(TraceError::Stopped) => return Err(PlanError::Stopped),
         Err(cause) => return Err(PlanError::Read { edge: e, cause }),
     };
+    bend_of_sides(body, e, side).map(Character::Sharp)
+}
+
+/// Whether `e` is convex at all 17 readings along it ([`crate::chain::sides_along`], which proves
+/// nothing between them): `false` for an edge read concave, or tangent, at one of them.
+///
+/// # Errors
+///
+/// As [`character`].
+pub(crate) fn convex_along(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    match crate::chain::sides_along(body, e, size, budget, stop) {
+        Ok(Some(side)) => Ok(bend_of_sides(body, e, side)? == Bend::Convex),
+        Ok(None) => Ok(false),
+        Err(cause) => Err(plan_read(e, cause)),
+    }
+}
+
+/// The bend of `e` whose faces have the ball on `side`, in the order of its fins.
+fn bend_of_sides(body: &Brep, e: EdgeId, side: [Side; 2]) -> Result<Bend, PlanError> {
+    let edge = body.edge(e).ok_or(PlanError::Read {
+        edge: e,
+        cause: TraceError::NoEdge { edge: e },
+    })?;
     let mut inside = [false; 2];
-    for ((slot, fin), s) in inside.iter_mut().zip(&fins).zip(side) {
+    for ((slot, fin), s) in inside.iter_mut().zip(edge.fins()).zip(side) {
         let face = body.face(fin.face).ok_or(PlanError::Read {
             edge: e,
             cause: TraceError::NotTwoFaces { edge: e },
@@ -6203,8 +6308,8 @@ fn character_by(
         *slot = (s == Side::Front) == solid_front;
     }
     match inside {
-        [true, true] => Ok(Character::Sharp(Bend::Convex)),
-        [false, false] => Ok(Character::Sharp(Bend::Concave)),
+        [true, true] => Ok(Bend::Convex),
+        [false, false] => Ok(Bend::Concave),
         _ => Err(PlanError::NoBend { edge: e }),
     }
 }
@@ -6661,7 +6766,7 @@ fn ends_past_bend(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
-    let e = run.sole();
+    let e = run.at_vertex(body, v);
     let other_runs_out = run.ends().iter().enumerate().any(|(j, rail)| {
         j != seam.rail() && matches!(rail.get(seam.end()), Some(TraceEnd::RunsOut { .. }))
     });
@@ -7211,7 +7316,15 @@ pub(crate) fn run_on_fin(
     } else {
         r.span
     };
-    Ok(Some(Fin { depth, length }))
+    // `o` over the run's tangent, to the third order: where it comes back to `e` continued
+    let [o1, o2, o3] = r.o;
+    let across = r.along * length + r.d * (length * (o1 + length * (o2 + length * o3)));
+    Ok(Some(Fin {
+        depth,
+        length,
+        across,
+        slope: first.abs(),
+    }))
 }
 
 /// Each fin a blend of `asks` takes off `body` where a round runs on past an end of its edge
@@ -7286,8 +7399,14 @@ pub(crate) struct RunOnFin {
 pub(crate) struct Fin {
     /// How deep it is, square to `e` continued, in mm.
     pub(crate) depth: f64,
-    /// How far past the vertex it runs, along `e`'s tangent, in mm.
+    /// How far past the vertex it runs, along `e`'s tangent, in mm: to where `o` comes back to
+    /// `e` continued by the second order of the two, or over the span read, if that is shorter.
     pub(crate) length: f64,
+    /// From the vertex to `o` at that length, by `o`'s first three orders.
+    pub(crate) across: Vec3,
+    /// The slope `o` leaves `e` continued at. It comes back at that slope only where both are
+    /// parabolas and the span reaches so far.
+    pub(crate) slope: f64,
 }
 
 /// The highest order [`run_on_leaves`] reads an edge's height to: a G4 round's edge, the
@@ -7519,17 +7638,15 @@ fn past_end_face(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Option<Past>>, PlanError> {
-    let Some(edge) = body.edge(run.sole()) else {
+    let Ok((curve, [t0, t1])) = run.along(body).and_then(|e| e.curve(body)) else {
         return Ok(Retried::clean(None));
     };
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Ok(Retried::clean(None));
-    };
+    let mid_t = 0.5 * (t0 + t1);
     // past the vertex along the spine
     let [lo, hi] = l.t();
     let past = match l.end() {
-        0 => hi < interval.min(),
-        _ => lo > interval.max(),
+        0 => hi < t0,
+        _ => lo > t1,
     };
     if !past {
         return Ok(Retried::clean(None));
@@ -7544,7 +7661,7 @@ fn past_end_face(
         .collect();
     let supports = run.faces();
     // a face the round rolled off stands for the support beyond (row PF1186)
-    let support = |x| crate::tangent_roll::support_of(rolled, run.sole(), &supports, x);
+    let support = |x| crate::tangent_roll::support_of(rolled, run.at_vertex(body, v), &supports, x);
     let off = |x: EdgeId| -> Option<(FaceId, FaceId)> {
         let fs: Vec<FaceId> = body.edge(x)?.fins().map(|f| f.face).collect();
         match fs.as_slice() {
@@ -7570,7 +7687,7 @@ fn past_end_face(
             let n = Vec3::from(plane.normal(Point2::ORIGIN));
             let at = vertex.point();
             let side = |p: Point3| n.dot(p - at);
-            let mid = side(curve.point(interval.mid()));
+            let mid = side(curve.point(mid_t));
             let out = side(l.point());
             mid.abs() > tol && out.abs() > l.bound() + tol && (mid > 0.0) != (out > 0.0)
         }
@@ -7589,8 +7706,8 @@ fn past_end_face(
         // between to its run's bound
         let on = if l.end() == 0 { hi } else { lo };
         let clear = run.bound().max(l.bound()) + tol;
-        let end = ([vertex.point(), curve.point(interval.mid())], tol);
-        let ts = [interval.mid(), on];
+        let end = ([vertex.point(), curve.point(mid_t)], tol);
+        let ts = [mid_t, on];
         match crate::runout::exit_net(body, f, end, s, (ts, clear), budget, stop) {
             Ok(Some(exit)) => {
                 return Ok(Retried::clean(Some(Past::EndFace(Some(Arc::new(exit))))));
@@ -7601,7 +7718,7 @@ fn past_end_face(
         }
     }
     let sides = [(sa, *a), (sb, *b)];
-    let seam = past_tangent_seam(body, run, l, (v, interval.mid()), sides, tol, budget, stop)?;
+    let seam = past_tangent_seam(body, run, l, (v, mid_t), sides, tol, budget, stop)?;
     Ok(Retried {
         value: seam.value.then_some(Past::Seam),
         retried: seam.retried,
@@ -7681,7 +7798,11 @@ fn past_split(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
-    let (Some(edge), Some(vertex)) = (body.edge(run.sole()), body.vertex(v)) else {
+    // a pair a seam parts has another blended edge at each end: none of the splits read here
+    let Some(e) = run.pieces().single() else {
+        return Ok(false);
+    };
+    let (Some(edge), Some(vertex)) = (body.edge(e), body.vertex(v)) else {
         return Ok(false);
     };
     let EdgeShape::Curve { interval, .. } = edge.shape() else {
@@ -7693,7 +7814,7 @@ fn past_split(
         0 => (hi < interval.min(), hi),
         _ => (lo > interval.max(), lo),
     };
-    if !past || bend_of.get(&run.sole()) != Some(&Bend::Convex) {
+    if !past || bend_of.get(&e) != Some(&Bend::Convex) {
         return Ok(false);
     }
     let others: Vec<EdgeId> = vertex
@@ -7705,7 +7826,7 @@ fn past_split(
     if others.len() != 3 || others.iter().any(asked) {
         return Ok(false);
     }
-    let sides = crate::free_cap::ledge_sides(body, v, run.sole(), &others, budget, stop);
+    let sides = crate::free_cap::ledge_sides(body, v, e, &others, budget, stop);
     let (end, sides) = match sides {
         Ok(Some(found)) => found,
         Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
@@ -7926,10 +8047,13 @@ fn beyond_end_section(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Leave>, PlanError> {
-    let (Some(edge), Some(vertex)) = (body.edge(run.sole()), body.vertex(v)) else {
+    let Some(vertex) = body.vertex(v) else {
         return Ok(None);
     };
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+    let Ok((curve, [t0, t1])) = run.along(body).and_then(|e| e.curve(body)) else {
+        return Ok(None);
+    };
+    let Some(interval) = &scx_num::extent1d::Extent1d::new(t0, t1) else {
         return Ok(None);
     };
     let tol = body.resolution().approx().mm();
@@ -8145,7 +8269,7 @@ fn past_end_faces(
     if let Some(slot) = onto.get_mut(other.rail()) {
         *slot = other.onto();
     }
-    let supports = crate::tangent_roll::at_ends(rolled, run.sole(), run.faces());
+    let supports = crate::tangent_roll::at_ends(rolled, run.lead(), run.faces());
     let Some((faces, edges)) = crate::corner::end_chain(body, &others, supports, onto) else {
         return Ok(false);
     };
@@ -8205,7 +8329,9 @@ fn rolled_back(
     let Some(onto) = run.faces().get(k).copied() else {
         return Ok(false);
     };
-    let Some(rb) = crate::turned_back::rolled_turns_back(body, rolled, run.sole(), onto, v) else {
+    let Some(rb) =
+        crate::turned_back::rolled_turns_back(body, rolled, run.at_vertex(body, v), onto, v)
+    else {
         return Ok(false);
     };
     let Some(&[lo, hi]) = run.rails().get(k) else {
@@ -8447,16 +8573,9 @@ pub(crate) fn end_face_corner(body: &Brep, run: &Run, l: &Leave, v: VertexId) ->
     let (Some(w), Some(&face)) = (l.vertex(), run.faces().get(l.rail())) else {
         return None;
     };
-    let Some(EdgeShape::Curve { interval, .. }) = body.edge(run.sole()).map(scx_brep::Edge::shape)
-    else {
-        return None;
-    };
+    let (_, [t0, t1]) = run.along(body).ok()?.curve(body).ok()?;
     let [lo, hi] = l.t();
-    let station = if l.end() == 0 {
-        interval.min()
-    } else {
-        interval.max()
-    };
+    let station = if l.end() == 0 { t0 } else { t1 };
     if w == v {
         return None;
     }
@@ -8474,7 +8593,7 @@ pub(crate) fn end_face_corner(body: &Brep, run: &Run, l: &Leave, v: VertexId) ->
     // row PF2359: at the station itself the end face ends the rail there only where its
     // plane holds the end's whole section
     if at_station
-        && !(exits_at_corner(body, run.sole(), face, x.id(), w, v)
+        && !(exits_at_corner(body, run.at_vertex(body, v), face, x.id(), w, v)
             && holds_section(body, run, beyond, station, crate::chain::accuracy(body, x)))
     {
         return None;
@@ -8578,10 +8697,9 @@ fn lone_on_end_faces(
     let [run] = t.runs() else {
         return Ok(false);
     };
-    let Some(edge) = body.edge(run.sole()) else {
+    let Some(ev) = run.along(body).ok().and_then(|e| e.ends(body).ok()) else {
         return Ok(false);
     };
-    let ev = [edge.start().id(), edge.end().id()];
     let bridged = ev.map(|v| bridges.iter().any(|b| b.vertices.contains(&v)) || open_at(body, v));
     let got = crate::leave::leaves_read(body, run, neighbours, bridged, budget, stop)?;
     Ok(got.read.iter().all(|l| {
@@ -8626,13 +8744,14 @@ fn at_end_corner_side(body: &Brep, chain: &Chain, run: &Run, l: &Leave) -> bool 
         return false;
     }
     let end_of = |link: &crate::chain::Link, start: bool| {
-        body.edge(link.sole()).map(|e| {
+        let own = link.end_piece(!start);
+        body.edge(own).map(|e| {
             let v = if start == link.is_forward() {
                 e.start().id()
             } else {
                 e.end().id()
             };
-            (link.sole(), v, e.fins().any(|f| f.face == face))
+            (own, v, e.fins().any(|f| f.face == face))
         })
     };
     [end_of(first, true), end_of(last, false)]

@@ -8,7 +8,9 @@ across it (smooth, G2), which no proof reads yet. The Sample arm, `scx_bodyq::jo
 edge's tangent (`same_bend`), at their uses' pcurve points at the middles of 8 equal spans of the
 edge's parameter and at its two ends. A blend's edge pick (`scx_bodyq::pick_by_points` with a
 smooth angle, through `scx_bodyq::hidden_join`, the pin's blend visibility rule) passes over a
-tied edge it reads smooth. A crease or a curvature jump that opens only between stations reads
+tied edge it reads smooth. A moved plane face that would cross the rail of a round standing on a
+wall beside it is refused by the same tangency reading (`scx_local::swept`'s `is_rail`, row
+PF8955). A crease or a curvature jump that opens only between stations reads
 tangent or smooth. Owed: a whole-edge enclosure of the two faces' normals and normal curvatures
 along the edge (for a procedural face, of its normal along its use, so `tangent_all_along` proves
 these edges as it does analytic and NURBS ones). No Prove arm yet: pending.

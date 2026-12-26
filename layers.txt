@@ -38,6 +38,7 @@ scx-blend
 scx-offset
 scx-step
 scx-iges
+scx-qif
 scx-frames
 scx-sheetmetal
 # Step 11 helpers (research 86 §8), in the plan's order.
@@ -160,12 +161,16 @@ scx-fuzz
 [external]
 # Property tests of the readers (scx-dxf, scx-import-sc) and of chained changes (scx-brep).
 proptest: version 1; dev; no default features; features std; used by scx-brep, scx-dxf, scx-import-sc
+# QIF documents, written (decision D140). The features are quick-xml's own; it brings memchr with
+# memchr's default ones (default, std, alloc).
+quick-xml: version 0.43; normal; no default features; no features; used by scx-qif
 
 # Every outside crate, NAME VERSION as Cargo.lock has it, that the libraries' normal and build
 # dependencies pull in here, direct or indirect; a new one or a new version is reviewed first. (An
-# application that links the libraries resolves its own.) Empty: the libraries use the standard
-# library alone.
+# application that links the libraries resolves its own.)
 [external-locked]
+memchr 2.8.3
+quick-xml 0.43.0
 
 # Crates outside the workspace that a [bench] crate alone may use, as dev-dependencies only:
 # the timing and instruction-count harnesses.

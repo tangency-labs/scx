@@ -40,7 +40,9 @@
 //! all three, since the erosion of `open_r(B')` by `t` is that of `B'`. This needs the supports to
 //! meet in a corner: a face with fewer than two rails (a thin boss's wall, whose rulings meet
 //! no neighbour tangent) or with rails of opposite normals (a flange's half-round end) is not
-//! dropped.
+//! dropped. A cylinder's or torus's rails are its rulings to a face it is tangent to; a stored
+//! round's are its edges to its two supports (row `PF9145`: the round of a leaned spline wall,
+//! lower on it than the straight rounds beside it, runs out onto the end walls).
 //! A set with an edge not proved tangent drops nothing, and a face with no neighbour (a
 //! whole ball) is no round and is not dropped.
 
@@ -126,11 +128,11 @@ pub(crate) fn collapsing(
             .filter(|e| !e.fins().all(|n| dropped.contains(&n.face)))
             .map(|e| (e.id(), e.fins().len()))
             .collect();
-        // The faces a rail (a ruling to a face that stays) is proved tangent to, and whether
-        // an end runs out convex onto a face (row PF1960): such an end is taken only on a
-        // round of a corner, with two rails whose normals are not opposite, so a small boss's
-        // wall (no rulings to its neighbours) and a flange's half-round end (its supports
-        // parallel, meeting in no corner) are never dropped.
+        // The faces a rail (a ruling to a face that stays, or a stored round's edge to a
+        // support) is tangent to, and whether an end runs out convex onto a face (row PF1960):
+        // such an end is taken only on a round of a corner, with two rails whose normals are not
+        // opposite, so a small boss's wall (no rulings to its neighbours) and a flange's
+        // half-round end (its supports parallel, meeting in no corner) are never dropped.
         let mut rails: Vec<FaceId> = Vec::new();
         let mut convex_end = false;
         // A round by its stored definition, or a face across that is one, is tangent along its
@@ -138,6 +140,8 @@ pub(crate) fn collapsing(
         // `f` itself is a circular round (`whole`); a face across is read only when its section
         // is tangent to its supports (`tangent_supports`: a chamfer's foot is a crease).
         let own = tangent_supports(body, f);
+        // By its definition such a round's rails are its edges to its two supports (row PF9145).
+        rails.extend(own.iter().flatten().copied());
         for (e, fins) in edges {
             if fins != 2 {
                 return Ok(BTreeSet::new());
@@ -150,18 +154,8 @@ pub(crate) fn collapsing(
                 })
             });
             if let Some(round) = by_definition {
+                // the rails of a stored round are named above, by its definition
                 measured |= only_measured(body, round);
-                // A stored round is procedural, never a ruling (`rules`): its rails are its
-                // definition's supports (row PF7689).
-                let across = body
-                    .edge(e)
-                    .into_iter()
-                    .flat_map(|x| x.fins().map(|n| n.face));
-                for n in across.filter(|n| own.as_ref().is_some_and(|s| s.contains(n))) {
-                    if n != f && !rails.contains(&n) {
-                        rails.push(n);
-                    }
-                }
                 continue;
             }
             let ruling = body
@@ -239,17 +233,24 @@ fn tangent_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
     }
 }
 
-/// Whether the round `f`'s first two rails (to `rails`) have normals within the pin's rail
-/// tangency of opposite: a round of a corner, whose supports meet (a half round's are
-/// parallel). A rail whose normal cannot be read counts as not.
+/// Whether the round `f` has two rails (to `rails`) or more and no two have normals within the
+/// pin's rail tangency of opposite, each read at its rail's middle: a round of a corner, whose
+/// supports meet (a half round's are parallel). One normal is read per distinct support face, not per
+/// rail: a support that parts a rail counts once. A rail whose normal cannot be read counts as not.
+///
+/// It chooses the route and proves nothing: the deletion that follows must close the supports on
+/// one another, and refuses where a round's supports do not meet.
 fn in_a_corner(body: &Brep, f: FaceId, rails: &[FaceId], cx: &Cx<'_>) -> bool {
-    let [s1, s2, ..] = rails else {
+    let read: Result<Vec<_>, _> = rails.iter().map(|&s| rail_normal(body, f, s, cx)).collect();
+    let Ok(normals) = read else {
         return false;
     };
-    let (Ok(n1), Ok(n2)) = (rail_normal(body, f, *s1, cx), rail_normal(body, f, *s2, cx)) else {
-        return false;
-    };
-    n1.dot(n2) > -scx_num::fmath::cos(PIN_TANGENCY_DEG.to_radians())
+    let least = -scx_num::fmath::cos(PIN_TANGENCY_DEG.to_radians());
+    normals.len() > 1
+        && normals.iter().enumerate().all(|(i, n)| {
+            let mut after = normals.iter().skip(i + 1);
+            after.all(|m| n.dot(*m) > least)
+        })
 }
 
 /// [`rules`] for a round held as a net: whether the edge `e` runs along it as a torus's
@@ -377,6 +378,9 @@ pub(crate) struct Dropped {
     /// (`crate::capped`), where there are any: the cavity's source is made from it, open at the
     /// domes alone.
     pub(crate) run_on: Option<RunOn>,
+    /// Those of [`Self::faces`] that are flats beside an opening, with where each closes: a gap
+    /// of the deletion that is one's own is refused by its name (`crate::strip::opening`).
+    pub(crate) strips: BTreeMap<FaceId, crate::strip::opening::Closes>,
 }
 
 impl Dropped {
@@ -414,6 +418,7 @@ pub(crate) fn dropped(
         faces,
         first,
         run_on: None,
+        strips: BTreeMap::new(),
     })
 }
 
@@ -522,6 +527,7 @@ fn delete(
             faces: dropped.faces.clone(),
             first: dropped.first.clone(),
             run_on: None,
+            strips: BTreeMap::new(),
         };
         let ran = Done::new(on.body.clone(), on.changes.clone(), Report::empty(0));
         if rest.is_empty() {
@@ -532,6 +538,8 @@ fn delete(
     }
     if dropped.first.is_empty() {
         let faces: Vec<FaceId> = dropped.faces.iter().copied().collect();
+        // a round's flat end goes with it (row PF9478)
+        let faces = scx_blend::with_flat_ends(body, &faces, cx).map_err(OffsetError::Local)?;
         return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
     }
     let first: Vec<FaceId> = dropped.first.iter().copied().collect();
@@ -591,7 +599,13 @@ pub(crate) fn hollow_dropped(
     choose: Choose,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
-    let source = delete(body, dropped, cx).map_err(|e| wall(e, thickness, body))?;
+    let others = dropped.run_on.is_some() || dropped.faces.len() > dropped.strips.len();
+    let source = delete(body, dropped, cx).map_err(|e| match e {
+        OffsetError::Local(e) => {
+            crate::strip::opening::of_deletion(e, body, &dropped.strips, others)
+        }
+        e => wall(e, thickness, body),
+    })?;
     // Each opening must still be a face of the cavity's source, or the shell would seal it
     // (the pin's check after `sharpen_inside_rounds`, #33441: a deletion that takes a round
     // can take the ball where rounds meet with it).

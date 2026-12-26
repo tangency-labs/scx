@@ -12,7 +12,7 @@
 //! `swept` module), and an offset of an exact analytic basis its closed form; a procedural
 //! one waits as the file's kind. Nothing is approximated without a record. A `SURFACE_CURVE` or `SEAM_CURVE` is its 3-D
 //! curve, and a `TRIMMED_CURVE` its basis: an edge is bounded by its vertices, never by the
-//! file's trims, and the file's `PCURVE`s are not read (the writer gives each use its
+//! file's trims, and which way it runs along the basis the `trims` module says; the file's `PCURVE`s are not read (the writer gives each use its
 //! exact pcurve).
 //!
 //! Frames follow ISO 10303-42: Z is the axis (+Z when absent), X the reference direction
@@ -36,12 +36,15 @@ use scx_surface::{
     TorusPart, Written, recognize, recognize_written,
 };
 
+pub(crate) use crate::assemble::seam::apple::Spindle;
 use crate::import::{GeomCause, Waits};
 
+pub(crate) mod bounded;
 mod breaks;
 pub(crate) mod circle;
 pub(crate) mod round_cone;
 mod swept;
+pub(crate) mod trims;
 pub(crate) use swept::Halves;
 #[cfg(test)]
 mod swept_truth;
@@ -115,7 +118,8 @@ fn surface_err(e: SurfaceError) -> NotMade {
     NotMade::Bad(GeomCause::Surface(e))
 }
 
-/// The analytic curve an edge's geometry names.
+/// The analytic curve an edge's geometry names: a `TRIMMED_CURVE`'s whole basis, run the
+/// basis's way ([`trims::runs_as_made`] says whether the file's curve runs so too).
 pub(crate) fn curve(c: &geom::Curve) -> Result<Curve, NotMade> {
     Ok(match c {
         geom::Curve::Line { origin, vector } => {
@@ -444,8 +448,19 @@ pub(crate) fn knots_joined(s: &geom::Surface, accuracy: Accuracy) -> Option<Knot
 /// surface written with uniform knots, its first lines repeated at its end) clamped on the same
 /// domain, as the pin reads them (`assembly::spline_surface`), so its boundary is its end lines
 /// and a closed one's are one. Breaks join exactly only ([`nurbs_joined`]).
+/// A side that is one point to rounding is marked so ([`marked`]).
 fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
-    Ok(nurbs_joined(b, None)?.0)
+    Ok(marked(nurbs_joined(b, None)?.0))
+}
+
+/// `n`, each side whose points are one only to rounding marked as such
+/// ([`NurbsSurface::with_older_sides`], row `PF8525`), every number as read. A file writes a rational
+/// net's quotients, rounded, so a pole its writer held comes back a rounding apart, and the file does
+/// not say whether it is a pole or a very short edge: an offset reads it as a pole by estimate, and
+/// owes `Owed::LegacyPole` for it. [`poles_within`] makes the sides that lie farther apart poles, and
+/// states how far they moved.
+fn marked(n: NurbsSurface<3>) -> NurbsSurface<3> {
+    n.with_older_sides()
 }
 
 /// [`nurbs`], its breaks joined ([`joined_net`]) exactly or, given an `accuracy`, within it,
@@ -874,6 +889,7 @@ pub(crate) fn cornered(
             let (n, closed) = closed_within(n, rec.accuracy)?;
             // A side only close to a point is an exact pole before anything is measured on it.
             let (n, poled) = poles_within(n, rec.accuracy, corners)?;
+            let n = marked(n);
             // A net that turns back on itself within the allowance is unfolded (the pin's
             // `unfolded_surface`), so the check reads no fold the file's wiggle made.
             let (n, unfolded) = match unfold::surface(&n, rec.accuracy.length())? {
@@ -949,25 +965,10 @@ pub(crate) fn cornered(
         // A spindle torus's apple (`select_outer`) or lemon, exactly: the revolution of its
         // tube's arc on that side of the axis (PF1067). The lemon of a horn torus is a point,
         // refused.
-        geom::Surface::DegenerateTorus {
-            position,
-            major_radius,
-            minor_radius,
-            select_outer,
-        } => {
-            let part = if *select_outer {
-                TorusPart::Apple
-            } else {
-                TorusPart::Lemon
-            };
-            let made = SpindlePart::new(
-                &placed(position)?,
-                mm(*major_radius),
-                mm(*minor_radius),
-                part,
-            )
-            .map_err(surface_err)?;
-            exact(spindle(&made)?)
+        geom::Surface::DegenerateTorus { .. } => {
+            let at = spindle_named(s).ok_or(NotMade::Bad(GeomCause::Placement))?;
+            let made = SpindlePart::new(&at.frame, at.major, at.minor, at.part);
+            exact(spindle(&made.map_err(surface_err)?, &at)?)
         }
         // The basis surface (the pin's `map_surface_in`): the trim is the face's loops. A face
         // on it is built through [`untrimmed`], which also turns its normal by the senses.
@@ -1036,9 +1037,33 @@ fn replica_surface(
 
 /// The surface of a spindle torus's part: its revolution's exact NURBS form over the part
 /// (the form the gaps and the pole seams read; a procedural surface waits at the gaps),
-/// periodic round the axis.
-fn spindle(part: &SpindlePart) -> Result<Surface, NotMade> {
-    let n = part.to_nurbs().map_err(surface_err)?.with_periods();
+/// periodic round the axis. Each end of its arc is its apex, one point: rounded where the torus
+/// lies, the row there is a ring as wide as that rounding (1e-11 mm at 100,000 mm), which is
+/// neither a pole nor an edge.
+fn spindle(part: &SpindlePart, at: &Spindle) -> Result<Surface, NotMade> {
+    let n = part.to_nurbs().map_err(surface_err)?;
+    let (o, z) = (at.frame.origin(), at.frame.z().as_vec());
+    let (major, minor) = (at.major.mm(), at.minor.mm());
+    let high = ((minor - major) * (minor + major)).max(0.0).sqrt();
+    let last = n.points().ncols().saturating_sub(1);
+    let mut points = n.points().clone();
+    for i in 0..points.nrows() {
+        let Some(row) = points.row_mut(i) else {
+            continue;
+        };
+        for (_, p) in row
+            .iter_mut()
+            .enumerate()
+            .filter(|(j, _)| *j == 0 || *j == last)
+        {
+            let up = (Point3::from_array(*p) - o).dot(z);
+            *p = (o + z * high.copysign(up)).to_array();
+        }
+    }
+    let [u, v] = [ParamAxis::U, ParamAxis::V].map(|a| n.knot_vector(a).clone());
+    let n = NurbsSurface::new(u, v, points, n.weights().cloned())
+        .map_err(|e| surface_err(SurfaceError::Nurbs(e)))?
+        .with_periods();
     Ok(Surface::Nurbs(std::sync::Arc::new(n)))
 }
 
@@ -1126,7 +1151,10 @@ pub(crate) fn sided(s: &geom::Surface) -> bool {
 ///
 /// The part's refusal: a ring torus, a side point at an apex or as near one part as the
 /// other.
-pub(crate) fn spindle_at(s: &geom::Surface, side: Point3) -> Option<Result<Surface, NotMade>> {
+pub(crate) fn spindle_at(
+    s: &geom::Surface,
+    side: Point3,
+) -> Option<Result<(Surface, Spindle), NotMade>> {
     let geom::Surface::Torus {
         position,
         major_radius,
@@ -1135,16 +1163,41 @@ pub(crate) fn spindle_at(s: &geom::Surface, side: Point3) -> Option<Result<Surfa
     else {
         return None;
     };
+    let [major, minor] = [*major_radius, *minor_radius].map(Length::from_mm);
     Some(placed(position).and_then(|frame| {
-        SpindlePart::at(
-            &frame,
-            Length::from_mm(*major_radius),
-            Length::from_mm(*minor_radius),
-            side,
-        )
-        .map_err(surface_err)
-        .and_then(|p| spindle(&p))
+        let made = SpindlePart::at(&frame, major, minor, side).map_err(surface_err)?;
+        let part = made.part();
+        let numbers = Spindle {
+            frame,
+            major,
+            minor,
+            part,
+        };
+        Ok((spindle(&made, &numbers)?, numbers))
     }))
+}
+
+/// The part of a spindle torus that `s`, a `DEGENERATE_TOROIDAL_SURFACE`, names.
+pub(crate) fn spindle_named(s: &geom::Surface) -> Option<Spindle> {
+    let geom::Surface::DegenerateTorus {
+        position,
+        major_radius,
+        minor_radius,
+        select_outer,
+    } = s
+    else {
+        return None;
+    };
+    Some(Spindle {
+        frame: placed(position).ok()?,
+        major: Length::from_mm(*major_radius),
+        minor: Length::from_mm(*minor_radius),
+        part: if *select_outer {
+            TorusPart::Apple
+        } else {
+            TorusPart::Lemon
+        },
+    })
 }
 
 /// An `OFFSET_SURFACE` whose basis is made exactly as an analytic kind (directly, or as an
@@ -1435,6 +1488,7 @@ mod tests {
     use scx_num::fmath::hypot;
     use scx_num::vector2d::Point2;
     use scx_nurbs::Approach;
+    use scx_nurbs_surface::SideOrigin;
     use scx_p21::part42::geom::{CurveForm, KnotSpec, Logical, SurfaceForm};
 
     fn accuracy(mm: f64) -> Accuracy {
@@ -2024,6 +2078,70 @@ mod tests {
         }
         assert_eq!(got.with_periods().period(ParamAxis::U), Some(8.0));
         assert_eq!(written.with_periods().period(ParamAxis::U), None);
+    }
+
+    /// Row `PF8525`: a ball's net written by a system that holds homogeneous points alone: the points
+    /// of its poles' sides are quotients, a rounding apart. The net read has the file's points, each
+    /// such side marked as one whose maker's word is missing, and an offset finds both poles. Written and
+    /// read again it is the same net, its marks the same. A side wider than rounding is an edge.
+    #[test]
+    fn a_ball_s_net_written_by_its_quotients_has_its_poles_back() {
+        let mut apart = 0;
+        for (r, x0) in [
+            (0.7, 20.0),
+            (4.1, 2.3),
+            (33.3, 7.1),
+            (5.3, 0.0),
+            (9.7, 11.9),
+        ] {
+            let at = Point3::new(x0, 0.3, -1.7);
+            let f = Frame::new(at, Vec3::new(0.3, -0.4, 0.86), Vec3::new(1.0, 0.2, 0.0)).unwrap();
+            let ball = Sphere::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+            let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let n = Surface::Sphere(ball).to_nurbs(&over).unwrap();
+            let held = NurbsSurface::from_homogeneous(
+                n.knot_vector(ParamAxis::U).clone(),
+                n.knot_vector(ParamAxis::V).clone(),
+                n.weighted_points().unwrap().clone(),
+                n.weights().unwrap().clone(),
+            )
+            .unwrap();
+            let file = written_bspline(&held);
+            let read = nurbs(&file).unwrap();
+            let points: Vec<_> = file.points.iter().flatten().copied().collect();
+            assert_eq!(
+                read.points().points(),
+                points,
+                "radius {r}: no number moves"
+            );
+            let marked = |n: &NurbsSurface<3>| {
+                let older = |s: &&SideOrigin<3>| **s == SideOrigin::Older;
+                n.side_origins().iter().filter(older).count()
+            };
+            let older = marked(&read);
+            apart += older;
+            assert_eq!(read.pole_factors().len(), 2 - older, "radius {r}");
+            assert_eq!(read.smooth_poles().len(), 2, "radius {r}");
+            let again = nurbs(&written_bspline(&read)).unwrap();
+            assert_eq!(again, read, "radius {r}");
+            assert_eq!(again.side_origins(), read.side_origins(), "radius {r}");
+            let mut wide = file.clone();
+            for (row, by) in wide.points.iter_mut().zip([0.0, 1e-9].into_iter().cycle()) {
+                for end in [0, row.len() - 1] {
+                    row[end][0] += by;
+                }
+            }
+            assert_eq!(marked(&nurbs(&wide).unwrap()), 0, "radius {r}: an edge");
+            let d = read.domain();
+            for (i, j) in (0..=8).flat_map(|i| (0..=8).map(move |j| (i, j))) {
+                let u = d.x_min() + d.x_length() * f64::from(i) / 8.0;
+                let v = d.y_min() + d.y_length() * f64::from(j) / 8.0;
+                let p = read.point([u, v], [Approach::Above; 2]).unwrap();
+                let far = Point3::from(p).distance(at);
+                assert!((far - r).abs() < 1e-12, "{r}: {u} {v} at {far}");
+            }
+        }
+        assert!(apart > 0, "every pole here shows itself");
     }
 
     /// An `OFFSET_SURFACE` of a B-spline (the pin's `offset_of_a_spline_is_its_certified_offset`,

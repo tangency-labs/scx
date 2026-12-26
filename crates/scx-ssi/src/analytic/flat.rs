@@ -15,12 +15,14 @@
 //! `Y = |b| t` (`s`, `t` the fractions of the knot spans), it is bilinear in `(s, t)` too, so
 //! the two differ by a bilinear map whose largest length over the square is at a corner. That
 //! largest corner distance `d` (the net's skew, twist and rounding against the plane, in
-//! intervals) is held to a quarter of the coincidence, as [`shared_rims`] holds its strips:
-//! the plane read so is the net to within it, and the uvs map back exactly by the inverse
-//! affine map.
+//! intervals) is held to a quarter of the coincidence, as [`shared_rims`] holds its strips, with
+//! what the products a rational net is made of stand off its points ([`NurbsSurface::as_polynomial`],
+//! row PF9014) and what an extent past the net's knots adds to both: the plane read so is the net to
+//! within it, and the uvs map back exactly by the inverse affine map.
 //!
 //! The other patch is taken where the whole net lies within a quarter of the coincidence of
-//! that plane ([`Plane::holds`]: its weights positive, its points so near), so the two are one
+//! that plane over the extent asked ([`Plane::holds_over`]: its weights positive, its stored points so near,
+//! and what it goes on as past its knots), so the two are one
 //! plane to within the coincidence. Only a coincident or an empty answer is taken; anything
 //! else, and a pair the section does not answer, goes on as before.
 //!
@@ -49,9 +51,9 @@ struct Flat {
 }
 
 impl Flat {
-    /// `n` as a plane, where it is a rectangle net within `bar` of the plane read so; `None`
+    /// `n` as a plane, where it is a rectangle net within `bar` of the plane read so over `e`; `None`
     /// otherwise.
-    fn of(n: &NurbsSurface<3>, bar: f64) -> Option<Self> {
+    fn of(n: &NurbsSurface<3>, e: &Extent2d, bar: f64) -> Option<Self> {
         if n.degree(ParamAxis::U) != 1 || n.degree(ParamAxis::V) != 1 {
             return None;
         }
@@ -59,12 +61,13 @@ impl Flat {
         if net.nrows() != 2 || net.ncols() != 2 {
             return None;
         }
-        if let Some(w) = n.weights() {
-            let first = *w.points().first()?;
-            if !(first.is_finite() && first > 0.0) || w.points().iter().any(|&x| x != first) {
-                return None;
-            }
+        if n.weights()
+            .is_some_and(|w| !w.points().iter().all(|&w| w > 0.0))
+        {
+            return None;
         }
+        // how far the net's points stand from the stored products it is made of
+        let (_, apart) = n.as_polynomial()?;
         let span = |axis| {
             let k = n.knots(axis);
             Some((*k.first()?, *k.last()?))
@@ -102,8 +105,19 @@ impl Flat {
         let d = off(p10, 1.0, 0.0)
             .max(off(p01, 0.0, 1.0))
             .max(off(p11, 1.0, 1.0));
+        // Past the net's knots the two part on: a difference of `d` at the corners is at most
+        // `(1 + 2 t)` times that a fraction `t` of the span past them, along each direction.
+        let run_on = |lo: f64, hi: f64, (from, to): (f64, f64)| {
+            let past = (Ivl::from(from) - Ivl::from(lo))
+                .hi
+                .max((Ivl::from(hi) - Ivl::from(to)).hi)
+                .max(0.0);
+            Ivl::from(1.0) + Ivl::from(2.0) * Ivl::from(past) / (Ivl::from(to) - Ivl::from(from))
+        };
+        let grown = run_on(e.x_min(), e.x_max(), (u0, u1)) * run_on(e.y_min(), e.y_max(), (v0, v1));
         // `sqrt` rounds: room for it. A NaN is not within.
-        let within = d * (1.0 + 4.0 * f64::EPSILON) <= bar;
+        let off = Ivl::from(d * (1.0 + 4.0 * f64::EPSILON)) + Ivl::from(apart);
+        let within = (off * grown).hi <= bar;
         if !within {
             return None;
         }
@@ -159,10 +173,10 @@ pub(super) fn coplanar(
         } else {
             (nb, be, a, na, ae)
         };
-        let Some(f) = Flat::of(fl, bar) else {
+        let Some(f) = Flat::of(fl, fe, bar) else {
             continue;
         };
-        if !f.plane.holds(on, Length::from_mm(bar)) {
+        if !f.plane.holds_over(on, oe, Length::from_mm(bar)) {
             continue;
         }
         let pe = f.extent(fe)?;

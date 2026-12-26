@@ -478,10 +478,10 @@ impl Section {
                 }
             }
         }
-        let (shape, changes) = draft
+        let (mut shape, changes) = draft
             .finish(cx.doc)
             .map_err(|u| OffsetError::Defect(crate::OffsetDefect::Finish(u.cause)))?;
-        cx.metered(&mut budget, |cx| crate::join::gate_moved(&shape, cx))?;
+        cx.metered(&mut budget, |cx| crate::join::gate_moved(&mut shape, cx))?;
         Ok(Done::new(shape, changes, Report::empty(0)))
     }
 }

@@ -57,7 +57,8 @@
 //!   not of one meridian, [`RevolvedError::OffPlane`];
 //! - an end on the axis (a pole) meets it square, or is an apex whose offset crosses the axis
 //!   (below): an apex whose offset leaves the axis is offset by a cap of a ball, not by a
-//!   meridian, [`RevolvedError::Apex`];
+//!   meridian, [`RevolvedError::Apex`], unless the caller takes the surface with its rim there
+//!   ([`offset_revolved_rimmed`]);
 //! - `g~' = λ g'` with `λ = 1 + d t.(g'' x g') / |g'|^3` (`1 - d k`, `k` the curvature
 //!   towards `n`): the meridian offset is regular and keeps its sense exactly where `λ > 0`,
 //!   enclosed in intervals over pieces between the generator's breaks and bisected,
@@ -82,6 +83,12 @@
 //! to the axis at an apex (one face from a nose to a tip) has its offset on the axis at the
 //! nose and crossing it once more short of the tip: the walk stops short of the nose, so it
 //! is cut there and keeps the stretch from the nose (the pin past #28697).
+//!
+//! **A rim** ([`offset_revolved_rimmed`]). An apex whose offset leaves the axis has its
+//! meridian's offset end off the axis, on the circle its normals sweep: the revolution is
+//! regular there, an end as any other off the axis, and stops at that rim (the pin's
+//! `create_offset_surface`, which offsets the whole generator). What closes the rim, the ball
+//! about the apex, is the caller's face to make.
 //!
 //! **An end off the axis** whose offset lies past it (`ρ~ < 0` there: a barrel's meridian
 //! moved in so far that its rim's offset passes the axis) is cut the same way, where the
@@ -391,16 +398,46 @@ pub fn offset_revolved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RevolvedOffset>, RevolvedError> {
+    offset_ending(surface, d, (within, None), proofs, budget, stop)
+}
+
+/// [`offset_revolved`], an apex whose offset ends more than `least` mm off the axis kept as an
+/// end on a rim there (module docs, "A rim"): the surface is open at the apex, and the caller
+/// closes the rim or leaves it. One that ends nearer the axis is [`RevolvedError::Apex`].
+///
+/// # Errors
+///
+/// As [`offset_revolved`].
+pub fn offset_revolved_rimmed(
+    surface: &Surface,
+    d: f64,
+    (within, least): (f64, f64),
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RevolvedOffset>, RevolvedError> {
+    offset_ending(surface, d, (within, Some(least)), proofs, budget, stop)
+}
+
+/// [`offset_revolved`] where `rim` is `None`, else [`offset_revolved_rimmed`].
+fn offset_ending(
+    surface: &Surface,
+    d: f64,
+    (within, rim): (f64, Option<f64>),
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RevolvedOffset>, RevolvedError> {
     match surface {
         Surface::Procedural(p) => match p.definition() {
             Definition::Revolution(r) => {
-                revolution_offset(r, d, within, proofs, budget, stop).map(Some)
+                revolution_offset(r, d, (within, rim), proofs, budget, stop).map(Some)
             }
             _ => Ok(None),
         },
         Surface::Nurbs(n) => {
             if let Some(r) = NurbsRevolution::of(n) {
-                return r.offset(n, d, within, proofs, budget, stop);
+                return r.offset(n, d, (within, rim), proofs, budget, stop);
             }
             // A net whose turn runs along `v` (the pin's `swap_uv`; `derive_revolution` reads
             // `u`, then `v`): read swapped, whose normal is the other way, so offset by `-d`,
@@ -408,17 +445,19 @@ pub fn offset_revolved(
             // loosened or asked again.
             let t = n.swapped();
             match NurbsRevolution::of(&t) {
-                Some(r) => r.offset(&t, -d, within, proofs, budget, stop).map(|o| {
-                    o.map(|o| RevolvedOffset {
-                        surface: match o.surface {
-                            Surface::Nurbs(m) => Surface::Nurbs(Arc::new(m.swapped())),
-                            other => other,
-                        },
-                        // the swapped reading's normal is the other way: the source's sense
-                        torus: o.torus.map(|t| t.placed(*t.frame(), t.sense().reversed())),
-                        ..o
-                    })
-                }),
+                Some(r) => r
+                    .offset(&t, -d, (within, rim), proofs, budget, stop)
+                    .map(|o| {
+                        o.map(|o| RevolvedOffset {
+                            surface: match o.surface {
+                                Surface::Nurbs(m) => Surface::Nurbs(Arc::new(m.swapped())),
+                                other => other,
+                            },
+                            // the swapped reading's normal is the other way: the source's sense
+                            torus: o.torus.map(|t| t.placed(*t.frame(), t.sense().reversed())),
+                            ..o
+                        })
+                    }),
                 None => Ok(None),
             }
         }
@@ -741,7 +780,7 @@ pub fn collapses_everywhere(
         },
         _ => return Ok(None),
     };
-    match Meridian::new(r, widened) {
+    match Meridian::new(r, widened, None) {
         // A net whose own offset may be past `tol` from the revolution's is not decided by the
         // revolution.
         Ok(m)
@@ -764,16 +803,17 @@ pub fn collapses_everywhere(
     }
 }
 
-/// A procedural revolution's offset: the revolution of the fitted meridian.
+/// A procedural revolution's offset: the revolution of the fitted meridian; `rim` as
+/// [`Meridian::new`]'s.
 pub(crate) fn revolution_offset(
     r: &Revolution,
     d: f64,
-    within: f64,
+    (within, rim): (f64, Option<f64>),
     proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<RevolvedOffset, RevolvedError> {
-    let meridian = Meridian::new(r, d)?;
+    let meridian = Meridian::new(r, d, rim)?;
     let (curve, bound, deferred, circle) = meridian.fitted(within, proofs, budget, stop)?;
     let bound = held(bound, within)?;
     let torus = circle.and_then(|c| c.torus(r.origin, r.axis.as_vec()));
@@ -851,8 +891,10 @@ impl<'a> Meridian<'a> {
         }
     }
 
-    /// The source for `r`'s offset by `d`, its half-plane and poles checked.
-    fn new(r: &'a Revolution, d: f64) -> Result<Self, RevolvedError> {
+    /// The source for `r`'s offset by `d`, its half-plane and poles checked. An apex whose
+    /// offset leaves the axis is refused, or, ending more than `rim` off it, is an end off the
+    /// axis (module docs, "A rim").
+    fn new(r: &'a Revolution, d: f64, rim: Option<f64>) -> Result<Self, RevolvedError> {
         let profile = &r.profile;
         if matches!(
             profile.domain(),
@@ -923,7 +965,11 @@ impl<'a> Meridian<'a> {
                 // is cut where it crosses, the part on the generator's side kept (the pin's
                 // `SurfOfRevolution::create_offset_surface`, WR-343); one whose offset leaves
                 // the axis is a ball's cap, not a meridian's revolution.
-                if (x.dot(t.cross(dg)) * d).partial_cmp(&0.0) != Some(std::cmp::Ordering::Less) {
+                let off = x.dot(t.cross(dg)) * d / len;
+                if off.partial_cmp(&0.0) != Some(std::cmp::Ordering::Less) {
+                    if rim.is_some_and(|least| off > least) {
+                        continue;
+                    }
                     return Err(RevolvedError::Apex { at: end });
                 }
                 m.cut_at_axis(k == 1)?;
@@ -1520,13 +1566,13 @@ impl NurbsRevolution {
         &self,
         n: &NurbsSurface<3>,
         d: f64,
-        within: f64,
+        (within, rim): (f64, Option<f64>),
         proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<RevolvedOffset>, RevolvedError> {
         let r = self.revolution()?;
-        let meridian = Meridian::new(&r, d)?;
+        let meridian = Meridian::new(&r, d, rim)?;
         let read = match self.normals_off(n, &meridian) {
             Some(off) if off.at(d) <= within * TURNED => off.at(d),
             _ => return Ok(None),

@@ -1379,3 +1379,45 @@ fn a_long_name_of_a_material_is_written_and_never_lost_in_silence() {
         assert_eq!(own, [said(&steel), said(&brass)]);
     }
 }
+
+/// The numbers of attributes are validation properties: without those the file states none, of a
+/// part, an assembly or a group. The attributes and their groups are as they were, and the caller
+/// has the numbers.
+#[test]
+fn without_validation_no_number_of_attributes_is_stated() {
+    let b = block([0.0; 3], [1.0; 3]);
+    let parts = [
+        Part {
+            name: "Assembly",
+            children: vec![Child {
+                attributes: vec![Attribute::new("torque", Value::Real(2.0))],
+                ..Child::new(1, at([0.0; 3]))
+            }],
+            ..Part::default()
+        },
+        Part {
+            name: "Grouped",
+            bodies: vec![Body::new("Block", &b)],
+            attributes: vec![
+                Attribute {
+                    group: "Coating",
+                    ..Attribute::new("a", text("ZnNi"))
+                },
+                Attribute::new("b", length(1.0)),
+            ],
+            ..Part::default()
+        },
+    ];
+    let (with, stating) = file(&parts, 0);
+    assert_eq!(stated(&stating).len(), 4);
+    let opts = WriteOptions::default().without_validation();
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let ex = parse(&text_of(&w)).unwrap().exchange;
+    assert_eq!(stated(&ex), []);
+    assert!(!text_of(&w).contains("validation property"));
+    let named = |ex| attributes_of(ex).into_iter().map(|(_, n, v, g)| (n, v, g));
+    assert!(named(&ex).eq(named(&stating)));
+    assert_eq!(named(&ex).filter(|a| a.2 == "Coating").count(), 1);
+    assert_eq!(w.attributes, with.attributes);
+    assert_eq!(w.attributes.len(), 2);
+}

@@ -37,9 +37,8 @@
 //! **Shaped.** Of the heights that meet the conditions the fill takes the one of least bending
 //! energy that meets the sector conditions ([`super::sector`]), by the dual method
 //! ([`dual_qp`]), and certifies it ([`super::certify::certified_convex`]) before it is
-//! taken. The degree: 9 first (proven infeasible there, at every lower degree: no fill), then
-//! up from 3; the least certified, else 9's. The degree raise is the certificate's, inside
-//! this one construction.
+//! taken. The degree is 9 at every corner: the least degree certified (the pin's rule) steps
+//! with the setback, and the patch with it (row `PF8801`).
 
 use scx_algo::bernstein::Bernstein2;
 use scx_num::dense::{AffineSolutions, affine_solutions};
@@ -61,8 +60,8 @@ use crate::fill::{FillError, defect};
 pub(crate) const DEPTH: usize = 6;
 /// The setback patches' degree across, `2 k + 1` at order 1.
 const ACROSS: usize = 3;
-/// The degree tried first, and the greatest.
-const TOP: usize = 9;
+/// The heights' degree, at every corner (module docs).
+const DEGREE: usize = 9;
 /// The programme's tolerance (the pin's).
 pub(super) const QP_TOL: f64 = 1.0e-13;
 
@@ -183,13 +182,13 @@ pub(crate) struct Frame {
 
 /// The G1 fill of the rounds and planes of `sides`, in their cycle (module docs), within
 /// `tolerance`, passing `holds` on the corner's side where it is given and lies over the base
-/// points' polygon. Each degree tried is one unit of `work`, and each net certified one more.
+/// points' polygon. The solve is one unit of `work`, and each net certified one more.
 ///
 /// # Errors
 ///
 /// [`FillError::Planar`] where the corner has no such fill: its faces meet in no point, its
 /// rounds are of both convexities, its rails run parallel or cross behind their ends, its base
-/// points coincide, the fill folds, or no degree up to 9 is certified; [`FillError::Patch`]
+/// points coincide, the fill folds, or it is not certified; [`FillError::Patch`]
 /// for the limits; [`PlanarFillRefusal::RoundOffFaces`] for a round off its faces; a defect for fewer
 /// than three sides.
 pub(crate) fn graph_fill(
@@ -240,81 +239,69 @@ pub(crate) fn graph_fill(
     let held = holds.and_then(|p| domain.over(&frame, p - o));
     let points: Vec<bool> = local.iter().map(|s| s.section.len() == 1).collect();
 
-    let mut top: Option<Vec<HomNet>> = None;
-    for d in core::iter::once(TOP).chain(ACROSS..TOP) {
-        work.unit()?;
-        let patches = patches(&rails, &domain, &frame, d)?;
-        let unknowns = monomials(d).count();
-        let Some(AffineSolutions { origin, directions }) =
-            on_faces(&patches, &local, &frame, unknowns)?
-        else {
-            continue;
-        };
-        if directions.is_empty() {
-            continue;
-        }
-        let Ok(mut curv) = curvatures(&patches, e, DEPTH)? else {
-            return Err(refuse(PlanarFillRefusal::MayFold));
-        };
-        // a patch at a sharp edge's end is bent as its quotients are (`certify`, module docs)
-        for (c, _) in curv.iter_mut().zip(&points).filter(|(_, point)| **point) {
-            let f = &mut c.fundamentals;
-            for ((zero, per), k) in f
-                .at_zero
-                .iter_mut()
-                .zip(&mut f.per_unknown)
-                .zip(certify::POINT_ORDERS)
-            {
-                for t in core::iter::once(zero).chain(per) {
-                    *t = certify::off_point(t, k)?.0;
-                }
+    let not_certified = || Err(refuse(PlanarFillRefusal::NotCertified));
+    work.unit()?;
+    let patches = patches(&rails, &domain, &frame, DEGREE)?;
+    let unknowns = monomials(DEGREE).count();
+    let Some(AffineSolutions { origin, directions }) =
+        on_faces(&patches, &local, &frame, unknowns)?
+    else {
+        return not_certified();
+    };
+    if directions.is_empty() {
+        return not_certified();
+    }
+    let Ok(mut curv) = curvatures(&patches, e, DEPTH)? else {
+        return Err(refuse(PlanarFillRefusal::MayFold));
+    };
+    // a patch at a sharp edge's end is bent as its quotients are (`certify`, module docs)
+    for (c, _) in curv.iter_mut().zip(&points).filter(|(_, point)| **point) {
+        let f = &mut c.fundamentals;
+        for ((zero, per), k) in f
+            .at_zero
+            .iter_mut()
+            .zip(&mut f.per_unknown)
+            .zip(certify::POINT_ORDERS)
+        {
+            for t in core::iter::once(zero).chain(per) {
+                *t = certify::off_point(t, k)?.0;
             }
         }
-        let (gm, g) = energy(&patches, e, unknowns, &origin, &directions)?;
-        let mut rows = SectorRows::new(&patches, &curv, &kernel, &origin, &directions, 1.0)?;
-        if let Some((at, height)) = held {
-            // the fill's height there, h, is linear in the unknowns: -h >= -height
-            let powers: Vec<f64> = monomials(d)
-                .map(|(a, b)| powi(at[0], a) * powi(at[1], b))
-                .collect();
-            let of = |y: &[f64]| powers.iter().zip(y).map(|(p, y)| p * y).sum::<f64>();
-            rows.hold(
-                directions.iter().map(|z| -of(z)).collect(),
-                of(&origin) - height,
-            );
-        }
-        // dual_qp fails only on dimensions or a table read past its end, both fixed by the
-        // construction above; an infeasible or stalled programme is an outcome
-        let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
-        let t = match solve.outcome {
-            QpOutcome::Solved(t) => t,
-            QpOutcome::Infeasible { proven: true } if d == TOP => break,
-            _ => continue,
-        };
-        let mut y = origin.clone();
-        for (dir, &tf) in directions.iter().zip(&t) {
-            for (yu, z) in y.iter_mut().zip(dir) {
-                *yu += z * tf;
-            }
-        }
-        // a face point the solve left off its face: this degree is not certified
-        let Some(nets) = nets_at(&patches, &y, &local, &frame, tolerance)? else {
-            continue;
-        };
-        let marks = certify::sides_on_planes(&local, &nets);
-        if !certify::certified_convex_ending(&nets, &marks, &points, e, work)? {
-            continue;
-        }
-        if d == TOP {
-            top = Some(nets);
-            continue;
-        }
-        return finish(nets, sides, o, d);
     }
-    match top {
-        Some(nets) => finish(nets, sides, o, TOP),
-        None => Err(refuse(PlanarFillRefusal::NotCertified)),
+    let (gm, g) = energy(&patches, e, unknowns, &origin, &directions)?;
+    let mut rows = SectorRows::new(&patches, &curv, &kernel, &origin, &directions, 1.0)?;
+    if let Some((at, height)) = held {
+        // the fill's height there, h, is linear in the unknowns: -h >= -height
+        let powers: Vec<f64> = monomials(DEGREE)
+            .map(|(a, b)| powi(at[0], a) * powi(at[1], b))
+            .collect();
+        let of = |y: &[f64]| powers.iter().zip(y).map(|(p, y)| p * y).sum::<f64>();
+        rows.hold(
+            directions.iter().map(|z| -of(z)).collect(),
+            of(&origin) - height,
+        );
     }
+    // dual_qp fails only on dimensions or a table read past its end, both fixed by the
+    // construction above; an infeasible or stalled programme is an outcome
+    let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
+    let QpOutcome::Solved(t) = solve.outcome else {
+        return not_certified();
+    };
+    let mut y = origin.clone();
+    for (dir, &tf) in directions.iter().zip(&t) {
+        for (yu, z) in y.iter_mut().zip(dir) {
+            *yu += z * tf;
+        }
+    }
+    // a face point the solve left off its face: not certified
+    let Some(nets) = nets_at(&patches, &y, &local, &frame, tolerance)? else {
+        return not_certified();
+    };
+    let marks = certify::sides_on_planes(&local, &nets);
+    if !certify::certified_convex_ending(&nets, &marks, &points, e, work)? {
+        return not_certified();
+    }
+    finish(nets, sides, o, DEGREE)
 }
 
 /// A side's round at its end (module docs): its section and that section moved along the

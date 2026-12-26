@@ -38,13 +38,13 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::invert::Inversion;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Closest, Definition, Generator, PcurveError, Pole, Revolution, Surface, pcurve_of,
+    Closest, Definition, Generator, PcurveError, Pole, Revolution, Sphere, Surface, pcurve_of,
 };
 use std::sync::Arc;
 
@@ -60,8 +60,10 @@ use outside::Outside;
 pub(super) use beside::Neighbours;
 
 mod about;
+pub(crate) mod apple;
 mod bands;
 mod beside;
+mod folded;
 mod inside_out;
 mod joined;
 mod lunes;
@@ -313,6 +315,17 @@ struct SidePole {
     owed: Option<Owed>,
 }
 
+/// The iso-line `side` is: a point of it, and the parameters it runs over.
+fn side_line(n: &NurbsSurface<3>, side: Boundary) -> ([f64; 2], [f64; 2]) {
+    let (lo, hi) = (n.domain().min(), n.domain().max());
+    match side {
+        Boundary::UMin => ([lo.x, lo.y], [lo.y, hi.y]),
+        Boundary::UMax => ([hi.x, lo.y], [lo.y, hi.y]),
+        Boundary::VMin => ([lo.x, lo.y], [lo.x, hi.x]),
+        Boundary::VMax => ([lo.x, hi.y], [lo.x, hi.x]),
+    }
+}
+
 /// The point the natural boundary `side` of a NURBS surface closes to, when it is a pole as
 /// the pin's `spline_axis_in` reads one (#26121): `p`, the side's point at the start of its
 /// own parameter, with the whole side within `1e-9 (1 + |p|)` mm of it (the pin's reach, a
@@ -327,13 +340,7 @@ struct SidePole {
 /// is a pole owing [`Owed::SplinePoleSampled`] (not a retry: the certified read did not
 /// decide, so it is the read).
 fn pole_of_side(n: &NurbsSurface<3>, side: Boundary) -> Option<SidePole> {
-    let (lo, hi) = (n.domain().min(), n.domain().max());
-    let (uv, range) = match side {
-        Boundary::UMin => ([lo.x, lo.y], [lo.y, hi.y]),
-        Boundary::UMax => ([hi.x, lo.y], [lo.y, hi.y]),
-        Boundary::VMin => ([lo.x, lo.y], [lo.x, hi.x]),
-        Boundary::VMax => ([lo.x, hi.y], [lo.x, hi.x]),
-    };
+    let (uv, range) = side_line(n, side);
     let p = n.point(uv, [Approach::Above; 2]).ok()?;
     let point = Point3::from(p);
     // The pin's `1e-9 (1 + |p|)` (`assembly::seams::spline_axis_in`).
@@ -872,11 +879,9 @@ impl Assembler<'_> {
                 // No closed form, or the curve a little off the surface where the closed form
                 // would be (a rim the file writes off its cylinder by more than the
                 // resolution): its feet, as the pin's projection of every sample takes them.
-                Err(
-                    PcurveError::NoClosedForm { .. }
-                    | PcurveError::NotOnSurface { .. }
-                    | PcurveError::Inexact { .. },
-                ) => (feet(&edge.curve, surface, (lo, hi), periods, work)?, false),
+                Err(e) if followed_by_feet(&e) => {
+                    (feet(&edge.curve, surface, (lo, hi), periods, work)?, false)
+                }
                 Err(_) if matches!(surface, Surface::Nurbs(_)) => {
                     (feet(&edge.curve, surface, (lo, hi), periods, work)?, false)
                 }
@@ -1500,17 +1505,18 @@ impl Assembler<'_> {
             self.drop_inner_slits(fi, &inner, work)?;
             return self.seam_face(fi, work);
         }
-        // A point already on the face's edges is in its loops.
-        let bounds: Vec<VertexId> = f
-            .points
-            .iter()
-            .copied()
-            .filter(|v| !ends.contains(v))
-            .collect();
+        // A point already on the face's edges is in its loops, and two bounds at one vertex are
+        // one point.
+        let mut bounds: Vec<VertexId> = Vec::with_capacity(f.points.len());
+        for &v in &f.points {
+            if !ends.contains(&v) && !bounds.contains(&v) {
+                bounds.push(v);
+            }
+        }
         // One off the poles is a place where something else touches the inside of the face: it
         // takes nothing from the face and settles no seam, which only keeps clear of it, and
         // the face is written with it ([`Assembler::point_loops`]). A sphere bounded by points
-        // alone is turned to have its poles at them.
+        // alone is turned to have its poles at them, where one axis holds them all.
         let ps = poles(&surface);
         let whole_ball = f.loops.is_empty() && matches!(surface, Surface::Sphere(_));
         let mut points: Vec<VertexId> = bounds
@@ -1644,6 +1650,13 @@ impl Assembler<'_> {
                 if self.rim_contradicted(fi, work)? == Some(true) && self.turn_rim(fi) {
                     return self.seam_face(fi, work);
                 }
+                // A face on a spindle torus's part that is the outside of its loops.
+                if let Some(u) = self.spline_outside(fi, &surface, &nat, &lifted, work)? {
+                    let Some(seam) = self.whole_meridian(&surface, &mut points, u)? else {
+                        return wait(Waits::Seamless);
+                    };
+                    return self.add_seam(fi, entity, seam);
+                }
                 // A torus face that is the outside of its loops: the torus less what they
                 // enclose, its two seams round the rest as its outer bound.
                 if let Some(at) = self.torus_outside(fi, &surface, &nat, &lifted, work)?
@@ -1671,7 +1684,19 @@ impl Assembler<'_> {
                 return self.seam_face(fi, work);
             }
             [] if nat.is_empty() && matches!(surface, Surface::Sphere(_)) => {
-                self.whole_meridian(&surface, &mut points, 0.0)?
+                // Points no one axis holds stay on the ball, its seam clear of them.
+                let (on, off): (Vec<_>, Vec<_>) =
+                    points.iter().partition(|&&v| self.at_poles(&[v], &ps));
+                points = on;
+                let u = if off.is_empty() {
+                    Some(0.0)
+                } else {
+                    self.clear_meridian(&surface, &nat, &off)
+                };
+                match u {
+                    Some(u) => self.whole_meridian(&surface, &mut points, u)?,
+                    None => None,
+                }
             }
             // So is a spline closed round u with a pole at either end, as some writers leave an
             // ellipsoid (the pin's `whole_spline`): its seam its first column.
@@ -3039,6 +3064,83 @@ impl Assembler<'_> {
     }
 }
 
+/// Whether an edge that has no pcurve for this reason is followed by its feet on the surface
+/// ([`Assembler::lift`]); for any other its loop does not lift.
+fn followed_by_feet(e: &PcurveError) -> bool {
+    matches!(
+        e,
+        PcurveError::NoClosedForm { .. }
+            | PcurveError::NotOnSurface { .. }
+            | PcurveError::Inexact { .. }
+    )
+}
+
+/// Where a reader takes `surface` to have poles: a vertex goes where an edge passes one.
+pub(crate) fn pole_points(surface: &Surface) -> impl Iterator<Item = Point3> + use<> {
+    poles(surface).into_iter().map(|q| q.point)
+}
+
+/// Whether a reader takes two spheres for one within `reach`: it then asks each of two faces on
+/// them that share an edge about the other's loops.
+pub(crate) fn one_ball(a: &Sphere, b: &Sphere, reach: f64) -> bool {
+    outside::same_sphere(a, b, reach)
+}
+
+/// Whether a sphere's face bounded by a point at a pole and by rims made of `edges` (each its curve
+/// over its interval, as the reader has them: [`edge_as_read`](super::edge_as_read)) has room for a
+/// seam, so that the file need not have one (the writer's `unseamed`), for every reader whose
+/// tolerance is from `tol` to `times` that. A meridian is clear of them all as
+/// [`Assembler::clear_meridian`] finds it, and no edge runs more than a quarter turn round the axis
+/// between two of the points [`Assembler::lift`] follows it by. A rim just beside a pole does, and a
+/// reader that follows it by points may take it for one that runs round the pole.
+///
+/// The pieces are the ones the reader takes at `tol`, each widened for the largest tolerance. Where
+/// one of them might be halved between the two there is no answer for all, and so no room
+/// ([`Piece::blocked_up_to`]). An edge has to lift ([`Assembler::lift`]) at both ends of the range:
+/// a form that is proved clear of the poles there is so in between.
+///
+/// The angles are measured from the clear meridian, which no edge reaches, so they run on without
+/// a jump.
+pub(crate) fn seam_has_room(
+    surface: &Surface,
+    edges: &[(Curve, Extent1d)],
+    tol: f64,
+    times: f64,
+) -> bool {
+    let Some(frame) = Perpendicular::of(surface) else {
+        return false;
+    };
+    let arcs: Option<Vec<[f64; 2]>> = edges
+        .iter()
+        .flat_map(|(curve, over)| {
+            let form = curve.nurbs_form(*over).ok();
+            frame.pieces(form.as_ref().map(|f| &*f.curve), tol)
+        })
+        .map(|p| p.blocked_up_to(times))
+        .collect();
+    let Some(clear) = arcs.and_then(|arcs| Blocked { arcs }.widest_clear()) else {
+        return false;
+    };
+    let lifts = |curve: &Curve, over: Extent1d, zone: f64| {
+        Resolution::new(Length::from_mm(zone)).is_some_and(|res| {
+            pcurve_of(curve, surface, over, res).map_or_else(|e| followed_by_feet(&e), |_| true)
+        })
+    };
+    edges.iter().all(|(curve, over)| {
+        if ![tol, tol * times]
+            .iter()
+            .all(|&zone| lifts(curve, *over, zone))
+        {
+            return false;
+        }
+        let at = |i: usize| {
+            let t = over.min() + (over.max() - over.min()) * (i as f64 / STEPS as f64);
+            (frame.angle(curve.point(t)) - clear).rem_euclid(core::f64::consts::TAU)
+        };
+        (0..STEPS).all(|i| (at(i + 1) - at(i)).abs() <= FRAC_PI_2)
+    })
+}
+
 /// The middle of the widest stretch of one turn (`[0, 1)`, periodic) that none of `spans`
 /// covers, each span `(lo, hi)` with `lo` in `[0, 1)` and `hi - lo < 1`, when the middle is
 /// clear of them by more than `clear` (the pin's `widest_free`, read from extents, not
@@ -3341,6 +3443,95 @@ mod tests {
     use scx_curve::Circle2;
     use scx_num::frame::Frame2;
     use scx_surface::Sphere;
+
+    /// The rims, as they are read back, of four caps of a sphere of radius 10 about the origin:
+    /// three of angular radius 0.3 round the pole, their middles `theta` from it, and one of 0.1 on
+    /// the seam. Each rim is four quarter edges.
+    fn four_rims(theta: f64) -> Vec<(Curve, Extent1d)> {
+        let (sin, cos) = (fmath::sin(theta), fmath::cos(theta));
+        let north = [1.0, 3.0, 5.0].map(|i| {
+            let phi = PI * i / 3.0;
+            let v = Vec3::new(fmath::cos(phi), fmath::sin(phi), 0.0);
+            let z = Vec3::new(0.0, 0.0, 1.0);
+            let (n, a) = (v * sin + z * cos, z * sin - v * cos);
+            (n, a - n.cross(a), 0.3)
+        });
+        let across = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 0.1);
+        let mut out = Vec::new();
+        for (n, a, wide) in north.into_iter().chain([across]) {
+            let centre = Point3::default() + n * (10.0 * fmath::cos(wide));
+            let radius = Length::from_mm(10.0 * fmath::sin(wide));
+            let frame = Frame::new(centre, n, a).unwrap();
+            let circle = Curve::Circle(Circle::new(frame, radius, Sense::Forward).unwrap());
+            let file = crate::write::geometry::curve(&circle).unwrap();
+            for j in 0..4 {
+                let ends = [j, j + 1].map(|k| circle.point(f64::from(k) * FRAC_PI_2));
+                let mut budget = Budget::unlimited();
+                let read =
+                    super::super::edge_as_read(&file, ends, false, 1e-5, &mut budget, &Stop::new());
+                out.push(read.unwrap());
+            }
+        }
+        out
+    }
+
+    /// Whether the reader at `tol` finds a way for its seam between `rims` ([`Assembler::hull`] for
+    /// loops that wind round nothing).
+    fn finds_a_way(ball: &Surface, rims: &[(Curve, Extent1d)], tol: f64) -> bool {
+        let frame = Perpendicular::of(ball).unwrap();
+        let arcs = rims
+            .iter()
+            .flat_map(|(c, over)| {
+                let form = c.nurbs_form(*over).unwrap();
+                frame.pieces(Some(&*form.curve), tol)
+            })
+            .map(|p| p.blocked())
+            .collect();
+        Blocked { arcs }.widest_clear().is_some()
+    }
+
+    /// A coarser reader halves a rim's pieces that a finer one takes whole, and finds a way between
+    /// their tighter hulls where the finer finds none (t2's two rows, 1303F). The writer's answer
+    /// has to hold for every reader from the file's uncertainty to a hundred times it, not for the
+    /// two ends alone.
+    #[test]
+    fn room_for_a_seam_is_room_for_every_reader() {
+        let ten = Length::from_mm(10.0);
+        let frame = Frame::new(
+            Point3::default(),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let ball = Surface::Sphere(Sphere::new(frame.unwrap(), ten, Sense::Forward).unwrap());
+        let (tol, times) = (0.999e-5, 100.0 * 1.001 / 0.999);
+        for (theta, tols) in [
+            (0.412_387_014_979_784_47, [(1e-5, false), (1.001e-3, true)]),
+            (0.412_421_539_001_230_3, [(1e-5, true), (1e-4, false)]),
+        ] {
+            let rims = four_rims(theta);
+            for (at, found) in tols {
+                assert_eq!(finds_a_way(&ball, &rims, at), found, "{theta} at {at}");
+            }
+            assert!(finds_a_way(&ball, &rims, 1.001e-3), "{theta}");
+            assert!(!seam_has_room(&ball, &rims, tol, times), "{theta}");
+        }
+        let (mut room, mut kept) = (0, 0);
+        for i in 0..400 {
+            let theta = 0.4 + 2e-3 * f64::from(i);
+            let rims = four_rims(theta);
+            let readers =
+                || (0..=40).map(|k| 1e-5 * fmath::exp(f64::from(k) * fmath::ln(100.0) / 40.0));
+            if seam_has_room(&ball, &rims, tol, times) {
+                room += 1;
+                for at in readers() {
+                    assert!(finds_a_way(&ball, &rims, at), "{theta} at {at}");
+                }
+            } else if readers().all(|at| finds_a_way(&ball, &rims, at)) {
+                kept += 1;
+            }
+        }
+        assert!(room > 200, "{room} with room, {kept} kept that had it");
+    }
 
     /// The upper half of a sphere of radius 5 about `(1, 2, 0)` as its rational B-spline,
     /// closed round its axis, its top row of control points (one point, the pole) spread to a

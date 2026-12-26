@@ -2,8 +2,9 @@
 //! How far what was built may be from what a file states ([`Limits`]), by the kind of value.
 
 /// How far each kind of value may be from the file's for [`compare`](super::compare) to say that
-/// it matches. The defaults are the practice's examples from industry (CAx-IF, geometric and
-/// assembly validation properties 4.6, section 4.13.3), which a caller changes field by field:
+/// it matches. The defaults are the practice's: its examples from industry (CAx-IF, geometric and
+/// assembly validation properties 4.6, section 4.13.3), and for tessellated shapes the end of
+/// its yellow band. A caller changes them field by field:
 ///
 /// ```
 /// use scx_step::validation::Limits;
@@ -29,8 +30,18 @@ pub struct Limits {
     /// a few thousandths of a millimetre.
     pub corner: Near,
     /// Of a notional solids centroid, by its distance from the assembly's origin: 0.0001 mm, and
-    /// a millionth of it for the digits a file writes.
+    /// a millionth of it for the digits a file writes. Where the rounding of the
+    /// reader's own places and of their sum could decide, nothing is said
+    /// ([`Why::Uncertain`](super::Why::Uncertain)).
     pub notional: Near,
+    /// Of the area or the length of tessellated shapes, as a fraction of the file's: 0.001
+    /// (0.1 %), from where the practice (3D tessellated geometry 1.1, section 8.6) has a result
+    /// red. Such a value is a plain sum over the same triangles, so what differs is the digits
+    /// written.
+    pub mesh: f64,
+    /// Of a centre of tessellated shapes or a corner of their box, by the diagonal of their box:
+    /// 0.0001 mm and 0.001 (0.1 %) of it.
+    pub mesh_point: Near,
 }
 
 /// How far a point may be from the file's: a distance, and a fraction of a size.
@@ -79,6 +90,8 @@ impl Limits {
         centre: Near::new(0.02, 1e-3),
         corner: Near::new(1e-4, 5e-3),
         notional: Near::new(1e-4, 1e-6),
+        mesh: 1e-3,
+        mesh_point: Near::new(1e-4, 1e-3),
     };
 
     /// One fraction for all ([`check`](super::check)'s).
@@ -91,6 +104,8 @@ impl Limits {
             centre: near,
             corner: near,
             notional: near,
+            mesh: fraction,
+            mesh_point: near,
         }
     }
 }

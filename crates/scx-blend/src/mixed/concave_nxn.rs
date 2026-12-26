@@ -284,7 +284,7 @@ pub(crate) fn corner(
     let at = ends_at(all, v);
     let mut found: [Option<At>; 3] = [None; 3];
     for &x in &at {
-        let edge = face_at(all, x)?.sole();
+        let edge = face_at(all, x)?.at_vertex(body, v);
         if let Some(k) = edges.iter().position(|&e| e == edge)
             && let Some(slot) = found.get_mut(k)
         {
@@ -480,7 +480,6 @@ pub(crate) fn corner(
     let (srf_k, k0, k1) = patch_of(all, k, (fb_face, fb), NetEnd::At(fa_face, fa))?;
     let (srf_a, a0, a1) = patch_of(all, a, (fa_face, fa), NetEnd::Mate(top, ta))?;
     let (srf_b, b0, b1) = patch_of(all, b, (fb_face, fb), NetEnd::Mate(top, tb))?;
-    let (uk0, uk1) = (k0[0], k1[0]);
     // K's side leaves each end in the direction whose twist agrees with the neighbour's
     // where a round's rail leaves past `V` (row `PT67h`), or where `A` and `B` differ in
     // radius (row `PF2424`), the corner is the pin's fill, whose K side is the line between
@@ -503,7 +502,8 @@ pub(crate) fn corner(
         // zero speed, K's side the line between them
         let kinked = !pin && chamfer;
         let (s0, s1) = if pin || kinked {
-            (uk1 - uk0, uk1 - uk0)
+            let along = line_slope(k0, k1);
+            (along, along)
         } else {
             (
                 slope(&srf_k, k0, &srf_b, b0).map_err(patch)?,
@@ -724,7 +724,7 @@ pub(crate) fn corner(
     {
         let x = *xs.get(i).ok_or(CornerError::Faces)?;
         let f = face_at(all, x)?;
-        let (s, edge, net) = (f.surface.clone(), f.sole(), f.exact.is_none());
+        let (s, edge, net) = (f.surface.clone(), f.lead(), f.exact.is_none());
         for r in &mut f.rails {
             let p = ends(i)
                 .into_iter()
@@ -2984,6 +2984,13 @@ fn image_of(srf: &Srf, pts: &[[f64; 2]]) -> Result<(Crv, Crv, Crv), MixedStep> {
     Ok((c, algebra::compose(&su, &pc)?, algebra::compose(&sv, &pc)?))
 }
 
+/// The slope `du/dv` of the line from `p0` to `p1` in a round's parameters, its ends on the
+/// round's two rails: a net's `v` runs over its own range, and falls from one rail to the other
+/// where the side starts on the later one.
+fn line_slope(p0: [f64; 2], p1: [f64; 2]) -> f64 {
+    (p1[0] - p0[0]) / (p1[1] - p0[1])
+}
+
 /// The Bezier control points of [`image`]'s curve in the patch's parameters: the line from
 /// `p0` to `p1` where `u` is constant and there are no slopes, else `v` linear and `u` the
 /// cubic leaving its ends at `slopes`. It is the side's pcurve on a net round (row `PF1717`):
@@ -3220,11 +3227,17 @@ mod tests {
         }
     }
 
-    /// A net round over a bilinear net whose rails are the lines from `o0` and `o1` along a
-    /// skew direction, each by the spine parameter `t` in `[-5, 5]` (`u = t`, `v` 0 and 1).
+    /// [`net_round_over`] `v` 0 and 1.
     fn net_round(o0: Point3, o1: Point3, d: Vec3) -> BlendFace {
+        net_round_over(o0, o1, d, [0.0, 1.0])
+    }
+
+    /// A net round over a bilinear net whose rails are the lines from `o0` and `o1` along a
+    /// skew direction, each by the spine parameter `t` in `[-5, 5]` (`u = t`, `v` `v0` and
+    /// `v1`).
+    fn net_round_over(o0: Point3, o1: Point3, d: Vec3, [v0, v1]: [f64; 2]) -> BlendFace {
         let u = KnotVector::new(1, vec![-5.0, -5.0, 5.0, 5.0]).unwrap();
-        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![v0, v0, v1, v1]).unwrap();
         let mut points = Vec::new();
         for t in [-5.0, 5.0] {
             for o in [o0, o1] {
@@ -3258,7 +3271,7 @@ mod tests {
             ball: None,
             proof: None,
             sampled: None,
-            rails: [rail(0, o0, 0.0), rail(1, o1, 1.0)],
+            rails: [rail(0, o0, v0), rail(1, o1, v1)],
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: crate::geom::EndSlots::default(),
@@ -3269,6 +3282,74 @@ mod tests {
             joints: Vec::new(),
             pieces: Vec::new(),
             later: Vec::new(),
+        }
+    }
+
+    /// The pin's fill beside a net `K` keeps the line between its ends on `K` whatever range the
+    /// net's `v` runs over and whichever rail the side starts on: four flat supports, `K`'s side
+    /// crossing its strip at a slant.
+    #[test]
+    fn the_pins_fill_keeps_its_side_on_a_net_whichever_way_v_runs() {
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let face = FaceId::from_raw;
+        let (fb, fa, tb, ta) = (p(0.0, 1.0), p(4.0, 0.0), p(0.0, 5.0), p(4.0, 5.0));
+        let section = |from: Point3, to: Point3, d: Vec3| {
+            let f = net_round(from, to, d);
+            net_patch(&f, (face(0), from), NetEnd::Mate(face(1), to), 1e-9).unwrap()
+        };
+        let a = section(fa, ta, Vec3::X);
+        let b = section(fb, tb, -Vec3::X);
+        let side = |(srf, p0, p1): &(Srf, [f64; 2], [f64; 2])| {
+            image_of(srf, &in_params(*p0, *p1, [0.0, 0.0])).unwrap().0
+        };
+        let (side_a, side_b) = (side(&a), side(&b));
+        let side_t = Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![algebra::point(tb, 1.0), algebra::point(ta, 1.0)]],
+        };
+        // a side's support and its line there
+        let on = |srf: &Srf, p0: [f64; 2], p1: [f64; 2]| {
+            let s = Surface::Nurbs(Arc::new(algebra::srf_to_bspline(srf).unwrap()));
+            Some((Arc::new(s), uv_curve(&[p0, p1]).unwrap()))
+        };
+        let top = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+        let on_top = Some((
+            Arc::new(top),
+            uv_curve(&[[tb.x, tb.y], [ta.x, ta.y]]).unwrap(),
+        ));
+        for over in [[0.0, 1.0], [-1.0, 0.0], [0.0, 2.0], [3.0, 3.5]] {
+            // the net's first rail on `fb`'s face, then on `fa`'s
+            for falls in [false, true] {
+                let (o0, o1) = if falls { (fa, fb) } else { (fb, fa) };
+                let f = net_round_over(p(o0.x, 0.0), p(o1.x, 0.0), Vec3::Y, over);
+                let (on_b, on_a) = (face(u32::from(falls)), face(u32::from(!falls)));
+                let (srf, k0, k1) = net_patch(&f, (on_b, fb), NetEnd::At(on_a, fa), 1e-9).unwrap();
+                assert_eq!(k1[1] < k0[1], falls);
+                let along = line_slope(k0, k1);
+                let side_k = image_of(&srf, &in_params(k0, k1, [along, along]))
+                    .unwrap()
+                    .0;
+                let fill = pin_fill(
+                    [&side_k, &side_t, &side_b, &side_a],
+                    [
+                        on(&srf, k0, k1),
+                        on_top.clone(),
+                        on(&b.0, b.1, b.2),
+                        on(&a.0, a.1, a.2),
+                    ],
+                    FieldFit::Even(FIELD_PIECES),
+                    FillBlend::Homogeneous,
+                )
+                .unwrap();
+                let fill = Surface::Nurbs(Arc::new(algebra::srf_to_bspline(&fill).unwrap()));
+                for i in 0..=16 {
+                    let u = f64::from(i) / 16.0;
+                    let q = fill.point(Point2::new(u, 0.0));
+                    // off the line from `fb` to `fa`
+                    let off = (q - fb).cross(fa - fb).length() / (fa - fb).length();
+                    assert!(off <= 1e-12, "v over {over:?}, falls {falls}, {u}: {off}");
+                }
+            }
         }
     }
 

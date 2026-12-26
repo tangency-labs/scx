@@ -34,8 +34,8 @@ use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Offset, Plane, Procedural,
     Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_by_side_margins, extend_offset_by_distance, extend_short_of_itself, extend_sides,
-    extend_sides_over, extend_sides_over_by, grown_to_hold,
+    extend_by_side_margins, extend_offset_by_distance, extend_ruling, extend_short_of_itself,
+    extend_sides, extend_sides_over, extend_sides_over_by, extended_within, grown_to_hold,
 };
 
 fn frame() -> Frame {
@@ -1075,6 +1075,43 @@ fn a_margin_is_reached_where_the_rows_narrow_between_stations() {
     }
     // Asked again: grown past what the least chord speed alone gives (`margin / 10`).
     assert!(tv.max() - v.max() > 0.1 * (1.0 + 1e-6), "{tv:?}");
+}
+
+/// An auger's flank: a ring between the radii 1 and 5 that climbs a little, `quarters` quarters of
+/// a turn round, its ends about five times as long outside as inside. The first continuation gives the inner radius
+/// a third of the margin. The rows along the turn head every way, so one direction for a
+/// whole row bounds nothing from half a turn on (the pin's), and the ends were not asked again
+/// (row PF8816).
+#[test]
+fn a_flank_turned_round_reaches_the_margin_at_its_inner_radius() {
+    for quarters in [1_i32, 2, 3, 4] {
+        let steps = 4 * quarters;
+        let mut knots = vec![0.0];
+        knots.extend((0..=steps).map(f64::from));
+        knots.push(f64::from(steps));
+        let points = (0..=steps)
+            .flat_map(|i| {
+                let a = f64::from(i) * core::f64::consts::PI / 8.0;
+                [1.0, 5.0].map(|r| [r * fmath::cos(a), r * fmath::sin(a), 0.1 * a])
+            })
+            .collect();
+        let n = NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(steps as usize + 1, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(n));
+        let fb = boxed(0.0, 0.0, f64::from(steps), 1.0);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (x, to, _) = scx_surface::extend_ruled_by_margin(&s, fb, 0.5, &mut budget, &stop);
+        for (near, far) in [(0.0, to.x_min()), (f64::from(steps), to.x_max())] {
+            let at = |u: f64| x.point(Point2::new(u, 0.0));
+            let across = at(near).distance(at(far));
+            assert!(across >= 0.5 * (1.0 - 1e-9), "{quarters} {far}: {across}");
+        }
+    }
 }
 
 /// The round of radius `r` between `z = 0` and `y = 0` on the straight spine through
@@ -2999,7 +3036,11 @@ fn a_cylinder_s_net_is_not_continued_round_over_itself() {
         let (p, q) = (at(side), at(out));
         // under half a turn, the shorter way round
         let past = fmath::atan2(p.x * q.y - p.y * q.x, p.x * q.x + p.y * q.y).abs();
-        assert!((past - half).abs() < 1e-6, "{past} for {half}");
+        // short of it by what keeps the two sides apart, 2.1e-5 mm each
+        assert!(
+            (half - past - 2.1e-5 / 5.0).abs() < 1e-6,
+            "{past} for {half}"
+        );
     }
     assert!(to.y_interval().min() <= v.min() - 5.0 && to.y_interval().max() >= v.max() + 5.0);
 
@@ -3049,9 +3090,9 @@ fn a_net_that_turns_fast_between_close_knots_is_not_continued_over_itself() {
     let s = Surface::Nurbs(Arc::new(net));
     let (grown, to) = extend_short_of_itself(&s, fb, 2.0, &known, zone());
     let (lo, hi) = angles(&grown, &axis, to, 0.5);
-    assert!(hi - lo <= TAU + 1e-6, "{}", (hi - lo).to_degrees());
-    // the most there is, on both sides
-    assert!(hi - lo >= TAU - 1e-6, "{}", (hi - lo).to_degrees());
+    assert!(hi - lo < TAU - 4e-5 / 5.0, "{}", (hi - lo).to_degrees());
+    // the most there is, on both sides, but for what keeps them apart
+    assert!(hi - lo > TAU - 2e-5, "{}", (hi - lo).to_degrees());
 }
 
 /// Row PF8667: a cone's net, 286 degrees round and from 2.5 to 6 from its apex, asked for a margin
@@ -3073,7 +3114,7 @@ fn a_cone_s_net_is_not_continued_round_over_itself() {
     for v in [to.y_min(), fb.mid().y, to.y_max()] {
         let (lo, hi) = angles(&grown, &axis, to, v);
         let round = hi - lo;
-        assert!((round - TAU).abs() <= 1e-5, "{v}: {round}");
+        assert!(round < TAU && round > TAU - 2e-5, "{v}: {round}");
     }
 }
 
@@ -3095,7 +3136,7 @@ fn a_torus_s_net_is_not_continued_round_over_itself() {
     for v in [to.y_min(), fb.mid().y, to.y_max()] {
         let (lo, hi) = angles(&grown, &axis, to, v);
         let round = hi - lo;
-        assert!((round - TAU).abs() <= 1e-6, "{v}: {round}");
+        assert!(round < TAU && round > TAU - 2e-5, "{v}: {round}");
     }
 }
 
@@ -3280,5 +3321,121 @@ fn a_box_grown_to_hold_goes_round_a_net_closed_at_a_crease() {
     assert!(
         to.y_min() < 0.1 && to.y_max() >= 4.0 && to.x_min() <= 1.0,
         "{to:?}"
+    );
+}
+
+/// Row `PF7972`: a quarter cylinder's net run on past both its ends keeps one segment a ruling,
+/// so no knot stands where it ended, and is the cylinder within the bound it gives; [`extend`]'s
+/// keeps the old net and a knot at each old end. A net with no ruled direction is run on as
+/// `extend` runs it on, and one asked for nothing past it comes back as it is.
+#[test]
+fn a_ruled_net_is_run_on_without_a_knot_where_it_ended() {
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for ([y, z], w) in [([0.0, 11.0], 1.0), ([0.0, 20.0], half), ([9.0, 20.0], 1.0)] {
+        for x in [10.0, 20.0] {
+            points.push([x, y, z]);
+            weights.push(w);
+        }
+    }
+    let arc = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let along = KnotVector::new(1, vec![10.0, 10.0, 20.0, 20.0]).unwrap();
+    let net = Net::new(3, 2, points).unwrap();
+    let weights = Net::new(3, 2, weights).unwrap();
+    let s = NurbsSurface::new(arc, along, net, Some(weights)).unwrap();
+    let s = Surface::Nurbs(Arc::new(s));
+    // along the rulings only: across them the arc itself is continued, at `extend`'s own bound
+    let to = boxed(0.0, -5.4, 1.0, 29.8);
+    let (run, by) = extend_ruling(&s, to).unwrap();
+    let by = by.unwrap();
+    // each ruling keeps its weight, so the bound is a few last places of the points' own size
+    assert!(by < 1e-12, "{by:e}");
+    let knots = |s: &Surface| match s {
+        Surface::Nurbs(n) => n.knot_vector(ParamAxis::V).knots().to_vec(),
+        _ => panic!("not a net"),
+    };
+    assert_eq!(knots(&run), [-5.4, -5.4, 29.8, 29.8]);
+    let old = extend(&s, to).unwrap().surface;
+    assert_eq!(knots(&old), [-5.4, -5.4, 10.0, 20.0, 29.8, 29.8]);
+    let apart = by + extended_within(&s, to).unwrap() + 1e-13;
+    for p in grid(&to) {
+        let q = run.point(p);
+        assert!((q - old.point(p)).length() <= apart, "{p:?}");
+        assert!((q.x - p.y).abs() <= by + 1e-13, "{p:?}");
+        assert!(
+            (hypot(q.y - 9.0, q.z - 11.0) - 9.0).abs() <= by + 1e-13,
+            "{p:?}"
+        );
+    }
+    let inside = boxed(0.2, 11.0, 0.8, 19.0);
+    assert_eq!(extend_ruling(&s, inside).unwrap(), (s, Some(0.0)));
+    let (sheet, to) = (parabola_square(), boxed(-0.5, 0.0, 1.0, 1.5));
+    let (run, by) = extend_ruling(&sheet, to).unwrap();
+    assert_eq!(run, extend(&sheet, to).unwrap().surface);
+    assert_eq!(by, extended_within(&sheet, to));
+}
+
+/// `z = x^2 + y^2` over the unit square, of degree 2 both ways.
+fn parabola_square() -> Surface {
+    let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let (at, sq) = ([0.0, 0.5, 1.0], [0.0, 0.0, 1.0]);
+    let points = (0..9).map(|k| [at[k / 3], at[k % 3], sq[k / 3] + sq[k % 3]]);
+    let net = Net::new(3, 3, points.collect()).unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(kv(), kv(), net, None).unwrap()))
+}
+
+/// Row PF9495: the two sides of a cone's net run on round its axis do not run together
+/// where they are nearest, at its narrow end: by its health check, with the parameters either
+/// way round and with a knot line across the net near that end.
+#[test]
+fn a_cone_s_net_run_on_stays_apart_at_its_narrow_end() {
+    use scx_surface::{Flaw, nurbs_health};
+    let mut overlapping = Vec::new();
+    for degrees in [10.0_f64, 45.0, 80.0] {
+        let cone = Cone::new(frame(), mm(0.0), degrees.to_radians(), Sense::Forward).unwrap();
+        let known = Surface::Cone(cone);
+        let turn = known.domain().u.period().unwrap();
+        for open in [286.0, 340.0, 358.0] {
+            for (near, far) in [(2.5, 6.0), (2.0, 20.0), (1.0, 50.0), (0.1, 50.0)] {
+                for split in [None, Some(0.003), Some(0.03), Some(0.3)] {
+                    for swapped in [false, true] {
+                        for within in [1e-6, 1e-5] {
+                            let fb = boxed(0.0, near, turn * open / 360.0, far);
+                            let mut n = cone.to_nurbs(&fb).unwrap();
+                            if let Some(part) = split {
+                                let v = n.domain().y_interval();
+                                let at = v.min() + part * v.length();
+                                n = n.insert_knot(ParamAxis::V, at, 1).unwrap();
+                            }
+                            if swapped {
+                                n = n.swapped();
+                            }
+                            let (fb, s) = (n.domain(), Surface::Nurbs(Arc::new(n)));
+                            let within = Accuracy::new(mm(within)).unwrap();
+                            for margin in [0.5 * near, 0.2 * far] {
+                                let (grown, _) =
+                                    extend_short_of_itself(&s, fb, margin, &known, within);
+                                let Surface::Nurbs(g) = &grown else {
+                                    panic!("no net");
+                                };
+                                let flaws = nurbs_health(g).flaws;
+                                if flaws.iter().any(|f| matches!(f, Flaw::SidesOverlap { .. })) {
+                                    overlapping.push(format!(
+                                        "cone {degrees} open {open} {near}..{far} split {split:?} \
+                                         swapped {swapped} within {within:?} margin {margin}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        overlapping.is_empty(),
+        "{} {:#?}",
+        overlapping.len(),
+        overlapping.first()
     );
 }

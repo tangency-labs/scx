@@ -89,7 +89,10 @@ impl fmt::Display for OffsetNetError {
             }
             Self::Placed => f.write_str("a placed or reversed offset is not refitted"),
             Self::NotCertified { bound, .. } => {
-                write!(f, "no certified net within the tolerance (bound {bound})")
+                write!(
+                    f,
+                    "no net is fitted within the tolerance (reported error bound {bound})"
+                )
             }
             Self::Refit(_) => f.write_str("the offset could not be refitted"),
         }
@@ -113,7 +116,8 @@ impl std::error::Error for OffsetNetError {
 /// is certified: a read, no work. Otherwise the same offset (its base, distance and box) is
 /// built again at `tolerance` ([`Offset::new`]), charging `budget`. A closed-form offset (a
 /// plane, cylinder, cone, sphere or torus) is not an [`Definition::Offset`] and has no net
-/// here: it is its own exact form.
+/// here: it is its own exact form. The bound is from the offset as defined: a base with a pole read
+/// by estimate alone defines one that owes it, which [`Surface::rests_on`] says of `surface`.
 ///
 /// # Errors
 ///

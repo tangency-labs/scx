@@ -176,6 +176,7 @@ fn carried(c: &Certificate, off: [f64; 2], along: [f64; 2], to: Option<f64>) -> 
         // The surfaces cross along the branch though its distance from the crossing is not
         // claimed: no span is named.
         displaced: to.is_none() && (crossing || c.walls.is_some()),
+        at_cut: c.at_cut,
         stretch: c.stretch,
         walls: walls.or_else(|| (crossing && to.is_none()).then(|| WallSpans::from(Vec::new()))),
         read: c.read.map(|r| {
@@ -890,6 +891,7 @@ mod tests {
                         walls: None,
                         read: None,
                         displaced: false,
+                        at_cut: false,
                         stretch: None,
                     },
                 }],
@@ -957,6 +959,7 @@ mod tests {
                     walls,
                     read: None,
                     displaced: false,
+                    at_cut: false,
                     stretch: None,
                 },
             };

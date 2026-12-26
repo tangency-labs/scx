@@ -422,7 +422,7 @@ fn an_enclosure_holds_a_value_that_is_no_float() {
 /// rational curve's arithmetic the same to the bit, so a curve whose weights are already near
 /// one is itself, one whose weights are `2^k` times another's encloses exactly as that one, and
 /// a curve with weights near `1e306` (homogeneous points near `f64::MAX`) gets the finite
-/// derivatives of its polynomial self, where read as it is they overflow.
+/// derivatives of its polynomial self, scaled or read as it is (that overflowed before PF9132).
 #[test]
 fn weights_scaled_near_one_give_the_same_curve_to_the_bit() {
     let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
@@ -447,20 +447,21 @@ fn weights_scaled_near_one_give_the_same_curve_to_the_bit() {
         format!("{:?}", near.jet_over::<Ivl, 3>(u, Approach::Above)),
         format!("{:?}", arc.jet_over::<Ivl, 3>(u, Approach::Above))
     );
-    // Weights of 1e306: read as they are the first derivative overflows; scaled it is finite
-    // and holds the polynomial curve's (equal weights cancel).
+    // Weights of 1e306, as they are and scaled: the first derivative is finite and holds the
+    // polynomial curve's (equal weights cancel).
     let huge = with([1e306; 3]);
-    let (_, [d1, _, _]) = huge.jet_over::<Ivl, 3>(u, Approach::Above);
-    assert!(d1.iter().any(|x| !x.lo.is_finite() || !x.hi.is_finite()));
     let near = huge.weights_near_one().unwrap();
     let w = near.weights().unwrap()[0];
     assert!((1.0..2.0).contains(&w) && near.weights().unwrap().iter().all(|&x| x == w));
     let poly = NurbsCurve::new(knots(), pts.clone(), None).unwrap();
-    let (_, [d1, _, _]) = near.jet_over::<Ivl, 3>(u, Approach::Above);
-    for t in [0.25, 0.3, 0.375] {
-        let (_, [e1]) = poly.jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above);
-        for (x, y) in d1.iter().zip(e1) {
-            assert!(x.lo.is_finite() && x.hi.is_finite() && x.lo <= y.lo && y.hi <= x.hi);
+    for c in [&huge, &*near] {
+        let (_, [d1, _, _]) = c.jet_over::<Ivl, 3>(u, Approach::Above);
+        for t in [0.25, 0.3, 0.375] {
+            let (_, [e1]) = poly.jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above);
+            for (x, y) in d1.iter().zip(e1) {
+                assert!(x.lo.is_finite() && x.hi.is_finite(), "{x:?}");
+                assert!(x.lo <= y.lo && y.hi <= x.hi, "{t}: {x:?} {y:?}");
+            }
         }
     }
     // A weight the scale would carry into the subnormals: no exact scaling.

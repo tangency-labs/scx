@@ -37,6 +37,7 @@ use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 
 use crate::material;
+use crate::validation::{Gathered, Numbers, Says, decomposition};
 
 mod aspect;
 mod measured;
@@ -56,8 +57,9 @@ const MAX_KNOWN_NAME: usize = 128;
 /// The names of the validation properties that [`crate::validation`] and [`crate::pmi`] read.
 const VALIDATION: [&str; 2] = ["geometric validation property", "pmi validation property"];
 
-/// The names of the validation properties of the recommended practices that no reader takes. With
-/// an association such a property is an attribute like any other; alone it is none.
+/// The names of the validation properties of the recommended practices of which no reader takes
+/// all. With an association such a property is an attribute like any other, but for the numbers
+/// that [`crate::validation::compare`] reads ([`Numbers`]); alone it is none.
 const CHECKS: [&str; 2] = [
     "attribute validation property",
     "tessellated validation property",
@@ -101,6 +103,8 @@ pub struct Attribute {
     /// Its `GENERAL_PROPERTY_ASSOCIATION`, or its `PROPERTY_DEFINITION` where that stands alone
     /// (entity id).
     pub entity: u64,
+    /// The representation item that gives the value (entity id).
+    pub item: u64,
 }
 
 /// Values of an attribute that are not among [`Read::attributes`].
@@ -154,13 +158,14 @@ pub enum Reason {
     /// It is on a geometric set the writing program keeps for itself, which the recommended
     /// practice (section 6.3) tells every other system to ignore.
     GeometricSet,
-    /// It is a group's own entry, with no value: its name is in [`Attribute::group`] of the
-    /// group's members.
+    /// It is a group's own entry, with no value but the number of attributes it has: its name is in
+    /// [`Attribute::group`] of the group's members.
     Group,
     /// It is the text of a PMI note (`semantic text`, or an unnamed property of a note's
     /// aspect).
     Note,
-    /// It is a validation property that [`crate::validation`] or [`crate::pmi`] reads.
+    /// It is a validation property that [`crate::validation`] or [`crate::pmi`] reads, or only
+    /// numbers of attributes that [`crate::validation::compare`] does.
     Validation,
     /// It is a material, which [`crate::material::read`] gives, or of one occurrence
     /// [`crate::material::occurrences`].
@@ -219,7 +224,7 @@ pub struct Read {
 #[must_use]
 pub fn read(ex: &Exchange, limits: &Limits) -> Read {
     let all = ex.in_id_order();
-    let links = Links::new(all.iter().map(|(_, e)| e));
+    let links = Links::new(ex, all.iter());
     let mut reader = Reader {
         ex,
         limits: *limits,
@@ -237,7 +242,7 @@ pub fn read(ex: &Exchange, limits: &Limits) -> Read {
         if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
             reader.association(id, p);
         } else if let Some(p) = e.record("PROPERTY_DEFINITION")
-            && !links.associated.contains(&id)
+            && links.numbers.association(id).is_none()
         {
             reader.alone(id, p);
         }
@@ -249,7 +254,7 @@ pub fn read(ex: &Exchange, limits: &Limits) -> Read {
 /// attribute it returns or lists, and the groups whose names it gives with their members.
 pub(crate) fn taken(ex: &Exchange) -> BTreeSet<u64> {
     let all = ex.in_id_order();
-    let links = Links::new(all.iter().map(|(_, e)| e));
+    let links = Links::new(ex, all.iter());
     let mut out = BTreeSet::new();
     for (_, e) in all.iter() {
         if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
@@ -266,36 +271,29 @@ pub(crate) fn taken(ex: &Exchange) -> BTreeSet<u64> {
 /// The relations between the file's properties, gathered once.
 #[derive(Default)]
 struct Links {
-    /// The properties a `GENERAL_PROPERTY_ASSOCIATION` names.
-    associated: BTreeSet<u64>,
+    /// The properties an association names, the groups, and which items are values.
+    numbers: Numbers,
     /// Property to its representations, in id order.
     values: BTreeMap<u64, Vec<u64>>,
     /// Property (general, or of an element) to the group it is in.
     groups: BTreeMap<u64, u64>,
-    /// The groups.
-    heads: BTreeSet<u64>,
 }
 
 impl Links {
-    fn new<'a>(all: impl Iterator<Item = &'a Instance>) -> Self {
+    fn new<'a>(ex: &Exchange, all: impl Iterator<Item = (u64, &'a Instance)>) -> Self {
         let mut out = Self::default();
-        for e in all {
-            if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
-                out.associated.extend(reference(p, 3));
-            } else if let Some(p) = e.record("PROPERTY_DEFINITION_REPRESENTATION") {
+        let mut numbers = Gathered::default();
+        for (id, e) in all {
+            numbers.add(id, e);
+            if let Some(p) = e.record("PROPERTY_DEFINITION_REPRESENTATION") {
                 if let (Some(property), Some(rep)) = (reference(p, 0), reference(p, 1)) {
                     out.values.entry(property).or_default().push(rep);
                 }
-            } else if let Some(p) = e
-                .record("GENERAL_PROPERTY_RELATIONSHIP")
-                .or_else(|| e.record("PROPERTY_DEFINITION_RELATIONSHIP"))
-                && text(p, 0).trim().eq_ignore_ascii_case("decomposition")
-                && let (Some(group), Some(member)) = (reference(p, 2), reference(p, 3))
-            {
+            } else if let Some((group, member)) = decomposition(e) {
                 out.groups.entry(member).or_insert(group);
-                out.heads.insert(group);
             }
         }
+        out.numbers = numbers.finish(ex);
         out
     }
 
@@ -422,10 +420,9 @@ impl<'a> Reader<'a> {
         let place = self.elsewhere(property);
         let material = self.is_material(property);
         let unnamed_note = name.1.is_empty() && of.is_some_and(|of| self.targets.is_note(of));
-        let heads = &self.links.heads;
         let values = self.values(&found, 0).max(1);
-        let group = self.representations(&found).is_empty()
-            && (heads.contains(&property) || found.general.is_some_and(|g| heads.contains(&g)));
+        let group =
+            self.representations(&found).is_empty() && self.links.numbers.is_group(property);
         let none = place
             .or_else(|| material.then_some(Reason::Material))
             .or_else(|| unnamed_note.then_some(Reason::Note))
@@ -600,7 +597,8 @@ impl<'a> Reader<'a> {
                 return leave(self, values, reason);
             }
         };
-        let mut listed = 0;
+        let (mut listed, mut counted) = (0, false);
+        let numbers = &self.links.numbers;
         let reps = self.representations(found);
         for (at, &rep) in reps.iter().enumerate() {
             if self.looks == 0 {
@@ -620,6 +618,13 @@ impl<'a> Reader<'a> {
                 continue;
             };
             for (k, item) in items.iter().enumerate() {
+                // The file's own number of its attributes (section 8) is none.
+                let says = |item| numbers.says(ex, found.property, item);
+                if self.looks > 0 && item.as_ref_id().map(says) == Some(Says::Number) {
+                    self.looks -= 1;
+                    counted = true;
+                    continue;
+                }
                 let taken = self.taken.get(&on.holder()).copied().unwrap_or(0);
                 let full = if taken >= self.limits.attributes {
                     Some(Reason::TooMany)
@@ -639,12 +644,12 @@ impl<'a> Reader<'a> {
                     Some(item) => self
                         .values
                         .read(item, reference(p, 2))
-                        .and_then(|value| Ok((value, self.component(item, several, &name)?))),
+                        .and_then(|value| Ok((value, self.component(item, several, &name)?, item))),
                     None => Err(Reason::Unread { entity: rep }),
                 };
                 match value {
                     Err(reason) => leave(self, 1, reason),
-                    Ok((value, component)) => {
+                    Ok((value, component, item)) => {
                         *self.taken.entry(on.holder()).or_default() += 1;
                         self.out.attributes.push(Attribute {
                             name: Arc::clone(&name),
@@ -653,13 +658,21 @@ impl<'a> Reader<'a> {
                             group: group.clone(),
                             component,
                             entity: found.entity,
+                            item,
                         });
                     }
                 }
             }
         }
         if listed == 0 {
-            leave(self, 1, Reason::NoValue);
+            let reason = if !counted {
+                Reason::NoValue
+            } else if numbers.is_check(found.property) {
+                Reason::Validation
+            } else {
+                Reason::Group
+            };
+            leave(self, 1, reason);
         }
     }
 

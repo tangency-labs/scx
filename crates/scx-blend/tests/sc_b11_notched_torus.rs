@@ -16,6 +16,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
+use scx_brep::Brep;
 use scx_num::fmath;
 
 use crate::sc::{
@@ -162,4 +163,125 @@ fn a_half_torus_rounded_on_both_rims_is_its_pappus_volume() {
     sound("no notch", &b);
     let (v, want) = (vol(&b), rounded_half_torus(0.8));
     assert!((v - want).abs() < 1e-9 * want, "{v} vs {want}");
+}
+
+/// The half torus with a boss of radius 0.95 and height 1.9 under its flat face, across the
+/// torus's seam, and a notch of radius 0.7 cut 3 up into the outer rim at (0, 38): the pin's
+/// `both_flat_face_loops_of_a_notched_half_torus_round` (`solidcore-ops`' `tests/blend.rs`).
+fn bossed_and_notched() -> Brep {
+    let torus = with_cx(|cx| {
+        scx_make::torus(
+            &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(30.0),
+            mm(8.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let half = cut(
+        &torus,
+        &crate::sc::block([-39.0, -39.0, -9.0], [78.0, 78.0, 9.0]),
+    );
+    let boss = extrude_xy(
+        circle([29.984_954_243_751_982, 0.950_01], 0.95),
+        vec![],
+        -1.9,
+        0.0,
+    );
+    let joined = crate::sc::union(&half, &boss);
+    cut(
+        &joined,
+        &extrude_xy(circle([0.0, 38.0], 0.7), vec![], -1.0, 3.0),
+    )
+}
+
+/// Row `PF9238`: both rims of that part rounded 0.8, the outer one's way round the notch too, and
+/// the same on its NURBS twin. The outer rim's round goes on past the torus net's seam as one face,
+/// whose net runs once round and past both its ends: a corner on it was placed at the net's start
+/// and the next at its end, a turn apart, and the mitre between them was refused. The volume is the
+/// pin's own integral over the meridian's areas and the circles' crossings.
+#[test]
+fn both_flat_loops_of_a_notched_half_torus_round_on_its_net() {
+    let body = bossed_and_notched();
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    for (what, b) in [("torus", body), ("net", twin)] {
+        let picks = edges_at(
+            &b,
+            &[[-38.0, 0.0, 0.0], [0.0, 37.3, 0.0], [-22.0, 0.0, 0.0]],
+        );
+        let out = round(&b, &chain(&b, &picks), 0.8).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        sound(what, &out);
+        // at z 0.1 the rounded rims are at radii 22.4573 and 37.5427, the notch's at 1.1127
+        for (inside, outside) in [
+            ([-37.4, 0.0, 0.1], [-37.8, 0.0, 0.1]),
+            ([-22.6, 0.0, 0.1], [-22.3, 0.0, 0.1]),
+            ([0.0, 36.8, 0.1], [0.0, 37.2, 0.1]),
+            ([0.0, 37.35, 3.1], [0.0, 37.35, 2.9]),
+        ] {
+            assert_eq!(classify(&out, inside), Where::Inside, "{what}: {inside:?}");
+            assert_eq!(
+                classify(&out, outside),
+                Where::Outside,
+                "{what}: {outside:?}"
+            );
+        }
+        let (v, want) = (vol(&out), 18_892.193_389_756_47);
+        // each round is within 1e-5, the resolution, of the ball's surface, over less than its two
+        // rims by a quarter turn of 0.8 and half as much again: 2 pi (37.3 + 22.7) 1.9, 717 mm2
+        assert!((v - want).abs() < 717.0 * 1e-5, "{what}: {v}, {want}");
+    }
+}
+
+/// Row `PF9453`: the outer rim and the notch's arc of the half torus, rounded on its NURBS twin at
+/// sizes either side of 0.8. The seam parts the rim, and since a round goes on past a support's seam
+/// as one face its net runs past a whole turn of the rim and lies over itself at the notch's corner.
+/// From 0.72 up the mitre there was looked for on the copy a turn away and refused. Each size is Full
+/// clean and has the volume of the round on the torus itself, which is under the closed form with no
+/// notch by no more than the notch's own cylinder and 1 mm3, room for what the round along the notch's
+/// arc takes.
+#[test]
+fn a_notched_half_torus_s_twin_rounds_past_the_rim_s_seam() {
+    let torus = with_cx(|cx| {
+        scx_make::torus(
+            &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(30.0),
+            mm(8.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let half = cut(
+        &torus,
+        &crate::sc::block([-39.0, -39.0, -9.0], [78.0, 78.0, 9.0]),
+    );
+    let notched = cut(
+        &half,
+        &extrude_xy(circle([0.0, 38.0], 0.7), vec![], 0.0, 3.0),
+    );
+    let twin = scx_bodyq::nurbs_twin(&notched, &[]).unwrap().body;
+    let notch = PI * 0.7 * 0.7 * 3.0;
+    let picks = [[-22.0, 0.0, 0.0], [-38.0, 0.0, 0.0], [0.0, 37.3, 0.0]];
+    let mut wrong = Vec::new();
+    for r in [0.6, 0.8, 1.0] {
+        let [on_torus, on_net] = [&notched, &twin].map(|b| {
+            round(b, &chain(b, &edges_at(b, &picks)), r).map(|made| {
+                sound(&format!("r {r}"), &made);
+                vol(&made)
+            })
+        });
+        match (on_torus, on_net) {
+            (Ok(v), Ok(n)) => {
+                let whole = rounded_half_torus(r);
+                assert!(
+                    v < whole && v > whole - notch - 1.0,
+                    "r {r}: {v}, no notch {whole}"
+                );
+                assert!((v - n).abs() < 1e-7 * v, "r {r}: {v}, its twin {n}");
+            }
+            (v, n) => wrong.push(format!("r {r}: {v:?}, its twin {n:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

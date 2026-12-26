@@ -18,13 +18,23 @@
 //! opening's far side, is not built. A part that would touch the rest along a line alone is refused
 //! ([`EmbossCause::Unattached`]). solidcore fills the opening under a raised profile instead.
 //!
+//! An opening, or a post on the wall, whose sides all run straight one way goes on that way through the slab,
+//! whatever its section and whatever holds its sides (private `straight`, PF9031). On a round wall text raised
+//! over any other opening is refused ([`EmbossCause::OpeningNotStraight`]), and so is one cut off where it is not
+//! decided whether there is an opening ([`EmbossCause::OpeningUndecided`]); on a flat wall
+//! its cut stands square to the wall, which is right where the opening's sides do; over one with a side ruled
+//! at a slant that is not carried on, a drafted window, text is refused by the same name. A tapered round opening goes on along its cone (private `tapered`, PF9112), and is refused
+//! where that would close ([`EmbossCause::OpeningCloses`]) or meet another opening
+//! ([`EmbossCause::OpeningMeets`]). A keyway that runs out through an end of a round wall goes on straight too
+//! (private `channel`, PF9114).
+//!
 //! | solidcore at the pin | here |
 //! |---|---|
 //! | `emboss_project_face` | [`emboss`] (partial: below) |
 //! | `emboss_anchor`, `cylinder_emboss_anchor` | [`emboss_anchor`] (whole; the cylinder-only form is its cylinder arm) |
 //! | slab: `offset_faces` of the face as a sheet, then `thicken` | private `slab`: the wall's faces as a sheet ([`Brep::without_faces`]), thickened ([`scx_offset::thicken`]) from the wall itself, not from a little behind it: the pin's overlap passes out of a side that leans under the wall |
 //! | a sketch past the face's edge: refused | sunk text goes on down past the edge (private `under`, PF6779); raised text ends square at it |
-//! | cylinder slab: the ring between two cylinders | the same ring in `slab`, for a wall that goes round whole between two square ends, less the holes drilled through it |
+//! | cylinder slab: the ring between two cylinders | the same ring in `slab`, for a wall that goes round whole between two square ends, less its straight openings |
 //! | `wall_angles`, `face_axial_bounds` | private `wall_angles`, `axial_bounds` |
 //! | `crate::boolean` `Intersect`, `Union`, `Cut`; `join_pieces` | [`scx_boolean::boolean`], pieces unioned one by one into a tool |
 //! | `crate::extrude` | [`scx_make::extrude`] |
@@ -43,8 +53,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Mm, Report, Warning, WarningKind};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FinishCause};
+use scx_brep::op::{Cx, Done, Mm, Removal, Report, Warning, WarningKind, carried};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FinishCause, Operand, RegionId};
 use scx_check::Contacts;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
@@ -67,15 +77,19 @@ pub const DEPTH: core::ops::RangeInclusive<f64> = 1e-6..=1e6;
 pub const MAX_PROFILES: usize = 4096;
 /// The largest coordinate (mm) of the picked point.
 pub const MAX_COORD: f64 = 1e9;
+mod channel;
 mod clip;
 mod footprint;
+mod opening;
 mod rims;
 mod slab;
+mod straight;
+mod tapered;
 mod under;
 pub mod wrap;
 use clip::{From, Labels, traced};
 use footprint::{Placed, Unread};
-use slab::{Lies, Slab};
+use slab::{Flare, Lies, Slab};
 pub use wrap::{
     CylinderEmboss, MAX_WRAP_PROFILES, emboss_cylinder, has_cylinder_emboss_wall,
     infer_cylinder_emboss,
@@ -134,6 +148,52 @@ pub enum EmbossCause {
         /// The profile (from 1).
         profile: usize,
         /// Where.
+        at: Point3,
+    },
+    /// On a flat wall: raised, a profile is cut off by an opening not carried on, a side of which is ruled by lines
+    /// at a slant to the wall's normal (a drafted window, a tapered hole held as a net).
+    ///
+    /// On a round wall: raised, a profile is cut off by an opening of the wall whose sides do not all run straight one
+    /// way (a countersink, a flared or freeform hole), or not all inside the wall's own circle (a hole as wide as
+    /// the rod), so there is no way for it to go on through the
+    /// added height: square to the wall its sides would flare off the opening's own.
+    OpeningNotStraight {
+        /// The profile (from 1).
+        profile: usize,
+        /// The face of the opening's side.
+        face: FaceId,
+        /// A point of the cut.
+        at: Point3,
+    },
+    /// Raised, a profile is cut off by a tapered opening whose cone comes to its apex inside the profile's
+    /// height: it would close under the text's top.
+    OpeningCloses {
+        /// The profile (from 1).
+        profile: usize,
+        /// The face of the opening's side.
+        face: FaceId,
+        /// A point of the cut.
+        at: Point3,
+    },
+    /// Raised, a profile is cut off by a tapered opening whose cone runs into another opening of the wall
+    /// inside the profile's height.
+    OpeningMeets {
+        /// The profile (from 1).
+        profile: usize,
+        /// The face of the opening's side.
+        face: FaceId,
+        /// A point of the cut.
+        at: Point3,
+    },
+    /// Raised, a profile is cut off along a run of a round wall's edges of which it is not decided whether it
+    /// goes round an opening: it passes one vertex twice, or it runs over several faces of a wall that is
+    /// neither flat nor a cylinder.
+    OpeningUndecided {
+        /// The profile (from 1).
+        profile: usize,
+        /// The face across the run.
+        face: FaceId,
+        /// A point of the cut.
         at: Point3,
     },
     /// No cylindrical wall the sketch plane touches clear of its seam (the exact wrap), or a picked
@@ -249,6 +309,10 @@ impl Caused for EmbossCause {
     fn kind(&self) -> ErrorKind {
         match self {
             Self::PatchChoice { .. }
+            | Self::OpeningNotStraight { .. }
+            | Self::OpeningUndecided { .. }
+            | Self::OpeningCloses { .. }
+            | Self::OpeningMeets { .. }
             | Self::CrossesEdge { .. }
             | Self::OtherTurn { .. }
             | Self::Unsettled { .. }
@@ -275,6 +339,10 @@ impl Caused for EmbossCause {
             Self::NotFitting { .. } => "not_fitting",
             Self::PatchChoice { .. } => "patch_choice",
             Self::Unattached { .. } => "unattached",
+            Self::OpeningNotStraight { .. } => "opening_not_straight",
+            Self::OpeningUndecided { .. } => "opening_undecided",
+            Self::OpeningCloses { .. } => "opening_closes",
+            Self::OpeningMeets { .. } => "opening_meets",
             Self::NoWall => "no_wall",
             Self::AmbiguousWall => "ambiguous_wall",
             Self::WallShape => "wall_shape",
@@ -492,8 +560,12 @@ fn axial_bounds(body: &Brep, face: FaceId, o: Point3, axis: Vec3) -> Option<(f64
 /// [`EmbossCause::NotFitting`] for profiles that miss the face, wholly in an opening of it or past
 /// its end, or are wider than a cylinder (all are checked before any is reported);
 /// [`EmbossCause::Unattached`] for a part left by an opening or an end that touches the rest along a
-/// line alone. A profile cut off but attached builds, with a [`WarningKind::ProfileClipped`] each face,
-/// and one whose side just meets an opening's rim with a [`WarningKind::Pinched`] there. [`FeatureError::Contract`] when the result fails the contract.
+/// line alone; [`EmbossCause::OpeningNotStraight`] for a raised one over an opening of a round wall
+/// whose sides are not proved to run straight one way, and [`EmbossCause::OpeningUndecided`] where it is not
+/// decided whether there is an opening. A profile cut off but attached builds, with a [`WarningKind::ProfileClipped`] each face,
+/// and one whose side just meets an opening's rim with a [`WarningKind::Pinched`] there, or a
+/// [`WarningKind::FeatureRemoved`] ([`Removal::Opened`]) where it meets the opening's wall along a line.
+/// [`FeatureError::Contract`] when the result fails the contract.
 pub fn emboss(
     body: &Brep,
     e: &Emboss<'_>,
@@ -565,7 +637,7 @@ pub fn emboss(
             Lies::Unread(_) | Lies::Curved => vec![e.face],
         },
     };
-    let slab = slab::slab(body, &wall, plane, &BTreeSet::new(), e.depth, cx)?;
+    let slab = slab::slab(body, &wall, plane, None, e.depth, cx)?;
 
     if let Surface::Cylinder(c) = face.surface() {
         let (o, a, r) = (
@@ -705,12 +777,21 @@ pub fn emboss(
                 },
             )
         };
-        let cut = |slab: &Slab, cx: &mut Cx<'_>| -> Result<Option<(Brep, Labels)>, EmbossError> {
-            let done = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
-                .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
-            let faces = traced(&done.changes, &sketch, &[&slab.faces]);
-            clip::landed(done.body, faces, cx).map_err(|_| unsettled())
-        };
+        // Where a profile's side just meets an opening's along a line, the letter's two thin ends are
+        // joined round the opening, and the piece comes with an edge for each (PF8542): said here, as
+        // the last Boolean no longer sees it.
+        let mut said: Vec<Warning> = Vec::new();
+        let mut cut =
+            |slab: &Slab, cx: &mut Cx<'_>| -> Result<Option<(Brep, Labels)>, EmbossError> {
+                let done = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
+                    .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
+                // the last cut's: on edges of its body, which the part of it kept has under the same ids
+                said = opened(&done.report.warnings);
+                let faces = traced(&done.changes, &sketch, &[&slab.faces]);
+                let landed = clip::landed(done.body, faces, cx).map_err(|_| unsettled())?;
+                said.retain(|w| landed.as_ref().is_some_and(|(b, _)| holds(b, w.entity)));
+                Ok(landed)
+            };
         let Some((mut piece, mut faces)) = cut(&slab, cx)? else {
             missed.push(
                 clip::missed(i + 1, prism, body, &wall, zone, cx)
@@ -758,6 +839,20 @@ pub fn emboss(
             let by = past.as_ref().map_or(by, |p| p.of(by));
             cuts.entry(by).or_insert(at);
         }
+        if e.depth > 0.0
+            && let Some((&face, &at, why)) = cuts
+                .iter()
+                .find_map(|(by, at)| Some((by, at, slab.flared.get(by)?)))
+        {
+            let profile = i + 1;
+            let cause = match why {
+                Flare::NotStraight => EmbossCause::OpeningNotStraight { profile, face, at },
+                Flare::Undecided => EmbossCause::OpeningUndecided { profile, face, at },
+                Flare::Closes => EmbossCause::OpeningCloses { profile, face, at },
+                Flare::Meets => EmbossCause::OpeningMeets { profile, face, at },
+            };
+            return Err(fail(Stage::Make, cause));
+        }
         for (by, at) in cuts {
             warnings.push(Warning {
                 entity: Entity::Face(by),
@@ -771,7 +866,7 @@ pub fn emboss(
             let mut top: BTreeSet<FaceId> = wall.iter().copied().collect();
             top.extend(past.iter().flat_map(|p| &p.faces));
             let body = past.as_ref().map_or(body, |p| &p.body);
-            piece = under::on_top(piece, body, &top, cx)?;
+            (piece, said) = under::on_top(piece, said, body, &top, cx)?;
         }
         if !once && piece.lumps().count() > 1 {
             return Err(fail(
@@ -779,8 +874,9 @@ pub fn emboss(
                 EmbossCause::PatchChoice { profile: i + 1 },
             ));
         }
-        pieces.push((i + 1, piece));
-        pieces.extend(more.filter(|m| m.faces().len() > 0).map(|m| (i + 1, m)));
+        pieces.push((i + 1, piece, said));
+        let more = more.filter(|m| m.faces().len() > 0);
+        pieces.extend(more.map(|m| (i + 1, m, Vec::new())));
     }
     if !missed.is_empty() {
         return Err(fail(
@@ -790,13 +886,21 @@ pub fn emboss(
     }
     // united into one tool, applied in one Boolean
     let mut tool: Option<Brep> = None;
-    for (_, piece) in &pieces {
+    // what the letters' own steps said, on what each entity is in the tool so far
+    let mut said: Vec<Warning> = Vec::new();
+    for (_, piece, own) in &pieces {
         tool = Some(match tool {
-            None => piece.clone(),
+            None => {
+                said.clone_from(own);
+                piece.clone()
+            }
             Some(t) => {
-                boolean(&t, piece, BooleanOp::Union, cx)
-                    .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?
-                    .body
+                let done = boolean(&t, piece, BooleanOp::Union, cx)
+                    .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
+                said = followed(&said, None, &done);
+                said.extend(followed(own, Some(TOOL), &done));
+                said.extend(opened(&done.report.warnings));
+                done.body
             }
         });
     }
@@ -813,7 +917,7 @@ pub fn emboss(
     }
     if let Some(at) = clip::contact(&done) {
         let mut budget = cx.budget();
-        for (profile, piece) in &pieces {
+        for (profile, piece, _) in &pieces {
             if clip::holds(piece, at, &mut budget, cx)
                 .map_err(|e| fail(Stage::Boolean, EmbossCause::Fit(e)))?
             {
@@ -825,6 +929,7 @@ pub fn emboss(
             }
         }
     }
+    warnings.extend(followed(&said, Some(TOOL), &done));
     done.report
         .extend(Report::new(warnings, Vec::new(), Vec::new(), 0));
     // A profile's side that just meets an opening's rim can leave two parts of the solid with that
@@ -832,6 +937,53 @@ pub fn emboss(
     // Boolean passed over what its tool had: the tool is built here, so only `body`'s own is old.
     let done = done.say_pinched(&[body]);
     exit_since(Feature::Emboss, body, done, cx, Contacts::Refused)
+}
+
+/// The tool's place among a Boolean's two operands.
+const TOOL: Operand = Operand::from_raw(1);
+
+/// What a step's `warnings` say was opened, or left where it could not be, for the caller of the whole
+/// operation. One on a face names an operand's, which is a body nobody was given: it is the whole
+/// result's.
+fn opened(warnings: &[Warning]) -> Vec<Warning> {
+    let how = Removal::Opened;
+    let kinds = [
+        WarningKind::FeatureRemoved { how },
+        WarningKind::LineContactKept,
+    ];
+    let told = warnings.iter().filter(|w| kinds.contains(&w.kind));
+    told.map(|w| match w.entity {
+        Entity::Face(_) => whole(w),
+        _ => *w,
+    })
+    .collect()
+}
+
+/// `w`, on the whole body.
+const fn whole(w: &Warning) -> Warning {
+    Warning {
+        entity: Entity::Region(RegionId::OUTSIDE),
+        kind: w.kind,
+    }
+}
+
+/// Whether `body` has the entity.
+fn holds(body: &Brep, entity: Entity) -> bool {
+    match entity {
+        Entity::Edge(e) => body.edge(e).is_some(),
+        Entity::Vertex(v) => body.vertex(v).is_some(),
+        _ => true,
+    }
+}
+
+/// `said` of an operand of `done`, its first or the one given, on what each entity became there; on the
+/// whole body where nothing of it is left, so that what was said is never lost.
+fn followed(said: &[Warning], from: Option<Operand>, done: &Done<NoItems>) -> Vec<Warning> {
+    let on = |w: &Warning| match carried(&[*w], from, &done.changes, &done.body) {
+        on if on.is_empty() => vec![whole(w)],
+        on => on,
+    };
+    said.iter().flat_map(on).collect()
 }
 
 #[cfg(test)]

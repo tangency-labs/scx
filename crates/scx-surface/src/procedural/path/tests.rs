@@ -5,7 +5,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_curve::{Circle, Curve};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::hypot;
 use scx_num::frame::{Frame, Sense};
@@ -341,8 +341,7 @@ fn a_net_is_cut_at_a_joint_and_a_line_is_one_span_of_degree_one() {
     ];
     let pa = path(&pieces);
     let m = PathMotion::new(pa, 0.0, 1.5, res()).unwrap();
-    let g =
-        Curve::Line(scx_curve::Line::new(p(-1.0, 0.0, -1.0), Vec3::new(2.0, 0.0, 2.0)).unwrap());
+    let g = Curve::Line(Line::new(p(-1.0, 0.0, -1.0), Vec3::new(2.0, 0.0, 2.0)).unwrap());
     let s = Procedural::new(Sweep::new(&g, Extent1d::new(0.0, 1.0).unwrap(), m).unwrap()).unwrap();
     assert!(
         matches!(s.proof(), NetProof::Certified { .. }),
@@ -1126,4 +1125,39 @@ fn a_carry_past_its_ends_is_refused_where_its_laws_do_not_run_on() {
         carried(&s, 0.0, l + 1.0).unwrap_err(),
         SurfaceError::Procedural(ProceduralError::Law)
     );
+}
+
+/// A net stated under what its proof comes to goes to the larger bound and is certified with it:
+/// it is within the sweep's aim, which is all a certificate says.
+#[test]
+fn a_net_stated_under_its_proof_is_read_certified_within_its_aim() {
+    // a flat wall: a line 12 long, square to the plane of the arc it is carried along
+    let fine = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let (c, a) = (p(40.0, 0.0, 0.0), p(0.0, 0.0, 0.0));
+    let (sin, cos) = scx_num::fmath::sin_cos(0.7);
+    let b = p(40.0 - 40.0 * cos, 0.0, 40.0 * sin);
+    let along = Path::new(&[arc(c, a, b)], fine).unwrap();
+    let m = PathMotion::new(along, 0.0, 1.0, fine).unwrap();
+    let edge = Curve::Line(Line::new(p(5.0, -6.0, 0.0), Vec3::new(0.0, 12.0, 0.0)).unwrap());
+    let sweep = Sweep::new(&edge, Extent1d::new(0.0, 1.0).unwrap(), m).unwrap();
+    let s = Procedural::new(sweep.clone()).unwrap();
+    let proved = |within: f64| {
+        super::net_bound(&sweep.profile, &sweep.motion, motion(&s), s.net(), within)
+            .unwrap()
+            .bound
+    };
+    // the proof cuts finer for a smaller stated bound: down to one it cannot come within
+    let mut stated = s.bound();
+    while proved(stated) <= stated {
+        stated *= 0.95;
+    }
+    let (bound, aim) = (proved(stated), motion(&s).aim());
+    assert!(
+        stated < bound && bound <= aim,
+        "{stated:e} {bound:e} {aim:e}"
+    );
+    let net = s.net().clone();
+    let read =
+        Procedural::path_written(&sweep, Affine::IDENTITY, net, stated, Ended::Within).unwrap();
+    assert_eq!(read.proof(), NetProof::Certified { bound });
 }

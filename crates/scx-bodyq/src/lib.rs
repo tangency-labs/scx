@@ -55,7 +55,8 @@
 //! the curvature vectors a comb is drawn from, [`principal_curvatures`] a face's at a point,
 //! [`sheet_seams`] where separate sheets meet and the order of contact proved along each seam,
 //! [`tangent_face_chain_ordered`] the faces joined across smooth edges, and
-//! [`tangent_edge_chain`] and [`curve_chain`] the edges a pick runs on into.
+//! [`tangent_edge_chain`] and [`curve_chain`] the edges a pick runs on into, and
+//! [`edges_across_openings`] the piece it goes on in past a hole that splits it.
 //!
 //! **Picking and stored references** (research 74 §44). [`pick_at`] returns every face, edge
 //! or vertex within an aperture of each point, sorted by (distance, id); [`still_names`] says
@@ -92,6 +93,10 @@
 //! best-first search over pairs of face tree nodes, uv cells and edge or curve pieces,
 //! under a budget.
 //!
+//! **First contact.** [`first_contact`] finds where a body that is shifted, turned or driven as a
+//! screw first comes within a clearance of another one, or proves the whole way clear: over spans of
+//! the way and not at positions, so no thin obstacle is jumped.
+//!
 //! **Thin places** (research 74 Q4, as built in §56). [`thin_places`] lists the pairs of a
 //! body's faces, sharing no edge or vertex, that come closer than a length, each with
 //! [`faces_contact`]'s bracket and whether material or air lies between.
@@ -114,6 +119,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod across_opening;
 mod along;
 mod betti;
 mod boundary_ends;
@@ -178,6 +184,7 @@ mod sheet_seam;
 mod shell_side;
 mod side;
 mod spacing;
+mod stationary;
 mod still;
 mod straight;
 mod tangent;
@@ -195,6 +202,9 @@ extern crate self as scx_bodyq;
 mod wall_scan;
 mod walls;
 
+pub use across_opening::{
+    EdgeOpenings, EndOpening, NoOpenEnds, NotAcross, OpeningWall, PastEnd, edges_across_openings,
+};
 pub use betti::{Betti, betti};
 pub use boundary_ends::{cylinder_generator_meets_faces, face_boundary_ends};
 pub use cap::{
@@ -214,6 +224,8 @@ pub use contact::{
     BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, NearSeed, Reached,
     Seeds, Witness, contact, curve_contact, faces_contact, faces_nearest,
 };
+// (a search of its own, over a whole motion)
+pub use contact::{FirstContact, Passing, Travel, first_contact};
 pub use continuity::{
     Continuity, ContinuityTolerances, Join, JoinTolerances, Limit, Measured, Order, Station,
     continuity, join, seam_stations,
@@ -239,7 +251,9 @@ pub use edge_projection::{
     end_tangent_circle_projection, project_edges, projected_edge,
 };
 pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
-pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
+pub use error::{
+    BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported, SplineDistanceUnsupported,
+};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
 pub use face_gap::{FaceGap, face_surface_gap};
@@ -317,9 +331,13 @@ pub use section_nearest::{
     SectionNearest, SurfacePair, faces_nearest_in_section, nearest_in_plane,
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
-pub use shell_side::{Outside, ShellSide, outside_of_shell, shell_box, shell_side};
+pub use shell_side::{Outside, ShellSide, beyond_shell, outside_of_shell, shell_box, shell_side};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
+pub use stationary::{
+    SplineDistanceTermination, TrimmedSplineDistance, excludes_interior_minimum,
+    trimmed_spline_distance,
+};
 pub use still::{Standing, Step, Stored, descendants, still_names};
 pub use straight::{
     FaceRun, Straight, StraightBy, StraightCandidates, edge_inward, face_run, face_straying,

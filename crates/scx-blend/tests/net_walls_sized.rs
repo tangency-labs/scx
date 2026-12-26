@@ -13,16 +13,20 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, EdgeOverflow, InsertError, RollWhy, Size, blend, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, FaceRecord, UseGeom};
 use scx_check::{Class, Scope};
+use scx_curve::{Curve2, Line2};
 use scx_num::budget::Stop;
 use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
-use scx_num::vector2d::Point2;
+use scx_num::fmath;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
-use scx_nurbs::KnotVector;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -164,7 +168,7 @@ const EDGE: [f64; 3] = [T, DEPTH, 0.5 * H];
 /// `xc = sqrt(r^2 - (r - t)^2)`, the ball's foot `xc` down the side.
 fn kept_over(t: f64, r: f64) -> f64 {
     let xc = (r * r - (r - t) * (r - t)).sqrt();
-    r * xc - 0.5 * (xc * (r * r - xc * xc).sqrt() + r * r * scx_num::fmath::asin(xc / r))
+    r * xc - 0.5 * (xc * (r * r - xc * xc).sqrt() + r * r * fmath::asin(xc / r))
 }
 
 fn kept_section(r: f64) -> f64 {
@@ -174,7 +178,7 @@ fn kept_section(r: f64) -> f64 {
 /// The section taken where the round rolls past, on the narrow face continued: the ball tangent
 /// to both faces, `∫_0^T (r - sqrt(r^2 - (r - x)^2)) dx`.
 fn past_section(r: f64) -> f64 {
-    let under = |w: f64| 0.5 * (w * (r * r - w * w).sqrt() + r * r * scx_num::fmath::asin(w / r));
+    let under = |w: f64| 0.5 * (w * (r * r - w * w).sqrt() + r * r * fmath::asin(w / r));
     r * T - under(r) + under(r - T)
 }
 
@@ -351,4 +355,160 @@ fn a_net_bowed_past_half_the_zone_is_never_silent() {
         }
     }
     assert!(built > 0, "none built: the warning was not tested");
+}
+
+/// The block `[0, 10] x [0, 10]`, 20 high, carried on 6 past `(0, 10)` by a flat side that leaves the
+/// block's own side outward by `leave` degrees.
+fn side_out(leave: f64) -> Brep {
+    let a = leave.to_radians();
+    let far = [-6.0 * fmath::sin(a), 10.0 + 6.0 * fmath::cos(a)];
+    let round = [[0.0, 0.0], [10.0, 0.0], [10.0, far[1]], far, [0.0, 10.0]];
+    extrude_xy(polygon(&round), Vec::new(), 0.0, 20.0)
+}
+
+/// Row PF9250: a round of 11 on the 10 long edge of a top 10 wide, kept on the top's far edge, where
+/// the side past the edge's end turns out by up to 10 degrees. It ends square at that end, on
+/// planes and nets alike: cut on the turned side's plane, the nets lost 37.77 at 5 degrees and 67.80
+/// at 10. At 60 degrees the side does end the round, on its plane.
+#[test]
+fn a_kept_round_ends_square_where_the_side_turns_out_a_little() {
+    let r = 11.0_f64;
+    // the section over the top less its height at the far edge, along y at x
+    let far = r - (r * r - 1.0).sqrt();
+    let height = |x: f64| r - (r * r - (r - x) * (r - x)).sqrt() - far;
+    // in x, by the midpoint rule: over the edge's 10, less what a side `tan` out cuts off
+    let taken = |tan: f64| {
+        let n = 40_000;
+        (0..n)
+            .map(|i| (f64::from(i) + 0.5) * 10.0 / f64::from(n))
+            .map(|x| height(x) * (10.0 - x * tan) * 10.0 / f64::from(n))
+            .sum::<f64>()
+    };
+    for (leave, want) in [
+        (5.0_f64, taken(0.0)),
+        (10.0, taken(0.0)),
+        (60.0, taken(1.0 / fmath::tan(60.0_f64.to_radians()))),
+    ] {
+        let planes = side_out(leave);
+        let nets = twin(&planes);
+        for (on, body) in [("planes", &planes), ("nets", &nets)] {
+            for (how, s) in settings() {
+                let what = format!("{leave} out, {on}, {how}");
+                let done = rounded_at(body, [0.0, 5.0, 20.0], r, &s)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let gone = vol(body) - vol(&done.done.body);
+                assert!((gone - want).abs() < 1e-3, "{what}: {gone} for {want}");
+                assert!(!says_past(&done), "{what}");
+                sound(&what, &done.done.body);
+            }
+        }
+    }
+}
+
+/// `body` with every other trim of its net face with a corner at each of `at` moved over by 2e-8 of the
+/// face's parameters, 4e-7 mm at most here: no two trims of the face end at one point, so its normal
+/// is not read at its corners.
+fn corners_unread(body: &Brep, at: [[f64; 3]; 2]) -> Brep {
+    let near = |p: Point3, q: [f64; 3]| p.distance(Point3::new(q[0], q[1], q[2])) < 1e-6;
+    let face = body
+        .faces()
+        .find(|f| {
+            at.iter()
+                .all(|&q| f.uses().any(|u| near(u.start().point(), q)))
+        })
+        .unwrap();
+    let size = face.uv_box().unwrap().size();
+    let by = Vec2::new(2e-8 * size.x, 2e-8 * size.y);
+    let mut draft = body.edit();
+    let moved = |rec: &mut FaceRecord| {
+        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses).step_by(2) {
+            let UseGeom::Pcurve { curve, .. } = &mut u.geom else {
+                panic!("a trim that is a point");
+            };
+            *curve = match &*curve {
+                Curve2::Line(l) => {
+                    Curve2::Line(Line2::new(l.point(0.0) + by, l.direction()).unwrap())
+                }
+                Curve2::Nurbs(n) => {
+                    let points = n.points().iter().map(|[x, y]| [x + by.x, y + by.y]);
+                    let weights = n.weights().map(<[f64]>::to_vec);
+                    let knots = n.knot_vector().clone();
+                    let moved = NurbsCurve::new(knots, points.collect(), weights);
+                    Curve2::Nurbs(Arc::new(moved.unwrap()))
+                }
+                other => panic!("{other:?}"),
+            };
+        }
+    };
+    draft.edit_face(face.id(), moved).unwrap();
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// Row PF9250, review 1299Z: a round kept on its top's far edge ends square at the end of the edge picked
+/// (Brett D166), so it needs no reading of the side there: out or in by 5 degrees, with the side's normal
+/// not read, and with the face beside it not read either, it takes the kept section times the edge's 10.
+/// (The kept round was refused by name where neither was read, and went on along the side turned in,
+/// 393.05.)
+#[test]
+fn a_side_not_read_at_the_edges_end_is_never_taken_as_turned_out() {
+    let r = 11.0_f64;
+    let round = |body: &Brep, edge_overflow, s: &Settings| {
+        let asks = [BlendAsk {
+            edges: vec![edge_at(body, [0.0, 5.0, 20.0])],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        let opts = BlendOptions {
+            edge_overflow,
+            ..BlendOptions::default()
+        };
+        with_cx(s, |cx| blend_with(body, &asks, &opts, cx)).map(|m| vol(body) - vol(&m.done.body))
+    };
+    for leave in [5.0_f64, -5.0] {
+        let a = leave.to_radians();
+        let far = [-6.0 * fmath::sin(a), 10.0 + 6.0 * fmath::cos(a)];
+        let read = twin(&side_out(leave));
+        let side = corners_unread(&read, [[0.0, 10.0, 20.0], [far[0], far[1], 0.0]]);
+        let both = corners_unread(&side, [[0.0, 0.0, 0.0], [0.0, 10.0, 20.0]]);
+        for (how, s) in settings() {
+            let what = format!("{leave} out, {how}");
+            let want = round(&read, EdgeOverflow::KeepEdges, &s).unwrap();
+            // the ball on the wall and on the far edge, its centre 1 past that edge: the section over the
+            // top is the centre's height times 10 less the area under the arc
+            let level = (r * r - 1.0).sqrt();
+            let under =
+                0.5 * (r * r * (core::f64::consts::FRAC_PI_2 - fmath::asin(1.0 / r)) - level);
+            assert!(
+                (want - 10.0 * (10.0 * level - under)).abs() < 1e-5,
+                "{what}: {want}"
+            );
+            for (unread, body) in [("side", &side), ("side and front", &both)] {
+                let gone = round(body, EdgeOverflow::KeepEdges, &s).unwrap();
+                assert!(
+                    (gone - want).abs() < 1e-3,
+                    "{what}, {unread}: {gone} for {want}"
+                );
+            }
+            // with promotion off a round rolled past on nets is refused, read or not (`TracedWall`)
+            let want = round(&read, EdgeOverflow::RollPast, &s);
+            let gone = round(&both, EdgeOverflow::RollPast, &s);
+            match (gone, want) {
+                (Ok(gone), Ok(want)) => {
+                    assert!((gone - want).abs() < 1e-3, "{what}: {gone} for {want}");
+                }
+                (gone, want) => {
+                    let traced = |x: &Result<f64, InsertError>| {
+                        matches!(
+                            x,
+                            Err(InsertError::Unrolled {
+                                why: RollWhy::TracedWall { .. },
+                                ..
+                            })
+                        )
+                    };
+                    assert!(traced(&gone) && traced(&want), "{what}: {gone:?}, {want:?}");
+                }
+            }
+        }
+    }
 }

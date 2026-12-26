@@ -57,7 +57,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
-use scx_num::domain::ParamDomain;
+use scx_num::domain::{ParamDomain, cut_rounding};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -69,6 +69,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{
     self, Contact, Intersection, IntersectionCurve, Overlap, SharedCrescent, SharedGenerator,
@@ -2129,7 +2130,7 @@ fn turned_inside(
 /// numerators over the weights, which differ by the rounding of the quotient, so each is asked:
 /// a numerator `a` with the weight `w` stands `(a - w o) . m / w` off the plane. The distances
 /// are enclosed (`m` is a unit vector only to rounding, so its length is too).
-fn flat_within(n: &scx_nurbs_surface::NurbsSurface<3>, m: Vec3, within: f64) -> bool {
+pub(crate) fn flat_within(n: &scx_nurbs_surface::NurbsSurface<3>, m: Vec3, within: f64) -> bool {
     let Some(&o) = n.points().points().first() else {
         return false;
     };
@@ -8026,6 +8027,40 @@ pub(crate) fn read_spindles(
     Ok(traced_spindles(faces, boxes, [&ra, &rb], proofs, res))
 }
 
+/// `over`, the uv box of `f`, without what its rounding passes a corner of a closed net by: a side a
+/// rounding past a knot line the net may turn a corner at, on any copy of it, is put on the line
+/// where every use is proved on the near side ([`scx_brep::UseGeom::stays`]), so nothing of the face
+/// is left out. What lies past the line is on the wall round the corner: a side of a post was
+/// refused against a tool through its corner for what the tool does there (row `PF9313`). The
+/// face's own box stays as it is.
+///
+/// perf: a closed net's knot lines near its sides, and the loops' stored numbers where one is there.
+fn up_to_corners(f: Face<'_>, over: Extent2d) -> Extent2d {
+    let Surface::Nurbs(n) = f.surface() else {
+        return over;
+    };
+    let side = |axis: ParamAxis, x: f64, above: bool| {
+        let Some(period) = n.period(axis) else {
+            return x;
+        };
+        let near = cut_rounding(period, x);
+        let (lo, hi) = if above { (x, x + near) } else { (x - near, x) };
+        (n.knot_lines(axis, lo, hi).into_iter().flatten())
+            .find(|l| l.times >= n.degree(axis))
+            .map(|l| l.at)
+            .filter(|&at| f.uses().all(|u| u.geom().stays(axis, at, above)))
+            .unwrap_or(x)
+    };
+    let (u, v) = (ParamAxis::U, ParamAxis::V);
+    Extent2d::from_bounds(
+        side(u, over.x_min(), true),
+        side(v, over.y_min(), true),
+        side(u, over.x_max(), false),
+        side(v, over.y_max(), false),
+    )
+    .unwrap_or(over)
+}
+
 /// How far past a touch on its end a face's window is opened, over the window's height: a choice of
 /// work, far more than the squares that hold the node and far less than the face's other half.
 const PAST: f64 = 0.125;
@@ -8385,6 +8420,22 @@ pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Result<Option<Accura
     }
 }
 
+/// What `face` reaches in its surface's parameters, or `uv`, a box that holds it, where no extent
+/// is found.
+fn reached(
+    face: Face<'_>,
+    uv: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Extent2d, BooleanError> {
+    match face.uv_enclosure_within(budget, stop) {
+        Ok(reach) => Ok(reach.unwrap_or(uv)),
+        Err(CurveError::Exhausted(x)) => Err(BooleanError::of_budget(x)),
+        Err(CurveError::Stopped) => Err(BooleanError::Cancelled),
+        Err(_) => Ok(uv),
+    }
+}
+
 /// [`stage`], the branch points made merged points into `added` (numbered after
 /// `found`'s).
 #[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
@@ -8481,9 +8532,29 @@ fn pairs<'o>(
             })
         };
         let [oa, ob] = of;
-        let (ua, ub) = (uv(&oa)?, uv(&ob)?);
+        let (mut ua, mut ub) = (uv(&oa)?, uv(&ob)?);
         let (sa, sb) = (face_a.surface(), face_b.surface());
-        let [va, vb] = spindle_windows([face_a, face_b], [ua, ub], proofs, ops.a.resolution());
+        // PF8508: two rounds beside one ball touch where their rims cross, and past a rim the whole
+        // tori cross again. A uv box holds the pcurves' enclosures: 5e-5 mm past the rim of a
+        // round already cut along a line shorter than a tenth of a millimetre. So where the two
+        // meet in closed form over what the faces reach, and only there, they are asked over that.
+        // perf: an extent search a torus face of a mirrored pair the box is too wide for.
+        if let (Surface::Torus(_), Surface::Torus(_)) = (sa, sb) {
+            let form = |a: &Extent2d, b: &Extent2d| {
+                general::in_closed_form(sa, a, sb, b, res, res.approx())
+            };
+            if !form(&ua, &ub) {
+                let (na, nb) = (
+                    reached(face_a, ua, budget, stop)?,
+                    reached(face_b, ub, budget, stop)?,
+                );
+                if form(&na, &nb) {
+                    (ua, ub) = (na, nb);
+                }
+            }
+        }
+        let windows = [up_to_corners(face_a, ua), up_to_corners(face_b, ub)];
+        let [va, vb] = spindle_windows([face_a, face_b], windows, proofs, ops.a.resolution());
         let (ta, tb) = (
             traced_as(&oa, &va, res, proofs, budget, stop)?,
             traced_as(&ob, &vb, res, proofs, budget, stop)?,
@@ -8606,7 +8677,7 @@ fn pairs<'o>(
         // A union keeps a lens under the tolerance between leaning cylinders as their
         // crossing, as main builds it; the other selections read it as one touch and leave
         // it out, named (PF4035; the 12-14 ruling on sub-resolution lenses by operation).
-        // The lens of two walls that cross closes past their rims on this pair (PF7021):
+        // The lens of two walls that cross closes past their rims on this pair (PF7021, PF7022):
         // the one decision of the walls' crossing holds here too.
         let lens = if ix.crossings.close_the_lens(fa, fb) {
             analytic::ThinLens::Closing
@@ -9213,6 +9284,43 @@ fn pairs<'o>(
             near.push(i);
             added.push(end.point.clone());
             made.push(end);
+        }
+        // The mirror plane of two rounds cuts their seams too (PF8508).
+        // perf: a torus pair the mirrored form answers; closed form, two roots a seam.
+        if let (Surface::Torus(_), Surface::Torus(_)) = (sa, sb)
+            && !found_here.curves.is_empty()
+            && general::in_closed_form(sa, &ua, sb, &ub, res, res.approx())
+        {
+            for at in mirrored_seams(ops, &of, reach) {
+                let points = [found.points.as_slice(), added.as_slice()];
+                if near.iter().any(|&i| {
+                    merged(points, i).is_some_and(|m| m.at.distance(at.p) <= reach + m.gap)
+                }) {
+                    continue;
+                }
+                let end = match at.end {
+                    Some(v) => vertex_end(&of, at.k, v, reach, budget, stop)?,
+                    None => edge_end(
+                        ops,
+                        &ix,
+                        points,
+                        &of,
+                        (at.p, None, 0.0),
+                        worst,
+                        budget,
+                        stop,
+                    )?,
+                };
+                let Some(end) = end else {
+                    continue;
+                };
+                beside.extend(end.spans.iter().copied());
+                let i = found.points.len() + added.len();
+                ix.add(i, &end.point);
+                near.push(i);
+                added.push(end.point.clone());
+                made.push(end);
+            }
         }
         for (((((c, closed), given), sampled), stated), defs) in found_here
             .curves
@@ -14386,6 +14494,128 @@ pub(crate) fn shares_edge(p: &Point, q: &Point) -> bool {
     })
 }
 
+/// Where the mirror plane of two tori cuts a seam of one of their faces ([`mirrored_seams`]).
+struct SeamCut {
+    /// Whose seam: 0 or 1 of the pair.
+    k: usize,
+    /// The place, on the seam.
+    p: Point3,
+    /// The seam's end there and its place, where the cut is within the reach of it.
+    end: Option<(VertexId, Point3)>,
+}
+
+/// Where two rounds of one size that mirror each other are cut in their mirror plane (row PF8508),
+/// the places that plane cuts the seams of their faces at, in closed form: a seam is a circle about
+/// the tube, both of whose uses are the face's.
+///
+/// Two rounds that only just cross stay within the resolution of each other for a tenth of a
+/// millimetre about their line, so stage 2 reads a seam that runs there as lying on the other
+/// face, with no point where the line crosses it. Uncut there, the line runs over the seam, and
+/// the face's loop winds round it. A place is on both faces' surfaces, being on the one and in
+/// the plane; whether the other face holds it is the caller's to read.
+fn mirrored_seams(ops: Operands<'_>, of: &[Of<'_>; 2], reach: f64) -> Vec<SeamCut> {
+    let [Surface::Torus(a), Surface::Torus(b)] = [of[0].face.surface(), of[1].face.surface()]
+    else {
+        return Vec::new();
+    };
+    let (oa, ob) = (a.frame().origin(), b.frame().origin());
+    let Some(n) = (ob - oa).normalized() else {
+        return Vec::new();
+    };
+    let n = n.as_vec();
+    let half = 0.5 * (ob - oa).length();
+    let mut out = Vec::new();
+    for (k, o) in of.iter().enumerate() {
+        let mut uses: Vec<EdgeId> = o
+            .face
+            .loops()
+            .flat_map(|l| l.uses().map(|u| u.record().edge))
+            .collect();
+        uses.sort_unstable();
+        let body = ops.of(o.side);
+        for [e, _] in uses.array_windows::<2>().filter(|[a, b]| a == b) {
+            let Some(edge) = body.edge(*e) else {
+                continue;
+            };
+            let EdgeShape::Curve {
+                curve: Curve::Circle(circle),
+                interval,
+            } = edge.shape()
+            else {
+                continue;
+            };
+            let c = circle.frame().origin();
+            let (u, v) = (circle.point(0.0) - c, circle.point(0.5 * PI) - c);
+            let (x, y) = (n.dot(u), n.dot(v));
+            let (h, off) = (fmath::hypot(x, y), half - n.dot(c - oa));
+            if !(h > 0.0 && off.abs() <= h) {
+                continue;
+            }
+            let (mid, w) = (fmath::atan2(y, x), fmath::acos(off / h));
+            // a root just before the seam's start is at that end
+            let slack = reach / circle.radius().mm();
+            let from = interval.min() - slack;
+            let cuts: Vec<f64> = [mid - w, mid + w]
+                .into_iter()
+                .map(|t| t + ((from - t) / TAU).ceil() * TAU)
+                .filter(|&t| t <= interval.max() + slack)
+                .collect();
+            for &t in &cuts {
+                let p = circle.point(t);
+                let end = edge.ends().into_iter().find_map(|v| {
+                    let at = body.vertex(v)?.point();
+                    (at.distance(p) <= reach).then_some((v, at))
+                });
+                out.push(SeamCut { k, p, end });
+            }
+        }
+    }
+    out
+}
+
+/// The merged point at the end `v` of a seam of the `k`th face of the pair, on the other face
+/// ([`mirrored_seams`]); `None` where that face does not hold it.
+fn vertex_end(
+    of: &[Of<'_>; 2],
+    k: usize,
+    (v, place): (VertexId, Point3),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeEnd>, BooleanError> {
+    let [oa, ob] = *of;
+    let other = if k == 0 { ob } else { oa };
+    if !near_face(other.face, other.side, place, reach, budget, stop)? {
+        return Ok(None);
+    }
+    let foot = face_foot(other.face, other.side, place, budget, stop)?;
+    let mut on: [Vec<On>; 2] = [Vec::new(), Vec::new()];
+    let [first, second] = &mut on;
+    let (own, across) = if k == 0 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    own.push(On::Vertex(v));
+    across.push(On::Face {
+        face: other.face.id(),
+        uv: foot.uv,
+    });
+    Ok(Some(EdgeEnd {
+        point: Point {
+            at: place,
+            anchor: None,
+            gap: foot.distance,
+            on,
+            tangent: false,
+            banded: false,
+            crossed: 0.0,
+        },
+        spans: Vec::new(),
+        faces: [oa.face.id(), ob.face.id()],
+    }))
+}
+
 /// A kept piece's open end made a merged point of its own on a boundary edge ([`edge_end`]).
 #[derive(Debug, Clone)]
 struct EdgeEnd {
@@ -14426,6 +14656,9 @@ fn surface_crossings(
         return Ok(Vec::new());
     };
     budget.charge(1)?;
+    let turns = scx_surface::Turns::of(other.surface(), &uv)
+        .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?;
+    let uv = *turns.window();
     // The other face as stage 2 reads it: a procedural face no closed form takes
     // against this edge through its net, the resolution widened by the net's
     // bound (PF3573: a line touching a bent sweep's spindle wall at its end).
@@ -14442,10 +14675,12 @@ fn surface_crossings(
     };
     let hits = scx_surface::intersect_curve(e, interval, &surface, &uv, res, budget, stop)
         .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?;
-    Ok(hits
+    Ok(turns
+        .hits(hits, res, |_| 0)
+        .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?
         .into_iter()
         .filter_map(|h| match h {
-            scx_surface::CurveSurfaceHit::Point {
+            scx_surface::TurnedHit::Point {
                 point,
                 contact: scx_surface::Contact::Crossing,
                 ..
@@ -17920,7 +18155,7 @@ mod place_tests {
     use scx_surface::Surface;
     use scx_testkit::bodies::made::block;
 
-    use super::{EdgeArcs, Index, Of, Place, Want, on_face, place};
+    use super::{EdgeArcs, Index, Of, Place, Want, left_at_rim, on_face, place};
     use crate::geom::{Operands, Side};
     use crate::own_crossing::OwnCrossings;
 
@@ -17984,6 +18219,69 @@ mod place_tests {
             lain: BTreeMap::new(),
             apart: BTreeMap::new(),
             crossings: OwnCrossings::default(),
+        }
+    }
+
+    /// Row `PF8543`: the open end of a piece along an edge, asked of a block's own top (`z = 0`,
+    /// `y >= 0`) and its edge on `y = 0`, in both directions, the piece's other end held by the merge
+    /// and not. A piece that leaves the edge onto the face is no end there, however little past the
+    /// distance read, at 210 mm and at 2^30 mm, where the reach holds the rounding already, and
+    /// however large a coordinate the feet share. On the face is within the coincidence of it: an end
+    /// farther off, beside the edge, is one where the other end is held (row `PF8602`). An end that
+    /// stands a rounding to either side of the reach is row `PF9087`.
+    #[test]
+    fn a_piece_that_leaves_the_edge_onto_the_face_has_no_open_end_there() {
+        use scx_curve::{Curve, Line};
+        use scx_num::extent1d::Extent1d;
+
+        for (from, wide) in [(0.0, 1.45e-5), (0.0, 0.0), (1_073_741_614.0, 0.0)] {
+            let doc = Document::default();
+            let at = Frame::new(Point3::new(from, 0.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+            let made = block(&at, [300.0, 50.0, 10.0].map(Length::from_mm), &doc).unwrap();
+            let body = &made.body;
+            let ops = Operands { a: body, b: body };
+            let face = body.face(made.faces.top).unwrap();
+            let side = Side::A;
+            let of = Of { side, face };
+            let near = |p: Point3| p.y.abs() < 1e-9;
+            let rim = face
+                .uses()
+                .map(scx_brep::Use::edge)
+                .find(|e| near(e.start().point()) && near(e.end().point()))
+                .unwrap();
+            let read = ops.coincidence(None, None).max(wide);
+            let (ix, mut budget, stop) = (bare_index(), Budget::unlimited(), Stop::new());
+            let mut judged = |y: f64, z: f64| {
+                let (a, b) = (
+                    Point3::new(from + 200.0, 0.0, 0.0),
+                    Point3::new(from + 210.0, y, z),
+                );
+                [false, true].map(|held| {
+                    let ways = [(a, b, 1.0), (b, a, 0.0)].map(|(a, b, end)| {
+                        let curve = Curve::Line(Line::new(a, b - a).unwrap());
+                        let t = Extent1d::new(0.0, 1.0).unwrap();
+                        let (e, b, end) = (rim.id(), &mut budget, (end, held));
+                        left_at_rim(ops, &ix, of, e, &curve, t, end, wide, None, b, &stop).unwrap()
+                    });
+                    assert_eq!(ways[0], ways[1], "y {y:e} z {z:e} at {from}");
+                    ways[0]
+                })
+            };
+            let (none, held) = ([false, false], [false, true]);
+            for z in [0.0, 0.5 * read] {
+                assert_eq!(judged(read + 4e-13, z), none, "z {z:e} at {from}");
+                assert_eq!(judged(1.1 * read, z), none, "z {z:e} at {from}");
+            }
+            assert_eq!(judged(1.5e-5, 0.0), none, "at {from}");
+            assert_eq!(judged(0.0, read + 4e-13), held, "at {from}");
+            // off the rim over 0.35 mm at 2^30 mm, apart from the face's foot in y alone: on the
+            // face, but for the reach that is wider than the coincidence
+            for (short, past) in [(1e-6, 0.5e-6), (3e-15, 1e-15)] {
+                let (z, dist) = (read - short, read + past);
+                let y = (dist * dist - z * z).sqrt();
+                let want = if wide > 0.0 { held } else { none };
+                assert_eq!(judged(y, z), want, "{short:e} at {from}");
+            }
         }
     }
 

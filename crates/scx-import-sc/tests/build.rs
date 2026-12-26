@@ -819,6 +819,92 @@ fn a_ball_whose_poles_were_rounded_owes_its_side_there() {
     assert!(rounded > 0, "no pole here is one by rounding alone");
 }
 
+/// Row `PF8525`: a ball saved as its net alone, off the origin on a turned frame. Its record holds the
+/// homogeneous points, whose quotients along a pole's side are points a rounding apart, and does not
+/// say that such a side is a point. The surface built has every number of the record, its side marked
+/// for what is not known, and its offset is the ball `0.25` larger, or smaller, at the poles too, and
+/// owes the pole's normal. A pole the numbers show owes nothing.
+#[test]
+fn a_ball_saved_as_its_net_is_offset_at_its_poles() {
+    let (x, y) = (Vec3::new(0.6, 0.0, -0.8), Vec3::new(0.48, 0.8, 0.36));
+    let mut apart = 0;
+    for (r, x0) in [
+        (0.7, 20.0),
+        (4.1, 2.3),
+        (33.3, 7.1),
+        (5.3, 0.0),
+        (9.7, 11.9),
+    ] {
+        let at = Point3::new(x0, 0.3, -1.7);
+        let fr = scx_num::frame::Frame::new(at, x.cross(y), x).unwrap();
+        let sense = scx_num::frame::Sense::Forward;
+        let ball = scx_surface::Sphere::new(fr, Length::from_mm(r), sense).unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let n = scx_surface::Surface::Sphere(ball).to_nurbs(&over).unwrap();
+        let (w, p) = (n.weights().unwrap(), n.weighted_points().unwrap());
+        let homogeneous: Vec<Vec<[f64; 4]>> = p
+            .rows()
+            .zip(w.rows())
+            .map(|(ps, ws)| {
+                let h = |(q, &w): (&[f64; 3], &f64)| [q[0], q[1], q[2], w];
+                ps.iter().zip(ws).map(h).collect()
+            })
+            .collect();
+        let spline = Surface::RationalSpline {
+            u_knots: n.knots(ParamAxis::U).to_vec(),
+            v_knots: n.knots(ParamAxis::V).to_vec(),
+            homogeneous,
+        };
+        let (s, _) = surface(&face_of(spline), 1e-5).unwrap();
+        let scx_surface::Surface::Nurbs(built) = &s else {
+            panic!("{s:?}")
+        };
+        assert_eq!(
+            built.weighted_points(),
+            Some(p),
+            "radius {r}: no number moves"
+        );
+        assert_eq!(built.weights(), Some(w), "radius {r}");
+        let older = (built.side_origins().iter())
+            .filter(|s| **s == scx_nurbs_surface::SideOrigin::Older)
+            .count();
+        apart += older;
+        // a pole known for certain is one the numbers show
+        assert_eq!(built.pole_factors().len(), 2 - older, "radius {r}");
+        assert_eq!(built.smooth_poles().len(), 2, "radius {r}");
+        let d = built.domain();
+        let grid = |i: u32, d: (f64, f64)| d.0 + (d.1 - d.0) * f64::from(i) / 8.0;
+        for by in [0.25, -0.25] {
+            let moved = Offset::implicit(s.clone(), Length::from_mm(by), d)
+                .and_then(scx_surface::Procedural::new)
+                .unwrap();
+            let moved = scx_surface::Surface::Procedural(std::sync::Arc::new(moved));
+            let owes = (older > 0).then_some(Owed::LegacyPole);
+            assert_eq!(moved.rests_on(), owes, "{r} by {by}");
+            let far = |s: &scx_surface::Surface, uv| s.point(uv).distance(at);
+            let mid = Point2::new(
+                grid(3, (d.x_min(), d.x_max())),
+                grid(4, (d.y_min(), d.y_max())),
+            );
+            let want = if far(&moved, mid) > r {
+                r + 0.25
+            } else {
+                r - 0.25
+            };
+            for (i, j) in (0..=8).flat_map(|i| (0..=8).map(move |j| (i, j))) {
+                let uv = Point2::new(
+                    grid(i, (d.x_min(), d.x_max())),
+                    grid(j, (d.y_min(), d.y_max())),
+                );
+                assert!((far(&s, uv) - r).abs() < 1e-12, "{r}: {uv:?}");
+                let got = far(&moved, uv);
+                assert!((got - want).abs() < 1e-9, "{r} by {by}: {uv:?} at {got}");
+            }
+        }
+    }
+    assert!(apart > 0, "every pole here came back one point");
+}
+
 /// Row `PF6775`: a strip of a cylinder's wall whose form crosses over itself. Its first line runs
 /// `2^-12` mm backwards round the wall, 24 times the allowance, and the next `2^-6` forwards, and that
 /// line's small weight makes it one point to rounding: the wall was built with one side over

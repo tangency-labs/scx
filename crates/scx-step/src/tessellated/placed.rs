@@ -2,6 +2,7 @@
 //! The meshes of a file placed by its product tree, beside the bodies.
 
 use crate::products::{ProductTree, World};
+use crate::turned::Turned;
 
 /// The most meshes the tree places, as many as it places bodies
 /// ([`MAX_PLACED`](crate::MAX_PLACED)) and counted apart from them. Past it the rest are left
@@ -28,6 +29,12 @@ pub struct PlacedMesh {
     pub mapped_by: Vec<u64>,
     /// Where it is.
     pub world: World,
+    /// Whether only construction geometry places it here: it is no part of the shape, and is in
+    /// [`ProductTree::construction`](crate::ProductTree::construction) too. A sketch that is tied
+    /// to the part by a simple relationship of construction geometry places no mesh.
+    pub construction: bool,
+    /// How far the mapped items may put it from where the file does.
+    pub(crate) turned: Turned,
 }
 
 impl ProductTree {

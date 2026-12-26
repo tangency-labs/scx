@@ -32,6 +32,12 @@ cargo run --release --manifest-path crates/scx-lab/Cargo.toml -- points check CA
 The cases are in `cases/`: `NAME.rhai` is the script and `NAME.points` its test points. The full
 list of commands is at the top of `src/main.rs`.
 
+## What belongs here
+
+Most tests don't. A normal Rust test is the default for every fix; a shape becomes a case only if someone
+could draw it, its sizes change the answer in ways worth watching, and no existing case can take it as an
+option. The rules, with examples, are in [docs/02-testing.md, section 4.1](../../docs/02-testing.md).
+
 ## Main entry points
 
 - `load`: a script to a `Case`.

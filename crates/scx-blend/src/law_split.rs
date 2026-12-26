@@ -663,7 +663,7 @@ pub(crate) fn apart_at_zeros(
                 }
                 // perf: PF8082: on rails not read apart only, the walls' reading at `v` and one
                 // overlap proved a pair of them
-                let pair = [f.sole(), g.sole()];
+                let pair = [f, g].map(|x| x.at_vertex(body, v));
                 let Some(face) = meet_along(body, asks, v, pair, budget, stop)? else {
                     return Err(not_apart(v));
                 };
@@ -716,7 +716,10 @@ fn rails_close<'f>(
         return Ok(None);
     };
     let least = body.resolution().approx().mm();
-    let (Some(a), Some(b)) = (leaving(body, f.sole(), v), leaving(body, g.sole(), v)) else {
+    let (Some(a), Some(b)) = (
+        leaving(body, f.at_vertex(body, v), v),
+        leaving(body, g.at_vertex(body, v), v),
+    ) else {
         return Ok(None);
     };
     // each face's end at a vertex, by its index ([`BlendFace::ends`]), where it ends there
@@ -746,15 +749,14 @@ fn rails_close<'f>(
     };
     // the other vertex both edges end at, where their rails may close in again: a contact
     // there is let pass only where both faces end there and it is a vanishing corner
-    let ends = |e: EdgeId| body.edge(e).map(|x| [x.start().id(), x.end().id()]);
-    let (Some(fe), Some(ge)) = (ends(f.sole()), ends(g.sole())) else {
+    let (Some(fe), Some(ge)) = (f.edges().ends(body), g.edges().ends(body)) else {
         return Ok(None);
     };
     let mut apexes = vec![here];
     for w in fe.into_iter().filter(|&w| w != v && ge.contains(&w)) {
         let (Some(a), Some(b), Some(at)) = (
-            leaving(body, f.sole(), w),
-            leaving(body, g.sole(), w),
+            leaving(body, f.at_vertex(body, w), w),
+            leaving(body, g.at_vertex(body, w), w),
             body.vertex(w).map(scx_brep::Vertex::point),
         ) else {
             continue;

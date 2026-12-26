@@ -128,6 +128,7 @@ mod hull;
 mod intersect;
 mod invert;
 mod iso;
+mod joint;
 mod match_side;
 mod meet;
 mod meet_curvature;
@@ -140,6 +141,7 @@ mod nurbs_hits;
 mod nurbs_invert;
 mod nurbs_ray;
 mod offset;
+mod on_plane;
 mod one_plane;
 pub mod one_to_one;
 pub mod parting;
@@ -175,6 +177,7 @@ mod torus;
 pub mod trace_refit;
 mod trim_image;
 mod trough;
+mod turns;
 mod volume_map;
 
 pub use about_axis::{
@@ -205,9 +208,9 @@ pub use extend::{
     HoldError, Joint, MARGIN_ANGLE, MARGIN_BASIS, MARGIN_STATIONS, Ray, SideGrown, SideMargins,
     continuation_for, distance_is_uniform, extend, extend_as_itself, extend_by_distance,
     extend_by_distance_at, extend_by_margin, extend_by_side_margins, extend_offset_across,
-    extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_short_of_itself,
-    extend_sides, extend_sides_over, extend_sides_over_by, extend_to_hold, extended_within,
-    grown_by, grown_by_sides, grown_to_hold, swept_along_net,
+    extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_ruling,
+    extend_short_of_itself, extend_sides, extend_sides_over, extend_sides_over_by, extend_to_hold,
+    extended_within, grown_by, grown_by_sides, grown_to_hold, short_of_poles, swept_along_net,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
@@ -250,6 +253,7 @@ pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use normal_past::{NormalPast, Trim};
 pub use nurbs_hits::{end_reach, net_normal};
 pub use offset::{Collapse, OffsetError};
+pub use on_plane::net_on_plane;
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_row_gap,
@@ -261,8 +265,8 @@ pub use pcurve::{
 pub use pieces::FormPiece;
 pub use plane::Plane;
 pub use procedural::{
-    BlendSurface, Carry, Climb, Definition, DraftWall, Extrusion, FaceRegion, Fold, Generator,
-    InVolume, MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS,
+    BlendSurface, Carry, Climb, Definition, DraftWall, Extrusion, FaceRegion, Fold, FoldProof,
+    Generator, InVolume, MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS,
     MAX_WALL_ORDER, MeridianError, Motion, NetProof, NetRevolution, NetScrew,
     OFFSET_FIT_MOST_BODY_TOLERANCES, OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten,
     PathMotion, Place, Procedural, ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw,
@@ -270,8 +274,8 @@ pub use procedural::{
     Screw, ScrewLine, ScrewedError, ScrewedOffset, SectionFault, Separator, Smoothness, Sweep,
     Turning, WholeBox, as_screw, climb, collapses_everywhere, continued_along_meridian,
     continued_along_profile, controls_in_meridian, fit_floor, meridian_rail, net_revolution,
-    net_screw, offset_revolved, offset_screwed, revolution_axis, revolution_twin, same_revolution,
-    screw_line, turning,
+    net_screw, offset_revolved, offset_revolved_rimmed, offset_screwed, revolution_axis,
+    revolution_twin, same_revolution, screw_line, turning,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as, read_stated};
@@ -299,6 +303,7 @@ pub use to_nurbs::restricted_from;
 pub use torus::Torus;
 pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
+pub use turns::{TurnedHit, Turns};
 pub use volume_map::{
     BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError,
     NotExact, Polar, Twist, Uv, VolumeMap,

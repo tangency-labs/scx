@@ -12,9 +12,9 @@
 //! as any other.
 //!
 //! The end rows are compared bit for bit (weights and homogeneous points included), every copy
-//! holds the face's homogeneous points as they are stored, and `L` and the outer ends are
-//! proved exact sums, so the middle copy is the face's own surface. The outer copies' inner
-//! knots `k -+ L` may round; [`copy_gap`] bounds how far such a copy lies from the face
+//! holds the face's homogeneous points as they are stored, and `L` is proved an exact
+//! difference, so the middle copy is the face's own surface. The outer copies' knots `k -+ L`,
+//! their far ends too, may round; [`copy_gap`] bounds how far such a copy lies from the face
 //! moved by `L`, and a rail piece named on the face across the seam owes that gap in its
 //! pcurve's bound (research 80, `BL45g`). A surface that does not close exactly is not
 //! unrolled, and the trace's seam refusal stands.
@@ -29,14 +29,6 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::Surface;
-
-/// `x + y` when the sum is exact in floating point (Knuth's two-sum error is zero).
-fn exact_sum(x: f64, y: f64) -> Option<f64> {
-    let s = x + y;
-    let yv = s - x;
-    let err = (x - (s - yv)) + (y - yv);
-    (s.is_finite() && err == 0.0).then_some(s)
-}
 
 pub(crate) use scx_nurbs_surface::closure::closed_exactly;
 /// The axis along which a NURBS surface closes exactly across its domain's ends, with that
@@ -220,6 +212,11 @@ fn closed_on(s: &Surface) -> Option<(ParamAxis, f64, Extent1d)> {
 /// along `axis` (the derivative's control points over spans at least `h`). The sum is
 /// rounded outward by a relative `2^-40`, far above its few roundings.
 ///
+/// Where a far end rounds outward, that last move of at most `e` can pass through the end the
+/// copy shares with the wrapped face: the two's rows agree there exactly and the speed bound
+/// holds on either side, so it counts the same. A place past the stored copies is no copy's, and
+/// is checked apart.
+///
 /// `M`, `D` and `w_min` are read from the homogeneous points scaled together by one exact power
 /// of two, the largest of their numbers near 1 ([`scx_nurbs::homogeneous_near_one`]): weights
 /// alike of `2^-600` are the same surface, and the squares of what they give are 0 (review
@@ -229,13 +226,15 @@ pub(crate) fn copy_gap(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<f
     let kv = n.knot_vector(axis);
     let d = kv.domain();
     let mut e = 0.0_f64;
-    for &k in kv.knots().iter().filter(|k| d.min() < **k && **k < d.max()) {
-        for y in [l, -l] {
-            let s = k + y;
-            let yv = s - k;
-            let err = (k - (s - yv)) + (y - yv);
-            e = e.max(err.abs());
-        }
+    // the far ends round as an inner knot does (row PF6007: a face on the second turn of its
+    // cylinder, `[L, 2 L]`, whose third turn's end is no double); at the joints `l` is exact
+    let inner = (kv.knots().iter().copied()).filter(|k| d.min() < *k && *k < d.max());
+    let moved = inner.flat_map(|k| [(k, l), (k, -l)]);
+    for (k, y) in moved.chain([(d.min(), -l), (d.max(), l)]) {
+        let s = k + y;
+        let yv = s - k;
+        let err = (k - (s - yv)) + (y - yv);
+        e = e.max(err.abs());
     }
     if e == 0.0 {
         return Some(0.0);
@@ -454,8 +453,8 @@ fn line<P: Copy>(net: &Net<P>, axis: ParamAxis, i: usize) -> Option<Vec<P>> {
 }
 
 /// `n` unrolled along `axis` (which closes exactly, with domain length `l`) into three
-/// copies over `[a - L, b + L]`; `None` where an outer end is not exact or the surface
-/// refuses the data.
+/// copies over `[a - L, b + L]`, the outer ones within [`copy_gap`] of it; `None` where that
+/// gap is not bounded or the surface refuses the data.
 pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<NurbsSurface<3>> {
     let kv = n.knot_vector(axis);
     let p = kv.degree();
@@ -468,7 +467,7 @@ pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<N
         .filter(|k| a < *k && *k < b)
         .collect();
     let mut knots = Vec::with_capacity(3 * inner.len() + 4 * p + 2);
-    knots.extend(core::iter::repeat_n(exact_sum(a, -l)?, p + 1));
+    knots.extend(core::iter::repeat_n(a - l, p + 1));
     for k in &inner {
         knots.push(*k - l);
     }
@@ -478,7 +477,7 @@ pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<N
     for k in &inner {
         knots.push(*k + l);
     }
-    knots.extend(core::iter::repeat_n(exact_sum(b, l)?, p + 1));
+    knots.extend(core::iter::repeat_n(b + l, p + 1));
     let knots = KnotVector::new(p, knots).ok()?;
     copy_gap(n, axis, l)?;
     // copy -1's lines, then copy 0's and copy 1's without their first (the joint's line, the same
@@ -662,6 +661,41 @@ mod tests {
                     // the gap, the move `u + c`'s own rounding (times the speed) and the
                     // two evaluations' rounding
                     assert!(d <= gap + 1e-12, "u {u} copy {c}: {d} > {gap}");
+                }
+            }
+        }
+    }
+
+    /// Row PF6007: a net on the second turn of its parameter, whose third turn ends at no double, is
+    /// unrolled, its copies within the gap stated, as those on the turns beside it are.
+    #[test]
+    fn a_ring_whose_far_end_rounds_when_moved_is_unrolled_within_its_copy_gap() {
+        let l = 10.0 * core::f64::consts::PI;
+        let tube = scx_surface::Cylinder::new(
+            Frame::WORLD,
+            scx_num::units::Length::from_mm(5.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        for (turn, exact) in [(0.0, true), (1.0, false), (-1.0, true)] {
+            let (lo, hi) = (turn * l, turn * l + l);
+            let over = scx_num::extent2d::Extent2d::from_bounds(lo, 0.0, hi, 3.0).unwrap();
+            let n = tube.to_nurbs(&over).unwrap();
+            let (axis, len) = closed_axis(&n).unwrap();
+            let gap = copy_gap(&n, axis, len).unwrap();
+            assert_eq!((hi + len) - hi == len, exact, "turn {turn}");
+            assert!(gap > 0.0 && gap < 1e-11, "turn {turn}: {gap}");
+            let w = unrolled(&n, axis, len).unwrap();
+            for i in 0..=64 {
+                let u = lo + len * f64::from(i) / 64.0;
+                let at = n.point([u, 1.0], [Approach::Above; 2]).unwrap();
+                for c in [-len, 0.0, len] {
+                    let got = w.point([u + c, 1.0], [Approach::Above; 2]).unwrap();
+                    let d = (0..3)
+                        .map(|i| (got[i] - at[i]) * (got[i] - at[i]))
+                        .sum::<f64>()
+                        .sqrt();
+                    assert!(d <= gap + 1e-13, "turn {turn} u {u} copy {c}: {d} > {gap}");
                 }
             }
         }

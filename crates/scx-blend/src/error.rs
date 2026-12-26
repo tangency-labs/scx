@@ -512,36 +512,63 @@ pub enum TraceError {
 }
 
 impl TraceError {
-    /// The same refusal with the edge it names (where it names one and nothing else) as `to`
-    /// gives it: a later pass's edge as the asked edge it is a piece of.
-    pub(crate) fn on(mut self, to: impl Fn(EdgeId) -> EdgeId) -> Self {
-        if let Self::NoEdge { edge }
-        | Self::Repeated { edge }
-        | Self::Gap { edge }
-        | Self::SeveralEdges { edge }
-        | Self::Collapsed { edge }
-        | Self::NotTwoFaces { edge }
-        | Self::Smooth { edge }
-        | Self::Osculating { edge }
-        | Self::KnifeEdge { edge }
+    /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        let mut refused = match self {
+            Self::Size { edge, cause } => {
+                return Self::Size {
+                    edge: to(edge),
+                    cause: cause.on(to),
+                };
+            }
+            refused => refused,
+        };
+        if let Self::NoEdge { edge, .. }
+        | Self::Repeated { edge, .. }
+        | Self::Gap { edge, .. }
+        | Self::SeveralEdges { edge, .. }
+        | Self::Collapsed { edge, .. }
+        | Self::NotTwoFaces { edge, .. }
+        | Self::Smooth { edge, .. }
+        | Self::Osculating { edge, .. }
+        | Self::RoundFades { edge, .. }
+        | Self::KnifeEdge { edge, .. }
+        | Self::NoFoot { edge, .. }
+        | Self::StartsOutside { edge, .. }
+        | Self::TooTight { edge, .. }
         | Self::BallFolds { edge, .. }
+        | Self::OffsetCollapses { edge, .. }
+        | Self::StandsStill { edge, .. }
+        | Self::RollsPastEnd { edge, .. }
         | Self::RailBelowResolution { edge, .. }
         | Self::RailPastAxis { edge, .. }
+        | Self::ChordCrosses { edge, .. }
         | Self::Stalled { edge, .. }
         | Self::TangentEnd { edge, .. }
         | Self::ClosingUndecided { edge, .. }
+        | Self::AtSeam { edge, .. }
         | Self::Folds { edge, .. }
         | Self::LeavesWedge { edge, .. }
         | Self::SpineOffWall { edge, .. }
-        | Self::WedgeUnbounded { edge }
+        | Self::Rim { edge, .. }
+        | Self::WedgeUnbounded { edge, .. }
         | Self::Station { edge, .. }
         | Self::EndBall { edge, .. }
         | Self::Rail { edge, .. }
-        | Self::Support { edge, .. } = &mut self
+        | Self::JoinUncrossed { edge, .. }
+        | Self::NoCrossing { edge, .. }
+        | Self::Grazing { edge, .. }
+        | Self::Undecided { edge, .. }
+        | Self::RollOn { edge, .. }
+        | Self::CreaseOnClosed { edge, .. }
+        | Self::ContinuesTangentially { edge, .. }
+        | Self::Support { edge, .. } = &mut refused
         {
             *edge = to(*edge);
         }
-        self
+        refused
     }
 
     /// The cause's kind (research 62 §10): [`ErrorKind::Refused`] where the input cannot be
@@ -928,14 +955,13 @@ impl fmt::Display for TraceError {
             ),
             Self::NoCrossing { .. } => write!(
                 f,
-                "no boundary edge of the face is certified where the rail along the edge \
-                 leaves it"
+                "the rail along the edge leaves the face, and which of the face's edges it crosses \
+                 there is not found"
             ),
             Self::Grazing { .. } => write!(f, "the rail along the edge grazes the boundary edge"),
             Self::Undecided { .. } => write!(
                 f,
-                "the rail along the edge crosses the NURBS face across the boundary edge, \
-                 but the crossing is not certified"
+                "could not determine where the blend rail continues across the boundary or seam"
             ),
             Self::RollOn { .. } => write!(
                 f,
@@ -1010,6 +1036,13 @@ pub enum PlanError {
         /// The ask's index.
         ask: usize,
     },
+    /// The rounds of the blend end by different choices
+    /// ([`BlendOptions::edge_extensions`](crate::BlendOptions::edge_extensions), row `PF9455`), and an
+    /// earlier pass made this edge without telling which is its own.
+    EndChoice {
+        /// The edge.
+        edge: EdgeId,
+    },
     /// An edge is asked twice.
     Twice {
         /// The edge.
@@ -1051,7 +1084,7 @@ pub enum PlanError {
         edge: EdgeId,
         /// The corner the contact line reaches.
         vertex: VertexId,
-        /// The largest size that fits, in mm.
+        /// A size that fits, in mm; not shown to be the largest.
         fits: f64,
     },
     /// The budget ran out.
@@ -1083,6 +1116,7 @@ impl PlanError {
             | Self::NoVertex { .. }
             | Self::NoBend { .. }
             | Self::IntoThePart { .. } => ErrorKind::Refused,
+            Self::EndChoice { .. } => ErrorKind::Unsupported,
             Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -1097,6 +1131,7 @@ impl PlanError {
         match self {
             Self::NoEdges { .. } => "plan_no_edges",
             Self::SweptNotRound { .. } => "plan_swept_not_round",
+            Self::EndChoice { .. } => "plan_end_choice",
             Self::Twice { .. } => "plan_twice",
             Self::NoVertex { .. } => "plan_no_vertex",
             Self::NoBend { .. } => "plan_no_bend",
@@ -1119,6 +1154,37 @@ impl PlanError {
     }
 }
 
+impl PlanError {
+    /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        let mut refused = match self {
+            Self::Trace { ask, cause } => {
+                return Self::Trace {
+                    ask,
+                    cause: cause.on(to),
+                };
+            }
+            Self::Read { edge, cause } => {
+                return Self::Read {
+                    edge: to(edge),
+                    cause: cause.on(to),
+                };
+            }
+            refused => refused,
+        };
+        if let Self::Twice { edge, .. }
+        | Self::NoBend { edge, .. }
+        | Self::EndChoice { edge, .. }
+        | Self::IntoThePart { edge, .. } = &mut refused
+        {
+            *edge = to(*edge);
+        }
+        refused
+    }
+}
+
 impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1128,6 +1194,10 @@ impl fmt::Display for PlanError {
                 "a swept turn is asked, but ask {ask} is not a ball's circular round"
             ),
             Self::Twice { .. } => write!(f, "the edge is asked twice"),
+            Self::EndChoice { .. } => write!(
+                f,
+                "its rounds end by different choices, and which one this edge's round takes is not known; blend it on its own"
+            ),
             Self::NoVertex { .. } => write!(f, "the vertex is not in the body"),
             Self::NoBend { .. } => write!(
                 f,
@@ -1135,7 +1205,8 @@ impl fmt::Display for PlanError {
             ),
             Self::IntoThePart { fits, .. } if *fits > 0.0 => write!(
                 f,
-                "the blend of the edge runs on into the part at the vertex; the largest size that fits is {fits}"
+                "the blend of the edge runs on into the part at the vertex; {fits} mm \
+                 fits, and a larger size may too"
             ),
             Self::IntoThePart { .. } => f.write_str(
                 "the blend of the edge runs on into the part at the vertex; no size shown to \
@@ -1155,7 +1226,7 @@ impl std::error::Error for PlanError {}
 impl scx_brep::Located for PlanError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::Twice { edge } | Self::NoBend { edge } => edge.loci(),
+            Self::Twice { edge } | Self::NoBend { edge } | Self::EndChoice { edge } => edge.loci(),
             Self::NoVertex { vertex } => vertex.loci(),
             Self::Read { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::Trace { cause, .. } => cause.loci(),

@@ -15,7 +15,7 @@
 //!
 //! Row `PF8743`: the same with walls that lean, and with every face written as an exact net.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
-use scx_blend::{BlendAsk, BlendOptions};
+use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
@@ -577,7 +577,7 @@ fn a_side_with_an_edge_facing_the_pick_is_rolled_past() {
     });
     let pick = edge_at(&body, [30.0, 0.0, 10.0]);
     let opts = BlendOptions {
-        edge_overflow: scx_blend::EdgeOverflow::RollPast,
+        edge_overflow: EdgeOverflow::RollPast,
         ..Default::default()
     };
     for of in [&body, &nets(&body)] {
@@ -622,42 +622,63 @@ fn turned_out(leave: f64) -> Brep {
 
 /// Where the end's hollow side turns out past the edge, some of the top lies beyond the edge's end
 /// (row PF9226), and a blend wider than the top does not take it whole. A chamfer of 11 took
-/// 953.12 and 891.75 there, for 600 on the edge's own length, with nothing said: it is refused. A round
-/// of 11 beside the 5 degree side takes its section on the edge's length alone, clipped at the far
-/// side 10 in.
+/// 953.12 and 891.75 there, for 600 on the edge's own length, with nothing said: beside the 5
+/// degree side it takes that 600 (row PF9251), beside the 30 degree one it is refused. A round of
+/// 11 beside the 5 degree side takes its section on the edge's length alone: kept on the top's
+/// far edge, 10 in, as is the default (row PF9250), or rolled past it.
 #[test]
 fn a_top_that_runs_on_past_the_edges_end_is_not_taken_whole() {
-    let blend = |body: &Brep, (ask, r): (Ask, f64), proofs| {
+    let blend = |body: &Brep, (ask, r): (Ask, f64), edge_overflow, proofs| {
         let e = edge_at(body, [0.0, 5.0, 20.0]);
+        let opts = BlendOptions {
+            edge_overflow,
+            ..BlendOptions::default()
+        };
         with_proofs(proofs, |cx| {
-            scx_blend::blend_with(body, &[ask(vec![e], r)], &BlendOptions::default(), cx)
+            scx_blend::blend_with(body, &[ask(vec![e], r)], &opts, cx)
         })
     };
+    let keep = EdgeOverflow::default();
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        for leave in [5.0, 30.0] {
-            let body = turned_out(leave);
-            for size in [10.1, 11.0] {
-                let said = blend(&body, (chamfer_ask, size), proofs);
-                assert!(
-                    matches!(
-                        said,
-                        Err(scx_blend::InsertError::Corner { .. }
-                            | scx_blend::InsertError::TooLarge { .. })
-                    ),
-                    "{leave} {size} {proofs:?}: {:?}",
-                    said.map(|m| vol(&body) - vol(&m.done.body))
-                );
-            }
+        for size in [10.1, 11.0] {
+            let body = turned_out(5.0);
+            let what = format!("a chamfer of {size} {proofs:?}");
+            let out = blend(&body, (chamfer_ask, size), keep, proofs);
+            let out = out.unwrap().done.body;
+            sound(&what, &out);
+            // the triangle over the 10 of the top, by the edge's 10
+            let (took, want) = (vol(&body) - vol(&out), 100.0 * size - 500.0);
+            assert!(
+                (took - want).abs() < 1e-6 * want,
+                "{what}: {took} for {want}"
+            );
+            let body = turned_out(30.0);
+            let said = blend(&body, (chamfer_ask, size), keep, proofs);
+            assert!(
+                matches!(
+                    said,
+                    Err(scx_blend::InsertError::Corner { .. }
+                        | scx_blend::InsertError::TooLarge { .. })
+                ),
+                "30 {size} {proofs:?}: {:?}",
+                said.map(|m| vol(&body) - vol(&m.done.body))
+            );
         }
         // 10 times the integral of 11 - sqrt(121 - (11 - x)^2) over x from 0 to 10
         let r = 11.0_f64;
         let under =
             0.5 * r * r * (fmath::asin(1.0) - fmath::asin(1.0 / r)) - 0.5 * 120.0_f64.sqrt();
-        let want = 10.0 * (10.0 * r - under);
+        let past = 10.0 * (10.0 * r - under);
+        // kept, the arc comes down to the top at the far edge: less its height there
+        let kept = past - 100.0 * (r - 120.0_f64.sqrt());
         let body = turned_out(5.0);
-        let out = blend(&body, (round_ask, r), proofs).unwrap().done.body;
-        sound(&format!("a round of 11 {proofs:?}"), &out);
-        let gone = vol(&body) - vol(&out);
-        assert!((gone - want).abs() < 1e-6, "{proofs:?}: {gone} for {want}");
+        for (overflow, want) in [(keep, kept), (EdgeOverflow::RollPast, past)] {
+            let what = format!("a round of 11 {overflow:?} {proofs:?}");
+            let out = blend(&body, (round_ask, r), overflow, proofs);
+            let out = out.unwrap().done.body;
+            sound(&what, &out);
+            let gone = vol(&body) - vol(&out);
+            assert!((gone - want).abs() < 1e-6, "{what}: {gone} for {want}");
+        }
     }
 }

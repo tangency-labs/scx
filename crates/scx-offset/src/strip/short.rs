@@ -46,6 +46,7 @@
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::Curve;
+use scx_num::budget::{Stop, Stopped};
 use scx_num::fmath::atan2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -594,6 +595,7 @@ pub(super) fn closes(
                 other_ends(body, (f, hole), e, &across, tol).is_none_or(|ends| {
                     ends.iter().any(|b| {
                         comes_back_out(body, b, (f, hole), &across, (d, tol, parallel, reach))
+                            .unwrap_or(true)
                     })
                 })
             });
@@ -603,7 +605,7 @@ pub(super) fn closes(
 }
 
 /// Whether the wall across `beyond` from the round wall `hole` leaves it to come back out past
-/// the wall's other neighbour ([`Wall::comes_back_out`]), or may: also where one of them is not
+/// the wall's other neighbour ([`Wall::comes_back_out`]), or may; `None` where one of them is not
 /// read.
 fn comes_back_out(
     body: &Brep,
@@ -611,42 +613,98 @@ fn comes_back_out(
     (hole_face, hole): (FaceId, Section),
     across: &Across,
     (d, tol, parallel, reach): (f64, f64, f64, f64),
-) -> bool {
-    let read = || {
-        let short = across.section(body, beyond.face)?;
-        // a piece of a wall in several faces is the first one's within the tolerance besides
-        let off = |f, piece| {
-            let own = across.drift(body, f, reach, d)?;
-            if piece == f {
-                return Some(own);
-            }
-            Some(own.max(across.drift(body, piece, reach, d)?) + tol)
-        };
-        let start = across.flat(beyond.at);
-        let into = across.inward(body, (beyond.face, short), beyond.edge, start)?;
-        for end in other_ends(body, (beyond.face, short), beyond.edge, across, tol)? {
-            let side = across.section(body, end.face)?;
-            let corners = [start, across.flat(end.at)];
-            let back = across.inward(body, (end.piece, short), end.edge, corners[1])?;
-            if !short.runs_short(corners, [into, back], parallel) {
-                return None;
-            }
-            let wall = match Wall::new(short, [hole, side], corners, parallel) {
-                Ok(wall) => wall,
-                Err(NoWall::Alike) => continue,
-                Err(NoWall::Unread) => return None,
-            };
-            let drift = Drift {
-                wall: off(beyond.face, end.piece)?,
-                beside: [off(hole_face, beyond.piece)?, off(end.face, end.face)?],
-            };
-            if wall.comes_back_out(d, tol, drift) {
-                return Some(true);
-            }
+) -> Option<bool> {
+    let short = across.section(body, beyond.face)?;
+    // a piece of a wall in several faces is the first one's within the tolerance besides
+    let off = |f, piece| {
+        let own = across.drift(body, f, reach, d)?;
+        if piece == f {
+            return Some(own);
         }
-        Some(false)
+        Some(own.max(across.drift(body, piece, reach, d)?) + tol)
     };
-    read().unwrap_or(true)
+    let start = across.flat(beyond.at);
+    let into = across.inward(body, (beyond.face, short), beyond.edge, start)?;
+    for end in other_ends(body, (beyond.face, short), beyond.edge, across, tol)? {
+        let side = across.section(body, end.face)?;
+        let corners = [start, across.flat(end.at)];
+        let back = across.inward(body, (end.piece, short), end.edge, corners[1])?;
+        if !short.runs_short(corners, [into, back], parallel) {
+            return None;
+        }
+        let wall = match Wall::new(short, [hole, side], corners, parallel) {
+            Ok(wall) => wall,
+            Err(NoWall::Alike) => continue,
+            Err(NoWall::Unread) => return None,
+        };
+        let drift = Drift {
+            wall: off(beyond.face, end.piece)?,
+            beside: [off(hole_face, beyond.piece)?, off(end.face, end.face)?],
+        };
+        if wall.comes_back_out(d, tol, drift) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// The round holes of `body` whose walls, grown by `d`, may come back out past the side after the
+/// one they run into (module docs), each named by one of its faces: no edge of the body leads to
+/// that second piece of the wall, so no offset face by face makes it (`crate::skins`).
+///
+/// # Errors
+///
+/// [`Stopped`] where `stop` is set, asked at every face.
+pub(crate) fn holes_that_come_back_out(
+    body: &Brep,
+    d: f64,
+    tol: f64,
+    stop: &Stop,
+) -> Result<Vec<FaceId>, Stopped> {
+    let parallel = scx_num::fmath::sin(super::TANGENT_ANGLE);
+    let comes = |f: FaceId| {
+        let face = body.face(f)?;
+        let Surface::Cylinder(c) = face.surface() else {
+            return None;
+        };
+        // its ends along the axis: a whole hole has only its seam
+        let e = face.uses().map(|u| u.edge().id()).find(|&e| {
+            ruling(body, e)
+                .is_some_and(|(_, v, _)| v.cross(c.frame().z().as_vec()).length() <= parallel)
+                && neighbour(body, f, e).is_some()
+        })?;
+        let (origin, along, length) = ruling(body, e)?;
+        let x = c.frame().x().as_vec();
+        let x = x - along * x.dot(along);
+        let x = x * (1.0 / x.length());
+        let across = Across {
+            origin,
+            x,
+            y: along.cross(x),
+            along,
+            slack: (tol / length).min(parallel),
+        };
+        let hole = across.section(body, f)?;
+        let Section::Circle { out, .. } = hole else {
+            return None;
+        };
+        if out > 0.0 {
+            return None;
+        }
+        let reach = across.reach(body)?;
+        let ends = round_wall(body, f, hole, &across, tol)?;
+        Some(ends.iter().any(|b| {
+            comes_back_out(body, b, (f, hole), &across, (d, tol, parallel, reach)) == Some(true)
+        }))
+    };
+    let mut out = Vec::new();
+    for f in body.faces() {
+        stop.check()?;
+        if comes(f.id()) == Some(true) {
+            out.push(f.id());
+        }
+    }
+    Ok(out)
 }
 
 /// An end of a wall: an edge along the section's direction, a point of it, the face of the wall

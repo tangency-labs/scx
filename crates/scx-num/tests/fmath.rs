@@ -143,6 +143,8 @@ fn call(f: &str, x: f64, y: f64) -> f64 {
         "asinh" => fmath::asinh(x),
         "acosh" => fmath::acosh(x),
         "atanh" => fmath::atanh(x),
+        "erfc" => fmath::erfc(x),
+        "ln_gamma" => fmath::ln_gamma(x),
         "cbrt" => fmath::cbrt(x),
         "hypot" => fmath::hypot(x, y),
         "powf" => fmath::powf(x, y),
@@ -417,6 +419,172 @@ fn small_argument_and_inverse_functions_are_correctly_rounded() {
     assert!(decided.iter().all(|&n| n > 1500), "{decided:?}");
 }
 
+/// Checks `f` bit for bit against `reference` at each of `xs`: how many it decided, and the
+/// wrong ones.
+fn wrong_at(
+    name: &str,
+    xs: &[f64],
+    f: fn(f64) -> f64,
+    reference: fn(f64) -> Option<f64>,
+) -> (usize, Vec<String>) {
+    let mut decided = 0;
+    let mut wrong = Vec::new();
+    for &x in xs {
+        let Some(want) = reference(x) else { continue };
+        decided += 1;
+        let got = f(x);
+        if got.to_bits() != want.to_bits() {
+            wrong.push(format!("{name}({x:e}) = {got:e}, not {want:e}"));
+        }
+    }
+    wrong.truncate(20);
+    (decided, wrong)
+}
+
+/// `erfc`, bit for bit against the correctly rounded value, at random inputs over its
+/// domain, on both sides of every boundary between its methods and where it becomes
+/// subnormal and then zero.
+#[test]
+fn erfc_is_correctly_rounded() {
+    let mut rng = Rng::new(Rng::DEFAULT_SEED);
+    let mut xs = Vec::new();
+    // 2^-55 and its half ulp, the ends of the methods, each binade's quarters, the largest
+    // finite results' edges: subnormal from 26.543, zero from 27.23
+    let mut edges = vec![
+        pow2(-55),
+        2.0 * pow2(-55),
+        0.5,
+        5.863,
+        6.0,
+        26.543,
+        27.226,
+        27.3,
+    ];
+    for e in -1..=4 {
+        for q in 0..4 {
+            edges.push(pow2(e) * (1.0 + 0.25 * f64::from(q)));
+        }
+    }
+    for b in edges {
+        xs.extend([b.next_down(), b, b.next_up()]);
+    }
+    for i in 0..300 {
+        xs.push(logu(&mut rng, -56, -2).abs());
+        xs.push(6.0 * rng.next_f64());
+        // the reference is slow out here
+        if i % 8 == 0 {
+            xs.push(28.0 * rng.next_f64());
+            xs.push(26.5 + 0.75 * rng.next_f64());
+        }
+    }
+    let mirrored: Vec<f64> = xs.iter().map(|x| -x).collect();
+    xs.extend(mirrored);
+    let (decided, wrong) = wrong_at("erfc", &xs, fmath::erfc, mp::erfc);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(decided, xs.len());
+}
+
+/// `ln_gamma`, bit for bit against the correctly rounded value: over every binade, dense
+/// between the poles and next to its zeros, on both sides of every boundary between its
+/// methods, and at the edge of overflow.
+#[test]
+fn ln_gamma_is_correctly_rounded() {
+    let mut rng = Rng::new(Rng::DEFAULT_SEED);
+    // CORE-MATH's hardest cases of either sign, the subnormals, the last finite result
+    let mut xs = vec![
+        f64::from_bits(0x6421_29b1_7eed_6beb),
+        f64::from_bits(0xbad5_5f24_eb19_a6c9),
+        5e-324,
+        -5e-324,
+        1e-310,
+        f64::MIN_POSITIVE,
+        2.556_348_163_871_69e305,
+        2.559_983_327_851_638_3e305,
+        2.559_983_327_851_638_7e305,
+        2.56e305,
+        3.5e305,
+        pow2(52) - 0.5,
+        -(pow2(52) - 0.5),
+        -(pow2(51) - 0.25),
+    ];
+    for b in [
+        pow2(-54),
+        0.25,
+        0.5,
+        1.0,
+        1.5,
+        2.0,
+        2.5,
+        3.0,
+        4.5,
+        8.0,
+        15.5,
+        16.0,
+        64.0,
+        192.0,
+        200.0,
+        pow2(300),
+        pow2(900),
+    ] {
+        xs.extend([b.next_down(), b, b.next_up()]);
+    }
+    for b in [
+        0.5f64,
+        1.0,
+        2.0,
+        2.457_024_738_220_800_6,
+        3.0,
+        5.0,
+        40.0,
+        170.0,
+        192.0,
+        200.0,
+    ] {
+        xs.extend([-b.next_up(), -b.next_down()]);
+    }
+    for _ in 0..100 {
+        xs.push(any_finite(&mut rng).abs());
+        xs.push(logu(&mut rng, -60, 60));
+        xs.push(20.0 * rng.next_signed_unit());
+        xs.push(200.0 * rng.next_signed_unit());
+        // next to the zeros at 1 and 2, and the poles
+        let k = 1 + (rng.next_u64() % 52) as i32;
+        let d = pow2(-k) * rng.next_signed_unit();
+        xs.extend([1.0 + d, 2.0 + d, -3.0 + d]);
+    }
+    let (decided, wrong) = wrong_at("ln_gamma", &xs, fmath::ln_gamma, mp::ln_gamma);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // the reference leaves out only the values that are 0 or infinite
+    let whole = |x: f64| x == x.floor() && (x <= 0.0 || x == 1.0 || x == 2.0);
+    assert_eq!(decided, xs.iter().filter(|&&x| !whole(x)).count());
+}
+
+/// The values issue 522 names, to the digits it gives, and exact relations of the two
+/// functions.
+#[test]
+fn erfc_and_ln_gamma_at_known_values() {
+    assert_eq!(fmath::erfc(1.0), 0.157_299_207_050_285_13);
+    assert_eq!(fmath::erfc(5.0), 1.537_459_794_428_035e-12);
+    let z = 2.4 / core::f64::consts::SQRT_2;
+    assert_eq!(0.5 * fmath::erfc(z), 0.008_197_535_924_596_136);
+    assert_eq!(fmath::ln_gamma(0.5), 0.572_364_942_924_700_1);
+    assert_eq!(fmath::ln_gamma(10_001.0), 82_108.927_836_814_36);
+    // The last argument whose result is finite, and the next.
+    let last = 2.559_983_327_851_638_3e305f64;
+    assert_eq!(fmath::ln_gamma(last), f64::MAX);
+    assert_eq!(fmath::ln_gamma(last.next_up()), f64::INFINITY);
+    // ln_gamma(n + 1) = ln(n!) while the factorial is a double.
+    let mut factorial = 1.0;
+    for n in 1..=18 {
+        factorial *= f64::from(n);
+        assert_eq!(
+            fmath::ln_gamma(f64::from(n) + 1.0),
+            fmath::ln(factorial),
+            "{n}!"
+        );
+    }
+}
+
 /// A power of the base has a whole logarithm, so its floor is the power: `ln x / ln base` in
 /// doubles puts `log(1000, 10)` below 3.
 #[test]
@@ -640,6 +808,27 @@ fn special_values() {
         ("atanh", -1.0, 0.0, -inf),
         ("atanh", 1.5, 0.0, nan),
         ("atanh", odd_nan, 0.0, nan),
+        ("erfc", 0.0, 0.0, 1.0),
+        ("erfc", mz, 0.0, 1.0),
+        ("erfc", 1e-300, 0.0, 1.0),
+        ("erfc", inf, 0.0, 0.0),
+        ("erfc", -inf, 0.0, 2.0),
+        ("erfc", 28.0, 0.0, 0.0),
+        ("erfc", f64::MAX, 0.0, 0.0),
+        ("erfc", -7.0, 0.0, 2.0),
+        ("erfc", odd_nan, 0.0, nan),
+        ("ln_gamma", 0.0, 0.0, inf),
+        ("ln_gamma", mz, 0.0, inf),
+        ("ln_gamma", 1.0, 0.0, 0.0),
+        ("ln_gamma", 2.0, 0.0, 0.0),
+        ("ln_gamma", -1.0, 0.0, inf),
+        ("ln_gamma", -171.0, 0.0, inf),
+        ("ln_gamma", -pow2(52), 0.0, inf),
+        ("ln_gamma", -f64::MAX, 0.0, inf),
+        ("ln_gamma", inf, 0.0, inf),
+        ("ln_gamma", -inf, 0.0, inf),
+        ("ln_gamma", f64::MAX, 0.0, inf),
+        ("ln_gamma", odd_nan, 0.0, nan),
         ("cbrt", mz, 0.0, mz),
         ("cbrt", -inf, 0.0, -inf),
         ("cbrt", odd_nan, 0.0, nan),

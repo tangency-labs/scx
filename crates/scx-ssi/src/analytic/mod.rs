@@ -426,7 +426,7 @@ pub enum ThinLens {
     /// it (the 12-14 ruling on sub-resolution lenses by operation: removing the lens there
     /// breaks the union into two solids at the line).
     Cross,
-    /// A cone and a cylinder on parallel axes that the caller has decided to cross: the
+    /// A cone and a cone or cylinder on parallel axes that the caller has decided to cross: the
     /// lens of two crossing walls closes on them past a rim, where it is as deep as the walls'.
     /// Read alone they touch there by the depth rule ([`quadric`]'s parallel walls, against the
     /// reach); told so, their section, never a touch. As [`Self::Cross`] for any other pair.
@@ -551,7 +551,9 @@ impl<'a> Beyond<'a> {
     /// tolerance is read as the touch line wherever that line is, on the extents or past them, where
     /// it is clipped away: beside a seam the crossing is the next face's touch, and told apart from
     /// one that is lost by the faces alone. A deeper crossing is given as ever. For a caller that asks whether faces cross by more than
-    /// the tolerance, not one that cuts them.
+    /// the tolerance, or one that ends two faces on the line they touch along (row PF9432), its
+    /// extents a work box or the faces' grown boxes, which say where it searches and not where a
+    /// face ends. Not for one that cuts faces it keeps the trims of.
     #[must_use]
     pub const fn untold() -> Self {
         Self([&Untold, &Untold])
@@ -1232,8 +1234,7 @@ fn lens_by(
                 Closed::Solved,
             )
         }
-        (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_))
-        | (Surface::Cylinder(_), Surface::Cone(_)) => {
+        (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
             coaxial::coaxial_lens(a, ae, b, be, tol, res.zone().mm(), lens)
         }
         _ => coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),

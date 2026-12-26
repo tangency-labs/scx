@@ -2459,3 +2459,57 @@ fn a_strips_end_takes_nothing_of_a_span_no_double_parts() {
         }
     }
 }
+
+/// Row PF9176: a flat net wall a hair to one side of the plane all the way, a tenth of the tolerance
+/// off it and a little nearer at one end, is in it as one that crosses it by a hair is. The nearest
+/// ruling was read as all there is, and where the plane's extent ends before it, as nothing. The
+/// strip the two share is the plane's extent, `3 x 4`, whichever end is nearer and on either side;
+/// a plane that ends before the wall shares nothing with it, and past the tolerance neither does any.
+#[test]
+fn a_flat_wall_a_hair_beside_the_plane_all_the_way_is_in_it() {
+    let g = ground();
+    for side in [1.0, -1.0] {
+        for (h, meets) in [
+            ([1e-10, 1.1e-10], true),
+            ([1.1e-10, 1e-10], true),
+            ([2e-8, 2.1e-8], false),
+        ] {
+            let at = |x: f64, y: f64, h: f64| [x, y, side * h];
+            let rows = [
+                at(0.0, 0.0, h[0]),
+                at(0.0, 10.0, h[0]),
+                at(6.0, 0.0, h[1]),
+                at(6.0, 10.0, h[1]),
+            ];
+            let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = scx_nurbs_surface::NurbsSurface::new(
+                knots(),
+                knots(),
+                scx_nurbs_surface::Net::new(2, 2, rows.to_vec()).unwrap(),
+                None,
+            )
+            .unwrap();
+            let s = Surface::Nurbs(Arc::new(net));
+            let se = rect(0.0, 0.0, 1.0, 1.0);
+            let over = |pe: &Extent2d| intersect(&s, &se, &g, pe, acc(), res());
+            let got = over(&rect(1.0, 2.0, 4.0, 6.0));
+            if !meets {
+                assert!(
+                    matches!(got, Closed::Solved(Intersection::Empty)),
+                    "{got:?}"
+                );
+                continue;
+            }
+            let Closed::Solved(Intersection::Coincident(o)) = got else {
+                panic!("{side} {h:?}: {got:?}");
+            };
+            let shared: f64 = o.iter().map(|x| area(&x.on_b).abs()).sum();
+            assert!((shared - 12.0).abs() <= 1e-9, "{side} {h:?}: {shared}");
+            let miss = over(&rect(7.0, 2.0, 9.0, 6.0));
+            assert!(
+                matches!(miss, Closed::Solved(Intersection::Empty)),
+                "{miss:?}"
+            );
+        }
+    }
+}

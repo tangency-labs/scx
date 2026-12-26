@@ -70,7 +70,6 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
-use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
@@ -918,8 +917,7 @@ pub(crate) fn past_short_side(body: &Brep, plan: &Plan) -> Option<ShortSide> {
             .zip(c.leaves())
             .enumerate()
             .find_map(|(run, (r, leaves))| {
-                let edge = body.edge(r.sole())?;
-                [edge.start().id(), edge.end().id()]
+                (r.along(body).ok()?.ends(body).ok()?)
                     .into_iter()
                     .enumerate()
                     .find_map(|(end, v)| {
@@ -1462,10 +1460,19 @@ pub(crate) fn ledge_end(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Opt
     plain_end(body, e, c.others()).map(|(end, _)| end)
 }
 
-/// Whether `Follow` is picked and `f` is a face a round of `plan` ends on at a plain end.
+/// Whether the blend of `e` ends flat on a level end face (row `PF6133`) and on any other carried on:
+/// a round under [`crate::SurfaceExtension::FollowUnlessLevel`], and a chamfer under every choice,
+/// which is a round's (Brett D120).
+fn carries_on(plan: &Plan, e: EdgeId, v: VertexId) -> bool {
+    plan.chamfered(e) || plan.extension(e, v) == Some(crate::SurfaceExtension::FollowUnlessLevel)
+}
+
+/// Whether a round of `plan` asked to follow ends on `f`, carried on, at a plain end:
+/// not one whose level ledge ends the round (row `PF9502`).
 pub(crate) fn followed(body: &Brep, plan: &Plan, f: FaceId) -> bool {
     plan.corners().iter().any(|c| {
-        matches!(c.blended(), &[e] if plan.follows(e)
+        matches!(c.blended(), &[e] if plan.follows(e, c.vertex())
+            && !matches!(plan.ledge(c.vertex(), e), Ledge::On(..))
             && ledge_end(body, plan, c.vertex(), e) == Some(f))
     })
 }
@@ -1514,9 +1521,8 @@ pub(crate) enum Ledge {
     /// extension is not built yet. So too a round along a curved edge (a drum's rim beside a boss)
     /// where `P` leans off the plane square to it: no cap is built on such a plane yet.
     Turns,
-    /// The end is of the class at a vertex where a support is split ([`ledge_sides`]), and the round
-    /// was asked to follow `F`, or the blend is a chamfer, which always does
-    /// ([`follows_past_split`]).
+    /// The end is of the class at a vertex where a support is split ([`ledge_sides`]), and `F` is
+    /// carried on there ([`carries_on`], [`follows_past_split`]).
     Follows,
     /// The end's topology is of the class, but the reads of `F` neither prove nor rule out
     /// its geometry (an inversion not found, a cone not proved within the pieces' limit, or no
@@ -1555,12 +1561,13 @@ pub(crate) fn ledges(
             continue;
         };
         // the caller's pick (row PF6136, Brett D120): the face itself carried on, whatever its slope
-        let follows = plan.follows(e);
-        if follows && c.others().len() <= 2 {
+        let follows = plan.follows(e, c.vertex());
+        if follows && !carries_on(plan, e, c.vertex()) && c.others().len() <= 2 {
             continue;
         }
         let mut class = tangent_class(body, plan, c.vertex(), e, c.others(), budget, stop)?;
-        if follows && class != Ledge::Not {
+        // (row PF9502) one that ends flat where the face is level has read that class already
+        if follows && !carries_on(plan, e, c.vertex()) && class != Ledge::Not {
             class = Ledge::Follows;
         }
         if class != Ledge::Not {
@@ -1624,11 +1631,12 @@ fn tangent_class(
         return Ok(Ledge::Not);
     }
     let out = -leave;
-    // a chamfer's class is the level one alone (row PF6133), under either choice: that choice is a
-    // round's (Brett D120). Any other chamfer ends on `F` carried on, as solidcore's does; where a
-    // support is split at the vertex that is said ([`Ledge::Follows`]), so that no flat cap closes
-    // the crowded end in its place (row PF7884)
+    // where `F` is carried on ([`carries_on`]: a chamfer, whatever the choice, and a round asked to
+    // follow unless level, row PF9502) the class is the level one alone (row PF6133). Any other end is on
+    // `F` carried on, as solidcore's; where a support is split at the vertex that is said
+    // ([`Ledge::Follows`]), so that no flat cap closes the crowded end in its place (row PF7884)
     let chamfer = plan.chamfered(e);
+    let carried = carries_on(plan, e, v);
     let is_level = |y: EdgeId| {
         body.edge(y).is_some_and(|g| {
             matches!(g.shape(), EdgeShape::Curve { .. })
@@ -1638,13 +1646,13 @@ fn tangent_class(
     };
     let level = others.iter().any(|&y| is_level(y));
     let split = sides.iter().any(|s| s.on != s.support);
-    if chamfer && !split && !level {
+    if carried && !split && !level {
         return Ok(Ledge::Not);
     }
     // past a split support the flat end stands only on a level nose, `F` itself square to the edge
     // at the vertex as [`class_along`] asks it: a log's side edge is level too, and its flat end was
     // a wrong one however near to square the log meets the wall (t2 1283Q, 1288V)
-    if chamfer && split && level {
+    if carried && split && level {
         let Some(n) = tangent_outward_by(body, end, v, None, budget, stop)? else {
             return Ok(Ledge::Open(end));
         };
@@ -1683,13 +1691,17 @@ fn tangent_class(
         if junction == trace || leaving(body, trace, v).is_none_or(|d| d.dot(open) <= ALONG) {
             continue;
         }
-        if chamfer && split {
+        if carried && split {
             return Ok(Ledge::Follows);
         }
-        // a chamfer's side edge leaves the vertex square to the edge
-        let side = (junction, open, !chamfer || is_level(junction));
+        // the side edge of an end carried on leaves the vertex square to the edge
+        let side = (junction, open, !carried || is_level(junction));
         if body.edge(junction).is_some_and(|g| is_line(g, tol)) {
             return class_along(body, plan, v, e, at, side, budget, stop);
+        }
+        // a round goes on along `F` from a curved side edge (row PF7662)
+        if carried && !chamfer {
+            continue;
         }
         curves.push(side);
     }
@@ -1711,8 +1723,8 @@ struct End {
 }
 
 /// [`tangent_class`] of the end `at` with one side edge of `F`: that edge, the outward normal at
-/// the vertex of the wall it is on, and whether it may be this blend's (a chamfer's leaves the
-/// vertex square to the edge).
+/// the vertex of the wall it is on, and whether it may be this blend's (that of an end carried on,
+/// [`carries_on`], leaves the vertex square to the edge).
 ///
 /// # Errors
 ///
@@ -1730,7 +1742,7 @@ fn class_along(
 ) -> Result<Ledge, SurfaceError> {
     let End { face: end, out } = at;
     let tol = body.resolution().approx().mm();
-    let chamfer = plan.chamfered(e);
+    let carried = carries_on(plan, e, v);
     let (Some(face), Some(vertex)) = (body.face(end), body.vertex(v)) else {
         return Ok(Ledge::Not);
     };
@@ -1748,7 +1760,7 @@ fn class_along(
         return Ok(Ledge::Open(end));
     };
     let n = n.as_vec();
-    if chamfer
+    if carried
         && !(level
             && n.cross(out).length() <= corner::FLUSH
             && open.cross(out).length() > corner::FLUSH)
@@ -1759,11 +1771,11 @@ fn class_along(
     // no end there, and the round ends on F as before. Smooth is the corner classification's
     // own tangency ([`corner::PIN_TANGENCY_SIN`]), so an edge fitted or imported as tangent is
     // read as one
-    if !chamfer && n.cross(open).length() <= corner::PIN_TANGENCY_SIN {
+    if !carried && n.cross(open).length() <= corner::PIN_TANGENCY_SIN {
         return Ok(Ledge::Not);
     }
     // a round along a curved edge has a cap square to it only ([`corner::CapOn::Tangent`])
-    let leans = !chamfer
+    let leans = !carried
         && n.cross(out).length() > corner::FLUSH
         && body.edge(e).is_some_and(|g| !is_line(g, tol));
     let mut capped = true;
@@ -1850,12 +1862,12 @@ fn class_along(
             None => Reading::Open,
         },
         // the tangent plane turns along the edge: no one plane goes straight on from it
-        Reading::Fails if chamfer => return Ok(Ledge::Not),
+        Reading::Fails if carried => return Ok(Ledge::Not),
         Reading::Fails => return Ok(Ledge::Turns),
         _ => Reading::Open,
     };
     Ok(match past {
-        Reading::Back if chamfer => Ledge::Not,
+        Reading::Back if carried => Ledge::Not,
         // no cap of a curved edge leans, and the crease trim has no such cut: on `F` carried on, as
         // it is where the read is open, for no answer of it ends the round elsewhere
         Reading::Holds | Reading::Back | Reading::Open if leans && !capped => Ledge::Turns,
@@ -3966,72 +3978,6 @@ impl Footprint {
         }
         true
     }
-}
-
-/// Whether the net `s` is proved within `tol` of the plane through `at` of unit normal `n`, over its
-/// whole domain and as it continues past an open end over `over` (`u`, then `v`: a face's trims,
-/// not cut to the domain). `false` for any other surface.
-///
-/// On the stored homogeneous points `(H, w)`, whose combination the surface is: each
-/// `n . (H - w at)` is enclosed outward and lies within `tol w`, `w > 0`, so every combination of
-/// them with shares of no sign does. The divided points `H / w` are rounded, at `2^32` mm by a
-/// fifth of the tolerance (t2 1281P). Past an open end the end span's polynomial goes on, and
-/// its own coefficients there are read ([`enclosed_piece`]). A closed direction repeats.
-pub(crate) fn net_on_plane(s: &Surface, over: [Ivl; 2], (at, n): (Point3, Vec3), tol: f64) -> bool {
-    let Surface::Nurbs(net) = s else { return false };
-    let weights = net.weights().map(scx_nurbs_surface::Net::points);
-    let stored = net.weighted_points().unwrap_or_else(|| net.points());
-    let off = |(i, h): (usize, &[f64; 3])| {
-        let w = Ivl::from(weights.map_or(Some(1.0), |w| w.get(i).copied())?);
-        let along = |h: f64, at: f64, n: f64| (Ivl::from(h) - w * Ivl::from(at)) * Ivl::from(n);
-        let d = along(h[0], at.x, n.x) + along(h[1], at.y, n.y) + along(h[2], at.z, n.z);
-        Some([d, Ivl::from(0.0), Ivl::from(0.0), w])
-    };
-    let Some(points) = stored.points().iter().enumerate().map(off).collect() else {
-        return false;
-    };
-    let points: Vec<[Ivl; 4]> = points;
-    let cols = net.knot_vector(ParamAxis::V).point_count();
-    let near = |q: &[Ivl; 4]| q[3].lo > 0.0 && (q[0] / q[3]).mag() <= tol;
-    let domain = s.domain();
-    let (us, vs) = (past(domain.u, over[0]), past(domain.v, over[1]));
-    // each part of the parameters: the domain's own (`None`) or a piece past an end, both ways
-    us.iter().all(|&u| {
-        let rows: Option<Vec<Vec<[Ivl; 4]>>> = match u {
-            None => Some(points.chunks(cols).map(<[_]>::to_vec).collect()),
-            Some((lo, hi)) => (0..cols)
-                .map(|j| {
-                    let column: Vec<_> = points.iter().skip(j).step_by(cols).copied().collect();
-                    enclosed_piece(net.knot_vector(ParamAxis::U), &column, lo, hi)
-                })
-                .collect::<Option<Vec<_>>>()
-                .map(|c| {
-                    let count = c.first().map_or(0, Vec::len);
-                    let row = |i: usize| c.iter().filter_map(|c| c.get(i).copied()).collect();
-                    (0..count).map(row).collect()
-                }),
-        };
-        rows.is_some_and(|rows| {
-            vs.iter().all(|&v| {
-                rows.iter().all(|row| match v {
-                    None => row.iter().all(near),
-                    Some((lo, hi)) => enclosed_piece(net.knot_vector(ParamAxis::V), row, lo, hi)
-                        .is_some_and(|part| part.iter().all(near)),
-                })
-            })
-        })
-    })
-}
-
-/// The parts of `over` and the domain `d` a net is read in: the domain (`None`), and what `over`
-/// passes each open end by.
-fn past(d: ParamDomain, over: Ivl) -> Vec<Option<(f64, f64)>> {
-    let mut parts = vec![None];
-    if let ParamDomain::Bounded(e) = d {
-        parts.extend((over.lo < e.min()).then_some(Some((over.lo, e.min()))));
-        parts.extend((over.hi > e.max()).then_some(Some((e.max(), over.hi))));
-    }
-    parts
 }
 
 /// `m . (q - o)`, rounded outward.
@@ -7438,7 +7384,7 @@ mod tests {
             let s = Surface::from(NurbsSurface::new(us, vs, points, Some(weights)).unwrap());
             let plane = (Point3::new(0.0, 0.0, z), Vec3::Z);
             assert_eq!(
-                net_on_plane(&s, [Ivl::new(0.0, 1.0); 2], plane, 5e-6),
+                scx_surface::net_on_plane(&s, [Ivl::new(0.0, 1.0); 2], plane, 5e-6),
                 on,
                 "{z} {rise}"
             );

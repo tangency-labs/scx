@@ -20,7 +20,7 @@ use scx_num::eft::two_prod;
 use scx_nurbs::Approach;
 
 use super::fail;
-use crate::{Boundary, CollapseCause, NurbsSurface, ParamAxis, Result};
+use crate::{Boundary, CollapseCause, NurbsSurface, ParamAxis, Result, SideOrigin};
 
 /// One span of the strip along a side that is one point to rounding
 /// ([`NurbsSurface::beside_pole`]), every form with a bound on its rounding. The surface less the
@@ -145,7 +145,8 @@ impl NurbsSurface<3> {
             self.knot_vector(ParamAxis::U).clone(),
             self.knot_vector(ParamAxis::V).clone(),
         );
-        (Self::from_valid_parts(u, v, points, rational), size)
+        let sides = self.side_origins().map(SideOrigin::older);
+        (Self::from_valid_parts(u, v, points, rational, sides), size)
     }
 
     /// How fast the surface leaves `side` at the parameter `s` along it.

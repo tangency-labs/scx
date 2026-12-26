@@ -426,6 +426,8 @@ fn a_file_with_too_many_faces_to_look_through_leaves_none_out_and_says_so() {
         let said = &got.report.warnings;
         let says = said.contains(&ImportWarning::FacesNotCompared { limit });
         assert_eq!(says, short, "{reps}: {said:?}");
+        // Any of the parts may have a face beside its solid then.
+        assert_eq!(got.products.meshes_cut, short.then_some(0));
     }
 }
 
@@ -626,6 +628,9 @@ fn a_part_of_many_bodies_used_many_times_is_walked_to_a_limit_and_says_so() {
     assert_eq!(got.products.instances.len(), 100_000);
     assert_eq!(got.products.placed.len(), 10_000);
     assert_eq!(got.products.meshes.len(), 10_000_000_usize.div_ceil(2_001));
+    // The limit is met among the bodies of the instance whose mesh is the last.
+    let last = got.products.meshes.last().map(|m| m.instance);
+    assert_eq!(got.products.meshes_cut, last);
     let said: Vec<_> = got
         .report
         .warnings

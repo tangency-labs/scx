@@ -274,6 +274,36 @@ fn the_mitre_is_the_same_asked_either_way_mirrored_and_placed_anyhow() {
     }
 }
 
+// The axis separation is below the corner reach but too large
+// for the equal-radius ellipse to stand on both cylinders.
+#[test]
+fn close_radii_on_one_plane_still_need_the_cylinder_intersection() {
+    let at = &placements()[0];
+    for d in [-1.25e-5, 1.25e-5] {
+        for swap in [false, true] {
+            let out = mitred(at, 0, [4.0, 4.0 + d], swap, 1e-9);
+            sound(&out, Scope::Full);
+        }
+    }
+}
+
+/// The ellipse stands for the section while half the axes' gap and the radii's difference
+/// together, 1.5 of the difference here, are within half the zone: to 3.333e-6. Just under it, just
+/// over it and well over it the body is the same solid, laid on the axes or off them.
+#[test]
+fn the_mitre_is_right_on_both_sides_of_the_ellipses_reach() {
+    let all = placements();
+    for at in [&all[0], &all[3]] {
+        for d in [3.3e-6, 3.4e-6, 6e-6] {
+            for r in [[4.0, 4.0 + d], [4.0 - d, 4.0]] {
+                // the ellipse is off the larger round by up to 5e-6
+                let out = mitred(at, 0, r, false, 1e-7);
+                sound(&out, Scope::Full);
+            }
+        }
+    }
+}
+
 #[test]
 fn the_volume_is_continuous_through_equal_radii() {
     let at = &placements()[0];

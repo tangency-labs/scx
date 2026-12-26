@@ -1222,3 +1222,147 @@ point flat_ridge_nurbs
   param top_size 8.0
   pin {"area":11197.70781322708,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":59394.729858881285}
   expect match
+
+point cut_chamfer_6_rim_round_1
+  note The bore's rim lies on the cut's narrow chamfer, and its round's foot runs past the chamfer's edges near the rim's two ends: the leaning planes cut the round there. It removes 0.132556 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF9048
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 6.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10396.254917275712,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71291.39741922202}
+  expect match
+
+point cut_chamfer_6_rim_round_1_nurbs
+  note NURBS twin of cut_chamfer_6_rim_round_1: the bore breaks out through the block's rounded corner, a net here, which cuts the rim's round as the net it is; the round removes 0.132556 as on the analytic faces (tests/angled_corner_block.rs). The pin refuses (TooLarge).
+  row PF9218
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 6.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+  twin pin PF9218 verdict right=analytic
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input
+
+point side_chamfer_1_corner_20
+  note The two vertical edges where the hole breaks out through the corner's round, between a hollow and a bulging wall, chamfered 1 under the cuts: each foot 1 along its wall (ruling D59), 71776.152594, the height over the plan integrated without a kernel. The pin's feet are the straight distance.
+  row PF9050
+  mode sample
+  param corner round
+  param corner_size 20.0
+  param cut chamfer
+  param cut_angle 45.0
+  param cut_size 3.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side chamfer
+  param side_size 1.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10413.138723219956,"edges":37,"faces":14,"outcome":"valid","rank":4,"vertices":25,"volume":71776.14702841558}
+  expect truth 71776.152594 tol 0.0001 bug chamfer-section-chord-setback
+
+point side_chamfer_1_corner_20_nurbs
+  note NURBS twin of side_chamfer_1_corner_20: The two vertical edges where the hole breaks out through the corner's round, between a hollow and a bulging wall, chamfered 1 under the cuts: each foot 1 along its wall (ruling D59), 71776.152594, the height over the plan integrated without a kernel. The pin's feet are one ball's, 1.218 too little off.
+  row PF9050
+  mode sample
+  param corner round
+  param corner_size 20.0
+  param cut chamfer
+  param cut_angle 45.0
+  param cut_size 3.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side chamfer
+  param side_size 1.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10413.324247307419,"edges":37,"faces":14,"outcome":"valid","rank":4,"vertices":25,"volume":71777.37097436242}
+  expect truth 71776.152594 tol 0.0001 bug pin-chamfer-on-nurbs-faces-cuts-short
+  twin pin pin-chamfer-on-nurbs-faces-cuts-short volume,shape right=analytic
+  equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
+
+point side_chamfer_1_corner_15
+  note The two vertical edges where the hole breaks out through the corner's round, chamfered 1 under cuts that lean over them: each foot 1 along its wall (ruling D59), 71339.301058, the height over the plan integrated without a kernel. The pin's feet are the straight distance.
+  row PF9155
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 5.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side chamfer
+  param side_size 1.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10395.372729668992,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71339.29280289194}
+  expect truth 71339.301058 tol 0.0001 bug chamfer-section-chord-setback
+
+point side_chamfer_1_corner_15_nurbs
+  note NURBS twin of side_chamfer_1_corner_15: The two vertical edges where the hole breaks out through the corner's round, chamfered 1 under cuts that lean over them: each foot 1 along its wall (ruling D59), 71339.301058, the height over the plan integrated without a kernel. The pin's feet are one ball's, 0.718 too little off.
+  row PF9155
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 5.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side chamfer
+  param side_size 1.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10395.648893576596,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71340.01948504738}
+  expect truth 71339.301058 tol 0.0001 bug pin-chamfer-on-nurbs-faces-cuts-short
+  twin pin pin-chamfer-on-nurbs-faces-cuts-short volume,shape right=analytic
+  equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs

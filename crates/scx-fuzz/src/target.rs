@@ -169,9 +169,19 @@ fn product_data(ex: &Exchange, seen: &mut Answer) {
         seen.each(&p.pmi.dimensions);
         seen.each(&p.pmi.tolerances);
         seen.each(&p.pmi.targets);
+        seen.each(&p.pmi.notes);
+        seen.each(&p.pmi.general);
+        seen.each(&p.pmi.overall);
+        seen.each(&p.pmi.unspecified);
+        for note in &p.pmi.notes {
+            seen.note(&note.symbol());
+        }
     }
     seen.each(&read.skipped);
     seen.each(&pmi::counts::check(ex, &read));
+    let drawn = pmi::symbols::drawn(ex);
+    seen.each(&drawn.symbols);
+    seen.each(&drawn.skipped);
     seen.each(&pmi::elements::stated(ex));
 }
 

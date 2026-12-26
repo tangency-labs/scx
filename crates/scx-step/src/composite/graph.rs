@@ -50,11 +50,15 @@ const ORIENTED: [&str; 3] = [
     "DRAPED_ORIENTATION_ANGLE",
 ];
 
-/// The kinds of occurrence an assembly is built of, as the product structure reads them.
-const OCCURRENCES: [&str; 3] = [
+/// The kinds of occurrence of a component, as the product structure reads them: what a
+/// `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` gives one is its place.
+const OCCURRENCES: [&str; 6] = [
     "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
     "ASSEMBLY_COMPONENT_USAGE",
+    "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE",
     "SPECIFIED_HIGHER_USAGE_OCCURRENCE",
+    "MULTI_LEVEL_REFERENCE_DESIGNATOR",
+    "PROMISSORY_USAGE_OCCURRENCE",
 ];
 
 const TRANSFORMED: &str = "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION";

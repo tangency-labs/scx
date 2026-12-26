@@ -57,6 +57,7 @@ fn contact(mine: Member, theirs: Member) -> Contact {
         banded: false,
         off_end: None,
         placed_by: None,
+        closing: false,
     }
 }
 

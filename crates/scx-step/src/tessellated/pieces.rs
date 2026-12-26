@@ -18,6 +18,7 @@ use scx_p21::{Instance, Param};
 use super::facets::Reader;
 use super::{Counted, MAX_COORDINATE, Malformed, TessellatedError, unsupported};
 use crate::presentation::Style;
+use crate::turned::{Made, Turned};
 
 type Result<T> = core::result::Result<T, TessellatedError>;
 
@@ -172,6 +173,8 @@ pub(super) struct Pieces {
     pub(super) of: Vec<Piece>,
     /// The placements; the first is the identity.
     pub(super) placements: Vec<Affine>,
+    /// For each, how many it is composed of and how far these may be off.
+    pub(super) carried: Vec<(f64, Turned)>,
 }
 
 /// An item met and not looked at yet.
@@ -189,6 +192,7 @@ impl Reader<'_> {
         let mut found = Pieces {
             of: Vec::new(),
             placements: vec![Affine::IDENTITY],
+            carried: vec![(0.0, Turned::NONE)],
         };
         let mut todo = vec![Met {
             id: root,
@@ -227,11 +231,17 @@ impl Reader<'_> {
                         .and_then(|id| self.placement(id, mm))
                         .ok_or_else(|| bad(met.id, Malformed::Placement))?;
                     let above = found.placements.get(met.placement as usize);
-                    let placed = above.map_or(own, |above| *above * own);
+                    let placed = *above.unwrap_or(&Affine::IDENTITY) * *own.map();
                     let at = placed.translation_part();
                     if ![at.x, at.y, at.z].iter().all(|c| c.abs() < MAX_COORDINATE) {
                         return Err(bad(met.id, Malformed::Placement));
                     }
+                    let above = found.carried.get(met.placement as usize);
+                    let (levels, turned) = above.copied().unwrap_or((0.0, Turned::NONE));
+                    let turned = turned
+                        .then(&own, None)
+                        .ok_or_else(|| bad(met.id, Malformed::Placement))?;
+                    found.carried.push((levels + 1.0, turned));
                     found.placements.push(placed);
                     // Within `u32`: one for each item met at most.
                     (found.placements.len() - 1) as u32
@@ -290,7 +300,7 @@ impl Reader<'_> {
     }
 
     /// `AXIS2_PLACEMENT_3D` `id` as the map from the global frame to it.
-    fn placement(&self, id: u64, mm: f64) -> Option<Affine> {
+    fn placement(&self, id: u64, mm: f64) -> Option<Made> {
         let units = Units {
             len: mm,
             ..Units::default()
@@ -298,6 +308,6 @@ impl Reader<'_> {
         let read = part42::read::Reader::new(self.ex, units)
             .placement(id)
             .ok()?;
-        crate::products::placement(&read)
+        Made::placement(&read)
     }
 }

@@ -28,6 +28,7 @@
 //!   one spelling; a value that passes neither is not written
 //!   ([`WriteCause::MixedRational`]): no constructor or edit builds one.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use scx_curve::arcs::Arcs;
@@ -42,7 +43,7 @@ use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SpineMap};
+use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin, SpineMap};
 use scx_surface::{
     Cone, Cylinder, Definition, Motion, Plane, Sphere, Surface, SurfaceError, Torus,
 };
@@ -339,6 +340,39 @@ fn rational_form<const D: usize>(p: &[[f64; D]], w: &[f64], wp: &[[f64; D]]) -> 
     }
 }
 
+/// The control points of `n` as [`rational_form`] reads them: where they are not all what the
+/// homogeneous points are products of, those of a side stated to be a point ([`SideOrigin::Point`]) are the
+/// quotients, as [`NurbsSurface::with_stated_sides`] gives the point back.
+fn as_quotients<'n>(
+    n: &'n NurbsSurface<3>,
+    rational: Option<(&[f64], &[[f64; 3]])>,
+) -> Cow<'n, [[f64; 3]]> {
+    let points = n.points();
+    let all = Cow::Borrowed(points.points());
+    let Some((weights, weighted)) = rational else {
+        return all;
+    };
+    let on = n.side_origins().map(|s| s.point().is_some());
+    if on == [false; 4] || products(&all, weights, weighted) {
+        return all;
+    }
+    let (rows, cols) = (points.nrows(), points.ncols());
+    let mut out = all.into_owned();
+    for (k, ((p, &w), h)) in out.iter_mut().zip(weights).zip(weighted).enumerate() {
+        let (i, j) = (k.checked_div(cols), k.checked_rem(cols));
+        let ends = [
+            i == Some(0),
+            i == rows.checked_sub(1),
+            j == Some(0),
+            j == cols.checked_sub(1),
+        ];
+        if ends.into_iter().zip(on).any(|(end, on)| end && on) {
+            *p = h.map(|x| x / w);
+        }
+    }
+    Cow::Owned(out)
+}
+
 /// The form, then the points or homogeneous points, then the weights of a rational value.
 fn put_control<S: Sink, const D: usize>(
     w: &mut S,
@@ -466,15 +500,40 @@ tags! {
         PeriodicV = 4, "periodic_v";
         PeriodicUv = 5, "periodic_uv";
         Canal = 6, "canal";
+        PolePoints = 7, "pole_points";
     }
 }
 
+tags! {
+    /// What a net states of one of its sides beside its numbers ([`SideOrigin`], format 36, row
+    /// PF7215).
+    enum SideStated: "nurbs_side" {
+        /// Nothing.
+        Unstated = 0, "unstated";
+        /// The side is the point that follows.
+        Point = 1, "point";
+        /// The side is a point to rounding in a net first saved before format 36.
+        Older = 2, "older";
+    }
+}
+
+/// The first format version that states which sides of a net are points.
+const POLE_POINTS_SINCE: u16 = 36;
+
 /// The u degree and knots, the v degree and knots, the canal it was proved on if any (the
 /// `canal` head, then the spine, the map's `a`, `b` and `along_v`, and the radius: format
-/// 19, row PF4452), the directions it repeats in if any, the form, then the net row by row
+/// 19, row PF4452), what is known of its sides if anything (the `pole_points` head, then for each of
+/// `u` min, `u` max, `v` min, `v` max a [`SideStated`] and a point's coordinates: format 36, row PF7215), the
+/// directions it repeats in if any, the form, then the net row by row
 /// (u index major) and its weights. A canal is never taken on the record's word: it is
 /// proved again on read ([`NurbsSurface::with_proved_canal`]), its bound with it, and a
 /// canal the proof refuses is dropped, the net kept.
+///
+/// That a side is a point is the writer's word and part of the geometry: a very short edge can have the
+/// same numbers. What the numbers contradict is dropped, the net kept as it stands
+/// ([`NurbsSurface::with_stated_points`]). A net of a record before format 36 states nothing: its
+/// sides that are points to rounding are marked so ([`NurbsSurface::with_older_sides`]) and written so
+/// again, never as a point. A net of format 36 that states nothing is not guessed at.
 impl Record for NurbsSurface<3> {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         put_knots(w, self.knot_vector(ParamAxis::U))?;
@@ -494,6 +553,20 @@ impl Record for NurbsSurface<3> {
             .weights()
             .zip(self.weighted_points())
             .map(|(w, wp)| (w.points(), wp.points()));
+        if *self.side_origins() != [SideOrigin::Unstated; 4] {
+            w.line();
+            w.tag(NetHead::PolePoints);
+            for side in self.side_origins() {
+                match side {
+                    SideOrigin::Unstated => w.tag(SideStated::Unstated),
+                    SideOrigin::Point(p) => {
+                        w.tag(SideStated::Point);
+                        put_all(w, p)?;
+                    }
+                    SideOrigin::Older => w.tag(SideStated::Older),
+                }
+            }
+        }
         let periodic = [ParamAxis::U, ParamAxis::V].map(|a| self.period(a).is_some());
         if let Some(head) = match periodic {
             [false, false] => None,
@@ -504,7 +577,8 @@ impl Record for NurbsSurface<3> {
             w.line();
             w.tag(head);
         }
-        put_control(w, self.points().points(), rational)
+        let points = as_quotients(self, rational);
+        put_control(w, &points, rational)
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
@@ -539,8 +613,26 @@ impl Record for NurbsSurface<3> {
         } else {
             None
         };
+        let mut stated = [SideOrigin::Unstated; 4];
+        if head == NetHead::PolePoints {
+            for side in &mut stated {
+                *side = match r.tag()? {
+                    SideStated::Unstated => SideOrigin::Unstated,
+                    SideStated::Point => SideOrigin::Point(take_n::<3, _>(r)?),
+                    SideStated::Older => SideOrigin::Older,
+                };
+            }
+            if stated == [SideOrigin::Unstated; 4] {
+                return Err(ReadError::new(
+                    at,
+                    ReadCause::NonCanonical { record: "nurbs" },
+                ));
+            }
+            r.line();
+            head = r.tag()?;
+        }
         let (periodic, form) = match head {
-            NetHead::Canal => {
+            NetHead::Canal | NetHead::PolePoints => {
                 return Err(ReadError::new(
                     at,
                     ReadCause::NonCanonical { record: "nurbs" },
@@ -588,6 +680,11 @@ impl Record for NurbsSurface<3> {
             .filter(|&(_, p)| p)
             .try_fold(net, |net, (axis, _)| net.with_stated_period(axis))
             .map_err(fail)?;
+        let net = if r.version().is_some_and(|v| v < POLE_POINTS_SINCE) {
+            net.with_older_sides()
+        } else {
+            net.with_stated_sides(stated)
+        };
         // Nor a canal: the net is proved on it again. A canal the net is not proved on is
         // dropped and the net kept, as an import keeps a net its proof refuses: the record's
         // net is read whole, only its claim is not taken (unreadable bytes are refused above).

@@ -161,16 +161,21 @@ fn off_by_in(pieces: usize, two: [(&Brep, f64); 2], lens: f64, op: BooleanOp) ->
     judged(pieces, two, lens, op, &Allowed::default())
 }
 
+/// Whether what the check leaves open on the body is one that a row allows.
+type Open<'a> = &'a dyn Fn(&Brep, &Undecided) -> bool;
+
 /// What a row of its own may leave, each named by the caller for that row alone.
 #[derive(Default)]
-struct Allowed {
+struct Allowed<'a> {
     /// A part thinner than the resolution may be taken out, and named.
     sliver: bool,
     /// The Full check runs on a union too.
     unions: bool,
     /// What the check may leave open, beside the arcs a lens exactly the resolution deep has
     /// ([`at_the_zone_alone`]); nothing it finds against the body is ever allowed.
-    open: Option<fn(&Brep, &Undecided) -> bool>,
+    open: Option<Open<'a>>,
+    /// Whether not even those arcs may be left open: the lens is deeper than the resolution.
+    deeper: bool,
 }
 
 /// [`off_by_in`], with what this row may leave.
@@ -179,7 +184,7 @@ fn judged(
     [(a, va), (b, vb)]: [(&Brep, f64); 2],
     lens: f64,
     op: BooleanOp,
-    allowed: &Allowed,
+    allowed: &Allowed<'_>,
 ) -> Option<String> {
     let doc = Document::default();
     let (want, tol) = match op {
@@ -234,7 +239,7 @@ fn judged(
             if let Some(open) = allowed.open {
                 found.undecided.retain(|u| !open(body, u));
             }
-            if found.is_clean() || at_the_zone_alone(body, &found) {
+            if found.is_clean() || !allowed.deeper && at_the_zone_alone(body, &found) {
                 return measured;
             }
             Some(format!("full check: {found:?}").chars().take(400).collect())
@@ -269,12 +274,58 @@ fn on_circle(e: scx_brep::Edge<'_>) -> bool {
     )
 }
 
-/// The two walls leave an arc of the rim between them too nearly together for the check to tell: the corner
-/// of the chamfer's cut that stood between them there is under the resolution, and was taken out.
-fn walls_tangent_at_the_rim(body: &Brep, u: &Undecided) -> bool {
-    let wall = |f| matches!(body.face(f).unwrap().surface(), Surface::Cylinder(_));
+/// Whether face `f` lies on the wall of the rod `r`.
+fn on_wall_of(body: &Brep, f: scx_brep::FaceId, r: Rod) -> bool {
+    let Surface::Cylinder(c) = body.face(f).unwrap().surface() else {
+        return false;
+    };
+    let (o, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
+    fmath::hypot(o.x - r.x, o.y) < 1e-9
+        && fmath::hypot(z.x, z.y) < 1e-12
+        && (c.radius().mm() - r.r).abs() < 1e-9
+}
+
+/// Whether face `f` lies on the chamfer of the rod `r`, a cone about its axis.
+fn on_chamfer_of(body: &Brep, f: scx_brep::FaceId, r: Rod) -> bool {
+    let Surface::Cone(c) = body.face(f).unwrap().surface() else {
+        return false;
+    };
+    let (o, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
+    fmath::hypot(o.x - r.x, o.y) < 1e-9 && fmath::hypot(z.x, z.y) < 1e-12
+}
+
+/// Whether edge `e` is an arc of the rim the wall of the rod `r` ends in, below its chamfer.
+fn on_rim_of(body: &Brep, e: scx_brep::EdgeId, r: Rod) -> bool {
+    matches!(body.edge(e).unwrap().shape(), scx_brep::EdgeShape::Curve { curve: Curve::Circle(c), .. }
+        if c.frame().origin().distance(Point3::new(r.x, 0.0, r.z + r.h)) < 1e-9
+            && (c.radius().mm() - r.r).abs() < 1e-9)
+}
+
+/// The two faces of edge `e`, or none where it has another number.
+fn sides(body: &Brep, e: scx_brep::EdgeId) -> Option<[scx_brep::FaceId; 2]> {
+    let faces: Vec<_> = body.edge(e).unwrap().fins().map(|f| f.face).collect();
+    faces.try_into().ok()
+}
+
+/// Whether `is` holds of one of `two` with one rod and of the other with the other.
+fn one_each(
+    two: [scx_brep::FaceId; 2],
+    [p, q]: [Rod; 2],
+    is: impl Fn(scx_brep::FaceId, Rod) -> bool,
+) -> bool {
+    let [a, b] = two;
+    is(a, p) && is(b, q) || is(a, q) && is(b, p)
+}
+
+/// The walls of the two rods leave an arc of a rim of theirs, which they share, too nearly together for the
+/// check to tell: the corner of the chamfer's cut that stood between them there is under the resolution,
+/// and was taken out.
+fn walls_tangent_at_the_rim(body: &Brep, u: &Undecided, rods: [Rod; 2]) -> bool {
     matches!(u, Undecided::FacesTangent { a, b, edge }
-        if wall(*a) && wall(*b) && on_circle(body.edge(*edge).unwrap()) && !body.removed().is_empty())
+        if one_each([*a, *b], rods, |f, r| on_wall_of(body, f, r))
+            && rods.iter().any(|r| on_rim_of(body, *edge, *r))
+            && sides(body, *edge).is_some_and(|s| s == [*a, *b] || s == [*b, *a])
+            && !body.removed().is_empty())
 }
 
 /// The crossing of the chamfer and the wall is not traced to the end.
@@ -1226,16 +1277,19 @@ fn the_lens_closes_past_one_rim(
                         let common = op == BooleanOp::Intersect;
                         let less = op == BooleanOp::Subtract && order == "ba";
                         let whole = op == BooleanOp::Union && order == "ab";
+                        let tangent =
+                            |body: &Brep, u: &Undecided| walls_tangent_at_the_rim(body, u, [p, q]);
                         let allowed = Allowed {
                             sliver: cornered && (common || less),
                             unions: depth < 2.5e-5,
                             open: if cornered && common && order == "ab" {
-                                Some(walls_tangent_at_the_rim)
+                                Some(&tangent)
                             } else if top == 2.0 && depth == 1.2e-5 && n == 0 && whole {
-                                Some(closing_untraced)
+                                Some(&closing_untraced)
                             } else {
                                 None
                             },
+                            deeper: depth > 1e-5,
                         };
                         let Some(why) = judged(1, two, lens, op, &allowed) else {
                             continue;
@@ -1585,6 +1639,7 @@ fn a_rod_that_ends_where_the_lens_closes_joins_clean() {
                     sliver: true,
                     unions: true,
                     open: None,
+                    deeper: false,
                 };
                 if let Some(why) = judged(1, two, lens, BooleanOp::Union, &allowed) {
                     bad.push(format!(
@@ -1629,6 +1684,7 @@ fn a_chamfer_s_seam_on_the_other_wall_s_seam_changes_nothing() {
                             sliver: turn > 0.0 && past > closes,
                             unions: true,
                             open: None,
+                            deeper: false,
                         };
                         // the plain rod less the chamfered one: right, stated with an error past the
                         // tolerance
@@ -1708,4 +1764,99 @@ fn an_edge_given_another_wall_states_how_far_it_stands_off_it() {
     }
     assert!(off > 0, "no edge was given another wall");
     assert!(bad.is_empty(), "{} short:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// A chamfer's rim and the curve the lens closes on, where the two chamfers cross, beside each other on
+/// that chamfer within the resolution, are not told apart to the end of the shorter one. Each chamfer
+/// narrows by `slope` over the height past its rim. The curve is known by where it runs, on both all along
+/// (a chamfer's own seam is on one): the face of the other may be the one taken out.
+fn rim_beside_the_curve(body: &Brep, u: &Undecided, rods: [Rod; 2], slope: f64) -> bool {
+    let closing = |e| {
+        let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+            return false;
+        };
+        let (from, over) = (interval.min(), interval.max() - interval.min());
+        (0..=8).all(|k| {
+            let at = curve.point(from + over * f64::from(k) / 8.0);
+            rods.iter().all(|r| {
+                let radius = r.r - slope * (at.z - r.z - r.h);
+                (fmath::hypot(at.x - r.x, at.y) - radius).abs() < 1e-9
+            })
+        })
+    };
+    let Undecided::LoopsCross {
+        face,
+        a,
+        b,
+        why: Why::Precision,
+        ..
+    } = u
+    else {
+        return false;
+    };
+    rods.into_iter()
+        .filter(|r| on_chamfer_of(body, *face, *r))
+        .any(|r| on_rim_of(body, *a, r) && closing(*b) || on_rim_of(body, *b, r) && closing(*a))
+}
+
+/// Two rods sunk a hair, both ends chamfered at one level: the lens closes on the two chamfers, half as
+/// far past the rims as on one and a wall. Each row is one way the chamfers' own edges, which start in the
+/// lens, meet the curve it closes on. The volumes are the closed form's, and the check finds every body
+/// clean, but for the common part of the flat chamfers at 1.2e-5: there it leaves open how near the two
+/// rods' walls are along the rim they share, and the rim and the closing curve on a chamfer, and nothing
+/// else. `unresolved` names the operations whose volume is not resolved to the tolerance: the measured
+/// value is the closed form's, but the error stated with it is wider, so the volume is not shown right.
+#[test]
+fn two_chamfers_at_one_level_close_the_lens_on_each_other() {
+    use BooleanOp::{Intersect, Subtract};
+    let mut bad = Vec::new();
+    let rows: [(_, f64, _, &[BooleanOp]); 7] = [
+        // the two edges cross the curve at one place, within the resolution of both corners
+        ([4.0, 1.0], 1.2e-5, [0.5, -0.5], &[Intersect]),
+        // so they do, and the corners are farther apart than it
+        ([2.0, 0.3], 2e-5, [0.5, -0.5], &[Subtract]),
+        // each crosses it by its own corner: a rim beside the curve in two pieces
+        ([4.0, 1.0], 1.2e-5, [0.65, -0.32], &[Intersect]),
+        ([2.0, 0.3], 1.2e-5, [0.65, -0.32], &[Intersect]),
+        // near a line of the two walls
+        ([4.0, 1.0], 1.2e-5, [0.95, 100.0], &[Intersect]),
+        // the rim is past the resolution from the curve in the lens's middle, not at the edge
+        ([4.0, 1.0], 2e-5, [0.6, 100.0], &[Intersect, Subtract]),
+        // each edge crosses the curve well past its rim
+        ([4.5, 2.0], 1e-4, [0.65, -0.32], &[]),
+    ];
+    for ([top, rise], depth, seams, unresolved) in rows {
+        let near = fmath::acos((10.0 - depth) / 10.0);
+        let turns = seams.map(|s| s * near);
+        for z in [-30.0, -10.0] {
+            let (p, q) = rods(depth, [5.0; 2], turns, [-30.0, z], [60.0, 30.0 - z]);
+            let [(a, va), (b, vb)] = [topped(p, top, rise), topped(q, top, rise)];
+            let past = 0.2 * depth * rise / (5.0 - top);
+            let lens = shared_area(p, q) * (30.0 - z + past);
+            let (a, b) = ((&a, va), (&b, vb));
+            for op in [BooleanOp::Union, Intersect, Subtract] {
+                let flat = top == 2.0 && depth == 1.2e-5 && op == Intersect;
+                for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
+                    let near = |body: &Brep, u: &Undecided| {
+                        walls_tangent_at_the_rim(body, u, [p, q])
+                            || rim_beside_the_curve(body, u, [p, q], (5.0 - top) / rise)
+                    };
+                    let allowed = Allowed {
+                        sliver: op != BooleanOp::Union,
+                        unions: true,
+                        open: if flat { Some(&near) } else { None },
+                        deeper: true,
+                    };
+                    if let Some(why) = judged(1, two, lens, op, &allowed)
+                        .filter(|why| !(unresolved.contains(&op) && why.starts_with(UNRESOLVED)))
+                    {
+                        bad.push(format!(
+                            "cone to {top} {depth:e} {seams:?} {z} {op:?} {order}: {why}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
 }

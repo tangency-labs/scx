@@ -18,7 +18,8 @@
 //! **Truth (closed form).** Every section square to the edge from `x = 0` to `x = 20` is the
 //! same: the corner at `(y, z) = (0, 1)` outside the ball's circle about `(1.5, -0.5)`, inside
 //! the material `z >= 0`. With `w = z + 0.5`, its area is
-//! `A = 1.5 - int_{0.5}^{1.5} sqrt(2.25 - w^2) dw`, and the round removes `20 A`.
+//! `A = 1.5 - int_{0.5}^{1.5} sqrt(2.25 - w^2) dw`, and the round removes `20 A`. That is the round asked
+//! to roll past the wall's bottom edge; by default it keeps that edge, on the same square end (row PF9623).
 
 #![allow(
     clippy::unwrap_used,
@@ -27,7 +28,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -105,13 +106,17 @@ fn area() -> f64 {
     R - (prim(1.5) - prim(0.5))
 }
 
-fn round(b: &Brep, e: EdgeId) -> Result<Brep, InsertError> {
+fn round(b: &Brep, e: EdgeId, far: EdgeOverflow) -> Result<Brep, InsertError> {
     let ask = BlendAsk {
         edges: vec![e],
         size: Size::Radius(Length::from_mm(R)),
         section: Section::Circle,
     };
-    with_cx(|cx| blend(b, &[ask], cx)).map(|m| m.done.body)
+    let options = BlendOptions {
+        edge_overflow: far,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(b, &[ask], &options, cx)).map(|m| m.done.body)
 }
 
 /// The area by the midpoint rule over `w = 1.5 sin(t)` (smooth, unlike `w`, at the circle's
@@ -136,10 +141,20 @@ fn a_crease_trimmed_round_ends_at_its_section_where_its_edge_runs_on() {
     let b = plate();
     let before = vol(&b);
     let e = edge_near(&b, [10.0, 0.0, 1.0]);
-    let after = round(&b, e).unwrap();
-    let report = with_cx(|cx| scx_check::check(&after, cx, Scope::Import).unwrap());
-    assert_eq!(report.class, Class::Solid, "{report:?}");
-    let removed = before - vol(&after);
-    let want = 20.0 * area();
-    assert!((removed - want).abs() <= 1e-9 * want, "{removed} vs {want}");
+    // kept, the ball rests on the wall's bottom edge, 0.5 below its centre (row PF9623)
+    let level = (R * R - 0.25).sqrt();
+    let under = 0.5 * (R * R * fmath::acos(0.5 / R) - 0.5 * level);
+    for (far, section) in [
+        (EdgeOverflow::RollPast, area()),
+        (EdgeOverflow::KeepEdges, level - under),
+    ] {
+        let after = round(&b, e, far).unwrap();
+        let report = with_cx(|cx| scx_check::check(&after, cx, Scope::Import).unwrap());
+        assert_eq!(report.class, Class::Solid, "{report:?}");
+        let (removed, want) = (before - vol(&after), 20.0 * section);
+        assert!(
+            (removed - want).abs() <= 1e-9 * want,
+            "{far:?}: {removed} vs {want}"
+        );
+    }
 }

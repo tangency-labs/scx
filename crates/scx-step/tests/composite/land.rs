@@ -190,10 +190,11 @@ fn a_table_that_is_read_is_not_unused() {
     let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
     let old = ["PLY_LAMINATE_TABLE", "PLY_LAMINATE_DEFINITION"];
     p.file.text = p.file.text.replace(old[0], old[1]);
-    // The four sequences; the table stands in the link that makes the part from it.
+    // The four sequences, the four angles and the four sheets; the table stands in the link that
+    // makes the part from it.
     let said = unused(&p.file);
     assert!(
-        said.contains(&("composite plies".to_owned(), 4)),
+        said.contains(&("composite plies".to_owned(), 12)),
         "{said:?}"
     );
 }
@@ -209,8 +210,11 @@ fn strange(f: &mut File, kind: &str, also: &str) -> u64 {
 /// as a ply's property, and beside the ply's thickness, which is read.
 #[test]
 fn what_the_reader_passes_over_is_still_unused() {
-    for kind in ["VALUE_RANGE", "A_SUPPLIERS_ITEM"] {
-        let one = [(kind.to_owned(), 1)];
+    for (kind, name) in [
+        ("VALUE_RANGE", "attributes"),
+        ("A_SUPPLIERS_ITEM", "A_SUPPLIERS_ITEM"),
+    ] {
+        let one = [(name.to_owned(), 1)];
         let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
         let rep = strange(&mut p.file, kind, "");
         assert_eq!(unused(&p.file), one);
@@ -225,7 +229,7 @@ fn what_the_reader_passes_over_is_still_unused() {
             .add("MEASURE_REPRESENTATION_ITEM('thickness',LENGTH_MEASURE(0.25),#1)");
         let rep = strange(&mut p.file, kind, &format!("#{thickness},"));
         p.file.property("thickness", ply, rep);
-        assert_eq!(unused(&p.file), [(kind.to_owned(), 2)]);
+        assert_eq!(unused(&p.file), [(name.to_owned(), 2)]);
         let c = p.file.composites();
         let read = c.plies.iter().find(|p| p.definition == ply).unwrap();
         assert_eq!((read.thickness, &c.unread[..]), (Some(0.25), &[][..]));
@@ -251,12 +255,6 @@ fn a_relationship_is_used_by_its_ends() {
     let basis = p.file.cartesian(p.table, 10.0);
     p.file
         .add(format!("PLY_ORIENTATION_ANGLE('','',#{basis},#{angle})"));
-    let one = |k: &str| (k.to_owned(), 1);
-    assert_eq!(
-        unused(&p.file),
-        [
-            one("PLY_ANGLE_REPRESENTATION"),
-            one("PLY_ORIENTATION_ANGLE")
-        ]
-    );
+    // The angle holds its representation.
+    assert_eq!(unused(&p.file), [("composite plies".to_owned(), 1)]);
 }

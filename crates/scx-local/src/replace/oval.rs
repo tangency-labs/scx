@@ -391,8 +391,8 @@ mod tests {
         (found, face.uv_box().unwrap().x_max())
     }
 
-    /// A face that runs a little past the cut of its closed net is read there too, though its uv box
-    /// ends on the cut: with the knots from 2^34 a 128th of the period passes for a rounding there.
+    /// A face that runs a 128th of the period past the cut of its closed net is read there too, and
+    /// its uv box holds that strip, with the knots from 2^34 as from 0 (row PF9314).
     /// A round bowed out past the cut is none, one that is not is one, and an elliptic one is not
     /// stretched past the net's knots, its cut or its end. Where the trims end on the cut, what lies
     /// past it is not the face's.
@@ -410,7 +410,7 @@ mod tests {
                 assert_eq!(end, base + 1.0);
                 let (over_it, end) = closed(oval, bow)(past);
                 assert!(over_it.is_none(), "{base} {bow}");
-                assert_eq!(end == base + 1.0, base != 0.0, "the uv box's end");
+                assert!(end >= base + 1.0 + past, "{base}: the uv box's end, {end}");
 
                 assert!(closed(circle, bow)(0.0).0.unwrap().oval.is_none());
                 let over_it = closed(circle, bow)(past).0;

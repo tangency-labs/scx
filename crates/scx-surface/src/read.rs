@@ -267,11 +267,12 @@ fn whole_periods(
         )
         .ok()
     };
-    let mut shifted = NurbsSurface::new(
+    let mut shifted = NurbsSurface::remade(
         moved(ParamAxis::U, su)?,
         moved(ParamAxis::V, sv)?,
         net.points().clone(),
         net.weights().cloned(),
+        *net.side_origins(),
     )
     .ok()?;
     for axis in [ParamAxis::U, ParamAxis::V] {

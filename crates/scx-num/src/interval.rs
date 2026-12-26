@@ -494,6 +494,24 @@ impl Mul for Ivl {
     type Output = Self;
     #[inline]
     fn mul(self, b: Self) -> Self {
+        // In this range every endpoint product is normal and its
+        // relative widening is normal as well. Evaluate all four
+        // products without branching on signs, preserving ties as in
+        // four_products. There are no NaNs or infinities to handle.
+        // perf: outside the range (an end at 0, or about 1e-300 from it) the test costs some 16
+        // instructions a product: a quarter of them or fewer on nets, against some 40 saved in the rest.
+        let ordinary =
+            |x: f64| (pow2(-480).to_bits()..pow2(480).to_bits()).contains(&x.abs().to_bits());
+        if ordinary(self.lo) & ordinary(self.hi) & ordinary(b.lo) & ordinary(b.hi) {
+            let (p, q) = (self.lo * b.lo, self.lo * b.hi);
+            let (r, s) = (self.hi * b.lo, self.hi * b.hi);
+            let lo = cmin(cmin(p, q), cmin(r, s));
+            let hi = cmax(cmax(p, q), cmax(r, s));
+            return Self::new(
+                lo - (lo.abs() * WIDEN_REL + WIDEN_ABS),
+                hi + (hi.abs() * WIDEN_REL + WIDEN_ABS),
+            );
+        }
         // A point factor (an exact net coordinate, a weight): the four products are two,
         // each twice. The min and max, the NaN test and the signed zeros come out as the four
         // give them, bit for bit (`point_times` the order argument).
@@ -646,6 +664,40 @@ mod tests {
         assert!(norm3_upper([min, 0.0, 0.0]) >= min);
         assert_eq!(norm3_upper([0.0; 3]), 0.0);
         assert_eq!(norm3_upper([f64::NAN, 1.0, 1.0]), f64::INFINITY);
+    }
+
+    // Include both signs and both neighbours of each cutoff. Exercise
+    // points, reversed ends and products spanning zero as well.
+    #[test]
+    fn interval_products_match_four_products_across_the_normal_shortcut() {
+        let mut ends = vec![
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for p in [pow2(-480), pow2(480)] {
+            for x in [p.next_down(), p, p.next_up()] {
+                ends.extend([x, -x]);
+            }
+        }
+        for &lo in &ends {
+            for &hi in &ends {
+                let a = Ivl::new(lo, hi);
+                for &l in &ends {
+                    for &h in &ends {
+                        let b = Ivl::new(l, h);
+                        let actual = a * b;
+                        let expected = a.four_products(b);
+                        assert_eq!(actual.lo.to_bits(), expected.lo.to_bits(), "{a:?} * {b:?}");
+                        assert_eq!(actual.hi.to_bits(), expected.hi.to_bits(), "{a:?} * {b:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// The product by the factors' signs is the four-product one bit for bit, on random and
@@ -1117,6 +1169,76 @@ mod tests {
         let e = (bits >> 52) & 0x7ff;
         let f = bits & ((1 << 52) - 1);
         if e == 0 { (f, 1) } else { (f | (1 << 52), e) }
+    }
+
+    /// Whether `|v|` is over the exact `|x y|` (`Greater`), all three normal.
+    fn against_exact_product(v: f64, x: f64, y: f64) -> core::cmp::Ordering {
+        let ((mv, ev), (mx, ex), (my, ey)) = (
+            significand_exponent(v),
+            significand_exponent(x),
+            significand_exponent(y),
+        );
+        // `m 2^e` with the leading bit of `m` moved to bit 127; an exponent of a double is
+        // its field less 1075, twice for the product
+        let top = |m: u128, e: i64| {
+            let z = m.leading_zeros();
+            (e - i64::from(z), m << z)
+        };
+        let field = |e: u64| i64::try_from(e).unwrap();
+        top(u128::from(mv), field(ev) + 1075)
+            .cmp(&top(u128::from(mx) * u128::from(my), field(ex) + field(ey)))
+    }
+
+    /// Random products of the range formed directly: the bits of the four products, and both
+    /// ends strictly outside all four exact ones (in integers, no rounding), for intervals in
+    /// order and reversed, points, and ends of one magnitude (ties).
+    #[test]
+    fn direct_products_hold_the_exact_ones() {
+        use core::cmp::Ordering::{Greater, Less};
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        for i in 0..60_000_u64 {
+            // Exponents over the whole range, at its two ends, and near 1 with few bits.
+            let mut end = || {
+                let (bits, k) = (xorshift(&mut seed), xorshift(&mut seed) >> 20);
+                let e = match i % 4 {
+                    0 => k % 960,
+                    1 => k % 2,
+                    2 => 958 + k % 2,
+                    _ => 479 + k % 3,
+                };
+                let f = if i % 4 == 3 {
+                    (bits & 7) << 49
+                } else {
+                    bits >> 12
+                };
+                f64::from_bits((bits & (1 << 63)) | ((1023 - 480 + e) << 52) | f)
+            };
+            let (a, mut b) = (Ivl::new(end(), end()), Ivl::new(end(), end()));
+            match i / 4 % 8 {
+                0 => b.hi = b.lo,
+                1 => b = a,
+                2 => b = Ivl::new(-a.hi, -a.lo),
+                _ => {}
+            }
+            let (x, y) = (a * b, a.four_products(b));
+            assert_eq!(x.lo.to_bits(), y.lo.to_bits(), "{a:?} * {b:?}");
+            assert_eq!(x.hi.to_bits(), y.hi.to_bits(), "{a:?} * {b:?}");
+            for (p, q) in [(a.lo, b.lo), (a.lo, b.hi), (a.hi, b.lo), (a.hi, b.hi)] {
+                // The end on the product's own side of 0 decides; the other has the other
+                // sign or is nearer 0.
+                let (far, near) = if (p < 0.0) == (q < 0.0) {
+                    (x.hi, x.lo)
+                } else {
+                    (-x.lo, -x.hi)
+                };
+                assert!(far > 0.0, "{a:?} * {b:?}: {x:?}");
+                assert_eq!(against_exact_product(far, p, q), Greater, "{a:?} * {b:?}");
+                assert!(
+                    near < 0.0 || against_exact_product(near, p, q) == Less,
+                    "{a:?} * {b:?}: {x:?}"
+                );
+            }
+        }
     }
 
     // The two tests below are SolidCraft's `solidcore/crates/solidcore/src/rounded.rs`

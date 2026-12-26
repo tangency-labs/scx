@@ -241,6 +241,11 @@ pub(crate) fn plan(
                 p.definition = Definition::Lines;
             }
         }
+        // The steeper chamfer is cut first, whatever the order of the picks: the other way round the
+        // second cut did not close at sizes that put one line on the flat within the resolution of
+        // the other chamfer's plane and not the reverse (row PF9472, measured).
+        let slope = |p: &RunOut| p.normals[0].dot(p.normals[1]);
+        out.sort_by(|p, q| slope(p).total_cmp(&slope(q)));
         return Ok(Some(out));
     }
     for &(i, j, face) in &strips {

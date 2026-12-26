@@ -415,7 +415,7 @@ fn cylinder_across(f: &crate::BlendFace, p: Point3, q: Point3) -> Result<Crv, Co
     let Surface::Cylinder(c) = &f.surface else {
         return Err(CornerError::Faces);
     };
-    let srf = patch_of(&f.surface, f.sole(), p, q).map_err(|_| CornerError::Patch)?;
+    let srf = patch_of(&f.surface, f.lead(), p, q).map_err(|_| CornerError::Patch)?;
     let fr = c.frame();
     let h = |x: Point3| (x - fr.origin()).dot(fr.z().as_vec());
     let line = Crv {
@@ -460,7 +460,7 @@ pub(crate) fn solve(
     // each round's face end, by its blended edge's index
     let mut xs: [Option<At>; 3] = [None; 3];
     for &x in &at {
-        let edge = face_at(all, x)?.sole();
+        let edge = face_at(all, x)?.at_vertex(body, v);
         let i = blended
             .iter()
             .position(|&e| e == edge)
@@ -503,7 +503,7 @@ pub(crate) fn solve(
         if !smooth(i)? && !matches!(f.surface, Surface::Cone(_) | Surface::Cylinder(_)) {
             return Err(CornerError::Faces);
         }
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         let end = *lay.ends.get(i).ok_or(CornerError::Faces)?;
         let [p0, p1] = feet(i);
         // the parallel's centre: on the axis, level with the feet

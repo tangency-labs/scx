@@ -25,6 +25,7 @@ use crate::validation::within as near;
 /// default: each costs the file about ten entities.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)] // one switch for each kind of item, all independent
 pub struct ItemValidation {
     /// Each body: its solids' volume, area and centroid, its sheets' area and centroid.
     pub bodies: bool,
@@ -32,6 +33,9 @@ pub struct ItemValidation {
     pub faces: bool,
     /// Each edge: its length.
     pub edges: bool,
+    /// Each mesh ([`WriteOptions::meshes`](crate::write::WriteOptions::meshes)): the number of
+    /// its triangles, their area and its centroid.
+    pub meshes: bool,
 }
 
 impl ItemValidation {
@@ -40,12 +44,14 @@ impl ItemValidation {
         bodies: true,
         faces: true,
         edges: true,
+        meshes: true,
     };
     /// Bodies alone.
     pub const BODIES: Self = Self {
         bodies: true,
         faces: false,
         edges: false,
+        meshes: false,
     };
 }
 
@@ -238,15 +244,6 @@ impl Items<'_> {
         written: &Written,
         items: &[u64],
     ) -> Result<u64, P21Error> {
-        let aspect = w.add_distinct(Instance::simple(
-            "SHAPE_ASPECT",
-            vec![s(of), s(""), r(self.pds), Param::Enum("F".into())],
-        ))?;
-        // Unique among the part's, as the practice's section 4.5.1 asks.
-        w.add_distinct(Instance::simple(
-            "ID_ATTRIBUTE",
-            vec![s(&format!("{of} for #{}", self.pds)), r(aspect)],
-        ))?;
         let [solid_rep, sheet_rep] = self.reps;
         let sheet = |id: &u64| written.sheets_from.is_some_and(|from| *id >= from);
         let rep = if items.first().is_some_and(sheet) {
@@ -254,29 +251,50 @@ impl Items<'_> {
         } else {
             solid_rep
         };
-        let (kind, item) = match items {
-            [one] => ("GEOMETRIC_ITEM_SPECIFIC_USAGE", r(*one)),
-            // A defined type in a select is typed (ISO 10303-21 §12.1.8).
-            _ => (
-                "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
-                Param::typed(
-                    "SET_REPRESENTATION_ITEM",
-                    Param::List(items.iter().map(|i| r(*i)).collect()),
-                ),
-            ),
-        };
-        if let Some(rep) = rep {
-            w.add_distinct(Instance::simple(
-                kind,
-                vec![
-                    s("Shape for Validation Properties"),
-                    s(""),
-                    r(aspect),
-                    r(rep),
-                    item,
-                ],
-            ))?;
-        }
-        Ok(aspect)
+        aspect(w, of, self.pds, rep, items)
     }
+}
+
+/// The aspect of the part's shape `pds` that names `items`, `of` in words, which are all in the
+/// representation `rep`.
+pub(crate) fn aspect(
+    w: &mut Writer,
+    of: &str,
+    pds: u64,
+    rep: Option<u64>,
+    items: &[u64],
+) -> Result<u64, P21Error> {
+    let aspect = w.add_distinct(Instance::simple(
+        "SHAPE_ASPECT",
+        vec![s(of), s(""), r(pds), Param::Enum("F".into())],
+    ))?;
+    // Unique among the part's, as the practice's section 4.5.1 asks.
+    w.add_distinct(Instance::simple(
+        "ID_ATTRIBUTE",
+        vec![s(&format!("{of} for #{pds}")), r(aspect)],
+    ))?;
+    let (kind, item) = match items {
+        [one] => ("GEOMETRIC_ITEM_SPECIFIC_USAGE", r(*one)),
+        // A defined type in a select is typed (ISO 10303-21 §12.1.8).
+        _ => (
+            "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+            Param::typed(
+                "SET_REPRESENTATION_ITEM",
+                Param::List(items.iter().map(|i| r(*i)).collect()),
+            ),
+        ),
+    };
+    if let Some(rep) = rep {
+        w.add_distinct(Instance::simple(
+            kind,
+            vec![
+                s("Shape for Validation Properties"),
+                s(""),
+                r(aspect),
+                r(rep),
+                item,
+            ],
+        ))?;
+    }
+    Ok(aspect)
 }

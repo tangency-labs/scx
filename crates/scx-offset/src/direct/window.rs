@@ -980,6 +980,9 @@ pub(super) fn local(
     if !ball {
         return supports(body, ids, request, Sweep::Taken, cx, budget);
     }
+    if let Some(done) = super::feature::ridge::recut(body, ids, request, cx, budget)? {
+        return Ok(done);
+    }
     let invalid = || super::topology(ids);
     let mut old = BTreeMap::new();
     // A draft without the circles is only an intermediate carrier.

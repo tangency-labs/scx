@@ -283,7 +283,7 @@ fn tangent_chain(b: &Brep, pick: EdgeId, degrees: f64) -> Vec<EdgeId> {
 /// corner and ends where it crosses the roof's cone continued (row PF541).
 #[test]
 fn a_swept_cut_rounds_at_the_cylinder_seam() {
-    swept_cut_rounds(false);
+    swept_cut_rounds(Case::Volume);
 }
 
 /// #24782's other half: the stock's seam stays where it was given. With the seam at 0
@@ -292,24 +292,50 @@ fn a_swept_cut_rounds_at_the_cylinder_seam() {
 /// back does. The body checks clean.
 #[test]
 fn a_swept_cut_round_keeps_the_cylinder_seam() {
-    swept_cut_rounds(true);
+    swept_cut_rounds(Case::Checked);
 }
 
-fn swept_cut_rounds(check_seam: bool) {
+/// Row `PF9237`: the same on the part's NURBS twin. With the seam at 0 the cut parts it in two, and a
+/// piece ends beside the window's upright edge, nearer it than the round's setback, on the window's
+/// side: the rail, on the other, does not meet it. The net unrolled for it no longer stood for the
+/// cylinder, and the body had a pair of faces nothing decided.
+#[test]
+fn a_swept_cut_rounds_at_the_seam_of_a_cylinders_net() {
+    swept_cut_rounds(Case::Net);
+}
+
+/// What [`swept_cut_rounds`] asks of each rounded cut.
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    /// Its volume.
+    Volume,
+    /// And its seam in place, and its check clean.
+    Checked,
+    /// Of the part's NURBS twin: its volume, and its check decided and clean.
+    Net,
+}
+
+fn swept_cut_rounds(case: Case) {
     use core::f64::consts::FRAC_PI_2;
     use scx_make::{Path, PathFrame, Piece, Shape, sweep};
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
 
     let doc = Document::default();
-    for (seam, angle) in [
-        (0.0_f64, 10.0_f64),
-        (0.0, 0.0),
-        (0.0, 5.0),
-        (90.0, 0.0),
-        (90.0, 90.0),
-        (90.0, 95.0),
-    ] {
+    // the pin's placements; on the stock's net, those whose window's edges the seam does not cut (cut
+    // there, the net refuses `PastFace`)
+    let placements: &[(f64, f64)] = match case {
+        Case::Volume | Case::Checked => &[
+            (0.0, 10.0),
+            (0.0, 0.0),
+            (0.0, 5.0),
+            (90.0, 0.0),
+            (90.0, 90.0),
+            (90.0, 95.0),
+        ],
+        Case::Net => &[(0.0, 10.0), (90.0, 0.0)],
+    };
+    for &(seam, angle) in placements {
         let (seam_sin, seam_cos) = fmath::sin_cos(seam.to_radians());
         let (sin, cos) = fmath::sin_cos(angle.to_radians());
         let rot = |x: f64, y: f64, z: f64| Point3::new(cos * x - sin * y, sin * x + cos * y, z);
@@ -381,6 +407,10 @@ fn swept_cut_rounds(check_seam: bool) {
             (cut_volume - 6_128.769_529_474).abs() < 1e-5,
             "cut at {angle}: {cut_volume}"
         );
+        let part = match case {
+            Case::Net => scx_bodyq::nurbs_twin(&part, &[]).unwrap().body,
+            Case::Volume | Case::Checked => part,
+        };
         let pick = edge_at(&part, rot(9.951_362_435, -0.985_081_565, -8.0));
         let edges = tangent_chain(&part, pick, 2.0);
         let made = with_cx(|cx| {
@@ -399,7 +429,7 @@ fn swept_cut_rounds(check_seam: bool) {
             (rounded - 6_128.069_499_031).abs() < 1e-5,
             "round at {angle} with the seam at {seam}: {rounded}"
         );
-        if !check_seam {
+        if case == Case::Volume {
             continue;
         }
         // The put-back adds no finding. The round's corner vertex is wide at every placement,
@@ -420,6 +450,14 @@ fn swept_cut_rounds(check_seam: bool) {
                 _ => false,
             };
             assert!(at_wide, "{seam} {angle}: {f:?}");
+        }
+        assert!(
+            report.undecided.is_empty(),
+            "{seam} {angle}: {:?}",
+            report.undecided
+        );
+        if case == Case::Net {
+            continue;
         }
 
         // The stock's seam: an edge used twice by one face, on r 10, at `seam` degrees.

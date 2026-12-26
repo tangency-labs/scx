@@ -205,6 +205,10 @@ pub(crate) struct Contact {
     /// point is exact on the edge, and the face's is its definition at the net's uv, off the
     /// edge by the fit. `None` where neither member is the better witness (PF6294).
     pub(crate) placed_by: Option<Side>,
+    /// Whether the two members meet on the curve a thin lens closes on past two chamfers' rims, each
+    /// within its reach of a corner on its own rim, though the corners may stand farther apart
+    /// (PF7022): one place all the same, on the curve, not at either corner.
+    pub(crate) closing: bool,
 }
 
 impl Contact {
@@ -228,6 +232,7 @@ impl Contact {
             banded: false,
             off_end: None,
             placed_by: None,
+            closing: false,
         }
     }
 
@@ -5088,10 +5093,12 @@ fn on_face(
                 }
         )
     };
-    if let (Curve::Circle(c), Surface::Cylinder(k)) = (curve, fc.surface())
-        && let Some(ts) = ed
-            .fins()
-            .find_map(|fin| touched.apart().on_rim(side, [fin.face, f], (c, *interval)))
+    if let Surface::Cylinder(k) = fc.surface()
+        && let Some(ts) = ed.fins().find_map(|fin| {
+            touched
+                .apart()
+                .on_rim(side, [fin.face, f], (curve, *interval))
+        })
     {
         hits.retain(|h| !touch(h));
         // a crossing the intersector did read is that line's, kept as it is
@@ -5542,9 +5549,12 @@ fn on_face(
                 // the axes, dropped).
                 // PF6253: a seam through the face beside its rim, apart from the wall that rim
                 // bounds, is on neither the rim nor a vertex of it.
+                // PF7022: but where both walls end in a chamfer there, the two chamfers' own edges cross
+                // the curve the lens closes on, and may cross it at one place by both corners.
+                let past_both = touched.apart().meets_past_both(side, ed, fc);
                 let clear = match &mut near {
                     Near::Vertex(v, ..) => {
-                        touched.apart().edge(side, e, walls_at(ops.of(fside), *v))
+                        !past_both && touched.apart().edge(side, e, walls_at(ops.of(fside), *v))
                     }
                     Near::Edges(list) => {
                         list.retain(|x| {
@@ -5632,6 +5642,17 @@ fn on_face(
                     // their seam vertices). Where the edge ends at that vertex, the two
                     // vertices place the point and nothing is read on the edge, so a curved
                     // NURBS edge owes no `NurbsEdgeFoot` there (PF660).
+                    // PF7022: the two corners are apart from the walls, so no vertex test answers.
+                    Near::Vertex(v, at, r) if past_both && !tangent => {
+                        let theirs = Member {
+                            on: On::Vertex(v),
+                            point: at,
+                        };
+                        contacts.push(Contact {
+                            closing: true,
+                            ..Contact::of(side, mine, theirs, r, false)
+                        });
+                    }
                     Near::Vertex(v, at, r) => {
                         if tangent {
                             let placed = touch.is_some()

@@ -184,8 +184,8 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", wall_foot: Stop"),
     ("opts", ", voids: Open"),
     ("opts", ", mixed_patch: Current"),
-    // a round saved without the choice follows (`SurfaceExtension::saved`), not the default
-    ("opts", ", surface_extension: Follow"),
+    // a round saved without the choice ends as every round then did (`SurfaceExtension::saved`)
+    ("opts", ", surface_extension: FollowUnlessLevel"),
     (
         "spec",
         ", faces: FaceModes { planar: Shaped, curved: Shaped }",
@@ -193,6 +193,8 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", closed_models: Solids"),
     ("opts", ", mixed_chamfers: FillFirst"),
     ("opts", ", chamfers_meet: Ridge"),
+    ("opts", ", small_turns: Bend"),
+    ("opts", ", edge_extensions: []"),
 ];
 
 /// How a case's replay landed.
