@@ -171143,10 +171143,12 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   a round and moves as a face. A 4 x 4 wire at radius 20, its outer upper edge rounded 0.5, the round moved by 0.1 in Sample:
   1004.4406 for about 1002.891 (pitch 30, half a turn) and 2511.1545 for about 2507.355 (pitch 8, 1.25 turns), by the length
   of the round's own helix. The stored blend itself is refused there. Why `identify` turns the net down wasn't looked at.
-- **Found beside it, wrong before and after, no row yet:** where the helix runs through the rim, (a) a thread of pitch 6 on
-  the plain body, round and top moved by 0.1, gives 9899.536; pitch 15 and the nets give 9903.309. (b) A groove of pitch 3
-  or 6 with every face a net, the top moved by -0.1, gives 8934.323; the plain body and the round alone as a net give
-  8930.116.
+- **Unsettled (`PF10091`), the same before and after:** where the helix runs through the rim, two asks give different volumes
+  by the way the body is stored, and there is no exact volume yet. (a) A thread of pitch 6 on the plain body, round and top
+  moved by 0.1: 9899.536; pitch 15 and the nets give 9903.309. (b) A groove of pitch 3 or 6 with every face a net, the top
+  moved by -0.1: 8934.323; the plain body and the round alone as a net give 8930.116.
+- **Not read at all:** a net whose corners show fewer than two faces that may be smooth with it is no round, told before
+  `identify` runs. A corner at a pole, or one whose normal isn't read, shows nothing, and `identify` is asked.
 - **Left:** a round of varying radius on a net moves as a face, as its procedural twin does and as in the pin. With every
   face a net 645 of the 2,111 are still refused in Prove (1,819 before) and 180 in Sample (1,814), most of them by the blend
   on the moved edge (`KnotLine`, `Stalled`), two of these among the 67 that were wrong. With the rounds alone as nets 90 of

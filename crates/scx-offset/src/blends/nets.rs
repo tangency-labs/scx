@@ -20,8 +20,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_local::blend::Recognised;
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -40,6 +45,10 @@ struct Round {
     chained: bool,
 }
 
+/// Over the 5 degrees within which `identify` proves a rail tangent all along, with room for the
+/// zone at a corner.
+const RAIL_DEG: f64 = 6.0;
+
 /// The nets read so far; `None` for one that is no such round.
 type Read = BTreeMap<FaceId, Option<Round>>;
 
@@ -57,9 +66,9 @@ type Read = BTreeMap<FaceId, Option<Round>>;
 /// The pin tries that route first too (`try_prepared_screw_offset`, before `picked_rounds`).
 ///
 /// **Cost.** `identify`'s sampled test on each asked net and each net beside an asked face, and on
-/// each net across the ends of those that come off. perf: a net round alone beside a moved face is
-/// identified here and again by [`super::sampled`]. A body with no such net costs a look at each
-/// edge of the asked faces.
+/// each net across the ends of those that come off, but on none that [`may_roll`] rules out. perf:
+/// a net round alone beside a moved face is identified here and again by [`super::sampled`]. A body
+/// with no such net costs a look at each edge of the asked faces.
 ///
 /// # Errors
 ///
@@ -234,6 +243,10 @@ fn round(
     if let Some(&known) = read.get(&f) {
         return Ok(known);
     }
+    if !may_roll(body, f, cx) {
+        read.insert(f, None);
+        return Ok(None);
+    }
     let chain = match scx_local::blend::identify(body, f, cx).map_err(OffsetError::Local)? {
         Recognised::Found(chain) => chain,
         Recognised::NotRecognised { .. } => {
@@ -266,6 +279,90 @@ fn round(
         read.insert(g, found);
     }
     Ok(read.get(&f).copied().flatten())
+}
+
+/// Whether the net `f` may be smooth with two faces, as a round is with those it rolls on: `false`
+/// only where the ends of its edges show that it is not. An edge where the two faces' normals at
+/// one end are further apart than `identify` allows a rail anywhere ([`RAIL_DEG`]) is no rail.
+/// An end where either normal is not read ([`normal_at_end`]) shows nothing: `identify` is asked.
+///
+/// It keeps `identify`'s projections, and what they take of the budget, off a wall with sharp
+/// edges. What it takes itself is charged.
+fn may_roll(body: &Brep, f: FaceId, cx: &mut Cx<'_>) -> bool {
+    let Some(face) = body.face(f) else {
+        return false;
+    };
+    let zone = body.resolution().zone().mm();
+    let mut budget = cx.budget();
+    let mut smooth: BTreeSet<FaceId> = BTreeSet::new();
+    for e in face.uses().map(scx_brep::Use::edge) {
+        let Some(other) = e.fins().map(|n| n.face).find(|&g| g != f) else {
+            continue;
+        };
+        let across = body.face(other).map(scx_brep::Face::surface);
+        let sharp = [e.start(), e.end()].into_iter().any(|v| {
+            let mut read = |s: &Surface| normal_at_end(s, v.point(), zone, &mut budget, cx.stop);
+            match (read(face.surface()), across.and_then(&mut read)) {
+                (Some(m), Some(n)) => m.dot(n).abs() < fmath::cos(RAIL_DEG.to_radians()),
+                _ => false,
+            }
+        });
+        if !sharp {
+            smooth.insert(other);
+        }
+    }
+    cx.scratch.note_charged(budget.used());
+    smooth.len() > 1
+}
+
+/// The normal of `s` at the end `p` of an edge, where it has one there beyond doubt: of a net at
+/// its corner, if `p` is one; of a plane, cylinder, cone, sphere or torus at its foot. `None` at
+/// a pole or an apex, where the parameter lines do not cross, and where corners of a net that meet
+/// at `p` do not agree within half a degree.
+fn normal_at_end(
+    s: &Surface,
+    p: Point3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Vec3> {
+    // (the parameters, and how far a step along each reaches)
+    let (at, span) = match s {
+        Surface::Nurbs(n) => {
+            let [u, v] = [ParamAxis::U, ParamAxis::V].map(|a| n.knot_vector(a).ends());
+            let corners = [(u.0, v.0), (u.1, v.0), (u.0, v.1), (u.1, v.1)]
+                .map(|(u, v)| Point2::new(u, v))
+                .into_iter()
+                .filter(|&uv| (s.point(uv) - p).length() <= zone)
+                .collect();
+            (corners, [u.1 - u.0, v.1 - v.0])
+        }
+        Surface::Plane(_)
+        | Surface::Cylinder(_)
+        | Surface::Cone(_)
+        | Surface::Sphere(_)
+        | Surface::Torus(_) => {
+            let foot = s.invert(p, None, None, budget, stop).ok()?;
+            (vec![foot.foot().at], [1.0; 2])
+        }
+        _ => return None,
+    };
+    let mut found: Option<Vec3> = None;
+    for uv in at {
+        let side = [Approach::Above; 2];
+        let jet = s.jet::<1>(uv, side);
+        let (du, dv) = (jet.get(1, 0)?, jet.get(0, 1)?);
+        let crossed = du.cross(dv).length() > 1e-3 * du.length() * dv.length();
+        if !(crossed && du.length() * span[0] > zone && dv.length() * span[1] > zone) {
+            return None;
+        }
+        let n = s.normal(uv, side)?.as_vec();
+        if found.is_some_and(|m| m.dot(n) < fmath::cos(0.5_f64.to_radians())) {
+            return None;
+        }
+        found = Some(n);
+    }
+    found
 }
 
 /// `1` where the outward normals of the round `f` point away from its section's centre (a round on
