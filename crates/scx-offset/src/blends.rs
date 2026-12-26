@@ -190,6 +190,12 @@ fn found(
     let mut out: Vec<Carried> = Vec::new();
     // The rounds of chains, carried together.
     let mut linked: BTreeSet<FaceId> = BTreeSet::new();
+    // Rounds stored as nets and asked themselves, with the rounds they end on (row PF9872).
+    if picks == Picks::Read && moves == Moves::Offset {
+        out = nets::picked(body, &asked, cx)?;
+        near.retain(|f| out.iter().all(|c| c.face != *f));
+        linked.extend(out.iter().filter(|c| c.linked).map(|c| c.face));
+    }
     // Under a turn a chain's rounds off the asked faces come off with it too (row `PF736`):
     // they are read after the faces near the asks, as they are found.
     // Under an offset a chain's rounds off the asked faces come off with the rounds that
@@ -2268,6 +2274,7 @@ mod behind;
 mod cuts;
 mod flat_end;
 mod link;
+mod nets;
 mod turn;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{Turn, a_round_stops, heal, prepare_turn};
