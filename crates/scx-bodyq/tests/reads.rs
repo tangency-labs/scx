@@ -111,6 +111,45 @@ fn an_edge_read_ends_by_the_callers_budget() {
 }
 
 #[test]
+fn an_ellipse_edge_can_have_its_own_interior_minimum() {
+    use scx_curve::{Curve, Ellipse};
+    use scx_num::{extent1d::Extent1d, frame::Sense};
+    use scx_testkit::bodies::made::wire;
+
+    let arc = Curve::Ellipse(Ellipse::new(Frame::WORLD, mm(75.), mm(15.), Sense::Forward).unwrap());
+    let over = Extent1d::new(FRAC_PI_2, 2.3).unwrap();
+    let body = wire(&arc, over, &doc()).unwrap();
+    let id = body.edges().next().unwrap().id();
+    let p = pt(-30., -1., 0.);
+    let stop = Stop::new();
+    let mut work = b();
+    let hit = edge_closest_point(&body, id, p, &mut work, &stop).unwrap();
+    assert!(near(hit.distance.mm(), 14.688873145241924), "{hit:?}");
+    assert!(near(hit.parameter, 2.0019779749621183));
+    assert_eq!(hit.point, arc.point(hit.parameter));
+    assert_eq!(
+        edge_distance(&body, id, p, &mut b(), &stop).unwrap(),
+        hit.distance
+    );
+    let member = closest_to_point(&body, &[], &[id], p, &mut b(), &stop)
+        .unwrap()
+        .unwrap();
+    assert!(member.exact);
+    assert_eq!(member.point, hit.point);
+    assert_eq!(member.distance, hit.distance);
+    assert_eq!(work.used(), 2);
+    assert!(matches!(
+        edge_distance(&body, id, p, &mut Budget::new(1), &stop),
+        Err(BodyqError::Exhausted { .. })
+    ));
+    stop.set();
+    assert_eq!(
+        edge_distance(&body, id, p, &mut b(), &stop),
+        Err(BodyqError::Cancelled)
+    );
+}
+
+#[test]
 fn an_edges_distance_is_to_its_interior_or_its_nearer_end() {
     let (body, _) = the_block();
     let e = edge_between(&body, pt(0.0, 0.0, 0.0), pt(10.0, 0.0, 0.0));

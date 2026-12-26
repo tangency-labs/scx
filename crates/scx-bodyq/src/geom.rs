@@ -160,7 +160,8 @@ pub(crate) fn rim_reach(
 
 /// The edge's foot of `p` inside its interval: its parameter, point and distance; `None`
 /// for a collapsed edge or a foot outside the interval (the nearest point is then an end).
-/// One unit of work, and for a NURBS edge one more for each span the interval meets plus
+/// One unit of work, another for a second ellipse projection, and for a
+/// NURBS edge one more for each span the interval meets plus
 /// the search's own.
 pub(crate) fn edge_foot(
     edge: Edge<'_>,
@@ -190,23 +191,31 @@ pub(crate) fn curve_foot(
 ) -> Result<Option<(f64, Point3, f64)>, BodyqError> {
     // A NURBS edge's foot is a certified search charged to `budget` (RY4) for each piece it
     // takes, after it has enclosed every span the interval meets: those are charged here,
-    // one unit each. An analytic edge's foot is a closed form and takes neither.
+    // one unit each. An ellipse can need a second bounded projection.
     let spans = match curve {
         Curve::Nurbs(n) => spans_meeting(n, interval),
         _ => 0,
     };
     budget.charge(1 + spans)?;
-    let inv = curve
+    let foot = curve
         .invert_within(p, Some(interval), budget, stop)
+        .and_then(|inv| {
+            if inv.is_inside() {
+                return Ok(Some(inv.into_foot()));
+            }
+            if !matches!(curve, Curve::Ellipse(_)) {
+                return Ok(None);
+            }
+            let f = curve.foot_within_metered(interval, p, inv, budget, stop)?;
+            // Callers consider the stored end vertices separately.
+            Ok((interval.min() < f.at && f.at < interval.max()).then_some(f))
+        })
         .map_err(|e| match e {
             CurveError::Exhausted(x) => BodyqError::of_budget(x),
             CurveError::Stopped => BodyqError::Cancelled,
             _ => unread,
         })?;
-    Ok(inv.is_inside().then(|| {
-        let f = inv.foot();
-        (f.at, f.point, f.distance)
-    }))
+    Ok(foot.map(|f| (f.at, f.point, f.distance)))
 }
 
 /// Where the ray `p + t d`, `t` in `[0, len]`, is inside `b`: `[t_in, t_out]`, or `None`

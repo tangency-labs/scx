@@ -17,7 +17,6 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
-use scx_num::invert::Inversion;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve};
@@ -296,8 +295,9 @@ fn foot(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(f64, f64), BodyqError> {
-    let inv = outline
+    let found = outline
         .invert_within(p, Some(interval), budget, stop)
+        .and_then(|inv| outline.foot_within_metered(interval, p, inv, budget, stop))
         .map_err(|err| match err {
             CurveError::Exhausted(x) => BodyqError::of_budget(x),
             CurveError::Stopped => BodyqError::Cancelled,
@@ -305,15 +305,7 @@ fn foot(
                 at: Entity::Edge(e),
             }),
         })?;
-    Ok(match inv {
-        Inversion::Inside(f) => (f.at, f.distance),
-        Inversion::Outside(_) => [interval.min(), interval.max()]
-            .into_iter()
-            .map(|t| (t, outline.point(t).distance(p)))
-            .fold((interval.min(), f64::INFINITY), |a, b| {
-                if b.1 < a.1 { b } else { a }
-            }),
-    })
+    Ok((found.at, found.distance))
 }
 
 /// An edge's meeting with the plane that did not answer.

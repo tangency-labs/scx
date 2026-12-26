@@ -138,13 +138,14 @@ fn closest_on(
     best.ok_or(BodyqError::Defect(BodyqDefect::NoEdgeBox { edge }))
 }
 
-/// The point of edge `edge`'s curve over its interval nearest `p` (the foot in closed form on
-/// every analytic curve, else an end), with its parameter. One unit of work for the foot.
+/// The point of edge `edge`'s curve over its interval nearest `p`, with its parameter.
+/// One unit for the foot, plus one for an ellipse whose whole-curve foot is off
+/// the arc, or the span and search costs for a NURBS edge.
 ///
 /// # Errors
 ///
 /// Refused for an edge the body does not have, a collapsed edge or a `p` that is not finite;
-/// Unsupported for a NURBS curve the inversion does not take; Exhausted.
+/// Unsupported for a NURBS curve the inversion does not take; Exhausted or Cancelled.
 pub fn edge_closest_point(
     body: &Brep,
     edge: EdgeId,
@@ -175,13 +176,13 @@ fn edge_nearest(
 }
 
 /// How far `p` is from edge `edge`: the least distance to its curve over its interval, the
-/// foot in closed form on every analytic curve and the two end vertices (a collapsed edge is
-/// its vertex). One unit of work for the foot.
+/// foot and the two end vertices (a collapsed edge is its vertex). Work as
+/// for [`edge_closest_point`].
 ///
 /// # Errors
 ///
 /// Refused for an edge the body does not have or a `p` that is not finite; Unsupported for a
-/// NURBS curve the inversion does not take; Exhausted.
+/// NURBS curve the inversion does not take; Exhausted or Cancelled.
 pub fn edge_distance(
     body: &Brep,
     edge: EdgeId,

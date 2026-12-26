@@ -188,6 +188,66 @@ impl Ellipse {
     fn y3(&self) -> Vec3 {
         self.frame().y().as_vec() * self.sense().sign()
     }
+
+    /// The possible second local minimum, when neither of the whole ellipse's
+    /// nearest feet belongs to the arc. Work in major, minor order and reflect
+    /// the query into the first quadrant. The foot on the other side of the
+    /// major axis then has coordinates (a cos s, -b sin s).
+    fn second_minimum(&self, p: Point3, domain: &Extent1d) -> Option<Foot> {
+        let (u, v) = local3(
+            self.frame().origin(),
+            self.frame().x().as_vec(),
+            self.y3(),
+            p,
+        );
+        let (a, b) = (self.semi_x().mm(), self.semi_y().mm());
+        let swap = a < b;
+        let (a, b, u, v) = if swap { (b, a, v, u) } else { (a, b, u, v) };
+        // A query on the major axis already had both tied minima considered.
+        if a == b || v == 0.0 {
+            return None;
+        }
+        let scale = 1.0 / pow2_floor(a);
+        let (a, b) = (a * scale, b * scale);
+        let (d, x, y) = (
+            (a - b) * (a + b),
+            a * (u.abs() * scale),
+            b * (v.abs() * scale),
+        );
+        if x >= d || y >= d {
+            return None;
+        }
+        // On the lower half the derivative of half the squared distance
+        // divided by sin s is h = x - d cos s + y cot s. Its slope has
+        // the sign of d sin³ s - y. Thus only its increasing middle part
+        // can contain a minimum. h(pi/2) = x >= 0, so its first half
+        // suffices. On the upper half the corresponding sign is always
+        // positive, giving just the whole ellipse's nearest foot.
+        let lo = asin(fmath::cbrt(y / d));
+        let g = |s: f64| {
+            let (sn, cs) = sin_cos(s);
+            let value = (x - d * cs) * sn + y * cs;
+            let slope = (x - d * cs) * cs + (d * sn - y) * sn;
+            (value, slope, 0.0)
+        };
+        if g(lo).0 >= 0.0 {
+            return None;
+        }
+        let s = if x == 0.0 {
+            HALF_PI
+        } else {
+            polish(&g, acos(x / d), (lo, HALF_PI), POLISH_STEPS, false).0
+        };
+        let (sn, cs) = sin_cos(s);
+        let (major, minor) = (cs.copysign(u), -sn.copysign(v));
+        let angle = if swap {
+            atan2(major, minor)
+        } else {
+            atan2(minor, major)
+        };
+        let at = domain.min() + (angle - domain.min()).rem_euclid(TWO_PI);
+        (domain.min() < at && at < domain.max()).then(|| foot3(p, at, self.point(at)))
+    }
 }
 
 impl Ellipse2 {
@@ -412,7 +472,9 @@ impl Curve {
             }
             other => {
                 let inv = other.invert(p, Some(domain))?;
-                Ok(Some(other.foot_within(domain, p, inv).at))
+                Ok(Some(
+                    other.foot_within_metered(domain, p, inv, budget, stop)?.at,
+                ))
             }
         }
     }
@@ -421,10 +483,9 @@ impl Curve {
     /// inversion over that domain ([`Curve::invert_within`]): an [`Inversion::Inside`] foot
     /// as it is; an [`Inversion::Outside`] one (an analytic kind's nearest point is its own,
     /// past the piece's ends or a turn round) is replaced by the nearer of the piece's two
-    /// ends, so a foot past an edge's end never counts as on the edge (row `PF1492`). On a
-    /// line or circle that end is the piece's nearest point (the distance grows away from
-    /// the foot along it, up to half a turn); on another kind it bounds the piece's least
-    /// distance from above. Two evaluations for an outside foot, none for an inside one.
+    /// ends, unless an ellipse's second local minimum on the arc is nearer.
+    /// This gives the nearest point for lines, circles and ellipses. On an open
+    /// conic an end gives only an upper bound (row `PF1492`).
     #[must_use]
     pub fn foot_within(&self, domain: &Extent1d, p: Point3, inversion: Inversion) -> Foot {
         match inversion {
@@ -439,9 +500,38 @@ impl Curve {
                     }
                 };
                 let (a, b) = (end(domain.min()), end(domain.max()));
-                if b.distance < a.distance { b } else { a }
+                let best = if b.distance < a.distance { b } else { a };
+                if let Self::Ellipse(e) = self
+                    && let Some(f) = e.second_minimum(p, domain)
+                    && f.distance < best.distance
+                {
+                    return f;
+                }
+                best
             }
         }
+    }
+
+    /// [`Curve::foot_within`] with one extra unit for the bounded second
+    /// projection when the whole ellipse's nearest foot is outside the arc.
+    /// The caller accounts for the original inversion.
+    ///
+    /// # Errors
+    ///
+    /// Stopped or exhausted before the second projection.
+    pub fn foot_within_metered(
+        &self,
+        domain: &Extent1d,
+        p: Point3,
+        inversion: Inversion,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Foot, CurveError> {
+        if !inversion.is_inside() && matches!(self, Self::Ellipse(_)) {
+            stop.check()?;
+            budget.charge(1)?;
+        }
+        Ok(self.foot_within(domain, p, inversion))
     }
 }
 
@@ -1148,6 +1238,106 @@ mod tests {
     fn want_axis(c: &Circle, q: Point3) -> f64 {
         let h = (q - c.frame().origin()).dot(c.frame().z().as_vec());
         fmath::hypot(h, c.radius().mm())
+    }
+
+    #[test]
+    fn the_other_ellipse_minimum_can_win_on_a_trim() {
+        let e = Ellipse::new(
+            Frame::WORLD,
+            Length::from_mm(75.),
+            Length::from_mm(15.),
+            Sense::Forward,
+        )
+        .unwrap();
+        let curve = Curve::Ellipse(e);
+        let p = Point3::new(-30., -1., 0.);
+        let over = Extent1d::new(HALF_PI, 2.3).unwrap();
+        let inv = curve.invert(p, Some(&over)).unwrap();
+        assert!(!inv.is_inside());
+        let f = curve.foot_within(&over, p, inv);
+        assert!((f.distance - 14.688873145241924).abs() < 1e-12, "{f:?}");
+        assert!(inv.foot().distance < f.distance);
+        let mut budget = Budget::new(1);
+        let stop = Stop::new();
+        assert_eq!(
+            curve.point_near(p, &over, over.min(), &mut budget, &stop),
+            Ok(Some(f.at))
+        );
+        assert_eq!(budget.used(), 1);
+        assert!(matches!(
+            curve.point_near(p, &over, over.min(), &mut budget, &stop),
+            Err(CurveError::Exhausted(_))
+        ));
+        stop.set();
+        let mut work = Budget::unlimited();
+        assert_eq!(
+            curve.point_near(p, &over, over.min(), &mut work, &stop),
+            Err(CurveError::Stopped)
+        );
+        assert_eq!(work.used(), 0);
+    }
+
+    #[test]
+    fn trimmed_ellipse_feet_match_the_testkits_stationary_distances_and_the_ends() {
+        // Independent rational quartics isolate all stationary points. Check
+        // both axis orders, both senses, seams, shifted turns and a tilted plane.
+        let tilted = Frame::new(
+            Point3::new(11., 7., -3.),
+            Vec3::new(1., 2., 2.),
+            Vec3::new(2., -1., 0.),
+        )
+        .unwrap();
+        for frame in [Frame::WORLD, tilted] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                for (a, b) in [(75., 15.), (15., 75.), (75., 75.), (1000., 0.1)] {
+                    let e =
+                        Ellipse::new(frame, Length::from_mm(a), Length::from_mm(b), sense).unwrap();
+                    let curve = Curve::Ellipse(e);
+                    let truth = analytic::Ellipse {
+                        frame: kit_frame(&frame, sense),
+                        semi_x: a,
+                        semi_y: b,
+                    };
+                    for (x, y) in [
+                        (-30., -1.),
+                        (1., 30.),
+                        (0., 1.),
+                        (-1., 0.),
+                        (0., 0.),
+                        (21., 21.),
+                        (30., -1.),
+                        (72., 1e-12),
+                        (80., 90.),
+                    ] {
+                        let p = frame.origin()
+                            + frame.x().as_vec() * x
+                            + frame.y().as_vec() * y
+                            + frame.z().as_vec() * 3.;
+                        let roots = truth.stationary(p.to_array()).unwrap();
+                        for i in -9..=9 {
+                            let lo = f64::from(i) * 0.81;
+                            for width in [0.0, 1.2, 4.8, TWO_PI] {
+                                let over = Extent1d::new(lo, lo + width).unwrap();
+                                let ends =
+                                    e.point(lo).distance(p).min(e.point(over.max()).distance(p));
+                                let want = roots
+                                    .points()
+                                    .filter(|r| (r.param.mid.hi - lo).rem_euclid(TWO_PI) <= width)
+                                    .map(|r| r.distance.to_dd().hi)
+                                    .fold(ends, f64::min);
+                                let inv = e.invert(p, Some(&over));
+                                let f = curve.foot_within(&over, p, inv);
+                                assert!(
+                                    (f.distance - want).abs() < 2e-11,
+                                    "{f:?} {want} {p:?} {e:?} {over:?}"
+                                );
+                                assert!(over.contains_value(f.at, 0.));
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
