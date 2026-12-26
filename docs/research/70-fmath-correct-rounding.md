@@ -210,8 +210,11 @@ the functions from before, with the same code. They take the arguments that the 
 - **The sum** is `s + c y`, exact in two parts, and small terms: `c (sin(y) - y) - s (1 - cos(y))`. Doubles are
   enough for them.
 - **The bound** is `80 2^-68` of the result. The rounding test allows `127 2^-68`.
+- **A tiny argument.** Below `2^-27` in size, also for 0, the sine is the argument and the cosine is 1. The
+  functions return them at once, as the functions from before do. The proof covers this.
 - **What the fast path leaves.** The rounding test fails for less than 1 in 100 arguments in `[-4, 4]`. A
-  result below `2^-27` also goes to the function from before, and so does an argument above 2048.
+  result below `2^-27` of another argument also goes to the function from before, and so does an argument
+  above 2048.
 - **The last phase does not change.** `accurate::sin_quadrant` takes what the two double-double phases leave:
   128 bits, and then 512. It is the same code as before.
 - **What decides at the limit.** No result is a midpoint of two doubles (§5), so some precision decides each
@@ -223,7 +226,7 @@ the functions from before, with the same code. They take the arguments that the 
   The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 13 µs on x86-64 and 42 µs on
   wasm32, for each of the three functions, before and now.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
-  <https://github.com/mattiasgronlund/scx-profs>, tag `trig-1`. A value that the fast path returns is the
+  <https://github.com/mattiasgronlund/scx-profs>, tag `trig-2`. A value that the fast path returns is the
   double nearest to the true value. The proof covers all functions of `wave.rs` and its table, on the
   targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts.
 - **What is not proved.** The three `*_rare` functions and `accurate::sin_quadrant` as they are here (the
@@ -263,7 +266,7 @@ same code. They take the arguments that the fast path leaves. The module docs th
   The slowest call seen, MEASURED 2026-12-26 on 514 arguments that reach the last phase or come near it:
   13 µs on x86-64 and 42 µs on wasm32 (before: 14 µs and 46 µs).
 - **What is proved.** The proof of `sin` covers these fast paths too: a value that the fast path returns is
-  the double nearest to the true value, and a zero has the correct sign. It is at the tag `degrees-1` of the
+  the double nearest to the true value, and a zero has the correct sign. It is at the tag `degrees-2` of the
   same repository, and holds on the same targets.
 - **What is not proved.** `sind_rare`, `cosd_rare`, `sincosd_rare` and `accurate::sin_quadrant_deg` as they are
   here (the repository has proofs of later texts of them), and `two_prod_split`. Tests cover these parts.
