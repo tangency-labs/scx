@@ -171283,3 +171283,49 @@ cylinder. The line's two crossings are one point there but for rounding, so the 
 - A slot's straight wall running into its half-round end: the chamfer stops square at the wall's end, as before.
 - With Tangent Chain off the chamfer still runs on past the smooth end, as it does without a bore. Row PF7967 makes the square end the default for both.
 - Tests: scx-blend `cylinder_end_overflow` (the PR's, and `a_chamfer_ending_along_a_rounds_ruling_keeps_its_plane`: four bodies against the integral), `crease_end::tests::a_line_touches_a_solid_it_goes_no_deeper_into_than_the_length_given` and `a_line_that_goes_deep_past_its_chords_middle_or_far_out_is_no_touch` and `a_cones_touch_is_the_same_far_out`, `a_weighted_straight_edge_is_read_by_its_stored_poles` and `an_edge_off_its_line_has_that_much_less_room`, `crease::tests::a_circle_is_the_same_started_elsewhere_only_once_round`.
+
+### PF9296 as built (2026-12-25): the first contact of two bodies along a motion (PR #543, maxwxyz)
+
+- `scx_bodyq::first_contact` says where a body that is shifted, turned or screwed (`Travel`) first comes within a clearance of another, proved for the whole way: `Clear`, `At` between two places, `Already`, or `Short` with how far
+  the way is proved. It stands beside `contact` (`crates/scx-bodyq/src/contact/first/`) and uses its parts, boxes and ranges. The pin has no such query. Nothing calls it yet (D164).
+- Landing it, five things were changed:
+  - A cylinder's or cone's `v` runs against its frame's `z` on a face of reversed sense, as the wall of a bore or a countersink. Two bounds read it along `z` and so put the wall on the wrong side of the frame's origin. Four of 1600
+    random ways then had a wrong answer: a way called clear at 0.0466 whose gap was 0.0216 at the start, and a first contact given at 0.839 of a way that touches by 0.786.
+  - The bound across a moving axis looked at the stretch of the axis near the feet of the other part, widened by what the axis itself moves there. A foot runs on by what its own point moves: a rod that turns 36 degrees about its
+    middle was put 1.9 from a ball it comes within 0.04 of.
+  - A pair of faces that is left out is also left out where a meeting is looked for a little beside two edges.
+  - The distance from an axis was read along what is left between the axis and the middle of a part, square to the axis but for rounding. Where the middle is all but on the axis that rest may point along it: a ball going through a
+    rod of 10,000 at its middle was called clear by 11 and by 3194. The direction is now made square to the axis, or any that is where nothing but rounding tells it.
+  - A meeting was taken as on the way when the last place that may have it was. Two blocks 1e-12 apart that part were said to meet: their faces met just before the start. All of the places that may have it must now be on the way.
+- The proof of a root is `scx_algo::krawczyk`, in place of a second copy. A box wider than the face is refused before the face's boundary is read, as near a graze it may be a million turns wide.
+- Tests: `first_contact::a_ball_meets_the_wall_of_a_countersink`, `first_contact::a_rod_that_turns_about_its_middle_meets_a_ball_beside_it`, `first_contact::a_ball_through_a_long_rod_meets_it`, `first_contact::blocks_that_part_never_meet` (closed forms),
+  `apart::tests::a_bound_across_an_axis_holds_while_the_axis_turns` and `strike::tests::faces_left_out_are_not_met_beside_their_edges`.
+- Cost: a pin that goes down through the middle of its own hole takes about 200,000 units for the proof and four times that to narrow the least gap (12 s in a release build), as its end passes the plate's two faces 0.08 from the rim all round. The other ordinary ways of a pin or an arm at a plate take 400 to 8,000.
+  A ball at the wall of a countersink takes 12,000 to 67,000 (0.15 to 0.8 s), at a bore 270 to 650: the bound at a cone narrows only with the cells' length along it. Open: a bound that takes a cone's lean into account.
+
+### PF9296 as built (2026-12-25): every nearest place of two bodies, and the rate of their gap (PR #540, maxwxyz)
+
+- `scx_bodyq::nearest_places` lists every place where chosen faces of two bodies are nearest to within a margin of their gap: a pair of points, a run along two curves or an area. `NearestPlaces::rate` gives how fast the gap changes for a
+  small shift and turn, and for the opposite one. A search that ends early gives `SomePlaces`, which has no rate. It stands beside `contact` (`crates/scx-bodyq/src/contact/places/`) and asks its search for the first bracket. The pin has no
+  such query. Nothing calls it yet (D164).
+- Landing it, these were changed:
+  - A vertex took the farther end of a short edge for its own stand-off from that edge where the edge was shorter than a thousandth of the coordinates. A block 2 from the wall of a hole 10,000 long had a gap of 2 to 5, places farther off
+    counted as nearest, and a rate was given as 465 to 466 where proved gaps differ by 487. A vertex is read at its own end of the edge only.
+  - The part of a vector square to an axis was what is left once the part along it is taken off, by an axis that is unit to a few ulps. Far along an axis and a hair beside it that is rounding that lies along the axis, and the radius carried
+    it to the foot. The axis's own length is divided out, and the direction of a foot is made square again.
+  - A pair with one point on the boundary of a face was listed without a look at the face beside it, so rims that slide nearer along a cone were on the list. It is tested as a pair of the edge or the vertex there.
+  - Two edges or faces counted as parallel only to 1e-13, whatever their length, so two leaning blocks 2 apart and 5,000 from the origin ended in `Short`. The share is now of the length the pair is read over, and the rate's bracket takes it in.
+  - The hunt's steps invert by `scx_algo::krawczyk` in place of a solver of their own.
+- Pairs nearer than the others by less than the rounding of the coordinates: the list holds all that may be nearest, and a pin 1e-13 off the middle of its bore is an area like one in the middle. Its rate towards the farther side is 1,
+  not the -1 of a tie, so a tie counts only where the stored numbers prove it (`places/tie.rs`: exact signs of dot products, and differences without a rounding). Where they do not, the bracket reaches from the least rate of all pairs that
+  may be nearest to the greatest, -1 to 1 for that pin. Bodies drawn along the axes keep their ties; in a leaning frame most are lost to the rounding of the points, and the bracket is wide there.
+- An edge or a corner that belongs to a level face may still stand off it and be nearest alone, so each proves its own distance: with one corner of a block 1e-13 lower than its face, a turn that lifts the corner opens the gap. A seam not
+  proved to lie on its face, and the vertex where a circle closes, are read the same way; the gap's lower end holds them too. Any such point is a place within the whole reach asked for, unless a way along the trims of its faces
+  is proved to end nearer than the point (`places/descent.rs`: straight lines, circles and the edges themselves, followed for a length). A slope at the start is not enough, as it may vanish before the step is made up. Into a spline face no way is
+  followed, so an edge of one that is stored off it by a rounding stays listed though the face leads nearer; the rate asks each pair for itself whether it may be as near as the gap. So a pin whose radius and place add up with a rounding has a seam
+  that may be nearest alone, and its rate in the middle of a bore is wide. A pair counts to a tie only where it is proved to lie on both trims.
+- Where the boundaries touch at a pair with no common normal that is in no proved tie, the rate is refused (`NoCommonNormal`): two flush blocks of one outline in a leaning frame.
+- Where bodies lie parallel but for a tilt or an offset above that rounding, up to 1e-5 or so, the nearest place is one place and the rate is its rate: it holds for motions smaller than that tilt. `within` lists the others.
+- Limits, all told by `Short`: spline walls that follow each other at nearly one distance, a cone that touches a cylinder along a line, and long round bodies all but parallel, which take the whole of 200,000 units. Two plates cost about
+  the square of their holes.
+- Tests: `nearest_places`, `nearest_places_corners`; ours are `a_gap_far_from_the_origin_is_as_narrow`, `rims_that_slide_nearer_along_the_next_face_are_no_place` and `a_foot_far_along_an_axis_is_at_the_height_of_its_point`.

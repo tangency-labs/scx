@@ -640,12 +640,19 @@ pub fn k_operator<const N: usize>(
 /// `F` at a point and its columns there, as numbers ([`newton`]).
 pub type Linearised<const N: usize> = Option<([f64; N], [[f64; N]; N])>;
 
-/// A square matrix, given by columns, that [`newton`] and its callers invert: the 2 × 2,
+/// A square matrix, given by columns, that [`newton`] and its callers invert: the 1 × 1, 2 × 2,
 /// 3 × 3 and 4 × 4 in closed form, the 6 × 6 by elimination.
 pub trait Invert: Sized {
     /// The inverse (rows) of the matrix of columns `self`, `None` where it is singular
     /// in floating point.
     fn inverse_of_columns(&self) -> Option<Self>;
+}
+
+impl Invert for [[f64; 0]; 0] {
+    /// Nothing to invert: a search of no unknowns is at its answer.
+    fn inverse_of_columns(&self) -> Option<Self> {
+        Some([])
+    }
 }
 
 impl Invert for [[f64; 1]; 1] {

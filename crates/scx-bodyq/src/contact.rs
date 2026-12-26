@@ -109,6 +109,12 @@ mod ruled;
 mod sampled;
 mod trim;
 
+// a search of its own, for every nearest place
+mod places;
+pub use places::{
+    GapRate, NearestPlaces, Place, RateBracket, Run, RunSide, SmallMotion, SomePlaces, Spread,
+    nearest_places,
+};
 pub use probe::{CurveGap, CurveWitness, curve_contact};
 
 // a search of its own, over a whole motion
