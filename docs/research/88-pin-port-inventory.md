@@ -171526,3 +171526,9 @@ arc's rail, run on past the mitre, crosses the strip's far rim. That was read as
 - Tests: `low_corner`, each volume against an integral over the height.
 
 sampled: none. retries: none.
+
+## PF9820 as built (2026-12-26), slice 1: a pocket cut through the ball's centre
+- Was: a side and its round moved to the middle of a small ball pocket, or a lid edge rounded over half a ball, refused `Kept` with `Boolean(Classify)`.
+- A cut kept under a round is taken from it as its void, run out past its mouth by 64 zones (row PF7372). With the side through the ball's centre the run less the void is one ball cut twice, and there the piece's middle fell on the other ball's seam: `classify` read a piece of a coincident pair by a point on the other's face only. A seam has its face on both sides, so a point on it is on that face too. Only the very face the pair is about is taken, after the band's own check, and the sides are still read.
+- Tests: scx-boolean `ball_cut_twice.rs`, scx-blend `ball_under_round.rs`, scx-offset `run_reach.rs` (the row's move, 7871.575509). sampled: none new. retries: none. slow-downs: not measured.
+- Left to slice 2: a ball that touches the side, or stands past it by less than the run, still refused by name (`Mouth`).

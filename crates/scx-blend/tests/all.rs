@@ -18,6 +18,7 @@ mod ball_ends;
 mod ball_filled;
 mod ball_regular;
 mod ball_rim_conic;
+mod ball_under_round;
 mod ball_wider;
 mod band_cut;
 mod band_strip;
