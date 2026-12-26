@@ -147,11 +147,13 @@ pub(crate) fn block_into(
         error::size(Dimension::Z, size[2], floor)?,
     ];
     let (ax, ay, az): (Vec3, Vec3, Vec3) = (*frame.x(), *frame.y(), *frame.z());
-    // A corner is placed once, as the sum of its offsets along the axes added to the origin.
-    let point = |bits: u8| -> Point3 {
-        let bit = |b: u8| f64::from(bits >> b & 1);
-        frame.origin() + (ax * (bit(2) * dx) + ay * (bit(1) * dy) + az * (bit(0) * dz))
+    // Differences of already placed points lose the direction of a short
+    // edge far from the origin. Form displacements in the block frame.
+    let step = |from: u8, to: u8| {
+        let bit = |b: u8| f64::from(to >> b & 1) - f64::from(from >> b & 1);
+        ax * (bit(2) * dx) + ay * (bit(1) * dy) + az * (bit(0) * dz)
     };
+    let point = |bits: u8| -> Point3 { frame.origin() + step(0, bits) };
     // Vertices, then edges, then faces, each in the pin's order: ids run in the order made.
     let mut vertices = Vec::with_capacity(CORNERS.len());
     for bits in CORNERS {
@@ -163,8 +165,14 @@ pub(crate) fn block_into(
             .copied()
             .ok_or(MakeError::Defect(Defect::PlaneFrame))
     };
+    let corner = |i| {
+        CORNERS
+            .get(i)
+            .copied()
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))
+    };
     for [a, b] in EDGES {
-        asm.line_along(vertex(a)?, vertex(b)?)?;
+        asm.line_by(vertex(a)?, vertex(b)?, step(corner(a)?, corner(b)?))?;
     }
     let mut faces = [None; 6];
     for (slot, role) in faces.iter_mut().zip(&ROLES) {
