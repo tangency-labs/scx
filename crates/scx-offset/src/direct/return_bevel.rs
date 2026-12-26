@@ -79,6 +79,22 @@ fn opens_at(
     Some(false)
 }
 
+/// Whether the solid lies outside the round face `g`, whose normal points away from its
+/// axis or centre where `sense` is positive.
+fn hollow(g: scx_brep::Face<'_>, sense: f64) -> bool {
+    g.shell(FaceSide::Front).region().is_solid() == (sense > 0.)
+}
+
+fn circular(e: scx_brep::Edge<'_>) -> bool {
+    matches!(
+        e.shape(),
+        scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(_),
+            ..
+        }
+    )
+}
+
 fn plan(
     b: &Brep,
     id: FaceId,
@@ -124,31 +140,21 @@ fn plan(
     for u in face.uses() {
         tick()?;
         let e = u.edge();
-        circle |= matches!(
-            e.shape(),
-            scx_brep::EdgeShape::Curve {
-                curve: scx_curve::Curve::Circle(_),
-                ..
-            }
-        );
+        circle |= circular(e);
         let w = e.fins().find(|f| f.face != id)?.face;
         if !local.insert(w) {
             continue;
         }
         let g = b.face(w)?;
         if let Surface::Sphere(s) = g.surface() {
-            if ball.is_some()
-                || g.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.)
-            {
+            if ball.is_some() || !hollow(g, s.sense().sign()) {
                 return None;
             }
             ball = Some((*s.frame(), s.radius()));
             continue;
         }
         if let Surface::Cylinder(c) = g.surface() {
-            if bore.is_some()
-                || g.shell(FaceSide::Front).region().is_solid() != (c.sense().sign() > 0.)
-            {
+            if bore.is_some() || !hollow(g, c.sense().sign()) {
                 return None;
             }
             bore = Some((g, *c.frame(), c.radius()));
@@ -162,6 +168,32 @@ fn plan(
             sides.push((a, v, w));
         } else {
             return None;
+        }
+    }
+    // A bore whose rim just touches a rail shares that point with
+    // the bevel and no edge.
+    let touched = ball.is_none() && bore.is_none();
+    if touched {
+        for u in face.uses() {
+            for e in u.start().edges() {
+                tick()?;
+                if !circular(e) {
+                    continue;
+                }
+                for f in e.fins() {
+                    let g = b.face(f.face)?;
+                    let Surface::Cylinder(c) = g.surface() else {
+                        continue;
+                    };
+                    if !local.insert(f.face) {
+                        continue;
+                    }
+                    if bore.is_some() || !hollow(g, c.sense().sign()) {
+                        return None;
+                    }
+                    bore = Some((g, *c.frame(), c.radius()));
+                }
+            }
         }
     }
     if !matches!(
@@ -258,6 +290,10 @@ fn plan(
     // Choose once, before constructing either result.
     let reached = ridge.filter(|&limit| closes_at(d, limit, da, dc, zone));
     let closes = reached.is_some();
+    // Short of the ridge a bevel that is only touched is a local retrim.
+    if touched && !closes {
+        return None;
+    }
     if let Some(ball) = ball
         && !closes
     {
@@ -308,13 +344,8 @@ fn plan(
         let mut open = false;
         for u in wall.uses() {
             tick()?;
-            if matches!(
-                u.edge().shape(),
-                scx_brep::EdgeShape::Curve {
-                    curve: scx_curve::Curve::Circle(_),
-                    ..
-                }
-            ) && let Some(adj) = u.edge().fins().find(|f| f.face != wall.id())
+            if circular(u.edge())
+                && let Some(adj) = u.edge().fins().find(|f| f.face != wall.id())
                 && local.contains(&adj.face)
                 && let Some((_, normal)) = b.face(adj.face).and_then(outward_plane)
                 && (normal - v).length() <= EPS
