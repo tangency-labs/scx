@@ -817,13 +817,10 @@ struct Side<'a> {
     s: &'a Surface,
     /// The surface's NURBS form, for the certificate's enclosures.
     n: Option<Arc<NurbsSurface<3>>>,
-    /// How far that form is at most from the surface, where it is a net's copies laid out
-    /// ([`certify::Form`]).
-    off: f64,
-    /// Whether that form's partials are the surface's past the net's own domain too.
-    exact: bool,
-    /// Whether that form is the one copy a run keeps to ([`Self::keep_to`]).
-    one_copy: bool,
+    /// How that form stands for the surface, where it is copies of a net that repeats.
+    laid: Option<certify::Laid>,
+    /// Whether it is the one copy a run keeps to ([`Self::keep_to`]).
+    alone: bool,
     e: Extent2d,
     /// Whether the extent's `u` (then `v`) edges are one curve of points: a periodic seam.
     seam: [bool; 2],
@@ -833,40 +830,52 @@ struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    fn new(s: &'a Surface, e: &Extent2d, tol: f64) -> Self {
-        let form = certify::nurbs(s, e);
+    fn new(s: &'a Surface, e: &Extent2d, tol: f64, budget: &mut Budget) -> Self {
+        let (n, laid) =
+            certify::nurbs(s, e, false, budget).map_or((None, None), |f| (Some(f.n), f.laid));
         Self {
             s,
-            off: form.as_ref().map_or(0.0, |f| f.off),
-            exact: form.as_ref().is_none_or(|f| f.exact),
-            one_copy: false,
-            n: form.map(|f| f.n),
+            n,
+            laid,
+            alone: false,
             e: *e,
             seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
             around: OnceCell::new(),
         }
     }
 
-    /// Takes, for a run through `uv` that keeps to one copy of a net laid out with a rounding, that
-    /// copy alone as the form. The copies laid out share one row at a cut, so where a net's end rows
-    /// differ they are off the surface by that; one copy alone has its own rows.
-    fn keep_to(&mut self, uv: impl Iterator<Item = Point2>) {
-        let Surface::Nurbs(own) = self.s else { return };
-        if self.exact {
+    /// Whether the form is the surface to the bit wherever it is laid out: not where copies of a
+    /// net are near it only.
+    fn exact(&self) -> bool {
+        self.laid.as_ref().is_none_or(|l| l.exact)
+    }
+
+    /// What a residual on the form is charged for how far that is from the surface over the box
+    /// `uv`; `None` where it is not known to be so near ([`certify::Laid::over`]).
+    fn charged_over(&self, uv: [Ivl; 2]) -> Option<f64> {
+        let (Some(l), Some(n), Surface::Nurbs(own)) = (&self.laid, &self.n, self.s) else {
+            return Some(0.0);
+        };
+        let most = l.charged();
+        (l.over(own, n, uv)? <= most).then_some(most)
+    }
+
+    /// Takes, for a run through `uv` inside one copy of a net whose end rows differ, that copy alone
+    /// as the form. The copies laid out share one row at a cut, so they are off such a surface by
+    /// the step it takes there; one copy alone has its own rows, and is the surface strictly between
+    /// its cuts, where alone a proof on it holds ([`certify::Laid::over`]).
+    fn keep_to(&mut self, uv: impl Iterator<Item = Point2>, budget: &mut Budget) {
+        if self.exact() {
             return;
         }
         let over = uv
             .filter_map(|q| Extent2d::from_bounds(q.x, q.y, q.x, q.y))
             .reduce(Extent2d::union);
-        let Some(form) = over.and_then(|over| certify::nurbs(self.s, &over)) else {
-            return;
-        };
-        let (d, whole) = (form.n.domain(), own.domain());
-        let one = |axis, long: f64, turn: f64| own.period(axis).is_none() || long < 1.5 * turn;
-        if one(ParamAxis::U, d.x_length(), whole.x_length())
-            && one(ParamAxis::V, d.y_length(), whole.y_length())
+        if let Some(f) = over.and_then(|over| certify::nurbs(self.s, &over, true, budget))
+            && f.laid.is_some()
         {
-            (self.n, self.off, self.one_copy) = (Some(form.n), form.off, true);
+            (self.n, self.laid) = (Some(f.n), f.laid);
+            self.alone = true;
         }
     }
 
@@ -876,17 +885,20 @@ impl<'a> Side<'a> {
     /// knot line like another. `None` where there is no NURBS form, or the box passes a seam the
     /// net does not repeat across exactly ([`Self::repeated`]), or by more than the seam's period:
     /// nothing is shown over it. So too past the cut of a net the extent runs across, where its
-    /// copies are laid out with a rounding ([`certify::Form::exact`]).
+    /// copies are laid out with a rounding ([`certify::Laid::exact`]).
     fn net_over(&self, uv: [Ivl; 2]) -> Option<&NurbsSurface<3>> {
         let n = self.n.as_deref()?;
-        if let (false, Surface::Nurbs(own)) = (self.exact, self.s) {
-            let [u, v] = uv;
-            let within = |axis, t: Ivl| {
-                let (a, b) = own.knot_vector(axis).ends();
-                own.period(axis).is_none() || a <= t.lo && t.hi <= b
-            };
-            let own_copy = within(ParamAxis::U, u) && within(ParamAxis::V, v);
-            return own_copy.then_some(own.as_ref());
+        if let (Some(l), Surface::Nurbs(own)) = (&self.laid, self.s) {
+            l.over(own, n, uv)?;
+            if self.alone || !l.exact {
+                let [u, v] = uv;
+                let within = |axis, t: Ivl| {
+                    let (a, b) = own.knot_vector(axis).ends();
+                    own.period(axis).is_none() || a <= t.lo && t.hi <= b
+                };
+                let own_copy = within(ParamAxis::U, u) && within(ParamAxis::V, v);
+                return own_copy.then_some(own.as_ref());
+            }
         }
         let mut past = false;
         for (axis, t) in uv.into_iter().enumerate() {
@@ -1559,8 +1571,8 @@ impl<'a, 'b> March<'a, 'b> {
     /// [`Side::keep_to`] of both sides, for a run through `pts`.
     fn keep_to(&mut self, pts: &[([Point2; 2], Point3)]) {
         let [a, b] = &mut self.sides;
-        a.keep_to(pts.iter().map(|([q, _], _)| *q));
-        b.keep_to(pts.iter().map(|([_, q], _)| *q));
+        a.keep_to(pts.iter().map(|([q, _], _)| *q), self.budget);
+        b.keep_to(pts.iter().map(|([_, q], _)| *q), self.budget);
     }
 
     fn new(
@@ -1575,7 +1587,10 @@ impl<'a, 'b> March<'a, 'b> {
     ) -> Self {
         let [sa, sb] = surfaces;
         let [ea, eb] = extents;
-        let sides = [Side::new(sa, ea, tol), Side::new(sb, eb, tol)];
+        let sides = [
+            Side::new(sa, ea, tol, budget),
+            Side::new(sb, eb, tol, budget),
+        ];
         March {
             hmax: longest(&sides),
             sides,
@@ -2433,9 +2448,8 @@ pub(crate) fn arms_of(
     let side = |s, e: &Extent2d| Side {
         s,
         n: None,
-        off: 0.0,
-        exact: true,
-        one_copy: false,
+        laid: None,
+        alone: false,
         e: *e,
         seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
         around: OnceCell::new(),
@@ -3171,7 +3185,7 @@ impl March<'_, '_> {
     fn rates_over(&self, bx: [[Ivl; 2]; 2]) -> Option<([[Ivl; 2]; 2], Ivl)> {
         let first = |k: usize| {
             let (sd, b) = (self.side(k), *bx.get(k)?);
-            let n = if sd.exact {
+            let n = if sd.exact() && !sd.alone {
                 sd.n.as_deref()?
             } else {
                 sd.net_over(b)?

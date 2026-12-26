@@ -445,13 +445,12 @@ fn past_end(f: scx_brep::Face<'_>) -> Option<f64> {
     Some(past * points.size().length() * (1.0 + 1e-12))
 }
 
-/// What the rounding of a net moved into another frame ([`moved_into`]) is taken times for face `f`: 1
-/// over the net's domain. Past an open end a point is the end's control points weighed by numbers
-/// that sum to 1 and in size to `1 + N` ([`scx_brep::Face::net_cover_past`]), and where that has a
-/// bound `N` times the weights' ratio is at most a half: it moves by at most 1.5 of their rounding
-/// over half of the weight, 3 times it. `None` where it has none.
-fn moved_times(f: scx_brep::Face<'_>) -> Option<f64> {
-    past_end(f).map(|past| if past == 0.0 { 1.0 } else { 4.0 })
+/// Whether face `f` keeps to its net's own domain where that has an open end, so that a point of the
+/// net moved into another frame ([`moved_into`]) is the point moved to within the rounding of the
+/// control points. Past an open end it is the end's control points weighed by numbers that grow with
+/// the way past over the end span, and their rounding with them: nothing is read moved there.
+fn within_ends(f: scx_brep::Face<'_>) -> bool {
+    past_end(f) == Some(0.0)
 }
 
 /// `part` drawn into the domain of `net` along each direction with an open end, no thinner there
@@ -1914,7 +1913,9 @@ fn class_along(
     };
     // a side edge that leaves `P` has a slope at the wall that is no one plane's
     let stays = stays_on(curve, *interval, reach, budget, stop)?;
-    let level = moved_times(face).and_then(|times| levelled(s, line, reach, times));
+    let level = (within_ends(face))
+        .then(|| levelled(s, line, reach))
+        .flatten();
     let (s, reach) = level.as_ref().map_or((s, reach), |(s, r)| (s, *r));
     let along = match stays {
         Reading::Holds if unread => Reading::Open,
@@ -2091,11 +2092,10 @@ impl Reach {
 /// `dS_u = (dA_u - dS W_u) / W`, with `|dA_u| <= 2 p e max w / h` and `|dS W_u| <= p e max w / h`:
 /// at most `3 p e w / h`, taken for both.
 ///
-/// `times` is what `e` is taken times ([`moved_times`]).
-fn levelled(s: &Surface, line: Vec3, r: Reach, times: f64) -> Option<(Surface, Reach)> {
+/// For a face within the net's open ends ([`within_ends`]).
+fn levelled(s: &Surface, line: Vec3, r: Reach) -> Option<(Surface, Reach)> {
     let x = (line - r.out * line.dot(r.out)).normalized()?.as_vec();
     let (moved, _, e) = moved_into(s, r.o, x, r.out.cross(x))?;
-    let e = times * e;
     let Surface::Nurbs(net) = s else {
         return None;
     };
@@ -5029,9 +5029,9 @@ impl Triangle {
         if let Some(clear) = self.over_cells(f, s, grow, cells.clone()) {
             return clear;
         }
-        let Some(times) = moved_times(f) else {
+        if !within_ends(f) {
             return false;
-        };
+        }
         self.feet.iter().any(|&foot| {
             let x = foot - self.o;
             moved_into(s, self.o, x, self.n.cross(x)).is_some_and(|(moved, to, e)| {
@@ -5043,7 +5043,7 @@ impl Triangle {
                     feet: self.feet.map(|q| to.apply(q)),
                     tol: self.tol,
                 };
-                level.over_cells(f, &moved, grow + times * e, cells.clone()) == Some(true)
+                level.over_cells(f, &moved, grow + e, cells.clone()) == Some(true)
             })
         })
     }
@@ -6013,7 +6013,7 @@ mod tests {
                 out: Vec3::new(0.0, h, h),
                 ..reach(1.0)
             };
-            let (s, r) = levelled(&s, Vec3::new(1.0, 0.0, 0.0), r, 1.0).unwrap();
+            let (s, r) = levelled(&s, Vec3::new(1.0, 0.0, 0.0), r).unwrap();
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             tangent_along(&s, &side_edge(), [0.0, 1.0], r, &mut budget, &stop).unwrap()
         };
@@ -7389,6 +7389,40 @@ mod tests {
                     assert_eq!(read, own, "{what}");
                 }
             }
+        }
+    }
+
+    /// Row `PF5973` (t2 1323V): a sheet in the plane through (0, 0, 1) that runs on past the open end of its
+    /// net, 4.8e-6 along it, where the last span is 2^-30 long: moved into that plane's frame its points
+    /// leave it by more than four times the rounding of the control points. It is not read moved.
+    #[test]
+    fn a_net_past_its_open_end_is_not_read_moved() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let (h, u) = (fmath::powi(2.0, -30), fmath::powi(2.0, -31));
+        let (x, y) = (fmath::powi(2.0, 21), 1.75 * fmath::powi(2.0, 21));
+        let points = [-1.0, 0.0, u]
+            .iter()
+            .flat_map(|t| [0.0, 1.0].map(|z| [x + 3.0 * t, y + 4.0 * t, z]))
+            .collect();
+        let net = Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0 - h, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(3, 2, points).unwrap(),
+                None,
+            )
+            .unwrap(),
+        ));
+        let end = 1.0 + 2048.0 * h;
+        let o = Point3::new(x, y, 0.0);
+        let (moved, _, e) = moved_into(&net, o, Vec3::new(0.6, 0.8, 0.0), Vec3::Z).unwrap();
+        let off = moved.point(Point2::new(end, 0.5)).z.abs();
+        assert!(off > 3.0 * 4.0 * e, "{off:e} against {e:e}");
+        let sheet = |to: f64| trimmed(&net, &[[0.0, 0.0], [to, 0.0], [to, 1.0], [0.0, 1.0]], &[]);
+        for (to, within) in [(0.5, true), (end, false)] {
+            let body = sheet(to);
+            assert_eq!(within_ends(body.faces().next().unwrap()), within, "{to}");
         }
     }
 

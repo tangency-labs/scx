@@ -52,60 +52,218 @@ const JUMP: f64 = 1e-9;
 pub(super) struct Form {
     /// The net.
     pub n: Arc<NurbsSurface<3>>,
-    /// The most a net laid out over several copies is from the surface; 0 elsewhere.
+    /// How it was laid out, where it is copies of a net that repeats.
+    pub laid: Option<Laid>,
+}
+
+/// How the copies of a net that repeats stand for the surface.
+pub(super) struct Laid {
+    /// The most the copies are from the surface over their domain.
     pub off: f64,
-    /// Whether its partials are the surface's too: not where the copies' knots or rows are moved.
+    /// Whether their points and partials are the surface's, to the bit.
     pub exact: bool,
+    /// By direction, how far a knot of the copies is at most from its place.
+    shift: [f64; 2],
+    /// By direction, whether the net's two end rows differ: the surface steps at the cut then, from
+    /// one to the other, and the copies, with one row there, do not.
+    steps: [bool; 2],
+}
+
+impl Laid {
+    /// What a span's residual is charged for the copies: [`Self::over`] stays under it a little way
+    /// past an open end too.
+    fn charged(&self) -> f64 {
+        up(2.0 * self.off)
+    }
+
+    /// The most the copies `n` of the net `own` are from the surface over the box `uv`. `None` where
+    /// that has no bound: past the copies laid out, whose end piece runs on where the surface goes
+    /// into its next copy, and over a cut the surface steps at. A crossing with a surface that steps
+    /// is not shown to exist by one with a surface near it that does not, so the box holds no such
+    /// cut, not at its edge either.
+    ///
+    /// Past an open end both are their end pieces run on. Along that direction the difference is a
+    /// polynomial, or one over the two weights, that is at most [`Self::off`] over the end span:
+    /// [`run_on`].
+    pub(super) fn over(
+        &self,
+        own: &NurbsSurface<3>,
+        n: &NurbsSurface<3>,
+        uv: [Ivl; 2],
+    ) -> Option<f64> {
+        let mut most = self.off;
+        let by = self.shift.into_iter().zip(self.steps);
+        for ((axis, t), (shift, steps)) in [ParamAxis::U, ParamAxis::V].into_iter().zip(uv).zip(by)
+        {
+            let (lo, hi) = n.knot_vector(axis).ends();
+            let Some(turn) = own.period(axis) else {
+                if self.off > 0.0 {
+                    most = most.max(up(self.off * run_on(own, axis, t)?));
+                }
+                continue;
+            };
+            if !(lo <= t.lo && t.hi <= hi) {
+                return None;
+            }
+            if steps {
+                let (a, _) = own.knot_vector(axis).ends();
+                let room = 2.0 * shift;
+                let copy = ((t.mid() - a) / turn).floor();
+                let cut = |k: f64| a + k * turn;
+                if !(cut(copy) < t.lo - room && t.hi + room < cut(copy + 1.0)) {
+                    return None;
+                }
+            }
+        }
+        Some(most)
+    }
+}
+
+/// What a bound on the difference of two nets with the knots and the weights of `net` along `axis`,
+/// held over its domain, is taken times over `t`: 1 inside the domain.
+///
+/// Past an end by `x` of the end span, a polynomial of degree `d` that is at most 1 over the span is
+/// at most `T_d(1 + 2 x)`, `T_d` Chebyshev's, itself at most `(y + sqrt(y^2 - 1))^d` at `y`. With
+/// weights the difference times both weights is one of twice the net's degree. Along `axis` a weight
+/// is within `[1, r]` times one number over the domain, `r` the largest ratio within a row of the
+/// net's weights, and so at least `(1 + r) / 2 - T_p (r - 1) / 2` past it. `None` where that is not
+/// above 0.
+fn run_on(net: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<f64> {
+    let kv = net.knot_vector(axis);
+    let (a, b) = kv.ends();
+    if a <= t.lo && t.hi <= b {
+        return Some(1.0);
+    }
+    let first = kv.breakpoints_from(a).map(|k| k.0).find(|k| *k > a)? - a;
+    let last = b - kv.breakpoints_down_from(b).map(|k| k.0).find(|k| *k < b)?;
+    let past = ((a - t.lo) / first).max((t.hi - b) / last).max(0.0);
+    let y = 1.0 + 2.0 * past * (1.0 + 8.0 * f64::EPSILON);
+    let root = y + (y * y - 1.0).max(0.0).sqrt();
+    let p = i32::try_from(kv.degree()).ok()?;
+    let least = 1.0 + 1e-9;
+    let Some(w) = net.weights() else {
+        return Some(root.powi(p) * least).filter(|g| g.is_finite());
+    };
+    let along = |i: usize, j: usize| match axis {
+        ParamAxis::U => w.points().get(j * w.ncols() + i),
+        ParamAxis::V => w.points().get(i * w.ncols() + j),
+    };
+    let (across, long) = match axis {
+        ParamAxis::U => (w.ncols(), w.nrows()),
+        ParamAxis::V => (w.nrows(), w.ncols()),
+    };
+    let mut r = 1.0_f64;
+    for i in 0..across {
+        let row = (0..long).filter_map(|j| along(i, j).copied());
+        let (lo, hi) = row.fold((f64::INFINITY, 0.0_f64), |(lo, hi), x| {
+            (lo.min(x), hi.max(x))
+        });
+        r = r.max(hi / lo);
+    }
+    let weight = 0.5 * (1.0 + r) - 0.5 * (r - 1.0) * root.powi(p) * least;
+    (weight > 0.0)
+        .then(|| root.powi(2 * p) * (r / weight).powi(2) * least)
+        .filter(|g| g.is_finite())
 }
 
 /// The most copies of a net [`nurbs`] lays out along a direction: a face's box runs little past one
 /// turn, and the net grows with each.
 const COPIES: f64 = 16.0;
 
+/// The most control points [`nurbs`] lays out, and how many a unit of the budget pays for.
+const LAID_POINTS: u64 = 1 << 20;
+const POINTS_A_UNIT: u64 = 64;
+
 /// The NURBS form of `s` over `e`.
 ///
 /// A net that repeats, over an `e` past its own domain (the box of a face that runs on across the
 /// net's cut), is laid out over the copies `e` meets, the cut a knot line like another. The net
 /// itself is no form there: the enclosures continue its end piece past the domain ([`jets`]), and
-/// that is not the next copy, so no span past the cut would prove (row `PF5973`). `None` where the
-/// copies cannot be laid out: nothing is shown over them.
-// perf: the copies are laid out once a surface, only where `e` is past the domain.
-pub(super) fn nurbs(s: &scx_surface::Surface, e: &scx_num::extent2d::Extent2d) -> Option<Form> {
-    let whole = |n| Form {
-        n,
-        off: 0.0,
-        exact: true,
-    };
+/// that is not the next copy, so no span past the cut would prove (row `PF5973`). Where `e` ends at
+/// a cut the copy beyond is there too, for a box that passes it by a little. `None` where the
+/// copies cannot be laid out, are too many, or are more than `budget` pays for, which its next
+/// charge then says: nothing is shown over them.
+///
+/// `alone`: the copy that `e` lies in and no other, as it is with its own end rows; `None` where `e`
+/// lies in no one copy.
+// perf: the copies are laid out once a march and surface, only where `e` is past the domain, and
+// again for a run in one copy of a net whose end rows differ.
+pub(super) fn nurbs(
+    s: &scx_surface::Surface,
+    e: &scx_num::extent2d::Extent2d,
+    alone: bool,
+    budget: &mut Budget,
+) -> Option<Form> {
+    let whole = |n| Form { n, laid: None };
     let scx_surface::Surface::Nurbs(n) = s else {
         return s.to_nurbs(e).ok().map(Arc::new).map(whole);
     };
-    let mut form = whole(Arc::clone(n));
-    for (axis, want) in [
+    let mut copies: [Option<(f64, f64)>; 2] = [None; 2];
+    let mut points = n.points().points().len() as u64;
+    let wants = [
         (ParamAxis::U, e.x_interval()),
         (ParamAxis::V, e.y_interval()),
-    ] {
+    ];
+    for ((axis, want), slot) in wants.into_iter().zip(&mut copies) {
         let (a, b) = n.knot_vector(axis).ends();
         let Some(p) = n.period(axis).filter(|p| *p > 0.0) else {
             continue;
         };
-        if a <= want.min() && want.max() <= b {
+        if !alone && a <= want.min() && want.max() <= b {
             continue;
         }
-        let first = ((want.min() - a) / p).floor();
-        let last = ((want.max() - b) / p).ceil().max(first);
+        let mut first = ((want.min() - a) / p).floor();
+        let mut last = ((want.max() - b) / p).ceil().max(first);
+        if alone && first != last {
+            return None;
+        }
+        if !alone {
+            first -= f64::from(u8::from(want.min() <= a + first * p));
+            last += f64::from(u8::from(b + last * p <= want.max()));
+        }
         if !(first.abs().max(last.abs()) < f64::from(i32::MAX) && last - first < COPIES) {
             return None;
         }
-        #[expect(clippy::cast_possible_truncation, reason = "whole and in range, above")]
-        let long = form.n.repeated(axis, first as i32..=last as i32)?;
-        let [by_u, by_v] = long.slopes;
-        form = Form {
-            n: Arc::new(long.surface),
-            off: up(form.off + long.gap),
-            exact: form.exact && [long.gap, by_u, by_v, long.twist, long.shift] == [0.0; 5],
-        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "1 to 16, above"
+        )]
+        let count = (last - first + 1.0) as u64;
+        points = points.saturating_mul(count);
+        *slot = Some((first, last));
     }
-    Some(form)
+    if copies == [None; 2] {
+        return Some(whole(Arc::clone(n)));
+    }
+    if points > LAID_POINTS || budget.charge(points.div_ceil(POINTS_A_UNIT)).is_err() {
+        return None;
+    }
+    let mut net = Arc::clone(n);
+    let mut laid = Laid {
+        off: 0.0,
+        exact: true,
+        shift: [0.0; 2],
+        steps: [false; 2],
+    };
+    let by = laid.shift.iter_mut().zip(&mut laid.steps);
+    for (((axis, _), slot), (shift, steps)) in wants.into_iter().zip(copies).zip(by) {
+        let Some((first, last)) = slot else { continue };
+        #[expect(clippy::cast_possible_truncation, reason = "whole and in range, above")]
+        let long = net.repeated(axis, first as i32..=last as i32)?;
+        let [by_u, by_v] = long.slopes;
+        laid.exact &= [long.gap, by_u, by_v, long.twist, long.shift] == [0.0; 5];
+        if long.gap > 0.0 {
+            laid.off = up(laid.off + long.gap);
+        }
+        *shift = long.shift;
+        *steps = n.cut_gap(axis) != Some(0.0);
+        net = Arc::new(long.surface);
+    }
+    Some(Form {
+        n: net,
+        laid: Some(laid),
+    })
 }
 
 /// The partials of `n` to order `N` over the box `uv`: inside the domain, over it with the
@@ -2628,8 +2786,8 @@ impl March<'_, '_> {
     /// largest of these bounds holds against the surface. The route is chosen from the knot
     /// lines the box crosses, before any bound is tried.
     ///
-    /// Where the net stands for the surface within [`Side::off`](super::Side), that is in the
-    /// bound: the Krawczyk test from it then holds the surfaces' own difference.
+    /// Where the net is copies near the surface ([`Laid`]), how far they are is in the bound: the
+    /// Krawczyk test from it then holds the surfaces' own difference, over a box they are as near in.
     fn residual(
         &mut self,
         k: usize,
@@ -2640,16 +2798,9 @@ impl March<'_, '_> {
         delta: f64,
     ) -> Option<f64> {
         let n = self.side(k).n.clone()?;
-        let off = self.side(k).off;
         let bx = box2(pc);
-        if self.side(k).one_copy {
-            // Past its one copy the form's end piece runs on, and the surface does not.
-            let (d, [u, v]) = (n.domain(), bx);
-            let within = d.x_min() <= u.lo && u.hi <= d.x_max();
-            if !(within && d.y_min() <= v.lo && v.hi <= d.y_max()) {
-                return None;
-            }
-        }
+        // Where the copies are not known to be near the surface, nothing is shown.
+        let off = self.side(k).charged_over(bx)?;
         let found = match rough_pieces(&n, bx) {
             None => self.residual_on(k, &n, None, a, b, pc, c, delta),
             // Never empty: each axis lists the piece its range starts in.
@@ -2826,6 +2977,10 @@ impl March<'_, '_> {
         if gaps.is_some() && !(inside(na, wa) && inside(nb, wb)) {
             return None;
         }
+        // So too where a side's net is copies near its surface: what the residual was charged for
+        // that holds over the widened box, or there is no proof.
+        self.side(0).charged_over(wa)?;
+        self.side(1).charged_over(wb)?;
         let ja = fa.over(wa)?;
         let jb = fb.over(wb)?;
         let first = |j: &SurfaceJet<[Ivl; 3], 1>| Some([part(j, 1, 0)?, part(j, 0, 1)?]);
@@ -2985,10 +3140,11 @@ pub(in crate::general) fn rounding_floor(
     surfaces: [&scx_surface::Surface; 2],
     extents: [&scx_num::extent2d::Extent2d; 2],
     pts: &[([Point2; 2], Point3)],
+    budget: &mut Budget,
 ) -> f64 {
     let [sa, sb] = surfaces;
     let [ea, eb] = extents;
-    let (Some(na), Some(nb)) = (nurbs(sa, ea), nurbs(sb, eb)) else {
+    let (Some(na), Some(nb)) = (nurbs(sa, ea, false, budget), nurbs(sb, eb, false, budget)) else {
         return 0.0;
     };
     pts.iter()
@@ -4336,6 +4492,97 @@ mod tests {
     /// refinement never ended (union #94 of the aircraft design, surface b's u knot lines
     /// 0.07235008485 and 0.07235004906). Each such cut is now taken once per span end and
     /// line family, and every pass is charged, so certify ends well within a small budget.
+    /// A square tube along z from 0 to 100, one net with a period of 1 round it, whose last row stands
+    /// off its first by 1e-7 one way at the bottom and the other way at the top.
+    fn tube_that_steps() -> Surface {
+        let round = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let by = 1e-7;
+        let mut points: Vec<[f64; 3]> = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 100.0]])
+            .collect();
+        points.extend([[1.0 - by, 0.0, 0.0], [1.0 + by, 0.0, 100.0]]);
+        let net = NurbsSurface::new(round, along, Net::new(5, 2, points).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(net.with_stated_period(ParamAxis::U).unwrap()))
+    }
+
+    /// The residual of the chord of the form between `from` and `to` on [`tube_that_steps`], in a march
+    /// that keeps to the span's copy where `alone`; and how far the chord's ends are from the tube.
+    fn chord_on_the_tube(from: Point2, to: Point2, alone: bool) -> (Option<f64>, f64) {
+        let tube = tube_that_steps();
+        let e = Extent2d::from_bounds(-0.2, 0.2, 0.2, 1.1).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
+        let mut m = March::new(
+            [&tube, &tube],
+            [&e, &e],
+            &[],
+            1e-5,
+            1e-5,
+            None,
+            &mut budget,
+            &stop,
+        );
+        if alone {
+            m.keep_to(&[from, to].map(|q| ([q, q], tube.point(q))));
+        }
+        let [p, q] = [from, to].map(|at| m.side(0).n.as_deref().unwrap().point(at));
+        let t = (q - p).normalized().unwrap().as_vec();
+        let vel = (to - from) * (1.0 / (q - p).length());
+        let ends = [(from, p), (to, q)].map(|(uv, p)| ([uv, uv], p, t, [vel, vel]));
+        let pc = [0.0, 1.0, 2.0, 3.0].map(|k| from + (to - from) * (k / 3.0));
+        let off = (p - tube.point(from))
+            .length()
+            .max((q - tube.point(to)).length());
+        (
+            span_residuals(&mut m, ends, &[pc, pc]).map(|r| r[0].min(r[1])),
+            off,
+        )
+    }
+
+    /// Row `PF5973` (t2 1323V): past the tube's open end its two end rows part further than on it, and
+    /// the copies laid out are that much further off it.
+    #[test]
+    fn copies_past_an_open_end_are_charged_for_how_far_they_run_off() {
+        let (r, off) = chord_on_the_tube(Point2::new(0.001, 1.09), Point2::new(0.001, 1.10), false);
+        assert!(off > 1.19e-7, "{off:e}");
+        assert!(r.unwrap() >= off, "{r:?} under {off:e}");
+    }
+
+    /// Row `PF5973` (t2 1323V): a surface that steps at its cut is read from the copy above there, so a
+    /// span that ends at the cut from below is not on that copy; one a little before it is. No span
+    /// over the step is proved from the copies laid out, which do not step.
+    #[test]
+    fn a_span_to_a_cut_the_net_steps_at_is_not_proved() {
+        let [a, b, c] =
+            [(-0.002, 0.864), (-0.001, 0.865), (0.0, 0.875)].map(|(u, v)| Point2::new(u, v));
+        assert_eq!(chord_on_the_tube(b, c, true).0, None);
+        assert_eq!(chord_on_the_tube(b, c, false).0, None);
+        assert_eq!(
+            chord_on_the_tube(b, Point2::new(0.001, 0.875), false).0,
+            None
+        );
+        let (r, off) = chord_on_the_tube(a, b, true);
+        assert!(off <= 1e-15, "{off:e}");
+        assert!(r.unwrap() < 1e-12, "{r:?}");
+    }
+
+    /// Row `PF5973` (t2 1323V): the copies are counted, both ways, and paid for before they are made.
+    #[test]
+    fn copies_are_paid_for_before_they_are_laid_out() {
+        let tube = tube_that_steps();
+        let over = |turns: f64| Extent2d::from_bounds(0.5, 0.0, 0.5 + turns, 1.0).unwrap();
+        let mut budget = Budget::unlimited();
+        assert!(nurbs(&tube, &over(14.0), false, &mut budget).is_some());
+        assert_eq!(budget.used(), 3);
+        assert!(nurbs(&tube, &over(17.0), false, &mut budget).is_none());
+        assert_eq!(budget.used(), 3);
+        let mut none = Budget::new(0);
+        assert!(nurbs(&tube, &over(1.0), false, &mut none).is_none());
+        assert!(none.charge(1).is_err());
+        assert!(nurbs(&tube, &over(0.25), false, &mut Budget::new(0)).is_some());
+    }
+
     #[test]
     fn two_knot_lines_of_one_family_within_the_resolution_do_not_ping_pong() {
         let (a, se, _, _) = ball_and_roof();
@@ -4528,8 +4775,8 @@ mod tests {
         );
         let ea = Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap();
         let eb = Extent2d::from_bounds(-0.1, -0.5, 1.2, 0.5).unwrap();
-        assert!(nurbs(&b, &eb).is_none());
-        assert!(nurbs(&a, &ea).is_some());
+        assert!(nurbs(&b, &eb, false, &mut Budget::unlimited()).is_none());
+        assert!(nurbs(&a, &ea, false, &mut Budget::unlimited()).is_some());
         let stop = scx_num::budget::Stop::new();
         let mut find = scx_num::budget::Budget::unlimited();
         let pts: Vec<([Point2; 2], Point3)> = (0..5)
