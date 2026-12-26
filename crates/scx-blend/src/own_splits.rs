@@ -895,9 +895,9 @@ fn joined(
 /// The splits of one surface that bound the faces `beside`, and the vertices that part one
 /// curve along them, taken out for a corner they stand in (row `PF7424`): an edge not asked
 /// between two faces that are one point set to the records' rounding ([`one_point_set`]) with
-/// one side out, and the vertices such an edge ends at or that hold two edges. Two asked edges
-/// become one only within one ask, so every ask keeps an edge and its place. `None` where
-/// nothing comes out.
+/// one side out, and the vertices such an edge ends at or that hold two edges, but not one where
+/// the crease between them turns over ([`turns_over`]). Two asked edges become one only within one
+/// ask, so every ask keeps an edge and its place. `None` where nothing comes out.
 ///
 /// Work: one comparison of two surfaces per edge of `beside` and of the pieces reached from them,
 /// and one edit of the body.
@@ -967,7 +967,8 @@ pub(crate) fn beside(
             }
         }
     }
-    // a vertex whose edges, the splits gone, are two; not one between two asks
+    // a vertex whose edges, the splits gone, are two; not one between two asks, nor where the crease
+    // turns over (row PF9744)
     at.retain(|&v| {
         let left: Vec<EdgeId> = body
             .vertex(v)
@@ -975,7 +976,7 @@ pub(crate) fn beside(
             .flat_map(|x| x.edges().map(scx_brep::Edge::id).collect::<Vec<_>>())
             .filter(|e| !splits.contains(e))
             .collect();
-        matches!(left.as_slice(), [a, b] if picked(*a) == picked(*b))
+        matches!(left.as_slice(), &[a, b] if picked(a) == picked(b) && !turns_over(body, [a, b], cx))
     });
     if splits.is_empty() && at.is_empty() {
         return None;
@@ -989,6 +990,21 @@ pub(crate) fn beside(
     draft.merge_faces(&kept, cx.doc).ok()?;
     let c = joined(draft, asks, opts, (&at, true), cx)?;
     (c.body.edges().len() < before && c.asks.len() == asks.len()).then_some(c)
+}
+
+/// Whether one of `edges` is convex and the other concave: two tubes mitred meet in one ellipse whose
+/// crease turns over where they are tangent, and the vertex there parts what a chamfer
+/// cuts from what it fills. Joined, no blend can hold one side along the one edge.
+fn turns_over(body: &Brep, edges: [EdgeId; 2], cx: &Cx<'_>) -> bool {
+    let size = cx.doc.resolution().approx().mm();
+    let budget = &mut cx.budget();
+    let [p, q] = edges.map(
+        |e| match crate::plan::character(body, e, size, budget, cx.stop) {
+            Ok(crate::plan::Character::Sharp(bend)) => Some(bend),
+            Ok(crate::plan::Character::Smooth) | Err(_) => None,
+        },
+    );
+    p.is_some() && q.is_some() && p != q
 }
 
 /// The vertices of `at` whose two edges stay apart because their arcs lie on one circle

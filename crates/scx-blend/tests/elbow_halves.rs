@@ -38,7 +38,7 @@ fn cut_elbow((tube, seams): (Tube, [f64; 2])) -> Brep {
 }
 
 /// The elbow `b` of bend `bend` with its joint cut where the crease turns over.
-fn cut_joint(mut b: Brep, bend: f64) -> Brep {
+pub(crate) fn cut_joint(mut b: Brep, bend: f64) -> Brep {
     loop {
         let mut cut = None;
         for e in joint(&b, bend) {
@@ -65,7 +65,7 @@ fn half(b: &Brep, sign: f64) -> Vec<EdgeId> {
 }
 
 /// [`half`] on an elbow of bend `bend`.
-fn half_at(b: &Brep, bend: f64, sign: f64) -> Vec<EdgeId> {
+pub(crate) fn half_at(b: &Brep, bend: f64, sign: f64) -> Vec<EdgeId> {
     joint(b, bend)
         .into_iter()
         .filter(|&e| match b.edge(e).unwrap().shape() {
