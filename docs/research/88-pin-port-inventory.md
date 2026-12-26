@@ -170910,7 +170910,8 @@ or two asked in different sizes, stop at the slot (D161, D166, the coordinator's
 - **Free-form walls with promotion off** are refused by name (`BesideWhy::FreeForm`), as in slice 2:
   the filling's planes may not be read from them. Main builds the two ends there.
   Not yet so for a floor that bulges up: as a spline it is not seen to be round, and the two ends
-  are left, as on main.
+  are left, as on main. A slot whose floor or stop steps along it is refused too, once the blend is seen to
+  pass under a floor: main's body there is wrong or refused in all measured rows.
 - **Each pair by its own two asks.** They are alike, of one constant size; what else the call asks,
   and at what size, does not matter, and every other ask is kept on the filled part (slice 2's
   `built`). Asking the whole call for one size left two ends without a word: a chamfer of 2 across a

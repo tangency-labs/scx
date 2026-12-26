@@ -244,6 +244,8 @@ struct Reader<'a> {
     /// Whether a face was read as the plane it only looks: free-form, where the operation may not
     /// promote it.
     guessed: bool,
+    /// Whether the blend is seen to pass under a floor on the way from wall to wall.
+    under: bool,
 }
 
 impl Reader<'_> {
@@ -484,9 +486,12 @@ fn read_pairs(
             forms: &mut *forms,
             budget: &mut *budget,
             guessed: false,
+            under: false,
         };
         let slot = reader.slot((a, b, way), (&a.ask.size, reach), cx)?;
-        if slot.is_some() && reader.guessed {
+        // one that is read, and one the blend passes under whose ends along the run are not (a
+        // floor that steps): the ordinary blend would stop at either wall, and may end wrong
+        if reader.guessed && (slot.is_some() || reader.under) {
             return Err(InsertError::BesideOpening {
                 edge: a.edge,
                 wall: a.wall,
@@ -845,6 +850,7 @@ impl Reader<'_> {
                 below |= flat(way.point(p, t)).y < f.y - fine;
             }
         }
+        self.under |= below;
         // the opening's faces against the edge's two: under both of a convex edge, whose material
         // it is cut from, or under one of a concave edge and on the other
         let mut all = border;

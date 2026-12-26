@@ -716,3 +716,35 @@ fn a_spline_copy_is_read_only_with_promotion() {
         })
     ));
 }
+
+/// With promotion off, a slot whose floor steps down under the blend is refused by name too: the
+/// ordinary blend would stop at either wall and square under the floor, without a word.
+#[test]
+fn a_stepped_slot_of_a_spline_copy_is_refused_with_promotion_off() {
+    let tool = union(
+        &block([29.0, -1.0, 19.0], [2.0, 2.5, 5.0]),
+        &block([29.0, 1.5, 17.0], [2.0, 10.0, 5.0]),
+    );
+    let body = scx_bodyq::nurbs_twin(&cut(&plain(), &tool), &[])
+        .unwrap()
+        .body;
+    for proofs in MODES {
+        let off = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true);
+        for round in [false, true] {
+            let ask = asked(edges_at(&body, &[LEFT, RIGHT]), round, 2.0);
+            match blended(&body, &[ask], &off) {
+                Err(InsertError::BesideOpening {
+                    why: BesideWhy::FreeForm,
+                    ..
+                }) => {}
+                Err(e) => panic!("{proofs:?} {round}: {e:?}"),
+                Ok(d) => panic!(
+                    "{proofs:?} {round}: took {}",
+                    vol(&body) - vol(&d.done.body)
+                ),
+            }
+        }
+    }
+}
