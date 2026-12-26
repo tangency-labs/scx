@@ -5638,6 +5638,7 @@ impl Work<'_, '_> {
             let s = self.surface_of(f)?.clone();
             let (_, d) = self.foot(&s, p)?;
             let allowed = held(f).map_or(self.tol, |acc| acc.max(self.tol));
+            eprintln!("LOOK place {v:?} at {p:?} {f:?} off {d:e} allowed {allowed:e}");
             if d > allowed {
                 let cause = GapCause::OffSurface { vertex: v, face: f };
                 return Err(gap(all.to_vec(), cause).into());

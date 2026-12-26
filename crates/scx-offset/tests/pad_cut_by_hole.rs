@@ -299,8 +299,12 @@ fn look_undercut() {
             -1.0,
             52.0,
         );
-        let b = cut(&a, &g);
-        let n = 2_000_000;
+        // Its wall, moved out, breaks through the side's: the split is asked.
+        let b = cut(
+            &cut(&a, &g),
+            &cylinder([25.0, 4.0, 12.0], [0.0, 0.0, 1.0], 3.0, 30.0),
+        );
+        let n = 2_700_000;
         let h = (30.0 - 2.0 * t) / f64::from(n);
         let area: f64 = (0..n)
             .map(|i| {
@@ -316,7 +320,7 @@ fn look_undercut() {
                 }
             })
             .sum();
-        let want = area * (50.0 - 2.0 * t);
+        let want = area * (50.0 - 2.0 * t) - 8.0 * disc_in_box(3.0 + t, 20.0, t - 4.0, 20.0);
         let (doc, stop) = (Document::default(), Stop::new());
         let settings = Settings::new().with_proofs(Proofs::Sample);
         let mut scratch = Scratch::new();
@@ -345,5 +349,19 @@ fn look_undercut() {
             .unwrap()
             .join()
             .unwrap();
+    }
+}
+
+#[test]
+fn look_left() {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let b = body(Pad::Square, Hole::Slot, 0.0);
+    for t in [1.0, 1.1, 1.2] {
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        eprintln!("LEFT wall {t}");
+        let made = shell(&b, &[], mm(-t), Join::Extend, &mut cx);
+        eprintln!("LEFT wall {t} built {}", made.is_ok());
     }
 }
