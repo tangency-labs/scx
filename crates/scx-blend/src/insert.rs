@@ -2737,8 +2737,11 @@ pub(crate) fn blend_unplaced(
     let read = left.used();
     cx.scratch.note_charged(read);
     let whole = whole?;
-    let mut made = match whole {
-        Some(clean) => cx.metered(&mut left, |cx| {
+    if whole.is_none() && read == 0 {
+        return blend_run_whole(body, asks, opts, cx);
+    }
+    on_the_rest(left, read, cx, |cx| match whole {
+        Some(clean) => {
             let on_it = BlendOptions {
                 edge_turns: clean.turns.clone(),
                 setbacks: clean.setbacks(&opts.setbacks),
@@ -2747,11 +2750,20 @@ pub(crate) fn blend_unplaced(
             let mut made = blend_run_whole(&clean.body, &clean.asks, &on_it, cx)?;
             clean.name_setbacks(&opts.setbacks, &mut made.done.report.warnings);
             Ok(on_given(made, clean))
-        }),
-        None if read == 0 => return blend_run_whole(body, asks, opts, cx),
-        None => cx.metered(&mut left, |cx| blend_run_whole(body, asks, opts, cx)),
-    }
-    .map_err(|mut e| {
+        }
+        None => blend_run_whole(body, asks, opts, cx),
+    })
+}
+
+/// The blend `f` on what a reading before it left of the operation's allowance `left`, the
+/// `read` units of the reading, noted in the scratch already, counted in its work.
+fn on_the_rest(
+    mut left: scx_brep::op::StepBudget,
+    read: u64,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<Blended, InsertError>,
+) -> Result<Blended, InsertError> {
+    let mut made = cx.metered(&mut left, f).map_err(|mut e| {
         // spent on what the reading left of the allowance: the limit is the whole of it
         if let InsertError::Exhausted(x) | InsertError::Plan(PlanError::Exhausted(x)) = &mut e {
             x.limit = x.limit.saturating_add(read);
@@ -2772,12 +2784,33 @@ fn blend_run_whole(
     // a face on both sides of a sharp edge asked, or of one an asked edge turns at, parted in
     // two for the blend and one again after (rows `PF9583`, `PF9605`); before every other
     // step, so that each reads the edges and faces it blends
-    if body.resolution() == cx.doc.resolution()
-        && let Some(parted) = crate::one_face::part(body, asks, opts, cx)?
-    {
-        let made = blend_run_whole(&parted.body, &parted.asks, &parted.opts, cx)?;
-        return crate::one_face::whole(parted, made, cx);
+    if body.resolution() == cx.doc.resolution() {
+        let mut left = cx.budget();
+        let parted = crate::one_face::part(body, asks, opts, &mut left, cx);
+        let read = left.used();
+        cx.scratch.note_charged(read);
+        let parted = parted?;
+        if parted.is_some() || read > 0 {
+            return on_the_rest(left, read, cx, |cx| match parted {
+                Some(parted) => {
+                    let made = blend_run_parted(&parted.body, &parted.asks, &parted.opts, cx)?;
+                    crate::one_face::whole(parted, made, cx)
+                }
+                None => blend_run_parted(body, asks, opts, cx),
+            });
+        }
     }
+    blend_run_parted(body, asks, opts, cx)
+}
+
+/// [`blend_run_whole`] on a body no sharp edge of which, asked or turned at, has one face on both
+/// its sides ([`crate::one_face`]).
+fn blend_run_parted(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     if let [ask] = asks
         && ask.edges.len() > 1
         && body.resolution() == cx.doc.resolution()

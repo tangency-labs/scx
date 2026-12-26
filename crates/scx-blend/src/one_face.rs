@@ -32,6 +32,16 @@
 //! of the wall's vertices, whose point is farthest from the edge's middle. Two contacts of a
 //! ball rolling on the two sides meet nowhere before the ball has no more room, so for a round
 //! that fits each stays on its own side of the far point of a wall that opens and closes once.
+//! Which places are tried first is by samples; that a line parts the face is proved
+//! ([`crossings`]): every trim of every loop is walked by enclosures, the line meets the outer
+//! loop at two places and no other loop, and each trim keeps to one side of it from there on.
+//! The places it meets the edges at are known in space ([`lands`]). A line not proved is not
+//! taken, and with none left the face is not parted.
+//!
+//! **Taken out again.** Line by line, the last one first, each read through what the blend and
+//! the lines taken out before it did ([`undo`]). A line of which a part is left refuses the
+//! blend ([`OneFaceError::Remains`]): the body would have an edge nobody drew. A face is parted
+//! once ([`OneFaceError::Again`]).
 //!
 //! **Unequal chamfers.** A chamfer that measures its first distance along the parted face
 //! measures it along the piece beside each edge; on the parted edge itself, where the face is
@@ -42,15 +52,17 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
-    Brep, Changes, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face, FaceId, FaceRecord, LoopRecord,
+    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face, FaceId, FaceRecord, LoopRecord,
     Origin, Refusal, SplitError, Use, UseGeom, VertexId,
 };
 use scx_curve::{Curve, Curve2, Line2};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -60,7 +72,7 @@ use scx_surface::{Definition, Generator, Procedural, Revolution, Surface};
 use crate::chain::{Reading, TANGENCY_TOL, curve_of, decide_sides};
 use crate::corner::{BlendOptions, EdgeTurn, SetBack};
 use crate::plan::BlendAsk;
-use crate::{Blended, Chamfer, InsertError, Size};
+use crate::{Blended, Chamfer, InsertError, MadeFace, Size};
 
 /// Why a face on both sides of an asked edge was not parted for the blend, or not made one
 /// again after it ([`InsertError::OneFace`]).
@@ -68,12 +80,18 @@ use crate::{Blended, Chamfer, InsertError, Size};
 #[non_exhaustive]
 pub enum OneFaceError {
     /// The face's surface is neither a net nor a turned one, or no line of it between the edge's
-    /// two sides crosses the face from boundary to boundary once.
+    /// two sides is proved to cross the face from boundary to boundary once, clear of every
+    /// other trim.
     NoLine,
+    /// The face was parted already for another sharp edge it is on both sides of.
+    Again,
     /// An edge the line crosses was not cut there.
     Cut(SplitError),
     /// The two pieces were not merged again.
     Merge(Refusal),
+    /// A part of the line between the two pieces is left on the blended body, or a piece on a
+    /// surface that is not the face's.
+    Remains,
 }
 
 impl OneFaceError {
@@ -81,7 +99,7 @@ impl OneFaceError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::NoLine | Self::Merge(_) => ErrorKind::Unsupported,
+            Self::NoLine | Self::Again | Self::Merge(_) | Self::Remains => ErrorKind::Unsupported,
             Self::Cut(e) => e.kind(),
         }
     }
@@ -95,7 +113,9 @@ impl core::fmt::Display for OneFaceError {
                 f,
                 "an edge the line between the edge's two sides crosses is not cut: {e}"
             ),
+            Self::Again => write!(f, "it is parted for another such edge already"),
             Self::Merge(e) => write!(f, "its two pieces are not merged again: {e}"),
+            Self::Remains => write!(f, "the line that parted it is not all gone after the blend"),
         }
     }
 }
@@ -103,19 +123,23 @@ impl core::fmt::Display for OneFaceError {
 impl scx_brep::Located for OneFaceError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::NoLine | Self::Cut(_) | Self::Merge(_) => Vec::new(),
+            Self::NoLine | Self::Again | Self::Cut(_) | Self::Merge(_) | Self::Remains => {
+                Vec::new()
+            },
         }
     }
 }
 
-/// One face parted: its surface, the pieces with the surface each was put on, and the edges
-/// between them.
+/// One face parted: its surface, the pieces with the surface each was put on, and the edge
+/// between them, each named on the body every line is cut on.
 #[derive(Clone)]
 struct Line {
     face: FaceId,
     surface: Surface,
-    pieces: Vec<(FaceId, Surface)>,
-    edges: Vec<EdgeId>,
+    pieces: [(FaceId, Surface); 2],
+    /// The edge between them, and its curve.
+    edge: EdgeId,
+    curve: Curve,
     /// The vertices the line made on the face's boundary, each on an edge it cut in two.
     ends: Vec<VertexId>,
     /// The asked edges cut in two, each with its curve and the part of it the edge was put on.
@@ -142,23 +166,57 @@ pub(crate) struct Parted {
 /// How many samples between the two sides the line is placed by.
 const PLACES: u32 = 64;
 
+/// The allowance the reading is charged to, and the caller's stop, asked at each charge.
+struct Meter<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+}
+
+impl Meter<'_> {
+    fn spend(&mut self, units: u64) -> Result<(), InsertError> {
+        self.stop.check().map_err(|_| InsertError::Stopped)?;
+        self.budget.charge(units).map_err(InsertError::Exhausted)
+    }
+}
+
+/// Why [`cut`] did not part a face.
+enum Uncut {
+    /// The face stays whole, and the blend may still answer for it.
+    Whole(FaceId, OneFaceError),
+    /// The operation ends.
+    Ends(InsertError),
+}
+
+impl From<InsertError> for Uncut {
+    fn from(e: InsertError) -> Self {
+        Self::Ends(e)
+    }
+}
+
 /// [`Parted`] of `body` for `asks`; `None` where no asked edge is one, or ends at one, of the
 /// module docs. A face that only stands beside an asked edge's end and does not part is left as
-/// it is: the blend answers for it as before.
+/// it is: the blend answers for it as before. The work is charged to `budget`: a unit for each
+/// place read, and for each stretch of a trim enclosed.
 ///
 /// # Errors
 ///
 /// [`InsertError::OneFace`] where the face on both sides of an asked edge is not parted;
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 // perf: PF9583: the edges at each asked edge's ends read once for one of two fins on one face,
-// and each such read for its two normals; where one is a crease, one line of the face placed by
-// 49 points and crossed with its uses, one draft, and a merge and a join after the blend
+// and each such read for its two normals, again after each face parted; where one is a crease,
+// one line of the face placed by 49 points and each tried proved against all its trims, one
+// draft, and a merge and a join after the blend
 pub(crate) fn part(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Parted>, InsertError> {
+    let mut meter = Meter {
+        budget,
+        stop: cx.stop,
+    };
     let mut out: Option<Parted> = None;
     let mut left: BTreeSet<EdgeId> = BTreeSet::new();
     loop {
@@ -166,12 +224,11 @@ pub(crate) fn part(
             let (on, asks) = out
                 .as_ref()
                 .map_or((body, asks), |p| (&p.body, p.asks.as_slice()));
-            creased(on, asks, &left)
+            creased(on, asks, &left, &mut meter)?
         };
         let Some((e, asked)) = found else {
             return Ok(out);
         };
-        cx.stop.check().map_err(|_| InsertError::Stopped)?;
         let now = out.take().unwrap_or_else(|| Parted {
             body: body.clone(),
             changes: Changes::default(),
@@ -181,10 +238,13 @@ pub(crate) fn part(
             lines: Vec::new(),
             of: BTreeMap::new(),
         });
-        match cut(&now, &e, cx) {
+        match cut(&now, &e, &mut meter, cx) {
             Ok(next) => out = Some(next),
-            Err((face, cause)) if asked => return Err(InsertError::OneFace { face, cause }),
-            Err(_) => {
+            Err(Uncut::Ends(e)) => return Err(e),
+            Err(Uncut::Whole(face, cause)) if asked => {
+                return Err(InsertError::OneFace { face, cause });
+            }
+            Err(Uncut::Whole(..)) => {
                 left.insert(e.edge);
                 out = (!now.lines.is_empty()).then_some(now);
             }
@@ -204,15 +264,21 @@ struct Crease {
 
 /// The first edge of the module docs on `body` for `asks`, not of `left`, and whether it is
 /// asked: an asked one first.
-fn creased(body: &Brep, asks: &[BlendAsk], left: &BTreeSet<EdgeId>) -> Option<(Crease, bool)> {
+fn creased(
+    body: &Brep,
+    asks: &[BlendAsk],
+    left: &BTreeSet<EdgeId>,
+    meter: &mut Meter<'_>,
+) -> Result<Option<(Crease, bool)>, InsertError> {
+    meter.spend(0)?;
     let edges = || {
         asks.iter()
             .flat_map(|a| a.edges.iter().map(move |&e| (e, a)))
     };
     let asked: BTreeSet<EdgeId> = edges().map(|(e, _)| e).collect();
     for (e, ask) in edges().filter(|(e, _)| !left.contains(e)) {
-        if let Some((c, _)) = crease(body, e, ask.size.scale().mm()) {
-            return Some((c, true));
+        if let Some((c, _)) = crease(body, e, ask.size.scale().mm(), meter)? {
+            return Ok(Some((c, true)));
         }
     }
     let zone = body.resolution().zone().mm();
@@ -224,16 +290,16 @@ fn creased(body: &Brep, asks: &[BlendAsk], left: &BTreeSet<EdgeId>) -> Option<(C
                 if asked.contains(&id) || left.contains(&id) || !seen.insert(id) {
                     continue;
                 }
-                if let Some((c, turn)) = crease(body, id, ask.size.scale().mm())
+                if let Some((c, turn)) = crease(body, id, ask.size.scale().mm(), meter)?
                     && turn
                         > crate::join_gap::behind(2.0 * ask.size.scale().mm(), zone, TANGENCY_TOL)
                 {
-                    return Some((c, false));
+                    return Ok(Some((c, false)));
                 }
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// The box `use_`'s pcurve runs in, by samples: it only places a line.
@@ -257,16 +323,42 @@ fn runs_in(use_: Use<'_>) -> Option<[Point2; 2]> {
 
 /// Edge `e` as a [`Crease`] with the angle its two sides turn by at its middle; `None` where it
 /// is not two fins of one face, its sides are not apart on the surface, or it is not sharp.
-fn crease(body: &Brep, e: EdgeId, size: f64) -> Option<(Crease, f64)> {
-    let edge = body.edge(e)?;
+fn crease(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<(Crease, f64)>, InsertError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
     let mut fins = edge.fins();
     let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
-        return None;
+        return Ok(None);
     };
     if a.face != b.face || a.sense == b.sense {
-        return None;
+        return Ok(None);
     }
-    let face = body.face(a.face)?;
+    let Some(face) = body.face(a.face) else {
+        return Ok(None);
+    };
+    // these meet themselves smoothly or not at all (module docs)
+    if matches!(
+        face.surface(),
+        Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_)
+    ) {
+        return Ok(None);
+    }
+    meter.spend(1)?;
+    Ok(sides_of(body, face, e, size))
+}
+
+/// [`crease`] of edge `e`, a fin of `face` on each of its sides.
+fn sides_of(body: &Brep, face: Face<'_>, e: EdgeId, size: f64) -> Option<(Crease, f64)> {
     let on = |sense: Sense| {
         face.uses()
             .find(|u| u.edge().id() == e && u.sense() == sense)
@@ -320,7 +412,7 @@ fn crease(body: &Brep, e: EdgeId, size: f64) -> Option<(Crease, f64)> {
     let [(p0, n0, w0), (p1, n1, w1)] = [read(&uses[0])?, read(&uses[1])?];
     let r = Reading {
         p: curve.point(mid),
-        faces: [a.face; 2],
+        faces: [face.id(); 2],
         uv: [p0, p1],
         n: [n0, n1],
         into: [w0, w1],
@@ -330,7 +422,7 @@ fn crease(body: &Brep, e: EdgeId, size: f64) -> Option<(Crease, f64)> {
     Some((
         Crease {
             edge: e,
-            face: a.face,
+            face: face.id(),
             axis,
             low,
             high,
@@ -347,70 +439,195 @@ const fn along_axis(p: Point2, axis: ParamAxis) -> f64 {
     }
 }
 
-/// Where a line crosses the face's boundary: the loop, the use in it, and the edge's parameter.
+/// Where a line crosses the face's boundary: the loop, the use in it, the edge's parameter, and
+/// the stretch round it over which the trim runs one way across the line.
 #[derive(Clone, Copy)]
 struct Crossing {
     at: (usize, usize),
     edge: EdgeId,
     t: f64,
+    run: [f64; 2],
 }
 
-/// How many stretches of a use are looked at for one crossing each.
-const STRETCHES: u32 = 32;
+/// How many times a trim is halved for a stretch that is clear of the line, or runs one way
+/// across it. A trim that needs more runs all but along the line, and the line is not taken.
+const HALVINGS: u32 = 16;
 
-/// Where the line at `m` along `axis` crosses `face`'s boundary, by the signs of its uses'
-/// pcurves; `None` where one is not read. The line is only where the face is parted, so a
-/// crossing missed is a line not taken ([`cut`] asks for two on one loop) and no wrong part.
-fn crossings(face: Face<'_>, axis: ParamAxis, m: f64) -> Option<Vec<Crossing>> {
+/// The coordinate along `axis` of an enclosed place.
+const fn across_axis(p: Point2<Ivl>, axis: ParamAxis) -> Ivl {
+    match axis {
+        ParamAxis::U => p.x,
+        ParamAxis::V => p.y,
+    }
+}
+
+/// The side of `m` that `x` is all on: whether below it. `None` where neither is proved.
+fn side_of(x: Ivl, m: f64) -> Option<bool> {
+    if x.hi < m {
+        Some(true)
+    } else if x.lo > m {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Where the line at `m` along `axis` crosses the trim `curve` over `over`, each place with the
+/// stretch round it over which the trim runs one way: every one there is, proved. The trim is
+/// halved until each stretch is clear of the line or moves across it one way all along, by its
+/// enclosures, so between two of the places it is on one side of the line. `None` where that is
+/// not shown.
+fn crossed_by(
+    curve: &Curve2,
+    over: Extent1d,
+    axis: ParamAxis,
+    m: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Vec<(f64, [f64; 2])>>, InsertError> {
+    // the stretches that run one way, and whether up
+    let mut runs: Vec<([f64; 2], bool)> = Vec::new();
+    let mut left = vec![(over.min(), over.max(), 0)];
+    while let Some((a, b, halved)) = left.pop() {
+        meter.spend(1)?;
+        let jet = curve.enclose_jet_over(a, b);
+        if side_of(across_axis(jet.point, axis), m).is_some() {
+            continue;
+        }
+        let [d] = jet.d;
+        let d = match axis {
+            ParamAxis::U => d.x,
+            ParamAxis::V => d.y,
+        };
+        if let Some(down) = side_of(d, 0.0) {
+            match runs.last_mut() {
+                Some((run, up)) if *up != down && run[1] == a => run[1] = b,
+                _ => runs.push(([a, b], !down)),
+            }
+            continue;
+        }
+        let mid = 0.5 * (a + b);
+        if halved == HALVINGS || !(a < mid && mid < b) {
+            return Ok(None);
+        }
+        left.push((mid, b, halved + 1));
+        left.push((a, mid, halved + 1));
+    }
     let mut out = Vec::new();
-    for (l, lp) in face.record().loops.iter().enumerate() {
-        for (i, u) in lp.uses.iter().enumerate() {
-            let UseGeom::Pcurve { curve, interval } = &u.geom else {
-                continue;
-            };
-            let off = |t: f64| along_axis(curve.point(t), axis) - m;
-            let at = |k: u32| match k {
-                STRETCHES => interval.max(),
-                k => interval.min() + interval.length() * f64::from(k) / f64::from(STRETCHES),
-            };
-            for k in 0..STRETCHES {
-                let (mut lo, mut hi) = (at(k), at(k + 1));
-                let up = off(lo) < 0.0;
-                if up == (off(hi) < 0.0) {
-                    continue;
-                }
-                loop {
-                    let mid = 0.5 * (lo + hi);
-                    if !(lo < mid && mid < hi) {
-                        break;
-                    }
-                    if (off(mid) < 0.0) == up {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                // a gap that is no number is no crossing either
-                let near = off(hi).abs() <= m.abs().max(1.0) * 1e-9;
-                if !near {
-                    return None;
-                }
-                out.push(Crossing {
-                    at: (l, i),
-                    edge: u.edge,
-                    t: hi,
-                });
+    for (run, up) in runs {
+        let end = |t: f64| side_of(across_axis(curve.point_over(Ivl::from(t)), axis), m);
+        let [Some(from), Some(to)] = run.map(end) else {
+            return Ok(None);
+        };
+        if from == to {
+            continue;
+        }
+        let [mut lo, mut hi] = run;
+        loop {
+            let mid = 0.5 * (lo + hi);
+            if !(lo < mid && mid < hi) {
+                break;
+            }
+            if (along_axis(curve.point(mid), axis) < m) == up {
+                lo = mid;
+            } else {
+                hi = mid;
             }
         }
+        out.push((hi, run));
     }
-    Some(out)
+    Ok(Some(out))
+}
+
+/// Where the line at `m` along `axis` crosses the trims of `loops`, every place of it
+/// ([`crossed_by`]); `None` where that is not shown of one.
+fn crossings(
+    loops: &[LoopRecord],
+    axis: ParamAxis,
+    m: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Vec<Crossing>>, InsertError> {
+    let mut out = Vec::new();
+    for (l, lp) in loops.iter().enumerate() {
+        for (i, u) in lp.uses.iter().enumerate() {
+            let (curve, interval) = match &u.geom {
+                UseGeom::Pcurve { curve, interval } => (curve, *interval),
+                UseGeom::Point(p) if along_axis(*p, axis) == m => return Ok(None),
+                UseGeom::Point(_) => continue,
+            };
+            let Some(found) = crossed_by(curve, interval, axis, m, meter)? else {
+                return Ok(None);
+            };
+            out.extend(found.into_iter().map(|(t, run)| Crossing {
+                at: (l, i),
+                edge: u.edge,
+                t,
+                run,
+            }));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Whether the edges `line` crosses may be cut at its two crossings, in space: each crossed
+/// trim, at the parameter its edge is cut at, is on the line to within the resolution (or what
+/// the edge states of itself, where that is more), all of it that is past the line with it; and
+/// the places cut are clear of the edges' ends and of each other. A seam crossed on both its
+/// sides is cut once, at the first crossing's parameter, so both its trims are held to that.
+fn lands(body: &Brep, face: Face<'_>, axis: ParamAxis, m: f64, x: &[Crossing; 2]) -> bool {
+    let zone = body.resolution().zone().mm();
+    let seam = x[0].edge == x[1].edge;
+    let at = |x: &Crossing, t: f64| -> Option<(Point3, f64)> {
+        if !(x.run[0] < t && t < x.run[1]) {
+            return None;
+        }
+        let edge = body.edge(x.edge)?;
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+            return None;
+        };
+        let p = curve.point(t);
+        let within = edge.accuracy().map_or(zone, |a| zone.max(a.acc.length().mm()));
+        let u = face.record().loops.get(x.at.0)?.uses.get(x.at.1)?;
+        let UseGeom::Pcurve { curve, .. } = &u.geom else {
+            return None;
+        };
+        let q = curve.point_over(Ivl::from(t));
+        let line = Ivl::from(m);
+        let (u, v) = match axis {
+            ParamAxis::U => (q.x.hull(line), q.y),
+            ParamAxis::V => (q.x, q.y.hull(line)),
+        };
+        let from = Extent2d::spanning(Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi))?;
+        let near = face.surface().box_over(from)?.radius_upper(p) <= within;
+        let clear = edge
+            .ends()
+            .into_iter()
+            .all(|v| body.vertex(v).is_some_and(|v| (v.point() - p).length() > within));
+        (near && clear).then_some((p, within))
+    };
+    let (Some((p, a)), Some((q, b))) = (
+        at(&x[0], x[0].t),
+        at(&x[1], if seam { x[0].t } else { x[1].t }),
+    ) else {
+        return false;
+    };
+    seam || (p - q).length() > a.max(b)
 }
 
 /// Where the line lies between the two sides of `c` (module docs) and its two crossings of the
-/// loop that holds them; `None` where no line tried crosses the face's boundary twice, on one
-/// loop.
-fn place(face: Face<'_>, c: &Crease, from: Point3) -> Option<(f64, [Crossing; 2])> {
-    let room = face.uv_box()?;
+/// face's outer loop; `None` where no line tried is proved to part the face. The outer loop is
+/// the one the body's own proof says is, so the line between the two is inside the face.
+fn place(
+    body: &Brep,
+    face: Face<'_>,
+    c: &Crease,
+    from: Point3,
+    meter: &mut Meter<'_>,
+) -> Result<Option<(f64, [Crossing; 2])>, InsertError> {
+    let loops = &face.record().loops;
+    let outer = loops.first().and_then(|l| l.is_outer(face.surface()));
+    let (Some(room), Some(true)) = (face.uv_box(), outer) else {
+        return Ok(None);
+    };
     let across = match c.axis {
         ParamAxis::U => 0.5 * (room.y_min() + room.y_max()),
         ParamAxis::V => 0.5 * (room.x_min() + room.x_max()),
@@ -425,6 +642,7 @@ fn place(face: Face<'_>, c: &Crease, from: Point3) -> Option<(f64, [Crossing; 2]
         })
         .collect();
     let step = (c.high - c.low) / f64::from(PLACES);
+    meter.spend(u64::from(PLACES))?;
     let mut tried: Vec<(f64, f64)> = (PLACES / 8..=PLACES - PLACES / 8)
         .map(|k| c.low + step * f64::from(k))
         .filter(|m| !corners.iter().any(|q| (q - m).abs() < step))
@@ -437,18 +655,16 @@ fn place(face: Face<'_>, c: &Crease, from: Point3) -> Option<(f64, [Crossing; 2]
         })
         .collect();
     tried.sort_by(|a, b| b.0.total_cmp(&a.0));
-    tried.into_iter().find_map(|(_, m)| {
-        let found = crossings(face, c.axis, m)?;
-        match *found.as_slice() {
-            [a, b]
-                if a.at.0 == b.at.0
-                    && (a.edge != b.edge || (a.t - b.t).abs() <= a.t.abs().max(1.0) * 1e-9) =>
-            {
-                Some((m, [a, b]))
-            }
-            _ => None,
+    for (_, m) in tried {
+        if let Some(found) = crossings(loops, c.axis, m, meter)?
+            && let Ok(two) = <[Crossing; 2]>::try_from(found)
+            && two.iter().all(|x| x.at.0 == 0)
+            && lands(body, face, c.axis, m, &two)
+        {
+            return Ok(Some((m, two)));
         }
-    })
+    }
+    Ok(None)
 }
 
 /// The line at `m` along `axis` of `surface` as a curve by the other parameter, and the surface
@@ -493,14 +709,23 @@ fn line_of(surface: &Surface, axis: ParamAxis, m: f64) -> Option<(Curve, [Surfac
 }
 
 /// `on` with the face of `c` parted between the edge's sides; its face and why where it is not.
-fn cut(on: &Parted, c: &Crease, cx: &mut Cx<'_>) -> Result<Parted, (FaceId, OneFaceError)> {
-    let no = |cause| (c.face, cause);
+fn cut(
+    on: &Parted,
+    c: &Crease,
+    meter: &mut Meter<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Parted, Uncut> {
+    let no = |cause| Uncut::Whole(c.face, cause);
     let none = || no(OneFaceError::NoLine);
+    let is_piece = |l: &Line| l.pieces.iter().any(|(f, _)| *f == c.face);
+    if on.lines.iter().any(is_piece) {
+        return Err(no(OneFaceError::Again));
+    }
     let face = on.body.face(c.face).ok_or_else(none)?;
     let surface = face.surface().clone();
     let (curve, [t0, t1]) = curve_of(&on.body, c.edge).map_err(|_| none())?;
     let from = curve.point(0.5 * (t0 + t1));
-    let (m, crossed) = place(face, c, from).ok_or_else(none)?;
+    let (m, crossed) = place(&on.body, face, c, from, meter)?.ok_or_else(none)?;
     let (line, [low, high]) = line_of(&surface, c.axis, m).ok_or_else(none)?;
     let mut draft = on.body.edit();
     let mut ends: Vec<VertexId> = Vec::with_capacity(2);
@@ -541,7 +766,8 @@ fn cut(on: &Parted, c: &Crease, cx: &mut Cx<'_>) -> Result<Parted, (FaceId, OneF
     let rec = draft.face(c.face).ok_or_else(none)?.record().clone();
     let l = crossed[0].at.0;
     let mut uses = rec.loops.get(l).ok_or_else(none)?.uses.clone();
-    // the loop from one of the two places the line meets it at to the other, and back
+    // the loop from one of the two places the line meets it at to the other, and back; the
+    // trims there are on the line as near as `lands` holds them
     let starts: Vec<(usize, Point2)> = uses
         .iter()
         .enumerate()
@@ -554,8 +780,7 @@ fn cut(on: &Parted, c: &Crease, cx: &mut Cx<'_>) -> Result<Parted, (FaceId, OneF
                 Sense::Forward => interval.min(),
                 Sense::Reversed => interval.max(),
             });
-            let near = (along_axis(p, c.axis) - m).abs() <= m.abs().max(1.0) * 1e-9;
-            (near && ends.contains(&v)).then_some((i, p))
+            ends.contains(&v).then_some((i, p))
         })
         .collect();
     let [(i, p), (j, q)] = *starts.as_slice() else {
@@ -586,7 +811,7 @@ fn cut(on: &Parted, c: &Crease, cx: &mut Cx<'_>) -> Result<Parted, (FaceId, OneF
     .map_err(|_| none())?;
     let up = sp < sq;
     let shape = EdgeShape::Curve {
-        curve: line,
+        curve: line.clone(),
         interval: over,
     };
     let between = draft
@@ -610,7 +835,8 @@ fn cut(on: &Parted, c: &Crease, cx: &mut Cx<'_>) -> Result<Parted, (FaceId, OneF
     } else {
         (Sense::Reversed, Sense::Forward)
     };
-    // which side a run of uses lies on: its farthest sample from the line
+    // which side a run of uses lies on: it is all on one (`crossings`), so its farthest sample
+    // from the line tells
     let is_low = |uses: &[EdgeUse]| {
         let far = uses
             .iter()
@@ -618,7 +844,7 @@ fn cut(on: &Parted, c: &Crease, cx: &mut Cx<'_>) -> Result<Parted, (FaceId, OneF
                 UseGeom::Pcurve { curve, interval } => Some([0.0, 0.5, 1.0].map(|s| {
                     along_axis(curve.point(interval.min() + interval.length() * s), c.axis) - m
                 })),
-                UseGeom::Point(_) => None,
+                UseGeom::Point(p) => Some([along_axis(*p, c.axis) - m; 3]),
             })
             .flatten()
             .fold(0.0_f64, |a, x| if x.abs() > a.abs() { x } else { a });
@@ -661,7 +887,7 @@ fn cut(on: &Parted, c: &Crease, cx: &mut Cx<'_>) -> Result<Parted, (FaceId, OneF
     draft
         .derive(beyond, Origin::Face(c.face))
         .map_err(|_| none())?;
-    let pieces = vec![(c.face, low), (beyond, high)];
+    let pieces = [(c.face, low), (beyond, high)];
     let (body, first) = draft.finish(cx.doc).map_err(|_| none())?;
     let sides: BTreeSet<FaceId> = body
         .edge(c.edge)
@@ -751,12 +977,24 @@ fn cut(on: &Parted, c: &Crease, cx: &mut Cx<'_>) -> Result<Parted, (FaceId, OneF
             of.insert(p, whole);
         }
     }
+    // a line cut before this one, on this body: an edge of it this one cut in two has two
+    // pieces on the part of its curve it was put on
     let mut lines: Vec<Line> = on.lines.clone();
+    for l in &mut lines {
+        l.curves = (l.curves.iter())
+            .flat_map(|(e, all, part)| {
+                kept(*e)
+                    .into_iter()
+                    .map(move |e| (e, all.clone(), part.clone()))
+            })
+            .collect();
+    }
     lines.push(Line {
         face: c.face,
         surface,
         pieces,
-        edges: vec![between],
+        edge: between,
+        curve: line,
         ends,
         curves: whole,
     });
@@ -810,12 +1048,12 @@ fn beside(
 }
 
 /// The blend `blended` of the parted body as one of the body given (module docs): each line
-/// taken out again where the blend left it, the faces made named by the edges asked, and the
-/// changes told from the body given.
+/// taken out again ([`undo`]), the faces made named by the edges asked, and the changes told
+/// from the body given.
 ///
 /// # Errors
 ///
-/// [`InsertError::OneFace`] where a face's pieces are not merged again,
+/// [`InsertError::OneFace`] where a face's pieces are not merged again or a line is not all gone,
 /// [`InsertError::Exhausted`], [`InsertError::Stopped`], and [`InsertError::Finish`].
 pub(crate) fn whole(
     parted: Parted,
@@ -828,78 +1066,138 @@ pub(crate) fn whole(
         corners,
     } = blended;
     let Done {
-        body: out,
-        changes: next,
+        mut body,
+        mut changes,
         report,
         ..
     } = done;
-    let mut draft = out.edit();
-    // where the blend carried each piece and line to
+    let bands: BTreeSet<FaceId> = made.iter().map(MadeFace::face).collect();
     for line in parted.lines.iter().rev() {
-        let refused = |cause| InsertError::OneFace {
-            face: line.face,
-            cause,
-        };
-        let now: Vec<FaceId> = line
-            .pieces
-            .iter()
-            .flat_map(|(f, s)| next.faces.kept(*f).into_iter().map(move |g| (g, s)))
-            .filter(|(g, s)| draft.face(*g).is_some_and(|x| x.surface() == *s))
-            .map(|(g, _)| g)
-            .collect();
-        for &g in &now {
-            draft.edit_face(g, |rec| rec.surface = line.surface.clone());
-        }
-        for (e, whole, part) in &line.curves {
-            for e in next.edges.kept(*e) {
-                let still = match draft.edge(e).map(|x| x.geometry().shape.clone()) {
-                    Some(EdgeShape::Curve { curve, interval }) if curve == *part => interval,
-                    _ => continue,
-                };
-                let _attached = draft.attach_curve(e, whole.clone(), still);
-            }
-        }
-        let mut at: BTreeSet<VertexId> = line.ends.iter().copied().collect();
-        for e in line.edges.iter().flat_map(|&e| next.edges.kept(e)) {
-            // gone with the blend's band, or with another stretch of the line
-            let Some(edge) = draft.edge(e) else {
-                continue;
-            };
-            let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-            if !matches!(faces.as_slice(), &[a, b] if a != b && now.contains(&a) && now.contains(&b))
-            {
-                continue;
-            }
-            at.extend(edge.ends());
-            match draft.merge_faces_across(e, &BTreeSet::new(), cx.doc) {
-                Ok(_) => {}
-                Err(Refusal::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-                Err(Refusal::Stopped) => return Err(InsertError::Stopped),
-                Err(cause) => return Err(refused(OneFaceError::Merge(cause))),
-            }
-        }
-        for v in at {
-            if draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
-                // two rounds' rails that meet there are two curves, and the vertex stays
-                let _kept = draft.join_edges_at(v, &BTreeSet::new(), cx.doc);
-            }
-        }
+        (body, changes) = undo(line, &body, changes, &bands, cx)?;
     }
-    let (body, last) = draft
-        .finish(cx.doc)
-        .map_err(crate::pole_fault::unfinished(cx.doc.resolution()))?;
     for m in &mut made {
         m.ask = parted.places.get(m.ask).copied().unwrap_or(m.ask);
         m.edge = parted.of.get(&m.edge).copied().unwrap_or(m.edge);
     }
     let corners = crate::made_corner::traced(corners, &parted.changes);
-    let changes = parted
-        .changes
-        .then(next, &out, |o| o)
-        .then(last, &body, |o| o);
+    let changes = parted.changes.then(changes, &body, |o| o);
     Ok(Blended::new(
         Done::new(body, changes, report),
         made,
         corners,
     ))
+}
+
+/// `body` with `line` taken out, `since` what was done to the body the line was cut on up to
+/// `body`, and the same up to the body returned: its pieces back on the face's surface and
+/// merged across every part of the line's edge the blend left, the cut edges back on their
+/// curves and one again. `bands` are the faces the blend made.
+///
+/// # Errors
+///
+/// [`InsertError::OneFace`] where the pieces are not merged, or a part of the line is still there
+/// after it; [`InsertError::Exhausted`], [`InsertError::Stopped`], and [`InsertError::Finish`].
+fn undo(
+    line: &Line,
+    body: &Brep,
+    since: Changes,
+    bands: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), InsertError> {
+    let refused = |cause| InsertError::OneFace {
+        face: line.face,
+        cause,
+    };
+    let mut draft = body.edit();
+    for (f, part) in &line.pieces {
+        for g in since.faces.kept(*f) {
+            if draft.face(g).is_some_and(|x| x.surface() == part) {
+                draft.edit_face(g, |rec| rec.surface = line.surface.clone());
+            }
+        }
+    }
+    let cut: BTreeSet<EdgeId> = (line.curves.iter())
+        .flat_map(|(e, _, _)| since.edges.kept(*e))
+        .collect();
+    for e in cut {
+        let Some(EdgeShape::Curve { curve, interval }) =
+            draft.edge(e).map(|x| x.geometry().shape.clone())
+        else {
+            continue;
+        };
+        if let Some((_, all, _)) = line.curves.iter().find(|(_, _, part)| *part == curve) {
+            draft
+                .attach_curve(e, all.clone(), interval)
+                .map_err(|_| refused(OneFaceError::Remains))?;
+        }
+    }
+    let on_wall = |draft: &Draft, f: FaceId| {
+        draft
+            .face(f)
+            .is_some_and(|x| *x.surface() == line.surface)
+    };
+    let mut at: BTreeSet<VertexId> = line.ends.iter().copied().collect();
+    for e in since.edges.kept(line.edge) {
+        // gone with the blend's band, or with another stretch of the line
+        let Some(edge) = draft.edge(e) else {
+            continue;
+        };
+        let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let &[a, b] = faces.as_slice() else {
+            continue;
+        };
+        if a == b || !on_wall(&draft, a) || !on_wall(&draft, b) {
+            continue;
+        }
+        at.extend(edge.ends());
+        match draft.merge_faces_across(e, &BTreeSet::new(), cx.doc) {
+            Ok(_) => {}
+            Err(Refusal::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(Refusal::Stopped) => return Err(InsertError::Stopped),
+            Err(cause) => return Err(refused(OneFaceError::Merge(cause))),
+        }
+    }
+    for v in at {
+        if draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
+            // two rounds' rails that meet there are two curves, and the vertex stays
+            let _kept = draft.join_edges_at(v, &BTreeSet::new(), cx.doc);
+        }
+    }
+    let (out, last) = draft
+        .finish(cx.doc)
+        .map_err(crate::pole_fault::unfinished(cx.doc.resolution()))?;
+    let since = since.then(last, &out, |o| o);
+    if remains(line, &out, &since, bands) {
+        return Err(refused(OneFaceError::Remains));
+    }
+    Ok((out, since))
+}
+
+/// Whether a part of `line` is still on `body`, `since` what was done since it was cut: an edge
+/// come of its edge that is on its curve or has what is left of the face on both sides, a piece
+/// on another surface than the face's, or an edge on a part of its curve only. `bands` are the
+/// blend's own faces, whose ends may run along the line.
+fn remains(line: &Line, body: &Brep, since: &Changes, bands: &BTreeSet<FaceId>) -> bool {
+    let wall: BTreeSet<FaceId> = (line.pieces.iter())
+        .flat_map(|(f, _)| since.faces.kept(*f))
+        .filter(|f| !bands.contains(f))
+        .collect();
+    let still = since.edges.kept(line.edge).into_iter().any(|e| {
+        body.edge(e).is_some_and(|e| {
+            let on_it =
+                matches!(e.shape(), EdgeShape::Curve { curve, .. } if *curve == line.curve);
+            on_it || e.fins().all(|f| wall.contains(&f.face))
+        })
+    });
+    let moved = (line.pieces.iter())
+        .filter_map(|(f, _)| body.face(*f))
+        .any(|f| *f.surface() != line.surface);
+    let parts = (line.curves.iter())
+        .flat_map(|(e, _, part)| since.edges.kept(*e).into_iter().map(move |e| (e, part)))
+        .any(|(e, part)| {
+            body.edge(e).is_some_and(
+                |e| matches!(e.shape(), EdgeShape::Curve { curve, .. } if curve == part),
+            )
+        });
+    still || moved || parts
 }
