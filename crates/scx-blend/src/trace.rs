@@ -6518,24 +6518,55 @@ fn run<R: Reach>(
         .filter(|(_, j)| j.is_none())
         .map(|((t, side), _)| spine.jet::<0>(t, side).point)
         .collect();
+    // an open end at the pin's concave corner of a support it shares with another blended
+    // edge (row `PF5799`): the first-order estimate of where the two blends' rails on it
+    // cross sizes the trace past it ([`search_reach`])
+    let vertices = e.ends(body)?;
+    let mut to_crossing = [0.0; 2];
+    for (((c, v), join), end) in to_crossing.iter_mut().zip(vertices).zip(joins).zip([0, 1]) {
+        if join.is_none() {
+            *c = concave_crossing(
+                body,
+                rims,
+                e.at_end(end),
+                (v, end),
+                (reading.faces, at.offsets),
+                tol,
+                budget,
+                stop,
+            )?;
+        }
+    }
     // the open ends a run-on may keep something past (row PF1955): not one cut square by its
     // end faces ([`square_end`])
-    let run_on: Vec<(Point3, Vec3)> = [(ta, Approach::Above), (tb, Approach::Below)]
+    let open_past: Vec<PastEnd> = [(ta, Approach::Above, -1.0), (tb, Approach::Below, 1.0)]
         .into_iter()
         .zip(joins)
-        .filter(|(_, j)| j.is_none())
-        .map(|((t, side), _)| spine.jet::<1>(t, side))
-        .filter(|jet| !square_end(body, e, jet.point, jet.d[0], reach + d_hi, tol))
+        .zip(to_crossing)
+        .filter(|((_, j), _)| j.is_none())
+        .map(|(((t, side, out), _), crossing)| {
+            let jet = spine.jet::<1>(t, side);
+            PastEnd {
+                at: jet.point,
+                out: jet.d[0] * out,
+                far: search_reach(reach, crossing) + d_hi,
+                corner: end_vertex(body, e, jet.point).is_some_and(|v| {
+                    e.at_vertex(body, v)
+                        .is_some_and(|own| rims.runs_on(v, &own.into()))
+                }),
+            }
+        })
+        .filter(|x| !square_end(body, e, x.at, x.out, reach + d_hi, tol))
+        .collect();
+    let run_on_ends: Vec<Point3> = open_past
+        .iter()
         // nor one where another asked edge meets it (a corner between two blended edges,
         // which a mitre, turn or bevel settles): the support there is carried on as before the
         // ruling. The pin rules there too, but ruled at such corners the loft rims' turn mitres
         // and the two-circle loft's concave-corner round lost sound builds (row PF4648)
-        .filter(|jet| !end_vertex(body, e, jet.point).is_some_and(|v| {
-            e.at_vertex(body, v).is_some_and(|own| rims.runs_on(v, &own.into()))
-        }))
-        .map(|jet| (jet.point, jet.d[0]))
+        .filter(|x| !x.corner)
+        .map(|x| x.at)
         .collect();
-    let run_on_ends: Vec<Point3> = run_on.iter().map(|(p, _)| *p).collect();
     let mut unrolled = [None; 2];
     // unrolled for its period alone, not a seam the rails must cross (row PF1602)
     let mut by_period = [false; 2];
@@ -6680,7 +6711,8 @@ fn run<R: Reach>(
         // row PF5521: a sweep's own surface (a twisted flank) is carried past its domain by its
         // definition ([`scx_surface::extend`]: a screw by stations past its turn's ends, a
         // path by its end legs run on; its profile by its own continuation), on the sides the run-on past an
-        // open end reaches, one domain each, as a NURBS face is ruled past ([`ruled_past`]).
+        // open end reaches, one domain each, as a NURBS face is ruled past ([`ruled_past`]). For a
+        // chamfer held along its walls also where another asked edge meets the end (row PF9477).
         // Its net ends at the domain, where a foot's Newton steps stop (`Procedural::polish`
         // keeps them in the net's box): the centres run on past the end stalled there, short of
         // the end face, and the rail found no crossing (sharp_spiral's helical edge A rounded
@@ -6696,8 +6728,9 @@ fn run<R: Reach>(
                 &surface,
                 (e.named(), *face_id),
                 edge_side(body, *face_id, e),
-                &run_on,
-                reach + d_hi,
+                &open_past,
+                held_asked.is_some(),
+                tol,
                 budget,
                 stop,
             )?
@@ -6731,25 +6764,6 @@ fn run<R: Reach>(
     for ((uv, seed), r) in reading.uv.iter_mut().zip(seeds).zip(rolled) {
         if r {
             *uv = seed;
-        }
-    }
-    // an open end at the pin's concave corner of a support it shares with another blended
-    // edge (row `PF5799`): the first-order estimate of where the two blends' rails on it
-    // cross sizes the trace past it ([`search_reach`])
-    let vertices = e.ends(body)?;
-    let mut to_crossing = [0.0; 2];
-    for (((c, v), join), end) in to_crossing.iter_mut().zip(vertices).zip(joins).zip([0, 1]) {
-        if join.is_none() {
-            *c = concave_crossing(
-                body,
-                rims,
-                e.at_end(end),
-                (v, end),
-                (reading.faces, at.offsets),
-                tol,
-                budget,
-                stop,
-            )?;
         }
     }
     let to_side = |v| room::side_reach(body, e, reading.faces, v, [d_hi, r_hi]);
@@ -9111,18 +9125,44 @@ fn spine_on_walls(
     Ok(())
 }
 
+/// An open end a run goes on past ([`defined_past`]).
+#[derive(Debug, Clone, Copy)]
+struct PastEnd {
+    /// The edge's point there.
+    at: Point3,
+    /// The spine's tangent there, out of the edge.
+    out: Vec3,
+    /// How far (3D) the run may go on past it, a foot's distance added ([`search_reach`]).
+    far: f64,
+    /// Whether another asked edge meets the end there.
+    corner: bool,
+}
+
 /// Row `PF5521`: the sweep `p` (`surface`, of `face`, beside edge `e`) carried past its domain by its
-/// definition ([`scx_surface::extend`]) in the direction the run-on past an open end runs
-/// along, on the sides it may reach. Each end of `ends` (its point and the spine's tangent
-/// there) picks the parameter direction its tangent runs most along at its foot on the net
-/// (the larger of `|d . S_u| / |S_u|` and `|d . S_v| / |S_v|`): the run past the end goes on
-/// along the face, not across it, and a rail crossing a side of the face across the run is
-/// judged on the face as before (the screw blade's flank rail at its major tip). A side of
-/// that direction grows where it is not periodic, it is not the edge's own side (`edge`,
-/// [`edge_side`]) and the run-on (`far`, the pin's WR-609 reach) may reach it
-/// ([`reaches_side`] on the net, its pad added), by the reach in parameters: the domain's
-/// size times `far` over its length in 3D through its middle (the pin's
-/// `reaching_extension`), at most one domain. `None` where no side grows.
+/// definition ([`scx_surface::extend`]) on the sides the run-on past an open end of `ends` goes over.
+/// They are read at the end's foot on the sweep. A side grows where
+///
+/// - it bounds the parameter direction the run goes most along there (the larger of
+///   `|d . S_u| / |S_u|` and `|d . S_v| / |S_v|`) and the run-on ([`PastEnd::far`], the pin's WR-609
+///   reach, or past the other blend's rail) may reach it ([`reaches_side`] on the net, its pad
+///   added); or
+/// - a chamfer is `held` along its walls, the end itself stands on the side, to `tol`, and the
+///   run leaves over it by more than `tol` (row `PF9477`). A groove's flanks end in a crease at its bottom, and the rim of each ends on that
+///   side, though it runs mostly along the groove: with the flank not carried on there, no
+///   section past the end has a foot on it, and the rail stops at the end.
+///
+/// An end where another asked edge meets counts for a held chamfer alone: each of its feet is
+/// measured along the wall, so past the wall's side it has no section. A ball needs none there: it
+/// rolls on against the side itself, and its rounds of a groove's rims and of a twisted hole's
+/// come out the same to every digit either way. Its proof does not: the wall carried on
+/// has a knot line where it ended, which the rails' proof does not cross on a sweep.
+///
+/// A side across the run which the end does not stand on stays: a rail that crosses it on the
+/// way is judged on the face as it is (the screw blade's flank rail at its major tip). None grows that is
+/// periodic or the edge's own (`edge`, [`edge_side`]). Each direction grows by the reach in
+/// parameters: the domain's size times the reach over its length in 3D through its middle (the
+/// pin's `reaching_extension`), or as far as the run goes at its rate at the end where that is
+/// more, at most one domain. `None` where no side grows.
 ///
 /// # Errors
 ///
@@ -9135,8 +9175,9 @@ fn defined_past(
     surface: &Surface,
     (e, face): (EdgeId, FaceId),
     edge: Option<(usize, f64)>,
-    ends: &[(Point3, Vec3)],
-    far: f64,
+    ends: &[PastEnd],
+    held: bool,
+    tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Surface>, TraceError> {
@@ -9145,63 +9186,77 @@ fn defined_past(
     let size = d.size();
     let (lo, hi) = (d.min(), d.max());
     let dom = p.domain();
-    let far = far + p.net_pad();
-    // the directions the run-on runs along, `[u, v]`
-    let mut along = [false; 2];
-    for &(q, t) in ends {
-        budget.charge(1)?;
-        let foot = surface
-            .invert(q, None, None, budget, stop)
-            .map_err(|_| TraceError::NoFoot { edge: e, face })?
-            .foot()
-            .at;
-        let jet = p.jet::<1>(foot, [Approach::Above, Approach::Above]);
-        let share = |s: Vec3| {
-            let l = s.length();
-            if l > 0.0 { (t.dot(s) / l).abs() } else { 0.0 }
-        };
-        let (su, sv) = (
-            share(jet.get(1, 0).unwrap_or(Vec3::ZERO)),
-            share(jet.get(0, 1).unwrap_or(Vec3::ZERO)),
-        );
-        if let Some(a) = along.get_mut(usize::from(sv > su)) {
-            *a = true;
-        }
-    }
-    let ends: Vec<Point3> = ends.iter().map(|(q, _)| *q).collect();
-    let grows = |axis: ParamAxis, at: f64| {
-        let (i, periodic) = match axis {
-            ParamAxis::U => (0, dom.u.period().is_some()),
-            ParamAxis::V => (1, dom.v.period().is_some()),
-        };
-        along.get(i).copied().unwrap_or(false)
-            && edge != Some((i, at))
-            && !periodic
-            && reaches_side(n, axis, at, &ends, far)
-    };
-    // how far each direction grows: the reach in parameters, scaled by the domain's length in
-    // 3D through its middle (the pin's `reaching_extension`), at most one domain
     let mid = d.mid();
-    let by = |axis: ParamAxis, size: f64| {
+    // how much of a direction's parameter `far` is, by the domain's length in 3D through its
+    // middle; all of it where that has none
+    let reached = |axis: ParamAxis, size: f64, far: f64| {
         let (a, b) = match axis {
             ParamAxis::U => (Point2::new(lo.x, mid.y), Point2::new(hi.x, mid.y)),
             ParamAxis::V => (Point2::new(mid.x, lo.y), Point2::new(mid.x, hi.y)),
         };
         let chord = (p.point(b) - p.point(a)).length();
         if chord > 0.0 {
-            size.min(far * size / chord)
+            far * size / chord
         } else {
             size
         }
     };
-    let (bu, bv) = (by(ParamAxis::U, size.x), by(ParamAxis::V, size.y));
-    let corner = |axis: ParamAxis, at: f64, by: f64| if grows(axis, at) { at + by } else { at };
-    let (ulo, uhi, vlo, vhi) = (
-        corner(ParamAxis::U, lo.x, -bu),
-        corner(ParamAxis::U, hi.x, bu),
-        corner(ParamAxis::V, lo.y, -bv),
-        corner(ParamAxis::V, hi.y, bv),
-    );
+    let sides = [
+        (ParamAxis::U, [lo.x, hi.x], size.x, dom.u.period()),
+        (ParamAxis::V, [lo.y, hi.y], size.y, dom.v.period()),
+    ];
+    // how far each side grows, `[lower, upper]` of u and v
+    let mut grow = [[0.0_f64; 2]; 2];
+    for x in ends.iter().filter(|x| held || !x.corner) {
+        budget.charge(1)?;
+        let foot = surface
+            .invert(x.at, None, None, budget, stop)
+            .map_err(|_| TraceError::NoFoot { edge: e, face })?
+            .foot()
+            .at;
+        let jet = p.jet::<1>(foot, [Approach::Above, Approach::Above]);
+        let s = [(1, 0), (0, 1)].map(|(i, j)| jet.get(i, j).unwrap_or(Vec3::ZERO));
+        let share = s.map(|s| {
+            let l = s.length();
+            if l > 0.0 {
+                (x.out.dot(s) / l).abs()
+            } else {
+                0.0
+            }
+        });
+        let most = usize::from(share[1] > share[0]);
+        // the parameters' rates a unit of length on along the run
+        let n0 = s[0].cross(s[1]);
+        let (area, speed) = (n0.dot(n0), x.out.length());
+        let rate = if area > 0.0 && speed > 0.0 {
+            [x.out.cross(s[1]).dot(n0), s[0].cross(x.out).dot(n0)].map(|r| r / (area * speed))
+        } else {
+            [0.0; 2]
+        };
+        let far = x.far + p.net_pad();
+        for (i, (axis, at, size, period)) in sides.into_iter().enumerate() {
+            let along = |w: [f64; 2]| w.get(i).copied().unwrap_or(0.0);
+            let (rate, foot) = (along(rate), along([foot.x, foot.y]));
+            let speed = s.get(i).map_or(0.0, |s| s.length());
+            for (k, (at, out)) in at.into_iter().zip([-1.0, 1.0]).enumerate() {
+                if period.is_some() || edge == Some((i, at)) {
+                    continue;
+                }
+                let leaves =
+                    held && (foot - at).abs() * speed <= tol && out * rate * speed * far > tol;
+                if !(leaves || most == i && reaches_side(n, axis, at, &[x.at], far)) {
+                    continue;
+                }
+                let by = reached(axis, size, far);
+                let by = if leaves { by.max(rate.abs() * far) } else { by };
+                if let Some(g) = grow.get_mut(i).and_then(|g| g.get_mut(k)) {
+                    *g = g.max(by.min(size));
+                }
+            }
+        }
+    }
+    let [[ul, uh], [vl, vh]] = grow;
+    let (ulo, uhi, vlo, vhi) = (lo.x - ul, hi.x + uh, lo.y - vl, hi.y + vh);
     if ulo == lo.x && uhi == hi.x && vlo == lo.y && vhi == hi.y {
         return Ok(None);
     }

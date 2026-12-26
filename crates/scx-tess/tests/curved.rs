@@ -406,27 +406,75 @@ fn coarse_and_bounded_specs_hold_their_bounds() {
             let mesh = mesh_of(body, &s);
             let v = oracle::violations(&adapt(&mesh), oracle::Limits::default());
             assert!(v.is_empty(), "{name} {s:?}: {v:?}");
-            // The curved faces' sides; a planar face adds no point (TS2), so its sides are
-            // its boundary's.
-            if let Some(e) = s.edge_length() {
-                let curved = mesh.triangles.iter().zip(&mesh.face_of).filter(|(_, f)| {
-                    !matches!(
-                        body.face(scx_tess::face_id(**f)).unwrap().surface(),
-                        Surface::Plane(_)
-                    )
-                });
-                for (t, _) in curved {
-                    let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
-                    for (x, y) in [(a, b), (b, c), (c, a)] {
-                        assert!(
-                            x.distance(y) <= e.mm() * (1.0 + 1e-9),
-                            "{name}: a long side"
-                        );
-                    }
-                }
-            }
+            check_sides(name, body, &mesh, &s);
         }
     }
+}
+
+/// The curved faces' sides are within the edge length `s` asks, if any; a planar face adds no
+/// point (TS2), so its sides are its boundary's.
+fn check_sides(name: &str, body: &Brep, mesh: &Mesh, s: &TessSpec) {
+    let Some(e) = s.edge_length() else {
+        return;
+    };
+    let curved = mesh.triangles.iter().zip(&mesh.face_of).filter(|(_, f)| {
+        !matches!(
+            body.face(scx_tess::face_id(**f)).unwrap().surface(),
+            Surface::Plane(_)
+        )
+    });
+    for (t, _) in curved {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        for (x, y) in [(a, b), (b, c), (c, a)] {
+            assert!(
+                x.distance(y) <= e.mm() * (1.0 + 1e-9),
+                "{name}: a long side"
+            );
+        }
+    }
+}
+
+/// A round bar of radius 5 and length 40 cut by a plane parallel to its axis, `off` from it.
+fn cut_bar(off: f64) -> Case {
+    let (r, h) = (5.0, 40.0);
+    let w = sqrt(r * r - off * off);
+    let outline = vec![
+        Segment::arc(p(0.0, 0.0), p(off, w), p(off, -w), Sense::Forward),
+        Segment::line(p(off, -w), p(off, w)),
+    ];
+    let d = Document::default();
+    let section = Region::new(outline, vec![], d.resolution()).unwrap();
+    let body = extrude(&section, &at(), Span::new(mm(0.0), mm(h)), &d)
+        .unwrap()
+        .body;
+    let arc = 2.0 * r * (PI - scx_num::fmath::acos(off / r));
+    let section = 0.5 * r * arc + off * w;
+    Case {
+        name: format!("bar cut {off} from its axis"),
+        body,
+        volume: section * h,
+        area: 2.0 * section + (arc + 2.0 * w) * h,
+    }
+}
+
+/// An edge length several times the chord's step round a cylinder (PF6049). The rows it asks
+/// are that much farther apart than their points, and triangulated in an isometric chart the
+/// first centroid put between two of them failed the triangles beside it, a point further along
+/// the rows each round, past the rounds: `Defect(Refinement)`.
+#[test]
+fn a_cylinder_holds_an_edge_length_past_its_chords_step() {
+    let bars = [3.0, 4.5, 4.9].map(cut_bar);
+    for (chord, edge) in [(0.003, 2.0), (0.01, 2.0), (0.01, 5.0)] {
+        let s = spec(chord).with_edge_length(mm(edge)).unwrap();
+        for bar in &bars {
+            check_spec(bar, chord, &s);
+            check_sides(&bar.name, &bar.body, &mesh_of(&bar.body, &s), &s);
+        }
+    }
+    let plate = round_holes(&at(), "bored");
+    let s = spec(0.004).with_edge_length(mm(1.0)).unwrap();
+    check_spec(&plate, 0.004, &s);
+    check_sides(&plate.name, &plate.body, &mesh_of(&plate.body, &s), &s);
 }
 
 #[test]

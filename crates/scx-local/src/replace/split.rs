@@ -74,6 +74,7 @@
 //! caller with the other): the vertex splits into that place and the curve's crossing with
 //! the face it is off, joined by the two faces' own section ([`Work::given_split`]).
 
+use scx_brep::op::Removed;
 use scx_brep::{
     Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceSide, Fin, Origin, UseGeom, VertexId,
     VertexRecord,
@@ -84,8 +85,10 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::analytic::Contact;
 use scx_surface::{Aim, GapError, Short, Surface, curve_surface_gap};
 
 use std::collections::BTreeMap;
@@ -117,6 +120,41 @@ pub(super) struct Split {
     pub(super) curve: Option<(Curve, Extent1d)>,
     /// What the new edge records where its section was taken by samples.
     pub(super) taken: Option<Taken>,
+    /// A step under the resolution the new edge closes ([`super::cap`]).
+    pub(super) step: Option<Narrow>,
+    /// Beside a tangent edge, or on an arc of a closed section: a plane face at
+    /// it is asked whether its loop crosses itself.
+    pub(super) beside: bool,
+}
+
+/// What [`Work::ridge_curve`] found.
+pub(super) struct Ridge {
+    curve: (Curve, Extent1d),
+    taken: Option<Taken>,
+    /// An arc of a closed section ([`Work::loop_arc`]).
+    looped: bool,
+}
+
+/// A step thinner than the resolution, left out: the new edge runs between its two faces, off them
+/// by at most `dev`.
+#[derive(Clone, Copy)]
+pub(super) struct Narrow {
+    pub(super) dev: Accuracy,
+    pub(super) left: Removed,
+}
+
+impl Split {
+    /// Its new edge runs on `r`.
+    pub(super) fn runs_on(&mut self, r: Ridge) {
+        (self.curve, self.taken) = (Some(r.curve), r.taken);
+        self.beside |= r.looped;
+    }
+
+    /// Whether the pcurves of its ridge faces are fitted: the new edge is a traced curve, or
+    /// stands off them within its record.
+    pub(super) const fn fits(&self) -> bool {
+        self.step.is_some() || matches!(self.curve, Some((Curve::Nurbs(_), _)))
+    }
 }
 
 /// A face's new surface at the vertex: a plane in closed form, or curved.
@@ -350,8 +388,13 @@ impl Work<'_, '_> {
             let Some(c) = self.ridge_curve(edge(k)?, [at(k)?, at(k + 2)?], [a, b])? else {
                 return Ok(None);
             };
-            (split.curve, split.taken) = (Some(c.0), c.1);
+            split.runs_on(c);
         }
+        // one of its edges runs along a tangent meet
+        split.beside |= edges.iter().any(|e| {
+            let picks = curves.get(e).and_then(NewCurve::picks);
+            picks.is_some_and(|ps| ps.certified().iter().any(|p| p.contact == Contact::Tangent))
+        });
         Ok(Some(split))
     }
 
@@ -548,24 +591,52 @@ impl Work<'_, '_> {
     /// section (replace's own, [`Work::section`], over the corners' box) through both corners within the
     /// tolerance, run from `a` to `b` between them, and what the section's pieces taken by
     /// samples record, if any; `None` where no piece holds both.
-    #[allow(clippy::type_complexity)]
     pub(super) fn ridge_curve(
         &mut self,
         e: EdgeId,
         faces: [FaceId; 2],
         ends: [Point3; 2],
-    ) -> Result<Option<((Curve, Extent1d), Option<Taken>)>, LocalError> {
+    ) -> Result<Option<Ridge>, LocalError> {
         let before = self.sampled.as_ref().map_or(0, |s| s.curves.len());
-        let held = self.held_between(e, faces, ends)?;
+        let mut held = self.held_between(e, faces, ends)?;
+        let looped = matches!(held, Held::None);
+        if looped {
+            held = self.loop_arc(e, faces, ends)?;
+        }
         let taken = self
             .sampled
             .as_ref()
             .and_then(|s| s.curves.get(before..))
             .and_then(|new| new.iter().map(|&(_, t)| t).reduce(Taken::join));
         Ok(match held {
-            Held::One(c, i) => Some(((c, i), taken)),
+            Held::One(c, i) => Some(Ridge {
+                curve: (c, i),
+                taken,
+                looped,
+            }),
             Held::None | Held::Two => None,
         })
+    }
+
+    /// The arc between the corners of a closed section of the two faces ([`looped_piece`]).
+    fn loop_arc(
+        &mut self,
+        e: EdgeId,
+        [f, g]: [FaceId; 2],
+        [a, b]: [Point3; 2],
+    ) -> Result<Held, LocalError> {
+        let (lo, hi) = around([a, b]);
+        let NewCurve::Pieces(ps, _) = self.section(e, f, g, &box_corners((lo, hi)))? else {
+            return Ok(Held::None);
+        };
+        looped_piece(
+            &ps,
+            [a, b],
+            self.tol,
+            &mut self.feet,
+            self.budget,
+            self.stop,
+        )
     }
 
     /// The pieces of faces `f`'s and `g`'s section (replace's own, [`Work::section`], over
@@ -576,23 +647,23 @@ impl Work<'_, '_> {
         &mut self,
         e: EdgeId,
         [f, g]: [FaceId; 2],
+        ends: [Point3; 2],
+    ) -> Result<Held, LocalError> {
+        let (sf, sg) = (self.surface_of(f)?.clone(), self.surface_of(g)?.clone());
+        self.held_on(e, [&sf, &sg], ends)
+    }
+
+    /// [`held_between`](Self::held_between), of two surfaces.
+    pub(super) fn held_on(
+        &mut self,
+        e: EdgeId,
+        [f, g]: [&Surface; 2],
         [a, b]: [Point3; 2],
     ) -> Result<Held, LocalError> {
         // Over the corners' box grown by their distance, not the work's: the piece wanted runs
         // between them, and the faces' whole section may be far longer.
-        let r = a.distance(b);
-        let (lo, hi) = (
-            Point3::new(a.x.min(b.x) - r, a.y.min(b.y) - r, a.z.min(b.z) - r),
-            Point3::new(a.x.max(b.x) + r, a.y.max(b.y) + r, a.z.max(b.z) + r),
-        );
-        let near: [Point3; 8] = core::array::from_fn(|i| {
-            Point3::new(
-                if i & 1 == 0 { lo.x } else { hi.x },
-                if i & 2 == 0 { lo.y } else { hi.y },
-                if i & 4 == 0 { lo.z } else { hi.z },
-            )
-        });
-        let NewCurve::Pieces(ps, _) = self.section(e, f, g, &near)? else {
+        let near = box_corners(around([a, b]));
+        let NewCurve::Pieces(ps, _) = self.section_of(e, f, g, &near)? else {
             return Ok(Held::None);
         };
         held_piece(
@@ -733,7 +804,10 @@ impl Work<'_, '_> {
                 continue;
             };
             let s = self.surface_of(f)?.clone();
-            let Some(p) = self.hit(&c, &s, old, corners)? else {
+            // Hits as near as each other (a line along a round's rail plane, offset: one on
+            // each side of the rail) are told apart by the way the edge runs.
+            let far = self.far_end(e, old)?;
+            let Some(p) = self.hit_toward(&c, &s, old, far, corners)? else {
                 continue;
             };
             for g in three {
@@ -745,6 +819,21 @@ impl Work<'_, '_> {
             held.push((p, self.touches(&c, &s, p)?));
         }
         Ok(placed(&held, old))
+    }
+
+    /// The old point of edge `e`'s end farther from `old`, one of its ends; `None` for a closed
+    /// edge.
+    pub(super) fn far_end(&self, e: EdgeId, old: Point3) -> Result<Option<Point3>, LocalError> {
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let [a, b] = edge.geometry().ends;
+        if a == b {
+            return Ok(None);
+        }
+        let ends = [a, b].map(|v| self.body.vertex(v).map(scx_brep::Vertex::point));
+        Ok(ends
+            .into_iter()
+            .flatten()
+            .max_by(|p, q| p.distance(old).total_cmp(&q.distance(old))))
     }
 
     /// Whether curve `c` meets surface `s` tangentially at its hit `p` ([`touches`] at the
@@ -1111,6 +1200,8 @@ impl Work<'_, '_> {
             ridge: [r0, r1],
             curve: None,
             taken: None,
+            step: None,
+            beside: false,
         }))
     }
 }
@@ -1130,6 +1221,28 @@ pub(super) enum Held {
     One(Curve, Extent1d),
     /// Two pieces or more hold both: the new edge is ambiguous.
     Two,
+}
+
+/// How many cells each arc of a loop is read in ([`Work::loop_arc`]).
+const LOOP_CELLS: u32 = 64;
+
+/// The box of two corners grown by their distance, as its two ends.
+fn around([a, b]: [Point3; 2]) -> (Point3, Point3) {
+    let r = a.distance(b);
+    (
+        Point3::new(a.x.min(b.x) - r, a.y.min(b.y) - r, a.z.min(b.z) - r),
+        Point3::new(a.x.max(b.x) + r, a.y.max(b.y) + r, a.z.max(b.z) + r),
+    )
+}
+
+fn box_corners((lo, hi): (Point3, Point3)) -> [Point3; 8] {
+    core::array::from_fn(|i| {
+        Point3::new(
+            if i & 1 == 0 { lo.x } else { hi.x },
+            if i & 2 == 0 { lo.y } else { hi.y },
+            if i & 4 == 0 { lo.z } else { hi.z },
+        )
+    })
 }
 
 /// The one piece of a section `ps` through both corners `[a, b]` (the pin's
@@ -1178,6 +1291,89 @@ fn held_piece(
     Ok(found.map_or(Held::None, |(c, i)| Held::One(c, i)))
 }
 
+/// The arc from `a` to `b` of the one closed piece of the section `ps` through both: the one that
+/// lies in the corners' box grown by their distance, where the other leaves it (a round rising out
+/// of a log, its section with the log the whole loop round it, row `PF9478`). [`Held::Two`] where
+/// two closed pieces hold the corners, whichever comes first and whatever their arcs do, or the
+/// other arc is not shown to leave the box; [`Held::None`] where the arc is not shown to stay in
+/// it, as where it runs through the loop's own start.
+fn looped_piece(
+    ps: &[IntersectionCurve],
+    [a, b]: [Point3; 2],
+    tol: f64,
+    feet: &mut Feet,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Held, LocalError> {
+    let mut through: Option<(&IntersectionCurve, [f64; 2])> = None;
+    for pc in ps {
+        let (c, span) = (&pc.curve, &pc.span);
+        if c.point(span.min()).distance(c.point(span.max())) > tol {
+            continue;
+        }
+        let ia = feet.invert(c, a, Some(span), budget, stop)?;
+        let ib = feet.invert(c, b, Some(span), budget, stop)?;
+        let (fa, fb) = (c.foot_within(span, a, ia), c.foot_within(span, b, ib));
+        if fa.distance > tol || fb.distance > tol {
+            continue;
+        }
+        if through.replace((pc, [fa.at, fb.at])).is_some() {
+            return Ok(Held::Two);
+        }
+    }
+    let Some((pc, [ta, tb])) = through else {
+        return Ok(Held::None);
+    };
+    let (c, span) = (&pc.curve, &pc.span);
+    let (lo, hi) = around([a, b]);
+    let (from, to) = (ta.min(tb), ta.max(tb));
+    let stays = |from: f64, to: f64| {
+        cells(from, to).is_some_and(|ts| {
+            ts.iter().zip(ts.iter().skip(1)).all(|(&s, &t)| {
+                let q = c.enclose_over(s, t);
+                let within = |v: Ivl, lo: f64, hi: f64| v.lo >= lo && v.hi <= hi;
+                within(q.x, lo.x, hi.x) && within(q.y, lo.y, hi.y) && within(q.z, lo.z, hi.z)
+            })
+        })
+    };
+    // one point proved outside is enough
+    let leaves = |from: f64, to: f64| {
+        cells(from, to).is_some_and(|ts| {
+            ts.iter().any(|&t| {
+                let q = c.point_over(Ivl::from(t));
+                let past = |v: Ivl, lo: f64, hi: f64| v.hi < lo || v.lo > hi;
+                past(q.x, lo.x, hi.x) || past(q.y, lo.y, hi.y) || past(q.z, lo.z, hi.z)
+            })
+        })
+    };
+    if !stays(from, to) {
+        return Ok(Held::None);
+    }
+    if !(leaves(span.min(), from) || leaves(to, span.max())) {
+        return Ok(Held::Two);
+    }
+    let piece = if ta <= tb {
+        Extent1d::new(from, to).map(|i| (c.clone(), i))
+    } else {
+        Extent1d::new(-to, -from).map(|i| (c.reversed(), i))
+    };
+    Ok(piece.map_or(Held::None, |(c, i)| Held::One(c, i)))
+}
+
+/// The bounds of [`LOOP_CELLS`] cells that cover `[from, to]` whole: each cell ends on the number
+/// the next begins on, the first and the last bound are `from` and `to`. `None` where they do not
+/// rise from each to the next.
+fn cells(from: f64, to: f64) -> Option<Vec<f64>> {
+    let step = (to - from) / f64::from(LOOP_CELLS);
+    let mut ts: Vec<f64> = (0..LOOP_CELLS)
+        .map(|i| from + f64::from(i) * step)
+        .collect();
+    ts.push(to);
+    (ts.iter().zip(ts.iter().skip(1)))
+        .all(|(s, t)| s < t)
+        .then_some(ts)
+}
+
 pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> {
     let v = split.v;
     let lineage = |_| absent(v.into());
@@ -1199,7 +1395,10 @@ pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> 
         (Curve::Line(line), unit)
     };
     let mut geom = EdgeGeom::new(EdgeShape::Curve { curve, interval }, [v, w]);
-    geom.accuracy = split.taken.map(Taken::record);
+    geom.accuracy = match split.step {
+        Some(step) => Some(super::cap::record(step.dev)),
+        None => split.taken.map(Taken::record),
+    };
     let e = draft.add_edge(geom)?;
     draft.derive(e, Origin::Vertex(v)).map_err(lineage)?;
     let placeholder = UseGeom::Point(Point2::new(0.0, 0.0));
@@ -1404,11 +1603,7 @@ mod tests {
             )
             .unwrap(),
         );
-        IntersectionCurve::new(
-            c,
-            Extent1d::new(lo, hi).unwrap(),
-            scx_ssi::analytic::Contact::Transversal,
-        )
+        IntersectionCurve::new(c, Extent1d::new(lo, hi).unwrap(), Contact::Transversal)
     }
 
     fn held(ps: &[IntersectionCurve], ends: [Point3; 2]) -> Held {
@@ -1465,6 +1660,69 @@ mod tests {
             held(&[arc(-half, 2.0 * half)], [a, off]),
             Held::None
         ));
+    }
+
+    fn looped(ps: &[IntersectionCurve], ends: [Point3; 2]) -> Held {
+        looped_piece(
+            ps,
+            ends,
+            TOL,
+            &mut Feet::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// A closed piece holds the corners by the arc that stays beside them, run from the first to the
+    /// second. A second closed piece through both leaves the ridge ambiguous, also where its own arc
+    /// is none (its start lies between the corners), whichever of the two comes first.
+    #[test]
+    fn a_closed_piece_is_the_ridge_by_its_near_arc_and_two_are_none_in_either_order() {
+        let whole = 2.0 * core::f64::consts::PI;
+        let at = |t: f64| Point3::new(2.0 * fmath::cos(t), 2.0 * fmath::sin(t), 98.0);
+        let (a, b) = (at(1.0), at(1.5));
+        let (good, between) = (arc(0.0, whole), arc(1.25, 1.25 + whole));
+        for (ends, from, to) in [([a, b], a, b), ([b, a], b, a)] {
+            let Held::One(c, i) = looped(core::slice::from_ref(&good), ends) else {
+                panic!("one arc");
+            };
+            assert!(c.point(i.min()).distance(from) < 1e-9);
+            assert!(c.point(i.max()).distance(to) < 1e-9);
+            assert!((i.length() - 0.5).abs() < 1e-9);
+            assert!(matches!(
+                looped(core::slice::from_ref(&between), ends),
+                Held::None
+            ));
+            for two in [
+                [good.clone(), between.clone()],
+                [between.clone(), good.clone()],
+            ] {
+                assert!(matches!(looped(&two, ends), Held::Two));
+            }
+        }
+        // both ways round stay in the box of two corners half a turn apart
+        assert!(matches!(
+            looped(&[good], [at(1.0), at(1.0 + whole / 2.0)]),
+            Held::Two
+        ));
+        // an open piece is no loop
+        assert!(matches!(looped(&[arc(0.0, 3.0)], [a, b]), Held::None));
+    }
+
+    /// The cells cover their interval whole: from 0.1 to 0.9 the fifteenth would end at 0.3 and the
+    /// next begin past it, were each end reckoned by itself.
+    #[test]
+    fn the_cells_of_an_arc_leave_no_gap() {
+        let ts = cells(0.1, 0.9).unwrap();
+        assert_eq!(ts.len(), 65);
+        assert_eq!((ts[0], ts[64]), (0.1, 0.9));
+        assert!(ts.windows(2).all(|w| w[0] < w[1]));
+        let step = (0.9 - 0.1) / 64.0;
+        assert!((0..64).any(|i| ts[i] + step < ts[i + 1]), "no gap to close");
+        // no room for as many cells, and no interval
+        assert!(cells(1.0, 1.0 + 8.0 * f64::EPSILON).is_none());
+        assert!(cells(1.0, 1.0).is_none() && cells(0.0, f64::NAN).is_none());
     }
 
     /// The zone the `PF2752` tests decide at (the scx default resolution's order).

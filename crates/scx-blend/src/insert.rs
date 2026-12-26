@@ -1650,13 +1650,15 @@ impl InsertError {
             | Self::PastFace { .. }
             // the pin's section mitre refused where the rails graze: the pin's Join over the
             // gap, a route not built yet (row `PF1613`); a side-face turn's cut off the side
-            // face, on its surface continued (row `PF1631`)
+            // face, on its surface continued (row `PF1631`); a rail that ends before it reaches
+            // the other blend's at the corner (row `PF9477`)
             | Self::CornerSolve {
                 cause:
                     CornerError::SectionMitre {
                         reason: crate::turn::SectionMiss::Grazes,
                     }
-                    | CornerError::SideCutOffFace { .. },
+                    | CornerError::SideCutOffFace { .. }
+                    | CornerError::RailShort { .. },
                 ..
             }
             // the mixed corner's unblended edge neither a line nor a conic between analytic
@@ -1901,6 +1903,10 @@ impl InsertError {
                 cause: CornerError::SideCutOffFace { .. },
                 ..
             } => Some("PF1631"),
+            Self::CornerSolve {
+                cause: CornerError::RailShort { .. },
+                ..
+            } => Some("PF9477"),
             Self::TurnRefused { .. } => Some("PT8b"),
             Self::CornerPick { .. } => Some("PF5508"),
             Self::Geom {
@@ -5715,15 +5721,12 @@ fn blend_uncut(
             let covering = match &refused {
                 InsertError::Corner {
                     vertex,
-                    kind: CornerKind::End(end @ (EndKind::AtSmooth { .. } | EndKind::OnEndFace)),
-                } => {
-                    let walls = crate::side_trim::reached(body, asks, *vertex, cx)?;
-                    if matches!(end, EndKind::OnEndFace) && walls.len() < 2 {
-                        Vec::new()
-                    } else {
-                        walls
-                    }
-                }
+                    kind:
+                        CornerKind::End(
+                            end
+                            @ (EndKind::AtSmooth { .. } | EndKind::OnEndFace | EndKind::RunsOut),
+                        ),
+                } => crate::side_trim::reached(body, asks, (*vertex, *end), cx)?,
                 // a round past the height the wall's foot ends at, whose contact line leaves the
                 // side there: the section it has where the wall stands is the same
                 _ => match round_too_large(asks, &refused) {
@@ -7986,7 +7989,7 @@ fn answered(
             e @ (InsertError::Mitre { vertex, .. }
             | InsertError::CornerSolve {
                 vertex,
-                cause: CornerError::Apart { .. },
+                cause: CornerError::Apart { .. } | CornerError::RailShort { .. },
                 ..
             }),
         ) => Err(match corners_fit(body, asks, &[vertex], cx) {
@@ -15512,8 +15515,12 @@ fn wall_beside_an_end(
 ) -> Result<(), InsertError> {
     let tol = body.resolution().approx().mm();
     for c in plan.corners() {
-        let (CornerKind::End(end @ (EndKind::AtSmooth { .. } | EndKind::OnEndFace)), &[e]) =
-            (c.kind(), c.blended())
+        let (
+            CornerKind::End(
+                end @ (EndKind::AtSmooth { .. } | EndKind::OnEndFace | EndKind::RunsOut),
+            ),
+            &[e],
+        ) = (c.kind(), c.blended())
         else {
             continue;
         };
@@ -15523,8 +15530,14 @@ fn wall_beside_an_end(
         let walls = crate::side_trim::covering(body, ask, e, c.vertex(), budget, cx)?;
         // (a wall alone that is the end's own face cuts the end itself; between two walls the end
         // can be capped on a plane through both feet, which is neither's)
-        let cap = match (end, walls.len()) {
-            (_, 0) | (EndKind::OnEndFace, 1) => continue,
+        // (one that ends short of the section would be carried on past its end, row PF9065)
+        let refused = || InsertError::Corner {
+            vertex: c.vertex(),
+            kind: c.kind(),
+        };
+        let cap = match (end, walls.as_slice()) {
+            (EndKind::OnEndFace | EndKind::RunsOut, [w]) if w.short => return Err(refused()),
+            (_, []) | (EndKind::OnEndFace, [_]) | (EndKind::RunsOut, _) => continue,
             (EndKind::OnEndFace, _) => match crate::free_cap::free_cap(body, plan, c.vertex(), e) {
                 Ok(Some(cap)) => Some(cap),
                 Ok(None) | Err(_) => continue,
@@ -15532,10 +15545,7 @@ fn wall_beside_an_end(
             _ => corner::smooth_cap(body, plan, c.vertex(), e),
         };
         if crate::side_trim::apart(&walls, cap.as_ref(), tol) {
-            return Err(InsertError::Corner {
-                vertex: c.vertex(),
-                kind: c.kind(),
-            });
+            return Err(refused());
         }
     }
     Ok(())
@@ -18639,7 +18649,7 @@ fn once_routed(
                     .map_err(|cause| {
                         // rails that go all the way round their face without crossing have no
                         // mitre to find (row PF1992)
-                        if !matches!(cause, CornerError::Trace(_)) {
+                        if !matches!(cause, CornerError::Trace(_) | CornerError::RailShort { .. }) {
                             return solve(cause);
                         }
                         match crate::turns_passed::uncrossed(body, &all, *v, reach, budget, cx.stop)

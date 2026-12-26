@@ -6540,7 +6540,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input (row PF5768, SolidCraft user case 32): the sphere of radius 10 at the origin less a triangle-section coil (axis z, base `(0, 0, -16)`, diameter 20, pitch 8, 4 turns, triangle side 3 on the radius 10, its apex at radius `10 - 1.5 sqrt 3 = 7.401924` toward the axis); volume 3985.3595, both kernels. Both groove rims (each a flank's crossing with the sphere, 98.27 long, from one groove tip to the other) chamfered by an equal distance `d` in one blend.
 - Truth: the asked chamfer takes `d` along each face from the edge everywhere (D50 b, D59), so it removes the integral of `d^2 sin(alpha) / 2` over both rims, `alpha` the material angle (78 to 160 degrees along the rims): 7.5126 at `d = 0.3` and 0.2087 at `d = 0.05` (the tips' closures are of order `d^3`, inside 0.1). Volume 3977.85 +- 0.1 at `d = 0.3`.
 - solidcore (SolidCraft bbb1e5b47b): 3981.519587 at `d = 0.3`, a removal of 3.840; the sphere-side setback read from its mesh runs 0.050, 0.058, ..., 0.321 along one rim and back along the other, not 0.3. 3985.254185 at `d = 0.05` (removal 0.105, again about half). `d = 0.5` and `d = 1` are refused. One rim alone gives 3983.4399 (removal 1.92), the same taper.
-- scx (PF5768): refuses `blend_corner_solve` at the groove's tip `(3.98553, -6.23731, 6.72395)`, "two rail ends are 7.0321 mm apart", after 24 to 37 s.
+- solidcore (pin 0b976da3bc, row PF9477, on SolidCraft g1066's body): 3979.757942407 at `d = 0.3`, a removal of 5.6016 in 11 faces, still short of the 7.5042 asked.
+- Truth, closer (row PF9477): the section integral with the faces' and the rims' curvature, 7.522936 at `d = 0.3`, less `0.346099 d^3` at each tip where the two chamfers end in each other: 7.504246, right to `d^4`; 0.834496 at 0.1, 0.00834723 at 0.01.
+- scx (rows PF5768, PF9477): builds both rims in 5 faces, Full clean under Sample: 7.501567 at `d = 0.3`, 0.834462 at 0.1 and 0.00834730 at 0.01 on that body, whose flanks are nets; 7.501499, 0.834461 and 0.00834727 on the body swept from the triangle.
 - Evidence: the drop's derivation (`geom32.py`, `alpha_check.py`, the mesh setback read), row PF5768.
 - Seen: SolidCraft bbb1e5b47b (pin bbb1e5b47b).
 - One rim alone (row PF5802, SolidCraft g1066's body `coil_groove_sphere_g1066.step`, every upstream fix on, pin a04dce878a): 3982.559323 at `d = 0.3` (removal 2.8002, either rim; truth under D59 `41.737 d^2` per rim, 3.756), and `d = 0.05` refused `NotSolidBecause(Invalid)` (truth 0.10434). scx builds both, Full clean, with its one-station law for an open chain (row PF1992, carried): 5.2395 and 0.14260, `56.817 d^2` plus `d^3` terms.
@@ -8632,6 +8634,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF8917, PF8928. Evidence: crates/scx-blend/tests/side_trim.rs.
 - scx: 10 faces on the cones, the round in two at the law's station and no line around the boss. On the NURBS images it builds the same solid since PF8611, 22707.6488, in 12 faces: the wall and the boss's flat side are each left in two there (PF4787). solidcore joins the flat side.
 - Row: PF4787, for scx's own line. Evidence: the two points' pin lines.
+
+### `blend-end-runs-on-past-a-short-shelf`
+
+**A chamfer or a round whose end is cut on a leaning shelf's own face is cut there past the shelf's end too.**
+
+- Input: a block x -30..60, y 0..30, z 0..20 with a shelf on its side (y -5..0, x from -30 to 5 or 14) above the plane `z = 0.6 x - 2 y`; the bottom's edge at y = 0 from x = 0 to 60 chamfered or rounded.
+- Truth, an integral over the section: each point is kept up to the station where the shelf's plane leaves it, and not past the shelf's end. Shelf to 14: chamfer 6 takes 906.48, round 6 412.0413. Shelf to 5: chamfer 3 takes 251.25, round 3 109.7062.
+- solidcore (0b976da3bc, every fix on, run): 900, 411.769984, 247.5 and 109.413744, with no error: the end lies on the shelf's plane over the whole section, so a wedge under it is left past the shelf's end. Right up to the size where the plane reaches the shelf's end on the bottom (4.2 and 1.5).
+- scx did the same until PF9065.
+- Row: PF9065. Evidence: crates/scx-blend/tests/side_trim.rs, `an_end_on_a_short_shelf_s_own_face_stops_where_the_shelf_does`.
 ### `patch-of-two-rounds-stands-out-past-the-chamfer`
 
 **Two rounds and a chamfer at one corner, asked in one kernel call, are closed by a patch that stands out past the chamfer's plane.**

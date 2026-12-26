@@ -340,6 +340,41 @@ pub enum OffsetUnsupported {
         /// Why.
         why: BlendWhy,
     },
+    /// A hole through a round beside a moved face: the round follows the face with the hole filled
+    /// and drilled again after the move (`crate::bend_holes`, row `PF9349`), and this hole does
+    /// not go back.
+    Hole {
+        /// The hole's faces, of the input, in id order.
+        faces: Vec<FaceId>,
+        /// Why.
+        why: HoleWhy,
+    },
+}
+
+/// Why a hole through a round does not go back after a move ([`OffsetUnsupported::Hole`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HoleWhy {
+    /// The faces it opens on do not run on over its openings.
+    Fill,
+    /// Its walls do not make a solid to drill with.
+    Tool,
+    /// The Boolean that drills it is refused.
+    Drill,
+    /// Drilled as far past its ends as the move takes the round and its own half width, it still
+    /// ends inside the material.
+    Short,
+    /// Drilled so far, it goes through a second wall too.
+    SecondWall,
+    /// The moved body has no material left where it was.
+    Gone,
+    /// Another solid of the body stands in the drill's way and is not told from the hole's own, or
+    /// touches it, or one lies in a hollow of the other, or the body holds a sheet, a wire or a vertex
+    /// in space that setting the solid aside would lose. Or, whatever its solids, one of these lies
+    /// in the drill's way, whole or in part.
+    OtherSolid,
+    /// The drill would take away a whole hollow or loose piece past the hole's end.
+    Swallows,
 }
 
 /// Why an asked NURBS face's offset has no stand-in ([`OffsetUnsupported::Net`]).
@@ -611,6 +646,29 @@ impl fmt::Display for OffsetUnsupported {
                 "could not reproduce the patch where two rounds meet, so the edit would replace it with another shape; remove the rounds, make them again, and repeat the edit"
             }
             Self::Blend { .. } => "a blend cannot be carried through the offset",
+            Self::Hole { why, .. } => match why {
+                HoleWhy::Fill => {
+                    "a hole through a round beside the moved face could not be closed to move the round"
+                }
+                HoleWhy::Tool | HoleWhy::Drill => {
+                    "a hole through a round beside the moved face could not be drilled again after the move"
+                }
+                HoleWhy::Short => {
+                    "a hole through a round beside the moved face would end inside the moved part"
+                }
+                HoleWhy::SecondWall => {
+                    "a hole through a round beside the moved face would go through a second wall of the moved part"
+                }
+                HoleWhy::OtherSolid => {
+                    "a hole through a round beside the moved face cannot be drilled again clear of the body's other parts"
+                }
+                HoleWhy::Swallows => {
+                    "a hole through a round beside the moved face would take away a hollow or a loose piece whole"
+                }
+                HoleWhy::Gone => {
+                    "the move leaves nothing of a hole through a round beside the moved face"
+                }
+            },
         })
     }
 }
@@ -968,6 +1026,7 @@ impl OffsetError {
                 "offset_unsupported_topology_change"
             }
             Self::Unsupported(OffsetUnsupported::Apex { .. }) => "offset_unsupported_apex",
+            Self::Unsupported(OffsetUnsupported::Hole { .. }) => "offset_unsupported_hole",
             Self::Unsupported(OffsetUnsupported::Shell(_)) => "offset_unsupported_shell",
             Self::Unsupported(OffsetUnsupported::Sheet(_)) => "offset_unsupported_sheet",
             Self::Unsupported(OffsetUnsupported::Blend { .. }) => "offset_unsupported_blend",
@@ -1311,7 +1370,7 @@ impl scx_brep::Located for OffsetUnsupported {
         match self {
             Self::Join { edge, .. } => edge.loci(),
             Self::Kind { face } | Self::Net { face, .. } | Self::Apex { face } => face.loci(),
-            Self::TopologyChanges { faces, .. } => faces.loci(),
+            Self::TopologyChanges { faces, .. } | Self::Hole { faces, .. } => faces.loci(),
             Self::Shell(c0) => c0.loci(),
             Self::Sheet(c0) => c0.loci(),
             Self::Blend { face, why } => [face.loci(), why.loci()].concat(),

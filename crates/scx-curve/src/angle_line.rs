@@ -267,7 +267,9 @@ impl AngleLine2 {
     /// where `at` is a break of the arcs: the parameter is past the break exactly where the angle
     /// `start + s t` is past that multiple of `pi / 2` (the real one, between two neighbouring
     /// numbers), whatever a rounded evaluation of it says. At any other `at` the two ends'
-    /// enclosures are read, which no value within a rounding of `at` passes.
+    /// enclosures are read. If one straddles `at` on a single arc, an exact comparison with
+    /// a bound on the tangent can still prove the side. This extra proof requires the whole
+    /// interval to lie within one radian either way of the arc's middle.
     #[must_use]
     pub fn stays(&self, axis: AngleAxis, over: Extent1d, at: f64, above: bool) -> bool {
         /// The angles, either way, up to which a half turn's end arcs and a single arc rise.
@@ -301,14 +303,42 @@ impl AngleLine2 {
                 .iter()
                 .all(|t| side(start.add(&Expansion::of(s * t)).sub(&to).sign()));
         }
-        ends.iter().all(|&t| {
+        let mut straddles = false;
+        for t in ends {
             let p = self.point_over(Ivl::new(t, t));
             let x = match axis {
                 AngleAxis::U => p.x,
                 AngleAxis::V => p.y,
             };
-            if above { x.lo >= at } else { x.hi <= at }
-        })
+            if (above && x.lo >= at) || (!above && x.hi <= at) {
+                continue;
+            }
+            if !self.arcs.is_mobius() || !at.is_finite() || !(x.lo..=x.hi).contains(&at) {
+                return false;
+            }
+            straddles = true;
+        }
+        if !straddles {
+            return true;
+        }
+        // Only a single arc, with neither end proved past the cut. Compare
+        // the limiting end using the odd, increasing tangent of the half angle.
+        let (lo, hi) = match self.sense {
+            Sense::Forward => (over.min(), over.max()),
+            Sense::Reversed => (-over.max(), -over.min()),
+        };
+        let start = Expansion::of(self.start);
+        let (lo, hi) = (start.add(&Expansion::of(lo)), start.add(&Expansion::of(hi)));
+        if lo.add(&Expansion::of(1.0)).sign() < 0 || hi.sub(&Expansion::of(1.0)).sign() > 0 {
+            return false;
+        }
+        if above {
+            self.arcs
+                .mobius_within(&lo.neg(), &Expansion::difference(self.offset, at))
+        } else {
+            self.arcs
+                .mobius_within(&hi, &Expansion::difference(at, self.offset))
+        }
     }
 
     /// The same line run the other way, `C'(t) = C(-t)`: the sense and the rate reversed.
@@ -813,6 +843,45 @@ mod tests {
             let r = c.reversed();
             for t in [0.0, 0.2, -0.7] {
                 assert_eq!(r.point(-t), c.point(t));
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_arc_cannot_be_proved_from_ends_across_a_pole() {
+        let v = AngleAxis::V;
+        let a =
+            AngleLine2::on_arc(Arcs::mobius(1.0).unwrap(), 0., v, 0., Sense::Forward, 1.).unwrap();
+        let span = Extent1d::new(0., 2. * PI).unwrap();
+        assert!(!a.stays(v, span, 2., false));
+        assert!(!a.stays(v, span, -2., true));
+    }
+
+    #[test]
+    fn a_straddling_single_arc_needs_both_ends_within_one_radian() {
+        // At the near end the enclosure of the parameter straddles zero.
+        // Move the far end from one radian to just beyond it, so little
+        // that the rounded angle is still one radian.
+        let v = AngleAxis::V;
+        let span = Extent1d::new(0., 1.25).unwrap();
+        let room = 0.151_679_167_450_762_38;
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let s = sense.sign();
+            for start in [0.25_f64, 0.25_f64.next_down()] {
+                let line = AngleLine2::on_arc(
+                    Arcs::mobius(1.).unwrap(),
+                    s * room,
+                    v,
+                    -s * start,
+                    sense,
+                    0.,
+                )
+                .unwrap();
+                assert_eq!(line.angle(span.max()), s);
+                assert_eq!(line.stays(v, span, 0., s > 0.), start == 0.25);
+                // Clear enclosures still decide either way.
+                assert!(line.stays(v, span, -s, s > 0.));
+                assert!(!line.stays(v, span, s, s > 0.));
             }
         }
     }

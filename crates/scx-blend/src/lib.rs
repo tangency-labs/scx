@@ -125,6 +125,7 @@ mod fit;
 pub mod fit_search;
 mod flat;
 mod flat_corner;
+mod flat_end;
 mod foot;
 mod free_cap;
 mod geom;
@@ -247,10 +248,12 @@ pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};
 pub use delete_later::delete_faces_past_later_round;
 pub use end_face::EndFaceStep;
+pub use end_notes::{ends_by_choice, ends_that_follow};
 pub use error::{PlanError, TraceError};
 pub use fill::{FillError, FillMade, GraphMade, SetbackFill, TooShortWhy, g1_scale, setback_fill};
 pub use fill_past_rim::{FillPastRim, FillPastRimError, RimBound, Unplanned, fill_past_rim};
 pub use fit::FIT_BASIS;
+pub use flat_end::{FlatEnd, flat_ends, with_flat_ends};
 pub use foot::Unread;
 pub use geom::{
     BlendFace, CapPiece, Crest, FaceEnd, FaceRail, FarCut, GeomError, Lens, NextValley, Rib,

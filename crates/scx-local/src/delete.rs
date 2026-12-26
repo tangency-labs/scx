@@ -129,6 +129,7 @@ pub(crate) use held::Held;
 mod across_seam;
 mod ball_gap;
 mod chord;
+mod cut_edges;
 pub(crate) mod extended;
 mod flat;
 mod frustum;
@@ -498,8 +499,8 @@ pub fn delete_faces(
 
 /// Whether another face of `body` stands where a deletion of `faces` together would heal: its
 /// box meets the box over `faces`, both read in the frame the heal is held in, and it shares no
-/// edge with them. [`delete_faces`] closes such a gap only under a certificate for that face, so
-/// a caller that may choose its route reads this first. A read: nothing is deleted, and an
+/// edge with them, nor is it clear of what straight rounds heal to one by one ([`chord`]).
+/// [`delete_faces`] closes such a gap only under a certificate for that face, so a caller that may choose its route reads this first. A read: nothing is deleted, and an
 /// answer of `true` does not say the deletion would refuse. A face with no box, or not in
 /// `body`, is `true`.
 #[must_use]
@@ -518,12 +519,18 @@ pub fn stands_in_reach(body: &Brep, faces: &[FaceId]) -> bool {
             known.extend(face.uses().flat_map(|u| u.edge().fins()).map(|n| n.face));
         }
     }
-    body.faces().any(|f| {
-        !known.contains(&f.id())
-            && held
-                .face(f, zone)
-                .is_none_or(|b| !b.are_disjoint(&reach, 0.0))
-    })
+    let near: Vec<_> = body
+        .faces()
+        .filter(|f| {
+            !known.contains(&f.id())
+                && held
+                    .face(*f, zone)
+                    .is_none_or(|b| !b.are_disjoint(&reach, 0.0))
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    let tol = body.resolution().xsect().mm();
+    chord::clear_of_rounds(body, &near, faces, held, zone, tol).len() < near.len()
 }
 
 /// [`delete_faces`] at the extended closure's automatic distance alone
@@ -4371,6 +4378,12 @@ fn close(
     }
     // The same where a neighbour's seam or a pole meets the gap ([`across_seam`]).
     if let Some(reach) = across_seam::close(work, faces, cycles, plan)? {
+        return Ok(reach);
+    }
+    // Openings that cut the edges between their neighbours: the edges run on ([`cut_edges`]).
+    if reach.is_empty()
+        && let Some(reach) = cut_edges::close(work, faces, cycles, plan)?
+    {
         return Ok(reach);
     }
     if let [c] = cycles

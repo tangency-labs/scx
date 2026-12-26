@@ -49,8 +49,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use scx_bodyq::{Tangency, closest_to_point, tangent_all_along};
-use scx_brep::op::{Cx, Done};
+use scx_bodyq::{BodyqError, Tangency, closest_to_point, tangent_all_along};
+use scx_brep::op::{Cx, Done, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin, Origins};
 use scx_curve::Curve;
 use scx_local::{DeleteRefusal, Deleted, LocalError, delete_faces};
@@ -61,7 +61,10 @@ use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::{BlendAsk, BlendOptions, Size, TurnChoice, blend_step};
+use crate::{
+    BlendAsk, BlendOptions, Size, SurfaceExtension, TurnChoice, blend_step, ends_by_choice,
+    ends_that_follow, flat_ends, with_flat_ends,
+};
 
 /// `body` less `faces`, the gap closed ([`scx_local::delete_faces`]), and where that is refused
 /// because a deleted round ends in a later round's corner patch, the later round taken off,
@@ -81,6 +84,8 @@ pub fn delete_faces_past_later_round(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
+    // a round's flat end goes with it (row PF9454)
+    let faces = &with_flat_ends(body, faces, cx)?;
     let refused = match delete_faces(body, faces, cx) {
         Ok(done) => return Ok(done),
         Err(LocalError::Stopped) => return Err(LocalError::Stopped),
@@ -312,7 +317,27 @@ fn through_later_round(
     }
 
     // 1. The later round off.
-    let whole: Vec<FaceId> = later.iter().copied().collect();
+    let mut whole: Vec<FaceId> = later.iter().copied().collect();
+    // its flat ends with it, and it goes back with the choice they show (row PF9454)
+    let mut extension = SurfaceExtension::Follow;
+    for (&f, on) in &rails {
+        let mut each = on.iter().copied();
+        let (Some(a), Some(b), None) = (each.next(), each.next(), each.next()) else {
+            continue;
+        };
+        match flat_ends(body, f, [a, b], &mut cx.budget(), cx.stop) {
+            Ok(ends) => {
+                for end in ends {
+                    extension = SurfaceExtension::Tangent;
+                    if !whole.contains(&end.face) {
+                        whole.push(end.face);
+                    }
+                }
+            }
+            Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+            Err(_) => return Ok(None),
+        }
+    }
     let unrounded = match delete_faces(body, &whole, cx) {
         Ok(d) => d,
         Err(LocalError::Stopped) => return Err(LocalError::Stopped),
@@ -350,6 +375,7 @@ fn through_later_round(
         .faces()
         .filter_map(|f| to_input(f.id()).map(|o| (f.id(), o)))
         .collect();
+    let before = unrounded.body.clone();
     let sharp_done = unrounded.then(sharp);
     let sb = &sharp_done.body;
     // 3. The later round's edges on the sharp body.
@@ -358,6 +384,8 @@ fn through_later_round(
         joins.insert(e, join(sb, e, cx)?);
     }
     let mut edges: Vec<EdgeId> = Vec::new();
+    // each edge with the later round's face it was found for
+    let mut of: Vec<(EdgeId, FaceId)> = Vec::new();
     for &(f, p) in &marks {
         let on = rails.get(&f).cloned().unwrap_or_default();
         let between_rails = |e: EdgeId| -> bool {
@@ -406,6 +434,7 @@ fn through_later_round(
         }
         if !edges.contains(&e) {
             edges.push(e);
+            of.push((e, f));
         }
     }
     // 4. The later round back on, mitred as SolidCraft's `fillet`.
@@ -417,11 +446,39 @@ fn through_later_round(
     let opts = BlendOptions {
         turn: TurnChoice::Mitre,
         voids: crate::Voids::Keep,
-        surface_extension: crate::SurfaceExtension::Follow,
+        surface_extension: extension,
         ..BlendOptions::default()
     };
+    // Ends the choice decides that the later round did not show: not there until the selection
+    // went, or made by the one choice where the other end shows the other. They follow the face as
+    // before, and the result says so on the round.
+    let mut untold: BTreeSet<EdgeId> = BTreeSet::new();
+    if extension == SurfaceExtension::Follow {
+        for &e in &ask.edges {
+            let by_choice = |b: &Brep| {
+                ends_by_choice(b, e, &mut cx.budget(), cx.stop).map_err(|_| LocalError::Stopped)
+            };
+            if by_choice(sb)? && !(before.edge(e).is_some() && by_choice(&before)?) {
+                untold.insert(e);
+            }
+        }
+    }
     let rounded = match blend_step(sb, &[ask], &opts, cx) {
-        Ok(b) => b.done.kind::<Deleted>(),
+        Ok(b) => {
+            let said = ends_that_follow(sb, &b, &untold, &mut cx.budget(), cx.stop)
+                .map_err(|_| LocalError::Stopped)?;
+            let mut done = b.done;
+            done.report
+                .warnings
+                .extend(said.into_iter().filter_map(|(e, why)| {
+                    let (_, f) = of.iter().find(|(x, _)| *x == e)?;
+                    Some(Warning {
+                        entity: Entity::Face(*f),
+                        kind: WarningKind::PickNotHonoured { why },
+                    })
+                }));
+            done.kind::<Deleted>()
+        }
         Err(_) if cx.stop.check().is_err() => return Err(LocalError::Stopped),
         Err(_) => return Ok(None),
     };

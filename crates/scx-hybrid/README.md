@@ -203,3 +203,67 @@ builds a 56 mm flange with a 30 mm hub, 16 mm bore and four 5 mm bolt holes
 on a 30 mm square. It reopens the field definition, builds the native body,
 exports AP242, imports the text into a new body and binds that body in the
 field registry. It checks membership at 13 points before creating the file.
+
+## Field to NURBS prototype
+
+Use `scx_field_mesh::sheet::height_sheet` for a certified height graph over
+an XY rectangle. Use `height_sheet_along` for a choice of height axis.
+The transverse coordinates are YZ for X, ZX for Y and XY for Z.
+The input box and output geometry stay in model coordinates. Pass the
+returned sheet to `scx_hybrid::quilt::quilt`
+with a separate vertical error allowance. Both stages use the caller's
+budget and stop token. The result is an open, C1 biquadratic surface.
+Read [the proof and limits](../../docs/research/114-graph-quilt.md).
+Run `cargo run -p scx-hybrid --example quilt_step -- saddle.step` to
+write a checked STEP example to a new file.
+
+For a closed part, `Quilt::panels_to` takes an explicit plane on the
+material side and returns six outward-oriented patches. Stitch and check
+them at document resolution. Run
+`cargo run -p scx-hybrid --example quilt_solid -- saddle-solid.step`
+to build the saddle over z = 0, reopen the STEP solid and query it as a
+signed-distance field. Check the exported coefficients and volume with
+`python crates/scx-hybrid/examples/verify_solid.py saddle-solid.step`.
+Add `--gmsh` to check the imported topology and mesh independently.
+The example accepts `x`, `y`, `z` or their negatives after the file path.
+A negative direction reflects the field and closure plane about height 2.5.
+For example, use `quilt_solid -- reflected.step -y` with Cargo and
+`verify_solid.py reflected.step --direction=-y --gmsh` with Python.
+
+For two opposing graphs on matching transverse grids, `height_gap`
+encloses their separation along the height axis. `panels_between` requires
+a strictly positive lower bound and builds the four walls from the two
+sets of boundary curves. Try a layer between two curved faces with
+`cargo run -p scx-hybrid --example quilt_solid -- layer.step z --layer`.
+Check both caps, their height gap and the volume with
+`python crates/scx-hybrid/examples/verify_solid.py layer.step --layer --gmsh`.
+
+## Probe and edit a STEP solid
+
+The `step_field` example binds the original solid as an external field
+node. A probe attempts a numerical signed distance. If inversion is
+undecided, a separate classification can still establish membership.
+A cut takes a centre inside material and a positive radius, subtracts a
+sphere node, replays the expression with native Booleans, reimports the
+STEP text and checks that the centre is in a void before creating a file.
+
+Run from the repository root with fresh output paths. Coordinates and
+radii are in millimetres.
+
+```sh
+cargo run -p scx-hybrid --example field_flange -- flange.step
+cargo run -p scx-hybrid --example step_field -- flange.step probe 18.4 2.5 2
+cargo run -p scx-hybrid --example step_field -- flange.step cut 18 2 3 2.5 recess.step
+cargo run -p scx-hybrid --example step_field -- recess.step probe 18.4 2.5 2
+cargo run -p scx-hybrid --example step_field -- flange.step cut 18 2 0 1.5 cavity.step
+cargo test -p scx-hybrid --example step_field
+```
+
+The example expects a geometrically valid single solid with identity
+placement and clean import findings. It rejects skipped bodies, sheets and
+multiple instances. Both the input and the reopened cut must pass without
+parser or import warnings. These can indicate that the reader substituted
+a length unit or omitted a placement. A native Boolean can refuse a cut
+at kernel resolution. Output contains the rebuilt shape only. Product
+structure, metadata, feature history and the field graph are not carried
+through STEP. Keep the source file for future field evaluation.

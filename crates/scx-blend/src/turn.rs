@@ -2231,9 +2231,7 @@ pub(crate) fn net_side_turn(
         // never run on past its trace ([`nets_past_crossing`]; the trace reaches past the
         // crossing up front, `trace::search_reach`)
         if f.exact.is_none() && !shared.over.contains_value(ts[0], 0.0) {
-            return Err(CornerError::Trace(SsiError::Untraced {
-                at: shared.curve.point(ts[0]),
-            }));
+            return Err(rail_short(shared, at.2, shared.curve.point(ts[0]), edge));
         }
         // the large round's side rail ends at the cut's far end, on the sharp edge or where it
         // crosses the side face's surface
@@ -2321,7 +2319,7 @@ pub(crate) fn net_side_turn(
 ///
 /// # Errors
 ///
-/// [`CornerError::Trace`] ([`SsiError::Untraced`]) where the crossing lies past a net's box;
+/// [`CornerError::RailShort`] where the crossing lies past a net's box;
 /// those of [`run_on_side`], [`crossing`] and [`rail_foot`].
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn nets_past_crossing(
@@ -2353,7 +2351,6 @@ fn nets_past_crossing(
         let runs: [FaceRail; 2] = runs.try_into().map_err(|_| CornerError::Faces)?;
         (crossing(&runs[0], &runs[1], x, budget, stop)?.0, runs)
     };
-    let untraced = || CornerError::Trace(SsiError::Untraced { at: c });
     let mut out_s = Vec::with_capacity(2);
     let mut out_d = Vec::with_capacity(2);
     let mut out_r = Vec::with_capacity(2);
@@ -2379,7 +2376,7 @@ fn nets_past_crossing(
         // [`widen`]), past its trace by that search margin already: a crossing past it is not
         // traced, and is refused rather than met on a net or rail run on past its trace
         if past {
-            return Err(untraced());
+            return Err(rail_short(r, at.2, c, f.sole()));
         }
         out_s.push(s.clone());
         out_d.push(d);
@@ -2389,6 +2386,19 @@ fn nets_past_crossing(
     let [da, db]: [Extent2d; 2] = out_d.try_into().map_err(|_| CornerError::Faces)?;
     let [ra, rb]: [FaceRail; 2] = out_r.try_into().map_err(|_| CornerError::Faces)?;
     Ok(([sa, sb], [da, db], [ra, rb]))
+}
+
+/// The refusal of a corner whose shared rail `r`, of the blend on `edge`, ends at its end
+/// `end` (0 its start) before the crossing `c` it was to run to (row `PF9477`). Nothing was
+/// looked for between the nets there, so it is no contact an intersector left untraced.
+fn rail_short(r: &FaceRail, end: usize, c: Point3, edge: EdgeId) -> CornerError {
+    let t = if end == 0 { r.over.min() } else { r.over.max() };
+    let end = r.curve.point(t);
+    CornerError::RailShort {
+        edge,
+        end,
+        short: (c - end).length(),
+    }
 }
 
 /// Whether a turn mitre takes the pin's route, chosen up front at the decision site

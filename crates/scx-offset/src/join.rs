@@ -566,6 +566,14 @@ fn joined(
     {
         return Ok(Gated::unpassed(done));
     }
+    // A hole through a round that follows the move is filled, the move made without it, and the
+    // hole drilled again (the pin's #37621, `crate::bend_holes`).
+    if join == Join::Extend
+        && let Some(hole) = crate::bend_holes::filled(body, asks, offsetting, cx)?
+    {
+        let moved = joined(&hole.cut.body, &hole.asks, offsetting, join, cx)?;
+        return hole.drilled(moved.done, cx).map(Gated::unpassed);
+    }
     // A lens whose offset is empty is deleted, its neighbours meeting across it, and the
     // rest offset; the offset must keep inside the lens's moved plane (the pin's
     // `empty_lens`, `crate::lens`).

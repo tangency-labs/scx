@@ -5302,18 +5302,20 @@ fn scale(rules: &Rules, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
                 .abs()
                 .max((r0 + slope * lo.y).abs())
                 .max((r0 + slope * hi.y).abs());
-            // A display lattice's rows are the face's size `e` apart along the rulings
-            // ([`Rules::spacing`]), its steps across them at most [`SIDE`] of that, and closer
-            // where the chord's step ([`Rules::ruled_step`]) is: the scale is squeezed in `v`
-            // by as much, so the rows stand to the steps as they do where the face's size sets
-            // both, the isometric scale (1 there), as the torus's is stretched in `u` (PF1697).
+            // A lattice's rows are the edge length or the display face's size `e` apart along the
+            // rulings ([`Rules::spacing`]), its steps across them at most [`SIDE`] of that, and
+            // closer where the chord's step ([`Rules::ruled_step`]) is: the scale is squeezed in
+            // `v` by as much, so the rows stand to the steps as they do where `e` sets both, the
+            // isometric scale (1 there), as the torus's is stretched in `u` (PF1697).
             // Isometric, a fine chord on a wide face made the rows bands many steps tall, and
             // each round's centroids ran fronts along them that never closed: 32 rounds and
-            // `Defect(Refinement)` (PF4069, a disc r 29.8 at chord 0.0074). Squeezed, a
-            // triangle may join rows across a step and a half: sides up to 1.5 `e`. Not a shaped
-            // mesh's: its rows are a step apart and it shapes in space ([`lattice`], PF4207).
+            // `Defect(Refinement)` (PF4069, a disc r 29.8 at chord 0.0074; PF6049, a proved bar
+            // of radius 5 at chord 0.01 asked sides of 2). Squeezed, a triangle may join rows
+            // across a step and a half: sides up to 1.5 `e`, which the refinement splits where
+            // `e` was asked. Not a shaped mesh's: a display's rows are a step apart, and it
+            // shapes in space ([`lattice`], PF4207).
             let ratio = match rules.spacing([lo.y, hi.y]) {
-                Some(e) if rules.most.is_finite() && !rules.shaped => {
+                Some(e) if !rules.shaped => {
                     let rho_max = (r0 + slope * lo.y).abs().max((r0 + slope * hi.y).abs());
                     (SIDE * e / (rules.ruled_step(rho_max) * rho_max)).max(1.0)
                 }

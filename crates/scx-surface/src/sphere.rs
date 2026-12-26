@@ -99,9 +99,15 @@ impl Sphere {
     #[must_use]
     pub fn eval<T: Ring>(&self, u: T, v: T, near: Point2) -> Point3<T> {
         let cs = U.cos_sin(u, U.piece(near.x, Approach::Above));
-        let (cl, sl) = V.cos_sin(v, V.piece(near.y, Approach::Above));
+        let (radius, height) = self.meridian(v, near.y);
+        self.axes().at_in(cs, radius, height)
+    }
+
+    /// Signed radius and axial height on the arc containing `near`.
+    pub(crate) fn meridian<T: Ring>(&self, v: T, near: f64) -> (T, T) {
+        let (cl, sl) = V.cos_sin(v, V.piece(near, Approach::Above));
         let r = T::lift(self.radius);
-        self.axes().at_in(cs, r * cl, r * sl)
+        (r * cl, r * sl)
     }
 
     /// The point at each of `uv`, into `out`: `out[i]` is `point(uv[i])`, bit for bit (a NaN

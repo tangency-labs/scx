@@ -10086,7 +10086,7 @@ Every other good body has the same positions and triangles, bit for bit. S1 also
 
 **Left for part 2 (17 wrong meshes, mended there).** An inner lattice point in a thin cell between creases, or a thin strip whose boundary samples do not match, leaves a triangle standing on its surface. Closed and within the chord bound.
 
-**Tests.** `scx-tess/tests/boundary.rs`, on bodies from three cases: `no_sample_is_its_edges_own_end_vertex`, `a_corner_both_faces_cut_off_is_split_in_one_of_them` (only the mended faces differ from each face meshed alone), `edges_touching_with_no_vertex_for_both_share_a_node` (plain and shaped). Unit: `trimmed_samples_keep_the_least_segments_and_widen_the_chord`, `a_vertex_beside_a_crease_is_moved_onto_it_only_within_two_zones`. Testkit: `a_knife_edge_of_the_body_is_no_fold`, `a_fold_within_one_face_is_found_beside_its_surfaces`, `a_fold_beside_a_triangle_off_its_surface_is_found`. No pin fix PR belongs to this row, so no pin test was ported.
+**Tests.** `scx-tess/tests/boundary.rs`, on bodies from three cases: `no_sample_is_its_edges_own_end_vertex`, `a_corner_both_faces_cut_off_needs_no_split_and_a_turned_boss_does` (only the mended faces differ from each face meshed alone), `edges_touching_with_no_vertex_for_both_share_a_node` (plain and shaped). Unit: `trimmed_samples_keep_the_least_segments_and_widen_the_chord`, `a_vertex_beside_a_crease_is_moved_onto_it_only_within_two_zones`. Testkit: `a_knife_edge_of_the_body_is_no_fold`, `a_fold_within_one_face_is_found_beside_its_surfaces`, `a_fold_beside_a_triangle_off_its_surface_is_found`. No pin fix PR belongs to this row, so no pin test was ported.
 
 **Costs** (instructions in user code, pinned to a core, best of 3, main and branch built with one profile).
 
@@ -168069,6 +168069,129 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+## PF9463 as built (12-26): the arcs of a ball's or ring's box are worked out once a column and row
+
+- PR #578 (voki6). `Surface::box_over` of a sphere or torus cuts the box into cells and joins their boxes. The cosine and sine round the axis are the same for a whole column, the radius and
+  height for a whole row; each cell worked out both again. `revolved_box` works out each once. The cuts, the arc each part is read on, the arithmetic in a cell and the order of the join are as before.
+- **Same bits**: 19.2 million random requests (balls, rings, horn and nearly horn rings, both senses, sizes 1e-6 to 1e308, ends on, beside and past the breaks, no width, several turns, not finite in the
+  result) give the boxes and refusals of the code before. The bodies and meshes of six operations are the same in both modes. Nothing here counts work or asks to stop.
+- **Instructions**, before and after: a whole ring's box 1,509k and 387k, a whole ball's 755k and 214k, one cell 7.8k and 7.8k (within 31). A ring cut from a block and its Full check 37.8G and 32.6G sampled, 18.8G and
+  13.3G proved; the island inside that groove moved by 0.25 32.3G and 27.1G, 20.2G and 14.9G; a ball joined to a block 6.5M and 4.8M, 6.2M and 4.5M. One request in 100 of the ring's check is a single cell.
+- The rows are at most 36 pairs of intervals, about 1 KB: a range over two turns gives way to one turn.
+- The pin has no box of this kind to port. Tests: `reusing_arc_intervals_keeps_each_box_bit_for_bit`. sampled: none. retries: none. slow-downs: none.
+
+## PF9065 as built (12-26, area-lab-short-shelf-1): an end cut on a leaning wall's own face stops where the wall does
+
+- Case, on PF8917's shelf at `t` 0.6, `s` 2: its foot on the bottom leaves the picked edge's line by 16.7 degrees, so
+  the end is cut on the shelf's own face and `side_trim` left it alone. The shelf to 14, a chamfer of 6 took 900 for 906.48.
+- Rule (`side_trim::ends_short`): where the contact line on the wall's side meets the wall's foot, but the wall's plane
+  reaches the other contact line only past the wall that ends this one, or past the foot's end, the end is refused there
+  and built into the wall, by PF8917's route. That route keeps nothing past the last station the feet cover.
+- The next wall has to face away along the edge. Where the wall's side ends first, at the plate's far face, the blend ends
+  on the wall's plane as before: a leaning window's rim is that case, and a stop at the foot's end would put a step in it.
+  So beside the shelf to 40, whose foot runs out at the block's top at 33.3, a chamfer of 12 takes 2880, on the plane.
+- Lab `ramp_pinched_round` at its design (r 5) changes with it, from one wrong body to a nearer one: the ramp's plane now stops
+  at the block's front face, y 25, so 168.666024 goes for 167.795209. The 0.870815 between is the material kept under the
+  plane from y 14.68 to 25, by integration. Right is 186.692426 (PF6357): behind y 25 the ball still does not ride the ramp.
+- pin: 0b976da3bc gives the wrong figures (docs/12 `blend-end-runs-on-past-a-short-shelf`).
+- Tests: scx-blend `side_trim`, three: shelves to 5 and 14 on planes and nets, either side of the first size, their ends
+  square and leaning; points either side of the end; the leaning window.
+- sampled: none new. retries: none new. perf: beside a covering wall only, the edge's wedge and one bend more.
+
+## PF9477 as built (2026-12-26): a groove's flank is carried on where its rim ends on the flank's own side
+
+- The case: a triangle coil cut from a ball, both rims chamfered. Swept from the triangle (its flanks are screws) every size from 0.3 to 0.001 was refused with "a tangential contact is not traced"; the same body read from
+  STEP (its flanks are nets) built.
+- The cause, printed at the tip: the run's limit is right (-2.5008 for a crossing at -1.675), but the flank had not been carried on, so no section past the tip had a foot and the rail stopped at 0. Two rules each left it out.
+  An end where another asked edge meets was not looked at at all: that is PF4648's rule for nets, whose own polynomial goes on there, and a sweep has none past its domain. And only the sides the run mostly goes toward were
+  carried on (PF5521): the rim goes along the coil, 0.117 of it across, and ends on the flank's side, the crease at the bottom.
+- The rule now (`trace.rs` `defined_past`): a round still leaves out an end where another asked edge meets, and still grows only the side its run mostly goes toward. For every sweep, rounds too, each end's direction is now set
+  against that end's own reach (one end could give the direction and another the reach before), and the crossing is estimated earlier. For a chamfer held along its walls, an end where another asked edge meets counts too, and a sweep's side is carried on also where the end itself stands on it and the
+  run leaves over it. As far as the run is asked to go, the first-order crossing included; one domain at most. A side across the run that the end does not stand on stays (the screw blade's flank at its major tip).
+- Why a held chamfer alone: each of its feet is measured along the wall, so past the wall's side it has no section. A ball rolls on against the side itself. Tried for rounds as well: the rounds of this groove (one rim and both, 0.1 to 1) and
+  of a twisted hole's rim came out the same to nine digits, and under Prove the hole's was lost ("the station's series is not enclosed", also lab `twisted_star_sweeps` `cap_twisted_prove`): the wall carried on has a knot
+  line where it ended, and the rails' proof does not cross one on a sweep.
+- The pin extends every base surface both ways by half its domain or by its reach (`FilletSolver::domain_extension`), with no such choice. Its body here is wrong all the same (docs/12 `coil-groove-rim-chamfer-tapered-setback`).
+- A shared rail that ends before the other blend's is refused in words of its own (`CornerError::RailShort`, `blend_corner_solve`): whose rail, where it ends, and the straight-line distance from there to the estimated crossing. It was given as the intersector's `Untraced`,
+  though no intersector had run.
+- Removed, both rims, Sample, against an integral made without the kernel (right to `d^4`):
+
+  | d | integral | swept body, before | swept body | STEP body, before and now |
+  |---|---|---|---|---|
+  | 0.3 | 7.504246 | refused | 7.501499 | 7.501567 |
+  | 0.1 | 0.834496 | refused | 0.834461 | 0.834462 |
+  | 0.01 | 0.00834723 | refused | 0.00834727 | 0.00834730 |
+  | 0.001 | 0.0000834743 | refused | 0.0000834781 | 0.0000834815 |
+
+  What is left at 0.3 and 0.1 is 0.34 d^4 on both. Sizes 0.5 to 2, refused before, build on the swept body and follow the trend of the small ones: 20.801909 at 0.5 (integral 20.821403), 53.068954 at 0.8 (53.180598), 82.686187 at 1 (82.934932),
+  118.688091 at 1.2 (119.158778), 184.445421 at 1.5 (185.448691) and 324.427943 at 2 (326.982476). What is left falls evenly, from 0.31 d^4 to 0.16 d^4, across 1.35, from where the body has 7 faces and not 5.
+  That is no error bound at these sizes and does not show what the two new faces are: PF9713 checks the seven-face body.
+- Left: the STEP body is refused from 0.5 up, before and now (0.5: an edge shorter than its accuracy; 0.8: its rail ends 1.68 mm short, now said so; 1 to 1.5: the mitre is not traced; 2: two rail ends apart).
+- Under a Prove check the four pairs of a flank and a chamfer stay undecided on the swept body, the intersector reading no screw; Sample lists them (`Owed::CrossPairs`), as for the round. On the STEP body at 0.05 Prove leaves the
+  two flanks undecided in one cell at the crease (9e-6), before and now; at 0.3, 0.1 and 0.01 nothing. One rim alone of the swept body, 0.3, was refused (BL35) and takes 3.738252.
+- The same fault on another sweep: the end rim of a hole through a twisted rod (scx-blend `twisted_walls`), its four edges chamfered, was refused in both modes with the same words. It takes 0.314991 at 0.2 in both, and 2.062236
+  at 0.5; an integral made the same way gives 0.315020 and 2.063390, 0.018 d^4 off both times.
+- Controls, the same to every digit before and after: a round of 0.3 on both rims; the coil itself, one and two edges, chamfered and rounded 0.2; the screw blade, chamfer 0.5, rounds 0.5, 1.5 and 2.4, and 2.5 refused as before. A
+  groove running out through a cylinder's flat ends is refused before and after (BL10).
+- Tests: scx-paths `coil_groove_ball`; scx-blend `twisted_walls`, the rim chamfered; scx-step `coil_groove_tip_chamfer`, its two ignored tests on and held to the integral.
+
+## PF9354 as built (12-26): a patch over a slot in a hollow top
+
+- SolidCraft #38617: `patch_edges` over a slot whose top a cylinder cut hollow was refused `FlatCorner`. The slot's half circles run on into its sides, so the rim has no corner there. scx filled any four sides whose chords make a convex polygon by a Coons
+  patch, whose two partials at a corner are the two sides' tangents: on one line here, no normal.
+- **The rule** (`scx-repair` `patch.rs::takes_coons`): a height field over the rim's plane reads the rim's points, not its corners, so it fills the rim whether it turns or not, for a slot of any length and at any angle to the cylinder. A Coons patch is taken
+  only where every corner turns the loop's way by more than a degree (the pin's `CORNER_TURN_DEG`) by the sides' own tangents, and every side is one piece. Any other loop that stands as a height field is that field, as the pin's `fill_loop` fills every loop off a plane. Four convex sides that do not stand as one (half a round post's side, whose Coons patch is the side itself), or whose stations every grid of the field misses (a raised control point on a side of 16 spans: `MatchShort`, 8.7e-5 off at best), are a Coons patch as before. A cusp, where
+  the loop turns straight back, is still refused by name.
+- **One piece**: the two rims a slot's ends cut are traced curves with the same knots a rounding apart. The Coons net held both, spans 7e-16 wide, and the check found a crease at each. So slots with real corners were built with findings before, and across the
+  cylinder their patch stood up to 0.9 mm over it (the field 0.07). `coons` itself still makes such a net from two such curves.
+- **The field between its stations**: the pin takes the first grid within its tolerance at the stations. Across the cylinder that grid's certified gap was 1.1e-5 to 1.9e-5 against 1.0e-5 to 1.1e-5, and scx refused it (`OffFill`). `fill_matched_held` takes a grid
+  only where the caller's certified gap holds too, and goes on to the next grid otherwise. No tolerance was raised. This serves every matched fill.
+- **What the patch is not**: the cylinder. At G0 nothing but the rim is asked, and the least-bending surface on it stands over the cylinder by up to 0.35 mm on the three slots, on the pin as on scx.
+- **Table**: five slots (SolidCraft's three, a near circle, a long one), at 0, 30 and 90 degrees to the cylinder, the ends 20 degrees past tangent to 45 short of it: 210 of 210 Full-clean in Sample, one face each, the volume the cut slot's and the patch's
+  height integrated. The pin (0b976da3bc) builds the 210. Where the pin's first grid holds the rim the two agreed on these slots to the digits compared; where scx goes one grid on, they differ by up to 0.03 mm inside. The base (c1155d612a) refused 60 of the 210 (`FlatCorner`), built 127 with findings at Full, ran past 200 s in the check on 9, and built 14 clean.
+- **Those 14 change shape** (all with ends 20 degrees short of tangent, whose curves have knots further apart): they were Coons patches and are the field now, as every other slot. Along the cylinder the Coons patch lay on the cylinder to 2e-6 mm, and the field stands
+  up to 0.32 mm over it (the pin 0.32); at 30 degrees and across, the Coons patch stood up to 0.58 mm off and the field up to 0.23 (the pin 0.23). Keeping them would switch the patch's shape by where a traced curve's knots fall.
+- Tests: scx-surfacing `slot_fill`.
+- sampled: none new (`Owed::HeightFieldRoute`, `Owed::MatchedFill` as before). retries: `Owed::PinRetry` as before, now also reached by four convex sides of several pieces whose stations every grid of the field misses, or that it finds no height field on a denser round (they were a Coons patch at once), as the pin's `patch_loop` goes on to its general fill there; a field that stands off between its stations on every grid (`OffFill`) is refused, on four sides as on any loop; the next grid is the fill's own refinement, now by a certified bound. slow-downs: four convex sides of several pieces are read for the field first, and those it misses pay for its grids before their Coons patch (not measured); a grid that meets its stations and not its certified gap costs one more grid; it was refused before.
+- **Corrected after review 1312C (12-26).** The loop's normal is read from its first corner by both readers (`corner_normal`): read from the origin, a 10 mm loop moved by 2^29 changed its fill. A corner's turn is read by its sign up to half a turn (`Turn`): a turn just past it was taken for a corner of the loop's way; a turn of half a
+  turn to rounding is a cusp, on its own. The Coons patch after `OffFill` is gone. SolidCraft's bump on a side of 64 spans never needed it (its field ended `MatchShort`), nor did any of the 210 slots, but 26 of 60 narrower bumps did (sides of 200 and 400 spans, one control point raised 1e-4 to 1.5 mm): the first grids run straight under a bump that stands between two stations, so they meet every
+  station and are off by the whole bump. Such a loop is told up front (`stations_see`): between two of the field's first stations a side may rise off its chord, as estimated from its control points in rounded arithmetic (it selects the fill and certifies nothing about the side), by no more than the stations beside stand off their neighbours' chord, plus the fill's tolerance; else four convex sides are a Coons patch at once, owing no retry. All 60 build so, sound at Full; no slot changes its fill. The pin takes such a first grid at its stations' word (read from its source, not run). The choice was the same at the places tried, up to 2^29 mm off; that is no proof for every place. The rule chooses a fill and promises no continuity: a slot resized past a corner of a degree, or a side given a knot, can change its fill.
+- **In Prove and as nets**: 45 slots each (the five, at 0, 30 and 90 degrees, ends 20 degrees past tangent, tangent and 20 short), all 90 Full-clean in Prove; the table of 210 run again in Sample, 210 clean.
+
+## PF9433 as built (2026-12-26)
+A flat moved or replaced together with one round of an open run (the lid or a side of a block, and a rim round between them) was refused where the lid has a bore, a pocket or a pin in its middle, and where the picked round has others on both its supports (rims between rounded upright edges).
+
+- **What stands inside a run** (scx-local `delete/chord.rs`). Mitred rounds deleted together were held against what stands near them by one box over the run, which holds the whole lid. The certificate of PF7800 for one straight round now reads each round of a run by itself: every point the heal adds is past the rails of one of them and outside its cylinder. A round may end on a cylinder that stays, and a face over one of the planes (a pin) is read up to that plane. `delete_faces` and `stands_in_reach` ask the same function, so the route is still chosen before anything is built.
+- **Rounds on both supports** (scx-offset `direct.rs`, `blends/turn/stop.rs`). #545 left these to the ordinary route, since a run mitred with the upright rounds came back with a corner round nobody picked. PF9431 cured that: the run comes off the upright rounds it stops at and goes back on them. So the run is rebuilt where all its rounds stand on one support of the picked one, or where one of them stops at an upright round (`a_round_stops`). Mitred with an upright round beside a sharp edge the pick stays with the ordinary route, which builds it.
+- **Motions.** `move_faces` and `Prepared::apply` of a flat and a round on it by a rigid motion take the route of `replace_faces` with the moved surfaces; before, the round was torn from its other support (`TouchesBlend`). perf: a prepared edit takes the run off again for each motion.
+- **Still refused, by cause.** A bore that touches the rim's rail on the side wall in one point; a lid turned down towards the picked round where it is mitred with a run round one upright round (`BandsCross`, from the blend itself); a corner whose arc is rounded too: every move of a side (`Chain`: the round of the arc stands on the upright one, and the rims beside it go with it), and the lid moved with its round where the rim is wide against the upright round (of the sizes run: r 1.25 and 2 beside R 2, r 2 beside R 3). With smaller rims there the lid and its round build (r 0.5 beside R 2, r 0.5 and 1.25 beside R 3).
+- solidcore refuses these edits (`ReachUncertified`). sampled: none. retries: none.
+- Tests: scx-offset `run_reach.rs`, `closed_chain.rs`, `rim_beside_upright.rs`, all against closed forms or own integrals.
+
+### PF9349 as built (12-26)
+
+**A hole through a round that follows a moved face is filled first, the face moved, and the hole drilled again.** The top of a sheet bent square, holes through the bend: the round with a hole in it did not come off (`NeighbourCount`,
+`MixedLoops`), and beside a slot or a square hole it was not read as a round at all, so the top moved alone and left a step at the bend, a clean solid with nothing said.
+
+- `scx_offset::bend_holes`. A hole is taken where it opens on a round along a straight line (a cylinder tangent to an asked plane) and that round follows the move once the hole is filled. It is chosen before the move and nothing is tried twice, where the pin
+  (#37621, `offset_faces/through_holes.rs`) moves first and takes this route on a refusal.
+- In a thin bend (outside radius under the inside one times the square root of two) the flats' corner lies past the outside round, so that round comes off with the inside one, and holes on it are taken too. A hole that only touches
+  the line between flat and round is taken as well. NURBS faces are read as the planes and cylinders they are, where the operation promotes geometry.
+- What is read as a hole: walls that turn about one axis (a plain hole, a countersink, a stepped hole) or that run along one direction and close (a slot, a square hole), open at one end or both. The pin reads one cylinder.
+- The tool is the hole's own profile on its own axis, run on past each open end by the farthest the move takes the round and the hole's half width. A tool that ends in the material, goes through a second wall or meets nothing refuses the move
+  and names the hole (`OffsetUnsupported::Hole`, `HoleWhy`). The new wall comes from the old one in the changes.
+- **Only the hole's own solid is cut.** Another solid of the body in the tool's box is set aside before the cut and put back unchanged. The owner is the solid the hole's walls bounded, followed through the changes; where the two are not told apart, touch,
+  or lie one in a hollow of the other, or the body holds a sheet, a wire or a vertex in space too (a part would lose it), the move is refused. So is it, for one solid as well, where a loose sheet, wire or
+  vertex lies in the drill's box, whole or in part. A box that cannot be had counts as a possible meeting: for loose geometry it stops the move, while a known separate solid may be set aside for it, subject to the checks above. A hollow or a loose piece the tool would take whole is refused too, and so is a face opened that is neither beside the hole's old mouths nor one step from that.
+- **What decides the geometry is bounded, not sampled:** a wall's heights by the curves' axial range, a corner's line over its whole edge, two walls by how far they part over the length they run (not by angle), a cone's point by its collapsed edge.
+  Points along an edge only propose directions.
+- **Two pieces of a cut edge are one curve** when they are the same curve, or two lines or conics bounded within the resolution over the whole. Two different nets are not joined.
+- `scx_local`, `delete/cut_edges.rs`: the deletion of a hole that cuts the edge between two of its neighbours. The edge runs on across the opening on its own curve. Before, only holes clear of every edge, or in sharp edges with one opening, closed. The pin
+  lays a patch in each opening instead.
+- A rim's round (a ring) is not taken: it comes off with its holes in it (`mouths`), as before.
+- Left: a slot across the whole round, both lines and all, does not fill (its round is two faces and the closure would have to join them): moves that need it refuse and name the slot. A notch cut in from the bend's end is no hole and is not
+  read: beside one the round is still not seen and the face moves alone, wrong, as before this row.
 
 ## PF9698 as built (12-26): a rail that crosses a round end face past the edge is ended there
 
