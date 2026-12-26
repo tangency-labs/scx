@@ -29,6 +29,7 @@ mod nested;
 mod net_ball;
 mod net_end;
 mod notch;
+mod parting;
 mod post;
 mod rim;
 mod ringed;

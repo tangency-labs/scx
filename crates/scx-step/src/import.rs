@@ -19,7 +19,7 @@ use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Short, Surface, SurfaceError};
 
-use crate::{GapKind, Imported, Raise, SolidOrSheet};
+use crate::{CurveSet, GapKind, Imported, Raise, SolidOrSheet};
 
 /// What the analytic build leaves to a later task, by name (research 74 analytic first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +100,11 @@ pub enum GeomCause {
     /// A `TRIMMED_CURVE` trims a circle or an ellipse at an angle too far from zero to say where
     /// on it that is.
     Trim,
+    /// An end of a curve the file draws by itself is not on the curve it ends.
+    OffCurve,
+    /// A curve the file draws by itself, whole, that has no ends (a line, a parabola, a
+    /// hyperbola), or two ends at one place of a curve that does not close.
+    Unbounded,
 }
 
 /// Why a body is not built. Nothing of it is kept.
@@ -265,7 +270,10 @@ impl BuildError {
                 GeomCause::Surface(e) => e.kind(),
                 GeomCause::Offset(e) => e.kind(),
                 GeomCause::Curve(e) => e.kind(),
-                GeomCause::Placement | GeomCause::Trim => ErrorKind::Refused,
+                GeomCause::Placement
+                | GeomCause::Trim
+                | GeomCause::OffCurve
+                | GeomCause::Unbounded => ErrorKind::Refused,
             },
             Self::Degenerate { .. }
             | Self::NotOrientable { .. }
@@ -348,6 +356,8 @@ impl fmt::Display for BuildError {
             Self::Geometry { entity, cause } => match cause {
                 GeomCause::Placement => write!(f, "#{entity} has an unusable placement"),
                 GeomCause::Trim => write!(f, "#{entity} is trimmed at an angle too far from zero"),
+                GeomCause::OffCurve => write!(f, "#{entity} ends off its curve"),
+                GeomCause::Unbounded => write!(f, "#{entity} is no piece of a curve with ends"),
                 GeomCause::Curve(e) => write!(f, "curve #{entity}: {e}"),
                 GeomCause::Surface(e) => write!(f, "surface #{entity}: {e}"),
                 GeomCause::Offset(e) => write!(f, "offset surface #{entity}: {e}"),
@@ -545,6 +555,23 @@ pub enum Note {
         /// The `EDGE_CURVE`.
         edge: u64,
     },
+    /// The edge is on a `TRIMMED_CURVE` of a closed curve, and the arc between its vertices that
+    /// `same_sense` and `sense_agreement` name is not on the piece the trims cut: one of them is
+    /// written wrong (row PF9324).
+    TrimsDisagree {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// Whether the edge is the other arc, the one the trims cut; else it is the one the
+        /// senses name.
+        other: bool,
+    },
+    /// The edge is on a `TRIMMED_CURVE` that runs against its closed basis, and where its trims
+    /// cut cannot be read (row PF9324): the edge is the arc between its vertices that
+    /// `same_sense` and `sense_agreement` name, not held against the trims.
+    TrimsUnread {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+    },
     /// A straight edge (a line, or a B-spline whose control points lie on one line within
     /// the allowance) whose vertices both lie far off it: read as the segment between its
     /// vertices (the pin's "edges whose vertices lie off their curve read as the segment
@@ -558,6 +585,15 @@ pub enum Note {
     TurnedShell {
         /// The shell.
         shell: u64,
+    },
+    /// The face, on a sphere or a torus, was turned over ([`Note::TurnedFace`]) and then its shell
+    /// ([`Note::TurnedShell`], or the stitch of a body sewn from its faces, which notes none), and
+    /// a face that was not turned lies against the sense the file gives it. The file contradicts
+    /// itself, and the body may hold the wrong side of the face, the cap cut off a ball for the
+    /// ball: closed and sound, so no check finds it.
+    FaceAndShellTurned {
+        /// The face.
+        face: u64,
     },
     /// Loops of the face that touch at one vertex, written as bounds of their own, are one
     /// loop through the vertex twice (ISO 10303-42's form of such a face, and the kernel's).
@@ -1059,14 +1095,25 @@ pub struct Import {
     pub layers: Vec<Built>,
     /// Those that were not.
     pub layers_unbuilt: Vec<Unbuilt>,
+    /// The bodies of the file's construction geometry ([`Imported::construction`]) that were
+    /// built, in the read's order. They are no bodies of a part.
+    pub construction: Vec<Built>,
+    /// Those that were not.
+    pub construction_unbuilt: Vec<Unbuilt>,
+    /// The sets of curves and points ([`Imported::curves`]), in the read's order. Each is made
+    /// once; the product tree places it ([`ProductTree::curves`](crate::ProductTree::curves)).
+    pub curves: Vec<CurveSet>,
 }
 
 impl Import {
-    /// Every body built, those of the layers in their places among the others: what
-    /// [`Import::built`] was when these were bodies too, for a caller that kept places in it.
+    /// Every body built, those of the layers and of the construction geometry in their places
+    /// among the others: what [`Import::built`] was when these were bodies too, for a caller that
+    /// kept places in it. PMI on a construction surface is carried onto it by giving
+    /// [`on_bodies`](crate::pmi::on_bodies) these.
     #[must_use]
     pub fn all_built(&self) -> Vec<&Built> {
-        let mut all: Vec<&Built> = self.built.iter().chain(&self.layers).collect();
+        let all = self.built.iter().chain(&self.layers);
+        let mut all: Vec<&Built> = all.chain(&self.construction).collect();
         all.sort_by_key(|b| b.number);
         all
     }

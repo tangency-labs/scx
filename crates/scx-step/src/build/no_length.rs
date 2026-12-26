@@ -244,8 +244,9 @@ mod tests {
         (scx_p21::parse(&text).unwrap().exchange, extra)
     }
 
-    /// What [`Reading::left_by_loops`] says of the one body of `ex` with the edges `still`.
-    fn left(ex: &Exchange, still: &[u64]) -> BTreeMap<u64, BTreeSet<u64>> {
+    /// What [`Reading::left_by_loops`] says of the one body of `ex` with the edges `still` and
+    /// its first `dropped` faces left out.
+    fn left(ex: &Exchange, still: &[u64], dropped: usize) -> BTreeMap<u64, BTreeSet<u64>> {
         let imported = read(ex, &ReadOptions::default()).unwrap();
         let body = &imported.bodies[0];
         let doc = Document::default();
@@ -266,6 +267,9 @@ mod tests {
             ),
             joins: Joins {
                 no_length: still.iter().copied().collect(),
+                dropped: (body.shells[0].faces.iter().take(dropped))
+                    .map(|f| f.entity)
+                    .collect(),
                 ..Joins::default()
             },
             poly_sides: BTreeMap::new(),
@@ -288,7 +292,7 @@ mod tests {
         ] {
             for faces in [1, 2, 3, 50] {
                 let (ex, still) = one_loop(faces, 20, way, met);
-                let left = left(&ex, &still);
+                let left = left(&ex, &still, 0);
                 let what = format!("{faces} faces, used {way}, at its corner {met}");
                 assert!(left.keys().eq(&still), "{what}: {left:?}");
                 let want = if held { faces.min(2) } else { 0 };
@@ -296,5 +300,18 @@ mod tests {
                 assert_eq!(kept, [want; 20], "{what}");
             }
         }
+    }
+
+    /// A loop whose first face is left out still bounds the others: its edges of no length are
+    /// found by them, and by no face once all are left out.
+    #[test]
+    fn a_loop_is_asked_of_the_faces_that_stay() {
+        let (ex, still) = one_loop(3, 2, ".T.", false);
+        for (dropped, faces) in [(0, 2), (1, 2), (2, 1)] {
+            let left = left(&ex, &still, dropped);
+            assert!(left.keys().eq(&still), "{dropped} left out: {left:?}");
+            assert!(left.values().all(|f| f.len() == faces), "{left:?}");
+        }
+        assert!(left(&ex, &still, 3).is_empty());
     }
 }

@@ -862,18 +862,27 @@ struct PinUnits {
     /// A product read scx refuses for want of a length unit, which the pin reads in mm.
     refused: usize,
     /// A length or plane angle whose size no record states, or a conversion of one (scx `None`):
-    /// the pin reads factor 1, or the conversion's number ([`guessed`]).
+    /// the pin reads factor 1, or the conversion's number ([`guessed`]). Also one in a form whose
+    /// size the pin does not find.
     unknown_base: usize,
 }
 
 /// The exchange with a size for every unit whose size no record states: the one the pin takes it
 /// for, 1 mm for a length and 1 rad for a plane angle. That is an `SI_UNIT` whose base is neither
 /// METRE nor RADIAN, or neither an `SI_UNIT` nor a conversion (scx#292). A prefix STEP does not define
-/// the pin takes for none. scx gives such a unit, and a conversion of one, no size (geometry alone it
-/// reads as the pin does where the prefix is at fault); from this exchange it reads what the pin does in all that is in the unit. An uncertainty in a unit that still does not
+/// the pin takes for none. scx gives such a unit, and a conversion of one, no size (geometry alone
+/// reads it as the pin does where the prefix is at fault); from this exchange it reads what the pin
+/// does in all that is in the unit. An uncertainty in a unit that still does not
 /// read names none here: the pin reads it in the context's length unit, and scx leaves it out.
+///
+/// Nor does the pin know the forms of scx#436: `SI_UNIT(*,.CENTI.,.METRE.)` is of factor 1 to it, a
+/// simple `CONVERSION_BASED_UNIT` and one whose complex factor lists an empty record first are none,
+/// and what a unit measures it knows by its type alone.
 fn guessed(own: &x::Exchange) -> x::Exchange {
-    let units = replaced(own, |_, e| guessed_unit(e));
+    let units = replaced(own, |_, e| {
+        guessed_unit(e).or_else(|| unread_conversion(own, e))
+    });
+    let units = replaced(&units, |_, e| typed_context(own, e));
     let sized = replaced(&units, |_, e| guessed_uncertainty(&units, e));
     replaced(&sized, |id, e| last_of_guessed(own, &sized, id, e))
 }
@@ -890,19 +899,61 @@ fn replaced(
             .collect();
         *s = x::DataSection::new(s.params.clone(), instances).0;
     }
-    let sized = ex.clone();
-    for s in &mut ex.sections {
-        let instances = (s.instances().iter())
-            .map(|(id, e)| {
-                (
-                    *id,
-                    guessed_uncertainty(&sized, e).unwrap_or_else(|| e.clone()),
-                )
-            })
-            .collect();
-        *s = x::DataSection::new(s.params.clone(), instances).0;
-    }
     ex
+}
+
+/// Whether the type of unit `e` does not say what it measures, as that of a simple `SI_UNIT`.
+fn untyped(e: &x::Instance) -> bool {
+    let plain = ["NAMED_UNIT", "SI_UNIT", "CONVERSION_BASED_UNIT"];
+    e.records().iter().all(|r| plain.contains(&r.name.as_str()))
+}
+
+/// The conversion `e` with no factor, where the pin finds none: it takes the second value of the
+/// `CONVERSION_BASED_UNIT` for it, and the first two of the factor's first record for its value and
+/// unit. `None` for anything else.
+fn unread_conversion(ex: &x::Exchange, e: &x::Instance) -> Option<x::Instance> {
+    let read = |p: &[x::Param]| {
+        let m = ex.get(p.get(1)?.as_ref_id()?)?.params();
+        m.first()?.as_f64()?;
+        m.get(1)?.as_ref_id()
+    };
+    if e.has("SI_UNIT") || read(e.record("CONVERSION_BASED_UNIT")?).is_some() {
+        return None;
+    }
+    let mut records = e.records().to_vec();
+    for r in &mut records {
+        if r.name == "CONVERSION_BASED_UNIT" {
+            r.params = vec![x::Param::Unset; 2];
+        }
+    }
+    Some(x::Instance::Complex(records))
+}
+
+/// The context `e` without the units whose type does not say what they measure, and without the
+/// uncertainties in one. `None` where it lists none.
+fn typed_context(ex: &x::Exchange, e: &x::Instance) -> Option<x::Instance> {
+    let other = |id: Option<u64>| id.and_then(|id| ex.get(id)).is_some_and(untyped);
+    let mut records = e.records().to_vec();
+    let mut left_out = false;
+    for r in &mut records {
+        let unit = |p: &x::Param| match r.name.as_str() {
+            "GLOBAL_UNIT_ASSIGNED_CONTEXT" => p.as_ref_id(),
+            _ => ex.get(p.as_ref_id()?)?.params().get(1)?.as_ref_id(),
+        };
+        if !matches!(
+            r.name.as_str(),
+            "GLOBAL_UNIT_ASSIGNED_CONTEXT" | "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT"
+        ) {
+            continue;
+        }
+        let Some(listed) = r.params.first().and_then(x::Param::as_list) else {
+            continue;
+        };
+        let kept: Vec<_> = listed.iter().filter(|p| !other(unit(p))).cloned().collect();
+        left_out |= kept.len() < listed.len();
+        r.params = vec![x::Param::List(kept)];
+    }
+    left_out.then_some(x::Instance::Complex(records))
 }
 
 /// The uncertainty `e` with no unit named, where the one it names has no size in `ex`; `None` for
@@ -976,9 +1027,12 @@ fn guessed_unit(e: &x::Instance) -> Option<x::Instance> {
         return None;
     }
     let name = |n: &str| x::Param::Enum(n.into());
+    // The base that a simple instance names after its dimensions, where the pin does not look.
+    let own = x::units::declared(e, "SI_UNIT").and_then(|p| p.get(1)?.as_enum());
+    let angle = e.has("PLANE_ANGLE_UNIT") || own == Some("RADIAN");
     let one = match base {
         Some(base) if known => vec![x::Param::Unset, name(base)],
-        _ if e.has("PLANE_ANGLE_UNIT") && !e.has("LENGTH_UNIT") => {
+        _ if angle && !e.has("LENGTH_UNIT") => {
             vec![x::Param::Unset, name("RADIAN")]
         }
         _ => vec![name("MILLI"), name("METRE")],
@@ -1155,14 +1209,34 @@ fn product_x(
     if !ps.left_out.is_empty() {
         return ProductRead::Partial;
     }
-    // scx's own last two fields, which the pin's structure has not: only those at the end, as a
+    // scx's own last four fields, which the pin's structure has not: only those at the end, as a
     // product may have any name.
     let text = format!("{ps:?}");
-    let own = format!(", placing: {:?}, left_out: [] }}", ps.placing);
+    let own = format!(
+        ", placing: {:?}, construction: {:?}, unlocated: {:?}, left_out: [] }}",
+        ps.placing, ps.construction, ps.unlocated
+    );
     let mut text = match text.strip_suffix(&own) {
         Some(shared) => format!("{shared} }}"),
-        None => panic!("ProductStructure no longer ends in `placing` and `left_out`"),
+        None => panic!("ProductStructure no longer ends in `placing` to `left_out`"),
     };
+    // So is a link's last field, whether it is one of construction geometry. All links are taken
+    // as one text, which no name in the file can be.
+    let shared = |l: &x::product::Link| {
+        let (text, own) = (
+            format!("{l:?}"),
+            format!(", construction: {} }}", l.construction),
+        );
+        match text.strip_suffix(&own) {
+            Some(shared) => format!("{shared} }}"),
+            None => panic!("Link no longer ends in `construction`"),
+        }
+    };
+    let links: Vec<String> = ps.links.iter().map(shared).collect();
+    text = text.replace(
+        &format!("links: {:?}", ps.links),
+        &format!("links: [{}]", links.join(", ")),
+    );
     // Every definition has its formation and product here, the pin's plain fields. The formation's id
     // (the revision, PF6089) and its description (scx#420) are scx's own fields: the pin's definition
     // has neither, so they are left out of the text compared.
@@ -1178,6 +1252,12 @@ fn product_x(
             ),
             &format!("formation: {formation}, product: {product}, "),
         );
+    }
+    // Nor has the pin's occurrence what a higher usage names and the quantity (scx#560).
+    for o in &ps.occurrences {
+        let designator = format!("reference_designator: {:?}, ", o.reference_designator);
+        let own = format!("higher: {:?}, quantity: {:?}, ", o.higher, o.quantity);
+        text = text.replace(&format!("{designator}{own}"), &designator);
     }
     let mut comparable = true;
     for r in &ps.representations {
@@ -1254,9 +1334,18 @@ fn compare_read(name: &str, text: &str, os: PinRead, c: &mut Corpus) {
             .any(|r| r.name.ends_with("_UNIT"))
         {
             let read = x::units::unit_factor(own, *id);
-            let a = read.or_else(|| x::units::unit_factor(ex, *id));
+            let a = x::units::unit_factor(ex, *id);
             let kb: Option<(String, f64)> = p.units.get(id).cloned().flatten();
-            let ka = a.map(|(k, f)| (format!("{k:?}"), f));
+            // The pin knows what a unit measures by its type alone.
+            let other = untyped(own.get(*id).unwrap());
+            let kind = |k| {
+                if other {
+                    "Other".into()
+                } else {
+                    format!("{k:?}")
+                }
+            };
+            let ka = a.map(|(k, f)| (kind(k), f));
             let (same, near) = match (&ka, &kb) {
                 (Some((k1, f1)), Some((k2, f2))) => {
                     (k1 == k2 && same_f(*f1, *f2), k1 == k2 && close(*f1, *f2))
@@ -1264,8 +1353,9 @@ fn compare_read(name: &str, text: &str, os: PinRead, c: &mut Corpus) {
                 (None, None) => (true, true),
                 _ => (false, false),
             };
-            // scx refuses the unit: the pin's defect where the pin reads the guess, else a mismatch.
-            let guess = read.is_none() && a.is_some();
+            // scx refuses the unit, or reads another size: the pin's defect where the pin reads the
+            // guess, else a mismatch.
+            let guess = read != a;
             c.pin_units.unknown_base += usize::from(guess && (same || near));
             c.units.take(same, near, || {
                 format!("{name}: unit #{id}: scx {ka:?} pin {kb:?}")
@@ -1552,6 +1642,130 @@ fn p21_units_of_no_stated_size() {
         let mut c = Corpus::default();
         compare_read(&name, &text, Ok(other), &mut c);
         assert_eq!(c.products.bad.len(), 1, "{name}: no product");
+    }
+    assert!(
+        bad.is_empty(),
+        "{} mismatches:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+/// scx#436: the forms of a unit that the pin takes for another size, for none, or for a unit of
+/// another kind are its defect, and what is read in one is compared as the pin reads it.
+#[test]
+fn p21_units_in_forms_the_pin_does_not_know() {
+    const CM: &str = "SI_UNIT(.CENTI.,.METRE.)";
+    let deg = 0.0174532925;
+    let typed_cm = format!("#1=(LENGTH_UNIT()NAMED_UNIT(*){CM});");
+    let typed_rad = format!("#4=(NAMED_UNIT(*)PLANE_ANGLE_UNIT(){RAD});");
+    let factor = "#2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);";
+    let inch = "#3=(CONVERSION_BASED_UNIT('INCH',#2)LENGTH_UNIT()NAMED_UNIT(*));";
+    let kind = |k: &str, f| Some((k.to_owned(), f));
+    let mut bad = Vec::new();
+    // What is written in the place of what; the units listed, the uncertainty's; the pin's `#1`,
+    // `#3` and `#4`, its context; how many units it reads otherwise than scx.
+    for (old, new, listed, unc, units, context, defects) in [
+        // The inch of so many simple centimetres is of so many millimetres to the pin.
+        (
+            typed_cm.as_str(),
+            "#1=SI_UNIT(*,.CENTI.,.METRE.);",
+            "#3,#6",
+            "#3",
+            [kind("Other", 1.0), kind("Length", 25.4), kind("Angle", 1.0)],
+            (25.4, deg, Some(12.7)),
+            2,
+        ),
+        // The simple radian is of factor 1 to both, and no angle to the pin.
+        (
+            typed_rad.as_str(),
+            "#4=SI_UNIT(*,$,.RADIAN.);",
+            "#3,#6",
+            "#3",
+            [
+                kind("Length", 10.0),
+                kind("Length", 254.0),
+                kind("Other", 1.0),
+            ],
+            (254.0, deg, Some(127.0)),
+            0,
+        ),
+        // The context's own unit: the pin finds no length unit and takes the millimetre, and no
+        // distance in the uncertainty.
+        (
+            typed_cm.as_str(),
+            "#1=SI_UNIT(*,.CENTI.,.METRE.);",
+            "#1,#6",
+            "#1",
+            [kind("Other", 1.0), kind("Length", 25.4), kind("Angle", 1.0)],
+            (1.0, deg, None),
+            2,
+        ),
+        // A simple conversion, and one with a complex factor: none to the pin.
+        (
+            inch,
+            "#3=CONVERSION_BASED_UNIT(*,'INCH',#2);",
+            "#7,#6",
+            "#7",
+            [kind("Length", 10.0), None, kind("Angle", 1.0)],
+            (1000.0, deg, Some(500.0)),
+            1,
+        ),
+        (
+            factor,
+            "#2=(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1));",
+            "#3,#6",
+            "#7",
+            [kind("Length", 10.0), None, kind("Angle", 1.0)],
+            (1.0, deg, Some(500.0)),
+            1,
+        ),
+    ] {
+        let plain = small_part(CM, RAD, listed, unc);
+        assert_eq!(plain.matches(old).count(), 1, "{old}");
+        let text = plain.replace(old, new);
+        // The same part in what the pin reads it in; an uncertainty in an angle is no distance.
+        let unc = if context.2.is_none() { "#4" } else { unc };
+        let stated = match context.0 {
+            1.0 => small_part(MM, RAD, "#1,#6", unc),
+            25.4 => small_part(MM, RAD, listed, unc),
+            _ => plain,
+        };
+        let pin = || {
+            let mut pin = pin_of(&text, &stated, context);
+            for (id, unit) in [1, 3, 4].into_iter().zip(units.clone()) {
+                pin.units.insert(id, unit);
+            }
+            pin
+        };
+        let mut c = Corpus::default();
+        compare_read(new, &text, Ok(pin()), &mut c);
+        bad.extend(mismatches(&c));
+        assert_eq!(c.pin_units.unknown_base, defects, "{new} {listed}");
+        // It is compared, not excused.
+        for id in [1, 3, 4] {
+            let mut other = pin();
+            let unit = other.units.get_mut(&id).unwrap();
+            *unit = match unit.take() {
+                Some((kind, f)) => Some((kind, 2.0 * f)),
+                None => Some(("Length".into(), 1.0)),
+            };
+            let mut c = Corpus::default();
+            compare_read(new, &text, Ok(other), &mut c);
+            assert_eq!(
+                c.units.bad.len(),
+                1,
+                "{new} {listed}: another size of #{id}"
+            );
+        }
+        let (len, ang, unc) = context;
+        for wrong in [(2.0 * len, ang, unc), (len, 2.0 * ang, unc)] {
+            let mut other = pin();
+            other.contexts = [(9, wrong)].into();
+            let mut c = Corpus::default();
+            compare_read(new, &text, Ok(other), &mut c);
+            assert_eq!(c.contexts.bad.len(), 1, "{new} {listed}: {wrong:?}");
+        }
     }
     assert!(
         bad.is_empty(),

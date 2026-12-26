@@ -890,6 +890,20 @@ fn a_nose_is_followed_where_it_is_picked() {
                 continue;
             }
             off.extend(against(&b, out, want).map(|m| format!("tilt {tilt} r {r}: {m}")));
+            // the end from before the choice (row PF9502): flat on the level nose alone, nets too
+            let before = SurfaceExtension::FollowUnlessLevel;
+            let out = round_edge(Settings::new(), &b, e, r, before);
+            let netted = round_edge(twin_settings(), &twin, te, r, before);
+            if tilt == 0.0 {
+                let flat = 20.0 * K * r * r;
+                off.extend(against(&b, out, flat).map(|m| format!("before, r {r}: {m}")));
+                off.extend(against(&twin, netted, flat).map(|m| format!("before, net {r}: {m}")));
+            } else {
+                off.extend(against(&b, out, want).map(|m| format!("before, {tilt} r {r}: {m}")));
+                if !matches!(&netted, Err(InsertError::EndFaceStops { .. })) {
+                    off.push(format!("before, twin {tilt} r {r}: {:?}", netted.err()));
+                }
+            }
         }
         // a hole in the nose keeps its place beside the round's end
         let bored = less_box(&b, [60.0, -20.0, 8.0], [70.0, 6.0, 12.0]);

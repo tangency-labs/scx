@@ -12,8 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::{InIdOrder, Instance, Param};
 
+use super::dimensions::{ENTITIES, HeldValues, grouped, kept_text, note};
+use super::held::{held_modifiers, projection_params, toleranced};
+use super::held_zone::HeldZones;
 use super::{
-    COMPOSITES, FileLimits, Material, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, Zone,
+    Bound, COMPOSITES, FileLimits, Format, Principle, Qualifier, Read, Reader, Skip, Skipped,
+    ToleranceKind, ToleranceModifier, Why, Zone,
 };
 
 /// Something the file says of a record that the record does not hold. Lengths are millimetres,
@@ -21,10 +25,11 @@ use super::{
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Loss {
-    /// A modifier of a tolerance beside the material one its record holds, by its word in RP 4.1
-    /// Table 14 (`FREE_STATE`).
+    /// A modifier of a tolerance past the 64 its record holds, or one that is no word a record
+    /// can hold.
     Modifier(String),
-    /// A modifier of a datum reference beside the material one its record holds.
+    /// A modifier of a datum reference past the 64 its record holds, one without a value that can
+    /// be read, or one of a reference that is not read.
     DatumModifier {
         /// The letters of the datum referenced; empty for a common datum's own modifier.
         letters: String,
@@ -33,20 +38,30 @@ pub enum Loss {
         /// The value of a `DATUM_REFERENCE_MODIFIER_WITH_VALUE`.
         value_mm: Option<f64>,
     },
-    /// A zone form whose name is not one of RP 4.1 Table 13's with a [`Zone`]: the zone is
-    /// [`Zone::Unknown`]. Empty where the zone leads to no form or its form gives no name (`$`);
-    /// a form that says its name is empty or `unknown` is no loss.
+    /// A zone form that is not the one the record holds, by its name: that of another zone of the
+    /// tolerance, or a longer name than is kept, where the zone is [`Zone::Unknown`]. Empty where
+    /// the zone leads to no form or its form gives no name (`$`); a form that says its name is
+    /// empty or `unknown` is no loss.
     ZoneForm(String),
-    /// A projected tolerance zone (Ⓟ, RP 4.1 §6.9.2.2).
+    /// A projected tolerance zone (Ⓟ, RP 4.1 §6.9.2.2) with no length, from a feature that is not
+    /// read whole, past the 64 of its zone, or past what the read holds of zones that tolerances
+    /// share.
     ProjectedZone {
         /// The `PROJECTED_ZONE_DEFINITION`; a zone may have several, one for each hole.
         definition: u64,
         /// How far it projects.
         length_mm: Option<f64>,
     },
-    /// A zone that is not of one width all along (RP 4.1 §6.9.2.3), by its definition or by its
-    /// form's name.
+    /// A zone that is not of one width all along (RP 4.1 §6.9.2.3) by its definition, with a form
+    /// of another name than `non uniform`, or beside the zone the record holds. Of a tolerance that
+    /// is not read, also by its form's name.
     NonUniformZone,
+    /// The shape aspects a definition of the zone names as its boundaries. RP 4.1 §6.9.2 does not
+    /// use them, and a record has the definition without them.
+    ZoneBoundaries {
+        /// The definition (`NON_UNIFORM_ZONE_DEFINITION`).
+        definition: u64,
+    },
     /// An intersection or orientation plane the zone lies by (RP 4.1 §6.9.2.1). Found where the
     /// relationship leads from the zone or the toleranced feature to the plane, as the practice has
     /// it, or from the plane to the zone. One from the plane to a toleranced feature is not told from
@@ -76,25 +91,31 @@ pub enum Loss {
         /// That value.
         value_mm: Option<f64>,
     },
-    /// A dimension modifier (RP 4.1 Table 8: `controlled radius`, `statistical`), or a second
-    /// one of Table 7.
+    /// A note of a dimension without words, a second one of RP 4.1 Table 7, one past the 64 its
+    /// record holds, or one of more than 200 bytes, by its first 200 characters. Any other note is
+    /// one of the record's [`DimensionModifier`](super::DimensionModifier)s.
     DimensionNote(String),
-    /// A qualifier of a dimension's nominal value (RP 4.1 Table 6: `maximum`, `minimum`,
-    /// `average`).
+    /// A qualifier of a dimension's nominal value beside the [`Bound`](super::Bound) the record
+    /// holds (RP 4.1 Table 6: `maximum`, `minimum`, `average`), or any of a deviation or a limit
+    /// (`designed`, NIST's `ctc_05`).
     ValueQualifier(String),
-    /// A dimension's limits, stated as a range of values beside the nominal one (RP 4.1 §5.2.4),
-    /// where the record's [`Limits`](super::Limits) do not give the same: it has none, or a
-    /// class of fit, or deviations to other values. Where a limit is stated more than once, each
-    /// value that is not the record's is an entry of its own, without the other limit.
+    /// A number format (RP 4.1 §5.4) that is not of Table 9's forms, a second one, or one of a
+    /// number in a unit that is no [`Unit`](super::Unit).
+    NumberFormat(String),
+    /// Limits a dimension states as values beside the nominal one (RP 4.1 §5.2.4) that neither
+    /// the record's [`Range`](super::Range) holds nor its [`Limits`](super::Limits) give: a
+    /// number of the other kind of unit, or any of a dimension that was not read. Where a limit is
+    /// stated more than once, each such value is an entry of its own, without the other limit.
     ValueRange {
-        /// The lower limit, a value and no deviation.
+        /// The lower limit the record holds.
         lower: Option<f64>,
-        /// The upper limit, a value and no deviation.
+        /// The upper limit the record holds.
         upper: Option<f64>,
     },
-    /// The tolerance principle a dimension names for itself, by the name of its value (RP 4.1
-    /// Table 5): `independency` or `envelope requirement`. Any other name is a label, as
-    /// exporters give their records (`Linear Size.17`), and no loss.
+    /// The tolerance principle a dimension that was not read names for itself (RP 4.1 Table 5):
+    /// `independency` or `envelope requirement`. That of one that was read is its record's
+    /// [`Principle`](super::Principle); any other name is a label, as exporters give their records
+    /// (`Linear Size.17`), and no loss.
     TolerancePrinciple(String),
     /// Another datum of the part has the same letters: a reference names one of them by
     /// [`FrameIds::datums`](super::FrameIds::datums).
@@ -144,25 +165,43 @@ impl Read {
 const MAX_LOSSES: usize = 64;
 
 /// How many losses a read lists beside one for each entity of the file.
-const ROOM: usize = 1024;
+pub(super) const ROOM: usize = 1024;
 
 /// How many members of the lists that records share a read looks at, for each loss it may list.
 /// A drawing's tolerance has about ten: its datum system, zone and what they are made of.
 const VISITS: usize = 16;
 
+/// How many aspects and items of features and members of datum systems a read looks at, for each
+/// loss it may list: any number of records may be on one feature of thousands of faces or name one
+/// datum system, and each has them all.
+const ITEMS: usize = 64;
+
 /// The most characters kept of a word or a text of the file: more than any name of RP 4.1 has.
 /// Records share those too.
-const MAX_TEXT: usize = 200;
+pub(crate) const MAX_TEXT: usize = 200;
 
 /// How far a limit may be from the nominal value and its deviation, in mm or radians, to be the
 /// same one written with other digits.
 const ROUNDING: f64 = 1e-6;
 
+/// How many notes the dimensions of a read hold, for each loss it may list: a dimension is three
+/// entities or more, and any number of them may share a compound of 64 long ones.
+const NOTES: usize = 4;
+
 /// What a read may still list, and still look at to find it.
 #[derive(Default)]
 pub(super) struct Room {
     losses: usize,
-    visits: usize,
+    pub(super) visits: usize,
+    /// How many aspects and items more are looked at for the records' features, and how many
+    /// members of the lists of the datum systems for their references.
+    pub(super) items: usize,
+    /// What the zones hold, and which tolerances there was no room for it.
+    pub(super) zones: HeldZones,
+    /// What the dimensions' values hold.
+    pub(super) values: HeldValues,
+    /// How many notes more the dimensions may hold.
+    pub(super) notes: usize,
 }
 
 impl Room {
@@ -172,7 +211,17 @@ impl Room {
         Self {
             losses,
             visits: losses.saturating_mul(VISITS),
+            items: losses.saturating_mul(ITEMS),
+            zones: HeldZones::default(),
+            values: HeldValues::default(),
+            notes: losses.saturating_mul(NOTES),
         }
+    }
+
+    /// Counts `n` members of a list, before it is gone through or copied.
+    pub(super) fn take(&mut self, n: usize) -> Why<()> {
+        self.items = self.items.checked_sub(n).ok_or(Skip::TooManyItems)?;
+        Ok(())
     }
 
     /// The losses `lost` of one record, or [`Loss::More`] where there is no room for them.
@@ -192,6 +241,8 @@ struct Lost<'a> {
     list: Vec<Loss>,
     /// How many members of shared lists the read still looks at.
     visits: &'a mut usize,
+    /// What the records hold of their zones.
+    zones: &'a HeldZones,
 }
 
 impl Lost<'_> {
@@ -211,6 +262,12 @@ impl Lost<'_> {
         self.list.last() == Some(&Loss::More)
     }
 
+    /// [`Lost::visit`] of each of `counts` in turn, up to the first there is no room for: their sum
+    /// may be more than a `usize` holds.
+    fn visit_each(&mut self, mut counts: impl Iterator<Item = usize>) -> bool {
+        counts.all(|n| self.visit(n))
+    }
+
     /// Whether the `count` members of a list other records may share are looked at. Where they
     /// are too many for what is left of the read, [`Loss::More`] stands for them.
     fn visit(&mut self, count: usize) -> bool {
@@ -226,20 +283,28 @@ impl Lost<'_> {
     }
 }
 
-fn clip(text: &str) -> String {
-    text.chars().take(MAX_TEXT).collect()
+/// `text` without the blanks around it; none for one longer than is kept. Records share texts, so
+/// what is asked of one for each of them is not to go through all of a long one.
+pub(super) fn trimmed(text: &str) -> Option<&str> {
+    (text.len() <= MAX_TEXT).then(|| text.trim())
+}
+
+/// The first [`MAX_TEXT`] characters of `text`.
+pub(super) fn head(text: &str) -> &str {
+    let end = text.char_indices().nth(MAX_TEXT);
+    end.map_or(text, |(k, _)| &text[..k])
+}
+
+pub(super) fn clip(text: &str) -> String {
+    head(text).to_owned()
 }
 
 /// The entities of RP 4.1 that are records of their own and that the reader has no reading for,
-/// the most telling name of a complex instance first: a size as an angle, a size or a location
-/// along a path, a location that is a datum feature or between faces turned a stated way, a size
-/// another document defines, and a geometric tolerance of no [`ToleranceKind`]. The three after the
-/// paths are here for their simple instances: a complex one names the dimension or the datum
-/// feature it also is, and is read as that.
-const UNREAD: [&str; 15] = [
-    "ANGULAR_SIZE",
-    "DIMENSIONAL_SIZE_WITH_PATH",
-    "DIMENSIONAL_LOCATION_WITH_PATH",
+/// the most telling name of a complex instance first: a location that is a datum feature or between
+/// faces turned a stated way, a size another document defines, and a geometric tolerance of no
+/// [`ToleranceKind`]. The first three are here for their simple instances: a complex one names the
+/// dimension or the datum feature it also is, and is read as that.
+const UNREAD: [&str; 12] = [
     "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE",
     "DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT",
     "EXTERNALLY_DEFINED_DIMENSION_DEFINITION",
@@ -278,33 +343,24 @@ const TOLERANCE_RECORDS: [&str; 7] = [
     "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE",
 ];
 
-/// The dimensions the reader reads or, a size as an angle, skips by its name.
-const DIMENSIONS: [&str; 6] = [
-    "ANGULAR_SIZE",
-    "DIMENSIONAL_SIZE",
-    "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
-    "DIMENSIONAL_LOCATION",
-    "DIRECTED_DIMENSIONAL_LOCATION",
-    "ANGULAR_LOCATION",
-];
-
 /// The dimensions the reader has no reading for by these names ([`UNREAD`]).
-const UNREAD_DIMENSIONS: [&str; 5] = [
-    "DIMENSIONAL_SIZE_WITH_PATH",
-    "DIMENSIONAL_LOCATION_WITH_PATH",
+const UNREAD_DIMENSIONS: [&str; 3] = [
     "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE",
     "DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT",
     "EXTERNALLY_DEFINED_DIMENSION_DEFINITION",
 ];
 
+/// The [`ENTITIES`] whose path a record holds.
+const WITH_PATH: [&str; 2] = [
+    "DIMENSIONAL_SIZE_WITH_PATH",
+    "DIMENSIONAL_LOCATION_WITH_PATH",
+];
+
 /// Whether `e` is a dimension, of a kind the reader reads or not.
 fn is_dimension(e: &Instance) -> bool {
     let named = |n: &&str| e.has(n);
-    DIMENSIONS.iter().any(named) || UNREAD_DIMENSIONS.iter().any(named)
+    ENTITIES.iter().any(named) || UNREAD_DIMENSIONS.iter().any(named)
 }
-
-/// The tolerance principles a dimension's value names (RP 4.1 Table 5).
-const PRINCIPLES: [&str; 2] = ["independency", "envelope requirement"];
 
 /// A zone projected out of the part (RP 4.1 §6.9.2.2), and its kind that starts off the part.
 const PROJECTED: &str = "PROJECTED_ZONE_DEFINITION";
@@ -371,18 +427,11 @@ pub(super) fn modifiers(e: &Instance) -> &[Param] {
 }
 
 /// The word of a tolerance's or a datum reference's modifier; none for one that is not a word.
-fn word(modifier: &Param) -> Option<&str> {
+pub(super) fn word(modifier: &Param) -> Option<&str> {
     match modifier {
         Param::Typed { value, .. } => value.as_enum(),
         p => p.as_enum(),
     }
-}
-
-/// The material modifier the record holds: the first of `modifiers`.
-pub(super) fn material(modifiers: &[Param]) -> Option<Material> {
-    modifiers
-        .iter()
-        .find_map(|m| word(m).and_then(Material::of))
 }
 
 /// The name of each zone form of `ex` and of each of the dimensions' `values`, without the blanks
@@ -411,68 +460,16 @@ pub(super) fn identification(e: &Instance) -> Option<&str> {
         .then(|| attributes(e, datum, 4).first()?.as_str())?
 }
 
-/// A zone form's name (RP 4.1 Table 13), without blanks around it, as the record's zone, and
-/// what that leaves out. A zone between lines or surfaces is a width. A form whose
-/// name is empty or `unknown` says that the zone is not known; nothing is lost by saying the
-/// same. One that gives no name at all does not come here ([`Reader::form`]).
-fn form(name: &str) -> (Zone, Option<Loss>) {
-    const DIAMETER: [&str; 3] = [
-        "cylindrical or circular",
-        "within a circle",
-        "within a cylinder",
-    ];
-    const SPHERICAL: [&str; 2] = ["spherical", "within a sphere"];
-    const WIDTH: [&str; 8] = [
-        "between two concentric circles",
-        "between two equidistant curves",
-        "between two coaxial cylinders",
-        "between two equidistant surfaces",
-        "between two parallel circles on a conical surface",
-        "between two parallel circles of the same diameter",
-        "between two equidistant complex lines or two parallel straight lines",
-        "between two equidistant complex surfaces or two parallel planes",
-    ];
-    const TAPERED: [&str; 2] = [
-        "between two non-equidistant complex lines or two non-parallel straight lines",
-        "between two non-equidistant complex surfaces or two non-parallel planes",
-    ];
-    let is = |names: &[&str]| names.iter().any(|n| n.eq_ignore_ascii_case(name));
-    if is(&DIAMETER) {
-        (Zone::Diameter, None)
-    } else if is(&SPHERICAL) {
-        (Zone::SphericalDiameter, None)
-    } else if is(&WIDTH) {
-        (Zone::Width, None)
-    } else if is(&TAPERED) {
-        (Zone::Width, Some(Loss::NonUniformZone))
-    } else if is(&["non uniform"]) {
-        (Zone::Unknown, Some(Loss::NonUniformZone))
-    } else if is(&["", "unknown"]) {
-        (Zone::Unknown, None)
-    } else {
-        (Zone::Unknown, Some(Loss::ZoneForm(clip(name))))
-    }
-}
-
 impl Reader<'_> {
-    /// The zone of the tolerance `id`: that of its (last) `TOLERANCE_ZONE`, a width without one.
+    /// The zone of the tolerance `id`: that of its (last) `TOLERANCE_ZONE`, a width without one,
+    /// and not known where that has no form to read.
     pub(super) fn zone(&self, id: u64) -> Zone {
-        self.zones
-            .get(&id)
-            .and_then(|z| z.last())
-            .map_or(Zone::Width, |z| self.form(*z).0)
+        self.held_zone(id)
+            .map_or(Zone::Width, |z| self.form(z).unwrap_or(Zone::Unknown))
     }
 
-    /// The form of the `TOLERANCE_ZONE` `zone`.
-    fn form(&self, zone: u64) -> (Zone, Option<Loss>) {
-        let name = self.form_name(zone);
-        name.map_or_else(
-            || (Zone::Unknown, Some(Loss::ZoneForm(String::new()))),
-            form,
-        )
-    }
-
-    fn form_name(&self, zone: u64) -> Option<&str> {
+    /// The name of the form of the `TOLERANCE_ZONE` `zone`, without blanks around it.
+    pub(super) fn form_name(&self, zone: u64) -> Option<&str> {
         let zone = zone_params(self.find(zone)?)?;
         let form = zone.get(1)?.as_ref_id()?;
         self.find(form)?.record("TOLERANCE_ZONE_FORM")?;
@@ -480,46 +477,58 @@ impl Reader<'_> {
     }
 
     /// A length in mm; none for what is not one.
-    fn length(&self, p: Option<&Param>) -> Option<f64> {
+    pub(super) fn length(&self, p: Option<&Param>) -> Option<f64> {
         let (v, _, is_angle) = self.measure(p?.as_ref_id()?).ok()?;
         (v.is_finite() && !is_angle).then_some(v)
     }
 
     /// What the file says of the entity `id`, a tolerance or a dimension, that its record does
-    /// not hold; nothing for any other entity. At most `visits` members of shared lists are
-    /// looked at for it.
-    fn losses(&self, id: u64, visits: &mut usize) -> Vec<Loss> {
+    /// not hold; nothing for any other entity. One that is not `read` has no record: all the file
+    /// says of it is said, but its material modifiers. The members of shared lists are looked at
+    /// for it as long as `room` has visits.
+    fn losses(&self, id: u64, read: bool, room: &mut Room) -> Vec<Loss> {
         let mut lost = Lost {
             list: Vec::new(),
-            visits,
+            visits: &mut room.visits,
+            zones: &room.zones,
         };
         if let Some(e) = self.find(id) {
             if is_tolerance(e) {
-                self.tolerance_losses(id, e, &mut lost);
+                self.tolerance_losses(id, e, read, &mut lost);
             } else if is_dimension(e) {
-                self.dimension_losses(id, e, &mut lost);
+                self.dimension_losses(id, e, read, &mut lost);
             }
         }
         lost.list
     }
 
     /// [`Reader::losses`], as long as `room` for them is left in the read.
-    pub(super) fn losses_within(&self, id: u64, room: &mut Room) -> Vec<Loss> {
-        let lost = self.losses(id, &mut room.visits);
+    pub(super) fn losses_within(&self, id: u64, read: bool, room: &mut Room) -> Vec<Loss> {
+        let lost = self.losses(id, read, room);
         room.list(lost)
     }
 
     /// The datums of a part with the letters of one before them, as long as `room` for them is
-    /// left in the read.
+    /// left in the read: those that are of the part, and those a feature, a size or a target of
+    /// it establishes.
     pub(super) fn duplicate_letters(&self, room: &mut Room) -> Vec<Partial> {
-        let mut first: BTreeMap<(Option<u64>, &str), u64> = BTreeMap::new();
-        let mut out = Vec::new();
+        let mut found = BTreeSet::new();
         for (id, e) in self.all.iter() {
-            let Some(letters) = identification(e).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let first = *first.entry((self.shape(id), letters)).or_insert(id);
-            if first != id {
+            if let Some(letters) = identification(e).filter(|s| !s.is_empty()) {
+                found.insert((id, self.shape(id), letters));
+            }
+        }
+        for (&shape, all) in self.bindings() {
+            for (&letters, ids) in all {
+                found.extend(ids.iter().map(|&id| (id, Some(shape), letters)));
+            }
+        }
+        let mut first: BTreeMap<(Option<u64>, &str), u64> = BTreeMap::new();
+        let mut said = BTreeSet::new();
+        let mut out = Vec::new();
+        for (id, shape, letters) in found {
+            let first = *first.entry((shape, letters)).or_insert(id);
+            if first != id && said.insert((id, first)) {
                 let lost = room.list(vec![Loss::DuplicateDatumLetters {
                     letters: clip(letters),
                     first,
@@ -530,11 +539,12 @@ impl Reader<'_> {
         out
     }
 
-    fn tolerance_losses(&self, id: u64, e: &Instance, lost: &mut Lost) {
-        let held = material(modifiers(e));
+    fn tolerance_losses(&self, id: u64, e: &Instance, read: bool, lost: &mut Lost) {
+        let mut held = held_modifiers(e);
+        held.retain(|m| read || m.material().is_some());
         for m in modifiers(e) {
             let word = word(m).unwrap_or("");
-            if held.is_none() || Material::of(word) != held {
+            if !held.contains(&ToleranceModifier::of(word)) {
                 lost.push(Loss::Modifier(clip(word)));
             }
             if lost.full() {
@@ -549,6 +559,10 @@ impl Reader<'_> {
                 r.params.get(first..).unwrap_or(&[])
             };
             match r.name.as_str() {
+                "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT" if read && self.per_unit(e).is_some() => {}
+                "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE" if read && self.unequal(e).is_some() => {}
+                "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE"
+                    if read && self.upper_limit(e).is_some() => {}
                 "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT" => {
                     let area = e.record("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT");
                     lost.push(self.unit_basis(own(4).first(), area));
@@ -560,9 +574,11 @@ impl Reader<'_> {
                         lost.push(self.unit_basis(size, Some(own(5))));
                     }
                 }
-                "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE" => lost.push(Loss::Disposition {
-                    displacement_mm: self.length(own(4).first()),
-                }),
+                "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE" => {
+                    lost.push(Loss::Disposition {
+                        displacement_mm: self.length(own(4).first()),
+                    });
+                }
                 "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE" => {
                     lost.push(Loss::MaximumTolerance {
                         value_mm: self.length(own(5).first()),
@@ -574,15 +590,11 @@ impl Reader<'_> {
                 n => lost.push(Loss::Entity(clip(n))),
             }
         }
-        self.datum_losses(e, lost);
-        self.zone_losses(id, lost);
-        let toleranced = e
-            .record("GEOMETRIC_TOLERANCE")
-            .unwrap_or_else(|| e.params())
-            .get(3)
-            .and_then(Param::as_ref_id);
+        self.datum_losses(e, read, lost);
+        self.zone_losses(id, read, lost);
+        let toleranced = toleranced(e);
         if let Some(aspect) = toleranced {
-            self.plane_losses(aspect, lost);
+            self.plane_losses(aspect, &[], lost);
         }
     }
 
@@ -595,7 +607,7 @@ impl Reader<'_> {
     }
 
     /// The modifiers of the datum references of the tolerance `e`.
-    fn datum_losses(&self, e: &Instance, lost: &mut Lost) {
+    fn datum_losses(&self, e: &Instance, read: bool, lost: &mut Lost) {
         let entity = |r: &Param| self.find(r.as_ref_id()?);
         for system in members(Self::systems(e)).iter().filter_map(entity) {
             let Some(compartments) = compartments(system) else {
@@ -605,7 +617,7 @@ impl Reader<'_> {
                 return;
             }
             for c in compartments.iter().filter_map(entity) {
-                self.reference_losses(c, lost);
+                self.reference_losses(c, read, lost);
                 if let Some(Param::Typed { name, value }) = reference(c).first()
                     && name == "COMMON_DATUM_LIST"
                 {
@@ -614,7 +626,7 @@ impl Reader<'_> {
                         return;
                     }
                     for element in elements.iter().filter_map(entity) {
-                        self.reference_losses(element, lost);
+                        self.reference_losses(element, read, lost);
                     }
                 }
                 if lost.full() {
@@ -625,20 +637,25 @@ impl Reader<'_> {
     }
 
     /// The modifiers of one datum reference compartment or element.
-    fn reference_losses(&self, e: &Instance, lost: &mut Lost) {
+    fn reference_losses(&self, e: &Instance, read: bool, lost: &mut Lost) {
         let reference = reference(e);
         let modifiers = members(reference.get(1));
         if modifiers.is_empty() || !lost.visit(modifiers.len()) {
             return;
         }
         // A reference that is not read holds none of them.
-        let held = self.referred(e).and_then(|_| material(modifiers));
+        let mut held = self.held_datum_modifiers(e);
+        let datum = self.referred(e).is_some();
+        held.retain(|m| datum && (read || m.material().is_some()));
         let letters = reference
             .first()
             .and_then(Param::as_ref_id)
             .and_then(|d| self.datum_letters(d))
             .map_or_else(String::new, clip);
         for m in modifiers {
+            if self.datum_modifier(m).is_some_and(|m| held.contains(&m)) {
+                continue;
+            }
             let valued = m.as_ref_id().and_then(|m| self.find(m));
             let (word, value_mm) = match valued {
                 Some(v) => (
@@ -647,31 +664,35 @@ impl Reader<'_> {
                 ),
                 None => (word(m), None),
             };
-            let word = word.unwrap_or("");
-            if valued.is_some() || held.is_none() || Material::of(word) != held {
-                lost.push(Loss::DatumModifier {
-                    letters: letters.clone(),
-                    word: clip(word),
-                    value_mm,
-                });
-            }
+            lost.push(Loss::DatumModifier {
+                letters: letters.clone(),
+                word: clip(word.unwrap_or("")),
+                value_mm,
+            });
             if lost.full() {
                 return;
             }
         }
     }
 
-    /// What the zones of the tolerance `id` say beyond [`Reader::zone`].
-    fn zone_losses(&self, id: u64, lost: &mut Lost) {
-        let held = self.zone(id);
+    /// What the zones of the tolerance `id` say beyond what its record holds of the one it holds.
+    fn zone_losses(&self, id: u64, read: bool, lost: &mut Lost) {
+        let (held, shape) = (self.held_zone(id), self.zone(id));
         for &zone in self.zones.get(&id).map_or(&[][..], Vec::as_slice) {
-            let (shape, loss) = self.form(zone);
-            match loss {
-                Some(loss) => lost.push(loss),
-                None if shape != held => {
-                    lost.push(Loss::ZoneForm(clip(self.form_name(zone).unwrap_or(""))));
-                }
-                None => {}
+            let is_held = read && held == Some(zone);
+            let form = self.form(zone);
+            let named = !read && matches!(form, Some(Zone::Named(_)));
+            if form.as_ref() != Some(&shape) || named {
+                lost.push(Loss::ZoneForm(clip(self.form_name(zone).unwrap_or(""))));
+            }
+            // A record that is read has the form; of one that is not, what its name says is said.
+            let tapered = [
+                Zone::NonUniform,
+                Zone::BetweenNonEquidistantLines,
+                Zone::BetweenNonEquidistantPlanes,
+            ];
+            if !read && form.is_some_and(|f| tapered.contains(&f)) {
+                lost.push(Loss::NonUniformZone);
             }
             let records = self.find(zone).map_or(&[][..], Instance::records);
             let definitions = self.definitions.get(&zone).map_or(&[][..], Vec::as_slice);
@@ -683,6 +704,12 @@ impl Reader<'_> {
                     lost.push(Loss::Entity(clip(&r.name)));
                 }
             }
+            let (projections, planes) = if is_held {
+                lost.zones.of(id, zone)
+            } else {
+                Default::default()
+            };
+            let non_uniform = is_held && self.non_uniform(zone);
             for &definition in definitions {
                 let Some(d) = self.find(definition) else {
                     continue;
@@ -690,21 +717,28 @@ impl Reader<'_> {
                 if !lost.visit(d.records().len()) {
                     return;
                 }
+                let inherited = d.record("TOLERANCE_ZONE_DEFINITION");
+                let inherited = inherited.unwrap_or_else(|| d.params());
+                if !members(inherited.get(1)).is_empty() {
+                    lost.push(Loss::ZoneBoundaries { definition });
+                }
                 for r in d.records() {
                     match r.name.as_str() {
                         PROJECTED | PROJECTED_WITH_OFFSET => {
                             // A complex instance has the length in the first of the two.
-                            if r.name == PROJECTED || !d.has(PROJECTED) {
-                                let length = if d.is_complex() { 1 } else { 3 };
+                            let own = r.name == PROJECTED || !d.has(PROJECTED);
+                            if own && !projections.contains(&definition) {
+                                let length = projection_params(d).and_then(|p| p.get(1));
                                 lost.push(Loss::ProjectedZone {
                                     definition,
-                                    length_mm: self.length(r.params.get(length)),
+                                    length_mm: self.length(length),
                                 });
                             }
                             if r.name == PROJECTED_WITH_OFFSET {
                                 lost.push(Loss::Entity(r.name.clone()));
                             }
                         }
+                        "NON_UNIFORM_ZONE_DEFINITION" if non_uniform => {}
                         "NON_UNIFORM_ZONE_DEFINITION" => lost.push(Loss::NonUniformZone),
                         // The kind of definition is in another record.
                         "TOLERANCE_ZONE_DEFINITION" if d.is_complex() => {}
@@ -715,72 +749,88 @@ impl Reader<'_> {
                     return;
                 }
             }
-            self.plane_losses(zone, lost);
+            self.plane_losses(zone, &planes, lost);
             if lost.full() {
                 return;
             }
         }
     }
 
-    /// The affected planes related to `aspect`, a zone or a toleranced feature.
-    fn plane_losses(&self, aspect: u64, lost: &mut Lost) {
+    /// The affected planes related to `aspect`, a zone or a toleranced feature, but those `held`.
+    fn plane_losses(&self, aspect: u64, held: &[u64], lost: &mut Lost) {
         let planes = self.planes.get(&aspect).map_or(&[][..], Vec::as_slice);
         if !lost.visit(planes.len()) {
             return;
         }
         for &plane in planes {
-            lost.push(Loss::AffectedPlane { aspect: plane });
+            if !held.contains(&plane) {
+                lost.push(Loss::AffectedPlane { aspect: plane });
+            }
             if lost.full() {
                 return;
             }
         }
     }
 
-    /// What the dimension `id`'s value says beyond the nominal value and the qualifier.
-    fn dimension_losses(&self, id: u64, e: &Instance, lost: &mut Lost) {
+    /// What the dimension `id` says that its record has no field for, or all but its qualifier
+    /// where it is not `read`.
+    fn dimension_losses(&self, id: u64, e: &Instance, read: bool, lost: &mut Lost) {
+        let angle = e.has("ANGULAR_SIZE") || e.has("ANGULAR_LOCATION");
         for r in e.records() {
             let n = r.name.as_str();
-            let read = DIMENSIONS.contains(&n)
+            let known = (ENTITIES.contains(&n) && ((read && !angle) || !WITH_PATH.contains(&n)))
                 || COMPOSITES.contains(&n)
                 || ["SHAPE_ASPECT", "SHAPE_ASPECT_RELATIONSHIP"].contains(&n);
             // A simple instance's one record is its kind, which is read or skipped by name.
-            if e.is_complex() && !read {
+            if e.is_complex() && !known {
                 lost.push(Loss::Entity(clip(n)));
+            }
+        }
+        let formats = self.deviation_formats(id);
+        for (deviation, format) in self.deviation_measures(id).into_iter().zip(formats) {
+            if let Some(deviation) = deviation {
+                self.qualifier_losses(deviation, false, format, lost);
             }
         }
         let Some((value, rep)) = self.values.get(&id).and_then(|v| Some((v, self.find(*v)?)))
         else {
             return;
         };
-        if let Some(name) = self.names.get(value)
-            && let Some(principle) = PRINCIPLES.iter().find(|p| p.eq_ignore_ascii_case(name))
-        {
-            lost.push(Loss::TolerancePrinciple((*principle).to_owned()));
+        if !read && let Some(principle) = self.names.get(value).and_then(|n| Principle::of(n)) {
+            lost.push(Loss::TolerancePrinciple(principle.name().to_owned()));
         }
         let items = members(representation(rep).get(1));
-        if !lost.visit(items.len()) {
+        let compounds = items.iter().filter_map(|i| self.find(i.as_ref_id()?));
+        if !lost.visit(items.len()) || !lost.visit_each(compounds.map(|x| grouped(x).len())) {
             return;
         }
-        let held = self.qualifier(items);
+        self.note_losses(items, read, lost);
         let (mut nominal, mut lower, mut upper) = (None, Vec::new(), Vec::new());
         for item in items.iter().filter_map(Param::as_ref_id) {
             let Some(x) = self.find(item) else {
                 continue;
             };
-            if let Some(note) = note(x) {
-                if held.is_none() || Qualifier::of(note) != held {
-                    lost.push(Loss::DimensionNote(clip(note)));
+            if x.has("COMPOUND_REPRESENTATION_ITEM") {
+                let entity = |m: &Param| self.find(m.as_ref_id()?);
+                for m in grouped(x).iter().filter_map(entity) {
+                    if note(m).is_none() {
+                        lost.push(Loss::Entity(clip(m.name())));
+                    }
                 }
-            } else if x.has("COMPOUND_REPRESENTATION_ITEM") {
-                self.compound_losses(x, lost);
-            } else {
+            } else if note(x).is_none() {
                 match self.measure(item) {
                     Ok((v, "nominal value", angle)) => {
                         nominal = Some((v, angle));
-                        self.qualifier_losses(x, lost);
+                        self.qualifier_losses(item, read, self.format(item), lost);
                     }
-                    Ok((v, "lower limit", angle)) => lower.push((v, angle)),
-                    Ok((v, "upper limit", angle)) => upper.push((v, angle)),
+                    Ok((v, "lower limit", angle)) => {
+                        lower.push((v, angle));
+                        self.qualifier_losses(item, false, self.format(item), lost);
+                    }
+                    Ok((v, "upper limit", angle)) => {
+                        upper.push((v, angle));
+                        self.qualifier_losses(item, false, self.format(item), lost);
+                    }
                     _ => lost.push(Loss::Entity(clip(x.name()))),
                 }
             }
@@ -788,18 +838,48 @@ impl Reader<'_> {
                 return;
             }
         }
-        self.range_losses(id, nominal, &lower, &upper, lost);
+        let held = if read { self.range(items, angle) } else { None };
+        let held = [
+            held.and_then(|r| r.lower).map(|l| (l.value, angle)),
+            held.and_then(|r| r.upper).map(|l| (l.value, angle)),
+        ];
+        self.range_losses(id, nominal, held, [&lower, &upper], lost);
     }
 
-    /// The limits the dimension `id` states as values, each with whether it is a plane angle, that
-    /// its deviations from `nominal` do not give: the range whole where it states one of each at
-    /// most, else each such value, whatever their order.
+    /// The notes of a dimension that are neither its qualifier nor one of its modifiers: a
+    /// second one of Table 7, one without words, one past those a record holds; one that is not
+    /// `read` holds no modifier.
+    fn note_losses(&self, items: &[Param], read: bool, lost: &mut Lost) {
+        let held = self.qualifier(items);
+        let modifiers = if read {
+            self.modifiers(items)
+        } else {
+            Vec::new()
+        };
+        for note in self.noted(items) {
+            let kept = match Qualifier::of(note) {
+                Some(q) => held == Some(q),
+                None => kept_text(note).is_some_and(|m| modifiers.contains(&m)),
+            };
+            if !kept {
+                lost.push(Loss::DimensionNote(clip(note)));
+            }
+            if lost.full() {
+                return;
+            }
+        }
+    }
+
+    /// The lower and the upper limits the dimension `id` states as values, each with whether it
+    /// is a plane angle, that its record does not hold (`held`) and its deviations from `nominal`
+    /// do not give: together where it states one of each at most, else each such value, whatever
+    /// their order.
     fn range_losses(
         &self,
         id: u64,
         nominal: Option<(f64, bool)>,
-        lower: &[(f64, bool)],
-        upper: &[(f64, bool)],
+        held: [Option<(f64, bool)>; 2],
+        [lower, upper]: [&[(f64, bool)]; 2],
         lost: &mut Lost,
     ) {
         if lower.is_empty() && upper.is_empty() {
@@ -815,22 +895,26 @@ impl Reader<'_> {
             })
         };
         let finite = |v: &(f64, bool)| Some(v.0).filter(|v| v.is_finite());
-        if lower.len() <= 1 && upper.len() <= 1 {
-            if !lower.iter().all(|&v| given(v, low)) || !upper.iter().all(|&v| given(v, high)) {
+        let one_each = lower.len() <= 1 && upper.len() <= 1;
+        let [held_low, held_high] = held;
+        let lower: Vec<_> = lower.iter().filter(|&&v| Some(v) != held_low).collect();
+        let upper: Vec<_> = upper.iter().filter(|&&v| Some(v) != held_high).collect();
+        if one_each {
+            if !lower.iter().all(|&&v| given(v, low)) || !upper.iter().all(|&&v| given(v, high)) {
                 lost.push(Loss::ValueRange {
-                    lower: lower.first().and_then(finite),
-                    upper: upper.first().and_then(finite),
+                    lower: lower.first().and_then(|v| finite(v)),
+                    upper: upper.first().and_then(|v| finite(v)),
                 });
             }
             return;
         }
-        for v in lower.iter().filter(|&&v| !given(v, low)) {
+        for v in lower.iter().filter(|&&&v| !given(v, low)) {
             lost.push(Loss::ValueRange {
                 lower: finite(v),
                 upper: None,
             });
         }
-        for v in upper.iter().filter(|&&v| !given(v, high)) {
+        for v in upper.iter().filter(|&&&v| !given(v, high)) {
             lost.push(Loss::ValueRange {
                 lower: None,
                 upper: finite(v),
@@ -838,68 +922,37 @@ impl Reader<'_> {
         }
     }
 
-    /// The notes a `COMPOUND_REPRESENTATION_ITEM` groups (RP 4.1 §5.3, type 2 modifiers).
-    fn compound_losses(&self, compound: &Instance, lost: &mut Lost) {
-        let element = match attributes(compound, "COMPOUND_REPRESENTATION_ITEM", 1).first() {
-            Some(Param::Typed { value, .. }) => Some(&**value),
-            p => p,
-        };
-        let grouped = members(element);
-        if !lost.visit(grouped.len()) {
+    /// The qualifiers of the measure `id` that the record does not hold: one that is not the
+    /// `bound` a nominal value may have, a number format that is not the `format` held (one of
+    /// another form or in a unit that is not known), and any other kind. How many significant
+    /// digits it is shown with is no loss of the value.
+    fn qualifier_losses(&self, id: u64, bound: bool, format: Option<Format>, lost: &mut Lost) {
+        let bound = self.bound(id).filter(|_| bound);
+        if !lost.visit(self.qualifier_count(id)) {
             return;
         }
-        for x in grouped.iter().filter_map(|m| self.find(m.as_ref_id()?)) {
-            lost.push(match note(x) {
-                Some(note) => Loss::DimensionNote(clip(note)),
-                None => Loss::Entity(clip(x.name())),
-            });
-            if lost.full() {
-                return;
-            }
-        }
-    }
-
-    /// The qualifiers of a nominal value (RP 4.1 §5.2.2). How many digits it is shown with is no
-    /// loss of the value.
-    fn qualifier_losses(&self, value: &Instance, lost: &mut Lost) {
-        let qualifiers = members(
-            value
-                .record("QUALIFIED_REPRESENTATION_ITEM")
-                .and_then(|p| p.first()),
-        );
-        if !lost.visit(qualifiers.len()) {
-            return;
-        }
-        for q in qualifiers.iter().filter_map(|q| self.find(q.as_ref_id()?)) {
-            lost.push(match q.name() {
+        for q in self.qualifiers(id) {
+            let text = q.params().first().and_then(Param::as_str).unwrap_or("");
+            match q.name() {
                 "TYPE_QUALIFIER" => {
-                    let name = q.params().first().and_then(Param::as_str);
-                    Loss::ValueQualifier(clip(name.unwrap_or("")))
+                    if bound.is_none() || Bound::of(text) != bound {
+                        lost.push(Loss::ValueQualifier(clip(text)));
+                    }
                 }
-                "PRECISION_QUALIFIER" | "VALUE_FORMAT_TYPE_QUALIFIER" => continue,
-                other => Loss::Entity(clip(other)),
-            });
+                "VALUE_FORMAT_TYPE_QUALIFIER" => {
+                    let held = format.map(|f| Format { unit: None, ..f });
+                    if held.is_none() || Format::of(text) != held {
+                        lost.push(Loss::NumberFormat(clip(text)));
+                    }
+                }
+                "PRECISION_QUALIFIER" => {}
+                name => lost.push(Loss::Entity(clip(name))),
+            }
             if lost.full() {
                 return;
             }
         }
     }
-
-    /// The qualifier the record holds of a dimension's value items: the last.
-    pub(super) fn qualifier(&self, items: &[Param]) -> Option<Qualifier> {
-        items
-            .iter()
-            .rev()
-            .filter_map(|i| self.find(i.as_ref_id()?))
-            .find_map(|x| Qualifier::of(note(x)?))
-    }
-}
-
-/// The text of a `DESCRIPTIVE_REPRESENTATION_ITEM`; none for any other item.
-fn note(item: &Instance) -> Option<&str> {
-    let kind = "DESCRIPTIVE_REPRESENTATION_ITEM";
-    let text = || attributes(item, kind, 1).first()?.as_str();
-    item.has(kind).then(|| text().unwrap_or(""))
 }
 
 /// A `TOLERANCE_ZONE`'s own attributes, its tolerances and its form, whether the zone is that or
@@ -949,43 +1002,48 @@ pub(super) fn affected_plane(p: &[Param]) -> bool {
     })
 }
 
-/// The notes and the drawn callouts of the file, one entry for each of the two that it has.
-pub(super) fn notes_and_callouts(all: &InIdOrder<'_>) -> Vec<Skipped> {
-    let (mut notes, mut callouts) = ((0, 0), (0, 0));
-    let count = |(first, n): &mut (u64, usize), id| {
-        if *n == 0 {
-            *first = id;
-        }
-        *n += 1;
-    };
-    for (id, e) in all.iter() {
-        let note = e
-            .record("PROPERTY_DEFINITION")
-            .and_then(|p| p.first())
-            .and_then(Param::as_str)
-            .is_some_and(|n| n.trim().eq_ignore_ascii_case("semantic text"));
-        if note {
-            count(&mut notes, id);
-        } else if e.records().iter().any(|r| r.name.ends_with("_CALLOUT")) {
-            count(&mut callouts, id);
-        }
-    }
-    let entry = |entity, why| Skipped {
+/// `DRAUGHTING_CALLOUT` and its subtypes in the schemas of AP 203, 214 and 242.
+const CALLOUTS: [&str; 17] = [
+    "ANGULAR_DIMENSION",
+    "CURVE_DIMENSION",
+    "DATUM_FEATURE_CALLOUT",
+    "DATUM_TARGET_CALLOUT",
+    "DIAMETER_DIMENSION",
+    "DIMENSION_CURVE_DIRECTED_CALLOUT",
+    "DRAUGHTING_CALLOUT",
+    "DRAUGHTING_ELEMENTS",
+    "GEOMETRICAL_TOLERANCE_CALLOUT",
+    "LEADER_DIRECTED_CALLOUT",
+    "LEADER_DIRECTED_DIMENSION",
+    "LINEAR_DIMENSION",
+    "ORDINATE_DIMENSION",
+    "PROJECTION_DIRECTED_CALLOUT",
+    "RADIUS_DIMENSION",
+    "STRUCTURED_DIMENSION_CALLOUT",
+    "SURFACE_CONDITION_CALLOUT",
+];
+
+/// Whether `e` is a drawn callout, of any kind.
+pub(super) fn is_callout(e: &Instance) -> bool {
+    let mut names = e.records().iter().map(|r| r.name.as_str());
+    names.any(|n| CALLOUTS.contains(&n))
+}
+
+/// The drawn callouts of the file, all in one entry.
+pub(super) fn callouts(all: &InIdOrder<'_>) -> Option<Skipped> {
+    let mut ids = all.iter().filter(|(_, e)| is_callout(e)).map(|(id, _)| id);
+    let entity = ids.next()?;
+    Some(Skipped {
         entity,
-        why,
+        why: Skip::Callouts(1 + ids.count()),
         lost: Vec::new(),
-    };
-    [
-        (notes.1 > 0).then(|| entry(notes.0, Skip::Notes(notes.1))),
-        (callouts.1 > 0).then(|| entry(callouts.0, Skip::Callouts(callouts.1))),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::dimensions::LONG_FIT_BYTES;
+    use super::super::read_by;
     use super::*;
 
     /// Many records share a value whose label may be long: reading the value takes the label
@@ -1040,6 +1098,132 @@ END-ISO-10303-21;
         assert_eq!((deviation, grade), ("H", "7"));
         assert_eq!(deviation.as_ptr(), text(0).as_ptr());
         assert_eq!(grade.as_ptr(), text(2).as_ptr());
+    }
+
+    /// Each entity in a DATA section of its own, and every other tolerance in a unit of its own:
+    /// a unit is looked up in the reader's one list and not section by section, the shared one the
+    /// last sections define like the others. No look through the sections is needed: the reader
+    /// has none to look through here, and reads the same.
+    #[test]
+    fn the_units_of_many_tolerances_are_found_in_the_one_list() {
+        const N: u64 = 1000;
+        let inch = |id: u64| {
+            format!(
+                "#{id}=CONVERSION_BASED_UNIT(*,'INCH',#{});#{}=LENGTH_MEASURE_WITH_UNIT(\
+                 LENGTH_MEASURE(2.54),#1);",
+                id + 1,
+                id + 1
+            )
+        };
+        let frame = |k: u64| {
+            let id = 10 * k;
+            let (unit, own) = if k.is_multiple_of(2) {
+                (8, String::new())
+            } else {
+                (id + 2, inch(id + 2))
+            };
+            format!(
+                "#{id}=FLATNESS_TOLERANCE('','',#{},#4);#{}=LENGTH_MEASURE_WITH_UNIT(\
+                 LENGTH_MEASURE({k}.),#{unit});{own}",
+                id + 1,
+                id + 1
+            )
+        };
+        let frames: String = (1..=N).map(frame).collect();
+        let file = format!(
+            "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'4;1');FILE_NAME('','',(''),(''),'','','');\
+             FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));ENDSEC;DATA;\n{frames}\
+             #4=SHAPE_ASPECT('','',#7,.T.);#5=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#4,$,#6);\
+             #6=ADVANCED_FACE('',(),$,.T.);#7=PRODUCT_DEFINITION_SHAPE('','',$);{}\
+             #1=SI_UNIT(*,.CENTI.,.METRE.);ENDSEC;END-ISO-10303-21;",
+            inch(8)
+        );
+        let ex = scx_p21::parse(&file.replace(";#", ";ENDSEC;DATA;#"))
+            .unwrap()
+            .exchange;
+        assert_eq!(ex.sections.len() as u64, 3 * N + 7);
+        let whole = super::super::read(&ex);
+        assert_eq!((whole.parts.len(), whole.skipped.len()), (1, 0));
+        let tolerances = &whole.parts[0].pmi.tolerances;
+        assert_eq!(tolerances.len() as u64, N);
+        for (k, t) in (1_u32..).zip(tolerances) {
+            assert_eq!(t.value_mm, f64::from(k) * (2.54 * (1e-2 * 1000.0)), "{k}");
+        }
+        let none = scx_p21::Exchange::default();
+        let reader = Reader {
+            ex: &none,
+            ..Reader::new(&ex)
+        };
+        assert_eq!(read_by(&reader, Room::new(ex.len())), whole);
+    }
+
+    /// Many references to one long list: the sum of their lengths is past what a `usize` holds.
+    #[test]
+    fn lengths_past_the_largest_count_are_too_many() {
+        let zones = HeldZones::default();
+        let mut visits = usize::MAX;
+        let mut lost = Lost {
+            list: Vec::new(),
+            visits: &mut visits,
+            zones: &zones,
+        };
+        let half = usize::MAX / 2 + 1;
+        assert!(lost.visit_each([].into_iter()));
+        assert!(!lost.visit_each([half; 4].into_iter()));
+        assert_eq!(lost.list, [Loss::More]);
+        assert_eq!(visits, usize::MAX - half);
+    }
+
+    /// Thousands of sizes, each first of one class that has a long grade in its first text, and then
+    /// of the same or of deviations: the text is gone through once for the file, not for each.
+    #[test]
+    fn the_text_of_a_shared_class_is_gone_through_once() {
+        const SIZES: usize = 2000;
+        let class = format!("H{}", "7".repeat(19_999));
+        let mut data = format!(
+            "#1=PRODUCT_DEFINITION_SHAPE('','',$);
+#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#10=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11),$);
+#11=ADVANCED_FACE('',(),$,.T.);
+#20=SHAPE_ASPECT('',$,#1,.T.);
+#21=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#20,#10,#11);
+#54=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(-0.05),#5);
+#55=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#5);
+#56=TOLERANCE_VALUE(#54,#55);
+#90=LIMITS_AND_FITS('{class}','hole','','');
+"
+        );
+        for k in 1000..1000 + SIZES {
+            let last = if k % 2 == 0 { 90 } else { 56 };
+            data.extend([format!(
+                "#{k}=DIMENSIONAL_SIZE(#20,'diameter');
+#{}=PLUS_MINUS_TOLERANCE(#90,#{k});
+#{}=PLUS_MINUS_TOLERANCE(#{last},#{k});
+",
+                k + 10_000,
+                k + 20_000
+            )]);
+        }
+        let file = format!(
+            "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+DATA;
+{data}ENDSEC;
+END-ISO-10303-21;
+"
+        );
+        let ex = scx_p21::parse(&file).unwrap().exchange;
+        let got = crate::pmi::read(&ex);
+        let bytes = LONG_FIT_BYTES.load(core::sync::atomic::Ordering::Relaxed);
+        assert_eq!(bytes, class.len());
+        // Those of deviations are read, and of the others as many as there is room for.
+        let read = got.parts[0].pmi.dimensions.len();
+        assert!((SIZES / 2 + 1..SIZES).contains(&read), "{read}");
+        assert_eq!(read + got.skipped.len(), SIZES);
     }
 
     /// The reader finds what [`Exchange::get`](scx_p21::Exchange::get) finds, in one DATA section

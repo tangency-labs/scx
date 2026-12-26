@@ -19,6 +19,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`step-trimmed-curve-sense-ignored`](#step-trimmed-curve-sense-ignored): a STEP edge on a trimmed arc that runs against its circle comes in as the other arc, and the solid as the rest of the circle.
+- [`offset-flats-that-part-keep-their-edge-outside-the-bar`](#offset-flats-that-part-keep-their-edge-outside-the-bar): two flats of a round bar moved until they no longer meet inside it keep their common edge outside the bar.
 - [`step-ring-in-patches-all-reversed-seven-fold`](#step-ring-in-patches-all-reversed-seven-fold): a STEP ring in eight patches, every loop written the wrong way round, comes in as a solid of seven times its volume.
 - [`step-face-between-circles-unasked`](#step-face-between-circles-unasked): a STEP bend bounded by its two circles alone, or a dome bounded by its rim alone, comes in as the rest of its torus or ball where its loops are written the wrong way round.
 - [`step-cone-notched-to-its-tip-unsound`](#step-cone-notched-to-its-tip-unsound): a STEP cone with a notch that ends at its tip comes in as a body that fails the check, or is refused, by where its rim's vertex is.
@@ -30,6 +32,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-torus-box-one-curve-folded-patch`](#pin-torus-box-one-curve-folded-patch): one upright edge and one cut curve of a torus cut by a box, rounded 0.75 or 1 in one blend, meet in a corner patch that turns over against both rounds, passed as sound.
 - [`oblong-pyramid-apex-filled`](#oblong-pyramid-apex-filled): four equal rounds at the apex of a pyramid on an oblong base get a fill, not the two balls and the ridge's round a rolling ball leaves.
 - [`leant-ball-parts-united-lose-the-ball`](#leant-ball-parts-united-lose-the-ball): two parts of one ball made in frames whose poles stand apart, united back into the ball, give volume 0 to 469 of 523.6.
+- [`rod-sunk-just-under-the-zone-two-lumps`](#rod-sunk-just-under-the-zone-two-lumps): a rod lying on a box, sunk into it by the resolution to within rounding, united, gives two solids whose faces cross.
 - [`parallel-cylinders-zone-overlap-two-lumps`](#parallel-cylinders-zone-overlap-two-lumps): two parallel cylinders overlapping by the resolution, united, give two lumps whose volumes sum past the union's (the lens counted twice).
 - [`pin-ring-less-plate-a-hair-in-refused`](#pin-ring-less-plate-a-hair-in-refused): a ring torus sunk a hair into a plate, less the plate or united with it, is refused `NotSolid` with the ring given first and its seam on the plate; the plate first builds.
 - [`ring-touching-plate-union-fails-its-check-by-the-seam`](#ring-touching-plate-union-fails-its-check-by-the-seam): a ring torus resting on a plate, united, fails solidcore's own solid check where the ring's seam lies on the plate, and passes it where the seam lies over a slot or past the plate's end.
@@ -56,6 +59,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`flat-cap-corner-filled`](#flat-cap-corner-filled): two cap rounds that meet over a rounded concave edge on a flat cap are joined by a filled patch, not by the ball rolling on round the edge, so the body is up to 0.456 mm3 off.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
 - [`round-fit-inside-rolling-ball`](#round-fit-inside-rolling-ball): a round between a cylinder and a sphere is fitted up to 3.7e-5 inside the rolling-ball surface, so the body is a little too small.
+- [`surface-march-joins-two-branches`](#surface-march-joins-two-branches): a surface marched against a plane it crosses at a small angle ends on another branch of the cut.
+- [`surface-march-passes-over-a-short-bow`](#surface-march-passes-over-a-short-bow): a surface marched against a plane passes over a bow of the surface between two of its reading places.
 - [`rim-rounds-corner-joined-low`](#rim-rounds-corner-joined-low): rounds of a chamfer's inner rim that overlap past a nearly flat rib are joined in one section at each corner, so the body is 3.9e-4 too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
 - [`lone-bend-near-axis-refused-or-short`](#lone-bend-near-axis-refused-or-short): a section within about 1.5e-5 of a lone bend's axis is refused, and a tip past the axis wider than the zone is built up to 1.1e-4 short.
@@ -563,6 +568,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: scx-boolean `tests/one_sphere.rs`, `two_parts_of_one_ball_that_share_their_rim_unite_into_it` and `two_parts_of_one_ball_that_share_a_thin_zone_unite_into_it`.
 - Row: PF7867 (scx's own refusal of the related cut, fixed). Seen: pin bce254529d.
 
+### `rod-sunk-just-under-the-zone-two-lumps`
+
+**A rod lying on a box, sunk into its top by the resolution to within rounding, united, gives two solids with two crossing faces: the lens is counted twice.**
+- Input (pin test `a_cylinder_sunk_a_hair_into_a_flat_face_joins_it`, d = 1e-5; recorded as `pt-3b8bf0258c7598a8`): the box [-20, 20] x [-20, 20] x [-10, 0] and a cylinder of radius r = 9, L = 30 long, along x, its axis at z = 8.99999, united. The stored depth, exact, is d = 9.999999999621423e-6: under the resolution by 3.786e-16, a fifth of one float step of the axis's height.
+- Why one solid: the exact union is one at any depth above zero. Two solids that touch are allowed only where the depth is under the resolution by more than the rounding the depth rule allows for (PF6232; 1.6e-14 here), so that the answer does not hang on the last bit of a coordinate, which moving or turning the part changes. A depth at the resolution is a crossing. This one is not told from it; it is not over it. At 5e-6 two solids are right, and scx gives them in both forms.
+- Truth, to 50 digits: one solid. `h = sqrt(d (2 r - d))`, `phi = 2 asin(h / r)`, the segment `r^2 phi / 2 - (r - d) h` = 1.788854e-7. Volume `16000 + pi r^2 L` less L segments, 23634.070142856635. Area `4800 + 2 pi r L + 2 pi r^2` less the top's strip `2 h L`, the rod's `r phi L` and a segment at each end, 7003.788073667566.
+- solidcore (pin d917cbe37f, the record): two solids, volume 23634.070148223196, area 7005.398042820036, those of the two bodies apart. Its test asks for the two solids, as a touch up to the contact tolerance. The recorded volume is off by the lens alone, 5.4e-6; the area shows it, by 1.61. The box's top and the rod's wall are left crossing, which scx's Full check cannot settle at this depth.
+- scx: from two analytic bodies the same two solids, their faces 4 and 7 undecided as crossing 1.0e-5 deep (Full check). From their nets one solid that passes the Full check, area 7003.788074025: the two end segments, thinner than the resolution, are left in. The net form follows the depth rule; the analytic plane and cylinder do not yet. The same rod and box made in 15 poses (moved, turned and tipped, the seam in three places): sunk 1e-5, the analytic form gives two solids with two undecided pairs in all 15, the nets one solid in all 15, clean in 12 and with undecided pairs, no finding, in 3. Sunk 5e-6 and 9.99e-6 both forms give two clean solids, sunk 1.001e-5 one.
+- Row: PF6252, for the analytic form. Evidence: `crates/scx-difftest/tests/diff/t_booleans.rs` `a_rod_sunk_just_under_the_zone_is_one_solid_on_nets`.
+
 ### `parallel-cylinders-zone-overlap-two-lumps`
 
 **Two cylinders on parallel axes overlapping by the resolution, united, give two lumps at the summed volume: the lens between them is counted twice and the union is not one solid.**
@@ -792,6 +807,28 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
     - `seams_unsplit`, `seams_from_x`, `seams_from_x_cw`, `seams_from_y_cw`, `seams_from_mx` and their NURBS twins: truth 5168.781118873, solidcore 5168.779856; each round 3.43e-5 inside the ball at (-8.834, 8.516, 7.067) and its three images. The distance integrated over the four faces of `seams_unsplit` is -1.262600e-3: with it added, solidcore's volume is 5168.781118864, the truth to 1e-8.
     - `leave_first` and its twin (the angle at the base alone): truth 4212.092017 (row PF6126's integral over the walls, not derived again here), solidcore 4212.091813; 3.50e-5 inside.
     - `seams_base` and its twin (the base outline rounded 1 after): truth 5159.910203 (row PF6129's integral, the seams' truth less what a ball rolled along the base outline takes off, not derived again here), solidcore 5159.908940; the seam rounds above the base round are the same faces, 3.43e-5 inside at the same places, and hold the whole shortfall.
+
+### `surface-march-passes-over-a-short-bow`
+
+**The curve two surfaces meet in, marched between two given points, passes over a bow of one surface that lies between the march's reading places, and is returned as good.**
+
+- Input: the plane `z = 0` and a wall `y = f(x)`, a quartic net with a knot at each end of one bow, `16 h u^2 (1 - u)^2` across it, and `f = 0` elsewhere. The cut runs from `x = 0` to `x = l`: `l` 1 with `h` 1e-3 over `x` 0.61 to 0.62, tolerance 5e-6; `l` 1e-5 with `h` 4e-8 over 0 to 2.5e-7, tolerance 2e-9 and 5e-9, from `x = l`.
+- Truth: the cut is `y = f(x)`, `h` high at the bow's middle.
+- solidcore: `two_pnts_intersection` and `surface_plane_curve` both give the straight line, 1e-3 and 4e-8 off, with no failure. `surface_plane_curve` reads each span at its quarter points; neither looks at the surface's knots there.
+- scx: follows the bow within the tolerance, or refuses where no step above the tolerance holds.
+- Evidence: scx-blend `rib_march::tests::a_step_does_not_pass_over_a_bow_between_two_knots`; research 88, "PF8995 as built". No body from the public operations shows it.
+- Seen: pin d917cbe37f.
+
+### `surface-march-joins-two-branches`
+
+**The curve two surfaces meet in, marched to an end on another branch at a small angle, leaves its own branch for a chord between the two.**
+
+- Input: `z = 200 x (x - 1e-4) y` and the plane `z = 0`, from `(0, 0.1, 0)` to `(1e-4, 0, 0)`, tolerance 5e-6 (`two_pnts_intersection`).
+- Truth: the cut is the lines `x = 0`, `x = 1e-4` and `y = 0`. The march leaves on `x = 0`, which passes the end 1e-4 off.
+- solidcore: a curve 3.1e-5 off the nearest of the three lines, no failure. (`surface_plane_curve` refuses it.) The other way along it follows the lines.
+- scx: refuses, both ways along.
+- Evidence: scx-blend `rib_march::tests::a_close_does_not_join_two_branches`; research 88, "PF9032 as built". No body from the public operations shows it.
+- Seen: pin d917cbe37f.
 
 ### `rim-rounds-corner-joined-low`
 
@@ -2418,6 +2455,8 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: refuses or reports it, and takes the largest uncertainty.
 - Evidence: `t_p21.rs` (`PinUnits`); research 74 §23; solidcore `solidcore-step/src/units.rs`.
 - Seen: current pin.
+- More input: an inch of 2.54 `SI_UNIT(*,.CENTI.,.METRE.)`, the simple instance, whose dimensions come first. Truth: 25.4 mm. solidcore takes the prefix for the base, and the factor of 1: 2.54 mm. scx: 25.4 mm (scx#436, research 74 §23.10).
+- More input: a length unit `( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.RADIAN.) )`. Truth: no size is stated. solidcore: 1 mm. scx: refused for want of a length unit, as with any base that is no metre.
 
 ### `step-pmi-applies-to-star`
 
@@ -4214,6 +4253,16 @@ Evidence: a pin probe of both families over 24 seam placements, research 88, "pa
 - scx (with row `PF1451`) builds 0.93 to 23751.998953, the truth 23751.998953190 to its printed 1e-6, its contract clean, owing `ScxRetry` for the mitre at the seam's vertex (RD48) (`fillets_pin_tests_count.txt`, `pt-66197eecf85b9978#0`, its truth in `t_fillets.rs` `TRUTHS`).
 
 Evidence: a pin probe of the round at seven radii (research 88, "blend-cases3 slice 1 as built"). Current pin.
+
+### `step-trimmed-curve-sense-ignored`
+
+**An `EDGE_CURVE` on a STEP `TRIMMED_CURVE` whose `sense_agreement` is `.F.` is read as the other arc of its circle, ellipse or closed spline.**
+
+- Input: a prism 3 high over the piece a quarter turn of a circle of radius 2 and its chord cut off, each arc's edge on a `TRIMMED_CURVE` from the arc's end back to its start, sense `.F.`; written with either `same_sense`.
+- Truth: ISO 10303-42. The trimmed curve runs against its basis, and `same_sense` is said of the trimmed curve. The trims say the same arc. Volume 3 (pi - 2) = 3.424778.
+- solidcore (d917cbe37f, every fix on, run): 34.274334, the prism over the rest of the disc, with nothing failed in its full check. The same with an ellipse (38.358623 for 4.052878) and a closed quadratic spline (36 for 4). `topology::Builder::edge_geometry` takes the basis and drops the sense. A half disc comes out the other half, with the right volume.
+- scx did the same until PF9324 and is now right.
+- Row: PF9324. Evidence: `crates/scx-step/tests/trimmed_edges.rs`.
 
 ### `step-trimmed-surface-senses-ignored`
 
@@ -6515,7 +6564,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input (row PF5768, SolidCraft user case 32): the sphere of radius 10 at the origin less a triangle-section coil (axis z, base `(0, 0, -16)`, diameter 20, pitch 8, 4 turns, triangle side 3 on the radius 10, its apex at radius `10 - 1.5 sqrt 3 = 7.401924` toward the axis); volume 3985.3595, both kernels. Both groove rims (each a flank's crossing with the sphere, 98.27 long, from one groove tip to the other) chamfered by an equal distance `d` in one blend.
 - Truth: the asked chamfer takes `d` along each face from the edge everywhere (D50 b, D59), so it removes the integral of `d^2 sin(alpha) / 2` over both rims, `alpha` the material angle (78 to 160 degrees along the rims): 7.5126 at `d = 0.3` and 0.2087 at `d = 0.05` (the tips' closures are of order `d^3`, inside 0.1). Volume 3977.85 +- 0.1 at `d = 0.3`.
 - solidcore (SolidCraft bbb1e5b47b): 3981.519587 at `d = 0.3`, a removal of 3.840; the sphere-side setback read from its mesh runs 0.050, 0.058, ..., 0.321 along one rim and back along the other, not 0.3. 3985.254185 at `d = 0.05` (removal 0.105, again about half). `d = 0.5` and `d = 1` are refused. One rim alone gives 3983.4399 (removal 1.92), the same taper.
-- scx (PF5768): refuses `blend_corner_solve` at the groove's tip `(3.98553, -6.23731, 6.72395)`, "two rail ends are 7.0321 mm apart", after 24 to 37 s.
+- solidcore (pin 0b976da3bc, row PF9477, on SolidCraft g1066's body): 3979.757942407 at `d = 0.3`, a removal of 5.6016 in 11 faces, still short of the 7.5042 asked.
+- Truth, closer (row PF9477): the section integral with the faces' and the rims' curvature, 7.522936 at `d = 0.3`, less `0.346099 d^3` at each tip where the two chamfers end in each other: 7.504246, right to `d^4`; 0.834496 at 0.1, 0.00834723 at 0.01.
+- scx (rows PF5768, PF9477): builds both rims in 5 faces, Full clean under Sample: 7.501567 at `d = 0.3`, 0.834462 at 0.1 and 0.00834730 at 0.01 on that body, whose flanks are nets; 7.501499, 0.834461 and 0.00834727 on the body swept from the triangle.
 - Evidence: the drop's derivation (`geom32.py`, `alpha_check.py`, the mesh setback read), row PF5768.
 - Seen: SolidCraft bbb1e5b47b (pin bbb1e5b47b).
 - One rim alone (row PF5802, SolidCraft g1066's body `coil_groove_sphere_g1066.step`, every upstream fix on, pin a04dce878a): 3982.559323 at `d = 0.3` (removal 2.8002, either rim; truth under D59 `41.737 d^2` per rim, 3.756), and `d = 0.05` refused `NotSolidBecause(Invalid)` (truth 0.10434). scx builds both, Full clean, with its one-station law for an open chain (row PF1992, carried): 5.2395 and 0.14260, `56.817 d^2` plus `d^3` terms.
@@ -7750,8 +7801,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a rod of radius 30, 20 long, drilled radially by 0.5 at 0.8 up from the sketch's middle; rectangles raised 1 over it.
 - Truth (Brett, D105): the hole stays open through the text. 5 x 3 with the hole at its middle adds the ring less the hole, 14.231428; 40 x 3 with the hole 7 off the middle adds 130.072551.
 - solidcore (784a872481, `emboss_project_pieces`): its ring had no opening, so it added 15.173937 and 131.041106, the plug reaching down into the hole. Sunk 1 it removed 14.232592 and 131.061747, the ring less the hole, which is right.
-- scx: the ring less the hole both ways, the hole open, and a warning naming the profile and the hole's wall (scx-plastic `emboss.rs::a_profile_across_an_opening_covers_the_wall_that_is_there`).
-- Row: none (scx right, PF6541). Seen: pin 784a872481 only; not run on a later pin.
+- scx: the ring less the hole both ways, the hole open, and a warning naming the profile and the hole's wall (scx-plastic `emboss.rs::a_profile_across_an_opening_covers_the_wall_that_is_there`), and so for a square, a slot and an oval, stored or as nets (`a_letter_over_an_opening_or_round_a_post_meets_its_straight_sides`).
+- Row: none (scx right, PF6541, PF9031). Seen: pin 784a872481; at d917cbe37f a 6 x 4 rectangle over a circle, a square and an oval plugs them too (24.238888613 for the square, two shells).
 
 ### `emboss-letter-in-an-opening-reported-built`
 
@@ -7861,6 +7912,18 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0711cd35e3, source and the volume its test asserts): takes 2.364055644120479 and leaves two solids, the peg loose. That is 0.007677669529664 more than the strip less the column: the round's tool closes 0.1 past the side wall and cuts that much out of the peg.
 - scx (Prove and Sample): takes 2.299439336649, one solid, the peg joined, Full clean.
 - Evidence: crates/scx-blend/tests/pin_c28_low_step.rs. Row: none (scx right; PF7423). Seen: pin 0711cd35e3.
+### `offset-flats-that-part-keep-their-edge-outside-the-bar`
+
+**Two flats on a round bar that meet in an edge, moved until they no longer meet inside the bar, keep that edge outside it: too large, as a clean body with the round wall missing between them.**
+
+- Input: a bar of radius 11, 17 long, square ends, flats at 10 with normals 40 degrees apart; one flat moved out by 0.7. Their common line then stands 11.06 from the axis.
+- Truth: the disk less the two segments, which no longer overlap: 6340.0038682, six faces.
+- solidcore (`offset_faces`): five faces and 6340.1997264; its validity check finds nothing. With one end also cut by a plane tilted by 0.04 (8.85 from the middle): 6339.7145480, truth 6339.5194927. Flats at 10.5, 34 degrees apart, one out by 0.5: 6430.4181132, truth 6424.9250082. Both flats, or a flat and an end, moved in one edit do the same. Once the moved flat is past the wall it refuses.
+- scx: the truth in each of these (scx-offset `direct/parting.rs::two_flats_that_part_leave_the_wall_between_them`). It gave solidcore's figures before PF7700.
+- The same with another lump in the body: with a loose 5 mm cube beside that bar solidcore gives 6465.199726 for 6465.003868 at 0.7, and 6473.825060 for 6472.918520 at 0.8, valid. scx gives the truth (`flats_part_on_a_bar_beside_other_lumps`).
+- The same with every face and edge written as nets (`turn_to_nurbs`): 6340.199726 at 0.7, 6456.453708 for 6443.289641 with both flats out by 0.8, valid. scx gives the truth where the walls and their edges are nets (`flats_that_part_on_a_wall_of_nets_are_right_or_refused_by_name`), or refuses with geometry promotion off.
+- Row: PF7700, PF8021, PF9306, PF9375. Seen: pin d917cbe37f, 0b976da3bc.
+
 ### `offset-end-past-an-oblique-flat-s-chord-oversized`
 
 **The end of a round bar, moved out past the place where an oblique side flat leaves the wall, comes back too large, as a clean body with extra faces.**
@@ -8119,6 +8182,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, by reading, not run): `topology.rs` `line_of_no_length` asks for two different `VERTEX_POINT`s at one point, so this edge goes on to be read as a closed edge on a line, which is refused. With two vertices it leaves the edge out.
 - scx (row PF8572, PR #473): left out in both cases, with `Note::EdgeCollapsed`.
 - Evidence: `crates/scx-step/tests/no_length_edges.rs` `a_line_from_a_vertex_to_itself_is_left_out`.
+- Row: none.
+
+### `step-construction-surface-comes-in-as-a-body`
+
+**A surface a STEP file keeps as construction geometry beside a part comes in as a body of the file like the part's own.**
+- Input: a part whose shape is one solid, with a `SHELL_BASED_SURFACE_MODEL` in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` tied to it by a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP`.
+- Truth: one body. The surface is supplemental geometry (CAx-IF recommended practice 1.3, section 5.1), not the part's shape.
+- solidcore (d917cbe37f, by reading, not run): `step_in/mod.rs` takes the solid items of every representation and never asks for this kind, which only the writer names.
+- scx (PF8881, PR #494): it is in `Imported::construction` and `ProductTree::construction`, and the report says so (`ConstructionBodies`). A body the part's own shape lists too stays one.
+- Evidence: `crates/scx-step/tests/construction.rs` `construction_surfaces_are_said_and_the_parts_bodies_come_back`.
 - Row: none.
 ### `pin-torus-box-one-curve-folded-patch`
 
@@ -8585,6 +8658,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF8917, PF8928. Evidence: crates/scx-blend/tests/side_trim.rs.
 - scx: 10 faces on the cones, the round in two at the law's station and no line around the boss. On the NURBS images it builds the same solid since PF8611, 22707.6488, in 12 faces: the wall and the boss's flat side are each left in two there (PF4787). solidcore joins the flat side.
 - Row: PF4787, for scx's own line. Evidence: the two points' pin lines.
+
+### `blend-end-runs-on-past-a-short-shelf`
+
+**A chamfer or a round whose end is cut on a leaning shelf's own face is cut there past the shelf's end too.**
+
+- Input: a block x -30..60, y 0..30, z 0..20 with a shelf on its side (y -5..0, x from -30 to 5 or 14) above the plane `z = 0.6 x - 2 y`; the bottom's edge at y = 0 from x = 0 to 60 chamfered or rounded.
+- Truth, an integral over the section: each point is kept up to the station where the shelf's plane leaves it, and not past the wall that ends the shelf. Shelf to 14: chamfer 6 takes 906.48, round 6 412.0413. Shelf to 5: chamfer 3 takes 251.25, round 3 109.7062.
+- solidcore (0b976da3bc, every fix on, run): 900, 411.769984, 247.5 and 109.413744, with no error: the end lies on the shelf's plane over the whole section, so a wedge under it is left past the shelf's end. Right up to the size where the plane reaches the shelf's end on the bottom (4.2 and 1.5).
+- Not wrong: 2880 and 1440 for the sizes 12 beside a shelf to 40 (row PF9696). Its foot runs out at the block's top, at x = 33.3, with no wall facing along the edge there, so the shelf's plane closes the end as in a plain mitre. An earlier table of ours expected 2888.8889 and 1440.1958, from a stop at the foot's end.
+- scx did the same until PF9065.
+- Row: PF9065, PF9696. Evidence: crates/scx-blend/tests/side_trim.rs, `an_end_on_a_short_shelf_s_own_face_stops_where_the_shelf_does`, `a_shelf_that_runs_out_at_the_part_s_top_carries_its_plane_on`.
 ### `patch-of-two-rounds-stands-out-past-the-chamfer`
 
 **Two rounds and a chamfer at one corner, asked in one kernel call, are closed by a patch that stands out past the chamfer's plane.**
@@ -8631,3 +8715,66 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, every fix on, run): with the block 255.221267 at 11 and 233.164800 at 12; without it 42.933333 and 46.933333. At 10 it is right (500) on both. It carries the turned side on through the part as a wall over the face, and keeps all the chamfer would take behind it.
 - scx took 10.933333 and 11.933333 with the block until PF8833, and was wrong at exactly 10 as well; both are now right.
 - Row: PF8833. Evidence: crates/scx-blend/tests/side_trim.rs.
+### `step-higher-usage-adds-a-part`
+
+**A STEP record that names one placement of a part several levels down puts the part in once more, and the part of a usage written as several types is loose beside its assembly.**
+- Input: (a) Top has Sub, Sub has one plate, and a `SPECIFIED_HIGHER_USAGE_OCCURRENCE` names that plate from Top. (b) An assembly with a screw, the usage one instance of `ASSEMBLY_COMPONENT_USAGE`, `NEXT_ASSEMBLY_USAGE_OCCURRENCE` and `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE` with count 4.
+- Truth: (a) one plate; (b) the screw in its assembly, four of it (ISO 10303-44; PDM schema usage guide 4.3, §4.1.2 and §4.2.1.1).
+- solidcore (pin 0b976da3bc, read, not run): its import (`step_in/mod.rs`) takes every such record as a usage, so (a) has two plates; it takes an instance by its first type and reads the parts from that record, which has none, so (b) has no usage.
+- scx (PF9412): both right, and a warning that four are meant and one is placed.
+- Evidence: crates/scx-step/tests/usages.rs. Row: PF9412.
+
+### `bevel-stop-along-a-flat-refused`
+
+**solidcore refuses to move the radial end of a partial bevel along the flat it ends on.**
+- Input: a cylinder of radius 11, z 0..17, kept where x >= -9 and y <= 10.99 (or 10.875); its lower arc chamfered 0.3; the chamfer's flat end at the flat, which stands on a radius, moved 0.01, 0.1 or 0.2 into the bar.
+- Truth: the bar less what the cone takes between the two places of the end, a double integral over radius and depth.
+- solidcore (pin 0b976da3bc, every fix on, run): refused, `Status(1001)`, all six.
+- scx builds them, and the way back.
+- Row: PF9467. Evidence: crates/scx-offset/tests/direct/taper.rs.
+
+### `chamfer-past-a-tangent-arc-doubled`
+
+**An equal chamfer that runs past an arc beside its edge onto the smooth side beyond is cut at twice the distance asked or more.**
+
+- Input: a prism 10 high on a 20 x 20 square whose corner at the origin is cut by an arc r 5 about (5, 3), tangent to `x = 0` at height 3, its edge at (1, 0) chamfered 5; the same with an arc r 1 about (1, 0.6), its edge at (0.2, 0) chamfered 2, 2.5 and 5.
+- Truth: each foot the distance asked from the edge along its face (ruling D59): the arc's length and then straight on. The section's area by a polygon of 3000 points on the arc: r 5 at 5 takes 133.912472.
+- solidcore (pin d917cbe37f, every upstream fix on): it takes 490.4376 there, a triangle of legs 10 (body 3500.000000), and triangles of legs 4, 5 and 10 on the smaller arc (bodies 3920, 3875, 3500), all `valid`. The offset is read at the edge's wedge of 127 degrees and rolled into the right angle past the arc. By 10 on both it is refused `TooLarge`.
+- scx: 133.912472 at 5, along the faces, and right at every size to the sides' length (rows PF9047, PF9405).
+
+### `chamfer-past-tangent-arcs-on-both-sides`
+
+**An equal chamfer that runs past an arc on each side of its edge is cut at other distances than asked, a sliver of the right cut from 3 on arcs of 2, and from 4 it is refused.**
+
+- Input: a prism 10 high on a 20 x 20 square whose corner at the origin is cut by two arcs r 2, about (2, 1.2) and (1.2, 2), each tangent to a side; the edge where they meet, at (0.2435, 0.2435), chamfered equally. Each arc holds 0.9973 from the edge.
+- Truth: each foot the distance asked from the edge along its face (ruling D59), the arc's length and then straight on: 1.0160 taken at 0.5 (on the arcs, by a polygon of 8000 points), and in closed form past them 5.1266 at 1, 22.1537 at 2, 49.1808 at 3 and 133.2352 at 5.
+- solidcore (pin 0b976da3bc): 1.0221 at 0.5 (its straight distances, `chamfer-section-chord-setback`), 5.1579 at 1, 7.9485 at 2 and 7.4523 at 3, all `valid`; at 4, 5, 6 and 8 `TooLarge`.
+- scx: right at every size to the sides' length (row PF9405; before, 4.7 to 5.13 came out as slivers).
+
+### `split-rim-loses-its-far-edge`
+
+**A rim picked in two pieces is chamfered past the boss's foot that the same rim in one piece keeps.**
+- Input: a disc of radius 20 and height 10 under a coaxial boss of 17, 5 or 1 high; the disc's rim split at two points and both pieces chamfered 4, edges to be kept (the default).
+- Truth: the body is the same however its circle is divided, so the foot stays (Brett, D134): `2 pi 4 (30 - 1.5)` = 716.283125 mm3.
+- solidcore (pin d917cbe37f, every fix on, run): the whole rim 716.283125; in two pieces 885.929128, past the foot, with no notice. It keeps edges for a request of one edge alone (`edges.len() == 1`) and takes out
+  a split between two picks only where another edge ends there (`without_splits_with_ends`). A boss 1 high, its own rim in two pieces and chamfered or rounded 4: refused, where the whole rim builds.
+- scx did the same until PF9244; now 716.283125 for both.
+- Row: PF9244, PF9245. Evidence: crates/scx-blend/tests/split_rim.rs. Seen: pin d917cbe37f.
+### `a-moved-round-touched-at-one-end-refused`
+
+**solidcore refuses a round moved with its two walls where they lean so as to touch it at one end.**
+- Input: a block of 20, one edge rounded 4. The round moved out by 0.1 along both walls, each wall leaned to touch it at one end and to stand 0.1 inside it at the other. Also by 0.5 with 0.5 and 1 inside, and by -0.5 with 0.5.
+- Truth: 7978.375917 for the first, the section's area summed along the round.
+- solidcore (0b976da3bc, every fix on, run): refused, `Status(1001)`, at whichever end they touch. With both ends inside, 0.01 and 0.1, it builds 7975.053546, right.
+- scx (PF9428): builds all of them, Full clean.
+- Row: none (scx right). Evidence: crates/scx-offset/tests/moved_round.rs.
+
+### `rounds-on-edges-that-touch`
+
+**Two edges of one side that touch where they meet are refused at every size, together, and build one after the other.**
+
+- Input: a block 60 x 20 x 20 less a cylinder of 20 along y through (60, ., 20); the bottom edge and the cylinder's edge of the side y = 0, in one ask.
+- Truth: the rounds meet in a crease that runs out at (60, r, 0): 17647.094859 at 2, 17310.773967 at 5, 16223.053416 at 10, one integral of the side's area over the depth.
+- solidcore (0b976da3bc, every fix on, run): refuses 0.1 to 12, and chamfers of 0.5, 2 and 5: the side narrows to a point there "and no fillet of any size fits" (`face_closes_to_a_point`, `walls_touch_beside_closing_face`). The bottom edge first and the cylinder's edge after it builds, and is that very body: 17712.190887 at 0.5, 17647.094859 at 2, 17310.773967 at 5.
+- scx: builds every size, one ask, Full clean.
+- Evidence: crates/scx-blend/tests/touching_edges.rs. Row: PF9558.

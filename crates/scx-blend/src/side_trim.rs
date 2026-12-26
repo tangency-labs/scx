@@ -11,7 +11,8 @@
 //! leaves square to the edge or past its end stands beside no section: the blend there is
 //! whole, and it ends as it would without this reading.
 //!
-//! The end's cap may lie in that plane already. Where it does not ([`apart`]) the blend refuses the
+//! The end's cap may lie in that plane already, and still run on past a wall that ends short of the section
+//! (row `PF9065`, [`Covering::short`]). Where it does not ([`apart`]) the blend refuses the
 //! corner before anything is built, and [`crate::round_into_wall`] builds the blend into the
 //! wall read here ([`reached`]). Neither asks how steeply the foot leaves the edge.
 
@@ -24,11 +25,11 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::carry_on::concave_edge;
+use crate::carry_on::{concave_edge, wedge_read};
 use crate::corner::{Cap, FLUSH};
 use crate::flat::{Flats, line_of};
-use crate::round_into_wall::{Reached, leaving};
-use crate::{BlendAsk, InsertError, Size, opening};
+use crate::round_into_wall::{Reached, backs_of, leaving};
+use crate::{BlendAsk, EndKind, InsertError, Size, opening};
 
 /// A wall that covers part of a picked edge from one of its ends.
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +38,9 @@ pub(crate) struct Covering {
     pub(crate) reached: Reached,
     /// A point of the wall's plane, and its unit normal out of the wall's material.
     plane: (Point3, Vec3),
+    /// Whether the wall ends beside the edge while its plane still holds some of the blend's section
+    /// ([`ends_short`]): an end cut on that plane would keep what no wall stands beside.
+    pub(crate) short: bool,
 }
 
 /// What the edge of a picked edge's face past the pick's end tells of the pick's own stations.
@@ -288,12 +292,125 @@ pub(crate) fn covering(
         ) else {
             continue;
         };
+        let short = ends_short(body, ask, (pick, side, v), (back, out), budget, cx)?;
         found.push(Covering {
+            short,
             reached: Reached { pick, side, foot },
             plane: (at.point(), out),
         });
     }
     Ok(found)
+}
+
+/// Whether the wall over `side` whose plane passes the end `v` of `pick`, its unit normal `out` out of its
+/// material, stops short of the blend of `ask` (row `PF9065`): the blend's contact line on `side` meets
+/// the wall's foot, but on the edge's other face the wall's plane reaches its contact line only past the wall
+/// that ends this one, or past the foot's end.
+///
+/// Only a return ends a wall: the face that adjoins the foot's end at a re-entrant turn and faces away from `v`
+/// along the edge (`back`). Its plane, carried on, is what cuts the section, so the face itself need not
+/// come near the blend, however little of it there is. A foot that runs out at the part's far face, with no return there,
+/// ends nothing: the wall's plane closes the blend as it closes a plain mitre (row `PF9696`). A stop
+/// at that foot's end would put a step into a window's blend at the slightest draft.
+///
+/// The section lies in the triangle of the edge and its two contact lines and holds both, so no part of it stays
+/// on the plane further along than the farther of the two.
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a bend not read.
+fn ends_short(
+    body: &Brep,
+    ask: &BlendAsk,
+    (pick, side, v): (EdgeId, FaceId, VertexId),
+    (back, out): (Vec3, Vec3),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let tol = body.resolution().approx().mm();
+    let zone = body.resolution().zone().mm();
+    let rate = back.dot(out);
+    if rate <= 0.0 {
+        return Ok(false);
+    }
+    let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+        return Ok(false);
+    };
+    let Some((next, end)) = foot_end(body, (side, pick, v), tol) else {
+        return Ok(false);
+    };
+    let size = ask.size.scale().mm();
+    let mut flats = Flats::default();
+    let outward = |f, budget: &mut Budget| flats.outward(body, f, budget, cx);
+    let Some(w) = wedge_read(body, pick, size, outward, budget, cx)? else {
+        return Ok(false);
+    };
+    let Some(backs) = backs_of(&w, &ask.size) else {
+        return Ok(false);
+    };
+    // where along the edge the wall's plane reaches each contact line
+    let mut on = [0.0; 2];
+    for (k, (into, by)) in w.into.into_iter().zip(backs).enumerate() {
+        let reach = into * by;
+        let station = -reach.dot(out) / rate;
+        if w.faces.get(k) == Some(&side) {
+            on[0] = station;
+        } else {
+            on[1] = station;
+            // (the wall that ends this one, read where its plane is met on the same contact line)
+            if concave_edge(body, next, size, budget, cx)? != Some(true) {
+                return Ok(false);
+            }
+            let Some(beyond) = body.edge(next).and_then(|g| {
+                let mut faces = g.fins().map(|f| f.face);
+                faces.find(|&f| f != side)
+            }) else {
+                return Ok(false);
+            };
+            let Some(n) = flats.outward(body, beyond, budget, cx)? else {
+                return Ok(false);
+            };
+            let facing = n.dot(back);
+            if facing <= FLUSH {
+                return Ok(false);
+            }
+            // (no wall is carried on past the last station its foot covers, however the next one leans)
+            let ended = (((end - at) - reach).dot(n) / facing).min((end - at).dot(back));
+            if station <= ended + zone {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(on[0] <= (end - at).dot(back) + zone)
+}
+
+/// The edge of `side` after the foot that follows `pick` at its end `v`, read on through the edges that carry
+/// the foot's line on, and the point where it starts. `None` where the foot is no line.
+fn foot_end(
+    body: &Brep,
+    (side, pick, v): (FaceId, EdgeId, VertexId),
+    tol: f64,
+) -> Option<(EdgeId, Point3)> {
+    let (uses, at) = opening::ring_of(body, side, pick)?;
+    let n = uses.len();
+    let on = uses.get(at)?.1[1] == v;
+    let from = body.vertex(v)?.point();
+    let mut end = from;
+    let mut along: Option<Vec3> = None;
+    for k in 1..n {
+        let &(e, [a, b]) = uses.get((if on { at + k } else { at + n - k }) % n)?;
+        let far = body.vertex(if on { b } else { a })?.point();
+        let line =
+            straight(body, e, tol) && along.is_none_or(|d| (far - from).cross(d).length() <= tol);
+        if !line {
+            return along.map(|_| (e, end));
+        }
+        if along.is_none() {
+            along = Some(Vec3::from((far - from).normalized()?));
+        }
+        end = far;
+    }
+    None
 }
 
 /// Whether the end's cap parts from one of `walls`: it does not lie in the wall's plane, to `tol`.
@@ -317,7 +434,8 @@ pub(crate) fn apart(walls: &[Covering], cap: Option<&Cap>, tol: f64) -> bool {
 
 /// The walls a blend refused at its end `v` is built into: every one that covers part of its
 /// edge there, for the cap that parts from one of them ends the blend on none. Empty where none
-/// does.
+/// does, and where the end is cut on its own face or its rail runs out (`end`) and that is the one wall there, unless the
+/// wall ends short of the blend ([`Covering::short`]).
 ///
 /// # Errors
 ///
@@ -325,7 +443,7 @@ pub(crate) fn apart(walls: &[Covering], cap: Option<&Cap>, tol: f64) -> bool {
 pub(crate) fn reached(
     body: &Brep,
     asks: &[BlendAsk],
-    v: VertexId,
+    (v, end): (VertexId, EndKind),
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Reached>, InsertError> {
     let mut budget = cx.budget();
@@ -337,8 +455,11 @@ pub(crate) fn reached(
         if body.edge(e).is_none_or(|e| !e.ends().contains(&v)) {
             continue;
         }
-        found = covering(body, ask, e, v, &mut budget, cx)
-            .map(|walls| walls.iter().map(|w| w.reached).collect());
+        found = covering(body, ask, e, v, &mut budget, cx).map(|walls| match walls.as_slice() {
+            _ if end == EndKind::RunsOut && walls.len() > 1 => Vec::new(),
+            [w] if !w.short && matches!(end, EndKind::OnEndFace | EndKind::RunsOut) => Vec::new(),
+            walls => walls.iter().map(|w| w.reached).collect(),
+        });
         if !matches!(&found, Ok(walls) if walls.is_empty()) {
             break;
         }

@@ -983,6 +983,63 @@ fn a_creased_round_s_face_left_open_is_owed() {
     }
 }
 
+/// The debt outlives an edit elsewhere (row `PF9283`): a check of the edit does not search the
+/// creased round's faces again, and still lists each of those the full check leaves open, so
+/// the body never reads proved for having been edited.
+#[test]
+fn a_creased_round_s_face_left_open_is_owed_after_an_edit_elsewhere() {
+    use scx_num::cert::{Basis, Owed, Recorded};
+    use scx_num::units::{Accuracy, Length};
+    let base = rounded(16.5, 0.75, 0.75, Proofs::Sample).unwrap();
+    let open = |found: &scx_check::Findings| -> Vec<scx_brep::Entity> {
+        let owed = found.unchecked.iter();
+        owed.filter(|x| x.1 == Owed::BlendFaceFold)
+            .map(|x| x.0)
+            .collect()
+    };
+    // A vertex off one of the faces left open: the edit there leaves that face as it was.
+    let before = with_proofs(Proofs::Sample, |cx| {
+        scx_check::check(&base, cx, Scope::Feature).unwrap()
+    });
+    let left = open(&before);
+    let clear = |v: &scx_brep::Vertex<'_>, f: &scx_brep::Entity| {
+        v.edges()
+            .all(|e| e.fins().all(|fin| scx_brep::Entity::Face(fin.face) != *f))
+    };
+    let away = base
+        .vertices()
+        .find(|v| left.iter().any(|f| clear(v, f)))
+        .unwrap()
+        .id();
+    let mut d = base.clone().into_draft();
+    d.vertex_mut(away).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(3.0 * base.resolution().zone().mm())).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let doc = Document::with_resolution(base.resolution());
+    let edited = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let [whole, edit, since] = with_proofs(proofs, |cx| {
+            [
+                scx_check::check(&edited, cx, Scope::Feature).unwrap(),
+                scx_check::check_edit(&edited, &base, cx, Scope::Feature).unwrap(),
+                scx_check::check_since(&edited, &base, &[], cx, Scope::Feature).unwrap(),
+            ]
+        });
+        let left = open(&whole);
+        assert!(!left.is_empty(), "{proofs:?}");
+        for found in [&edit, &since] {
+            let listed = open(found);
+            assert!(
+                left.iter().all(|f| listed.contains(f)),
+                "{proofs:?}: {left:?} {listed:?}"
+            );
+            assert!(!found.is_proved(), "{proofs:?}");
+        }
+        assert!(edit.spent.work < whole.spent.work, "{proofs:?}");
+    }
+}
+
 /// Prove refuses the fold as before: that no other ball covers the round is not proved.
 #[test]
 fn a_creased_corner_is_refused_proving() {

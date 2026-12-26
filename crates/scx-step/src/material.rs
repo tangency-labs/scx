@@ -55,9 +55,10 @@ const CATEGORIES: [&str; 8] = [
 
 /// The relations of an assembly to a component, as the product reader has them
 /// ([`scx_p21::product::OccurrenceKind`]).
-const ASSEMBLY: [&str; 3] = [
+const ASSEMBLY: [&str; 4] = [
     "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
     "ASSEMBLY_COMPONENT_USAGE",
+    "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE",
     "SPECIFIED_HIGHER_USAGE_OCCURRENCE",
 ];
 

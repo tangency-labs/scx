@@ -483,6 +483,21 @@ fn finish(
     body: &Brep,
     picked: &[FaceId],
     map: &Affine,
+    made: Done<Moved>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let moved: Vec<_> = picked
+        .iter()
+        .filter_map(|&id| {
+            let (surface, _) = body.face(id)?.surface().transformed(map).ok()?;
+            Some((id, surface))
+        })
+        .collect();
+    finish_on(&moved, made, cx)
+}
+
+fn finish_on(
+    moved: &[(FaceId, Surface)],
     mut made: Done<Moved>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
@@ -493,13 +508,6 @@ fn finish(
     // Replace tool-local origins by the original moving faces. A wall
     // that left the stock has no descendant.
     let bounds = made.body.bounding_box().ok_or(OffsetError::NoSolid)?;
-    let moved: Vec<_> = picked
-        .iter()
-        .filter_map(|&id| {
-            let (surface, _) = body.face(id)?.surface().transformed(map).ok()?;
-            Some((id, surface))
-        })
-        .collect();
     for (id, source) in &mut made.changes.faces.created {
         let Some(face) = made.body.face(*id) else {
             continue;
@@ -516,7 +524,7 @@ fn finish(
             .copied()
             .filter(|o| !matches!(o, Origin::Operand(..)))
             .collect();
-        for (g, surface) in &moved {
+        for (g, surface) in moved {
             if scx_surface::same_surface(surface, face.surface(), &bounds, cx.doc.resolution()) {
                 old.push(Origin::Face(*g));
             }
@@ -527,6 +535,7 @@ fn finish(
 }
 
 mod contact;
+pub(super) mod ridge;
 mod section;
 mod stepped;
 fn heal(

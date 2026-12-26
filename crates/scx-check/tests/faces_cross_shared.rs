@@ -1181,3 +1181,166 @@ fn a_balls_net_crosses_a_wall_where_both_run_over_their_curve() {
         }
     }
 }
+
+/// Where a joint of [`arc_joint`] ends short of its walls' boxes, and what the upper wall does
+/// past an end of it.
+#[derive(Clone, Copy, Debug)]
+struct PastEnd {
+    /// The angles the shared arc runs between, inside the walls' `0.2` to `1.4`.
+    arc: [f64; 2],
+    /// Where the upper wall dips through the lower one, in angle.
+    dip: Option<[f64; 2]>,
+    /// The angle both walls are turned about the axis by: at 5.5 the arc runs over
+    /// the lower wall's seam, at a whole turn.
+    turn: f64,
+    /// Whether the shared arc runs against its angle.
+    reversed: bool,
+}
+
+/// Two walls of the cylinder of radius [`R`] about the y axis, below and above `y = 0`, joined
+/// smoothly along an arc of the circle there; both run on past both ends of the arc, the lower one
+/// stepped a ten-thousandth down there. The upper wall is a net. Over `dip` it leaves `y = 0` outward and down, comes back through the lower
+/// wall and goes up inside it, so the two cross there, and nowhere else.
+fn arc_joint(p: PastEnd) -> Brep {
+    const STEP: f64 = 1e-4;
+    const FAR: [f64; 2] = [0.2, 1.4];
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    let turned = Vec3::new(fmath::sin(p.turn), 0.0, fmath::cos(p.turn));
+    let circle = |y: f64, sense| {
+        let f = Frame::new(Point3::new(0.0, y, 0.0), Vec3::Y, turned).unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(R), sense).unwrap())
+    };
+    let on = |t: f64, y: f64| at(R, t + p.turn, y);
+    let arc = |s: &mut Sheet, y: f64, t: [f64; 2], v: [VertexId; 2]| {
+        s.edge(circle(y, Sense::Forward), t[0], t[1], v)
+    };
+    let back = |e: (EdgeId, Sense)| (e.0, e.1.reversed());
+    let ends = p.arc.map(|t| s.v(on(t, 0.0)));
+    let shared = if p.reversed {
+        let c = circle(0.0, Sense::Reversed);
+        back(s.edge(c, -p.arc[1], -p.arc[0], [ends[1], ends[0]]))
+    } else {
+        arc(&mut s, 0.0, p.arc, ends)
+    };
+    let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let wall = Cylinder::new(round(0.0), Length::from_mm(R), Sense::Forward).unwrap();
+    let wall = Surface::Cylinder(wall);
+    let mut faces = Vec::new();
+    for (far, step) in [(-2.0, STEP), (3.0, 0.0)] {
+        let out = FAR.map(|t| s.v(on(t, -step)));
+        let rim = FAR.map(|t| s.v(on(t, far)));
+        let mut foot = ends;
+        let mut uses = vec![shared];
+        if step > 0.0 {
+            foot = p.arc.map(|t| s.v(on(t, -step)));
+            uses.insert(0, s.line(foot[0], ends[0]));
+            uses.push(s.line(ends[1], foot[1]));
+        }
+        uses.insert(0, arc(&mut s, -step, [FAR[0], p.arc[0]], [out[0], foot[0]]));
+        uses.push(arc(&mut s, -step, [p.arc[1], FAR[1]], [foot[1], out[1]]));
+        uses.push(s.line(out[1], rim[1]));
+        uses.push(back(arc(&mut s, far, FAR, rim)));
+        uses.push(s.line(rim[0], out[0]));
+        if faces.is_empty() {
+            uses = uses.into_iter().rev().map(back).collect();
+        }
+        let loops = s.d.exact_loops(&wall, &[uses], &doc).unwrap();
+        let rec = FaceRecord::new(wall.clone(), [shell, shell], loops);
+        faces.push(s.d.add_face(rec).unwrap());
+    }
+    let body = s.d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let upper = body.face(faces[1]).unwrap();
+    let bx = upper.uv_box().unwrap();
+    let Surface::Cylinder(c) = &wall else {
+        unreachable!()
+    };
+    let mut net = wall.to_nurbs(&bx).unwrap();
+    if let Some(dip) = p.dip {
+        let u = dip.map(|t| {
+            let whole = c.arcs().parameter(2.0 * PI);
+            let at = c.arcs().parameter(t + p.turn);
+            [at, at - whole]
+                .into_iter()
+                .find(|x| bx.x_min() < *x && *x < bx.x_max())
+                .unwrap()
+        });
+        for (axis, t, times) in [
+            (ParamAxis::U, u[0], 2),
+            (ParamAxis::U, u[1], 2),
+            (ParamAxis::V, 0.1, 1),
+            (ParamAxis::V, 0.2, 1),
+        ] {
+            net = net.insert_knot(axis, t, times).unwrap();
+        }
+        let h = dip[1] - dip[0];
+        let mut moved = 0;
+        let mid = (dip[0] + dip[1]) / 2.0 + p.turn;
+        let points = net.points().map(|q| {
+            let theta = fmath::atan2(q[0], q[2]);
+            let same = fmath::cos(theta - mid) > fmath::cos(0.4 * h);
+            let level = [0.1, 0.2].iter().position(|y| (q[1] - y).abs() < 1e-9);
+            match level {
+                Some(k) if same => {
+                    moved += 1;
+                    let (r, y) = [(1.0 + h, -0.1 - 2.0 * h), (1.0 - 2.0 * h, -0.2 - 3.0 * h)][k];
+                    [q[0] * r, y, q[2] * r]
+                }
+                _ => *q,
+            }
+        });
+        assert_eq!(moved, 2);
+        net = net.with_points(points).unwrap();
+    }
+    let mut d = body.into_draft();
+    d.face_mut(faces[1]).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// Row PF9284: the bands of a smooth joint end with its arc, and what lies past the arc is asked:
+/// walls that cross from one, two or ten zones past either end of it are never passed as clean,
+/// whichever way the arc runs, on a wall that runs over its cylinder's seam too; and the search
+/// does not run along the joint (over 10,000 units where the bands were not proved, the walls
+/// turned by 0). Nearest the corner the intersector may still leave the pair open.
+#[test]
+fn walls_that_cross_just_past_a_smooth_joints_end_are_not_passed() {
+    let arc = [0.5, 1.1];
+    let mut seen = 0;
+    for turn in [0.0, 0.7, 2.5, 5.5] {
+        for reversed in [false, true] {
+            let joint = |dip| {
+                let p = PastEnd {
+                    arc,
+                    dip,
+                    turn,
+                    reversed,
+                };
+                (found_within(&arc_joint(p), 2_000_000), p)
+            };
+            let (f, p) = joint(None);
+            assert!(f.list.is_empty() && f.undecided.is_empty(), "{p:?}: {f:?}");
+            for zones in [1.0, 2.0, 10.0] {
+                let d = zones * 1e-5 / R;
+                for len in [0.02, 0.2] {
+                    for dip in [
+                        [arc[1] + d, arc[1] + d + len],
+                        [arc[0] - d - len, arc[0] - d],
+                    ] {
+                        let (f, p) = joint(Some(dip));
+                        assert!(!f.is_clean(), "{p:?}");
+                        assert!(f.list.len() + f.undecided.len() == 1, "{p:?}: {f:?}");
+                        let open = f.list.is_empty();
+                        assert!(!open || f.spent.work < 2_000, "{p:?}: {}", f.spent.work);
+                        if let [Finding::FacesCross { witness, .. }] = &f.list[..] {
+                            let t = fmath::atan2(witness.x, witness.z) - turn;
+                            let t = fmath::atan2(fmath::sin(t), fmath::cos(t));
+                            assert!(dip[0] < t && t < dip[1] && witness.y < 0.0, "{p:?} {t}");
+                            seen += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen >= 20, "{seen}");
+}

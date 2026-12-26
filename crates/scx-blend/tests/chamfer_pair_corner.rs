@@ -602,3 +602,235 @@ fn a_corner_that_shares_a_chamfer_with_one_that_does_not_fit_stays_too() {
     assert_eq!(why, [NoFlatCorner::Passes, NoFlatCorner::SharpEdgeBends]);
     assert_eq!(none, []);
 }
+
+/// The bracket of row `PF9486`: an L in plan drawn on two axes at the angle `t`, its arms
+/// `arms` thick along the axes and 20 long past the inside corner, 20 high. `V` is that corner
+/// on the top. The inside upright is filled and the top edge along one arm cut, both `d`; the
+/// top edge along the other arm stays sharp.
+struct Bracket {
+    body: Brep,
+    t: f64,
+    arms: [f64; 2],
+}
+
+impl Bracket {
+    fn new(t: f64, arms: [f64; 2]) -> Self {
+        let [w0, w1] = arms;
+        let (x, y) = (w0 + 20.0, w1 + 20.0);
+        let at = |[x, y]: [f64; 2]| [x + y * fmath::cos(t), y * fmath::sin(t)];
+        let outline = [[0.0, 0.0], [x, 0.0], [x, w1], [w0, w1], [w0, y], [0.0, y]].map(at);
+        let body = extrude_in(
+            &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            polygon(&outline),
+            Vec::new(),
+            0.0,
+            20.0,
+        );
+        Self { body, t, arms }
+    }
+
+    /// The point `x` and `y` along the two axes from the inside corner, at `z`.
+    fn at(&self, x: f64, y: f64, z: f64) -> [f64; 3] {
+        let (x, y) = (x + self.arms[0], y + self.arms[1]);
+        [x + y * fmath::cos(self.t), y * fmath::sin(self.t), z]
+    }
+
+    /// The upright and the middle of the top edge along axis `k`, with sizes.
+    fn asks(&self, k: usize, d: f64) -> Vec<BlendAsk> {
+        let top = [self.at(10.0, 0.0, 20.0), self.at(0.0, 10.0, 20.0)][k];
+        [self.at(0.0, 0.0, 10.0), top]
+            .map(|p| chamfer(edge_at(&self.body, p), d))
+            .to_vec()
+    }
+
+    /// The volume with the flat face. Its plane holds the sharp edge's line, so it ends both
+    /// chamfers' prisms at `V`, each a truncated triangular one: the section times the mean of
+    /// its three edges. Those are 20, 20 and, at `C`, `20 - d` for either: `A` and `B` lie on the
+    /// sharp edge's line, which the far ends are parallel to.
+    fn flat(&self, d: f64) -> f64 {
+        vol(&self.body) + 0.5 * d * d * (fmath::sin(self.t) - 1.0) * (20.0 - d / 3.0)
+    }
+}
+
+/// Row `PF9486`: the flat face fits while the cut is narrower than the arm it runs along. The
+/// trace reads its rail on the top three sizes past the corner, over the other arm and, from a
+/// third of that one's thickness on, across its far side; no part of the rail there is built.
+#[test]
+fn the_flat_face_closes_the_corner_up_to_the_width_of_the_arm_it_is_cut_along() {
+    for (deg, arms) in [
+        (90.0_f64, [10.0, 10.0]),
+        (90.0, [10.0, 20.0]),
+        (90.0, [20.0, 10.0]),
+        (80.0, [10.0, 10.0]),
+        (100.0, [10.0, 10.0]),
+    ] {
+        let t = deg.to_radians();
+        let l = Bracket::new(t, arms);
+        for k in [0, 1] {
+            // the cut's foot on the top stays short of the arm's other side
+            let wide = arms[1 - k] * fmath::sin(t);
+            for d in [3.3333, 3.33334, 4.0, 6.0, 9.0, 9.8, 14.0] {
+                if d >= wide {
+                    continue;
+                }
+                let what = format!("{deg} degrees, arms {arms:?}, axis {k}, {d}");
+                let mut a = l.asks(k, d);
+                let (o, left) = made(&l.body, &a, MixedChamfers::Flat)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                holds(&what, &o, l.flat(d), FLAT);
+                assert_eq!(left, [], "{what}");
+                a.reverse();
+                let (o, left) = made(&l.body, &a, MixedChamfers::Flat).unwrap();
+                holds(&what, &o, l.flat(d), FLAT);
+                assert_eq!(left, [], "{what}");
+            }
+        }
+    }
+}
+
+/// The cut run along the top and the bottom of one arm, and one along each: two flat faces, on
+/// the fill's two ends. Each cut is 20 long but at `C`, the fill `2 d` shorter there.
+#[test]
+fn a_flat_face_closes_each_end_of_the_upright_past_a_third_of_the_arm() {
+    let l = Bracket::new(FRAC_PI_2, [10.0, 10.0]);
+    for d in [4.0, 7.0, 9.0] {
+        for under in [l.at(10.0, 0.0, 0.0), l.at(0.0, 10.0, 0.0)] {
+            let mut a = l.asks(0, d);
+            a.push(chamfer(edge_at(&l.body, under), d));
+            let what = format!("{d}, {under:?}");
+            let (o, left) =
+                made(&l.body, &a, MixedChamfers::Flat).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let edges = (20.0 - 2.0 * d / 3.0) - 2.0 * (20.0 - d / 3.0);
+            holds(&what, &o, 10000.0 + 0.5 * d * d * edges, [13, 29, 18]);
+            assert_eq!(left, [], "{what}");
+        }
+    }
+}
+
+/// A pocket in the top past the corner, across the line of the cut's rail, stays as it is.
+#[test]
+fn a_pocket_past_the_corner_on_the_line_of_the_rail_is_left_alone() {
+    let l = Bracket::new(FRAC_PI_2, [10.0, 10.0]);
+    let b = cut(&l.body, &block([4.0, 2.0, 15.0], [2.0, 6.0, 9.0]));
+    for d in [2.0, 4.0, 7.0] {
+        let a = [[10.0, 10.0, 10.0], [20.0, 10.0, 20.0]].map(|p| chamfer(edge_at(&b, p), d));
+        let (o, left) = made(&b, &a, MixedChamfers::Flat).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        let n = counts(&b);
+        holds(
+            &format!("{d}"),
+            &o,
+            l.flat(d) - 60.0,
+            [n[0] + 3, n[1] + 7, n[2] + 4],
+        );
+        assert_eq!(left, []);
+    }
+}
+
+/// `f`'s integral from `a` to `b` by Simpson's rule in 4000 pieces.
+fn simpson(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let h = (b - a) / 4000.0;
+    (0..=4000)
+        .map(|i| {
+            let w = match i {
+                0 | 4000 => 1.0,
+                i if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            w * f(a + h * f64::from(i))
+        })
+        .sum::<f64>()
+        * h
+        / 3.0
+}
+
+/// A quarter disc of radius 20 on the back of a bar 10 thick, 20 high: the upright where the
+/// disc's wall meets the bar is filled and the disc's top arc cut, both `d`. The cut's rail on
+/// the top is the circle of radius `20 - d`, which past the corner runs over the bar and off its
+/// far side.
+///
+/// The fill's foot on the wall is `p = d / 20` round it, its foot on the bar `d` along. The flat
+/// face's plane is `k y` under the top, `k = d / (20 sin p)`. Above it the fill is not there, and
+/// the cut takes at `(r, a)` the lesser of `k r sin a` and the cone's depth `r - 20 + d`.
+#[test]
+fn a_cut_along_an_arc_takes_the_flat_face_where_its_rail_runs_off_past_the_corner() {
+    let quarter = extrude_xy(
+        vec![
+            line([0.0, 0.0], [20.0, 0.0]),
+            arc([0.0, 0.0], 20.0, 0.0, FRAC_PI_2),
+            line([0.0, 20.0], [0.0, 0.0]),
+        ],
+        Vec::new(),
+        0.0,
+        20.0,
+    );
+    let b = union(&quarter, &block([0.0, -10.0, 0.0], [40.0, 10.0, 20.0]));
+    let m = 20.0 * core::f64::consts::FRAC_1_SQRT_2;
+    for d in [2.0, 4.0, 5.0, 7.0] {
+        let a = [[20.0, 0.0, 10.0], [m, m, 20.0]].map(|p| chamfer(edge_at(&b, p), d));
+        let (o, left) = made(&b, &a, MixedChamfers::Flat).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        let (s, c) = (fmath::sin(d / 20.0), fmath::cos(d / 20.0));
+        let k = d / (20.0 * s);
+        let fill = simpson(0.0, 20.0 * s, |y| {
+            let chord = 20.0 + d + (20.0 * c - 20.0 - d) * y / (20.0 * s);
+            (chord - (400.0 - y * y).sqrt()) * (20.0 - k * y)
+        });
+        let cut = simpson(20.0 - d, 20.0, |r| {
+            let depth = r - 20.0 + d;
+            let a = fmath::atan2(depth, (k * k * r * r - depth * depth).sqrt());
+            r * (k * r * (1.0 - fmath::cos(a)) + depth * (FRAC_PI_2 - a))
+        });
+        let want = vol(&b) + fill - cut;
+        assert!(
+            (vol(&o) - want).abs() < 1e-7,
+            "{d}: {}, not {want}",
+            vol(&o)
+        );
+        assert_eq!(
+            (o.faces().len(), left),
+            (b.faces().len() + 3, vec![]),
+            "{d}"
+        );
+        sound(&format!("{d}"), &o);
+    }
+}
+
+/// The arm the cut runs along narrows from 10 to 4. Up to 4 the cut's rail keeps to the top all
+/// the way and the flat face closes the corner. Past it the rail leaves the top across the
+/// slanted side before the far end: the cut is made on its own there, after the fill, so the
+/// corner is the one made unless asked, and the warning names it.
+#[test]
+fn a_cut_whose_rail_leaves_the_arm_before_its_end_keeps_the_other_corner_and_says_so() {
+    let outline = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [30.0, 6.0],
+        [30.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let b = extrude_in(
+        &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        polygon(&outline),
+        Vec::new(),
+        0.0,
+        20.0,
+    );
+    for d in [3.0, 3.9, 5.0, 7.0] {
+        let a = [[10.0, 10.0, 10.0], [20.0, 10.0, 20.0]].map(|p| chamfer(edge_at(&b, p), d));
+        let (o, left) = made(&b, &a, MixedChamfers::Flat).unwrap();
+        if d < 4.0 {
+            let n = counts(&b);
+            // as much filled as cut
+            holds(&format!("{d}"), &o, 8800.0, [n[0] + 3, n[1] + 7, n[2] + 4]);
+            assert_eq!(left, []);
+            continue;
+        }
+        let (p, none) = made(&b, &a, MixedChamfers::FillFirst).unwrap();
+        assert!((vol(&o) - vol(&p)).abs() < 1e-9, "{} {}", vol(&o), vol(&p));
+        assert_eq!(counts(&o), counts(&p));
+        assert_eq!(left, [([10.0, 10.0, 20.0], NoFlatCorner::Passes)]);
+        assert_eq!(none, []);
+        sound(&format!("{d}"), &o);
+    }
+}

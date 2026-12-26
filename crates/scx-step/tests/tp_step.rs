@@ -1719,24 +1719,18 @@ fn a_point_off_a_flat_face_waits_however_far_along_it_the_part_lies() {
     }
 }
 
-/// Two `VERTEX_LOOP`s not opposite each other: no one seam reaches both, so the face waits by name.
+/// Two `VERTEX_LOOP`s not opposite each other: no one seam reaches both, so each stays a point on
+/// the whole ball, its seam between the poles of its own frame, with a vertex at each.
 #[test]
-fn two_vertex_loops_no_axis_holds_wait() {
-    let e = try_built(&ball_bounded_by_points(
-        &[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
-        true,
-    ))
-    .unwrap_err();
-    assert!(
-        matches!(
-            e,
-            BuildError::Pending {
-                waits: Waits::VertexLoop,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
+fn two_vertex_loops_no_axis_holds_stay_on_the_whole_ball() {
+    for same_sense in [true, false] {
+        let points = [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0]];
+        let s = built(&ball_bounded_by_points(&points, same_sense));
+        let [regions, shells, faces, _, vertices] = counts(&s);
+        assert_eq!([regions, shells, faces, vertices], [2, 2, 1, 4]);
+        near(vol(&s), 4.0 / 3.0 * PI * 125.0);
+        near(sheet_area(&s), 4.0 * PI * 25.0);
+    }
 }
 
 /// A cylinder radius 3, height 5, about `z`, whose side is bounded by its two rim circles and
@@ -12332,4 +12326,164 @@ fn a_rod_bent_through_three_to_five_torus_faces_reads_whole_whichever_loops_disa
         failed.len(),
         &failed[..failed.len().min(8)]
     );
+}
+
+/// A ball of radius `r` cut flat at `x = cut`, what lies below the cut, its sphere in `n` patches
+/// between great circles through the far point, on a sphere whose axis is `z`, its frame turned
+/// about it by `spin`.
+fn ball_cut_flat_in_patches(r: f64, cut: f64, n: usize, z: V, spin: f64) -> Exchange {
+    let mut w = W::default();
+    let x = [1.0, 0.0, 0.0];
+    let rho = (r * r - cut * cut).sqrt();
+    let way = |k: usize| {
+        let a = TAU * k as f64 / n as f64;
+        [0.0, fmath::cos(a), fmath::sin(a)]
+    };
+    let ends: Vec<u64> = (0..n)
+        .map(|k| {
+            let d = way(k);
+            w.vertex([cut, rho * d[1], rho * d[2]])
+        })
+        .collect();
+    let far = w.vertex([-r, 0.0, 0.0]);
+    let ring = w.circle([cut, 0.0, 0.0], x, [0.0, 1.0, 0.0], rho);
+    let rim: Vec<u64> = (0..n)
+        .map(|k| {
+            w.add(format!(
+                "EDGE_CURVE('',#{},#{},#{ring},.T.)",
+                ends[k],
+                ends[(k + 1) % n]
+            ))
+        })
+        .collect();
+    // From the rim through `way(k)` to the far point: about `way(k) x -x`.
+    let down: Vec<u64> = (0..n)
+        .map(|k| {
+            let d = way(k);
+            let c = w.circle([0.0; 3], cross3(d, neg(x)), d, r);
+            w.add(format!("EDGE_CURVE('',#{},#{far},#{c},.T.)", ends[k]))
+        })
+        .collect();
+    let side = cross3(z, x);
+    let up = cross3(side, z);
+    let (c, s) = (fmath::cos(spin), fmath::sin(spin));
+    let f = w.axis([0.0; 3], z, [0, 1, 2].map(|i| c * up[i] + s * side[i]));
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{f},{})", real(r)));
+    let mut faces: Vec<u64> = (0..n)
+        .map(|k| {
+            let uses = [(rim[k], false), (down[k], true), (down[(k + 1) % n], false)]
+                .map(|(e, way)| w.oe(e, way));
+            let bound = w.bound(&uses, true, true);
+            w.face(&[bound], sphere, true)
+        })
+        .collect();
+    let uses: Vec<u64> = rim.iter().map(|&e| w.oe(e, true)).collect();
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([cut, 0.0, 0.0], x, [0.0, 1.0, 0.0]);
+    faces.push(w.face(&[bound], plane, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
+}
+
+/// A ball cut flat in four patches, one of its edges passing its sphere's pole at `off` radians,
+/// measures as asked and is off by no more than it states (row PF8596). The trim turns half a
+/// round about the pole within about `off` of it, and the quadrature's nodes all missed the turn:
+/// r 5 at 1e-5 came out 4.8e-4 low of 410.5 with 1.2e-6 stated, r 80 at 1e-6 a sixth of its
+/// volume off. The body was right.
+///
+/// Near the middle of the great circle `G` all but vanished at every node of the piece that missed
+/// the turn: weighed by what was read, 1.2e-6 of r 80's volume was lost at 1e-6 off with a quarter
+/// of that stated.
+///
+/// The edge is a great circle between two patches, or the cut's rim, with either pole of the sphere
+/// on either side of it. Beside the rim `u` goes out about the pole at once and comes back along
+/// the rest of the arc, so a piece's run may be near none: the nodes read the way back and miss
+/// the way out, and the two do not cancel.
+///
+/// Volume `pi (r + h)^2 (2 r - h) / 3`; area `2 pi r (r + h) + pi (r^2 - h^2)`; first moment
+/// `-pi (r^2 - h^2)^2 / 4` along the cut's normal, that of the cap cut off with its sign changed.
+#[test]
+fn a_ball_cut_flat_with_a_trim_beside_its_pole_measures_as_asked() {
+    let origin = scx_num::vector3d::Point3::new(0.0, 0.0, 0.0);
+    let mut failed = Vec::new();
+    for (r, cut) in [(0.5_f64, 0.4_f64), (5.0, 0.4), (80.0, 0.4), (5.0, -0.98)] {
+        let h = cut * r;
+        let want_v = PI * (r + h) * (r + h) * (2.0 * r - h) / 3.0;
+        let want_a = 2.0 * PI * r * (r + h) + PI * (r * r - h * h);
+        let want_x = -PI * fmath::powi(r * r - h * h, 2) / 4.0;
+        let rim = fmath::acos(cut);
+        // Nearer than this the reader itself takes the trim through the pole, or can't tell.
+        let clear = |off: &f64| off.abs() * r > 4e-5;
+        for off in [1e-4_f64, 1e-5, 1e-6, -1e-5].into_iter().filter(clear) {
+            // How far along the great circle from the rim to the far point the pole stands, or,
+            // none, beside the rim.
+            for along in [Some(0.3), Some(0.4718), None] {
+                let z = if let Some(along) = along {
+                    let a: f64 = rim + along * (PI - rim);
+                    [
+                        fmath::cos(a) * fmath::cos(off),
+                        fmath::sin(a) * fmath::cos(off),
+                        fmath::sin(off),
+                    ]
+                } else {
+                    let (a, b) = (rim + off, 0.7_f64);
+                    [
+                        fmath::cos(a),
+                        fmath::sin(a) * fmath::cos(b),
+                        fmath::sin(a) * fmath::sin(b),
+                    ]
+                };
+                for (spin, z) in [(0.0, z), (0.6, z), (0.0, neg(z)), (2.0, neg(z))] {
+                    let s = built(&ball_cut_flat_in_patches(r, h, 4, z, spin));
+                    let case = format!(
+                        "r {r}, cut {cut}, {off:e} off the pole, {along:?}, axis {z:?}, turned {spin}"
+                    );
+                    assert!(s.findings.list.is_empty(), "{case}: {:?}", s.findings.list);
+                    for asked in [1e-6, 1e-8] {
+                        let v = volume(
+                            &s.body,
+                            RelAccuracy::new(asked).unwrap(),
+                            &mut Scratch::default(),
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        )
+                        .unwrap();
+                        let gap = (v.value - want_v).abs();
+                        if gap > asked * want_v || gap > v.error {
+                            failed.push(format!(
+                                "{case}, asked {asked:e}: volume off {gap:e}, stated {:e}",
+                                v.error
+                            ));
+                        }
+                    }
+                    // The moments go the same way: one frame is enough.
+                    if spin != 2.0 {
+                        continue;
+                    }
+                    let mut spec = scx_mass::MassSpec::new(RelAccuracy::new(1e-8).unwrap());
+                    spec.about = Some(origin);
+                    let m = scx_mass::mass(
+                        &s.body,
+                        &spec,
+                        &mut Scratch::default(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                    let gaps = [
+                        (m.volume - want_v).abs() / want_v,
+                        (m.area - want_a).abs() / want_a,
+                        (m.first.x - want_x).abs() / (r * want_v),
+                        m.first.y.abs() / (r * want_v),
+                        m.first.z.abs() / (r * want_v),
+                    ];
+                    if gaps.iter().any(|&g| g > 1e-8) {
+                        failed.push(format!("{case}: volume, area, moments off {gaps:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }

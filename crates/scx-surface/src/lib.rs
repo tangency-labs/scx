@@ -175,6 +175,7 @@ mod torus;
 pub mod trace_refit;
 mod trim_image;
 mod trough;
+mod turns;
 mod volume_map;
 
 pub use about_axis::{
@@ -207,7 +208,8 @@ pub use extend::{
     extend_by_distance_at, extend_by_margin, extend_by_side_margins, extend_offset_across,
     extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_short_of_itself,
     extend_sides, extend_sides_over, extend_sides_over_by, extend_to_hold, extended_within,
-    grown_by, grown_by_sides, grown_to_hold, ruled_short_of_crossing, swept_along_net,
+    grown_by, grown_by_sides, grown_to_hold, ruled_short_of_crossing, short_of_poles,
+    swept_along_net,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
@@ -299,6 +301,7 @@ pub use to_nurbs::restricted_from;
 pub use torus::Torus;
 pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
+pub use turns::{TurnedHit, Turns};
 pub use volume_map::{
     BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError,
     NotExact, Polar, Twist, Uv, VolumeMap,

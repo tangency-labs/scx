@@ -4,8 +4,9 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_brep::Document;
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Outcome, PlainCx, Warning, WarningKind, sampled_warnings};
 use scx_make::loft::{Loft, Section, loft};
+use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -39,6 +40,16 @@ fn xz(x: f64, z: f64) -> Point2 {
 /// triangle ([`patch_is_sound`]). The same with a side of 64 spans whose 31st control
 /// point is raised 1.5, a bump a few spans wide, filled so too (SolidCraft
 /// allows a refusal there).
+///
+/// So is one narrower than the height field's first stations stand apart (a side of 200
+/// spans), which its first grids pass straight under, and one of 16 spans, wide enough for
+/// the stations.
+///
+/// All are Coons patches. The one-span side is one piece and the two narrow bumps are seen up
+/// front to rise between the stations, so those are taken at once and owe nothing. On the wide
+/// one no grid of the height field comes within tolerance at its stations, and the Coons patch
+/// after it is the pin's own retry (`patch_loop`, RD88), owed on the body and named in the
+/// report with the sampled route.
 #[test]
 fn a_spline_edge_bulging_out_of_plane_is_never_given_a_flat_face() {
     let bump = Segment::Cubic {
@@ -48,20 +59,22 @@ fn a_spline_edge_bulging_out_of_plane_is_never_given_a_flat_face() {
         end: xz(0.0, 0.0),
     };
     let flat = Segment::line(xz(20.0, 0.0), xz(0.0, 0.0));
-    filled(vec![bump], vec![flat], 0.5625);
-    filled(spans(1.5), spans(0.0), 0.0);
+    filled(vec![bump], vec![flat], 0.5625, false);
+    filled(spans(64, 30, 1.5), spans(64, 30, 0.0), 0.0, false);
+    filled(spans(200, 55, 1.5), spans(200, 55, 0.0), 0.0, false);
+    filled(spans(16, 5, 1.5), spans(16, 5, 0.0), 0.0, true);
 }
 
-/// The side of 64 cubic spans along y = 0 from x = 20 back to 0, its knots even and its 67
-/// control points evenly along x, SolidCraft's point 30 from x = 0 raised by `z`: each span's
-/// own control points are the spline's blossom at its two knots.
-fn spans(z: f64) -> Vec<Segment> {
-    let count = 67;
-    let knot = |i: usize| (i.clamp(3, count) - 3) as f64 / 64.0;
+/// The side of `n` cubic spans along y = 0 from x = 20 back to 0, its knots even and its
+/// `n + 3` control points evenly along x, the one `raised` from x = 0 (SolidCraft's 30 of 67)
+/// up by `z`: each span's own control points are the spline's blossom at its two knots.
+fn spans(n: usize, raised: usize, z: f64) -> Vec<Segment> {
+    let count = n + 3;
+    let knot = |i: usize| (i.clamp(3, count) - 3) as f64 / n as f64;
     let control = |i: usize| {
         let from_zero = count - 1 - i;
         let x = 20.0 * from_zero as f64 / (count - 1) as f64;
-        [x, if from_zero == 30 { z } else { 0.0 }]
+        [x, if from_zero == raised { z } else { 0.0 }]
     };
     // The blossom at `t` on the span whose first knot is `knot(k)`, by de Boor.
     let blossom = |k: usize, t: [f64; 3]| {
@@ -92,9 +105,9 @@ fn spans(z: f64) -> Vec<Segment> {
 }
 
 /// The rim whose side on y = 0 is `bulging` and on y = 10 `flat` (each one curve's spans),
-/// filled, `middle` the height of the bulging side at x = 10. A fill is never a plane, and the
-/// filled body and the patch pass [`patch_is_sound`].
-fn filled(bulging: Vec<Segment>, flat: Vec<Segment>, middle: f64) {
+/// filled, `middle` the height of the bulging side at x = 10. A fill is a Coons patch, after the
+/// height field where `retried`, and the filled body and the patch pass [`patch_is_sound`].
+fn filled(bulging: Vec<Segment>, flat: Vec<Segment>, middle: f64, retried: bool) {
     let doc = Document::default();
     let joins: Vec<bool> = (0..bulging.len() + 3)
         .map(|i| i > 2 && i < bulging.len() + 2)
@@ -136,10 +149,13 @@ fn filled(bulging: Vec<Segment>, flat: Vec<Segment>, middle: f64) {
         &mut PlainCx::new().cx(&doc),
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
-    assert_ne!(
-        patched.hole.fill,
-        Fill::Plane,
-        "a plane would miss the bulge"
-    );
+    assert_eq!(patched.hole.fill, Fill::Coons, "middle {middle}");
+    let body = sampled_warnings(patched.body.body());
+    for owed in [Owed::PinRetry, Owed::HeightFieldRoute] {
+        let is = |w: &Warning| w.kind == WarningKind::Sampled { owed };
+        assert_eq!(body.iter().any(is), retried, "{owed:?} on the body");
+        let report = &patched.body.report().warnings;
+        assert_eq!(report.iter().any(is), retried, "{owed:?} in the report");
+    }
     patch_is_sound(&open, &patched, &format!("middle {middle}"));
 }

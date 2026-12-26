@@ -9,7 +9,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{MassError, MassRefusal, MassUnsupported};
-use crate::face::reference;
+use crate::face::{debt, reference};
 use crate::guard::Shells;
 use crate::integrand::{FIRST_MONOMIAL, Set, monomial, shift};
 use crate::kronrod::{MAX_COMPONENTS, Meter};
@@ -108,7 +108,7 @@ pub fn volume(
         shift(Set::Volume, r.reference - about, &mut r.value, &mut r.error);
         value.add(sign * r.value[1]);
         error += r.error[1];
-        owed = owed.or(r.owed);
+        owed = debt(owed, r.owed);
         gaps_proved &= r.gaps_proved;
         shells.add(f, r.value[1], r.error[1]);
     }
@@ -176,7 +176,7 @@ pub fn area(
         value.add(r.value[0]);
         error += r.error[0];
         edges += r.edges;
-        owed = owed.or(r.owed);
+        owed = debt(owed, r.owed);
         gaps_proved &= r.gaps_proved;
         area_owed = area_owed.or(r.area_owed);
     }
@@ -288,7 +288,7 @@ pub fn mass(
         }
         let mut r = memo::integrate(f, Set::Full, spec.accuracy.get(), scratch, &mut meter)?;
         shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
-        owed = owed.or(r.owed);
+        owed = debt(owed, r.owed);
         gaps_proved &= r.gaps_proved;
         if in_area {
             area_edges += r.edges;

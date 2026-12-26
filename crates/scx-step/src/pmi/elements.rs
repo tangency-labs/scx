@@ -14,6 +14,7 @@ use scx_p21::exchange::Param;
 use scx_p21::product::representation_params;
 use scx_p21::units::length_mm;
 
+use crate::units::scaled;
 use crate::validation::scale;
 
 const PROPERTY: &str = "pmi validation property";
@@ -116,12 +117,12 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
                 ("affected area", "AREA_MEASURE") => {
                     found.area = found
                         .area
-                        .or_else(|| scale(ex, unit, 2).map(|s| v * s).filter(|x| x.is_finite()));
+                        .or_else(|| scale(ex, unit, 2).and_then(|s| scaled(v, s)));
                 }
                 ("affected curve length", "LENGTH_MEASURE") => {
                     found.length = found
                         .length
-                        .or_else(|| length_mm(ex, unit).map(|s| v * s).filter(|x| x.is_finite()));
+                        .or_else(|| length_mm(ex, unit).and_then(|s| scaled(v, s)));
                 }
                 _ => {}
             }

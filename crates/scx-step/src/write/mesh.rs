@@ -390,6 +390,8 @@ pub(super) struct Anchors<'a> {
 pub(super) struct Out<'a> {
     /// The solid or shell of each, by its index among the meshes.
     pub items: Vec<(usize, u64)>,
+    /// The representation that lists them, if there is one.
+    pub rep: Option<u64>,
     /// The `STYLED_ITEM`s.
     pub styled: Vec<u64>,
     /// The layer of each that is on one.
@@ -429,6 +431,7 @@ pub(super) fn write<'a>(
         "SHAPE_REPRESENTATION_RELATIONSHIP",
         vec![s(""), s(""), r(anchors.shape), r(rep)],
     ))?;
+    out.rep = Some(rep);
     Ok(out)
 }
 

@@ -56,7 +56,9 @@ pub struct Estimate {
     pub area_owed: Option<Owed>,
     /// [`Owed::ScxRetry`] where scx's own integration retry made part of the value (PF1222:
     /// a face's or edge's first attempt gave up and it was integrated again on looser terms);
-    /// `None` otherwise. A caller holding an operation's scratch owes it on the result.
+    /// before it [`Owed::MissedRun`], where the stated error holds a trim's turn the integration
+    /// did not find by an estimate (PF8596); `None` otherwise. A caller holding an operation's
+    /// scratch owes it on the result.
     pub owed: Option<Owed>,
 }
 
@@ -194,7 +196,7 @@ pub struct Mass {
     /// and when saved and reloaded.
     pub removed_owed: Option<Owed>,
     /// As [`Estimate::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
-    /// retry (PF1222).
+    /// retry (PF1222), [`Owed::MissedRun`] before it.
     pub owed: Option<Owed>,
 }
 

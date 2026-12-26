@@ -240,4 +240,6 @@ owed_kinds! {
     OtherWallGap = 113, "other_wall_gap", "none", pending;
     RimParting = 119, "rim_parting", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
     OneTouchHeld = 234, "one_touch_held", "none", decision;
+    MissedRun = 69, "missed_run", "none", pending;
+    ShellFacing = 111, "shell_facing", "none", pending;
 }

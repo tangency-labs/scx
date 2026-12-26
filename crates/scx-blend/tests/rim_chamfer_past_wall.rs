@@ -207,7 +207,7 @@ fn a_chamfer_past_a_short_net_face_stops_at_the_floor_or_is_refused() {
         let rolled = turned(section(0.2, 1.0, 1.0, false));
         let size = Chamfer::Equal(mm(1.0));
         match chamfered(&net, e, size, EdgeOverflow::RollPast, WallFoot::Stop) {
-            Err(e) if what != "step" && e.contains("too large; it builds up to 0.1") => {}
+            Err(e) if what != "step" && e.contains("too large; 0.1") => {}
             Err(e) => wrong.push(format!("net {what}: {e}")),
             Ok(o) => {
                 let took = vol(&net) - vol(&o);

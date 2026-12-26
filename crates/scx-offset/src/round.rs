@@ -157,7 +157,8 @@ pub(crate) fn round(
         edge_overflow: scx_blend::EdgeOverflow::RollPast,
         // a tube that reaches a cavity is refused, below; only a blend asked for opens one
         voids: scx_blend::Voids::Keep,
-        // the round's own faces carried on, as the pin's
+        // a tube ends on the face that stays carried on, level where it meets the edge or not: the
+        // points within `d` of the moved faces reach it (row PF9502), as the pin's
         surface_extension: scx_blend::SurfaceExtension::Follow,
         ..BlendOptions::default()
     };

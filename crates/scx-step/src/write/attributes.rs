@@ -9,7 +9,7 @@
 //!
 //! Each part with attributes, or with occurrences or faces that have some, states their numbers
 //! in an `attribute validation property` ([`AttributeCounts`], section 8), and each group the
-//! number of its members.
+//! number of its members, unless the file is to have no validation properties.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -414,6 +414,8 @@ pub(super) enum Bearer {
 
 /// Writes the attributes of a file.
 pub(super) struct Attributes {
+    /// Whether the file states the numbers of attributes: they are validation properties.
+    states: bool,
     /// The representation context.
     ctx: u64,
     /// The millimetre and the radian of the context.
@@ -424,8 +426,9 @@ pub(super) struct Attributes {
 }
 
 impl Attributes {
-    pub(super) const fn new(ctx: u64, mm: u64, rad: u64) -> Self {
+    pub(super) const fn new(states: bool, ctx: u64, mm: u64, rad: u64) -> Self {
         Self {
+            states,
             ctx,
             mm,
             rad,
@@ -475,7 +478,7 @@ impl Attributes {
                 vec![s("decomposition"), Param::Unset, r(*group), r(property)],
             ))?;
         }
-        for (group, members) in groups.into_values() {
+        for (group, members) in groups.into_values().filter(|_| self.states) {
             let item = count(w, "group user attributes", members)?;
             self.represent(w, group, &[item])?;
         }
@@ -533,13 +536,13 @@ impl Attributes {
     }
 
     /// Writes each part's numbers on its `PRODUCT_DEFINITION`, which `definitions` has by the
-    /// part's index, and gives them.
+    /// part's index, where the file states them, and gives them.
     pub(super) fn counts(
         self,
         w: &mut Writer,
         definitions: &[u64],
     ) -> Result<Vec<(usize, AttributeCounts)>, P21Error> {
-        for (part, counts) in &self.counts {
+        for (part, counts) in self.counts.iter().filter(|_| self.states) {
             let Some(&of) = definitions.get(*part) else {
                 continue;
             };
@@ -728,7 +731,7 @@ mod tests {
             })
             .inspect(|_| looks += 1);
         let mut w = Writer::new();
-        let mut attributes = Attributes::new(1, 2, 3);
+        let mut attributes = Attributes::new(true, 1, 2, 3);
         attributes.faces(&mut w, 0, 4, &list, written).unwrap();
         assert_eq!(looks, 4 * FACES);
 

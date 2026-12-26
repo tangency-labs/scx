@@ -107,6 +107,63 @@ deterministic; see 01 §9.1).
 Batched evaluation is out of the first design (01 §9.4), so there is no "batched equals single" test
 yet. If `eval_many` is added later, it gets one.
 
+### 4.1 Where a test goes: normal test or case lab
+
+A **normal test** is a Rust test: a unit test beside the function, or a test of a whole operation in a
+crate's `tests/`. The **case lab** (`crates/scx-lab`) holds shapes with sliders that a person looks at and
+that both kernels are measured on. A lab case costs far more: its points are built again and again, compared with the
+pin's recorded answers, kept through every repin, and shown to people. So a normal test is the
+default, and a lab case has to earn its place.
+
+**1. Every fix gets a normal test.** It is the smallest shape that fails without the fix, built from plain
+values, and it checks the geometry (builds, clean check, a volume or area known without a kernel, the faces
+a user would see). This holds also when the shape goes into the lab.
+
+- Fault inside one function, reachable with plain arguments: a unit test of that function.
+- Fault only seen through an operation: a test of the operation, in the crate that owns it.
+
+**2. A shape goes into the case lab only if all three are true.**
+
+1. *Someone could draw it.* It is a part, or a detail of one, that a user could plausibly model.
+2. *Its sizes matter.* Moving a slider changes what the right answer looks like (a face disappears, a round
+   runs past an edge, two features meet), and there are at least two such changes worth watching.
+3. *No case covers it.* No existing case has the same base solids joined in the same way with the same
+   operation. If one has, add an option or a point to that case instead.
+
+**3. These stay normal tests, however interesting:**
+
+- a contact that is only exact at one value, or a miss of about the resolution (1e-6 mm);
+- a wrong answer of an inner function (a section, a trace, a containment test);
+- one size of one shape, where the neighbouring sizes teach nothing;
+- the wording or kind of a refusal, the order or number of things returned, speed or work counts;
+- far from the origin, turned, or stored as NURBS, unless that is an option on a case that is there anyway;
+- damaged or odd files.
+
+**4. These go into the lab without meeting rule 2,** but still under rule 2.3 (an option if a case has the
+shape): a shape a maintainer asks for or reports in the case browser, and a published acid test. It goes in
+also while it fails; the failing step then names its row.
+
+**5. Points.** Each point shows something no other point of the lab shows. For each change of rule 2.2 take
+one point on either side of it, and the exact value only where a user would type it (a radius of
+half the wall). Add one NURBS twin per route, not per point. No sweeps of sizes as points, and no
+points kept because they once failed: rule 1's test does that.
+
+**6. Asking.** A new case is proposed before it is written, in two lines: the shape and the changes its sliders
+show, and why neither a normal test nor an option on an existing case will do. An option or a point needs
+no asking, but its commit says what it shows that no other does.
+
+**7. Leaving.** A case that fails rule 2 and isn't covered by rule 4 is turned into normal tests: first the
+tests with the known answers of its points, then the case goes. Points that repeat each other are dropped
+the same way. Nothing leaves the lab while it is the only thing that shows an open fault.
+
+| Example | Where | Why |
+| --- | --- | --- |
+| A block's side touches a ring within 1e-6 mm; the section comes back short | normal test | rule 3: one exact contact, an inner function |
+| A tube standing on a tube, its edges rounded up to half the wall | case | the rounds stay apart, meet, then overlap |
+| The same tube with other edges picked | option on that case | rule 2.3 |
+| A teardrop and a lobe, each from one closed spline with a sharp corner | one case, two outlines | the same detail twice |
+| A chamfer refused with the wrong size in its message | normal test | rule 3: a refusal |
+
 ## 5. Operations: properties, not dumps
 
 - **Validity.** Every result passes the checker. The checker only reads (`check` takes `&Brep`) and

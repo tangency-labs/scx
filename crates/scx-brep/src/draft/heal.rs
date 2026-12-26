@@ -1492,7 +1492,7 @@ impl Draft {
     /// flipped with its pcurve run back the same way ([`Curve2::reversed`]), so each use
     /// keeps its points, parameter for parameter. Exact: the negations are. Nothing for an
     /// edge that is not live or has no curve.
-    fn turn_edge(&mut self, e: EdgeId) {
+    pub fn turn_edge(&mut self, e: EdgeId) {
         let Some(EdgeShape::Curve { curve, interval }) = self.t.edges.get(e).map(|g| &g.shape)
         else {
             return;

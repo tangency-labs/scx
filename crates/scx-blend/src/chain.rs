@@ -1370,6 +1370,49 @@ pub(crate) fn sides_across(
     sides(body, edge, size, budget, stop)
 }
 
+/// The parts [`sides_along`] reads an edge in: 17 readings, both ends and 15 between.
+const ALONG: u32 = 16;
+
+/// [`sides`] where they are the same at all 17 readings along `edge`, both ends and 15 between;
+/// `None` where they differ, or the faces continue each other or fold onto each other at one of
+/// them. **This proves nothing between the readings**, and must not be used to choose the side
+/// the material is on: it serves only to put off a judgement that is made again after the build
+/// ([`crate::runout::takes_away`]).
+///
+/// # Errors
+///
+/// As [`sides`], but [`TraceError::Smooth`] and [`TraceError::Osculating`], which answer.
+pub(crate) fn sides_along(
+    body: &Brep,
+    edge: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Side; 2]>, TraceError> {
+    let (_, [a, b]) = curve_of(body, edge)?;
+    let mut all = None;
+    for i in 0..=ALONG {
+        let t = if i == ALONG {
+            b
+        } else {
+            a + (b - a) * f64::from(i) / f64::from(ALONG)
+        };
+        let r = read(body, edge, t, budget, stop)?;
+        let here = match decide_sides(body, edge, &r, size) {
+            Ok((here, None)) => here,
+            Ok((_, Some(_))) | Err(TraceError::Smooth { .. } | TraceError::Osculating { .. }) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        if all.is_some_and(|s| s != here) {
+            return Ok(None);
+        }
+        all = Some(here);
+    }
+    Ok(all)
+}
+
 /// Whether `edge`'s two faces meet tangentially at its middle, running on into each other
 /// (a smooth seam) or folding back onto each other (a cusp): either way a rail crossing the
 /// edge meets the face across in a double root ([`crate::leave`]'s fence). `size` is as

@@ -30,7 +30,7 @@ use scx_p21::exchange::{Exchange, InIdOrder, Instance, Param};
 use scx_p21::product;
 
 use crate::import::Built;
-use crate::pmi::{Item, On, SUPPLEMENTAL, is_record};
+use crate::pmi::{Item, On, SUPPLEMENTAL, is_note, is_record};
 use crate::skeleton;
 
 /// The characters of a UUID's text (`uuid`, `STRING(36) FIXED`).
@@ -159,15 +159,17 @@ pub enum FileTarget {
         /// the identifier is on the geometry itself.
         aspect: Option<u64>,
     },
-    /// A PMI record: a `DATUM_FEATURE`, a dimension, a geometric tolerance, a datum target or a
-    /// surface texture. The PMI reader gives the record ([`RecordIds::records`]) or says why it
+    /// A PMI record: a `DATUM_FEATURE`, a dimension, a geometric tolerance, a datum target, a
+    /// text note or a surface texture. The PMI reader gives the record ([`RecordIds::records`]) or says why it
     /// has none ([`Read::skipped`]), but for a surface texture, which it does not read, and a
     /// `DATUM` that no datum feature establishes.
     ///
     /// [`RecordIds::records`]: crate::pmi::RecordIds::records
     /// [`Read::skipped`]: crate::pmi::Read::skipped
     Pmi(u64),
-    /// A user-defined attribute: a `PROPERTY_DEFINITION` (Figure 11) or `GENERAL_PROPERTY`.
+    /// A user-defined attribute: a `PROPERTY_DEFINITION` (Figure 11) or `GENERAL_PROPERTY`. A
+    /// general tolerance's property has no name that tells it from one:
+    /// [`RecordIds::records`](crate::pmi::RecordIds::records) has it.
     Attribute(u64),
     /// Any other `SHAPE_ASPECT`: a feature of the part.
     Aspect(u64),
@@ -406,7 +408,7 @@ impl OnBodies {
     pub fn of(&self, identifier: &Identifier) -> Vec<On> {
         let mut seen = BTreeSet::new();
         let all = identifier.on.iter().flat_map(|t| self.target(t));
-        all.filter(|on| seen.insert(**on)).copied().collect()
+        all.filter(|on| seen.insert(*on)).cloned().collect()
     }
 }
 
@@ -435,7 +437,7 @@ pub fn on_bodies(identifiers: &[Identifier], built: &[Built]) -> OnBodies {
         let mut seen = BTreeSet::new();
         for (t, item) in faces.chain(edges) {
             if let Some(v) = found.get_mut(&t)
-                && seen.insert((t, item))
+                && seen.insert((t, item.clone()))
             {
                 v.push(On { body, item });
             }
@@ -552,7 +554,7 @@ fn target(all: &InIdOrder<'_>, id: u64, e: &Instance) -> FileTarget {
         FileTarget::Version(id)
     } else if is_occurrence(e) {
         FileTarget::Occurrence(id)
-    } else if is_record(e) || has(&["SURFACE_TEXTURE", "SURFACE_TEXTURE_PARAMETER"]) {
+    } else if is_record(e) || is_note(e) || has(&["SURFACE_TEXTURE", "SURFACE_TEXTURE_PARAMETER"]) {
         FileTarget::Pmi(id)
     } else if has(&["PROPERTY_DEFINITION", "GENERAL_PROPERTY"]) {
         FileTarget::Attribute(id)
@@ -576,7 +578,7 @@ fn target(all: &InIdOrder<'_>, id: u64, e: &Instance) -> FileTarget {
 /// Whether `e` is a shape aspect that stands for a feature of the part and nothing more. A
 /// tolerance zone, a datum system or a view is a shape aspect too, and only a complex instance
 /// says so; none of them is a feature.
-fn is_aspect(e: &Instance) -> bool {
+pub(crate) fn is_aspect(e: &Instance) -> bool {
     let mut names = e.records().iter().map(|r| r.name.as_str());
     e.records().iter().any(|r| r.name.ends_with("SHAPE_ASPECT"))
         && names.all(|n| n.ends_with("SHAPE_ASPECT") || n == "CHARACTERIZED_OBJECT")
@@ -625,9 +627,7 @@ const SUBTYPES: [&str; 35] = [
 
 /// Whether the product reader takes `e` as a use of a part.
 fn is_occurrence(e: &Instance) -> bool {
-    e.records()
-        .iter()
-        .any(|r| product::occurrence_kind(&r.name).is_some())
+    product::occurrence_of(e).is_some()
 }
 
 /// Whether the product reader takes `e` as a product definition.

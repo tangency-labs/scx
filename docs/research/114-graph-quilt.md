@@ -1,0 +1,211 @@
+# From a field to a continuous NURBS sheet
+
+Prototype for #175 and #172, stacked on the axis-regularity work in #486.
+
+## Coordinate convention
+
+`height_sheet_along` takes a model-space box and a height axis. Read
+x, y, z below as local coordinates. For a height axis of X, Y or Z,
+`Axis::cyclic_to_last` gives YZX, ZXY or XYZ respectively. These are
+even permutations, so triangle winding and cross products retain their
+sense without a sign correction. No coordinate arithmetic is needed.
+The box of every regularity query, every point query, all mesh vertices
+and all surface control points use model coordinates. Brackets, the
+closure plane and the coefficients of the reference graph use the local
+frame. The default `height_sheet` selects Z.
+
+## What the proof covers
+
+The domain is a closed, axis-aligned box. The field provider must satisfy
+the interval and axis-regularity contracts in scx-field. On each full-height
+cell a continuous sign representative is strictly monotone or independent
+in each coordinate. A change of sign on a vertical corner fibre therefore
+forces strict vertical monotonicity. Equal strict signs on each cap's four
+corners extend to the whole cap by successive monotonicity. Each vertical
+fibre contains exactly one zero.
+
+The resulting height is continuous by uniqueness and compactness, and
+monotone in each horizontal coordinate within the cell. Its extrema are at
+corners. Uniqueness also identifies the roots along shared edges. We split
+entire rows and columns so no T-junctions occur. Projection onto the XY
+rectangle gives a homeomorphism for both the zero set and the indexed
+triangle graph. The range of the four root brackets bounds their vertical
+separation everywhere on each cell.
+
+A clamped biquadratic tensor product with simple internal knots joins the
+spans with continuous first derivatives. The two horizontal control sequences
+are independent and strictly increasing. Their derivatives are positive
+weighted combinations of consecutive differences, so the patch covers
+the same rectangle once. For each span take the XY hull of all contributing
+controls, including those outside its central four grid cells. Enclose all
+root brackets on that rectangle together with all active control heights.
+The convex hull property bounds both graphs by this range. The largest
+outward-rounded width bounds the two-sided vertical error and hence the
+Hausdorff distance. The bound applies to the stored surface before exchange.
+It makes no assertion about normals, STEP rounding or downstream meshing.
+
+## Measured on the saddle
+
+Run `cargo test -p scx-hybrid --test quilt -- --nocapture` and
+`cargo run -p scx-hybrid --example quilt_step -- saddle.step` with a fresh
+output name. The example checks the SCX STEP readback before creating the file.
+
+For z = xy, x and y in [1, 2], z in [0, 5], in millimetres, the run produced
+1,089 vertices, 2,048 triangles and 16 by 16 spline spans. At allowances of
+0.16 and 0.8 mm the respective upper bounds rounded up were 0.124207 and
+0.476685 mm. The largest of 4,225 sampled absolute vertical residuals was
+under 0.000192 mm. The two construction stages consumed 176,800 work units.
+The test also checks the Euler characteristic, boundary count, directed
+incidences and evaluations from both sides of internal knots.
+
+SCX reopened the 25,295-byte file with clean findings, one face and four
+edges. Gmsh's Open CASCADE import reported one B-spline face, four edges,
+four vertices and zero solids. A 101 by 101 UV grid including the endpoints
+had a maximum absolute vertical residual under 0.000194 mm. A 0.04 mm
+maximum mesh size produced 3,548 surface elements. These are sample checks.
+
+## Sharper check for a bilinear reference
+
+For any z = a + bx + cy + dxy, the fitted surface has a useful extra
+property. Its X controls depend only on the first index and its Y controls
+only on the second. With unit weights the tensor-product coefficients of
+the reference height evaluated on the same parametrization are exactly
+a + bXᵢ + cYⱼ + dXᵢYⱼ. The vertical error is a convex combination of
+coefficient differences. `Quilt::bilinear_error` bounds these with outward
+intervals and charges once per coefficient. The caller supplies the
+reference. Equivalence to the field must be established independently.
+
+**Measured.** At [0, 0, 0, 1] the bound on the saddle is below 0.000266 mm
+for the whole stored spline. A separate check of the STEP decimal controls
+as exact rationals verified clamping, simple knots, ordered separable XY
+controls and all 324 coefficient differences. Their maximum magnitude was
+0.000265121459961 mm. This covers the underlying spline in the file.
+It does not bound error introduced by a reader or a mesher.
+
+## Closing a graph to a plane
+
+`Quilt::panels_to` adds an explicit boundary condition. Choose a horizontal
+plane strictly below all source brackets and control heights for an upward
+graph, strictly above them for a downward graph. The bracket extrema cover
+the source by the cell proof above. The convex hull property covers every
+spline span. This test is sufficient and can conservatively refuse.
+
+Parametrize the enclosed region by (x, y, t) on the footprint times [0, 1].
+The height at each point is the linear interpolation from plane to graph.
+Strict separation gives a continuous inverse by dividing the height above
+the plane by the signed gap. Thus the region is a closed ball. At equal
+parameters the height difference between source and fitted regions is at
+most the graph bound, including the walls and base. This comparison uses
+the same deliberate closure for each graph. It says nothing about the
+original field outside its sampled box.
+
+Clamping makes the four outer rows the exact graph boundary curves.
+Project the full control net to the plane and use linear interpolation
+between each projected row and its original for the walls. Swap UV axes
+where needed to orient the shell outward. Every seam then has identical
+degree, knots and control positions in the two patches and opposite
+traversal. Tests check all twelve pairs, both material directions and a
+nonuniform cubic example. The cap is C1 internally. Its perimeter can be
+sharp.
+
+### Reproduce the solid and the return to an implicit
+
+```sh
+cargo run -p scx-hybrid --example quilt_solid -- saddle-solid.step
+python crates/scx-hybrid/examples/verify_solid.py saddle-solid.step --gmsh
+```
+
+Use a new output path. Omit `--gmsh` for standard-library Python only.
+The example builds six sheets, requires twelve stitch joins without splits
+or unresolved edges, checks a manifold solid and repeats the checks after
+STEP import. The reopened body becomes a revisioned signed-distance field.
+Five probes check both sides, including the curved face. For (1.5,1.5,z)
+the nearest interior saddle point has equal x and y here. Subtracting the
+stationarity equations gives (x−y)(1+z−xy)=0. The other branch has a
+vertical gap of 1 mm, worse than the 0.2 mm vertical candidate. The common
+coordinate solves t³+(1−z)t=1.5. The probes compare Euclidean distances
+with that solution. They do not equate field residual and distance.
+
+**Measured on the exported saddle.** The unit footprint and the 0.000266 mm
+graph bound limit the volume change from the analytic 2.25 mm³ to
+0.000266 mm³. The native contract's mass intervals are much wider and
+only check consistency. A separate calculation on the STEP decimal
+coefficients gives 2.25003316170639 mm³ rounded. Integrate each tensor
+basis against dx and dy separately. On each span a quadratic basis times
+the linear coordinate derivative is cubic, so Simpson's rule with rational
+arithmetic is exact. The checker verifies all six underlying control nets
+and knot vectors for this example. That calculation assumes the full
+patches, independent of how a reader interprets trim loops.
+
+Gmsh 5.0.0 independently imported one volume, six faces, twelve edges and
+eight vertices, with two faces per edge. It reported 2.2500325994148 mm³.
+The maximum vertical residual over 10,201 graph samples was 0.000193735 mm
+rounded up. A volume mesh had 4,946 tetrahedra with positive Jacobians.
+Sampling and meshing are exchange checks only. Counts can vary with mesher.
+
+## Six solid orientations
+
+**Measured.** Repeated the exchange test with each coordinate as height,
+including a second field (5 − z) − xy with the closure plane at 5.
+Reflection reverses the material side, so every panel swaps its parameter
+directions. Each example passed the manifold contract before and after
+exchange and five signed probes after import. The rational checker
+recovered 2.25003316170639 mm³ for all three original directions and
+2.24996675219801 mm³ for the reflected directions, rounded. The fits are
+computed independently and bisection need not round symmetrically.
+
+Gmsh 5.0.0 found one volume and two faces per edge in each case, with
+positive tetrahedron Jacobians and maximum absolute graph residual below
+0.000196 mm across 61,206 samples. These numbers concern the six files.
+An asymmetric affine test separately checks the assignment of transverse
+coordinates, triangle winding, bracket containment and wall positions.
+
+## A solid between two field graphs
+
+`Quilt::height_gap` uses a pair of opposing sheets with the same height
+axis. The transverse control positions must agree exactly. Equal control
+counts fix the knot vectors because this constructor only makes clamped,
+unit-weight biquadratics with simple internal knots at consecutive integers.
+Thus corresponding spans project to identical rectangles, even if the
+spacing across the footprint varies.
+
+Keep the combined source and fitted height interval from each span's
+error calculation. Subtract the downward sheet's interval from the upward
+sheet's interval with outward rounding on each common span. Their hull
+encloses the axial gap for both the source and fitted caps everywhere.
+Even overlapping global height ranges can yield a strictly positive lower
+bound this way. This does not measure shortest distance between the caps.
+
+`panels_between` requires that positive lower bound. As in the plane
+case, interpolation along each height fibre gives a homeomorphism with
+the rectangular box. The change in height between source and fitted
+regions at a fixed interpolation fraction is at most the larger of the
+two graph bounds. Opposite orientations and the clamped outer rows give
+the wall splines with matching boundary curves. The four walls deliberately
+crop the material at the footprint. The construction describes the region
+between the graphs and makes no assertion about either field beyond its box.
+
+**Measured.** The example uses z = xy and z = xy − 0.75 on the unit
+footprint, then repeats with each axis and reflection. The local enclosure
+was inside [0.27328, 1.22666] mm in all six cases. In the STEP files,
+corresponding height coefficients differ by 0.75 mm to within 0.000366 mm.
+The same error bound holds everywhere for the fitted gap by partition of
+unity. Rational integration gave 0.750026193757852 and 0.74998969419135 mm³
+for the two orientations, rounded. Gmsh 5.0.0 found one volume with
+positive tetrahedral Jacobians per file. Across 122,412 graph samples
+the largest absolute height residual was below 0.000222 mm.
+
+The example checks signed probes on both sides of both caps after import.
+It separately checks the side wall witness. A competing trimmed spline
+can leave the latter's signed query undecided on the base distance path.
+No sign is assigned to an uncertain minimum. Changing sample grids,
+touching or crossing graphs and insufficient separation are refusal cases.
+
+## Limits
+
+General closed level sets still require chart selection, trim and seam
+correspondence, and a separate global topology check. The method
+can refuse a valid graph if monotonicity, strict cap signs, representable
+brackets or the requested tolerance cannot be established. A three-layer
+field with opposite cap signs is a regression case. Other tests exercise
+unequal spacing on a cubic graph, negative orientation, limits and cancellation.

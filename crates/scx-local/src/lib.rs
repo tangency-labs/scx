@@ -99,7 +99,7 @@ pub use cvs::{
 pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{
     DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, delete_faces,
-    delete_faces_within,
+    delete_faces_within, stands_in_reach,
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{

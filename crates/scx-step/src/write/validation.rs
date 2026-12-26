@@ -2,7 +2,8 @@
 //! Geometric validation properties (CAx-IF recommended practice): the volume, surface area and
 //! centroid of a part, written beside its shape so a reader can check what it built, and read
 //! back by [`crate::validation::read`]. What an assembly states of its structure and of the
-//! parts it places is in [`assembly`], what single bodies, faces and edges state in [`items`].
+//! parts it places is in [`assembly`], what single bodies, faces and edges state in [`items`],
+//! what its meshes do in [`meshes`].
 //!
 //! A property is a `PROPERTY_DEFINITION` named `geometric validation property` on the part's
 //! `PRODUCT_DEFINITION_SHAPE`, with a `PROPERTY_DEFINITION_REPRESENTATION` to a
@@ -41,11 +42,12 @@ use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
 
 use super::topology::in_surface_model;
-use crate::validation::Limits;
 use crate::validation::sums::{Total, known, norm};
+use crate::validation::{Limits, Near};
 
 pub(crate) mod assembly;
 pub(crate) mod items;
+pub(crate) mod meshes;
 
 /// The name every geometric validation property carries.
 const GEOMETRIC: &str = "geometric validation property";
@@ -273,13 +275,19 @@ impl Bounds {
     /// where that is more, and never to less than a reader compares by
     /// ([`Limits::PRACTICE`]).
     pub(crate) fn stands(&self, accuracy: RelAccuracy) -> bool {
-        let [[ax, ay, az], [bx, by, bz]] = self.corners;
-        let size = norm([bx - ax, by - ay, bz - az]);
-        // None for a box too large to say how large.
-        let read = Limits::PRACTICE.corner.of(size);
-        self.error.is_finite()
-            && read.is_some_and(|read| self.error <= CORNER.max(accuracy.get() * size).min(read))
+        stands(self.corners, self.error, accuracy, Limits::PRACTICE.corner)
     }
+}
+
+/// Whether a point of something with this box, off by `error` at most, is known well enough to be
+/// stated ([`Bounds::stands`]), where a reader compares it by `limit`.
+fn stands(corners: [[f64; 3]; 2], error: f64, accuracy: RelAccuracy, limit: Near) -> bool {
+    let [[ax, ay, az], [bx, by, bz]] = corners;
+    let size = norm([bx - ax, by - ay, bz - az]);
+    // None for a box too large to say how large.
+    let read = limit.of(size);
+    error.is_finite()
+        && read.is_some_and(|read| error <= CORNER.max(accuracy.get() * size).min(read))
 }
 
 /// The box about a part's bodies; `None` when they have no face.
@@ -416,12 +424,17 @@ fn value_of(
 
 /// The item that states an area (mm²), of sheets or of solids.
 fn area_item(w: &mut Writer, sheets: bool, area: f64) -> Result<u64, P21Error> {
-    let unit = derived(w, "AREA_UNIT", 2.0)?;
     let name = if sheets {
         "independent surface area measure"
     } else {
         "surface area measure"
     };
+    measure_item(w, name, area)
+}
+
+/// The item named `name` that states an area (mm²).
+fn measure_item(w: &mut Writer, name: &str, area: f64) -> Result<u64, P21Error> {
+    let unit = derived(w, "AREA_UNIT", 2.0)?;
     w.add_distinct(Instance::simple(
         "MEASURE_REPRESENTATION_ITEM",
         vec![
@@ -432,33 +445,36 @@ fn area_item(w: &mut Writer, sheets: bool, area: f64) -> Result<u64, P21Error> {
     ))
 }
 
-/// Writes `v` of the part `name` on its `PRODUCT_DEFINITION_SHAPE` `pds`, in the context `ctx`.
-pub(crate) fn write(
+/// Writes the box of the part `name`, by its least and its greatest corner, on its
+/// `PRODUCT_DEFINITION_SHAPE` `pds`, in the context `ctx`.
+pub(crate) fn state_box(
     w: &mut Writer,
-    v: &Validation,
+    [low, high]: [[f64; 3]; 2],
     name: &str,
     pds: u64,
     ctx: u64,
 ) -> Result<(), P21Error> {
-    state(w, v, name, pds, ctx)?;
-    if let Some([low, high]) = v.bounding_box {
-        let low = point(w, BOX_CORNER, low)?;
-        let high = point(w, BOX_CORNER, high)?;
-        let p = Property {
-            family: GEOMETRIC,
-            of: pds,
-            description: &format!("bounding box of {name}"),
-            name: "bounding box",
-            items: &[low, high],
-            ctx,
-        };
-        property(w, &p)?;
-    }
-    Ok(())
+    let low = point(w, BOX_CORNER, low)?;
+    let high = point(w, BOX_CORNER, high)?;
+    let p = Property {
+        family: GEOMETRIC,
+        of: pds,
+        description: &format!("bounding box of {name}"),
+        name: "bounding box",
+        items: &[low, high],
+        ctx,
+    };
+    property(w, &p)
 }
 
 /// Writes the totals of `v` on `of`, the shape of a part or some of it, `name` in words.
-fn state(w: &mut Writer, v: &Validation, name: &str, of: u64, ctx: u64) -> Result<(), P21Error> {
+pub(crate) fn state(
+    w: &mut Writer,
+    v: &Validation,
+    name: &str,
+    of: u64,
+    ctx: u64,
+) -> Result<(), P21Error> {
     let state = |w: &mut Writer, what: &str, rep_name: &str, item: u64| {
         value_of(w, of, &format!("{what} of {name}"), rep_name, item, ctx)
     };

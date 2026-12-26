@@ -7,7 +7,7 @@
 //! ([`MissingUnits`], [`UnitsFault`]), and keeps [`Uncertainty::Absent`] for a context that
 //! states none.
 
-use scx_p21::Exchange;
+use scx_p21::Lookup;
 pub use scx_p21::units::{MissingUnits, UnitsFault};
 use scx_p21::units::{UndefinedPrefix, UnitKind, Units, context};
 
@@ -53,7 +53,7 @@ pub struct Resolved {
 /// # Errors
 /// [`UnitsFault`]: a unit missing and not assumed, or two different units of one kind.
 pub fn resolve(
-    ex: &Exchange,
+    ex: &impl Lookup,
     context_id: Option<u64>,
     assume: Option<Units>,
 ) -> Result<Resolved, UnitsFault> {
@@ -73,7 +73,7 @@ pub(crate) struct Unreadable {
 
 /// [`resolve`], with what it could not read.
 pub(crate) fn resolve_noting(
-    ex: &Exchange,
+    ex: &impl Lookup,
     context_id: Option<u64>,
     assume: Option<Units>,
 ) -> Result<(Resolved, Unreadable), UnitsFault> {
@@ -97,6 +97,13 @@ pub(crate) fn resolve_noting(
         uncertainties: c.unreadable_distances,
     };
     Ok((resolved, unreadable))
+}
+
+/// The value `v` of a figure in a unit of `size` millimetres (or radians, square millimetres, ...);
+/// `None` where the product is no figure: not finite, or 0 for a value that is not.
+pub(crate) fn scaled(v: f64, size: f64) -> Option<f64> {
+    let x = v * size;
+    (x.is_finite() && (x == 0.0) == (v == 0.0)).then_some(x)
 }
 
 /// Whether `units` can be assumed: both factors finite and positive.

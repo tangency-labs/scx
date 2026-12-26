@@ -54,7 +54,10 @@ pub(super) fn leave(
 /// Anything else is material the result adds, or may add, and the edit is
 /// declined where no bound of it is known.
 #[allow(clippy::option_option)] // declined, or nothing to say
-pub(super) fn removed(left: Ivl, piece: Option<[f64; 2]>) -> Option<Option<Removed>> {
+pub(in crate::direct::end) fn removed(
+    left: Ivl,
+    piece: Option<[f64; 2]>,
+) -> Option<Option<Removed>> {
     if left.hi > 0. {
         Some(Some(closed(piece?)))
     } else {

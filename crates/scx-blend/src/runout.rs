@@ -67,7 +67,7 @@ use crate::{Leave, Plan, Run, TraceEnd, TraceError};
 mod over_end;
 mod past_side;
 
-pub(crate) use over_end::fit as over_end_fit;
+pub(crate) use over_end::{fit as over_end_fit, takes_away};
 pub(crate) use past_side::fit as past_side_fit;
 pub(crate) use past_side::fit_before_trace as past_side_fit_before_trace;
 pub(crate) use past_side::overflow as overflow_fit;
@@ -2368,6 +2368,8 @@ fn carried_on(face: scx_brep::Face<'_>) -> Option<(Surface, Extent2d)> {
         x.max() + x.length(),
         y.max() + y.length(),
     )?;
+    // a net's pole is not passed (row PF9540)
+    let to = scx_surface::short_of_poles(fs, to);
     let e = scx_surface::extend(fs, to).ok()?;
     Some((e.surface, to))
 }

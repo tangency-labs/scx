@@ -59,6 +59,25 @@ fn a_curve_set_is_its_polylines_and_no_triangles() {
     );
 }
 
+/// Two triangles back to back bound nothing: the weld takes both out, and what is left is no closed
+/// mesh. Beside a third they take nothing from it.
+#[test]
+fn triangles_back_to_back_alone_are_no_mesh() {
+    let set = |triangles: &str| {
+        let set = format!("#10=TRIANGULATED_SURFACE_SET('',#30,4,(),(),({triangles}));");
+        only(&loose(MM, "#10", &(set + SQUARE))).mesh.unwrap()
+    };
+    let empty = MeshError::Refused(MeshRefusal::Empty);
+    let m = set("(1,2,3),(1,3,2)");
+    assert_eq!(m.triangles.len(), 2, "as the file gives them");
+    assert_eq!(m.closed, Err(empty.clone()));
+    assert_eq!(m.weld(&Document::default()).unwrap_err(), empty);
+    let m = set("(1,2,3),(1,3,2),(1,3,4)");
+    assert!(m.closed.is_err());
+    assert_ne!(m.closed, Err(empty), "one triangle is open");
+    assert_eq!(m.weld(&Document::default()).unwrap().triangles().len(), 1);
+}
+
 #[test]
 fn a_point_set_is_its_points() {
     let data = format!("#10=TESSELLATED_POINT_SET('',#30,(2,4));{SQUARE}");

@@ -1,7 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! Metered signed point queries on closed triangle meshes.
-use crate::{MeshError, MeshRefusal, TriMesh};
+use crate::{Corner, MeshError, MeshRefusal, TriMesh, TriangleId, VertexId};
+use core::ops::ControlFlow::{self, Break, Continue};
+use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::triangle::{self, Crossing};
+use scx_num::extent3d::Extent3d;
 use scx_num::{
     budget::{Budget, Stop},
     interval::Ivl,
@@ -44,50 +47,194 @@ impl TriMesh {
         if self.accuracy().mm() != 0. || !p.is_finite() {
             return Ok(None);
         }
-        let mut best = Ivl::from(f64::INFINITY);
-        let mut normal = None;
-        let mut inside = false;
+        let mut scan = Scan::new(p);
         for &ids in self.triangles() {
             stop.check()?;
             budget.charge(1)?;
-            let [Some(a), Some(b), Some(c)] =
-                ids.map(|id| self.positions().get(id.index()).copied())
-            else {
-                return Ok(None);
-            };
-            let face = [a, b, c];
-            match triangle::crossing_x(p, face) {
-                Crossing::Boundary => {
-                    return Ok(Some(ShellSample {
-                        signed: Ivl::from(0.),
-                        normal: None,
-                    }));
-                }
-                Crossing::Hit(_) => inside = !inside,
-                Crossing::Miss => (),
+            if let Break(answer) = scan.offer(self, ids) {
+                return Ok(answer);
             }
-            let hit = triangle::distance(p, face);
-            let d = hit.bounds;
-            if !d.is_finite() {
-                return Ok(None);
-            }
-            // Any possible tie loses the normal, including coplanar seams.
-            if d.hi < best.lo {
-                normal = hit.interior_cross;
-            } else if d.lo <= best.hi {
-                normal = None;
-            }
-            best = best.pointwise_min(d);
         }
-        let signed = if inside {
-            Ivl::new(-best.hi, -best.lo)
-        } else {
-            best
+        Ok(Some(scan.finish()))
+    }
+}
+
+struct Scan {
+    p: Point3,
+    best: Ivl,
+    normal: Option<Vec3<Ivl>>,
+    inside: bool,
+}
+
+impl Scan {
+    fn new(p: Point3) -> Self {
+        Self {
+            p,
+            best: Ivl::from(f64::INFINITY),
+            normal: None,
+            inside: false,
+        }
+    }
+
+    fn offer(&mut self, mesh: &TriMesh, ids: [VertexId; 3]) -> ControlFlow<Option<ShellSample>> {
+        let [Some(a), Some(b), Some(c)] = ids.map(|id| mesh.positions().get(id.index()).copied())
+        else {
+            return Break(None);
         };
-        Ok(Some(ShellSample {
+        let face = [a, b, c];
+        match triangle::crossing_x(self.p, face) {
+            Crossing::Boundary => {
+                return Break(Some(ShellSample {
+                    signed: Ivl::from(0.),
+                    normal: None,
+                }));
+            }
+            Crossing::Hit(_) => self.inside = !self.inside,
+            Crossing::Miss => (),
+        }
+        let hit = triangle::distance(self.p, face);
+        let d = hit.bounds;
+        if !d.is_finite() {
+            return Break(None);
+        }
+        // Any possible tie loses the normal, including coplanar seams.
+        if d.hi < self.best.lo {
+            self.normal = hit.interior_cross;
+        } else if d.lo <= self.best.hi {
+            self.normal = None;
+        }
+        self.best = self.best.pointwise_min(d);
+        Continue(())
+    }
+
+    fn finish(self) -> ShellSample {
+        let signed = if self.inside {
+            Ivl::new(-self.best.hi, -self.best.lo)
+        } else {
+            self.best
+        };
+        ShellSample {
             signed,
-            normal: normal.and_then(Vec3::unit),
-        }))
+            normal: self.normal.and_then(Vec3::unit),
+        }
+    }
+
+    fn keep(&self, b: &Extent3d) -> bool {
+        let (p, a, c) = (self.p, b.min(), b.max());
+        // Even a distant face can toggle parity. Include both endpoints
+        // on each projected axis to retain exact boundary hits and ties.
+        if p.x <= c.x && a.y <= p.y && p.y <= c.y && a.z <= p.z && p.z <= c.z {
+            return true;
+        }
+        b.separation_lower(p) <= self.best.hi
+    }
+}
+
+/// The largest coordinate the walk is taken at. The scan refuses a mesh with a face whose
+/// distance overflows (from about 1e154), which a skipped face could not do. At this size the
+/// products of four differences a distance is made of stay under 1e243.
+const OVERFLOW_FREE: f64 = 1e60;
+
+fn overflow_free(p: Point3) -> bool {
+    p.to_array().iter().all(|x| x.abs() <= OVERFLOW_FREE)
+}
+
+/// An immutable mesh and its box tree, for repeated signed point queries.
+/// Small shells (up to 32 faces) keep the direct scan and its work counts.
+pub struct ShellIndex {
+    mesh: TriMesh,
+    tree: Option<BoxTree<Extent3d>>,
+}
+
+impl ShellIndex {
+    /// Prepare a closed mesh once. As for [`TriMesh::sample_shell`], the caller
+    /// establishes embedding, nondegeneracy and material winding.
+    ///
+    /// # Errors
+    ///
+    /// The mesh is empty, open or has an invalid corner.
+    pub fn new(mesh: TriMesh) -> Result<Self, MeshError> {
+        mesh.check_closed()?;
+        if mesh.triangles().is_empty() {
+            return Err(MeshError::Refused(MeshRefusal::Empty));
+        }
+        let tree = if mesh.triangles().len() <= 32
+            || !mesh.positions().iter().copied().all(overflow_free)
+        {
+            None
+        } else {
+            let mut boxes = Vec::with_capacity(mesh.triangles().len());
+            for (i, &[a, b, c]) in mesh.triangles().iter().enumerate() {
+                let one = |id: VertexId, corner| {
+                    let at = Corner {
+                        triangle: TriangleId(i as u32),
+                        corner,
+                    };
+                    let p = mesh
+                        .positions()
+                        .get(id.index())
+                        .ok_or(MeshError::Refused(MeshRefusal::IndexOutOfRange { at }))?;
+                    Extent3d::from_point(*p)
+                        .ok_or(MeshError::Refused(MeshRefusal::NotFinite { at }))
+                };
+                boxes.push(one(a, 0)?.union(one(b, 1)?).union(one(c, 2)?));
+            }
+            Some(BoxTree::new(&boxes))
+        };
+        Ok(Self { mesh, tree })
+    }
+
+    /// Query the signed distance and optional normal, with the same geometric
+    /// contract as [`TriMesh::sample_shell`]. Charge one unit per node and
+    /// per item box tested, including rejected boxes. Each accepted item
+    /// evaluates its triangle once. Worst-case work remains linear.
+    ///
+    /// Against the scan the side, the upper end and every refusal are the same. A skipped face
+    /// is proved farther than the upper end, but the scan's own enclosure of its distance may
+    /// still reach below that by rounding. So the lower end can be tighter here, and a normal
+    /// can be given that the scan leaves out; never the other way round.
+    ///
+    /// # Errors
+    ///
+    /// Cancellation or exhaustion leaves no partial result.
+    pub fn sample_shell(
+        &self,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<ShellSample>, MeshError> {
+        let Some(tree) = self.tree.as_ref().filter(|_| overflow_free(p)) else {
+            return self.mesh.sample_shell(p, budget, stop);
+        };
+        stop.check()?;
+        if !p.is_finite() || self.mesh.accuracy().mm() != 0. {
+            return Ok(None);
+        }
+        let mut scan = Scan::new(p);
+        let result = tree.visit_pruned(
+            &mut scan,
+            // Rounded distances only affect order. Both children go through keep.
+            |a, b| a.min_distance_to_point(p) > b.min_distance_to_point(p),
+            |scan, b| {
+                if let Err(e) = stop.check() {
+                    return Break(Err(MeshError::from(e)));
+                }
+                if let Err(e) = budget.charge(1) {
+                    return Break(Err(MeshError::from(e)));
+                }
+                Continue(scan.keep(b))
+            },
+            |scan, i| {
+                let Some(&ids) = self.mesh.triangles().get(i) else {
+                    return Break(Ok(None));
+                };
+                scan.offer(&self.mesh, ids).map_break(Ok)
+            },
+        );
+        match result {
+            Break(answer) => answer,
+            Continue(()) => Ok(Some(scan.finish())),
+        }
     }
 }
 

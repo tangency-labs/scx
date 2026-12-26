@@ -537,3 +537,148 @@ pub(super) const TWO_OVER_PI_BITS: [u64; 28] = [
     0x8359c4768b961ca6,
     0xddaf44d15719053e,
 ];
+
+// The tables of `erfc` and `ln_gamma`, generated once with Python's `mpmath` at 160 digits (its
+// `erfc`, `zeta` and `euler`), rounded as the others are. The tests of `erf` and `gamma` compute
+// every entry again in `Big`, from the definitions, and compare the bits.
+/// The Taylor coefficients of `e^(x^2) erfc x` at the centre `c` of each quarter of a binade
+/// from 1/2 to 28 (`c = 9/16, 11/16, ...`): those of `h^0` to `h^5` as (high, low), then those
+/// of `h^6` to `h^22`.
+pub(super) const ERFCX: [ErfcxRow; 23] = [
+    // c = 0.5625
+    ([(f64::from_bits(0x3fe2b84f076e14fb), f64::from_bits(0x3c8b8bd1accf8123)), (f64::from_bits(0xbfde18ab7052be7f), f64::from_bits(0x3c7c4c5d3382f510)), (f64::from_bits(0x3fd482bd9fad9ed0), f64::from_bits(0xbc74fd68396753e0)), (f64::from_bits(0xbfc8bed65e01718d), f64::from_bits(0x3c14f86ddece5049)), (f64::from_bits(0x3fbb1a22aa7a6dc0), f64::from_bits(0x3c231c6bdcdfc546)), (f64::from_bits(0xbfab65943018044b), f64::from_bits(0xbc355a5c141231c7))],
+     [f64::from_bits(0x3f99dcc15144e60f), f64::from_bits(0xbf86ff6b38454d3f), f64::from_bits(0x3f7364eb29716855), f64::from_bits(0xbf5f301024a60e0d), f64::from_bits(0x3f480374a0767d5e), f64::from_bits(0xbf31c5283fa6594d), f64::from_bits(0x3f195aac68bf9b01), f64::from_bits(0xbf017b93b25cce29), f64::from_bits(0x3ee75b5590aadc99), f64::from_bits(0xbece4a18e22c537e), f64::from_bits(0x3eb318ea10dca0db), f64::from_bits(0xbe9773d9760d6f4c), f64::from_bits(0x3e7c1670dce86ccf), f64::from_bits(0xbe606c5fa7917942), f64::from_bits(0x3e42c65e5e39355d), f64::from_bits(0xbe2500ba7d6fe433), f64::from_bits(0x3e07034bd81f3c09)]),
+    // c = 0.6875
+    ([(f64::from_bits(0x3fe0fce4e96dd619), f64::from_bits(0xbc67210607953137)), (f64::from_bits(0xbfd97fe7bf1c60f0), f64::from_bits(0x3c6cd62292f30155)), (f64::from_bits(0x3fd071da7f78298d), f64::from_bits(0xbc3a6e7214710264)), (f64::from_bits(0xbfc2ecd75f4d05d4), f64::from_bits(0x3c58c0dbb1970ed6)), (f64::from_bits(0x3fb3e0e0ed6b5f18), f64::from_bits(0x3c55347d427dcccd)), (f64::from_bits(0xbfa358dce2b361d2), f64::from_bits(0xbc43bc0b5a285d18))],
+     [f64::from_bits(0x3f91a31bff52474b), f64::from_bits(0xbf7e5d3e4fd95e6f), f64::from_bits(0x3f68d62a9331d61f), f64::from_bits(0xbf5366c6d2e3c44b), f64::from_bits(0x3f3d1156c452776f), f64::from_bits(0xbf24f411531f6863), f64::from_bits(0x3f0d274114ff8f67), f64::from_bits(0xbef39f2a04530e73), f64::from_bits(0x3ed99c0c2895b9a4), f64::from_bits(0xbec03c1985b49c4f), f64::from_bits(0x3ea40763629fa3e9), f64::from_bits(0xbe881462b6205316), f64::from_bits(0x3e6c3fcb69757bc9), f64::from_bits(0xbe50305abca1cba1), f64::from_bits(0x3e3225bcfa17e4a1), f64::from_bits(0xbe13ea773f766208), f64::from_bits(0x3df56ad2278af9dd)]),
+    // c = 0.8125
+    ([(f64::from_bits(0x3fdf0723ff5acdf9), f64::from_bits(0xbc57b669ffa31576)), (f64::from_bits(0xbfd5cbc2c216df00), f64::from_bits(0x3c695f54bdaba391)), (f64::from_bits(0x3fcaa32b83507192), f64::from_bits(0x3c51847fb493d456)), (f64::from_bits(0xbfbd43ed8ca5d7a1), f64::from_bits(0xbc440793ad40d077)), (f64::from_bits(0x3fad7f26045a23f1), f64::from_bits(0x3c45616bb6317fa5)), (f64::from_bits(0xbf9ba6d691685b3f), f64::from_bits(0x3c3aac76456c5299))],
+     [f64::from_bits(0x3f8859d3cc5fa92b), f64::from_bits(0xbf744bd2e2b89098), f64::from_bits(0x3f601b062044ae6d), f64::from_bits(0xbf487347d1168316), f64::from_bits(0x3f31d29276135fad), f64::from_bits(0xbf190857bbcf7a7f), f64::from_bits(0x3f00fbd62fe6f90f), f64::from_bits(0xbee65145cf33419f), f64::from_bits(0x3ecc75524d4a6d19), f64::from_bits(0xbeb1a3abd4ccf29f), f64::from_bits(0x3e954ad47ed72a88), f64::from_bits(0xbe790ff232e43870), f64::from_bits(0x3e5ccd7ec0e4fe58), f64::from_bits(0xbe402da56ee9db9a), f64::from_bits(0x3e21c8c2d644ca81), f64::from_bits(0xbe0325e45a7fd2ff), f64::from_bits(0x3de435e962be4b1f)]),
+    // c = 0.9375
+    ([(f64::from_bits(0x3fdc7f81382721ef), f64::from_bits(0xbc13f947ee724dfc)), (f64::from_bits(0xbfd2c84af7c10e14), f64::from_bits(0xbc64881059988d91)), (f64::from_bits(0x3fc5c775dfc44978), f64::from_bits(0x3c58414cd91ad1b0)), (f64::from_bits(0xbfb6dcc9e7a2c9b5), f64::from_bits(0x3c423c1f207561ed)), (f64::from_bits(0x3fa61fee765ff5d7), f64::from_bits(0xbc3665091f5c50d3)), (f64::from_bits(0xbf93fc8366a2e3f3), f64::from_bits(0xbc3d029751cb1cc5))],
+     [f64::from_bits(0x3f8102167daf7951), f64::from_bits(0xbf6b75cb1aca9956), f64::from_bits(0x3f5524f5c6cffac2), f64::from_bits(0xbf3f329c42d74ddb), f64::from_bits(0x3f2621c1d83c0737), f64::from_bits(0xbf0e49df1f3ec96a), f64::from_bits(0x3ef40b4211371558), f64::from_bits(0xbed9b6e2a65eba59), f64::from_bits(0x3ec00505a71c6fa0), f64::from_bits(0xbea36b3bbbc5c229), f64::from_bits(0x3e86efc74e342c3c), f64::from_bits(0xbe6a6f200a3f1dba), f64::from_bits(0x3e4dc314f889907a), f64::from_bits(0xbe3062dd9434f269), f64::from_bits(0x3e11aa30e273cbe0), f64::from_bits(0xbdf2a91b9d27533e), f64::from_bits(0x3dd3552c3c8991fc)]),
+    // c = 1.125
+    ([(f64::from_bits(0x3fd9531e09b149b5), f64::from_bits(0xbc5aa513235e9c37)), (f64::from_bits(0xbfce78b356770fbb), f64::from_bits(0x3c6ea9d55595b542)), (f64::from_bits(0x3fc05e72521ca1b8), f64::from_bits(0xbc369bcc8b37118d)), (f64::from_bits(0xbfb01343a2c92265), f64::from_bits(0x3c4e9fcc30053cc6)), (f64::from_bits(0x3f9d4e711a2df97d), f64::from_bits(0x3c1c977dc1a96e5f)), (f64::from_bits(0xbf8910a5d7c0a71f), f64::from_bits(0x3c276e8fcb9b4d45))],
+     [f64::from_bits(0x3f7446c5166ccf50), f64::from_bits(0xbf5f38c6d05105bb), f64::from_bits(0x3f46fd9a57ac0b67), f64::from_bits(0xbf3041e38d558d9d), f64::from_bits(0x3f162743c04645fd), f64::from_bits(0xbefd2b2ffdd6a887), f64::from_bits(0x3ee2997dabd7de1f), f64::from_bits(0xbec705f7c172bf7d), f64::from_bits(0x3eabb66db0ff12e4), f64::from_bits(0xbe903e92082de030), f64::from_bits(0x3e72933b8c6544c9), f64::from_bits(0xbe54be6bd420bdd1), f64::from_bits(0x3e36a689486ac60b), f64::from_bits(0xbe183531357dd469), f64::from_bits(0x3df958ebe8989d49), f64::from_bits(0xbdda065fc94161c9), f64::from_bits(0x3dba38ea22e62580)]),
+    // c = 1.375
+    ([(f64::from_bits(0x3fd5f88f52f3c76b), f64::from_bits(0xbc6b7eb97a02d0e7)), (f64::from_bits(0xbfc797a639d8129d), f64::from_bits(0xbc5df1e6644f32f8)), (f64::from_bits(0x3fb701342cbcea7b), f64::from_bits(0xbc502a0fbdf287e4)), (f64::from_bits(0xbfa4bcdb9d9083c2), f64::from_bits(0xbc403a500ca63d17)), (f64::from_bits(0x3f917eba60d31fca), f64::from_bits(0x3c395bb272b65c39)), (f64::from_bits(0xbf7bdf24bccac617), f64::from_bits(0x3c10a8bba0b06dcd))],
+     [f64::from_bits(0x3f651ab9ffce7487), f64::from_bits(0xbf4e8ae68b41e917), f64::from_bits(0x3f3535f57fdf98ce), f64::from_bits(0xbf1c5fa6b09cc72d), f64::from_bits(0x3f0254ed1ea9208b), f64::from_bits(0xbee6f0626dddd29f), f64::from_bits(0x3ecbdb736d0d005f), f64::from_bits(0xbeb07265d9155bb0), f64::from_bits(0x3e92ea0f52105cf5), f64::from_bits(0xbe75375692ee5d4b), f64::from_bits(0x3e573e131f1cd9c7), f64::from_bits(0xbe38e5a5a6176dfe), f64::from_bits(0x3e1a1ae76e416a9c), f64::from_bits(0xbdfad183870f0fbd), f64::from_bits(0x3ddb049d262061eb), f64::from_bits(0xbdbab6bf3fed9b8c), f64::from_bits(0x3d99f127dd4f921c)]),
+    // c = 1.625
+    ([(f64::from_bits(0x3fd3583f6644327b), f64::from_bits(0xbc788eb8ebfdccae)), (f64::from_bits(0xbfc2b11e6959934c), f64::from_bits(0x3c6d03d8df6e7293)), (f64::from_bits(0x3fb0a15ac2adab35), f64::from_bits(0xbc2f7316ce81f2ec)), (f64::from_bits(0xbf9ba018e6428103), f64::from_bits(0x3c236c5b44e2a99c)), (f64::from_bits(0x3f85a142948a9b2f), f64::from_bits(0x3c101cfd816e60b1)), (f64::from_bits(0xbf7014eae28304ae), f64::from_bits(0x3c139cba9809e023))],
+     [f64::from_bits(0x3f56d609f6ab13b0), f64::from_bits(0xbf3f1b43d3ab831c), f64::from_bits(0x3f2465ecd15accd9), f64::from_bits(0xbf09d62282ca32f9), f64::from_bits(0x3eefafc8f3e88073), f64::from_bits(0xbed2db3b73ee2cc9), f64::from_bits(0x3eb5d23632495015), f64::from_bits(0xbe989834c3b231da), f64::from_bits(0x3e7b0a01bd38f676), f64::from_bits(0xbe5d08d574f5729f), f64::from_bits(0x3e3e7cd60b6a7fcc), f64::from_bits(0xbe1f56d0009ab243), f64::from_bits(0x3dff9102be867ee4), f64::from_bits(0xbddf2efe2057acfe), f64::from_bits(0x3dbe3cac0237cdc9), f64::from_bits(0xbd9cccb73c19e9bd), f64::from_bits(0x3d7af68deb592134)]),
+    // c = 1.875
+    ([(f64::from_bits(0x3fd13e5743b60480), f64::from_bits(0x3c7ca1dfca5d5331)), (f64::from_bits(0xbfbe36580c7f734a), f64::from_bits(0xbc593ccd69c7d620)), (f64::from_bits(0x3fa8a6efeed233ad), f64::from_bits(0xbc499503f9c2c96f)), (f64::from_bits(0xbf92ef92f6f10797), f64::from_bits(0x3c1da5492b65e059)), (f64::from_bits(0x3f7b99589d40f23d), f64::from_bits(0xbc1a891b4e5ba368)), (f64::from_bits(0xbf633237c3eeacee), f64::from_bits(0xbc067ca19f9e5b3c))],
+     [f64::from_bits(0x3f499b60e42dd5a3), f64::from_bits(0xbf3070e0cb5e2660), f64::from_bits(0x3f14631c4b0b2352), f64::from_bits(0xbef87a61e43c3121), f64::from_bits(0x3edc8594802fc0ef), f64::from_bits(0xbec0286351ab5b30), f64::from_bits(0x3ea1d4f484d42499), f64::from_bits(0xbe83329f4375f14e), f64::from_bits(0x3e64308442c1f5ae), f64::from_bits(0xbe44c402b38efc0a), f64::from_bits(0x3e24e945fd2ddf13), f64::from_bits(0xbe04a321aed59d20), f64::from_bits(0x3de3fa52222dc288), f64::from_bits(0xbdc2fc48baa1f5ca), f64::from_bits(0x3da1b9b3444fbee9), f64::from_bits(0xbd8044eec706fa5d), f64::from_bits(0x3d5d6120fd244a56)]),
+    // c = 2.25
+    ([(f64::from_bits(0x3fcd94446d627932), f64::from_bits(0xbc5a8198a8216449)), (f64::from_bits(0xbfb6a70d2bb37411), f64::from_bits(0x3c1ffe6c62a06b85)), (f64::from_bits(0x3fa0615670e25a7b), f64::from_bits(0xbc380745a90b54a9)), (f64::from_bits(0xbf86883f9919a17a), f64::from_bits(0x3c27e9a87b137b30)), (f64::from_bits(0x3f6da595561f7d33), f64::from_bits(0x3bf6fcbf0b54af69)), (f64::from_bits(0xbf52bd251bb2f029), f64::from_bits(0xbbd4c34a163c2c81))],
+     [f64::from_bits(0x3f36d7743d3b280d), f64::from_bits(0xbf1aed7ebc99e2e3), f64::from_bits(0x3efec773cc9261b6), f64::from_bits(0xbee117a666464e16), f64::from_bits(0x3ec27af428d20fc9), f64::from_bits(0xbea37b9a5b17b20e), f64::from_bits(0x3e840e78e43749af), f64::from_bits(0xbe642fe841c663f4), f64::from_bits(0x3e43e37bfe3627e8), f64::from_bits(0xbe2333166c552de1), f64::from_bits(0x3e022d7ec28c7c33), f64::from_bits(0xbde0e4b30cfc8790), f64::from_bits(0x3dbed85c99c18e08), f64::from_bits(0xbd9baea51357e3c2), f64::from_bits(0x3d787032cb002fdd), f64::from_bits(0xbd553c3db89e25d8), f64::from_bits(0x3d322c1761ad6c7a)]),
+    // c = 2.75
+    ([(f64::from_bits(0x3fc8c9eb68ff27d7), f64::from_bits(0xbc6bb4e763c64a35)), (f64::from_bits(0xbfb0305781330099), f64::from_bits(0x3c410248e2763374)), (f64::from_bits(0x3f943b98bac83823), f64::from_bits(0xbbbaaa40a836aa3a)), (f64::from_bits(0xbf784e9ab30e6ab3), f64::from_bits(0xbc10b75bcd05d3cb)), (f64::from_bits(0x3f5c2c72fd72763e), f64::from_bits(0x3bc9d1a898f1ee7a)), (f64::from_bits(0xbf3f99e41ecb0904), f64::from_bits(0x3bc33ba267f2bc27))],
+     [f64::from_bits(0x3f2131bb16125574), f64::from_bits(0xbf02312b259675c2), f64::from_bits(0x3ee2bfb5b0eb91fb), f64::from_bits(0xbec2da329c48e885), f64::from_bits(0x3ea2856fab1e39fe), f64::from_bits(0xbe81ccf9b63a8d87), f64::from_bits(0x3e60c15ffa3a972d), f64::from_bits(0xbe3eec74cfbc6a50), f64::from_bits(0x3e1c006ce85179bc), f64::from_bits(0xbdf8e6bfdde74154), f64::from_bits(0x3dd5c391ff84f9a5), f64::from_bits(0xbdb2b542cf7fb05f), f64::from_bits(0x3d8fa6f20312732a), f64::from_bits(0xbd6a5de3c4dc1d94), f64::from_bits(0x3d45a3d5792b6487), f64::from_bits(0xbd2181e926f1317a), f64::from_bits(0x3cfbf00f129bd8c3)]),
+    // c = 3.25
+    ([(f64::from_bits(0x3fc54a7a08d4bb45), f64::from_bits(0xbc26a0d91336bdc9)), (f64::from_bits(0xbfa82a8522b868a1), f64::from_bits(0x3c3b91956c8f3f36)), (f64::from_bits(0x3f8a7eddc9ee6425), f64::from_bits(0x3c2c91722e6c5d13)), (f64::from_bits(0xbf6c24b49c47a2c4), f64::from_bits(0x3bf53f4a554e44db)), (f64::from_bits(0x3f4d085857a17f33), f64::from_bits(0xbbe666bcf75eb7a1)), (f64::from_bits(0xbf2d25ebba1c4911), f64::from_bits(0xbbb43104b77dbd10))],
+     [f64::from_bits(0x3f0c882f0238146e), f64::from_bits(0xbeeb45d025fa26b4), f64::from_bits(0x3ec97dd78d7353f0), f64::from_bits(0xbea753cab5819720), f64::from_bits(0x3e84ec091fecea13), f64::from_bits(0xbe6268c3c48ed430), f64::from_bits(0x3e3fcf8b012f48eb), f64::from_bits(0xbe1b02379dea6f18), f64::from_bits(0x3df68d1f944afceb), f64::from_bits(0xbdd287953ec77ae0), f64::from_bits(0x3dadfbd94523a456), f64::from_bits(0xbd87e6a9556d2d99), f64::from_bits(0x3d62c7e2ff8537a0), f64::from_bits(0xbd3d1bcd2110a30b), f64::from_bits(0x3d1641e5537b113e), f64::from_bits(0xbcf0cc968e1344a0), f64::from_bits(0x3cc90aaba309ed0b)]),
+    // c = 3.75
+    ([(f64::from_bits(0x3fc2a2af19c14930), f64::from_bits(0xbc6fa04a06a33f29)), (f64::from_bits(0xbfa2aa6503acda11), f64::from_bits(0xbc11d40a8d069620)), (f64::from_bits(0x3f822f0664f3cbf9), f64::from_bits(0xbc2b723432a04c08)), (f64::from_bits(0xbf61434ae05873ab), f64::from_bits(0x3c05c4929f0994dd)), (f64::from_bits(0x3f3fff032a0df889), f64::from_bits(0x3bcec2a84f15f0fd)), (f64::from_bits(0xbf1cfcdea1b1f551), f64::from_bits(0xbb5292faf7487db6))],
+     [f64::from_bits(0x3ef9b50d0d260d9c), f64::from_bits(0xbed65778aad394d5), f64::from_bits(0x3eb30c2fb3fec854), f64::from_bits(0xbe8fe3e32b3e0748), f64::from_bits(0x3e6a3bee317152a5), f64::from_bits(0xbe4539510e3990e1), f64::from_bits(0x3e20e5db359e4786), f64::from_bits(0xbdfa7f25272d3061), f64::from_bits(0x3dd478083372bab8), f64::from_bits(0xbdaf2d4a8406f49c), f64::from_bits(0x3d876b35163de03a), f64::from_bits(0xbd615bd43aaef574), f64::from_bits(0x3d3967878b785cda), f64::from_bits(0xbd125bf4dbfb13fa), f64::from_bits(0x3cea376cc3f65398), f64::from_bits(0xbcc27fed55b5ad13), f64::from_bits(0x3c99cffaf33a326f)]),
+    // c = 4.5
+    ([(f64::from_bits(0x3fbf5b2a049cf4c6), f64::from_bits(0xbc5fc4bbbfb1695a)), (f64::from_bits(0xbf9aa3eb6a946f7e), f64::from_bits(0xbc328e1009f1a894)), (f64::from_bits(0x3f762c12cb5f7577), f64::from_bits(0xbc0491b95c28dff5)), (f64::from_bits(0xbf5218ed930b23b1), f64::from_bits(0xbbb55ade85c45e41)), (f64::from_bits(0x3f2d00785f2ed4fb), f64::from_bits(0x3b9b5fd641e0b285)), (f64::from_bits(0xbf06d54b133d64fd), f64::from_bits(0xbbaed8d7961faabc))],
+     [f64::from_bits(0x3ee1ad6a32debc9f), f64::from_bits(0xbebaef8ea4ac0738), f64::from_bits(0x3e94354fb1efc47e), f64::from_bits(0xbe6de0953c659da5), f64::from_bits(0x3e45c64b32f7186c), f64::from_bits(0xbe1f4e8f57a0c6cc), f64::from_bits(0x3df635e308ee2dde), f64::from_bits(0xbdcf1d3ab9040fbd), f64::from_bits(0x3da5869b71a416eb), f64::from_bits(0xbd7d6e106b641966), f64::from_bits(0x3d53e2c8d4ef2287), f64::from_bits(0xbd2a9290e147cd62), f64::from_bits(0x3d018f6f6b6d51c9), f64::from_bits(0xbcd6f692a31db3c8), f64::from_bits(0x3cadb7ec6450b768), f64::from_bits(0xbc83097efc00e97f), f64::from_bits(0x3c58268476b947ec)]),
+    // c = 5.5
+    ([(f64::from_bits(0x3fb9d8a8f2284f2c), f64::from_bits(0xbc55b0277fa1ecb8)), (f64::from_bits(0xbf9238ca71b93fc3), f64::from_bits(0xbc352a7304d387ab)), (f64::from_bits(0x3f695252b932efe3), f64::from_bits(0xbc0950b4c898e86c)), (f64::from_bits(0xbf415976ddda3ca1), f64::from_bits(0x3bd2581d8b396c7d)), (f64::from_bits(0x3f1774f4826dc857), f64::from_bits(0xbba6840f1c2dbac2)), (f64::from_bits(0xbeef4e46d179e3b7), f64::from_bits(0xbb8b55713519cb9f))],
+     [f64::from_bits(0x3ec4a17e19bfd308), f64::from_bits(0xbe9add7ac9ca5751), f64::from_bits(0x3e7149cd7825b7fe), f64::from_bits(0xbe460001e7bc4974), f64::from_bits(0x3e1bb09ba436acb8), f64::from_bits(0xbdf13d9c84e12704), f64::from_bits(0x3dc53f6cf2b07b0d), f64::from_bits(0xbd99ec5eb18817d0), f64::from_bits(0x3d6f5190e13f3d19), f64::from_bits(0xbd42bcfc1c7a18c5), f64::from_bits(0x3d1636d8e85d6c2c), f64::from_bits(0xbcea18ad14868a88), f64::from_bits(0x3cbe62b848ea2313), f64::from_bits(0xbc918973d22db74f), f64::from_bits(0x3c641250195749ac), f64::from_bits(0xbc36c84dbb781c68), f64::from_bits(0x3c09a66c8e49f532)]),
+    // c = 6.5
+    ([(f64::from_bits(0x3fb5f75c42e97171), f64::from_bits(0xbc5a1eaaa8191c30)), (f64::from_bits(0xbf8a6e2cf277a0cb), f64::from_bits(0xbc223ca674312372)), (f64::from_bits(0x3f5f75ef7a0fb2db), f64::from_bits(0x3bd00e197ef70349)), (f64::from_bits(0xbf328787f0e7f4c6), f64::from_bits(0xbbd4d0c5dde9e5f4)), (f64::from_bits(0x3f059b29296c518d), f64::from_bits(0xbbacfbb28de54db1)), (f64::from_bits(0xbed8f23feccb739d), f64::from_bits(0x3b4bc73f096f234a))],
+     [f64::from_bits(0x3eac871a15eaf7c1), f64::from_bits(0xbe8028f46472a772), f64::from_bits(0x3e52246795853d3d), f64::from_bits(0xbe2430034693df1c), f64::from_bits(0x3df6450bcf0dff8c), f64::from_bits(0xbdc85c138fa8b418), f64::from_bits(0x3d9a6d29c389e25b), f64::from_bits(0xbd6c701007b7da5f), f64::from_bits(0x3d3e5c74794dbf57), f64::from_bits(0xbd10151704f1d936), f64::from_bits(0x3ce0e8bc4512f980), f64::from_bits(0xbcb1a596f7215e10), f64::from_bits(0x3c82487d3ae295d9), f64::from_bits(0xbc52cec4d2c52a87), f64::from_bits(0x3c23365530dc1515), f64::from_bits(0xbbf37db4743f14b4), f64::from_bits(0x3bc3a40ef6bf0184)]),
+    // c = 7.5
+    ([(f64::from_bits(0x3fb31742f4d8d4d3), f64::from_bits(0xbc4f82bc955e371a)), (f64::from_bits(0xbf8404455ba9f3be), f64::from_bits(0xbc286b852c1299fa)), (f64::from_bits(0x3f54d07bba601411), f64::from_bits(0x3bf67536ffdd064c)), (f64::from_bits(0xbf25783a27fad25a), f64::from_bits(0xbbbf35debbcc05f8)), (f64::from_bits(0x3ef5f8a69c9ddb98), f64::from_bits(0xbb7604b4154e3fc5)), (f64::from_bits(0xbec64fcbb7153f95), f64::from_bits(0xbb4b37078e8a5f27))],
+     [f64::from_bits(0x3e967ca2bf7eaa58), f64::from_bits(0xbe667f14d352470a), f64::from_bits(0x3e3657f396187be4), f64::from_bits(0xbe0608ea2512d3cc), f64::from_bits(0x3dd594675df1110d), f64::from_bits(0xbda4fd82c5db1514), f64::from_bits(0x3d7447dd84d1e31c), f64::from_bits(0xbd437780f9793caa), f64::from_bits(0x3d1290bc64021477), f64::from_bits(0xbce198030ea49522), f64::from_bits(0x3cb091cc323e453b), f64::from_bits(0xbc7f04eb445d6cd9), f64::from_bits(0x3c4cdc541f3fada8), f64::from_bits(0xbc1ab196ec418704), f64::from_bits(0x3be88bc40b4193b6), f64::from_bits(0xbbb6711f4755a1bf), f64::from_bits(0x3b84670fd3aa74d0)]),
+    // c = 9.0
+    ([(f64::from_bits(0x3fafe6cc4a0f9538), f64::from_bits(0x3c4c95be62ca9a6d)), (f64::from_bits(0xbf7c046699d77d51), f64::from_bits(0xbc17538cc20482e3)), (f64::from_bits(0x3f4876373f4a0f3a), f64::from_bits(0x3be5f0022161cb39)), (f64::from_bits(0xbf153c131b5cb29f), f64::from_bits(0xbb9906e84efed7b9)), (f64::from_bits(0x3ee254381038c8eb), f64::from_bits(0x3b8cc2196543d191)), (f64::from_bits(0xbeaf773505c3513e), f64::from_bits(0xbb44ac4d2a486ef8))],
+     [f64::from_bits(0x3e7adc5f7f273411), f64::from_bits(0xbe46ce6631a879f6), f64::from_bits(0x3e1342c8749aadb9), f64::from_bits(0xbde02e7b7894ce99), f64::from_bits(0x3dab0c8e1853bad8), f64::from_bits(0xbd767e23e656516c), f64::from_bits(0x3d429c3ce21bf7e9), f64::from_bits(0xbd0ea4e09cd5bb83), f64::from_bits(0x3cd91b52fdfb511d), f64::from_bits(0xbca478a43ca22458), f64::from_bits(0x3c709cd1ce2741ce), f64::from_bits(0xbc3ad62137e18c42), f64::from_bits(0x3c059381b4e90cf6), f64::from_bits(0xbbd1449cf4ee412e), f64::from_bits(0x3b9b840e77d9c81d), f64::from_bits(0xbb65d346ede499ca), f64::from_bits(0x3b313c555e609daf)]),
+    // c = 11.0
+    ([(f64::from_bits(0x3faa273c57e476ce), f64::from_bits(0xbc46d026e15898dd)), (f64::from_bits(0xbf72ddd3d589bfb0), f64::from_bits(0xbc1aa95f40e47827)), (f64::from_bits(0x3f3b1c8923879d89), f64::from_bits(0x3babd895b507b378)), (f64::from_bits(0xbf03672f098120bb), f64::from_bits(0xbb696211c9a3e3fb)), (f64::from_bits(0x3ecbaa1d9d8421f9), f64::from_bits(0x3b63294bd33835dd)), (f64::from_bits(0xbe93a555d7a84654), f64::from_bits(0x3b3e0d67527af4d8))],
+     [f64::from_bits(0x3e5bcbee2a203668), f64::from_bits(0xbe2397286296fd1e), f64::from_bits(0x3deb82d452134bf5), f64::from_bits(0xbdb33eef59f8197d), f64::from_bits(0x3d7ad4523c9db0e7), f64::from_bits(0xbd42a212ef9b9fd1), f64::from_bits(0x3d09ca04434f189c), f64::from_bits(0xbcd1c89da41887db), f64::from_bits(0x3c9870d267cfd7e7), f64::from_bits(0xbc60bc9961b58fc0), f64::from_bits(0x3c26d7f8176323ef), f64::from_bits(0xbbef12af402a3da0), f64::from_bits(0x3bb50ffa677332b5), f64::from_bits(0xbb7c756b0c69add7), f64::from_bits(0x3b4329a3f2208f41), f64::from_bits(0xbb09b8d6d52fa911), f64::from_bits(0x3ad1351a2971f494)]),
+    // c = 13.0
+    ([(f64::from_bits(0x3fa627bcc27cb4ae), f64::from_bits(0xbc3d520e73ec05a6)), (f64::from_bits(0xbf6b1be47a913fc3), f64::from_bits(0x3c0636f92844a96e)), (f64::from_bits(0x3f30898f73586fcf), f64::from_bits(0xbbcc5cc93e392937)), (f64::from_bits(0xbef41e750b2e0636), f64::from_bits(0xbb9c23736ded5a32)), (f64::from_bits(0x3eb8682d21856146), f64::from_bits(0xbb3664d0dadbc8f8)), (f64::from_bits(0xbe7d868cc70fabdb), f64::from_bits(0x3b133a757266caf0))],
+     [f64::from_bits(0x3e41cf1ff6c64609), f64::from_bits(0xbe056cb0dd5a93ee), f64::from_bits(0x3dc9b410bb2b7601), f64::from_bits(0xbd8ec0ba0fd63bbf), f64::from_bits(0x3d5258f4a156f23c), f64::from_bits(0xbd15d580e0d03129), f64::from_bits(0x3cd9e9fc724c61dd), f64::from_bits(0xbc9eace3118f05c9), f64::from_bits(0x3c621bb6009582f9), f64::from_bits(0xbc2552e33d9abaea), f64::from_bits(0x3be90babd0f96364), f64::from_bits(0xbbad577caf1222e5), f64::from_bits(0x3b7124ce5fb3f257), f64::from_bits(0xbb33fba614eecb58), f64::from_bits(0x3af73bf178314ff2), f64::from_bits(0xbabaf2772b4eb41b), f64::from_bits(0x3a7f2d2645f13cbc)]),
+    // c = 15.0
+    ([(f64::from_bits(0x3fa33714a024097e), f64::from_bits(0x3c4f3b4d0ae3b609)), (f64::from_bits(0xbf6467f441a50cf9), f64::from_bits(0xbbefb350f405bb88)), (f64::from_bits(0x3f259fa2994d54ef), f64::from_bits(0x3bba8c2364bc2a49)), (f64::from_bits(0xbee6dd369db39094), f64::from_bits(0x3b59ec8bcec501c9)), (f64::from_bits(0x3ea81fb2ba7eb241), f64::from_bits(0xbb481af5b36a52e6)), (f64::from_bits(0xbe696605f1ea2fbf), f64::from_bits(0x3acb7a70ec766cc6))],
+     [f64::from_bits(0x3e2aaf0d3bb729dd), f64::from_bits(0xbdebf9951f902499), f64::from_bits(0x3dad445b8801e34d), f64::from_bits(0xbd6e8e11ca4e1c9a), f64::from_bits(0x3d2fd55ede8818f4), f64::from_bits(0xbcf08c70e151ed91), f64::from_bits(0x3cb12b9a0134f5bb), f64::from_bits(0xbc71c7762ecfe026), f64::from_bits(0x3c325f50c29515a5), f64::from_bits(0xbbf2f27673bf72a6), f64::from_bits(0x3bb38036c2334514), f64::from_bits(0xbb7407e55fed6612), f64::from_bits(0x3b3488db95db43e8), f64::from_bits(0xbaf502799ffb9f3c), f64::from_bits(0x3ab57427fcbca98f), f64::from_bits(0xba75dd58abb0c9b4), f64::from_bits(0x3a363d8857e6f379)]),
+    // c = 18.0
+    ([(f64::from_bits(0x3fa005fe090c5e5d), f64::from_bits(0xbc44a17d4faf57b0)), (f64::from_bits(0xbf5c661852c5133a), f64::from_bits(0xbbd3b9df93e05aa7)), (f64::from_bits(0x3f1920b4fb071805), f64::from_bits(0xbbae8301eb91bd09)), (f64::from_bits(0xbed633259365787b), f64::from_bits(0x3b54e81165280357)), (f64::from_bits(0x3e93955a9a783d3d), f64::from_bits(0x3b2fc3eeaa626c29)), (f64::from_bits(0xbe513fdbd8e16f35), f64::from_bits(0x3af67dd6da257862))],
+     [f64::from_bits(0x3e0e578451c016ae), f64::from_bits(0xbdcaa561a7a5f87f), f64::from_bits(0x3d875d9d4957c7a9), f64::from_bits(0xbd44757d960c6add), f64::from_bits(0x3d01e3334ec316a0), f64::from_bits(0xbcbf3b96579d9a2e), f64::from_bits(0x3c7b3a3f28cff789), f64::from_bits(0xbc37b3952f54431e), f64::from_bits(0x3bf49a30827400fc), f64::from_bits(0xbbb1e1f2be19de36), f64::from_bits(0x3b6effdb25b9bfcf), f64::from_bits(0xbb2ad494e9bcc7e8), f64::from_bits(0x3ae73066f97c52e2), f64::from_bits(0xbaa4037b0f411f56), f64::from_bits(0x3a613fa73b81901a), f64::from_bits(0xba1db08e890590e5), f64::from_bits(0x39d984312b59ed65)]),
+    // c = 22.0
+    ([(f64::from_bits(0x3f9a3bc12161d4eb), f64::from_bits(0xbc2b352d33781d73)), (f64::from_bits(0xbf530a253d642e9c), f64::from_bits(0xbbf758b81515fdfb)), (f64::from_bits(0x3f0b9bd9f029a792), f64::from_bits(0x3ba6d8928b681a27)), (f64::from_bits(0xbec3ff35b4b9dfa9), f64::from_bits(0x3b603b8e576fff2b)), (f64::from_bits(0x3e7cf017aa140a55), f64::from_bits(0xbb1589bc5de6feb6)), (f64::from_bits(0xbe34eabfd67a0ba2), f64::from_bits(0x3ac4948b01e67bbd))],
+     [f64::from_bits(0x3dee35421d7c396c), f64::from_bits(0xbda5ca8142a6f1ef), f64::from_bits(0x3d5f6830eb56619f), f64::from_bits(0xbd169c477e06963c), f64::from_bits(0x3cd042ec69109c2c), f64::from_bits(0xbc875df94b8b7434), f64::from_bits(0x3c40c5ac603ec28f), f64::from_bits(0xbbf80d9fc1965d78), f64::from_bits(0x3bb13b032fd2f153), f64::from_bits(0xbb68a96ee348f911), f64::from_bits(0x3b21a1bce43185ca), f64::from_bits(0xbad92fcd88ad6fd1), f64::from_bits(0x3a91f8cc0cf3c25c), f64::from_bits(0xba499f5c64b01edb), f64::from_bits(0x3a023f4e58890773), f64::from_bits(0xb9b9f6fbfda87f74), f64::from_bits(0x3972749063da2663)]),
+    // c = 26.0
+    ([(f64::from_bits(0x3f963438bf2c3ee9), f64::from_bits(0xbc21fc7374725534)), (f64::from_bits(0xbf4b49a775427ef7), f64::from_bits(0xbbe0ec5d136fe882)), (f64::from_bits(0x3f00c15fcc6f7fea), f64::from_bits(0x3b7baa5fbe87c9ff)), (f64::from_bits(0xbeb48fb6bc69793c), f64::from_bits(0xbb525780fb19f804)), (f64::from_bits(0x3e6936a6b39ad224), f64::from_bits(0x3b0c665797bf790e)), (f64::from_bits(0xbe1ee543f9173115), f64::from_bits(0x3a975ace0a422ced))],
+     [f64::from_bits(0x3dd2ea50cffc2cf8), f64::from_bits(0xbd8724f1c7a9254e), f64::from_bits(0x3d3c4c5dc2bea8ab), f64::from_bits(0xbcf149998653ac54), f64::from_bits(0x3ca51b502f79daa2), f64::from_bits(0xbc59c045a364dd60), f64::from_bits(0x3c0f6511cfef2cf5), f64::from_bits(0xbbc31fbe4aa042da), f64::from_bits(0x3b77482b0c36f30d), f64::from_bits(0xbb2c52d5b520bb9b), f64::from_bits(0x3ae1375a4316a7bd), f64::from_bits(0xba94ea200691a78d), f64::from_bits(0x3a4963a9aace0b83), f64::from_bits(0xb9feccb41f429bfe), f64::from_bits(0x39b2ab1047fc2773), f64::from_bits(0xb9669d4501affa9c), f64::from_bits(0x391b6013dc0fefeb)]),
+];
+/// One row of [`ERFCX`].
+pub(super) type ErfcxRow = ([(f64, f64); 6], [f64; 17]);
+/// `erf x = x (c_0 + c_1 x^2 + ...)`: `c_n = 2/sqrt(pi) (-1)^n / (n! (2n + 1))` for `n` up to 4,
+/// as (high, low).
+pub(super) const ERF: [(f64, f64); 5] = [
+    (f64::from_bits(0x3ff20dd750429b6d), f64::from_bits(0x3c71ae3a914fed80)),
+    (f64::from_bits(0xbfd812746b0379e7), f64::from_bits(0x3c6ee12e49cab700)),
+    (f64::from_bits(0x3fbce2f21a042be2), f64::from_bits(0xbc52871bc5e00766)),
+    (f64::from_bits(0xbf9b82ce31288b51), f64::from_bits(0x3c21015978e7ac92)),
+    (f64::from_bits(0x3f7565bcd0e6a53f), f64::from_bits(0xbbfa73e0832f7e39)),
+];
+/// `c_5` to `c_14` of [`ERF`].
+pub(super) const ERF_TAIL: [f64; 10] = [
+    f64::from_bits(0xbf4c02db40040b86),
+    f64::from_bits(0x3f1f9a326f9b89b7),
+    f64::from_bits(0xbeef4d25c3e0c2eb),
+    f64::from_bits(0x3ebb9e6c9dc651a3),
+    f64::from_bits(0xbe85f742ec43e71a),
+    f64::from_bits(0x3e4fcc5720624c1c),
+    f64::from_bits(0xbe151d7181c5d36d),
+    f64::from_bits(0x3dd9e6ad5e55a730),
+    f64::from_bits(0xbd9d8453cb0c46ea),
+    f64::from_bits(0x3d5f683ae4a97007),
+];
+/// `ln Gamma(2 + z) = z (b_0 + b_1 z + ...)`: `b_0 = 1 - gamma` and `b_n = (-1)^(n+1) (zeta(n + 1) - 1)
+/// / (n + 1)` for `n` up to 8, as (high, low).
+pub(super) const LN_GAMMA_2: [(f64, f64); 9] = [
+    (f64::from_bits(0x3fdb0ee6072093ce), f64::from_bits(0x3c56cb90701fbfab)),
+    (f64::from_bits(0x3fd4a34cc4a60fa6), f64::from_bits(0x3c71873d8912200c)),
+    (f64::from_bits(0xbfb13e001a557607), f64::from_bits(0x3c5fb68be2f8821f)),
+    (f64::from_bits(0x3f951322ac7d8483), f64::from_bits(0x3c3afc89088cb729)),
+    (f64::from_bits(0xbf7e404fc218f5f2), f64::from_bits(0x3c1e4a627cf1eb34)),
+    (f64::from_bits(0x3f67add6eadb6c30), f64::from_bits(0xbbf5b7828c7fd7f4)),
+    (f64::from_bits(0xbf538ac5c2bf8e08), f64::from_bits(0x3be8a4c1cfd9cec8)),
+    (f64::from_bits(0x3f40b36af86396e9), f64::from_bits(0xbbe0698d6c892967)),
+    (f64::from_bits(0xbf2d3fd4c76d2fc8), f64::from_bits(0x3bbc7c55cfccbb83)),
+];
+/// `b_9` to `b_33` of [`LN_GAMMA_2`].
+pub(super) const LN_GAMMA_2_TAIL: [f64; 25] = [
+    f64::from_bits(0x3f1a127b0f17d65a),
+    f64::from_bits(0xbf078de5bd7c81ef),
+    f64::from_bits(0x3ef580dcee66eb02),
+    f64::from_bits(0xbee3cbc963ce2243),
+    f64::from_bits(0x3ed2597a39f34aac),
+    f64::from_bits(0xbec11b2eb7679541),
+    f64::from_bits(0x3eb0064cdeb22f0f),
+    f64::from_bits(0xbe9e2600d93cfd2f),
+    f64::from_bits(0x3e8c76bbb3f07a4d),
+    f64::from_bits(0xbe7af5a6cbbf8a97),
+    f64::from_bits(0x3e699b93c2070b0f),
+    f64::from_bits(0xbe5862c734df3eac),
+    f64::from_bits(0x3e47469daccfadcd),
+    f64::from_bits(0xbe36434a8447aead),
+    f64::from_bits(0x3e2555a877ffd2c3),
+    f64::from_bits(0xbe147b1679258d0e),
+    f64::from_bits(0x3e03b15d2b2fc10c),
+    f64::from_bits(0xbdf2f69a9fabe3e0),
+    f64::from_bits(0x3de24932a337434c),
+    f64::from_bits(0xbdd1a7c26ec2523c),
+    f64::from_bits(0x3dc11116e693ed98),
+    f64::from_bits(0xbdb08424cbc543d8),
+    f64::from_bits(0x3da000026e3f644f),
+    f64::from_bits(0xbd8f07c514fc9f0a),
+    f64::from_bits(0x3d7e1e2026aafcd8),
+];
+/// `ln(2 pi)/2 - 1/2` as (high, low).
+pub(super) const HALF_LN_2PI_LESS_HALF: (f64, f64) = (f64::from_bits(0x3fdacfe390c97d69), f64::from_bits(0x3c73494bc9001442));

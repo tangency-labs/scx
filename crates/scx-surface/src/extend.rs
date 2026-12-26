@@ -543,6 +543,42 @@ fn grown_sides(s: &Surface, fb: Extent2d, margins: SideMargins, capped: bool) ->
     Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(fb)
 }
 
+/// `to` kept from running past a side of a NURBS surface that is one point (a pole,
+/// [`Surface::collapsed_side`]), where it is not already inside: past its pole a net turns over
+/// itself, and [`extend`] would leave the point inside it. Any other side, and any other kind,
+/// is as asked.
+///
+/// For a caller that pads a face's box before it continues the surface over it (row PF9540).
+#[must_use]
+pub fn short_of_poles(s: &Surface, to: Extent2d) -> Extent2d {
+    let Surface::Nurbs(n) = s else {
+        return to;
+    };
+    let (d, (u, v)) = (n.domain(), (to.x_interval(), to.y_interval()));
+    let low = |side, own: f64, x: f64| {
+        if x < own && s.collapsed_side(side) {
+            own
+        } else {
+            x
+        }
+    };
+    let high = |side, own: f64, x: f64| {
+        if x > own && s.collapsed_side(side) {
+            own
+        } else {
+            x
+        }
+    };
+    let (x, y) = (d.x_interval(), d.y_interval());
+    Extent2d::from_bounds(
+        low(Boundary::UMin, x.min(), u.min()),
+        low(Boundary::VMin, y.min(), v.min()),
+        high(Boundary::UMax, x.max(), u.max()),
+        high(Boundary::VMax, y.max(), v.max()),
+    )
+    .unwrap_or(to)
+}
+
 /// `s` continued past a face's box `fb` by `margin` (model length) on every side, and the
 /// box it is continued over (the pin's `extended_by_margin`): the box is grown at the
 /// face's least chord speed across it, and where the continuation of a NURBS surface may
