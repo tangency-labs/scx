@@ -171131,9 +171131,9 @@ its volume the part outside the rod less the part inside. The weld said nothing;
 
 ## PF9879 as built (12-26)
 
-Outside PR #676 (voki6): the gap proof of a polynomial spline trim beside a torus far from the origin ran out of budget, as the jet held the rounding of its poles' world coordinates and the torus's origin was taken off after. `curve_surface_gap_then` (`scx-surface` `gap.rs`) now moves the poles and the torus by one vector first (`relative_trim`): the basis sums to one, so the relative curve is the same one, provided each difference is exact (two-sum error zero). Ours on top: each axis moves by itself, so a body far along one axis is helped where its other coordinates have no exact difference; and no budget is charged for the poles, as a short range of a long spline would run out on a proof main ends.
+Outside PR #676 (voki6): the gap proof of a polynomial spline trim beside a torus far from the origin ran out of budget, as the jet held the rounding of its poles' world coordinates and the torus's origin was taken off after. `curve_surface_gap_then` (`scx-surface` `gap.rs`) now moves the poles and the torus by one vector first (`relative_trim`): the basis sums to one, so the relative curve is the same one, provided each difference is exact (two-sum error zero). Ours on top: each axis moves by itself, so a body far along one axis is helped where its other coordinates have no exact difference; and no budget is charged for the poles, as a short range of a long spline would run out on a proof main ends. The work is linear in the poles all the same: up to three passes for the exactness (none for an axis the torus's origin has 0 on), then a copy and the curve made again; a stop is asked before the copy.
 
-Compared, with the move and without, over 4200 random trims about a ring at seven places: no answer lost, none dearer, no two brackets apart. Up to 2000 mm out the two settle the same trims; at 1e5 and at 6.9e5 mm out the move settles 666 of the 669 trims (of 1800) that ran out before.
+Compared, with the move and without, over 4200 random trims about a ring at seven places: no answer lost, none dearer in units charged (the passes over the poles are not charged, and not timed), no two brackets apart. Up to 2000 mm out the two settle the same trims; at 1e5 and at 6.9e5 mm out the move settles 666 of the 669 trims (of 1800) that ran out before.
 
 Left as it was: a rational curve (its stored numerators `w P` do not move exactly), an axis with an inexact difference, the other surface kinds, and `curve_surface_end_gaps`.
 
@@ -171219,8 +171219,10 @@ nothing where the edge's ends are curved (row PF9129) or where a side goes on pa
   gives a plane square to the axis no radial part.
 - A radius within 64 of its own roundings of the post's is that size. Past the rounding of the place main's answers stay, and the pin builds more: a post
   at 5 +- 1e-6 anywhere, and top loops 2.9e-11 to 1e-6 under uprights of 5 at the origin (a rail under the resolution is the pole: #31946, row PF6033).
-- Two bodies main built are refused now: uprights written as nets, at the origin, turned one way, the top 2.9e-11 or 1e-9 under them. Main refuses both
-  sizes unturned. The pin builds both sizes over plain uprights; its nets were not asked. PF6033's case.
+- Two bodies main built are refused now, in Prove and in Sample alike: uprights written as nets, at the origin, turned one way, the top 2.9e-11 or 1e-9 under them. Main refuses both
+  sizes unturned. The pin builds both sizes over plain uprights; its nets were not asked. PF6033's case, and to be cured there: with the centre too low main took the pair for a still ball
+  (`still::turned`); with it right `closed::run` has a spindle and its rail fails the bound by far. The rail's ends are 4.1e-11 and 1.4e-9 apart. A cure in the analytic `rail_below_resolution` alone
+  leaves these net uprights out: both forms are to be told before the spindle is chosen, with an equal size and a rail the resolution tells as controls (review 1323G).
 - Still open (PF5112): blends wider than the uprights (0.0505 over 0.05, a chamfer of 5.5 over 5) build right 229 m out, but the full check calls the
   corner patches' written poles nearly singular; the test for it is kept, ignored.
 - Tests: scx-blend `full_rounds_far.rs` (post, its chamfer, a hole's floor; 12 places; both modes); `sc_d4_blend.rs`, `sc_d4_shell.rs` run.

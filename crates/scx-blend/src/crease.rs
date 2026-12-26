@@ -8623,52 +8623,6 @@ fn constant_circle(r: &Round) -> Option<f64> {
     }
 }
 
-/// Whether the plane face `id` of `at` is in `out` the same face, some of its round edges
-/// started at another point. A cut across a bore's wall can turn the wall's seam, and with it
-/// the start of the full circle the wall ends on at the opposite face, which the cut did not
-/// reach: the same plane, sides, loops and edges, each edge as it was or a circle started
-/// elsewhere ([`turned_start`]). The edit stays in the result's history.
-fn reseamed_plane(at: &Brep, out: &Brep, id: FaceId) -> bool {
-    let (Some(a), Some(b)) = (at.face(id), out.face(id)) else {
-        return false;
-    };
-    if !matches!(a.surface(), Surface::Plane(_))
-        || a.surface() != b.surface()
-        || a.record().sides != b.record().sides
-        || a.loops().len() != b.loops().len()
-    {
-        return false;
-    }
-    let mut moved = false;
-    for (old, new) in a.loops().zip(b.loops()) {
-        if old.len() != new.len() {
-            return false;
-        }
-        for (x, y) in old.uses().zip(new.uses()) {
-            let (e, f) = (x.edge(), y.edge());
-            if e.id() != f.id() || e.ends() != f.ends() {
-                return false;
-            }
-            if x.record() == y.record()
-                && e.shape() == f.shape()
-                && e.start().point() == f.start().point()
-                && e.end().point() == f.end().point()
-            {
-                continue;
-            }
-            if old.len() != 1
-                || e.start().id() != e.end().id()
-                || e.start().point() == f.start().point()
-                || !turned_start((e.shape(), x.record().sense), (f.shape(), y.record().sense))
-            {
-                return false;
-            }
-            moved = true;
-        }
-    }
-    moved
-}
-
 /// Whether two edges, each used in its sense, are one circle run once round the same way,
 /// started anywhere. A turn is told to an angle of 1e-9: the ends of an interval are rounded,
 /// so a seam at 6.7e-16 leaves it a last digit short of `TAU`.
@@ -8818,10 +8772,10 @@ fn changed_off(
 /// `changes`, a Boolean's edit from `at` to `out`, less the net faces it wrote as the plane,
 /// cone or ball each is (geometry promotion, row `PF6194`) and did not cut: the Boolean writes
 /// every net of its result so, however far from the region, and the face keeps its edges, each
-/// as it was; and less the faces whose whole circles only start at another point (row `PF9205`:
-/// the region takes the vertex at a hole's mouth, the wall's seam moves round, and the floor's circle
-/// starts under the new one; [`reseamed_plane`], row PF9554). For the checks of what a region
-/// reached ([`changed_off`], [`changed_on`]; row PF6508).
+/// as it was; and less the faces whose whole circles only start at another point
+/// ([`turned_start`]; rows `PF9205`, `PF9554`: the region takes the vertex at a hole's mouth, the
+/// wall's seam moves round, and the floor's circle starts under the new one). For the checks of what a
+/// region reached ([`changed_off`], [`changed_on`]; row PF6508).
 ///
 /// perf: a pass over the edges of the faces replaced, on each region's Boolean.
 fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c, Changes> {
@@ -8836,21 +8790,27 @@ fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c,
         )
     };
     let rewritten = |f: FaceId| {
-        if reseamed_plane(at, out, f) {
-            return true;
-        }
         let net = |b: &Brep| {
             b.face(f)
                 .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
         };
-        let same = |(e, _): &(EdgeId, Sense)| match (at.edge(*e), out.edge(*e)) {
-            (Some(a), Some(b)) => a.shape() == b.shape() || same_circle(&a, &b),
-            _ => false,
+        let same = |((e, s), (g, t)): (&(EdgeId, Sense), &(EdgeId, Sense))| {
+            let (Some(a), Some(b)) = (at.edge(*e), out.edge(*g)) else {
+                return false;
+            };
+            let round = |x: &scx_brep::Edge<'_>| x.ends()[0] == x.ends()[1];
+            e == g
+                && (s == t && a.shape() == b.shape()
+                    || round(&a) && round(&b) && turned_start((a.shape(), *s), (b.shape(), *t)))
         };
         let surface = |b: &Brep| b.face(f).map(|x| x.surface().clone());
         ((net(at) && !net(out)) || surface(at) == surface(out))
-            && edges(at, f).is_some_and(|was| {
-                was.iter().flatten().all(same) && edges(out, f).is_some_and(|now| now == was)
+            && edges(at, f).zip(edges(out, f)).is_some_and(|(was, now)| {
+                was.len() == now.len()
+                    && was
+                        .iter()
+                        .zip(&now)
+                        .all(|(was, now)| was.len() == now.len() && was.iter().zip(now).all(same))
             })
     };
     if !changes.faces.replaced.iter().any(|(f, _)| rewritten(*f)) {
@@ -8859,18 +8819,6 @@ fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c,
     let mut cut = changes.clone();
     cut.faces.replaced.retain(|(f, _)| !rewritten(*f));
     Cow::Owned(cut)
-}
-
-/// Whether the edges `a` and `b` are the whole of one circle, wherever each starts.
-fn same_circle(a: &scx_brep::Edge<'_>, b: &scx_brep::Edge<'_>) -> bool {
-    let whole = |e: &scx_brep::Edge<'_>| match e.shape() {
-        EdgeShape::Curve {
-            curve: curve @ Curve::Circle(_),
-            ..
-        } if e.ends()[0] == e.ends()[1] => Some(curve.clone()),
-        _ => None,
-    };
-    whole(a).is_some_and(|c| whole(b) == Some(c))
 }
 
 /// Whether a step (`changes`, an edit of its input `at`) changed face `g` of `body`, or any

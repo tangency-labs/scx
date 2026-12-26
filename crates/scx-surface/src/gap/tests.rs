@@ -6101,7 +6101,8 @@ fn an_axis_of_a_trim_moves_home_only_where_it_is_exact() {
     let k = scx_nurbs::KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
     let moved = |p: [f64; 3], q: [f64; 3], o: Point3| {
         let c = NurbsCurve::new(k.clone(), vec![p, q], None).unwrap();
-        relative_trim(&Curve::Nurbs(Arc::new(c)), o).map(|(c, o)| {
+        let home = relative_trim(&Curve::Nurbs(Arc::new(c)), o, &Stop::new());
+        home.unwrap().map(|(c, o)| {
             let Curve::Nurbs(c) = c else { panic!("{c:?}") };
             (c.points().to_vec(), o)
         })
@@ -6112,4 +6113,15 @@ fn an_axis_of_a_trim_moves_home_only_where_it_is_exact() {
     assert_eq!(o, Point3::new(0., -f64::MAX, 0.));
     let none = moved([1.; 3], [2.; 3], Point3::new(tiny, f64::MAX, -0.));
     assert!(none.is_none(), "{none:?}");
+    // a stop is passed on before the poles are copied, and not asked where nothing moves
+    let line = NurbsCurve::new(k, vec![[1.; 3], [2.; 3]], None).unwrap();
+    let line = Curve::Nurbs(Arc::new(line));
+    let stop = Stop::new();
+    stop.set();
+    assert!(relative_trim(&line, Point3::new(1., 0., 0.), &stop).is_err());
+    assert!(
+        relative_trim(&line, Point3::ORIGIN, &stop)
+            .unwrap()
+            .is_none()
+    );
 }
