@@ -350,6 +350,72 @@ open_conic!(
     "The nearest points to `p`; see [`Hyperbola::closest`]."
 );
 
+// With the nearest foot outside the trim, the opposite half can still
+// have a local minimum. Reflect its parameter to s > 0. The derivative
+// of squared distance (up to a positive factor) first decreases, then
+// increases. Search only the increasing part from its turning point to
+// the root for a query on the axis. An axial tie was handled by invert.
+fn other_half(v: f64, lo: f64, hi: f64, g: impl Fn(f64) -> (f64, f64, f64)) -> Option<f64> {
+    if v == 0. || !hi.is_finite() || !(0. ..hi).contains(&lo) || g(lo).0 >= 0. {
+        return None;
+    }
+    let s = polish(&g, hi, (lo, hi), POLISH_STEPS, false).0;
+    Some(-s.copysign(v))
+}
+
+impl Parabola {
+    fn second_parameter(&self, p: Point3) -> Option<f64> {
+        let f = self.focal().mm();
+        let frame = self.frame();
+        let (u, v) = local3(
+            frame.origin(),
+            frame.x().as_vec(),
+            frame.y().as_vec() * self.sense().sign(),
+            p,
+        );
+        let e = 1. / pow2_floor(f);
+        let (f, u, w) = (f * e, u * e, (v * e).abs());
+        let h = u - 2. * f;
+        if h <= 0. {
+            return None;
+        }
+        let hi = (h / f).sqrt();
+        other_half(v, hi / 3_f64.sqrt(), hi, |s| {
+            ((f * s * s - h) * s + w, 3. * f * s * s - h, 0.)
+        })
+    }
+}
+
+impl Hyperbola {
+    fn second_parameter(&self, p: Point3) -> Option<f64> {
+        let (a, b) = (self.semi_x().mm(), self.semi_y().mm());
+        let frame = self.frame();
+        let (u, v) = local3(
+            frame.origin(),
+            frame.x().as_vec(),
+            frame.y().as_vec() * self.sense().sign(),
+            p,
+        );
+        let e = 1. / pow2_floor(a.max(b));
+        let (a, b) = (a * e, b * e);
+        let (k, x, y) = (a * a + b * b, a * (u * e), b * (v * e).abs());
+        if x <= k {
+            return None;
+        }
+        // g' changes sign at cosh(s)^3 = x/k.
+        let ratio = x / k;
+        other_half(
+            v,
+            fmath::acosh(fmath::cbrt(ratio)),
+            fmath::acosh(ratio),
+            |s| {
+                let (sh, ch) = fmath::sinh_cosh(s);
+                (k * sh - x * (sh / ch) + y, k * ch - x / (ch * ch), 0.)
+            },
+        )
+    }
+}
+
 impl Parabola {
     fn feet(&self, u: f64, v: f64) -> Params {
         parabola_params(self.focal().mm(), u, v)
@@ -483,9 +549,7 @@ impl Curve {
     /// inversion over that domain ([`Curve::invert_within`]): an [`Inversion::Inside`] foot
     /// as it is; an [`Inversion::Outside`] one (an analytic kind's nearest point is its own,
     /// past the piece's ends or a turn round) is replaced by the nearer of the piece's two
-    /// ends, unless an ellipse's second local minimum on the arc is nearer.
-    /// This gives the nearest point for lines, circles and ellipses. On an open
-    /// conic an end gives only an upper bound (row `PF1492`).
+    /// ends, unless a conic's second local minimum on the arc is nearer.
     #[must_use]
     pub fn foot_within(&self, domain: &Extent1d, p: Point3, inversion: Inversion) -> Foot {
         match inversion {
@@ -501,8 +565,15 @@ impl Curve {
                 };
                 let (a, b) = (end(domain.min()), end(domain.max()));
                 let best = if b.distance < a.distance { b } else { a };
-                if let Self::Ellipse(e) = self
-                    && let Some(f) = e.second_minimum(p, domain)
+                let within = |t| domain.min() < t && t < domain.max();
+                let foot = |at| foot3(p, at, self.point(at));
+                let alternate = match self {
+                    Self::Ellipse(e) => e.second_minimum(p, domain),
+                    Self::Parabola(c) => c.second_parameter(p).filter(|&t| within(t)).map(foot),
+                    Self::Hyperbola(c) => c.second_parameter(p).filter(|&t| within(t)).map(foot),
+                    _ => None,
+                };
+                if let Some(f) = alternate
                     && f.distance < best.distance
                 {
                     return f;
@@ -513,7 +584,7 @@ impl Curve {
     }
 
     /// [`Curve::foot_within`] with one extra unit for the bounded second
-    /// projection when the whole ellipse's nearest foot is outside the arc.
+    /// projection when the whole conic's nearest foot is outside the arc.
     /// The caller accounts for the original inversion.
     ///
     /// # Errors
@@ -527,7 +598,12 @@ impl Curve {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Foot, CurveError> {
-        if !inversion.is_inside() && matches!(self, Self::Ellipse(_)) {
+        if !inversion.is_inside()
+            && matches!(
+                self,
+                Self::Ellipse(_) | Self::Parabola(_) | Self::Hyperbola(_)
+            )
+        {
             stop.check()?;
             budget.charge(1)?;
         }
@@ -1275,6 +1351,77 @@ mod tests {
             Err(CurveError::Stopped)
         );
         assert_eq!(work.used(), 0);
+    }
+
+    #[test]
+    fn trimmed_open_conics_match_all_stationary_points_and_ends() {
+        let frame = Frame::WORLD;
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let mm = Length::from_mm;
+            for (a, b) in [(1., 1.), (0.25, 3.), (8., 0.5)] {
+                let parabola = Curve::Parabola(Parabola::new(frame, mm(a), sense).unwrap());
+                let hyperbola =
+                    Curve::Hyperbola(Hyperbola::new(frame, mm(a), mm(b), sense).unwrap());
+                let kp = analytic::Parabola {
+                    frame: kit_frame(&frame, sense),
+                    focal: a,
+                };
+                let kh = analytic::Hyperbola {
+                    frame: kit_frame(&frame, sense),
+                    semi_x: a,
+                    semi_y: b,
+                };
+                for (x, y) in [
+                    (3.25, -0.25),
+                    (3.125, -0.375),
+                    (2., 0.),
+                    (12., 0.),
+                    (13., 1e-8),
+                    (80., 0.25),
+                    (-3., 1.),
+                    (5., -4.),
+                ] {
+                    let p = Point3::new(x, y, 0.75);
+                    for (c, roots) in [
+                        (&parabola, kp.stationary(p.to_array())),
+                        (&hyperbola, kh.stationary(p.to_array())),
+                    ] {
+                        let roots = roots.unwrap();
+                        for (lo, hi) in [
+                            (0.75, 1.25),
+                            (0.6, 0.8),
+                            (-1.25, -0.75),
+                            (-0.8, -0.6),
+                            (-7., 0.),
+                            (0., 7.),
+                            (-4., 4.),
+                            (1., 1.),
+                        ] {
+                            let over = Extent1d::new(lo, hi).unwrap();
+                            let dist = |t| c.point(t).distance(p);
+                            let want = roots
+                                .iter()
+                                .map(|r| r.hi)
+                                .filter(|t| (lo..=hi).contains(t))
+                                .map(dist)
+                                .fold(dist(lo).min(dist(hi)), f64::min);
+                            let inv = c.invert(p, Some(&over)).unwrap();
+                            let extra = u64::from(!inv.is_inside());
+                            let mut budget = Budget::new(extra);
+                            let got = c
+                                .foot_within_metered(&over, p, inv, &mut budget, &Stop::new())
+                                .unwrap();
+                            assert_eq!(budget.used(), extra);
+                            assert!(over.contains_value(got.at, 0.));
+                            assert!(
+                                (got.distance - want).abs() < 1e-11,
+                                "{got:?} {want} {p:?} {c:?} {over:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -160,7 +160,7 @@ pub(crate) fn rim_reach(
 
 /// The edge's foot of `p` inside its interval: its parameter, point and distance; `None`
 /// for a collapsed edge or a foot outside the interval (the nearest point is then an end).
-/// One unit of work, another for a second ellipse projection, and for a
+/// One unit of work, another for a second conic projection, and for a
 /// NURBS edge one more for each span the interval meets plus
 /// the search's own.
 pub(crate) fn edge_foot(
@@ -191,7 +191,7 @@ pub(crate) fn curve_foot(
 ) -> Result<Option<(f64, Point3, f64)>, BodyqError> {
     // A NURBS edge's foot is a certified search charged to `budget` (RY4) for each piece it
     // takes, after it has enclosed every span the interval meets: those are charged here,
-    // one unit each. An ellipse can need a second bounded projection.
+    // one unit each. A conic can need a second bounded projection.
     let spans = match curve {
         Curve::Nurbs(n) => spans_meeting(n, interval),
         _ => 0,
@@ -203,7 +203,10 @@ pub(crate) fn curve_foot(
             if inv.is_inside() {
                 return Ok(Some(inv.into_foot()));
             }
-            if !matches!(curve, Curve::Ellipse(_)) {
+            if !matches!(
+                curve,
+                Curve::Ellipse(_) | Curve::Parabola(_) | Curve::Hyperbola(_)
+            ) {
                 return Ok(None);
             }
             let f = curve.foot_within_metered(interval, p, inv, budget, stop)?;

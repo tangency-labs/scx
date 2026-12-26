@@ -139,7 +139,7 @@ fn closest_on(
 }
 
 /// The point of edge `edge`'s curve over its interval nearest `p`, with its parameter.
-/// One unit for the foot, plus one for an ellipse whose whole-curve foot is off
+/// One unit for the foot, plus one for a conic whose whole-curve foot is off
 /// the arc, or the span and search costs for a NURBS edge.
 ///
 /// # Errors

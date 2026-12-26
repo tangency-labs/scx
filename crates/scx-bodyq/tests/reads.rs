@@ -111,6 +111,48 @@ fn an_edge_read_ends_by_the_callers_budget() {
 }
 
 #[test]
+fn an_open_conic_can_keep_the_farther_minimum_on_the_edge() {
+    use scx_curve::{Curve, Hyperbola, Parabola};
+    use scx_num::{extent1d::Extent1d, frame::Sense};
+    use scx_testkit::bodies::made::wire;
+    let parabola = Parabola::new(Frame::WORLD, mm(1.), Sense::Forward).unwrap();
+    let hyperbola = Hyperbola::new(Frame::WORLD, mm(1.), mm(1.), Sense::Forward).unwrap();
+    for (curve, lo, hi, p, parameter) in [
+        (
+            Curve::Parabola(parabola),
+            0.75,
+            1.25,
+            pt(3.25, -0.25, 0.),
+            1.,
+        ),
+        (
+            Curve::Hyperbola(hyperbola),
+            0.6,
+            0.8,
+            pt(3.125, -0.375, 0.),
+            core::f64::consts::LN_2,
+        ),
+    ] {
+        let over = Extent1d::new(lo, hi).unwrap();
+        let body = wire(&curve, over, &doc()).unwrap();
+        let id = body.edges().next().unwrap().id();
+        let stop = Stop::new();
+        let hit = edge_closest_point(&body, id, p, &mut Budget::new(2), &stop).unwrap();
+        assert!(near(hit.parameter, parameter), "{hit:?}");
+        assert!(near(hit.distance.mm(), curve.point(parameter).distance(p)));
+        assert!(matches!(
+            edge_distance(&body, id, p, &mut Budget::new(1), &stop),
+            Err(BodyqError::Exhausted { .. })
+        ));
+        stop.set();
+        assert!(matches!(
+            edge_distance(&body, id, p, &mut b(), &stop),
+            Err(BodyqError::Cancelled)
+        ));
+    }
+}
+
+#[test]
 fn an_ellipse_edge_can_have_its_own_interior_minimum() {
     use scx_curve::{Curve, Ellipse};
     use scx_num::{extent1d::Extent1d, frame::Sense};
