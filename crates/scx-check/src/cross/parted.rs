@@ -422,9 +422,18 @@ mod tests {
         let mut budget = Budget::unlimited();
         assert!(ask(&mut joint, &mut sides, &mut budget).is_none());
         assert!(budget.used() > 1);
-        assert!(ask(&mut joint, &mut sides, &mut Budget::new(0)).is_none());
+        let mut joint = Joint::new(edge, edge.start().id()).unwrap();
+        let left = joint.left;
+        let mut empty = Budget::new(0);
+        assert!(ask(&mut joint, &mut sides, &mut empty).is_none());
+        assert_eq!(empty.used(), 0);
+        assert_eq!(joint.left, left);
+
         stop.set();
-        assert!(ask(&mut joint, &mut sides, &mut budget).is_none());
+        let mut fresh = Budget::unlimited();
+        assert!(ask(&mut joint, &mut sides, &mut fresh).is_none());
+        assert_eq!(fresh.used(), 0);
+        assert_eq!(joint.left, left);
     }
 
     #[test]
