@@ -32,7 +32,7 @@
     clippy::indexing_slicing
 )]
 
-use std::f64::consts::{FRAC_1_SQRT_2, PI};
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -40,8 +40,8 @@ use scx_num::error::ErrorKind;
 use scx_p21::error::Counted;
 use scx_p21::error::{EntityCause, InvalidValue, Limit, Unsupported};
 use scx_p21::part42::geom::{
-    Associated, Axis1, Curve, CurveForm, KnotSpec, Logical, Placement, PreferredRep, Surface,
-    SurfaceCurveKind, SurfaceForm, Trim, TrimPreference, Vector,
+    Associated, Axis1, Curve, CurveForm, KnotSpec, Logical, Placement, PreferredRep, Solid,
+    Surface, SurfaceCurveKind, SurfaceForm, Swept, Trim, TrimPreference, Vector,
 };
 use scx_p21::part42::read::{MAX_CTRL, MAX_DEGREE, MAX_GEOM_DEPTH, Reader};
 use scx_p21::units::Units;
@@ -1954,4 +1954,182 @@ fn an_overflow_in_unit_conversion_is_refused() {
     assert_eq!(Reader::new(&ex, huge).point(10).map(drop), out(10, 1));
     let ex = file(&format!("{BASE}#10=CARTESIAN_POINT('',(2.,3.,0.));"));
     assert_eq!(Reader::new(&ex, huge).point(10), Ok([2e300, 3e300, 0.0]));
+}
+
+/// The placements of the solids below, and where they are in inches.
+const PLACES: &str = "#1=CARTESIAN_POINT('',(1.,2.,3.));\n#2=DIRECTION('',(0.,3.,4.));
+#3=DIRECTION('',(1.,0.,0.));\n#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);\n#5=AXIS1_PLACEMENT('',#1,#2);\n";
+
+fn solid(record: &str, units: Units) -> Result<Solid, P21Error> {
+    Reader::new(&file(&format!("{PLACES}#9={record};")), units).solid(9)
+}
+
+/// Each primitive has the sizes of its record in the order ISO 10303-42 gives them, lengths in
+/// millimetres and angles in radians.
+#[test]
+fn solid_primitives() {
+    let at = [25.4, 2.0 * 25.4, 3.0 * 25.4];
+    let placement = Placement {
+        origin: at,
+        axis: Some([0.0, 3.0, 4.0]),
+        ref_direction: Some([1.0, 0.0, 0.0]),
+    };
+    let axis = Axis1 {
+        origin: at,
+        direction: Some([0.0, 3.0, 4.0]),
+    };
+    let mm = |v: f64| v * 25.4;
+    for (record, want) in [
+        (
+            "BLOCK('',#4,10.,20.,30.)",
+            Solid::Block {
+                position: placement,
+                size: [10.0, 20.0, 30.0].map(mm),
+            },
+        ),
+        (
+            "RIGHT_CIRCULAR_CYLINDER('',#5,20.,5.)",
+            Solid::Cylinder {
+                position: axis,
+                height: mm(20.0),
+                radius: mm(5.0),
+            },
+        ),
+        (
+            "RIGHT_CIRCULAR_CONE('',#5,20.,0.,30.)",
+            Solid::Cone {
+                position: axis,
+                height: mm(20.0),
+                radius: 0.0,
+                semi_angle: 30.0 * DEG,
+            },
+        ),
+        (
+            "SPHERE('',6.,#1)",
+            Solid::Sphere {
+                radius: mm(6.0),
+                centre: at,
+            },
+        ),
+        (
+            "TORUS('',#5,10.,2.)",
+            Solid::Torus {
+                position: axis,
+                major_radius: mm(10.0),
+                minor_radius: mm(2.0),
+            },
+        ),
+        (
+            "RIGHT_ANGULAR_WEDGE('',#4,10.,20.,30.,4.)",
+            Solid::Wedge {
+                position: placement,
+                size: [10.0, 20.0, 30.0].map(mm),
+                ltx: mm(4.0),
+            },
+        ),
+    ] {
+        assert_eq!(solid(record, INCH_DEG).unwrap(), want, "{record}");
+    }
+}
+
+/// The swept solids name what they are swept from, the depth in millimetres and the angle in
+/// radians. An angle nearer a whole turn than a file writes its degree is the whole turn.
+#[test]
+fn solid_sweeps() {
+    let direction = [0.0, 3.0, 4.0];
+    let axis = Axis1 {
+        origin: [25.4, 2.0 * 25.4, 3.0 * 25.4],
+        direction: Some(direction),
+    };
+    let depth = 30.0 * 25.4;
+    for (kind, swept) in [("AREA", Swept::Area(7)), ("FACE", Swept::Face(7))] {
+        let got = solid(&format!("EXTRUDED_{kind}_SOLID('',#7,#2,30.)"), INCH_DEG);
+        let want = Solid::Extruded {
+            swept,
+            direction,
+            depth,
+        };
+        assert_eq!(got.unwrap(), want);
+        let short = Units {
+            ang: 0.017_453_292,
+            ..INCH_DEG
+        };
+        let turned =
+            |angle: f64, units| solid(&format!("REVOLVED_{kind}_SOLID('',#7,#5,{angle:?})"), units);
+        for (angle, units, want) in [
+            (90.0, INCH_DEG, 90.0 * DEG),
+            (360.0, INCH_DEG, TAU),
+            (360.0, short, TAU),
+            (359.0, INCH_DEG, 359.0 * DEG),
+        ] {
+            let want = Solid::Revolved {
+                swept,
+                axis,
+                angle: want,
+            };
+            assert_eq!(turned(angle, units).unwrap(), want, "{angle}");
+        }
+        for angle in [0.0, -90.0, 361.0, 720.0] {
+            let why = EntityCause::Invalid(InvalidValue::SolidTurn);
+            let got = turned(angle, INCH_DEG).unwrap_err();
+            assert_eq!(got, P21Error::entity(9, why), "{angle}");
+        }
+        for depth in ["0.", "-30."] {
+            let why = EntityCause::Invalid(InvalidValue::SolidSize);
+            let got = solid(
+                &format!("EXTRUDED_{kind}_SOLID('',#7,#2,{depth})"),
+                INCH_DEG,
+            );
+            assert_eq!(got.unwrap_err(), P21Error::entity(9, why), "{depth}");
+        }
+    }
+}
+
+/// A solid no size makes is refused at itself, and one whose placement has a fault through it.
+#[test]
+fn solid_refusals_say_why() {
+    let invalid = |why| P21Error::entity(9, EntityCause::Invalid(why));
+    for (record, why) in [
+        ("BLOCK('',#4,10.,0.,30.)", InvalidValue::SolidSize),
+        ("BLOCK('',#4,10.,20.,-30.)", InvalidValue::SolidSize),
+        ("SPHERE('',-6.,#1)", InvalidValue::SolidSize),
+        (
+            "RIGHT_CIRCULAR_CYLINDER('',#5,0.,5.)",
+            InvalidValue::SolidSize,
+        ),
+        (
+            "RIGHT_CIRCULAR_CONE('',#5,20.,-1.,0.5)",
+            InvalidValue::SolidCone,
+        ),
+        (
+            "RIGHT_CIRCULAR_CONE('',#5,20.,1.,1.6)",
+            InvalidValue::SolidCone,
+        ),
+        (
+            "RIGHT_CIRCULAR_CONE('',#5,20.,0.,0.)",
+            InvalidValue::SolidCone,
+        ),
+        ("TORUS('',#5,2.,2.)", InvalidValue::SolidTorus),
+        (
+            "RIGHT_ANGULAR_WEDGE('',#4,10.,20.,30.,10.)",
+            InvalidValue::SolidWedge,
+        ),
+    ] {
+        assert_eq!(solid(record, MM).unwrap_err(), invalid(why), "{record}");
+    }
+    assert_eq!(
+        solid("CSG_SOLID('',#4)", MM).unwrap_err(),
+        unsupported(9, "CSG_SOLID")
+    );
+    let wrong = |id, found: &str| {
+        let why = EntityCause::WrongType {
+            expected: "AXIS2_PLACEMENT_3D",
+            found: found.into(),
+        };
+        P21Error::entity(id, why)
+    };
+    let own = solid("BLOCK('',#9,1.,1.,1.)", MM).unwrap_err();
+    assert_eq!(own, wrong(9, "BLOCK"));
+    let other = solid("BLOCK('',#5,1.,1.,1.)", MM).unwrap_err();
+    assert_eq!(other, within(&[9], wrong(5, "AXIS1_PLACEMENT")));
 }

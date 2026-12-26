@@ -19,22 +19,51 @@ use crate::products::{LackingUses, LeftOutUse, UseFault};
 use crate::shapes::{Alternatives, given};
 use crate::validation::is_occurrence;
 
-/// Something of the solids, of the shell-based surface models, and of the face-based ones, which
-/// are placed by a walk of their own.
-pub(crate) type Kinds<T> = [T; 3];
+/// Something of the solids and of the shell-based surface models; then of the face-based ones and
+/// of the solids by construction, each of which are placed by a walk of their own ([`TURNS`]).
+pub(crate) type Kinds<T> = [T; 4];
+
+/// None of them.
+pub(crate) const NONE: Kinds<bool> = [false; 4];
+
+/// All of them.
+pub(crate) const ALL: Kinds<bool> = [true; 4];
+
+/// The turns after the first ([`turn`]), and which kinds of body each has.
+pub(crate) const TURNS: [(u8, Kinds<bool>); 2] = [
+    (1, [false, false, true, false]),
+    (2, [false, false, false, true]),
+];
+
+/// The turn in which bodies of `kind` came to be read, 0 for those read from the start. What was
+/// saved of a file names a body by its number, so those of a turn are numbered after all of the
+/// turns before, and change nothing of what is read of them.
+pub(crate) const fn turn(kind: BodyKind) -> u8 {
+    match kind {
+        BodyKind::FaceBasedSurfaceModel => 1,
+        kind if kind.is_constructed() => 2,
+        _ => 0,
+    }
+}
+
+/// Whether a body of `kind` was not read from the start.
+pub(crate) const fn is_new(kind: BodyKind) -> bool {
+    turn(kind) > 0
+}
 
 /// Which of them a body of `kind` is.
 pub(crate) const fn is(kind: BodyKind) -> Kinds<bool> {
     match kind {
-        BodyKind::ShellBasedSurfaceModel => [false, true, false],
-        BodyKind::FaceBasedSurfaceModel => [false, false, true],
-        _ => [true, false, false],
+        BodyKind::ShellBasedSurfaceModel => [false, true, false, false],
+        BodyKind::FaceBasedSurfaceModel => [false, false, true, false],
+        kind if kind.is_constructed() => [false, false, false, true],
+        _ => [true, false, false, false],
     }
 }
 
-/// Whether `kinds` has solids, and surface models of either sort.
-pub(crate) const fn either([solids, shells, faces]: Kinds<bool>) -> [bool; 2] {
-    [solids, shells || faces]
+/// Whether `kinds` has solids, and surface models, of either sort.
+pub(crate) const fn either([solids, shells, faces, constructed]: Kinds<bool>) -> [bool; 2] {
+    [solids || constructed, shells || faces]
 }
 
 /// Which representations of a file bring a body: they list one, or a mapped item that copies one
@@ -80,8 +109,8 @@ impl Bringing {
         }
         let mut out = Self {
             shape,
-            shapes: vec![[false; 3]; numbers.len()],
-            representations: vec![[false; 3]; ps.representations.len()],
+            shapes: vec![NONE; numbers.len()],
+            representations: vec![NONE; ps.representations.len()],
             copies: BTreeMap::new(),
             absent: BTreeMap::new(),
         };
@@ -96,7 +125,7 @@ impl Bringing {
             }
             if let Some(item) = (!whole).then(|| absent(ex, r.entity)).flatten() {
                 out.absent.insert(at, item);
-                bringing.push((at, [true; 3]));
+                bringing.push((at, ALL));
             }
             for item in &r.items {
                 if matches!(item.kind, ItemKind::Unread(_))
@@ -120,7 +149,7 @@ impl Bringing {
                 continue;
             };
             let new = newly(&mut out.shapes, shape, new);
-            if new != [false; 3] {
+            if new != NONE {
                 let listing = listing.get(shape).into_iter().flatten();
                 bringing.extend(listing.map(|&at| (at, new)));
             }
@@ -151,10 +180,10 @@ impl Bringing {
             ItemKind::Body(kind) => return Has::Body(is(kind)),
             ItemKind::Mapped { map, .. } => ps.maps.get(map).map(|m| m.representation),
             ItemKind::Unread(_) => self.copies.get(&item.entity).copied(),
-            _ => return Has::Body([false; 3]),
+            _ => return Has::Body(NONE),
         };
         let shape = copied.and_then(|rep| self.shape.get(rep));
-        shape.map_or(Has::Body([true; 3]), |&shape| Has::Shape(shape))
+        shape.map_or(Has::Body(ALL), |&shape| Has::Shape(shape))
     }
 
     /// Whether each definition has a body in its main shape: what only an alternative of it has is
@@ -166,13 +195,13 @@ impl Bringing {
         alternatives: &Alternatives,
     ) -> Vec<Kinds<bool>> {
         // By the group of those that are one shape.
-        let mut groups = vec![[false; 3]; self.representations.len()];
+        let mut groups = vec![NONE; self.representations.len()];
         for (rep, &kinds) in self.representations.iter().enumerate() {
             newly(&mut groups, related.own_group(rep), kinds);
         }
         let marked: BTreeSet<u64> = alternatives.iter().map(|&(d, _)| d).collect();
         let main = |d: &Definition| {
-            let mut own = [[false; 3]];
+            let mut own = [NONE];
             if marked.contains(&d.entity) {
                 // Its alternatives may be among those related to its main shape.
                 let all = given(ps, d, related, alternatives).into_iter();
@@ -201,10 +230,10 @@ fn definitions(ps: &ProductStructure, main: &[Kinds<bool>]) -> Vec<Kinds<bool>> 
         }
     }
     let mut todo: Vec<(usize, Kinds<bool>)> = main.iter().copied().enumerate().collect();
-    let mut brings = vec![[false; 3]; ps.definitions.len()];
+    let mut brings = vec![NONE; ps.definitions.len()];
     while let Some((d, kinds)) = todo.pop() {
         let new = newly(&mut brings, d, kinds);
-        if new != [false; 3] {
+        if new != NONE {
             let parents = parents.get(d).into_iter().flatten();
             todo.extend(parents.map(|&parent| (parent, new)));
         }
@@ -214,7 +243,7 @@ fn definitions(ps: &ProductStructure, main: &[Kinds<bool>]) -> Vec<Kinds<bool>> 
 
 /// Sets `kinds` in `known` at `at`; those of them that were not.
 fn newly(known: &mut [Kinds<bool>], at: usize, kinds: Kinds<bool>) -> Kinds<bool> {
-    let mut new = [false; 3];
+    let mut new = NONE;
     let known = known.get_mut(at).into_iter().flatten();
     for ((known, is), new) in known.zip(kinds).zip(&mut new) {
         *new = is && !core::mem::replace(known, true);

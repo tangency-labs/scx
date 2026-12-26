@@ -9,7 +9,7 @@ use scx_num::math::Affine;
 use scx_p21::part42::geom::Curve;
 use scx_p21::units::Units;
 use scx_step::composite::{Basis, Composites, Fault, PlyKind, Shape, UnreadKind, read};
-use scx_step::{ImportWarning, ImportedBody, PlacedBody, ReadOptions, World, import};
+use scx_step::{ImportWarning, ImportedBody, PlacedBody, ReadOptions, World, build, import};
 
 use super::file::{FOUR, File, plate, ply};
 
@@ -2070,5 +2070,35 @@ fn the_faces_of_a_shared_shell_are_counted() {
         assert_eq!(planned == 0, one_body);
         assert!(!shape.whole);
         assert!(c.unread.iter().any(|u| u.what == UnreadKind::TooMany));
+    }
+}
+
+/// A ply's shape given by its construction is read as any other body, and one of no size is said
+/// to be none.
+#[test]
+fn a_ply_can_be_a_block() {
+    for (height, bodies) in [("0.25", 1), ("0.", 0)] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let o = f.point([1.0, 2.0, 3.0]);
+        let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+        let block = f.add(format!("BLOCK('laid',#{at},100.,50.,{height})"));
+        let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{block}),#4)"));
+        let (_, d) = f.product("solid", "ply");
+        f.uses(p.sequences[0], d);
+        f.aspect(d, "laid ply shape", rep);
+        let c = f.composites();
+        assert_eq!(c.unread.len(), 1 - bodies, "{:?}", c.unread);
+        let of: Vec<_> = c.plies[1].shapes.iter().flat_map(|s| &s.bodies).collect();
+        assert_eq!(of.len(), bodies);
+        for b in of {
+            assert_eq!((b.entity, &b.name[..]), (block, "laid"));
+            let made = build(
+                &f.exchange(),
+                b,
+                &mut PlainCx::new().cx(&Document::default()),
+            );
+            assert_eq!(made.unwrap().body.faces().count(), 6);
+        }
     }
 }
