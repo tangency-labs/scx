@@ -38,7 +38,7 @@ fn a_tilted_cylinder_has_the_same_outward_gradient_on_both_sides() -> Result<(),
     for d in [-0.375, 0.375] {
         let p = (centre + radial * (3. + d)).to_array();
         let r = projection(&src, p)?;
-        assert_eq!(r.feature, Entity::Face(r.face));
+        assert_eq!(r.feature, Some(Entity::Face(r.face)));
         assert!((r.distance.mm() - d).abs() < 1e-12);
         let ProjectionGradient::Direction(g) = r.gradient else {
             panic!("{r:?}")
@@ -50,15 +50,19 @@ fn a_tilted_cylinder_has_the_same_outward_gradient_on_both_sides() -> Result<(),
     Ok(())
 }
 
-#[test]
-fn a_block_distinguishes_a_tie_from_a_single_edge_or_corner() -> Result<(), Error> {
+fn cube() -> Result<BrepSolid, Error> {
     let made = scx_make::block(
         &Frame::WORLD,
         [Length::from_mm(4.); 3],
         &mut PlainCx::new().cx(&Document::default()),
     )
     .map_err(|_| Error::Invalid)?;
-    let src = BrepSolid::metered_only(made.body)?;
+    BrepSolid::metered_only(made.body)
+}
+
+#[test]
+fn a_block_distinguishes_a_tie_from_a_single_edge_or_corner() -> Result<(), Error> {
+    let src = cube()?;
     let p = projection(&src, [1., 2., 2.])?;
     assert_eq!(p.gradient, ProjectionGradient::Direction([-1., 0., 0.]));
     let tie = projection(&src, [2., 2., 2.])?;
@@ -69,14 +73,39 @@ fn a_block_distinguishes_a_tie_from_a_single_edge_or_corner() -> Result<(), Erro
     assert_ne!(tie.point, point);
     assert_eq!(point.distance(Point3::new(2., 2., 2.)), 2.);
     let edge = projection(&src, [-1., -1., 2.])?;
-    assert!(matches!(edge.feature, Entity::Edge(_)));
+    assert!(matches!(edge.feature, Some(Entity::Edge(_))));
     assert_eq!(edge.gradient, ProjectionGradient::Unresolved);
     let corner = projection(&src, [-1.; 3])?;
-    assert!(matches!(corner.feature, Entity::Vertex(_)));
+    assert!(matches!(corner.feature, Some(Entity::Vertex(_))));
     assert_eq!(corner.gradient, ProjectionGradient::Unresolved);
     let on = projection(&src, [0., 2., 2.])?;
     assert_eq!(on.distance.mm(), 0.);
     assert_eq!(on.gradient, ProjectionGradient::Unresolved);
+    Ok(())
+}
+
+#[test]
+fn an_unmatched_feature_keeps_the_signed_witness() -> Result<(), Error> {
+    let src = cube()?;
+    let p = Point3::new(1., 2., 2.);
+    let stop = Stop::new();
+    let mut hit = src.closest_with(p, &mut Budget::unlimited(), &stop)?;
+    // Simulate a one-ulp difference along the face between the nearest
+    // point and its replay. The numerical distance is unchanged.
+    hit.point.z = hit.point.z.next_up();
+    assert_eq!(p.distance(hit.point), hit.distance.mm());
+    let run = |work: &mut Budget| src.project_witness(p, hit, work, &stop);
+    let mut work = Budget::unlimited();
+    let r = run(&mut work)?;
+    assert_eq!(r.point, hit.point);
+    assert_eq!(r.distance.mm(), -1.);
+    assert_eq!(Entity::Face(r.face), hit.member);
+    assert_eq!(r.feature, None);
+    assert_eq!(r.gradient, ProjectionGradient::Unresolved);
+    assert_eq!(run(&mut Budget::new(work.used())), Ok(r));
+    assert_eq!(run(&mut Budget::new(work.used() - 1)), Err(Error::Limit));
+    stop.set();
+    assert_eq!(run(&mut Budget::unlimited()), Err(Error::Cancelled));
     Ok(())
 }
 

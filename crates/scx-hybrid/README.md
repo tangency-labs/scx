@@ -98,9 +98,10 @@ units total the report identifies the cap and encloses the distance within
 ## Nearest features and signed gradients
 
 Use `BrepSolid::projection_at` to ask for a numerical signed distance,
-one attaining point and its supporting face. A rim result also identifies
-an edge or vertex by replaying the selected face and matching the stored
-witness. The kernel's ordering picks a representative at a tie.
+one attaining point and its supporting face. Replaying that face can
+identify the face interior, edge or vertex. Without an exact match to the
+stored point, `feature` is `None` and the signed distance, point and face
+remain available. The kernel's ordering picks a representative at a tie.
 
 For a unique closest point q away from the surface, the gradient with
 respect to the query p is (p − q) / |p − q| outside the body and its
@@ -112,8 +113,9 @@ The projection reports one of three outcomes for this derivative.
   from all other faces by their boxes or complete supporting surfaces.
 - `Competing` names a different face with a distinct point at the same
   numerical distance within the coincidence zone. It is evidence of a
-  possible tie. The query stops at the first such competitor.
-- `Unresolved` retains the distance and feature without claiming a
+  possible tie. The query stops at the first such competitor even if
+  there are more, as at the centre of a cube.
+- `Unresolved` retains the signed projection without claiming a
   derivative. This includes a selected edge, vertex or spline, which
   can have a unique closest point even when these tests cannot prove it.
 

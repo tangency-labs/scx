@@ -47,6 +47,8 @@ pub trait NativeSolid {
         Err(Error::Unsupported)
     }
     /// Compute the derivative without starting a separate search budget.
+    /// For a [`native::BrepSolid`] without an analytic primitive shortcut,
+    /// the projection search may visit every face even with an index.
     fn normal_with(&self, _p: Vec3, _budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
         stop.check().map_err(|_| Error::Cancelled)?;
         Err(Error::Unsupported)

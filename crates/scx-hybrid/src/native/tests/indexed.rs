@@ -417,7 +417,7 @@ fn a_perforated_plate_names_a_bore_and_preserves_a_two_bore_tie() -> Result<(), 
             return Err(Error::Unknown);
         };
         assert!((r.distance.mm() - d).abs() < 1e-12);
-        assert!(matches!(r.feature, Entity::Face(_)));
+        assert!(matches!(r.feature, Some(Entity::Face(_))));
         let ProjectionGradient::Direction(g) = r.gradient else {
             panic!("{r:?}")
         };

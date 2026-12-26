@@ -9,8 +9,8 @@ use scx_bodyq::{Nearest, edge_closest_point};
 use scx_brep::EdgeShape;
 use scx_surface::Surface;
 
-/// A signed point estimate and one attaining feature in the snapshot's
-/// local millimetres. Numerical witnesses carry no rounding certificate.
+/// A signed estimate and one attaining point in the snapshot's local
+/// millimetres. Numerical witnesses carry no rounding certificate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Projection {
@@ -18,8 +18,9 @@ pub struct Projection {
     pub distance: Length,
     /// Index of the face that supplied the point in kernel order.
     pub face: FaceId,
-    /// Face interior, or one of the rim entities attaining the witness.
-    pub feature: Entity,
+    /// Face interior or rim entity matching the selected point exactly.
+    /// `None` if replay on the supporting face found no exact match.
+    pub feature: Option<Entity>,
     /// Nearest point selected by the numerical query.
     pub point: Point3,
     /// Whether this projection supplies a usable signed-distance gradient.
@@ -33,7 +34,9 @@ pub enum ProjectionGradient {
     /// Signed unit direction for an isolated smooth projection.
     Direction(Vec3),
     /// A different face supplies a spatially distinct point at the
-    /// same distance to within the body's coincidence zone.
+    /// same distance to within the body's coincidence zone. Only the
+    /// first such competitor is reported. There can be more, for
+    /// example at the centre of a cube.
     Competing {
         /// Other supporting face.
         face: FaceId,
@@ -46,11 +49,11 @@ pub enum ProjectionGradient {
 }
 
 impl BrepSolid {
-    /// Return one signed numerical projection, including the winning feature.
+    /// Return one signed numerical projection and its supporting face.
     /// If a minimum or its sign is undecided, return an undecided answer.
-    /// Ambiguous derivatives alone retain the projection. The derivative
-    /// check is opt-in and may visit every face, including the remaining
-    /// candidates when the first search used a spatial index.
+    /// A missing feature match or an ambiguous derivative still leaves
+    /// the signed distance and point available. The derivative check may
+    /// visit every face even when the first search used a spatial index.
     ///
     /// # Errors
     /// Invalid input, exhausted work, cancellation or an underlying kernel error.
@@ -60,16 +63,24 @@ impl BrepSolid {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Answer<Projection>, Error> {
-        match self.project(p, budget, stop) {
+        let result = self
+            .closest_with(p, budget, stop)
+            .and_then(|hit| self.project_witness(p, hit, budget, stop));
+        match result {
             Ok(result) => Ok(Answer::Value(result)),
             Err(Error::Unknown) => Ok(Answer::Undecided { node: None }),
             Err(e) => Err(e),
         }
     }
 
-    fn project(&self, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Projection, Error> {
-        let (hit, unresolved) = self.closest_checked(p, budget, stop)?;
-        if unresolved.is_some() {
+    pub(super) fn project_witness(
+        &self,
+        p: Point3,
+        hit: Witness,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Projection, Error> {
+        if !hit.exact {
             return Err(Error::Unknown);
         }
         let Estimate::Value(distance) = self.classified(p, hit.distance.mm(), budget, stop)? else {
@@ -100,18 +111,18 @@ impl BrepSolid {
         q: Point3,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Entity, Error> {
+    ) -> Result<Option<Entity>, Error> {
         scx_field::charge(budget, stop, 1)?;
         let foot = face_uv(&self.body, face.id(), p, budget, stop).map_err(query_error)?;
         if foot.side == Some(UvSide::Inside) && foot.point == q {
-            return Ok(Entity::Face(face.id()));
+            return Ok(Some(Entity::Face(face.id())));
         }
         for u in face.uses() {
             scx_field::charge(budget, stop, 1)?;
             let e = u.edge();
             for vertex in [e.start(), e.end()] {
                 if vertex.point() == q {
-                    return Ok(Entity::Vertex(vertex.id()));
+                    return Ok(Some(Entity::Vertex(vertex.id())));
                 }
             }
             if !matches!(e.shape(), EdgeShape::Collapsed)
@@ -120,17 +131,17 @@ impl BrepSolid {
                     .point
                     == q
             {
-                return Ok(Entity::Edge(e.id()));
+                return Ok(Some(Entity::Edge(e.id())));
             }
         }
-        Err(Error::Unknown)
+        Ok(None)
     }
 
     fn projection_gradient(
         &self,
         p: Point3,
         hit: Witness,
-        feature: Entity,
+        feature: Option<Entity>,
         d: f64,
         budget: &mut Budget,
         stop: &Stop,
@@ -145,7 +156,7 @@ impl BrepSolid {
             distance: hit.distance,
             exact: hit.exact,
         };
-        let mut isolated = feature == hit.member;
+        let mut isolated = feature == Some(hit.member);
         for (i, face) in self.body.faces().enumerate() {
             scx_field::charge(budget, stop, 1)?;
             let id = face.id();
