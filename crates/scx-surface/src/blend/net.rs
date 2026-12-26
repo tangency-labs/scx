@@ -3699,6 +3699,11 @@ fn close_knots(
     Err(NetError::Refused)
 }
 
+/// How far two rails' velocities at a closing piece's end may differ, as a share of their size, and
+/// be one but for rounding ([`meet_beside_closing_end`]): a choice between rounding, under 1e-6
+/// where the faces part as a square, and two tangents, 0.08 where two equal cylinders touch.
+const PARTS_ALIKE: f64 = 1e-3;
+
 /// The one span `ks` of a closing piece with the row beside its end's point made one point where
 /// it is point sized within [`crate::health::NET_TOL`]: the derivatives at the end alike down
 /// `v`, their mean. Where the faces part as the square of the way left (row `PF8076`, 14283's
@@ -3708,7 +3713,8 @@ fn close_knots(
 /// check reads as one ([`crate::health`]); a hair apart they would cross the span over itself
 /// beside the end. The change is within the tolerance of the row's width and [`closing_bound`]
 /// reads the row stored: against the piece's own sections, not against the stations a held
-/// chamfer's piece only samples. A round's piece is stored by the same rule.
+/// chamfer's piece only samples. A round's piece is stored by the same rule. Rails that leave the end
+/// along two tangents ([`PARTS_ALIKE`]) are left as solved.
 fn meet_beside_closing_end(ks: &mut [Knot]) {
     let [from, end] = ks else {
         return;
@@ -3735,12 +3741,19 @@ fn meet_beside_closing_end(ks: &mut [Knot]) {
         let [.., w] = *h;
         *h = hom(m, w);
     }
-    let dq = &mut end.after.dq;
+    let dq = &end.after.dq;
     #[allow(clippy::cast_precision_loss)]
     let count = dq.len() as f64;
     let mean: Hom<f64> =
         core::array::from_fn(|i| dq.iter().filter_map(|d| d.get(i)).sum::<f64>() / count);
-    dq.fill(mean);
+    // two rails that part along different tangents part linearly: a short piece is as narrow there,
+    // and the mean would turn both (row `PF5973`)
+    let size = |d: &Hom<f64>| mag3([d[0], d[1], d[2]].map(Ivl::from)).hi;
+    let off = |d: &Hom<f64>| size(&core::array::from_fn(|i| d[i] - mean[i]));
+    if !dq.iter().all(|d| off(d) <= PARTS_ALIKE * size(&mean)) {
+        return;
+    }
+    end.after.dq.fill(mean);
 }
 
 /// The most knots a closing piece's net is cut at ([`held`]).

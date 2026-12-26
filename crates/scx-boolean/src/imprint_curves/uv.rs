@@ -367,7 +367,9 @@ fn rims(view: Face<'_>, coin: f64) -> Vec<Rim> {
 /// How far apart in uv two boxes may stand and still hold points within `coin` of each
 /// other on the surface: `coin` over the surface's slowest speed on a 5 by 5 grid of the
 /// face's uv box, four times over. `None` where the surface stops there (a pole): no
-/// distance in uv bounds one on the surface, and [`meets`] tells boxes apart in space.
+/// distance in uv bounds one on the surface, and [`meets`] tells boxes apart in space. So too
+/// where that comes to more than the whole box: a net's partial at its pole is a rounding, no zero,
+/// and a slack of 1e10 parts nothing (row `PF5973`).
 pub(crate) fn uv_slack(view: Face<'_>, coin: f64) -> Option<f64> {
     let Some(b) = view.uv_box() else {
         return Some(coin);
@@ -388,7 +390,8 @@ pub(crate) fn uv_slack(view: Face<'_>, coin: f64) -> Option<f64> {
             }
         }
     }
-    (slow > 0.0 && slow.is_finite()).then(|| 4.0 * coin / slow)
+    let slack = 4.0 * coin / slow;
+    (slack > 0.0 && slack <= u.length().max(v.length())).then_some(slack)
 }
 
 /// Where the pcurves `c[0]` over `t[0]` and `c[1]` over `t[1]` meet: each meet's parameter
