@@ -498,3 +498,63 @@ fn a_split_export_reports_the_external_target_in_the_structure_file() {
         at: 0, path, cause: StyleFault::Target,
     } if path == [1]));
 }
+
+/// A part's own shape holds more than the items it lists: the faces of its solid, and what
+/// lies in a shape joined to it. A style in the context of that shape is the part's own
+/// there too, and so is one given in two contexts that are both the part's.
+#[test]
+fn a_style_in_the_parts_own_shape_reaches_its_faces_and_joined_shapes() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let mut parts = pair(&body, &blue);
+    parts[2].bodies[0].colour = None;
+    let text = save(&parts, 1, &WriteOptions::default().without_validation());
+    let ex = parse(&text).unwrap().exchange;
+    let first = |kind: &str| ex.instances().find(|(_, e)| e.name() == kind).unwrap().0;
+    let solid = first("MANIFOLD_SOLID_BREP");
+    let face = first("ADVANCED_FACE");
+    let shape = first("ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let units = ex.get(shape).unwrap().params()[2].as_ref_id().unwrap();
+    let placements: Vec<_> = ex
+        .instances()
+        .filter(|(_, e)| e.name() == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")
+        .map(|(id, _)| id)
+        .collect();
+    // #9020 joins #9021, a shape that lists nothing, to the one with the solid.
+    let look = |item: u64, contexts: &[u64]| {
+        let mut records = format!(
+            "#9001=DRAUGHTING_PRE_DEFINED_COLOUR('blue');\n\
+             #9002=FILL_AREA_STYLE_COLOUR('',#9001);\n\
+             #9003=FILL_AREA_STYLE('',(#9002));\n\
+             #9004=SURFACE_STYLE_FILL_AREA(#9003);\n\
+             #9005=SURFACE_SIDE_STYLE('',(#9004));\n\
+             #9006=SURFACE_STYLE_USAGE(.BOTH.,#9005);\n\
+             #9020=SHAPE_REPRESENTATION_RELATIONSHIP('','',#9021,#{shape});\n\
+             #9021=SHAPE_REPRESENTATION('',(),#{units});\n\
+             #9022=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#9030),#{units});\n"
+        );
+        let mut styles = Vec::new();
+        for (id, to) in (9010..).zip(contexts) {
+            records += &format!("#{id}=PRESENTATION_STYLE_BY_CONTEXT((#9006),#{to});\n");
+            styles.push(format!("#{id}"));
+        }
+        records += &format!("#9030=STYLED_ITEM('',({}),#{item});\n", styles.join(","));
+        presentation(&with_records(&text, &records))
+    };
+    // The control: a face painted in one placement is painted there alone.
+    let placed = look(face, &placements[1..]);
+    assert!(placed.styles.is_empty());
+    assert_eq!(placed.occurrences.len(), 1);
+    let on = placed.occurrences.values().next().unwrap();
+    assert_eq!(on[&face].style.as_ref().unwrap().colour, BLUE);
+
+    let own = [
+        ("a face, in the shape", face, vec![shape]),
+        ("the solid, in the joined shape", solid, vec![9021]),
+        ("the solid, in both its contexts", solid, vec![shape, 9022]),
+    ];
+    let got = own
+        .clone()
+        .map(|(what, item, to)| (what, look(item, &to).styles.get(&item).map(|s| s.colour)));
+    assert_eq!(got, own.map(|(what, ..)| (what, Some(BLUE))));
+}
