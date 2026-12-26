@@ -133,7 +133,10 @@
 //! than three edges. A lone round that passes a far edge and keeps none says so
 //! ([`NotHonoured::EdgeRolledPast`], row `PF9623`) where both its faces are too narrow for a ball that keeps
 //! one, and where a slanted or a curved edge of the face kept crosses the ball's contact line. An edge clear
-//! of the line is no bar, straight or curved. But a lone round along a straight edge, wider than a face beside it that is a
+//! of the line is no bar, straight or curved. Nor is a far edge shorter than the picked one, where it stops on
+//! the flat sides that close the picked edge ([`between_sides`], row `PF9311`): the round ends on those sides, up
+//! to where they meet (row `PF9770`). Where only such a shorter edge is in the way of the ball held on the
+//! other far edge, that ball is kept and the shorter edge is said to be passed. But a lone round along a straight edge, wider than a face beside it that is a
 //! net not proved a plane, up to a rim of that face as above, is refused under [`EdgeOverflow::KeepEdges`]
 //! ([`RollWhy::FarEdge`], row `PF7881`): the ball that touches the rim is not built beside a
 //! curved face, and the one rolled past is not what was asked. Beside a side that is one curve moved
@@ -461,8 +464,9 @@ enum Spine {
 /// material at an angle (a convex sharp edge, [`crate::plan::convex`]) and that runs the edge's
 /// whole length: along a straight edge, a straight edge parallel to it whose span along it
 /// covers the edge's; about a circle, a whole circle about the same axis. Such a line or circle
-/// split into several edges of one character counts as one ([`joined_rim`]). Each is its point
-/// in the section, with its edge.
+/// split into several edges of one character counts as one ([`joined_rim`]). Each is its edge, its point
+/// in the section, and whether it runs as far as the picked edge: a straight one may stop short of it on the sides
+/// that close the picked edge ([`between_sides`]).
 ///
 /// # Errors
 ///
@@ -479,12 +483,13 @@ fn rims_of_face(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<(EdgeId, Point2)>, InsertError> {
+) -> Result<Vec<(EdgeId, Point2, bool)>, InsertError> {
     let mut rims = Vec::new();
     for x in face_edges(body, face) {
         if x == e {
             continue;
         }
+        let mut whole = true;
         let point = match spine {
             Spine::Straight { du } => {
                 let Some((l, rim_ends)) = line_edge(body, x) else {
@@ -501,14 +506,20 @@ fn rims_of_face(
                 let [a0, a1] = ends.map(along);
                 let [r0, r1] = rim_ends.map(along);
                 let covers = r0.min(r1) <= a0.min(a1) + tol && r0.max(r1) >= a0.max(a1) - tol;
-                // or, an outer one, ends on the end faces the edge does (row PF9129)
-                if !(covers
-                    || joined_rim(body, (e, face), (x, spine), r, (ends, tol), budget, stop)?
-                    || ends_alike(body, e, x, face)
+                if !covers
+                    && !joined_rim(body, (e, face), (x, spine), r, (ends, tol), budget, stop)?
+                {
+                    // one that stops short on the flat sides closing the edge (row PF9311) comes first: a
+                    // ball held on the other far edge may still pass it. Else an outer one that ends on the
+                    // end faces the edge does counts as whole (row PF9129)
+                    if between_sides(body, (e, x), du, tol) {
+                        whole = false;
+                    } else if !(ends_alike(body, e, x, face)
                         && crate::plan::convex(body, x, r, budget, stop)
                             .map_err(InsertError::Plan)?)
-                {
-                    continue;
+                    {
+                        continue;
+                    }
                 }
                 sect.flat(l.origin())
             }
@@ -556,7 +567,7 @@ fn rims_of_face(
             crate::plan::Character::Sharp(_)
         );
         if sharp {
-            rims.push((x, point));
+            rims.push((x, point, whole));
         }
     }
     Ok(rims)
@@ -596,6 +607,65 @@ fn ends_alike(body: &Brep, e: EdgeId, x: EdgeId, face: FaceId) -> bool {
     let ([a, b], [c, d]) = (&from, &to);
     let one = |at: &Vec<FaceId>| at.len() == 1;
     from.iter().chain(&to).all(one) && ((a, b) == (c, d) || (a, b) == (d, c))
+}
+
+/// The flat face that closes the straight edge `e`, along the unit `du`, at each of its ends, start first: the one face
+/// there besides `e`'s own two, a plane, or a net on the plane its corners span as [`setup`] ends a round on it.
+/// `None` at an end with more faces or a curved one, and where the edge runs on smoothly, since a round
+/// ends square to the edge there and not on the side.
+fn closing_sides(body: &Brep, e: EdgeId, du: Vec3) -> [Option<FaceId>; 2] {
+    let Some(ed) = body.edge(e) else {
+        return [None, None];
+    };
+    let own = faces_of(body, e);
+    let held = body.resolution().approx().mm();
+    let chord = ed.end().point() - ed.start().point();
+    let way = if chord.dot(du) < 0.0 { -du } else { du };
+    [(ed.start(), way), (ed.end(), -way)].map(|(v, inward)| {
+        let mut sides = faces_at(body, v.id())
+            .into_iter()
+            .filter(|f| !own.contains(f));
+        let (Some(g), None) = (sides.next(), sides.next()) else {
+            return None;
+        };
+        if crate::side_trim::runs_on(body, e, v.id()) {
+            return None;
+        }
+        match body.face(g).map(scx_brep::Face::surface)? {
+            Surface::Plane(_) => Some(g),
+            Surface::Nurbs(_) => crate::own_plane::of_net(body, g, v.point(), None, inward, held)
+                .filter(|own| matches!(own, OwnPlane::On { .. }))
+                .map(|_| g),
+            _ => None,
+        }
+    })
+}
+
+/// Whether the straight edge `x`, parallel to the straight edge `e` along the unit `du`, runs the whole way between
+/// the sides `e` ends at: at each end it covers `e`'s, or it stops on the flat face that closes `e` there
+/// ([`closing_sides`]), a side leaning in toward the other (a window narrowing inwards, row `PF9311`). The face
+/// between the two is then as long as that side lets it be, and no part of it lies past `x`'s ends.
+fn between_sides(body: &Brep, (e, x): (EdgeId, EdgeId), du: Vec3, tol: f64) -> bool {
+    let (Some(of), Some(at)) = (body.edge(e), body.edge(x)) else {
+        return false;
+    };
+    let station = |v: scx_brep::Vertex<'_>| v.point().to_vec().dot(du);
+    let mid = f64::midpoint(station(of.start()), station(of.end()));
+    let sides = closing_sides(body, e, du);
+    [of.start(), of.end()]
+        .into_iter()
+        .zip(sides)
+        .all(|(v, side)| {
+            let out = (station(v) - mid).signum();
+            // `x`'s end that way
+            let w = if (station(at.end()) - station(at.start())) * out > 0.0 {
+                at.end()
+            } else {
+                at.start()
+            };
+            (station(v) - station(w)) * out <= tol
+                || side.is_some_and(|g| faces_at(body, w.id()).contains(&g))
+        })
 }
 
 /// Whether edge `x` of `face` is a piece of one rim that, its pieces taken together, runs along the
@@ -1893,7 +1963,9 @@ pub(crate) fn with_room(
 /// curved edge is told by [`curved_beside`] (the pin takes no face with one, row `PF9623`). Of several edges
 /// that are not clear one that crosses tells, whatever their order: no ball is kept over the whole edge then,
 /// a boss in the band or not. A
-/// line past the whole of the face passes ([`stretch_in_face`]). So does one along an edge of the
+/// line past the whole of the face passes ([`stretch_in_face`]). An edge the face shares with a flat side that
+/// closes `e` (`closing`, [`closing_sides`]) does not count either: the round ends on that side (row `PF9311`).
+/// So does one along an edge of the
 /// face where `ends_there` allows it: a chamfer that uses its kept side up exactly.
 #[allow(clippy::too_many_arguments)]
 fn contact_on_face(
@@ -1902,7 +1974,7 @@ fn contact_on_face(
     (e, r): (EdgeId, f64),
     (contact, dir): (Point3, Vec3),
     [lo, hi]: [f64; 2],
-    ends_there: bool,
+    (ends_there, closing): (bool, &[Option<FaceId>; 2]),
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -1941,6 +2013,11 @@ fn contact_on_face(
         // an edge square to the line only cuts the round where the face does: the round is
         // trimmed there by the faces beyond it, as at its ends
         if unit(&l).is_some_and(|u| u.dot(dir).abs() <= DIR_TOL) {
+            continue;
+        }
+        // nor does one on a side that closes the edge: the round ends on that side's plane
+        let beyond = faces_of(body, x);
+        if closing.iter().flatten().any(|g| beyond.contains(g)) {
             continue;
         }
         let (wp, wq) = (across(p - contact), across(q - contact));
@@ -2089,6 +2166,38 @@ fn outline_straight(body: &Brep, face: FaceId, tol: f64) -> bool {
     face_edges(body, face)
         .into_iter()
         .all(|x| line_edge_within(body, x, tol).is_some())
+}
+
+/// Whether the line through `contact` along the unit `dir` meets, on `face`, a straight edge that leaves the picked
+/// edge's end `at` and that `face` shares with `side`; or that edge ends short of the line on the `other` side
+/// closing the picked edge (row `PF9770`: a window whose sides meet over a triangle). The two sides then bound
+/// the round up to where they meet, and nothing of it is left past that.
+fn runs_to(
+    body: &Brep,
+    (face, side, other): (FaceId, FaceId, Option<FaceId>),
+    (contact, dir): (Point3, Vec3),
+    at: Point3,
+    tol: f64,
+) -> bool {
+    let across = |p: Point3| {
+        let v = p - contact;
+        v - dir * v.dot(dir)
+    };
+    let meets = |p: Point3, x: EdgeId| {
+        (body.edge(x).into_iter().flat_map(scx_brep::Edge::ends))
+            .filter(|w| body.vertex(*w).is_some_and(|w| w.point() == p))
+            .any(|w| other.is_some_and(|g| faces_at(body, w).contains(&g)))
+    };
+    face_edges(body, face).into_iter().any(|x| {
+        faces_of(body, x).contains(&side)
+            && line_edge(body, x).is_some_and(|(_, [p, q])| {
+                let near = |p: Point3| p.distance(at) <= tol;
+                let end = if near(p) { q } else { p };
+                let far = across(end);
+                (near(p) || near(q))
+                    && (far.length() <= tol || far.dot(across(at)) < 0.0 || meets(end, x))
+            })
+    })
 }
 
 /// Whether some of the stretch `[lo, hi]` of the line through `contact` along the unit `dir` lies in
@@ -2825,14 +2934,14 @@ pub(crate) fn curved_side(
             .and_then(|f| short_of(body, *face, [e, rim], f, tol))
             == Some(true)
     };
-    let passed = rims.iter().find(|&&(rim, _)| !short(rim));
+    let passed = rims.iter().find(|&&(rim, ..)| !short(rim));
     // the refusal withdrawn rests on the ball's reading
     if passed.is_none()
         && let Some(owed) = read.retried
     {
         cx.scratch.owe(owed, None);
     }
-    Ok(passed.map(|&(edge, _)| InsertError::Unrolled {
+    Ok(passed.map(|&(edge, ..)| InsertError::Unrolled {
         overflow: Box::new(*overflow),
         why: RollWhy::FarEdge { edge },
     }))
@@ -3386,6 +3495,9 @@ pub(crate) fn keep(
     if made.is_empty() {
         return Err(unmade());
     }
+    if t.past_both {
+        rolled_past(e, cx);
+    }
     // the distance along the face passed is not the one asked: said, with the edge it stops at
     if t.chord {
         cx.scratch.note_warning(Warning {
@@ -3549,6 +3661,8 @@ struct Setup {
     c2: Point2,
     ends3: [Point3; 2],
     rims: [Vec<Point2>; 2],
+    /// Those of `rims` that run as far as the picked edge.
+    whole: [Vec<Point2>; 2],
     /// The nets among the round's two faces and its ends, each with how it stands to the plane
     /// its own corners span, which the section is read on (row `PF7782`).
     nets: Vec<(FaceId, OwnPlane)>,
@@ -3804,9 +3918,11 @@ fn setup(
     };
     let ends3 = [ed.start().point(), ed.end().point()];
     let mut rims = [Vec::new(), Vec::new()];
-    for (slot, face) in rims.iter_mut().zip(rd.faces) {
+    let mut whole = [Vec::new(), Vec::new()];
+    for ((slot, whole), face) in rims.iter_mut().zip(&mut whole).zip(rd.faces) {
         let found = rims_of_face(body, e, ends3, face, spine, &sect, r, tol, budget, stop)?;
-        *slot = found.into_iter().map(|(_, q)| q).collect();
+        whole.extend(found.iter().filter(|x| x.2).map(|x| x.1));
+        *slot = found.into_iter().map(|x| x.1).collect();
     }
     Ok(Some(Setup {
         tol,
@@ -3828,6 +3944,7 @@ fn setup(
         c2,
         ends3,
         rims,
+        whole,
         nets,
     }))
 }
@@ -3873,6 +3990,7 @@ fn touch(
         c2,
         ends3,
         rims,
+        whole,
         nets,
     }) = setup(body, plan, e, r, budget, stop)?
     else {
@@ -3881,6 +3999,8 @@ fn touch(
     // a net end wall whose turn from the edge is not read
     let mut unread = None;
     let [r0, r1] = &rims;
+    // the ball held on one far edge has passed the other's
+    let mut past_both = false;
     // the side kept, the rim on the other, the ball's centre and the foot on the side kept (a
     // chamfer has no ball: its foot stands in for the centre)
     // (a chamfer keeps a foot only, module docs)
@@ -3890,8 +4010,17 @@ fn touch(
         Cut::Width(_) => return Ok(None),
         Cut::Ball(_) => {
             // however little past the side: a foot and an outer edge are kept alike (row PF8630)
-            let Some(outline) = decide(lines, c2, r, [r0, r1], tol) else {
-                // no one ball keeps an edge and fits the other face: rolled past, and said
+            let mut outline = decide(lines, c2, r, [r0, r1], tol);
+            if outline.is_none() {
+                // no one ball keeps an edge and fits the other face. Where that face's far edge is
+                // the shorter one, between sides that lean in, the ball is held on the longer edge and
+                // passes the shorter (the pin's body, row PF9311), and says so
+                let [w0, w1] = &whole;
+                outline = decide(lines, c2, r, [w0, w1], tol);
+                past_both = outline.is_some();
+            }
+            let Some(outline) = outline else {
+                // rolled past, and said
                 return Ok(first_passed(lines, c2, [r0, r1], tol)
                     .and_then(|(k, q)| far_of(body, *rd.faces.get(k)?, q, &sect, spine, tol))
                     .map(|far| Taken::Past { edge: e, far }));
@@ -3930,6 +4059,8 @@ fn touch(
     ) else {
         return Ok(None);
     };
+    // the flat faces that close a straight edge
+    let mut closing = [None, None];
     // the contact along a straight edge: a point of it, its direction and the edge's span
     let mut line = None;
     // an edge of the kept face that crosses it, or is not shown clear of it; or a boss in the band
@@ -3944,13 +4075,14 @@ fn touch(
             let c0 = along(contact);
             let span = [a0.min(a1) - c0, a0.max(a1) - c0];
             // (between curved ends the run past them reads the kept face instead, [`open_ends`])
+            closing = closing_sides(body, e, du);
             match contact_on_face(
                 body,
                 kept,
                 (e, r),
                 (contact, du),
                 span,
-                !ball,
+                (!ball, &closing),
                 tol,
                 budget,
                 stop,
@@ -4088,6 +4220,7 @@ fn touch(
             if length.is_nan() || length <= tol {
                 return Ok(None);
             }
+            let rail = line;
             let Ok(line) = Line::new(ends3[0], du) else {
                 return Ok(None);
             };
@@ -4127,7 +4260,7 @@ fn touch(
                 // the strip lies behind the face where the part ends there, but before it where the
                 // edge ends at a wall standing on the face rolled off, which goes on beneath it (a
                 // leaning one at a foot kept, row PF7858), or at a side turned out past the edge (row
-                // PF9250), never one that covers a station of it (a narrowing window's); a ledge's
+                // PF9250), never one that covers a station of it and holds neither; a ledge's
                 // plane is turned to the strip already
                 let into = if (at - ends3[0]).dot(du) > 0.0 {
                     -du
@@ -4135,7 +4268,20 @@ fn touch(
                     du
                 };
                 let v = body.edge(e).and_then(|x| x.ends().get(i).copied());
-                let past_end = || v.is_some_and(|v| crate::side_trim::clear(body, e, v));
+                // (or at a side the far edge ends on, or that the contact line runs to: the strip lies
+                // between the sides, row PF9311)
+                let bounds = || {
+                    closing.contains(&Some(*g))
+                        && ((body.edge(far).into_iter())
+                            .flat_map(scx_brep::Edge::ends)
+                            .any(|w| faces_at(body, w).contains(g))
+                            || rail.is_some_and(|(contact, du, _)| {
+                                let other = closing.into_iter().flatten().find(|x| x != g);
+                                runs_to(body, (kept, *g, other), (contact, du), at, tol)
+                            }))
+                };
+                let past_end =
+                    || bounds() || v.is_some_and(|v| crate::side_trim::clear(body, e, v));
                 // (a flat net's plane is turned to the strip whatever the end is, so it is turned back
                 // where a flat face would not be: a narrowing window's jamb leaves such a round refused
                 // on either, row PF9251). A curved wall is cut by its tangent plane and is not turned
@@ -4249,6 +4395,7 @@ fn touch(
         rolled: None,
         r,
         kept_centre: None,
+        past_both,
         kept_side: side_k,
         chord: !ball,
         off_side: sides.get(ko).copied(),
@@ -4332,6 +4479,7 @@ fn rolled(
         c2,
         ends3: _,
         rims,
+        whole: _,
         // (none about an axis)
         nets: _,
     }) = setup(body, plan, e, r, budget, stop)?
@@ -4501,6 +4649,7 @@ fn rolled(
         }),
         r,
         kept_centre: None,
+        past_both: false,
         kept_side,
         chord: false,
         off_side: None,

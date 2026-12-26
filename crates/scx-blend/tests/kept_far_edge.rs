@@ -1900,3 +1900,128 @@ fn a_bite_that_turns_back_along_the_edge_does_not_keep_the_far_edge() {
     }
     cases.done();
 }
+
+/// A wall `h` high over a ceiling `t` wide, 30 long at the wall, with sides that lean by `m` and meet no later than
+/// they would: a plate, or a wall with a window cut under it 30 high. The picked edge runs through the origin.
+fn leaning(window: bool, [t, h]: [f64; 2], m: [f64; 2]) -> Brep {
+    let y = |k: usize, x: f64| 15.0 + m[k] * x;
+    let meet = 30.0 / -(m[0] + m[1]).min(-1e-9);
+    let plan = |a: f64, b: f64| {
+        if b >= meet {
+            polygon(&[[a, -y(0, a)], [meet, y(1, meet)], [a, y(1, a)]])
+        } else {
+            polygon(&[[a, -y(0, a)], [b, -y(0, b)], [b, y(1, b)], [a, y(1, a)]])
+        }
+    };
+    if window {
+        let wall = block([0.0, -40.0, -40.0], [t, 80.0, 40.0 + h]);
+        cut(
+            &wall,
+            &extrude_xy(plan(-1.0, t + 1.0), Vec::new(), -30.0, 0.0),
+        )
+    } else {
+        extrude_xy(plan(0.0, t), Vec::new(), 0.0, h)
+    }
+}
+
+/// What a ball of `r` about `c` (from the wall, from the ceiling) takes from [`leaning`] over the ceiling's first `to`:
+/// the integral of the height it leaves under it times the length between the sides.
+fn under_ball(r: f64, c: [f64; 2], to: f64, m: [f64; 2]) -> f64 {
+    let s = |u: f64| (r * r - u * u).max(0.0).sqrt();
+    let (a, b) = (c[0] - to, c[0]);
+    let area = |u: f64| 0.5 * (u * s(u) + r * r * fmath::asin(u / r));
+    let moment = |u: f64| -s(u) * s(u) * s(u) / 3.0;
+    let plain = c[1] * to - (area(b) - area(a));
+    // the height times the distance from the wall, `c[0] - u`
+    let first = c[1] * to * to / 2.0 - (c[0] * (area(b) - area(a)) - (moment(b) - moment(a)));
+    30.0 * plain + (m[0] + m[1]) * first
+}
+
+/// The round of `r` on [`leaning`]'s picked edge, on planes and on nets, against what it should take.
+fn leaning_takes(
+    cases: &mut Cases,
+    (window, size, m): (bool, [f64; 2], [f64; 2]),
+    (r, over): (f64, EdgeOverflow),
+    took: f64,
+    why: &[NotHonoured],
+) {
+    let exact = leaning(window, size, m);
+    let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
+    for (on, b) in [("exact", &exact), ("nets", &nets)] {
+        let what = format!("window {window}, {size:?}, {m:?}, {on}, round {r}, {over:?}");
+        let opts = BlendOptions {
+            edge_overflow: over,
+            ..BlendOptions::default()
+        };
+        let made = blended(b, edge_at(b, [0.0; 3]), Size::Radius(mm(r)), &opts);
+        cases.took(&what, b, made, took, why);
+    }
+}
+
+/// Row `PF9311`: a round wider than a plate 3 thick whose ends lean in keeps the ceiling's far edge, though that
+/// is shorter than the picked one, as on a square plate. It rolled past with nothing said, 784.347006 at 15 for
+/// 255.147006, as solidcore does and as it still does asked to roll past.
+#[test]
+fn a_round_wider_than_a_plate_whose_ends_lean_in_keeps_its_far_edge() {
+    let mut cases = Cases::default();
+    let size = [3.0, 15.0];
+    for m in [[-0.2, -0.2], [-0.2, 0.2], [0.0, 0.0]] {
+        for r in [3.5_f64, 5.000_001, 9.0, 15.0] {
+            let up = (r * r - (r - 3.0) * (r - 3.0)).sqrt();
+            let kept = under_ball(r, [r, up], 3.0, m);
+            leaning_takes(
+                &mut cases,
+                (false, size, m),
+                (r, EdgeOverflow::KeepEdges),
+                kept,
+                &[],
+            );
+            let rolled = under_ball(r, [r, r], 3.0, m);
+            leaning_takes(
+                &mut cases,
+                (false, size, m),
+                (r, EdgeOverflow::RollPast),
+                rolled,
+                &[],
+            );
+        }
+    }
+    cases.done();
+}
+
+/// Row `PF9311`: on a plate 3 by 4 no ball keeps the ceiling's far edge from 5 on. Between ends that lean in it is
+/// held on the wall's top edge, tangent to the ceiling carried on, as solidcore builds it (249.895098 at 15),
+/// and says that it passed the ceiling's edge.
+#[test]
+fn a_round_past_both_far_edges_of_a_narrowing_plate_says_so() {
+    let mut cases = Cases::default();
+    let size = [3.0, 4.0];
+    for m in [[-0.2, -0.2], [-0.2, 0.2], [0.0, -0.5]] {
+        for r in [5.0_f64, 9.0, 15.0, 20.0] {
+            let out = (r * r - (r - 4.0) * (r - 4.0)).sqrt();
+            let held = under_ball(r, [out, r], 3.0, m);
+            let over = EdgeOverflow::KeepEdges;
+            let why = [NotHonoured::EdgeRolledPast];
+            leaning_takes(&mut cases, (false, size, m), (r, over), held, &why);
+        }
+    }
+    cases.done();
+}
+
+/// Row `PF9770`: a window whose sides meet 10 in, under a wall 5 high, and a round whose contact line lies past
+/// that corner (at 15 it is 11.18 in): the round ends on both sides, up to where they meet. It took 0.0162 and
+/// 0.6810 and left an unsound body with nothing said; the plate of that outline was right.
+#[test]
+fn a_round_past_the_corner_of_a_triangular_window_ends_on_its_two_sides() {
+    let mut cases = Cases::default();
+    let m = [-1.5, -1.5];
+    for r in [15.0_f64, 20.0] {
+        let out = (r * r - (r - 5.0) * (r - 5.0)).sqrt();
+        let kept = under_ball(r, [out, r], 10.0, m);
+        for window in [false, true] {
+            let over = EdgeOverflow::KeepEdges;
+            leaning_takes(&mut cases, (window, [30.0, 5.0], m), (r, over), kept, &[]);
+        }
+    }
+    cases.done();
+}

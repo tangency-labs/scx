@@ -14,7 +14,7 @@
 1080-fillet-sloped-basin-1-mm-rim-r0-5#3 built truth pin=built -
 1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 built truth pin=built -
 1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 built truth pin=built -
-1080-fillet-sloped-basin-1-mm-rim-r4#3 built truth pin=built -
+1080-fillet-sloped-basin-1-mm-rim-r4#3 built truth pin=built - differs=1e-4
 10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 built truth pin=built -
 1113-chamfer-arc-top-edge-full-wall-height#3 built truth pin=built -
 1191-fillet-both-rims-of-a-tube-top#3 built truth pin=built -

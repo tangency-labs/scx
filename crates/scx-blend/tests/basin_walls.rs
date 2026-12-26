@@ -18,7 +18,9 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, Size, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -186,6 +188,16 @@ fn run(
     size: f64,
     section: Section,
 ) -> Result<Blended, InsertError> {
+    run_with(body, edges, size, section, EdgeOverflow::default())
+}
+
+fn run_with(
+    body: &Brep,
+    edges: Vec<EdgeId>,
+    size: f64,
+    section: Section,
+    edge_overflow: EdgeOverflow,
+) -> Result<Blended, InsertError> {
     let l = Length::from_mm(size);
     let size = if section == Section::Circle {
         Size::Radius(l)
@@ -197,7 +209,11 @@ fn run(
         size,
         section,
     };
-    cx_run(|cx| blend(body, &[ask], cx))
+    let opts = BlendOptions {
+        edge_overflow,
+        ..BlendOptions::default()
+    };
+    cx_run(|cx| blend_with(body, &[ask], &opts, cx))
 }
 
 fn measures(b: &Brep) -> (f64, f64) {
@@ -1024,7 +1040,8 @@ fn rounds_mirrored_at_their_corners_that_overlap_across_are_refused() {
 
 /// Far from the origin a rounding puts a net's own side off the plane beside it, and the two
 /// cross partway along it: traced there, the line between them ended short of its end, and the
-/// rim was refused (row PF838). It is kept, so the rim is blended as it is in place.
+/// rim was refused (row PF838). It is kept, so the rim is blended as it is in place. The round is asked to
+/// roll past the rim, which this trim is for (by default it keeps the rim, row `PF9311`).
 #[test]
 fn a_rim_between_nurbs_walls_is_blended_far_from_the_origin() {
     let b = Basin::rim(1.0);
@@ -1040,7 +1057,12 @@ fn a_rim_between_nurbs_walls_is_blended_far_from_the_origin() {
                 let mut m = relations::turned();
                 m.affine = Affine::translation(Vec3::new(d, -d, d)) * m.affine;
                 let at = relations::moved(&body, &m).unwrap();
-                let g = run(&at, vec![e], s, sec)
+                let law = if sec == Section::Circle {
+                    EdgeOverflow::RollPast
+                } else {
+                    EdgeOverflow::default()
+                };
+                let g = run_with(&at, vec![e], s, sec, law)
                     .unwrap_or_else(|e| panic!("{s} {sec:?} at {d:e}: {e:?}"))
                     .done
                     .body;
@@ -1093,6 +1115,69 @@ fn rounds_wider_than_the_rim_fill_the_gap_at_uneven_corners() {
         let (a, got) = blended_every_way(b, walls, s, sec);
         assert!((a - area).abs() <= 1e-7 * area, "{a} != {area}");
         assert_eq!(got, n);
+    }
+}
+
+/// The pin's corpus case `1080-fillet-sloped-basin-1-mm-rim-r4` under both settings (row `PF9311`): the 1 mm
+/// rim's front edge is kept by default, though the basin's wall narrows between its neighbours, and
+/// asked to roll past the round is the case's own body, the pin's. The kept ball is tangent to the
+/// front wall and passes through `y = 0`, `z = 30`; its section is integrated over the length `30 + z`
+/// between the end walls (`t_fillets.rs` `TRUTHS`).
+#[test]
+fn a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past() {
+    let b = Basin::rim(1.0);
+    for (nets, body) in [(false, basin(b)), (true, lofted(b, [0.0; 4]))] {
+        for (law, want) in [
+            (EdgeOverflow::KeepEdges, 144_516.393_592_123),
+            (EdgeOverflow::RollPast, 144_511.514_675_570_4),
+        ] {
+            let e = vec![rim(&body, b, 0)];
+            let got = run_with(&body, e.clone(), 4.0, Section::Circle, law).unwrap();
+            sound(&got.done.body);
+            let v = measures(&got.done.body).0;
+            assert!((v - want).abs() <= 1e-10 * want, "{law:?}: {v} != {want}");
+            // and turned, in place and far out (the kept rim on nets to a metre: the next test)
+            let far: &[f64] = if nets && law == EdgeOverflow::KeepEdges {
+                &[0.0, 1e2, 1e3]
+            } else {
+                &[0.0, 1e4, 1e5, 1e6]
+            };
+            for &d in far {
+                let mut m = relations::turned();
+                m.affine = Affine::translation(Vec3::new(d, -d, d)) * m.affine;
+                let at = relations::moved(&body, &m).unwrap();
+                let far = run_with(&at, e.clone(), 4.0, Section::Circle, law)
+                    .unwrap_or_else(|e| panic!("{law:?} at {d:e}: {e:?}"));
+                sound(&far.done.body);
+                let v = measures(&far.done.body).0;
+                assert!(
+                    (v - want).abs() <= 1e-9 * want,
+                    "{law:?} at {d:e}: {v} != {want}"
+                );
+            }
+        }
+    }
+}
+
+/// Controls for row `PF9811`: that rim kept on nets, turned and 1e4 or 1e5 out, is refused by name. The Boolean does not
+/// find the walls' nets on the planes the round is built on. It is not rolled past there instead: the
+/// shape does not depend on where the part stands. Once `PF9811` is cured both take the kept volume of
+/// [`a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past`], and move there.
+#[test]
+fn pf9811_a_rim_kept_on_nets_far_out_is_refused_and_not_rolled_past() {
+    let b = Basin::rim(1.0);
+    let body = lofted(b, [0.0; 4]);
+    for d in [1e4, 1e5] {
+        let mut m = relations::turned();
+        m.affine = Affine::translation(Vec3::new(d, -d, d)) * m.affine;
+        let at = relations::moved(&body, &m).unwrap();
+        let e = vec![rim(&body, b, 0)];
+        let got = run_with(&at, e, 4.0, Section::Circle, EdgeOverflow::KeepEdges);
+        match got {
+            Err(InsertError::KeptEdge { .. }) => {}
+            Err(e) => panic!("at {d:e}: refused as {e:?}"),
+            Ok(g) => panic!("at {d:e}: built, {}", measures(&g.done.body).0),
+        }
     }
 }
 

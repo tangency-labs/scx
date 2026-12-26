@@ -171478,3 +171478,26 @@ arc's rail, run on past the mitre, crosses the strip's far rim. That was read as
   wide as it where an arc meets a line (16).
 - sampled: none new. retries: none. slow-downs: a mitre with such a leave reads which edges the request covers (not measured).
 - Tests: `strip_round_past_mitre.rs`.
+
+## PF9311, PF9770 as built (12-26, area-lab-shelf-rule-3): rounds on plates and windows whose sides lean
+- **PF9311.** A far edge was read as one only where it runs as far as the picked edge. Between sides that lean in it is shorter,
+  so KeepEdges rolled past it with nothing said. `outline::between_sides` takes it where it stops on the flat
+  faces that close the picked edge (`closing_sides`), and `touch` ends the round on them.
+- **No ball keeps the shorter edge** (a plate 3 by 4 rounded 5 or more): the ball held on the other far edge stays, as solidcore builds it,
+  and says `EdgeRolledPast`. What it takes grows with the size: 138.95 at 5, 210.82 at 9, 249.90 at 15 with both ends leaning in 0.2.
+  A square plate there rolls past both edges (151.74 at 5, 318.76 at 9) and is refused at 15, in solidcore too; that difference is as it was.
+- **A net's restated edge.** `carried_end::restated` refused twelve bodies for 3.5e-13. The Boolean had ended an exact edge at a merged point 1e-5 + 2e-13 off
+  its curve and stated that distance, which is past the zone before anything is added. Such an edge now keeps its statement, with the
+  carried distance added, as long as the whole sum stands at most 1e-4 of the zone (1e-9) past it (review 1322S): a distance truly carried
+  is refused there as on every other edge, whose bar is the zone, as before.
+- **Far from the origin some kept rounds on nets are refused by name** (`KeptEdge`), where main rolled past. Plates of 3 by 15 with leaning ends, 108 placements
+  up to 1e6: 89 right, 19 refused. Turned, one end in and one out, at 1e4 and 1e6: `ThinWall` (row PF9811). Turned, both in, at 1e5 and 1e6:
+  `NonManifold` (row PF9932). Not turned, one in and one out, at 1e3, round 3.5 alone: `Pcurve` (row PF9931).
+- **A sloped basin's rim, on nets.** `carried_end::departs` read a flat net that is no parallelogram, turned askew, as 0.1 to 0.2 mm off its plane, so the
+  kept round was refused. It takes the lesser of two proved bounds now, by pieces and by the control points. Turned and 1e4 or 1e5 mm out the Boolean
+  still refuses the kept round there: it does not find such a net on the round's plane (row PF9811; both placements are controls, `basin_walls::pf9811_a_rim_kept_on_nets_far_out_is_refused_and_not_rolled_past`). On planes it is built at every distance.
+- **PF9770.** Over a window whose sides meet, a contact line past that corner reached neither side, so the end cuts kept the wrong part:
+  0.0162 taken for 376.670230, and an unsound body. A side that ends on the other closing side bounds the round too.
+  solidcore refuses it, and builds the plate of that outline.
+- Tests: scx-blend `kept_far_edge`, three new; `window_blend_ends::a_round_as_high_as_the_wall_over_a_narrowing_window_is_kept`,
+  `basin_walls::a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past`.
