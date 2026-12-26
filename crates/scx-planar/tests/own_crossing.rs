@@ -141,3 +141,22 @@ fn a_hole_and_an_open_chain_refuse_the_loop_too() {
     assert!(touches_itself(&got, LoopId::Outer, 1), "{got:?}");
     assert!(Polycurve::new(vec![lead, curve(-0.1, 1.0)], res).is_ok());
 }
+
+/// A loop that is thin but long: the top side of a 10 by 5 plate, its handles past each other. It is
+/// `x = 5 + 46 s^3 - 1.5 s`, `y = 5 + 0.0001 (0.75 - 3 s^2)` for `s` from -0.5 to 0.5 and crosses
+/// itself at `s^2 = 1.5 / 46`. `x` turns back at `s^2 = 1.5 / 138`, so the side runs back over itself
+/// for 0.2085 mm, in a strip 9.8e-6 mm thick.
+#[test]
+fn a_side_that_runs_back_over_itself_in_a_thin_loop_is_refused() {
+    let side = Segment::cubic(p(10.0, 5.0), p(-1.0, 5.0001), p(11.0, 5.0001), p(0.0, 5.0));
+    let got = drawn(vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 5.0)),
+        side,
+        Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
+    ]);
+    assert!(
+        matches!(&got, Err(e) if touches_itself(e, LoopId::Outer, 2)),
+        "{got:?}"
+    );
+}
