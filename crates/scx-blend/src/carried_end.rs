@@ -74,8 +74,8 @@ const TURN: f64 = 0.5;
 const ROOM: f64 = 1e-12;
 
 /// How far past the zone a restated distance may stand in all, as a part of the zone, on an edge the Boolean ended
-/// at a merged point the zone off its curve ([`restated`], row `PF9311`): 1e-9 at a zone of 1e-5. The rounding of
-/// that distance and of a flat net's own plane is under it; a distance that carries anything is not.
+/// at a merged point the zone off its curve ([`restated`], row `PF9311`): 1e-9 at a zone of 1e-5. A cap on what
+/// passes, whatever it comes from: it does not show that the excess is rounding alone.
 const MERGED_PAST: f64 = 1e-4;
 
 /// The directions in the section the region is bounded along.
@@ -479,10 +479,9 @@ pub(crate) fn end_sheet(cut: &EndCut, s: &Swath, left: f64) -> Option<(Surface, 
 /// kept, and stands as it is.
 ///
 /// Each sum must stay within the body's resolution, but for an edge the Boolean ended at a merged point that
-/// stands off its curve past that ([`ends_off`], row `PF9311`): what it states is that end's distance, the zone and its
-/// rounding, which the faces do not move. The whole sum may then stand past the resolution by a rounding
-/// ([`MERGED_PAST`]) and no more, whatever share of it is the end's and whatever is carried: neither a distance truly
-/// carried nor an end read loosely far from the origin passes. The sum is recorded whole, with its basis, as every other. Not within the half of it a fitted surface
+/// stands off its curve past that ([`ends_off`], row `PF9311`). The whole sum may then stand past the resolution by
+/// [`MERGED_PAST`] and no more, whatever share of it is the end's and whatever is carried. That caps the excess and
+/// proves nothing of where it comes from: far from the origin a small distance carried can pass under it. The sum is recorded whole, with its basis, as every other. Not within the half of it a fitted surface
 /// or curve is held to: the Boolean's own march may use all of that half, on any body. An edge
 /// that states nothing ([`Recorded::stated`]) still states nothing. `None` where a sum does not stay within, or the body does not
 /// finish.

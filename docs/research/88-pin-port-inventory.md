@@ -171482,7 +171482,8 @@ arc's rail, run on past the mitre, crosses the strip's far rim. That was read as
 ## PF9311, PF9770 as built (12-26, area-lab-shelf-rule-3): rounds on plates and windows whose sides lean
 - **PF9311.** A far edge was read as one only where it runs as far as the picked edge. Between sides that lean in it is shorter,
   so KeepEdges rolled past it with nothing said. `outline::between_sides` takes it where it stops on the flat
-  faces that close the picked edge (`closing_sides`), and `touch` ends the round on them.
+  faces that close the picked edge (`closing_sides`), and `touch` ends the round on them. It is asked before PF9129's rule, which
+  takes a shorter outer edge between the same end faces, curved ones too, as a whole one.
 - **No ball keeps the shorter edge** (a plate 3 by 4 rounded 5 or more): the ball held on the other far edge stays, as solidcore builds it,
   and says `EdgeRolledPast`. What it takes grows with the size: 138.95 at 5, 210.82 at 9, 249.90 at 15 with both ends leaning in 0.2.
   A square plate there rolls past both edges (151.74 at 5, 318.76 at 9) and is refused at 15, in solidcore too; that difference is as it was.
@@ -171513,7 +171514,7 @@ arc's rail, run on past the mitre, crosses the strip's far rim. That was read as
 - The rounds that rest on a foot are recorded so (`MadeBlend::OnEdge`), and the torus is the corner's face.
 - Still rolled past, with `EdgeRolledPast` on every top edge that passes its foot: chamfers; an inner corner of the pad; one top edge with an upright at its end; tops of unlike radii at a round upright, by however little
   (the turned section is one ball's; compared by their shifts alone, the same two tops were kept one way round and rolled past the other); and a round so little wider than the wall is high that the arc it leaves on the
-  top is small: `R - c` within `4 sqrt(2 r t)`, `R` the upright, `c = sqrt(h (2 r - h))`, `t` the approximation tolerance (4 to about 4.49 on a wall of 4). `h` is read as the highest wall and `t` more, so the measured height decides nothing at the switch itself.
+  top is small: `R - c` within `4 sqrt(2 r t)`, `R` the upright, `c = sqrt(h (2 r - h))`, `t` the approximation tolerance (4 to about 4.49 on a wall of 4). `h` is read as the highest wall and `t` more. That moves the switch; it does not take away that the switch itself turns on the stored coordinates' last digits.
 - Why there: a ball of `r` is within `t` of the top as far as `sqrt(2 r t - t^2)` from its foot, and the Boolean cuts the torus there, held as a net, in some directions of the part and not in others: with the pad square to the axes it builds from one such length on,
   turned it is refused at up to three. The test compares a radius with four of these lengths. It says nothing about the wedge's angle, the other cuts there or what the Boolean spends; the four is measured, from there on 280 of 280 build in ten directions on walls of 1 to 10, and on walls of 0.5 and 0.25, 15 of 80 are still refused, none wrong.
 - Tops of unlike radii at an asked upright are often refused, rolled past or not (`Crease`): their corner is a patch tangent to the top, which the Boolean with the slab does not always finish. The upright at `r`, the tops 1e-7 to 0.1 either side
@@ -171523,7 +171524,7 @@ arc's rail, run on past the mitre, crosses the strip's far rim. That was read as
 - The planning walk is one pass over the outline and the walls beside the picks, on the operation's budget and its stop: a unit for each 16 uses of edges read.
 - Left to the routes before: a plain block, whose walls end at its own bottom (its corners have rules and tests of their own, some of them refusals the pin shares), walls written as nets, leaning walls, walls of unlike height (a pad flush with the plate's side), a boss standing on the top, laws, offsets and typed distances, corner or turn styles, `CutUnder`.
 - solidcore (0b976da3bc, every fix on) builds none of the three-edge corners from 4 up, rounds or chamfers, nor two or four top edges rounded wider than 4. Its chamfers of the top edges alone build at every size asked, as here.
-- Tests: `low_corner`, each volume against an integral over the height.
+- Tests: `low_corner`, the volumes at the sizes asked there against an integral over the height.
 
 sampled: none. retries: none.
 
@@ -171543,7 +171544,7 @@ kept, silently, with the corner outside the bar.
   A mean plane was tried, with a limit on how far the face may stand off it: past the limit the wrong corner came back
   silently, and inside it too, since the two caps and the middle leave the wall at different moves. So nothing is
   guessed. The edit is made, and the edge the two sides then share is held against the wall (`corner/shared.rs`): both its
-  ends and its whole length, enclosed (`radial_sq_range`), with what they are recorded to be off by, within half the
+  ends and its whole length, enclosed (`axis_sq_range`), with what they are recorded to be off by, within half the
   resolution. An edge that isn't is refused with the names of the two, unless the wall goes no more than half way round.
 - The stored curve itself is enclosed over the edge's interval. One cut to it, or a point of it, is rounded: at 2^38 from
   the origin that hid 1.5e-5 (review 1321B).
@@ -171553,11 +171554,14 @@ kept, silently, with the corner outside the bar.
 - An edge on a net that is run on may start one number before a knot of its curve. The piece between was looked up by its
   middle, which rounds onto the knot, was not enclosed, and flats that still meet in the bar were refused. A piece is
   looked up by its lower end now (`piece_span`).
+- Cost: one tick of work a subdivision, and each may read the edge's whole knot list, so the count of pieces does not
+  bound the work. Not measured on a long edge (PF10084).
 - That reads every edge between two planes or nets of a bar next to a picked face, also where the end is the net, or a
   round wall is picked too and the flats were not asked about at all. Then the edit says where each face of the wall
   goes, each from its own cylinder, since those of one wall may differ by the resolution; the edge has to stand in the
   cylinders of them all, and a wall sent to a net that is not read as round is not
-  known, and is refused. A wall sent to another analytic surface is none any more. Sides that are analytic
+  known, and is refused. For a wall that is a net the edge is held against the cylinder read from it: its rims and the
+  places looked at do not prove that the net follows that cylinder everywhere. A wall sent to another analytic surface is none any more. Sides that are analytic
   cylinders are not asked.
 - **Before anything is built** the net is proved to be that plane, distance and side, by the proof a wall's net has
   (`flat::net::read`), and is written as one with the other flat nets of its lump. Then the edit is the analytic one.

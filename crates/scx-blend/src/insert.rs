@@ -12315,9 +12315,10 @@ fn swept_short(
 /// both sides of a wall thinner than their bands leave so at the window's corners, and the
 /// crease trim builds their overlap from that leave. `false` where the other round's run is not
 /// traced, the two runs share no one support or the leave is on the other rail, the crossing is not
-/// found, the other edge is closed, or the leave crosses the edge of a round whose own rail leaves
-/// across this round's edge (the two meet, a tip both round: the crease trim builds that meeting
-/// from these leaves).
+/// found, or the leave crosses the edge of a round whose own rail leaves across this round's edge
+/// (the two meet, a tip both round: the crease trim builds that meeting from these leaves). Where the
+/// edge left across is a rounded one, `false` too where the other edge is closed, having no far end;
+/// a leave across an edge no round covers is dropped before that is asked.
 fn past_mitre(
     body: &Brep,
     plan: &Plan,
