@@ -60,6 +60,7 @@
 //! section's first point is also its last, so one point counts twice: the last piece's start, the
 //! corner before the first one given, as in the pin.
 
+use core::convert::Infallible;
 use std::sync::Arc;
 
 use scx_num::budget::Stop;
@@ -521,32 +522,68 @@ pub(super) fn inside(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64) -> bool {
 /// Whether the closed curve `c` goes round `p` ([`inside`]), where `p` is proved farther than
 /// `zone` from it; `None` where that is not proved.
 pub(super) fn around(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64) -> Option<bool> {
-    let turned = p.is_finite().then(|| winding(c, p, n, zone, HALVINGS))??;
-    Some(turned.abs() > core::f64::consts::PI)
+    match around_for(c, p, n, zone, &mut |_| Ok::<(), Infallible>(())) {
+        Ok(within) => within,
+        Err(never) => match never {},
+    }
+}
+
+/// [`around`], telling `spend` how many control points it reads before it reads them: `c`'s own,
+/// then those of each half it goes on to. What `spend` refuses with ends the search and is
+/// returned.
+pub(super) fn around_for<E>(
+    c: &NurbsCurve<3>,
+    p: Point3,
+    n: Vec3,
+    zone: f64,
+    spend: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<bool>, E> {
+    if !p.is_finite() {
+        return Ok(None);
+    }
+    let turned = winding(c, p, n, zone, HALVINGS, spend)?;
+    Ok(turned.map(|t| t.abs() > core::f64::consts::PI))
 }
 
 /// The angle `c` turns through about `p`. A piece whose control points are all farther than `zone`
 /// to one side of `p` turns through the angle between its ends; any other is halved, unless it
-/// starts within the zone.
-fn winding(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64, halvings: usize) -> Option<f64> {
+/// starts within the zone. Each piece's control points are told to `spend` first.
+fn winding<E>(
+    c: &NurbsCurve<3>,
+    p: Point3,
+    n: Vec3,
+    zone: f64,
+    halvings: usize,
+    spend: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<f64>, E> {
+    spend(c.points().len())?;
     let legs: Vec<Vec3> = c
         .points()
         .iter()
         .map(|&q| Point3::from_array(q) - p)
         .collect();
-    let (a, b) = (*legs.first()?, *legs.last()?);
+    let (Some(&a), Some(&b)) = (legs.first(), legs.last()) else {
+        return Ok(None);
+    };
     if let Some(side) = (a + b).normalized()
         && legs.iter().all(|&q| q.dot(side.into()) > zone)
     {
-        return Some(fmath::atan2(n.dot(a.cross(b)), a.dot(b)));
+        return Ok(Some(fmath::atan2(n.dot(a.cross(b)), a.dot(b))));
     }
     if a.length() <= zone {
-        return None;
+        return Ok(None);
     }
-    let halvings = halvings.checked_sub(1)?;
+    let Some(halvings) = halvings.checked_sub(1) else {
+        return Ok(None);
+    };
     let (lo, hi) = c.knot_vector().ends();
-    let (c, d) = c.split(f64::midpoint(lo, hi)).ok()?;
-    Some(winding(&c, p, n, zone, halvings)? + winding(&d, p, n, zone, halvings)?)
+    let Ok((c, d)) = c.split(f64::midpoint(lo, hi)) else {
+        return Ok(None);
+    };
+    let Some(first) = winding(&c, p, n, zone, halvings, spend)? else {
+        return Ok(None);
+    };
+    Ok(winding(&d, p, n, zone, halvings, spend)?.map(|second| first + second))
 }
 
 /// How far `x` is outside `[lo, hi]`, 0 within it.
