@@ -48,8 +48,9 @@ use scx_p21::P21Error;
 
 pub(crate) use graph::no_material;
 pub use orientation::{Basis, Orientation, Rosette};
-pub(crate) use parts::{layer_representations, taken_records, without_layers};
+pub(crate) use parts::{consumed, layer_representations, without_layers};
 pub use read::read;
+pub(crate) use shape::Consumed;
 pub use shape::{BaseSurface, Outline, Segment, Shape, ShapeKind};
 
 /// The most links one read follows through the chains of its tables, over all of them, and

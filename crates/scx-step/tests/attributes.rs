@@ -641,6 +641,40 @@ fn properties_alone_that_share_a_list_do_not_multiply() {
     assert!(read.left_out.iter().any(|l| l.reason == Reason::Shared));
 }
 
+/// A long list that many properties on nothing an attribute is on share is not walked for each: what
+/// names no item counts against the file's limit as an item does. They are listed all the same, and
+/// a property after them finds the limit reached.
+#[test]
+fn a_shared_list_of_no_items_is_walked_within_the_files_limit() {
+    let list = |junk: usize| {
+        let mut entities = format!("#90=REPRESENTATION('',({}#91),#5);\n", "0.,".repeat(junk));
+        entities += "#91=REAL_REPRESENTATION_ITEM('',1.);\n";
+        entities.extend((0..50).map(|k| {
+            format!(
+                "#{}=PROPERTY_DEFINITION('n{k}','',#10);\n\
+                 #{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#90);\n",
+                200 + k,
+                300 + k,
+                200 + k
+            )
+        }));
+        let read = all(&file(
+            MM,
+            &(entities + &alone(400, "coating", PART, "ZnNi")),
+        ));
+        let on_product = |l: &&LeftOut| l.reason == Reason::NotOnAPart { entity: 10 };
+        assert_eq!(read.left_out.iter().filter(on_product).count(), 50);
+        let shared = read
+            .left_out
+            .iter()
+            .find(|l| l.entity == 400)
+            .map(|l| l.reason);
+        (read.attributes.len(), shared)
+    };
+    assert_eq!(list(0), (1, None));
+    assert_eq!(list(1_000), (0, Some(Reason::Shared)));
+}
+
 /// What an attribute can be on: a part, an occurrence (itself or by its shape), one further down
 /// an assembly, faces, edges, vertices and bodies by either way an aspect names them, and a
 /// dimension, a tolerance and a datum feature.

@@ -10,7 +10,8 @@ use scx_p21::product::{self, ItemKind, ProductStructure};
 use scx_p21::units::Units;
 
 use super::graph::{Graph, Role, any_table, items, role};
-use super::read::{parts_of, taken};
+use super::read::{parts_of, taken, values};
+use super::shape::Consumed;
 use crate::report::ImportWarning;
 
 /// A file's product structure without the layers of its composite parts.
@@ -70,7 +71,7 @@ pub(crate) fn without_layers(ex: &Exchange, ps: &ProductStructure) -> Option<Par
     Some(Parted {
         structure,
         warning,
-        taken: taken(ex, &graph, border).0,
+        taken: taken(ex, &graph, border),
     })
 }
 
@@ -100,11 +101,9 @@ pub(crate) fn layer_representations(ex: &Exchange, assume: Option<Units>) -> BTr
     all
 }
 
-/// What of the file's records (entity ids) [`read`](super::read()) gives or names as not read, as
-/// [`taken`] has it, without the values it passes over. One that is a thickness of one ply and
-/// passed over for another is not among them: rather given twice than lost. Empty for a file with
-/// no table that it follows, or whose product structure does not read.
-pub(crate) fn taken_records(ex: &Exchange) -> BTreeSet<u64> {
+/// The values that [`read`](super::read()) gives, by [`Consumed`]. Empty for a file with no table
+/// that it follows, or whose product structure does not read.
+pub(crate) fn consumed(ex: &Exchange) -> BTreeSet<Consumed> {
     if !any_table(ex) {
         return BTreeSet::new();
     }
@@ -113,9 +112,7 @@ pub(crate) fn taken_records(ex: &Exchange) -> BTreeSet<u64> {
         return BTreeSet::new();
     }
     let border = border(ex, &graph, None);
-    let (mut taken, passed) = taken(ex, &graph, border);
-    taken.retain(|id| !passed.contains(id));
-    taken
+    values(ex, &graph, border)
 }
 
 /// Where the parts' shapes end and the layers' begin, as the import has it: what is read as a
@@ -416,7 +413,7 @@ impl Walk<'_> {
             })
         };
         // What a part's shape, an aspect of it or a property of the part gives is the part's.
-        let shown = |d: u64| self.graph.shapes_of(d).map(|s| s.1);
+        let shown = |d: u64| self.graph.shapes_of(d).map(|s| s.1.representation);
         let kept = ps.definitions.iter().map(|d| d.entity);
         let kept = kept.filter(|d| !of.layers.contains(d)).flat_map(|d| {
             let stated = self.graph.properties_of(d).iter();

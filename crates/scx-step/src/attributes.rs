@@ -400,7 +400,7 @@ struct Reader<'a> {
     materials: Option<material::Given<'a>>,
     /// What [`composite::read`](crate::composite::read()) takes, gathered at the first property
     /// alone.
-    laminates: Option<BTreeSet<u64>>,
+    laminates: Option<BTreeSet<composite::Consumed>>,
     /// What each representation asked for says ([`Self::said`]).
     said: BTreeMap<u64, Said>,
     /// How many values each property's representations give, from each one on ([`Self::values`]).
@@ -560,13 +560,21 @@ impl<'a> Reader<'a> {
     fn says_more(&mut self, property: u64, reps: &[u64]) -> bool {
         let ex = self.ex;
         for &rep in reps {
+            if self.looks == 0 {
+                return true;
+            }
+            self.looks -= 1;
             let items = ex.get(rep).and_then(representation_params);
             let items = items.and_then(|p| p.get(1)?.as_list()).unwrap_or(&[]);
-            for item in items.iter().filter_map(Param::as_ref_id) {
+            for item in items {
+                // What names no item is walked past too.
                 if self.looks == 0 {
                     return true;
                 }
                 self.looks -= 1;
+                let Some(item) = item.as_ref_id() else {
+                    continue;
+                };
                 if ex.get(item).is_some_and(value::is_value) && !self.is_given(property, rep, item)
                 {
                     return true;
@@ -599,8 +607,8 @@ impl<'a> Reader<'a> {
         }
         let laminates = self
             .laminates
-            .get_or_insert_with(|| composite::taken_records(ex));
-        (laminates.contains(&rep) && laminates.contains(&item))
+            .get_or_insert_with(|| composite::consumed(ex));
+        laminates.contains(&(property, rep, item))
             || (self.names_material(property) && self.materials().says(property, item))
     }
 
