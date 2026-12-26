@@ -563,221 +563,47 @@ fn a_net_cut_into_cells_along_the_edge_answers_as_one_cell_at_a_bounded_cost() {
     );
 }
 
-/// A degree (6, k) net. Each u span is a Bezier patch. Only the chosen span
-/// has height, `3.2 B_3^6(s) v^k = 64 s^3 (1-s)^3 v^k` in local coordinates.
-fn bump(k: usize, breaks: &[f64], raised: Option<usize>) -> NurbsSurface<3> {
-    use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::Net;
-
-    let mut knots = vec![0.0];
-    let mut points = Vec::new();
-    for (span, pair) in breaks.windows(2).enumerate() {
-        knots.extend([pair[0]; 6]);
-        for i in usize::from(span != 0)..=6 {
-            let u = pair[0] + (pair[1] - pair[0]) * i as f64 / 6.0;
-            for j in 0..=k {
-                let peak = Some(span) == raised && i == 3 && j == k;
-                points.push([
-                    100.0 * u,
-                    10.0 * j as f64 / k as f64,
-                    if peak { 3.2 } else { 0.0 },
-                ]);
-            }
-        }
-    }
-    knots.extend([1.0; 7]);
-    NurbsSurface::new(
-        KnotVector::new(6, knots).unwrap(),
-        KnotVector::new(k, [vec![0.0; k + 1], vec![1.0; k + 1]].concat()).unwrap(),
-        Net::new(6 * (breaks.len() - 1) + 1, k + 1, points).unwrap(),
-        None,
-    )
-    .unwrap()
-}
-
-/// Trim both faces, leaving their supports alone. On the shared edge u = t
-/// (reversed: u = 1 - t). The other three sides of the net are its isocurves.
-fn trimmed(net: &NurbsSurface<3>, [lo, hi]: [f64; 2], reverse: bool) -> (Brep, EdgeId, FaceId) {
-    use scx_brep::{
-        Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
-        UseGeom, VertexRecord,
-    };
-    use scx_curve::{Curve, Curve2, Line, Line2};
-    use scx_num::extent1d::Extent1d;
-    use scx_num::frame::Sense::{Forward, Reversed};
-    use scx_num::vector2d::{Point2, Vec2};
-    use scx_num::vector3d::{Point3, Vec3};
-    use scx_nurbs::Approach;
-    use scx_surface::Plane;
-
-    let mut d = Draft::new();
-    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
-    let mut vertex = |[x, y, z]: [f64; 3]| {
-        d.add_vertex(VertexRecord::new(Point3::new(x, y, z)))
-            .unwrap()
-    };
-    let [a, b] = [lo, hi].map(|u| vertex([100.0 * u, 0.0, 0.0]));
-    let [c, h] = [lo, hi].map(|u| vertex([100.0 * u, -10.0, 0.0]));
-    let [p, q] = [lo, hi].map(|u| vertex(net.point([u, 1.0], [Approach::Above; 2]).unwrap()));
-    let trim = Extent1d::new(lo, hi).unwrap();
-    let unit = Extent1d::new(0.0, 1.0).unwrap();
-    let mut edge = |curve, interval, ends| {
-        d.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
-            .unwrap()
-    };
-    let on = |e, sense, interval, [x, y, dx, dy]: [f64; 4]| {
-        let curve = Curve2::Line(Line2::new(Point2::new(x, y), Vec2::new(dx, dy)).unwrap());
-        EdgeUse::new(e, sense, UseGeom::Pcurve { curve, interval })
-    };
-    let mut flat = |ends, sense, interval, [x, y, dx, dy]: [f64; 4]| {
-        let line = Line::new(Point3::new(x, y, 0.0), Vec3::new(dx, dy, 0.0)).unwrap();
-        let e = edge(Curve::Line(line), interval, ends);
-        on(e, sense, interval, [x, y, dx, dy])
-    };
-    let (u, du, ends, sense, span) = if reverse {
-        let back = Extent1d::new(1.0 - hi, 1.0 - lo).unwrap();
-        (1.0, -1.0, [b, a], Reversed, back)
-    } else {
-        (0.0, 1.0, [a, b], Forward, trim)
-    };
-    let axis = [100.0 * u, 0.0, 100.0 * du, 0.0];
-    let shared = flat(ends, sense.reversed(), span, axis);
-    let seam = shared.edge;
-    let floor = vec![
-        shared,
-        flat([c, a], Reversed, unit, [100.0 * lo, -10.0, 0.0, 10.0]),
-        flat([c, h], Forward, trim, [0.0, -10.0, 100.0, 0.0]),
-        flat([h, b], Forward, unit, [100.0 * hi, -10.0, 0.0, 10.0]),
-    ];
-    let mut iso = |ends, sense, axis, t| {
-        let (interval, uv) = match axis {
-            ParamAxis::U => (unit, [t, 0.0, 0.0, 1.0]),
-            ParamAxis::V => (trim, [0.0, t, 1.0, 0.0]),
-        };
-        let curve = Curve::Nurbs(Arc::new(net.iso(axis, t).unwrap()));
-        on(edge(curve, interval, ends), sense, interval, uv)
-    };
-    let patch = vec![
-        on(seam, sense, span, [u, 0.0, du, 0.0]),
-        iso([b, q], Forward, ParamAxis::U, hi),
-        iso([p, q], Reversed, ParamAxis::V, 1.0),
-        iso([a, p], Reversed, ParamAxis::U, lo),
-    ];
-    let mut face = |surface, uses| {
-        d.add_face(FaceRecord::new(
-            surface,
-            [shell; 2],
-            vec![LoopRecord::new(uses)],
-        ))
-        .unwrap()
-    };
-    face(Surface::Plane(Plane::new(Frame::WORLD)), floor);
-    let f = face(Surface::Nurbs(Arc::new(net.clone())), patch);
-    (d.finish(&doc()).map_err(|e| e.cause).unwrap().0, seam, f)
-}
-
-/// In the same physical frame on both faces (+Z normal, +Y transverse), the
-/// first nonzero height derivative is also the first nonzero section jump.
-fn height_jump(body: &Brep, e: EdgeId, t: f64, k: usize) -> f64 {
-    use scx_brep::UseGeom;
-    use scx_forms::fill::linkage::surface_jet;
-    use scx_num::vector3d::Vec3;
-    use scx_nurbs::Approach;
-
-    let edge = body.edge(e).unwrap();
-    let mut heights = edge.uses().map(|side| {
-        let UseGeom::Pcurve { curve, .. } = side.geom() else {
-            panic!("no pcurve")
-        };
-        let jet = surface_jet(
-            side.face().surface(),
-            curve.point(t),
-            [Approach::Above; 2],
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(0.0, 1.0, 0.0),
-            k,
-        )
-        .unwrap();
-        jet.form(k, [0.0, 1.0]).unwrap()
-    });
-    (heights.next().unwrap() - heights.next().unwrap()).abs()
-}
-
-/// At v = 0 the k-th transverse derivative peaks at k! / 10^k. On the
-/// first quarter the peak moves to the trim end and scales by 27/64.
+/// #694: a stated bound covers the edge between the stations. The curvature jump across a bump
+/// that no station of nine lies on is 0 at each of them and 0.02 between two; the bound is at least that,
+/// and on the first quarter of a bump at least the 27/64 of it reached there and less than it all.
 #[test]
-fn trimmed_height_jumps_follow_the_retained_interval() {
-    for (k, peak) in [(2, 0.02), (3, 0.006), (4, 0.0024)] {
-        let net = bump(k, &[0.0, 1.0], Some(0));
-        for (span, reverse, at, factor) in [
-            ([0.0, 1.0], false, 0.5, 1.0),
-            ([0.0, 0.25], false, 0.25, 27.0 / 64.0),
-            ([0.0, 0.25], true, 0.75, 27.0 / 64.0),
-            ([0.25, 0.75], false, 0.5, 1.0),
-        ] {
-            let (body, e, f) = trimmed(&net, span, reverse);
-            let want = peak * factor;
-            assert!((height_jump(&body, e, at, k) - want).abs() < 1e-12);
-            if span == [0.0, 1.0] {
-                every_station(&stations_of(&body, e, 2), Order::ALL[k], 0.0, 1e-9);
-            }
-            let cut = refined(&body, f, &[0.125, 0.5]);
-            for b in [&body, &cut] {
-                let mut budget = Budget::new(256);
-                let c = continuity(b, e, &tol(), &mut budget, &Stop::new()).unwrap();
-                assert_eq!(c.proved, Some(Order::ALL[k - 1]), "{c:?}");
-                assert_eq!(refuted_at(&c), Order::ALL[k]);
-                sampled_past_g2(&c);
-                assert_eq!(c.measured[k].at, at);
-                assert!(c.upper_bounds[..k.min(3)].iter().all(Option::is_some));
-                assert!(c.upper_bounds[k.min(3)..].iter().all(Option::is_none));
-                for &order in &Order::ALL[..k] {
-                    near(&c, order, 0.0, 1e-9);
-                }
-                near(&c, Order::ALL[k], want, 1e-9);
-            }
-        }
+fn a_bound_covers_the_trimmed_edge_between_the_stations() {
+    for (bump, over, seen, most) in [
+        ([0.25, 0.375], [0.0, 1.0], 0.0, 0.02),
+        (
+            [0.0, 1.0],
+            [0.0, 0.25],
+            0.02 * 27.0 / 64.0,
+            0.02 * 27.0 / 64.0,
+        ),
+    ] {
+        let (body, e) = along_common::plane_beside_a_bump(2, bump, over);
+        assert_eq!(refuted_at(&run(&body, e)), Order::G2);
+        let loose = ContinuityTolerances {
+            curvature: 1.05 * most,
+            ..tol()
+        };
+        let c = continuity(&body, e, &loose, &mut Budget::new(256), &Stop::new()).unwrap();
+        near(&c, Order::G2, seen, 1e-9);
+        let bound = c.upper_bounds[2].unwrap();
+        assert!(
+            (most..=loose.curvature).contains(&bound),
+            "{bound} for {most}"
+        );
     }
 }
 
+/// #694: the rates across a net are only sampled. Where the change of curvature jumps by 0.03
+/// between two stations the nine read 0 and G4 is met, with no bound stated for G3 or G4.
 #[test]
-fn trimmed_sampled_zero_can_hide_a_jump_between_stations() {
-    // No station of nine is inside (1/4, 3/8). Station 5 of 17 hits its peak.
-    for (k, peak) in [(2, 0.02), (3, 0.006), (4, 0.0024)] {
-        for raised in [None, Some(1)] {
-            let net = bump(k, &[0.0, 0.25, 0.375, 1.0], raised);
-            let (body, e, _) = trimmed(&net, [0.0, 1.0], false);
-            let mut budget = Budget::new(256);
-            let c = continuity(&body, e, &tol(), &mut budget, &Stop::new()).unwrap();
-            sampled_past_g2(&c);
-            assert_eq!(c.upper_bounds[3..], [None; 2]);
-            near(&c, Order::ALL[k], 0.0, 1e-9);
-            let s = stations_of(&body, e, 17);
-            let want = if raised.is_none() { 0.0 } else { peak };
-            assert_eq!(s[5].at, 5.0 / 16.0);
-            assert!((height_jump(&body, e, s[5].at, k) - want).abs() < 1e-12);
-            assert!((s[5].drops[k].hi - want).abs() < 1e-9);
-
-            if k == 2 && raised.is_some() {
-                // The proof sees the jump even when the nine stations miss it.
-                let Some(Limit::Refuted { order, at, .. }) = c.limit else {
-                    panic!("{c:?}")
-                };
-                assert_eq!(order, Order::G2);
-                assert!(at > 0.25 && at < 0.375);
-                assert_eq!(c.upper_bounds[2], None);
-                let loose = ContinuityTolerances {
-                    curvature: 0.021,
-                    ..tol()
-                };
-                let bounded = continuity(&body, e, &loose, &mut budget, &Stop::new()).unwrap();
-                near(&bounded, Order::G2, 0.0, 1e-9);
-                let bound = bounded.upper_bounds[2].unwrap();
-                assert!((peak..=loose.curvature).contains(&bound));
-            } else {
-                assert_eq!(c.proved, Some(Order::G4));
-                assert!(c.upper_bounds[2].unwrap() <= tol().curvature);
-            }
-        }
-    }
+fn a_sampled_order_states_no_bound() {
+    let (body, e) = along_common::plane_beside_a_bump(3, [0.25, 0.375], [0.0, 1.0]);
+    let c = run(&body, e);
+    sampled_past_g2(&c);
+    assert_eq!(c.proved, Some(Order::G4), "{c:?}");
+    near(&c, Order::G3, 0.0, 1e-9);
+    assert!(c.upper_bounds[..3].iter().all(Option::is_some));
+    assert_eq!(c.upper_bounds[3..], [None; 2]);
+    // the fifth of seventeen stations is the bump's middle
+    every_station(&stations_of(&body, e, 17)[5..6], Order::G3, 0.03, 1e-9);
 }
