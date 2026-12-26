@@ -1155,3 +1155,64 @@ fn a_segment_of_either_degree_along_a_walls_straight_side_overlaps_it() {
         }
     }
 }
+
+/// The same side in 65,536 spans of unequal length: the proof reads them all, for a unit every 64 of
+/// what it reads, and ends with the caller's error where that is more than it may do.
+#[test]
+fn a_side_of_many_spans_is_proved_within_the_callers_budget() {
+    const SPANS: usize = 1 << 16;
+    let at = |i: usize| {
+        let s = i as f64 / SPANS as f64;
+        s * s
+    };
+    let clamped = |p: usize| {
+        let mut knots = vec![0.0; p];
+        knots.extend((0..=SPANS).map(at));
+        knots.extend(vec![1.0; p]);
+        knots
+    };
+    let points = (0..=SPANS)
+        .flat_map(|i| {
+            let s = at(i);
+            [[8.0 * s, 0.0, 0.0], [4.0 * s, 4.0, 8.0 * (1.0 - s)]]
+        })
+        .collect();
+    let u = KnotVector::new(1, clamped(1)).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(SPANS + 1, 2, points).unwrap();
+    let wall = Surface::from(NurbsSurface::new(u, v, net, None).unwrap());
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for p in [2, 3] {
+        let knots = clamped(p);
+        let points = (0..SPANS + p)
+            .map(|i| {
+                let mean = knots[i + 1..=i + p].iter().sum::<f64>() / p as f64;
+                [8.0 * mean, 0.0, 0.0]
+            })
+            .collect();
+        let c = nurbs(p, knots, points, None);
+        let ask = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let over = domain(&c);
+            let got = intersect_curve(&c, &over, &wall, &se, zone(), &mut budget, &Stop::new());
+            (got, budget.used())
+        };
+        let whole = |got: &Result<Vec<CurveSurfaceHit>, SurfaceError>| {
+            matches!(got.as_deref(), Ok([CurveSurfaceHit::Overlap { t }])
+                if t.min() <= 1e-12 && t.max() >= 1.0 - 1e-12)
+        };
+        let (got, units) = ask(10_000_000);
+        assert!(whole(&got), "{p}: {got:?}");
+        // the trim's points, this side's spans with two points each, the far side's with one
+        let least = 4 * SPANS as u64 / 64;
+        assert!((least..2 * least).contains(&units), "{p}: {units}");
+        assert!(whole(&ask(units).0), "{p}");
+        for limit in [0, 1, units / 2, units - 1] {
+            let (got, _) = ask(limit);
+            assert!(
+                matches!(got, Err(SurfaceError::Exhausted(_))),
+                "{p}, {limit}: {got:?}"
+            );
+        }
+    }
+}
