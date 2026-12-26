@@ -47,7 +47,6 @@ pin slanted_cut past_base_rim_round_2_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter_nurbs
 pin variable_fillets boss_drawn_longer_nurbs
-pin waisted_bore_side on_the_side_nurbs
 pin waisted_bore_side over_the_corner
 pin waisted_bore_side waist_past_rounds
 pin wedge_dimple_notch wide_round_2_prove_nurbs
@@ -224,6 +223,7 @@ scx edge_of_one_face tip
 scx flat_disc_corner acute
 scx flat_disc_corner drawn_100_below
 scx foot_over_split_lines over_inner
+scx foot_over_split_lines over_outer
 scx groove_tip_in_sphere chamfer_runs_round
 scx groove_tip_in_sphere cyl_above_sstar
 scx groove_tip_in_sphere cyl_above_sstar_nurbs
@@ -321,6 +321,9 @@ scx hole_tangent_wall round_2
 scx hole_tangent_wall three_walls_chamfer_2
 scx hole_tangent_wall three_walls_gaps_round
 scx hole_tangent_wall three_walls_round_2
+scx pad_corner_rounds corner_5_kept
+scx pad_corner_rounds corner_5_rolled
+scx pad_corner_rounds tops_5_kept
 scx post_cross_cut_seam bore_seam_split_nurbs
 scx post_cross_cut_seam chamfer_1
 scx post_cross_cut_seam chamfer_1_nurbs
@@ -534,6 +537,8 @@ scx twisted_star_sweeps design
 scx twisted_star_sweeps design_nurbs
 scx twisted_star_sweeps helix_fitted
 scx twisted_star_sweeps helix_fitted_nurbs
+scx two_bosses_on_plate a_design
+scx two_bosses_on_plate b_design
 scx two_cylinders end_on_both_ways
 scx two_cylinders lean60_chamfer
 scx two_cylinders lean60_chamfer_nurbs

@@ -25,13 +25,11 @@ point over_inner_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input
 
 point over_outer
-  note The design's size: the round crosses the outer square's lines too (from 2.183). A failure: refused, though the same round over the inner square alone builds.
-  row PF9587
+  note The design's size: the round crosses the outer square's lines too (from 2.183). The solid is that of the unsplit cube, in closed form; solidcore refuses (docs/12 foot-round-over-lines-drawn-on-its-floor-refused).
   mode sample
   param lines both
   param nurbs off
   param outer 16.0
   param r 3.0
   pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_no_crossing","node":7,"outcome":"trace_no_crossing","rank":0,"volume":null}
+  expect ahead

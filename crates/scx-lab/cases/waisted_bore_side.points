@@ -12,17 +12,14 @@ point on_the_side
   expect match
 
 point on_the_side_nurbs
-  note NURBS twin of on_the_side: The four rounds stay on the side, then the waist's edge between them.
-  row PF9680
+  note NURBS twin of on_the_side: The four rounds stay on the side, then the waist's edge between them. 6016.734898 by an integral outside the kernels, the waist's round run on to where the side's rounds cut it.
   mode sample
   param edge 0.5
   param nurbs on
   param taper 5.0
   param waist 0.5
   pin {"area":2354.5476380463183,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":6016.734898211899}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":6,"outcome":"trace_undecided","rank":0,"volume":null}
-  twin scx PF9680 verdict right=analytic
+  expect match
   equivalence required the NURBS twin is the same solid as the analytic input
 
 point waist_past_rounds
