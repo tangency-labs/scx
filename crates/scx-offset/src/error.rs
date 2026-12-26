@@ -987,6 +987,14 @@ pub enum OffsetError {
 }
 
 impl OffsetError {
+    /// Whether the offset or a step of it ran out of budget or was stopped, however deep the
+    /// error is wrapped: no refusal, so no other way is tried past it (row PF9764). Faces left
+    /// undecided ([`Self::FacesUndecided`]) are an answer of the search, not a spent budget.
+    pub(crate) const fn spent(&self) -> bool {
+        !matches!(self, Self::FacesUndecided { .. })
+            && matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
+    }
+
     /// Whether this is a change of topology the join cannot follow: the routes that take
     /// another way past one ([`OffsetUnsupported::TopologyChanges`], or walls that touch)
     /// read it so.

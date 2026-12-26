@@ -91,7 +91,8 @@ pub fn delete_faces_past_later_round(
     let faces = &with_flat_ends(body, faces, cx)?;
     let refused = match delete_faces(body, faces, cx) {
         Ok(done) => return Ok(done),
-        Err(LocalError::Stopped) => return Err(LocalError::Stopped),
+        // a stop or a spent budget has refused nothing that a later round could stand behind
+        Err(e) if e.spent() => return Err(e),
         Err(e) => e,
     };
     let del: BTreeSet<FaceId> = faces.iter().copied().collect();
@@ -242,14 +243,15 @@ fn edge_middle(body: &Brep, e: EdgeId) -> Option<Point3> {
 
 /// How the faces across edge `e` meet ([`tangent_all_along`] within the parallel angle, the
 /// pin's `blend::joins` at its `TANGENT`): `Some(true)` smooth, `Some(false)` a crease, `None`
-/// undecided or unread.
+/// undecided. A stop or a spent budget is an error, no undecided join: which edges are smooth
+/// decides the round's rails and its nearest edge.
 fn join(body: &Brep, e: EdgeId, cx: &Cx<'_>) -> Result<Option<bool>, LocalError> {
-    match tangent_all_along(body, e, PARALLEL_ANGLE_RAD, &mut cx.budget(), cx.stop) {
-        Ok(Tangency::Tangent { .. }) => Ok(Some(true)),
-        Ok(Tangency::NotTangent { .. }) => Ok(Some(false)),
-        Err(_) if cx.stop.check().is_err() => Err(LocalError::Stopped),
-        Ok(_) | Err(_) => Ok(None),
-    }
+    let read = tangent_all_along(body, e, PARALLEL_ANGLE_RAD, &mut cx.budget(), cx.stop);
+    Ok(match answered(read.map(Some), cx)? {
+        Some(Tangency::Tangent { .. }) => Some(true),
+        Some(Tangency::NotTangent { .. }) => Some(false),
+        _ => None,
+    })
 }
 
 /// Face `g` of the body after `done` followed back to the faces of the body before it it came
@@ -286,11 +288,11 @@ fn distance_to_edge(
     Ok(answered(near, cx)?.map(|n| n.distance.mm()))
 }
 
-/// A closest-point search's answer, `None` where it has none; one that was stopped or ran out
+/// A query's answer, `None` where it has none; one that was stopped or ran out
 /// has not answered, and is the operation's error.
-fn answered<T>(near: Result<Option<T>, BodyqError>, cx: &Cx<'_>) -> Result<Option<T>, LocalError> {
-    match near {
-        Ok(near) => Ok(near),
+fn answered<T>(read: Result<Option<T>, BodyqError>, cx: &Cx<'_>) -> Result<Option<T>, LocalError> {
+    match read {
+        Ok(read) => Ok(read),
         Err(e) => match e.kind() {
             ErrorKind::Cancelled => Err(LocalError::Stopped),
             ErrorKind::Exhausted => Err(CurveError::Exhausted(Exhausted {
@@ -302,7 +304,8 @@ fn answered<T>(near: Result<Option<T>, BodyqError>, cx: &Cx<'_>) -> Result<Optio
     }
 }
 
-/// What a failure to read the choice of the later round's ends is to the deletion: a stop, a spent
+/// What a failure to read the choice of the later round's ends, or to put the round back, is to
+/// the deletion: a stop, a spent
 /// budget and a fault are passed up as what they are; a refusal leaves the later round where it is
 /// (`None`).
 fn passed_up<T>(e: &InsertError, cx: &Cx<'_>) -> Result<Option<T>, LocalError> {
@@ -379,7 +382,7 @@ fn through_later_round(
     }
     let unrounded = match delete_faces(body, &whole, cx) {
         Ok(d) => d,
-        Err(LocalError::Stopped) => return Err(LocalError::Stopped),
+        Err(e) if e.spent() => return Err(e),
         // (the pin then undoes the round by the body before it: PF4891)
         Err(_) => return Ok(None),
     };
@@ -397,7 +400,7 @@ fn through_later_round(
     }
     let sharp = match delete_faces(&unrounded.body, &picked, cx) {
         Ok(d) => d,
-        Err(LocalError::Stopped) => return Err(LocalError::Stopped),
+        Err(e) if e.spent() => return Err(e),
         // (the pin then undoes a later neighbouring feature: PF4891)
         Err(_) => return Ok(None),
     };
@@ -547,8 +550,7 @@ fn through_later_round(
                 }));
             done.kind::<Deleted>()
         }
-        Err(_) if cx.stop.check().is_err() => return Err(LocalError::Stopped),
-        Err(_) => return Ok(None),
+        Err(e) => return passed_up(&e, cx),
     };
     let mut done = sharp_done.then(rounded);
     // 5. The round put back is the later round done again: at each mark, the nearest face lies

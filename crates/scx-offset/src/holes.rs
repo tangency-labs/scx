@@ -277,17 +277,16 @@ fn filled(
     match scx_local::delete_faces(body, &faces, cx) {
         Ok(done) => Ok(Some((done, holes))),
         Err(LocalError::Stopped) => Err(OffsetError::Stopped),
+        Err(e) if e.spent() => Err(OffsetError::Local(e)),
         Err(_) => Ok(None),
     }
 }
 
 /// Whether a refusal of the move is one the pin retries with the holes filled: any but a
-/// stop, the budget or a defect.
+/// stop, the budget ([`OffsetError::spent`], in whatever it is wrapped) or a defect of the
+/// offset's own.
 const fn retried(e: &OffsetError) -> bool {
-    !matches!(
-        e,
-        OffsetError::Stopped | OffsetError::Exhausted | OffsetError::Defect(_)
-    )
+    !e.spent() && !matches!(e, OffsetError::Defect(_))
 }
 
 /// The move of `asks` made again with their plain holes filled, after `first` refused it
@@ -318,7 +317,7 @@ pub(crate) fn without_holes(
     };
     let moved = match crate::blends::moved_prepared(body, asks, offsetting, &mut fill, cx) {
         Ok(Some(m)) => m,
-        Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
+        Err(e) if e.spent() => return Err(e),
         Ok(None) | Err(_) => return Err(first),
     };
     match drilled(moved, &drills, cx)? {
@@ -357,6 +356,9 @@ fn drilled(
         let cut = match solid_boolean(&moved.body, &drill.body, BooleanOp::Subtract, cx) {
             Ok(cut) => cut,
             Err(scx_boolean::BooleanError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(e) if e.kind() == scx_num::error::ErrorKind::Exhausted => {
+                return Err(OffsetError::Exhausted);
+            }
             Err(_) => return Ok(None),
         };
         moved = moved.then(cut.kind());
@@ -372,6 +374,26 @@ mod tests {
     use scx_brep::{Document, Entity};
 
     use super::*;
+
+    /// A spent budget or a stop is no refusal to fill the holes for, in whatever it is wrapped.
+    #[test]
+    fn a_spent_move_is_not_made_again_without_its_holes() {
+        use scx_blend::InsertError;
+        use scx_curve::CurveError;
+        use scx_num::budget::Exhausted;
+        let ran_out = Exhausted { limit: 7 };
+        for e in [
+            OffsetError::Exhausted,
+            OffsetError::Stopped,
+            OffsetError::Local(CurveError::Exhausted(ran_out).into()),
+            OffsetError::Local(LocalError::Stopped),
+            OffsetError::Reblend(InsertError::Exhausted(ran_out)),
+            OffsetError::Reblend(InsertError::Stopped),
+        ] {
+            assert!(!retried(&e), "{e:?}");
+        }
+        assert!(retried(&OffsetError::Reblend(InsertError::OtherDocument)));
+    }
 
     /// Row PF3482: what the move with the holes filled says reaches the result once the
     /// holes are drilled again. A block "moved" by a step that names a feature it removed,

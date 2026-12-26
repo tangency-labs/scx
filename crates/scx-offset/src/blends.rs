@@ -1932,6 +1932,8 @@ pub(crate) fn with_blends(
             cx.scratch.owe(Owed::PinRetry, None);
             Ok(Some(done))
         }
+        // a second offset that was stopped or ran out has not said that the first stands
+        Err(e) if e.spent() => Err(e),
         Ok(_) | Err(_) => first,
     }
 }

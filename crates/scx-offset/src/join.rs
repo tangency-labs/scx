@@ -503,15 +503,13 @@ fn offset_faces_as(
             // scx's own retry (RD54, PF1221): what the carry builds owes `Owed::ScxRetry`.
             // Removal: decide the carry up front from the body's faces and the distances.
             // A stop or a spent budget is the join's answer, no refusal to go past.
-            Err(e) if !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
-                match crate::smooth::carry(body, asks, cx)? {
-                    Some(mut c) => gate_as(&mut c.body, offsetting, cx).map(|()| {
-                        cx.scratch.owe(Owed::ScxRetry, None);
-                        Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))
-                    }),
-                    None => Err(e),
-                }
-            }
+            Err(e) if !e.spent() => match crate::smooth::carry(body, asks, cx)? {
+                Some(mut c) => gate_as(&mut c.body, offsetting, cx).map(|()| {
+                    cx.scratch.owe(Owed::ScxRetry, None);
+                    Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))
+                }),
+                None => Err(e),
+            },
             made => made,
         },
         Ok(Some(mut c)) if c.rest.is_empty() => gate_as(&mut c.body, offsetting, cx)
@@ -694,13 +692,13 @@ fn ball_reach(body: &Brep, asks: &[(FaceId, Length)], refused: &OffsetError) -> 
 
 /// Whether the face-by-face refusal is one the meridian section may settle: any refusal
 /// of the offset's own making, not the input's (a face not asked rightly, another
-/// document), a stop, the budget or a defect, which the section would only hide.
+/// document), a stop, the budget ([`OffsetError::spent`], in whatever it is wrapped) or a
+/// defect, which the section would only hide.
 const fn sectioned(e: &OffsetError) -> bool {
     match e {
-        OffsetError::Faces(OffsetFacesError::Face { cause, .. }) => {
-            !matches!(cause, OffsetSurfaceError::Stopped)
-        }
-        OffsetError::Collapses { .. }
+        _ if e.spent() => false,
+        OffsetError::Faces(OffsetFacesError::Face { .. })
+        | OffsetError::Collapses { .. }
         | OffsetError::NoSolid
         | OffsetError::Unsupported(_)
         | OffsetError::WallsTouch { .. }
@@ -3105,7 +3103,7 @@ mod tests {
     /// refused nothing, and its error comes back though the route could build.
     #[test]
     fn only_a_refusal_is_resolved_by_winding() {
-        use scx_brep::{FinishCause, GeometryCause};
+        use scx_brep::{FinishCause, GeometryCause, OrientationCause, StructureCause};
         use scx_curve::CurveError;
         use scx_local::LocalDefect;
         use scx_num::budget::{Budget, Exhausted};
@@ -3126,19 +3124,50 @@ mod tests {
         // walls moved past each other are told by the finish, as a loop or shell turned over
         let turned = FinishCause::Geometry(GeometryCause::LoopOrientation { face, lp: 0 });
         assert!(ask(LocalDefect::Finish(turned).into()).is_ok());
+        let shell = body.shells().next().unwrap();
+        let inward = FinishCause::Orientation(OrientationCause::Inward {
+            shell: shell.id(),
+            region: shell.region().id(),
+            volume: 1.0,
+        });
+        assert!(ask(LocalDefect::Finish(inward).into()).is_ok());
         let ran_out: LocalError = CurveError::Exhausted(Exhausted { limit: 7 }).into();
         let edge = body.edges().next().unwrap().id();
         let no_curve = LocalDefect::Finish(FinishCause::MissingCurve { edge });
+        // a finish that refused the draft for another cause is a fault of what drew it
+        let no_outside = LocalDefect::Finish(FinishCause::Structure(StructureCause::Outside));
         for (e, kind) in [
             (LocalError::Stopped, ErrorKind::Cancelled),
             (ran_out, ErrorKind::Exhausted),
             (LocalDefect::Boundary.into(), ErrorKind::Defect),
             (no_curve.into(), ErrorKind::Defect),
+            (no_outside.into(), ErrorKind::Defect),
         ] {
             let got = ask(e.clone()).unwrap_err();
             assert_eq!(got.kind(), kind, "{got:?}");
             assert_eq!(got, OffsetError::Local(e));
         }
+    }
+
+    /// A spent budget or a stop is no refusal the meridian section may settle, in whatever it is
+    /// wrapped; a refusal wrapped the same way is one.
+    #[test]
+    fn a_spent_step_is_not_read_in_the_section() {
+        use scx_blend::InsertError;
+        use scx_curve::CurveError;
+        use scx_num::budget::Exhausted;
+        let ran_out = Exhausted { limit: 7 };
+        let curve: LocalError = CurveError::Exhausted(ran_out).into();
+        for e in [
+            OffsetError::Round(InsertError::Exhausted(ran_out)),
+            OffsetError::Round(InsertError::Stopped),
+            OffsetError::Local(curve),
+            OffsetError::Local(LocalError::Stopped),
+        ] {
+            assert!(e.spent() && !sectioned(&e), "{e:?}");
+        }
+        let refused = OffsetError::Round(InsertError::OtherDocument);
+        assert!(!refused.spent() && sectioned(&refused));
     }
 
     /// t2 1221zzQS: each end of a kept span is held to its own recorded end and allowance.

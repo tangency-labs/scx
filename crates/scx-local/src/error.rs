@@ -11,8 +11,8 @@ use core::fmt;
 
 use scx_bodyq::BodyqError;
 use scx_brep::{
-    Absent, EdgeId, Entity, FaceId, FinishCause, OpenError, PcurveWriteError, ReverseError,
-    TableFull,
+    Absent, EdgeId, Entity, FaceId, FinishCause, GeometryCause, OpenError, OrientationCause,
+    PcurveWriteError, ReverseError, TableFull,
 };
 use scx_curve::CurveError;
 use scx_make::{EditableError, MakeError};
@@ -257,18 +257,23 @@ impl LocalError {
     /// [`ErrorKind::Cancelled`]): an answer no retry may stand in for, as a second try would
     /// run on a fresh budget and a refusal kept from the first would hide it (row PF6291).
     #[must_use]
-    pub(crate) const fn spent(&self) -> bool {
+    pub const fn spent(&self) -> bool {
         matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
     }
 
     /// Whether the faces as moved make no body: a refusal, an unsupported case, or a finish
-    /// that refused what they made ([`LocalDefect::Finish`]: walls moved past each other leave
-    /// a shell or a loop turned over). Another way of making the result may be asked past it;
-    /// a stop, a spent budget and any other defect are the answer (row PF9764).
+    /// that found a loop or a shell turned over, as walls moved past each other leave it
+    /// ([`GeometryCause::LoopOrientation`], [`OrientationCause::Inward`]). Another way of making
+    /// the result may be asked past it; a stop, a spent budget and any other defect, another
+    /// cause of the finish's among them, are the answer (row PF9764).
     #[must_use]
     pub const fn makes_no_body(&self) -> bool {
         match self {
-            Self::Defect(LocalDefect::Finish(cause)) => matches!(cause.kind(), ErrorKind::Refused),
+            Self::Defect(LocalDefect::Finish(cause)) => matches!(
+                cause,
+                FinishCause::Geometry(GeometryCause::LoopOrientation { .. })
+                    | FinishCause::Orientation(OrientationCause::Inward { .. })
+            ),
             other => matches!(other.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
         }
     }
