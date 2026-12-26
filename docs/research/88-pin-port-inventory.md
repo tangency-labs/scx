@@ -167908,7 +167908,8 @@ nothing where the edge's ends are curved (row PF9129) or where a side goes on pa
 - A slab 30 by 40 by 10, bites of radius 10 along the side's normal at both ends, round of 12: 614.188, the ball's section integrated over the slab's
   width at each height. Rolled past, as before, it took 649.212.
 - `outline::feet_passed`, one place after the route is chosen, reads every round's far edges. A round asked to keep one and
-  taken past it carries `NotHonoured::EdgeRolledPast`. Keeping stays a preference, never a refusal; `RollPast` says nothing.
+  taken past it carries `NotHonoured::EdgeRolledPast`. A far edge that is itself picked is passed over there and hides none past the other face (a step
+  0.5 high before a wall, both its edges picked, which PF9073 builds). Keeping stays a preference, never a refusal; `RollPast` says nothing.
 - `used_up` does not take a top whole for a round asked to keep an edge the top reaches.
 - An edge 10 long, a top 10 wide, 20 high, round of 11, asked to keep: the side in line with the edge past its end (arc of 30, or straight), and the arc
   turned in by 5 degrees, give 259.516519 with the warning. That arc on planes gave 410.946156 before, with no warning. Asked to roll past, planes

@@ -926,7 +926,7 @@ pub(crate) fn reaches_far_edge(
 ) -> Result<bool, InsertError> {
     let round = ask.section == Section::Circle;
     let resting = !(round && as_wide_as_its_end(body, ask, e));
-    let far = far_edge_beside(body, ask, e, resting, budget, stop)?;
+    let far = far_edge_beside(body, ask, (e, &[]), resting, budget, stop)?;
     Ok(far.is_some_and(|far| round || !far.outer))
 }
 
@@ -992,7 +992,7 @@ pub(crate) fn ends_as_one_kept(body: &Brep, ends: [(EdgeId, VertexId); 2], promo
 pub(crate) fn foot_beside(
     body: &Brep,
     ask: &BlendAsk,
-    e: EdgeId,
+    e: (EdgeId, &[EdgeId]),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FarEdge>, InsertError> {
@@ -1001,7 +1001,8 @@ pub(crate) fn foot_beside(
 
 /// The far edge the blend `ask` of `e` reaches past, a foot or an outer edge, and
 /// one it comes to and does not pass where `resting`, where the edge is convex and straight between
-/// planes, or an arc or a circle between a plane square to its axis and a cylinder about it.
+/// planes, or an arc or a circle between a plane square to its axis and a cylinder about it. The
+/// edges `picks` are none: one picked itself is not kept, and hides no foot past the other face.
 ///
 /// # Errors
 ///
@@ -1012,7 +1013,7 @@ pub(crate) fn foot_beside(
 fn far_edge_beside(
     body: &Brep,
     ask: &BlendAsk,
-    e: EdgeId,
+    (e, picks): (EdgeId, &[EdgeId]),
     resting: bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -1110,7 +1111,7 @@ fn far_edge_beside(
         let around = face_edges(body, f);
         budget.charge(around.len() as u64 / 16)?;
         for x in around {
-            if x == e {
+            if x == e || picks.contains(&x) {
                 continue;
             }
             // how far in it stands at least
@@ -1281,13 +1282,14 @@ pub(crate) fn feet_passed(
     if opts.edge_overflow != EdgeOverflow::KeepEdges {
         return Ok(passed);
     }
-    let asked = |x: EdgeId| asks.iter().any(|a| a.edges.contains(&x));
+    let picks: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let asked = |x: EdgeId| picks.contains(&x);
     for ask in asks {
         for &e in &ask.edges {
-            let Some(foot) = foot_beside(body, ask, e, budget, stop)? else {
+            let Some(foot) = foot_beside(body, ask, (e, &picks), budget, stop)? else {
                 continue;
             };
-            if asked(foot.edge) || !foot.outer && opts.wall_foot == WallFoot::CutUnder {
+            if !foot.outer && opts.wall_foot == WallFoot::CutUnder {
                 continue;
             }
             // the pick itself, or the one edge it was joined into: with others not asked, or with
@@ -5905,7 +5907,7 @@ mod tests {
                 size: crate::Size::Chamfer(Chamfer::Equal(mm(4.0))),
             };
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let far = foot_beside(&b, &ask, rim[0], &mut budget, &stop)
+            let far = foot_beside(&b, &ask, (rim[0], &[]), &mut budget, &stop)
                 .unwrap()
                 .unwrap_or_else(|| panic!("{what}: no foot, lips {lips:?}, feet {feet:?}"));
             assert!(feet.contains(&far.edge), "{what}: {far:?}");
@@ -5915,5 +5917,50 @@ mod tests {
             lip_first.contains(&true) && lip_first.contains(&false),
             "both orders: {lip_first:?}"
         );
+    }
+
+    /// A step 0.5 high, its flat 0.8 deep before a wall, its edge rounded by 1: that passes the step's own
+    /// foot and the wall's. With the step's foot picked too the wall's is the one named (1304Y).
+    #[test]
+    fn a_picked_foot_does_not_hide_the_one_past_the_other_face() {
+        use scx_brep::op::PlainCx;
+        let (doc, mm) = (scx_brep::Document::default(), Length::from_mm);
+        let block = |at: [f64; 3], size: [f64; 3]| {
+            let frame = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+            scx_testkit::bodies::made::block(&frame, size.map(mm), &doc)
+                .unwrap()
+                .body
+        };
+        let add = |a: &Brep, b: &Brep| {
+            boolean(a, b, BooleanOp::Union, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        };
+        let base = block([0.0; 3], [10.0, 10.8, 3.0]);
+        let step = add(&base, &block([0.0, 6.0, 3.0], [10.0, 4.8, 0.5]));
+        let b = add(&step, &block([0.0, 6.8, 3.0], [10.0, 4.0, 5.5]));
+        let at = |y: f64, z: f64| {
+            let near = |p: Point3| (p.y - y).abs() < 1e-9 && (p.z - z).abs() < 1e-9;
+            let mut on = b
+                .edges()
+                .filter(|e| near(e.start().point()) && near(e.end().point()));
+            on.next().map(scx_brep::Edge::id).unwrap()
+        };
+        let (top, foot, wall) = (at(6.0, 3.5), at(6.0, 3.0), at(6.8, 3.5));
+        let ask = BlendAsk {
+            edges: vec![top],
+            section: Section::Circle,
+            size: crate::Size::Radius(mm(1.0)),
+        };
+        let named = |picks: &[EdgeId]| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            foot_beside(&b, &ask, (top, picks), &mut budget, &stop)
+                .unwrap()
+                .map(|f| f.edge)
+        };
+        assert!([foot, wall].map(Some).contains(&named(&[top])));
+        assert_eq!(named(&[top, foot]), Some(wall));
+        assert_eq!(named(&[top, wall]), Some(foot));
+        assert_eq!(named(&[top, foot, wall]), None);
     }
 }
