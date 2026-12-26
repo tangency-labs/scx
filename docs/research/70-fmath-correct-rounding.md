@@ -83,6 +83,80 @@ unless marked absolute.
 `sinh` and `tanh` state their error absolutely. The cost of cancellation then shows up as a
 fallback only where it happens.
 
+**12-26: `exp` has a fast path of its own.** It is that of `exp_rn` in Fushimi
+(<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`): the reduction
+`x = k ln(2)/4096 + r`, two tables of 64 entries (the second is every other entry of `EXP2_J`),
+a polynomial of degree 4, and a direct test of `lo` against half a gap less `2^-68`. `exp_core` stays
+for the hyperbolic functions, `exp_m1` and `powf`. `docs/06-licence-and-source.md` records the source.
+
+- **The last phase does not change.** `accurate::exp` takes the arguments that the rounding test
+  leaves, 3 in 100,000: 128 bits, and then 512. It is the same code as before.
+- **The end of the ladder is not reached.** V. Lefèvre and J.-M. Muller ("Worst Cases for Correct
+  Rounding of the Elementary Functions in Double Precision", ARITH-15, 2001, table 2 and property 1)
+  searched all doubles whose exponential does not underflow or overflow. An error below `2^-112` is
+  sufficient to round `e^x` correctly for `|x| >= 2^-30`, and `2^-157` for a smaller `|x|`. The 512-bit
+  phase resolves `2^-464`. If it did not decide, `ziv` would return its 512-bit value rounded, as for
+  every function; `an_undecided_value_ends_beside_its_halfway_point` in `big.rs` forces that.
+- **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits, and their
+  cost is almost the same for each `x`. MEASURED 2026-12-26 on a Ryzen 9 3900X, off the repository, for
+  2,508 inputs over the domain and for the vendored worst cases, with both evaluations forced: at most
+  9.5 us on x86-64 and 33 us on `wasm32-wasip1`. Of the 1,000 worst cases, 995 are in `(-745, 709.78)`;
+  128 bits decide 551 of them and 512 bits the other 444. The function before had the same limit.
+- **What is proved.** `fast_exp_near_correct` in Fushimi's `rocq/theories/FastExp.v`: a value that the
+  path returns for a finite `x` is `e^x` rounded to nearest. That proof is about a copy of Fushimi's
+  Rust in Rocq. A second proof, in Rattle (<https://github.com/anthropics/rattle>), is about the text
+  here: <https://github.com/mattiasgronlund/scx-profs>, tag `exp-1`. It covers all functions of `exp.rs`
+  from `fast_exp` to `exp_edge`, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64).
+  A script compares the two texts.
+- **What is not proved.** `accurate::exp` as it is here (the repository has a proof of a later text of
+  it), and the product without an FMA, `two_prod_split`, which wasm32 uses. Tests cover these parts.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part exp --scx SCX`
+  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+  Rattle, and its `README.md` says how to build it.
+- **What differs from Fushimi.** `fast_exp` counts its steps from `FROM`, because the Rattle proof needs a
+  count that is never negative. `exp` returns infinity at once above 709.7827.., the last `x` with a
+  finite result; Fushimi leaves `(709.7827.., 710)` to its slow phase.
+- **Seen.** The function before and this one agree bit for bit on 400 million random inputs on x86-64,
+  401 million on `x86-64-v3` and 202 million on `wasm32-wasip1`, and on the vendored worst cases.
+  The `exp` row of §6 is of the function before.
+
+**12-26: `exp2` uses the same fast path.** `by_ln2` gives `x ln(2)` in two parts, within `2^-90`, and
+`fast_exp` takes both. The proved bound of `fast_exp` is `3 2^-70`, so the test for `2^-68` has room for that
+error. Outside `[-1019, 1022]`, `fast_exp_edge` gives the results that are subnormal or near the overflow.
+In Fushimi the product is in `fast_exp_by`, and `exp2_rn` uses it.
+
+- **The last phase does not change.** `accurate::exp2` takes the arguments that the rounding test leaves,
+  3 to 4 in 100,000: 128 bits, and then 512. It is the same code as before.
+- **Whole numbers are exact.** The fast path or `accurate::exp2` gives them. The second makes the power of two
+  directly, with no evaluation. `2^-1075` is the one tie of the function: it is halfway from 0 to the least
+  subnormal, and the result is 0.
+- **The end of the ladder is not reached.** For the other arguments, the same paper of Lefèvre and Muller (table 4
+  and property 3) gives the worst cases "in the full range", `[-1074, 0)` and `(0, 1024]`. An error below `2^-112`,
+  for a result scaled to `[1, 2)`, is sufficient for all four rounding modes. The 512-bit phase resolves
+  `2^-464`.
+- **Subnormal results.** The paper assumes a normalized result, so its property does not name these. It
+  covers them all the same, by an argument of this note. The midpoint of two adjacent subnormals has at most 53
+  bits, so it is a double when scaled. The property is also for the directed rounding modes, so it keeps
+  `2^x` away from such numbers too. A whole number added to `x` changes only the scale, so this is also true
+  for `x` in `(-1076, -1074)`.
+- **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits, as before.
+  The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 9 µs on x86-64 and 32 µs on
+  wasm32, before and now. Of these 1,000 cases, 995 are in `[-1076, 1024)`, and 437 go to the last phase.
+- **What is proved.** `fast_exp2_near_correct` in Fushimi's `rocq/theories/FastExp.v`: a value that the path
+  returns for a finite `x` with `|x| >= 2^-54` is `2^x` rounded to nearest. That proof is about a copy of
+  Fushimi's Rust in Rocq. The proof in Rattle is about the text here, for each `x`:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `exp2-1`. It covers `by_ln2`, `exp2`, `exp2_rare` and
+  `exp2_edge`, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64).
+- **What is not proved.** `accurate::exp2` as it is here (the repository has a proof of a later text of it),
+  and the product without an FMA, which wasm32 uses. Tests cover these parts.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part exp2 --scx SCX`
+  compares the texts of `exp` and `exp2`. `proofs/check.sh RATTLE` checks the proof, as for `exp`.
+- **What differs from Fushimi.** `exp2` tests the range of `x` before the product. Fushimi returns 1 at once
+  for `|x| < 2^-54`, and tests the range of the product. Here `fast_exp` also takes the tiny arguments.
+- **Seen.** The function before and this one agree bit for bit on 100 million random inputs on x86-64,
+  101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`, and on the vendored worst cases.
+  The `exp2` row of §6 is of the function before.
+
 ### 4.2 `ln`, `log2`, `log10`
 
 `split`'s reduced logarithm is within `2^-73.5` absolute plus `2^-100` relative everywhere. In the

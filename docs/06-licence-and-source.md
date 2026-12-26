@@ -46,6 +46,17 @@ Rules that follow, until Brett says otherwise:
   OR MIT, taken as MIT, Copyright (c) 2015 Andrew Gallant). Neither is copied into this repository. A product
   that ships `scx-qif` carries both notices (sources read 2026-12-25). `quick-xml` has its default features
   off; `memchr` comes with its own on (`default`, `std`, `alloc`).
+- The fast path of `exp` in `crates/scx-num/src/fmath/exp.rs`, from `fast_exp` to `exp_edge`, comes from
+  Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `src/dyadic/exp.rs` and
+  `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote the Fushimi code that this repository uses,
+  with Claude, and offers it to SCX under the Apache License, Version 2.0 (statement of 2026-12-26). The
+  statement also covers their other code in Fushimi. It does not cover code of inari, from which Fushimi
+  is a fork (Copyright (c) 2020 Masashi Mizuno), and none of that is here.
+- The fast path of `exp2` in `crates/scx-num/src/fmath/exp.rs`, from `by_ln2` to `exp2_edge`, comes from
+  Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `src/dyadic/exp.rs`), which
+  is MIT. Mattias Grönlund is the only author of that file. Their statement of 2026-12-26 covers all
+  their code in Fushimi: they wrote it with Claude, and offer it to SCX under the Apache License,
+  Version 2.0. None of it is code of inari, from which Fushimi is a fork.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101
