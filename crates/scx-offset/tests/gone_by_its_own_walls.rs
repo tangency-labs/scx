@@ -393,22 +393,82 @@ fn a_part_thinner_than_the_resolution_is_named() {
     }
 }
 
-/// A wall of the hole split in two on one plane is not read here, and goes as it did: closed one way
-/// the count is right.
-#[test]
-fn a_hole_with_a_split_wall_closed_one_way_is_gone() {
-    let b = less(&block(PLATE), HOLE);
-    let half = block([[-10., 70.], [-10., 50.], [15., 50.]]);
-    let b = run(Proofs::Prove, |cx| imprint(&b, &half, Imprint::Edges, cx))
-        .unwrap()
-        .body;
-    let goes = [(PLATE, PLATE), (HOLE, narrow(HOLE, 4., 0.))];
-    let asks = asks(&b, &goes);
-    let made = run(Proofs::Prove, |cx| {
-        offset_faces(&b, &asks, Join::Extend, cx)
+/// `b` with the outline of `tool` on its faces.
+fn marked(b: &Brep, tool: Bx) -> Brep {
+    run(Proofs::Prove, |cx| {
+        imprint(b, &block(tool), Imprint::Edges, cx)
     })
-    .unwrap();
-    assert!((volume(&made.body) - 72000.).abs() < 1e-5);
+    .unwrap()
+    .body
+}
+
+/// What splits the hole's walls, and the faces the plate has without the hole: all of them and the plate's
+/// own sides in two, the four in three, and one in three with a patch round its corners on both beside it.
+const SPLITS: [(Bx, usize, usize); 3] = [
+    ([[-10., 70.], [-10., 50.], [15., 50.]], 10, 8),
+    ([[20., 40.], [10., 30.], [10., 20.]], 6, 12),
+    ([[20., 40.], [20., 30.], [10., 20.]], 6, 8),
+];
+
+/// Pieces of a wall on one plane that go equally far are one wall (row PF10050): the hole closes as the
+/// one with whole walls does, both ways or one.
+#[test]
+fn a_hole_with_split_walls_is_gone_as_a_whole_one_is() {
+    for (tool, faces, _) in SPLITS {
+        let b = marked(&less(&block(PLATE), HOLE), tool);
+        for (x, y) in [(4., 4.), (4., 3.5), (12., 4.), (3., 3.), (4., 0.)] {
+            let goes = [(PLATE, PLATE), (HOLE, narrow(HOLE, x, y))];
+            builds(&b, &goes, 72000., 1, faces);
+        }
+    }
+}
+
+/// Walls in by 1 or 2 leave the hole 4 x 4 or 2 x 2, and every piece of them.
+#[test]
+fn a_hole_with_split_walls_that_is_not_used_up_stays() {
+    for (tool, faces, walls) in SPLITS {
+        let b = marked(&less(&block(PLATE), HOLE), tool);
+        for d in [1., 2.] {
+            let goes = [(PLATE, PLATE), (HOLE, narrow(HOLE, d, d))];
+            let left = (6. - 2. * d) * (6. - 2. * d) * 30.;
+            builds(&b, &goes, 72000. - left, 1, faces + walls);
+        }
+    }
+}
+
+/// The wall at y 23 stands in all its pieces while the one across from it comes up to it, or past it, and
+/// the two beside them close in too: gone, as from a wall in one piece. Short of it the hole stays.
+#[test]
+fn a_split_wall_that_stands_closes_a_hole_as_a_whole_one_does() {
+    for (tool, faces, walls) in SPLITS {
+        let b = marked(&less(&block(PLATE), HOLE), tool);
+        for (x, y) in [(1., 7.), (4., 7.), (0., 9.), (1., 6.), (4., 2.)] {
+            let to = [[27. + x, 33. - x], [17. + y, 23.], HOLE[2]];
+            builds(&b, &[(PLATE, PLATE), (HOLE, to)], 72000., 1, faces);
+        }
+        let to = [[28., 32.], [19., 23.], HOLE[2]];
+        builds(
+            &b,
+            &[(PLATE, PLATE), (HOLE, to)],
+            72000. - 480.,
+            1,
+            faces + walls,
+        );
+    }
+}
+
+/// Pieces that go differently far part, and are no one wall: the middle third in by 2 and the rest by 1
+/// leave 4 x 4 x 20 and 2 x 2 x 10.
+#[test]
+fn pieces_of_a_wall_that_go_differently_far_part() {
+    let b = marked(&less(&block(PLATE), HOLE), SPLITS[1].0);
+    let middle: Bx = [HOLE[0], HOLE[1], [10., 20.]];
+    let goes = [
+        (PLATE, PLATE),
+        (HOLE, narrow(HOLE, 1., 1.)),
+        (middle, narrow(middle, 2., 2.)),
+    ];
+    builds(&b, &goes, 72000. - 320. - 40., 1, 20);
 }
 
 /// A face pushed in past the far side of its arm takes nothing from a block under the arm. The arm goes, the

@@ -25,8 +25,8 @@
 //! - A void with a solid in it, or a solid with a void in it.
 //! - A neck that what is left hangs together by: between a chamber and the open, or two blocks. Without it
 //!   they would be two.
-//! - One that is not convex, that has two faces on one plane, or whose mouth touches another
-//!   outline of its face.
+//! - One that is not convex, that has two faces on one plane that go differently far, one standing
+//!   while the other moves among them, or whose mouth touches another outline of its face.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -470,8 +470,8 @@ struct Wall {
     d: f64,
 }
 
-/// The corners of `f` and its faces; `None` where two lie on one plane, or something of the body
-/// outside `f` comes to a corner beside the mouth there.
+/// The corners of `f` and its faces; `None` where two lie on one plane and go differently far, or
+/// something of the body outside `f` comes to a corner beside the mouth there.
 fn read(body: &Brep, f: &Feature, asks: &[(FaceId, Length)]) -> Option<(Vec<Vec3>, Vec<Wall>)> {
     let zone = body.resolution().zone().mm();
     let mut planes: Vec<Wall> = Vec::with_capacity(f.faces.len());
@@ -504,13 +504,17 @@ fn read(body: &Brep, f: &Feature, asks: &[(FaceId, Length)]) -> Option<(Vec<Vec3
             }
         }
         let origin = pl.frame().origin().to_vec();
-        let one = |o: &Wall| {
-            (o.n - n).max_dimension() <= SAME_DIR && n.dot(o.origin - origin).abs() <= zone
+        let d = asks.iter().find(|a| a.0 == id).map_or(0.0, |a| a.1.mm());
+        // Pieces of one plane that go equally far, or all stand, are one wall (row PF10050).
+        #[allow(clippy::float_cmp)]
+        let apart = |o: &Wall| {
+            (o.n - n).max_dimension() <= SAME_DIR
+                && n.dot(o.origin - origin).abs() <= zone
+                && o.d != d
         };
-        if planes.iter().any(one) {
+        if planes.iter().any(apart) {
             return None;
         }
-        let d = asks.iter().find(|a| a.0 == id).map_or(0.0, |a| a.1.mm());
         planes.push(Wall {
             n,
             origin,
