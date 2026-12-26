@@ -1009,6 +1009,9 @@ pub struct Built {
     pub findings: Findings,
     /// Each face entity and its face, in the file's order.
     pub faces: Vec<(u64, FaceId)>,
+    /// Each source edge copy considered for sewing, then changes to edges in accepted
+    /// repairs, in step order. A split has one entry for each piece.
+    pub edge_repairs: Vec<crate::EdgeRepair>,
     /// Each `EDGE_CURVE` and its edge, in the order first used.
     pub edges: Vec<(u64, EdgeId)>,
     /// Each `VERTEX_POINT` and its vertex, in the order first used.

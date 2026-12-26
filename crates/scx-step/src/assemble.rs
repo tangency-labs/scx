@@ -452,6 +452,8 @@ pub struct Assembled {
     /// Each face key and whether the face's normal is its surface's natural one, as its loops
     /// run (a turned face's as turned), before its shell was turned if it was.
     pub natural: Vec<(u64, bool)>,
+    /// The input and result of sewing each source edge copy, in source order.
+    pub edge_repairs: Vec<crate::EdgeRepair>,
     /// Each edge key and its edge, in the order first given.
     pub edges: Vec<(u64, EdgeId)>,
     /// Each vertex key and its vertex, in the order first given.
@@ -1357,6 +1359,7 @@ impl<'a> Assembler<'a> {
             recognized: self.recognized,
             raised: self.raised,
             notes: self.notes,
+            edge_repairs: Vec::new(),
             faces: self
                 .faces
                 .iter()
@@ -3500,11 +3503,19 @@ pub fn sew_on(
         &sewn.done.changes.edges,
         sewn.done.body.edges().map(scx_brep::Edge::id),
         &parts.edges,
+        crate::repair::record(
+            exploded,
+            &sewn.done.body,
+            crate::RepairStage::Sew,
+            Some(&sewn),
+            &mut parts.edge_repairs,
+        ),
     );
     parts.vertices = through(
         &sewn.done.changes.vertices,
         sewn.done.body.vertices().map(scx_brep::Vertex::id),
         &parts.vertices,
+        |_, _, _| {},
     );
     Ok((sewn.done.body, parts, sewn.report))
 }
@@ -3523,6 +3534,7 @@ fn through<I: Tracked>(
     changes: &EntityChanges<I>,
     result: impl Iterator<Item = I>,
     sheet: &[(u64, I)],
+    mut record: impl FnMut(u64, I, &[I]),
 ) -> Vec<(u64, I)> {
     let from = |o: &Origin| -> Option<I> {
         match *o {
@@ -3560,10 +3572,9 @@ fn through<I: Tracked>(
     sheet
         .iter()
         .flat_map(|&(entity, s)| {
-            into.get(&s)
-                .into_iter()
-                .flatten()
-                .map(move |&r| (entity, r))
+            let targets = into.get(&s).map_or(&[][..], Vec::as_slice);
+            record(entity, s, targets);
+            targets.iter().map(move |&r| (entity, r))
         })
         .collect()
 }

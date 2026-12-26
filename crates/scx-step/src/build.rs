@@ -669,6 +669,7 @@ fn finished(
         findings,
         faces: parts.faces,
         edges: parts.edges,
+        edge_repairs: parts.edge_repairs,
         vertices: parts.vertices,
         stitch,
         surfaces: None,
@@ -720,8 +721,19 @@ fn joined_touching(
             });
         }
     }
-    for e in &mut parts.edges {
-        e.1 = edge_into.get(&e.1).copied().unwrap_or(e.1);
+    {
+        let mut record = crate::repair::record(
+            &body,
+            &t.done.body,
+            crate::RepairStage::JoinCopies,
+            None,
+            &mut parts.edge_repairs,
+        );
+        for (entity, edge) in &mut parts.edges {
+            let target = edge_into.get(edge).copied().unwrap_or(*edge);
+            record(*entity, *edge, &[target]);
+            *edge = target;
+        }
     }
     for v in &mut parts.vertices {
         v.1 = vertex_into.get(&v.1).copied().unwrap_or(v.1);
