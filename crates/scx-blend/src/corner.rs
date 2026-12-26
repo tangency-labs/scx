@@ -6009,8 +6009,9 @@ pub(crate) fn cap_by(
             retried.extend(h.retried);
             h.value.map(|m| (m, rate))
         }
-        CapOn::End(p) => Some((p.out, straight_rate(curve, *interval, tol)?)),
-        CapOn::Tangent(m) => Some((*m, straight_rate(curve, *interval, tol)?)),
+        // (a curved edge's own rate at the vertex: the rails are run to the plane from there)
+        CapOn::End(p) => Some((p.out, straight_rate(curve, *interval, tol).unwrap_or(rate))),
+        CapOn::Tangent(m) => Some((*m, straight_rate(curve, *interval, tol).unwrap_or(rate))),
     };
     // a collapsed edge at the vertex (a sphere's pole, row PF974) has no direction the cap
     // could cut: no spoke runs along it, and it is passed over as the pin's cap edges, the

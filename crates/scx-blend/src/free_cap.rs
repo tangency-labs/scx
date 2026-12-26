@@ -167,7 +167,11 @@ pub(crate) fn free_cap(
                 corner::CapOn::Tangent(on.out)
             };
             return corner::cap_by(body, plan, v, e, corner::Next::One, cap_on)
-                .filter(|cap| sections_straight(body, cap) && proved_by(body, e, cap, true))
+                .filter(|cap| {
+                    sections_straight(body, cap)
+                        && (net_round(body, e, supports) || walked_to(body, plan, (v, e), cap))
+                        && proved_by(body, e, cap, true)
+                })
                 .map(Some)
                 .ok_or(on.face);
         }
@@ -205,6 +209,101 @@ pub(crate) fn free_cap(
             sections_straight(body, cap) && proved_by(body, e, cap, net || cap.on.is_some())
         }),
     )
+}
+
+/// The most pieces [`walked_to`] cuts one rail into.
+const WALK_PIECES: usize = 4096;
+
+/// Whether each foot of `cap`, on an end face's plane, is the first point of its rail on that plane
+/// as the ball walks along the edge of `e` from its other end to `v` and on past it, on the
+/// support's own surface carried on (row `PF9632`). A curved rail may cross the plane twice, and a
+/// round ended at the far crossing, or at one behind the vertex, is a clean body with the wrong
+/// material. A rail in a plane support beside a straight edge is a line, which crosses once.
+///
+/// Proved over pieces of the rail from the edge's other end to the foot: on each, the rail is
+/// enclosed short of the plane, or the rate at which it nears the plane is enclosed above zero.
+/// A crossing before the foot would lie in a piece of the second kind, and every later piece would
+/// then lie past the plane and go farther from it, the foot too. Not proved within
+/// [`WALK_PIECES`] is no: the end is refused by that face.
+fn walked_to(body: &Brep, plan: &Plan, (v, e): (VertexId, EdgeId), cap: &Cap) -> bool {
+    let tol = body.resolution().approx().mm();
+    let (Some(edge), Surface::Plane(p)) = (body.edge(e), &cap.plane) else {
+        return false;
+    };
+    if is_line(edge, tol) && cap.spokes.iter().all(|s| is_plane(body, s.face)) {
+        return true;
+    }
+    let Some((run, _)) = corner::planned_of(plan, e).and_then(|p| p.run_ending(e, v)) else {
+        return false;
+    };
+    let (EdgeShape::Curve { interval, .. }, Some(back)) = (edge.shape(), leaving(body, e, v))
+    else {
+        return false;
+    };
+    let from = if edge.start().id() == v {
+        interval.max()
+    } else {
+        interval.min()
+    };
+    // out past the vertex: the cap's normal is that or its opposite
+    let n = Vec3::from(p.frame().z());
+    let n = if n.dot(back) > 0.0 { -n } else { n };
+    let level = [(cap.point.x, n.x), (cap.point.y, n.y), (cap.point.z, n.z)]
+        .into_iter()
+        .fold(Ivl::from(0.0), |sum, (o, n)| {
+            sum + Ivl::from(o) * Ivl::from(n)
+        });
+    // a traced rail is a curve over its spans alone
+    let traced = run.spans().iter().map(scx_surface::blend::RailSpan::t);
+    let within = traced
+        .reduce(|[a, b], [c, d]| [a.min(c), b.max(d)])
+        .is_none_or(|[a, b]| {
+            cap.spokes
+                .iter()
+                .all(|s| [from, s.t].into_iter().all(|t| a <= t && t <= b))
+        });
+    within
+        && cap.spokes.iter().all(|spoke| {
+            run.blend()
+                .supports()
+                .iter()
+                .zip(run.faces())
+                .find(|(_, f)| *f == spoke.face)
+                .is_some_and(|(s, _)| {
+                    nears(s.surface(), s.rail(), (n, level), [from, spoke.t]) == Some(true)
+                })
+        })
+}
+
+/// Whether the curve `rail` of `s` is proved, over pieces of it from the first of `ends` to the
+/// second, to lie short of the plane `n . p = level` or to near it all along the piece
+/// ([`walked_to`]); `None` where a piece has no enclosure.
+fn nears(s: &Surface, rail: &Curve2, (n, level): (Vec3, Ivl), ends: [f64; 2]) -> Option<bool> {
+    let way = Ivl::from(if ends[0] < ends[1] { 1.0 } else { -1.0 });
+    let mut left = vec![[ends[0].min(ends[1]), ends[0].max(ends[1])]];
+    let mut pieces = 0;
+    while let Some([a, b]) = left.pop() {
+        pieces += 1;
+        if pieces > WALK_PIECES {
+            return Some(false);
+        }
+        if !(a < b) {
+            continue;
+        }
+        let jet = rail.enclose_jet_over(a, b);
+        let ([u, v], [d]) = ([jet.point.x, jet.point.y], jet.d);
+        let cell = Extent2d::from_corners(Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi))?;
+        let on = s.along(n, cell)?;
+        if (on.range - level).hi < 0.0 || ((on.du * d.x + on.dv * d.y) * way).lo > 0.0 {
+            continue;
+        }
+        let mid = 0.5 * (a + b);
+        if !(a < mid && mid < b) {
+            return Some(false);
+        }
+        left.extend([[a, mid], [mid, b]]);
+    }
+    Some(true)
 }
 
 fn is_plane(body: &Brep, f: FaceId) -> bool {
@@ -1166,6 +1265,10 @@ fn on_step(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, others: &[EdgeId]) 
     }
     let along = -leaving(body, e, v)?;
     let out = if n.dot(along) < 0.0 { -n } else { n };
+    // a straight edge's step alone: a curved one's rails are not read against the step's wall
+    if !body.edge(e).is_some_and(|g| is_line(g, tol)) {
+        return None;
+    }
     let mut cap = corner::cap_by(
         body,
         plan,
@@ -1414,14 +1517,18 @@ pub(crate) fn on_tangent_plane(
 
 /// The cap of the round of `e` at `v` on the ledge's plane, `n` its unit normal out past the
 /// vertex: the cap square to the edge where that plane stays within the approximation
-/// tolerance of it over the cap, else the cap on the plane itself.
+/// tolerance of it over the cap, else the cap on the plane itself, of a straight
+/// edge alone (a curved one's end is on `F` carried on, [`Ledge::Turns`]).
 fn ledge_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, n: Vec3) -> Option<Cap> {
     let tol = body.resolution().approx().mm();
     corner::cap(body, plan, v, e)
         .filter(|c| bows(body, c).is_some_and(|b| within(n, c, &b, tol)))
         .or_else(|| {
             let on = corner::CapOn::Tangent(n);
-            corner::cap_by(body, plan, v, e, corner::Next::One, on)
+            body.edge(e)
+                .is_some_and(|g| is_line(g, tol))
+                .then(|| corner::cap_by(body, plan, v, e, corner::Next::One, on))
+                .flatten()
         })
 }
 
@@ -2750,28 +2857,47 @@ fn walls(
     let straight =
         supports.iter().all(|&f| planar(f)) && body.edge(e).is_some_and(|g| is_line(g, tol));
     let flat = ends.map(planar);
+    // a curved round, or one along a curved support (row PF9632): the pin asks nothing of either,
+    // so where faces stand between the two end faces the cliff's plane closes it as it does a round
+    // between planes. Where one of two planes holds the other's side edge the end is the crease
+    // trim's ([`plane_over_side`])
+    let curved = |normals: [Option<Vec3>; 2]| -> Option<Walls> {
+        if middle.len() < 2 || plane_over_side(body, plan.corner(v)?, supports).is_some() {
+            return None;
+        }
+        curved_on_cliff(body, plan, (v, e), middle, (supports, ends), normals).map(Walls::Plane)
+    };
     match flat {
         [true, true] => {}
         // one end face curved (row LB54): its tangent plane at `v` stands in for its plane
         // in [`end_plane`]'s choice, and the end is capped there only on the planar one;
         // any other end is the free cap's, as before
         [true, false] | [false, true] => {
-            let curved = if flat[0] { ends[1] } else { ends[0] };
+            let bent = if flat[0] { ends[1] } else { ends[0] };
             let normals = ends.map(|f| {
-                if f == curved {
+                if f == bent {
                     tangent_outward(body, f, v, side_on(body, others, supports, f))
                 } else {
                     outward_at(body, f, v)
                 }
             });
-            let on = straight
-                .then(|| end_plane(body, plan, (v, e), middle, supports, ends, normals))
-                .flatten()?;
-            return (on.face != curved).then_some(Walls::Plane(on));
+            let on = if straight {
+                end_plane(body, plan, (v, e), middle, supports, ends, normals)
+            } else if net {
+                None
+            } else if let Some(Walls::Plane(on)) = curved(normals) {
+                Some(on)
+            } else {
+                None
+            }?;
+            return (on.face != bent).then_some(Walls::Plane(on));
         }
         [false, false] => return None,
     }
     let normals = ends.map(|f| outward_at(body, f, v));
+    if !straight && !net {
+        return curved(normals);
+    }
     match straight
         .then(|| end_plane(body, plan, (v, e), middle, supports, ends, normals))
         .flatten()
@@ -2779,6 +2905,64 @@ fn walls(
         Some(on) => Some(Walls::Plane(on)),
         None => (middle.len() == 1).then_some(Walls::Cut),
     }
+}
+
+/// The end plane ([`cliff_and_same`]) of a round along a curved edge or a curved support, `ends` two
+/// planes of outward `normals` with faces between them (row `PF9632`: the end of a hollow groove
+/// floor under a wall that stands along the floor's flat start). Each support is read by its tangent
+/// plane at `v`, which is what the pin's convexity test reads. `None` for two sides that are both
+/// cliffs or neither.
+fn curved_on_cliff(
+    body: &Brep,
+    plan: &Plan,
+    (v, e): (VertexId, EdgeId),
+    middle: &[EdgeId],
+    (supports, ends): ([FaceId; 2], [FaceId; 2]),
+    normals: [Option<Vec3>; 2],
+) -> Option<EndPlane> {
+    let bend = corner::bend_of(plan, e)?;
+    let normals = [normals[0]?, normals[1]?];
+    let [a, b] = side_edges(body, v, e, supports)?;
+    let read = |s: FaceId, (side, _): (EdgeId, Vec3), n: Vec3| -> Option<[bool; 2]> {
+        let on = tangent_outward(body, s, v, Some(side))?;
+        let sharp = on.cross(n).length() > corner::PIN_TANGENCY_SIN;
+        let across = into_tangent(body, s, side, v, on)?.dot(n);
+        let cliff = match bend {
+            Bend::Convex => across > 0.0,
+            Bend::Concave => across < 0.0,
+        };
+        // a side that runs on smoothly over a fold back on itself closes nothing ([`end_plane`])
+        (sharp || on.dot(n) > 0.0).then_some([sharp && !cliff, sharp])
+    };
+    let [same0, sharp0] = read(supports[0], a, normals[0])?;
+    let [same1, sharp1] = read(supports[1], b, normals[1])?;
+    let out = -leaving(body, e, v)?;
+    cliff_and_same(
+        (middle, ends, normals),
+        ([same0, same1], [sharp0, sharp1]),
+        out,
+        [a.1, b.1],
+    )
+}
+
+/// The unit direction into the face `s` at its vertex `v` from its edge `e`, square to the edge in
+/// the tangent plane there, `on` the face's outward normal: [`into_support`] for any surface.
+fn into_tangent(body: &Brep, s: FaceId, e: EdgeId, v: VertexId, on: Vec3) -> Option<Vec3> {
+    let f = body.face(s)?;
+    let n = if f.shell(FaceSide::Front).region().is_solid() {
+        -on
+    } else {
+        on
+    };
+    let mut uses = f.uses().filter(|u| u.edge().id() == e);
+    let (Some(u), None) = (uses.next(), uses.next()) else {
+        return None;
+    };
+    let off = leaving(body, e, v)?;
+    let way = if u.end().id() == v { -off } else { off };
+    n.cross(way)
+        .normalized()
+        .map(scx_num::math::UnitVec3::as_vec)
 }
 
 /// The edge of `others` between the end face `f` and a support: its side edge.

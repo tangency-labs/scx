@@ -39,6 +39,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-ring-less-plate-a-hair-in-refused`](#pin-ring-less-plate-a-hair-in-refused): a ring torus sunk a hair into a plate, less the plate or united with it, is refused `NotSolid` with the ring given first and its seam on the plate; the plate first builds.
 - [`ring-touching-plate-union-fails-its-check-by-the-seam`](#ring-touching-plate-union-fails-its-check-by-the-seam): a ring torus resting on a plate, united, fails solidcore's own solid check where the ring's seam lies on the plate, and passes it where the seam lies over a slot or past the plate's end.
 - [`pin-end-by-wing-order`](#pin-end-by-wing-order): a round between two wings, one's underside an arc and then a plane, is right with the wings one way round and up to 0.1 mm³ too large the other way.
+- [`pin-upright-round-over-a-groove-floor`](#pin-upright-round-over-a-groove-floor): a round down an upright that stands along a hollow groove floor's flat start runs on to the floor carried back under the upright, so material stands under it.
+- [`pin-three-rounds-over-a-groove-floor-short`](#pin-three-rounds-over-a-groove-floor-short): a groove floor's end, the foot of the wall beside it and that wall's upright rounded together take up to 1.67 mm³ too much.
 - [`pin-end-below-a-rising-plane`](#pin-end-below-a-rising-plane): a round over a short level side edge beside an arc, a plane rising from the edge's far end, is up to 0.34 mm³ too large.
 - [`groove-two-zones-deep-lost`](#groove-two-zones-deep-lost): a groove twice the resolution deep cut across a block's face is lost: the block comes back whole.
 - [`spline-skin-past-the-resolution-taken`](#spline-skin-past-the-resolution-taken): a notch cut 1.01e-5 under a spline wall takes the skin above it with it, though the skin is thicker than the resolution.
@@ -8491,6 +8493,25 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6fc7c8262c): right with the level wing along x; 19.35114 and 19.37739 with it along y. The same with every underside split by a plane through the vertex. Its solid check passes.
 - Not looked for: the cause.
 - Row: PF6974. Evidence: `crates/scx-blend/tests/side_edges.rs`.
+
+### `pin-upright-round-over-a-groove-floor`
+
+**A round down an upright ends on the hollow floor carried back under the upright, where the floor only starts at the upright's foot.**
+- Input: a disc of radius 18 about z with a groove along x cut into its top: a floor of radius 5 from (y, z) = (0, 0), level there, turning up by 60 degrees into a flat ramp. On the rest of it, y < 0, stands a half disc 10 high, its walls leaning in by 0 or 5 degrees; its flat wall stands along the floor's start. The upright edges at that wall's ends rounded at 2.
+- Truth (the flux through the round alone, by Gauss sums steady to 1e-13, outside either kernel): with the round ended on the floor's tangent plane, z = 0, as an end face that stops at the wall ends a round (D120), one upright takes 10.3635247 at lean 0 and 10.9602865 at 5.
+- solidcore (pin 0b976da3bc): 10.9142700 at lean 5 for each upright, 21.8285400 for both; at lean 0, 20.681036 for both. The integral with the floor's cylinder carried on back under the upright gives 10.9142700 and 10.3175110, so that is what it does, at both ends at lean 5 and at one of them at lean 0. The cylinder rises there, so up to 0.046 mm^3 stands under each round on a ledge that no face of the body bounds.
+- scx ends one upright's round on the plane at lean 0; at lean 5, and with both uprights in one blend, it refuses the end by name. solidcore's reading is what `SurfaceExtension::Follow` asks for.
+- Row: PF9720, PF9632.
+
+### `pin-three-rounds-over-a-groove-floor-short`
+
+**The groove floor's end, the foot beside it and the upright over it, rounded together, take too much.**
+- Input: the body of `pin-upright-round-over-a-groove-floor` at lean 0; the floor's end in the disc's wall at +x, the half disc's foot along the floor and the upright at +x rounded in one blend at 1 and at 2.
+- Truth (the foot filled first, then the wall's edge rolled along ramp, floor, foot's round and upright; the flux through those rounds, outside either kernel): 4.48435 off the body with its foot filled at 1, 20.33895 at 2, good to about 1e-3.
+- solidcore (pin 0b976da3bc): 4.65557 and 22.00878, volumes 17901.687122 and 17953.589354. Its solid check passes. At 0.5 it refuses.
+- scx: 4.48477 and 20.33825, volumes 17901.857917 and 17955.259889.
+- Not looked for: the cause.
+- Row: PF9721.
 
 ### `pin-end-below-a-rising-plane`
 
