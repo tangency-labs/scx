@@ -5,94 +5,89 @@ use super::{
     Aabb, BrepSolid, Budget, Entity, Error, FaceId, Interval, Length, NativeSolid, Point3, Stop,
 };
 
-use scx_brep::{Face, UseGeom};
-use scx_curve::{AngleAxis, Curve2, arcs::Arcs};
+use scx_brep::{EdgeShape, Face, UseGeom};
+use scx_curve::Curve2;
 use scx_num::{
     domain::{ParamDomain, UvDomain},
-    eft::two_sum,
-    math::HALF_PI,
+    extent2d::Extent2d,
 };
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-// The sphere's half-turn parameter increases from 0 to 1 as latitude
-// runs from -pi/2 to pi/2. A linear angle takes its extrema at the
-// two ends. Keep the residual when rounding lands exactly on a pole.
-fn latitude(start: f64, travel: f64) -> bool {
-    let (angle, residual) = two_sum(start, travel);
-    residual.is_finite()
-        && (angle > -HALF_PI || (angle == -HALF_PI && residual >= 0.))
-        && (angle < HALF_PI || (angle == HALF_PI && residual <= 0.))
-}
-
-fn meridian(trim: &UseGeom) -> Option<bool> {
-    let UseGeom::Pcurve {
-        curve: Curve2::AngleLine(line),
-        interval,
-    } = trim
-    else {
-        return None;
-    };
-    if line.axis() != AngleAxis::V
-        || line.arcs() != Arcs::half()
-        || line.offset() != 0.
-        || line.rate() != 0.
-    {
-        return None;
-    }
-    Some(
-        [interval.min(), interval.max()]
-            .into_iter()
-            .all(|t| latitude(line.start(), line.sense().sign() * t)),
-    )
-}
-
 fn contained(trim: &UseGeom, domain: UvDomain) -> bool {
     [(ParamAxis::U, domain.u), (ParamAxis::V, domain.v)]
         .into_iter()
-        .all(|(axis, range)| {
-            // A constant transverse coordinate at an end of a revolution
-            // need not pay for the angle line's interval widening.
-            if let UseGeom::Pcurve {
-                curve: Curve2::AngleLine(line),
+        .all(|(axis, range)| match range {
+            ParamDomain::Bounded(span) => {
+                trim.stays(axis, span.min(), true) && trim.stays(axis, span.max(), false)
+            }
+            ParamDomain::AtLeast { from, .. } => trim.stays(axis, from, true),
+            ParamDomain::AtMost { to, .. } => trim.stays(axis, to, false),
+            ParamDomain::Periodic { .. } | ParamDomain::Unbounded => true,
+        })
+}
+
+// A tilted sphere can carry a collapsed pole just beyond its chart.
+// Do not let a lone seam crossing the pole establish that convention.
+// Require the collapsed edge itself at a constant latitude beyond the
+// same pole, and prove the image of the entire extra strip fits inside
+// the unpadded surface box at every longitude.
+fn covered_pole(face: Face<'_>, end: f64, above: bool) -> bool {
+    let mut extra = 0_f64;
+    let mut collapsed = false;
+    for u in face.uses() {
+        let trim = u.geom();
+        if trim.overrun(ParamAxis::V, end, above, 0.).is_some() {
+            continue;
+        }
+        // Limit the search to a rounding-scale strip. The size of an
+        // overrun alone is never a proof of containment.
+        let Some(bound) = trim.overrun(ParamAxis::V, end, above, 8. * f64::EPSILON) else {
+            return false;
+        };
+        extra = extra.max(bound);
+        if matches!(u.edge().shape(), EdgeShape::Collapsed)
+            && let UseGeom::Pcurve {
+                curve: Curve2::Line(line),
                 ..
             } = trim
-                && line.rate() == 0.
-                && matches!(
-                    (line.axis(), axis),
-                    (AngleAxis::U, ParamAxis::V) | (AngleAxis::V, ParamAxis::U)
-                )
-            {
-                return range.holds(line.other());
-            }
-            match range {
-                ParamDomain::Bounded(span) => {
-                    trim.stays(axis, span.min(), true) && trim.stays(axis, span.max(), false)
-                }
-                ParamDomain::AtLeast { from, .. } => trim.stays(axis, from, true),
-                ParamDomain::AtMost { to, .. } => trim.stays(axis, to, false),
-                ParamDomain::Periodic { .. } | ParamDomain::Unbounded => true,
-            }
-        })
+            && line.direction().y == 0.
+            && (if above {
+                line.origin().y < end
+            } else {
+                line.origin().y > end
+            })
+        {
+            collapsed = true;
+        }
+    }
+    if extra == 0. {
+        return true;
+    }
+    let (lo, hi) = if above {
+        (-extra, 0.)
+    } else {
+        (1., (1. + extra).next_up())
+    };
+    collapsed
+        && Extent2d::from_bounds(0., lo, 1., hi)
+            .and_then(|uv| face.surface().box_over(uv))
+            .zip(face.surface_box())
+            .is_some_and(|(band, original)| band.is_contained_by(&original, 0.))
 }
 
 // A trim may cross a bounded end between the samples used by finish.
 // The clipped UV box then misses part of the face. Neither a nearest
 // point nor the sign from region classification is reliable there.
 pub(super) fn covers_trim(face: Face<'_>) -> bool {
-    let support = face.surface();
-    if !matches!(support, Surface::Procedural(_) | Surface::Sphere(_)) {
-        return true;
-    }
-    let domain = support.domain();
-    face.uses().all(|u| {
-        if matches!(support, Surface::Sphere(_))
-            && let Some(inside) = meridian(u.geom())
-        {
-            return inside;
+    match face.surface() {
+        Surface::Sphere(_) => covered_pole(face, 0., true) && covered_pole(face, 1., false),
+        Surface::Procedural(_) => {
+            let domain = face.surface().domain();
+            face.uses().all(|u| contained(u.geom(), domain))
         }
-        contained(u.geom(), domain)
-    })
+        _ => true,
+    }
 }
 
 /// What prevented a numerical signed distance in this snapshot.
@@ -307,16 +302,29 @@ impl BrepSolid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_curve::{AngleAxis, AngleLine2, arcs::Arcs};
+    use scx_num::{extent1d::Extent1d, frame::Sense, math::HALF_PI};
 
     #[test]
-    fn angular_rounding_must_not_hide_pole_overrun() {
+    fn angular_rounding_must_not_hide_pole_overrun() -> Result<(), Error> {
         let step = f64::EPSILON / 4.;
-        for sign in [-1., 1.] {
-            let pole = sign * HALF_PI;
-            assert_eq!(pole + sign * step, pole);
-            assert!(!latitude(pole, sign * step));
-            assert!(latitude(pole, -sign * step));
-            assert!(latitude(pole, 0.));
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let pole = sense.sign() * HALF_PI;
+            assert_eq!(pole + sense.sign() * step, pole);
+            let line = AngleLine2::new(Arcs::half(), AngleAxis::V, pole, sense, 0., 0.)
+                .map_err(|_| Error::Invalid)?;
+            let inside = |end| -> Result<bool, Error> {
+                let trim = UseGeom::Pcurve {
+                    curve: Curve2::AngleLine(line),
+                    interval: Extent1d::new(-1., end).ok_or(Error::Invalid)?,
+                };
+                Ok(trim.overrun(ParamAxis::V, 0., true, 0.).is_some()
+                    && trim.overrun(ParamAxis::V, 1., false, 0.).is_some())
+            };
+            assert!(!inside(step)?);
+            assert!(inside(-step)?);
+            assert!(inside(0.)?);
         }
+        Ok(())
     }
 }
