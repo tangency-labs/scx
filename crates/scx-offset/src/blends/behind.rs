@@ -70,7 +70,7 @@ pub(super) fn passed(
                 body,
                 f,
                 round.radius(),
-                (asked, Moves::Offset, &mut linked, true),
+                (asked, Moves::Offset, &mut linked, (true, true)),
                 cx,
             );
             // (a face the read refuses, or one of a chain, is no clean round alone)

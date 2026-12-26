@@ -473,6 +473,10 @@ pub enum BlendWhy {
     /// ordinary face it would be cut where the moved face now passes, and touch it no more
     /// (row `PF8350`).
     Unread,
+    /// The ball of a corner is picked, and it can't go along with the rounds that meet in it: they
+    /// would not all have its new radius, or would be gone (row `PF9762`). A ball that was not
+    /// picked is made again, or not, as its rounds need.
+    Ball,
 }
 
 /// How two loops of a face of the offset meet without crossing ([`OffsetError::WallsTouch`]).
@@ -669,6 +673,12 @@ impl fmt::Display for OffsetUnsupported {
                 ..
             } => {
                 "a relief or slot cuts the round beside the moved face, and the round could not be made again there"
+            }
+            Self::Blend {
+                why: BlendWhy::Ball,
+                ..
+            } => {
+                "the ball picked at a corner would be lost, because the rounds that meet in it would not all have its new radius; pick the rounds without the ball, or move them so that they stay equal"
             }
             Self::Blend { .. } => "a blend cannot be carried through the offset",
             Self::Hole { why, .. } => match why {
@@ -1323,7 +1333,8 @@ impl scx_brep::Located for BlendWhy {
             | Self::Standing
             | Self::NoSection
             | Self::Unread
-            | Self::Short => Vec::new(),
+            | Self::Short
+            | Self::Ball => Vec::new(),
         }
     }
 }

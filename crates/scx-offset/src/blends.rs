@@ -223,13 +223,16 @@ fn found(
         {
             continue;
         }
+        // An asked round of a chain that comes off goes back with it, never moved in place
+        // (row PF9762).
+        let comes_off = picks == Picks::Read && asked.contains_key(&f) && linked.contains(&f);
         if picks == Picks::Read
             && let Some(c) = picked(body, f, &asked, &mut linked, cx)?
         {
             out.push(c);
             continue;
         }
-        match (moves == Moves::Offset)
+        match (moves == Moves::Offset && !comes_off)
             .then(|| in_place(body, f, &asked, cx))
             .transpose()?
             .flatten()
@@ -316,15 +319,15 @@ fn found(
                         body,
                         f,
                         c.radius(),
-                        (&asked, moves, &mut linked, of_end),
+                        (&asked, moves, &mut linked, (of_end, picks == Picks::Read)),
                         cx,
                     )?
                 }
             }
             // An asked torus is offset as itself (its offset is a torus), as before #22859.
-            Surface::Torus(t) if !asked.contains_key(&f) => {
-                let of_end = ending.contains(&f);
-                analytic(body, f, t.minor(), (&asked, moves, &mut linked, of_end), cx)?
+            Surface::Torus(t) if !asked.contains_key(&f) || comes_off => {
+                let read = (ending.contains(&f), picks == Picks::Read);
+                analytic(body, f, t.minor(), (&asked, moves, &mut linked, read), cx)?
             }
             // the ball of a chain, gone with its rounds
             Surface::Sphere(s) if linked.contains(&f) => {
@@ -336,7 +339,7 @@ fn found(
                     section: Section::Circle,
                     route,
                     linked: true,
-                    picked: false,
+                    picked: asked.contains_key(&f),
                     stretches: None,
                 });
                 continue;
@@ -404,9 +407,11 @@ fn found(
             && !asked.contains_key(&f)
             && section == Section::Circle
             && matches!(size, AskSize::Radius(_));
+        // (its read may have been what linked it)
+        let comes_off = picks == Picks::Read && asked.contains_key(&f) && linked.contains(&f);
         let route = if moves == Moves::Offset && d1 == d2 && d1 != 0.0 && !followed {
-            // A chain is made again whole, at one size.
-            if linked.contains(&f) {
+            // A chain is made again whole, at one size, but for its rounds asked themselves.
+            if linked.contains(&f) && !comes_off {
                 return Err(unsupported(f, BlendWhy::Chain));
             }
             let d = Length::from_mm(d1);
@@ -440,6 +445,7 @@ fn found(
         if let Route::Exact(Some(_)) = route
             && asked.contains_key(&f)
             && matches!(face.surface(), Surface::Cylinder(_))
+            && !comes_off
         {
             continue;
         }
@@ -450,7 +456,7 @@ fn found(
             section,
             route,
             linked: linked.contains(&f),
-            picked: false,
+            picked: comes_off,
             stretches: None,
         });
     }
@@ -467,21 +473,98 @@ fn found(
     // law is asked again whole (`law_round`).
     let of_law = |c: &Carried| matches!(c.size, AskSize::Law(_));
     let faces: BTreeSet<FaceId> = out.iter().filter(|c| !of_law(c)).map(|c| c.face).collect();
+    // Rounds of any sizes that end on each other in a mitre come off together and go back in
+    // one blend, each at its own size (the pin's `with_rounds_at_their_ends`, row `PF9762`).
+    // `identify` does not take such a mitre of unequal rounds into one chain.
+    let mitred = |c: &Carried, g: FaceId| {
+        let round = |c: &Carried| {
+            c.section == Section::Circle
+                && matches!(c.size, AskSize::Radius(_))
+                && !matches!(c.route, Route::Moved(_))
+                && matches!(
+                    body.face(c.face).map(scx_brep::Face::surface),
+                    Some(Surface::Cylinder(_) | Surface::Torus(_))
+                )
+        };
+        picks == Picks::Read
+            && round(c)
+            && !c.supports.contains(&g)
+            && out
+                .iter()
+                .any(|o| o.face == g && round(o) && !o.supports.contains(&c.face))
+    };
+    let mut together: BTreeSet<FaceId> = BTreeSet::new();
     for c in out.iter().filter(|c| moves == Moves::Offset && !of_law(c)) {
         let Some(face) = body.face(c.face) else {
             continue;
         };
-        for u in face.uses() {
-            if u.edge().fins().any(|n| {
-                n.face != c.face
-                    && faces.contains(&n.face)
-                    && !(linked.contains(&c.face) && linked.contains(&n.face))
-            }) {
+        for n in face.uses().flat_map(|u| u.edge().fins()) {
+            if n.face == c.face
+                || !faces.contains(&n.face)
+                || (linked.contains(&c.face) && linked.contains(&n.face))
+            {
+                continue;
+            }
+            if !mitred(c, n.face) {
                 return Err(unsupported(c.face, BlendWhy::Chain));
             }
+            together.extend([c.face, n.face]);
+        }
+    }
+    for c in &mut out {
+        c.linked |= together.contains(&c.face);
+    }
+    for c in out.iter().filter(|c| c.picked) {
+        if !ball_goes_along(body, c, &asked, &out) {
+            return Err(unsupported(c.face, BlendWhy::Ball));
         }
     }
     Ok(out)
+}
+
+/// The rounds of `carried` that end on the ball `f`.
+fn rounds_at<'a>(
+    body: &'a Brep,
+    f: FaceId,
+    carried: &'a [Carried],
+) -> impl Iterator<Item = &'a Carried> {
+    let beside: BTreeSet<FaceId> = body
+        .face(f)
+        .into_iter()
+        .flat_map(scx_brep::Face::uses)
+        .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+        .collect();
+    carried
+        .iter()
+        .filter(move |c| c.face != f && beside.contains(&c.face))
+}
+
+/// Whether the picked `c`, if a ball, is there again at its own new radius: every round that ends
+/// on it goes back at that radius. Equal distances don't say so: a round moved with both its
+/// faces grows where the others shrink. Decided from the radii the rounds are made again at.
+fn ball_goes_along(
+    body: &Brep,
+    c: &Carried,
+    asked: &BTreeMap<FaceId, Length>,
+    carried: &[Carried],
+) -> bool {
+    let Some(face) = body.face(c.face) else {
+        return true;
+    };
+    let (Surface::Sphere(s), Some(d)) = (face.surface(), asked.get(&c.face)) else {
+        return true;
+    };
+    // it goes the way its rounds do: smaller where its normals point away from its centre
+    let out = s.sense().sign() * crate::margin::outward_sign(face);
+    let radius = s.radius().mm() - out * d.mm();
+    let zone = body.resolution().zone().mm();
+    radius > zone
+        && rounds_at(body, c.face, carried).all(|o| match (&o.route, &o.size) {
+            (Route::Exact(Some(r)), _) | (Route::Reblend, AskSize::Radius(r)) => {
+                (r.mm() - radius).abs() <= zone
+            }
+            _ => false,
+        })
 }
 
 /// The asked face `f` as a picked round (the pin's `OffsetFacesExecutive::picked_rounds`,
@@ -557,7 +640,7 @@ fn picked(
                 body,
                 f,
                 c.radius(),
-                (asked, Moves::Offset, &mut chain, true),
+                (asked, Moves::Offset, &mut chain, (true, true)),
                 cx,
             ),
             Some(-c.sense().sign()),
@@ -567,7 +650,7 @@ fn picked(
                 body,
                 f,
                 t.minor(),
-                (asked, Moves::Offset, &mut chain, true),
+                (asked, Moves::Offset, &mut chain, (true, true)),
                 cx,
             ),
             Some(-t.sense().sign()),
@@ -1332,15 +1415,21 @@ fn supports_of(
 /// a turned side meets one that stays.
 /// With `picked`, `f` is read as a round though no face across its rulings is asked: it is
 /// asked itself ([`picked`]).
+///
+/// With `each`, where faces of a body are offset and the rest kept, rounds of the chain may be
+/// asked too: the chain comes off whole and each asked round goes back at its own new radius,
+/// the others at theirs (the pin's `picked_rounds` and `with_rounds_at_their_ends`, row
+/// `PF9762`). Only a chain every round of which is asked with both its sides is moved round by
+/// round.
 fn analytic(
     body: &Brep,
     f: FaceId,
     radius: Length,
-    (asked, moves, linked, picked): (
+    (asked, moves, linked, (picked, each)): (
         &BTreeMap<FaceId, Length>,
         Moves,
         &mut BTreeSet<FaceId>,
-        bool,
+        (bool, bool),
     ),
     cx: &mut Cx<'_>,
 ) -> Result<Read, OffsetError> {
@@ -1418,28 +1507,37 @@ fn analytic(
             .filter(|g| moves == Moves::Offset || !asked.contains_key(g))
             .filter(|&g| moves == Moves::Offset || g == f || !stands_on(body, g, chain.faces()))
             .collect();
+        // whether `g` meets a face that is `of`, along its sides alone where `ruled`
+        let beside = |g: FaceId, ruled: bool, of: &dyn Fn(&FaceId) -> bool| {
+            body.face(g).is_some_and(|h| {
+                h.uses()
+                    .filter(|u| !ruled || rules(h.surface(), u.edge().shape()))
+                    .any(|u| u.edge().fins().any(|n| n.face != g && of(&n.face)))
+            })
+        };
         // Rounds meeting in balls run on as one chain round every edge at the corner. Only
         // those on a moved face come off, with the balls they end on: a rim's rounds, not the
         // upright ones below the balls, which run on to the moved top (row `PF7800`).
         let (members, left) = if moves == Moves::Offset
             && chain.kinds().iter().any(|k| matches!(k, RoundKind::Sphere))
         {
-            let beside = |g: FaceId, ruled: bool, of: &dyn Fn(&FaceId) -> bool| {
-                body.face(g).is_some_and(|h| {
-                    h.uses()
-                        .filter(|u| !ruled || rules(h.surface(), u.edge().shape()))
-                        .any(|u| u.edge().fins().any(|n| n.face != g && of(&n.face)))
-                })
-            };
             let ball = |g: &FaceId| {
                 body.face(*g)
                     .is_some_and(|h| matches!(h.surface(), Surface::Sphere(_)))
             };
-            let on: BTreeSet<FaceId> = members
+            let mut on: BTreeSet<FaceId> = members
                 .iter()
                 .copied()
-                .filter(|g| !ball(g) && (*g == f || beside(*g, true, &|n| asked.contains_key(n))))
+                .filter(|g| {
+                    !ball(g)
+                        && (*g == f
+                            || (each && asked.contains_key(g))
+                            || beside(*g, true, &|n| asked.contains_key(n)))
+                })
                 .collect();
+            if each {
+                with_whole_balls(body, &members, asked, &mut on, cx)?;
+            }
             members.into_iter().partition(|g| {
                 on.contains(g) || (ball(g) && beside(*g, false, &|n| on.contains(n)))
             })
@@ -1450,8 +1548,11 @@ fn analytic(
         // A chain asked whole (a shell's rounds beside the face that stays) is offset round by
         // round, each as itself or dropped, as the pin's extended offset offsets every asked
         // face: its rounds are not carried together.
-        let whole = members.iter().all(|g| asked.contains_key(g));
-        if !rounds || (!whole && members.iter().any(|g| *g != f && asked.contains_key(g))) {
+        let whole = members.iter().all(|&g| {
+            asked.contains_key(&g) && !(each && beside(g, true, &|n| !asked.contains_key(n)))
+        });
+        if !rounds || (!whole && !each && members.iter().any(|g| *g != f && asked.contains_key(g)))
+        {
             return Err(unsupported(f, BlendWhy::Chain));
         }
         if !alone && !whole {
@@ -1526,9 +1627,14 @@ fn analytic(
                     })
                 })
             };
-            if moves == Moves::Offset
-                && (ends.len() > if ring { 0 } else { 2 } || ends.iter().any(cut))
-            {
+            // Where all the rounds at a ball come off, the third of them has an end of its own.
+            let balls = members.iter().filter(|&&g| {
+                let is = |s: &Surface| matches!(s, Surface::Sphere(_));
+                each && body.face(g).is_some_and(|h| is(h.surface()))
+                    && !beside(g, false, &|n| left.contains(n))
+            });
+            let most = if ring { 0 } else { 2 + balls.count() };
+            if moves == Moves::Offset && (ends.len() > most || ends.iter().any(cut)) {
                 return Err(unsupported(f, BlendWhy::Chain));
             }
             linked.extend(members.iter().copied());
@@ -1539,6 +1645,88 @@ fn analytic(
         return Err(unsupported(f, BlendWhy::Supports));
     };
     Ok(Some(([s1, s2], AskSize::Radius(radius), Section::Circle)))
+}
+
+/// `on`, the rounds of the chain `members` that come off, with those that come off for a ball they
+/// share. A ball goes back on the edge between one round that stays and the asked face the others
+/// roll on, at its size and theirs. At any other, or where one of its rounds is asked, its rounds
+/// all come off, and so on along the chain.
+///
+/// Each ball is decided once, when a round that comes off first reaches it. That is enough: the
+/// asked rounds and those on an asked face are in `on` from the start, so a round added later
+/// never changes the answer.
+///
+/// **Cost.** One step for each edge use of the chain's faces, charged, and one look at each ball.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+fn with_whole_balls(
+    body: &Brep,
+    members: &[FaceId],
+    asked: &BTreeMap<FaceId, Length>,
+    on: &mut BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    let mut budget = cx.budget();
+    let mut step = |cx: &mut Cx<'_>, work: u64| {
+        if cx.stop.is_set() {
+            return Err(OffsetError::Stopped);
+        }
+        budget.charge(work).map_err(|_| OffsetError::Exhausted)?;
+        cx.scratch.note_charged(work);
+        Ok(())
+    };
+    let chain: BTreeSet<FaceId> = members.iter().copied().collect();
+    // the balls, the balls each round ends on, the rounds that end on each ball, and the rounds
+    // that roll on an asked face
+    let mut balls: BTreeSet<FaceId> = BTreeSet::new();
+    let mut ends: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+    let mut rolls: BTreeSet<FaceId> = BTreeSet::new();
+    for &g in members {
+        let Some(face) = body.face(g) else { continue };
+        step(cx, face.uses().count() as u64)?;
+        if matches!(face.surface(), Surface::Sphere(_)) {
+            balls.insert(g);
+        }
+        for u in face.uses() {
+            let along = rules(face.surface(), u.edge().shape());
+            for n in u.edge().fins().map(|n| n.face).filter(|&n| n != g) {
+                if chain.contains(&n) {
+                    ends.entry(g).or_default().insert(n);
+                }
+                if along && asked.contains_key(&n) {
+                    rolls.insert(g);
+                }
+            }
+        }
+    }
+    let mut todo: Vec<FaceId> = on.iter().copied().collect();
+    let mut seen: BTreeSet<FaceId> = BTreeSet::new();
+    while let Some(round) = todo.pop() {
+        for ball in ends.get(&round).into_iter().flatten() {
+            if !balls.contains(ball) || !seen.insert(*ball) {
+                continue;
+            }
+            let at: Vec<FaceId> = ends
+                .get(ball)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|n| !balls.contains(n))
+                .collect();
+            step(cx, at.len() as u64)?;
+            let (gone, stay): (Vec<_>, Vec<_>) = at.into_iter().partition(|n| on.contains(n));
+            let kept = stay.len() <= 1
+                && gone.iter().all(|n| !asked.contains_key(n))
+                && gone.iter().any(|n| rolls.contains(n));
+            if !kept {
+                on.extend(stay.iter().copied());
+                todo.extend(stay);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The ball `f` where rounds of a chain meet, taken off with those that are `linked`: its
@@ -2551,6 +2739,15 @@ fn rebuild<K>(
             section: c.section,
         });
     }
+    // a picked ball at a round left sharp on its moved edge is lost with it
+    for c in carried.iter().filter(|c| c.picked) {
+        let ball = body
+            .face(c.face)
+            .is_some_and(|f| matches!(f.surface(), Surface::Sphere(_)));
+        if ball && rounds_at(body, c.face, carried).any(|o| sharp.contains(&o.face)) {
+            return Err(unsupported(c.face, BlendWhy::Ball));
+        }
+    }
     let mut out = if blend_asks.is_empty() {
         cx.metered(&mut budget, |cx| gate_as(&mut moved, offsetting, cx))?;
         Done::new(moved, changes, report)
@@ -2639,7 +2836,9 @@ fn rebuild<K>(
     // A picked round whose new radius is under the resolution, or under the least its new
     // edge builds at, is gone, its edge sharp ([`picked`]).
     for c in carried {
-        if c.picked && (c.route == Route::Exact(None) || sharp.contains(&c.face)) {
+        // (a picked ball has no edge of its own: it goes along or the move is refused)
+        let ball = c.supports[0] == c.supports[1];
+        if c.picked && !ball && (c.route == Route::Exact(None) || sharp.contains(&c.face)) {
             out.report.warnings.push(Warning {
                 entity: Entity::Face(c.face),
                 kind: WarningKind::PickNotHonoured {
@@ -2772,7 +2971,8 @@ fn stretch_asks<K>(
 /// for the end edges where those two blends met). `out` is the whole edit from `body`: only the
 /// origins of the faces and edges it made are rewritten, so a reference to the old blend or its
 /// edges finds the new ones, as the pin's tags carry it. A face beside no carried blend's two
-/// supports (a corner patch) keeps what the blend gave it.
+/// supports (a corner patch) keeps what the blend gave it, but for the one that is a ball again
+/// ([`balls_again`]).
 fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], out: &mut Done<K>) {
     let final_body = &out.body;
     let changes = &out.changes;
@@ -2846,6 +3046,8 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], o
             }
         }
     }
+    let again = balls_again((body, final_body), carried, new, &faces, &now);
+    faces.extend(again);
     // each of their edges, the face it was read on and the old edges it is
     let mut edges: Vec<(EdgeId, FaceId, Vec<EdgeId>)> = Vec::new();
     for &(f, c) in &faces {
@@ -2932,6 +3134,62 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], o
             *origins = scx_brep::Origins::new(olds.iter().map(|&o| Origin::Edge(o)).collect());
         }
     }
+}
+
+/// The balls of `carried` that went off with all their rounds (no supports of their own), each with
+/// the one face of `new` that is it again on `after`: the corner every one of its rounds, made again
+/// (`rounds`), ends on at the end where it ended on the ball. None where the rounds are gone or no
+/// one face joins them.
+fn balls_again<'a>(
+    (body, after): (&Brep, &Brep),
+    carried: &'a [Carried],
+    new: &[(FaceId, Vec<FaceId>)],
+    rounds: &[(FaceId, &'a Carried)],
+    now: &dyn Fn(FaceId) -> Vec<FaceId>,
+) -> Vec<(FaceId, &'a Carried)> {
+    // the ends of the face `f` of `b`, whose supports `side` tells, on the face `on`
+    let ends = |b: &Brep, f: FaceId, on: FaceId, side: &dyn Fn(FaceId) -> Option<usize>| {
+        let mut found: Vec<Option<[usize; 2]>> = Vec::new();
+        if let Some(face) = b.face(f) {
+            for u in face.uses() {
+                if u.edge().fins().any(|n| n.face == on) {
+                    found.push(rails_round(face, u.edge().id(), side));
+                }
+            }
+        }
+        found
+    };
+    let mut out = Vec::new();
+    for ball in carried.iter().filter(|c| {
+        c.supports[0] == c.supports[1]
+            && body
+                .face(c.face)
+                .is_some_and(|f| matches!(f.surface(), Surface::Sphere(_)))
+    }) {
+        let at: Vec<&Carried> = rounds_at(body, ball.face, carried).collect();
+        // `c` made again ends on `g` where it ended on the ball
+        let joins = |c: &Carried, g: FaceId| {
+            let was = ends(body, c.face, ball.face, &|f| {
+                c.supports.iter().position(|&s| s == f)
+            });
+            rounds
+                .iter()
+                .filter(|(_, o)| o.face == c.face)
+                .any(|&(f, _)| {
+                    let side = |x: FaceId| c.supports.iter().position(|&s| now(s).contains(&x));
+                    ends(after, f, g, &side)
+                        .iter()
+                        .any(|n| was.iter().any(|w| !other_end(*w, *n)))
+                })
+        };
+        let mut found = new.iter().map(|(g, _)| *g).filter(|&g| {
+            !at.is_empty() && !rounds.iter().any(|(f, _)| *f == g) && at.iter().all(|c| joins(c, g))
+        });
+        if let (Some(g), None) = (found.next(), found.next()) {
+            out.push((g, ball));
+        }
+    }
+    out
 }
 
 /// What `rail` tells of the faces across the nearest edges before and after edge `e` in its loop
