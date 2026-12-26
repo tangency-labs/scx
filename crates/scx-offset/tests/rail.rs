@@ -555,3 +555,60 @@ fn a_small_round_leaned_at_a_distance() {
         );
     }
 }
+
+/// The scaled top ruling lies on both new supports. At a small tilt
+/// the depth of the cut is sub-resolution, but replacing it by the
+/// tangent line would move both ends by much more than the zone.
+#[test]
+fn a_scaled_ruling_stays_on_the_tilted_lid() {
+    use scx_offset::direct::replace_faces;
+    use scx_surface::Plane;
+
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    for sign in [1., -1.] {
+        let body = rounded(sign, false, cx);
+        let round = body.face(cylinder(&body)).unwrap();
+        let lid = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z > 0.999))
+            .unwrap();
+        for k in [1.001, 1.0001, 1.003, 1.004] {
+            let map = Affine::from_axes(V::X * k, V::Y * k, V::Z * k, P::ORIGIN);
+            let slope = (10. * k - 10.) / (10. + 6. * k);
+            let hinge = P::new(0., sign * 10., 10.);
+            let normal = V::Z + V::Y * (sign * slope);
+            let center = P::new(0., -sign * 6. * k, 6. * k);
+            let tangent = center + *normal.normalized().unwrap() * (4. * k);
+            let carried = P::new(0., -sign * 6. * k, 10. * k);
+            // Moving the same plane out to true tangency must give
+            // the new tangent, not the carried ruling just beside it.
+            for (anchor, target) in [(hinge, carried), (tangent, tangent)] {
+                let frame = Frame::new(anchor, normal, V::X).unwrap();
+                let mut with = [
+                    (round.id(), round.surface().transformed(&map).unwrap().0),
+                    (lid.id(), Surface::Plane(Plane::new(frame))),
+                ];
+                for _ in 0..2 {
+                    let done = replace_faces(&body, &with, cx).unwrap();
+                    for x in [-10., 10.] {
+                        let expected = target + V::X * x;
+                        assert!(
+                            done.body
+                                .vertices()
+                                .any(|v| v.point().distance(expected) < 1e-8),
+                            "lost the scaled ruling at {x} for {k} on side {sign}"
+                        );
+                    }
+                    assert!(
+                        scx_check::check(&done.body, cx, scx_check::Scope::Full)
+                            .unwrap()
+                            .is_clean()
+                    );
+                    with.reverse();
+                }
+            }
+        }
+    }
+}
