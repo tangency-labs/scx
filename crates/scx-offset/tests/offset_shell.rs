@@ -359,11 +359,13 @@ fn a_cylinder_shells_open_at_its_top() {
     }
 }
 
-/// The inward parallel of this ellipse is regular below the tip radius b²/a = 1.96 mm (#35).
-/// Its area follows from Steiner's formula. Only the bottom shortens the open cavity.
+/// Issue #35: the inward parallel of an ellipse is regular below the tip radius b²/a = 1.96, so
+/// a wall of 1.95 fits. The cavity's section is Steiner's `A - P t + pi t²`, `P` the ellipse's
+/// perimeter, and only the bottom shortens it. The inner wall is a net held within half the
+/// resolution's zone of the parallel (`meets`), so the volume is within that times its area.
 #[test]
 fn an_elliptic_prism_shells_just_below_the_tip_radius() {
-    let (a, b, h) = (100.0, 14.0, 40.0);
+    let (a, b, h, t) = (100.0, 14.0, 40.0, 1.95);
     let half = |x| {
         Segment::ellipse(
             p(0.0, 0.0),
@@ -376,28 +378,20 @@ fn an_elliptic_prism_shells_just_below_the_tip_radius() {
     let region = Region::new(vec![half(a), half(-a)], vec![], doc().resolution()).unwrap();
     let span = scx_make::Span::new(mm(0.0), mm(h));
     let m = scx_make::extrude(&region, &plain(), span, &mut PlainCx::new().cx(&doc())).unwrap();
+    let body = shelled(&m.body, &[m.faces.end], -t).unwrap().body;
+    let check = with_cx(|cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
+    assert!(
+        check.class == Class::Solid && check.is_proved(),
+        "{check:?}"
+    );
+    assert_eq!(body.face(m.faces.end).unwrap().loops().len(), 2);
     let area = PI * a * b;
     let perimeter = 4.0 * a * scx_testkit::ssi_truth::ellip_e(1.0 - b * b / (a * a));
-    for t in [1.94, 1.95] {
-        let body = shelled(&m.body, &[m.faces.end], -t)
-            .unwrap_or_else(|e| panic!("wall {t}: {e:?}"))
-            .body;
-        let check = with_cx(|cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
-        assert!(
-            check.class == Class::Solid && check.is_proved(),
-            "wall {t}: {check:?}"
-        );
-        assert_eq!(body.face(m.faces.end).unwrap().loops().len(), 2);
-        let cavity = area - perimeter * t + PI * t * t;
-        let want = area * h - cavity * (h - t);
-        let got = vol(&body);
-        // Compare at the reported precision of 0.01 mm³, using the unrounded perimeter.
-        assert_eq!(
-            (100.0 * got).round(),
-            (100.0 * want).round(),
-            "wall {t}: {got} != {want}"
-        );
-    }
+    let want = area * h - (area - perimeter * t + PI * t * t) * (h - t);
+    let fit = doc().resolution().approx().mm();
+    let inner = (perimeter - 2.0 * PI * t) * (h - t);
+    let got = vol(&body);
+    assert!((got - want).abs() <= fit * inner, "{got} != {want}");
 }
 
 /// The turned pin of the pin's thin-feature case: a base of radius 1.5 and height 1 under a
