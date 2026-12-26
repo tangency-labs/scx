@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! Return a bevel or a straight end across a spherical recess. The extra
+//! Return a bevel or a straight end across a round recess. The extra
 //! material is a trapezoidal prism between the stationary sides,
-//! less the ball. At the intersection of the sides it becomes a
+//! less the recess. At the intersection of the sides it becomes a
 //! triangular prism and the bevel disappears (row PF6506: also where
 //! the recess lies wholly inside it, a ring in the bevel). A bevel
 //! clear of any recess is not read here: `super::vanish` closes it at
@@ -14,11 +14,16 @@ use scx_num::{frame::Frame, units::Length, vector2d::Point2, vector3d::Point3};
 use scx_planar::{Region, Segment};
 
 const EPS: f64 = 128. * f64::EPSILON;
+enum Tool {
+    Ball(Frame, Length),
+    Bore(Frame, Length, Length),
+}
+
 struct Patch {
     frame: Frame,
     span: scx_make::Span,
     boundary: Vec<Segment>,
-    ball: (Frame, Length),
+    tool: Tool,
     /// Where the bevel closes, if it does.
     closed: Option<(UsedUp, f64)>,
 }
@@ -112,6 +117,7 @@ fn plan(
     }
     let mut circle = false;
     let mut ball = None;
+    let mut bore = None;
     let mut sides = Vec::new();
     let mut caps = Vec::new();
     let mut local = std::collections::BTreeSet::from([id]);
@@ -139,6 +145,15 @@ fn plan(
             ball = Some((*s.frame(), s.radius()));
             continue;
         }
+        if let Surface::Cylinder(c) = g.surface() {
+            if bore.is_some()
+                || g.shell(FaceSide::Front).region().is_solid() != (c.sense().sign() > 0.)
+            {
+                return None;
+            }
+            bore = Some((g, *c.frame(), c.radius()));
+            continue;
+        }
         let (a, v) = outward_plane(g)?;
         let c = v.dot(n);
         if c.abs() <= EPS {
@@ -149,16 +164,18 @@ fn plan(
             return None;
         }
     }
-    if !circle {
+    if !matches!(
+        (ball, bore, circle),
+        (Some(_), None, true) | (None, Some(_), _)
+    ) {
         return None;
     }
-    let ball = ball?;
     // A recess crossing the outside edge of a planar end can
     // become an isolated window as the end advances. The same
     // sweep applies, with two parallel rails and no ridge.
     let straight = caps.len() == 4 && sides.is_empty();
     if straight {
-        if face.loops().len() != 1 {
+        if bore.is_some() || face.loops().len() != 1 {
             return None;
         }
         let z = caps.first()?.1;
@@ -231,7 +248,7 @@ fn plan(
         }
         Some(limit)
     };
-    // Keep small retrims on the local path. In the moving plane the
+    // Keep small retrims on the local path. For a ball, in the moving plane the
     // clipped rectangle changes topology at a sphere tangency to
     // its interior, a rail, or a corner. Squared distance along each
     // of those trajectories is a convex quadratic in the offset.
@@ -241,7 +258,9 @@ fn plan(
     // Choose once, before constructing either result.
     let reached = ridge.filter(|&limit| closes_at(d, limit, da, dc, zone));
     let closes = reached.is_some();
-    if !closes {
+    if let Some(ball) = ball
+        && !closes
+    {
         let q = frame.to_local(ball.0.origin());
         let r = ball.1.mm();
         // An oblique notch can cross a chart pole before it clears
@@ -267,8 +286,80 @@ fn plan(
             return None;
         }
     }
+    let tool = if let Some((wall, axis, radius)) = bore {
+        // A bore normal to one side opens through that rail alone.
+        // In a section perpendicular to its axis, either rail projects
+        // to a line parallel to z. Its signed distance from the centre
+        // varies linearly up to the ridge. Keep ordinary retrims local.
+        let mut v = axis.z().as_vec();
+        if v.dot(n) < 0. {
+            v = -v;
+        }
+        let (near, slope, far) = if v.dot(y) > 0. {
+            (c, dc, a)
+        } else {
+            (a, da, c)
+        };
+        if v.dot(z).abs() > EPS || (v.dot(n) + slope * v.dot(y)).abs() > EPS {
+            return None;
+        }
+        // A circular opening on that same support is essential. Do
+        // not extend an unrelated or stopped cylinder through it.
+        let mut open = false;
+        for u in wall.uses() {
+            tick()?;
+            if matches!(
+                u.edge().shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(_),
+                    ..
+                }
+            ) && let Some(adj) = u.edge().fins().find(|f| f.face != wall.id())
+                && local.contains(&adj.face)
+                && let Some((_, normal)) = b.face(adj.face).and_then(outward_plane)
+                && (normal - v).length() <= EPS
+            {
+                open = true;
+                break;
+            }
+        }
+        if !open {
+            return None;
+        }
+        let r = radius.mm();
+        let delta = p - axis.origin();
+        let towards = (n * v.dot(y) - y * v.dot(n)) * v.dot(y).signum();
+        let gap = |x, t| (delta + n * x + y * t).dot(towards);
+        let limit = ridge?;
+        let x = reached.unwrap_or(d);
+        if -delta.dot(z) - r <= lo + zone
+            || -delta.dot(z) + r >= hi - zone
+            || gap(0., near).abs() > r + zone
+            || gap(0., far) <= r + zone
+            || gap(limit, near + limit * slope) <= r + zone
+            || gap(x, near + x * slope) < r - zone
+        {
+            return None;
+        }
+        // The replacement prism lies inside this box in the bevel
+        // frame. Keep both artificial ends outside even at closure.
+        let extent = x + a.abs().max(c.abs()) + lo.abs().max(hi.abs()) + r;
+        if !extent.is_finite() || EPS * (p.max_dimension() + delta.length() + extent) > zone {
+            return None;
+        }
+        let dir = axis.z().as_vec();
+        let start = axis.origin() + dir * (delta.dot(dir) - extent);
+        Tool::Bore(
+            Frame::new(start, dir, axis.x().as_vec())?,
+            radius,
+            Length::from_mm(2. * extent),
+        )
+    } else {
+        let (frame, radius) = ball?;
+        Tool::Ball(frame, radius)
+    };
     // The old trim must lie inside the rectangle. Check the
-    // extrema of circular trims as well as their endpoints.
+    // extrema of circular and elliptical trims as well as their endpoints.
     for u in face.uses() {
         tick()?;
         let scx_brep::EdgeShape::Curve { curve, interval } = u.edge().shape() else {
@@ -345,7 +436,7 @@ fn plan(
         frame,
         span: scx_make::Span::new(Length::from_mm(lo), Length::from_mm(hi)),
         boundary,
-        ball,
+        tool,
         closed,
     })
 }
@@ -370,8 +461,11 @@ pub(super) fn restore(
             scx_make::extrude(&profile, &a.frame, a.span, cx)
         })
         .map_err(|e| super::feature::construction(&e))?;
-    let sphere = cx
-        .metered(&mut budget, |cx| scx_make::sphere(&a.ball.0, a.ball.1, cx))
+    let cutter = cx
+        .metered(&mut budget, |cx| match a.tool {
+            Tool::Ball(f, r) => scx_make::sphere(&f, r, cx).map(|m| m.body),
+            Tool::Bore(f, r, h) => scx_make::cylinder(&f, r, h, cx).map(|m| m.body),
+        })
         .map_err(|e| super::feature::construction(&e))?;
     let mut combine = |left: &Brep, right: &Brep, op| {
         super::stage(
@@ -381,7 +475,7 @@ pub(super) fn restore(
             |d| Some(&d.report),
         )
     };
-    let patch = combine(&prism.body, &sphere.body, scx_boolean::BooleanOp::Subtract)?;
+    let patch = combine(&prism.body, &cutter, scx_boolean::BooleanOp::Subtract)?;
     let mut made: Done<Moved> = combine(b, &patch.body, scx_boolean::BooleanOp::Union)?.kind();
     made.report = patch.report.kind().then(made.report);
     if a.closed.is_none() {
