@@ -12,8 +12,10 @@ use crate::OffsetDefect;
 use scx_brep::{EdgeId, EdgeShape, FaceSide, op::Report};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, Recognised};
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::{extent1d::Extent1d, extent3d::Extent3d};
+use scx_surface::{Cylinder, Torus};
 use std::collections::BTreeMap;
 
 const ANGLE: f64 = 64. * f64::EPSILON;
@@ -35,26 +37,43 @@ fn wall(s: &Surface, n: Vec3) -> bool {
 }
 
 // Projection of a world box double counts the width of a tilted
-// end. Enclose its actual height along the slide. Allow the whole
-// torus regardless of where the periodic parameter seams lie.
+// end. Enclose the lowest height along the slide of the trimmed face
+// itself: about an axis, by the box of its copy about the z axis, and
+// across the axis by its reach too, which holds for any turn.
 fn bottom(f: scx_brep::Face<'_>, n: Vec3, zone: f64) -> Option<f64> {
-    let dot = |p: Vec3| projection(p, n);
+    let uv = f.uv_box()?;
+    let about = |frame: &Frame, upright: Surface, reach: Ivl| {
+        let own = upright.box_over(uv)?;
+        let (lo, hi) = (own.min(), own.max());
+        let [x, y, z] = [frame.x(), frame.y(), frame.z()].map(|d| projection(d.as_vec(), n));
+        let across = x * Ivl::new(lo.x, hi.x) + y * Ivl::new(lo.y, hi.y);
+        let whole = across_axis(x, y, reach);
+        let across = Ivl::new(across.lo.max(whole.lo), across.hi.min(whole.hi));
+        Some(projection(frame.origin().to_vec(), n) + across + z * Ivl::new(lo.z, hi.z))
+    };
     let range = match f.surface() {
-        Surface::Plane(_) => f.surface().range_along(n, f.uv_box()?)?,
+        s @ Surface::Plane(_) => s.range_along(n, uv)?,
+        Surface::Cylinder(c) => {
+            let upright = Cylinder::new(Frame::WORLD, c.radius(), c.sense()).ok()?;
+            let reach = Ivl::from(c.radius().mm());
+            about(c.frame(), Surface::Cylinder(upright), reach)?
+        }
         Surface::Torus(t) => {
-            let frame = t.frame();
-            let r = Ivl::from(t.minor().mm());
-            let radial = Ivl::from(t.major().mm()) + r;
-            let unit = Ivl::new(-1., 1.);
-            dot(frame.origin().to_vec())
-                + (dot(frame.x().as_vec()) * unit + dot(frame.y().as_vec()) * unit) * radial
-                + dot(frame.z().as_vec()) * r * unit
+            let upright = Torus::new(Frame::WORLD, t.major(), t.minor(), t.sense()).ok()?;
+            let reach = Ivl::from(t.major().mm()) + Ivl::from(t.minor().mm());
+            about(t.frame(), Surface::Torus(upright), reach)?
         }
         _ => return None,
     };
     let error = f.rim_accuracy().map_or(0., |r| r.length().mm());
     let bound = range - margin(n, error, zone);
     bound.is_finite().then_some(bound.lo)
+}
+
+// What lies within `reach` of an axis, seen along a direction with the
+// components `x` and `y` across that axis.
+fn across_axis(x: Ivl, y: Ivl, reach: Ivl) -> Ivl {
+    (x.square() + y.square()).sqrt() * reach * Ivl::new(-1., 1.)
 }
 
 fn projection(p: Vec3, n: Vec3) -> Ivl {
@@ -69,21 +88,28 @@ fn margin(n: Vec3, error: f64, zone: f64) -> Ivl {
         * (Ivl::from(n.x.abs()) + Ivl::from(n.y.abs()) + Ivl::from(n.z.abs()))
 }
 
-// A line across a wide, tilted base can have box corners above
-// the moving end. Enclose the full trimmed line, not just its vertices.
-fn line_below(e: scx_brep::Edge<'_>, n: Vec3, cut: f64, zone: f64) -> bool {
-    let EdgeShape::Curve {
-        curve: Curve::Line(l),
-        interval,
-    } = e.shape()
-    else {
+// An edge across a wide, tilted base can have box corners above the
+// moving end. Enclose the full trimmed line, not just its vertices, and
+// the full circle, whichever part of it the edge is.
+fn edge_below(e: scx_brep::Edge<'_>, n: Vec3, cut: f64, zone: f64) -> bool {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
         return false;
     };
+    let height = match curve {
+        Curve::Line(l) => {
+            projection(l.origin().to_vec(), n)
+                + projection(l.direction(), n) * Ivl::new(interval.min(), interval.max())
+        }
+        Curve::Circle(c) => {
+            let [x, y] = [c.frame().x(), c.frame().y()].map(|d| projection(d.as_vec(), n));
+            projection(c.frame().origin().to_vec(), n)
+                + across_axis(x, y, Ivl::from(c.radius().mm()))
+        }
+        _ => return false,
+    };
     let error = e.accuracy().map_or(0., |r| r.acc.length().mm());
-    let height = projection(l.origin().to_vec(), n)
-        + projection(l.direction(), n) * Ivl::new(interval.min(), interval.max())
-        + margin(n, error, zone);
-    height.is_finite() && height.hi < cut
+    let top = height + margin(n, error, zone);
+    top.is_finite() && top.hi < cut
 }
 
 fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Band> {
@@ -151,7 +177,7 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
                     .corners()
                     .iter()
                     .any(|p| p.to_vec().dot(n) >= cut)
-                    && !line_below(e, n, cut, zone)
+                    && !edge_below(e, n, cut, zone)
                 {
                     return None;
                 }
