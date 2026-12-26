@@ -14,6 +14,8 @@
 //!   a cubic crossing the edge line there at an inflection is not read as a touch (PF2048);
 //! - a cubic flat on an analytic plane over one span is one overlap there, knot to knot;
 //! - a cubic that dips past the plane after its flat span and crosses back keeps the crossing;
+//! - a segment held at degree 1 or 2 along a straight side of a twisted wall of either degree,
+//!   or along a part of it, is one overlap, never cut to pieces;
 //! - the budget and the stop end the search with their errors.
 
 #![allow(
@@ -1092,4 +1094,54 @@ fn a_cubic_that_dips_past_its_flat_span_keeps_its_crossing() {
         }
     }
     assert!(faults.is_empty(), "\n{}", faults.join("\n"));
+}
+
+/// A wall's straight side as a neighbour's side holds it: the same degree or not, whole or in
+/// part (each once cut to pieces along the wall and left undecided).
+#[test]
+fn a_segment_of_either_degree_along_a_walls_straight_side_overlaps_it() {
+    // From (0, 0, 0) (8, 0, 0) up to (0, 4, 8) (4, 4, 0), straight along `u` at `v = 0` and 1.
+    let wall = |p: usize| {
+        let ends = [
+            [[0.0, 0.0, 0.0], [8.0, 0.0, 0.0]],
+            [[0.0, 4.0, 8.0], [4.0, 4.0, 0.0]],
+        ];
+        let at = |[a, b]: [[f64; 3]; 2], i: usize| {
+            let s = i as f64 / p as f64;
+            [0, 1, 2].map(|k| a[k] + s * (b[k] - a[k]))
+        };
+        let points = (0..=p).flat_map(|i| ends.map(|e| at(e, i))).collect();
+        let clamped = |p: usize| {
+            let knots = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+            KnotVector::new(p, knots).unwrap()
+        };
+        let net = Net::new(p + 1, 2, points).unwrap();
+        Surface::from(NurbsSurface::new(clamped(p), clamped(1), net, None).unwrap())
+    };
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let raised = |a: f64, b: f64| {
+        let points = [a, 0.5 * (a + b), b].map(|x| [x, 0.0, 0.0]).to_vec();
+        nurbs(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], points, None)
+    };
+    for (what, c) in [
+        ("degree 2", raised(0.0, 8.0)),
+        ("degree 2, a part", raised(2.0, 6.0)),
+        ("degree 2, back", raised(8.0, 0.0)),
+        ("degree 1", nurbs_segment([0.0; 3], [8.0, 0.0, 0.0], 1)),
+    ] {
+        for p in [1, 2] {
+            // the search leaves a curve undecided past this many pieces
+            let mut left = Budget::new(1 << 15);
+            let over = domain(&c);
+            let got = intersect_curve(&c, &over, &wall(p), &se, zone(), &mut left, &Stop::new());
+            let got = got.unwrap_or_else(|e| panic!("{what} on a wall of degree {p}: {e:?}"));
+            let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+                panic!("{what} on a wall of degree {p}: {got:?}");
+            };
+            assert!(
+                t.min() <= 1e-12 && t.max() >= 1.0 - 1e-12,
+                "{what}, {p}: {t:?}"
+            );
+        }
+    }
 }
