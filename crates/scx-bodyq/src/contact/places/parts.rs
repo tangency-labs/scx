@@ -22,6 +22,7 @@ use super::rate::{Cover, Track, Way};
 use super::section::{Meet, Reach, Shared};
 use super::shape::Shape;
 use super::slide::{Slide, Stand, slide};
+use super::tie::Tie;
 use super::{Run, RunSide, is_collapsed};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::reads::outward_normal_near;
@@ -84,6 +85,8 @@ pub(super) struct Find {
     pub(super) form: Form,
     pub(super) witness: [Point3; 2],
     pub(super) tracks: Vec<Track>,
+    /// Whether its pairs are proved to be equally far apart.
+    pub(super) tie: Tie,
     /// The box of what it is found on in the first body.
     pub(super) bx: Extent3d,
 }
@@ -389,6 +392,10 @@ pub(super) fn solve<'a>(
         for t in &mut f.tracks {
             t.off += stray;
         }
+        // an edge that stands off its faces is no exact line of theirs
+        if stray > 0.0 {
+            f.tie = Tie::Loose;
+        }
         kept.push(f);
     }
     Ok(kept)
@@ -457,7 +464,8 @@ impl<'a> Pair<'_, 'a> {
                             }
                         }
                     };
-                    out.extend(found);
+                    let tie = Tie::of_section(&shared, &s, &t, gap);
+                    out.extend(found.into_iter().map(|f| Find { tie, ..f }));
                 }
                 Meet::Cross(p) if self.sizes.cross => {
                     let at = shared.lift(p);
@@ -634,6 +642,7 @@ impl<'a> Pair<'_, 'a> {
                 }]),
                 witness,
                 tracks: vec![self.track(way, turn)],
+                tie: Tie::Loose,
                 bx: self.a.bx,
             });
         }
@@ -645,6 +654,7 @@ impl<'a> Pair<'_, 'a> {
     fn track(&self, way: Way, turn: f64) -> Track {
         Track {
             way,
+            tie: None,
             off: self.sizes.slack,
             skew: SLACK + self.sizes.slack / self.reach().far.max(f64::MIN_POSITIVE) + turn,
         }
@@ -865,6 +875,7 @@ impl<'a> Pair<'_, 'a> {
                 off: track.off + loose,
                 ..track
             }],
+            tie: Tie::Loose,
             bx: self.a.bx,
         }])
     }
@@ -955,6 +966,7 @@ impl<'a> Pair<'_, 'a> {
             form: Form::Area(area.strips),
             witness: [p, q],
             tracks,
+            tie: Tie::of_area(&s, &t, gap),
             bx: self.a.bx,
         }])
     }
@@ -1230,6 +1242,7 @@ impl<'a> Pair<'_, 'a> {
                 }]),
                 witness: ends,
                 tracks: vec![self.track(way, turn)],
+                tie: Tie::of_area(&own, &shape, gap),
                 bx: self.a.bx,
             });
         }

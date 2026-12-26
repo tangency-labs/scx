@@ -167921,7 +167921,10 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   - A pair with one point on the boundary of a face was listed without a look at the face beside it, so rims that slide nearer along a cone were on the list. It is tested as a pair of the edge or the vertex there.
   - Two edges or faces counted as parallel only to 1e-13, whatever their length, so two leaning blocks 2 apart and 5,000 from the origin ended in `Short`. The share is now of the length the pair is read over, and the rate's bracket takes it in.
   - The hunt's steps invert by `scx_algo::krawczyk` in place of a solver of their own.
-- Where bodies lie parallel but for a tilt or an offset of 1e-10 to 1e-5, the nearest place is one place and the rate is its rate: it holds for motions smaller than that tilt. `within` lists the others.
+- Pairs nearer than the others by less than the rounding of the coordinates: the list holds all that may be nearest, and a pin 1e-13 off the middle of its bore is an area like one in the middle. Its rate towards the farther side is 1,
+  not the -1 of a tie, so a tie counts only where the stored numbers prove it (`places/tie.rs`: exact signs of dot products, and differences without a rounding). Where they do not, the bracket reaches from the least rate of all pairs that
+  may be nearest to the greatest, -1 to 1 for that pin. Bodies drawn along the axes keep their ties; in a leaning frame most are lost to the rounding of the points, and the bracket is wide there.
+- Where bodies lie parallel but for a tilt or an offset above that rounding, up to 1e-5 or so, the nearest place is one place and the rate is its rate: it holds for motions smaller than that tilt. `within` lists the others.
 - Limits, all told by `Short`: spline walls that follow each other at nearly one distance, a cone that touches a cylinder along a line, and long round bodies all but parallel, which take the whole of 200,000 units. Two plates cost about
   the square of their holes.
 - Tests: `nearest_places`, `nearest_places_corners`; ours are `a_gap_far_from_the_origin_is_as_narrow`, `rims_that_slide_nearer_along_the_next_face_are_no_place` and `a_foot_far_along_an_axis_is_at_the_height_of_its_point`.

@@ -256,7 +256,7 @@ fn a_leaning_pin_is_nearest_at_both_rims() {
 /// closes the gap.
 #[test]
 fn a_centred_pin_is_nearest_all_over_the_wall() {
-    for f in frames() {
+    for (k_frame, f) in frames().into_iter().enumerate() {
         let (a, b) = (plate(&f), pin(&f, 0.0, 0.0));
         let got = places(&a, &b, 0.001);
         assert_eq!(got.places().len(), 1, "{:?}", got.places());
@@ -268,11 +268,68 @@ fn a_centred_pin_is_nearest_all_over_the_wall() {
         for k in 0..12 {
             let (s, c) = fmath::sin_cos(f64::from(k) * 0.523);
             let shift = SmallMotion::shifted(way(&f, c, s, 0.0));
-            check_rate(got.rate(&shift).unwrap(), -1.0, -1.0);
+            check_tie(got.rate(&shift).unwrap(), k_frame, -1.0, -1.0);
         }
         let along = SmallMotion::shifted(way(&f, 0.0, 0.0, 1.0));
         check_rate(got.rate(&along).unwrap(), 0.0, 0.0);
         check_swapped(&a, &b, 0.001, &[along]);
+    }
+}
+
+/// Whether the stored numbers of bodies drawn in the frame number `k` of [`frames`] keep a tie:
+/// those of the last two lean, and round each point and direction for itself.
+const fn is_square(k: usize) -> bool {
+    k < LEANS
+}
+
+/// The first of [`frames`] that leans.
+const LEANS: usize = 2;
+
+/// The rate of a tie: `along` and `against` where the numbers prove it. Where they do not, the
+/// bracket starts there and reaches up to the rate of any of the pairs.
+#[track_caller]
+fn check_tie(got: GapRate, k: usize, along: f64, against: f64) {
+    if is_square(k) {
+        return check_rate(got, along, against);
+    }
+    for (r, want) in [(got.along, along), (got.against, against)] {
+        assert!(
+            (r.lower() - want).abs() < 1e-6 && want - CLOSE <= r.upper(),
+            "{want} not the start of {r:?}"
+        );
+    }
+}
+
+/// 1307G: a pin or a ball nearer to one side by less than the rounding of the coordinates. The
+/// nearest is then that side alone, and moving from it opens the gap: the rate is 1, not the -1 of
+/// a tie.
+#[test]
+fn a_side_nearer_by_less_than_the_rounding_may_be_nearest_alone() {
+    let far = Frame::new(Point3::new(0.0, 0.0, 1_048_576.0), Vec3::Z, Vec3::X).unwrap();
+    let x = SmallMotion::shifted(Vec3::X);
+    for (f, off, listed) in [(Frame::WORLD, 1e-13, 2), (far, 1e-8, 2)] {
+        for off in [off, -off] {
+            for (a, b, listed) in [
+                (channel(&f), ball(&f, off), listed),
+                (plate(&f), pin(&f, off, 0.0), 1),
+            ] {
+                for (got, sign) in [(places(&a, &b, 0.01), 1.0), (places(&b, &a, 0.01), -1.0)] {
+                    assert_eq!(got.places().len(), listed, "{:?}", got.places());
+                    let r = got.rate(&x).unwrap();
+                    // the second body moves away from the side it is nearer to, or towards it
+                    let want = -off.signum() * sign;
+                    for (r, want) in [(r.along, want), (r.against, -want)] {
+                        assert!(r.lower() <= want && want <= r.upper(), "{want}: {r:?}");
+                        assert!((r.lower() + 1.0).abs() < 1e-6 && r.upper() < 1.0 + 1e-6);
+                    }
+                }
+            }
+        }
+        // in the middle, the same bodies tie
+        for (a, b) in [(channel(&f), ball(&f, 0.0)), (plate(&f), pin(&f, 0.0, 0.0))] {
+            let got = places(&a, &b, 0.01);
+            check_rate(got.rate(&x).unwrap(), -1.0, -1.0);
+        }
     }
 }
 
@@ -305,7 +362,7 @@ fn a_shifted_pin_is_nearest_along_one_line() {
 #[test]
 fn facing_squares_close_at_an_edge() {
     let doc = Document::default();
-    for f in frames() {
+    for (k, f) in frames().into_iter().enumerate() {
         let size = [mm(10.0), mm(10.0), mm(4.0)];
         let a = block(&f, size, &doc).unwrap().body;
         let over = Frame::new(
@@ -319,7 +376,7 @@ fn facing_squares_close_at_an_edge() {
         check_gap(&got.places()[0], 3.0);
         assert!(matches!(&got.places()[0].spread, Spread::Area(on) if on.len() == 1));
         let turn = SmallMotion::turned(way(&f, 1.0, 0.0, 0.0), at(&f, 5.0, 5.0, 7.0));
-        check_rate(got.rate(&turn).unwrap(), -5.0, -5.0);
+        check_tie(got.rate(&turn).unwrap(), k, -5.0, -5.0);
         check_swapped(&a, &b, 0.001, &[turn]);
     }
 }
@@ -327,7 +384,7 @@ fn facing_squares_close_at_an_edge() {
 /// Rows 6 to 8: a ball between two walls of one body, in the middle and 0.01 off it.
 #[test]
 fn a_ball_between_two_walls() {
-    for f in frames() {
+    for (k, f) in frames().into_iter().enumerate() {
         let a = channel(&f);
         let x = SmallMotion::shifted(way(&f, 1.0, 0.0, 0.0));
         let middle = ball(&f, 0.0);
@@ -336,7 +393,7 @@ fn a_ball_between_two_walls() {
         for p in got.places() {
             check_gap(p, 1.0);
         }
-        check_rate(got.rate(&x).unwrap(), -1.0, -1.0);
+        check_tie(got.rate(&x).unwrap(), k, -1.0, -1.0);
         check_swapped(&a, &middle, 0.001, &[x]);
 
         let off = ball(&f, 0.01);
@@ -574,7 +631,10 @@ impl Rated {
             let there = proved_gap(&a, &some_body(kb, &moved(f, m, by)));
             let (lo, hi) = ((there.0 - here.1) / H, (there.1 - here.0) / H);
             read &= hi - lo < 1e-3;
-            if r.width() > 1e-3 || r.lower() > hi + self.slide || r.upper() < lo - 2e-4 {
+            // wide only where the pairs that may be nearest disagree: then the least of them is
+            // what a step of `H` reads
+            let vague = r.width() > 1e-3 && r.lower() < lo - self.slide;
+            if vague || r.lower() > hi + self.slide || r.upper() < lo - 2e-4 {
                 self.wrong.push(format!(
                     "{case}: {r:?} against {lo} .. {hi} by {by}, {:?}",
                     got.places()
@@ -1101,7 +1161,7 @@ fn a_part_of_the_faces_is_searched_alone() {
 #[test]
 fn faces_about_one_middle_are_nearest_all_over() {
     let doc = Document::default();
-    for f in frames() {
+    for (k, f) in frames().into_iter().enumerate() {
         let shift = |x: f64, y: f64, z: f64| SmallMotion::shifted(way(&f, x, y, z));
         let a = bowl(&f, mm(3.0), mm(4.0), &doc).unwrap().body;
         let b = sphere(&f, mm(2.0), &doc).unwrap().body;
@@ -1110,8 +1170,8 @@ fn faces_about_one_middle_are_nearest_all_over() {
         check_gap(&got.places()[0], 1.0);
         assert!(matches!(&got.places()[0].spread, Spread::Area(_)));
         // the bowl is the lower half, its rim level with the middle
-        check_rate(got.rate(&shift(0.0, 0.0, -1.0)).unwrap(), -1.0, 0.0);
-        check_rate(got.rate(&shift(0.6, 0.8, 0.0)).unwrap(), -1.0, -1.0);
+        check_tie(got.rate(&shift(0.0, 0.0, -1.0)).unwrap(), k, -1.0, 0.0);
+        check_tie(got.rate(&shift(0.6, 0.8, 0.0)).unwrap(), k, -1.0, -1.0);
         check_swapped(&a, &b, 0.001, &[shift(0.0, 0.0, -1.0)]);
 
         // a channel of radius 5 along the frame's -y, its rims 0.5 radians below the middle, and a
@@ -1141,9 +1201,10 @@ fn faces_about_one_middle_are_nearest_all_over() {
         let got = places(&a, &b, 0.001);
         assert_eq!(got.places().len(), 1, "{:?}", got.places());
         check_gap(&got.places()[0], 5.0);
-        check_rate(got.rate(&shift(0.0, 0.0, -1.0)).unwrap(), -1.0, low);
-        check_rate(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), -out, -out);
-        check_rate(got.rate(&shift(0.0, 1.0, 0.0)).unwrap(), 0.0, 0.0);
+        // the wedge's faces lean in every frame, so its edge is on them but for a rounding
+        check_tie(got.rate(&shift(0.0, 0.0, -1.0)).unwrap(), LEANS, -1.0, low);
+        check_tie(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), LEANS, -out, -out);
+        check_tie(got.rate(&shift(0.0, 1.0, 0.0)).unwrap(), LEANS, 0.0, 0.0);
 
         // a cone of half slope with its apex 1.5 inside a countersink of the same slope
         let a = countersink(&f, [mm(1.0), mm(2.5)], mm(3.0), mm(3.5), &doc);
@@ -1161,12 +1222,14 @@ fn faces_about_one_middle_are_nearest_all_over() {
         let cos = 2.0 / 5.0_f64.sqrt();
         let sin = 1.0 / 5.0_f64.sqrt();
         check_gap(&got.places()[0], 1.5 * cos);
-        check_rate(got.rate(&shift(0.0, 0.0, 1.0)).unwrap(), sin, -sin);
-        check_rate(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), -cos, -cos);
+        check_tie(got.rate(&shift(0.0, 0.0, 1.0)).unwrap(), k, sin, -sin);
+        check_tie(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), k, -cos, -cos);
         // about the middle of the countersink's upper rim the apex, 2 below, moves farthest along
         // the normal
         let turn = SmallMotion::turned(way(&f, 0.0, 1.0, 0.0), at(&f, 0.0, 0.0, 3.0));
-        check_rate(got.rate(&turn).unwrap(), -2.0 * cos, -2.0 * cos);
+        // (no border of the area runs through the apex, so the bracket starts there and ends at the
+        // rate of the next border)
+        check_tie(got.rate(&turn).unwrap(), LEANS, -2.0 * cos, -2.0 * cos);
         check_swapped(&a, &b, 0.001, &[turn]);
     }
 }

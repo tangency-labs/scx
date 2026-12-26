@@ -82,6 +82,7 @@ mod rate;
 mod section;
 mod shape;
 mod slide;
+mod tie;
 
 use least::Halt;
 use parts::{Side, Sizes};
@@ -130,8 +131,13 @@ impl NearestPlaces {
     /// turn about `o`. That is the derivative of a least value to one side [Danskin 1966]. The two
     /// are equal and opposite where the gap has a derivative along the motion, and are not where
     /// the nearest places disagree. Only the places as near as the gap count ([`Self::nearest`]),
-    /// so the number is the rate of the gap itself; two places whose brackets overlap count as
-    /// equally near.
+    /// so the number is the rate of the gap itself.
+    ///
+    /// Which of several pairs is the nearest may be closer than the rounding of the coordinates:
+    /// a pin 1e-13 off the middle of its bore is nearest along one line, and one in the middle all
+    /// over. Pairs count as equally near only where the stored numbers prove it. Where they do
+    /// not, any one may be the nearest alone, and the bracket reaches from the least rate of them
+    /// all to the greatest: then its width is what is not known.
     ///
     /// Where the boundaries touch, there is no direction from one point to the other. The common
     /// normal of the two boundaries, out of the first body, takes its place, and a rate below 0

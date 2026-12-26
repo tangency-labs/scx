@@ -18,7 +18,8 @@ use scx_surface::Bracket;
 use super::super::{Foot, Witness};
 use super::area::Strip;
 use super::parts::{Find, Form};
-use super::rate::{Track, Way};
+use super::rate::{Tied, Track, Way};
+use super::tie::Tie;
 use super::{Place, Run, RunSide, Spread};
 use crate::error::BodyqError;
 
@@ -53,7 +54,7 @@ pub(super) fn gather(
     }
     let mut places = Vec::new();
     for m in members.into_values() {
-        places.extend(place(m, near, &mut go_on)?);
+        places.extend(place(m, closures, near, &mut go_on)?);
     }
     in_order(&mut places);
     Ok(places)
@@ -61,7 +62,16 @@ pub(super) fn gather(
 
 /// Each of `finds` as a place of its own.
 pub(super) fn single(finds: Vec<Find>, near: f64) -> Vec<Place> {
-    let one = |f| place(vec![f], near, &mut || Ok(())).ok().flatten();
+    let one = |f| {
+        place(
+            vec![f],
+            &[Closures::new(), Closures::new()],
+            near,
+            &mut || Ok(()),
+        )
+        .ok()
+        .flatten()
+    };
     let mut places: Vec<Place> = finds.into_iter().filter_map(one).collect();
     in_order(&mut places);
     places
@@ -202,6 +212,7 @@ fn rank(on: &[Entity; 2]) -> usize {
 /// The place some finds that touch make up.
 fn place(
     mut finds: Vec<Find>,
+    closures: &[Closures; 2],
     near: f64,
     go_on: &mut impl FnMut() -> Result<(), BodyqError>,
 ) -> Result<Option<Place>, BodyqError> {
@@ -232,7 +243,14 @@ fn place(
     let mut seen = BTreeSet::new();
     let mut tracks: Vec<Track> = Vec::new();
     let mut bare: Vec<Track> = Vec::new();
-    for f in &finds {
+    // an area proved level, whose edges and corners are as far apart as the rest of it
+    let level: Vec<(usize, &Find)> = finds
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| matches!(f.form, Form::Area(_)) && f.tie != Tie::Loose)
+        .collect();
+    let touching = |f: &Find| f.tracks.iter().all(|t| matches!(t.way, Way::Bare { .. }));
+    for (i, f) in finds.iter().enumerate() {
         if seen.insert(f.on) {
             on.push(f.on);
         }
@@ -243,11 +261,21 @@ fn place(
         }
         // only those as near as the place are its nearest pairs
         if f.gap.lo <= least {
+            let of = level.iter().find(|(_, area)| holds(area, f, closures));
+            let tie = match of.copied().unwrap_or((i, f)) {
+                (k, area) if k != i && !touching(area) => Some(Tied::Held),
+                (_, f) if f.tie == Tie::Loose => None,
+                (k, area) => Some(match area.tie {
+                    Tie::Gap(d) => Tied::Gap(d),
+                    _ => Tied::Of(k),
+                }),
+            };
             for t in &f.tracks {
+                let t = Track { tie, ..t.clone() };
                 if matches!(t.way, Way::Bare { .. }) {
-                    bare.push(t.clone());
+                    bare.push(t);
                 } else {
-                    tracks.push(t.clone());
+                    tracks.push(t);
                 }
             }
         }

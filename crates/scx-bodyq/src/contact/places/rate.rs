@@ -12,9 +12,14 @@
 //! where the function is linear, so it has no least value inside. On a sphere it may be inside, at
 //! the one point the closed form gives ([`Way::Ball`]), and on a torus anywhere, so there the
 //! bracket may stay open ([`Way::Tube`]).
+//!
+//! All that is so for the pairs that are nearest. Those listed are the ones that may be, by the
+//! rounding of the coordinates, so the rate is at least the least over all of them. It is at most
+//! the least over a tie ([`Tied`]) where that is what is nearest, and any pair in no tie may be
+//! nearest alone: the upper end is the greatest of all these.
 
 use core::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 
 use scx_brep::{Brep, Entity, UvSide};
 use scx_curve::Curve;
@@ -143,6 +148,20 @@ pub(super) struct Track {
     pub(super) off: f64,
     /// How far its unit normal may lie from the true one.
     pub(super) skew: f64,
+    /// The tie its pairs are proved to be in, `None` where any one may be nearest alone.
+    pub(super) tie: Option<Tied>,
+}
+
+/// Pairs proved to be equally far apart.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Tied {
+    /// Those of one find of a place, by its number.
+    Of(usize),
+    /// All that are exactly this far apart.
+    Gap(f64),
+    /// Those of an edge or a corner of a tied area. The area's own tracks give its upper end: a
+    /// corner beside the area by less than the rounding is no pair of it.
+    Held,
 }
 
 /// How the pairs of a [`Track`] lie.
@@ -236,6 +255,72 @@ impl Cover {
     }
 }
 
+/// The tie a track counts to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    /// None.
+    Alone,
+    /// One of a place, or of all places at one distance.
+    Tie(Option<usize>, u64),
+    /// One whose upper end the tracks of its area give.
+    Held,
+}
+
+/// The rates of tracks that may be nearest, for one motion.
+struct Rates {
+    /// The least of all.
+    lower: f64,
+    /// The greatest of those that may be nearest alone.
+    upper: f64,
+    /// For each tie its least upper end and the greatest rate in it.
+    ties: BTreeMap<Key, [f64; 2]>,
+}
+
+impl Default for Rates {
+    fn default() -> Self {
+        Self {
+            lower: f64::INFINITY,
+            upper: f64::NEG_INFINITY,
+            ties: BTreeMap::new(),
+        }
+    }
+}
+
+impl Rates {
+    /// Takes in a track of the tie `key`, whose least rate is `x`, and `y` for the opposite motion.
+    fn take(&mut self, key: Key, x: Ivl, y: Ivl) {
+        // an area that holds neither has its least and its greatest at its border
+        if x.lo == f64::INFINITY && y.lo == f64::INFINITY {
+            return;
+        }
+        self.lower = self.lower.min(x.lo);
+        // the greatest is the opposite of the least the other way
+        match key {
+            Key::Alone => self.upper = self.upper.max(-y.lo),
+            Key::Held => {}
+            Key::Tie(..) => {
+                let none = [f64::INFINITY, f64::NEG_INFINITY];
+                let [least, most] = self.ties.entry(key).or_insert(none);
+                *least = least.min(x.hi);
+                *most = most.max(-y.lo);
+            }
+        }
+    }
+
+    /// The rate of the gap: at least the least of all, and at most the greatest of those that may
+    /// be nearest, where those of a tie are nearest together or not at all.
+    fn bracket(&self) -> Ivl {
+        let tied = self.ties.values().map(|&[least, most]| {
+            if most > f64::NEG_INFINITY {
+                least.min(most)
+            } else {
+                least
+            }
+        });
+        Ivl::new(self.lower, tied.fold(self.upper, f64::max))
+    }
+}
+
 /// The rate of the gap whose nearest places are `places` ([`super::NearestPlaces::rate`]).
 pub(super) fn gap_rate<'p>(
     places: impl Iterator<Item = &'p Place>,
@@ -246,14 +331,22 @@ pub(super) fn gap_rate<'p>(
         return Err(not_finite);
     }
     let back = motion.opposite();
-    // the least of all: at least the least lower end, at most the least upper end
-    let none = Ivl::new(f64::INFINITY, f64::INFINITY);
-    let (mut along, mut against) = (none, none);
-    let least = |x: Ivl, y: Ivl| Ivl::new(x.lo.min(y.lo), x.hi.min(y.hi));
-    for track in places.flat_map(|p| &p.tracks) {
-        along = least(along, track.least(motion)?);
-        against = least(against, track.least(&back)?);
+    let mut rates = [Rates::default(), Rates::default()];
+    for (at, place) in places.enumerate() {
+        for track in &place.tracks {
+            let [x, y] = [track.least(motion)?, track.least(&back)?];
+            let key = match track.tie {
+                None => Key::Alone,
+                Some(Tied::Gap(d)) => Key::Tie(None, d.to_bits()),
+                Some(Tied::Of(find)) => Key::Tie(Some(at), find as u64),
+                Some(Tied::Held) => Key::Held,
+            };
+            let [along, against] = &mut rates;
+            along.take(key, x, y);
+            against.take(key, y, x);
+        }
     }
+    let [along, against] = rates.map(|r| r.bracket());
     let bracket = |x: Ivl| {
         x.is_finite()
             .then_some(RateBracket {
