@@ -269,7 +269,7 @@ mod tests {
     /// against the period, and the net may still go far in it, or step across the cut.
     #[test]
     fn a_run_over_the_cut_counts_both_its_sides_and_the_step() {
-        let (from, to) = (-(2.0_f64.powi(-52)), 2.0_f64.powi(-55));
+        let (from, to) = (-f64::EPSILON, f64::EPSILON / 8.0);
         for turn in [0.0, 1.0] {
             let c = straight(from + turn, to + turn);
             // 1e12 a unit after the cut: 2.8e-5 at the pcurve's end

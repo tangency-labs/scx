@@ -1106,7 +1106,7 @@ fn a_flank_turned_round_reaches_the_margin_at_its_inner_radius() {
         let s = Surface::Nurbs(Arc::new(n));
         let fb = boxed(0.0, 0.0, f64::from(steps), 1.0);
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let (x, to, _) = scx_surface::extend_ruled_by_margin(&s, fb, 0.5, &mut budget, &stop);
+        let (x, to, _) = extend_ruled_by_margin(&s, fb, 0.5, &mut budget, &stop);
         for (near, far) in [(0.0, to.x_min()), (f64::from(steps), to.x_max())] {
             let at = |u: f64| x.point(Point2::new(u, 0.0));
             let across = at(near).distance(at(far));
