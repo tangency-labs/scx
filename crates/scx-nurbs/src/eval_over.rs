@@ -822,7 +822,8 @@ impl<const D: usize> NurbsCurve<D> {
 const HALVINGS: usize = 8;
 
 /// `h - w q` enclosed, or `None` where it is exactly zero.
-fn numerator_off(h: f64, w: f64, q: f64) -> Option<Ivl> {
+#[must_use]
+pub fn numerator_off(h: f64, w: f64, q: f64) -> Option<Ivl> {
     if h == 0.0 && q == 0.0 {
         return None;
     }

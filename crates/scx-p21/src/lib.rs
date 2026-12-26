@@ -8,7 +8,10 @@
 //! arguments.
 //!
 //! - [`parse`] reads text into an [`Exchange`]; [`write`] writes one back, so that
-//!   `parse(write(x)) == x` for every exchange `write` accepts.
+//!   `parse(write(x)) == x` for every exchange `write` accepts (but for
+//!   [`Exchange::ends_early`], which is no part of a file).
+//! - [`parse_as`] with [`ParseOptions::taking_cut_off`] reads the whole records of a text that
+//!   ends early, and says so ([`Exchange::ends_early`]).
 //! - [`Writer`] builds a DATA section instance by instance, sharing identical ones.
 //! - [`units::context`] reads a representation context's units.
 //!
@@ -22,13 +25,19 @@ pub mod parse;
 pub mod part42;
 pub mod product;
 pub mod protocol;
+pub mod sections;
+mod short_names;
 mod text;
 pub mod units;
 pub mod write;
 
 pub use error::{Limit, P21Error, Refusal, Syntax, Warning};
 pub use exchange::{
-    DataSection, Exchange, FileDescription, FileName, Header, InIdOrder, Instance, Param, Record,
+    DataSection, EndsEarly, Exchange, FileDescription, FileName, Header, InIdOrder, Instance,
+    Lookup, Param, Record,
 };
-pub use parse::{Limits, Parsed, Progress, Unwatched, check_memory, parse, parse_with};
+pub use parse::{
+    Limits, ParseOptions, Parsed, Progress, Unwatched, check_memory, parse, parse_as, parse_with,
+};
+pub use sections::Sections;
 pub use write::{Writer, write, write_into};

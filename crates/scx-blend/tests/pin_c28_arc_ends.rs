@@ -6,6 +6,12 @@
 //! [`taken_beside_the_arc`], held to by hand, by Simpson's rule. Past size 2.25 the rail is traced
 //! to the arc's far side (the trace runs three sizes past the corner), and scx ended the blend
 //! there, taking the bulge with it.
+//!
+//! **Which end.** The arc stops at the plate's side as a log stops at a block's wall on it (row
+//! `PF6136`, Brett D120), so the caller's [`SurfaceExtension`] says what closes a round behind the
+//! side: `Follow`, solidcore's end and a saved round's, the arc's cylinder; `Tangent`, the default,
+//! the cylinder's tangent plane at the corner. No reading of the shape chooses between them. A
+//! chamfer ends on the cylinder under either.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -15,12 +21,14 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, SurfaceExtension, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::{
@@ -81,13 +89,26 @@ fn taken_beside(ch: bool, d: f64, x0: f64, r0: f64) -> f64 {
     sum * h / 3.0
 }
 
-/// The blend `d` of the edges at `at`: a chamfer or a round, under `proofs`.
+/// The blend `d` of the edges at `at`: a chamfer or a round, under `proofs`, ending on the arc's
+/// cylinder carried on.
 fn blended(
     b: &Brep,
     at: &[[f64; 3]],
     ch: bool,
     d: f64,
     proofs: Proofs,
+) -> Result<Brep, InsertError> {
+    ended(b, at, ch, d, proofs, SurfaceExtension::Follow)
+}
+
+/// The blend `d` of the edges at `at`, ending behind the side as `law` says.
+fn ended(
+    b: &Brep,
+    at: &[[f64; 3]],
+    ch: bool,
+    d: f64,
+    proofs: Proofs,
+    law: SurfaceExtension,
 ) -> Result<Brep, InsertError> {
     let edges: Vec<EdgeId> = at.iter().map(|&p| edge_at(b, p)).collect();
     let ask = BlendAsk {
@@ -106,7 +127,11 @@ fn blended(
         Stop::new(),
     );
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    blend(b, &[ask], &mut cx).map(|d| d.done.body)
+    let opts = BlendOptions {
+        surface_extension: law,
+        ..BlendOptions::default()
+    };
+    blend_with(b, &[ask], &opts, &mut cx).map(|d| d.done.body)
 }
 
 const NEAR: [f64; 3] = [17.5, 0.0, 0.0];
@@ -359,8 +384,7 @@ fn a_chamfer_whose_two_crossings_are_as_far_from_the_corner_ends_on_the_near_one
 /// `s = 10 tan 5`, bulging out past it. The upright edge above the nose is chamfered `d` where the
 /// end cap meets it, and ends on the nose's cylinder carried on, `y = 10 + (r^2 - (x - s)^2)^1/2`:
 /// `int_0^d (d - x)(40 - y) dx`. Here the rail never meets the arc again, so a trace that runs past
-/// the cylinder leaves over the block's bottom: 9 still takes 3430.192 for 828.114, a wrong
-/// body (row `PF7728`), and is not covered here.
+/// the cylinder leaves over the block's bottom: 9 took 3430.192 for 828.114 (row `PF7728`).
 #[test]
 fn a_chamfer_above_a_tilted_nose_ends_on_its_near_side() {
     let s = 10.0 * fmath::tan(PI / 36.0);
@@ -379,7 +403,7 @@ fn a_chamfer_above_a_tilted_nose_ends_on_its_near_side() {
         100.0,
     );
     for proofs in BOTH {
-        for d in [3.0, 5.0] {
+        for d in [3.0, 5.0, 6.0, 7.0, 9.0, 9.9] {
             let n = 200_000;
             let h = d / f64::from(n);
             let want: f64 = (0..n)
@@ -394,6 +418,15 @@ fn a_chamfer_above_a_tilted_nose_ends_on_its_near_side() {
             let got = vol(&b) - vol(&o);
             assert!((got - want).abs() < 1e-6, "{what}: took {got}, not {want}");
             sound(&what, &o);
+        }
+        // past `s + r` = 10.91 behind the side the nose's cylinder is not there: nothing carried on
+        // from the vertex ends the chamfer. 11 took 4511.67 and 12 took 5112.41, through to the
+        // block's bottom
+        for d in [10.95, 11.0, 12.0] {
+            let e = blended(&b, &[[0.0, 30.0, 100.0]], true, d, proofs)
+                .map(|o| vol(&b) - vol(&o))
+                .expect_err("an end past the nose");
+            assert_eq!(e.kind(), ErrorKind::Refused, "nose, chamfer {d}: {e}");
         }
     }
 }
@@ -417,8 +450,9 @@ fn a_blend_ends_on_arcs_of_other_turns() {
 /// The pin's `two_blends_that_end_on_the_two_sides_of_one_arc_share_its_open_turn`; and past 5,
 /// where the two cross on the bottom: what both would take is taken once,
 /// `2 int_5^d z(y) (35 - right(y)) dy`, the bottom left being the bulge's (8 faces still). At 5
-/// itself the two meet in a line that ends where the bulge's bottom begins: refused, the
-/// rounds as too large. The pin refuses 5 ("no room") and 5.2 ("too large").
+/// itself the two rounds touch along a line, which ends where the bulge's bottom begins, and the
+/// arc's loop comes out open: refused, the rounds by the arc's face. 5 is no largest size, for 5.2 builds
+/// (nor does every loop left open come of such a contact). The pin refuses 5 ("no room") and 5.2 ("too large").
 #[test]
 fn two_blends_that_end_on_the_two_sides_of_one_arc_share_its_open_turn() {
     let b = plate(35.0);
@@ -431,7 +465,11 @@ fn two_blends_that_end_on_the_two_sides_of_one_arc_share_its_open_turn() {
         let r = blended(&b, &[NEAR, FAR], ch, 5.0, Proofs::Prove);
         match r {
             Err(_) if ch => {}
-            r => too_large("round 5", r, 0.0),
+            Err(InsertError::EndTurnsRound { face }) => {
+                let s = b.face(face).unwrap().surface();
+                assert!(matches!(s, Surface::Cylinder(_)), "round 5 names {s:?}");
+            }
+            r => panic!("chamfer {ch} 5: {:?}", r.map(|o| vol(&o))),
         }
         let d = 5.2;
         let twice: f64 = (0..20_000)
@@ -499,6 +537,55 @@ fn the_plate_s_length_changes_nothing_until_the_arc_s_cylinder_runs_out_of_it() 
             assert!(fits < 3.0 && at.is_ok(), "{what}: at {fits}: {at:?}");
         }
     }
+}
+
+/// What a round `d` takes ending on the tangent plane of the arc about `(x0, 5)` at the corner,
+/// `x = -5 y / x0`: `int_0^d z(y) (35 + 5 y / x0) dy`, the section's area `(1 - pi/4) d^2` and its
+/// first moment in `y` `(5/6 - pi/4) d^3`.
+fn taken_to_the_plane(d: f64, x0: f64) -> f64 {
+    let (area, moment) = (1.0 - 0.25 * PI, 5.0 / 6.0 - 0.25 * PI);
+    35.0 * area * d * d + 5.0 / x0 * moment * d * d * d
+}
+
+/// The same edge as a new design has it (row PF6136, Brett D120): a round ends on the arc's tangent
+/// plane at the corner, whatever its size, the arc's turn or the way it is written; a chamfer on the
+/// arc's cylinder, as under `Follow`.
+#[test]
+fn by_default_a_round_ends_on_the_arc_s_tangent_plane_and_a_chamfer_on_the_arc() {
+    let mut off = Vec::new();
+    for r0 in [5.1, ARC_R, 7.0, 12.0] {
+        let x0 = -(r0 * r0 - 25.0_f64).sqrt();
+        let b = bulged(35.0, x0, r0);
+        for (net, b) in [(false, b.clone()), (true, twin(&b))] {
+            for ch in [true, false] {
+                for (d, proofs) in [1.0, 2.24, 2.26, 3.0, 5.0]
+                    .into_iter()
+                    .flat_map(|d| BOTH.map(|p| (d, p)))
+                    .filter(|&(d, _)| ch || -5.0 * d / x0 < 34.0)
+                {
+                    let what = format!("r {r0}, net {net}, chamfer {ch} {d} {proofs:?}");
+                    let want = if ch {
+                        taken_beside(true, d, x0, r0)
+                    } else {
+                        taken_to_the_plane(d, x0)
+                    };
+                    match ended(&b, &[NEAR], ch, d, proofs, SurfaceExtension::default()) {
+                        // the chamfer's end on these nets is refused as no body, as with `Follow`
+                        Err(e) if ch && net && r0 > ARC_R && e.kind() == ErrorKind::Defect => {}
+                        Err(e) => off.push(format!("{what}: {e}")),
+                        Ok(o) => {
+                            let got = vol(&b) - vol(&o);
+                            if (got - want).abs() > 1e-6 {
+                                off.push(format!("{what}: took {got}, not {want}"));
+                            }
+                            sound(&what, &o);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
 }
 
 /// The part of solidcraft#35737: the quarter cylinder (radius 30, z from -27.5 to 0, x and y

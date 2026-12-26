@@ -24,6 +24,9 @@
 //! point is the seam's closest approach to the other surface, which it passes without meeting
 //! it: no point of the intersection, so neither a touch nor a start ([`Class::Beside`]). The
 //! curve it runs beside is marched from its own starts or found by the search.
+//!
+//! So is a point where the patches do not meet and a side runs along the crossing, which lies
+//! past it, off its patch ([`runs_past`], row PF7890).
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -156,7 +159,8 @@ pub(super) enum Class {
     Touch,
     /// A curve of the intersection starts there.
     Start,
-    /// A seam's closest approach to the other surface, which it passes without meeting it.
+    /// A seam's closest approach to the other surface, which it passes without meeting it, or a
+    /// place on a side the crossing runs along, off the patch.
     Beside,
 }
 
@@ -215,6 +219,9 @@ pub(super) fn classify(
     {
         return Ok(Class::Start);
     }
+    if !p.meets && runs_past([&a, &b], across).ok_or(Cut::Undecided)? {
+        return Ok(Class::Beside);
+    }
     let mut beside = false;
     for (on, d, other, od) in [(&a, da, &b, db), (&b, db, &a, da)] {
         let Some(&(inward, along, seam)) = on.tangent_sides(other.n, tol).first() else {
@@ -259,6 +266,26 @@ pub(super) fn classify(
 /// `EFF_ZERO_RAD`, where the normals are taken for parallel, is still read.
 pub(super) fn runs_across(along: Vec3, across: Vec3) -> bool {
     along.cross(across).length() > along.length() * (SQUARE * across.length() + gamma(64))
+}
+
+/// Whether the point is on a side of either patch that the crossing, along `across`, runs along
+/// ([`runs_across`]) and past: by the tangent planes there the two surfaces cross on the side's
+/// outer hand, for going in from it the one parts further from the other. No curve enters the patch
+/// at the point; one that bends back into it goes through the side at a point of its own (row
+/// PF7890: a plane `5e-8` off the foot of a wall that leans away from it, crossing the wall's
+/// surface `2e-6` below that foot).
+fn runs_past(pair: [&Here; 2], across: Vec3) -> Option<bool> {
+    let [a, b] = pair;
+    for (on, other) in [(a, b), (b, a)] {
+        let height = (on.point - other.point).dot(other.n);
+        let past = |&(inward, along): &(Vec3, Vec3)| {
+            !runs_across(along, across) && height * inward.dot(other.n) > 0.0
+        };
+        if on.walls()?.iter().any(past) {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// Whether the side `p` is on meets the other surface at `p`, to the rounding of their

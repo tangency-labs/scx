@@ -612,10 +612,13 @@ fn seams(body: &Brep, face: FaceId, share: f64) -> (f64, f64, f64) {
         };
         runs.push(rows);
         lengths.push(len);
-        tangents.push((
-            t0.normalized().unwrap().as_vec(),
-            t1.normalized().unwrap().as_vec(),
-        ));
+        let [t0, t1] = [t0, t1].map(|t| t.normalized().unwrap().as_vec());
+        // where the loop enters the edge, and where it leaves it
+        tangents.push(if u.sense.sign() > 0.0 {
+            (t0, t1)
+        } else {
+            (t1, t0)
+        });
     }
     let n = runs.len();
     // Corners: where the loop turns more than a degree.
@@ -730,7 +733,8 @@ fn the_r5_box_corner_is_filled_g2() {
         );
     }
     assert!(ang < 0.05f64.to_radians(), "{ang}");
-    assert!(clear <= 1e-3, "{clear}");
+    // read at an eighth of the fill's own stations: never over what it states
+    assert!(clear <= m.curvature, "{clear} {}", m.curvature);
     // The corner stays between the planes' rounds: inside the block.
     let v = vol(s);
     eprintln!("volume {v}");

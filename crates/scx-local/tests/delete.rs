@@ -7,6 +7,7 @@
 use crate::common;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use common::{class, doc, mm, plain, with_cx};
 use scx_boolean::{BooleanOp, boolean};
@@ -27,6 +28,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_surface::{Plane, Surface};
 
@@ -276,6 +279,109 @@ fn a_frustum_top_deleted_closes_at_the_apex() {
     assert!(apex);
     // One spoke's hit with the third wall.
     assert_eq!(done.report.work, 1);
+}
+
+/// Five even walls leaning in 1 in 2 from 5 off the axis to 2 off it, 6 up, where they would meet
+/// at 10; the top on `net` where one is given, else on its plane.
+fn five_walls(net: Option<NurbsSurface<3>>) -> (Brep, FaceId) {
+    let step = std::f64::consts::TAU / 5.0;
+    let ring = |r: f64, z: f64| {
+        (0..5_u8).map(move |k| {
+            let (s, c) = scx_num::fmath::sin_cos(step * f64::from(k));
+            let r = r / scx_num::fmath::cos(step / 2.0);
+            Point3::new(r * c, r * s, z)
+        })
+    };
+    let points: Vec<_> = ring(5.0, 0.0).chain(ring(2.0, 6.0)).collect();
+    let mut rings: Vec<Vec<usize>> = vec![(0..5).rev().collect(), (5..10).collect()];
+    rings.extend((0..5).map(|k| vec![k, (k + 1) % 5, (k + 1) % 5 + 5, k + 5]));
+    let body = with_cx(|cx| scx_make::polyhedron(&points, &rings, cx))
+        .unwrap()
+        .body;
+    let top = body
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z > 5.0))
+        .unwrap()
+        .id();
+    let Some(net) = net else { return (body, top) };
+    let mut d = body.edit();
+    d.face_mut(top).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    d.write_pcurves_fitting(
+        top,
+        &doc(),
+        scx_brep::op::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let body = d.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+    (body, top)
+}
+
+/// A sheet 6 up, level but for its last row of control points, `lift` over the rest: quadratic
+/// along x from -3, going `long` for each unit of its parameter, which ends at `end`, the last
+/// inner knot `2^-23` of that short of it; linear along y.
+fn nearly_level(long: f64, end: f64, lift: f64) -> NurbsSurface<3> {
+    let c = end * (1.0 - 1.0 / 8_388_608.0);
+    let rows = [
+        (0.0, 0.0),
+        (0.5 * c, 0.0),
+        (0.5 * (end + c), 0.0),
+        (end, lift),
+    ];
+    let points = rows
+        .iter()
+        .flat_map(|&(u, h)| [-4.0, 4.0].map(|y| [long * u - 3.0, y, 6.0 + h]))
+        .collect();
+    let knots = |k: &[f64], p| KnotVector::new(p, k.to_vec()).unwrap();
+    NurbsSurface::new(
+        knots(&[0.0, 0.0, 0.0, c, end, end, end], 2),
+        knots(&[0.0, 0.0, 1.0, 1.0], 1),
+        Net::new(4, 2, points).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// A lid of five edges on a level net comes off to the point its walls meet in, as one on a plane
+/// does (row `PF7500`): a third of the foot times 10.
+#[test]
+fn a_lid_on_a_flat_net_over_five_walls_closes_as_on_a_plane() {
+    let want = 125.0 * scx_num::fmath::tan(std::f64::consts::PI / 5.0) * 10.0 / 3.0;
+    for net in [None, Some(nearly_level(6.0, 1.0, 0.0))] {
+        let (body, top) = five_walls(net);
+        let done = healed(&body, &[top], want);
+        assert_eq!(counts(&done.body), [6, 10, 6]);
+        let apex = Point3::new(0.0, 0.0, 10.0);
+        assert!(
+            done.body
+                .vertices()
+                .any(|v| v.point().distance(apex) < 1e-9)
+        );
+    }
+}
+
+/// A net whose control points are all within a thousandth of the zone of one plane is that plane
+/// over its own parameters alone. Its last row 6e-9 up, it stands under 1e-8 off it there. A
+/// millionth of its length further, half a zone, which a finished body may hold, its last span has
+/// gone on over eight times its own length, and stands 5e-7 off: a face that reaches so far is not
+/// read as flat.
+#[test]
+fn a_face_that_runs_on_past_the_end_of_a_flat_net_is_not_read_as_flat() {
+    let corner = 2.0 / scx_num::fmath::cos(std::f64::consts::PI / 5.0);
+    // the lid's corner on +x stands at 1 + 1e-6
+    let long = (corner + 3.0) / (1.0 + 1e-6);
+    let (body, top) = five_walls(Some(nearly_level(long, 1.0 + 1.0 / 64.0, 6e-9)));
+    let (_, n) = body.face(top).unwrap().outward_flat().unwrap();
+    assert!((n - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-6, "{n:?}");
+    // the same lid, its loop where it was, on the net that ends at 1
+    let mut d = body.edit();
+    d.face_mut(top).unwrap().surface = Surface::Nurbs(Arc::new(nearly_level(long, 1.0, 6e-9)));
+    let body = d.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+    let lid = body.face(top).unwrap();
+    let last = lid.surface().point(Point2::new(1.0 + 1e-6, 0.5));
+    assert!(last.z > 6.0 + 4e-7, "{last:?}");
+    assert_eq!((lid.net_cover(), lid.outward_flat()), (None, None));
 }
 
 #[test]
@@ -752,7 +858,7 @@ fn with_records(b: &Brep, faces: &[FaceId], acc: Option<f64>) -> Brep {
         .collect();
     let mut d = b.edit();
     for e in edges {
-        d.edge_mut(e).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+        d.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
             acc,
             basis: Basis::Measured,
         }));
@@ -1426,8 +1532,7 @@ fn nurbs_sided(drill: &Brep, radius: Option<f64>) -> Brep {
     for &f in &side {
         let face = drill.face(f).unwrap();
         let n = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
-        e.face_mut(f).unwrap().surface =
-            Surface::Nurbs(std::sync::Arc::new(n).with_smooth_periods());
+        e.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(n).with_smooth_periods());
     }
     for &f in &side {
         e.write_pcurves_fitting(f, &d, scx_brep::op::Proofs::Prove, &mut budget, &stop)

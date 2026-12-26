@@ -1,21 +1,62 @@
 # scx-field
 
-The v1 prototype defines the shared graph and query interface for SCX issue [#167](https://github.com/tangency-labs/scx/issues/167). The only dependency is scx-num. The public wire types use binary64 arrays. Enclosures use scaled scx-num interval arithmetic.
+Fields: solids described by a formula instead of by faces. A field gives a number at every point,
+negative inside the solid and positive outside. This crate holds the graph that describes a field,
+the interface for querying one, and the file format.
 
-Run `cargo test -p scx-field` from the SCX workspace.
+## What it handles
+
+- Graphs of spheres, boxes, coordinates, constants and arithmetic, joined by union, intersection and
+  difference, and placed by rigid motions.
+- References to outside geometry by asset and revision.
+- Helpers that expand into ordinary nodes: cylinders of revolution, extrusions, tori, twists, shells,
+  smooth unions and gyroids.
+- Saving and reading a graph as bytes, with every node checked.
+
+## Main entry points
+
+- `GraphBuilder`: makes a checked `Graph`, node by node.
+- `Graph::validate`, `Graph::to_bytes`, `Graph::from_bytes`.
+- `Field`: the trait for values, gradients and bounds over a box.
+- `Provider`: resolves references to outside geometry.
+- `Node`, `Aabb`, `Interval`, `SampleWork`, `Error`.
+
+A cylinder of radius 1 about the z axis, built from its formula:
+
+```rust
+use scx_field::GraphBuilder;
+
+let mut b = GraphBuilder::new();
+let x = b.x()?;
+let y = b.y()?;
+let xx = b.mul(x, x)?;
+let yy = b.mul(y, y)?;
+let squared = b.add(xx, yy)?;
+let radial = b.sqrt(squared)?;
+let radius = b.constant(1.0)?;
+let surface = b.sub(radial, radius)?;
+let graph = b.finish(surface)?;
+assert_eq!(graph.root, surface);
+```
+
+## How it fits
+
+- Builds on [scx-num](../scx-num/README.md).
+- Used by [scx-field-eval](../scx-field-eval/README.md),
+  [scx-field-mesh](../scx-field-mesh/README.md), [scx-field-gpu](../scx-field-gpu/README.md) and
+  [scx-hybrid](../scx-hybrid/README.md).
 
 ## Semantics
 
 - Coordinates are millimetres. Negative samples are interior, positive samples exterior. Only a signed-distance field gives distance magnitude by definition. The pointwise Boolean operators preserve sign semantics but can introduce degenerate zero sets. A zero alone does not prove a regular boundary or watertight solid.
-- `Field::bounds` returns an enclosure over a closed box. Unknown bounds cannot exclude geometry. Fixture enclosures assume IEEE binary64 with gradual underflow, correctly rounded square root and ordinary nearest rounding. Overflows produce uncertainty. These are reference implementations without independent formal verification.
+- `Field::bounds` returns an enclosure over a closed box. Unknown bounds cannot exclude geometry. Fixture enclosures assume IEEE binary64 with gradual underflow, correctly rounded square root and ordinary nearest rounding. Overflows produce uncertainty.
 - A rigid node evaluates `child(Rᵀ(p − t))` at parent point `p`. The stored row-major matrix `R` and translation `t` define that expression. The gradient in the parent frame is `R` times the local gradient. Bounds enclose the same transpose pullback.
 - The columns of `R` give the local axes in parent coordinates. Validation uses `scx_num::affine_fit::proper_axes` with the kernel frame tolerance `δ = 8 × f64::EPSILON`. Squared lengths must be within δ of one, pairwise dot products within δ of zero and the determinant at least 1 − δ. Validation preserves the stored coefficients. For exactly orthogonal `R`, the pullback inverts the placement `q ↦ Rq + t`. Rounding can break this identity, so a validated placement alone cannot certify distance preservation.
 - An external node refers to one asset and revision. The application binds the graph to its asset namespace. The resolver is responsible for checking identity, availability and revision. A graph round trip preserves the reference alone.
 
-## Prototype wire format
+## Wire format
 
-SCXF v1 and v2 are prototype encodings with no stability guarantee.
-Both versions use the four-byte magic `SCFG` (SCX field graph). The file extension remains `.scxf`. Earlier experimental files with the `SCXF` prefix must be regenerated from their source graphs. That prefix belongs to scx-prismatic and is rejected by the field decoder.
+The SCXF format has two versions, and may still change. Both use the four-byte magic `SCFG`. The usual file extension is `.scxf`.
 
 All multibyte fields are little endian. The header consists of ASCII `SCFG`, a single version byte (1 or 2), a u32 node count (1–65536) and u32 root index. Append records in graph order. Each record has a one-byte tag followed by its payload, without padding. IDs are zero-based u32 indices pointing to earlier records. A vector is three f64 components in X,Y,Z order.
 
@@ -53,7 +94,7 @@ at cusps. Use GraphBuilder for checked Rust authoring or see the
 [local query protocol](../scx-field-eval/PROTOCOL.md) for Python and other
 binary pipe clients.
 
-## Modeling with scalar coordinates
+## Modelling with scalar coordinates
 
 Start with `GraphBuilder::coordinates`. Apply `twist_z` to change the
 query coordinates before constructing a feature. Use `radial` with a

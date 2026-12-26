@@ -296,3 +296,170 @@ fn a_flat_keeps_a_taper_s_first_chord_until_it_touches() {
         }
     });
 }
+
+/// The traced sphere/cone intersection closes opposite the existing vertex
+/// on the cone seam. The edge still has to start and end at that vertex.
+#[test]
+fn a_ball_moves_across_the_seam_of_its_chamfer() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let ball = scx_make::sphere(&frame(0., 8., 0.), mm(5.), cx)
+        .unwrap()
+        .body;
+    let cut = scx_boolean::boolean(&cube(cx), &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let sphere = |b: &Brep| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id()
+    };
+    let rim = cut
+        .face(sphere(&cut))
+        .unwrap()
+        .uses()
+        .map(scx_brep::Use::edge)
+        .find(|e| e.start().id() == e.end().id() && (e.start().point().y - 10.).abs() < 1e-9)
+        .unwrap()
+        .id();
+    let body = scx_blend::blend(
+        &cut,
+        &[BlendAsk {
+            edges: vec![rim],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.1))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let moved = |by: Vec3, cx: &mut Cx<'_>| {
+        let done = direct::move_faces(&body, &[sphere(&body)], Motion::Translate(by), cx).unwrap();
+        no_tool(&done.changes);
+        let out = &done.body;
+        assert_eq!(out.edges().count(), body.edges().count());
+        let Surface::Sphere(s) = out.face(sphere(out)).unwrap().surface() else {
+            panic!("expected the pocket wall");
+        };
+        assert!(s.frame().origin().distance(Point3::new(0., 8., 0.) + by) < 1e-10);
+        valid(out, cx)
+    };
+    let left = moved(Vec3::X * -0.01, cx);
+    // The cut along Z puts the new start within rounding of an existing knot.
+    for by in [Vec3::X * 0.01, Vec3::Z * 0.01] {
+        assert!((left - moved(by, cx)).abs() < 1e-7);
+    }
+}
+
+/// The union of two disks of radius `a` and `b`, their centres `d` apart.
+fn two_disks(a: f64, b: f64, d: f64) -> f64 {
+    let (small, large) = (a.min(b), a.max(b));
+    if d <= large - small {
+        return PI * large * large;
+    }
+    let x = (d * d + a * a - b * b) / (2. * d);
+    let half = (a * a - x * x).max(0.).sqrt();
+    let part = |r: f64, x: f64| r * r * (PI - scx_num::fmath::atan2(half, x)) + x * half;
+    part(a, x) + part(b, d - x)
+}
+
+/// PF9435. A ball in a cube's side, a pocket or a boss with its mouth chamfered, moved every way
+/// with its seam in several places clear of the mouth: the volume is the cube less or with the disks of the
+/// moved ball and of the bevel, layer by layer. No face's seam moves for it.
+#[test]
+fn a_ball_with_a_chamfered_mouth_moves_whichever_way_its_seams_lie() {
+    in_both(|cx| {
+        for (x, boss) in [
+            (Vec3::X, false),
+            (turned(200.), false),
+            (-Vec3::Y, false),
+            (Vec3::X, true),
+            (turned(200.), true),
+        ] {
+            use scx_boolean::BooleanOp::{Subtract, Union};
+            let at = Frame::new(Point3::new(0., 8., 0.), Vec3::Z, x).unwrap();
+            let ball = scx_make::sphere(&at, mm(5.), cx).unwrap().body;
+            let cut =
+                scx_boolean::boolean(&cube(cx), &ball, if boss { Union } else { Subtract }, cx)
+                    .unwrap()
+                    .body;
+            let mouth: Vec<EdgeId> = cut
+                .edges()
+                .filter(|e| {
+                    [e.start(), e.end()].iter().all(|v| {
+                        let p = v.point();
+                        (p.y - 10.).abs() < 1e-9
+                            && (scx_num::fmath::hypot(p.x, p.z) - 21_f64.sqrt()).abs() < 1e-9
+                    })
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            let ask = BlendAsk {
+                edges: mouth,
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.1))),
+                section: Section::Chord,
+            };
+            let body = scx_blend::blend(&cut, &[ask], cx).unwrap().done.body;
+            let of = |b: &Brep, bevel: bool| {
+                b.faces()
+                    .find(|f| match f.surface() {
+                        Surface::Sphere(_) => !bevel,
+                        Surface::Cone(_) => bevel,
+                        _ => false,
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let (wall, bevel) = (of(&body, false), of(&body, true));
+            // the bevel's two circles, `(y, radius)`: 0.1 out along the top, an arc of 0.1 on along the ball
+            let sign = if boss { 1. } else { -1. };
+            let out = (10., 21_f64.sqrt() + 0.1);
+            let a = scx_num::fmath::asin(0.4) + sign * 0.02;
+            let inner = (
+                8. + 5. * scx_num::fmath::sin(a),
+                5. * scx_num::fmath::cos(a),
+            );
+            let layers = |by: Vec3| {
+                let c = 8. + by.y;
+                let n = 40_000;
+                let (from, to) = if boss { (10., c + 5.) } else { (c - 5., 10.) };
+                let h = (to - from) / f64::from(n);
+                let sum: f64 = (0..n)
+                    .map(|i| {
+                        let y = from + (f64::from(i) + 0.5) * h;
+                        let cone = if (y - 10.).abs() < 0.6 {
+                            inner.1 + (y - inner.0) * (out.1 - inner.1) / (out.0 - inner.0)
+                        } else {
+                            0.
+                        };
+                        let ball = (25. - (y - c) * (y - c)).max(0.).sqrt();
+                        two_disks(ball, cone, scx_num::fmath::hypot(by.x, by.z))
+                    })
+                    .sum();
+                8000. + sign * sum * h
+            };
+            for by in [
+                Vec3::X * 0.001,
+                Vec3::X * -0.099,
+                Vec3::Z * 0.05,
+                Vec3::new(-0.03, 0.04, 0.05),
+            ] {
+                let done = direct::move_faces(&body, &[wall], Motion::Translate(by), cx).unwrap();
+                no_tool(&done.changes);
+                let made = &done.body;
+                let off = (valid(made, cx) - layers(by)).abs();
+                assert!(off < 1e-6, "{x:?} {boss} {by:?}: {off}");
+                assert_eq!(made.edges().count(), body.edges().count());
+                let moved = body.face(wall).unwrap().surface();
+                let moved = moved.transformed(&Affine::translation(by)).unwrap().0;
+                assert_eq!(made.face(of(made, false)).unwrap().surface(), &moved);
+                let [old, new] = [(&body, bevel), (made, of(made, true))]
+                    .map(|(b, f)| b.face(f).unwrap().surface().clone());
+                assert_eq!(old, new);
+            }
+        }
+    });
+}

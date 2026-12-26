@@ -189,7 +189,8 @@ impl EdgeLaw {
 
     /// The B-spline law of `measure` asking for `round` ([`LawRound`]): degree `degree` (one
     /// to three), clamped `knots` (nondecreasing, the first and last `degree + 1` each equal,
-    /// no interior knot repeated more than `degree` times) and control values `values`, the
+    /// no interior knot repeated more than `degree` times; an end knot repeated more often goes,
+    /// with the control value it leaves without effect) and control values `values`, the
     /// first at vertex `from` and the knots' range mapped onto the edge, or the chain of edges,
     /// evenly along its length (row `PF5833`; along an edge with a corner of the law inside it,
     /// or whose length cannot be measured, evenly in the edge's parameter:
@@ -217,7 +218,12 @@ impl EdgeLaw {
             knots: knots.len(),
             values: values.len(),
         };
-        if !(1..LAW_VALUES).contains(&p) || knots.len() != values.len() + p + 1 {
+        // the degree before anything counts with it
+        if !(1..LAW_VALUES).contains(&p) {
+            return Err(bad);
+        }
+        let (knots, values) = without_idle_ends(p, knots, values);
+        if knots.len() != values.len() + p + 1 {
             return Err(bad);
         }
         // the pin's count bound, `law_ok`'s `2..=MAX_LAW_RADII` (two or fewer values with
@@ -760,6 +766,38 @@ impl Lengthwise {
             Self::Mapped(map) => Some(map),
             Self::Own | Self::NotMade(_) => None,
         }
+    }
+}
+
+/// `knots` and `values` of a law of `degree` without the control values that have no effect: each
+/// repeat of an end knot past `degree + 1` carries an outermost value whose basis function has no
+/// length to act over, and goes with it (solidcore's `FilletLaw::without_idle_ends`, #38560).
+fn without_idle_ends<'a>(
+    degree: usize,
+    knots: &'a [f64],
+    values: &'a [Length],
+) -> (&'a [f64], &'a [Length]) {
+    let idle = |same: usize| same.saturating_sub(degree + 1);
+    let first = idle(
+        knots
+            .iter()
+            .take_while(|&k| Some(k) == knots.first())
+            .count(),
+    );
+    let last = idle(
+        knots
+            .iter()
+            .rev()
+            .take_while(|&k| Some(k) == knots.last())
+            .count(),
+    );
+    let kept = (
+        knots.get(first..knots.len().saturating_sub(last)),
+        values.get(first..values.len().saturating_sub(last)),
+    );
+    match kept {
+        (Some(k), Some(v)) => (k, v),
+        _ => (knots, values),
     }
 }
 

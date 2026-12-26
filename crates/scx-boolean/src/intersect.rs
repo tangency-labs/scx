@@ -62,6 +62,8 @@ pub fn intersect(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Done<NoItems>, B
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
+    let drawn = crate::clearance::drawn_in(ops, *cx.doc, cx.promotes(), &mut budget, cx.stop)?;
+    let ops = drawn.ops(ops);
     let mut found = interfere(ops, &mut budget, cx.stop)?;
     let ff = face_face(ops, &mut found, &mut budget, cx.stop)?;
     let (body, changes) = wire(ops, &found, &ff, *cx.doc)?;

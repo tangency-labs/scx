@@ -10,7 +10,8 @@ use scx_num::cert::{Licence, Unproved};
 
 use crate::InsertError;
 
-/// Whether the round keeps the rim: `seen`, whether every point tried on such nets is on its
+/// Whether such nets are taken for the plane, so that the round keeps the rim, or a step face at
+/// its end is cut (row `PF7720`): `seen`, whether every point tried on such nets is on its
 /// plane. It does not fail (the fork's arm returns a `Result`).
 #[allow(clippy::unnecessary_wraps)]
 pub(super) fn keeps(licence: &Licence<'_>, seen: bool) -> Result<Unproved<bool>, InsertError> {

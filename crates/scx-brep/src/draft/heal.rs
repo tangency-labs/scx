@@ -1492,7 +1492,7 @@ impl Draft {
     /// flipped with its pcurve run back the same way ([`Curve2::reversed`]), so each use
     /// keeps its points, parameter for parameter. Exact: the negations are. Nothing for an
     /// edge that is not live or has no curve.
-    fn turn_edge(&mut self, e: EdgeId) {
+    pub fn turn_edge(&mut self, e: EdgeId) {
         let Some(EdgeShape::Curve { curve, interval }) = self.t.edges.get(e).map(|g| &g.shape)
         else {
             return;
@@ -2192,6 +2192,52 @@ impl Draft {
         moved(Some(record), by.mm(), None, (0.0, None)).flatten()
     }
 
+    /// The record of an edge joined from two pieces that state no length, `kept` being what they owe
+    /// if anything, where the joined `curve` over `interval` may lie `by` from the piece it was not
+    /// taken from (row PF8466). Each piece lies within the resolution, its own curve's distance
+    /// from `faces` and no other's: the joined curve is read against them. Within the resolution it
+    /// states none still. Farther, it states that distance, or the resolution and `by` together
+    /// where no search bounds it closer, and is no certificate. `None` for a distance that is no
+    /// accuracy, or a face the draft does not hold.
+    ///
+    /// perf: PF8466: one gap search a face, for two pieces on lines or circles that differ, be it by
+    /// a rounding alone.
+    #[allow(clippy::option_option)] // no answer, and an edge with no record
+    #[must_use]
+    pub fn joined_unstated(
+        &self,
+        kept: Option<Arc<Recorded>>,
+        (curve, interval): (&Curve, &Extent1d),
+        faces: &[FaceId],
+        by: Length,
+        zone: Length,
+    ) -> Option<Option<Arc<Recorded>>> {
+        /// The points a search evaluates at most: a line's or a circle's is bounded in closed form.
+        const POINTS: u64 = 4096;
+        // rounded up
+        let most = (zone + by).mm() * (1.0 + f64::EPSILON);
+        let mut far = 0.0_f64;
+        for f in faces {
+            let surface = &self.t.faces.get(*f)?.surface;
+            let aim = Aim::Width(zone.mm() / 1024.0);
+            let mut budget = Budget::new(POINTS);
+            let gap = curve_surface_gap(curve, interval, surface, aim, &mut budget, &Stop::new());
+            far = far.max(reached(gap).map_or(most, |g| g.upper().min(most)));
+        }
+        if far <= zone.mm() {
+            return Some(kept);
+        }
+        let acc = Accuracy::new(Length::from_mm(far))?;
+        let own = Basis::Unproven(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: acc.length(),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        });
+        let basis = kept.map_or(own, |k| own.join(k.basis));
+        Some(Some(Arc::new(Recorded { acc, basis })))
+    }
+
     /// `kept`, the record of an edge joined from `pieces`, raised to how far each of them that
     /// states no accuracy ([`Recorded::stated`]: no record, or a mark alone) lies from `faces`'
     /// surfaces (row PF7512): stating none says within the resolution, not exact, so the other's
@@ -2757,7 +2803,7 @@ fn same_pcurve(a: &Curve2, b: &Curve2) -> bool {
 }
 
 /// The pcurve of two uses, `a` then `b` along the edge, when they are one curve (or two lifts
-/// of one, [`scx_curve::OnChart::serves`]) and `b`
+/// of one, [`scx_curve::OnChart::joined`]) and `b`
 /// starts where `a` ends in parameter (no period between): over the joined interval.
 pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Option<UseGeom> {
     let (
@@ -2773,19 +2819,11 @@ pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Optio
     else {
         return None;
     };
-    // two lifts of one curve, each over its own piece, are one pcurve where one serves the
-    // other's piece too (row PF7073)
+    // two lifts of one curve, each over its own piece, are one pcurve where one is lifted over
+    // both pieces (rows PF7073, PF7705)
     let one = match (ca, cb) {
-        (Curve2::OnChart(p), Curve2::OnChart(q)) => {
-            if p.serves(q, ib.min(), ib.max()) {
-                ca
-            } else if q.serves(p, ia.min(), ia.max()) {
-                cb
-            } else {
-                return None;
-            }
-        }
-        _ if same_pcurve(ca, cb) => ca,
+        (Curve2::OnChart(p), Curve2::OnChart(q)) => Curve2::from(p.joined(*ia, q, *ib)?),
+        _ if same_pcurve(ca, cb) => ca.clone(),
         _ => return None,
     };
     let scale = 1.0 + ia.max().abs().max(ib.min().abs());
@@ -2800,7 +2838,7 @@ pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Optio
         && (ia.min() - interval.min()).abs() <= RUN_ON * scale
         && (ib.max() + shift - interval.max()).abs() <= RUN_ON * (scale + shift.abs());
     runs.then(|| UseGeom::Pcurve {
-        curve: one.clone(),
+        curve: one,
         interval,
     })
 }

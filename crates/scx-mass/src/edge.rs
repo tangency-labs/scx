@@ -68,6 +68,7 @@ pub fn edge_length(
                 accuracy: held,
                 floor: &floor,
                 within_rounding: false,
+                travel: None,
             };
             kronrod::integrate(
                 &[&K7],

@@ -266,6 +266,29 @@ pub(in crate::cross) fn has_flat<'a>(
     faces.into_iter().any(plane) || plane_and_wall(faces, allowed, kept).is_some()
 }
 
+/// Whether the pair is a flat net and a net that is not flat: the crease proof is then tried at
+/// the first ask its bands leave, as for a plane and a net. Two flat nets are left out: their
+/// bands and cheap asks decide them for less.
+pub(in crate::cross) fn flat_beside_curved<'a>(
+    faces: [Face<'a>; 2],
+    allowed: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
+) -> bool {
+    let [a, b] = faces;
+    let mut flat = |f: Face<'a>| {
+        let net = net_of(f.surface())?;
+        let h = (*kept
+            .entry(f.id())
+            .or_insert_with(|| Kept::new(f.surface()))
+            .heights
+            .get_or_init(|| Heights::of(net)))?;
+        Some(h.range.hi - h.range.lo < allowed)
+    };
+    // A net with no height reading is not flat.
+    let nets = [a, b].iter().all(|f| net_of(f.surface()).is_some());
+    nets && flat(a).unwrap_or(false) != flat(b).unwrap_or(false)
+}
+
 /// An enclosure of `n . S` over `over` for the net `net` of `surface`, `h` its [`Heights`]: the
 /// hull of its control points' heights, which holds every point over its domain (positive
 /// weights), and, where a pcurve's enclosure runs out of the domain, as far again as the height

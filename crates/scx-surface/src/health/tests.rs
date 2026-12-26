@@ -37,10 +37,13 @@ fn cubic_in_u(x: [f64; 4]) -> NurbsSurface<3> {
 
 /// `dS/du . (1, 0, 0)` at `(u, 0.5)`.
 fn dx_du(s: &NurbsSurface<3>, u: f64) -> f64 {
-    s.jet::<1>([u, 0.5], [Approach::Above; 2])
-        .unwrap()
-        .get(1, 0)
-        .unwrap()[0]
+    ds_du(s, u)[0]
+}
+
+/// `dS/du` at `(u, 0.5)`.
+fn ds_du(s: &NurbsSurface<3>, u: f64) -> [f64; 3] {
+    let j = s.jet::<1>([u, 0.5], [Approach::Above; 2]).unwrap();
+    j.get(1, 0).unwrap()
 }
 
 #[test]
@@ -324,6 +327,105 @@ fn a_row_of_two_near_points_beside_a_pole_is_a_pinch() {
         let pole = |k: usize, j: usize| if k == 1 { at(1, 0) } else { at(k, j) };
         let h = nurbs_health(&surface(two(), one(), |k, j| pole(i(k), j)));
         assert!(h.is_healthy(), "{h:?}");
+    }
+}
+
+/// Row `PF8076`: a cubic span whose sides leave one point along one tangent, its first two
+/// rows points and its other two `a` and `1` wide across the same way: a cusp, `S` as wide at
+/// `t` as `3 t^2 (1 - t) a + t^3`, which is 0 at `t = 0` only. That is the side's pole. With `a`
+/// the other way round, `a = -1/3`, the width is `t^2 (2 t - 1)`, 0 at `t = 1/2` too: the span
+/// pinches there and the flag stays. Either way round and from either end.
+#[test]
+fn a_cusp_s_two_point_rows_are_its_side_s_pole_and_a_turned_over_span_s_are_not() {
+    let (cubic, one) = (|| clamped(3, &[]), || clamped(1, &[]));
+    for (a, healthy) in [(1.0 / 3.0, true), (0.01, true), (-1.0 / 3.0, false)] {
+        for high in [false, true] {
+            let at = |i: usize, j: usize| {
+                let i = if high { 3 - i } else { i };
+                let width = [0.0, 0.0, a, 1.0][i];
+                #[allow(clippy::cast_precision_loss)]
+                [i as f64, width * j as f64, 0.0]
+            };
+            let u = surface(cubic(), one(), at);
+            if a < 0.0 {
+                let mid = |v: f64| u.point([0.5, v], [Approach::Above; 2]).unwrap();
+                assert_eq!(mid(0.0), mid(1.0));
+            }
+            let v = surface(one(), cubic(), |j, i| at(i, j));
+            let index = if high { 2 } else { 1 };
+            for (s, axis) in [(u, ParamAxis::U), (v, ParamAxis::V)] {
+                let row = Flaw::DegenerateRow { axis, index };
+                let flaws = nurbs_health(&s).flaws;
+                assert_eq!(flaws.contains(&row), !healthy, "{a} {high}: {flaws:?}");
+                assert_eq!(flaws.is_empty(), healthy, "{a} {high}: {flaws:?}");
+            }
+        }
+    }
+}
+
+/// Row `PF8076` (t2 1278V): a cubic span, every weight 1.5, whose first row's two stored numerators
+/// differ by `2^-42` though both divide to `1024.0000000000002`, its second one point and the other
+/// two `2^-10` apart. The span's width times 1.5 is `2^-10 t^2 (3 - 2 t) - 2^-42 (1 - t)^3`, below 0 at
+/// `t = 0` and above it at 1: some iso line inside is a point, so the row keeps its flag. With the
+/// first row's numerators alike too the width is 0 at `t = 0` only, and the two rows are the pole.
+/// Along either parameter and from either end.
+#[test]
+fn numerators_that_divide_alike_and_differ_are_no_pole() {
+    let net = |rows: usize, cols: usize, f: &dyn Fn(usize, usize) -> [f64; 3]| {
+        let q = (0..rows).flat_map(|i| (0..cols).map(move |j| f(i, j)));
+        Net::new(rows, cols, q.collect()).unwrap()
+    };
+    let e = 1.0 / 1024.0;
+    let up = 1536.0 + 2.0 * f64::EPSILON * 1024.0;
+    let hair = up - f64::EPSILON * 1024.0;
+    assert!(up > hair && hair > 1536.0);
+    assert_eq!((up / 1.5).to_bits(), (hair / 1.5).to_bits());
+    for (first, healthy) in [([up, hair], false), ([up, up], true)] {
+        let rows = [
+            first,
+            [1536.0; 2],
+            [1536.0, 1536.0 + e],
+            [1536.0, 1536.0 + e],
+        ];
+        let width = |t: f64| {
+            let s = 1.0 - t;
+            let b = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+            rows.iter()
+                .zip(b)
+                .map(|([p, q], b)| b * (q - p))
+                .sum::<f64>()
+        };
+        assert_eq!(width(1e-7) > 0.0, healthy);
+        assert!(width(1e-4) > 0.0);
+        for high in [false, true] {
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                let at = |i: usize, j: usize| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let x = 150.0 * i as f64;
+                    [x, rows[if high { 3 - i } else { i }][j], 0.0]
+                };
+                let (cubic, one) = (clamped(3, &[]), clamped(1, &[]));
+                let s = match axis {
+                    ParamAxis::U => NurbsSurface::from_homogeneous(
+                        cubic,
+                        one,
+                        net(4, 2, &at),
+                        Net::new(4, 2, vec![1.5; 8]).unwrap(),
+                    ),
+                    ParamAxis::V => NurbsSurface::from_homogeneous(
+                        one,
+                        cubic,
+                        net(2, 4, &|j, i| at(i, j)),
+                        Net::new(2, 4, vec![1.5; 8]).unwrap(),
+                    ),
+                }
+                .unwrap();
+                let index = if high { 2 } else { 1 };
+                let flaws = nurbs_health(&s).flaws;
+                let row = Flaw::DegenerateRow { axis, index };
+                assert_eq!(flaws.contains(&row), !healthy, "{axis:?} {high}: {flaws:?}");
+            }
+        }
     }
 }
 
@@ -1229,4 +1331,185 @@ fn a_closing_step_within_the_closure_is_no_step() {
         ];
         assert!(folds(&corner), "{gap:e}: a corner of 174 degrees");
     }
+}
+
+/// A strip of two spans along U, `x` and `z` its control points there, `half` its half widths.
+fn run_out(x: [f64; 7], z: [f64; 7], half: [f64; 7]) -> NurbsSurface<3> {
+    surface(clamped(3, &[0.5; 3]), clamped(1, &[]), |i, j| {
+        [x[i], if j == 0 { -half[i] } else { half[i] }, z[i]]
+    })
+}
+
+/// Row `PF8632`: a round whose edge line slows down has control points that turn back where it
+/// goes on, and it runs out to a point, where no surface has a normal. The first span's speed is
+/// `3 (16 (1-t)^2 - 2 t (1-t) + 5 t^2)`, least `3 * 79/23` at `t = 17/23`.
+#[test]
+fn a_strip_that_slows_down_and_runs_out_to_a_point_does_not_fold() {
+    let z = [0.0, 1.6, 1.5, 2.0, 2.5, 8.0, 14.0];
+    let x = [0.0, 16.0, 15.0, 20.0, 25.0, 30.0, 35.0];
+    let half = [3.0, 3.0, 3.0, 3.0, 2.0, 1.0, 0.0];
+    let s = run_out(x, z, half);
+    assert!(net_turns_back(&s));
+    // the least speed, per unit of the span (half the domain)
+    let t = 17.0 / 23.0;
+    assert!((0.5 * dx_du(&s, 0.5 * t) - 3.0 * 79.0 / 23.0).abs() < 1e-12);
+    assert!((0..=200).all(|k| dx_du(&s, f64::from(k) / 200.0) > 0.0));
+    let h = nurbs_health(&s);
+    assert!(h.is_healthy(), "{h:?}");
+    // the point at the other end, and along V
+    let back = |a: [f64; 7]| core::array::from_fn(|i| a[6 - i]);
+    assert!(nurbs_health(&run_out(back(x), back(z), back(half))).is_healthy());
+    let turned = surface(clamped(1, &[]), clamped(3, &[0.5; 3]), |i, j| {
+        [x[j], if i == 0 { -half[j] } else { half[j] }, z[j]]
+    });
+    assert!(nurbs_health(&turned).is_healthy());
+}
+
+/// The same strip where it does turn back is flagged, before the strip at the point, at the line
+/// that parts them, and in it.
+#[test]
+fn a_strip_that_turns_back_before_it_runs_out_to_a_point_is_flagged() {
+    let half = [3.0, 3.0, 3.0, 3.0, 2.0, 1.0, 0.0];
+    // in the first span, along one line, so the normal vanishes where it turns: its speed at
+    // t = 1/2 is 3 (16 - 28 + 10) / 4
+    let x = [0.0, 16.0, 2.0, 12.0, 22.0, 30.0, 35.0];
+    let z = [0.0, 1.6, 0.2, 1.2, 3.0, 6.0, 10.0];
+    let s = run_out(x, z, half);
+    assert!(dx_du(&s, 0.25) < 0.0);
+    let flaws = nurbs_health(&s).flaws;
+    assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
+    // across the line: forward up to x = 20, backward from it
+    let x = [0.0, 6.0, 13.0, 20.0, 14.0, 9.0, 5.0];
+    let z = [0.0, 0.1, 0.4, 1.0, 1.1, 2.0, 4.0];
+    let s = run_out(x, z, [3.0, 3.0, 3.0, 3.0, 3.0, 1.0, 0.0]);
+    assert!(net_turns_back(&s));
+    assert!(dx_du(&s, 0.49) > 0.0 && dx_du(&s, 0.51) < 0.0);
+    let flaws = nurbs_health(&s).flaws;
+    assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
+    // in the strip at the point, along one line: its speed at its middle is 6 (10 - 28 + 16) / 4
+    let x = [0.0, 6.0, 13.0, 20.0, 30.0, 16.0, 32.0];
+    let s = run_out(x, x.map(|x| 0.1 * x), half);
+    assert!(dx_du(&s, 0.75) < 0.0);
+    let flaws = nurbs_health(&s).flaws;
+    assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
+}
+
+/// The last strip off its line has a normal everywhere, and is no fold; with its turns brought to
+/// one place it folds, and is flagged. Each is read alike run out to the point and 3 wide all along.
+///
+/// **Truth.** The strip is `(x(u), (2 v - 1) h(u), z(u))`, `h > 0` short of the point, so its normal
+/// is along `(-z', 0, x')` and vanishes only where `x'` and `z'` do together. In the first span the
+/// control values of `x` rise, 0, 6, 13, 20, so `x' > 0`. In the second they are 20, 30, 16, 32: `x'` is a
+/// multiple of `10 (1-t)^2 - 28 t (1-t) + 16 t^2 = 54 t^2 - 48 t + 10`, zero at `t = 1/3` and `5/9`
+/// alone. For `z = 0.1 x + 0.01 x^2`, control value by control value, `z'` is the same multiple of
+/// `30.96 t^2 - 27.68 t + 6`, which is 0.21333 and 0.17778 there: no common zero. At the point
+/// itself, the zero of `h` divided out, `x'` is a multiple of 16. For `z = 0.1 x` the two vanish
+/// together, and with `1e-9 x^2` added (at most 1e-6) the strip is within the zone of that one.
+#[test]
+fn a_strip_that_bends_round_and_back_is_no_fold_and_one_that_doubles_back_is() {
+    let x = [0.0, 6.0, 13.0, 20.0, 30.0, 16.0, 32.0];
+    let run_out_or_not = [[3.0, 3.0, 3.0, 3.0, 2.0, 1.0, 0.0], [3.0; 7]];
+    for half in run_out_or_not {
+        let s = run_out(x, x.map(|x| 0.1 * x + 0.01 * x * x), half);
+        assert!(net_turns_back(&s));
+        // the second span is u = (1 + t) / 2: a speed there is 6 times the form above
+        for (t, dz) in [(1.0 / 3.0, 0.64 / 3.0), (5.0 / 9.0, 1.6 / 9.0)] {
+            let [dx, _, z] = ds_du(&s, 0.5 + 0.5 * t);
+            assert!(dx.abs() < 1e-12, "{half:?} at {t}: {dx}");
+            assert!((z - 6.0 * dz).abs() < 1e-12, "{half:?} at {t}: {z}");
+        }
+        // it does run back between them
+        assert!(dx_du(&s, 0.72) < 0.0);
+        let flaws = nurbs_health(&s).flaws;
+        assert!(!flaws.contains(&Flaw::Folds), "{half:?}: {flaws:?}");
+        for bend in [0.0, 1e-9] {
+            let s = run_out(x, x.map(|x| 0.1 * x + bend * x * x), half);
+            assert!(dx_du(&s, 0.72) < 0.0);
+            let flaws = nurbs_health(&s).flaws;
+            assert!(flaws.contains(&Flaw::Folds), "{half:?}, {bend}: {flaws:?}");
+        }
+    }
+}
+
+/// Row `PF8632`: a strip that turns back on its way to the point where none of its control lines
+/// does. Along `v = 1/2` it runs through `x` with the control values 20, 25, 24, 15, whose speed
+/// `3 (5 - 12 t - 2 t^2)` changes sign inside the strip, and through the same points again; `z`
+/// there is `x / 8`, `y` is 0.
+#[test]
+fn a_strip_that_doubles_back_under_control_lines_that_do_not_is_flagged() {
+    let x = [0.0, 16.0, 15.0, 20.0, 25.0, 24.0, 15.0];
+    let half = [3.0, 3.0, 3.0, 3.0, 2.0, 1.0, 0.0];
+    let at = |i: usize, j: usize| {
+        let bent = if i == 5 {
+            [3.0, -1.0, -1.0, 3.0][j] / 16.0
+        } else {
+            0.0
+        };
+        let y = half[i] * [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0][j];
+        [x[i], y, x[i] / 8.0 + bent]
+    };
+    let (long, short) = (clamped(3, &[0.5; 3]), clamped(3, &[]));
+    let s = surface(long.clone(), short.clone(), at);
+    let strip = s.split(ParamAxis::U, 0.5).unwrap().1;
+    assert!(!net_turns_back(&strip));
+    assert!(dx_du(&s, 0.6) > 0.0 && dx_du(&s, 0.9) < 0.0);
+    let turned = surface(short, long, |i, j| at(j, i));
+    for s in [s, turned] {
+        let flaws = nurbs_health(&s).flaws;
+        assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
+    }
+}
+
+/// Row `PF8632`: a strip that is a point at both ends is asked of both its spans and of the line
+/// between them.
+#[test]
+fn a_strip_with_a_point_at_both_ends_is_asked_of_the_line_between() {
+    let half = [0.0, 1.0, 2.0, 3.0, 2.0, 1.0, 0.0];
+    // with a control line along the middle, whose steps the widening does not turn
+    let run = |x: [f64; 7], z: [f64; 7]| {
+        surface(clamped(3, &[0.5; 3]), clamped(2, &[]), |i, j| {
+            [x[i], half[i] * [-1.0, 0.0, 1.0][j], z[i]]
+        })
+    };
+    let x = [0.0, 16.0, 15.0, 20.0, 25.0, 30.0, 35.0];
+    let z = [0.0, 1.6, 1.5, 2.0, 2.5, 8.0, 14.0];
+    let s = run(x, z);
+    assert!(net_turns_back(&s));
+    let h = nurbs_health(&s);
+    assert!(h.is_healthy(), "{h:?}");
+    // forward up to x = 20, backward from it, neither span turning back itself
+    let x = [0.0, 6.0, 13.0, 20.0, 14.0, 9.0, 5.0];
+    let z = [0.0, 0.1, 0.4, 1.0, 1.1, 2.0, 4.0];
+    let s = run(x, z);
+    assert!(net_turns_back(&s));
+    assert!((1..50).all(|k| dx_du(&s, f64::from(k) / 100.0) > 0.0));
+    assert!((51..100).all(|k| dx_du(&s, f64::from(k) / 100.0) < 0.0));
+    let flaws = nurbs_health(&s).flaws;
+    assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
+}
+
+/// A cubic Bezier in u whose first two rows are points and whose last two are not (row `PF8521`,
+/// a round of a sharp edge that fades out): the side's pole where the two run the same way, for
+/// `S` then runs across by `3 u^2 (1 - u) d_2 + u^3 d_3`. Where they run against each other it
+/// does so by 0 at `u = 3 a / (3 a + 1)`, `d_2 = -a d_3`: a pinch, and the row keeps its flag.
+#[test]
+fn two_rows_beside_a_higher_order_pole_that_run_one_way_are_no_pinch() {
+    let of = |a: f64| {
+        nurbs_health(&surface(clamped(3, &[]), clamped(1, &[]), |i, j| {
+            #[allow(clippy::cast_precision_loss)]
+            let (x, y) = (i as f64, j as f64);
+            match i {
+                0 | 1 => [x, 0.0, 0.0],
+                2 => [x, a * y, 0.0],
+                _ => [x, y, 0.0],
+            }
+        }))
+    };
+    let sound = of(0.5);
+    assert!(sound.is_healthy(), "{sound:?}");
+    let row = Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    };
+    assert_eq!(of(-0.5).flaws, vec![row]);
 }

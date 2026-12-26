@@ -399,7 +399,7 @@ impl Reading<'_> {
             let g = reference(peer, p, 3)?;
             let same = boolean(peer, p, 4)?;
             let [s, e] = if in_order { ends } else { [ends[1], ends[0]] };
-            let curve = self.written_curve(peer, g, [s, e], same, false, rec)?;
+            let (curve, run) = self.written_curve(peer, g, [s, e], same, false, rec)?;
             if !matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
                 continue;
             }
@@ -417,7 +417,7 @@ impl Reading<'_> {
                 }
             }
             // The other edge's arc, along its curve from where it starts.
-            let [t0, t1] = if same { feet } else { [feet[1], feet[0]] };
+            let [t0, t1] = if run.same { feet } else { [feet[1], feet[0]] };
             let span = (t1 - t0).rem_euclid(turn);
             let Some(arc) = Extent1d::new(t0, t0 + span).filter(|_| span > 0.0) else {
                 return Ok(Loops::Unproved);

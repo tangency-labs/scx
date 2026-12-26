@@ -432,6 +432,43 @@ fn other_revolutions_have_no_spindle_view() {
     assert!(rev(circle(o + x * 0.5, x, -y, 1.0)).spindle().is_some());
 }
 
+/// A circle whose plane passes the axis by 1e-5, or leans off it, is read within a tolerance: no
+/// point of its revolution is farther from the torus than [`SpindleView::miss`], which is nothing
+/// but roundings for a plane that holds the axis.
+#[test]
+fn a_spindle_view_says_how_far_the_revolution_may_stand_from_it() {
+    let f = frame();
+    let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+    let o = f.origin();
+    for (aside, lean, exact) in [(0.0, 0.0, true), (1e-5, 0.0, false), (0.0, 1e-6, false)] {
+        let at = o + x * 0.5 + y * aside;
+        let cz = (z * lean - y).normalized().unwrap().as_vec();
+        let c = Circle::new(
+            Frame::from_axes(at, x, cz).unwrap(),
+            mm(5.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let range = Extent1d::new(PI - 1.4, PI + 1.4).unwrap();
+        let r = Revolution::new(&Curve::Circle(c), range, o, z).unwrap();
+        let v = r.spindle_within(2e-5).unwrap();
+        let (big, small, miss) = (v.major().mm(), v.minor().mm(), v.miss().mm());
+        assert_eq!(miss < 1e-12, exact, "{aside} {lean}: {miss}");
+        for i in 0..=64 {
+            let t = range.min() + 2.8 * f64::from(i) / 64.0;
+            let p = at + x * (5.0 * fmath::cos(t)) + cz.cross(x) * (5.0 * fmath::sin(t));
+            let q = p - v.frame().origin();
+            let h = q.dot(z);
+            let rho = (q - z * h).length();
+            let off = [big, -big]
+                .map(|to| (fmath::hypot(rho - to, h) - small).abs())
+                .into_iter()
+                .fold(f64::INFINITY, f64::min);
+            assert!(off <= miss, "{aside} {lean} at {t}: {off} past {miss}");
+        }
+    }
+}
+
 /// The pin's `spindle_minor_iso_circle_from_axis_start_keeps_the_tube_centre` and
 /// `..._from_folded_start_...` (#17008): on the spindle torus R 1, r 2, the meridian at a
 /// turn `u` is centred `R` out along `cos u X + sin u Y`, whatever side of the axis the tube
@@ -615,6 +652,70 @@ fn a_nurbs_arc_revolution_reads_as_its_spindle_torus() {
     );
 }
 
+/// PF8463: a rational quadratic of nearly half a turn, its middle weight `c` out by 4e-15, which is
+/// within the flat tolerance. The middle pole is `r / c` away, so the arc stands 1.7e-5 off its
+/// circle, and the view must say so; with the weight right, and for arcs cut as a revolve cuts
+/// them, it says next to nothing. With all three weights scaled by `2^-536`, the same arc, whose
+/// products underflow, it proves nothing. Each is held to points of the curve.
+#[test]
+fn a_nurbs_arcs_own_distance_from_its_circle_is_in_the_miss() {
+    // `R`, `r` and the middle weight, each a power of two or a sum of two
+    let large = [3072.0, 4096.0, 1.0 / 1_048_576.0];
+    let small = [96.0, 128.0, 1.0 / 33_554_432.0];
+    let tiny = f64::from_bits((1023 - 536) << 52);
+    let half = |[big, r, c]: [f64; 3], out: f64, scale: f64| {
+        let end = r * f64::sqrt(1.0 - c * c);
+        meridian(
+            &[(big + r * c, -end), (big + r / c, 0.0), (big + r * c, end)],
+            &[scale, (c + out) * scale, scale],
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+    };
+    let revolve = |pieces: usize| {
+        let arc = nurbs_arc(
+            Point3::new(4.0, 0.0, 0.0),
+            Vec3::X,
+            Vec3::Z,
+            5.0,
+            (-1.0, 1.4),
+            pieces,
+            1.0,
+        );
+        let Curve::Nurbs(n) = &arc else {
+            unreachable!()
+        };
+        Revolution::new(&arc, n.domain(), Point3::ORIGIN, Vec3::Z).unwrap()
+    };
+    for (rev, least, most) in [
+        (half(large, 4e-15, 1.0), 1.7e-5, 2e-4),
+        (half(large, 0.0, 1.0), 0.0, 2e-9),
+        (half(small, 4e-15, 1.0), 1.7e-5, 2e-4),
+        (half(small, 4e-15, tiny), 1.7e-5, f64::INFINITY),
+        (revolve(1), 0.0, 1e-12),
+        (revolve(4), 0.0, 1e-12),
+    ] {
+        let v = rev.spindle_within(1e-5).unwrap();
+        let (big, small, miss) = (v.major().mm(), v.minor().mm(), v.miss().mm());
+        assert!(least <= miss && miss <= most, "{miss} of {least} to {most}");
+        assert_eq!(miss.is_finite(), most.is_finite(), "{miss} of {most}");
+        let range = rev.range();
+        let s = Procedural::new(rev).unwrap();
+        let mut worst = 0.0_f64;
+        for i in 0..=64 {
+            let t = range.min() + range.length() * f64::from(i) / 64.0;
+            let p = s.point(Point2::new(0.0, t));
+            let off =
+                fmath::hypot(fmath::hypot(p.x, p.y) - big, p.z - v.frame().origin().z) - small;
+            worst = worst.max(off.abs());
+        }
+        // the points' own rounding aside
+        assert!(
+            least <= worst && worst <= miss + 4e-12,
+            "{worst} past {miss}"
+        );
+    }
+}
+
 /// A revolution about `z` through the origin of the rational quadratic with these `(radius,
 /// height)` control points, middle weights and knots.
 fn meridian(poles: &[(f64, f64)], ws: &[f64], knots: &[f64]) -> Revolution {
@@ -698,4 +799,36 @@ fn a_kinked_joint_far_from_the_origin_is_no_spindle() {
     assert!((v.major().mm() - 0.2).abs() < 1e-9, "{v:?}");
     assert!((v.minor().mm() - 0.5).abs() < 1e-9, "{v:?}");
     assert!(at(0.705).is_none());
+}
+
+/// The recorded torus of a part (rows PF7135, PF7136): the numbers it was built from, a proved
+/// distance of the size of the roundings, and every point of the part within it.
+#[test]
+fn the_recorded_torus_holds_the_part_within_its_proved_distance() {
+    for (major, minor) in [(91.0 / 6.0, 109.0 / 6.0), (0.5, 40.0), (3.0, 3.1)] {
+        for which in [TorusPart::Apple, TorusPart::Lemon] {
+            let p = part(major, minor, which);
+            let crate::Definition::Revolution(r) = p.surface().definition() else {
+                panic!("a revolution");
+            };
+            let t = r.spindle_torus(&p.over()).unwrap();
+            assert_eq!(t.part, which);
+            let size = major + minor;
+            assert!((t.major - major).abs() <= 1e-14 * size, "{t:?}");
+            assert!((t.minor - minor).abs() <= 1e-14 * size, "{t:?}");
+            assert!(t.within <= 1e-13 * size, "{t:?}");
+            for uv in grid(&p) {
+                let w = p.surface().point(uv) - t.origin;
+                let h = w.dot(t.axis);
+                let rho = (w - t.axis * h).length();
+                let side = if which == TorusPart::Apple {
+                    -major
+                } else {
+                    major
+                };
+                let gap = (fmath::hypot(rho + side, h) - minor).abs();
+                assert!(gap <= t.within + 1e-15 * size, "{gap} {t:?}");
+            }
+        }
+    }
 }

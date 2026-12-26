@@ -277,16 +277,25 @@ fn a_round_profile_wraps_to_the_closed_form() {
 }
 
 #[test]
-fn a_slanted_profile_waits_on_the_boolean_over_its_helicoid_walls() {
-    // A slanted line's wall is the bend's helicoid, a NURBS face the Boolean does not take
-    // yet: refused by the Boolean's cause, not built wrong (research 88 PT38b, Open).
+fn a_slanted_profile_wraps_to_the_closed_form() {
+    // A slanted line's wall is the bend's helicoid. The section's uv on it runs a hair past the
+    // wall's net, which the Boolean refused before row PF8450. The bend keeps the profile's area,
+    // 15, whatever the slant.
     let body = rod();
+    let v0 = volume(&body);
     let slant = polygon(&[[-2.0, 5.0], [1.0, 5.0], [2.0, 10.0], [-1.0, 10.0]]);
     for depth in [0.8, -0.8] {
-        let c = wrap(&body, std::slice::from_ref(&slant), sketch(true), depth).unwrap_err();
-        assert!(
-            matches!(&c, EmbossCause::Boolean(_)) && format!("{c:?}").contains("Nurbs"),
-            "depth {depth}: {c:?}"
+        let out = wrap(&body, std::slice::from_ref(&slant), sketch(true), depth).unwrap();
+        close(
+            (volume(&out) - v0).abs(),
+            wrapped(15.0, R, R + depth),
+            1e-7,
+            &format!("depth {depth}"),
+        );
+        assert_eq!(
+            out.faces().len(),
+            8,
+            "depth {depth}: three of the rod, its cap and four walls"
         );
     }
 }

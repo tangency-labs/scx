@@ -269,3 +269,85 @@ fn a_drill_moved_across_a_torus_s_tube_seam() {
         .unwrap();
     assert_eq!(tube.surface(), b.face(tube.id()).unwrap().surface());
 }
+
+/// A ball of 10 less the cap past a flat 8 off its centre, stretched askew: the ball's face is a
+/// closed spline, and the flat's rim, an ellipse on its own axes, keeps its uv at a moved parameter.
+fn stretched_ball() -> Brep {
+    let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ball = scx_testkit::bodies::made::sphere(&up, mm(10.0), &doc())
+        .unwrap()
+        .body;
+    let n = Vec3::new(0.5, 0.8, 0.35);
+    let n = n * (1.0 / n.length());
+    let a = n.cross(Vec3::Z);
+    let a = a * (1.0 / a.length());
+    let at = Point3::ORIGIN + n * 8.0 - a * 20.0 - n.cross(a) * 20.0;
+    let block =
+        scx_testkit::bodies::made::block(&Frame::new(at, n, a).unwrap(), [mm(40.0); 3], &doc())
+            .unwrap()
+            .body;
+    let cut = with_cx(|cx| boolean(&ball, &block, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let mut d = cut.edit();
+    let skew = scx_num::math::Affine::from_axes(
+        Vec3::new(2.0, 0.5, 0.0),
+        Vec3::new(0.3, 1.0, 0.2),
+        Vec3::new(0.0, 0.1, 1.0),
+        Point3::ORIGIN,
+    );
+    d.transform(&skew, &doc()).unwrap();
+    d.finish(&doc()).unwrap().0
+}
+
+/// The seam of a stretched ball turned past its flat: the flat's rim is moved a whole turn in uv and
+/// keeps the parameter it is at, so the body finishes with every pcurve on its edge. The rim lost its
+/// parameter there, and ended 3.6 mm from its vertex.
+#[test]
+fn a_stretched_balls_seam_turns_past_its_flat() {
+    use scx_brep::seam::{Gap, SeamRoom, turn_seam};
+    use scx_brep::{EdgeShape, UseGeom};
+    use scx_curve::{Curve2, ParamShift};
+
+    let ball = stretched_ball();
+    let net = ball
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap()
+        .id();
+    // the ball less its cap of height 2, by the stretch's determinant
+    let want = 1.81 * PI * (4000.0 - 4.0 * 28.0) / 3.0;
+    for by in [0.4, 0.6, 0.9] {
+        let mut d = ball.edit();
+        let gap = Gap::WHOLE;
+        turn_seam(&mut d, net, &SeamRoom::Turn { by, gap }, &doc()).unwrap();
+        let (turned, _) = d
+            .finish(&doc())
+            .unwrap_or_else(|e| panic!("{by}: {}", e.cause));
+        let mut moved = 0;
+        for u in turned.face(net).unwrap().uses() {
+            let (
+                EdgeShape::Curve { curve, .. },
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval,
+                },
+            ) = (u.edge().shape(), u.geom())
+            else {
+                continue;
+            };
+            if matches!(pc, Curve2::OnChart(o) if o.shift() != ParamShift::NONE) {
+                moved += 1;
+            }
+            for k in 0..=200 {
+                let t = interval.min() + interval.length() * f64::from(k) / 200.0;
+                let on = turned.face(net).unwrap().surface().point(pc.point(t));
+                let miss = (on - curve.point(t)).length();
+                assert!(miss <= 1e-9, "{by} at {t}: {miss:e}");
+            }
+        }
+        assert_eq!(moved, 1, "{by}: the rim is at its own moved parameter");
+        close(vol(&turned), want);
+        assert_eq!(class(&turned), Class::Solid, "{by}");
+    }
+}

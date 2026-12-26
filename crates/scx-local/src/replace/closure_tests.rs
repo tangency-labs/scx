@@ -8,6 +8,16 @@ use scx_nurbs::KnotVector;
 
 const TOL: f64 = 1e-9;
 
+/// [`restart_at_vertex`] with no limit on its work.
+fn again_at(c: &Curve, t: f64, vertex: Point3, zone: f64) -> Option<Curve> {
+    restart_at_vertex(c, t, vertex, zone, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// [`one_visit::comes_by_once`] with no limit on its work.
+fn comes_by_once(n: &NurbsCurve<3>, point: Point3, near: f64) -> bool {
+    one_visit::comes_by_once(n, point, near, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
 /// A square traced from the origin, one unit of parameter a side, ending at `last`.
 fn traced(last: [f64; 3]) -> Curve {
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
@@ -168,4 +178,264 @@ fn a_run_leaving_and_reaching_its_ends_against_the_old_edge_is_the_other_arc() {
     assert!(runs_the_other_arc(&c, [0.25, 3.5], &across, &two));
     let round = Extent1d::new(0.25, 3.5).unwrap();
     assert!(!runs_the_other_arc(&c, [0.25, 3.5], &c, &round));
+}
+
+#[test]
+fn restarting_a_closed_edge_keeps_its_vertex_and_rejects_an_open_trace() {
+    let c = square();
+    let vertex = c.point(1.0);
+    for t in [1.0 - TOL / 4.0, 1.0, 1.0 + TOL / 4.0] {
+        let again = again_at(&c, t, vertex, TOL).unwrap();
+        let ParamDomain::Bounded(d) = again.domain() else {
+            panic!("a bounded domain");
+        };
+        assert_eq!((d.min(), d.max()), (1.0, 5.0));
+        assert_eq!(again.point(d.min()), vertex);
+        assert_eq!(again.point(d.max()), vertex);
+        assert_eq!(again.point(1.5), c.point(1.5));
+        assert_eq!(again.point(4.5), c.point(0.5));
+    }
+    let away = c.point(1.5);
+    assert!(again_at(&c, 1.5, away, TOL).is_some());
+    assert!(again_at(&c, 1.5, vertex, TOL).is_none());
+    assert!(again_at(&open_square(), 1.5, away, TOL).is_none());
+    let short = traced([0.0, TOL / 4.0, 0.0]);
+    assert!(again_at(&short, 1.5, away, TOL).is_none());
+}
+
+/// A trace that comes back to within a hair of its own start has two places at the vertex.
+/// Neither is taken, from whichever of them the foot came, and also where one is the closure.
+#[test]
+fn a_trace_that_passes_the_vertex_twice_is_not_restarted() {
+    // two unit squares joined at a corner, the second pass `gap` off the first
+    let pinched = |gap: f64| {
+        let kv = KnotVector::new(
+            1,
+            (0..=8)
+                .flat_map(|k| vec![f64::from(k); if k == 0 || k == 8 { 2 } else { 1 }])
+                .collect(),
+        )
+        .unwrap();
+        let pts = vec![
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, -gap, 0.0],
+            [gap, -gap, 0.0],
+            [gap, -1.0, 0.0],
+            [-1.0, -1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ];
+        Curve::Nurbs(Arc::new(NurbsCurve::new(kv, pts, None).unwrap()))
+    };
+    for (gap, once) in [
+        (0.0, false),
+        (TOL / 2.0, false),
+        (TOL, false),
+        (4.0 * TOL, true),
+    ] {
+        let c = pinched(gap);
+        for t in [1.0, 5.0] {
+            let again = again_at(&c, t, c.point(t), TOL);
+            assert_eq!(again.is_some(), once, "gap {gap}, from {t}");
+        }
+        // away from the pinch the start is sure, and a run across the closure is one run
+        assert!(again_at(&c, 2.5, c.point(2.5), TOL).is_some());
+        let Curve::Nurbs(n) = &c else {
+            panic!("a net");
+        };
+        assert!(comes_by_once(n, c.point(0.0), 2.0 * TOL));
+    }
+}
+
+/// A rational trace cut inside a span, at a double knot and beside it stays the same curve:
+/// each point as before to rounding, its weights matched where the two pieces join.
+#[test]
+fn a_restarted_rational_trace_stays_where_it_was() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let kv = KnotVector::new(2, vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.]).unwrap();
+    let at = |x: f64, y: f64| [5e3 + x, y, 0.];
+    let pts = vec![
+        at(1., 0.),
+        at(1., 1.),
+        at(0., 1.),
+        at(-1., 1.),
+        at(-1., 0.),
+        at(-1., -1.),
+        at(0., -1.),
+        at(1., -1.),
+        at(1., 0.),
+    ];
+    // the last quarter's weights three times the first's: the same circle, joined unevenly
+    let w = vec![1., h, 1., h, 1., h, 1., 3. * h, 9.];
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(kv, pts, Some(w)).unwrap()));
+    let zone = 1e-6;
+    for t in [0.3, 1.0, 1.0 - 1e-9, 1.0 + 1e-9, 2.0, 3.7] {
+        let again = again_at(&c, t, c.point(t), zone).unwrap();
+        let ParamDomain::Bounded(d) = again.domain() else {
+            panic!("a bounded domain");
+        };
+        let start = d.min();
+        assert!((start - t).abs() <= 2e-9);
+        for i in 0..=400 {
+            let u = start + f64::from(i) * 0.01;
+            let old = if u > 4.0 { u - 4.0 } else { u };
+            let off = again.point(u.min(start + 4.0)).distance(c.point(old));
+            assert!(off < 1e-11, "{t} {u}: {off}");
+        }
+    }
+}
+
+/// A closed degree-1 trace through `pts` in the plane, a knot a unit apart from `from` on, its
+/// weights all 1.
+fn polygon(from: f64, pts: &[[f64; 2]]) -> Curve {
+    let last = pts.len() - 1;
+    let knots = (0..=last)
+        .flat_map(|k| vec![from + k as f64; if k == 0 || k == last { 2 } else { 1 }])
+        .collect();
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(1, knots).unwrap(),
+            pts.iter().map(|&[x, y]| [x, y, 0.0]).collect(),
+            Some(vec![1.0; pts.len()]),
+        )
+        .unwrap(),
+    ))
+}
+
+/// The parameters the traces below start from: 0, and 2^52, from where on no double lies between
+/// one knot and the next.
+const FROM: [f64; 2] = [0.0, 4_503_599_627_370_496.0];
+
+/// A trace that leaves the vertex by 2.47 zones and comes back to half a zone from it passes it
+/// twice, however short the way out (the box of the way out is 1.75 zones wide).
+#[test]
+fn a_short_way_out_and_back_is_a_second_pass() {
+    for z in [1e-9, 1e-5] {
+        for from in FROM {
+            let c = polygon(
+                from,
+                &[
+                    [-1.0, -1.0],
+                    [-1.0, 0.0],
+                    [0.0, 0.0],
+                    [1.75 * z, 1.75 * z],
+                    [0.5 * z, 0.0],
+                    [1.0, 0.0],
+                    [1.0, -1.0],
+                    [0.0, -1.0],
+                    [-1.0, -1.0],
+                ],
+            );
+            for t in [from + 2.0, from + 4.0] {
+                assert!(again_at(&c, t, Point3::ORIGIN, z).is_none(), "{z} {t}");
+            }
+        }
+    }
+}
+
+/// A trace that goes a millimetre out and comes back beside the vertex passes it twice, also
+/// where the knots leave no double on the way.
+#[test]
+fn a_way_out_with_no_double_on_it_is_a_second_pass() {
+    for z in [1e-9, 1e-5] {
+        for from in FROM {
+            let c = polygon(
+                from,
+                &[
+                    [-1.0, -1.0],
+                    [0.0, 0.0],
+                    [0.0, 1.0],
+                    [0.5 * z, 0.0],
+                    [-1.0, -1.0],
+                ],
+            );
+            for t in [from + 1.0, from + 3.0] {
+                assert!(again_at(&c, t, Point3::ORIGIN, z).is_none(), "{z} {t}");
+            }
+        }
+    }
+}
+
+/// A trace that passes the vertex once is started again there, whatever its knots: past a
+/// corner, and where its other side comes back to 2.68 zones from the vertex and no nearer. A
+/// side that comes back to 1.79 zones is a second pass.
+#[test]
+fn a_single_pass_is_restarted_whatever_its_knots() {
+    for z in [1e-9, 1e-5] {
+        for from in FROM {
+            let back = |off: f64| {
+                polygon(
+                    from,
+                    &[
+                        [-1.0, -1.0],
+                        [0.0, 0.0],
+                        [0.0, 1.0],
+                        [off, 0.0],
+                        [-1.0, -2.0],
+                        [-1.0, -1.0],
+                    ],
+                )
+            };
+            for (off, once) in [(1.0, true), (3.0 * z, true), (2.0 * z, false)] {
+                let again = again_at(&back(off), from + 1.0, Point3::ORIGIN, z);
+                assert_eq!(again.is_some(), once, "{z} {from} {off}");
+                let Some(ParamDomain::Bounded(d)) = again.map(|c| c.domain()) else {
+                    continue;
+                };
+                assert_eq!((d.min(), d.max()), (from + 1.0, from + 6.0));
+            }
+        }
+    }
+}
+
+/// A trace that stays by the vertex all the way round, or never comes near it, has no one visit;
+/// the search ends on a work limit and on a stop.
+#[test]
+fn a_trace_all_near_or_all_far_has_no_visit_and_the_search_is_bounded() {
+    let c = square();
+    let Curve::Nurbs(n) = &c else {
+        panic!("a net");
+    };
+    let mid = Point3::new(0.5, 0.5, 0.0);
+    assert!(!comes_by_once(n, mid, 1.0));
+    assert!(!comes_by_once(n, mid, 0.25));
+    // in along the left side, and the lower and upper just touch the distance: no halving decides
+    assert!(!comes_by_once(n, Point3::new(0.4, 0.5, 0.0), 0.5));
+    let search = |limit: u64, stop: &Stop| {
+        one_visit::comes_by_once(n, Point3::ORIGIN, TOL, &mut Budget::new(limit), stop)
+    };
+    // the closure is on the vertex: one run through it
+    assert!(search(400, &Stop::new()).unwrap());
+    assert!(search(3, &Stop::new()).is_err());
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(search(1000, &stop), Err(LocalError::Stopped)));
+}
+
+/// Two ends that evaluate to the same doubles but stand, as stored, either side of two zones
+/// from the vertex: the trace comes within them by a hair at its start and again round its third
+/// point, and is refused, run backwards too. Where the two ends are exactly one point, whatever
+/// their weights, the closure is one crossing and the trace passes once.
+#[test]
+fn ends_apart_by_less_than_a_double_are_not_one_crossing() {
+    let z = 1e-5;
+    let end = [2.0 * z, 0.0, 0.0];
+    let points = vec![end, [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [0.0; 3], end];
+    for (weights, once) in [([1.1, 1.5], false), ([1.0, 2.0], true), ([1.5, 1.5], true)] {
+        let mut points = points.clone();
+        let mut w = vec![weights[0], 1.0, 1.0, 1.0, weights[1]];
+        for t in [3.0, 1.0] {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+            let c = Curve::Nurbs(Arc::new(
+                NurbsCurve::new(knots, points.clone(), Some(w.clone())).unwrap(),
+            ));
+            assert_eq!(c.point(0.0), c.point(4.0));
+            let again = again_at(&c, t, Point3::ORIGIN, z);
+            assert_eq!(again.is_some(), once, "{weights:?} {t}");
+            points.reverse();
+            w.reverse();
+        }
+    }
 }

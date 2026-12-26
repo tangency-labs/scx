@@ -117,6 +117,36 @@ a halfway value: five are transcendental, and `log`'s quotient could be `m / 2^q
 Checked: 0 misrounded on the CORE-MATH subsets, on every 40th line of the full `expm1`, `log1p`,
 `asinh`, `acosh` and `atanh` files (69,970 inputs), and on random inputs (`tests/fmath.rs`).
 
+### 4.2b `erfc`, `ln_gamma` (issue 522)
+
+| path | bound | radius |
+|---|---|---|
+| `erfc`, `|x| < 1/2`: `1 - erf x` | `2^-71.9` of `erf`'s series | `2^-70` |
+| `erfc a`, `1/2 <= a <= 27.3`: `e^(-a^2) G(a)` | `2^-68.93` for `G` (`2^-69.48` left out, `2^-70.59` from the terms in doubles), `2^-68` for the exponential, `2^-67.39` together | `2^-66` |
+| `erfc(-a)`, `1/2 <= a <= 6`: `2 - erfc a` | the same, of a part below a third of the value | `2^-67` |
+| `ln_gamma` next to 2: `z B(z)`, `x = 2 + z` | `2^-70.5` | `2^-69` |
+| `ln_gamma`, `-1/2 < x < 16` | `2^-70.5` of the series, the logarithms' own (§4.2, §4.2a) and `2^-97` of the parts, absolute | ball, twice each |
+| `ln_gamma` from 16: Stirling | `2^-73.2`: `2^-74.3` from `ln x`, `2^-75.2` left out, `2^-75.1` from the terms in doubles | `2^-72` |
+
+- `G(a) = e^(a^2) erfc a` is a Taylor series at the centre of each of 23 quarters of a binade, and
+  `e^(-a^2)` is taken at the exact `a^2`. From about `x = 26.543` the result is subnormal: `round_scaled_or`
+  rounds it once.
+- `ln Gamma(x)` has zeros at 1 and 2 and, between the poles, two in each unit interval below -2.
+  `z B(z)` and `ln(1 + z)` keep their relative accuracy at the first two. For `x <= -1/2` there is no
+  double-double path: the accurate phase takes `ln(pi / (a sin(pi f))) - ln Gamma(a)` with `a = -x` and
+  `f` the distance from `a` to an integer, which is a double.
+- The accurate phase starts at 192 bits, as `pow`'s. `erfc` there is `1 - erf` below 6 and Laplace's
+  continued fraction from 6; `ln_gamma` is the Stirling series after the recurrence has brought `x` to
+  where it serves. `ln_gamma`'s error is stated against `max(|v|, 1)` and tested so (`ziv_abs`), so
+  next to a zero the test fails rather than trusting cancelled digits.
+
+Special values: `erfc` is 1 up to `2^-55` in size, 2 below -6 and 0 above 27.3. `ln_gamma` is `+inf` at
+zero, at the negative integers and at both infinities, `+0` at 1 and 2, and `+inf` from `2^1015`.
+
+The tables come from `mpmath` at 160 digits; tests in `erf.rs` and `gamma.rs` compute every entry
+again from its definition at 512 bits and compare the bits. CORE-MATH's code was not used; its worst cases are
+(`tests/data/core-math/erfc.wc` and `lgamma.wc`).
+
 ### 4.3 `sin`, `cos`, `sin_cos`, `tan`
 
 The reduction: no double lies within `2^-60.89` of a multiple of `pi/2`. So the reduced argument's
@@ -221,6 +251,20 @@ argument that midpoints cannot occur, or an exact decision.
   `y = N/D` in lowest terms with `D` not a power of two would need `x` to be a perfect `D`-th
   power of a rational whose root has a denominator other than a power of two). So it is not a
   midpoint. `powi` uses the same check before squaring in `Big`.
+- **`erfc`, `ln_gamma`.** Here no theorem known to us excludes a midpoint: Lindemann's says nothing
+  about either. What is known comes from search. CORE-MATH's files hold, by their headers, the doubles
+  whose `erfc` agrees with a midpoint in at least 43 bits past the round bit and those whose
+  `ln Gamma` does in at least 44 (commit `441f0ee772d5`, found with BaCSeL). The nearest of the
+  `erfc` file is `0x1.32cf39dceda5ap-16`, at `2^-113` of the value (measured over the file with
+  `mpmath`). The nearest for `ln Gamma` agrees in 64 bits, at `0x1.129b17eed6bebp+579`, so at
+  `2^-118.05`, and in 61 below zero. The 192-bit rung resolves `2^-119` for `erfc` and `2^-143` for
+  `ln_gamma` (of `max(|v|, 1)`), the last rung `2^-439` and `2^-463`. So each value is proved by its
+  own rounding test, and that the ladder always ends in one rests on that search. If no rung decided,
+  the 512-bit value would be rounded as it is (`big::undecided`): the ladder has two rungs and never
+  goes on, and the result is one of the two doubles beside the true value, the same on every
+  platform. For `ln_gamma`, whose last radius is `2^-464` absolute below 1, this holds as no result
+  but the zeros at 1 and 2 is below `2^-54` in size (the argument is at `accurate::ln_gamma`; the
+  least, `5.6e-17`, is found by a test). No input known ends there.
 
 ## 6. Cost
 
@@ -261,14 +305,15 @@ middle double-double.
 
 ## 7. Pins
 
-`tests/fmath_pin.rs` (24 hashes) and `crates/scx-algo/tests/xplat_pin.rs` (6 hashes) are
+`tests/fmath_pin.rs` (24 hashes then) and `crates/scx-algo/tests/xplat_pin.rs` (6 hashes) are
 unchanged. None of their inputs was misrounded before, and every correct result keeps its bits.
 `tests/fmath_worst.rs` pins 0 for every function.
 
 ## 8. Open
 
 - The full CORE-MATH `.wc` files (millions of inputs, the ignored test) were not run on this
-  branch. Only the vendored subsets were.
+  branch. Only the vendored subsets were. `erfc.wc` and `lgamma.wc` were run whole with the two
+  functions of issue 522 (118,638 and 1,618,159 inputs, none misrounded).
 - The accurate phase's `C = 48` is a single constant with room to spare (the largest budget is
   under `2^16`). Per-function constants would shorten the 512-bit runs, which no measured input
   reaches.

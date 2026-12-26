@@ -33,8 +33,8 @@ use scx_algo::geom::line::line_point_distance;
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::eft;
-use scx_num::interval::{Ivl, round_up};
-use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT, PI};
+use scx_num::interval::{Ivl, norm3_upper, round_up};
+use scx_num::math::{Affine, EFF_ZERO, EFF_ZERO_SQRT, PI};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 
@@ -517,6 +517,23 @@ pub fn closed_exactly_axis(s: &NurbsSurface<3>) -> Option<(ParamAxis, f64)> {
     }
 }
 
+/// Whether a net on `knots` read backward has the same basis: every knot and its twin from the
+/// other end sum to exactly what the two ends do. The sums are compared unrounded: distances from
+/// the ends rounded to doubles can agree where the knots are not each other's mirror, and across
+/// a narrow span that is no small difference.
+fn mirrored_knots(knots: &[f64]) -> bool {
+    let sum = |a: f64, b: f64| {
+        let (s, e) = eft::two_sum(a, b);
+        (s.is_finite() && e.is_finite()).then_some((s, e))
+    };
+    let ends = knots
+        .first()
+        .zip(knots.last())
+        .and_then(|(&a, &b)| sum(a, b));
+    let mut twins = knots.iter().zip(knots.iter().rev());
+    ends.is_some() && twins.all(|(&a, &b)| sum(a, b) == ends)
+}
+
 /// How far apart the rational curves on one knot vector with points `p`, weights `w` and points
 /// `q`, weights `v` are at most, at every parameter; `None` where the weights are not all
 /// positive, or one is apart from its twin by its whole size.
@@ -623,6 +640,16 @@ fn apart(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     let d = |s: f64, t: f64| Ivl::from(s) - Ivl::from(t);
     let (x, y, z) = (d(ax, bx), d(ay, by), d(az, bz));
     round_up((x * x + y * y + z * z).sqrt().hi)
+}
+
+/// The most a point of the box `a` and one of the box `b` are apart, rounded up; infinite where
+/// that is not known.
+fn boxes_apart(a: &[Ivl; 3], b: &[Ivl; 3]) -> f64 {
+    let ([ax, ay, az], [bx, by, bz]) = (*a, *b);
+    norm3_upper([ax - bx, ay - by, az - bz].map(|d| {
+        let m = d.mag();
+        if m.is_nan() { f64::INFINITY } else { m }
+    }))
 }
 
 /// The most two rows of points are apart, point by point, rounded up; nothing for equal rows.
@@ -828,6 +855,14 @@ impl NurbsSurface<3> {
     #[must_use]
     pub fn closes(&self, axis: ParamAxis) -> bool {
         self.closed_length(axis).is_some()
+    }
+
+    /// Whether the surface [`closes`](Self::closes) along `axis` with no crease at the cut
+    /// ([`NurbsSurface::with_smooth_periods`]' reading), whatever period it records: past
+    /// either end it goes on as its own other end.
+    #[must_use]
+    pub fn closes_smoothly(&self, axis: ParamAxis) -> bool {
+        self.closes(axis) && self.smooth_at_cut(axis)
     }
 
     /// The surface with its period in each direction [`NurbsSurface::with_period`] proves
@@ -1277,6 +1312,85 @@ impl NurbsSurface<3> {
             }
         };
         gap.is_finite().then_some(gap)
+    }
+
+    /// How far the image of the surface under `map` is at most from the surface itself, read
+    /// straight or backward along each axis, whichever of the four is nearest: at every parameter,
+    /// rounded up. Under a reflection, how nearly the plane is a mirror of the whole net, its
+    /// parameters' start included: a ring whose start stands off the plane is its own mirror image
+    /// as a shape, and gets a wide bound here.
+    ///
+    /// `map` is taken as its stored coefficients say; the poles are the quotients of the stored
+    /// homogeneous points, as evaluation reads them, and they and their images are enclosed. An
+    /// affine map takes the surface to the one with its poles mapped, on the same weights, so
+    /// [`weights_apart`]'s bound holds. A reading backward along an axis is asked only where the
+    /// knots are exactly each other's mirror ([`mirrored_knots`]).
+    ///
+    /// `None` where no reading has a bound: a value that is not finite, or weights too far apart.
+    // perf: one pass over the control points for each reading
+    #[must_use]
+    pub fn image_gap(&self, map: &Affine) -> Option<f64> {
+        let (rows, cols) = (self.points().nrows(), self.points().ncols());
+        let ones = vec![1.0; rows * cols];
+        let own = self.weights().map_or(ones.as_slice(), Net::points);
+        let stored = self
+            .weighted_points()
+            .unwrap_or_else(|| self.points())
+            .points();
+        let poles: Vec<[Ivl; 3]> = stored
+            .iter()
+            .zip(own)
+            .map(|(p, &w)| p.map(|x| Ivl::from(x) / Ivl::from(w)))
+            .collect();
+        let (axes, shift) = (
+            [map.x_axis(), map.y_axis(), map.z_axis()].map(Vec3::to_array),
+            map.translation_part().to_array(),
+        );
+        let images: Vec<[Ivl; 3]> = poles
+            .iter()
+            .map(|p| {
+                let mut q = shift.map(Ivl::from);
+                for (a, &x) in axes.iter().zip(p) {
+                    for (q, &a) in q.iter_mut().zip(a) {
+                        *q = *q + x * Ivl::from(a);
+                    }
+                }
+                q
+            })
+            .collect();
+        let ways = |axis: ParamAxis| {
+            let even = mirrored_knots(self.knot_vector(axis).knots());
+            [Some(false), even.then_some(true)]
+        };
+        let mut least: Option<f64> = None;
+        for back_u in ways(ParamAxis::U).into_iter().flatten() {
+            for back_v in ways(ParamAxis::V).into_iter().flatten() {
+                let at = |i: usize, back: bool, n: usize| if back { n - 1 - i } else { i };
+                let mut net = Vec::with_capacity(rows * cols);
+                let mut w = Vec::with_capacity(rows * cols);
+                for i in 0..rows {
+                    for j in 0..cols {
+                        let k = at(i, back_u, rows) * cols + at(j, back_v, cols);
+                        net.push(*images.get(k)?);
+                        w.push(*own.get(k)?);
+                    }
+                }
+                let Some(share) = share_moved(own, &w) else {
+                    continue;
+                };
+                let first = net.first()?;
+                let (mut gap, mut reach) = (0.0_f64, 0.0_f64);
+                for (p, q) in poles.iter().zip(&net) {
+                    gap = gap.max(boxes_apart(p, q));
+                    reach = reach.max(boxes_apart(q, first));
+                }
+                let bound = Ivl::from(gap) + Ivl::from(share) * Ivl::from(reach);
+                if bound.is_finite() {
+                    least = Some(least.map_or(bound.hi, |l| l.min(bound.hi)));
+                }
+            }
+        }
+        least
     }
 
     /// The parameters of `axis` at which the surface, taken as one sheet, is cut into faces:

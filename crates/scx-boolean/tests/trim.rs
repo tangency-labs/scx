@@ -2364,3 +2364,110 @@ fn a_join_is_a_cut_only_where_the_sheet_goes_through_all_along_it() {
     }
     assert_eq!(unsplit(&slit), TrimRefusal::DoesNotCut, "split by a slit");
 }
+
+/// The sheet `x = s`, `y = c s (s - g(z))` over `0 <= s <= wide` and z 0 to 20: `g` is `near`
+/// but over the heights 10.02 to 10.29, where it rises to `high` and comes back by a quartic.
+fn rise_net([near, high]: [f64; 2], wide: f64) -> Brep {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let (c, z) = (0.0656, [0.0, 10.02, 10.29, 20.0]);
+    let heights = (0..3).flat_map(|k| {
+        let first = u32::from(k > 0);
+        (first..=4).map(move |i| z[k] + (z[k + 1] - z[k]) * 0.25 * f64::from(i))
+    });
+    // 16 t^2 (1 - t)^2 has the one Bezier value 16 / 6 at the middle of five
+    let rows: Vec<(f64, f64)> = heights
+        .enumerate()
+        .map(|(i, z)| {
+            (
+                z,
+                if i == 6 {
+                    near + 16.0 / 6.0 * (high - near)
+                } else {
+                    near
+                },
+            )
+        })
+        .collect();
+    let row = |i: usize, z: f64, g: f64| match i {
+        0 => [0.0, 0.0, z],
+        1 => [0.5 * wide, -0.5 * c * g * wide, z],
+        _ => [wide, c * wide * (wide - g), z],
+    };
+    let points = (0..3)
+        .flat_map(|i| rows.iter().map(move |&(z, g)| row(i, z, g)))
+        .collect();
+    let up = [vec![z[0]; 5], vec![z[1]; 4], vec![z[2]; 4], vec![z[3]; 5]].concat();
+    on_net(
+        &NurbsSurface::new(
+            scx_nurbs::KnotVector::new(2, [[0.0; 3], [wide; 3]].concat()).unwrap(),
+            scx_nurbs::KnotVector::new(4, up).unwrap(),
+            Net::new(3, 13, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    )
+}
+
+/// A line of the cut that leaves a touch along the two sheets' shared side and comes back to it
+/// (row PF8220) cuts a piece off each: from the flat the area under `g`, `8 / 15` of its
+/// height times its length.
+#[test]
+fn a_cut_that_leaves_the_shared_side_and_comes_back_takes_its_piece() {
+    let doc = Document::default();
+    let mut wrong = Vec::new();
+    for wide in [10.0, 1.0] {
+        for high in [0.05, 0.11] {
+            let rise = rise_net([0.0, high], wide);
+            let flat = {
+                use scx_nurbs_surface::{Net, NurbsSurface};
+                let knots = |b: f64| scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, b, b]).unwrap();
+                let points = [0.0, wide]
+                    .into_iter()
+                    .flat_map(|x| [0.0, 20.0].map(|z| [x, 0.0, z]))
+                    .collect();
+                let net = Net::new(2, 2, points).unwrap();
+                on_net(&NurbsSurface::new(knots(wide), knots(20.0), net, None).unwrap())
+            };
+            let want = 8.0 / 15.0 * high * 0.27;
+            for (what, target, tool) in [("flat", &flat, &rise), ("rise", &rise, &flat)] {
+                for proofs in [scx_num::cert::Proofs::Prove, scx_num::cert::Proofs::Sample] {
+                    let settings = Settings::new().with_proofs(proofs);
+                    let name = format!("{what} cut, {wide} wide, {high} high, {proofs:?}");
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    match split_sheet(target, tool, &mut cx) {
+                        Ok(g) => {
+                            let mut got: Vec<f64> = g.iter().map(|p| area(&p.body)).collect();
+                            got.sort_by(f64::total_cmp);
+                            // each way across is off by the coincidence at the most
+                            if got.len() != 2 || (got[0] - want).abs() > 2e-5 * 0.27 {
+                                wrong.push(format!("{name}: {got:?}, the piece {want}"));
+                            }
+                            // what one piece gains the other loses
+                            let all: f64 = got.iter().sum();
+                            if (all - area(target)).abs() > 1e-9 * all {
+                                wrong.push(format!("{name}: {all} in all"));
+                            }
+                            for p in &g {
+                                let owed = scx_num::Owed::LineBesideTouch;
+                                if !p.body.noted().iter().any(|b| b.owes() == Some(owed)) {
+                                    wrong.push(format!("{name}: {:?}", p.body.noted()));
+                                }
+                                let found =
+                                    scx_check::check(&p.body, &mut cx, scx_check::Scope::Full);
+                                if !found
+                                    .as_ref()
+                                    .is_ok_and(|f| f.list.is_empty() && f.undecided.is_empty())
+                                {
+                                    wrong.push(format!("{name}: {found:?}"));
+                                }
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{name}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

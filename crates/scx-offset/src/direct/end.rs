@@ -9,6 +9,7 @@ use scx_brep::{
 };
 use std::collections::BTreeSet;
 
+pub(super) mod corner;
 mod flat;
 pub(super) mod taper;
 
@@ -428,7 +429,7 @@ fn section(
         PartError::Unfinished(u) => OffsetError::Defect(OffsetDefect::Finish(u.cause)),
         _ => OffsetError::NoSolid,
     })?;
-    let mut made = if isolated.is_some() {
+    let made = if isolated.is_some() {
         let clipped = super::stage(
             cx,
             &mut budget,
@@ -444,6 +445,18 @@ fn section(
             .then(cut.done.kind())
             .then(Done::new(part, changes, Report::empty(0)))
     };
+    capped(made, id, target, request, cx, budget)
+}
+
+/// `made`, just cut at `target`, with the section as the face `id`, gated.
+fn capped(
+    mut made: Done<Moved>,
+    id: FaceId,
+    target: &Surface,
+    request: Option<super::Request<'_>>,
+    cx: &mut Cx<'_>,
+    mut budget: scx_brep::op::StepBudget,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     // A cut creates its own surface. It replaces the original support
     // even when one top loop separates into several islands.
     let mut found = false;
@@ -1002,8 +1015,85 @@ fn edge_height(
     }
     scx_curve::circle_gap::distance_range(curve, *interval, p, n)
         .map(|(_, hi)| hi)
-        .or_else(|| Some(e.curve_box()?.span_along(p, n)[1]))
+        .or_else(|| Some(heights(e, p, n)?[1]))
         .filter(|h| h.is_finite())
+}
+
+/// Heights over the plane through `p` with normal `n` that `e` stays between.
+/// The box of a net's curve in the axes of space is far higher than the curve
+/// where that normal leans in them, so its own height is enclosed. The box is
+/// left where that cannot be.
+fn heights(
+    e: scx_brep::Edge<'_>,
+    p: scx_num::vector3d::Point3,
+    n: scx_num::vector3d::Vec3,
+) -> Option<[f64; 2]> {
+    if let scx_brep::EdgeShape::Curve {
+        curve: scx_curve::Curve::Nurbs(net),
+        interval,
+    } = e.shape()
+        && let Some(own) = net_heights(net, *interval, p, n)
+    {
+        return Some(own);
+    }
+    Some(e.curve_box()?.span_along(p, n))
+}
+
+/// Heights over the plane through `p` with normal `n` that `net` stays between
+/// over `interval`. The stored points, weighted, are put on the height first,
+/// each rounded outward, and only then cut to the interval: they may stand any
+/// distance from the piece of the curve asked for, and round by their own size.
+/// None where a weight may be 0 or less.
+fn net_heights(
+    net: &scx_nurbs::NurbsCurve<3>,
+    interval: scx_num::extent1d::Extent1d,
+    p: scx_num::vector3d::Point3,
+    n: scx_num::vector3d::Vec3,
+) -> Option<[f64; 2]> {
+    use scx_num::interval::Ivl;
+    // As many as an edge's box is made of.
+    const PARTS: u32 = 8;
+    let (p, n) = ([p.x, p.y, p.z], [n.x, n.y, n.z].map(Ivl::from));
+    let zero = Ivl::from(0.);
+    let up = |own: &[f64; 3], w: Ivl| {
+        own.iter()
+            .zip(&p)
+            .zip(&n)
+            .fold(zero, |sum, ((&q, &p), &n)| {
+                sum + (Ivl::from(q) - w * Ivl::from(p)) * n
+            })
+    };
+    let points: Vec<[Ivl; 4]> = match net.weights().zip(net.weighted_points()) {
+        Some((weights, own)) => (own.iter().zip(weights))
+            .map(|(q, &w)| [up(q, Ivl::from(w)), zero, zero, Ivl::from(w)])
+            .collect(),
+        None => (net.points().iter())
+            .map(|q| [up(q, Ivl::from(1.)), zero, zero, Ivl::from(1.)])
+            .collect(),
+    };
+    let (from, to) = (interval.min(), interval.max());
+    let mut cuts: Vec<f64> = (0..PARTS)
+        .map(|k| from + (to - from) * f64::from(k) / f64::from(PARTS))
+        .chain([to])
+        .chain(net.knots().iter().copied().filter(|&k| from < k && k < to))
+        .collect();
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut out: Option<Ivl> = None;
+    for cut in cuts.windows(2) {
+        let &[a, b] = cut else { return None };
+        for [h, _, _, w] in
+            scx_nurbs::piece_bounds::enclosed_piece(net.knot_vector(), &points, a, b)?
+        {
+            if w.lo.is_nan() || w.lo <= 0. {
+                return None;
+            }
+            let h = h / w;
+            out = Some(out.map_or(h, |o| o.hull(h)));
+        }
+    }
+    let out = out?;
+    (out.lo.is_finite() && out.hi.is_finite()).then_some([out.lo, out.hi])
 }
 
 /// The greatest height of `e` over the plane through `p` with normal `n`; a collapsed edge is
@@ -1351,7 +1441,7 @@ mod tests {
     use super::*;
     use scx_brep::{Document, op::PlainCx};
     use scx_num::{
-        frame::Frame,
+        frame::{Frame, Sense},
         units::Length,
         vector3d::{Point3, Vec3},
     };
@@ -1482,5 +1572,38 @@ mod tests {
         for (read, inside) in [(UvSide::Inside, true), (UvSide::Outside, false)] {
             assert_eq!(settled(Some(read), f, middle, zone), Some(inside));
         }
+    }
+
+    /// Control points far from the piece asked for round by their size, not by the piece's: the
+    /// heights hold the curve all the same (t2 1310M). Two quadratics with points 2^44 out, cut to
+    /// 8 at the middle. The first is 2^-16.5 over its plane all along; the second touches its
+    /// plane at the middle. A rim of a turned bar is held closely.
+    #[test]
+    fn the_heights_of_a_net_hold_it_where_its_points_are_far() {
+        use scx_num::extent1d::Extent1d;
+        let far = f64::from(1 << 22) * f64::from(1 << 22);
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        for (b, z, truth) in [
+            (0., 1. / 65536., 1. / 65536. * half),
+            (1. / 2048., 1. / 4096., 0.),
+        ] {
+            let knots = scx_nurbs::KnotVector::new(2, vec![0., 0., 0., far, far, far]).unwrap();
+            let points = vec![[-far, 0., -far], [0., 1., b], [far, 0., far]];
+            let net = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+            let over = Extent1d::new(0.5 * far - 4., 0.5 * far + 4.).unwrap();
+            for side in [1., -1.] {
+                let n = Vec3::new(half, 0., -half) * side;
+                let [lo, hi] = net_heights(&net, over, Point3::new(0., 0., z), n).unwrap();
+                let truth = truth * side;
+                assert!(lo <= truth && truth <= hi, "{lo} {truth} {hi}");
+            }
+        }
+        let z = Vec3::new(1., 2., 3.);
+        let at = Frame::new(Point3::new(30., -20., 10.), z, Vec3::X).unwrap();
+        let rim = scx_curve::Circle::new(at, Length::from_mm(11.), Sense::Forward).unwrap();
+        let over = Extent1d::new(0.3, 5.).unwrap();
+        let net = scx_curve::Curve::Circle(rim).nurbs_over(over).unwrap();
+        let [lo, hi] = net_heights(&net, over, at.origin(), at.z().as_vec()).unwrap();
+        assert!(lo <= 0. && hi >= 0. && hi - lo < 1e-11, "{lo} {hi}");
     }
 }

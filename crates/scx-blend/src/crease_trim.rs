@@ -73,9 +73,9 @@ use scx_surface::{Surface, SurfaceError};
 
 use crate::crease::{oriented, own};
 use crate::trace::Chord;
-use crate::{Bend, InsertError, MadeFace, MadeFill, Plan};
+use crate::{Bend, InsertError, MadeCorner, MadeFace, Plan};
 
-pub(crate) type Creased = (Brep, Changes, Vec<MadeFace>, Vec<MadeFill>);
+pub(crate) type Creased = (Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>);
 
 /// The intervals each run's stations start from.
 const START: usize = 16;

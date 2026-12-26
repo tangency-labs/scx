@@ -316,6 +316,7 @@ pub(super) fn noted(
             how: Removal::Collapsed,
             area: t.area,
             bound: t.volume,
+            owed: None,
         });
         if let (Some(acc), Some(v)) = (Accuracy::new(bound), draft.vertex_mut(id)) {
             let wider = v.accuracy.as_deref().is_some_and(|r| r.acc >= acc);

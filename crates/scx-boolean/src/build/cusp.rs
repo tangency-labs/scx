@@ -505,6 +505,8 @@ fn record(d: &mut Draft, w: &mut Vec<Warning>, v: VertexId, area: f64, zone: f64
         how,
         area,
         bound: area * zone,
+        // Both are enclosed ([`point`]).
+        owed: None,
     });
     w.push(Warning {
         entity: Entity::Vertex(v),

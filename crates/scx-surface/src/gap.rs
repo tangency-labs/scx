@@ -3751,11 +3751,13 @@ fn analytic_gap(
 ) -> Result<Bracket, GapError> {
     // A first pass for a pcurve that is the edge's curve through the surface's own chart:
     // a Bernstein bound per span, no search (74 §109); on a plane, also for the projected
-    // B-spline that shares the curve's knots (PF1512).
+    // B-spline that shares the curve's knots (PF1512). Matched cubic splines on
+    // a cylinder use a common Taylor parameter on each span.
     let spans = chart::spans_in(curve, (lo, hi));
     if budget.remaining() >= spans
         && let Some(g) = chart::self_gap(surface, pcurve, curve, (lo, hi), aim.reach())
             .or_else(|| chart::plane_spline_gap(surface, pcurve, curve, (lo, hi)))
+            .or_else(|| cubic::gap(surface, pcurve, curve, (lo, hi), aim.reach(), stop))
     {
         let b = Bracket {
             lower: 0.0,
@@ -3810,8 +3812,8 @@ pub enum GapRoute {
     /// charges do not depend on the aim, which only says when it stops.
     Search,
     /// On a plane, cylinder, cone, sphere or torus: a closed form, then [`GapRoute::Search`].
-    /// Only the chart pcurve's closed form reads the aim besides when to stop: it halves a
-    /// span while its bound is above the aim's reach, a few times at most, so a larger reach
+    /// The chart pcurve and matched cubic cylinder passes halve a span while its bound
+    /// is above the aim's reach, a few times at most, so a larger reach
     /// halves a subset of the same pieces. The projected spline's closed form on a plane, which
     /// applies only to a spline pcurve, not to a chart one, does not read it. Where the chart
     /// pcurve's closed form does not meet the aim, its spans are searched on their Bézier
@@ -4185,27 +4187,8 @@ impl Nearest<'_> {
         if n.knots().get(s..=s + 1) != Some(&[a, b][..]) {
             return 0.0;
         }
-        hull_box(n, s).map_or(0.0, |hull| box_below(&self.p, &hull, false))
+        box_below(&self.p, &span_box(n, s))
     }
-}
-
-/// A box that holds the curve over span `s`, read either way: from its control points, and from
-/// its stored numerators over their weights ([`NurbsCurve::numerators_off`]). Each numerator over
-/// its positive weight is enclosed outward, so the box holds at any weight: a numerator that
-/// underflowed is far from its control point, by more than the rounding [`box_below`] allows a
-/// `rational` curve. `None` for an index the curve has no span at.
-fn hull_box(n: &NurbsCurve<3>, s: usize) -> Option<SpanBox<3>> {
-    let mut hull = span_box(n, s);
-    let (Some(weighted), Some(weights)) = (n.weighted_points(), n.weights()) else {
-        return Some(hull);
-    };
-    let local = s.checked_sub(n.degree())?..=s;
-    for (h, &w) in weighted.get(local.clone())?.iter().zip(weights.get(local)?) {
-        let q = h.map(|x| Ivl::from(x) / Ivl::from(w));
-        hull.add_point(&q.map(|c| c.lo));
-        hull.add_point(&q.map(|c| c.hi));
-    }
-    Some(hull)
 }
 
 /// The nearest distance from every point of the box `p` to `curve` over `[lo, hi]`, and the
@@ -4327,7 +4310,6 @@ fn nearest_of_many(
         };
         return Ok((b, at));
     }
-    let rational = n.weights().is_some();
     let tree = n.span_tree();
     let (knots, spans, nodes) = (n.knots(), tree.spans(), tree.nodes());
     // The run's part of the range, when it has one.
@@ -4354,7 +4336,7 @@ fn nearest_of_many(
         let (Some(&first), Some(&last)) = (held.first(), held.last()) else {
             continue;
         };
-        if part(first, last).is_none() || box_below(&field.p, &node.bbox, rational) > reached {
+        if part(first, last).is_none() || box_below(&field.p, &node.bbox) > reached {
             continue;
         }
         if let Some([l, r]) = node.halves {
@@ -4363,7 +4345,7 @@ fn nearest_of_many(
         }
         for &s in held {
             let Some((a, b)) = part(s, s) else { continue };
-            if box_below(&field.p, &span_box(n, s), rational) > reached {
+            if box_below(&field.p, &span_box(n, s)) > reached {
                 continue;
             }
             match runs.last_mut() {
@@ -4383,16 +4365,11 @@ fn nearest_of_many(
 }
 
 /// A lower bound on the distance from the points of `p` to the piece of a curve whose
-/// control points' box is `b`. A `rational` curve is evaluated from its stored `w P`, each
-/// rounded, so its points are in the box only to an ulp or so: the box is widened by four.
-fn box_below(p: &[Ivl; 3], b: &SpanBox<3>, rational: bool) -> f64 {
-    let ulps = if rational { 4.0 * f64::EPSILON } else { 0.0 };
+/// control points' box is `b`, which holds a rational curve read either way ([`span_box`]).
+fn box_below(p: &[Ivl; 3], b: &SpanBox<3>) -> f64 {
     let mut sum = 0.0;
     for ((c, &l), &h) in p.iter().zip(&b.lo).zip(&b.hi) {
-        let pad = ulps * l.abs().max(h.abs());
-        let g = round_down(round_down(l - c.hi) - pad)
-            .max(round_down(round_down(c.lo - h) - pad))
-            .max(0.0);
+        let g = round_down(l - c.hi).max(round_down(c.lo - h)).max(0.0);
         sum = round_down(sum + round_down(g * g));
     }
     round_down(sum.max(0.0).sqrt()).max(0.0)
@@ -5684,6 +5661,7 @@ pub use sampled::{
 
 mod chart;
 mod compose;
+mod cubic;
 mod nurbs;
 mod sampled;
 mod seam;

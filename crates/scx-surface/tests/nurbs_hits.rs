@@ -3402,3 +3402,118 @@ fn a_line_that_crosses_the_plane_past_a_corner_is_hit_only_within_the_tolerance_
         hit_as_near(&c, &face, &to, &format!("{a}, {l}"));
     }
 }
+
+/// The patch over `x` in `[0, 5]` and `y` in `[-25, 25]` through the rows at `y` and `z = f(x, y)`,
+/// with a knot at `y = 0`: of degree `d` along `y`, and with its parameters the other way round.
+fn knotted(d: usize, ys: &[f64], f: impl Fn(f64, f64) -> f64) -> [(Surface, Extent2d); 2] {
+    let n = ys.len();
+    let at = |i: usize, j: usize| {
+        let (x, y) = (5.0 * i as f64, ys[j]);
+        [x, y, f(x, y)]
+    };
+    let mut knots = vec![0.0; d + 1];
+    knots.push(0.5);
+    knots.extend(vec![1.0; d + 1]);
+    let long = || KnotVector::new(d, knots.clone()).unwrap();
+    let short = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let along = (0..n).flat_map(|j| [at(0, j), at(1, j)]).collect();
+    let across = (0..2).flat_map(|i| (0..n).map(move |j| (i, j)));
+    let across = across.map(|(i, j)| at(i, j)).collect();
+    [
+        NurbsSurface::new(long(), short(), Net::new(n, 2, along).unwrap(), None),
+        NurbsSurface::new(short(), long(), Net::new(2, n, across).unwrap(), None),
+    ]
+    .map(|s| {
+        let s = Surface::Nurbs(s.unwrap().into());
+        let se = bounds(&s, 1.0);
+        (s, se)
+    })
+}
+
+/// The saddle `z = x y / 100`, smooth over its knot line.
+fn knotted_saddle() -> [(Surface, Extent2d); 2] {
+    knotted(2, &[-25.0, -12.5, 12.5, 25.0], |x, y| x * y / 100.0)
+}
+
+/// The roof `z = -|y| / 2`, its ridge the knot line.
+fn ridge() -> [(Surface, Extent2d); 2] {
+    knotted(1, &[-25.0, 0.0, 25.0], |_, y| -0.5 * y.abs())
+}
+
+/// A line lying in a patch, across it and out over both its sides, along the knot line at its
+/// middle and beside it: one overlap, the tolerance past each side at most. Along the knot line
+/// the feet just past a side lay across it, in neither patch, and the call was undecided (row
+/// PF8784).
+#[test]
+fn a_line_along_a_knot_line_overlaps_the_patch_to_its_sides() {
+    let faces = knotted_saddle().map(|f| (f, &[0.0, 1.0, -7.0][..], 0.01));
+    let creased = ridge().map(|f| (f, &[0.0][..], 0.0));
+    for ((s, se), ys, slope) in faces.iter().chain(&creased) {
+        for &y in *ys {
+            for (a, b) in [(25.0, -25.0), (-25.0, 25.0), (25.0, 2.0), (2.0, -25.0)] {
+                let (c, ce) = straight([a, y, slope * a * y], [b, y, slope * b * y]);
+                let say = format!("y {y}, from {a} to {b}, slope {slope}");
+                let got = hits(&c, &ce, s, se).unwrap_or_else(|e| panic!("{say}: {e:?}"));
+                let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+                    panic!("{say}: {got:?}");
+                };
+                let x = [t.min(), t.max()].map(|t| c.point(t).x);
+                let (lo, hi) = (x[0].min(x[1]), x[0].max(x[1]));
+                let (from, to) = (a.min(b).max(0.0), a.max(b).min(5.0));
+                assert!((lo - from).abs() <= 1.1 * TOL, "{say}: from {lo}");
+                assert!((hi - to).abs() <= 1.1 * TOL, "{say}: to {hi}");
+            }
+        }
+    }
+}
+
+/// A line through a point of the knot line, across the patch: one hit there, in the patch, on its
+/// side and half a tolerance past it, on a smooth knot line and on a ridge, where the two patches
+/// have a normal each. None at two tolerances past the side.
+#[test]
+fn a_line_across_a_knot_line_is_hit_once() {
+    for (s, se) in knotted_saddle().iter().chain(&ridge()) {
+        for x in [2.0, 5.0 - 0.5 * TOL, 5.0, 5.0 + 0.5 * TOL, 5.0 + 2.0 * TOL] {
+            for d in [[0.0, 0.0, 1.0], [0.0, 0.3, 1.0], [0.0, -0.3, 1.0]] {
+                let (c, ce) = straight([x - d[0], -d[1], -d[2]], [x + d[0], d[1], d[2]]);
+                let say = format!("x {x}, along {d:?}");
+                let got = hits(&c, &ce, s, se).unwrap_or_else(|e| panic!("{say}: {e:?}"));
+                assert_eq!(got.len(), usize::from(x < 5.0 + TOL), "{say}: {got:?}");
+                for h in &got {
+                    let CurveSurfaceHit::Point { point, .. } = h else {
+                        panic!("{say}: {got:?}");
+                    };
+                    let off = point.distance(Point3::new(x, 0.0, 0.0));
+                    assert!(off <= 2.0 * TOL, "{say}: {off} off, {got:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A line half a tolerance past the side of a face that is flat up to a crease and falls away
+/// past it, across the crease, `0.4` tolerances above the flat part there: it lies along the flat
+/// part and leaves at the crease. The flat part continued past the crease stays within `0.71`
+/// tolerances of it to its end, and the face there is 0.05 mm away: no overlap reaches it (t2's
+/// review of PF8784).
+#[test]
+fn a_line_past_the_side_of_a_creased_face_leaves_it_at_the_crease() {
+    let faces = knotted(1, &[-25.0, 0.0, 25.0], |x, y| {
+        -0.1 * y.max(0.0) * (1.0 + 0.00001 * x)
+    });
+    let at = |y: f64| [5.0 + 0.5 * TOL, y, (0.4 + 0.1 * y) * TOL];
+    for (s, se) in &faces {
+        for (a, b) in [(-1.0, 1.0), (1.0, -1.0), (-1.0, 0.3), (0.7, -1.0)] {
+            let (c, ce) = straight(at(a), at(b));
+            let say = format!("from {a} to {b}");
+            let got = hits(&c, &ce, s, se).unwrap_or_else(|e| panic!("{say}: {e:?}"));
+            let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+                panic!("{say}: {got:?}");
+            };
+            let y = [t.min(), t.max()].map(|t| c.point(t).y);
+            let (lo, hi) = (y[0].min(y[1]), y[0].max(y[1]));
+            assert!(lo == -1.0, "{say}: from {lo}");
+            assert!(hi.abs() <= 10.0 * TOL, "{say}: to {hi}");
+        }
+    }
+}

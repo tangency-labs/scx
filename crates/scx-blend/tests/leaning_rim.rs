@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! solidcore's tests of #36890 (row `PF8003`): a corner edge between leaning walls rounded
-//! smaller than the rim's rounds it runs into, held to what a rolling ball cannot reach.
+//! smaller than the rim's rounds it runs into, held to what a rolling ball cannot reach; and
+//! the same corners on moved copies and on NURBS twins (row `PF8694`).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -11,17 +12,22 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_blend::{
     BlendAsk, BlendOptions, InsertError, RollRefusedWhy, Size, TurnChoice, blend_with,
 };
 use scx_bodyq::{ChainAngles, tangent_edge_chain};
-use scx_brep::{Brep, EdgeId};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_planar::{Corner, Region, Segment};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_taper::Taper;
+use scx_testkit::relations::{Map, mirrored, moved, turned};
 
 use crate::sc::{
     block, common, cut, cylinder, edges_at, extrude_in, frame, mm, polygon, sound, vol, with_cx,
@@ -465,4 +471,179 @@ fn of_two_leaning_corners_the_one_without_a_mitre_is_named() {
             );
         }
     }
+}
+
+/// The ids of the frustum's rim edges and corner edges ([`picks`]).
+fn picked(b: &Brep, draft: f64) -> [Vec<EdgeId>; 2] {
+    let (rim, walls) = picks(draft, false);
+    [edges_at(b, &rim), edges_at(b, &walls)]
+}
+
+/// The edges that run down from the rounded rim: what is left of the corner edges, and the
+/// mitres above them.
+fn down(b: &Brep) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| {
+            let [p, q] = e.ends().map(|v| b.vertex(v).unwrap().point().z);
+            (p - q).abs() > 0.05
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// `b` with each of its faces a NURBS image of itself over its own box.
+fn on_nets(b: &Brep) -> Brep {
+    let mut draft = b.clone().into_draft();
+    let faces: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+    for f in faces {
+        let face = b.face(f).unwrap();
+        let image = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+        draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    }
+    let done = draft.finish(&Document::default());
+    done.map_err(|u| u.cause).unwrap().0
+}
+
+/// What rounding the four corner edges of the frustum `b` at `r` takes off beside its rim's
+/// rounds of `big_r`: in one blend, and after the rim, the rounded body carried by `map`.
+fn both_ways(b: &Brep, draft: f64, [big_r, r]: [f64; 2], map: &Map) -> [f64; 2] {
+    let [rim, walls] = picked(b, draft);
+    let options = BlendOptions::default();
+    let first = rounds(b, &[(rim.clone(), big_r)], &options).unwrap();
+    let edges = down(&first);
+    assert_eq!(edges.len(), 8);
+    let one = rounds(
+        &moved(b, map).unwrap(),
+        &[(rim, big_r), (walls, r)],
+        &options,
+    );
+    let two = rounds(&moved(&first, map).unwrap(), &[(edges, r)], &options);
+    [one, two].map(|after| {
+        let after = after.unwrap();
+        sound(map.name, &after);
+        assert_eq!(after.faces().len(), first.faces().len() + 8);
+        vol(&first) - vol(&after)
+    })
+}
+
+/// The report's box: 25 degrees, 8 round the top, then 1 or 3 down the corners. It lost
+/// 103.717 and 166.471 mm3, and its moved copy was refused.
+#[test]
+fn a_drafted_box_and_its_moved_copies_lose_what_the_ball_cannot_reach() {
+    let b = leaning_box(25.0, false);
+    for (r, want, map) in [
+        (1.0, 7.926_424_4, turned()),
+        (3.0, 71.769_826_2, mirrored()),
+    ] {
+        for off in both_ways(&b, 25.0, [8.0, r], &map) {
+            assert!((off - want).abs() < 1e-5, "{}, r {r}: {off}", map.name);
+        }
+    }
+}
+
+/// The same corner between NURBS faces: a setback took 103.717 mm3 where the ball leaves 7.926.
+#[test]
+fn a_smaller_round_between_leaning_nets_runs_on() {
+    let b = on_nets(&leaning_box(25.0, false));
+    for off in both_ways(&b, 25.0, [8.0, 1.0], &turned()) {
+        assert!((off - 7.926_424_4).abs() < 1e-4, "{off}");
+    }
+}
+
+/// The corner of 127 degrees between two walls leaning `lean` degrees, 30 high: the rim edges
+/// that meet at it and the edge between the walls.
+fn obtuse(lean: f64) -> (Brep, [V; 2], V) {
+    let foot = [[0.0, 0.0], [90.0, -30.0], [100.0, 100.0], [-30.0, 90.0]];
+    let b = drafted(&foot, lean.to_radians(), 30.0, 1.0);
+    // the walls draw in `z tan(lean)`, and their edge that over sqrt(1.6) in x and in y
+    let c = |z: f64| z * fmath::tan(lean.to_radians()) / 1.6_f64.sqrt();
+    let t = c(30.0);
+    (
+        b,
+        [[t + 45.0, t - 15.0, 30.0], [t - 15.0, t + 45.0, 30.0]],
+        [c(10.0), c(10.0), 10.0],
+    )
+}
+
+/// `asks` rounded on `b`, with no NURBS face read as the plane or cylinder it is where `bare`.
+fn rounds_bare(
+    b: &Brep,
+    groups: &[(Vec<EdgeId>, f64)],
+    bare: bool,
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
+    let asks: Vec<BlendAsk> = groups
+        .iter()
+        .map(|(edges, r)| BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(mm(*r)),
+            section: Section::Circle,
+        })
+        .collect();
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_geometry_promotion_disabled(bare)
+        .with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &asks, &BlendOptions::default(), &mut cx).map(|d| d.done.body)
+}
+
+/// Row `PF8757`: beside an obtuse corner's walls stored as nets, their edges too, the smaller
+/// round runs on along the rim's mitre as between planes, in one blend and in turn, where nets
+/// may be read as the planes and cylinders they are. Where they may not, the corner is refused
+/// (row `PF8757`, open) or right: never another body. Two of these took 10.427 and 2.910 mm3 too
+/// much without a word, one 8.318. The volumes the ball cannot reach are integrated without a
+/// kernel.
+#[test]
+fn a_smaller_round_at_an_obtuse_corner_of_nets_runs_on() {
+    let mut wrong = Vec::new();
+    for (lean, big_r, r, want) in [
+        (15.0, 6.0, 3.0, 8.552_106_8),
+        (15.0, 4.0, 1.0, 0.970_127_9),
+        (15.0, 6.0, 1.0, 0.949_411_1),
+        (35.0, 6.0, 3.0, 6.144_441_0),
+        (25.0, 6.0, 1.0, 0.836_256_0),
+    ] {
+        let (b, rim, wall) = obtuse(lean);
+        let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+        let before = rounds_bare(&b, &[(edges_at(&b, &rim), big_r)], false, Proofs::Prove).unwrap();
+        let (whole, rounded) = (twin(&b), twin(&before));
+        let one = [
+            (edges_at(&whole, &rim), big_r),
+            (edges_at(&whole, &[wall]), r),
+        ];
+        let turn = chain_at(&rounded, &edges_at(&rounded, &[wall]), PI / 90.0);
+        let turn = [(turn, r)];
+        for (bare, proofs) in [
+            (false, Proofs::Prove),
+            (false, Proofs::Sample),
+            (true, Proofs::Prove),
+            (true, Proofs::Sample),
+        ] {
+            for (what, on, asked) in [("one", &whole, &one[..]), ("turn", &rounded, &turn[..])] {
+                let at = format!("lean {lean}, {big_r} then {r}, {what}, bare {bare}, {proofs:?}");
+                let after = match rounds_bare(on, asked, bare, proofs) {
+                    Ok(after) => after,
+                    Err(_) if bare => continue,
+                    Err(e) => {
+                        wrong.push(format!("{at}: {e:?}"));
+                        continue;
+                    }
+                };
+                let off = vol(&before) - vol(&after);
+                if (off - want).abs() > 2e-5 {
+                    wrong.push(format!("{at}: {off} for {want}"));
+                }
+                if proofs == Proofs::Prove {
+                    let report =
+                        with_cx(|cx| scx_check::check(&after, cx, scx_check::Scope::Full)).unwrap();
+                    if !report.is_clean() {
+                        wrong.push(format!("{at}: {report:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

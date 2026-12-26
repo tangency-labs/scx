@@ -69,6 +69,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, CurveError, Foot};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::fit::Param;
@@ -86,7 +87,7 @@ use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, direction_at, in_slab, loft_side,
-    met_on, one_way, owe_kept, section_normals, slab_between,
+    met_on, one_way, owe_choices, section_normals, slab_between,
 };
 use super::runs::{Unified, unify_column};
 use super::sheet::ring_area;
@@ -140,7 +141,7 @@ pub fn loft_rails_space(
     let mut budget = cx.budget();
     let doc = *cx.doc;
     let made = held(sections, rails, fit, tolerance, ends, cx, &mut budget).and_then(
-        |(done, shape, kept)| {
+        |(done, shape, choices)| {
             let mut made = if let Shape::Closed(caps) = shape {
                 tube(done, caps, cx)?
             } else {
@@ -153,8 +154,8 @@ pub fn loft_rails_space(
                     },
                 }
             };
-            // a station kept on the sampled decision is the finished sheet's or tube's debt
-            owe_kept(kept, &mut made.body, cx);
+            // the choices its stations were built on are the finished sheet's or tube's debt
+            owe_choices(&choices, &mut made.body, cx);
             Ok(made)
         },
     );
@@ -314,8 +315,8 @@ fn tube(
 
 /// The held rounds of [`loft_rails_space`] under the caller's `budget`, and the [`Shape`]:
 /// open or closed sections (the first one's ends within the resolution; every other alike),
-/// and for [`SpaceEnds::Capped`] the caps; and whether a station was built kept on the
-/// sampled decision ([`Railed::kept`]), which the finished result owes (PF5455).
+/// and for [`SpaceEnds::Capped`] the caps; and the sampled choices its stations
+/// were built on ([`Railed::choices`]), which the finished result owes (PF5455).
 #[allow(clippy::too_many_arguments)]
 fn held(
     sections: &[CurveSection],
@@ -325,7 +326,7 @@ fn held(
     ends: SpaceEnds,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<(Rounds, Shape, bool), MakeError> {
+) -> Result<(Rounds, Shape, Vec<Owed>), MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
     let refused = |r| LoftError::Refused(r);
@@ -580,7 +581,7 @@ fn held(
             Shape::Closed(Some(caps(sections, &done.skinned.surface, &done.sections)?))
         }
     };
-    Ok((done, shape, guides.kept()))
+    Ok((done, shape, guides.choices()))
 }
 
 /// The pin's floor on the length of a unit facing turned square to a straight section's line

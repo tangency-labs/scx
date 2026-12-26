@@ -24,7 +24,8 @@
 //!   spine has, as its feet, the old feet moved by `d` along the normals, so it *is* the
 //!   offset of the round; it is made again on the moved supports at `r'` (zero or less
 //!   leaves the edge sharp, the extended join's truth). A stored round's `r'` is the
-//!   identity `r - s_0 d` of [`scx_surface::blend::Blend::offset`], read off its definition,
+//!   identity `r - s_0 d` of [`scx_surface::blend::Blend::offset`], read off its definition where
+//!   the body stands (its radius scaled as its placement scales, row `PF8767`),
 //!   never by offsetting its surface: a round whose net is not rebuilt (a plane and a
 //!   cylinder at a slant, the pin's #22985) would offset to a procedural offset whose
 //!   certification costs minutes and is no blend. A constant circle that runs over a crease of
@@ -60,21 +61,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Chamfer, EdgeLaw, Size as AskSize};
+use crate::extinct::plane_of;
+
+use scx_blend::{BlendAsk, Chamfer, EdgeLaw, MixedPatch, Size as AskSize};
+use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
 use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, NotAFillet, Recognised, RoundKind};
-use scx_local::{LocalError, Offsetting};
+use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, Law, Section, Size};
-use scx_surface::{Definition, Surface, same_surface};
+use scx_surface::blend::{Law, Section, Size};
+use scx_surface::{BlendSurface, Definition, Surface, same_surface};
 
 use crate::error::{
     BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
@@ -82,6 +86,7 @@ use crate::error::{
 use crate::faces::{offset_surfaces, offsets_by};
 use crate::join::{Offset, extend_resolved, gate_as};
 use crate::law_wall::{self, Piece, Stretch};
+use crate::round_left::Left;
 
 /// A blend face the offset carries, and how.
 #[derive(Debug, Clone)]
@@ -175,6 +180,10 @@ fn found(
             near.extend(u.edge().fins().map(|f| f.face));
         }
     }
+    // A round whose flat end goes straight on from an asked face is made again on the plane that
+    // face takes it to (row PF9454): it meets the face at that end's corner alone.
+    let ending = flat_end::leaning(body, &asked, cx)?;
+    near.extend(ending.iter().copied());
     let mut out: Vec<Carried> = Vec::new();
     // The rounds of chains, carried together.
     let mut linked: BTreeSet<FaceId> = BTreeSet::new();
@@ -200,6 +209,15 @@ fn found(
         }
         let Some(face) = body.face(f) else { continue };
         if moves == Moves::Turned && asked.contains_key(&f) {
+            continue;
+        }
+        // a link's round ends stay where they are when a side of it moves (row PF8061); one asked
+        // itself is read as any other round asked, below
+        if picks == Picks::Read
+            && moves == Moves::Offset
+            && !asked.contains_key(&f)
+            && link::end_of_link(body, f)
+        {
             continue;
         }
         if picks == Picks::Read
@@ -235,8 +253,7 @@ fn found(
                     if out.iter().any(|c| c.face == f) {
                         continue;
                     }
-                    let blend = b.base().blend();
-                    if let Some((supports, d)) = law_in_place(body, f, blend, &asked)? {
+                    if let Some((supports, d)) = law_in_place(body, f, b, &asked)? {
                         let (pieces, balls, again) = law_round(body, f, supports, d, cx)?;
                         let (law, route, stretches) = match again {
                             Again::Whole(law) => (law, Route::Reblend, None),
@@ -272,7 +289,7 @@ fn found(
                     }
                     continue;
                 }
-                Definition::Blend(b) => stored(body, f, b.base().blend())?,
+                Definition::Blend(b) => stored(body, f, b)?,
                 _ => None,
             },
             Surface::Cylinder(c) => {
@@ -281,12 +298,20 @@ fn found(
                 {
                     turn::mixed::cylinder(body, f, patch, c.radius(), cx)?
                 } else {
-                    analytic(body, f, c.radius(), (&asked, moves, &mut linked, false), cx)?
+                    let of_end = ending.contains(&f);
+                    analytic(
+                        body,
+                        f,
+                        c.radius(),
+                        (&asked, moves, &mut linked, of_end),
+                        cx,
+                    )?
                 }
             }
             // An asked torus is offset as itself (its offset is a torus), as before #22859.
             Surface::Torus(t) if !asked.contains_key(&f) => {
-                analytic(body, f, t.minor(), (&asked, moves, &mut linked, false), cx)?
+                let of_end = ending.contains(&f);
+                analytic(body, f, t.minor(), (&asked, moves, &mut linked, of_end), cx)?
             }
             // the ball of a chain, gone with its rounds
             Surface::Sphere(s) if linked.contains(&f) => {
@@ -304,9 +329,20 @@ fn found(
                 continue;
             }
             // A NURBS round beside a moved face follows it as the pin's offset follows one
-            // (row `PF1448`); only under an offset, and never asked itself.
-            Surface::Nurbs(_) if moves == Moves::Offset && !asked.contains_key(&f) => {
-                sampled(body, f, &asked, cx)?
+            // (row `PF1448`), and as an analytic one follows a turn, unless geometry promotion
+            // is off: a turn then moves the net as the plain face it is (row `PF8350`). Never
+            // asked itself.
+            Surface::Nurbs(_)
+                if !asked.contains_key(&f) && (moves == Moves::Offset || cx.promotes()) =>
+            {
+                let read = sampled(body, f, &asked, cx)?;
+                if moves == Moves::Turned
+                    && let Some((supports, ..)) = &read
+                    && ends_on_a_blend(body, f, *supports)
+                {
+                    return Err(unsupported(f, BlendWhy::Chain));
+                }
+                read
             }
             _ => None,
         };
@@ -500,8 +536,8 @@ fn picked(
     // the chain read with this round, kept only where it is a pick
     let mut chain = linked.clone();
     // `s`: the sign of the new radius's change against the distance along the surface's
-    // normal (`r' = r + s along` for a cylinder's or torus's offset, `r - s_0 along` for a
-    // stored round's, `round_radius`; the pick goes the other way)
+    // normal (`r' = r + s along` for a cylinder's or torus's offset, `r - t along` for a
+    // stored round's, `Left::of_round`; the pick goes the other way)
     let (read, s) = match face.surface() {
         Surface::Cylinder(c) => (
             analytic(
@@ -511,7 +547,7 @@ fn picked(
                 (asked, Moves::Offset, &mut chain, true),
                 cx,
             ),
-            -c.sense().sign(),
+            Some(-c.sense().sign()),
         ),
         Surface::Torus(t) => (
             analytic(
@@ -521,12 +557,11 @@ fn picked(
                 (asked, Moves::Offset, &mut chain, true),
                 cx,
             ),
-            -t.sense().sign(),
+            Some(-t.sense().sign()),
         ),
         Surface::Procedural(p) => match p.definition() {
             Definition::Blend(b) if matches!(b.base().blend().size(), Size::Constant(_)) => {
-                let [s0, _] = b.base().blend().supports();
-                (stored(body, f, b.base().blend()), s0.side().sign())
+                (stored(body, f, b), None)
             }
             _ => return Ok(None),
         },
@@ -555,15 +590,27 @@ fn picked(
         .map_err(OffsetError::Faces)?
         .first()
         .map_or(d, |m| m.2);
-    let radius = r.mm() + s * along.mm();
-    let zone = body.resolution().zone().mm();
+    let left = match (s, face.surface()) {
+        (Some(s), _) => Some(Left::plain(r.mm(), -s * along.mm())),
+        (None, Surface::Procedural(p)) => match p.definition() {
+            Definition::Blend(b) => Left::of_round(face.surface(), b, -along.mm()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(left) = left else {
+        return Ok(None);
+    };
+    let radius = left
+        .radius(body.resolution().zone().mm())
+        .ok_or_else(|| unsupported(f, BlendWhy::NotExact))?;
     *linked = chain;
     Ok(Some(Carried {
         face: f,
         supports,
         size: AskSize::Radius(r),
         section: Section::Circle,
-        route: Route::Exact((radius >= zone).then(|| Length::from_mm(radius))),
+        route: Route::Exact((radius > 0.0).then(|| Length::from_mm(radius))),
         linked: linked.contains(&f),
         picked: true,
         stretches: None,
@@ -626,7 +673,7 @@ fn in_place(
                     // Alone on smooth walls, the exact route remakes it at `r'`; one that
                     // meets another round (a corner of a chain), or runs over a crease of a
                     // wall's offset, is moved in place.
-                    stored(body, f, blend)?
+                    stored(body, f, b)?
                         .filter(|(supports, _, _)| supports.iter().all(|&g| at_d(g)))
                         .filter(|(supports, _, _)| {
                             meets_round(body, f, *supports, at_d)
@@ -718,9 +765,11 @@ pub(crate) type Read = Option<([FaceId; 2], AskSize, Section)>;
 /// order, row `PF4819`), each with its law, in the order of the spine: one law of the round as
 /// scx-blend cut it at its breaks (`scx_blend`'s `law_split`). [`BlendWhy::Size`] where they
 /// are not one law along one spine: a piece run against the spine, pieces of other kinds or
-/// degrees, or pieces that do not meet end to end with one value at each meet.
+/// degrees, pieces that do not meet end to end with one value at each meet, or pieces placed at
+/// different scales, whose values are not in one length.
 fn law_pieces(body: &Brep, supports: [FaceId; 2]) -> Result<Vec<(FaceId, Law)>, OffsetError> {
     let mut pieces: Vec<(FaceId, Law)> = Vec::new();
+    let mut scale = None;
     for g in body.faces() {
         let Surface::Procedural(p) = g.surface() else {
             continue;
@@ -732,8 +781,11 @@ fn law_pieces(body: &Brep, supports: [FaceId; 2]) -> Result<Vec<(FaceId, Law)>, 
         let Size::Law(law) = blend.size() else {
             continue;
         };
-        if blend.section() == Section::Circle && supports_of(body, g.id(), blend)? == Some(supports)
-        {
+        if blend.section() == Section::Circle && supports_of(body, g.id(), b)? == Some(supports) {
+            let own = b.scale_bounds();
+            if *scale.get_or_insert(own) != own {
+                return Err(unsupported(g.id(), BlendWhy::Size));
+            }
             pieces.push((g.id(), law.clone()));
         }
     }
@@ -843,18 +895,24 @@ fn law_round(
         .map_err(OffsetError::Faces)?
         .first()
         .map_or(d, |m| m.2);
-    let Some(Surface::Procedural(p)) = body.face(f).map(scx_brep::Face::surface) else {
+    let face = body.face(f).map(scx_brep::Face::surface).ok_or_else(bad)?;
+    let Surface::Procedural(p) = face else {
         return Err(bad());
     };
     let Definition::Blend(b) = p.definition() else {
         return Err(bad());
     };
-    let [s0, _] = b.base().blend().supports();
-    let by = s0.side().sign() * along.mm();
-    // the pieces over shares of the law's run, each Bernstein value less the wall
+    let (Some(k), Some(bounds), Some(toward)) =
+        (b.scale(), b.scale_bounds(), toward_centre(face, b))
+    else {
+        return Err(bad());
+    };
+    let by = toward * along.mm();
+    // the pieces over shares of the law's run, each Bernstein value less the wall; none where
+    // one's sign is not decided ([`Left::value`])
     let (t0, t1) = (first.origin(), last.origin() + 1.0 / last.scale());
     let n = pieces.len();
-    let shares = |by: f64| -> Vec<Piece> {
+    let shares = |by: f64| -> Option<Vec<Piece>> {
         pieces
             .iter()
             .enumerate()
@@ -863,11 +921,12 @@ fn law_round(
                 let b = pieces
                     .get(j + 1)
                     .map_or(1.0, |(_, l)| (l.origin() - t0) / (t1 - t0));
-                Piece {
+                let left = |&v: &f64| Left::of(v, (k, bounds), by).value();
+                Some(Piece {
                     a,
                     b: if j + 1 == n { 1.0 } else { b },
-                    values: law.values().iter().map(|&v| v - by).collect(),
-                }
+                    values: law.values().iter().map(left).collect::<Option<_>>()?,
+                })
             })
             .collect()
     };
@@ -878,10 +937,12 @@ fn law_round(
         .map(|u| u.edge().ends()[0])
         .ok_or_else(bad)?;
     let (measure, round) = (first.measure(), first.round());
-    let found = law_wall::stretches(&shares(by), true, measure, round, from).ok_or_else(bad)?;
+    let found = law_wall::stretches(&shares(by).ok_or_else(bad)?, true, measure, round, from)
+        .ok_or_else(bad)?;
     let again = match found.as_slice() {
         [] => {
-            let recorded = law_wall::law_of(&shares(0.0), measure, round, from).ok_or_else(bad)?;
+            let recorded = law_wall::law_of(&shares(0.0).ok_or_else(bad)?, measure, round, from)
+                .ok_or_else(bad)?;
             Again::Gone(Arc::new(recorded))
         }
         [one] if one.from == 0.0 && one.to == 1.0 => {
@@ -920,7 +981,8 @@ fn law_stations_kept(
         return None;
     };
     let spine = b.base().blend().spine();
-    let supports = supports_of(body, piece, b.base().blend()).ok()??;
+    let place = b.place();
+    let supports = supports_of(body, piece, b).ok()??;
     let pieces = law_pieces(body, supports).ok()?;
     let (first, last) = (&pieces.first()?.1, &pieces.last()?.1);
     let (t0, t1) = (first.origin(), last.origin() + 1.0 / last.scale());
@@ -948,8 +1010,12 @@ fn law_stations_kept(
             ) else {
                 return false;
             };
+            // the spine where the round stands
+            let Some(dt) = place.apply_vec(Vec3::from(dt)).normalized() else {
+                return false;
+            };
             let along = Vec3::from(dn).dot(Vec3::from(dt));
-            let off = curve.point(u) - spine.point(t);
+            let off = curve.point(u) - place.apply(spine.point(t));
             (if against { along < 0.0 } else { along > 0.0 })
                 && off.dot(Vec3::from(dt)).abs() <= zone
         })
@@ -969,7 +1035,7 @@ fn law_stations_kept(
 fn law_in_place(
     body: &Brep,
     f: FaceId,
-    blend: &Blend,
+    blend: &BlendSurface,
     asked: &BTreeMap<FaceId, Length>,
 ) -> Result<Option<([FaceId; 2], Length)>, OffsetError> {
     let Some([s1, s2]) = supports_of(body, f, blend)? else {
@@ -987,37 +1053,46 @@ fn law_in_place(
 }
 
 /// A stored blend's supports (the faces across its edges on the definition's support
-/// surfaces, one face each) and its size as the blend asks it.
-pub(crate) fn stored(body: &Brep, f: FaceId, blend: &Blend) -> Result<Read, OffsetError> {
-    let Some([s1, s2]) = supports_of(body, f, blend)? else {
+/// surfaces, one face each) and its size as the blend asks it, in the body's lengths: the
+/// definition's scaled as its placement scales (row `PF8767`).
+pub(crate) fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Result<Read, OffsetError> {
+    let (Some([s1, s2]), Some(k)) = (supports_of(body, f, b)?, b.scale()) else {
         return Ok(None);
     };
+    let blend = b.base().blend();
+    let placed = |l: Length| Length::from_mm(k * l.mm());
     let size = match *blend.size() {
-        Size::Constant(r) => AskSize::Radius(r),
-        Size::ChordWidth(w) => AskSize::ChordWidth(w),
+        Size::Constant(r) => AskSize::Radius(placed(r)),
+        Size::ChordWidth(w) => AskSize::ChordWidth(placed(w)),
         // a chamfer held one distance along both faces (row PF1992) is asked again at it; two
         // distances would name a face of the moved body, and are refused as two offsets are
-        Size::Chords([a, b]) if a == b => AskSize::Chamfer(Chamfer::Equal(a)),
+        Size::Chords([a, b]) if a == b => AskSize::Chamfer(Chamfer::Equal(placed(a))),
         _ => return Err(unsupported(f, BlendWhy::Size)),
     };
     Ok(Some(([s1, s2], size, blend.section())))
 }
 
 /// A stored blend's supports: the faces across its edges on the definition's support
-/// surfaces, one face each; `None` where they are not beside it (not this body's blend).
-fn supports_of(body: &Brep, f: FaceId, blend: &Blend) -> Result<Option<[FaceId; 2]>, OffsetError> {
+/// surfaces, one face each; `None` where they are not beside it (not this body's blend), and
+/// for a blend under a map that does not scale all ways alike, which is no blend of its
+/// definition's section any more: an ordinary face (row `PF8767`).
+fn supports_of(
+    body: &Brep,
+    f: FaceId,
+    surface: &BlendSurface,
+) -> Result<Option<[FaceId; 2]>, OffsetError> {
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
-    // A translated round stores the original blend and a separate
-    // placement. Compare its supports in the same frame as the body.
-    // The base radius and rail parameters are unchanged by translation.
-    let placed = if let Surface::Procedural(p) = face.surface()
-        && let Definition::Blend(surface) = p.definition()
-        && *surface.place() != scx_num::math::Affine::IDENTITY
-        && *surface.place()
-            == scx_num::math::Affine::translation(surface.place().translation_part())
-    {
+    if surface.scale().is_none() {
+        return Ok(None);
+    }
+    let blend = surface.base().blend();
+    // A body moved, turned, mirrored or scaled keeps the blend as it was made and its
+    // placement apart: its supports are compared where the body stands.
+    let placed = if *surface.place() == scx_num::math::Affine::IDENTITY {
+        None
+    } else {
         let [a, b] = blend.supports();
         let image = |s: &Surface| {
             s.transformed(surface.place())
@@ -1025,8 +1100,6 @@ fn supports_of(body: &Brep, f: FaceId, blend: &Blend) -> Result<Option<[FaceId; 
                 .map_err(|_| unsupported(f, BlendWhy::Supports))
         };
         Some([image(a.surface())?, image(b.surface())?])
-    } else {
-        None
     };
     let mut on: [BTreeSet<FaceId>; 2] = [BTreeSet::new(), BTreeSet::new()];
     let res = body.resolution();
@@ -1148,6 +1221,7 @@ fn analytic(
             .iter()
             .copied()
             .filter(|g| moves == Moves::Offset || !asked.contains_key(g))
+            .filter(|&g| moves == Moves::Offset || g == f || !stands_on(body, g, chain.faces()))
             .collect();
         // Rounds meeting in balls run on as one chain round every edge at the corner. Only
         // those on a moved face come off, with the balls they end on: a rim's rounds, not the
@@ -1340,7 +1414,7 @@ fn nearly_round(
         }
         match scx_bodyq::tangent_all_along(body, e.id(), most, &mut cx.budget(), cx.stop) {
             Ok(scx_bodyq::Tangency::Tangent { .. }) => {}
-            Err(scx_bodyq::BodyqError::Cancelled) => {
+            Err(BodyqError::Cancelled) => {
                 return Err(OffsetError::Local(LocalError::Stopped));
             }
             _ => return Ok(false),
@@ -1372,7 +1446,8 @@ fn at_an_angle([n1, n2]: [Vec3; 2]) -> bool {
 /// whose supports are not two, and a half round between parallel faces (the pin's
 /// `at_an_angle`, which skips it too). The pin refuses the chains and other sections
 /// (`OffsetFacesRefusal::Unsupported`); scx keeps its ordinary offset there, so no case that
-/// built before refuses.
+/// built before refuses. A direct move that may promote geometry refuses it instead where it is
+/// smooth with the moved face and another ([`BlendWhy::Unread`], row `PF8350`).
 ///
 /// **Cost.** Only a NURBS face across an edge of an asked face is read: `identify`'s sampled
 /// test (its rails' tangency proofs and its ribs at the knots), and for a round two
@@ -1409,6 +1484,11 @@ fn sampled(
     if *g != f || !(asked.contains_key(&s1) || asked.contains_key(&s2)) {
         return Ok(None);
     }
+    // Two supports that are smooth with each other have no edge to blend: the net and one of
+    // them are pieces of one wall (a bar of two nets) that the other all but touches.
+    if scx_local::blend::smooth_between(body, s1, s2, cx).map_err(OffsetError::Local)? {
+        return Ok(None);
+    }
     if !at_an_angle([rail_normal(body, f, s1, cx)?, rail_normal(body, f, s2, cx)?]) {
         return Ok(None);
     }
@@ -1417,6 +1497,23 @@ fn sampled(
         AskSize::Radius(Length::from_mm(*radius)),
         Section::Circle,
     )))
+}
+
+/// Whether the net round `f` ends on a face that may be a second blend: a stored one, or a cone,
+/// a torus or a net, which one can be written as. What stands on a net is not read as a blend
+/// (`turn::stop` reads those on a cylinder), and left in place while its round comes off it is
+/// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138).
+fn ends_on_a_blend(body: &Brep, f: FaceId, supports: [FaceId; 2]) -> bool {
+    body.face(f)
+        .into_iter()
+        .flat_map(|x| x.uses().flat_map(|u| u.edge().fins()))
+        .filter(|n| n.face != f && !supports.contains(&n.face))
+        .filter_map(|n| body.face(n.face))
+        .any(|g| match g.surface() {
+            Surface::Cone(_) | Surface::Torus(_) | Surface::Nurbs(_) => true,
+            Surface::Procedural(p) => matches!(p.definition(), Definition::Blend(_)),
+            _ => false,
+        })
 }
 
 /// The pin's offset rail tangency, degrees (`offset_faces::TANGENCY_TOL_DEG`).
@@ -1456,6 +1553,34 @@ pub(crate) fn rail_normal(
         .ok_or_else(no_section)
 }
 
+/// Whether the torus `g` is a second round on the end of a cylinder of `chain`: it touches that
+/// round along one of its own circles, and none of the chain runs on from its two ends. It is
+/// tangent to the round as the next of a chain is, but stands on it. The torus of a rim, rolled
+/// on an upright round, has the rim's rounds at its ends and is of their chain.
+fn stands_on(body: &Brep, g: FaceId, chain: &[FaceId]) -> bool {
+    let Some(torus) = body.face(g) else {
+        return false;
+    };
+    if !matches!(torus.surface(), Surface::Torus(_)) {
+        return false;
+    }
+    let mut on = false;
+    for e in torus.uses().map(scx_brep::Use::edge) {
+        let mut peers = e
+            .fins()
+            .filter(|n| n.face != g && chain.contains(&n.face))
+            .filter_map(|n| body.face(n.face));
+        if !rules(torus.surface(), e.shape()) {
+            if peers.next().is_some() {
+                return false;
+            }
+        } else if peers.any(|p| matches!(p.surface(), Surface::Cylinder(_))) {
+            on = true;
+        }
+    }
+    on
+}
+
 /// Whether an edge of a round runs along it, as its contacts do: a line of a cylinder, a
 /// parallel of a torus (a circle about the torus's axis, square to it). A meridian circle of a
 /// torus (the tube's section, in a plane through the axis: where a round of a revolved
@@ -1479,14 +1604,11 @@ pub(crate) fn rules(round: &Surface, edge: &EdgeShape) -> bool {
     }
 }
 
-/// A constant round's radius offset by `along` along its own normal: `r - s_0 along`, the
-/// first support's side `s_0` (module docs); `None` for a round whose size varies.
-pub(crate) fn round_radius(blend: &Blend, along: f64) -> Option<f64> {
-    let Size::Constant(r) = blend.size() else {
-        return None;
-    };
-    let [s0, _] = blend.supports();
-    Some(r.mm() - s0.side().sign() * along)
+/// Whether the normal of the round `face`, whose blend is `b`, points to the centre of its
+/// ball (`1`) or away (`-1`), read once at the middle of its run where it stands: a mirror and a
+/// parameter run back turn the normal and leave the definition's sides as they were.
+fn toward_centre(face: &Surface, b: &BlendSurface) -> Option<f64> {
+    crate::surface::towards_centre(face, b, b.scale()?)
 }
 
 /// The radius of a constant circular round offset by `d` away from the material, `None`
@@ -1497,19 +1619,19 @@ fn exact_radius(
     d: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Length>, OffsetError> {
-    // A stored constant circle: `r - s_0 d`, `d` along the round's own normal (module docs).
-    if let Some(Surface::Procedural(p)) = body.face(f).map(scx_brep::Face::surface)
+    // A stored constant circle: its placed radius less `d` along the round's own normal
+    // (module docs).
+    if let Some(face) = body.face(f)
+        && let Surface::Procedural(p) = face.surface()
         && let Definition::Blend(b) = p.definition()
     {
-        let blend = b.base().blend();
-        if !matches!(blend.size(), Size::Constant(_)) {
-            return Err(unsupported(f, BlendWhy::NotExact));
-        }
         let along = offsets_by(body, &[(f, d)], cx.stop, |_, along| Ok(along))
             .map_err(OffsetError::Faces)?
             .first()
             .map_or(d, |m| m.2);
-        let r1 = round_radius(blend, along.mm()).unwrap_or(0.0);
+        let r1 = Left::of_round(face.surface(), b, along.mm())
+            .and_then(|left| left.radius(0.0))
+            .ok_or_else(|| unsupported(f, BlendWhy::NotExact))?;
         return Ok((r1 > 0.0).then(|| Length::from_mm(r1)));
     }
     let aim = body.resolution().xsect().mm();
@@ -1530,6 +1652,19 @@ fn exact_radius(
     Ok(Some(r))
 }
 
+/// Whether one of the faces `of` is a blend that follows the move of `asks`.
+pub(crate) fn follow_asks(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    of: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let with = (Picks::of(offsetting), opened(offsetting));
+    let carried = found(body, asks, Moves::Offset, with, cx)?;
+    Ok(carried.iter().any(|c| of.contains(&c.face)))
+}
+
 /// The offset of `asks` with the blends they touch carried (module docs), or `None` where
 /// they touch none.
 pub(crate) fn with_blends(
@@ -1548,7 +1683,159 @@ pub(crate) fn with_blends(
     if carried.is_empty() {
         return Ok(None);
     }
-    carried_offset(body, asks, carried, offsetting, None, cx)
+    let able = cut_rounds(body, asks, &carried, offsetting);
+    if able.is_empty() {
+        return carried_offset(body, asks, carried, offsetting, None, cx);
+    }
+    // The pin's own second try (`offset_faces_or_leave_rounds`, #37343, row `PF8061`): a round
+    // that cannot follow the side moved in, its faces meeting nowhere near, or that would take a
+    // hole of the part with it, is cut by the side instead; that failing too, the first stands.
+    // Only that round: one the refusal names, or one that would pass the opening. Every other
+    // follows as it does on its own.
+    // Only the deletion, run on the body, knows whether the gap a round leaves closes.
+    // perf: a second offset, only where the first is refused or loses a hole
+    let first = carried_offset(body, asks, carried.clone(), offsetting, None, cx);
+    let (staying, kept) = match &first {
+        Ok(Some(done)) => {
+            let kept = openings(&done.body);
+            if kept >= openings(body) {
+                return first;
+            }
+            let pass = |f: &FaceId| {
+                carried
+                    .iter()
+                    .any(|c| c.face == *f && passes_opening(body, asks, c))
+            };
+            let staying: BTreeSet<FaceId> = able.into_iter().filter(pass).collect();
+            (staying, Some(kept))
+        }
+        Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
+            DeleteRefusal::GapDoesNotClose { faces, .. },
+        )))) => (
+            able.into_iter().filter(|f| faces.contains(f)).collect(),
+            None,
+        ),
+        Ok(None) | Err(_) => return first,
+    };
+    if staying.is_empty() {
+        return first;
+    }
+    let rest: Vec<Carried> = carried
+        .into_iter()
+        .filter(|c| !staying.contains(&c.face))
+        .collect();
+    let second = if rest.is_empty() {
+        extend_resolved(body, asks, &[], offsetting, cx).map(Some)
+    } else {
+        carried_offset(body, asks, rest, offsetting, None, cx)
+    };
+    match second {
+        // A hole the side itself runs into is lost either way: the round follows it then. The
+        // pin cuts the round there too, but only one it can tell was no fillet; a cylinder says
+        // nothing of how it was made here.
+        Ok(Some(done)) if kept.is_none_or(|n| openings(&done.body) > n) => {
+            cx.scratch.owe(Owed::PinRetry, None);
+            Ok(Some(done))
+        }
+        Ok(_) | Err(_) => first,
+    }
+}
+
+/// The followed rounds of `carried` a side moved in can cut instead: lone cylinder rounds on a
+/// convex edge, of faces of a body that all move in. Left where it is, any other leaves a step.
+fn cut_rounds(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    carried: &[Carried],
+    offsetting: Offsetting<'_>,
+) -> BTreeSet<FaceId> {
+    if Picks::of(offsetting) != Picks::Read || asks.iter().any(|a| a.1.mm() >= 0.0) {
+        return BTreeSet::new();
+    }
+    carried
+        .iter()
+        .filter(|c| c.route == Route::Reblend && !c.linked && !c.picked)
+        .map(|c| c.face)
+        .filter(|&f| body.face(f).is_some_and(crate::features::full_round))
+        .collect()
+}
+
+/// The loops of the plane face `f` that open into the part: what stands along them goes down from
+/// the face, into it, as a hole's wall does and the outline's; a post's goes up.
+fn openings_of(body: &Brep, f: FaceId) -> Vec<Vec<EdgeId>> {
+    let Some((face, plane)) = body.face(f).zip(plane_of(body, f)) else {
+        return Vec::new();
+    };
+    let tol = body.resolution().zone().mm();
+    let height = |p: Point3| (p - plane.origin).dot(plane.outward);
+    let down = |e: &EdgeId| {
+        body.edge(*e).is_some_and(|e| {
+            e.fins()
+                .filter(|n| n.face != f)
+                .filter_map(|n| body.face(n.face))
+                .all(|w| w.uses().all(|u| height(u.edge().start().point()) <= tol))
+        })
+    };
+    face.loops()
+        .map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .filter(|l| !l.is_empty() && l.iter().all(down))
+        .collect()
+}
+
+/// How many openings the plane faces of `body` have, each face's outline among them. A post is
+/// none ([`openings_of`]).
+fn openings(body: &Brep) -> usize {
+    body.faces().map(|f| openings_of(body, f.id()).len()).sum()
+}
+
+/// Whether the round `c`, following its two plane sides as `asks` move them, would pass an opening
+/// of a face it ends on: the opening lies whole beyond the round where it comes to rest, within
+/// the corner of the moved sides. Read at points along the opening's edges; it only says which
+/// round an opening found gone was lost to.
+fn passes_opening(body: &Brep, asks: &[(FaceId, Length)], c: &Carried) -> bool {
+    const POINTS: u32 = 16;
+    let Some(face) = body.face(c.face) else {
+        return false;
+    };
+    let (Surface::Cylinder(round), [Some(a), Some(b)]) =
+        (face.surface(), c.supports.map(|s| plane_of(body, s)))
+    else {
+        return false;
+    };
+    let moved = |s: FaceId| asks.iter().find(|k| k.0 == s).map_or(0.0, |k| k.1.mm());
+    let [d1, d2] = c.supports.map(moved);
+    let (n1, n2, axis) = (a.outward, b.outward, round.frame().z().as_vec());
+    let g = n1.dot(n2);
+    let det = 1.0 - g * g;
+    // the vector whose heights along the two normals are `p` and `q`, by its parts along them
+    let parts = |p: f64, q: f64| [(p - g * q) / det, (q - g * p) / det];
+    let [x, y] = parts(d1, d2);
+    let centre = round.frame().origin() + n1 * x + n2 * y;
+    let r = round.radius().mm();
+    let beyond = |p: Point3| {
+        let q = p - centre;
+        let (h1, h2) = (q.dot(n1), q.dot(n2));
+        let [x, y] = parts(h1, h2);
+        let far = (q - axis * axis.dot(q)).length();
+        x > 0.0 && y > 0.0 && far > r && h1 < r && h2 < r
+    };
+    let passed = |e: &EdgeId| {
+        body.edge(*e).is_some_and(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => (0..=POINTS).all(|i| {
+                let t = f64::from(i) / f64::from(POINTS);
+                beyond(curve.point(interval.min() + t * interval.length()))
+            }),
+            EdgeShape::Collapsed => beyond(e.start().point()),
+        })
+    };
+    let ends: BTreeSet<FaceId> = face
+        .uses()
+        .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+        .filter(|g| *g != c.face && !c.supports.contains(g))
+        .collect();
+    ends.into_iter()
+        .flat_map(|g| openings_of(body, g))
+        .any(|l| l.iter().all(passed))
 }
 
 /// A step on the body with its blends off and before the move, given the asks left on it:
@@ -1638,7 +1925,12 @@ fn carried_through(
         }
         _ => true,
     });
-    let gone: Vec<FaceId> = carried.iter().map(|c| c.face).collect();
+    // a flat end goes with its round, whatever it was asked with it (row PF9454)
+    let gone = flat_end::with(body, &carried, cx)?;
+    if matches!(offsetting, Offsetting::Faces) {
+        let picked: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+        flat_end::include(body, &carried, &picked, &mut Vec::new(), cx)?;
+    }
     let mut rest: Vec<(FaceId, Length)> = asks
         .iter()
         .copied()
@@ -1681,6 +1973,22 @@ fn carried_through(
     done.map(Some)
 }
 
+/// The blends that follow `faces` turned by a draft. With geometry promotion on, a net round
+/// beside them that is not read is refused by name, as in a direct move ([`turn::all_read`]):
+/// the draft would leave it where it stands, or follow with the read ones alone.
+fn turned(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Vec<Carried>, OffsetError> {
+    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
+    let picks = (Picks::Not, &BTreeSet::new());
+    let mut budget = cx.budget();
+    let carried = cx.metered(&mut budget, |cx| {
+        found(body, &asks, Moves::Turned, picks, cx)
+    })?;
+    if cx.promotes() {
+        cx.metered(&mut budget, |cx| turn::all_read(body, faces, &carried, cx))?;
+    }
+    Ok(carried)
+}
+
 /// `body` with the faces `faces` turned by `turn` (a draft onto new surfaces), the blends on
 /// them following as they follow an offset (module docs, [`Moves::Turned`]): taken off, the
 /// faces turned, each blend made again on its supports' new edge at its recorded size and
@@ -1691,14 +1999,7 @@ pub(crate) fn turned_with_blends<K>(
     cx: &mut Cx<'_>,
     turn: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, OffsetError>,
 ) -> Result<Option<Done<K>>, OffsetError> {
-    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    let carried = found(
-        body,
-        &asks,
-        Moves::Turned,
-        (Picks::Not, &BTreeSet::new()),
-        cx,
-    )?;
+    let carried = turned(body, faces, cx)?;
     if carried.is_empty() {
         return Ok(None);
     }
@@ -1715,17 +2016,10 @@ pub(crate) fn turned_blends(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
-    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    Ok(found(
-        body,
-        &asks,
-        Moves::Turned,
-        (Picks::Not, &BTreeSet::new()),
-        cx,
-    )?
-    .into_iter()
-    .map(|c| c.face)
-    .collect())
+    Ok(turned(body, faces, cx)?
+        .into_iter()
+        .map(|c| c.face)
+        .collect())
 }
 
 /// A blend that follows a draft: its face, its supports and a constant round's radius
@@ -1741,23 +2035,16 @@ pub(crate) fn turned_rounds(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<TurnedRound>, OffsetError> {
-    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    Ok(found(
-        body,
-        &asks,
-        Moves::Turned,
-        (Picks::Not, &BTreeSet::new()),
-        cx,
-    )?
-    .into_iter()
-    .map(|c| {
-        let r = match (&c.section, &c.size) {
-            (Section::Circle, AskSize::Radius(r)) => Some(r.mm()),
-            _ => None,
-        };
-        (c.face, c.supports, r)
-    })
-    .collect())
+    Ok(turned(body, faces, cx)?
+        .into_iter()
+        .map(|c| {
+            let r = match (&c.section, &c.size) {
+                (Section::Circle, AskSize::Radius(r)) => Some(r.mm()),
+                _ => None,
+            };
+            (c.face, c.supports, r)
+        })
+        .collect())
 }
 
 /// The blends `carried` taken off `body`, the rest moved by `step` (`None`: nothing else
@@ -1770,17 +2057,20 @@ fn follow<K>(
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let mark = cx.scratch.owed_mark();
-    let gone: Vec<_> = carried.iter().map(|c| c.face).collect();
+    let gone = flat_end::with(body, carried, cx)?;
     let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
-    let mut done = rebuild(body, carried, removed.kind(), (&[], offsetting), cx, step)?;
+    let laid = (&[][..], offsetting, MixedPatch::Current);
+    let mut done = rebuild(body, carried, removed.kind(), laid, cx, step)?;
     done.settle(cx.scratch, mark);
     Ok(done)
 }
 
 mod behind;
+mod flat_end;
+mod link;
 mod turn;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
-pub(crate) use turn::{Turn, heal, prepare_turn};
+pub(crate) use turn::{Turn, a_round_stops, heal, prepare_turn};
 
 // When two old round faces share an edge they meet directly. A swept
 // turn would put a new face between them. Recover that choice only at
@@ -1833,12 +2123,17 @@ fn rebuild<K>(
     body: &Brep,
     carried: &[Carried],
     removed: Done<K>,
-    (bridges, offsetting): (&[FaceId], Offsetting<'_>),
+    (bridges, offsetting, mixed_patch): (&[FaceId], Offsetting<'_>, MixedPatch),
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let mut budget = cx.budget();
-    let gone: Vec<FaceId> = carried.iter().map(|c| c.face).collect();
+    let gone = flat_end::with(body, carried, cx)?;
+    // how each round's end was made, read before anything moves (row PF9454)
+    let shown: Vec<Option<flat_end::Shown>> = carried
+        .iter()
+        .map(|c| flat_end::shown(body, &removed, c, carried, cx))
+        .collect::<Result<_, _>>()?;
     // sampled: a NURBS round is carried only as read at samples ([`sampled`]): its ribs
     // between them are not shown to be the round put back (Owed::FilletRibs; the pin's
     // identify_fillet::test_for_fillet_surface_u_or_v).
@@ -1848,6 +2143,15 @@ fn rebuild<K>(
             body.face(c.face).map(scx_brep::Face::surface),
             Some(Surface::Nurbs(_))
         )
+    };
+    let was = Stood {
+        body,
+        carried,
+        gone: &gone,
+        stretches: carried
+            .iter()
+            .map(|c| stretches_of(body, &removed, carried, c.supports))
+            .collect(),
     };
     let Done {
         body: mut moved,
@@ -1862,6 +2166,8 @@ fn rebuild<K>(
     // the blends each asked edge is the edge of: several only where alike blends of one edge
     // are not told apart
     let mut owners: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
+    // as `owners`, of the asks of a law's stretches, whose faces `restore` tells by their supports
+    let mut stretched: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
     let mut asks_linked: Vec<bool> = Vec::with_capacity(carried.len());
     // the asks that put back a round read at samples
     let mut asks_sampled: Vec<bool> = Vec::with_capacity(carried.len());
@@ -1885,7 +2191,7 @@ fn rebuild<K>(
         let size = match (c.route, &c.size) {
             // a law round's law starts at the moved edge's vertex, where it keeps the stations
             (Route::Reblend, AskSize::Law(law)) => {
-                let edges = made_between(body, &moved, &changes, c.supports);
+                let edges = left_by(&was, &moved, &changes, c.supports).ok_or_else(no_edge)?;
                 let [e] = edges.as_slice() else {
                     return Err(no_edge());
                 };
@@ -1902,6 +2208,7 @@ fn rebuild<K>(
                         (moved, changes, report) = (done.body, done.changes, done.report);
                     }
                     for ask in asks {
+                        stretched.extend(ask.edges.iter().map(|&e| (e, vec![c.face])));
                         asks_linked.push(false);
                         asks_sampled.push(false);
                         blend_asks.push(ask);
@@ -1921,7 +2228,7 @@ fn rebuild<K>(
             // moves in place out.
             (Route::Exact(None) | Route::Moved(_), _) => continue,
         };
-        let mut edges = made_between(body, &moved, &changes, c.supports);
+        let mut edges = left_by(&was, &moved, &changes, c.supports).ok_or_else(no_edge)?;
         if !alike {
             let rivals: Vec<FaceId> = carried
                 .iter()
@@ -2041,12 +2348,17 @@ fn rebuild<K>(
     } else {
         // the reblend rolls past a face's far edge, as the pin's session nobody asks to keep
         // it does (row PF3892, `EdgeOverflow::RollPast`)
+        let whose = |e: EdgeId| owners.get(&e).or_else(|| stretched.get(&e));
+        let ends = flat_end::Ends::of(&moved, &blend_asks, whose, (carried, &shown), cx)?;
         let opts = scx_blend::BlendOptions {
             edge_overflow: scx_blend::EdgeOverflow::RollPast,
             // a round moved into a cavity is refused, as the pin's: only a blend asked for
             // opens one (row PF7217)
             voids: scx_blend::Voids::Keep,
             edge_turns: carried_mitres(body, &moved, &rounds, bridges),
+            mixed_patch,
+            surface_extension: scx_blend::SurfaceExtension::Follow,
+            edge_extensions: ends.listed.clone(),
             ..scx_blend::BlendOptions::default()
         };
         let made = crate::direct::stage(
@@ -2057,6 +2369,7 @@ fn rebuild<K>(
             },
             |m| Some(&m.done.report),
         )?;
+        let unasked = ends.said(&moved, &made, cx)?;
         for m in &made.made {
             if asks_sampled.get(m.ask()) == Some(&true) {
                 cx.scratch
@@ -2094,7 +2407,9 @@ fn rebuild<K>(
             new.push((*f, of.copied().collect()));
         }
         let mut out = Done::new(moved, changes, report).then(done.kind());
+        flat_end::name(body, carried, &new, &mut out, cx)?;
         restore(body, carried, &new, &mut out);
+        out.report.warnings.extend(unasked);
         out
     };
     out.settle(cx.scratch, mark);
@@ -2335,8 +2650,17 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], o
                                 others.any(|(_, other)| *h == other.face)
                             } else {
                                 // a rail for the rail on the same support, an end edge for
-                                // the end edge on the same face
+                                // the end edge on the same face, at the same end where both
+                                // ends run out on that face
                                 now(*h).contains(g)
+                                    && !other_end(
+                                        rails_round(old, o, |f| {
+                                            c.supports.iter().position(|&s| s == f)
+                                        }),
+                                        rails_round(face, e, |f| {
+                                            c.supports.iter().position(|&s| now(s).contains(&f))
+                                        }),
+                                    )
                             }
                         }
                         _ => false,
@@ -2387,6 +2711,54 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], o
     }
 }
 
+/// What `rail` tells of the faces across the nearest edges before and after edge `e` in its loop
+/// of face `f`, edges it tells nothing of passed over: for an end edge of a blend, which support
+/// the rail on either side of it runs on. Read with the body on the face's back, so that a face made again with its surface
+/// turned over reads as the old one. `None` where `e` is itself told of, is on the face twice, or
+/// nothing in its loop is.
+fn rails_round<T: Copy>(
+    f: scx_brep::Face<'_>,
+    e: EdgeId,
+    rail: impl Fn(FaceId) -> Option<T>,
+) -> Option<[T; 2]> {
+    let on = |u: &scx_brep::Use<'_>| {
+        u.edge()
+            .fins()
+            .map(|n| n.face)
+            .filter(|&g| g != f.id())
+            .find_map(&rail)
+    };
+    let mut found = None;
+    for lp in f.loops() {
+        let uses: Vec<_> = lp.uses().collect();
+        for (i, u) in uses.iter().enumerate() {
+            if u.edge().id() != e {
+                continue;
+            }
+            if found.is_some() || on(u).is_some() {
+                return None;
+            }
+            let (before, from) = uses.split_at(i);
+            let after = from.iter().skip(1).chain(before).find_map(on)?;
+            let first = before
+                .iter()
+                .rev()
+                .chain(from.iter().skip(1).rev())
+                .find_map(on)?;
+            found = Some([first, after]);
+        }
+    }
+    let [a, b] = found?;
+    let front = f.shell(scx_brep::FaceSide::Front).region().is_solid();
+    Some(if front { [b, a] } else { [a, b] })
+}
+
+/// Whether two end edges stand at different ends of one blend, as [`rails_round`] reads them: one
+/// runs from the first support's rail to the second's, the other from the second's to the first's.
+fn other_end(old: Option<[usize; 2]>, new: Option<[usize; 2]>) -> bool {
+    matches!((old, new), (Some([a, b]), Some(n)) if a != b && n == [b, a])
+}
+
 /// The edges of `moved` between the two faces that taking the blends off `body` made: several
 /// where a cut or a carried seam leaves the meeting in pieces (#23106 marks each sharp). An edge
 /// the faces already met in, or one that came from such an edge, had no blend and is left out.
@@ -2395,23 +2767,7 @@ fn made_between(body: &Brep, moved: &Brep, changes: &Changes, [a, b]: [FaceId; 2
         body.edge(e)
             .is_some_and(|e| e.fins().any(|n| n.face == a) && e.fins().any(|n| n.face == b))
     };
-    // A support is itself in `moved`, every piece of it where the move cut it (it keeps its id
-    // on one alone: a top moved down into a bore, the pin's #38016, row PF7862), or the faces
-    // made from it where the move built it anew (a contracting draft's sweep, whose inner wall
-    // is the drafted face by lineage), or the face that took it in (a floor raised onto the top
-    // beside it, one face there: `passes::joined`, row PF3484).
-    let now = |f: FaceId| -> Vec<FaceId> {
-        let went = if moved.face(f).is_none() {
-            changes.faces.kept(f)
-        } else if let Some(cut) = changes.faces.split_of(f) {
-            cut.pieces.clone()
-        } else {
-            vec![f]
-        };
-        went.into_iter()
-            .filter(|&g| moved.face(g).is_some())
-            .collect()
-    };
+    let now = |f: FaceId| went_to(moved, changes, f);
     let (a_now, b_now) = (now(a), now(b));
     let mut found = Vec::new();
     for u in a_now
@@ -2430,6 +2786,313 @@ fn made_between(body: &Brep, moved: &Brep, changes: &Changes, [a, b]: [FaceId; 2
         }
     }
     found
+}
+
+/// The faces of `moved` that the face `f` of `body` is now: itself, every piece of it where the
+/// move cut it (it keeps its id on one alone: a top moved down into a bore, the pin's #38016, row
+/// PF7862), or the faces made from it where the move built it anew (a contracting draft's sweep,
+/// whose inner wall is the drafted face by lineage), or the face that took it in (a floor raised
+/// onto the top beside it, one face there: `passes::joined`, row PF3484).
+fn went_to(moved: &Brep, changes: &Changes, f: FaceId) -> Vec<FaceId> {
+    let went = if moved.face(f).is_none() {
+        changes.faces.kept(f)
+    } else if let Some(cut) = changes.faces.split_of(f) {
+        cut.pieces.clone()
+    } else {
+        vec![f]
+    };
+    went.into_iter()
+        .filter(|&g| moved.face(g).is_some())
+        .collect()
+}
+
+/// Where the blends of `carried` stood on `body`, read before the move.
+struct Stood<'a> {
+    body: &'a Brep,
+    carried: &'a [Carried],
+    /// The faces that came off with them.
+    gone: &'a [FaceId],
+    /// For each blend, the edges its supports met in with the blends off and nothing moved yet
+    /// ([`stretches_of`]).
+    stretches: Vec<Vec<Run>>,
+}
+
+/// A stretch of a line, circle or ellipse, and how near its ends are known (mm).
+struct Run {
+    curve: Curve,
+    from: f64,
+    to: f64,
+    reach: f64,
+}
+
+/// The edge `e` of `b` as a [`Run`]; `None` for any other curve.
+fn run_of(b: &Brep, e: EdgeId) -> Option<Run> {
+    let edge = b.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    if !matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)) {
+        return None;
+    }
+    let zone = b.resolution().zone().mm();
+    let reach = edge
+        .ends()
+        .into_iter()
+        .filter_map(|v| b.vertex(v)?.accuracy())
+        .fold(zone, |most, r| most.max(r.acc.length().mm()));
+    Some(Run {
+        curve: curve.clone(),
+        from: interval.min(),
+        to: interval.max(),
+        reach,
+    })
+}
+
+/// The edges the `supports` of blends of `carried` met in once those came off (`removed`), before
+/// any move. None where that is not one run for each blend at most, or not curves [`run_of`] reads.
+fn stretches_of<K>(
+    body: &Brep,
+    removed: &Done<K>,
+    carried: &[Carried],
+    supports: [FaceId; 2],
+) -> Vec<Run> {
+    let edges = made_between(body, &removed.body, &removed.changes, supports);
+    let blends = carried
+        .iter()
+        .filter(|c| c.supports.iter().all(|s| supports.contains(s)))
+        .count();
+    if end_to_end(&removed.body, &edges).is_none_or(|runs| runs.len() > blends) {
+        return Vec::new();
+    }
+    edges
+        .into_iter()
+        .map(|e| run_of(&removed.body, e))
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
+/// The edges [`made_between`] finds that the blends on this pair of supports left, without those
+/// at the far end of a support. Two faces can meet at both ends of a third thing (a chamfer
+/// along the foot of a flat on a round post runs out on the wall at either end), and a move can
+/// make them meet at the end that had no blend: that edge stays sharp (row PF8869). `None` where
+/// they meet in several places and an edge's place is not told ([`at_own_end`]): the blend could
+/// go where nobody asked for one, or two blends change places.
+fn left_by(
+    was: &Stood<'_>,
+    moved: &Brep,
+    changes: &Changes,
+    supports: [FaceId; 2],
+) -> Option<Vec<EdgeId>> {
+    let mut told = true;
+    let mut edges = made_between(was.body, moved, changes, supports);
+    edges.retain(|&e| {
+        let own: Vec<_> = was
+            .carried
+            .iter()
+            .zip(&was.stretches)
+            .filter(|(c, _)| c.supports.iter().all(|s| supports.contains(s)))
+            .map(|(c, runs)| at_own_end(was, moved, changes, (c, runs), e))
+            .collect();
+        if own.contains(&Some(true)) {
+            return true;
+        }
+        let far = own.iter().all(|o| *o == Some(false));
+        told &= far;
+        !far
+    });
+    (told || end_to_end(moved, &edges)?.len() <= 1).then_some(edges)
+}
+
+/// Whether edge `e` of `moved`, between the supports of the blend `c`, is at the end of them that
+/// `c` was at. Round a support's loop `c` stood between two faces: at its own place the new edge
+/// comes between them the same way round, at the far end the other way round. Faces that go with
+/// the blend or are new to the loop are passed over. Where neither support tells (its loop has
+/// one other face, or none), an edge beside `c`'s own stretch is at its end ([`beside_own`]).
+/// `None` where that does not tell either, or the supports tell different things.
+fn at_own_end(
+    was: &Stood<'_>,
+    moved: &Brep,
+    changes: &Changes,
+    (c, runs): (&Carried, &[Run]),
+    e: EdgeId,
+) -> Option<bool> {
+    let own = |s: FaceId| -> Option<bool> {
+        let old = was.body.face(s)?;
+        let [before, after] = old
+            .uses()
+            .map(scx_brep::Use::edge)
+            .filter(|r| r.fins().any(|n| n.face == c.face))
+            .find_map(|r| rails_round(old, r.id(), |f| (!was.gone.contains(&f)).then_some(f)))?;
+        if before == after {
+            return None;
+        }
+        let sides = [before, after].map(|f| went_to(moved, changes, f));
+        let new = went_to(moved, changes, s).into_iter().find_map(|f| {
+            rails_round(moved.face(f)?, e, |g| {
+                sides.iter().position(|on| on.contains(&g))
+            })
+        })?;
+        match new {
+            [0, 1] => Some(true),
+            [1, 0] => Some(false),
+            _ => None,
+        }
+    };
+    match c.supports.map(own) {
+        [Some(a), Some(b)] => (a == b).then_some(a),
+        [None, None] => beside_own(moved, runs, e).then_some(true),
+        [a, b] => a.or(b),
+    }
+}
+
+/// Whether edge `e` of `moved` lies beside one of `runs`, the edges its two faces met in before
+/// the move: a piece of the edge a blend stood on, cut by an opening the move took it into.
+///
+/// Read only where the faces' surfaces meet in one curve and no other, so that `e` is on the
+/// blend's own: two planes in a line, a plane and a cylinder, cone or ball in a circle or an
+/// ellipse. A plane along a cylinder meets it in two lines, and is not told. The old stretch is dropped square
+/// onto that curve; on a circle or an ellipse the overlap is shown by points of it
+/// ([`overlap_witnessed`]). The two must overlap by more than the reach of both, their ends' recorded
+/// accuracies, each at least the zone: stretches that only touch end to end do not count.
+fn beside_own(moved: &Brep, runs: &[Run], e: EdgeId) -> bool {
+    let (Some(edge), Some(new)) = (moved.edge(e), run_of(moved, e)) else {
+        return false;
+    };
+    let on: Vec<&Surface> = edge
+        .fins()
+        .filter_map(|n| moved.face(n.face).map(scx_brep::Face::surface))
+        .collect();
+    let line = matches!(new.curve, Curve::Line(_));
+    let one_curve = match on.as_slice() {
+        [Surface::Plane(_), Surface::Plane(_)] => line,
+        [Surface::Plane(_), other] | [other, Surface::Plane(_)] => {
+            !line
+                && matches!(
+                    other,
+                    Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+                )
+        }
+        _ => false,
+    };
+    one_curve
+        && runs.iter().any(|old| {
+            let reach = old.reach + new.reach;
+            match (&old.curve, &new.curve) {
+                (Curve::Line(was), Curve::Line(now)) => {
+                    let [a, b] = [old.from, old.to].map(|t| now.closest(was.point(t)).at);
+                    a.max(b).min(new.to) - a.min(b).max(new.from) > reach
+                }
+                (Curve::Line(_), _) | (_, Curve::Line(_)) => false,
+                _ => overlap_witnessed(old, &new, reach),
+            }
+        })
+}
+
+/// Whether the stretches `old` and `new` of circles or ellipses overlap by more than `reach`,
+/// shown by two points of `old`: each has its nearest point of `new`'s whole curve on `new`
+/// itself, within half of `reach`, and the two are farther apart than `reach`, as are their
+/// feet. Tried are the ends, middle and quarter points of both, those of `new` by the points of
+/// `old` square across from them. Nothing is read from the way the feet run between witnesses:
+/// along an ellipse they can turn back.
+fn overlap_witnessed(old: &Run, new: &Run, reach: f64) -> bool {
+    let turn = core::f64::consts::TAU;
+    // The point of the stretch `r` itself at the angle `t`, turns apart: taken at a parameter
+    // inside its interval and held against `at` in space, since on an interval many turns up
+    // the angles round together.
+    let on = |r: &Run, t: f64, at: Point3| {
+        let up = t + ((r.from - t) / turn).ceil() * turn;
+        [up, up - turn]
+            .map(|s| r.curve.point(s.clamp(r.from, r.to)))
+            .into_iter()
+            .find(|q| (*q - at).length() <= 0.5 * reach)
+    };
+    let foot = |p: Point3| {
+        let near = match &new.curve {
+            Curve::Circle(c) => c.closest(p),
+            Curve::Ellipse(c) => c.closest(p),
+            _ => return None,
+        };
+        match near {
+            scx_curve::Closest::One(foot) => Some(foot),
+            _ => None,
+        }
+    };
+    let tried = |r: &Run| {
+        [0.0, 0.25, 0.5, 0.75, 1.0].map(|k| (r.from + k * (r.to - r.from)).clamp(r.from, r.to))
+    };
+    // points of `old`, and the feet they have on `new`
+    let mut seen: Vec<[Point3; 2]> = Vec::new();
+    for t in tried(old) {
+        let p = old.curve.point(t);
+        if let Some(q) = foot(p).and_then(|f| on(new, f.at, f.point)) {
+            seen.push([p, q]);
+        }
+    }
+    for t in tried(new) {
+        let b = new.curve.point(t);
+        for a in square_across(&old.curve, &new.curve, t)
+            .into_iter()
+            .flatten()
+        {
+            let Some(p) = on(old, a, old.curve.point(a)) else {
+                continue;
+            };
+            // the far side of the curve is square across too, and not nearest
+            if foot(p).is_some_and(|f| (f.point - b).length() <= 0.5 * reach) {
+                seen.push([p, b]);
+            }
+        }
+    }
+    // each foot is told to half the reach
+    seen.iter().enumerate().any(|(i, [p, b])| {
+        seen.iter()
+            .skip(i + 1)
+            .any(|[q, c]| (*p - *q).length() > 2.0 * reach && (*b - *c).length() > 2.0 * reach)
+    })
+}
+
+/// Where the circle or ellipse `on` meets the plane square to the circle or ellipse `of` at `t`.
+fn square_across(on: &Curve, of: &Curve, t: f64) -> [Option<f64>; 2] {
+    let axes = |c: &Curve| {
+        let (f, rx, ry, sense) = match c {
+            Curve::Circle(c) => (*c.frame(), c.radius(), c.radius(), c.sense()),
+            Curve::Ellipse(c) => (*c.frame(), c.semi_x(), c.semi_y(), c.sense()),
+            _ => return None,
+        };
+        let y = f.y().as_vec() * (ry.mm() * sense.sign());
+        Some((f.origin(), f.x().as_vec() * rx.mm(), y))
+    };
+    let (Some((o, x, y)), Some((_, u, v))) = (axes(on), axes(of)) else {
+        return [None; 2];
+    };
+    let along = v * fmath::cos(t) - u * fmath::sin(t);
+    let (a, b, c) = (x.dot(along), y.dot(along), (of.point(t) - o).dot(along));
+    let most = fmath::hypot(a, b);
+    if c.abs() >= most {
+        return [None; 2];
+    }
+    let (mid, half) = (fmath::atan2(b, a), fmath::acos(c / most));
+    [Some(mid - half), Some(mid + half)]
+}
+
+/// `edges` in runs, each run's edges end to end (a seam of a support parts them) with the
+/// vertices they end at.
+#[allow(clippy::type_complexity)]
+fn end_to_end(moved: &Brep, edges: &[EdgeId]) -> Option<Vec<(Vec<EdgeId>, BTreeSet<VertexId>)>> {
+    let mut pieces: Vec<(Vec<EdgeId>, BTreeSet<VertexId>)> = Vec::new();
+    for &e in edges {
+        let mut piece = (vec![e], BTreeSet::from(moved.edge(e)?.ends()));
+        pieces.retain(|(of, ends)| {
+            let apart = ends.is_disjoint(&piece.1);
+            if !apart {
+                piece.0.extend(of);
+                piece.1.extend(ends);
+            }
+            apart
+        });
+        pieces.push(piece);
+    }
+    Some(pieces)
 }
 
 /// The edges of `body` that the edge `e` of the moved body is or took in and that do not
@@ -2549,20 +3212,7 @@ fn own_piece(
     gone: &[FaceId],
     edges: &[EdgeId],
 ) -> Option<Vec<EdgeId>> {
-    // Edges end to end (a seam of a support parts them) are one piece.
-    let mut pieces: Vec<(Vec<EdgeId>, BTreeSet<VertexId>)> = Vec::new();
-    for &e in edges {
-        let mut piece = (vec![e], BTreeSet::from(moved.edge(e)?.ends()));
-        pieces.retain(|(of, ends)| {
-            let apart = ends.is_disjoint(&piece.1);
-            if !apart {
-                piece.0.extend(of);
-                piece.1.extend(ends);
-            }
-            apart
-        });
-        pieces.push(piece);
-    }
+    let mut pieces = end_to_end(moved, edges)?;
     if pieces.len() != rivals.len() {
         return None;
     }
@@ -2735,5 +3385,246 @@ mod pf7052 {
             let origins: Vec<_> = origins.iter().collect();
             assert_eq!(origins, [&Origin::Face(face)], "{mirrored}");
         }
+    }
+}
+
+#[cfg(test)]
+mod pf8869 {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_curve::{Circle, Ellipse};
+    use scx_num::frame::Frame;
+
+    const REACH: f64 = 2e-6;
+
+    fn run(curve: Curve, [from, to]: [f64; 2]) -> Run {
+        Run {
+            curve,
+            from,
+            to,
+            reach: 0.5 * REACH,
+        }
+    }
+
+    /// The unit cylinder about z cut by the plane `z = sqrt(3) x + h`.
+    fn cut(h: f64, over: [f64; 2]) -> Run {
+        let x = Vec3::new(0.5, 0.0, 0.75_f64.sqrt());
+        let f = Frame::new(Point3::new(0.0, 0.0, h), x.cross(Vec3::Y), x).unwrap();
+        let [a, b] = [2.0, 1.0].map(Length::from_mm);
+        run(
+            Curve::Ellipse(Ellipse::new(f, a, b, scx_num::frame::Sense::Forward).unwrap()),
+            over,
+        )
+    }
+
+    fn ring(r: f64, z: f64, over: [f64; 2]) -> Run {
+        let f = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let r = Length::from_mm(r);
+        run(
+            Curve::Circle(Circle::new(f, r, scx_num::frame::Sense::Forward).unwrap()),
+            over,
+        )
+    }
+
+    /// The plane moved up by 6: the feet of the old stretch run to 2.9832 and back, and both its
+    /// ends' feet lie on one side of its middle's. No point of it has its foot on the new one.
+    #[test]
+    fn feet_that_turn_back_along_an_ellipse_show_no_overlap() {
+        let old = cut(0.0, [0.7, 1.3]);
+        let Curve::Ellipse(now) = &cut(6.0, [0.0, 1.0]).curve else {
+            unreachable!()
+        };
+        let feet = [0.7, 1.0, 1.3].map(|t| match now.closest(old.curve.point(t)) {
+            scx_curve::Closest::One(f) => f.at,
+            _ => f64::NAN,
+        });
+        for (got, want) in feet.into_iter().zip([2.995_066, 2.983_217, 2.991_145]) {
+            assert!((got - want).abs() < 1e-6, "{feet:?}");
+        }
+        assert!(!overlap_witnessed(&old, &cut(6.0, [2.977, 2.978]), REACH));
+        // where its feet do lie it is seen
+        assert!(overlap_witnessed(&old, &cut(6.0, [2.9, 3.1]), REACH));
+    }
+
+    /// An arc 2^40 turns up runs from -0.00027 to 0.00071: angles there are 0.001 apart, and
+    /// every difference from its start rounds to its length. The old feet lie past its end.
+    #[test]
+    fn an_arc_many_turns_up_is_read_where_it_runs() {
+        let t = fmath::powi(2.0, 40) * core::f64::consts::TAU;
+        let new = ring(1.0, 1.0, [t, t + 0.000_976_562_5]);
+        let past = ring(1.0, 0.0, [0.001_05, 0.001_25]);
+        assert!(!overlap_witnessed(&past, &new, REACH));
+        assert!(!overlap_witnessed(&new, &past, REACH));
+        // a few turns up nothing is lost
+        let up = 3.0 * core::f64::consts::TAU;
+        let near = ring(1.0, 1.0, [up + 1.0, up + 1.2]);
+        assert!(overlap_witnessed(&ring(1.0, 0.0, [0.9, 1.1]), &near, REACH));
+        assert!(overlap_witnessed(&near, &ring(1.0, 0.0, [0.9, 1.1]), REACH));
+    }
+
+    #[test]
+    fn stretches_overlap_only_where_points_of_the_old_one_show_it() {
+        // one inside the other, either way round, and a whole turn
+        assert!(overlap_witnessed(
+            &ring(3.0, 0.0, [0.0, 3.0]),
+            &ring(3.0, 1.0, [1.0, 1.2]),
+            REACH
+        ));
+        assert!(overlap_witnessed(
+            &ring(3.0, 0.0, [1.0, 1.2]),
+            &ring(4.0, 1.0, [0.0, 3.0]),
+            REACH
+        ));
+        let round = core::f64::consts::TAU;
+        assert!(overlap_witnessed(
+            &ring(3.0, 0.0, [0.0, round]),
+            &ring(3.0, 1.0, [6.0, 6.2]),
+            REACH
+        ));
+        // over the start of the turn
+        assert!(overlap_witnessed(
+            &ring(3.0, 0.0, [6.0, 6.5]),
+            &ring(3.0, 1.0, [0.0, 0.1]),
+            REACH
+        ));
+        // end to end, apart, and across from each other
+        for over in [[1.0, 2.0], [1.5, 2.0], [0.5 + 3.1, 3.7]] {
+            let new = ring(3.0, 1.0, over);
+            assert!(
+                !overlap_witnessed(&ring(3.0, 0.0, [0.0, 1.0]), &new, REACH),
+                "{over:?}"
+            );
+        }
+        // the same stretch, and two pieces of one ellipse, a small move
+        assert!(overlap_witnessed(
+            &cut(0.0, [0.5, 2.0]),
+            &cut(0.0, [0.5, 2.0]),
+            REACH
+        ));
+        assert!(overlap_witnessed(
+            &cut(0.0, [0.5, 2.0]),
+            &cut(0.1, [1.0, 1.2]),
+            REACH
+        ));
+        assert!(!overlap_witnessed(
+            &cut(0.0, [0.5, 2.0]),
+            &cut(0.1, [3.8, 4.9]),
+            REACH
+        ));
+    }
+}
+
+#[cfg(test)]
+mod pf8767 {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs_surface::ParamAxis;
+
+    use super::*;
+
+    /// A rolled round of `r` between a cone and the plane through its axis, as made.
+    fn rolled(r: f64) -> Surface {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let whole = scx_make::cone(&at(0.0, 0.0, 10.0), [mm(5.0), mm(15.0)], mm(20.0), cx);
+        let half = scx_make::block(&at(-40.0, -40.0, -5.0), [80.0, 40.0, 60.0].map(mm), cx);
+        let (whole, half) = (whole.unwrap().body, half.unwrap().body);
+        let b = boolean(&whole, &half, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let mid = Point3::new(10.0, 0.0, 20.0);
+        let edge = b.edges().find(|e| {
+            let [p, q] = [e.start().point(), e.end().point()];
+            (p + (q - p) * 0.5).distance(mid) < 1e-6
+        });
+        let ask = BlendAsk {
+            edges: vec![edge.unwrap().id()],
+            size: AskSize::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let done = scx_blend::blend(&b, &[ask], cx).unwrap().done.body;
+        let mut round = done
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)));
+        round.next().unwrap().surface().clone()
+    }
+
+    fn radius(s: &Surface, along: f64) -> Option<f64> {
+        let Surface::Procedural(p) = s else {
+            panic!("another kind")
+        };
+        let Definition::Blend(b) = p.definition() else {
+            panic!("another kind")
+        };
+        Left::of_round(s, b, along)?.radius(0.0)
+    }
+
+    /// The radius a round has after an offset goes by the face's own normal where it stands: the
+    /// same step grows it on one side of the face and shrinks it on the other, whichever way its
+    /// parameters run, scaled and mirrored. A map that is not the same all ways gives none,
+    /// however little it is off.
+    #[test]
+    fn a_placed_rounds_radius_goes_by_the_normal_it_shows() {
+        let made = rolled(1.0);
+        let axes = |x: f64, y: f64, z: f64| {
+            Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN)
+        };
+        for k in [1.0, 4.0, -4.0] {
+            let s = made.transformed(&axes(k, k, k)).unwrap().0;
+            let r = k.abs();
+            let run = [
+                s.clone(),
+                s.reversed(ParamAxis::U).0,
+                s.reversed(ParamAxis::V).0,
+            ];
+            let grown = run.map(|s| {
+                assert_eq!(radius(&s, 0.0), Some(r), "{k}");
+                let (out, back) = (radius(&s, 0.5).unwrap(), radius(&s, -0.5).unwrap());
+                assert_eq!((out - r).abs(), 0.5, "{k}");
+                assert_eq!(out + back, 2.0 * r, "{k}");
+                out > r
+            });
+            let [as_it_stands, u_back, v_back] = grown;
+            assert!(as_it_stands != u_back && as_it_stands != v_back, "{k}");
+        }
+        for off in [
+            axes(4.0, 4.0, 5.0),
+            axes(0.5, 0.5 + 1.0 / 4_294_967_296.0, 0.5),
+        ] {
+            let s = made.transformed(&off).unwrap().0;
+            assert_eq!(radius(&s, 0.5), None);
+        }
+    }
+
+    /// What a wall leaves of a placed round's radius is read with no rounding of its own (1281Q
+    /// on row PF8767): the scale is the length the map states, not a mean of three alike, and
+    /// the part of the product its rounding drops is kept. By either rounding the round below
+    /// was read as used up, and at `2^36` times its size what is left is over the resolution.
+    #[test]
+    fn a_hair_left_of_a_placed_round_is_not_nothing() {
+        let left = |r: f64, k: f64, by: f64| {
+            let map = Affine::from_axes(Vec3::X * k, Vec3::Y * k, Vec3::Z * k, Point3::ORIGIN);
+            let s = rolled(r).transformed(&map).unwrap().0;
+            let [a, b] = [by, -by].map(|along| radius(&s, along).unwrap());
+            a.min(b)
+        };
+        // the mean of three lengths 1.4 is one unit of the last place under it
+        let mean = (1.4 + 1.4 + 1.4) / 3.0;
+        assert!(mean < 1.4);
+        assert_eq!(left(1.0, 1.4, mean), 1.4 - mean);
+        assert_eq!(left(1.0, 1.4, 1.4), 0.0);
+        // 1.25 times the double nearest 1.1 is 2^-53 over 1.375, which it rounds to
+        assert_eq!(left(1.1, 1.25, 1.375), f64::EPSILON / 2.0);
     }
 }

@@ -61,7 +61,7 @@ use crate::consumed::extent;
 use crate::error::OffsetError;
 use crate::join::{Join, offset_faces_opened};
 use crate::margin::outward_sign;
-use crate::shell::{Shelled, operands_as};
+use crate::shell::{Outer, Shelled, operands_as};
 use crate::surface::offset_over;
 use crate::thin::outward_plane;
 
@@ -443,6 +443,7 @@ fn side_cavity(side: Side, wall: f64, cx: &mut Cx<'_>) -> Result<Option<Brep>, O
 pub(crate) fn shell_past_opening(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
     wall: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
@@ -477,7 +478,7 @@ pub(crate) fn shell_past_opening(
     if manifold(&united).is_err() || united.faces().any(|f| on_plane(f, p, tol) == Some(false)) {
         return Ok(None);
     }
-    let done = match boolean(body, &united, BooleanOp::Subtract, cx) {
+    let done = match boolean(outer.body, &united, BooleanOp::Subtract, cx) {
         Ok(done) => done,
         Err(e) => return halted(&e).map_or(Ok(None), Err),
     };

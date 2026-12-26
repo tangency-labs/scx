@@ -63,3 +63,53 @@ fn scx_builds_the_rounds_either_side_of_the_pocket_at_the_closed_form() {
         );
     }
 }
+
+/// A hole that nicks the wall leaning over it, and a pin with two bores the fill covers (PF8696, PF8695):
+/// what the blend adds, to the figures of the case's header. Each is the fill's section times its
+/// length less the fill's height integrated over the circles (apart from the kernel, to 1e-9).
+#[test]
+fn a_foot_blend_leaves_a_hole_and_a_pin_s_bores_open() {
+    let text = |s: &str| Value::Text(s.to_string());
+    let n = Value::Num;
+    let hole = [
+        ("feature", text("hole")),
+        ("a", n(0.5)),
+        ("lean", n(50.0)),
+        ("off", n(1.25)),
+        ("high", n(1.0)),
+        ("r", n(2.0)),
+    ];
+    let pin = [
+        ("feature", text("bored pin")),
+        ("a", n(0.6)),
+        ("lean", n(110.0)),
+        ("off", n(1.85)),
+        ("high", n(0.05)),
+        ("r", n(3.6)),
+    ];
+    for (values, blend, want) in [
+        (hole, "chamfer", 29.705_299_622),
+        (pin, "round", 23.110_894_278),
+    ] {
+        let volume = |blend: &str| {
+            let at: Point = values
+                .iter()
+                .cloned()
+                .chain([("blend", text(blend))])
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            let case = load(CASE, &at).unwrap_or_default();
+            let got = run(&case, &[Mode::Sample]);
+            got.modes
+                .first()
+                .filter(|m| m.not_made.is_none() && m.unmet.is_empty() && m.outcome.rank >= 3)
+                .and_then(|m| m.volume)
+                .map(|(v, _)| v)
+        };
+        let adds = volume(blend).zip(volume("none")).map(|(a, b)| a - b);
+        assert!(
+            adds.is_some_and(|v| (v - want).abs() < 1e-6),
+            "{blend}: want {want}, {adds:?}"
+        );
+    }
+}

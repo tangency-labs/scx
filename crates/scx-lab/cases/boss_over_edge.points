@@ -5,6 +5,8 @@ point foot_2
   note The foot of a boss over the block's front edge rounded 2: 10 faces, the closed form 16420.338489209. The boss's own seam ends where the round does (PF6562).
   mode sample
   param blend round
+  param front 0.0
+  param inset 0.0
   param nurbs off
   param r 2.0
   pin {"area":5399.854384153972,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16420.338489209327}
@@ -14,6 +16,8 @@ point foot_2_nurbs
   note NURBS twin of foot_2: The foot of a boss over the block's front edge rounded 2: 10 faces, the closed form 16420.338489209. The boss's own seam ends where the round does (PF6562).
   mode sample
   param blend round
+  param front 0.0
+  param inset 0.0
   param nurbs on
   param r 2.0
   pin {"area":5399.854030009289,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16420.338489209327}
@@ -23,6 +27,8 @@ point foot_0_5
   note The foot of a boss over the block's front edge rounded 0.5: 10 faces, the closed form 16392.606278673. The boss's own seam ends where the round does (PF6562).
   mode sample
   param blend round
+  param front 0.0
+  param inset 0.0
   param nurbs off
   param r 0.5
   pin {"area":5418.647854733354,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16392.606278672913}
@@ -32,6 +38,8 @@ point foot_0_5_nurbs
   note NURBS twin of foot_0_5: The foot of a boss over the block's front edge rounded 0.5: 10 faces, the closed form 16392.606278673. The boss's own seam ends where the round does (PF6562).
   mode sample
   param blend round
+  param front 0.0
+  param inset 0.0
   param nurbs on
   param r 0.5
   pin {"area":5418.6475005886705,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16392.606278672916}
@@ -41,6 +49,8 @@ point foot_4
   note The foot of a boss over the block's front edge rounded 4: 10 faces, the closed form 16513.719820480. The boss's own seam ends where the round does (PF6562).
   mode sample
   param blend round
+  param front 0.0
+  param inset 0.0
   param nurbs off
   param r 4.0
   pin {"area":5379.35774163502,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16513.7198204796}
@@ -50,7 +60,31 @@ point foot_4_nurbs
   note NURBS twin of foot_4: The foot of a boss over the block's front edge rounded 4: 10 faces, the closed form 16513.719820480. The boss's own seam ends where the round does (PF6562).
   mode sample
   param blend round
+  param front 0.0
+  param inset 0.0
   param nurbs on
   param r 4.0
   pin {"area":5379.357387490338,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16513.719820479597}
+  expect match
+
+point front_2
+  note The block's front edge either side of the boss rounded 2, those edges alone: each round ends square where the foot's round begins (PF8645). Volume by integration 16687.937316.
+  mode sample
+  param blend round
+  param front 2.0
+  param inset 6.0
+  param nurbs off
+  param r 2.0
+  pin {"area":5150.854759507229,"edges":42,"faces":17,"outcome":"valid","rank":4,"vertices":27,"volume":16687.937315653693}
+  expect match
+
+point front_2_nurbs
+  note NURBS twin of front_2: The block's front edge either side of the boss rounded 2, those edges alone: each round ends square where the foot's round begins (PF8645). Volume by integration 16687.937316.
+  mode sample
+  param blend round
+  param front 2.0
+  param inset 6.0
+  param nurbs on
+  param r 2.0
+  pin {"area":5150.854663188291,"edges":42,"faces":17,"outcome":"valid","rank":4,"vertices":27,"volume":16687.937315653697}
   expect match

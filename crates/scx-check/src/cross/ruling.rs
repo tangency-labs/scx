@@ -6,6 +6,7 @@ use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::{
     budget::{Budget, Stop},
+    extent1d::Extent1d,
     extent2d::Extent2d,
     frame::Sense,
     interval::Ivl,
@@ -406,24 +407,36 @@ pub(super) fn near_trim(
     }
     // A wall bounded below by -low meets the net only up to the
     // net's greatest height. Reverse both signs for the upper bound.
-    // As in hulls_in_domain, a continued or wrapped net cannot
-    // be bounded by the patches in its original domain alone.
-    // (with what of the face passes a closed net's cut by less than the uv box tells)
-    let uv = patch.uv_cover()?;
-    let d = net.domain();
-    if !(d.min().x <= uv.min().x
-        && uv.max().x <= d.max().x
-        && d.min().y <= uv.min().y
-        && uv.max().y <= d.max().y)
-    {
-        return None;
-    }
+    // Past an open end of the net the face is on the exact
+    // continuation, which is bounded there by patches of its own (the
+    // uv box is cut at that end and does not tell). A wrapped net
+    // cannot be bounded by the patches in its original domain alone.
+    // perf: the continuation is made for a face past an end by however little.
+    let uv = patch.net_reach()?;
+    let domain = net.domain();
+    let longer;
+    let (net, off) = if uv.is_contained_by(&domain, 0.0) {
+        (&**net, 0.0)
+    } else {
+        let wraps = |axis, have: Extent1d, want: Extent1d| {
+            net.period(axis).is_some() && (want.min() < have.min() || want.max() > have.max())
+        };
+        if wraps(ParamAxis::U, domain.x_interval(), uv.x_interval())
+            || wraps(ParamAxis::V, domain.y_interval(), uv.y_interval())
+        {
+            return None;
+        }
+        step()?;
+        let (net, off) = net.extended_within(uv).ok()?;
+        longer = net;
+        (&longer, off?)
+    };
     let zo = origin.x * Ivl::from(n.x) + origin.y * Ivl::from(n.y) + origin.z * Ivl::from(n.z);
     let mut above = 0f64;
     let mut below = 0f64;
     net.visit_hulls_over(&uv, |hull| {
         step()?;
-        let h = (hull.range_along(n) - zo) / norm;
+        let h = (hull.range_along(n) - zo) / norm + Ivl::new(-off, off);
         if !h.is_finite() {
             return None;
         }

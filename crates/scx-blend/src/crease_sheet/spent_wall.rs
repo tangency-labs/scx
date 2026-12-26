@@ -77,7 +77,8 @@ pub(super) fn spent_wall(
 ) -> Result<Option<(SpentWall, Vec<FloorFoot>)>, InsertError> {
     let chain: Vec<EdgeId> = placed.iter().map(|p| p.edge).collect();
     let res = cx.doc.resolution();
-    let tol = res.approx().mm();
+    // a wall no taller than the resolution is none: its two edges are one
+    let tol = res.zone().mm();
     for at in floors(body, &chain, budget, cx)? {
         let Some(sides) = placed
             .iter()
@@ -93,6 +94,30 @@ pub(super) fn spent_wall(
     Ok(None)
 }
 
+/// `body` less a wall the closed chain `chain` runs along, its opening in its plane floor filled:
+/// what the chain's sheet is cut by where it leaves a part of the wall (row `PF7665`). `None`
+/// where it runs along no such wall. The sheet meets the wall only along its foot, so it reaches
+/// the floor outside the opening or on its edge: the edge cuts nothing the floor does not, as the
+/// wall itself cuts nothing. Where the foot runs a hair over that edge (1.5e-5 along half a hole's
+/// rim) the edge's own crossings with the sheet are not to be told.
+pub(super) fn floor_filled(
+    body: &Brep,
+    chain: &[EdgeId],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    for at in floors(body, chain, budget, cx)? {
+        // a boss's foot has material under it
+        if !at.opens {
+            continue;
+        }
+        if let Some(s) = taken_out(body, at.wall, at.floor, &at.far, cx) {
+            return Ok(Some(s.body));
+        }
+    }
+    Ok(None)
+}
+
 /// A wall every edge of a chain lies on, which opens through a plane floor.
 struct WallOver {
     wall: FaceId,
@@ -103,6 +128,8 @@ struct WallOver {
     o: Point3,
     /// Its normal away from the chain.
     n: Vec3,
+    /// Whether the floor faces away from the chain: the wall is an opening's, not a boss's.
+    opens: bool,
 }
 
 /// The [`WallOver`] of each wall of `chain`.
@@ -147,12 +174,14 @@ fn floors(
             continue;
         }
         let n = if over > 0.0 { -n } else { n };
+        let opens = crate::runout::outward_of(body, floor, &plane).is_some_and(|o| o.dot(n) > 0.0);
         out.push(WallOver {
             wall,
             floor,
             far,
             o,
             n,
+            opens,
         });
     }
     Ok(out)
@@ -193,8 +222,9 @@ pub(super) fn reaches_floor(
 }
 
 /// The one face across `wall`'s edges other than the chain's, and its loops made of them:
-/// `None` where they are of several faces, or a loop holds another edge too, or is the only
-/// one of its face (the wall is not an opening in it).
+/// `None` where they are of several faces, or a loop holds another edge too, or is not proved an
+/// inner loop of its face: the outer wall of a tube ends at its floor's outer loop, and without
+/// that the bore's alone would be left.
 fn far_loops(body: &Brep, wall: FaceId, chain: &[EdgeId]) -> Option<(FaceId, Vec<LoopRecord>)> {
     let mut far: Vec<EdgeId> = Vec::new();
     let mut floor = None;
@@ -224,10 +254,12 @@ fn far_loops(body: &Brep, wall: FaceId, chain: &[EdgeId]) -> Option<(FaceId, Vec
         if on == 0 {
             left += 1;
         } else if on == edges.len() {
+            let lp = LoopRecord::new(lp.uses().map(|u| u.record().clone()).collect());
+            if lp.is_outer(body.face(floor)?.surface()) != Some(false) {
+                return None;
+            }
             held += on;
-            loops.push(LoopRecord::new(
-                lp.uses().map(|u| u.record().clone()).collect(),
-            ));
+            loops.push(lp);
         } else {
             return None;
         }
@@ -248,11 +280,13 @@ fn foot_side(p: &Placed, wall: FaceId) -> Option<usize> {
 }
 
 /// The foot of `p` on the plane through `o`, where the whole side `side` of its net lies on it
-/// or past it along its normal `n`, or short of it by no more than the tolerance and the net's
-/// own distance from its blend, as its rail there is held to the floor: every control point of it
-/// does, and a curve lies in its control points' hull. `None` where a part of it does not, where
-/// the other rail runs under the floor too, and where the net is not straight across (a round's),
-/// whose sheet is cut by the floor.
+/// or past it along its normal `n`, or short of it by no more than the resolution `tol`, a wall
+/// that tall being none: every control point of it does, and a curve lies in its control points'
+/// hull. A net off its blend reads a wall just under the resolution as just over it (by 1.1e-7 of
+/// 1e-5 on `hole_rim_over_round`): such a wall is not taken, and the blend is refused (row
+/// `PF7665`). To allow the net's bound instead would take a wall taller than the resolution.
+/// `None` where a part of the foot is short by more, where the other rail runs under the floor too,
+/// and where the net is not straight across (a round's), whose sheet is cut by the floor.
 fn foot_past(p: &Placed, side: usize, o: Point3, n: Vec3, tol: f64) -> Option<FloorFoot> {
     let Surface::Procedural(s) = &p.surface else {
         return None;
@@ -277,12 +311,11 @@ fn foot_past(p: &Placed, side: usize, o: Point3, n: Vec3, tol: f64) -> Option<Fl
     if others.iter().any(|&h| h >= -tol) {
         return None;
     }
-    let least = -(tol + p.bound);
-    heights.iter().all(|&h| h >= least).then(|| FloorFoot {
+    heights.iter().all(|&h| h >= -tol).then(|| FloorFoot {
         side,
         o,
         n,
-        along: heights.iter().all(|&h| h.abs() <= tol),
+        along: heights.iter().all(|&h| h <= tol),
     })
 }
 
@@ -423,4 +456,79 @@ fn inside_of(body: &Brep, floor: FaceId, lp: &LoopRecord, cx: &Cx<'_>) -> Option
     };
     let (sheet, id) = open_face(&points, edges, face, *cx.doc).ok()?;
     sheet.face(id)?.inner_point()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::fmath::hypot;
+    use scx_num::frame::Frame;
+    use scx_testkit::bodies::made;
+
+    use super::*;
+
+    /// A tube, 10 and 4 round and 10 tall, each top rim in two arcs. Both walls end at the bottom,
+    /// which faces away from either rim. The bore's rim fills the bottom to a disc; the outer
+    /// rim's wall ends at the bottom's outer loop, which is no opening (t2 1276K).
+    #[test]
+    fn a_tubes_floor_is_filled_under_its_bore_and_not_under_its_outer_wall() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let rod = |r: f64, z: f64, h: f64| {
+            let (o, up) = (Point3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, 1.0));
+            let f = Frame::new(o, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            let [r, h] = [r, h].map(Length::from_mm);
+            made::cylinder(&f, r, h, &doc).unwrap().body
+        };
+        let (out, bore) = (rod(10.0, 0.0, 10.0), rod(4.0, -1.0, 12.0));
+        let mut tube = boolean(&out, &bore, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        // the edges round the axis at `r` on the top
+        let rim = |b: &Brep, r: f64| -> Vec<EdgeId> {
+            let on = |p: Point3| (hypot(p.x, p.y) - r).abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9;
+            b.edges()
+                .filter(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => [0.2, 0.5, 0.7]
+                        .iter()
+                        .all(|s| on(curve.point(interval.min() + s * interval.length()))),
+                    EdgeShape::Collapsed => false,
+                })
+                .map(scx_brep::Edge::id)
+                .collect()
+        };
+        for r in [10.0, 4.0] {
+            let whole = rim(&tube, r);
+            assert_eq!(whole.len(), 1);
+            let mut draft = tube.edit();
+            draft.split_edge(whole[0], 2.0).unwrap();
+            tube = draft.finish(&doc).unwrap().0;
+            assert_eq!(rim(&tube, r).len(), 2);
+        }
+        let fill = |r: f64| {
+            let chain = rim(&tube, r);
+            floor_filled(&tube, &chain, &mut Budget::unlimited(), &cx).unwrap()
+        };
+        assert!(fill(10.0).is_none());
+        let filled = fill(4.0).unwrap();
+        let bottom = filled
+            .faces()
+            .find(|f| f.inner_point().is_some_and(|p| p.z.abs() < 1e-9))
+            .unwrap();
+        assert_eq!(filled.faces().count(), 3);
+        assert_eq!(bottom.loops().count(), 1);
+        let round = bottom.loops().next().unwrap().uses().next().unwrap();
+        let e = filled.edge(round.record().edge).unwrap();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            unreachable!("a circle")
+        };
+        let p = curve.point(interval.mid());
+        assert!((hypot(p.x, p.y) - 10.0).abs() < 1e-9, "{p:?}");
+    }
 }

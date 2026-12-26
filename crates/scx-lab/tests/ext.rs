@@ -22,11 +22,16 @@ fn text(s: &str) -> Value {
 /// The volume and face count of the shown body under Sample, which must be built and clean
 /// (rank 4, or 3 owing only sampled bounds).
 fn built(source: &str, point: &[(&str, Value)]) -> (f64, usize) {
+    built_saying(source, point, &[])
+}
+
+/// [`built`], where the body carries exactly the warnings `said`.
+fn built_saying(source: &str, point: &[(&str, Value)], said: &[&str]) -> (f64, usize) {
     let case = load(source, &at(point)).unwrap_or_else(|e| unreachable!("{e}"));
     let r = run(&case, &[Mode::Sample]);
     let m = r.modes.first().unwrap_or_else(|| unreachable!("one mode"));
     assert!(
-        m.outcome.rank == 4 || (m.outcome.rank == 3 && m.warnings.is_empty()),
+        m.warnings == said && (m.outcome.rank == 4 || m.outcome.rank == 3),
         "{m:?}"
     );
     let v = m.volume.unwrap_or_else(|| unreachable!("{m:?}")).0;
@@ -713,7 +718,12 @@ fn overflowed_disc(big_r: f64, h: f64, r: f64, keep: bool) -> f64 {
 fn the_overflow_laws_have_their_closed_forms() {
     const DISC: &str = include_str!("../cases/disc_rim_overflow.rhai");
     for (law, keep) in [("roll_past", false), ("keep_edges", true)] {
-        let (v, _) = built(DISC, &[("b", Value::Num(0.0)), ("overflow", text(law))]);
+        let at = [
+            ("b", Value::Num(0.0)),
+            ("r", Value::Num(22.0)),
+            ("overflow", text(law)),
+        ];
+        let (v, _) = built(DISC, &at);
         let want = overflowed_disc(50.0, 20.0, 22.0, keep);
         assert!((v - want).abs() <= 1e-9 * want, "{law}: {v} {want}");
     }
@@ -1333,19 +1343,19 @@ fn flat_disc_corner_is_one_body_however_it_is_drawn() {
 }
 
 /// Row PF6819, `low_step_edges`: a slab's front edge and the top edge of a step 0.5 behind it,
-/// chamfered 1 in one blend. Stopped at the riser's foot the front one takes `g - g^2 / 2` by the
-/// length and the top one 1/2, or on a riser `h` lower than 1 `h - h^2 / 2`; cut under it each
-/// takes 1/2, less the triangle `(1 - h)^2 / 2` both take there. The front edge alone tells the
-/// two choices apart as well.
+/// chamfered 1 in one blend. The riser's foot kept (row PF7858), the front one takes `g / 2` by the
+/// length and the top one 1/2, or on a riser `h` lower than 1 `h / 2`; cut under it each
+/// takes 1/2, less the triangle `(1 - h)^2 / 2` both take there. The front edge alone tells
+/// the two choices apart as well.
 #[test]
 fn the_wall_foot_choice_stops_at_a_low_step_or_cuts_under_it() {
     const STEP: &str = include_str!("../cases/low_step_edges.rhai");
     for (h, edges, foot, takes) in [
-        (1.2, "both", "stop", 0.875),
+        (1.2, "both", "stop", 0.75),
         (1.2, "both", "cut_under", 1.0),
-        (0.8, "both", "stop", 0.375 + 0.48),
+        (0.8, "both", "stop", 0.25 + 0.4),
         (0.8, "both", "cut_under", 0.98),
-        (1.2, "front", "stop", 0.375),
+        (1.2, "front", "stop", 0.25),
         (1.2, "front", "cut_under", 0.5),
     ] {
         let at = [
@@ -1353,7 +1363,13 @@ fn the_wall_foot_choice_stops_at_a_low_step_or_cuts_under_it() {
             ("edges", text(edges)),
             ("wall_foot", text(foot)),
         ];
-        let (v, _) = built(STEP, &at);
+        // the kept foot shortens the distance asked on that side, which is said
+        let said: &[&str] = if foot == "stop" {
+            &["PickNotHonoured"]
+        } else {
+            &[]
+        };
+        let (v, _) = built_saying(STEP, &at, said);
         let want = 60.0 * (300.0 + 29.5 * h - takes);
         assert!(
             (v - want).abs() < 1e-6,

@@ -797,15 +797,17 @@ impl Blend {
     /// end, where its end piece is continued, so a claim that does not reach there is proved
     /// again over its box joined with the rail's ([`StandIn::over_too`]).
     /// One not proved there stays as it was, and does not hold (row `PF6347`).
-    /// The blend a net keeps: a spindle reading ([`Support::on_spindle`]) is dropped.
+    /// The blend a net keeps: a spindle reading ([`Support::on_spindle`]) and the mark of a
+    /// blend's own net ([`Support::of_blend_net`], asked by the trace alone) are dropped.
     ///
     /// [`StandIn::over_too`]: crate::StandIn::over_too
     pub(crate) fn stood_over(&self, range: Extent1d) -> Self {
         let mut out = self.clone();
-        // a net keeps no spindle reading ([`Support::on_spindle`]): its record does not hold
-        // one, and the face has to answer a later operation as it does read back
+        // a net keeps no spindle reading ([`Support::on_spindle`]) and no mark: its record holds
+        // neither, and the face has to answer a later operation as it does read back
         for s in &mut out.supports {
             s.spindle = None;
+            s.blend_net = false;
         }
         if self.stand_ins_hold(Some(range)).is_ok() {
             return out;

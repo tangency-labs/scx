@@ -197,7 +197,9 @@ pub enum MeshRefusal {
         /// The shell's first vertex.
         vertex: VertexId,
     },
-    /// A cavity that crosses the outside of a solid and lies whole in no other.
+    /// A cavity that crosses the outside of a solid and lies whole in no other. From
+    /// [`TriMesh::check_bounds_solid`](crate::TriMesh::check_bounds_solid), any two shells that
+    /// cross, whichever way they face.
     ShellsCross {
         /// The cavity's least triangle.
         cavity: TriangleId,

@@ -38,7 +38,7 @@ blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.002 built tr
 blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.02 built truth -
 blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.05 built truth -
 blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.1 built truth -
-blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.2 built sampled owed=RailMeetings
+blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.2 built truth -
 blend.rs::auto_turns_are_swept_where_built_and_mitred_where_not#boss_chamfer built truth -
 blend.rs::auto_turns_are_swept_where_built_and_mitred_where_not#boss_swept built truth -
 blend.rs::blends_join_at_a_near_straight_corner_only_within_the_vertex_check#k0.00114_concave_chamfer built truth -

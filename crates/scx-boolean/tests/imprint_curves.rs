@@ -25,6 +25,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{block, cylinder};
@@ -383,6 +384,133 @@ fn a_closed_spline_round_a_wall_parts_it_across_its_seam() {
         scx_check::contract(&r.done.body, &mut cx, scx_check::Contacts::Refused)
             .unwrap_or_else(|e| panic!("{start}: contract {e:?}"));
     }
+}
+
+/// A closed spline 2e-5 under a wall's rim parts a band that tall from it, the wall as it
+/// stands and turned (row PF7665, a chamfer that leaves such a wall): twice the zone apart all
+/// round, the two are told apart in the wall's own axes; in the turned body's, by boxes no
+/// longer than the gap, they were not (`Undecided`). Bands of area `2 pi h` and the rest.
+#[test]
+fn a_spline_beside_a_rim_parts_a_low_band_however_the_wall_is_turned() {
+    let doc = Document::default();
+    let h = 2e-5;
+    let ring = Circle::new(
+        frame([0.0, 0.0, 1.0 - h]),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let turn = Affine::rotation(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 2.0, 3.0),
+        37_f64.to_radians(),
+    )
+    .unwrap();
+    for by in [Affine::IDENTITY, turn] {
+        let mut draft = can().0.edit();
+        draft.transform(&by, &doc).unwrap();
+        let can = draft.finish(&doc).unwrap().0;
+        let wall = can
+            .faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let (Curve::Circle(at), _) = Curve::Circle(ring).transformed(&by).unwrap() else {
+            panic!("a circle turned is a circle");
+        };
+        let r = run(&can, wall, &[spline_loop(at)]).unwrap_or_else(|e| panic!("{by:?}: {e:?}"));
+        assert_areas(&r, &[TAU * h, TAU * (1.0 - h)]);
+        assert!((volume(&r.done.body) - PI).abs() <= 1e-9, "{by:?}");
+    }
+}
+
+/// A spline that comes to an edge of its face at a slope of 0.03 and stops 6e-7 short of it cuts
+/// the face there: its end is on the edge, though the curve run on would meet the edge 2e-5
+/// further along, more than the zone (row PF7665; refused `Dangles` before). The triangle under
+/// the edge is `0.5 (0.015 + 6e-7) / 2`; one that stops 1e-3 short hangs still. So does one that
+/// stops 9.8e-6 short and 4e-6 over the face: its image on the face is within the coincidence of
+/// the edge, but the curve itself ends 1.06e-5 from it (t2 1276K). Each written either way.
+#[test]
+fn a_spline_that_stops_a_hair_short_of_an_edge_ends_on_it() {
+    let (cube, top) = cube();
+    let to = |short: f64, over: f64, back: bool| {
+        let mut ends = [
+            Point3::new(0.0, 0.985, 1.0),
+            Point3::new(0.5, 1.0 - short, 1.0 + over),
+        ];
+        if back {
+            ends.reverse();
+        }
+        let l = Line::through(ends[0], ends[1]).unwrap();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        Cut::over(
+            Curve::Nurbs(Arc::new(Curve::Line(l).nurbs_over(over).unwrap())),
+            over,
+        )
+    };
+    for back in [false, true] {
+        let r = run(&cube, top, &[to(6e-7, 0.0, back)]).unwrap();
+        let under = 0.25 * (0.015 + 6e-7);
+        let got = areas(&r);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!((got[0] - under).abs() <= 1e-6, "{got:?} {under}");
+        assert!((got[1] - (1.0 - under)).abs() <= 1e-6, "{got:?}");
+        assert!((volume(&r.done.body) - 1.0).abs() <= 1e-6);
+        for (short, over) in [(1e-3, 0.0), (9.8e-6, 4e-6)] {
+            let got = run(&cube, top, &[to(short, over, back)]).map(|r| areas(&r));
+            assert!(
+                matches!(
+                    got,
+                    Err(BooleanError::Refused(BooleanRefusal::Cut(
+                        CutRefusal::Dangles(0)
+                    )))
+                ),
+                "{short} {over} {back}: {got:?}"
+            );
+        }
+    }
+}
+
+/// A closed spline round the wall of a mirrored cylinder, just each side of the coincidence
+/// (1e-5) under its rim: 1.1e-5 under, it parts a band that tall from the wall; 0.9e-5 under, it
+/// is on the rim all round, which is no cut.
+#[test]
+fn a_spline_beside_a_mirrored_walls_rim_parts_it_past_the_coincidence_only() {
+    let doc = Document::default();
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0)).unwrap();
+    let mut draft = can().0.edit();
+    draft.transform(&mirror, &doc).unwrap();
+    let can = draft.finish(&doc).unwrap().0;
+    let wall = can
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let under = |h: f64| {
+        let ring = Circle::new(
+            frame([0.0, 0.0, 1.0 - h]),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let (Curve::Circle(at), _) = Curve::Circle(ring).transformed(&mirror).unwrap() else {
+            panic!("a circle mirrored is a circle");
+        };
+        run(&can, wall, &[spline_loop(at)])
+    };
+    let r = under(1.1e-5).unwrap();
+    assert_areas(&r, &[TAU * 1.1e-5, TAU * (1.0 - 1.1e-5)]);
+    assert!((volume(&r.done.body) - PI).abs() <= 1e-9);
+    let got = under(0.9e-5).map(|r| areas(&r));
+    assert!(
+        matches!(
+            got,
+            Err(BooleanError::Unsupported(BooleanUnsupported::Cut(
+                CutUnsupported::Undecided(0)
+            )))
+        ),
+        "{got:?}"
+    );
 }
 
 /// An arc on the wall of radius 1 and height 1, up from the bottom rim and back to it, about
@@ -961,6 +1089,51 @@ fn a_spline_lying_on_a_plane_face_cuts_it_in_two() {
     // the two side edges it meets are cut: 10 vertices, 15 edges, 7 faces
     assert_eq!(counts(&r.done.body), (10, 15, 7));
     assert!((volume(&r.done.body) - 1.0).abs() <= 1e-9);
+}
+
+/// Row PF8635: an arc on a cap from one vertex of its rim to another, tangent to the rim at
+/// both and bending off it into the cap, as a base cuts the round of a wall's top edge that runs
+/// past it. The arc and each piece of the rim share both ends and leave them along one line: the
+/// piece round the back the opposite way, the one beside it the same way, told apart by their
+/// bends alone. Truth: the lune between them is the rim's segment less the cubic's, whose areas
+/// over their chord are `a - sin a cos a` and an integral of the cubic, with `a` half its angle.
+#[test]
+fn an_arc_tangent_to_a_rim_at_both_ends_cuts_a_lune_from_its_cap() {
+    let (can, top) = can();
+    let wall = can
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let a = 0.6_f64;
+    let (sin, cos) = (fmath::sin(a), fmath::cos(a));
+    // `middle` 0 leaves the wall's seam between the ends, a vertex of the rim there
+    for (middle, back) in [(2.0, 0.7), (0.0, 0.7), (2.0, 0.95)] {
+        let rim = |t: f64, z: f64| [fmath::cos(middle + t), fmath::sin(middle + t), z];
+        let up = |t: f64| {
+            let [p, q] = [rim(t, 0.0), rim(t, 1.0)].map(|[x, y, z]| Point3::new(x, y, z));
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            Cut::over(Curve::Line(Line::through(p, q).unwrap()), over)
+        };
+        let split = run(&can, wall, &[up(-a), up(a)]).unwrap().done.body;
+        // the cubic nearest the rim has handles 4/3 tan(a/2): shorter ones bend off it inside
+        let h = back * 4.0 / 3.0 * fmath::tan(0.5 * a);
+        let handle = |t: f64, way: f64| {
+            let p = rim(t, 1.0);
+            [p[0] - way * h * p[1], p[1] + way * h * p[0], 1.0]
+        };
+        let points = vec![rim(-a, 1.0), handle(-a, 1.0), handle(a, -1.0), rim(a, 1.0)];
+        let kv =
+            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let cut = Cut::whole(Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(kv, points, None).unwrap(),
+        )));
+        let r = run(&split, top, &[cut]).unwrap();
+        let cubic = 9.0 * h * sin * (h * cos / 10.0 + 4.0 * (sin - h * cos) / 30.0);
+        let lune = a - sin * cos - cubic;
+        assert_areas(&r, &[lune, PI - lune]);
+        assert!((volume(&r.done.body) - PI).abs() <= 1e-9);
+    }
 }
 
 /// PF8341: a line along a net wall, inside it by the zone itself. A net's points are read more

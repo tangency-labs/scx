@@ -370,3 +370,115 @@ fn a_disc_far_from_the_origin_counts_what_the_feet_are_rounded_by() {
         assert!(fmath::hypot(r, above) <= allowed, "{r:e}");
     }
 }
+
+/// A net drawn to a point at the origin, `z = -bend x^2` over the triangle `|y| <= 0.3 x`,
+/// `x <= out`, beside a flat triangle on `x < 0` on the plane `z = lean x`: they share the
+/// origin alone, and no other edge of either comes near it.
+fn drawn_to_a_point(bend: f64, out: f64, lean: f64) -> (Brep, VertexId) {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let mut d = Draft::new();
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let mut vertex = |x: f64, y: f64, z: f64| {
+        let p = Point3::new(x, y, z);
+        (d.add_vertex(VertexRecord::new(p)).unwrap(), p)
+    };
+    let tip = vertex(0.0, 0.0, 0.0);
+    let (wide, low) = (0.3 * out, -bend * out * out);
+    let ends = [vertex(out, -wide, low), vertex(out, wide, low)];
+    let back = [vertex(-1.0, 0.5, -lean), vertex(-1.0, -0.5, -lean)];
+    let rows = [
+        [[0.0; 3]; 2],
+        [[0.5 * out, -0.5 * wide, 0.0], [0.5 * out, 0.5 * wide, 0.0]],
+        [[out, -wide, low], [out, wide, low]],
+    ];
+    let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let round = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = Net::new(3, 2, rows.iter().flatten().copied().collect()).unwrap();
+    let net = NurbsSurface::new(along.clone(), round, points, None).unwrap();
+    let side = |k: usize| {
+        let points = rows.iter().map(|r| r[k]).collect();
+        let curve = scx_nurbs::NurbsCurve::new(along.clone(), points, None).unwrap();
+        Curve::Nurbs(Arc::new(curve))
+    };
+    let line = |a: Point3, b: Point3| Curve::Line(Line::new(a, b - a).unwrap());
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let mut edge =
+        |shape: EdgeShape, ends: [VertexId; 2]| d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+    let mut curved = |curve: Curve, ends: [VertexId; 2]| {
+        let interval = whole;
+        edge(EdgeShape::Curve { curve, interval }, ends)
+    };
+    let [e0, e1] = ends;
+    let [b0, b1] = back;
+    let on_net = [
+        curved(side(0), [tip.0, e0.0]),
+        curved(line(e0.1, e1.1), [e0.0, e1.0]),
+        curved(side(1), [tip.0, e1.0]),
+    ];
+    let flat = [
+        curved(line(tip.1, b0.1), [tip.0, b0.0]),
+        curved(line(b0.1, b1.1), [b0.0, b1.0]),
+        curved(line(b1.1, tip.1), [b1.0, tip.0]),
+    ];
+    let point = edge(EdgeShape::Collapsed, [tip.0; 2]);
+    let used = |id: EdgeId, sense: Sense, a: Point2, b: Point2| {
+        let curve = Curve2::Line(Line2::new(a, b - a).unwrap());
+        EdgeUse::new(
+            id,
+            sense,
+            UseGeom::Pcurve {
+                curve,
+                interval: whole,
+            },
+        )
+    };
+    let at = Point2::new;
+    let net_loop = vec![
+        used(on_net[0], Sense::Forward, at(0.0, 0.0), at(1.0, 0.0)),
+        used(on_net[1], Sense::Forward, at(1.0, 0.0), at(1.0, 1.0)),
+        used(on_net[2], Sense::Reversed, at(0.0, 1.0), at(1.0, 1.0)),
+        used(point, Sense::Forward, at(0.0, 1.0), at(0.0, 0.0)),
+    ];
+    let root = (1.0 + lean * lean).sqrt();
+    let frame = Frame::from_axes(tip.1, Vec3::Y, Vec3::new(-lean / root, 0.0, 1.0 / root)).unwrap();
+    let plane = Plane::new(frame);
+    let foot = |p: Point3| {
+        let d = p - tip.1;
+        Point2::new(d.dot(*frame.x()), d.dot(*frame.y()))
+    };
+    let turn = [(tip.1, b0.1), (b0.1, b1.1), (b1.1, tip.1)];
+    let flat_loop = flat
+        .iter()
+        .zip(turn)
+        .map(|(&e, (p, q))| used(e, Sense::Forward, foot(p), foot(q)))
+        .collect();
+    for (surface, uses) in [
+        (Surface::Nurbs(Arc::new(net)), net_loop),
+        (Surface::Plane(plane), flat_loop),
+    ] {
+        let loops = vec![LoopRecord::new(uses)];
+        d.add_face(FaceRecord::new(surface, [shell; 2], loops))
+            .unwrap();
+    }
+    let done = d.finish(&Document::default()).map_err(|u| u.cause);
+    (done.unwrap().0, tip.0)
+}
+
+/// The curved face falls 1 to 2 mm below its corner within the ball, so a strip beside its far
+/// edge is bounded by more than the edge is away; in the corner's plane that edge lies 0.7 out,
+/// and the ball, 0.57, is not cut. With the edge 0.5 out the ball ends short of it.
+#[test]
+fn a_steep_pointed_faces_far_edge_cuts_the_ball_by_where_it_lies_in_the_plane() {
+    for bend in [2.0, 5.0, 20.0] {
+        let (body, tip) = drawn_to_a_point(bend, 0.7, 0.1);
+        let Local::Ball { r, .. } = ball(&body, tip) else {
+            panic!("no ball, bend {bend}")
+        };
+        assert!(r > 0.57 && r < 0.7, "{r:e}, bend {bend}");
+        let (body, tip) = drawn_to_a_point(bend, 0.5, 0.1);
+        if let Local::Ball { r, .. } = ball(&body, tip) {
+            assert!(r < 0.5, "{r:e}, bend {bend}");
+        }
+    }
+}

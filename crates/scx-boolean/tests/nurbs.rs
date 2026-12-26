@@ -17,18 +17,19 @@ use scx_boolean::{
     BooleanError, BooleanOp, boolean, planar_faces_on, plane_section_regions, section,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, UseGeom};
 use scx_check::Contacts;
 use scx_curve::Curve;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Claim, Owed, Recorded};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_nurbs_surface::{Net, ParamAxis};
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
@@ -2262,4 +2263,414 @@ fn without_promotion_a_union_of_nurbs_blocks_keeps_its_nets() {
     .unwrap()
     .value;
     assert!((v - 1180.0).abs() < 1e-6, "volume {v}");
+}
+
+/// `body` with every use of every face owing `basis` on a stated 2e-6.
+fn owing_all(body: &Brep, basis: Basis, doc: Document) -> Brep {
+    let mut d = body.edit();
+    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    for f in faces {
+        let rec = d.face_mut(f).unwrap();
+        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            u.bound = Some(Arc::new(Recorded {
+                acc: Accuracy::new(mm(2e-6)).unwrap(),
+                basis,
+            }));
+        }
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// Row PF8524: two blocks that share a wall become one, their sides merged face to face and their
+/// long edges joined; each use of the result is of one or two old ones, and owes what they did.
+#[test]
+fn a_merge_keeps_a_debt_that_states_a_length() {
+    let doc = Document::default();
+    let made = Basis::Decided {
+        owed: Owed::SampledTrace,
+    };
+    let [a, b] = [0.0, 2.0].map(|x| {
+        let block = cuboid([x, 0.0, 0.0], [x + 2.0, 1.0, 1.0], doc);
+        owing_all(&block, made, doc)
+    });
+    let got = run(&a, &b, BooleanOp::Union, doc).unwrap();
+    assert_eq!((got.faces().count(), got.edges().count()), (6, 12));
+    for u in got.faces().flat_map(|f| f.uses().collect::<Vec<_>>()) {
+        assert_eq!(u.bound().map(|r| r.basis), Some(made), "{:?}", u.record());
+    }
+    assert!((volume(&got).unwrap() - 4.0).abs() < 1e-5);
+}
+
+/// Row PF8524: a cut writes the pcurves of a cut face afresh, and each piece of its old boundary
+/// still owes what the use it is of owed, on a stated length, whichever operand the face is of and
+/// whether it is analytic or a net; the uses of the new edges owe nothing, and the solid is the
+/// one with no debt.
+#[test]
+fn a_cut_keeps_a_debt_that_states_a_length() {
+    let doc = Document::default();
+    let made = Basis::Decided {
+        owed: Owed::SampledTrace,
+    };
+    let rod = cyl([0.0, 0.0, 0.0], Z, X, 1.0, 2.0, doc);
+    let past = cuboid([0.5, -5.0, -5.0], [5.0, 5.0, 5.0], doc);
+    let short = cuboid([-5.0, -5.0, -5.0], [0.5, 5.0, 5.0], doc);
+    for (what, rod) in [("analytic", rod.clone()), ("net", curved(&rod))] {
+        let owing = owing_all(&rod, made, doc);
+        let as_a = |r: &Brep| run(r, &past, BooleanOp::Subtract, doc).unwrap();
+        let as_b = |r: &Brep| run(&short, r, BooleanOp::Intersect, doc).unwrap();
+        for (side, got, bare) in [
+            ("a", as_a(&owing), as_a(&rod)),
+            ("b", as_b(&owing), as_b(&rod)),
+        ] {
+            let (mut kept, mut new) = (0, 0);
+            for u in got.faces().flat_map(|f| f.uses().collect::<Vec<_>>()) {
+                let edge = got.edge(u.record().edge).unwrap();
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    panic!("{what} {side}: a collapsed edge");
+                };
+                let owes = u.bound().is_some_and(|r| r.basis.owes().is_some());
+                if curve.point(interval.mid()).x < 0.5 - 1e-9 {
+                    kept += 1;
+                    assert_eq!(u.bound().map(|r| r.basis), Some(made), "{what} {side}");
+                } else {
+                    new += 1;
+                    assert!(!owes, "{what} {side}: a new edge's use owes");
+                }
+            }
+            assert!(
+                kept >= 4 && new >= 8,
+                "{what} {side}: {kept} old, {new} new"
+            );
+            let (v, want) = (volume(&got).unwrap(), volume(&bare).unwrap());
+            assert!(
+                (v - want).abs() <= 1e-6 * want,
+                "{what} {side}: {v}, {want}"
+            );
+        }
+    }
+}
+
+/// Row PF8537: a wall written as a net and dented by less than the zone crosses a leaning plane
+/// farther from the ideal section than it stands from its cylinder (twice at 60 degrees, near four
+/// times at 75), and the edge states that; along the axis, where only the distance from each face
+/// is proved, it claims no more.
+#[test]
+fn a_dented_wall_states_how_far_a_leaning_plane_crosses_it() {
+    use scx_brep::UseGeom;
+    use scx_num::cert::{Basis, Claim};
+    use scx_nurbs::Approach;
+    let doc = Document::default();
+    let half = 0.5 * doc.resolution().zone().mm();
+    let a = cyl([0.0, 0.0, -8.0], Z, X, 1.0, 16.0, doc);
+    let mut cuts = Vec::new();
+    for tilt in [0.0_f64, 30.0, 60.0, 75.0] {
+        // The block's bottom passes the dent, leaning over by the tilt.
+        let (s, c) = fmath::sin_cos(tilt.to_radians());
+        let o = [-1.0 - 30.0 * c, -30.0, 30.0 * s];
+        cuts.push((Some(tilt), frame(o, [s, 0.0, c], [c, 0.0, -s])));
+    }
+    for x in [-0.8, -0.9] {
+        cuts.push((None, frame([x, -30.0, 30.0], X, [0.0, 0.0, -1.0])));
+    }
+    for (tilt, at) in cuts {
+        let tool = made::block(&at, [mm(60.0); 3], &doc).unwrap().body;
+        for net in [false, true] {
+            let tool = if net {
+                twin(&tool, |_| true)
+            } else {
+                tool.clone()
+            };
+            let body = run(&dented(&a, 0.6 * half), &tool, BooleanOp::Subtract, doc).unwrap();
+            let mut seen = 0;
+            for e in body.edges() {
+                let (EdgeShape::Curve { curve, interval }, Some(r)) = (e.shape(), e.accuracy())
+                else {
+                    continue;
+                };
+                let on: Vec<_> = body
+                    .faces()
+                    .flat_map(|f| f.uses().map(move |u| (f, u)))
+                    .filter(|(_, u)| u.record().edge == e.id())
+                    .collect();
+                let [(f, _), (g, _)] = on[..] else { continue };
+                if f.id() == g.id() {
+                    continue;
+                }
+                let Basis::Certified(cert) = r.basis else {
+                    continue;
+                };
+                // Off each face, and off the crossing of the two faces' tangent planes there.
+                let (mut each, mut far) = (0.0_f64, 0.0_f64);
+                for k in 0..=256 {
+                    let t = interval.min() + interval.length() * f64::from(k) / 256.0;
+                    let [(n, a), (m, b)] = [on[0], on[1]].map(|(f, u)| {
+                        let UseGeom::Pcurve { curve: image, .. } = u.geom() else {
+                            panic!("no pcurve");
+                        };
+                        let at = image.point(t);
+                        let n = f.surface().normal(at, [Approach::Above; 2]).unwrap();
+                        let n = n.as_vec();
+                        (n, (curve.point(t) - f.surface().point(at)).dot(n))
+                    });
+                    each = each.max(a.abs()).max(b.abs());
+                    let d = (a * a + b * b - 2.0 * a * b * n.dot(m)).max(0.0).sqrt();
+                    far = far.max(d / n.cross(m).length());
+                }
+                let acc = r.acc.length().mm() * 1.001 + 1e-12;
+                let tag = format!("{tilt:?} net {net} {:?}: {each:e} {far:e} {r:?}", e.id());
+                assert!(each <= acc, "{tag}");
+                if tilt.is_some() || cert.claim == Claim::CurveToIntersection {
+                    assert!(far <= acc, "{tag}");
+                }
+                seen += usize::from(each > 1e-6);
+            }
+            // Along the axis a curve may be traced on the net itself, to less than the dent.
+            assert!(seen > 0 || tilt.is_none(), "{tilt:?} net {net}");
+        }
+    }
+}
+
+/// How far `e` is from the crossing of its two faces in `body`, at most, to first order in its
+/// distances from them on their images of it.
+fn off_crossing(body: &Brep, e: scx_brep::EdgeId) -> Option<f64> {
+    let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    let on: Vec<_> = body
+        .faces()
+        .flat_map(|f| f.uses().map(move |u| (f, u)))
+        .filter(|(_, u)| u.record().edge == e)
+        .collect();
+    let mut most = 0.0_f64;
+    for k in 0..=64 {
+        let t = interval.min() + interval.length() * f64::from(k) / 64.0;
+        let off: Vec<_> = on
+            .iter()
+            .filter_map(|(f, u)| {
+                let UseGeom::Pcurve { curve: image, .. } = u.geom() else {
+                    return None;
+                };
+                let at = image.point(t);
+                let n = f.surface().normal(at, [Approach::Above; 2])?.as_vec();
+                Some((n, (curve.point(t) - f.surface().point(at)).dot(n)))
+            })
+            .collect();
+        let [(n, a), (m, b)] = off[..] else {
+            return None;
+        };
+        let sin = n.cross(m).length();
+        most = most.max((a * a + b * b - 2.0 * a * b * n.dot(m)).max(0.0).sqrt() / sin);
+    }
+    Some(most)
+}
+
+/// Every edge of `body` that states a length is no farther from its faces' crossing than that; how
+/// far the farthest of them is, and what it states.
+fn stated_and_off(body: &Brep, what: &str) -> [f64; 2] {
+    let mut most = [0.0; 2];
+    for e in body.edges() {
+        let Some(states) = e.accuracy().and_then(Recorded::stated) else {
+            continue;
+        };
+        let (states, is) = (states.length().mm(), off_crossing(body, e.id()).unwrap());
+        assert!(
+            is <= states,
+            "{what}: {:?} is {is:e} off and states {states:e}",
+            e.id()
+        );
+        if states > most[1] {
+            most = [is, states];
+        }
+    }
+    most
+}
+
+/// Row `PF8483`: a tube through a slab's top, its wall pushed out by up to `dent` where the top,
+/// bowed by `bow`, meets it. The Boolean reads the wall as a cylinder and the top as a plane, and
+/// their circle is off the faces' own crossing by both distances at once, which the edge states:
+/// it stated the larger, `3.92e-6` for `5.35e-6`.
+#[test]
+fn a_tube_through_a_bowed_top_states_its_distance_from_their_crossing() {
+    let doc = Document::default();
+    for (dent, bow) in [(5e-6, 5e-6), (5e-6, -5e-6), (3e-6, 3e-6)] {
+        let tube = dented(&cyl([0.0, 0.0, -4.0], Z, X, 1.0, 8.0, doc), dent);
+        let slab = bulged(&cuboid([-6.0, -5.0, -10.0], [4.0, 5.0, 0.0], doc), bow);
+        for (op, want) in [
+            (BooleanOp::Union, 1000.0 + 4.0 * PI),
+            (BooleanOp::Subtract, 1000.0 - 4.0 * PI),
+        ] {
+            let what = format!("dent {dent:e} bow {bow:e} {op:?}");
+            let got = run(&slab, &tube, op, doc).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            checked(&got);
+            let v = volume(&got).unwrap();
+            // each net moves its own area by no more than it is pushed out
+            let bound = bow.abs() * 100.0 + dent * 16.0 * PI;
+            assert!((v - want).abs() <= bound, "{what}: {v} want {want}");
+            let [is, states] = stated_and_off(&got, &what);
+            assert!(is > dent && states < 1.3 * is, "{what}: {is:e} {states:e}");
+        }
+    }
+}
+
+/// Row `PF8483`, review 1271N: two equal tubes, one dented, cross in ellipses that meet where the
+/// tubes touch. No distance from the walls' own crossing is proved there, so each ellipse keeps its
+/// distance from each wall and owes the other: as made, once another cut has gone through the
+/// ellipses, and read back from a record. It never comes to read as a proved distance.
+#[test]
+fn an_edge_through_a_touch_of_two_nets_owes_its_distance_from_their_crossing() {
+    let doc = Document::default();
+    let half = 0.5 * doc.resolution().zone().mm();
+    let a = dented(&cyl([0.0, 0.0, -2.0], Z, X, 1.0, 8.0, doc), 1.2 * half);
+    let b = curved(&cyl([-4.0, 0.0, 0.0], X, Z, 1.0, 8.0, doc));
+    let owes = |body: &Brep, what: &str| {
+        let mut ellipses = 0;
+        for e in body.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            // the two tubes' own crossing: in the planes x = z and x = -z
+            let crosses = [0.2, 0.5, 0.9].into_iter().all(|k| {
+                let p = curve.point(interval.min() + k * interval.length());
+                (p.x.abs() - p.z.abs()).abs() < 1e-3
+            });
+            if !crosses {
+                continue;
+            }
+            ellipses += 1;
+            let r = e.accuracy().unwrap_or_else(|| panic!("{what}: no record"));
+            assert!(
+                r.basis
+                    .debts()
+                    .iter()
+                    .any(|b| b == Basis::Sampled { owed: Owed::NetGap }),
+                "{what}: {r:?}"
+            );
+            // the distance from each wall, kept
+            let states = r.stated().unwrap().length().mm();
+            assert!(
+                states > 0.25 * half && states <= 2.0 * half,
+                "{what}: {states:e}"
+            );
+        }
+        assert!(ellipses > 0, "{what}: no ellipse");
+    };
+    let again = |body: &Brep| {
+        let bytes = scx_record::encode(body).unwrap();
+        scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap()
+    };
+    let made = run(&a, &b, BooleanOp::Union, doc).unwrap();
+    owes(&made, "made");
+    owes(&again(&made), "read back");
+    // one of the two touches cut away, and the ellipses cut short
+    let past = cuboid([-9.0, 0.5, -9.0], [9.0, 9.0, 9.0], doc);
+    let cut = run(&again(&made), &past, BooleanOp::Subtract, doc).unwrap();
+    checked(&cut);
+    owes(&cut, "cut");
+    owes(&again(&cut), "cut and read back");
+}
+
+/// What the recorded edges of `got` and their uses on its plane faces state under their distance
+/// from the plane, said in `bad` as `what`: a length, a proof's own bound, or a proof that a curve
+/// off one of its walls is their crossing. How many of the records stand over 1e-6 off.
+fn short_of_planes(got: &Brep, what: &str, bad: &mut Vec<String>) -> usize {
+    let mut off = 0;
+    for (f, u) in got.faces().flat_map(|f| f.uses().map(move |u| (f, u))) {
+        let (Surface::Plane(p), EdgeShape::Curve { curve, interval }) =
+            (f.surface(), u.edge().shape())
+        else {
+            continue;
+        };
+        let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+        let far = (0..=16).fold(0.0_f64, |far, i| {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 16.0;
+            far.max((curve.point(t) - o).dot(n).abs())
+        });
+        for (of, r) in [("use", u.bound()), ("edge", u.edge().accuracy())] {
+            let Some(r) = r else { continue };
+            off += usize::from(far > 1e-6);
+            let mut stated = r.acc.length().mm();
+            if let Basis::Certified(c) = r.basis {
+                stated = stated.min(c.bound.mm());
+                if far > 1e-6 && c.claim == Claim::CurveToIntersection {
+                    bad.push(format!("{what}: the {of} claims the crossing"));
+                }
+            }
+            if far > stated + 1e-13 {
+                let e = u.edge().id();
+                bad.push(format!(
+                    "{what} {e:?}: {far:e} off, the {of} states {stated:e}"
+                ));
+            }
+        }
+    }
+    off
+}
+
+/// A block 12 by 12 whose top is bowed by 1e-7 about `z`, cut across at `x`: the cut's edge is
+/// proved to 1e-7.
+fn bowed_and_cut(z: f64, x: f64, doc: Document) -> Brep {
+    let long = cuboid([20.0, 15.0, 0.0], [32.0, 27.0, z], doc);
+    let end = cuboid([x, 10.0, -5.0], [40.0, 30.0, 20.0], doc);
+    run(&bulged(&long, 1e-7), &end, BooleanOp::Subtract, doc).unwrap()
+}
+
+/// A block whose top stands a little higher than its neighbour's, bowed and cut across, united with
+/// it: one plane top, the cut's edge up to the step off it (PF8592).
+#[test]
+fn an_edge_of_a_face_merged_into_another_states_how_far_it_stands_off_it() {
+    let doc = Document::default();
+    let (mut bad, mut off) = (Vec::new(), 0);
+    for step in [0.0, 2e-6, 4.5e-6] {
+        for x in [26.0, 27.0] {
+            let first = cuboid([0.0; 3], [26.0, 15.0, 10.0], doc);
+            let third = bowed_and_cut(10.0 + step, x, doc);
+            for (a, b, order) in [(&first, &third, "ab"), (&third, &first, "ba")] {
+                let got = run(a, b, BooleanOp::Union, doc).unwrap();
+                off += short_of_planes(&got, &format!("{step:e} {x} {order}"), &mut bad);
+            }
+        }
+    }
+    assert!(off > 0, "no recorded edge stands off its merged face");
+    assert!(bad.is_empty(), "{} short:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The bowed and cut block united with a taller one whose wall stands `gap` off the cut: the cut's
+/// edge lies in that wall and bounds it (PF8592).
+#[test]
+fn an_edge_lying_in_another_wall_states_how_far_it_stands_off_it() {
+    let doc = Document::default();
+    let (mut bad, mut off) = (Vec::new(), 0);
+    for gap in [-4e-6, 4e-6] {
+        let low = bowed_and_cut(10.0, 26.0, doc);
+        let tall = cuboid([26.0 + gap, 12.0, -3.0], [35.0, 30.0, 20.0], doc);
+        for (a, b, order) in [(&low, &tall, "ab"), (&tall, &low, "ba")] {
+            let got = run(a, b, BooleanOp::Union, doc).unwrap();
+            off += short_of_planes(&got, &format!("{gap:e} {order}"), &mut bad);
+        }
+    }
+    assert!(off > 0, "no recorded edge stands off the wall it lies in");
+    assert!(bad.is_empty(), "{} short:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The bowed and cut block with a wedge on it, whose leaning side starts `gap` off the cut: one edge
+/// stands for both, the cut's or the wedge's, and bounds the other's side too (PF8592).
+#[test]
+fn an_edge_standing_for_anothers_states_how_far_it_stands_off_its_walls() {
+    let doc = Document::default();
+    let (mut bad, mut off) = (Vec::new(), 0);
+    let (s, c) = (0.5, 0.75_f64.sqrt());
+    for gap in [-4e-6, 4e-6] {
+        let low = bowed_and_cut(10.0, 26.0, doc);
+        let on = cuboid([20.0, 15.0, 10.0], [32.0, 27.0, 18.0], doc);
+        let lo = [26.0 + gap + 20.0 * s, 10.0, 10.0 - 20.0 * c];
+        let side = frame(lo, [-s, 0.0, c], [c, 0.0, s]);
+        let past = made::block(&side, [30.0, 20.0, 50.0].map(mm), &doc);
+        let wedge = run(&on, &past.unwrap().body, BooleanOp::Subtract, doc).unwrap();
+        for (a, b, order) in [(&low, &wedge, "ab"), (&wedge, &low, "ba")] {
+            let got = run(a, b, BooleanOp::Union, doc).unwrap();
+            off += short_of_planes(&got, &format!("{gap:e} {order}"), &mut bad);
+        }
+    }
+    assert!(off > 0, "no recorded edge stands off the other's side");
+    assert!(bad.is_empty(), "{} short:\n{}", bad.len(), bad.join("\n"));
 }

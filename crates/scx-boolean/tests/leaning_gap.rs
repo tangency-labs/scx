@@ -12,6 +12,8 @@
 // The operands' geometry and the truth the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
+use core::f64::consts::PI;
+
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -21,12 +23,12 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{Region, Segment, Span, block, extrude};
+use scx_testkit::bodies::made::{Region, Segment, Span, block, cylinder, extrude};
 
 use crate::x;
 
 const H: f64 = 3.0;
-const FAR: f64 = 20.0;
+const FAR: f64 = 40.0;
 
 /// A prism along `y` over `ys` from its outline in `x` and `z`.
 fn prism(outline: [[f64; 2]; 4], ys: [f64; 2]) -> Brep {
@@ -199,6 +201,11 @@ fn a_gap_of_exactly_the_resolution_leaves_no_edge_off_its_face() {
         ("shifted", 1.8, [2.0, 7.0], FULL),
         ("a corner", 1.8, [1.0, 7.0], [0.0, 2.0]),
         ("a step", -1.0, ALL, [0.0, 2.0]),
+        // read a rounding short of the resolution, so stated on the use alone (PF8515)
+        ("short", 1.005, ALL, [1.0, 2.0]),
+        ("short", 10.0, ALL, [1.0, 2.0]),
+        ("a step", 10.0, ALL, [0.0, 2.0]),
+        ("a corner", 10.0, [1.0, 7.0], [0.0, 2.0]),
     ] {
         let d = level(k, 1.0);
         let (a, b) = (right(k, ALL, FULL), left(k, [d, d], ys, zs));
@@ -209,6 +216,39 @@ fn a_gap_of_exactly_the_resolution_leaves_no_edge_off_its_face() {
             assert_eq!(done.body.lumps().count(), 1, "{name}: lumps");
             let found = scx_check::check(&done.body, &mut cx, Scope::Full).unwrap();
             assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+            assert!(found.undecided.is_empty(), "{name}: {:?}", found.undecided);
+        }
+    }
+}
+
+/// PF8515: a round plug shorter than its hole, the gap between the walls exactly the resolution: the
+/// plug's rims stay on the hole's wall, a rounding past the resolution from it, and record it.
+#[test]
+fn a_round_plug_the_resolution_smaller_than_its_hole_leaves_no_rim_open() {
+    const SIDE: f64 = 10.0;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let post = |r: f64, z: f64, tall: f64| {
+        let on = Frame::new(Point3::new(0.0, 0.1, z), Vec3::Z, Vec3::X).unwrap();
+        cylinder(&on, mm(r), mm(tall), &doc).unwrap().body
+    };
+    let on = Frame::new(Point3::new(-SIDE, -SIDE, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let plate = block(&on, [2.0 * SIDE, 2.0 * SIDE, H].map(mm), &doc)
+        .unwrap()
+        .body;
+    for r in [1.0, 5.0] {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let holed = boolean(&plate, &post(r, 0.0, H), BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        // the plug clear of both ends of the hole, then flush with its foot
+        for (z, tall, faces) in [(1.0, 1.0, 10), (0.0, 2.0, 8)] {
+            let small = r - zone();
+            let solid = 4.0 * SIDE * SIDE * H - PI * r * r * (H - tall);
+            let gap = PI * (r * r - small * small) * tall;
+            let what = format!("radius {r} from {z}");
+            closes(&holed, &post(small, z, tall), faces, solid, gap, &what);
         }
     }
 }

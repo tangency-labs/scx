@@ -4,8 +4,10 @@
 // edges beside it are chamfered or rounded (solidcraft#33590; row PF7421).
 //
 // The side turns outward from each corner, so a blend along the edge never meets the arc itself
-// near the corner: it ends on the arc's cylinder carried on past the corner the other way, inside
-// the plate, and the bulge below y = 0 and above y = 10 stays whole. What the blend takes is
+// near the corner, and the bulge below y = 0 and above y = 10 stays whole. What closes a round inside
+// the plate is the caller's `surface` (Brett, D120), as on the block on a log (a chamfer follows under either): `tangent`, scx's
+// default, the arc's tangent plane at the corner, x = 5 y / c; `follow`, solidcore's only end, the
+// arc's cylinder carried on past the corner the other way. Followed, what the blend takes is
 //   int_0^s z(y) (length - right(y)) dy,   right(y) = -c + sqrt(r^2 - (y - 5)^2),
 // z = s - y for a chamfer, s - sqrt(2 s y - y^2) for a round, and c^2 = r^2 - 25: smooth in the
 // size. A kernel that runs the blend on to the arc's far side takes the bulge with it, a jump in
@@ -24,6 +26,9 @@ let length = param("length", 35.0, #{ min: 3.5, max: 1000.0, unit: "mm" });
 let blend  = choice("blend", "chamfer", ["none", "chamfer", "round"]);
 let edges  = choice("edges", "front", ["front", "both"]);
 
+// what closes a round's end inside the plate; follow is solidcore's
+let surface = choice("surface", "follow", ["tangent", "follow"]);
+
 const W = 10.0;
 const H = 25.0;
 
@@ -40,13 +45,14 @@ if blend != "none" {
     let front = between(face(plate, "-y"), face(plate, "-z"));
     let back = between(face(plate, "+y"), face(plate, "-z"));
     let picked = if edges == "both" { [front, back] } else { [front] };
-    let out = if blend == "round" { round(body, picked, s) } else { chamfer(body, picked, s) };
+    let out = if blend == "round" { round(body, picked, s, #{ surface: surface }) } else { chamfer(body, picked, s) };
     expect(out, #{ check: "clean", faces: 6 + picked.len() });
     show(out);
 }
 
 sweep("size", #{ s: [1.0, 2.0, 2.2, 2.3, 2.5, 3.0, 5.0, 7.0, 9.0], blend: ["chamfer", "round"] });
 sweep("bulge", #{ r: [5.1, 5.5, 6.0, 8.0, 12.0], s: [2.0, 3.0, 4.0], blend: ["chamfer", "round"] });
+sweep("ends", #{ surface: ["tangent", "follow"], s: [2.0, 3.0, 9.0], blend: ["round"] });
 
 gate(#{});
 gate(#{ blend: "round" });

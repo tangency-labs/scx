@@ -313,3 +313,50 @@ fn lowering_the_other_oval_leaves_a_its_seam() {
         report.modes
     );
 }
+
+/// A cut along B's top, 1 mm apart, leaning in (PF7703): under the tangent rule its walls are
+/// ruled to where the moved outlines cross, off the constant lean by at most 7.5e-4 mm
+/// (calculated from the two ellipses), and the body says it owes that lean. So the volume is the
+/// integral's of the constant lean within that over the wall, not to the resolution. Leaning
+/// out, the corners are mitred by tangent planes and nothing is owed. Under the extension rule an
+/// oval's wall can't run on as itself: refused.
+#[test]
+fn a_cut_along_the_other_oval_closes_its_corners_by_the_tangent_rule() {
+    let made = |draft: f64, corner: &str| {
+        let q = Asked {
+            draft,
+            lower: 1.0,
+            cut: true,
+            of: [true, false],
+            ..DRAWN
+        };
+        let mut p = point(q, "one", "each");
+        p.insert("corner".to_string(), Value::Text(corner.to_string()));
+        let case = load(CASE, &p).unwrap_or_else(|e| panic!("{}", e.message));
+        let report = run(&case, &[Mode::Sample]);
+        let Some(m) = report.modes.first() else {
+            panic!("no mode");
+        };
+        (volume(q), m.clone())
+    };
+    let (want, m) = made(5.0, "tangent");
+    let Some((got, _)) = m.volume else {
+        panic!("{m:?}");
+    };
+    assert!((want - 4_323.911_432_3).abs() <= 1e-4, "{want}");
+    // the walls, about 75 mm round and 10 high
+    assert!((got - want).abs() <= 7.5e-4 * 750.0, "{got} for {want}");
+    assert!(m.unmet.is_empty(), "{m:?}");
+    assert!(m.owed.iter().any(|o| o == "RuledCorner"), "{:?}", m.owed);
+
+    let (_, m) = made(-5.0, "tangent");
+    // the same integral with the corners mitred, by a separate script
+    let Some((got, _)) = m.volume else {
+        panic!("{m:?}");
+    };
+    assert!((got - 5_014.172_720_2).abs() <= 1e-3, "{got}");
+    assert!(m.unmet.is_empty() && m.owed.is_empty(), "{m:?}");
+
+    let (_, m) = made(5.0, "extend");
+    assert!(m.volume.is_none(), "{m:?}");
+}

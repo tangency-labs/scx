@@ -20,7 +20,7 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Contacts, Finding, Scope};
 use scx_make::loft::{Loft, Section, loft};
@@ -191,7 +191,27 @@ fn all_ways(wide: f64, lofted: bool, y: f64) {
         }
         for (name, a, b, op, truth, pinch, solids) in cases {
             let what = format!("{name}, wide {wide}, lofted {lofted}, y {y}, {proofs:?}");
-            let made = with(proofs, |cx| boolean(a, b, op, cx).unwrap().body);
+            let done = with(proofs, |cx| boolean(a, b, op, cx).unwrap());
+            let told = done.report.warnings.iter();
+            let told = told
+                .filter(|w| matches!(w.kind, WarningKind::Pinched { .. }))
+                .count();
+            assert_eq!(told, usize::from(pinch.is_some()), "{what}");
+            let made = done.body;
+            // cut again well away from the touch, the drilled solid says nothing new (PF8581)
+            if pinch.is_some() {
+                let again = with(proofs, |cx| {
+                    let far = drill(-y, cx);
+                    boolean(&made, &far, sub, cx).unwrap()
+                });
+                let at = |k: WarningKind| match k {
+                    WarningKind::Pinched { at } => Some(at[1].mm()),
+                    _ => None,
+                };
+                let told = again.report.warnings.iter().filter_map(|w| at(w.kind));
+                assert!(told.clone().all(|y| y < 0.0), "{what}: said again");
+                assert_eq!(told.count(), 1, "{what}: the second drill's own touch");
+            }
             let v = vol(&made);
             // the midpoint rule's own error is under 4e-8 of the smallest
             assert!((v - truth).abs() <= 1e-7 * truth, "{what}: {v} {truth}");

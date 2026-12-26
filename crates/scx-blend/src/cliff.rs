@@ -256,8 +256,12 @@ fn wall_outward(body: &Brep, f: FaceId, at: Point3) -> Option<Vec3> {
 
 /// The unit normal of an analytic face `f` away from the material at the foot of `at`.
 pub(crate) fn outward_at(body: &Brep, f: FaceId, at: Point3) -> Option<Vec3> {
-    let face = body.face(f)?;
-    let s = face.surface();
+    outward_on(body, f, body.face(f)?.surface(), at)
+}
+
+/// [`outward_at`] with the face `f` read as `s`, whose natural side is the side of the face's own
+/// surface (a net's plane, cylinder or cone: [`crate::flat::read_as`]).
+pub(crate) fn outward_on(body: &Brep, f: FaceId, s: &Surface, at: Point3) -> Option<Vec3> {
     let uv = match s {
         Surface::Plane(p) => match p.closest(at) {
             Closest::One(foot) => foot.at,

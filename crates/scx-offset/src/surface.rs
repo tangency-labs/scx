@@ -429,27 +429,12 @@ fn identity(
     if !analytic(first.surface()) || !analytic(second.surface()) {
         return Ok(None);
     }
-    // Which way the face's normal points against the round's: the round's is `s0 (c - p) /
-    // r` (support 0's at its foot), read once at the middle of the face's run.
-    let t = net.along().mid();
-    let mut cache = StationCache::new();
-    let Ok(station) = blend.station_in(t, &mut cache) else {
+    let Some(side) = towards_centre(face, b, 1.0) else {
         return Ok(None);
     };
-    let [fu, fv] = b.flip();
-    // the net's `u` at the spine parameter (a revolution net's is the arcs map's)
-    let u = net.leader().u(t);
-    let uv = Point2::new(if fu { -u } else { u }, if fv { -0.5 } else { 0.5 });
-    let Some(n) = face.normal(uv, [Approach::Above; 2]) else {
-        return Ok(None);
-    };
-    let towards = b.place().apply(station.centre()) - face.point(uv);
-    let cos = Vec3::from(n).dot(towards) / station.radius();
-    if cos.is_nan() || cos.abs() <= CLEAR {
-        return Ok(None);
-    }
-    // `d` along the face's normal is `sigma d` along the round's.
-    let sigma = cos.signum() * first.side().sign();
+    // `d` along the face's normal is `sigma d` along the round's, which is `s0 (c - p) / r`
+    // (support 0's at its foot).
+    let sigma = side * first.side().sign();
     let moved = match blend.offset(Length::from_mm(sigma * d), aim, budget, stop) {
         Ok(m) => m,
         Err(OffsetBlendError::Collapses { radius, at }) => {
@@ -485,6 +470,24 @@ fn identity(
         UvMap::IDENTITY,
         Route::Identity,
     )))
+}
+
+/// Which way the normal of `face`, the blend face `b`, points: to the centre of its ball (`1`)
+/// or away from it (`-1`), read once at the middle of the face's run where it stands. `None`
+/// where it is not told. `k` is what the placement scales by ([`BlendSurface::scale`]).
+pub(crate) fn towards_centre(face: &Surface, b: &BlendSurface, k: f64) -> Option<f64> {
+    let net = b.base();
+    let t = net.along().mid();
+    let station = net.blend().station_in(t, &mut StationCache::new()).ok()?;
+    // the net's `u` at the spine parameter (a revolution net's is the arcs map's), and the
+    // middle of the section the face keeps, which may be a part of the blend's
+    let u = net.leader().u(t);
+    let v = b.net().domain().y_interval().mid();
+    let uv = Point2::new(if b.flip()[0] { -u } else { u }, v);
+    let n = face.normal(uv, [Approach::Above; 2])?;
+    let towards = b.place().apply(station.centre()) - face.point(uv);
+    let cos = Vec3::from(n).dot(towards) / (k * station.radius());
+    (cos.abs() > CLEAR).then(|| cos.signum())
 }
 
 const fn analytic(s: &Surface) -> bool {

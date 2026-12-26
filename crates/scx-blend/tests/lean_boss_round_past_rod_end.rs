@@ -44,7 +44,9 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, InsertError, Overflow, RollWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, Chamfer, InsertError, Overflow, PlanError, RollWhy, Size, TraceError, blend,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{
     Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind, decided, deferred,
@@ -85,10 +87,16 @@ fn mm(x: f64) -> Length {
 }
 
 fn within<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    charged(proofs, f).0
+}
+
+/// What `f` gives under `proofs`, and the work it charged.
+fn charged<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> (T, u64) {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    let out = f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace));
+    (out, scratch.charged())
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -578,6 +586,49 @@ fn knees(lean: f64) -> (Brep, Vec<Knee>) {
     (got, arcs)
 }
 
+/// Row `PF8847`: at lean 30.7 the round meets `a`'s end disc in two short arcs, whose curvature
+/// stays under 2. The intersector's march had a vertex 6.6e-5 short of a knot line of the round
+/// and 1.5e-8 off the arc, where the arc bends by 0.35, so the span the line cut there bent by
+/// 20.9, and a chamfer of the arc by 0.04 or more had a crease (the largest one is in
+/// [`a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls`]).
+#[test]
+fn the_rounds_arcs_on_the_end_disc_bend_as_the_faces_cross() {
+    let joined = joined(30.7);
+    within(Proofs::Prove, |cx| {
+        let round = BlendAsk {
+            edges: joint(&joined, 30.7),
+            size: Size::Radius(mm(0.1)),
+            section: Section::Circle,
+        };
+        let body = blend(&joined, &[round], cx).unwrap().done.body;
+        let mut arcs = 0;
+        for e in body.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let q = curve.point(interval.mid());
+            if !((q.x - 3.0).abs() < 1e-6 && q.z > 0.9 && q.y.abs() < 0.053) {
+                continue;
+            }
+            arcs += 1;
+            let Curve::Nurbs(c) = curve else {
+                panic!("{:?}: {curve:?}", e.id())
+            };
+            for &t in c.knots() {
+                for side in [Approach::Below, Approach::Above] {
+                    let [_, d1, d2] = c.derivs::<3>(t, side).unwrap();
+                    let v = |d: [f64; 3]| Vec3::new(d[0], d[1], d[2]);
+                    let (d1, d2) = (v(d1), v(d2));
+                    let speed = d1.length();
+                    let bend = d1.cross(d2).length() / (speed * speed * speed);
+                    assert!(bend < 2.0, "{:?} bends by {bend} at {t}", e.id());
+                }
+            }
+        }
+        assert_eq!(arcs, 2, "the arc's two halves");
+    });
+}
+
 /// Row `PF6383`: below the transition each of the crease's two arcs, mirror images across
 /// `y = 0`, has its knee inside it. At 29.869 the knee is 3.2e-3 mm, over the check's tolerance
 /// on the whole arc, and the arc is one edge. At 29.8694463 and 29.86944632 the knees are under it
@@ -644,4 +695,134 @@ fn a_crease_s_tight_turn_is_an_edge_of_its_own() {
             );
         }
     }
+}
+
+/// What a chamfer of the short arc takes off at each distance (mm, mm^3), run on past both its
+/// ends out of the part (row `BL41`): the arc where the round meets `a`'s end disc runs on
+/// smoothly into the disc's rim, which is not asked. The sections stand square to the line the
+/// round's tube, carried on, and the disc's plane meet in, each foot the distance along its wall
+/// (ruling D70; as a straight distance on the tube, of radius 0.1, the last takes 1.5e-6 more), and
+/// take what of `a` lies under their chord. Integrated apart from the kernel, by columns over `x`
+/// and `y`, on 1600 stations by 64; half as many agree to 4e-5 of each.
+const SHORT_ARC: [(f64, f64); 3] = [
+    (0.01, 1.12153e-5),
+    (0.02, 5.23100e-5),
+    (0.04468683, 3.122350e-4),
+];
+
+/// The rod and boss at lean 30.7 with their joint rounded 0.1 under `built`, and the two halves of
+/// the round's short arc on the end disc.
+fn short_arc(built: Proofs) -> (Brep, Vec<EdgeId>) {
+    let joined = joined(30.7);
+    let round = BlendAsk {
+        edges: joint(&joined, 30.7),
+        size: Size::Radius(mm(0.1)),
+        section: Section::Circle,
+    };
+    let body = within(built, |cx| blend(&joined, &[round], cx))
+        .unwrap()
+        .done
+        .body;
+    let edges: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let q = curve.point(interval.mid());
+                (q.x - 3.0).abs() < 1e-6 && q.z > 0.9 && q.y.abs() < 0.053
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 2, "the arc's two halves");
+    (body, edges)
+}
+
+/// Whether the arc `edges` of `body` chamfered 0.055 is refused by name, not capped, under `proofs`:
+/// a rail is still on the wall where the round's net, continued, ends, and has nothing to go on
+/// along. The work the refusal charged.
+fn refused_past_the_net(body: &Brep, edges: &[EdgeId], proofs: Proofs) -> Result<u64, String> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Chamfer(Chamfer::Equal(mm(0.055))),
+        section: Section::Chord,
+    };
+    let (got, work) = charged(proofs, |cx| blend(body, &[ask], cx));
+    match got {
+        Err(InsertError::Plan(PlanError::Trace {
+            cause: TraceError::SpineOffWall { .. },
+            ..
+        })) => Ok(work),
+        got => Err(format!("0.055: {:?}", got.map(|d| vol(&d.done.body)))),
+    }
+}
+
+/// Row `PF8817`: at lean 30.7 the round's crease on `a`'s end disc is two short arcs, meeting in
+/// the round's seam. Chamfered, they run on past their outer ends until they leave the part, held
+/// to their distance from the walls carried on, no farther than those are carried: before, the run
+/// there followed the fitted arcs' last cubics, up to 8e-4 off the walls, and took off 0.4 to 1.7
+/// per cent too much. The round is built in both modes; on the certified one the arc had a sharp bend
+/// that showed on the chamfer from 0.04 up (row `PF8847`). From 0.055 a rail is still on the part where
+/// the round's net, continued, ends: refused, for less work than the largest that builds (row
+/// `PF9315`: the run was traced four times over to that same end).
+#[test]
+fn a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls() {
+    let mut failed = Vec::new();
+    for built in [Proofs::Prove, Proofs::Sample] {
+        let (body, edges) = short_arc(built);
+        let before = vol(&body);
+        let mut largest = 0;
+        for (d, truth) in SHORT_ARC {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let ask = BlendAsk {
+                    edges: edges.clone(),
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                };
+                let (got, work) = charged(proofs, |cx| blend(&body, &[ask], cx));
+                if proofs == Proofs::Sample {
+                    largest = work;
+                }
+                let got = match got {
+                    Ok(d) => d.done.body,
+                    Err(e) => {
+                        failed.push(format!("{built:?} {d} {proofs:?}: {e:?}"));
+                        continue;
+                    }
+                };
+                let report = within(proofs, |cx| {
+                    scx_check::check(&got, cx, Scope::Full).unwrap()
+                });
+                let off = before - vol(&got);
+                // two strips more, no end walls
+                let faces = got.faces().count();
+                if !report.is_clean()
+                    || report.class != Class::Solid
+                    || faces != body.faces().count() + 2
+                    || (off - truth).abs() > 3e-4 * truth
+                {
+                    failed.push(format!(
+                        "{built:?} {d} {proofs:?}: {faces} faces, takes {off:e} for {truth:e}, {:?} {:?}",
+                        report.list, report.undecided
+                    ));
+                }
+            }
+        }
+        if built == Proofs::Sample {
+            match refused_past_the_net(&body, &edges, Proofs::Sample) {
+                Ok(work) if work < largest => {}
+                Ok(work) => failed.push(format!("0.055: refused for {work}, built for {largest}")),
+                Err(e) => failed.push(e),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Row `PF8817`: the refusal at 0.055 with the round and the chamfer both certified.
+#[test]
+#[ignore = "half a minute for one refusal, the sampled one is in the test above; run by hand after a change to the run past an edge's end or to a chamfer's spine"]
+fn a_chamfer_past_the_rounds_net_is_refused_on_the_certified_round_too() {
+    let (body, edges) = short_arc(Proofs::Prove);
+    refused_past_the_net(&body, &edges, Proofs::Prove).unwrap();
 }

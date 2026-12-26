@@ -933,6 +933,7 @@ fn sampled_seeding_finds_every_curve_and_owes_the_interior_start() {
                 within,
                 false,
                 proofs,
+                scx_ssi::general::SideReach::Half,
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )

@@ -19,7 +19,8 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_planar::Segment;
+use scx_planar::{InnerLine, Segment};
+use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 /// Face `face`'s loops as plane segments, outer first, one segment a use: `None` when the face
 /// is not on a plane, or an edge is other than a line, a circle, an ellipse arc or a parabola's
@@ -35,7 +36,7 @@ pub(crate) fn draft_plane_loops(face: Face<'_, Drafting<'_>>) -> Option<Vec<Vec<
 
 /// [`plane_use_pieces`] of a draft's plane face, its use ends read exactly.
 fn draft_pieces(face: Face<'_, Drafting<'_>>) -> Option<Vec<Vec<Vec<Segment>>>> {
-    pieces_with(face, None, |u| {
+    pieces_with(face, plane_frame(face)?, None, |u| {
         let (a, b) = (u.start()?, u.end()?);
         Some((
             u.edge()?.shape()?,
@@ -83,9 +84,16 @@ fn one_segment_a_use(pieces: Vec<Vec<Vec<Segment>>>) -> Option<Vec<Vec<Segment>>
 /// vertices where the curve ends within the edge's or that vertex's recorded accuracy of them
 /// (a fitted edge the body holds to its accuracy, as a line or an arc is read between its
 /// vertices).
+///
+/// A flat net's face ([`flat_net`]) is read so too, its edges seen along the net's plane's
+/// normal: loops that keep apart there keep apart on the net.
 pub(crate) fn plane_region_loops(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Segment>>> {
+    let frame = match face.surface() {
+        Surface::Plane(pl) => *pl.frame(),
+        s => flat_net(s, tol)?,
+    };
     Some(
-        plane_use_pieces(face, Some(tol))?
+        held_pieces(face, &frame, Some(tol), true)?
             .into_iter()
             .map(|lp| lp.into_iter().flatten().collect())
             .collect(),
@@ -101,7 +109,27 @@ pub(crate) fn plane_use_pieces(
     face: Face<'_>,
     arcs: Option<f64>,
 ) -> Option<Vec<Vec<Vec<Segment>>>> {
-    held_pieces(face, arcs, arcs.is_some())
+    held_pieces(face, plane_frame(face)?, arcs, arcs.is_some())
+}
+
+/// The frame of `face`'s plane, `None` when the face is not on one.
+fn plane_frame<S: Stage>(face: Face<'_, S>) -> Option<&Frame> {
+    match face.surface() {
+        Surface::Plane(pl) => Some(pl.frame()),
+        _ => None,
+    }
+}
+
+/// A frame of the plane a net lies within `tol` of over its whole domain, by its control
+/// points ([`Implicit::planar`], weights above zero): its `z` the plane's normal, either way.
+/// `None` for any other surface. For checks that a net's loops keep apart, never to put a
+/// plane in the net's place.
+pub(crate) fn flat_net(s: &Surface, tol: f64) -> Option<Frame> {
+    let Surface::Nurbs(net) = s else {
+        return None;
+    };
+    let (origin, z, within) = Implicit::planar(s, &net.domain())?.plane()?;
+    (within <= tol).then(|| Frame::toward_first(origin, z, &[Vec3::X, Vec3::Y]))?
 }
 
 /// [`plane_loops`] for a region check ([`crate::replace::judge_loops`]): each use's ends read
@@ -111,12 +139,17 @@ pub(crate) fn plane_use_pieces(
 /// two radii, which rounds either way where the end stands just the zone off (a closed
 /// crevice's mouth foot, 100 from the origin).
 pub(crate) fn plane_held_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
-    one_segment_a_use(held_pieces(face, None, true)?)
+    one_segment_a_use(held_pieces(face, plane_frame(face)?, None, true)?)
 }
 
 /// [`plane_use_pieces`], each use's ends read to their records (`held`) or exactly.
-fn held_pieces(face: Face<'_>, arcs: Option<f64>, held: bool) -> Option<Vec<Vec<Vec<Segment>>>> {
-    pieces_with(face, arcs, |u| {
+fn held_pieces(
+    face: Face<'_>,
+    fr: &Frame,
+    arcs: Option<f64>,
+    held: bool,
+) -> Option<Vec<Vec<Vec<Segment>>>> {
+    pieces_with(face, fr, arcs, |u| {
         let (a, b) = (u.start(), u.end());
         let acc = |r: Option<&scx_num::Recorded>| r.map_or(0.0_f64, |r| r.acc.length().mm());
         // Only a region check reads an edge's ends to their accuracy.
@@ -139,13 +172,10 @@ fn held_pieces(face: Face<'_>, arcs: Option<f64>, held: bool) -> Option<Vec<Vec<
 /// `ends`.
 fn pieces_with<'a, S: Stage>(
     face: Face<'a, S>,
+    fr: &Frame,
     arcs: Option<f64>,
     ends: impl Fn(Use<'a, S>) -> Option<(&'a EdgeShape, [Point3; 2], bool, [f64; 2])>,
 ) -> Option<Vec<Vec<Vec<Segment>>>> {
-    let Surface::Plane(pl) = face.surface() else {
-        return None;
-    };
-    let fr = pl.frame();
     let mut loops = Vec::new();
     for lp in face.loops() {
         let mut uses = Vec::new();
@@ -811,16 +841,128 @@ fn shortened(seg: &Segment, start: bool, end: bool, s: f64) -> Option<Segment> {
 /// `tol` (it crosses no seam). A traced pcurve is read as its Bezier spans, each a cubic,
 /// over the use's interval. A pole's point use adds nothing. `None` for any other face: it
 /// is not checked (research 78 `LO8n`; task `CO29b`).
-pub(crate) fn uv_loops(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Segment>>> {
-    let mut loops: Vec<Vec<Segment>> = Vec::new();
-    for lp in uv_use_pieces(face)? {
-        let segs: Vec<Segment> = lp.into_iter().flatten().collect();
-        if segs.len() < 2 || !closes(&segs, tol) {
+///
+/// A line of four fins the body touches itself along, which a loop runs down and straight
+/// back up (a hole's wall pinched to a line on the face, row PF8251), bounds nothing, as a
+/// lobe of such edges on a plane face ([`Lobes::of`]) does not: it is taken out of its loop
+/// ([`fold_lines`]) and given beside the loops, to be held against them whole
+/// ([`scx_planar::Region::holds_lines`]).
+pub(crate) fn uv_loops(face: Face<'_>, tol: f64) -> Option<UvLoops> {
+    let mut walks = Vec::new();
+    for (lp, pieces) in face.loops().zip(uv_use_pieces(face)?) {
+        walks.push(
+            lp.uses()
+                .zip(pieces)
+                .map(|(u, piece)| {
+                    let e = u.edge();
+                    Walked {
+                        edge: e.id(),
+                        shared: e.uses().any(|w| w.face().id() != face.id()),
+                        ends: [u.start().id(), u.end().id()],
+                        piece,
+                    }
+                })
+                .collect(),
+        );
+    }
+    fold_lines(walks, tol)
+}
+
+/// A curved face's loops in its uv, and the lines they ran down and back ([`uv_loops`]).
+#[derive(Debug)]
+pub(crate) struct UvLoops {
+    pub(crate) loops: Vec<Vec<Segment>>,
+    pub(crate) lines: Vec<InnerLine>,
+    /// Whether a loop keeps a line it runs down and back, as it does not close without it: no
+    /// region.
+    pub(crate) kept: bool,
+}
+
+/// One use of a loop as [`fold_lines`] walks it: its edge, whether another face uses that
+/// edge too, its first and last vertex and its uv segments.
+#[derive(Debug, Clone)]
+struct Walked {
+    edge: EdgeId,
+    shared: bool,
+    ends: [VertexId; 2],
+    piece: Vec<Segment>,
+}
+
+/// The loops `walks` without the lines run down and straight back up in one place of the uv,
+/// wherever a loop starts, and those lines. Only a line of an edge another face uses too is
+/// taken out: one the face alone uses is a cut into it. A loop that would not close without
+/// its lines, or be no loop, keeps them ([`UvLoops::kept`]), for the caller to refuse. `None` where a loop
+/// as given does not close ([`uv_loops`]).
+fn fold_lines(walks: Vec<Vec<Walked>>, tol: f64) -> Option<UvLoops> {
+    let mut found: Vec<([VertexId; 2], [Point2; 2], f64)> = Vec::new();
+    let mut on_loop = BTreeSet::new();
+    let mut loops = Vec::new();
+    let mut kept = false;
+    let line = |down: &Walked, up: &Walked| {
+        (down.shared && down.edge == up.edge)
+            .then(|| there_and_back(&down.piece, &up.piece, tol))
+            .flatten()
+            .map(|(at, spread)| (down.ends, at, spread))
+    };
+    let closed = |segs: &[Segment]| segs.len() >= 2 && closes(segs, tol);
+    for uses in walks {
+        let whole: Vec<Segment> = uses.iter().flat_map(|w| w.piece.iter().copied()).collect();
+        if !closed(&whole) {
             return None;
         }
-        loops.push(segs);
+        let joints: Vec<VertexId> = uses.iter().flat_map(|w| w.ends).collect();
+        let before = found.len();
+        let mut walk: Vec<Walked> = Vec::new();
+        for u in uses {
+            if let Some(l) = walk.last().and_then(|down| line(down, &u)) {
+                walk.pop();
+                found.push(l);
+            } else {
+                walk.push(u);
+            }
+        }
+        // The loop may start at the line's far end.
+        while let [up, .., down] = walk.as_slice()
+            && let Some(l) = line(down, up)
+        {
+            found.push(l);
+            walk.pop();
+            walk.remove(0);
+        }
+        let left: Vec<VertexId> = walk.iter().flat_map(|w| w.ends).collect();
+        let segs: Vec<Segment> = walk.into_iter().flat_map(|w| w.piece).collect();
+        if closed(&segs) {
+            on_loop.extend(left);
+            loops.push(segs);
+        } else {
+            kept = true;
+            found.truncate(before);
+            on_loop.extend(joints);
+            loops.push(whole);
+        }
     }
-    Some(loops)
+    let lines = found
+        .into_iter()
+        .map(|(names, ends, spread)| InnerLine {
+            ends,
+            names: names.map(VertexId::raw),
+            on_loop: names.map(|v| on_loop.contains(&v)),
+            spread,
+        })
+        .collect();
+    Some(UvLoops { loops, lines, kept })
+}
+
+/// The ends of a line run `down` and back `up`, as `down` has them, the one it leaves its loop
+/// at first, and how far `up`'s lie from them ([`InnerLine::spread`]). `None` where the two are
+/// not one straight line each or are apart (a seam's two sides, a period from each other).
+fn there_and_back(down: &[Segment], up: &[Segment], tol: f64) -> Option<([Point2; 2], f64)> {
+    let (&[Segment::Line { start, end }], &[Segment::Line { start: b, end: a }]) = (down, up)
+    else {
+        return None;
+    };
+    let spread = start.distance(a).max(end.distance(b));
+    (spread <= tol).then_some(([start, end], spread))
 }
 
 /// Whether each segment of `segs` ends within `tol` of where the next (the first, after the
@@ -1792,13 +1934,141 @@ fn uv_scale(face: Face<'_>) -> [f64; 2] {
     s.map(|x| if x.is_finite() && x > 0.0 { x } else { 1.0 })
 }
 
+/// A returning cut may leave the level rim at a shallow angle, even
+/// tangentially. Exclude any second hit beyond the joint's u zone.
+/// As in `one_way`, a single advancing run need not clear its own joint:
+/// while still within the rim's height zone, prove the cut moves
+/// strictly away. The whole remaining span must clear the padded rim.
+fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zone: f64) -> bool {
+    // A small angular span can still leave the joint in height
+    // and return across the rim. Cover the first probe by the same
+    // two-coordinate enclosure as any subsequent advance.
+    let inside = |next: f64| {
+        let part = curve.enclose_over(joint.min(next), joint.max(next));
+        let u = (part.x - Ivl::from(rim.x)) * Ivl::from(scale);
+        let v = part.y - Ivl::from(rim.y);
+        u.lo >= -zone && u.hi <= zone && v.lo >= -zone && v.hi <= zone
+    };
+    let mut t = far;
+    for _ in 0..52 {
+        let outside = t;
+        t = f64::midpoint(t, joint);
+        if (curve.point(t).x - rim.x).abs() * scale > zone || !inside(t) {
+            continue;
+        }
+        let height = |a: f64| curve.enclose_over(a.min(far), a.max(far)).y - Ivl::from(rim.y);
+        let mut gap = height(t);
+        // The first halving inside the joint can still precede the
+        // crossing. Search up to the same zone boundary. Only advance
+        // over a prefix enclosed in the joint in both coordinates.
+        let first = t;
+        let mut limit = outside;
+        for _ in 0..52 {
+            if gap.lo > 0. || gap.hi < 0. {
+                break;
+            }
+            let next = f64::midpoint(t, limit);
+            if next == t || next == limit {
+                return false;
+            }
+            if !inside(next) {
+                limit = next;
+                continue;
+            }
+            t = next;
+            gap = height(t);
+        }
+        if gap.lo <= 0. && gap.hi >= 0. {
+            return false;
+        }
+        let mut end = far;
+        for _ in 0..52 {
+            let start = f64::midpoint(t, end);
+            let tail = height(start);
+            if tail.lo <= zone && tail.hi >= -zone {
+                break;
+            }
+            end = start;
+        }
+        let tail = height(end);
+        if tail.lo <= zone && tail.hi >= -zone {
+            return false;
+        }
+        let jet = Curve2::enclose_jet_over(curve, first.min(end), first.max(end));
+        return jet.d.first().is_some_and(|d| {
+            let slope = d.y * Ivl::from((far - joint).signum());
+            (gap.lo > 0. && slope.lo > 0.) || (gap.hi < 0. && slope.hi < 0.)
+        });
+    }
+    false
+}
+
+/// Whether a side that advances in `u` from its end at `joint` to `far` meets the ruling `u = at`
+/// at their joint only. The joint is as wide as the zone, so the side may start past the ruling
+/// and cross it: once, for its `u` is strictly monotone, but on a steep side far from the joint
+/// in height. All of it up to where it is proved past the ruling stays within the zone of its end.
+fn leaves_ruling(curve: &Curve2, joint: f64, far: f64, at: f64, zone: f64) -> bool {
+    let up = curve.point(far).x > at;
+    let past = |t: f64| {
+        let u = curve.enclose_over(t, t).x;
+        if up { u.lo > at } else { u.hi < at }
+    };
+    if past(joint) {
+        return true;
+    }
+    if !past(far) {
+        return false;
+    }
+    // The crossing lies between the two; 64 halvings leave nothing of a turn.
+    let (mut near, mut t) = (joint, far);
+    for _ in 0..64 {
+        let m = f64::midpoint(near, t);
+        if past(m) {
+            t = m;
+        } else {
+            near = m;
+        }
+    }
+    let height = curve.enclose_over(joint.min(t), joint.max(t)).y - Ivl::from(curve.point(joint).y);
+    height.lo >= -zone && height.hi <= zone
+}
+
+/// Two cuts advancing in the same direction can overlap by the
+/// joint's u tolerance. Even that short overlap can cross far from
+/// the joint in height. Confine any such crossing to the joint.
+fn advancing_joint(
+    a: &scx_curve::AngleWave2,
+    end: f64,
+    b: &scx_curve::AngleWave2,
+    ts: [f64; 2],
+    zone: f64,
+) -> bool {
+    if a.arcs() != b.arcs() {
+        return false;
+    }
+    // Map the incoming end onto the outgoing section. Both advance
+    // in u, so any common angle lies between this end and ts[0].
+    let angle = Ivl::from(a.start()) + Ivl::from(a.sense().sign()) * Ivl::from(end);
+    let t = (angle - Ivl::from(b.start())) * Ivl::from(b.sense().sign());
+    if (ts[1] > ts[0] && t.hi <= ts[0]) || (ts[1] < ts[0] && t.lo >= ts[0]) {
+        return true;
+    }
+    let height = b.point_over(t.hull(Ivl::from(ts[0]))).y - Ivl::from(b.point(ts[0]).y);
+    height.lo >= -zone && height.hi <= zone
+}
+
 /// A cylinder cut at its seam, often the wall between two tilted caps.
 /// Try one box per use before subdividing. With the loop closed in this
 /// chart and the seam present there are no shifted copies to meet. Each
 /// neighbouring pair must advance along a common direction, and the two
 /// pairs of opposite sides must have disjoint padded boxes.
+///
+/// A partial turn with a level rim is read too. One held by four oblique cuts is left to the
+/// general check, which reads it for less (row `PF9519`).
 fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
-    struct Side {
+    struct Side<'a> {
+        curve: &'a Curve2,
+        ts: [f64; 2],
         edge: EdgeId,
         at_min: f64,
         start: Point2,
@@ -1830,6 +2100,8 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
         let [lo, hi] = ab.map(|t| curve.point(t));
         let (start, end) = if rev { (hi, lo) } else { (lo, hi) };
         Some(Side {
+            curve,
+            ts: if rev { [ab[1], ab[0]] } else { ab },
             edge,
             at_min: lo.x,
             start,
@@ -1841,17 +2113,76 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
     let [Some(a), Some(b), Some(c), Some(d)] = &sides else {
         return false;
     };
-    let seam = |p: &Side, q: &Side| {
+    let seam = |p: &Side<'_>, q: &Side<'_>| {
         p.edge == q.edge && ((p.at_min - q.at_min).abs() - period).abs() * sc[0] <= zone
     };
     let apart = |p: Bx, q: Bx| p.x1 < q.x0 || q.x1 < p.x0 || p.y1 < q.y0 || q.y1 < p.y0;
-    (seam(a, c) || seam(b, d))
-        && apart(a.bx, c.bx)
-        && apart(b.bx, d.bx)
-        && [(a, b), (b, c), (c, d), (d, a)].into_iter().all(|(p, q)| {
-            let gap = p.end - q.start;
-            p.mask & q.mask != 0 && gap.x.abs() * sc[0] <= zone && gap.y.abs() * sc[1] <= zone
-        })
+    let pairs = [(a, b), (b, c), (c, d), (d, a)];
+    if !pairs.iter().all(|(p, q)| {
+        let gap = p.end - q.start;
+        gap.x.abs() * sc[0] <= zone && gap.y.abs() * sc[1] <= zone
+    }) {
+        return false;
+    }
+    if seam(a, c) || seam(b, d) {
+        return apart(a.bx, c.bx)
+            && apart(b.bx, d.bx)
+            && pairs.iter().all(|(p, q)| p.mask & q.mask != 0);
+    }
+    // A partial turn cut by four planes, one along the axis in a ruling. Exclude periodic copies,
+    // opposite sides and neighbours away from their common end.
+    let lo = |p: &Side<'_>| p.start.x.min(p.end.x);
+    let hi = |p: &Side<'_>| p.start.x.max(p.end.x);
+    let apart_u = |p: &Side<'_>, q: &Side<'_>| (lo(p) - hi(q)).max(lo(q) - hi(p)) * sc[0] > zone;
+    let level = |p: &Side<'_>| {
+        matches!(p.curve, Curve2::AngleLine(l)
+        if l.axis() == scx_curve::AngleAxis::U && l.rate() == 0.0)
+    };
+    let wave = |p: &Side<'_>| matches!(p.curve, Curve2::AngleWave(_));
+    let ruling = |p: &Side<'_>| matches!(p.curve, Curve2::Line(l) if l.direction().x == 0.0);
+    let flank = |p: &Side<'_>| wave(p) || ruling(p);
+    let min = lo(a).min(lo(b)).min(lo(c)).min(lo(d));
+    let max = hi(a).max(hi(b)).max(hi(c)).max(hi(d));
+    if (period - (max - min)) * sc[0] <= zone {
+        return false;
+    }
+    let [r, s, u, v] = if level(a) {
+        [a, c, b, d]
+    } else if level(b) {
+        [b, d, a, c]
+    } else if level(c) {
+        [c, a, b, d]
+    } else {
+        [d, b, a, c]
+    };
+    if !(level(r) && flank(u) && flank(v) && apart_u(u, v)) {
+        return false;
+    }
+    if level(s) {
+        if (r.start.y - s.start.y).abs() <= zone {
+            return false;
+        }
+    } else if !wave(s) || !apart(r.bx, s.bx) {
+        return false;
+    }
+    pairs.iter().all(|(p, q)| {
+        if ruling(p) {
+            leaves_ruling(q.curve, q.ts[0], q.ts[1], p.end.x, zone)
+        } else if ruling(q) {
+            leaves_ruling(p.curve, p.ts[1], p.ts[0], q.start.x, zone)
+        } else if level(p) {
+            cut_ends_at(q.curve, q.ts[0], q.ts[1], p.end, sc[0], zone)
+        } else if level(q) {
+            cut_ends_at(p.curve, p.ts[1], p.ts[0], q.start, sc[0], zone)
+        } else {
+            // Two cuts that turn back at their joint go to the general check.
+            let (Curve2::AngleWave(x), Curve2::AngleWave(y)) = (p.curve, q.curve) else {
+                return false;
+            };
+            (p.end.x - p.start.x) * (q.end.x - q.start.x) > 0.0
+                && advancing_joint(x, p.ts[1], y, q.ts, zone)
+        }
+    })
 }
 
 /// Whether face `face`'s loops stand apart in its uv, and each clear of itself, read
@@ -1893,6 +2224,7 @@ pub(crate) fn uv_boxes_apart(
         && zone < 0.5 * period * sc[0]
         && band_apart(face, sc, period, zone)
     {
+        stop.check()?;
         return Ok(BoxVerdict::Apart);
     }
     let boxed = |edge, curve, a, b, rev, off| piece(edge, curve, [a, b], rev, off, sc, pad);
@@ -2187,14 +2519,346 @@ fn bisect(rings: &mut [Ring<'_>], suspect: Vec<Vec<bool>>, sc: [f64; 2], pad: f6
 #[cfg(test)]
 mod tests {
     use scx_brep::{Brep, Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, ShellRecord};
-    use scx_brep::{RegionId, VertexRecord};
+    use scx_brep::{FaceId, RegionId, VertexRecord};
     use scx_curve::{Curve, Line, Line2};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Frame;
+    use scx_num::units::Resolution;
     use scx_num::vector3d::Vec3;
     use scx_surface::Plane;
 
     use super::*;
+    use crate::extend::ExtendRefusal;
+    use crate::replace::{ReplaceRefusal, Verdict};
+
+    #[test]
+    fn advancing_cuts_can_cross_below_their_joint() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let arcs = Arcs::turn(TAU);
+        let zone = Resolution::DEFAULT.zone().mm();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for sign in [-1., 1.] {
+                let ts = [0., sign * sense.sign()];
+                let joins = |overlap: f64, slope: f64| {
+                    let a =
+                        AngleWave2::new(arcs, sign * overlap, Sense::Forward, 0., 0., sign * slope)
+                            .unwrap();
+                    let b = AngleWave2::new(arcs, 0., sense, 0., 0., -ts[1] * slope).unwrap();
+                    advancing_joint(&a, 0., &b, ts, zone)
+                };
+                // The two sines meet halfway through the overlap,
+                // about 20 zones below their equal endpoint heights.
+                assert!(!joins(0.4 * zone, 100.));
+                assert!(joins(0.4 * zone, 1.));
+                assert!(joins(0., 100.));
+                assert!(joins(-0.4 * zone, 100.));
+            }
+        }
+    }
+
+    /// The loop on the cylinder of radius `r` whose side `i` runs from corner `i` to the next: at
+    /// the height `mean + x cos a + y sin a`, the angle `a` from `ends[i][0]` to `ends[i][1]`, or
+    /// up the ruling where there is no wave. None where the face's own checks refuse it.
+    fn round_loop(r: f64, sides: &[(Option<[f64; 3]>, [f64; 2])]) -> Option<Brep> {
+        use scx_curve::{AngleWave2, Ellipse, arcs::Arcs};
+        use scx_num::units::Length;
+
+        let high = |w: [f64; 3], a: f64| w[0] + w[1] * fmath::cos(a) + w[2] * fmath::sin(a);
+        let n = sides.len();
+        let corners: Vec<(f64, f64)> = (0..n)
+            .map(|i| match sides[i] {
+                (Some(w), [a, _]) => (a, high(w, a)),
+                (None, [a, _]) => {
+                    let (w, ends) = sides[(i + n - 1) % n];
+                    (a, high(w.unwrap(), ends[1]))
+                }
+            })
+            .collect();
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let on = |(a, z): (f64, f64)| Point3::new(r * fmath::cos(a), r * fmath::sin(a), z);
+        let vs: Vec<_> = corners
+            .iter()
+            .map(|&c| d.add_vertex(VertexRecord::new(on(c))).unwrap())
+            .collect();
+        let arcs = Arcs::turn(TAU * r);
+        // The chart's `u` at an angle, which is not `r a` between its quarter turns.
+        let level = AngleWave2::new(arcs, 0., Sense::Forward, 0., 0., 0.).unwrap();
+        let mut uses = Vec::new();
+        for (i, &(w, [from, to])) in sides.iter().enumerate() {
+            let j = (i + 1) % n;
+            let (curve, pcurve, interval, up) = if let Some([mean, x, y]) = w {
+                // The edge is the section's own ellipse, its long way at the angle `top`.
+                let (amp, top) = (fmath::hypot(x, y), fmath::atan2(y, x));
+                let (s, c) = fmath::sin_cos(top);
+                let long = Vec3::new(r * c, r * s, amp);
+                let normal = long.cross(Vec3::new(-s, c, 0.));
+                let frame = Frame::new(Point3::new(0., 0., mean), normal, long).unwrap();
+                let radii = [fmath::hypot(r, amp), r].map(Length::from_mm);
+                let ellipse = Ellipse::new(frame, radii[0], radii[1], Sense::Forward).unwrap();
+                let wave = AngleWave2::new(arcs, top, Sense::Forward, mean, amp, 0.).unwrap();
+                let (a, b) = (from.min(to) - top, from.max(to) - top);
+                let interval = Extent1d::new(a, b).unwrap();
+                (
+                    Curve::Ellipse(ellipse),
+                    Curve2::AngleWave(wave),
+                    interval,
+                    from < to,
+                )
+            } else {
+                let (z, rise) = (corners[i].1, corners[j].1 - corners[i].1);
+                let line = Line::new(on(corners[i]), Vec3::Z * rise).unwrap();
+                let flat =
+                    Line2::new(Point2::new(level.point(from).x, z), Vec2::new(0., rise)).unwrap();
+                let unit = Extent1d::new(0., 1.).unwrap();
+                (Curve::Line(line), Curve2::Line(flat), unit, true)
+            };
+            let shape = EdgeShape::Curve { curve, interval };
+            let (ends, sense) = if up {
+                ([vs[i], vs[j]], Sense::Forward)
+            } else {
+                ([vs[j], vs[i]], Sense::Reversed)
+            };
+            let e = d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+            let curve = pcurve;
+            uses.push(EdgeUse::new(e, sense, UseGeom::Pcurve { curve, interval }));
+        }
+        let wall = scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward);
+        d.add_face(FaceRecord::new(
+            Surface::Cylinder(wall.unwrap()),
+            [shell, shell],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+        d.finish_unoriented(&Document::default()).ok().map(|b| b.0)
+    }
+
+    fn round_verdict(body: &Brep) -> BoxVerdict {
+        let face = body.faces().next().unwrap();
+        uv_boxes_apart(face, body.resolution().zone().mm(), &Stop::new()).unwrap()
+    }
+
+    /// Whether the general check passes two waves `out` and `back` that part at the angle `joint`
+    /// and are closed by a ruling at the angle `far`. A ruling shorter than the zone makes no face.
+    fn returns(r: f64, [out, back]: [[f64; 3]; 2], joint: f64, far: f64) -> bool {
+        let sides = [
+            (Some(out), [joint, far]),
+            (None, [far, far]),
+            (Some(back), [far, joint]),
+        ];
+        round_loop(r, &sides).is_some_and(|b| round_verdict(&b) == BoxVerdict::Apart)
+    }
+
+    /// From PR #584, which asked it of a shortcut for such cuts, gone since (row PF9519).
+    #[test]
+    fn returning_oblique_cuts_must_separate_away_from_the_joint() {
+        // Their separation is 0.001 sin t. It increases from the
+        // joint, then comes back within a zone just before pi.
+        for sign in [-1., 1.] {
+            let goes = |t: f64| returns(1., [[0., 0., 0.002], [0., 0., 0.001]], 0., sign * t);
+            assert!(goes(1.));
+            assert!(goes(PI - 0.025));
+            assert!(!goes(PI - 0.001));
+            assert!(!goes(0.001));
+            assert!(goes(0.011));
+        }
+    }
+
+    /// Two cuts that part at their joint and come back almost a whole turn on, on cylinders from
+    /// 0.01 to 1000 in radius: apart until their heights are a zone from each other again.
+    #[test]
+    fn two_oblique_cuts_stay_apart_for_most_of_a_turn() {
+        let zone = Resolution::DEFAULT.zone().mm();
+        for r in [0.01, 1., 1000.] {
+            for way in [-1., 1.] {
+                // The gap is `r (cos 0.3 - cos(t + 0.3))`: none at 0, and none again 0.6 short of
+                // the whole turn, where it closes at `r sin 0.3` a radian.
+                let (s, c) = fmath::sin_cos(0.3);
+                let cuts = [[0., 2. * r, 0.], [r * c, (2. - c) * r, way * r * s]];
+                let goes = |t: f64| returns(r, cuts, 0., way * t);
+                let back = TAU - 0.6;
+                let near = zone / (r * s);
+                assert!(goes(1.) && goes(4.), "{r} {way}");
+                assert!(goes(back - 1.1 * near), "{r} {way}");
+                assert!(!goes(back - 0.9 * near), "{r} {way}: within the zone");
+                assert!(!goes(back + 0.1), "{r} {way}: across");
+            }
+        }
+    }
+
+    #[test]
+    fn two_oblique_cuts_must_not_cross_again_after_the_joint() {
+        let zone = Resolution::DEFAULT.zone().mm();
+        // The heights are 2 cos t and cos t + cos e. The crossings are at -e and +e.
+        for e in [0.1_f64, 0.01, 1e-4, zone / 4.] {
+            for sign in [-1., 1.] {
+                let goes =
+                    |far: f64| returns(1., [[0., 2., 0.], [fmath::cos(e), 1., 0.]], e * sign, far);
+                assert!(!goes(-sign), "{e} {sign}: across");
+                // Cuts that part more flatly than this stay beside each other too long for it.
+                assert!(e < 0.01 || goes(sign), "{e} {sign}");
+            }
+        }
+    }
+
+    /// Four cuts with opposite sides' boxes apart and every joint's two cuts parting strictly until
+    /// they are zones apart in height. The first two come back all the same: at the angles 0.8 and
+    /// 1.3955 both are 0.001383 high, 9.15e-6 from each other, on a cylinder 1.56e-5 in radius.
+    #[test]
+    fn cuts_far_apart_in_height_can_stand_within_the_zone() {
+        let high = |w: [f64; 3], a: f64| w[0] + w[1] * fmath::cos(a) + w[2] * fmath::sin(a);
+        let (p, q, t) = (2.42_f64, 3.11_f64, 3.4_f64);
+        let first = [0.01, -0.01, -0.0023];
+        let second = [0.0074, -0.0074, -0.0048];
+        let top = high(first, p);
+        let rise = (top - high(second, q)) / (fmath::sin(t) - fmath::sin(q));
+        let sides = [
+            (Some(first), [p, 0.]),
+            (Some(second), [0., q]),
+            (Some([top - rise * fmath::sin(t), 0., rise]), [q, t]),
+            (Some([top, 0., 0.]), [t, p]),
+        ];
+        let body = round_loop(1.56e-5, &sides).unwrap();
+        assert_eq!(round_verdict(&body), BoxVerdict::NearItself);
+    }
+
+    /// The side starts 0.4 of the zone past the ruling and crosses it there: 40 zones lower on a
+    /// slope of 100, within the zone on a slope of 1. One that starts at the ruling or short of it
+    /// has nothing to cross.
+    #[test]
+    fn a_steep_side_past_a_ruling_does_not_end_at_their_joint() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for far in [-1., 1.] {
+                let goes = |over: f64, slope: f64| {
+                    let wave = Curve2::AngleWave(
+                        AngleWave2::new(Arcs::turn(TAU), 0., sense, 0., 0., slope).unwrap(),
+                    );
+                    let at = over * zone * far * sense.sign();
+                    leaves_ruling(&wave, 0., far, at, zone)
+                };
+                assert!(!goes(0.4, 100.) && !goes(0.4, -100.));
+                assert!(goes(0.4, 1.) && goes(0.4, -1.));
+                assert!(goes(-0.4, 100.) && goes(0., 100.));
+            }
+        }
+    }
+
+    /// Both hits lie within the zone of the joint, 6e-6 apart. Between them the cut rises
+    /// `amp e^2 / 2` over the rim: one joint while that is within the zone, a lens past it.
+    #[test]
+    fn a_cut_that_turns_beside_its_joint_stays_within_the_zone_of_the_rim() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        let e = 0.3 * zone;
+        for (amp, one) in [(1e3, true), (1e5, true), (3e6, false), (1e9, false)] {
+            for sign in [-1., 1.] {
+                let wave = Curve2::AngleWave(
+                    AngleWave2::new(Arcs::turn(TAU), 0., Sense::Forward, 0., sign * amp, 0.)
+                        .unwrap(),
+                );
+                for far in [-1., 1.] {
+                    let joint = -e * far;
+                    let read = cut_ends_at(&wave, joint, far, wave.point(joint), 1.1, zone);
+                    assert_eq!(read, one, "amp {amp}, sign {sign}, far {far}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_excursion_past_the_rim_is_not_part_of_the_joint() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        let scale = 0.001;
+        let e = 0.2 * zone / scale;
+        let wave = Curve2::AngleWave(
+            AngleWave2::new(Arcs::turn(TAU), 0., Sense::Forward, 0., 10., 0.).unwrap(),
+        );
+        for t in [-e, e] {
+            let rim = wave.point(t);
+            // Equal heights at +/-e, less than a zone apart in u.
+            // At zero the cut rises nearly two zones above the rim.
+            assert!((wave.point(-t).x - rim.x).abs() * scale < zone);
+            assert!(wave.point(0.).y - rim.y > zone);
+            assert!(!cut_ends_at(&wave, t, -511. * t, rim, scale, zone));
+            assert!(cut_ends_at(&wave, t, 513. * t, rim, scale, zone));
+        }
+    }
+
+    /// The cut crosses the rim at the joint, turns, and crosses it again `apart` zones on: one
+    /// joint while the second hit is inside the zone, wherever the halving first lands.
+    #[test]
+    fn a_second_hit_past_the_zone_of_the_joint_is_not_one_with_it() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        for apart in [
+            0.2, 0.49, 0.51, 0.7, 0.9, 0.95, 1.05, 1.1, 1.5, 1.99, 2.01, 10.,
+        ] {
+            for scale in [0.05, 0.3, 1.1] {
+                let half = 0.5 * apart * zone / scale;
+                for (amp, sense) in [(1., Sense::Forward), (-3., Sense::Reversed)] {
+                    let wave = Curve2::AngleWave(
+                        AngleWave2::new(Arcs::turn(TAU), 0., sense, 0., amp, 0.).unwrap(),
+                    );
+                    for far in [-1., 1.] {
+                        let joint = -half * far;
+                        let read = cut_ends_at(&wave, joint, far, wave.point(joint), scale, zone);
+                        // The zone is measured along `u`, whose arcs stretch the angle a little.
+                        let on = (wave.point(-joint).x - wave.point(joint).x).abs() * scale / zone;
+                        assert_eq!(read, on < 1., "{on} zones, scale {scale}, {amp}, {far}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_rim_can_touch_the_cut_but_not_meet_it_again() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let wave = Curve2::AngleWave(
+            AngleWave2::new(Arcs::turn(TAU), 0., Sense::Forward, 0., 1., 0.).unwrap(),
+        );
+        let zone = Resolution::DEFAULT.zone().mm();
+        for far in [-1., 1.] {
+            assert!(cut_ends_at(&wave, 0., far, wave.point(0.), 1.1, zone));
+            // The first probe below the limit lands 0.84 zones from
+            // the end. A crossing at 0.9 zones belongs to the joint, one
+            // at 1.1 does not. Neither decision depends on that probe.
+            for (distance, holds) in [(0.9, true), (1.1, false)] {
+                let mut at = wave.point(0.);
+                at.y = fmath::cos(distance * zone / 1.1);
+                assert_eq!(cut_ends_at(&wave, 0., far, at, 1.1, zone), holds);
+            }
+            // A shallow departure is one advancing run. Returning
+            // within the zone at the other end is not, even without a hit.
+            let shallow = Curve2::AngleWave(
+                AngleWave2::new(Arcs::turn(TAU), 0., Sense::Forward, 0., 0., 0.001).unwrap(),
+            );
+            let rim = shallow.point(0.);
+            assert!(cut_ends_at(&shallow, 0., far, rim, 1.1, zone));
+            let almost = far * (PI - zone / 0.002);
+            assert!(!cut_ends_at(&shallow, 0., almost, rim, 1.1, zone));
+            assert!(!cut_ends_at(
+                &shallow,
+                0.,
+                far * zone * 100.,
+                rim,
+                1.1,
+                zone
+            ));
+            // cos(t) reaches this rim again at -t, well past the joint.
+            let t = -far * 0.001;
+            assert!(!cut_ends_at(&wave, t, far, wave.point(t), 1.1, zone));
+        }
+    }
 
     /// A sheet face of the plane `z = 0` (its uv the xy) bounded by one loop of straight
     /// edges through `corners` in order, each edge's pcurve its exact line.
@@ -2235,6 +2899,224 @@ mod tests {
         ))
         .unwrap();
         d.finish_unoriented(&Document::default()).unwrap().0
+    }
+
+    /// A line of four fins run down and back is held whole against every other edge of the
+    /// face, wherever its loop starts (row PF8251). Lengths are in resolutions: the outer loop's
+    /// bottom is at 0, the line runs from (0, 0) to (0, 100). A hole across it from (-10, 1.3) to
+    /// (10, 2.7) at its foot, a hole 2 wide about it, one it ends in and one it touches are found;
+    /// holes clear of it are not. A line the face alone uses stays in its loop.
+    #[test]
+    fn a_line_run_down_and_back_is_held_whole_wherever_its_loop_starts() {
+        let res = Document::default().resolution();
+        let tol = res.zone().mm();
+        let at = |x: f64, y: f64| Point2::new(x * tol, y * tol);
+        let corners = [
+            at(0.0, 0.0),
+            at(200.0, 0.0),
+            at(200.0, 300.0),
+            at(-200.0, 300.0),
+            at(-200.0, 0.0),
+        ];
+        let tip = at(0.0, 100.0);
+        // the loop's five sides from the line's foot round to it, then the line up and back
+        let walk = |shared: bool, start: usize| {
+            let use_of = |edge, shared, ends: [u32; 2], a, b| Walked {
+                edge: EdgeId::from_raw(edge),
+                shared,
+                ends: ends.map(VertexId::from_raw),
+                piece: vec![Segment::line(a, b)],
+            };
+            let mut uses: Vec<Walked> = (0..5_u32)
+                .map(|i| {
+                    let (a, b) = (i as usize, (i as usize + 1) % 5);
+                    use_of(i, true, [i, (i + 1) % 5], corners[a], corners[b])
+                })
+                .collect();
+            uses.push(use_of(9, shared, [0, 7], corners[0], tip));
+            uses.push(use_of(9, shared, [7, 0], tip, corners[0]));
+            uses.rotate_left(start);
+            uses
+        };
+        let holds = |start: usize, holes: &[[f64; 4]]| {
+            let UvLoops {
+                mut loops, lines, ..
+            } = fold_lines(vec![walk(true, start)], tol).unwrap();
+            assert_eq!((loops.len(), loops[0].len(), lines.len()), (1, 5, 1));
+            let holes = holes
+                .iter()
+                .map(|&[x0, y0, x1, y1]| {
+                    let c = [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
+                    (0..4)
+                        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+                        .collect()
+                })
+                .collect();
+            scx_planar::Region::new(loops.remove(0), holes, res)
+                .unwrap()
+                .holds_lines(&lines)
+        };
+        // 6 starts the loop at the line's far end
+        for start in 0..7 {
+            assert!(holds(start, &[]), "{start}");
+            assert!(holds(start, &[[-30.0, 20.0, -5.0, 60.0]]), "{start}");
+            assert!(holds(start, &[[-30.0, 105.0, 30.0, 120.0]]), "{start}");
+            for hole in [
+                [-10.0, 1.3, 10.0, 2.7],
+                [-1.0, 40.0, 1.0, 60.0],
+                [-10.0, 40.0, 10.0, 60.0],
+                [-10.0, 90.0, 10.0, 110.0],
+                [0.5, 40.0, 10.0, 60.0],
+            ] {
+                assert!(!holds(start, &[hole]), "{start}: {hole:?}");
+                let clear = [-30.0, 20.0, -15.0, 60.0];
+                assert!(!holds(start, &[clear, hole]), "{start}: {hole:?}");
+            }
+            let own = fold_lines(vec![walk(false, start)], tol).unwrap();
+            assert_eq!((own.loops[0].len(), own.lines.len()), (7, 0), "{start}");
+        }
+    }
+
+    /// Two lines run down and back whose traces back start up to 0.9 resolutions from where the
+    /// ones down end: the two ways down stay 1.5 apart, the two ways back cross. Neither is left
+    /// out of the check; with the tips 10 apart both hold. Lengths as in the test above.
+    #[test]
+    fn two_lines_whose_ways_back_cross_do_not_hold() {
+        let res = Document::default().resolution();
+        let tol = res.zone().mm();
+        let use_of = |edge, ends: [u32; 2], a: [f64; 2], b: [f64; 2]| Walked {
+            edge: EdgeId::from_raw(edge),
+            shared: true,
+            ends: ends.map(VertexId::from_raw),
+            piece: vec![Segment::line(
+                Point2::new(a[0] * tol, a[1] * tol),
+                Point2::new(b[0] * tol, b[1] * tol),
+            )],
+        };
+        // the tips of the ways down at -x and x, those of the ways back `off` further in
+        let holds = |x: f64, off: f64, start: usize| {
+            let (l, r) = ([-10.0, 0.0], [10.0, 0.0]);
+            let corners = [[200.0, 0.0], [200.0, 300.0], [-200.0, 300.0], [-200.0, 0.0]];
+            let mut uses = vec![
+                use_of(0, [3, 4], corners[3], l),
+                use_of(1, [4, 5], l, [-x, 100.0]),
+                use_of(1, [5, 4], [off - x, 100.0], l),
+                use_of(2, [4, 6], l, r),
+                use_of(3, [6, 7], r, [x, 100.0]),
+                use_of(3, [7, 6], [x - off, 100.0], r),
+                use_of(4, [6, 0], r, corners[0]),
+                use_of(5, [0, 1], corners[0], corners[1]),
+                use_of(6, [1, 2], corners[1], corners[2]),
+                use_of(7, [2, 3], corners[2], corners[3]),
+            ];
+            uses.rotate_left(start);
+            let UvLoops {
+                mut loops, lines, ..
+            } = fold_lines(vec![uses], tol).unwrap();
+            assert_eq!((loops[0].len(), lines.len()), (6, 2));
+            scx_planar::Region::new(loops.remove(0), Vec::new(), res)
+                .unwrap()
+                .holds_lines(&lines)
+        };
+        for start in 0..10 {
+            assert!(!holds(0.75, 0.9, start), "{start}");
+            assert!(holds(0.75, 0.0, start), "{start}");
+            assert!(holds(5.0, 0.9, start), "{start}");
+        }
+    }
+
+    /// A loop that is nothing but a line run down and back, or that closes only with its line,
+    /// keeps it, and both callers refuse it by name: it is not left unchecked.
+    #[test]
+    fn a_loop_that_needs_its_line_keeps_it_and_is_refused() {
+        let res = Document::default().resolution();
+        let tol = res.zone().mm();
+        let use_of = |edge, ends: [u32; 2], a: [f64; 2], b: [f64; 2]| Walked {
+            edge: EdgeId::from_raw(edge),
+            shared: true,
+            ends: ends.map(VertexId::from_raw),
+            piece: vec![Segment::line(
+                Point2::new(a[0] * tol, a[1] * tol),
+                Point2::new(b[0] * tol, b[1] * tol),
+            )],
+        };
+        let tip = [0.0, 100.0];
+        let line = || {
+            vec![
+                use_of(0, [0, 1], [0.0, 0.0], tip),
+                use_of(0, [1, 0], tip, [0.0, 0.0]),
+            ]
+        };
+        let mut gap = line();
+        gap.extend([
+            use_of(1, [0, 2], [0.9, 0.0], [200.0, 0.0]),
+            use_of(2, [2, 3], [200.0, 0.0], [0.0, 300.0]),
+            use_of(3, [3, 0], [0.0, 300.0], [-0.9, 0.0]),
+        ]);
+        for (uses, n) in [(line(), 2), (gap, 5)] {
+            let read = || fold_lines(vec![uses.clone()], tol).unwrap();
+            assert_eq!((read().loops[0].len(), read().lines.len()), (n, 0));
+            assert_refused(&read, res);
+        }
+    }
+
+    /// Both callers of [`uv_loops`] refuse the face `read` gives, by name.
+    fn assert_refused(read: &dyn Fn() -> UvLoops, res: Resolution) {
+        let f = FaceId::from_raw(3);
+        assert_eq!(
+            crate::replace::uv_verdict(f, read(), res),
+            Verdict::Refused(ReplaceRefusal::LoopCrossesItself { face: f })
+        );
+        let err = crate::extend::uv_holds(f, read(), res).unwrap_err();
+        assert_eq!(err, ExtendRefusal::Crosses(f).into());
+    }
+
+    /// A way back that ends across the side its line leaves, 0.9 resolutions past the foot,
+    /// crosses that side 12.4 along it, past what the joint forgives, though the line itself
+    /// only shares the foot with it: both callers refuse it, wherever the loop starts. Back on
+    /// the way down exactly, and square to the side as far off, it holds.
+    #[test]
+    fn a_way_back_across_the_side_its_line_leaves_is_refused() {
+        let res = Document::default().resolution();
+        let tol = res.zone().mm();
+        let at = |p: [f64; 2]| Point2::new(p[0] * tol, p[1] * tol);
+        let foot = [0.0, 0.0];
+        let read = |tip: [f64; 2], back: [f64; 2], start: usize| {
+            let corners = [
+                foot,
+                [200.0, 0.0],
+                [200.0, 300.0],
+                [-200.0, 300.0],
+                [-200.0, 0.0],
+            ];
+            let use_of = |edge, ends: [u32; 2], a, b| Walked {
+                edge: EdgeId::from_raw(edge),
+                shared: true,
+                ends: ends.map(VertexId::from_raw),
+                piece: vec![Segment::line(at(a), at(b))],
+            };
+            let mut uses: Vec<Walked> = (0..5_u32)
+                .map(|i| {
+                    let (a, b) = (i as usize, (i as usize + 1) % 5);
+                    use_of(i, [i, (i + 1) % 5], corners[a], corners[b])
+                })
+                .collect();
+            uses.push(use_of(9, [0, 7], foot, tip));
+            uses.push(use_of(9, [7, 0], tip, back));
+            uses.rotate_left(start);
+            let read = fold_lines(vec![uses], tol).unwrap();
+            assert_eq!((read.loops[0].len(), read.lines.len()), (5, 1), "{start}");
+            read
+        };
+        let f = FaceId::from_raw(3);
+        for start in 0..7 {
+            assert_refused(&|| read([150.0, 10.0], [0.0, -0.9], start), res);
+            for (tip, back) in [([150.0, 10.0], foot), ([0.0, 100.0], [0.0, -0.9])] {
+                let held = crate::replace::uv_verdict(f, read(tip, back, start), res);
+                assert_eq!(held, Verdict::Holds, "{start}: {tip:?}");
+                crate::extend::uv_holds(f, read(tip, back, start), res).unwrap();
+            }
+        }
     }
 
     fn verdict(corners: &[(f64, f64)]) -> BoxVerdict {
@@ -2280,6 +3162,9 @@ mod tests {
                 uv_boxes_apart(wall, zone, &Stop::new()),
                 Ok(BoxVerdict::Apart)
             );
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(uv_boxes_apart(wall, zone, &stop), Err(Stopped));
         }
     }
 
@@ -2643,7 +3528,7 @@ mod tests {
         use crate::error::{LocalError, LocalRefusal};
         use crate::replace::{ReplaceRefusal, touches_hold};
         let res = Document::default().resolution();
-        let f = scx_brep::FaceId::from_raw(0);
+        let f = FaceId::from_raw(0);
         // Tangent there, and within the zone of it: the circles cross at the vertex and again
         // `2 r sin(a / 2)` on, `r (1 - cos(a / 2))` deep.
         for a in [0.0, 1e-3, -1e-3] {
@@ -2835,9 +3720,9 @@ mod tests {
     }
 
     /// What `touches_hold` says of `lobes`, `None` where they hold.
-    fn refused(lobes: &Lobes) -> Option<crate::replace::ReplaceRefusal> {
+    fn refused(lobes: &Lobes) -> Option<ReplaceRefusal> {
         use crate::error::{LocalError, LocalRefusal};
-        let f = scx_brep::FaceId::from_raw(0);
+        let f = FaceId::from_raw(0);
         match crate::replace::touches_hold(f, lobes, Document::default().resolution()) {
             Ok(()) => None,
             Err(LocalError::Refused(LocalRefusal::Replace(r))) => Some(r),

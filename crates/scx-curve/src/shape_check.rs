@@ -54,7 +54,9 @@
 //! radius tends to `G`'s, `3 |C''|^3 / |C'' x C''''|` (ruling 12-09), which, read enclosed
 //! above the tolerance, is cleared the same way. Where the stored numbers are such a stop
 //! exactly ([`ShapeCheck::stops_straight`]) it is cleared from the end itself. Where they only
-//! round to one it is cleared from twice the stretch the end's own rounding stands for
+//! round to one (the turn left there within the pin's zero, or within the rounding of the
+//! control points by the curve's degree, size, place and weights, row `PF9038`) it is cleared
+//! from twice the stretch the end's own rounding stands for
 //! ([`ShapeCheck::limit_start`]), and test 14 is left undecided at the end, since nothing is
 //! proved of that stretch (row `PF6654`); below the tolerance, test 14 fails at the end. The pin passes over only
 //! the solutions within the stretch: a least of its sampled search in the second stretch
@@ -114,6 +116,7 @@ const ENCLOSED_PIECES: usize = 8;
 
 mod minimum;
 pub(crate) use minimum::Named;
+mod beside;
 mod sampled;
 
 /// What a scan answers: the verdict with the failures passed over, or the search's error.
@@ -608,7 +611,7 @@ impl ShapeCheck {
                     every: !first_only,
                 };
                 if let Some(v) =
-                    sampled::tests_12_14(licence, self, &tests, &mut fail, budget, stop)?
+                    sampled::tests_12_14(licence, self, &tests, &mut fail, &mut note, budget, stop)?
                 {
                     return Ok(v);
                 }
@@ -696,6 +699,7 @@ impl ShapeCheck {
                         slow_at = Some(at);
                     }
                     let mut skip = [None; 2];
+                    let mut bent = false;
                     for (end, at, here) in [(0, lo_t, a == lo_t), (1, hi_t, b == hi_t)] {
                         if !here || !stops.get(end).copied().unwrap_or(false) {
                             continue;
@@ -730,7 +734,18 @@ impl ShapeCheck {
                             stretch
                         } else {
                             let read = self.limit_start(end, radius_tol);
-                            if read.is_some() {
+                            if let Some((from, local)) = &read {
+                                // the doubt is the end's alone: a bend of the curve's own in
+                                // the piece passed over is a finding (row `PF9038`)
+                                let bend = self.bends_beside(
+                                    local, end, *from, radius_tol, None, budget, stop,
+                                )?;
+                                if let Some(t) = bend {
+                                    if let Some(v) = fail(ShapeTest::Radius, t, true) {
+                                        return Ok(v);
+                                    }
+                                    bent = true;
+                                }
                                 note(ShapeTest::Radius, Undecided::Touch { at });
                             }
                             read
@@ -765,6 +780,10 @@ impl ShapeCheck {
                                 }
                             }
                         }
+                    }
+                    // the run's one failure of test 14 is told
+                    if bent {
+                        continue;
                     }
                     match run.radius_test(radius_tol, skip, slow_at, budget, stop)? {
                         None => {}
@@ -877,7 +896,9 @@ impl ShapeCheck {
     /// moved to the end: a regular curve reparametrised to stop there (`C = G o h`,
     /// `h' = 0`), as a kinked concave N x N fill's rib edges leave `fa` and `fb`. Its `C''`
     /// and `C'''` are both along `G'`, so [`zero_speed_stretch`]'s growth does not apply
-    /// (`C'' x C'''` within the pin's zero of it); its radius tends to `G`'s. Read on
+    /// (`C'' x C'''` within the pin's zero of it, or within what the rounding of the control
+    /// points can make of it: [`rounds_to_straight`](crate::straight_stop::rounds_to_straight),
+    /// row `PF9038`; a turn proved past both is the curve's own); its radius tends to `G`'s. Read on
     /// [`EndJet`]'s `A` (`C' = A / w^2`, the radius `|A|^3 / (w^2 |A x A'|)`), with `A = 0`
     /// at the end that limit is `3 |A'|^3 / (w^2 |A' x A'''|)` (for a polynomial curve
     /// `3 |C''|^3 / |C'' x C''''|`, `G`'s `|G'|^3 / |G' x G''|`), enclosed and kept only
@@ -900,10 +921,13 @@ impl ShapeCheck {
         } else {
             (d.max(), Approach::Below)
         };
-        // the pin's reading of the turn: zero ([`zero_speed_stretch`]'s gate)
+        // the pin's reading of the turn: zero ([`zero_speed_stretch`]'s gate, under which no
+        // growth is read), or no more than the control points' own rounding (row `PF9038`)
         let [_, _, d2, d3] = local.derivs::<4>(t, side).ok()?;
         let d2_len = norm(d2);
-        if norm(cross(d2, d3)) > EFF_ZERO * d2_len * d2_len {
+        if norm(cross(d2, d3)) > EFF_ZERO * d2_len * d2_len
+            && !crate::straight_stop::rounds_to_straight(&self.curve, end)
+        {
             return None;
         }
         let jet = EndJet::of(&local, end)?;
@@ -922,8 +946,9 @@ impl ShapeCheck {
         let turn = len(cross_ivl(a1, a2));
         let by_turn = (Ivl::from(tol) * w2 * turn / (Ivl::from(2.0) * cube)).hi;
         let by_speed = scx_num::fmath::cbrt((Ivl::from(tol) * w2 * speed * bend).hi) / bend.lo;
-        let from = 2.0 * by_turn.max(by_speed);
-        (from.is_finite() && from > 0.0 && from < d.length())
+        // never past the first break: what lies beyond it is searched
+        let from = (2.0 * by_turn.max(by_speed)).min(beside::first_span(&local, end));
+        (from.is_finite() && from > 0.0 && 2.0 * by_turn.max(by_speed) < d.length())
             .then_some((from, Curve::Nurbs(Arc::new(local))))
     }
 
@@ -1403,15 +1428,15 @@ fn wedge<const D: usize>(a: [f64; D], b: [f64; D]) -> Option<f64> {
     }
 }
 
-fn scale(v: Vec3<Ivl>, k: Ivl) -> Vec3<Ivl> {
+pub(crate) fn scale(v: Vec3<Ivl>, k: Ivl) -> Vec3<Ivl> {
     Vec3::new(v.x * k, v.y * k, v.z * k)
 }
 
-fn add(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
+pub(crate) fn add(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
     Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z)
 }
 
-fn cross_ivl(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
+pub(crate) fn cross_ivl(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
     Vec3::new(
         a.y * b.z - a.z * b.y,
         a.z * b.x - a.x * b.z,
@@ -2982,6 +3007,271 @@ mod tests {
             let test = ShapeTest::Radius;
             let open = matches!(v, ShapeVerdict::Undecided { test: t, .. } if t == test);
             assert!(open, "degree {p}: {v:?}");
+        }
+    }
+
+    /// A Bezier of `points` and weights 1, or the given ones, whose start lies on an edge of
+    /// tangent faces; turned round where `reversed`, so that the end does.
+    fn leaves_at_rest(points: &[[f64; 3]], weights: Option<&[f64]>, reversed: bool) -> ShapeCheck {
+        let (mut points, mut weights) = (points.to_vec(), weights.map(<[f64]>::to_vec));
+        let mut ends = [EndSupport::FacesTangent, EndSupport::Free];
+        if reversed {
+            points.reverse();
+            ends.reverse();
+            if let Some(w) = &mut weights {
+                w.reverse();
+            }
+        }
+        let p = points.len() - 1;
+        let mut knots = vec![0.0; p + 1];
+        knots.extend(vec![1.0; p + 1]);
+        let knots = KnotVector::new(p, knots).unwrap();
+        ShapeCheck {
+            curve: Arc::new(NurbsCurve::new(knots, points, weights).unwrap()),
+            ends,
+            res: Resolution::DEFAULT,
+        }
+    }
+
+    /// The verdict proving, as `"open"` (test 14 undecided), `"tight"` (test 14 failed at the end
+    /// the curve rests at) or `"other"`.
+    fn at_rest(check: &ShapeCheck, reversed: bool) -> &'static str {
+        match verdict_in(check, Proofs::Prove).0 {
+            ShapeVerdict::Undecided {
+                test: ShapeTest::Radius,
+                ..
+            } => "open",
+            ShapeVerdict::Fails {
+                test: ShapeTest::Radius,
+                at,
+            } if (at == 1.0) == reversed && (at == 0.0) != reversed => "tight",
+            _ => "other",
+        }
+    }
+
+    /// Row `PF9038`: the first points of the two edges found too sharp at the corner of `PF2421`'s
+    /// step (its chamfer 1.8 and 2.0; degree 11, rational). Each starts at rest and bends only by
+    /// the rounding of its points, by `1.4e-12` and `1.8e-12` of `|C''|^2`: past the pin's zero,
+    /// so test 14 failed there. The turn is within their rounding, so it is left open. The same
+    /// points with the fourth put aside by `1e-12` turn by themselves, and fail as before (proving:
+    /// the sampled search misses a turn that small, as it did before).
+    #[test]
+    fn a_start_at_rest_bent_by_rounding_alone_is_no_finding() {
+        let weights = [
+            1.0,
+            1.0,
+            1.010650662502307,
+            1.0248515458387166,
+            1.0351976475428772,
+            1.0354648837897187,
+            1.0235810482743035,
+            1.004002579314913,
+            0.9874174639651594,
+            0.9856946079199355,
+            1.0,
+            1.0,
+        ];
+        let step = [
+            [
+                [4.2979273498477095, 2.799999999999999, 0.0],
+                [4.2979273498477095, 2.7999999999999994, 0.0],
+                [
+                    4.310516525796939,
+                    2.8018266051073146,
+                    -1.8218859545819483e-16,
+                ],
+                [
+                    4.335171550917929,
+                    2.8054038841118043,
+                    -5.389922826808115e-16,
+                ],
+                [4.373471215706977, 2.810960908939664, -0.0014636350060772995],
+                [
+                    4.4280857283185755,
+                    2.8188851089089257,
+                    -0.0073162863312493534,
+                ],
+                [4.500774989692919, 2.829431833858109, -0.023442412088333697],
+                [
+                    4.5889893410628435,
+                    2.8422311453778373,
+                    -0.059891026116229436,
+                ],
+                [4.681325494386158, 2.8556285027529715, -0.12898488806728053],
+                [4.7562369121206265, 2.8664976477058963, -0.23690069829142266],
+                [4.792745999843799, 2.8717948717948705, -0.37143513069335593],
+                [4.792745999843799, 2.8717948717948705, -0.5],
+            ],
+            [
+                [4.2678488679977, 3.0000000000000004, 0.0],
+                [4.267848867997701, 3.000000000000001, 0.0],
+                [
+                    4.280418421979585,
+                    3.0019570769006956,
+                    -1.8218859545819486e-16,
+                ],
+                [
+                    4.305035018842857,
+                    3.0057898758340778,
+                    -5.389922826808117e-16,
+                ],
+                [
+                    4.343274988321039,
+                    3.0117438310067843,
+                    -0.0014636350060772993,
+                ],
+                [4.397804376680868, 3.0202340452595644, -0.007316286331249352],
+                [4.470380341814156, 3.0315341077051183, -0.023442412088333697],
+                [4.558457198948637, 3.04524765576197, -0.05989102611622944],
+                [4.65064943363958, 3.059601967235328, -0.12898488806728053],
+                [4.725444091595765, 3.071247479684891, -0.23690069829142266],
+                [4.761896274869431, 3.076923076923076, -0.37143513069335593],
+                [4.761896274869431, 3.076923076923076, -0.5],
+            ],
+        ];
+        for points in step {
+            for reversed in [false, true] {
+                let check = leaves_at_rest(&points, Some(&weights), reversed);
+                assert_eq!(at_rest(&check, reversed), "open", "reversed {reversed}");
+                let sampled = verdict_in(&check, Proofs::Sample).0;
+                assert!(
+                    !matches!(sampled, ShapeVerdict::Fails { .. }),
+                    "{sampled:?}"
+                );
+                let mut aside = points;
+                aside[3][1] += 1e-12;
+                let check = leaves_at_rest(&aside, Some(&weights), reversed);
+                assert_eq!(at_rest(&check, reversed), "tight", "reversed {reversed}");
+            }
+        }
+    }
+
+    /// Row `PF9038`: how much turn at a start at rest is left open, on `3 u^2` along a line and a
+    /// fourth point `off` it, `off` a multiple of the roundoff of the curve's place. A start that
+    /// turns by itself is found just past what rounding explains, and never passes under it,
+    /// wherever the curve lies: far out more is left open, as more is rounded there. The first
+    /// leg is one unit in the last place, not zero, so no growth from a clean stop is read.
+    #[test]
+    fn a_true_turn_at_rest_is_found_past_the_rounding_and_never_passes_under_it() {
+        for degree in [4_u32, 7, 11] {
+            for place in [4.0_f64, 1024.0, 1_048_576.0] {
+                let ulp = place * f64::EPSILON;
+                // the start twice, then along x as `t^2` does, bending up gently from the fifth
+                let n = f64::from(degree);
+                let points = |off: f64| -> Vec<[f64; 3]> {
+                    (0..=degree)
+                        .map(f64::from)
+                        .map(|i| {
+                            // whole steps in x, so that every place holds them exactly
+                            let x = place + i * (i - 1.0) * 0.5;
+                            let y = if i == 1.0 {
+                                ulp
+                            } else if i == 3.0 {
+                                off
+                            } else if i > 3.0 {
+                                (i - 3.0) * (i - 2.0) * 0.5
+                            } else {
+                                0.0
+                            };
+                            [x, place + y, 0.0]
+                        })
+                        .collect()
+                };
+                for reversed in [false, true] {
+                    let read = |units: f64| {
+                        let check = leaves_at_rest(&points(units * ulp), None, reversed);
+                        at_rest(&check, reversed)
+                    };
+                    let what = format!("degree {degree} place {place} reversed {reversed}");
+                    // What the roundings can make of the fourth point's place: half a unit for
+                    // each of `degree + 4`, on the fourth point once and on the first three
+                    // `1 + 3 + 3` times (a third difference). Near the origin the pin's zero is
+                    // wider: `C'' x C'''` within `1e-12 |C''|^2`.
+                    let rounded = 4.0 * (n + 4.0);
+                    let zero = EFF_ZERO / ((n - 2.0) * ulp);
+                    let expected = rounded.max(zero);
+                    let (mut open, mut found) = (0.0, 1.0);
+                    assert_eq!(read(open), "open", "{what}");
+                    while read(found) == "open" && found < 1e5 {
+                        (open, found) = (found, 2.0 * found);
+                    }
+                    while found - open > 1.0 {
+                        let mid = (0.5 * (open + found)).floor();
+                        if read(mid) == "open" {
+                            open = mid;
+                        } else {
+                            found = mid;
+                        }
+                    }
+                    println!("{what}: found from {found}, expected {expected}");
+                    assert!(
+                        (found - expected).abs() <= 8.0 + 0.1 * expected,
+                        "{what}: {found} for {expected}"
+                    );
+                    for units in [found, found + 1.0, 2.0 * found, 16.0 * found] {
+                        assert_eq!(read(units), "tight", "{what}: {units}");
+                    }
+                    for k in 0..16 {
+                        let units = open * f64::from(k) / 16.0;
+                        assert_eq!(read(units), "open", "{what}: {units}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Row `PF9038` (its review): a curve far from the origin whose first leg, `delta / 5`, may be
+    /// rounding there: `x = delta t + 0.001 t^2`, `y = b t^3 + t^5`. It bends tightly well inside,
+    /// at `t = 0.1` to a radius of 4.98e-5 and at 0.0524 to 6.19e-6, against a tolerance of 1e-4. The end is in
+    /// doubt; the bend is not, and lies in the piece that doubt passed over, so it is found.
+    #[test]
+    fn a_tight_bend_beside_an_end_in_doubt_is_found() {
+        for (delta, b) in [(1e-5, 1e-8), (1e-6, 0.0)] {
+            let points: Vec<[f64; 3]> = (0..=5)
+                .map(f64::from)
+                .map(|i| {
+                    let x = delta * i / 5.0 + 0.001 * i * (i - 1.0) / 20.0;
+                    let last = if i == 5.0 { 1.0 } else { 0.0 };
+                    let y = b * i * (i - 1.0) * (i - 2.0) / 60.0 + last;
+                    [x, y, 1_073_741_824.0]
+                })
+                .collect();
+            for reversed in [false, true] {
+                let whole = leaves_at_rest(&points, None, reversed);
+                // the same curve with a break before the bend, which the doubt never passes
+                let at = if reversed { 0.98 } else { 0.02 };
+                let broken = ShapeCheck {
+                    curve: Arc::new(whole.curve.insert_knot(at, 1).unwrap()),
+                    ..whole.clone()
+                };
+                for (check, proofs) in [
+                    (&whole, Proofs::Prove),
+                    (&whole, Proofs::Sample),
+                    (&broken, Proofs::Prove),
+                    (&broken, Proofs::Sample),
+                ] {
+                    let spans = check.curve.knots().len() - 11;
+                    let what =
+                        format!("delta {delta} reversed {reversed} {proofs:?} spans {spans}");
+                    // the sampled search also reads the curve slow at the break: passed over here
+                    let mut slow = |test: ShapeTest, _: f64| test == ShapeTest::Speed;
+                    let mut budget = Budget::new(1_000_000);
+                    let d = check.run_passing_in(proofs, &mut slow, &mut budget, &Stop::new());
+                    let (v, _) = d.settle_with(|_| {}).unwrap();
+                    let ShapeVerdict::Fails { test, at } = v else {
+                        panic!("{what}: {v:?}");
+                    };
+                    println!("{what}: {test:?} at {at}");
+                    assert_eq!(test, ShapeTest::Radius, "{what}");
+                    let u = if reversed { 1.0 - at } else { at };
+                    // the radius by hand there
+                    let (dx, dy) = (delta + 0.002 * u, 3.0 * b * u * u + 5.0 * u * u * u * u);
+                    let (ddx, ddy) = (0.002, 6.0 * b * u + 20.0 * u * u * u);
+                    let speed = hypot(dx, dy);
+                    let radius = speed * speed * speed / (dx * ddy - dy * ddx).abs();
+                    assert!(radius < 1.0001e-4, "{what}: {radius:e} at {at}");
+                }
+            }
         }
     }
 

@@ -99,7 +99,7 @@ column says; "—" means the crate takes no kernel code. The figures move as cra
 | 6 | `scx-stitch` | sewing sheets along coincident edges and vertices, gap closing, orientation, shell nesting, and `rebase` to a new resolution | bodyq, mass, check | 12,766 |
 | 6 | `scx-hlr` | hidden lines, silhouettes, projected outlines and view projection | bodyq, ssi | 10,948 |
 | 7 | `scx-boolean` | the cellular merge, union, subtract, intersect (n-ary union and cut over the merge's regions), sections and cuts, imprint in a stated dimension order (with its vertex-sector choice), split by surface or sheet (both sides, either may be empty), trims of sheets by sheets, body-body and face-face intersection, the planar Boolean of two sheets, caller-stated incidences verified, tangent contact settled by stated facts, then closed form, then tracing, the same-body shortcut, interference (apart, touching or overlapping, with the common's volume); face and edge merge are `scx-brep` Draft methods it calls | bodyq, ssi, mass | 47,303 |
-| 7 | `scx-step` | the mapping between STEP and bodies: geometry, solids and sheets; product structure into placed instances; export writes the resolution as the context uncertainty, with per-entity accuracies | p21, stitch, check | — (`solidcore-step`, `step-export`) |
+| 7 | `scx-step` | the mapping between STEP and bodies: geometry, solids and sheets; product structure into placed instances; export writes the resolution as the context uncertainty, with per-entity accuracies | p21, bodyq, stitch, check | — (`solidcore-step`, `step-export`) |
 | 7 | `scx-deform` | global deformation of bodies through the volume maps bend, twist and unbend (no B-spline volume; topology unchanged, the result contract runs outside) | brep, surface | — |
 | 8 | `scx-make` | primitives, extrude, revolve, sweep (the solid sweep reads the tool's silhouette), loft with its certificate, skins, Coons and network patches, sheets between sheets, planar prisms, faces from surfaces, the radial sweep, ruled sheets | boolean, stitch, check, planar, hlr, ssi | 34,082 |
 | 8 | `scx-repair` | certified repairs, none needing Booleans: the heal of short edges, sliver faces and tolerance defects found by the check; sewing within a gap; hole patches; analytic face rebuild | brep, surface, check, stitch, make | 1,240 |
@@ -154,6 +154,7 @@ These are not core. The feature families among them (07 §10, research 89) depen
 | `scx-fabrication` | fabrication features: dogbone corner relief and finger joints (planned FC1: tab and slot, plate contact, machinability) | boolean, make, bodyq, mass, check |
 | `scx-cadir` | the CADIR neutral model read into bodies | brep, stitch |
 | `scx-import-sc` | opens designs saved by solidcore: decodes their records and heals on load, as the pin's reader does. `scx-record` reads only its own exact form | stitch, record |
+| `scx-qif` | QIF 3.0 (ISO 23952) documents: a part's model and its PMI as features, datums and characteristics, with the caller's persistent identifiers, and measured results read with the requirement each answers, on scx-step's geometry mapping and division into solids | brep, step; `quick-xml` (§1.6) |
 | `scx-testkit` | fixtures built in code, property generators, oracles, determinism harnesses, `assert_kept`; a dev-dependency only | brep, bodyq, check, record |
 | `scx-difftest` | differential tests against the pinned solidcore, and a converter between pin records and `Brep`. The only crate that links the pin; never published | everything ported |
 
@@ -175,8 +176,8 @@ These are not core. The feature families among them (07 §10, research 89) depen
 - **Loading and viewing need no query stack.** `scx-record`, `scx-tess` and `scx-mass` depend only
   on `scx-brep`. Loading, faceting and the mass of saved bodies need the body and geometry, not
   classification. A file written by `scx-record` is exact, so its reader has nothing to heal.
-- **Exchange without operations.** `scx-step` depends on `scx-p21`, `scx-stitch` and `scx-check`,
-  not on Booleans, so reading STEP pulls in neither `scx-boolean` nor `scx-make`. This is revised
+- **Exchange without operations.** `scx-step` depends on `scx-p21`, `scx-bodyq`, `scx-stitch` and
+  `scx-check`, not on Booleans, so reading STEP pulls in neither `scx-boolean` nor `scx-make`. This is revised
   after review-architecture-v2 (S3), where the earlier `scx-heal` pulled both.
 
 ### 1.3 What maps where: the inventory
@@ -393,7 +394,7 @@ and for the crate split of 11-27.
 ### 1.6 Outside crates
 
 Added 12-24 (PF8565, asked for by Brett with decision D140). What the libraries ship uses the
-standard library alone today. A crate from outside the workspace comes in only by review, for the
+standard library alone, but for `scx-qif`, which writes XML with `quick-xml`. A crate from outside the workspace comes in only by review, for the
 libraries that need it, and `cargo xtask layers` (part of `cargo xtask lint`) holds every use to
 what was reviewed:
 
@@ -415,7 +416,8 @@ file resolves to. An application that links the libraries has its own lock file,
 more features of the same crates; nothing here binds it.
 
 The benchmark, difftest, tool and lab crates keep their own lists by role. They ship with nothing,
-so what those crates pull in is not listed.
+so what those crates pull in is not listed. The fuzz targets (`scx-fuzz`) have no list: they use the
+libraries alone.
 
 The change that adds a line answers these in its description, for the crate and for each crate it
 pulls in:

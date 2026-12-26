@@ -237,29 +237,33 @@ fn capsule_shell(t: f64) -> f64 {
     1000.0 * PI / 3.0 - PI * r * r * (10.0 - t + h) - PI * cap * cap * (15.0 - cap) / 3.0
 }
 
-/// The pin's `a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall`, without its
-/// count of the faces left: scx gives the whole dome's result (`shell_open_smooth.rs`).
+/// The pin's `a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall`: the wall's rim
+/// is where the whole dome's is, and what is left of the dome keeps its split (row PF7489).
 #[test]
 fn a_capsule_open_at_a_dome_split_any_way_opens_as_one_does() {
     let flat = |z: f64| ([0.0, 0.0, z], [0.0, 0.0, 1.0]);
     let halves = ([0.3, 0.0, 0.0], [1.0, 0.0, 0.0]);
     let mut table = Table::default();
-    for (what, splits, pieces) in [
-        ("just past the crossing", vec![flat(13.1)], 2),
-        ("twice", vec![flat(11.0), flat(12.5)], 3),
-        ("on both sides", vec![flat(14.0), flat(12.0)], 3),
-        ("leaning", vec![([0.0, 0.0, 12.5], [-0.3, 0.0, 1.0])], 2),
-        ("halves", vec![halves], 2),
-        ("halves, then across", vec![halves, flat(12.5)], 4),
-        ("across, then halves", vec![flat(12.5), halves], 4),
+    // the splits, and the faces the dome is then, and those left of it, for a wall of 1: the rim
+    // stands at z 13
+    for (what, splits, pieces, left) in [
+        ("just past the crossing", vec![flat(13.1)], 2, 1),
+        ("twice", vec![flat(11.0), flat(12.5)], 3, 3),
+        ("on both sides", vec![flat(14.0), flat(12.0)], 3, 2),
+        ("leaning", vec![([0.0, 0.0, 12.5], [-0.3, 0.0, 1.0])], 2, 2),
+        ("halves", vec![halves], 2, 2),
+        ("halves, then across", vec![halves, flat(12.5)], 4, 4),
+        ("across, then halves", vec![flat(12.5), halves], 4, 4),
         (
             "across at both ends of the wall",
             vec![halves, flat(13.0)],
             4,
+            2,
         ),
         (
             "quarters",
             vec![halves, ([0.0, 0.2, 0.0], [0.0, 1.0, 0.0])],
+            4,
             4,
         ),
     ] {
@@ -269,12 +273,19 @@ fn a_capsule_open_at_a_dome_split_any_way_opens_as_one_does() {
                     .iter()
                     .fold(capsule(seam), |b, (p, n)| split(&b, &domes(&b), *p, *n));
                 assert!(domes(&b).len() >= pieces, "{what}");
-                table.case(
-                    &format!("{what}, wall {t}, seam {seam}"),
-                    &shelled(&b, &domes(&b), t),
-                    capsule_shell(t),
-                    None,
-                );
+                let made = shelled(&b, &domes(&b), t);
+                let what = format!("{what}, wall {t}, seam {seam}");
+                // a sphere's seam can split a piece once more
+                if let Ok(made) = &made
+                    && t == 1.0
+                    && domes(made).len() < left
+                {
+                    let kept = domes(made).len();
+                    table
+                        .0
+                        .push(format!("{what}: {kept} faces left of the dome"));
+                }
+                table.case(&what, &made, capsule_shell(t), None);
             }
         }
     }

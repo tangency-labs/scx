@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin d917cbe37f
 
 point edge_two_stations
   note The box edge 40 x 20 x 10, a 2 -> 3 law (two stations: straight either way).
@@ -2411,7 +2411,7 @@ point angle_convex_120_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":3139.3784579617595,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":9141.087696257584}
+  pin {"area":3139.3784579617595,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":9141.087696257586}
   expect match
 
 point angle_concave_60
@@ -3050,3 +3050,105 @@ point edge_past_side_90_r14_nurbs
   expect ahead
   twin pin PF7157 verdict right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+
+point corner2_set_back
+  note Two edges at a 40 cube corner rounded 2 and set back, the third left sharp (user case 48, PF8521): the sharp edge fades out into the corner, which bends one way.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs off
+  param r0 2.0
+  param r1 2.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape corner2
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"CornerRefused","node":1,"outcome":"CornerRefused","rank":0,"volume":null}
+  expect ahead
+
+point corner2_set_back_nurbs
+  note NURBS twin of corner2_set_back: Two edges at a 40 cube corner rounded 2 and set back, the third left sharp (user case 48, PF8521): the sharp edge fades out into the corner, which bends one way.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs on
+  param r0 2.0
+  param r1 2.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape corner2
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"CornerRefused","node":1,"outcome":"CornerRefused","rank":0,"volume":null}
+  expect ahead
+
+point boss_drawn_longer
+  note Half a tapered boss flush with the side of a plate, its foot rounded 3.6, 6, 3.6, joined with the same boss 10 longer: the round touches the wall of the tool along its whole contact line.
+  row PF8516
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law whole
+  param nurbs off
+  param r0 3.6
+  param r1 3.6
+  param r_mid 6.0
+  param r_mid2 2.5
+  param shape boss
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":6679.457220389594,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":22707.64888462479}
+  expect match
+
+point boss_drawn_longer_nurbs
+  note NURBS twin of boss_drawn_longer: Half a tapered boss flush with the side of a plate, its foot rounded 3.6, 6, 3.6, joined with the same boss 10 longer: the round touches the wall of the tool along its whole contact line.
+  row PF4787
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law whole
+  param nurbs on
+  param r0 3.6
+  param r1 3.6
+  param r_mid 6.0
+  param r_mid2 2.5
+  param shape boss
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":6679.457217023197,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":22707.648875601863}
+  expect known
+  scx {"area":6679.45722260933,"edges":28,"faces":12,"outcome":"differs","rank":2,"vertices":18,"volume":22707.648782003645}
+  twin scx PF4787 verdict,faces:10/12 right=analytic
+  twin pin pin-net-wall-drawn-longer-keeps-its-old-rim faces:9/10 right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same boss drawn longer must give the same body on both

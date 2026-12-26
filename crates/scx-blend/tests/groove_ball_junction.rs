@@ -1044,8 +1044,8 @@ fn a_chamfer_either_side_of_the_rim_is_one_law() {
 
 /// The foot on the ball reaches the planes of the cube's sides, `x = 10`, level with its centre,
 /// `10 acos(0.9125) = 4.2144` round from the edge: refused a point's width short of it, naming a
-/// size that builds. Past it the ball on the feet's normals is wider than the tube, and the
-/// trace refuses it.
+/// size that builds. Past it the ball on the feet's normals is wider than the tube: refused the
+/// same way (row PF9405).
 #[test]
 fn a_chamfer_to_the_balls_middle_names_its_size() {
     let b = body();
@@ -1058,23 +1058,16 @@ fn a_chamfer_to_the_balls_middle_names_its_size() {
             Proofs::Sample,
         )
     };
-    let e = ask(4.205).unwrap_err();
-    let InsertError::TooLarge { fits, .. } = e else {
-        panic!("{e:?}");
-    };
     let most = 10.0 * scx_num::fmath::acos(0.9125);
-    // the foot is `10 (1 - cos t)` short of the plane at `t` from the middle: a point's width
-    assert!(fits < most && most - fits < 0.05, "{fits}, not {most}");
-    full_clean(&ask(fits).unwrap());
-    let e = ask(4.3).unwrap_err();
-    let tight = matches!(
-        &e,
-        InsertError::Plan(scx_blend::PlanError::Trace {
-            cause: scx_blend::TraceError::TooTight { .. },
-            ..
-        })
-    );
-    assert!(tight, "{e:?}");
+    for d in [4.205, 4.3] {
+        let e = ask(d).unwrap_err();
+        let InsertError::TooLarge { fits, .. } = e else {
+            panic!("{d}: {e:?}");
+        };
+        // the foot is `10 (1 - cos t)` short of the plane at `t` from the middle: a point's width
+        assert!(fits < most && most - fits < 0.05, "{d}: {fits}, not {most}");
+        full_clean(&ask(fits).unwrap());
+    }
 }
 
 /// The lower junction and both in one blend; the ball's seam turned; the part 2 m off.
@@ -1314,7 +1307,9 @@ fn a_spent_budget_past_the_rim_is_said_so() {
             Err(e) => panic!("{k}/48 of {whole}: {e:?}"),
         }
     }
-    assert!(spent > 24, "{spent} of 48 ran out");
+    // enough of them to test the answer: 24 since a link is tried at more stations at once and
+    // the round takes less work (row PF7374: 3,943 units, 4,243 before, when 25 ran out)
+    assert!(spent > 20, "{spent} of 48 ran out");
 }
 
 /// The whole part made far from the origin: the same round.
@@ -1415,23 +1410,19 @@ fn past_or_on_a_chamfered_rim(seam: f64) {
     }
 }
 
-/// The cut chamfer's round does not turn on how its two pieces are written (row PF7079, t2
-/// 1230J): `u` and `v` exchanged on the net of either piece at a seam or of both, and the edge's
-/// fins the other way round. The volume added is [`a_round_goes_past_or_rolls_on_a_chamfered_rim`]'s.
+/// A chamfer in two pieces, its cut at the groove's seam: the round over it does not turn on how
+/// they are written (row PF7079, t2 1230J): `u` and `v` exchanged on the net of either piece or of
+/// both, and the fins of the edge between them the other way round. The volume added is
+/// [`a_round_goes_past_or_rolls_on_a_chamfered_rim`]'s. The chamfer itself is one face there (row
+/// PF7705), so the pieces are cut here, as an import may hold them.
 #[test]
 fn a_chamfer_cut_at_the_seam_is_one_face_however_its_pieces_are_written() {
     let rim = chamfered(&body(), 0.2);
-    let edges = upper(&rim, true);
-    let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
-    let joints = joints(&rim);
-    assert_eq!(joints.len(), 1);
+    assert_eq!(joints(&rim).len(), 0);
+    let whole = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
+    let (twin, joint, edges) = cut_at_the_seam(&whole, &rim, &upper(&rim, true));
     let base = volume(&twin);
-    let faces: Vec<_> = twin
-        .edge(joints[0])
-        .unwrap()
-        .fins()
-        .map(|f| f.face)
-        .collect();
+    let faces: Vec<_> = twin.edge(joint).unwrap().fins().map(|f| f.face).collect();
     let [a, b] = faces[..] else {
         panic!("{faces:?}")
     };
@@ -1443,7 +1434,7 @@ fn a_chamfer_cut_at_the_seam_is_one_face_however_its_pieces_are_written() {
         (&[a], true),
     ];
     for (turned, fins) in ways {
-        let part = rewritten(&twin, turned, fins.then_some(joints[0]));
+        let part = rewritten(&twin, turned, fins.then_some(joint));
         full_clean(&part);
         let got = as_stored(
             &part,
@@ -1461,6 +1452,87 @@ fn a_chamfer_cut_at_the_seam_is_one_face_however_its_pieces_are_written() {
             "{turned:?} {fins}: adds {v}"
         );
     }
+}
+
+/// `twin` (of `rim`, the same ids) with its upper chamfer cut in two along the straight section
+/// where the groove's seam ends, the edge of the cut, and what `edges` are there.
+fn cut_at_the_seam(twin: &Brep, rim: &Brep, edges: &[EdgeId]) -> (Brep, EdgeId, Vec<EdgeId>) {
+    let kind = |e: &scx_brep::Edge<'_>, on: fn(&Surface) -> bool| {
+        e.fins()
+            .filter_map(|f| rim.face(f.face))
+            .filter(|f| on(f.surface()))
+            .count()
+    };
+    let seam = |e: &scx_brep::Edge<'_>| kind(e, |s| matches!(s, Surface::Torus(_))) == 2;
+    let chamfer = |s: &Surface| matches!(s, Surface::Procedural(_));
+    let mut at = rim
+        .vertices()
+        .filter(|v| v.point().z > 0.0 && v.edges().any(|e| seam(&e)));
+    let beside = |v: scx_brep::Vertex<'_>| {
+        let mut on = v
+            .edges()
+            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>());
+        on.find(|&f| chamfer(rim.face(f).unwrap().surface()))
+            .map(|f| (v.point(), f))
+    };
+    let (foot, face) = at.find_map(beside).unwrap();
+    let Surface::Nurbs(n) = twin.face(face).unwrap().surface() else {
+        panic!("no net")
+    };
+    // the section from the seam's end across the net, whichever way it runs
+    let d = n.domain();
+    let on = |u: f64, w: f64| {
+        let [x, y, z] = n.point([u, w], [scx_nurbs::Approach::Above; 2]).unwrap();
+        Point3::new(x, y, z)
+    };
+    let (u, w) = (d.x_interval(), d.y_interval());
+    let mut ends = Vec::new();
+    for [a, b] in [[w.min(), w.max()], [w.max(), w.min()]] {
+        // `foot` on the side `a`, by bisection of the angle about the axis
+        let turn = |t: f64| {
+            let p = on(t, a);
+            p.x * foot.y - p.y * foot.x
+        };
+        let steps = 4096;
+        let t = |i: i32| u.min() + u.length() * f64::from(i) / f64::from(steps);
+        for i in 0..steps {
+            let (mut lo, mut hi) = (t(i), t(i + 1));
+            if turn(lo) * turn(hi) > 0.0 {
+                continue;
+            }
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if turn(lo) * turn(mid) > 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            if on(lo, a).distance(foot) < 1e-5 {
+                ends.push(on(lo, b));
+            }
+        }
+    }
+    let far = ends[0];
+    let line = scx_curve::Line::through(foot, far).unwrap();
+    let over = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+    let cut = scx_boolean::Cut::over(line.into(), over);
+    let made = with_cx(Proofs::Sample, |cx| {
+        scx_boolean::imprint_curves(twin, face, &[cut], cx)
+    });
+    let made = made.unwrap().done;
+    let two: std::collections::BTreeSet<_> = made.changes.faces.kept(face).into_iter().collect();
+    let between = |e: &scx_brep::Edge<'_>| e.fins().all(|f| two.contains(&f.face));
+    let joint: Vec<_> = made
+        .body
+        .edges()
+        .filter(between)
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!((two.len(), joint.len()), (2, 1));
+    let edges = edges.iter().flat_map(|&e| made.changes.edges.kept(e));
+    let edges = edges.collect();
+    (made.body, joint[0], edges)
 }
 
 /// The upper edges between two pieces of the rim's chamfer where the groove's seam ends.

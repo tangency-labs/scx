@@ -467,10 +467,18 @@ fn the_chain_s_sheet_is_one_lamina_of_a_piece_per_pair_of_supports() {
         section: Section::Chord,
     };
     let tol = Document::default().resolution().approx();
-    let sheet =
-        with_cx(|cx| scx_blend::crease_sheet(&b, &[ask], tol, &mut Budget::unlimited(), cx))
-            .unwrap()
-            .expect("the sheet");
+    let sheet = with_cx(|cx| {
+        scx_blend::crease_sheet(
+            &b,
+            &[ask],
+            scx_blend::Reads::from(Proofs::Prove),
+            tol,
+            &mut Budget::unlimited(),
+            cx,
+        )
+    })
+    .unwrap()
+    .expect("the sheet");
     let faces = sheet.faces();
     // a piece per support its foot stands on beside the wall: the groove's link has one, the
     // round's two (from the groove across its seam) and the slope's two, each net within the
@@ -545,9 +553,16 @@ fn the_chain_s_sheet_keeps_its_pieces_inside_the_part() {
     };
     let tol = Document::default().resolution().approx();
     let (sheet, inside) = with_cx(|cx| {
-        let sheet = scx_blend::crease_sheet(&b, &[ask], tol, &mut Budget::unlimited(), cx)
-            .unwrap()
-            .expect("the sheet");
+        let sheet = scx_blend::crease_sheet(
+            &b,
+            &[ask],
+            scx_blend::Reads::from(Proofs::Prove),
+            tol,
+            &mut Budget::unlimited(),
+            cx,
+        )
+        .unwrap()
+        .expect("the sheet");
         let inside = sheet.inside(&b, cx).unwrap().expect("pieces inside");
         (sheet, inside)
     });
@@ -610,9 +625,16 @@ fn the_kept_sheet_s_free_edges_lie_on_the_faces_named() {
     };
     let tol = Document::default().resolution().approx();
     let inside = with_cx(|cx| {
-        let sheet = scx_blend::crease_sheet(&b, &[ask], tol, &mut Budget::unlimited(), cx)
-            .unwrap()
-            .expect("the sheet");
+        let sheet = scx_blend::crease_sheet(
+            &b,
+            &[ask],
+            scx_blend::Reads::from(Proofs::Prove),
+            tol,
+            &mut Budget::unlimited(),
+            cx,
+        )
+        .unwrap()
+        .expect("the sheet");
         sheet.inside(&b, cx).unwrap().expect("pieces inside")
     });
     let kept = inside.body();

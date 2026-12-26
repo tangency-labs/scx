@@ -241,6 +241,38 @@ fn offsets_at(a: &Support, b: &Support, fa: f64, fb: f64, (s, c): (f64, f64)) ->
     }
 }
 
+/// Whether another point stands off `a` and `b` by the same offsets as the point `r_a` off `a` at
+/// the foot `fa` (an arc length), nearer the edge, or so near as far that rounding of the
+/// comparison hides which (row `PF9405`). A curve at a constant distance from a circle is a
+/// circle and from a line a line, so two of them meet in two points, each the other's mirror
+/// image in the line through the circles' centres, or square to the line through the circle's
+/// centre. The offsets alone do not say which is meant, and a solve started at the edge finds the
+/// nearer: two arcs of 2 that meet at the edge cross again 5.136 of arc on, and the offsets of
+/// the feet 5 round them are those of the feet 0.136 round.
+///
+/// With `(s, c)` the wedge's sine and cosine and `k_a`, `k_b` the bends, the mirror is
+/// `n . x = s`, `n = (k_b + k_a c, k_a s)` in `a`'s frame (either centre put in shows it, and a bend
+/// of 0 gives a line's), and the point `p` is farther than its image by
+/// `4 s (n . p - s) / |n|^2` in the square. So `n . p` is held against `s`: no centre is formed,
+/// which may be so far off that the point's own place is lost in it.
+fn twin_nearer(a: &Support, b: &Support, fa: f64, ra: f64) -> bool {
+    // each bend as it is: `Support::point` keeps one under `STRAIGHT` too, and a long foot is moved by
+    // it more than rounding hides
+    let (ka, kb) = (a.kappa, b.kappa);
+    if ka == 0.0 && kb == 0.0 {
+        return false;
+    }
+    let p = a.point(fa) + a.inward(fa) * ra;
+    let (x, y) = (p.dot(a.t), p.dot(a.m));
+    let (s, c) = (a.t.cross(b.t), a.t.dot(b.t));
+    let past = (kb + ka * c) * x + ka * s * y - s;
+    // what comparing the point as computed may be off by: a few roundings of each term, the wedge's
+    // own among them. It does not enclose the solve that gave `ra`, ill set where the normals at the
+    // feet are near parallel
+    let unclear = 16.0 * f64::EPSILON * (1.0 + (ka.abs() + kb.abs()) * (x.abs() + y.abs()));
+    past > -unclear
+}
+
 /// The arc length along `b` where the ray from `from` along the unit `dir` meets it first.
 fn ray_meets(b: &Support, from: Vec2, dir: Vec2) -> Option<f64> {
     let k = b.kappa;
@@ -712,6 +744,12 @@ impl Measure {
         }
     }
 
+    /// Whether the offsets of its feet on the faces' curves belong to feet nearer the edge too
+    /// (row `PF9405`, [`twin_nearer`]): a solve from them alone may build those instead.
+    pub(crate) fn twinned(&self) -> bool {
+        self.curved().is_some() && self.exact().is_some_and(Exact::twinned)
+    }
+
     /// Its section, where that is exact.
     const fn exact(&self) -> Option<&Exact> {
         match self {
@@ -754,6 +792,20 @@ pub(crate) struct Exact {
 }
 
 impl Exact {
+    /// Whether the offsets of the sizes asked also belong to feet nearer the edge
+    /// ([`twin_nearer`]).
+    fn twinned(&self) -> bool {
+        let Section::Fits {
+            offsets: [ra, _], ..
+        } = offsets(self.wedge, self.kappa, self.asked)
+        else {
+            return false;
+        };
+        let [a, b] = supports(self.wedge, self.kappa);
+        // the first size is the distance to its foot, whatever the second is
+        twin_nearer(&a, &b, self.asked.first(), ra)
+    }
+
     /// The face the chamfer on the faces' curves may not run through ([`in_the_way`]).
     fn in_the_way(&self) -> Option<FaceId> {
         let on = in_the_way(&supports(self.wedge, self.kappa), self.asked, self.cut)?;
@@ -1345,8 +1397,9 @@ fn turned_about(s: &Surface, o: Point3, a: Vec3, within: f64, tol: f64) -> bool 
 /// station of an edge whose faces' sections square to it are exactly lines or circles, the same
 /// all along it ([`scx_surface::blend::sections_exact`]: a cylinder cut along its generator, a
 /// sphere or torus beside a coaxial face), at the link's own wedge ([`measured`]); `None` for
-/// other faces, and where the section has no chamfer of those distances and no face is in its
-/// way, which is held station by station. The feet are the asked distances along the faces'
+/// other faces, where the section has no chamfer of those distances and no face is in its
+/// way, and where those offsets belong to feet nearer the edge too ([`twin_nearer`]), which are
+/// held station by station. The feet are the asked distances along the faces'
 /// sections, the law of [`scx_surface::blend::Size::Chords`] ([`Size::held_law`]), read once:
 /// the blend is then the closed form the held sections are fitted to. `stand_in` gives the
 /// analytic surface a face stands for, where the plan read one.
@@ -1367,7 +1420,8 @@ pub(crate) fn held_constant<'s>(
     let wedge = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
     let m = measured(body, e, r, wedge, size, stand_in, budget, stop)?;
     let Some(face) = m.through(Profile::Chord) else {
-        return Ok(m.curved());
+        // offsets that belong to nearer feet too do not hold the distances asked
+        return Ok(m.curved().filter(|_| !m.twinned()));
     };
     let fits = match m.exact() {
         Some(x) if x.cut && matches!(size, Size::Chamfer(Chamfer::Equal(_))) => {
@@ -1603,6 +1657,65 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() <= 1e-12 * (1.0 + b.abs())
+    }
+
+    /// Row `PF9405`: two circles of 2 through the edge, 2.4 between them there, cross again 4.8
+    /// round: feet past half that have the offsets of feet as far short of the crossing.
+    #[test]
+    fn offsets_past_the_middle_of_two_arcs_belong_to_nearer_feet_too() {
+        let (wedge, kappa) = (2.4, [0.5; 2]);
+        let [a, b] = supports(wedge, kappa);
+        let read = |d: f64| match offsets(wedge, kappa, Asked::Distances([d; 2])) {
+            Section::Fits { offsets, .. } => offsets,
+            Section::NoChamfer(why) => panic!("{d}: {why}"),
+        };
+        for d in [0.5, 1.0, 2.0, 2.3] {
+            let ([near, _], [far, _]) = (read(d), read(4.8 - d));
+            assert!((near - far).abs() < 1e-9, "{d}: {near} {far}");
+            assert!(!twin_nearer(&a, &b, d, near), "{d}");
+            assert!(twin_nearer(&a, &b, 4.8 - d, far), "{d}");
+        }
+        // two straight faces meet once
+        let [a, b] = supports(wedge, [0.0; 2]);
+        assert!(!twin_nearer(&a, &b, 3.0, 3.0));
+    }
+
+    /// A face that hardly bends beside an arc of 1: its centre is 1e10 and 1e12 off, and the answer
+    /// is the same whichever face comes first. The mirror of [`twin_nearer`] is `x = s` but for
+    /// 1e-10. In the first the point is 0.040011 along the first face, `s` 0.03998933, 2.2e-5 past it;
+    /// in the second 0.93206909 to `s` 0.93203909, 3.0e-5 past. A little short of it neither is.
+    #[test]
+    fn a_nearer_twin_is_told_beside_a_face_that_hardly_bends_in_either_order() {
+        let cases = [
+            (0.04, 1e-10, [0.040_011, 0.040_011], [0.039_9; 2]),
+            (
+                1.2,
+                1e-12,
+                [0.932_069_085_967_226_3, 1.200_032],
+                [0.931_9, 1.199_8],
+            ),
+        ];
+        for (wedge, kappa, past, short) in cases {
+            for (d, nearer) in [(past, true), (short, false)] {
+                for (kappa, d) in [([kappa, 1.0], d), ([1.0, kappa], [d[1], d[0]])] {
+                    let [ra, _] = fits(wedge, kappa, Asked::Distances(d));
+                    let [a, b] = supports(wedge, kappa);
+                    assert_eq!(
+                        twin_nearer(&a, &b, d[0], ra),
+                        nearer,
+                        "{wedge} {kappa:?} {d:?}"
+                    );
+                }
+            }
+        }
+        // bends of 5e-13 and 1e-5: the point is 1.19e-8 past the line (in `n . p - s`), its image
+        // 2.4e-3 mm off and nearer. Without the smaller bend it would be 9.0e-9 short
+        let (kappa, d) = ([5e-13, 1e-5], [93_203.908_1, 119_999.998]);
+        for (kappa, d) in [(kappa, d), ([kappa[1], kappa[0]], [d[1], d[0]])] {
+            let [ra, _] = fits(1.2, kappa, Asked::Distances(d));
+            let [a, b] = supports(1.2, kappa);
+            assert!(twin_nearer(&a, &b, d[0], ra), "{kappa:?} {d:?}");
+        }
     }
 
     fn fits(wedge: f64, kappa: [f64; 2], asked: Asked) -> [f64; 2] {

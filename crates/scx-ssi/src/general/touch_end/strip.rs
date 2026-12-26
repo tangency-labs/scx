@@ -15,13 +15,14 @@
 //! zero of `f`: one curve, a graph over `r`, from the point to the strip's far end, and none
 //! beside it. Along the chord the curve stands off by a quarter of what it leaves its tangent by.
 
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::super::sampled::turn;
-use super::{TouchEnd, ball_box, chart_box, hessian_in_pieces, pieces};
+use super::{TouchEnd, ball_box, chart_box, hessian_in_pieces, in_charts, pieces};
 
 /// A strip over the tangent plane at a point of the curve, its far end inside a stated end's disc,
 /// that one curve alone runs along (module docs).
@@ -33,6 +34,9 @@ pub(crate) struct Strip {
     dirs: [Vec3; 2],
     long: f64,
     pub(crate) wide: f64,
+    /// The uv boxes the proof was made over: they hold every point over the strip of the two sheets
+    /// it is proved on, and no other sheet that comes back over it.
+    charts: [Extent2d; 2],
 }
 
 /// How many parts of the strip's length its sides are read over, so that `f`'s slope along it and
@@ -92,8 +96,11 @@ impl Strip {
         // the forms and their difference within `d` of the point, in pieces
         // over boxes proved to hold all of either surface there
         let forms = |d: f64| {
-            let ba = chart_box(a, uv[0], d, frame)?.over;
-            let bb = chart_box(b, uv[1], d, frame)?.over;
+            let (ca, cb) = (
+                chart_box(a, uv[0], d, frame)?,
+                chart_box(b, uv[1], d, frame)?,
+            );
+            let (ba, bb) = (ca.over, cb.over);
             let at = |s: &Surface, uv: Point2| {
                 hessian_in_pieces(s, ball_box(s, uv, round)?, [1; 2], frame).map(most)
             };
@@ -104,7 +111,8 @@ impl Strip {
             let nb = pieces(&tb, bb, at(b, uv[1])?, least);
             let ha = hessian_in_pieces(a, ba, na, frame)?;
             let hb = hessian_in_pieces(b, bb, nb, frame)?;
-            Some((ha, hb, [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]]))
+            let h = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
+            Some((ha, hb, h, [ca.holds, cb.holds]))
         };
         let half = Ivl::from(0.5);
         let part = |long: f64, i: u32| Ivl {
@@ -115,7 +123,7 @@ impl Strip {
         // the point to the end, which lies `aside` of the chord; a guess that the enclosures over
         // the strip then prove or do not.
         let long = entry(t.held)?;
-        let (_, _, [ww, wq, _]) = forms(1.25 * long)?;
+        let (_, _, [ww, wq, _], _) = forms(1.25 * long)?;
         let least = g - long * wq.mag();
         if least <= 0.0 {
             return None;
@@ -128,7 +136,7 @@ impl Strip {
         let wide = (2.0 * stands).max(aside.abs() * long / ahead + stands);
         let long = entry(t.held - wide)?;
         let d = (long * long + wide * wide).sqrt();
-        let (ha, hb, [ww, wq, qq]) = forms(1.25 * d)?;
+        let (ha, hb, [ww, wq, qq], charts) = forms(1.25 * d)?;
         // the points over the strip are within the reach the forms hold over
         let tall = 0.5 * most(ha).max(most(hb)) * d * d + (gw.mag() + gq.mag()) * d + 2.0 * off;
         // and b's foot, `off` aside of the point at most, leaves its box over the strip
@@ -171,7 +179,24 @@ impl Strip {
             dirs: [w, q],
             long,
             wide,
+            charts,
         })
+    }
+
+    /// The point of the curve it starts at.
+    pub(crate) const fn start(&self) -> Point3 {
+        self.from
+    }
+
+    /// Whether `p`, the point of both surfaces at `uv`, is on the one curve there: over the strip by
+    /// more than the rounding, and at both surfaces on the sheet the strip is proved on.
+    pub(crate) fn holds(&self, surfaces: [&Surface; 2], uv: [Point2; 2], p: Point3) -> bool {
+        let round = rounding(self.from);
+        let [w, q] = self.dirs;
+        let d = p - self.from;
+        (round..=self.long - round).contains(&d.dot(w))
+            && d.dot(q).abs() <= self.wide - round
+            && in_charts(surfaces, &self.charts, uv)
     }
 
     /// Whether the cubic of control points `c` lies, all of it, over this strip or inside the disc

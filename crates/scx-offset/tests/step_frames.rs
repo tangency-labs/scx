@@ -105,8 +105,22 @@ fn a_tread_offset_past_its_top_builds_the_same_step_in_every_frame() {
                     .unwrap_or_else(|e| panic!("{case}: {e:?}"));
                 // The top goes down on its own footprint: the riser is used up at the tread, and
                 // the wall below it is the cut's (row PF7500). The tread going up turns the
-                // riser over, which stays.
-                let used = done.report.warnings.iter().map(|w| match w.kind {
+                // riser over, which stays. The face passed is left standing, k zones off (row
+                // PF8520).
+                let (left, rest): (Vec<_>, Vec<_>) = done
+                    .report
+                    .warnings
+                    .iter()
+                    .partition(|w| matches!(w.kind, WarningKind::LeftStanding { .. }));
+                let passed = if dist < 0.0 { tread } else { topf };
+                let off = |w: &scx_brep::op::Warning| match w.kind {
+                    WarningKind::LeftStanding {
+                        above, passed: p, ..
+                    } => p == passed && (above.mm() + dist.signum() * k * zone).abs() < 1e-9,
+                    _ => false,
+                };
+                assert!(left.len() == 1 && off(left[0]), "{case}: {left:?}");
+                let used = rest.iter().map(|w| match w.kind {
                     WarningKind::FaceUsedUp {
                         after: Some(after),
                         others: 0,

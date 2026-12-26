@@ -240,18 +240,22 @@ fn rim_chamfer_at_option_f(host: &str, want: f64) {
     );
 }
 
-/// PF6270 and PF6109's torus: the slit at 5 degrees, zA 6.15, chamfered 1.2 (below
+/// PF6270 and PF6109's torus, and PF6375's rod: the slit at 5 degrees, zA 6.15, chamfered 1.2 (below
 /// s* = 1.412942, the two chamfers meet on the mirror plane) and 1.5 (past it, each runs on
 /// round the host and closes on itself), at option F's truths from the points' notes
-/// (`wrap_truth.py`; the torus's to 1e-5). Each rail lies within the zone (1e-5) of its exact
+/// (`wrap_truth.py`; both hosts' to 1e-5). Each rail lies within the zone (1e-5) of its exact
 /// curve, which moves a section of legs `s` by at most `s * 1e-5` of area, along two rims each
 /// no longer than the host's section `2 pi R / cos(5 deg)`: `4 pi R s 1e-5 / cos 5` (1.5e-3 at
 /// 1.2, 1.9e-3 at 1.5), with the torus's truth's 1e-5 on top. (Measured, release: 1.1e-4 to
 /// 1.7e-4.)
 #[test]
-fn the_torus_slit_chamfers_close_and_wrap_at_option_f() {
-    // the rod's (25082.417393 at 1.2, 25055.554355 at 1.5) are refused (row PF6375)
-    for (host, s, want) in [("torus", 1.2, 69036.95441), ("torus", 1.5, 69010.15243)] {
+fn the_slits_chamfers_close_and_wrap_at_option_f() {
+    for (host, s, want) in [
+        ("torus", 1.2, 69_036.954_41),
+        ("torus", 1.5, 69_010.152_43),
+        ("cylinder", 1.2, 25_082.417_399),
+        ("cylinder", 1.5, 25_055.554_362),
+    ] {
         let p = at(&[
             ("host", Value::Text(host.into())),
             ("zA", Value::Num(6.15)),

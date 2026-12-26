@@ -35,7 +35,8 @@ pub struct SplineBlock {
 
 /// The solid over the region between the spline of `degree`, `knots` and control points `net`,
 /// which runs from its lowest `x` to its highest, and the line `y = back` behind it, from
-/// `z = low` to `high`: five planes and the spline's upright wall.
+/// `z = low` to `high`: five planes and the spline's upright wall. A spline that ends on that line
+/// ends on the back wall's own corner, and there is no right-hand wall.
 ///
 /// # Errors
 ///
@@ -68,15 +69,17 @@ pub fn spline_block(
     let inside = d.add_shell(ShellRecord::new(region))?;
     // counter-clockwise seen from above, from the spline's start
     let corners = [[x0, y0], [x1, y1], [x1, back], [x0, back]];
+    let pointed = y1 - back == 0.0;
     let mut ring = |z: f64| -> Result<_> {
         let p = corners.map(|[x, y]| Point3::new(x, y, z));
-        let mut v = [None; 4];
-        for (slot, p) in v.iter_mut().zip(p) {
-            *slot = Some(d.add_vertex(VertexRecord::new(p))?);
-        }
-        let [Some(a), Some(b), Some(c), Some(e)] = v else {
-            return Err(GenError::Degenerate("ring"));
+        let a = d.add_vertex(VertexRecord::new(p[0]))?;
+        let b = d.add_vertex(VertexRecord::new(p[1]))?;
+        let c = if pointed {
+            b
+        } else {
+            d.add_vertex(VertexRecord::new(p[2]))?
         };
+        let e = d.add_vertex(VertexRecord::new(p[3]))?;
         Ok((p, [a, b, c, e]))
     };
     let (pl, vl) = ring(low)?;
@@ -91,23 +94,25 @@ pub fn spline_block(
     };
     let mut sides = |[_, p1, p2, p3]: [Point3; 4], [v0, v1, v2, v3]: [_; 4], p0: Point3| {
         Ok::<_, GenError>([
-            line(p1, p2, [v1, v2])?,
-            line(p2, p3, [v2, v3])?,
-            line(p3, p0, [v3, v0])?,
+            if pointed {
+                None
+            } else {
+                Some(line(p1, p2, [v1, v2])?)
+            },
+            Some(line(p2, p3, [v2, v3])?),
+            Some(line(p3, p0, [v3, v0])?),
         ])
     };
     let [l1, l2, l3] = sides(pl, vl, pl[0])?;
     let [h1, h2, h3] = sides(ph, vh, ph[0])?;
-    let mut up = [None; 4];
-    for (slot, ((p, q), ends)) in up
-        .iter_mut()
-        .zip(pl.into_iter().zip(ph).zip(vl.into_iter().zip(vh)))
-    {
-        *slot = Some(line(p, q, [ends.0, ends.1])?);
-    }
-    let [Some(u0), Some(u1), Some(u2), Some(u3)] = up else {
-        return Err(GenError::Degenerate("uprights"));
+    let u0 = line(pl[0], ph[0], [vl[0], vh[0]])?;
+    let u1 = line(pl[1], ph[1], [vl[1], vh[1]])?;
+    let u2 = if pointed {
+        u1
+    } else {
+        line(pl[2], ph[2], [vl[2], vh[2]])?
     };
+    let u3 = line(pl[3], ph[3], [vl[3], vh[3]])?;
     let mut spline = |z: f64, [a, b, ..]: [_; 4]| -> Result<EdgeId> {
         let shape = EdgeShape::Curve {
             curve: rim(z)?,
@@ -151,24 +156,24 @@ pub fn spline_block(
     let x = Vec3::new(1.0, 0.0, 0.0);
     let y = Vec3::new(0.0, 1.0, 0.0);
     let [_, right, behind, left] = pl;
+    let [l0s, h0s, u0s, u1s, u2s, u3s] = [l0, h0, u0, u1, u2, u3].map(Some);
     let flats = [
-        (right, x, y, vec![(l1, fw), (u2, fw), (h1, rv), (u1, rv)]),
-        (behind, y, x, vec![(l2, fw), (u3, fw), (h2, rv), (u2, rv)]),
+        (right, x, y, [(l1, fw), (u2s, fw), (h1, rv), (u1s, rv)]),
+        (behind, y, x, [(l2, fw), (u3s, fw), (h2, rv), (u2s, rv)]),
         (
             left,
             x * -1.0,
             y,
-            vec![(l3, fw), (u0, fw), (h3, rv), (u3, rv)],
+            [(l3, fw), (u0s, fw), (h3, rv), (u3s, rv)],
         ),
-        (
-            left,
-            z * -1.0,
-            x,
-            vec![(l3, rv), (l2, rv), (l1, rv), (l0, rv)],
-        ),
-        (ph[3], z, x, vec![(h0, fw), (h1, fw), (h2, fw), (h3, fw)]),
+        (left, z * -1.0, x, [(l3, rv), (l2, rv), (l1, rv), (l0s, rv)]),
+        (ph[3], z, x, [(h0s, fw), (h1, fw), (h2, fw), (h3, fw)]),
     ];
-    for (at, normal, along, uses) in flats {
+    for (at, normal, along, uses) in flats.into_iter().skip(usize::from(pointed)) {
+        let uses: Vec<_> = uses
+            .into_iter()
+            .filter_map(|(e, sense)| Some((e?, sense)))
+            .collect();
         let frame = Frame::new(at, normal, along).ok_or(GenError::Degenerate("frame"))?;
         let plane = Surface::Plane(Plane::new(frame));
         let loops = d.exact_loops(&plane, &[uses], doc).map_err(bad("loops"))?;

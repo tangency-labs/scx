@@ -2,8 +2,30 @@
 //! Lower bounds against whole supporting surfaces, independent of trims.
 use scx_bodyq::{CylinderFace, Nearest, OutwardPlane};
 use scx_num::{interval::Ivl, vector3d::Point3};
+use scx_nurbs_surface::NurbsSurface;
 
 type WeightedNet<'a> = (&'a [[f64; 3]], &'a [f64]);
+
+/// [`control_hull`] of a whole net. A piece cut from a periodic net's copies is read on that net's
+/// formula, and where two copies meet it stores only one of their two end rows: its own controls
+/// do not hold the surface, so they prove nothing.
+pub(super) fn net_beyond(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    w: Point3,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, scx_field::Error> {
+    if !core::ptr::eq(n.formula(), n) {
+        return Ok(false);
+    }
+    // Both accessors borrow the same optional rational net.
+    let weighted = n
+        .weighted_points()
+        .zip(n.weights())
+        .map(|(h, r)| (h.points(), r.points()));
+    control_hull(n.points().points(), weighted, p, w, budget, stop)
+}
 
 // Let w be the boundary witness already found and p the query. If every
 // control c satisfies (c - w) · (p - w) <= 0, so does every point of the

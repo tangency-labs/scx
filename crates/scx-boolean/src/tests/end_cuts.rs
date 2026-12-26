@@ -152,6 +152,7 @@ fn a_closed_edges_two_ends_are_two_removals() {
                         &touched,
                         &crate::given::Given::NONE,
                         &contacts,
+                        &[],
                         &held,
                         c,
                         &mut budget,
@@ -162,16 +163,22 @@ fn a_closed_edges_two_ends_are_two_removals() {
                 .collect();
             assert_eq!(touches.len(), 5, "k {k}, reversed {reversed}");
             assert!(touches.iter().all(|t| t.removes && t.vertex == v));
-            let cut = |at: Vec<Point3>| EndCut {
+            let cut = |at: Vec<Point3>, end: EdgeEnd, t: f64, wall: FaceId| EndCut {
                 side: Side::A,
                 edge: rim.id(),
                 vertex: v,
                 at,
+                end,
+                t,
+                faces: vec![wall],
             };
             let first = [1.0, 1.0 - 1e-9, 1.0 - 2e-9, 0.5].map(|s| on_circle(s * far));
             assert_eq!(
                 end_cuts(&touches),
-                [cut(first.to_vec()), cut(vec![on_circle(last)])],
+                [
+                    cut(first.to_vec(), EdgeEnd::Start, far, walls[0]),
+                    cut(vec![on_circle(last)], EdgeEnd::End, last, walls[1])
+                ],
                 "k {k}, reversed {reversed}"
             );
         }
@@ -192,6 +199,7 @@ fn an_ends_crossings_are_ordered_along_the_edge() {
         faces: vec![FaceId::from_raw(1)],
         at: round(t),
         removes,
+        corner: None,
     };
     let (start, end) = (EdgeEnd::Start, EdgeEnd::End);
     assert!(round(5.0).distance(round(0.0)) < round(3.0).distance(round(0.0)));

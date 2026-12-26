@@ -299,9 +299,9 @@ fn the_disc_round_keeps_its_bottom_rim() {
 
 /// Rig `fillets/5158`: #1467's 40 x 20 x 10 box, its top edge on the 10 mm face rounded
 /// r 10.01. The round on the continued wall passes 5e-6 inside the bottom edge, within the
-/// body's tolerance, so it is trimmed at its crease as before.
+/// body's tolerance: the edge is kept, as at any larger radius (row PF8630; the pin rolls past).
 #[test]
-fn a_round_a_hair_past_its_wall_is_trimmed_at_its_crease() {
+fn a_round_a_hair_past_its_wall_keeps_the_far_edge() {
     let r = 10.01_f64;
     let inside = (r * r + (r - 10.0) * (r - 10.0)).sqrt() - r;
     assert!(inside < 1e-5, "{inside}");
@@ -314,7 +314,7 @@ fn a_round_a_hair_past_its_wall_is_trimmed_at_its_crease() {
     holds(
         &done,
         6,
-        8000.0 - 40.0 * lost_on_continued_wall(10.0, r),
+        8000.0 - 40.0 * lost_keeping_the_edge(10.0, r),
         1e-9,
     );
 }

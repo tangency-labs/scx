@@ -4,6 +4,7 @@
 //! writer, which is that crate's).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord, RegionId,
@@ -11,6 +12,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Line};
 use scx_make::Defect;
+use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector3d::Point3;
@@ -63,6 +65,21 @@ impl<'d> Writer<'d> {
         let e = self
             .draft
             .add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))?;
+        self.ends.insert(e, ends);
+        Ok(e)
+    }
+
+    /// [`Self::edge`] with the accuracy `record` states.
+    pub(crate) fn recorded_edge(
+        &mut self,
+        curve: Curve,
+        interval: Extent1d,
+        ends: [VertexId; 2],
+        record: Recorded,
+    ) -> Result<EdgeId, TaperError> {
+        let mut geom = EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends);
+        geom.accuracy = Some(Arc::new(record));
+        let e = self.draft.add_edge(geom)?;
         self.ends.insert(e, ends);
         Ok(e)
     }

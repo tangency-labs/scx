@@ -542,12 +542,14 @@ impl Sets {
         i
     }
 
-    pub(crate) fn join(&mut self, a: usize, b: usize) {
+    /// Joins the sets of `a` and `b`; whether they were two.
+    pub(crate) fn join(&mut self, a: usize, b: usize) -> bool {
         let (ra, rb) = (self.root(a), self.root(b));
         let (lo, hi) = (ra.min(rb), ra.max(rb));
         if let Some(slot) = self.0.get_mut(hi) {
             *slot = u32::try_from(lo).unwrap_or(u32::MAX);
         }
+        lo != hi
     }
 }
 

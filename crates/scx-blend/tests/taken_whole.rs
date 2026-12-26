@@ -225,17 +225,20 @@ fn corner_rounded_off(lengths: [f64; 3], r: f64) -> f64 {
 #[test]
 fn rounds_whose_corner_takes_their_edges_fit_at_the_edge_length() {
     // the fork's capi `scenario_cube_corner_rounds_as_wide_as_faces_refused`: a 20 cube's
-    // corner takes `r <u, e> = r` of each edge, so the fit is 20 (open)
+    // corner takes `r <u, e> = r` of each edge, so the fit is 20. At 20 itself the rounds are an
+    // eighth of the ball, which the fork refuses (row `PF8803`): 20 is named, not a step under
     let cube = block([20.0, 20.0, 20.0]);
     let es = corner_edges(&cube, [20.0; 3]);
     assert_eq!(es.len(), 3);
-    for r in [20.0, 25.0] {
-        assert_named(&cube, &es, &[round(&es, r)], 20.0);
+    for r in [20.1, 25.0] {
+        let fit = fits(&es, &run(&cube, &[round(&es, r)]).unwrap_err());
+        assert!((fit - 20.0).abs() <= 1e-9, "{r}: {fit}");
     }
-    let fit = assert_named(&cube, &es, &[round(&es, 20.0)], 20.0);
-    let built = run(&cube, &[round(&es, fit)]).unwrap();
-    let want = 8000.0 - corner_rounded_off([20.0; 3], fit);
-    assert!((vol(&built) - want).abs() <= 1e-9 * want, "{}", vol(&built));
+    for r in [20.0, 19.99] {
+        let built = run(&cube, &[round(&es, r)]).unwrap();
+        let want = 8000.0 - corner_rounded_off([20.0; 3], r);
+        assert!((vol(&built) - want).abs() <= 1e-9 * want, "{}", vol(&built));
+    }
 }
 
 /// A 20 x 20 x 5 plate's corner rounded at its three edges: at 5, the thickness, the

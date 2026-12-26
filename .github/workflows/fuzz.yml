@@ -1,0 +1,45 @@
+# Written for solidcorex. Apache-2.0.
+# The fuzz targets of the file readers (crates/scx-fuzz, issue #436 decision 7), 15 minutes each,
+# side by side. Only on the schedule or started by hand: no push or pull request runs them, and no
+# merge reads them. A finding fails the run and is kept as its artifact: the input, and the reason
+# beside it (crates/scx-fuzz/README.md says how to run it again). The job has no secrets and a
+# read-only token.
+name: fuzz
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+jobs:
+  fuzz:
+    # A fork's own schedule does not run them; its owner still can by hand, with the fork's minutes.
+    if: github.event_name != 'schedule' || github.repository == 'tangency-labs/scx'
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-4vcpu-ubuntu-2404' }} # one core for each target
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing below writes to the repository
+      # No --locked: with no crate from outside, a stale lock only lacks a crate of this repository.
+      - run: cargo clippy --manifest-path crates/scx-fuzz/Cargo.toml --all-targets -- -D warnings
+      - name: Build and test the harness
+        run: cargo test --release --manifest-path crates/scx-fuzz/Cargo.toml
+      - name: Run the targets
+        env:
+          SEED: ${{ github.run_id }}
+        run: cargo run --release --manifest-path crates/scx-fuzz/Cargo.toml -- run --seconds 900 --seed "$SEED" --out fuzz-out
+      - name: Keep the findings
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-findings
+          path: fuzz-out/*/findings/
+          if-no-files-found: ignore
+          retention-days: 30

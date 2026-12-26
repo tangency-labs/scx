@@ -28,9 +28,10 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
 use super::super::loops::Side;
+use super::super::march::Rule;
 use super::super::rim_curves::{Start, held, joined};
 use super::super::rims::{Rims, rims};
-use super::super::{Branch, SsiError, Traced, intersect_crossing_under};
+use super::super::{Branch, SideReach, SsiError, Traced, intersect_crossing_under};
 
 /// The net of `degree` in `v` on one Bezier span each way.
 fn patch(u: [f64; 2], v: [f64; 2], degree: usize, pts: Vec<[f64; 3]>) -> (Surface, Extent2d) {
@@ -119,6 +120,7 @@ fn outcomes(h: f64, c: f64) -> Vec<(String, Result<bool, String>)> {
                 mm(1e-3),
                 true,
                 proofs,
+                SideReach::Half,
                 &mut Budget::unlimited(),
                 &Stop::new(),
             );
@@ -194,7 +196,7 @@ fn sides(a: &(Surface, Extent2d), b: &(Surface, Extent2d), proofs: Proofs) -> Ri
         [&a.1, &b.1],
         res,
         res.zone(),
-        proofs,
+        Rule::CERTIFIED.under(proofs),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -358,6 +360,7 @@ fn meet(
         mm(1e-3),
         true,
         proofs,
+        SideReach::Half,
         &mut Budget::unlimited(),
         &Stop::new(),
     )

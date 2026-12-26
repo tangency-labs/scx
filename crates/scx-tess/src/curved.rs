@@ -32,7 +32,9 @@
 //! |sum w_i b_i|` of a point at weights `w` is at most `max_i (rho_i - d . b_i)` for any unit
 //! `d`, here the one at `mid`), for a sphere or torus `rho - sqrt(rho² - R²)` with `R` its
 //! smallest enclosing circle and `rho` the least radius of curvature (exact for a sphere: the
-//! triangle lies in the convex hull of the cap the circle cuts). A triangle that fails gets
+//! triangle lies in the convex hull of the cap the circle cuts), or, on a torus tighter round its
+//! axis than round its tube, the tube's bend and the bend round the axis bounded apart and added
+//! ([`apart_sag`]), its normal then asked at each corner too. A triangle that fails gets
 //! its centroid as a new point and the face is triangulated again, at most [`ROUNDS`] times.
 
 mod history;
@@ -50,7 +52,8 @@ use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
-use scx_num::fmath::{acos, cos, ln, powf, sin, tan};
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath::{acos, asin, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
 use scx_num::polygon;
 use scx_num::units::Length;
@@ -102,16 +105,21 @@ enum Kind {
     /// of `v`.
     Ruled { r0: f64, slope: f64, slant: f64 },
     /// A sphere (`centre` 0) or torus: circumference radius `centre + tube cos(psi)` at the
-    /// `v` angle `psi`, `rho` the least radius of curvature, `v` the arcs of `v`. A horn
-    /// torus (`pinch`) has no least radius: its parallels' radius of curvature, `(centre +
-    /// tube cos psi) / -cos psi` inside the tube, falls to 0 at the pole, so `rho` is the
-    /// tube's and a triangle's own bound reads its corners' `psi` (see `Rules::bound`).
+    /// `v` angle `psi`, `v` the arcs of `v`, `least` its least radius of curvature (a horn
+    /// torus, which has none: its tube's), `rho` the radius its lattice, edges and enclosing
+    /// circles are sized by: its tube's, in a display mesh `least` ([`Rules::with_most`]). A torus's parallels' radius of curvature, `(centre +
+    /// tube cos psi) / -cos psi` inside the tube, is `centre - tube` at the inner equator: on a
+    /// ring torus with a hole narrower than its tube (`apart`) tighter than the tube's, on a
+    /// horn torus (`pinch`, `apart` too) 0 at the pole. There a triangle's own bound reads its
+    /// corners' `psi` ([`apart_sag`]); elsewhere the tube's radius bounds every direction.
     Round {
         rho: f64,
+        least: f64,
         centre: f64,
         tube: f64,
         v: Arcs,
         pinch: bool,
+        apart: bool,
     },
 }
 
@@ -185,10 +193,12 @@ impl Rules {
                 (
                     Kind::Round {
                         rho: r,
+                        least: r,
                         centre: 0.0,
                         tube: r,
                         v: Arcs::half(),
                         pinch: false,
+                        apart: false,
                     },
                     Arcs::turn(1.0),
                 )
@@ -197,7 +207,8 @@ impl Rules {
                 let (big, r) = (t.major().mm(), t.minor().mm());
                 (
                     Kind::Round {
-                        rho: if t.pole().is_some() {
+                        rho: r,
+                        least: if t.pole().is_some() {
                             r
                         } else {
                             r.min(big - r)
@@ -206,6 +217,7 @@ impl Rules {
                         tube: r,
                         v: Arcs::turn(1.0),
                         pinch: t.pole().is_some(),
+                        apart: tighter_round_axis(t),
                     },
                     Arcs::turn(1.0),
                 )
@@ -237,10 +249,31 @@ impl Rules {
     }
 
     /// These rules for a display mesh of a body whose longest lattice side is `most`
-    /// ([`crate::sampled::longest`]).
+    /// ([`crate::sampled::longest`]); an infinite `most` is the proved mesh's, as these are.
+    ///
+    /// A display keeps a ring torus's least radius every way, however narrow its hole (the
+    /// proved mesh bounds the two bends apart, [`apart_sag`]): on the coarser lattice some
+    /// displays clean on this one had triangles facing away, or none at all (PF8585).
     pub(crate) const fn with_most(mut self, most: f64) -> Self {
         self.most = most;
+        if self.is_display()
+            && let Kind::Round {
+                rho,
+                least,
+                pinch,
+                apart,
+                ..
+            } = &mut self.kind
+        {
+            *rho = *least;
+            *apart = *pinch;
+        }
         self
+    }
+
+    /// Whether these are a display mesh's rules ([`Rules::with_most`]).
+    const fn is_display(&self) -> bool {
+        self.most.is_finite()
     }
 
     /// These rules with the refinement cap `cap` ([`crate::grid::refine_cap`]).
@@ -299,8 +332,43 @@ impl Rules {
                 };
                 1.0 / (least * slant)
             }
-            Kind::Round { rho, .. } => 1.0 / rho,
+            Kind::Round { least, .. } => 1.0 / least,
         }
+    }
+
+    /// The sag a lattice step or an edge's segment round the axis may take on a torus bounded
+    /// apart: what a triangle of side [`SIDE`] of the chord's leaves of it (its enclosing circle
+    /// takes `SIDE^2`, [`Rules::round_spatial`]). `None` elsewhere and in a display mesh.
+    fn axis_sag(&self) -> Option<f64> {
+        (!self.is_display() && matches!(self.kind, Kind::Round { apart: true, .. }))
+            .then_some((1.0 - SIDE * SIDE) * self.chord)
+    }
+
+    /// The rows a sphere's or torus's lattice is laid in; `None` on a ruled face.
+    fn round_rows(&self) -> Option<RoundRows> {
+        let Kind::Round {
+            rho, centre, tube, ..
+        } = self.kind
+        else {
+            return None;
+        };
+        let turn = self.torus_side();
+        // A ring torus under a turning bound: the side in space without it, and the
+        // angle's side on the unit sphere of normals (PF1697): rows at most `ROW` of it
+        // apart in `psi`, each row's points at most it apart in `|cos psi| phi`, so the
+        // lattice is about equilateral in the turn of the normal, not in the tube's.
+        let side = if turn.is_some() {
+            self.round_spatial(rho)
+        } else {
+            self.round_side(rho)
+        };
+        Some(RoundRows {
+            side,
+            turn,
+            sag: self.axis_sag(),
+            centre,
+            tube,
+        })
     }
 
     /// The angle step `dphi` of the row at `y` over `phi0..phi1` (called with a size field
@@ -388,7 +456,7 @@ impl Rules {
     /// turning bound `a`: no longer than the length over which the face's tightest radius turns
     /// by `a`, or, on a ring torus, its normal turning by no more along it ([`Rules::torus_turn`]).
     fn side_turns_within(&self, c: &Corners, i: usize, j: usize, a: f64) -> bool {
-        let Kind::Round { rho, .. } = self.kind else {
+        let Kind::Round { least: rho, .. } = self.kind else {
             return true;
         };
         let (Some(p), Some(q), Some(pu), Some(qu)) =
@@ -548,40 +616,47 @@ impl Rules {
                 }
             }
             Kind::Round {
-                rho,
-                centre,
-                tube,
-                v,
-                pinch,
+                rho, least, apart, ..
             } => {
                 if let Some(a) = self.angle_at(rho)
-                    && longest > (a * rho) * (a * rho) * (1.0 + SLACK)
+                    && longest > (a * least) * (a * least) * (1.0 + SLACK)
                     && [(0, 1), (1, 2), (2, 0)]
                         .into_iter()
                         .any(|(i, j)| !self.side_turns_within(t, i, j, a))
                 {
                     return None;
                 }
-                if pinch {
-                    // A horn torus: no one radius of curvature bounds it.
-                    let r2 = enclosing_squared(sides, n.length_squared());
-                    let sag = pinched_sag(self, t, [centre, tube, rho], v, r2)?;
-                    return holds(sag).then(|| held(sag));
+                // The bounds below are of the triangle through the surface's own points. The
+                // mesh's differ at an edge by its gap ([`Corners::gap`]), added once by the
+                // reader: its circle can be the smaller one.
+                let r2 = match t.on {
+                    None => enclosing_squared(sides, n.length_squared()),
+                    Some([a, b, c]) => {
+                        let sides = [b - a, c - b, a - c].map(Vec3::length_squared);
+                        enclosing_squared(sides, (b - a).cross(c - a).length_squared())
+                    }
+                };
+                if apart {
+                    // A hole far under the chord lets a triangle reach far round it: one that
+                    // faces the surface at its middle may face away from it at a corner.
+                    if !self.is_display() && !faces_at_corners(surface, t, n) {
+                        return None;
+                    }
+                    apart_sag(self, t.uv.into_iter().zip(t.pole), r2)?
+                } else {
+                    tube_sag(rho, r2)?
                 }
-                let r2 = enclosing_squared(sides, n.length_squared());
-                if r2.is_nan() || r2 >= rho * rho {
-                    return None;
-                }
-                r2 / (rho + sqrt(rho * rho - r2))
             }
         };
         holds(sag).then(|| held(sag))
     }
 
-    /// Whether the side from corner `i` to corner `j` of the triangle `c` alone breaks a bound
-    /// of [`Rules::bound`] that every triangle on it is held to, read so that a third corner
-    /// can only add to it: longer than the edge length asked, or past the chord by its own sag
-    /// (on a round surface over half its length, within a triangle's enclosing radius; on a
+    /// Whether the side from corner `i` to corner `j` of the triangle `c`, which failed, is to be
+    /// cut rather than a point put inside: it breaks a bound of [`Rules::bound`] that every
+    /// triangle on it is held to, read so that a third corner can only add to it (but for
+    /// [`side_faces_away`], where another third corner might pass): longer than the edge length asked, or past the chord by its own sag
+    /// (on a round surface over half its length, within a triangle's enclosing radius, and on a
+    /// torus bounded apart over its own angle round the axis at the wider of its ends; on a
     /// ruled one over its own angle span, which a triangle's span holds, at the larger of its
     /// corners' radii where the third corner lies within that span, as every point refining
     /// puts inside then does, else at the smaller). No point inside a triangle on such a side
@@ -655,7 +730,7 @@ impl Rules {
                 let s = sin(0.25 * span);
                 slanted(2.0 * rho * s * s, slant)
             }
-            Kind::Round { rho, pinch, .. } => {
+            Kind::Round { rho, apart, .. } => {
                 if !(a.2 || b.2) && (self.u.angle(b.0.x) - self.u.angle(a.0.x)).abs() >= PI {
                     return true;
                 }
@@ -677,14 +752,28 @@ impl Rules {
                 {
                     return true;
                 }
-                let r2 = long / 4.0;
-                if pinch || r2.is_nan() {
-                    return false;
-                }
-                if r2 >= rho * rho {
+                // Nor where the triangle faces away from the surface at an end of the side, its
+                // longest ([`side_faces_away`]).
+                if apart && side_faces_away(surface, c, i, j) {
                     return true;
                 }
-                r2 / (rho + sqrt(rho * rho - r2))
+                // Between the surface's own points, as the triangle's circle.
+                let r2 =
+                    c.on.and_then(|on| Some((*on.get(j)? - *on.get(i)?).length_squared()))
+                        .unwrap_or(long)
+                        / 4.0;
+                if r2.is_nan() {
+                    return false;
+                }
+                let sag = if apart {
+                    apart_sag(self, [(a.0, a.2), (b.0, b.2)].into_iter(), r2)
+                } else {
+                    tube_sag(rho, r2)
+                };
+                let Some(sag) = sag else {
+                    return true;
+                };
+                sag
             }
         };
         sag > self.chord * (1.0 + SLACK)
@@ -740,16 +829,51 @@ pub(crate) fn side_folds(surface: &Surface, c: &Corners, i: usize, j: usize) -> 
     (b - a).cross(q - a).dot(ns.as_vec()) <= 0.0
 }
 
+/// Whether the triangle `c` faces away from `surface` at an end of its side `i`-`j`, where that
+/// is its longest: asked of a boundary side of a torus bounded apart, whose triangles must face
+/// it at every corner ([`faces_at_corners`]). A boundary side far round a narrow hole may hold
+/// the chord asked, but it crosses the hole, and the normals at its ends
+/// stand far apart. Every point put inside lies nearer the side's middle in `uv`, off the chord
+/// by the side's own bend: the triangle on the side only turns edge on to the surface, until a
+/// centroid repeats. Halved, the side's ends turn half as far. Only the longest side, as in
+/// [`side_folds`]: a triangle turned by a far corner takes a point first.
+fn side_faces_away(surface: &Surface, c: &Corners, i: usize, j: usize) -> bool {
+    let k = 3 - i - j;
+    let (Some(&a), Some(&b), Some(&far)) = (c.at.get(i), c.at.get(j), c.at.get(k)) else {
+        return false;
+    };
+    let side = (b - a).length_squared();
+    if side < (far - a).length_squared() || side < (far - b).length_squared() {
+        return false;
+    }
+    let [p, q, r] = c.at;
+    let n = (q - p).cross(r - p);
+    [i, j].into_iter().any(|e| {
+        let (Some(&uv), Some(false)) = (c.uv.get(e), c.pole.get(e)) else {
+            return false;
+        };
+        surface
+            .normal(uv, [Approach::Above; 2])
+            .is_some_and(|m| n.dot(m.as_vec()) <= 0.0)
+    })
+}
+
 /// The longest an edge's segment may be on a ring torus face for the spec's turning bound
 /// (PF1697), where the use's pcurve `curve` is a parallel (one `v`) or a meridian (one `u`),
 /// both of which the torus's own seams and its cuts square to its axis are: along a parallel
 /// at `psi` the normal turns `|cos psi|` per radian of `phi`, over `centre + tube cos psi` of
 /// length, along a meridian one per radian, over `tube` of length ([`Rules::torus_turn`] of a
-/// segment so long is at most the bound, its `dpsi` or its `dphi` zero). `None` on any other
-/// face or pcurve, or where no bound binds: the face's tightest radius bounds the edge.
-pub(crate) fn torus_turn_length(surface: &Surface, spec: &TessSpec, curve: &Curve2) -> Option<f64> {
-    let rules = Rules::of(surface, spec)?;
-    rules.torus_side()?;
+/// segment so long is at most the bound, its `dpsi` or its `dphi` zero). Along a parallel of a
+/// torus bounded apart, no longer than leaves a triangle on it the tube's share of the chord
+/// either ([`Rules::axis_sag`]). `None` on any other face or pcurve, or where neither binds: the
+/// face's own need bounds the edge. `most` as for [`Rules::with_most`].
+pub(crate) fn torus_line_length(
+    surface: &Surface,
+    spec: &TessSpec,
+    most: f64,
+    curve: &Curve2,
+) -> Option<f64> {
+    let rules = Rules::of(surface, spec)?.with_most(most);
     let Kind::Round {
         rho,
         centre,
@@ -760,7 +884,11 @@ pub(crate) fn torus_turn_length(surface: &Surface, spec: &TessSpec, curve: &Curv
     else {
         return None;
     };
-    let a = rules.angle_at(rho)?;
+    let turn = rules.torus_side().and_then(|_| rules.angle_at(rho));
+    let sag = rules.axis_sag();
+    if turn.is_none() && sag.is_none() {
+        return None;
+    }
     let parallel = match curve {
         Curve2::Line(l) if l.direction().y == 0.0 => Some(l.origin().y),
         Curve2::Line(l) if l.direction().x == 0.0 => None,
@@ -771,12 +899,32 @@ pub(crate) fn torus_turn_length(surface: &Surface, spec: &TessSpec, curve: &Curv
         _ => return None,
     };
     let Some(y) = parallel else {
-        return Some(a * tube);
+        return turn.map(|a| a * tube);
     };
     let psi = v.angle(y);
     let c = cos(psi).abs();
     let circ = centre + tube * cos(psi);
-    Some(if c > 0.0 { a * circ / c } else { f64::INFINITY })
+    let turned = turn
+        .filter(|_| c > 0.0)
+        .map_or(f64::INFINITY, |a| a * circ / c);
+    Some(sag.map_or(turned, |sag| turned.min(circ * ring_step(circ, sag))))
+}
+
+/// Whether a torus bends tighter round its axis, at its inner equator, than round its tube: its
+/// sag is then bounded apart in the two directions ([`apart_sag`]).
+pub(crate) fn tighter_round_axis(t: &scx_surface::Torus) -> bool {
+    t.pole().is_some() || t.major().mm() - t.minor().mm() < t.minor().mm()
+}
+
+/// The widest angle a chord of a circle of radius `ring` spans within `sag` of it, at most half
+/// a turn.
+fn ring_step(ring: f64, sag: f64) -> f64 {
+    let share = sag / (2.0 * ring);
+    if share < 0.5 {
+        4.0 * asin(sqrt(share))
+    } else {
+        PI
+    }
 }
 
 /// The largest `|cos psi|` for `psi` between `a` and `b`: 1 where they span a whole number of
@@ -881,25 +1029,28 @@ impl Reader<'_> {
         boundary: &mut Option<Vec<[u32; 2]>>,
     ) -> Option<Read> {
         let [t0, t1, t2] = t;
-        let (c, edge) = self.corners_of(s, t, boundary)?;
+        let (c, gap) = self.corners_of(s, t, boundary)?;
         // A triangle whose sides are all within the resolution is a point to the body: it
-        // lies within its longest side of its corners, which are on the surface, and its normal
-        // says nothing (slivers where edges meet closer than the zone).
+        // lies within its longest side of its corners, which are within their gap of the
+        // surface, and its normal says nothing (slivers where edges meet closer than the zone).
         let [a, b, cc] = c.at;
         let longest = (b - a)
             .length()
             .max((cc - b).length())
             .max((a - cc).length());
-        if longest <= self.zone {
+        if longest <= self.zone
+            && let Some(gap) = gap
+        {
             return Some(Read::Holds(Held {
-                sag: longest,
+                sag: longest + gap,
                 leans: false,
             }));
         }
-        match (self.bound)(&c) {
-            Some(h) if !along_ruling(&c, longest, self.size, self.surface) => {
+        // With no point of the surface at a corner nothing bounds the triangle's distance.
+        match gap.and_then(|gap| Some(((self.bound)(&c)?, gap))) {
+            Some((h, gap)) if !along_ruling(&c, longest, self.size, self.surface) => {
                 Some(Read::Holds(Held {
-                    sag: h.sag + edge,
+                    sag: h.sag + gap,
                     ..h
                 }))
             }
@@ -927,14 +1078,15 @@ impl Reader<'_> {
 
     /// Triangle `t`'s corners as its bound reads them (their boundary sides marked, the
     /// surface's points at the boundary corners), and the farthest a boundary corner's edge
-    /// point lies off the surface where the bound does not read it itself. `None` for an index
-    /// out of range.
+    /// point lies off the surface where the bound does not read it itself, `None` where a
+    /// proved bound has no finite point of the surface at a corner. `None` for an index out of
+    /// range.
     fn corners_of(
         &self,
         s: &Points,
         t: [u32; 3],
         boundary: &mut Option<Vec<[u32; 2]>>,
-    ) -> Option<(Corners, f64)> {
+    ) -> Option<(Corners, Option<f64>)> {
         let [t0, t1, t2] = t;
         let mut c = corners(s, t)?;
         if self.rims {
@@ -953,32 +1105,30 @@ impl Reader<'_> {
         // A boundary point has its mesh index from the start; an inner one is the surface's
         // point at its `uv` ([`Points::mesh`]).
         let held = t.map(|k| s.mesh.get(k as usize).copied().flatten().is_some());
-        let mut on = None;
+        let mut known = true;
         if held.iter().any(|&h| h) {
             let mut at = c.at;
             for ((p, k), h) in at.iter_mut().zip(t).zip(held) {
                 if h {
-                    *p = s.surface_point(k as usize, self.surface).unwrap_or(*p);
+                    match s.surface_point(k as usize, self.surface) {
+                        Some(q) => *p = q,
+                        None => known = false,
+                    }
                 }
             }
-            on = Some(at);
+            c.on = Some(at);
         }
         // A sampled bound reads the bend from the surface's points and shows the edge points'
         // gaps itself ([`crate::sampled::sag`]); a proved one bounds the surface's distance
         // from the triangle through the surface's points, so the mesh, whose boundary corners
         // are the edge points, lies within that bound plus the farthest corner's gap (PF4016):
         // the most the shown mesh is off the surface, as under the sampled bound.
-        let edge = if self.rims {
-            c.on = on;
-            0.0
+        let gap = if self.rims {
+            Some(0.0)
         } else {
-            on.map_or(0.0, |on| {
-                c.at.iter()
-                    .zip(on)
-                    .fold(0.0, |m: f64, (a, o)| m.max(a.distance(o)))
-            })
+            known.then(|| c.gap())
         };
-        Some((c, edge))
+        Some((c, gap))
     }
 }
 
@@ -1034,62 +1184,122 @@ const WELD_NOISE: f64 = 32.0 * f64::EPSILON;
 
 /// When two readings of one mesh index are one place of the face's chart though their last bits
 /// differ ([`Points::weld`]). One index says one point in space, not one place in `uv`: a cut's
-/// two sides and a pole's line share theirs. Only a chart known to give each point once a turn
-/// tells the two apart, so this is made for a cylinder alone: any other surface, a closed net
-/// that reports no period among them, joins equal readings only.
+/// two sides and a pole's line share theirs. A cylinder's chart gives each point once a turn, a
+/// length as `v` is, so its readings are told apart by their distance on the chart. A net's
+/// parameters are no lengths and it need not state a period, so there the surface is enclosed
+/// over the box between two readings: all of it within the zone, the two are one place, where the
+/// box between a cut's two sides holds the whole turn (row `PF6060`). Any other surface joins
+/// equal readings only.
 #[derive(Clone, Copy)]
-struct Near {
-    /// A turn of `u`, a length as `v` is.
-    turn: f64,
-    /// The resolution's zone.
-    zone: f64,
+enum Near<'a> {
+    Cylinder {
+        /// A turn of `u`, a length as `v` is.
+        turn: f64,
+        /// The resolution's zone.
+        zone: f64,
+    },
+    Net {
+        net: &'a Surface,
+        /// How long its knots run along `u` and `v`.
+        spans: [f64; 2],
+        zone: f64,
+    },
 }
 
-impl Near {
-    fn of(surface: &Surface, zone: f64) -> Option<Self> {
-        if !matches!(surface, Surface::Cylinder(_)) {
+impl<'a> Near<'a> {
+    fn of(surface: &'a Surface, zone: f64) -> Option<Self> {
+        if !zone.is_finite() || zone <= 0.0 {
             return None;
         }
-        let turn = surface.domain().u.period()?;
-        (turn > 0.0 && WELD_NOISE * turn <= zone && zone.is_finite()).then_some(Self { turn, zone })
+        match surface {
+            Surface::Cylinder(_) => {
+                let turn = surface.domain().u.period()?;
+                (turn > 0.0 && WELD_NOISE * turn <= zone).then_some(Self::Cylinder { turn, zone })
+            }
+            Surface::Nurbs(n) => {
+                let spans = [ParamAxis::U, ParamAxis::V].map(|a| {
+                    let (lo, hi) = n.knot_vector(a).ends();
+                    hi - lo
+                });
+                Some(Self::Net {
+                    net: surface,
+                    spans,
+                    zone,
+                })
+            }
+            _ => None,
+        }
     }
 
-    /// Whether `p` and `q`, readings of one mesh index, are one place. In `u` they may differ by
+    /// Whether `p` and `q`, readings of one mesh index, are one place. On a cylinder: in `u` they may differ by
     /// the rounding of one turn, whatever turn they are on, so readings on two turns (a seam's)
     /// never join, wherever the chart starts; in `v`, which does not repeat, by the rounding of
     /// their own heights. Readings whose rounding passes the resolution's zone, or is not
-    /// finite, join only when equal.
+    /// finite, join only when equal. On a net: along each direction they may differ by the
+    /// rounding of its knots' length or of their own size, and the surface over the box between
+    /// them is proved within the zone.
+    // perf: a net's box is enclosed only for two readings of one vertex a rounding apart.
     fn joins(self, p: Point2, q: Point2) -> bool {
-        let rise = WELD_NOISE * p.y.abs().max(q.y.abs()).max(self.turn);
-        rise <= self.zone
-            && (p.x - q.x).abs() <= WELD_NOISE * self.turn
-            && (p.y - q.y).abs() <= rise
+        match self {
+            Self::Cylinder { turn, zone } => {
+                let rise = WELD_NOISE * p.y.abs().max(q.y.abs()).max(turn);
+                rise <= zone && (p.x - q.x).abs() <= WELD_NOISE * turn && (p.y - q.y).abs() <= rise
+            }
+            Self::Net { net, spans, zone } => {
+                let near = |a: f64, b: f64, span: f64| {
+                    (a - b).abs() <= WELD_NOISE * a.abs().max(b.abs()).max(span)
+                };
+                near(p.x, q.x, spans[0])
+                    && near(p.y, q.y, spans[1])
+                    && Extent2d::from_bounds(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y))
+                        .and_then(|b| net.box_over(b))
+                        .is_some_and(|b| (b.max() - b.min()).length() <= zone)
+            }
+        }
     }
 }
 
 /// The most times [`refine`] mends a face's folds before it gives up.
 const UNFOLDS: usize = 16;
 
-/// A horn torus triangle's bound on its distance from the surface, or `None` when it has none.
+/// Whether a triangle of normal `n` faces with `surface` at every corner off a pole.
+fn faces_at_corners(surface: &Surface, t: &Corners, n: Vec3) -> bool {
+    t.uv.iter().zip(t.pole).all(|(uv, on)| {
+        on || surface
+            .normal(*uv, [Approach::Above; 2])
+            .is_some_and(|m| n.dot(m.as_vec()) > 0.0)
+    })
+}
+
+/// The most a triangle whose smallest enclosing circle has the squared radius `r2` stands off a
+/// surface of least radius of curvature `rho`; `None` where the circle is as wide as the ball.
+fn tube_sag(rho: f64, r2: f64) -> Option<f64> {
+    (r2 < rho * rho).then(|| r2 / (rho + sqrt(rho * rho - r2)))
+}
+
+/// The bound on the distance from a torus of a triangle with the corners `at` (each its `uv` and
+/// whether it is a pole) within a circle of squared radius `r2`, or of a side with those ends;
+/// `None` when it has none. For a torus whose least radius, at the inner equator, is not the
+/// tube's: a triangle along the tube there is no less flat for a narrow hole.
 ///
-/// A horn torus has no least radius of curvature: its parallels' radius, `(centre + tube cos
-/// psi) / -cos psi` inside the tube, falls to 0 at the pole, and a triangle along the
-/// meridian near it is no less flat for that. The two directions are bounded apart and
-/// added: the sphere bound at the tube's own radius over the triangle's enclosing circle
-/// (the meridian's bend), and across the angle the corners span the radial deficit of a
-/// chord inside the largest circumference radius `d` among them, `2 d sin²(span / 4)` (the
-/// cone's bound, by the same argument). A corner on the pole has circumference radius 0
-/// and no angle.
-fn pinched_sag(
-    rules: &Rules,
-    t: &Corners,
-    [centre, tube, rho]: [f64; 3],
-    v: Arcs,
-    r2: f64,
-) -> Option<f64> {
+/// Why it is a bound: turn each corner about the axis into the meridian half plane at the middle
+/// of the corners' angle span. The triangle's point at weights `w` keeps its height and comes
+/// `sum w_i d_i - |sum w_i b_i|` nearer the axis than the turned triangle's (`d_i` a corner's
+/// distance from the axis, `b_i` its offset), at most `2 d sin²(span / 4)` with `d` the largest
+/// `d_i` (the cone's bound, by the same argument). The turned corners are no farther apart than
+/// the corners, so a circle of the same radius encloses them (Kirszbraun), and they lie on the
+/// tube's circle: the turned point is within [`tube_sag`] of it. Nothing here asks how wide the
+/// torus's hole is. A corner on the pole is on the axis and has no angle.
+fn apart_sag(rules: &Rules, at: impl Iterator<Item = (Point2, bool)>, r2: f64) -> Option<f64> {
+    let Kind::Round {
+        centre, tube, v, ..
+    } = rules.kind
+    else {
+        return None;
+    };
     let mut ring = 0.0_f64;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for (uv, on) in t.uv.iter().zip(t.pole) {
+    for (uv, on) in at {
         if on {
             continue;
         }
@@ -1099,11 +1309,11 @@ fn pinched_sag(
         hi = hi.max(phi);
     }
     let span = if lo <= hi { hi - lo } else { 0.0 };
-    if span.is_nan() || span >= PI || r2.is_nan() || r2 >= rho * rho {
+    if span.is_nan() || span >= PI {
         return None;
     }
     let s = sin(0.25 * span);
-    Some(r2 / (rho + sqrt(rho * rho - r2)) + 2.0 * ring * s * s)
+    Some(tube_sag(tube, r2)? + 2.0 * ring * s * s)
 }
 
 /// The squared radius of the smallest circle enclosing a triangle of squared sides `sides`
@@ -1332,9 +1542,20 @@ pub(crate) struct Corners {
     pub(crate) rim: [bool; 3],
     /// The surface's own points at the corners' `uv` where some corner is a boundary point,
     /// which sits where its edge puts it (`at`), within the edge's gap of the surface, not on
-    /// it ([`Points::surface_point`]); the other corners' `at`. Read as [`Corners::rim`] is;
-    /// `None` where every corner is its `at`.
+    /// it ([`Points::surface_point`]); the other corners' `at`. `None` where every corner is its
+    /// `at`.
     pub(crate) on: Option<[Point3; 3]>,
+}
+
+impl Corners {
+    /// The farthest a corner lies from the surface's point there: by it at most the triangle's
+    /// points move off those, at the same weights, of the triangle through the surface's.
+    fn gap(&self) -> f64 {
+        self.on.map_or(0.0, |on| {
+            let apart = self.at.iter().zip(on).map(|(a, o)| a.distance(o));
+            apart.fold(0.0, f64::max)
+        })
+    }
 }
 
 /// Whether every side of `c` inside the face (not on its boundary, [`Corners::rim`]) is no
@@ -1529,7 +1750,7 @@ const TUBE_LINES: u32 = 32;
 /// The chart a face is triangulated in: its `uv` by the one `scale`, or, on a torus much wider
 /// at its outside than at its box's centre ([`SQUEEZED`]), its `v` mapped so that everywhere
 /// along the tube a step of the lattice across is as long there as a step along
-/// ([`round_row_step`]): about isometric in space, or, under a turning bound, in the turn of
+/// ([`RoundRows::step`]): about isometric in space, or, under a turning bound, in the turn of
 /// the normal. `u` keeps its scale.
 ///
 /// One scale shows points along the outside of a tight elbow several times nearer each other
@@ -1539,28 +1760,29 @@ const TUBE_LINES: u32 = 32;
 /// (PF7259, a bend of radius 50 on a tube of 31 at chord 0.05). The other way round, the centre
 /// at the outside, the lattice's own steps are held to the chart ([`WIDE`]).
 ///
-/// A `sampled` face's triangles are split in place, with no point put into the triangulation:
+/// A display face's triangles are split in place, with no point put into the triangulation:
 /// it keeps the scale, and the display its triangles.
-fn chart_of(rules: &Rules, lo: Point2, hi: Point2, (su, sv): (f64, f64), sampled: bool) -> Chart {
+fn chart_of(rules: &Rules, lo: Point2, hi: Point2, (su, sv): (f64, f64)) -> Chart {
     let scaled = Chart::Scaled(su, sv);
-    let Kind::Round {
-        rho,
-        centre,
-        tube,
-        v,
-        pinch: false,
-    } = rules.kind
+    let (
+        Kind::Round {
+            centre,
+            tube,
+            v,
+            pinch: false,
+            ..
+        },
+        Some(rows),
+    ) = (rules.kind, rules.round_rows())
     else {
         return scaled;
     };
     let middle = centre + tube * cos(v.angle(0.5 * (lo.y + hi.y)));
-    if sampled || centre <= 0.0 || widest(rules, (lo.y, hi.y)) <= SQUEEZED * middle {
+    if rules.is_display() || centre <= 0.0 || widest(rules, (lo.y, hi.y)) <= SQUEEZED * middle {
         return scaled;
     }
     // The lattice's steps, as [`lattice`] lays them: across the tube one angle everywhere.
-    let torus = rules.torus_side();
-    let side = rules.round_spatial(rho);
-    let across = torus.map_or(side / tube, |g| g.min(side / tube));
+    let across = rows.across();
     let per_u = su * (hi.x - lo.x) / (rules.u.angle(hi.x) - rules.u.angle(lo.x));
     let step = (hi.y - lo.y) / f64::from(TUBE_LINES);
     let mut at: Vec<f64> = (0..TUBE_LINES)
@@ -1572,7 +1794,7 @@ fn chart_of(rules: &Rules, lo: Point2, hi: Point2, (su, sv): (f64, f64), sampled
         .filter_map(|w| match *w {
             [a, b] => {
                 let psi = v.angle(0.5 * (a + b));
-                let along = round_row_step(side, torus, centre, tube, psi);
+                let along = rows.step(psi);
                 Some(per_u * along * (v.angle(b) - v.angle(a)) / across)
             }
             _ => None,
@@ -1710,6 +1932,9 @@ pub(crate) struct Points {
     /// The faces whose mend ([`crate::face`]'s `mend`) refused, with why: taken out of the
     /// round's mesh, to be named in its unmeshed faces as a face refused in its round is.
     pub(crate) refused: Vec<crate::stats::RefusedFace>,
+    /// What a plan names of each face `mend` meshed again, its last meshing's: in the place of
+    /// what the round named of the meshing it replaced.
+    pub(crate) replaced: Vec<crate::face::FaceRecord>,
     /// The leaning triangles' sides on an edge, of every face meshed.
     pub(crate) beside: Vec<Beside>,
     /// Sides of this face's triangles, each with the normal across it of the neighbour one
@@ -2034,8 +2259,10 @@ impl Points {
     /// and the face was not drawn). Each reading is held against the one kept, never against
     /// one already joined to it, so a chain of near readings does not carry a join past the
     /// bound. One turn of a cylinder holds a point once, so a run's readings in order need only
-    /// the last one kept: a repeat costs one sort of the boundary, however many there are.
-    fn weld(&mut self, near: Option<Near>) -> Option<()> {
+    /// the last one kept: a repeat costs one sort of the boundary, however many there are. On a
+    /// net closed along both directions a reading of the cut's other side can stand between two
+    /// near ones, which then stay two.
+    fn weld(&mut self, near: Option<Near<'_>>) -> Option<()> {
         // The order of the numbers, equal only for equal ones (-0 is 0).
         let ordered = |x: f64| {
             let b = (x + 0.0).to_bits();
@@ -2552,7 +2779,7 @@ pub(crate) fn curved_face(
     // grids' quality) reads each triangle's sag at sample points, the pin's `mesher::sag`, and
     // never cuts a boundary side from the face (PF4407, [`sampled_bound`]); the proved mesh
     // holds every triangle to its closed-form bound and cuts a side that fails alone.
-    let sampled = rules.most.is_finite();
+    let sampled = rules.is_display();
     let sides = crate::sampled::Sides::default();
     // perf: under Sample a triangle the closed-form bound holds is held by it, read no further
     // (the bound is over the true sag, so the reading could only pass it too, but for the
@@ -2591,6 +2818,12 @@ pub(crate) fn curved_face(
         let proved = rules.bound_at(surface, c, &holds);
         if sampled && proved.is_none() {
             sampled_bound(rules, surface, c, &sides, &folded, &holds)
+        } else if sampled {
+            // The reader adds no gap to a sampled bound, which shows it itself.
+            proved.map(|h| Held {
+                sag: h.sag + c.gap(),
+                ..h
+            })
         } else {
             proved
         }
@@ -2628,7 +2861,7 @@ pub(crate) fn curved_face(
         mesh,
         face,
         s,
-        &chart_of(rules, lo, hi, scale, sampled),
+        &chart_of(rules, lo, hi, scale),
         chord,
         bound,
         &side,
@@ -3971,7 +4204,7 @@ pub(crate) fn refine(
             for t in &failing {
                 match reader
                     .corners_of(s, *t, &mut boundary)
-                    .and_then(|(k, edge)| Some((c.measure)(&k)? + edge))
+                    .and_then(|(k, gap)| Some((c.measure)(&k)? + gap?))
                 {
                     Some(sag) => worst = worst.max(sag),
                     None => unmeasured += 1,
@@ -5069,18 +5302,20 @@ fn scale(rules: &Rules, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
                 .abs()
                 .max((r0 + slope * lo.y).abs())
                 .max((r0 + slope * hi.y).abs());
-            // A display lattice's rows are the face's size `e` apart along the rulings
-            // ([`Rules::spacing`]), its steps across them at most [`SIDE`] of that, and closer
-            // where the chord's step ([`Rules::ruled_step`]) is: the scale is squeezed in `v`
-            // by as much, so the rows stand to the steps as they do where the face's size sets
-            // both, the isometric scale (1 there), as the torus's is stretched in `u` (PF1697).
+            // A lattice's rows are the edge length or the display face's size `e` apart along the
+            // rulings ([`Rules::spacing`]), its steps across them at most [`SIDE`] of that, and
+            // closer where the chord's step ([`Rules::ruled_step`]) is: the scale is squeezed in
+            // `v` by as much, so the rows stand to the steps as they do where `e` sets both, the
+            // isometric scale (1 there), as the torus's is stretched in `u` (PF1697).
             // Isometric, a fine chord on a wide face made the rows bands many steps tall, and
             // each round's centroids ran fronts along them that never closed: 32 rounds and
-            // `Defect(Refinement)` (PF4069, a disc r 29.8 at chord 0.0074). Squeezed, a
-            // triangle may join rows across a step and a half: sides up to 1.5 `e`. Not a shaped
-            // mesh's: its rows are a step apart and it shapes in space ([`lattice`], PF4207).
+            // `Defect(Refinement)` (PF4069, a disc r 29.8 at chord 0.0074; PF6049, a proved bar
+            // of radius 5 at chord 0.01 asked sides of 2). Squeezed, a triangle may join rows
+            // across a step and a half: sides up to 1.5 `e`, which the refinement splits where
+            // `e` was asked. Not a shaped mesh's: a display's rows are a step apart, and it
+            // shapes in space ([`lattice`], PF4207).
             let ratio = match rules.spacing([lo.y, hi.y]) {
-                Some(e) if rules.most.is_finite() && !rules.shaped => {
+                Some(e) if !rules.shaped => {
                     let rho_max = (r0 + slope * lo.y).abs().max((r0 + slope * hi.y).abs());
                     (SIDE * e / (rules.ruled_step(rho_max) * rho_max)).max(1.0)
                 }
@@ -5089,22 +5324,19 @@ fn scale(rules: &Rules, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
             (r, slant / ratio)
         }
         Kind::Round {
-            rho: least,
-            centre,
-            tube,
-            v,
-            ..
+            centre, tube, v, ..
         } => {
             let (psi0, psi1) = (v.angle(lo.y), v.angle(hi.y));
             let circ = centre + tube * cos(v.angle(mid));
-            // A ring torus under a turning bound: the scale is stretched in `u` as far as the
-            // bound stretches its lattice (PF1697), the row step in `u` against the row
-            // spacing, over the same without the bound (1 where it does not bind, so the
+            // A ring torus under a turning bound, or one bounded apart: the scale is stretched
+            // in `u` as far as that narrows its lattice there (PF1697), the row step in `u`
+            // against the row spacing, over the same without it (1 where it does not bind, so the
             // scale is the isometric one). Read where the normal turns fastest along `u` (the
             // largest `|cos psi|` of the box), where the rows are tightest in `u`: read where
             // they are loose (a face about the tube's top), it stretches them past what the
             // triangulation joins.
-            let ratio = rules.torus_side().map_or(1.0, |g| {
+            let rows = rules.round_rows()?;
+            let ratio = if rows.turn.is_some() || rows.sag.is_some() {
                 let k = (psi0.min(psi1) / PI).ceil() * PI;
                 let psi = if k <= psi0.max(psi1) {
                     k
@@ -5113,12 +5345,12 @@ fn scale(rules: &Rules, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
                 } else {
                     psi1
                 };
-                let side = rules.round_spatial(least);
-                let bound =
-                    g.min(side / tube) * tube / round_row_step(side, Some(g), centre, tube, psi);
-                let free = side / round_row_step(side, None, centre, tube, psi);
+                let bound = rows.across() * tube / rows.step(psi);
+                let free = rows.side / rows.free_step(psi);
                 bound / free
-            });
+            } else {
+                1.0
+            };
             (circ * ratio, tube * (psi1 - psi0) / dv)
         }
     };
@@ -5296,27 +5528,14 @@ fn lattice(
             division_grid(rules, surface, lo, hi, s);
             return;
         }
-        Kind::Round {
-            rho,
-            centre,
-            tube,
-            v,
-            ..
-        } => {
-            let (psi0, psi1) = (v.angle(lo.y), v.angle(hi.y));
-            let torus = rules.torus_side();
-            // A ring torus under a turning bound: the side in space without it, and the
-            // angle's side on the unit sphere of normals (PF1697): rows at most `ROW` of it
-            // apart in `psi`, each row's points at most it apart in `|cos psi| phi`, so the
-            // lattice is about equilateral in the turn of the normal, not in the tube's.
-            let side = if torus.is_some() {
-                rules.round_spatial(rho)
-            } else {
-                rules.round_side(rho)
+        Kind::Round { tube, v, .. } => {
+            let Some(row) = rules.round_rows() else {
+                return;
             };
-            let n = match torus {
-                Some(g) => ((psi1 - psi0) / (ROW * g).min(ROW * side / tube)).ceil(),
-                None => ((psi1 - psi0) * tube / (ROW * side)).ceil(),
+            let (psi0, psi1) = (v.angle(lo.y), v.angle(hi.y));
+            let n = match row.turn {
+                Some(g) => ((psi1 - psi0) / (ROW * g).min(ROW * row.side / tube)).ceil(),
+                None => ((psi1 - psi0) * tube / (ROW * row.side)).ceil(),
             };
             if !(n.is_finite() && n >= 2.0) {
                 return;
@@ -5327,11 +5546,7 @@ fn lattice(
                 let psi = psi0 + k * step;
                 let y = v.parameter(psi);
                 let dy = v.parameter(psi + step) - y;
-                rows.push((
-                    y,
-                    dy,
-                    wide(round_row_step(side, torus, centre, tube, psi), dy),
-                ));
+                rows.push((y, dy, wide(row.step(psi), dy)));
                 k += 1.0;
             }
         }
@@ -5678,19 +5893,53 @@ fn seed_division(surface: &Surface, us: &[f64], vs: &[f64], s: &mut Points) {
     }
 }
 
-/// The angle step in `u` of a sphere's or torus's lattice row at `psi`: `side` over its
-/// circumference radius, a quarter turn at most, and on a ring torus under a turning bound its
-/// side `torus` on the unit sphere of normals over `|cos psi|` ([`Rules::torus_turn`]).
-fn round_row_step(side: f64, torus: Option<f64>, centre: f64, tube: f64, psi: f64) -> f64 {
-    let circ = centre + tube * cos(psi);
-    let dphi = if circ > 0.0 {
-        (side / circ).min(FRAC_PI_4)
-    } else {
-        FRAC_PI_4
-    };
-    match torus {
-        Some(g) if cos(psi) != 0.0 => dphi.min(g / cos(psi).abs()),
-        _ => dphi,
+/// How a sphere's or torus's lattice is laid ([`Rules::round_rows`]).
+struct RoundRows {
+    /// The lattice's side in space.
+    side: f64,
+    /// Its side on the unit sphere of normals, on a ring torus under a turning bound
+    /// ([`Rules::torus_side`]).
+    turn: Option<f64>,
+    /// The sag a step round the axis may take, on a torus bounded apart ([`Rules::axis_sag`]).
+    sag: Option<f64>,
+    centre: f64,
+    tube: f64,
+}
+
+impl RoundRows {
+    /// The lattice's side across the tube, as an angle.
+    fn across(&self) -> f64 {
+        let side = self.side / self.tube;
+        self.turn.map_or(side, |g| g.min(side))
+    }
+
+    /// The angle step in `u` of the row at `psi` by its side in space alone: over its
+    /// circumference radius, an eighth of a turn at most.
+    fn free_step(&self, psi: f64) -> f64 {
+        let circ = self.centre + self.tube * cos(psi);
+        if circ > 0.0 {
+            (self.side / circ).min(FRAC_PI_4)
+        } else {
+            FRAC_PI_4
+        }
+    }
+
+    /// The angle step in `u` of the row at `psi`: [`RoundRows::free_step`], its side on the unit
+    /// sphere of normals over `|cos psi|` ([`Rules::torus_turn`]), and the step that sags its
+    /// share on the wider of the rows beside it, which its triangles reach.
+    fn step(&self, psi: f64) -> f64 {
+        let mut dphi = self.free_step(psi);
+        if let Some(g) = self.turn
+            && cos(psi) != 0.0
+        {
+            dphi = dphi.min(g / cos(psi).abs());
+        }
+        if let Some(sag) = self.sag {
+            let next = ROW * self.across();
+            let ring = self.centre + self.tube * cos(psi - next).max(cos(psi + next));
+            dphi = dphi.min(ring_step(ring, sag));
+        }
+        dphi
     }
 }
 
@@ -7472,7 +7721,7 @@ mod tests {
             triangulate(&s.uv, &s.segments, &mut Budget::unlimited()),
             Err(CdtError::Crossing)
         );
-        s.weld(turn_of(8.0)).unwrap();
+        s.weld(Some(turn_of(8.0))).unwrap();
         assert_eq!(s.uv.len(), 7);
         let tris = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
         let (ok, area) = closed(&s, &tris);
@@ -7482,12 +7731,84 @@ mod tests {
     }
 
     /// The evidence of a cylinder whose turn is `turn` long, at the default resolution.
-    fn turn_of(turn: f64) -> Option<Near> {
+    fn turn_of(turn: f64) -> Near<'static> {
         let r = Length::from_mm(turn / TAU);
         let c = Cylinder::new(Frame::WORLD, r, Sense::Forward).unwrap();
-        let near = Near::of(&c.into(), 1e-6);
-        assert!(near.is_some());
-        near
+        let Some(Near::Cylinder { turn, zone }) = Near::of(&c.into(), 1e-6) else {
+            unreachable!()
+        };
+        Near::Cylinder { turn, zone }
+    }
+
+    /// Row PF6060: the wall of the lower of two cylinders with tangent walls as a net, one turn
+    /// of radius 1 and 6 long, its loop leaving its seam at the tangent point `(0, 3)`, round the
+    /// round's foot by `(pi, 3)` and back, the two readings of that vertex those the blend's
+    /// pcurves gave. Read apart the loop crossed itself, and the face was not drawn. They are one
+    /// place on the net whether it states its period or not; on a net so long that the rounding
+    /// between them passes the resolution they stay two.
+    #[test]
+    fn a_nets_loop_passing_a_vertex_twice_read_apart_by_roundoff_is_one_point() {
+        let rod = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, TAU, 6.0).unwrap();
+        let open = rod.to_nurbs(&over).unwrap();
+        let round = open.clone().with_period(ParamAxis::U).unwrap();
+        let long = NurbsSurface::new(
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, TAU, TAU]).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 6.0, 6.0]).unwrap(),
+            scx_nurbs_surface::Net::new(
+                2,
+                2,
+                vec![
+                    [0.0, 0.0, 0.0],
+                    [0.0, 1e12, 0.0],
+                    [1e12, 0.0, 0.0],
+                    [1e12, 1e12, 0.0],
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let first = [0.0, 3.000_000_000_000_001];
+        let again = [3.400_601_480_751_27e-16, 3.000_000_000_000_000_4];
+        let lp = vec![
+            [0.0, 0.0],
+            [TAU, 0.0],
+            [TAU, 3.0],
+            [TAU, 6.0],
+            [0.0, 6.0],
+            again,
+            [FRAC_PI_2, 4.1],
+            [PI, 3.0],
+            [FRAC_PI_2, 1.9],
+            first,
+        ];
+        let gather = || {
+            let mut s = gathered(std::slice::from_ref(&lp));
+            // the one vertex, and the seam's other side of it
+            s.mesh[5] = s.mesh[9];
+            s.mesh[2] = s.mesh[9];
+            s
+        };
+        let s = gather();
+        assert_eq!(
+            triangulate(&s.uv, &s.segments, &mut Budget::unlimited()),
+            Err(CdtError::Crossing)
+        );
+        for net in [open, round] {
+            let net = Surface::from(net);
+            let mut s = gather();
+            s.weld(Near::of(&net, 1e-6)).unwrap();
+            assert_eq!(s.uv.len(), 9, "the seam's two sides stay two");
+            let tris = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
+            let (ok, area) = closed(&s, &tris);
+            assert!(ok, "the triangles follow the loop through its pinch");
+            // the turn less the foot, a rhombus of diagonals pi and 2.2
+            assert!((area - (6.0 * TAU - 1.1 * PI)).abs() < 1e-12, "area {area}");
+        }
+        let mut s = gather();
+        s.weld(Near::of(&long.into(), 1e-6)).unwrap();
+        assert_eq!(s.uv.len(), 10);
     }
 
     /// Two readings of one vertex a resolution apart (1e-9 of a 4-wide boundary, far past the
@@ -7503,7 +7824,7 @@ mod tests {
         ]]);
         s.mesh[3] = s.mesh[0];
         let before = (s.uv.clone(), s.segments.clone());
-        s.weld(turn_of(8.0)).unwrap();
+        s.weld(Some(turn_of(8.0))).unwrap();
         assert_eq!((s.uv.clone(), s.segments.clone()), before);
     }
 
@@ -7520,8 +7841,8 @@ mod tests {
 
     /// A seam's two sides stay apart wherever the chart starts: at `2^48` every station is
     /// exact, but 32 units of roundoff of `u` itself are longer than the turn. A closed net
-    /// that reports no period gives no evidence of a turn, so only its equal readings join; a
-    /// cylinder's bound is of its turn, not of where its readings lie.
+    /// that reports no period gives no evidence of a turn: the box between the cut's sides holds
+    /// all of it, no one place. A cylinder's bound is of its turn, not of where its readings lie.
     #[test]
     fn a_seam_translated_far_along_its_chart_keeps_both_sides() {
         use scx_nurbs::KnotVector;
@@ -7554,7 +7875,7 @@ mod tests {
             });
             let w = Net::new(9, 2, w.collect()).unwrap();
             let closed_net: Surface = NurbsSurface::new(ku, kv, net, Some(w)).unwrap().into();
-            for near in [Near::of(&closed_net, 1e-6), turn_of(1.0)] {
+            for near in [Near::of(&closed_net, 1e-6), Some(turn_of(1.0))] {
                 let mut s = wall(a);
                 let before = (s.uv.clone(), s.segments.clone());
                 s.weld(near).unwrap();
@@ -7567,7 +7888,10 @@ mod tests {
                     .sum();
                 assert_eq!(twice, 2.0);
             }
-            assert!(Near::of(&closed_net, 1e-6).is_none());
+            assert!(matches!(
+                Near::of(&closed_net, 1e-6),
+                Some(Near::Net { .. })
+            ));
         }
     }
 
@@ -7588,7 +7912,7 @@ mod tests {
             ]]);
             s.mesh[2] = s.mesh[0];
             s.mesh[4] = s.mesh[0];
-            s.weld(turn_of(1.0)).unwrap();
+            s.weld(Some(turn_of(1.0))).unwrap();
             let mut left: Vec<f64> = s.uv.iter().map(|q| q.x / e).filter(|x| *x < 99.0).collect();
             left.sort_by(f64::total_cmp);
             assert_eq!(left, [0.0, 48.0]);
@@ -7599,7 +7923,7 @@ mod tests {
     /// evidence the surface gives.
     #[test]
     fn a_poles_equal_readings_join_and_its_near_ones_do_not() {
-        for near in [None, turn_of(1.0)] {
+        for near in [None, Some(turn_of(1.0))] {
             let mut s = gathered(&[vec![
                 [0.25, 0.0],
                 [1.0, 0.0],
@@ -7628,7 +7952,7 @@ mod tests {
         for zone in [f64::NAN, f64::INFINITY, 0.0] {
             assert!(Near::of(&unit.into(), zone).is_none());
         }
-        let near = turn_of(1.0).unwrap();
+        let near = turn_of(1.0);
         let p = Point2::new;
         assert!(near.joins(p(0.0, 1e3), p(0.0, 1e3 + 1e-12)));
         // 32 units of roundoff of 2^48 are 2 mm.
@@ -7661,7 +7985,7 @@ mod tests {
             let q = Point2::new(f64::from(k % 2) + near, 0.5);
             s.push(q, Point3::new(0.0, 0.0, 0.0), Some(0), false);
         }
-        s.weld(turn_of(1.0)).unwrap();
+        s.weld(Some(turn_of(1.0))).unwrap();
         assert_eq!(s.uv.len(), 2);
     }
 
@@ -7700,7 +8024,7 @@ mod tests {
         s.mesh[1] = s.mesh[0];
         s.mesh[2] = s.mesh[3];
         let before = (s.uv.clone(), s.segments.clone());
-        s.weld(turn_of(1.0)).unwrap();
+        s.weld(Some(turn_of(1.0))).unwrap();
         assert_eq!((s.uv.clone(), s.segments.clone()), before);
     }
 
@@ -8024,5 +8348,144 @@ mod tests {
         assert_eq!(most_abs_cos(3.0, 3.3), 1.0);
         assert!((most_abs_cos(1.0, 1.2) - cos(1.0)).abs() < 1e-15);
         assert!((most_abs_cos(2.0, 1.8) - cos(2.0).abs()).abs() < 1e-15);
+    }
+
+    /// [`apart_sag`] holds every triangle of a torus with a narrow hole, wherever its corners
+    /// lie and whatever its shape, and holds a side alone; a horn torus's too.
+    #[test]
+    fn the_sag_bounded_apart_holds_a_torus_with_a_narrow_hole() {
+        let tube = 1.7;
+        let mut state = 11_u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for hole in [0.0, 0.002, 0.09, 1.1] {
+            let [big, small] = [tube + hole, tube].map(Length::from_mm);
+            let surface: Surface = if hole == 0.0 {
+                scx_surface::Torus::horn(Frame::WORLD, small, Sense::Forward)
+            } else {
+                scx_surface::Torus::new(Frame::WORLD, big, small, Sense::Forward)
+            }
+            .unwrap()
+            .into();
+            let spec =
+                TessSpec::new(Length::from_mm(0.1), scx_num::units::Resolution::DEFAULT).unwrap();
+            let rules = Rules::of(&surface, &spec).unwrap();
+            let Kind::Round { v, .. } = rules.kind else {
+                panic!("a torus is round");
+            };
+            let off = |p: Point3| {
+                let w = sqrt(p.x * p.x + p.y * p.y) - (tube + hole);
+                (sqrt(w * w + p.z * p.z) - tube).abs()
+            };
+            let mut held = 0;
+            for _ in 0..4000 {
+                // From long along the tube to long round the axis; half of them at the hole.
+                let (wide, tall) = (2.5 * next(), 1.2 * next());
+                let about = if next() < 0.5 { PI } else { TAU * next() };
+                let phi = 0.5 + 2.0 * next();
+                let uv = [(); 3].map(|()| {
+                    let psi = (about + tall * (next() - 0.5)).clamp(0.0, TAU - 1e-9);
+                    Point2::new(
+                        rules.u.parameter(phi + wide * (next() - 0.5)),
+                        v.parameter(psi),
+                    )
+                });
+                let at = uv.map(|q| surface.point(q));
+                let [a, b, c] = at;
+                let sides = [b - a, c - b, a - c].map(Vec3::length_squared);
+                let area2 = (b - a).cross(c - a).length_squared();
+                let r2 = enclosing_squared(sides, area2);
+                if let Some(bound) = apart_sag(&rules, uv.into_iter().zip([false; 3]), r2) {
+                    held += 1;
+                    for i in 0..=8 {
+                        for j in 0..=(8 - i) {
+                            let (s, t) = (f64::from(i) / 8.0, f64::from(j) / 8.0);
+                            let d = off(a + (b - a) * s + (c - a) * t);
+                            assert!(d <= bound + 1e-12, "{hole} {uv:?}: {d} past {bound}");
+                        }
+                    }
+                }
+                let [ua, ub, _] = uv;
+                let ends = [(ua, false), (ub, false)];
+                if let Some(bound) = apart_sag(&rules, ends.into_iter(), sides[0] / 4.0) {
+                    for i in 0..=16 {
+                        let d = off(a + (b - a) * (f64::from(i) / 16.0));
+                        assert!(d <= bound + 1e-12, "{hole} {ends:?}: {d} past {bound}");
+                    }
+                }
+            }
+            assert!(held > 3000, "{hole}: {held}");
+        }
+    }
+
+    /// A triangle whose corners are edge points off the surface is bounded through the
+    /// surface's points there: the mesh's lie closer together here, and the third within the
+    /// circle on the long side, so their circle and the gap state less than the side's own
+    /// middle is off.
+    #[test]
+    fn corners_off_the_surface_are_bounded_through_its_points() {
+        const OFF: f64 = 8e-6;
+        let mm = Length::from_mm;
+        let ring = scx_surface::Torus::new(Frame::WORLD, mm(1.2), mm(1.0), Sense::Forward);
+        let surface: Surface = ring.unwrap().into();
+        let zone = scx_num::units::Resolution::DEFAULT;
+        let rules = Rules::of(&surface, &TessSpec::new(mm(0.2), zone).unwrap()).unwrap();
+        let Kind::Round { v, .. } = rules.kind else {
+            panic!("a torus is round");
+        };
+        let mut s = Points::default();
+        for (k, (phi, psi, off)) in [
+            (0.0, -PI / 6.0, OFF),
+            (4e-4, 0.0, 0.0),
+            (0.0, PI / 6.0, OFF),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let uv = Point2::new(rules.u.parameter(phi), v.parameter(psi));
+            let ring = 1.2 + (1.0 - off) * cos(psi);
+            let at = Point3::new(ring * cos(phi), ring * sin(phi), (1.0 - off) * sin(psi));
+            assert!((at.distance(surface.point(uv)) - off).abs() < 1e-14);
+            s.push(uv, at, Some(k as u32), false);
+        }
+        let reader = Reader {
+            bound: &|c| rules.bound(&surface, c),
+            side: &|_, _, _| false,
+            rims: false,
+            zone: rules.zone,
+            size: 0.0,
+            surface: &surface,
+        };
+        let Some(Read::Holds(held)) = reader.read(&s, [0, 1, 2], &mut None) else {
+            panic!("not held");
+        };
+        // The long side's middle: `(1 - OFF) cos(pi / 6)` from the tube's centre.
+        let middle = s.at[0].midpoint(s.at[2]);
+        let off = 1.0 - (middle.x - 1.2);
+        assert!((off - (1.0 - (1.0 - OFF) * cos(PI / 6.0))).abs() < 1e-14);
+        assert!(held.sag >= off, "{} stated, {off} off", held.sag);
+        // No looser than its parts: the surface's circle, the turn round the axis, the gap.
+        let turn = 4.4 * sin(1e-4) * sin(1e-4);
+        assert!(held.sag <= 1.0 - cos(PI / 6.0) + turn + OFF + 1e-12);
+
+        // Where the surface has no point at a corner nothing is stated, a triangle within the
+        // resolution's zone included.
+        let reader = Reader {
+            zone: 10.0,
+            ..reader
+        };
+        assert!(matches!(
+            reader.read(&s, [0, 1, 2], &mut None),
+            Some(Read::Holds(_))
+        ));
+        s.uv[0].x = f64::NAN;
+        assert!(matches!(
+            reader.read(&s, [0, 1, 2], &mut None),
+            Some(Read::Fails)
+        ));
     }
 }

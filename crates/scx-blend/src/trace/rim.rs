@@ -10,11 +10,20 @@
 //! an edge whose faces cross, a meeting not solved, or further from the edge than the edge's own
 //! accuracy, is an error: the edge's curve does not stand in for it.
 //!
-//! And only where the chamfer is as deep as the edge's own radius of curvature at a sampled station
-//! (a knot of its curve, or the middle between two): there the planes square to the edge cross
-//! inside the chamfer, its feet stand still or turn back, and how far they do rests on the
-//! curvature, which a curve fitted to the edge has only roughly. A shallower chamfer's feet run on
-//! along the edge whatever that error is, and keep the edge's curve (row `PF1992`).
+//! And only where the edge's curve is no spine for the chamfer at a sampled station (a knot of it,
+//! or the middle between two), for either of two reasons, read before anything is solved and once
+//! for the whole edge:
+//!
+//! - the chamfer is as deep as the curve's radius of curvature. The planes square to the edge cross
+//!   inside it, its feet stand still or turn back, and how far they do rests on the curvature,
+//!   which a curve fitted to the edge has only roughly;
+//! - the curve turns a foot's path off by more than [`TURN`]. A foot runs on at the rate `1 - d k`,
+//!   `k` the edge's curvature towards the face and `d` the depth, and off to one side by the
+//!   face's own twist, so an error of `k` turns its path, the more the nearer `d k` is to 1. What
+//!   `k` should be is read from the two faces at the same point ([`crate::wedge::Sides::runs_off`]).
+//!
+//! Every other chamfer keeps the edge's curve (row `PF1992`): no reason was read to leave it, which
+//! is no proof that its feet run on along the edge between the stations.
 //!
 //! The meeting is measured between the places it is written at, not bounded, in every mode
 //! (`Owed::RimBetween`, on every face built from a run that reads one, [`super::Run::rim`]). What
@@ -33,10 +42,19 @@ use crate::TraceError;
 /// The part of the tolerance the rim's own errors may move a foot by.
 const SHARE: f64 = 0.125;
 
+/// The angle an edge's curve may turn a foot's path off by at a sampled station, in radians: half of
+/// the bend the check calls a kink ([`scx_curve::COSINE_TOL`], one degree), as a knot of the edge has
+/// two sides and the path may be turned off on each, one to either hand.
+///
+/// Past it the chamfer is traced along the faces' meeting. At or under it nothing is said of the
+/// rails: the angle is of the first order in the depth, the curve's tangent is itself fitted, and
+/// a peak between two stations is not read. What the rails do is the check's to judge.
+const TURN: f64 = std::f64::consts::PI / 360.0;
+
 /// The curve the faces of edge `e` meet in, on the edge's parameter, for a chamfer of depth up
 /// to `depth` (mm); `None` where `curve`, the edge's own over `over`, defines it: a line, a
-/// circle or another closed form, an edge whose crease closes at an end, or one that at no sampled
-/// station bends as tightly as the chamfer is deep.
+/// circle or another closed form, an edge whose crease closes at an end, or one whose curve
+/// serves as the spine at this depth (the module docs).
 ///
 /// The curvature is aimed at so that a foot at `depth`, whose rate along the rim it is off by
 /// `depth` times as much, is moved by no more than [`SHARE`] of the tolerance over the whole
@@ -101,6 +119,40 @@ fn as_deep_as_it_bends(curve: &Curve, knots: &[f64], [ta, tb]: [f64; 2], depth: 
     })
 }
 
+/// The largest angle, in radians, by which `curve` (an edge's own over `[ta, tb]`) turns the path
+/// of a foot held at `depth` (mm) off the one the faces' own meeting gives it
+/// ([`crate::wedge::Sides::runs_off`]), over the sampled stations: its `knots`, read from both
+/// sides, and the middles between them. A station where a face has no normal is passed over.
+fn turns_feet(
+    sides: &crate::wedge::Sides<'_>,
+    curve: &Curve,
+    knots: &[f64],
+    [ta, tb]: [f64; 2],
+    depth: f64,
+) -> f64 {
+    let off = |t: f64, side: Approach| {
+        let jet = curve.jet::<2>(t, side);
+        let speed = jet.d[0].length();
+        let along = jet.d[0].normalized()?.as_vec();
+        let bend = (jet.d[1] - along * along.dot(jet.d[1])) / (speed * speed);
+        sides.runs_off((t, side), (along, bend), depth)
+    };
+    let mut at = vec![ta, tb];
+    at.extend(knots.iter().copied().filter(|t| *t > ta && *t < tb));
+    at.sort_by(f64::total_cmp);
+    at.windows(2)
+        .flat_map(|w| match w {
+            [a, b] if a < b => vec![
+                off(*a, Approach::Above),
+                off(0.5 * (a + b), Approach::Above),
+                off(*b, Approach::Below),
+            ],
+            _ => Vec::new(),
+        })
+        .flatten()
+        .fold(0.0, f64::max)
+}
+
 /// [`held`], written anew, and how far it was measured from the faces' own meeting.
 fn written(
     body: &Brep,
@@ -120,7 +172,13 @@ fn written(
         Err(TraceError::LeavesWedge { turns: false, .. }) => true,
         closes => closes?,
     };
-    if closes || !as_deep_as_it_bends(curve, own.knots(), [ta, tb], depth) {
+    if closes {
+        return Ok((None, None));
+    }
+    let sides = crate::wedge::Sides::of(body, e)?;
+    if !as_deep_as_it_bends(curve, own.knots(), [ta, tb], depth)
+        && turns_feet(&sides, curve, own.knots(), [ta, tb], depth) <= TURN
+    {
         return Ok((None, None));
     }
     let Some(over) = Extent1d::new(ta, tb) else {
@@ -145,7 +203,7 @@ fn written(
         turn: share / depth,
         bend: share / (depth * long),
     };
-    let made = crate::wedge::Sides::of(body, e)?
+    let made = sides
         .meeting(|faces| rim(faces, own, over, aim, budget, stop))
         .map_err(|cause| match cause {
             RimError::Exhausted(e) => TraceError::Exhausted(e),
@@ -167,4 +225,13 @@ fn written(
         missed: made.missed,
     };
     Ok((Some(Curve::Nurbs(made.curve)), Some(off)))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_foot_may_turn_by_half_the_checks_kink() {
+        let kink = scx_curve::COSINE_TOL;
+        assert!((scx_num::fmath::cos(2.0 * super::TURN) - kink).abs() < 1e-15);
+    }
 }

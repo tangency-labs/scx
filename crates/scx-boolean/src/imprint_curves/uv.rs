@@ -22,10 +22,17 @@
 //!    (`end_to_end`, `PF937`). Two curves of any kind that share an end and are proved to
 //!    leave it to opposite sides (a chain's rail continued from one piece onto the next,
 //!    tangent at the joint, `PF2558`) meet there and nowhere near it (`shared_end`); only
-//!    the rest of their ranges is halved.
+//!    the rest of their ranges is halved. So do two on a plane that leave it the same way,
+//!    tangent, and are proved to bend apart (`bends_apart`, a spline's single
+//!    polynomial piece against a line or a circle only, `PF8635`: the cut of a round by a
+//!    base its foot runs past ends on the base's rim along it, at both of its ends).
 //!    On a surface with a period the second of a pair is met at every whole period at which
 //!    its reach comes to the first's (`lifted_meets`, `PF7147`): the seam is crossed, and
 //!    which side of it a curve starting on it is written on decides nothing.
+//!    This pair search runs in the local coordinates of an analytic surface (`at_home`), so a
+//!    turned body's curves are told apart as the body's as it stands. An open curve's end that
+//!    hangs in the face, itself and its image within the coincidence of one place of an edge,
+//!    is on that edge (`landed`), as on the plane's route.
 //! 3. **What is kept.** Between consecutive meets a stretch is kept when its middle lies
 //!    inside the face ([`scx_brep::Face::contains_uv`], proved); a curve with nothing kept is
 //!    [`CutRefusal::Misses`], an open end inside the face that meets nothing
@@ -40,19 +47,22 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
 use scx_brep::pcurve::moved_by_periods;
-use scx_brep::{Brep, EdgeId, Face, UseGeom, UvSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::{PcurveAim, PcurveFit, PcurveFitError, Surface, fit_pcurve};
+use scx_surface::{
+    Cone, Cylinder, PcurveAim, PcurveFit, PcurveFitError, Plane, Sphere, Surface, Torus, fit_pcurve,
+};
 
 use super::{Cut, CutRefusal, CutUnsupported, Imprinted, Piece, coincidence, imprint_kept};
 use crate::contact::On;
@@ -134,6 +144,8 @@ pub(super) fn imprint_uv(
     let rims = rims(view, coin);
     let cuts = read(view, curves, res, coin, &mut budget, stop)?;
     let slack = uv_slack(view, coin);
+    let home = at_home(surface);
+    let near = home.as_ref().unwrap_or(surface);
     let mut marks: Vec<Mark> = Vec::new();
     let mut on: Vec<Vec<(f64, usize)>> = vec![Vec::new(); cuts.len()];
     for (i, c) in cuts.iter().enumerate() {
@@ -142,7 +154,7 @@ pub(super) fn imprint_uv(
                 [&c.pcurve, &r.pcurve],
                 [c.span, r.t],
                 [c.reach, r.reach],
-                surface,
+                near,
                 slack,
                 coin,
                 &mut budget,
@@ -164,7 +176,7 @@ pub(super) fn imprint_uv(
                 [&c.pcurve, &d.pcurve],
                 [c.span, d.span],
                 [c.reach, d.reach],
-                surface,
+                near,
                 slack,
                 coin,
                 &mut budget,
@@ -181,7 +193,8 @@ pub(super) fn imprint_uv(
     let mut kept: Vec<Piece> = Vec::new();
     for (i, c) in cuts.iter().enumerate() {
         let before = kept.len();
-        let ms = on.get(i).cloned().unwrap_or_default();
+        let mut ms = on.get(i).cloned().unwrap_or_default();
+        landed(body, c, view, &rims, &mut marks, coin, &mut ms);
         pieces(i, c, ms, view, surface, &mut marks, coin, &mut kept)?;
         if kept.len() == before {
             return Err(refuse(CutRefusal::Misses(i)));
@@ -189,6 +202,92 @@ pub(super) fn imprint_uv(
     }
     let points = merged(body, view, &marks);
     imprint_kept(body, face, (points, BTreeSet::new()), &kept, cx, budget)
+}
+
+/// An analytic surface in its local coordinates, with the same parameters, for the pair search:
+/// boxes, meets at shared ends and poles, Newton's residual and the meets' sameness are all read
+/// there, while the marks are placed on the surface as it lies. Its certified boxes
+/// ([`space_box`]) then run along its own axes however the body is turned. A curve 2e-5 from a
+/// cylinder's rim, parallel to it, is told apart from the rim by one box there, and in a turned
+/// frame only over ranges as short as the gap (row PF7665). `None` for a surface with no frame,
+/// read as it is.
+fn at_home(surface: &Surface) -> Option<Surface> {
+    let f = Frame::WORLD;
+    match surface {
+        Surface::Plane(_) => Some(Surface::Plane(Plane::new(f))),
+        Surface::Cylinder(s) => Cylinder::new(f, s.radius(), s.sense())
+            .ok()
+            .map(Surface::Cylinder),
+        Surface::Cone(s) => Cone::new(f, s.radius(), s.half_angle(), s.sense())
+            .ok()
+            .map(Surface::Cone),
+        Surface::Sphere(s) => Sphere::new(f, s.radius(), s.sense())
+            .ok()
+            .map(Surface::Sphere),
+        // a horn torus is not one of `new`'s
+        Surface::Torus(s) => Torus::new(f, s.major(), s.minor(), s.sense())
+            .ok()
+            .map(Surface::Torus),
+        _ => None,
+    }
+}
+
+/// Marks each end of the open curve `c` that hangs inside the face within the coincidence of
+/// one of its edges: the end is on that edge, at its foot, as the plane route's is (its `meets`
+/// takes an end of either within the resolution of the other). A curve that comes to an edge at
+/// a slope of 0.03 and stops 6e-7 short of it would cross it 2e-5 further on, which is no meet
+/// of the two (row PF7665). The piece keeps the curve in space, so the curve's own end must
+/// reach the edge there, and its image on the surface too: the image stands up to the zone off
+/// the curve, and may be within the coincidence of an edge the curve is farther from. An end
+/// already at a mark, or past the face, is left.
+fn landed(
+    body: &Brep,
+    c: &Read,
+    view: Face<'_>,
+    rims: &[Rim],
+    marks: &mut Vec<Mark>,
+    coin: f64,
+    ms: &mut Vec<(f64, usize)>,
+) {
+    if c.closed || c.turn {
+        return;
+    }
+    let met = |m: &(f64, usize)| m.0;
+    let first = ms.iter().map(met).reduce(f64::min);
+    let last = ms.iter().map(met).reduce(f64::max);
+    let (lo, hi) = (c.span.min(), c.span.max());
+    for (end, to) in [(lo, first.unwrap_or(hi)), (hi, last.unwrap_or(lo))] {
+        let at = view.surface().point(c.pcurve.point(end));
+        let own = c.curve.point(end);
+        let hangs = !marks.iter().any(|m| m.at.distance(at) <= coin)
+            && view.contains_uv(c.pcurve.point(0.5 * (end + to))) == Some(UvSide::Inside);
+        if !hangs {
+            continue;
+        }
+        let foot = |r: &Rim| -> Option<(f64, EdgeId, f64)> {
+            let EdgeShape::Curve { curve, .. } = body.edge(r.edge)?.shape() else {
+                return None;
+            };
+            let t = curve.invert(own, Some(&r.t)).ok()?.foot().at;
+            let t = t.clamp(r.t.min(), r.t.max());
+            let on = curve.point(t);
+            let d = on.distance(own).max(on.distance(at));
+            (d <= coin).then_some((d, r.edge, t))
+        };
+        let Some((_, edge, t)) = rims
+            .iter()
+            .filter_map(foot)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+        else {
+            continue;
+        };
+        marks.push(Mark {
+            uv: c.pcurve.point(end),
+            at,
+            edges: vec![(edge, t)],
+        });
+        ms.push((end, marks.len() - 1));
+    }
 }
 
 /// Each curve's span and pcurve on the face's surface.
@@ -341,15 +440,43 @@ pub(crate) fn meets(
     let mut stack = vec![(whole.0, whole.1, 0_u32)];
     // two curves that share an end and leave it apart (a chain's joint): that end is their
     // one meet near it, and only the rest of the two ranges is searched
-    if let Some(shared) = shared_end(c, t, surface, slack, coin) {
+    let ends: Vec<_> = joined_ends(c, t, surface, coin)
+        .filter(|&[(s, _), (u, _)]| one_place([a.point(s), b.point(u)], surface, slack))
+        .collect();
+    if let Some((first, rest)) = ends.split_first()
+        && let Some(shared) = shared_end(c, t, *first, surface, coin)
+    {
         found.push(shared.at);
         stack.clear();
         let [na, nb] = shared.near;
-        if let Some(far) = far_of(whole.0, na) {
-            stack.push((far, whole.1, 0));
+        let far = [far_of(whole.0, na), far_of(whole.1, nb)];
+        // where the two share their other ends too, that end is their one meet near it as well
+        // (an arc from a rim back to it, PF8635)
+        let other = rest
+            .iter()
+            .find(|[(s, _), (u, _)]| *s != shared.at.0 && *u != shared.at.1)
+            .and_then(|&end| {
+                let [Some(fa), Some(fb)] = far else {
+                    return None;
+                };
+                let left = [Extent1d::new(fa[0], fa[1])?, Extent1d::new(fb[0], fb[1])?];
+                shared_end(c, left, end, surface, coin)
+            });
+        if let Some(fa) = far[0] {
+            if let Some(o) = &other {
+                found.push(o.at);
+                if let Some(mid) = far_of(fa, o.near[0]) {
+                    stack.push((mid, whole.1, 0));
+                }
+                if let Some(rest) = far_of(whole.1, o.near[1]) {
+                    stack.push((o.near[0], rest, 0));
+                }
+            } else {
+                stack.push((fa, whole.1, 0));
+            }
         }
-        if let Some(far) = far_of(whole.1, nb) {
-            stack.push((na, far, 0));
+        if let Some(fb) = far[1] {
+            stack.push((na, fb, 0));
         }
     }
     let mut looked = 0_usize;
@@ -637,16 +764,17 @@ fn far_of(whole: [f64; 2], near: [f64; 2]) -> Option<[f64; 2]> {
 /// steadily away from the end, the two to opposite sides of the line through it square to
 /// `d`, so the two pieces meet nowhere but at the end (within the ends' own gap, the same
 /// place). Each range is halved toward its end until that holds (at most [`DEPTH`] times);
-/// `None` where no ends are shared or it never holds (the halving search then decides).
+/// `None` where it never holds (the halving search then decides). `end` is one of
+/// [`joined_ends`]', in one place of uv, and the ranges stay within `t`. Two that leave the end
+/// the same way instead are [`bends_apart`]'s.
 fn shared_end(
     c: [&Curve2; 2],
     t: [Extent1d; 2],
+    end: [(f64, f64); 2],
     surface: &Surface,
-    slack: Option<f64>,
     coin: f64,
 ) -> Option<SharedEnd> {
-    let [(s, sa), (u, sb)] = joined_ends(c, t, surface, coin)
-        .find(|[(s, _), (u, _)]| one_place([c[0].point(*s), c[1].point(*u)], surface, slack))?;
+    let [(s, sa), (u, sb)] = end;
     // the first curve's direction into its range at the end
     let j = c[0].enclose_jet_over(s, s).d[0];
     let (dx, dy) = (sa * j.x.mid(), sa * j.y.mid());
@@ -673,12 +801,258 @@ fn shared_end(
         None
     };
     let [ta, tb] = t;
+    let other = c[1].enclose_jet_over(u, u).d[0];
+    if sb * (other.x.mid() * dx + other.y.mid() * dy) > 0.0 {
+        return bends_apart(c, t, end, surface, coin);
+    }
     let na = near(c[0], ta, s, sa, 1.0)?;
     let nb = near(c[1], tb, u, sb, -1.0)?;
     Some(SharedEnd {
         at: (s, u),
         near: [na, nb],
     })
+}
+
+/// The cells each curve's range is read in by [`bends_apart`].
+const CELLS: u8 = 32;
+
+/// A stretch of one curve read as a graph over the shared tangent ([`bends_apart`]).
+struct Bent {
+    /// Where it lies along the tangent, enclosed.
+    x: Ivl,
+    /// The graph's second derivative over it.
+    bend: Ivl,
+}
+
+/// Whether `c` is, over the range `r`, one polynomial piece of degree three or less of a NURBS
+/// curve without weights: no interior knot in the range, its ends included.
+fn one_piece(c: &Curve2, r: [f64; 2]) -> bool {
+    let Curve2::Nurbs(n) = c else {
+        return false;
+    };
+    let ends = [n.knots().first(), n.knots().last()];
+    n.degree() <= 3
+        && n.weights().is_none()
+        && !(n.knots().iter()).any(|k| r[0] <= *k && *k <= r[1] && !ends.contains(&Some(k)))
+}
+
+/// Whether [`bends_apart`] takes the two curves over the ranges `r`: a spline over [`one_piece`]
+/// (the cut of a round's sampled ring) and a line or a circle (the rim), in either order.
+fn taken(c: [&Curve2; 2], r: [[f64; 2]; 2]) -> bool {
+    let plain = |c: &Curve2| matches!(c, Curve2::Line(_) | Curve2::Circle(_));
+    plain(c[0]) && one_piece(c[1], r[1]) || plain(c[1]) && one_piece(c[0], r[0])
+}
+
+/// The first and second derivative over `[lo, hi]` of a curve [`taken`] there. A
+/// spline's second derivative is linear in `t`, so its values at the two ends bound it; the net's
+/// own hull is the whole span's however short the cell.
+fn first_two(c: &Curve2, lo: f64, hi: f64) -> [[Ivl; 2]; 2] {
+    let at = |t: Ivl| {
+        let [d1, d2] = c.enclose_derivs_over::<2>(t).d;
+        [[d1.x, d1.y], [d2.x, d2.y]]
+    };
+    if !matches!(c, Curve2::Nurbs(_)) {
+        return at(Ivl::new(lo, hi));
+    }
+    let [[d1, a], [_, b]] = [lo, hi].map(|t| at(Ivl::from(t)));
+    let d2 = [a[0].hull(b[0]), a[1].hull(b[1])];
+    let h = Ivl::new(0.0, (Ivl::from(hi) - Ivl::from(lo)).hi);
+    [[d1[0] + d2[0] * h, d1[1] + d2[1] * h], d2]
+}
+
+/// The point of a clamped NURBS curve without weights at an end of its knots, its own first or
+/// last control point: with no rounding, where a gap of the coordinates' last bits decides
+/// ([`last_common`]). With weights the stored point is a quotient, rounded, and is not taken.
+fn end_point(c: &Curve2, t: f64) -> Option<Point2> {
+    let Curve2::Nurbs(n) = c else {
+        return None;
+    };
+    if n.weights().is_some() {
+        return None;
+    }
+    let (first, last) = (n.knots().first()?, n.knots().last()?);
+    let clamped = |k: f64| n.knots().iter().filter(|x| **x == k).count() > n.degree();
+    let [x, y] = if t == *first && clamped(t) {
+        *n.points().first()?
+    } else if t == *last && clamped(t) {
+        *n.points().last()?
+    } else {
+        return None;
+    };
+    Some(Point2::new(x, y))
+}
+
+/// `curve` over the cells of `r` from its end `at` on, each a graph over `along` (a unit
+/// direction, taken into the range from the end by `sign`): the point and the slope at the end
+/// and each cell's bend. `None` where a cell is not proved one.
+fn graph(
+    curve: &Curve2,
+    r: [f64; 2],
+    (at, sign): (f64, f64),
+    along: [f64; 2],
+) -> Option<(Point2<Ivl>, Ivl, Vec<Bent>)> {
+    let [dx, dy] = along;
+    let on = |x: Ivl, y: Ivl| x.times_point(dx) + y.times_point(dy);
+    let off = |x: Ivl, y: Ivl| y.times_point(dx) - x.times_point(dy);
+    let point = |t: f64| curve.enclose_derivs_over::<1>(Ivl::from(t)).point;
+    let start =
+        end_point(curve, at).map_or_else(|| point(at), |p| Point2::new(p.x.into(), p.y.into()));
+    let [[ex, ey], _] = first_two(curve, at, at);
+    let run = on(ex, ey).times_point(sign);
+    if !run.is_positive() {
+        return None;
+    }
+    let far = if sign > 0.0 { r[1] } else { r[0] };
+    let node = |i: u8| {
+        if i == CELLS {
+            far
+        } else {
+            at + (far - at) * (f64::from(i) / f64::from(CELLS))
+        }
+    };
+    let x = |t: f64| {
+        let p = point(t);
+        on(p.x - start.x, p.y - start.y)
+    };
+    let cells = (0..CELLS)
+        .map(|i| {
+            let (t0, t1) = (node(i), node(i + 1));
+            let [[ux, uy], [wx, wy]] = first_two(curve, t0.min(t1), t0.max(t1));
+            let (x1, y1) = (on(ux, uy), off(ux, uy));
+            if !x1.times_point(sign).is_positive() {
+                return None;
+            }
+            let bend = (x1 * off(wx, wy) - y1 * on(wx, wy)) / (x1 * x1.square());
+            bend.is_finite().then_some(Bent {
+                x: x(t0).hull(x(t1)),
+                bend,
+            })
+        })
+        .collect::<Option<Vec<Bent>>>()?;
+    Some((start, off(ex, ey) / on(ex, ey), cells))
+}
+
+/// The one meet of two curves of a plane that share the end `end` and leave it the same way
+/// (row `PF8635`), as a base's cut of a round leaves the base's rim. Over the first curve's
+/// tangent there each is a graph over its range next to the end ([`graph`]). From the later of
+/// the two starts on, `x` along the tangent, the height `h` of one over the other is
+/// `h(0) + h'(0) x + h''(x*) x^2 / 2`, and before it only one of the two is there. Where `h''`
+/// is proved to keep one sign, at least `c` in size, `h` read to that side is no less than
+/// `g + s x + c x^2 / 2`, `g` and `s` the least the height and the slope may be at the later
+/// start, and has no zero past that parabola's. Where that lies within `coin` of the end, whatever
+/// the two have in common over the ranges is the end's own meet. A gap or a slope to the other
+/// side opens a second crossing, and where that may lie farther off it is one of its own.
+///
+/// Only a spline's single piece and a line or a circle are read ([`taken`]). Both ranges are halved toward the end until it is
+/// proved, at most [`DEPTH`] times; `None` where it never is, and off a plane, where a distance
+/// in uv is not one on the surface (the halving search then decides).
+fn bends_apart(
+    c: [&Curve2; 2],
+    t: [Extent1d; 2],
+    end: [(f64, f64); 2],
+    surface: &Surface,
+    coin: f64,
+) -> Option<SharedEnd> {
+    if !matches!(surface, Surface::Plane(_)) {
+        return None;
+    }
+    let [(s, sa), (u, sb)] = end;
+    let j = c[0].enclose_jet_over(s, s).d[0];
+    let (dx, dy) = (sa * j.x.mid(), sa * j.y.mid());
+    let len = scx_num::fmath::hypot(dx, dy);
+    let along = [dx / len, dy / len];
+    if !along.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let next = |span: Extent1d, at: f64, sign: f64, w: f64| {
+        if sign > 0.0 {
+            [at, (at + w).min(span.max())]
+        } else {
+            [(at - w).max(span.min()), at]
+        }
+    };
+    let mut w = [t[0].length(), t[1].length()];
+    for _ in 0..=DEPTH {
+        let near = [next(t[0], s, sa, w[0]), next(t[1], u, sb, w[1])];
+        w = w.map(|x| 0.5 * x);
+        if taken(c, near)
+            && let (Some(a), Some(b)) = (
+                graph(c[0], near[0], (s, sa), along),
+                graph(c[1], near[1], (u, sb), along),
+            )
+            && last_common(&a, &b, along).is_some_and(|far| far <= coin)
+        {
+            return Some(SharedEnd { at: (s, u), near });
+        }
+    }
+    None
+}
+
+/// The height over the tangent and the slope of the graph of `cells`, `rise` high and `slope`
+/// steep at its start, at any place `d` on from there: `h + s d + k d^2 / 2` and `s + k d`, `k`
+/// its bend over every cell that `d` reaches. `None` where the graph may end before.
+fn carried(cells: &[Bent], (rise, slope): (Ivl, Ivl), d: Ivl) -> Option<(Ivl, Ivl)> {
+    if d.hi == 0.0 {
+        return Some((rise, slope));
+    }
+    if cells.last()?.x.lo < d.hi {
+        return None;
+    }
+    let bend = (cells.iter())
+        .filter(|c| c.x.lo <= d.hi)
+        .map(|c| c.bend)
+        .reduce(Ivl::hull)?;
+    let turned = slope * d + (bend * d.square()).times_point(0.5);
+    Some((rise + turned, slope + bend * d))
+}
+
+/// No less than how far from their shared end two graphs over `along` may have a point in common
+/// ([`bends_apart`]); `None` where their bends are not proved to differ to one side.
+fn last_common(
+    (pa, ma, a): &(Point2<Ivl>, Ivl, Vec<Bent>),
+    (pb, mb, b): &(Point2<Ivl>, Ivl, Vec<Bent>),
+    [dx, dy]: [f64; 2],
+) -> Option<f64> {
+    let (ox, oy) = (pb.x - pa.x, pb.y - pa.y);
+    // the second starts so far along the tangent from the first, and so high over it
+    let shift = ox.times_point(dx) + oy.times_point(dy);
+    let rise = oy.times_point(dx) - ox.times_point(dy);
+    // over the places both have, and so from the later start on
+    let turn = (a.iter())
+        .flat_map(|p| b.iter().map(move |q| (p, q, q.x + shift)))
+        .filter(|(p, _, x)| p.x.lo <= x.hi && x.lo <= p.x.hi)
+        .map(|(p, q, _)| q.bend - p.bend)
+        .reduce(Ivl::hull)?;
+    let side = if turn.lo > 0.0 {
+        1.0
+    } else if turn.hi < 0.0 {
+        -1.0
+    } else {
+        return None;
+    };
+    // each read at the later start, however the two starts lie
+    let on = |x: Ivl| Ivl::new(x.lo.max(0.0), x.hi.max(0.0));
+    let (ya, sa) = carried(a, (Ivl::from(0.0), *ma), on(shift))?;
+    let (yb, sb) = carried(b, (rise, *mb), on(-shift))?;
+    let g = (yb - ya).times_point(side).lo;
+    let s = (sb - sa).times_point(side).lo;
+    let c = turn.mig();
+    let x = if g >= 0.0 && s >= 0.0 {
+        0.0
+    } else {
+        let under = Ivl::from(s).square() - Ivl::from(2.0) * Ivl::from(c) * Ivl::from(g);
+        if under.hi < 0.0 {
+            0.0
+        } else {
+            (under.hi.sqrt() - s + 8.0 * f64::EPSILON * s.abs()) / c
+        }
+    };
+    let (long, bent) = a.iter().fold((0.0_f64, 0.0_f64), |(l, k), p| {
+        (l.max(p.x.mag()), k.max(p.bend.mag()))
+    });
+    let steep = ma.mag() + long * bent;
+    let far = (x.max(0.0) + shift.mag()) * (1.0 + steep) * (1.0 + 1e-9);
+    far.is_finite().then_some(far)
 }
 
 /// The one meet of two lines along one line that share an end and run opposite ways from
@@ -937,11 +1311,10 @@ mod tests {
     use std::sync::Arc;
 
     use scx_curve::Line2;
-    use scx_num::frame::{Frame, Sense};
+    use scx_num::frame::Sense;
     use scx_num::units::Length;
     use scx_num::vector2d::Vec2;
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_surface::{Cylinder, Plane, Sphere, Torus};
 
     use super::*;
 
@@ -958,6 +1331,99 @@ mod tests {
     fn wall() -> Surface {
         let r = Length::from_mm(1.0);
         Surface::Cylinder(Cylinder::new(Frame::WORLD, r, Sense::Forward).unwrap())
+    }
+
+    /// What [`meets`] answers on a plane for the line `(t, 0)` and a spline of `points` on `knots`,
+    /// both over `[0, 1]` and within 1e-5, taken in either order: the line's parameters.
+    fn beside_a_line(knots: Vec<f64>, points: Vec<[f64; 2]>) -> [Option<Vec<f64>>; 2] {
+        let degree = knots.iter().take_while(|k| **k == 0.0).count() - 1;
+        let kv = KnotVector::new(degree, knots).unwrap();
+        let b = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()));
+        let a = line([0.0, 0.0], [1.0, 0.0]);
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let (t, coin) = ([span(0.0, 1.0); 2], 1e-5);
+        [false, true].map(|turned| {
+            let c = if turned { [&b, &a] } else { [&a, &b] };
+            let (mut budget, stop) = (Budget::unlimited(), &Stop::new());
+            let found = meets(c, t, &plane, Some(4.0 * coin), coin, &mut budget, stop).unwrap();
+            found.map(|m| m.iter().map(|&(s, u)| if turned { u } else { s }).collect())
+        })
+    }
+
+    /// Row PF8635 (t2 1290U): a spline that leaves a line at their shared end, turns a corner at a
+    /// knot and crosses it again at 0.75 is met there too.
+    #[test]
+    fn a_corner_after_a_shared_end_does_not_hide_the_next_crossing() {
+        let points = vec![[0.0, 0.0], [0.5, 0.000_32], [1.0, -0.000_32]];
+        for found in beside_a_line(vec![0.0, 0.0, 0.5, 1.0, 1.0], points) {
+            let found = found.unwrap();
+            assert_eq!(found.len(), 2, "{found:?}");
+            assert!(found[0].abs() < 1e-9 && (found[1] - 0.75).abs() < 1e-6);
+        }
+    }
+
+    /// Row PF8635 (t2 1290U): `y = 0.0001 t (t - 0.5)` dips under the line by 0.625 of the
+    /// coincidence and crosses it again half way along: never the shared end alone.
+    #[test]
+    fn a_dip_thinner_than_the_coincidence_is_not_a_shared_end_s_touch() {
+        let points = vec![[0.0, 0.0], [0.5, -0.000_025], [1.0, 0.000_05]];
+        for found in beside_a_line(vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], points) {
+            let both = found.as_ref().is_none_or(|m| {
+                m.iter().any(|t| t.abs() < 1e-6) && m.iter().any(|t| (t - 0.5).abs() < 0.1)
+            });
+            assert!(both, "{found:?}");
+        }
+    }
+
+    /// Row PF8635 (t2 1295M): a smooth spline that starts 9e-6 before the line's end, 1e-8 over
+    /// it, bends down before the line begins and comes back through it at 3.7967e-5, outside the
+    /// end's merge ball, is met there too whichever curve is first.
+    #[test]
+    fn a_bend_before_the_later_of_two_starts_does_not_hide_the_next_crossing() {
+        let h = 1e-8;
+        let points = vec![
+            [-9e-6, h],
+            [-7e-6, h],
+            [-4e-6, h],
+            [26e-6, h - 30e-6],
+            [55e-6, h - 30e-6 + 29e-6 * 1.9],
+        ];
+        let knots = vec![0.0, 0.0, 0.0, 0.0625, 0.09375, 1.0, 1.0, 1.0];
+        for found in beside_a_line(knots, points) {
+            let found = found.unwrap();
+            assert_eq!(found.len(), 2, "{found:?}");
+            assert!(found[0].abs() < 1e-5 && (found[1] - 3.796_664e-5).abs() < 1e-9);
+        }
+    }
+
+    /// The same within one polynomial piece: in micrometres from its start, 9 before the line's, the
+    /// cubic `0.01 - 0.01 x^2 (1 - x / 25.5)` bends down until 8.5 and up over all the line has. Undecided or both,
+    /// never the shared end alone.
+    #[test]
+    fn one_piece_s_bend_before_the_later_start_does_not_hide_the_next_crossing() {
+        let points = vec![
+            [-9e-6, 0.01e-6],
+            [11e-6, 0.01e-6],
+            [31e-6, -11.99e-6],
+            [51e-6, (0.01 - 36.0 + 36.0 * 60.0 / 25.5) * 1e-6],
+        ];
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        for found in beside_a_line(knots, points) {
+            let both = found.as_ref().is_none_or(|m| {
+                m.iter().any(|t| t.abs() < 1e-5) && m.iter().any(|t| (t - 16.46e-6).abs() < 1e-8)
+            });
+            assert!(both, "{found:?}");
+        }
+    }
+
+    /// The dip's curve without its dip, `y = 0.0001 t^2`: 0.316 long within the coincidence, and
+    /// met at the shared end alone.
+    #[test]
+    fn a_curve_that_bends_off_a_line_from_a_shared_end_meets_it_there_alone() {
+        let points = vec![[0.0, 0.0], [0.5, 0.0], [1.0, 0.000_1]];
+        for found in beside_a_line(vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], points) {
+            assert_eq!(found, Some(vec![0.0]));
+        }
     }
 
     /// The meets' parameters on both curves, or `None` undecided.

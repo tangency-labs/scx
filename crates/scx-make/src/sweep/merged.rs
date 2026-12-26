@@ -17,7 +17,7 @@ use scx_planar::{Region, STRAIGHT_ULPS, Segment, surely_one_curve};
 
 use super::walls::SweepFaces;
 use crate::MakeError;
-use crate::extrude::{continues_straight, loops_of};
+use crate::extrude::{continues_straight, hold_straight, loops_of};
 use crate::pieces::{loop_index, renamed};
 use crate::revolve::Wall;
 
@@ -33,23 +33,31 @@ pub(super) struct Merged {
 }
 
 /// `profile` with each run of lines that `joins` joins and that carry on straight
-/// ([`continues_straight`]) made one line; `None` where no such run is asked. A joint at a
+/// ([`continues_straight`], [`hold_straight`]) made one line; `None` where no such run is asked. A joint at a
 /// pinch stays (the pinch is a vertex of more than one loop there).
 ///
 /// With `own` (a sweep whose law shapes its sections, PF7381) also the lines of one line and the
 /// arcs of one circle, asked or not ([`own_runs`]). They are read from the profile the asked runs
 /// leave, so they never lengthen a line that an asked joint then turns.
+///
+/// `most` is the most the sweep enlarges any length of the profile in a section, a mitre's too
+/// ([`enlarged`](super::enlarged)), asked only where a joint is. An asked run's line passes the
+/// joints it drops within the zone over that, so within the zone in every section. Where nothing
+/// bounds it, only lines on one line exactly ([`one_line`]) are made one.
 pub(super) fn merged(
     profile: &Region,
     joins: &[Vec<bool>],
     own: bool,
+    most: impl FnOnce() -> Option<f64>,
 ) -> Result<Option<Merged>, MakeError> {
     let pinches = profile.pinches();
     let own = own && pinches.is_empty();
-    if !own && !joins.iter().flatten().any(|&j| j) {
+    let some = joins.iter().flatten().any(|&j| j);
+    if !own && !some {
         return Ok(None);
     }
     let res = profile.resolution();
+    let within = some.then(most).flatten().map(|m| res.zone().mm() / m);
     let mut any = false;
     let mut loops: Vec<Vec<Segment>> = Vec::new();
     let mut new_joins = Vec::new();
@@ -66,7 +74,7 @@ pub(super) fn merged(
         let asked: Vec<bool> = (0..n)
             .map(|i| joins.get(k).and_then(|l| l.get(i)).copied() == Some(true))
             .collect();
-        let mut runs = asked_runs(&given, &asked, pinches);
+        let mut runs = asked_runs(&given, &asked, pinches, within);
         if own {
             runs = own_runs(runs, res);
         }
@@ -104,20 +112,30 @@ struct Runs {
 }
 
 /// The runs of the loop `given` along the lines that are `asked` to join and carry on straight
-/// ([`continues_straight`]), as the pin makes them: neighbour by neighbour.
-fn asked_runs(given: &[Segment], asked: &[bool], pinches: &[Point2]) -> Runs {
+/// ([`continues_straight`]), neighbour by neighbour as the pin makes them, as far as the one line
+/// follows them all `within` that ([`hold_straight`]), or, for `None`, only those on one line exactly.
+fn asked_runs(given: &[Segment], asked: &[bool], pinches: &[Point2], within: Option<f64>) -> Runs {
     let n = given.len();
-    let merges = |i: usize| {
-        n > 1
-            && asked.get(i) == Some(&true)
-            && given
-                .get((i + n - 1) % n)
-                .zip(given.get(i))
-                .is_some_and(|(a, b)| continues_straight(a, b) && !pinches.contains(&b.start()))
-    };
+    let mut merges: Vec<bool> = (0..n)
+        .map(|i| {
+            n > 1
+                && asked.get(i) == Some(&true)
+                && given
+                    .get((i + n - 1) % n)
+                    .zip(given.get(i))
+                    .is_some_and(|(a, b)| {
+                        continues_straight(a, b)
+                            && !pinches.contains(&b.start())
+                            && (within.is_some() || one_line(a, b))
+                    })
+        })
+        .collect();
+    if let Some(within) = within {
+        hold_straight(&mut merges, given, within);
+    }
     // start where no run carries on into (a closed loop cannot be one straight run)
-    let start = (0..n).find(|&i| !merges(i)).unwrap_or(0);
-    runs_from(start, given, asked, |_, i, _| merges(i))
+    let start = merges.iter().position(|&m| !m).unwrap_or(0);
+    runs_from(start, given, asked, |_, i, _| merges.get(i) == Some(&true))
 }
 
 /// `runs` with those that lie on one line exactly ([`one_line`]), or on one circle

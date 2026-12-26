@@ -15,8 +15,8 @@
 //! the union as two solids sharing one vertex: the rim cut there and an isolated vertex inside
 //! the top (9 faces, 16 edges, 11 vertices, check clean), as for a touch inside two faces
 //! (BO25). scx now builds the same: the rim cut at the point and a lone vertex (a point loop on
-//! a collapsed edge) in the top, Full clean. An exact contact removes nothing, so there is no
-//! warning. The other operations keep one side (the block, the cylinder, nothing), as the pin.
+//! a collapsed edge) in the top, Full clean. An exact contact removes nothing: the one warning
+//! says where the two touch (`Pinched`, PF8581). The other operations keep one side (the block, the cylinder, nothing), as the pin.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -102,14 +102,19 @@ fn volume(b: &Brep) -> f64 {
 /// cannot tell apart (`dipped`: every dip these tests make, from `1.6e-11` under, is past the
 /// made bodies' own accuracies, rounding at the block's size, about `1e-14`) is a lens thinner
 /// than the resolution, gone: the result names it (`FeatureRemoved`) and records one removal.
-/// A rim exactly on or over the top removes nothing and warns of nothing.
+/// A rim exactly on or over the top removes nothing. Either way two solids left meeting at the
+/// touch alone say so once (`Pinched`, PF8581); two that meet along an edge, or one, do not.
 fn lens_named<I>(done: &Done<I>, dipped: bool, tag: &str) {
+    let list = &done.report.warnings;
+    let touch = |w: &&Warning| matches!(w.kind, WarningKind::Pinched { .. });
+    let solids = done.body.regions().filter(|g| g.is_solid()).count();
+    assert_eq!(
+        list.iter().filter(touch).count(),
+        usize::from(solids == 2 && done.body.edges().all(|e| e.fins().len() <= 2)),
+        "{tag}: {list:?}"
+    );
     if dipped {
-        assert!(
-            crate::x::removed_named(done) > 0,
-            "{tag}: {:?}",
-            done.report.warnings
-        );
+        assert!(crate::x::removed_named(done) > 0, "{tag}: {list:?}");
         assert_eq!(
             done.body.removed().len(),
             1,
@@ -118,9 +123,8 @@ fn lens_named<I>(done: &Done<I>, dipped: bool, tag: &str) {
         );
     } else {
         assert!(
-            done.report.warnings.iter().all(|w| not_joined(w).is_some()),
-            "{tag}: {:?}",
-            done.report.warnings
+            list.iter().all(|w| touch(&w) || not_joined(w).is_some()),
+            "{tag}: {list:?}"
         );
         assert!(done.body.removed().is_empty(), "{tag}");
     }
@@ -498,7 +502,7 @@ fn a_cone_rim_resting_exactly_on_the_top_unites_clean() {
             .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
             let b = &done.body;
             assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
-            assert!(done.report.warnings.is_empty(), "{tag}");
+            crate::x::touch_named_alone(&done, &tag);
             assert!(b.removed().is_empty(), "{tag}");
             assert_eq!(
                 [b.faces().len(), b.edges().len(), b.vertices().count()],
@@ -975,7 +979,7 @@ fn a_cylinder_whose_cap_rim_touches_a_boxs_top_edge_unites_at_one_vertex() {
                 (v - want).abs() <= 1e-12 * want,
                 "{tag}: {v} against {want}"
             );
-            assert!(done.report.warnings.is_empty(), "{tag}");
+            crate::x::touch_named_alone(&done, &tag);
             let r = scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full)
                 .unwrap();
             assert!(r.undecided.is_empty(), "{tag}: {r:?}");
@@ -1241,10 +1245,12 @@ fn a_cylinder_whose_cap_rim_crosses_a_boxs_top_edge_under_the_resolution_unites_
             if d > 0.0 {
                 assert!(crate::x::removed_named(&done) > 0, "{tag}");
                 assert!(
-                    done.report.warnings.iter().all(|w| w.kind
-                        == WarningKind::FeatureRemoved {
+                    done.report.warnings.iter().all(|w| matches!(
+                        w.kind,
+                        WarningKind::FeatureRemoved {
                             how: scx_brep::op::Removal::Collapsed
-                        }),
+                        } | WarningKind::Pinched { .. }
+                    )),
                     "{tag}: {:?}",
                     done.report.warnings
                 );
@@ -1258,7 +1264,7 @@ fn a_cylinder_whose_cap_rim_crosses_a_boxs_top_edge_under_the_resolution_unites_
                 let lens = 2.5 * 2.5 * fmath::acos(h / 2.5) - h * (2.5 * 2.5 - h * h).sqrt();
                 assert!(b.removed()[0].area >= lens, "{tag}: {:?}", b.removed());
             } else {
-                assert!(done.report.warnings.is_empty(), "{tag}");
+                crate::x::touch_named_alone(&done, &tag);
                 assert!(b.removed().is_empty(), "{tag}");
             }
         }
@@ -1367,5 +1373,75 @@ fn a_lens_wider_than_the_capture_distance_is_refused_in_a_union_only() {
         assert!((volume(&done.body) - vol).abs() <= 1e-12 * tube, "{tag}");
         assert_eq!(crate::x::removed_named(&done), 0, "{tag}");
         full_clean(&done.body, &tag);
+    }
+}
+
+/// A cube of side 4 standing on its corner upside down, the corner on the underside of a slab, cut
+/// across 1 under it. The tip's three walls run on in the rest's, so each pair is one face of the
+/// result, named after the first operand's. Whichever comes first, the result is the cube and the
+/// slab sharing one vertex, which the slab's underside holds alone (`PF7500`: with the tip second
+/// its walls were read as gone, and the underside did not hold it).
+#[test]
+fn a_tip_set_on_its_foot_touches_the_slab_over_it_in_every_order() {
+    let doc = Document::default();
+    let boxed = |lo: [f64; 3], size: [f64; 3]| {
+        let at = Point3::new(lo[0], lo[1], lo[2]);
+        let f = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        block(&f, size.map(Length::from_mm), &doc).unwrap().body
+    };
+    let op = |a: &Brep, b: &Brep, op| boolean(a, b, op, &mut PlainCx::new().cx(&doc)).unwrap();
+    let apex = Point3::new(0.0, 0.0, 10.0);
+    // the cube's edges from the corner, down at a third of a turn from each other
+    let (out, down) = ((2.0_f64 / 3.0).sqrt(), -(1.0_f64 / 3.0).sqrt());
+    let along = |turn: f64| {
+        let (s, c) = fmath::sin_cos(turn * 2.0 * PI / 3.0);
+        Vec3::new(out * c, out * s, down)
+    };
+    let cube = block(
+        &Frame::new(apex, along(2.0), along(1.0)).unwrap(),
+        [4.0; 3].map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let slab = boxed([-5.0, -5.0, 10.0], [10.0, 10.0, 4.0]);
+    let over = boxed([-10.0, -10.0, 9.0], [20.0, 20.0, 1.0]);
+    let tip = op(&cube, &over, BooleanOp::Intersect).body;
+    let foot = op(&cube, &over, BooleanOp::Subtract).body;
+    let unite = |a: &Brep, b: &Brep| op(a, b, BooleanOp::Union).body;
+    for (tag, a, b) in [
+        ("tip second", unite(&foot, &slab), tip.clone()),
+        ("tip first", tip.clone(), unite(&foot, &slab)),
+        ("foot last", unite(&slab, &tip), foot.clone()),
+        ("slab last", unite(&foot, &tip), slab.clone()),
+    ] {
+        let done = op(&a, &b, BooleanOp::Union);
+        // the touch is said where this union makes it (row PF8581): the slab and the tip, joined
+        // before the foot, touch already
+        let said: Vec<_> = done.report.warnings.iter().map(|w| w.kind).collect();
+        match said[..] {
+            [] => assert_eq!(tag, "foot last"),
+            [WarningKind::Pinched { at }] => {
+                assert_ne!(tag, "foot last");
+                let at = Point3::new(at[0].mm(), at[1].mm(), at[2].mm());
+                assert!((at - apex).length() < 1e-9, "{tag}: {at:?}");
+            }
+            _ => panic!("{tag}: {said:?}"),
+        }
+        let body = &done.body;
+        assert!((volume(body) - 464.0).abs() < 1e-9, "{tag}");
+        assert_eq!(body.faces().count(), 12, "{tag}");
+        let there: Vec<_> = body
+            .vertices()
+            .filter(|v| v.point().distance(apex) < 1e-6)
+            .map(scx_brep::Vertex::id)
+            .collect();
+        assert_eq!(there.len(), 1, "{tag}");
+        let round = body
+            .faces()
+            .filter(|f| f.uses().any(|u| there.contains(&u.start().id())))
+            .count();
+        assert_eq!(round, 4, "{tag}: the cube's walls and the slab's underside");
+        full_clean(body, tag);
     }
 }

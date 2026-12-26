@@ -105,6 +105,7 @@ use crate::gaps::{Found, reach_mm};
 
 mod ball;
 mod coaxial;
+mod coil;
 #[cfg(test)]
 mod kinked;
 mod sections;
@@ -1537,7 +1538,8 @@ fn settle(
         // Faces whose sections change along the edge (a cone's on its ruling) are read by
         // how they bend off their shared tangent plane (PF3355, PF7645); a ball inscribed in a
         // torus's tube, along the meridian of contact, by the torus's side of the ball
-        // (PF4414).
+        // (PF4414); a coil's wall and the cylinder it touches, along their helix, by the side
+        // of the radius its profile bends to (PF7888).
         let read = sections::tie_angles(w, edge, zone, contact).map(|(angles, touch)| {
             if touch {
                 faint = w.pairs().iter().map(|p| p.tied()).collect();
@@ -1550,7 +1552,7 @@ fn settle(
                     (place, faint) = (read.at, read.faint);
                     Some(read.angles)
                 }
-                None => ball::tie_angles(w, contact),
+                None => ball::tie_angles(w, contact).or_else(|| coil::tie_angles(w, contact)),
             };
             read.map(|read| (read, true))
         });

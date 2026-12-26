@@ -658,6 +658,20 @@ fn put<I: Id>(map: &mut [Option<u32>], old: I, new: I) {
     }
 }
 
+impl Draft {
+    /// Adds every entity of `b`, its outside's shells bounding the draft's outside, and says where
+    /// each went: a part made on its own put into an edit. What `b` left out or notes is not
+    /// carried ([`Draft::carry`]). The caller vouches that `b` lies apart from what the draft
+    /// holds.
+    ///
+    /// # Errors
+    ///
+    /// [`TableFull`] when an id table runs out.
+    pub fn append(&mut self, b: &Brep) -> Result<IdMap, TableFull> {
+        append(self, b)
+    }
+}
+
 /// Adds every entity of `b` to `d`, its outside's shells bounding `d`'s outside, and where
 /// each went. Each edge's fins keep `b`'s radial order.
 fn append(d: &mut Draft, b: &Brep) -> Result<IdMap, TableFull> {

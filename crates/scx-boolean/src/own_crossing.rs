@@ -32,8 +32,8 @@
 //! their ends, and a seam in one shallower than the resolution was read as lying on the other
 //! wall to its end, though the crescent is deeper beside it. Where each wall stands out of the
 //! other by more than the reach at some height both share, so that neither lies on the other, a
-//! seam meets the other wall where its line crosses that cylinder ([`OwnCrossings::pierced`]), and
-//! its ends are apart from the wall unless the section passes within the reach of one
+//! seam meets the other wall where its line crosses that cylinder ([`OwnCrossings::pierced`]), once
+//! or twice, and its ends are apart from the wall unless the section passes within the reach of one
 //! ([`Leaning`]).
 //!
 //! A chamfer past a wall's end is nearer the other wall's rim than the wall is (PF6645): a point
@@ -67,7 +67,7 @@ use scx_surface::{
     Closed, Contact as HitContact, CurveSurfaceHit, Cylinder, Surface, SurfaceError,
 };
 
-use crate::contact::size_of;
+use crate::contact::{On, size_of};
 use crate::error::BooleanError;
 use crate::geom::{Operands, Side, recorded};
 
@@ -84,7 +84,8 @@ pub(crate) struct OwnCrossings {
     vertices: BTreeMap<(Side, VertexId), Vec<usize>>,
     /// A wall's rim, with the faces past the other wall's rim at its level ([`Past`]).
     rims: BTreeMap<(Side, EdgeId), Vec<FaceId>>,
-    /// A corner on such a rim, off the lines, with the same faces.
+    /// A corner on such a rim, off the lines, with the same faces; and one where a net ring's seams
+    /// meet, with the planes it is apart from ([`Self::part`]).
     tips: BTreeMap<(Side, VertexId), Vec<FaceId>>,
     /// A whole end of `a`'s wall and one of `b`'s ([`whole_ends`]), of a pair in `crossed`.
     ends: BTreeSet<(FaceId, FaceId)>,
@@ -385,6 +386,21 @@ impl OwnCrossings {
             .map(|(_, at)| at.as_slice())
     }
 
+    /// Whether a point on `on`, the entities of each side through it, is where a seam of one of the
+    /// `faces` crosses the other's wall, a wall that leans to its own ([`Self::pierced`]).
+    pub(crate) fn at_a_seam(&self, on: &[Vec<On>; 2], faces: [FaceId; 2]) -> bool {
+        let [a, b] = on;
+        let [fa, fb] = faces;
+        [(Side::A, a, fb), (Side::B, b, fa)]
+            .into_iter()
+            .any(|(side, on, across)| {
+                on.iter().any(|x| match *x {
+                    On::Edge { edge, .. } => self.pierced(side, edge, across).is_some(),
+                    _ => false,
+                })
+            })
+    }
+
     /// Whether the faces `fa` of `a` and `fb` of `b` are of two leaning walls with a seam in
     /// [`Self::pierced`].
     pub(crate) fn leant(&self, fa: FaceId, fb: FaceId) -> bool {
@@ -473,6 +489,11 @@ impl OwnCrossings {
         faces: impl IntoIterator<Item = FaceId>,
     ) -> bool {
         self.meets(side, self.edges.get(&(side, e)), faces)
+    }
+
+    /// Holds the vertex `v` of `side` apart from the face `f` of the other side.
+    pub(crate) fn part(&mut self, side: Side, v: VertexId, f: FaceId) {
+        self.tips.entry((side, v)).or_default().push(f);
     }
 
     /// Whether the vertex `v` of `side`, an end of a seam, is apart from one of `faces`
@@ -1139,6 +1160,20 @@ impl<'a> Walls<'a> {
 /// in a step, and is read as any line that crosses a wall.
 const NEARLY_ALONG: f64 = 1e-2;
 
+/// Whether `x` and `y` are cylinders on nearly one axis: the axes lean to each other by no more than
+/// [`NEARLY_ALONG`], each wall's origin inside the other. Two that lie side by side, or that graze from
+/// outside, are none.
+pub(crate) fn on_nearly_one_axis(x: &Surface, y: &Surface) -> bool {
+    let (Surface::Cylinder(x), Surface::Cylinder(y)) = (x, y) else {
+        return false;
+    };
+    let [z, w] = [x, y].map(|c| c.frame().z().as_vec());
+    let sine = z.cross(w).length();
+    let least = x.radius().mm().min(y.radius().mm());
+    let [o, q] = [x, y].map(|c| c.frame().origin());
+    sine > 0.0 && sine <= NEARLY_ALONG && off(x, o, q) < least && off(y, q, o) < least
+}
+
 /// Two walls whose axes lean to each other, `a`'s then `b`'s.
 struct Leaning<'a> {
     cylinders: [&'a Cylinder; 2],
@@ -1148,7 +1183,7 @@ struct Leaning<'a> {
 
 /// A seam of one of two leaning walls with its ends, and the parameters its line crosses the
 /// other wall's cylinder at.
-type Pierced = (Side, EdgeId, [VertexId; 2], Vec<f64>);
+type Pierced = (Side, EdgeId, Vec<VertexId>, Vec<f64>);
 
 /// The faces of two leaning walls, their seams apart from the other wall, and the rims that cross
 /// it.
@@ -1175,17 +1210,22 @@ impl<'a> Leaning<'a> {
     /// outside the other: two walls that graze from outside may share a lens under the resolution,
     /// which is a touch, and no crescent.
     ///
-    /// A seam is apart where the walls' section passes its line farther than the reach from the
-    /// ends of the shared heights. There the line is `|h|` off the other wall, and over the reach
-    /// round it that height changes along its own wall by no more than the sine of the angle
-    /// between the two walls, which itself turns by no more than the reach over each radius: so
-    /// the section is farther than the reach where `|h|` is more than the reach times that sine.
+    /// Such a seam meets the other wall where its line crosses it ([`crossings`]): once, or twice
+    /// where it dips along a branch of the section between the two. One that crosses nowhere is on one
+    /// side all along, and is read as before.
     ///
-    /// The same is asked where the line is nearest the other wall's axis between them, and it
-    /// crosses the wall once: one that crosses twice dips along a branch, and one that crosses nowhere
-    /// is on one side of the wall all along. Those are read as before. `None` too where a seam of
-    /// either is by a node of the section, along the axes' common normal: it runs beside a branch
-    /// there, at no angle that tells the two apart.
+    /// An end of the shared heights is read as apart where the section passes the line there farther
+    /// than the reach. The line is `|h|` off the other wall, and over the reach round it that height
+    /// changes along its own wall by about the reach times the sine of the angle between the two normals;
+    /// `part` is an allowance for the radii's difference and the square of the reach. The axes' tilt turns
+    /// the two normals a little apart as well, at equal radii too, and is not in it: a reading, no bound.
+    /// An end that is not apart is only one not excluded. It takes a crossing away where the section stays
+    /// by the line all the way from the end to it (read at quarters of the way): that crossing is the
+    /// end, and no other place. Where it stays by the line to both, the first is; where to neither,
+    /// neither is.
+    ///
+    /// `None` too where a seam of either is within the reach of a node of the section, along the axes'
+    /// common normal: the seam and the node are one place.
     fn seams(
         &self,
         ops: Operands<'a>,
@@ -1238,14 +1278,11 @@ impl<'a> Leaning<'a> {
         if part > reach && part * fmath::cos(core::f64::consts::PI / 16.0) <= reach {
             return Ok(None);
         }
-        // Equal walls' section crosses itself at a node, along the axes' common normal; a rounding
-        // `slack` between the axes parts its branches there by `sqrt(r slack / angle)`. With a seam
-        // of either wall nearer than that and four reaches (two for the seam, two for a branch) the
-        // loops beside it cross or fold up (seen up to 3.2e-5 off one, and 2.5e-4 at coordinates of
-        // 2000): the whole pair is read as before, for the other wall's seam and the rims as well.
+        // Equal walls' section crosses itself at a node, along the axes' common normal. A seam
+        // within the reach of it goes through it: one place, read as before (PF8411).
         let angle = z.cross(zc).length();
         let common = z.cross(zc) / angle;
-        let near_node = 4.0 * reach + (r.max(q) * slack / angle).sqrt();
+        let near_node = reach + slack;
         let mut rims = Vec::new();
         let mut found = Vec::new();
         for (side, own, wall, other) in [(Side::A, &fa, ca, cb), (Side::B, &fb, cb, ca)] {
@@ -1282,33 +1319,101 @@ impl<'a> Leaning<'a> {
                 let height = |t: f64| {
                     off(other, other.frame().origin(), line.point(t)) - other.radius().mm()
                 };
-                if ends.iter().all(|&t| height(t).abs() > reach + slack) {
-                    continue;
-                }
+                // The line's own turn along its wall moves both normals nearly alike, but for the radii.
                 let turn = |t: f64| {
                     let p = line.point(t);
                     normal(wall, p).cross(normal(other, p)).length()
                 };
-                let clear = |t: f64| {
-                    let steep = turn(t) + reach * (r.recip() + q.recip());
-                    height(t).abs() > reach * steep.min(1.0) + slack
-                };
-                // where the line is nearest the other wall's axis, or farthest inside it
+                let part = reach * ((r.recip() - q.recip()).abs() + reach / (r * q));
+                let clear = |t: f64| height(t).abs() > reach * (turn(t) + part).min(1.0) + slack;
                 let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
                 let foot = nearest(line, other).filter(|&t| lo < t && t < hi);
-                if !ends.into_iter().chain(foot).all(clear) {
+                let near = |t: f64| height(t).abs() <= reach + slack;
+                if !ends.into_iter().chain(foot).any(near) {
                     continue;
                 }
-                let Some(at) = crate::faceface::line_on_cylinder(line, *interval, other) else {
+                let Some(roots) = crossings(line, wall, other) else {
                     continue;
                 };
-                if at.len() == 1 {
-                    found.push((side, ed.id(), ed.ends(), at));
+                // An end that is not apart is the crossing the section runs to from there, where the
+                // line stays by the section on the way (read at quarters of it): the first of the two
+                // where it stays by it to both, and neither where it stays by it to neither.
+                let runs = |end: f64, root: f64| {
+                    [0.25, 0.5, 0.75]
+                        .iter()
+                        .all(|x| !clear(end + (root - end) * x))
+                };
+                let at_end = [lo, hi].map(|end| {
+                    if clear(end) {
+                        return None;
+                    }
+                    match roots.map(|t| runs(end, t)) {
+                        [true, false] => Some(0),
+                        [false, true] => Some(1),
+                        [true, true] => {
+                            Some(usize::from((roots[1] - end).abs() < (roots[0] - end).abs()))
+                        }
+                        [false, false] => None,
+                    }
+                });
+                if matches!(at_end, [Some(x), Some(y)] if x == y) {
+                    continue;
+                }
+                let at: Vec<f64> = roots
+                    .into_iter()
+                    .enumerate()
+                    .filter(|&(i, t)| {
+                        lo.max(interval.min()) < t
+                            && t < hi.min(interval.max())
+                            && !at_end.contains(&Some(i))
+                    })
+                    .map(|(_, t)| t)
+                    .collect();
+                let [v0, v1] = ed.ends();
+                let apart = [(v0, interval.min()), (v1, interval.max())]
+                    .into_iter()
+                    .filter_map(|(v, t)| clear(t).then_some(v))
+                    .collect();
+                if !at.is_empty() {
+                    found.push((side, ed.id(), apart, at));
                 }
             }
         }
         Ok((!found.is_empty()).then_some(([fa, fb], found, rims)))
     }
+}
+
+/// The two parameters, in order, at which the line `l` along the wall `own` crosses the cylinder
+/// `other`, whose axis leans a little to `own`'s; `None` where it does not cross it twice.
+///
+/// `l` is read as the line of `own` beside it, `own`'s radius out from its axis: the squares of the
+/// two radii cancel then, and only the axes' and the radii's differences are left, small numbers known to
+/// their own last digits. By `l`'s points themselves a rounding of the radius moves a crossing by a
+/// node by up to 1e-4 along the seam, off the walls' section.
+fn crossings(l: &Line, own: &Cylinder, other: &Cylinder) -> Option<[f64; 2]> {
+    let (o, z, r) = (
+        own.frame().origin(),
+        own.frame().z().as_vec(),
+        own.radius().mm(),
+    );
+    let (oc, zc, q) = (
+        other.frame().origin(),
+        other.frame().z().as_vec(),
+        other.radius().mm(),
+    );
+    let flat = |v: Vec3| v - zc * (v.dot(zc) / zc.dot(zc));
+    let n = normal(own, l.origin());
+    let up = if z.dot(zc) < 0.0 { -zc } else { zc };
+    // `|flat(o + z h + n r - oc)|^2 = q^2` in the height `h`, `n` being square to `z`
+    let (u, v, k) = (flat(z), flat(o - oc), r * n.dot(up - z));
+    let a = u.dot(u);
+    let b = u.dot(v) + r * u.dot(n);
+    let c = v.dot(v) + 2.0 * r * v.dot(n) + (r - q) * (r + q) - k * k;
+    let root = (b * b - a * c).sqrt();
+    let m = -(b + root.copysign(b));
+    let (h0, along) = ((l.origin() - o).dot(z), l.direction().dot(z));
+    let [x, y] = [m / a, c / m].map(|h| (h - h0) / along);
+    (x.is_finite() && y.is_finite() && x != y).then_some([x.min(y), x.max(y)])
 }
 
 /// The parameter at which the line `l` is nearest the axis of `c`; `None` along it.

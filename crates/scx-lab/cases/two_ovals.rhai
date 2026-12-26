@@ -23,6 +23,11 @@
 //   cap     1 mm lower only: whole: A is its whole ellipse; cut: A without the piece that
 //           stands out above B's top, as the user's picks leave it out. Its outline then turns
 //           onto B's at a real corner, where two oval walls meet (PF7703).
+//   corner  how the taper closes a real corner of an outline, so cap = cut only: extend, each
+//           wall runs on as itself, which neither kernel does for an oval's wall (both refuse);
+//           tangent, the rule SolidCraft falls back on there (PF7703). Leaning in, the walls are
+//           then ruled from the outline to its offset at the top, cut where the offsets cross, so
+//           they stand up to 0.00075 mm off the constant lean, and their straight seam 0.00135.
 //   show    both (the join), or a or b: that oval on its own.
 //
 // Expected of each oval alone: every seam between two pieces of its wall lies inside one smooth
@@ -42,6 +47,7 @@ let lower  = param("lower", 0.0, #{ min: 0.0, max: 1.0, unit: "mm" });
 let sketch = choice("sketch", "one", ["one", "two"]);
 let walls  = choice("walls", "each", ["each", "one"]);
 let cap    = choice("cap", "whole", ["whole", "cut"]);
+let corner = choice("corner", "extend", ["extend", "tangent"]);
 let shown  = choice("show", "both", ["both", "a", "b"]);
 
 let c = 7.5 - lower;
@@ -70,6 +76,9 @@ let a = ();
 let b = ();
 if cap == "cut" && (sketch == "two" || lower <= 0.0) {
     throw "cap = cut needs the ovals 1 mm apart in one sketch: as drawn nothing of A stands out above B";
+}
+if corner == "tangent" && (cap != "cut" || draft == 0.0) {
+    throw "corner = tangent needs cap = cut and a taper: nothing else here has a corner to close";
 }
 let one = walls == "one";
 // just under the drawn place the upper crossings are still taken for the touch at A's top
@@ -100,7 +109,7 @@ if shown != "a" {
     show(b);
 }
 if shown != "b" {
-    a = tapered(base, oval_a, ha, draft);
+    a = tapered(base, oval_a, ha, draft, corner);
     // cut, the outline has A's bottom and sides cut at the axis ends and the lower crossings
     // (three axis ends, two crossings) and B's top cut at its axis end: six seams, two corners
     let seams_a = if one {
@@ -109,6 +118,10 @@ if shown != "b" {
     if one && lower > 0.0 && sketch == "one" {
         // the lower crossings stand 0.005 mm above A's axis ends: scx cuts the one wall at so
         // short a piece, the pin does not
+        expect(a, #{ check: "clean" });
+    } else if corner == "tangent" {
+        // no count: beside a wall ruled to its cut, and where a wall runs on as its tangent
+        // plane, the walls share a tangent plane along the seam but not their curvature
         expect(a, #{ check: "clean" });
     } else {
         expect(a, #{ check: "clean", seams: seams_a });
@@ -141,3 +154,4 @@ gate(#{ show: "a" });
 gate(#{ draft: 0.0 });
 gate(#{ draft: 0.0, walls: "one" });
 gate(#{ lower: 1.0, cap: "cut" });
+gate(#{ lower: 1.0, cap: "cut", corner: "tangent" });

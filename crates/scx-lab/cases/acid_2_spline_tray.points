@@ -14,8 +14,7 @@ point round_draft
   expect match
 
 point round_draft_nurbs
-  note NURBS twin of round_draft. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: The smallest body scx refused before PF7687: the top round and the 3 degree draft. Derived volume 22263.864, allowance 0.05.
-  row PF7836
+  note NURBS twin of round_draft. With nurbs on: Both kernels build it. Of the body with nurbs off: The smallest body scx refused before PF7687: the top round and the 3 degree draft. Derived volume 22263.864, allowance 0.05.
   mode sample
   param bosses no
   param lean 3.0
@@ -24,9 +23,7 @@ point round_draft_nurbs
   param vented no
   param wall 1.5
   pin {"area":30157.398051892767,"edges":10,"faces":7,"outcome":"valid","rank":4,"vertices":6,"volume":22263.86407528398}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_join","node":3,"outcome":"offset_unsupported_join","rank":0,"volume":null}
-  twin scx PF7836 verdict right=analytic
+  expect match
   twin pin PF7836 readback,undecided-patches,undecided-shape right=both
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
@@ -43,8 +40,7 @@ point round_bosses_draft
   expect match
 
 point round_bosses_draft_nurbs
-  note NURBS twin of round_bosses_draft. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: The acid test's stage 5: round, four bosses and the draft. Derived volume 23112.094, allowance 0.05.
-  row PF7836
+  note NURBS twin of round_bosses_draft. With nurbs on: Both kernels build it. Of the body with nurbs off: The acid test's stage 5: round, four bosses and the draft. Derived volume 23112.094, allowance 0.05.
   mode sample
   param bosses yes
   param lean 3.0
@@ -53,9 +49,7 @@ point round_bosses_draft_nurbs
   param vented no
   param wall 1.5
   pin {"area":31288.371407185088,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":23112.09409175339}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_join","node":11,"outcome":"offset_unsupported_join","rank":0,"volume":null}
-  twin scx PF7836 verdict right=analytic
+  expect match
   twin pin PF7836 readback,undecided-patches,undecided-shape right=both
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 

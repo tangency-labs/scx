@@ -43,6 +43,16 @@
 //! carry [`crate::PoleFactor::residual`] in their bounds. A collapsed side that is not smooth
 //! has no factor, and its patch is not certified, as before.
 //!
+//! **Beside a point (row PF8632, beyond the pin).** [`NurbsSurface::certify_unfolded_to_points`]
+//! is told which sides are one point `P0`, smooth or not. There the numerators are
+//! `w (P - P0) = λ Q`, `λ` 0 on the side and 1 at the patch's other end, `Q` one degree lower,
+//! and `N' = λ M` with `M = λ N'_Q + w (λ_v Q_u x Q + λ_u Q x Q_v)`, the pole's formula with `Q`
+//! for `H`. `M` vanishing nowhere on the closed patch, the side included, is a normal that
+//! vanishes nowhere but at the point, and a fan of directions out of the point that turns one
+//! way. The side must be one point as numbers ([`NurbsSurface::one_point_exactly`]): a side off
+//! one point by a rounding may turn back beside it, so it is not certified. The proof is of every
+//! net within `within` whose side is one point, that point moved too.
+//!
 //! **Rounding is never a sign (row PF7028, beyond the pin).** Each patch is taken about a point
 //! of its own with the rounding of its extraction counted (`super::local`; the pin counts
 //! neither), so every coefficient's bound holds for the surface of the stored net. That is not
@@ -146,24 +156,22 @@ impl Forms {
         };
         // `λ` over the patch: 0 on the side, 1 at the band's other end, `λ_c = g`.
         let high = pole.end() == pole.band().1;
-        let (ends, g) = if high {
-            (vec![1.0, 0.0], -1.0)
-        } else {
-            (vec![0.0, 1.0], 1.0)
-        };
-        let lam = match pole.across() {
-            ParamAxis::U => Bernstein2::new(1, 0, ends),
-            ParamAxis::V => Bernstein2::new(0, 1, ends),
-        };
-        let lam = Bounded::exact(lam.ok()?);
+        let (lam, _) = fading(pole.across(), high)?;
         let h = Poly3::new(bounded(x)?, bounded(y)?, bounded(z)?.mul(&lam).ok()?);
         let w = form.weight().cloned().map(Bounded::exact);
-        let n = reduced_normal(&h, w.as_ref())?;
-        let turn = match pole.across() {
-            ParamAxis::V => h.deriv_u().cross(&h).ok()?,
+        Self::beside(&h, w.as_ref(), pole.across(), high)
+    }
+
+    /// The forms of a patch whose side `high` (else low) across `across` is one point, from the
+    /// numerators `h` with that side's `λ` divided out: `M` for `N'` (module docs).
+    fn beside(h: &Bounded3, w: Option<&Bounded>, across: ParamAxis, high: bool) -> Option<Self> {
+        let (lam, g) = fading(across, high)?;
+        let n = reduced_normal(h, w)?;
+        let turn = match across {
+            ParamAxis::V => h.deriv_u().cross(h).ok()?,
             ParamAxis::U => h.cross(&h.deriv_v()).ok()?,
         };
-        let turn = match &w {
+        let turn = match w {
             Some(w) => turn.mul_each(w).ok()?,
             None => turn,
         };
@@ -447,6 +455,67 @@ impl OffsetForms {
     }
 }
 
+/// `λ` over a patch whose side `high` (else low) across `across` is one point, 0 on that side and
+/// 1 on the other, and its derivative across.
+fn fading(across: ParamAxis, high: bool) -> Option<(Bounded, f64)> {
+    let (ends, g) = if high {
+        (vec![1.0, 0.0], -1.0)
+    } else {
+        (vec![0.0, 1.0], 1.0)
+    };
+    let lam = match across {
+        ParamAxis::U => Bernstein2::new(1, 0, ends),
+        ParamAxis::V => Bernstein2::new(0, 1, ends),
+    };
+    Some((Bounded::exact(lam.ok()?), g))
+}
+
+/// `Q` and the weight of a patch whose side `high` (else low) across `across` is one point `P0`:
+/// `w (P - P0) = λ Q` (module docs), for every net within `within` of `patch`'s whose side is one
+/// point, wherever within `within` of `P0` that is. The surface's own side is one point, which the
+/// caller has shown: its coefficients here, all rounding, are therefore 0.
+fn point_divided_out(
+    patch: &LocalPatch,
+    (across, high): (ParamAxis, bool),
+    within: f64,
+) -> Option<(Bounded3, Option<Bounded>)> {
+    let (p, w) = widened(patch, within)?;
+    // the point about the patch's own, and how far one of these nets' may stand from it
+    let first = |f: &Bounded| side(f, across, high)?.f.coefficients().first().copied();
+    let (weight, off, heaviest) = match &w {
+        None => (1.0, 0.0, 1.0),
+        Some(w) => (first(w)?, w.err, w.f.max_coefficient() + w.err),
+    };
+    let one = Bounded::exact(Bernstein2::constant(1.0));
+    let divided = |f: &Bounded| -> Option<Bounded> {
+        let at = first(f)? / weight;
+        let apart = (f.err + at.abs() * off) / (weight - off) * (1.0 + gamma(8));
+        let mut about = w.as_ref().unwrap_or(&one).scale(at);
+        about.err = (about.err + (apart + gamma(2) * at.abs()) * heaviest) * (1.0 + gamma(8));
+        let f = f.sub(&about).ok()?;
+        // with the side as the last row of the second parameter, `λ = 1 - v`
+        let turned = |f: Bounded| match across {
+            ParamAxis::U => f.transpose_uv(),
+            ParamAxis::V => f,
+        };
+        let flipped = |f: Bounded| if high { f } else { f.flip_v() };
+        let f = flipped(turned(f));
+        let (du, dv) = f.f.degrees();
+        let mut c = f.f.coefficients().to_vec();
+        for x in c.iter_mut().skip(dv).step_by(dv + 1) {
+            *x = 0.0;
+        }
+        let f = Bounded {
+            f: Bernstein2::new(du, dv, c).ok()?,
+            err: f.err,
+        };
+        Some(turned(flipped(f.div_v1()?)))
+    };
+    let q = Poly3::new(divided(&p.x)?, divided(&p.y)?, divided(&p.z)?);
+    let finite = q.x.is_finite() && q.y.is_finite() && q.z.is_finite();
+    finite.then_some((q, w))
+}
+
 /// The forms of `patch` with `within` more in the bound of each coordinate of each control
 /// point, times the weight. `None` for a weight not shown positive or a form not finite.
 fn widened(patch: &LocalPatch, within: f64) -> Option<(Bounded3, Option<Bounded>)> {
@@ -501,14 +570,18 @@ impl NurbsSurface<3> {
     /// (`k.check_cancelled`) at every box it forms or examines (PF4625: a loft whose ends fold
     /// spends seconds here before it is refused).
     pub fn certify_regular(&self, within: f64, stop: &Stop) -> Result<Regularity> {
-        Ok(self.regular_over(&self.local_patches()?, within, stop)?.0)
+        Ok(self
+            .regular_over(&self.local_patches()?, |_| None, within, stop)?
+            .0)
     }
 
     /// [`Self::certify_regular`] over `patches`, the surface's [`Self::local_patches`],
-    /// with the number of patches examined.
+    /// with the number of patches examined. A patch on no smooth pole's band is read beside the
+    /// side `point` gives for its span, one point (module docs).
     fn regular_over(
         &self,
         patches: &[LocalPatch],
+        point: impl Fn([usize; 2]) -> Option<(ParamAxis, bool)>,
         within: f64,
         stop: &Stop,
     ) -> Result<(Regularity, usize)> {
@@ -529,7 +602,11 @@ impl NurbsSurface<3> {
                 ParamAxis::U => p.band() == (u0, u1),
                 ParamAxis::V => p.band() == (v0, v1),
             };
-            let forms = if let Some(p) = poles.iter().find(on_band) {
+            // a side the caller names as a point is read as one, smooth pole or not
+            let forms = if let Some((across, high)) = point(patch.span) {
+                point_divided_out(patch, (across, high), within)
+                    .and_then(|(q, w)| Forms::beside(&q, w.as_ref(), across, high))
+            } else if let Some(p) = poles.iter().find(on_band) {
                 Forms::new_pole(&p.factor().bernstein_over(b)?, p, within)
             } else {
                 Forms::new(patch, within)
@@ -666,28 +743,26 @@ impl NurbsSurface<3> {
 /// for the round of 9.99 on a rim of 10 (row PF7564).
 const MAX_JOIN_SPLITS: usize = 16;
 
-/// The reduced partial across `axis` of `patch`, for every net within `within` of its own:
+/// The reduced partial across `axis` of the numerators `p` with weight `w`:
 /// `P_a`, or `w P_a - w_a P` for a rational patch (`w^2 S_a`, a positive multiple of the
 /// partial wherever the weight is not zero). The patch's own point leaves it unchanged:
 /// `w (P - c w)_a - w_a (P - c w) = w P_a - w_a P`.
-fn reduced_partial(patch: &LocalPatch, axis: ParamAxis, within: f64) -> Option<Bounded3> {
-    let (p, w) = widened(patch, within)?;
+///
+/// Beside a point the `Q` of [`point_divided_out`] gives, along the lines that run to the point,
+/// that partial over `λ`.
+fn reduced_partial(p: &Bounded3, w: Option<&Bounded>, axis: ParamAxis) -> Option<Bounded3> {
     let along = |f: &Bounded3| match axis {
         ParamAxis::U => f.deriv_u(),
         ParamAxis::V => f.deriv_v(),
     };
     match w {
-        None => Some(along(&p)),
+        None => Some(along(p)),
         Some(w) => {
             let wa = match axis {
                 ParamAxis::U => w.deriv_u(),
                 ParamAxis::V => w.deriv_v(),
             };
-            along(&p)
-                .mul_each(&w)
-                .ok()?
-                .sub(&p.mul_each(&wa).ok()?)
-                .ok()
+            along(p).mul_each(w).ok()?.sub(&p.mul_each(&wa).ok()?).ok()
         }
     }
 }
@@ -785,8 +860,58 @@ impl NurbsSurface<3> {
         within: f64,
         stop: &Stop,
     ) -> Result<Regularity> {
+        self.certify_unfolded_to_points(seams, &[], within, stop)
+    }
+
+    /// [`Self::certify_unfolded`] of a surface that runs out to a point on each side in `points`,
+    /// a direction and its low end or, where true, its high one (row `PF8632`): the normal
+    /// vanishes on such a side, folded or not, so what is asked beside it is the normal with that
+    /// zero divided out (module docs), the point included. Every line is asked as before, one that
+    /// runs to a point with the same zero divided out. [`Regularity::NotCertified`] too where a
+    /// side given is not one point as numbers ([`Self::one_point_exactly`]), or one patch has two
+    /// of them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::certify_unfolded`].
+    pub fn certify_unfolded_to_points(
+        &self,
+        seams: &[ParamAxis],
+        points: &[(ParamAxis, bool)],
+        within: f64,
+        stop: &Stop,
+    ) -> Result<Regularity> {
+        let one_point = |&(axis, high): &(ParamAxis, bool)| {
+            let ends = self.knot_vector(axis).domain();
+            let along = match axis {
+                ParamAxis::U => ParamAxis::V,
+                ParamAxis::V => ParamAxis::U,
+            };
+            self.one_point_exactly(along, if high { ends.max() } else { ends.min() })
+        };
+        if !points.iter().all(one_point) {
+            return Ok(Regularity::NotCertified);
+        }
         let patches = self.local_patches()?;
-        if self.regular_over(&patches, within, stop)?.0 != Regularity::Regular {
+        let counts = [ParamAxis::U, ParamAxis::V].map(|a| {
+            let breaks = self.knot_vector(a).breakpoints().count();
+            breaks.saturating_sub(1)
+        });
+        // the sides in `points` of the patch on these spans
+        let beside = |[iu, iv]: [usize; 2]| {
+            points.iter().copied().filter(move |&(axis, high)| {
+                let (i, n) = match axis {
+                    ParamAxis::U => (iu, counts[0]),
+                    ParamAxis::V => (iv, counts[1]),
+                };
+                if high { i + 1 == n } else { i == 0 }
+            })
+        };
+        if patches.iter().any(|p| beside(p.span).nth(1).is_some()) {
+            return Ok(Regularity::NotCertified);
+        }
+        let point = |span| beside(span).next();
+        if self.regular_over(&patches, point, within, stop)?.0 != Regularity::Regular {
             return Ok(Regularity::NotCertified);
         }
         // the spans along each direction, as `local_patches` orders its patches (U-major)
@@ -832,7 +957,11 @@ impl NurbsSurface<3> {
                         return Ok(Regularity::NotCertified);
                     };
                     let edge = |patch: &LocalPatch, high: bool| -> Option<Bounded3> {
-                        let d = reduced_partial(patch, axis, within)?;
+                        let (p, w) = match point(patch.span) {
+                            Some(at) if at.0 != axis => point_divided_out(patch, at, within)?,
+                            _ => widened(patch, within)?,
+                        };
+                        let d = reduced_partial(&p, w.as_ref(), axis)?;
                         Some(Poly3::new(
                             side(&d.x, axis, high)?,
                             side(&d.y, axis, high)?,
@@ -911,6 +1040,44 @@ mod tests {
                 .unwrap(),
             Regularity::Regular
         );
+    }
+
+    /// Row `PF8632` (t2 1279Y): `S = (35 + u, v (1 - u - d u), 0)`, whose far side is a point at
+    /// `d = 0` and else a line of length `d`, before which the normal `1 - u - d u` changes sign.
+    /// From either end, in either direction.
+    #[test]
+    fn a_side_a_rounding_off_one_point_is_not_certified_as_one() {
+        let of = |d: f64, high: bool, turned: bool| {
+            let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let at = |i: usize, j: usize| {
+                let (i, j) = if turned { (j, i) } else { (i, j) };
+                let far = (i == 1) == high;
+                let y = if j == 0 {
+                    0.0
+                } else if far {
+                    -d
+                } else {
+                    1.0
+                };
+                [if far { 36.0 } else { 35.0 }, y, 0.0]
+            };
+            let net = vec![at(0, 0), at(0, 1), at(1, 0), at(1, 1)];
+            let s = NurbsSurface::new(k.clone(), k, Net::new(2, 2, net).unwrap(), None).unwrap();
+            let axis = if turned { ParamAxis::V } else { ParamAxis::U };
+            s.certify_unfolded_to_points(&[], &[(axis, high)], 5e-6, &Stop::new())
+                .unwrap()
+        };
+        for (high, turned) in [(true, false), (false, false), (true, true), (false, true)] {
+            assert_eq!(
+                of(0.0, high, turned),
+                Regularity::Regular,
+                "{high} {turned}"
+            );
+            for d in [16.0 * f64::EPSILON, -16.0 * f64::EPSILON, 1e-6] {
+                let r = of(d, high, turned);
+                assert_eq!(r, Regularity::NotCertified, "{d:e} {high} {turned}");
+            }
+        }
     }
 
     /// A patch collapsed to a line (its `x` scale 0) has no normal anywhere.
@@ -1200,7 +1367,7 @@ mod tests {
             let net = Net::new(3, 3, pts).unwrap();
             let s = NurbsSurface::new(k.clone(), k.clone(), net, None).unwrap();
             let plain = s
-                .regular_over(&s.local_patches().unwrap(), 0.0, &Stop::new())
+                .regular_over(&s.local_patches().unwrap(), |_| None, 0.0, &Stop::new())
                 .unwrap();
             let offset = s.offset_regular_counted(0.5, all).unwrap();
             for (what, (got, examined)) in [("plain", plain), ("offset", offset)] {

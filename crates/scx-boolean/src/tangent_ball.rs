@@ -61,6 +61,7 @@
 //! records anew, so that the rail of a region cut out of a body names no debt of the net, or
 //! another one.
 
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
@@ -248,7 +249,7 @@ fn apart(cone: &Cone, of: &Cone, net: &NurbsSurface<3>) -> Option<f64> {
     let wide = Ivl::from(cone.radius().mm()) + sc * up - Ivl::from(of.radius().mm());
     let most = |x: Ivl| Ivl::from(x.lo.abs().max(x.hi.abs()));
     let lean = len(less(z, w));
-    let stray = reach * leaning(of) + (reach + len(from)) * leaning(cone);
+    let stray = reach * leaning(of.frame()) + (reach + len(from)) * leaning(cone.frame());
     let gap = side
         + most(wide)
         + reach * most(sc - so)
@@ -257,14 +258,13 @@ fn apart(cone: &Cone, of: &Cone, net: &NurbsSurface<3>) -> Option<f64> {
     gap.hi.is_finite().then_some(gap.hi)
 }
 
-/// How far a point of `cone` may stand off the cone about its stored axis `Z` with its radius and
+/// How far a point of a cone (or cylinder) placed by `frame` may stand off the cone about its stored axis `Z` with its radius and
 /// slope, for each unit of the point's distance from the origin. The point is
 /// `o + rho (X cos u + Y sin u) + v Z`: with the axes unit and square to the bit it is on that
 /// cone. `X cos u + Y sin u` rises along `Z` by at most `|X.Z| + |Y.Z|` and its length is off one
 /// by at most `||X|² - 1| + ||Y|² - 1| + |X.Y|`, `v Z` is off `v` by `||Z|² - 1|`, and `rho` and
 /// `|v|` are each under twice the distance, the axes square within a small tolerance.
-fn leaning(cone: &Cone) -> Ivl {
-    let frame = cone.frame();
+pub(crate) fn leaning(frame: &Frame) -> Ivl {
     let [x, y, z] = [*frame.x(), *frame.y(), *frame.z()];
     let dot = |a: Vec3, b: Vec3| {
         Ivl::from(a.x) * Ivl::from(b.x)
@@ -381,9 +381,9 @@ mod tests {
         let leans = on(1e-15);
         let up = leans.point(scx_num::vector2d::Point2::new(0.0, 0.0)).z;
         assert!(up > 0.99e-5, "{up}");
-        assert!((leaning(&leans) * Ivl::from(1e10)).lo >= up);
+        assert!((leaning(leans.frame()) * Ivl::from(1e10)).lo >= up);
         // a square frame pays the rounding of the sums alone
-        assert!(leaning(&on(0.0)).hi < 1e-14);
+        assert!(leaning(on(0.0).frame()).hi < 1e-14);
     }
 
     /// A support that is the cone is read; one that is the cone's image and stands for it, proved,

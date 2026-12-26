@@ -87,12 +87,13 @@ fn assert_clean(b: &Brep, what: &str) {
     assert_eq!(found.class, Class::Solid, "{what}");
 }
 
-fn body() -> Brep {
+/// The cube cut to a cylinder of radius `rc`, less the torus.
+fn body(rc: f64) -> Brep {
     let doc = Document::default();
     let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
     let cube_at = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
     let cube = made::block(&cube_at, [mm(20.0); 3], &doc).unwrap().body;
-    let cyl = made::cylinder(&at(-11.0), mm(11.0), mm(22.0), &doc)
+    let cyl = made::cylinder(&at(-11.0), mm(rc), mm(22.0), &doc)
         .unwrap()
         .body;
     let ring = made::torus(&at(0.0), mm(12.0), mm(5.0), &doc).unwrap().body;
@@ -123,10 +124,10 @@ fn rim_edges(b: &Brep, flat_only: bool) -> Vec<EdgeId> {
     torus.intersection(&other).copied().collect()
 }
 
-fn chamfered(b: &Brep, edges: Vec<EdgeId>) -> Brep {
+fn chamfered(b: &Brep, edges: Vec<EdgeId>, d: f64) -> Brep {
     let ask = BlendAsk {
         edges,
-        size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
         section: Section::Chord,
     };
     with_cx(|cx| blend_with(b, &[ask], &BlendOptions::default(), cx))
@@ -138,12 +139,12 @@ fn chamfered(b: &Brep, edges: Vec<EdgeId>) -> Brep {
 /// The removal when the arcs on the cube's faces (`flat`) or both whole rims are chamfered 1,
 /// the result Full clean.
 fn removal(flat_only: bool) -> f64 {
-    let b = body();
+    let b = body(11.0);
     assert!((vol(&b) - V0).abs() < 1e-6, "the groove: {}", vol(&b));
     let edges = rim_edges(&b, flat_only);
     // the torus's seam meridian (its frame's x axis) splits both arcs on x = 10
     assert_eq!(edges.len(), if flat_only { 10 } else { 18 }, "{edges:?}");
-    let out = chamfered(&b, edges);
+    let out = chamfered(&b, edges, 1.0);
     assert_clean(&out, if flat_only { "flat arcs" } else { "both rims" });
     V0 - vol(&out)
 }
@@ -158,4 +159,24 @@ fn the_rims_hold_their_distance_at_every_station() {
     assert!((flat - 37.128_966).abs() < 5e-5, "flat arcs remove {flat}");
     let rims = removal(false);
     assert!((rims - 59.303_40).abs() < 2e-4, "both rims remove {rims}");
+}
+
+/// Row PF8640: the cube cut closer, to a cylinder of radius 10.5, both rims chamfered 1.4. The
+/// chamfers on the cube's faces and on the cylinder meet at a slight angle all along their
+/// mitre, 8.3 deg at the torus to 12.0 deg at the walls, and never touch: a mitre as at radius 11
+/// (13.7 to 16.8 deg). Derived as a height field over the torus, each foot 1.4 along its face's
+/// section from the edge at every station, integrated with its breaks at the mitre (three grids
+/// agree to 1e-6; the same integral gives 59.303420 above): 104.239486 removed of 5443.700267.
+#[test]
+fn rims_that_meet_at_a_slight_angle_are_mitred() {
+    let b = body(10.5);
+    let v0 = vol(&b);
+    assert!((v0 - 5_443.700_267).abs() < 1e-5, "the groove: {v0}");
+    let out = chamfered(&b, rim_edges(&b, false), 1.4);
+    assert_clean(&out, "both rims");
+    let removed = v0 - vol(&out);
+    assert!(
+        (removed - 104.239_486).abs() < 5e-4,
+        "both rims remove {removed}"
+    );
 }

@@ -13,13 +13,15 @@
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{
+    Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind, decided, deferred, sampled_warnings,
+};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope, Undecided};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -351,9 +353,9 @@ fn a_chamfer_through_its_walls_foot_is_proved_on_nurbs_faces() {
 }
 
 /// The chamfer `d` of `rim`, sampled; `nurbs` with geometry promotion disabled.
-fn held(what: &str, (b, rim): (&Brep, &[EdgeId]), d: f64, nurbs: bool) -> Brep {
+fn held(what: &str, (b, rim): (&Brep, &[EdgeId]), d: f64, nurbs: bool, proofs: Proofs) -> Brep {
     let doc = Document::default();
-    let settings = sampled().with_geometry_promotion_disabled(nurbs);
+    let settings = (Settings::new().with_proofs(proofs)).with_geometry_promotion_disabled(nurbs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let ask = BlendAsk {
@@ -379,7 +381,13 @@ fn a_chamfer_a_hair_short_of_its_walls_height_turns_with_its_body() {
         let (b, rim) = rimmed(first, 0.0);
         let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
         let volume_at = |what: &str, b: &Brep, nurbs: bool| {
-            let made = held(&format!("{first:?} {what}"), (b, &rim), d, nurbs);
+            let made = held(
+                &format!("{first:?} {what}"),
+                (b, &rim),
+                d,
+                nurbs,
+                Proofs::Sample,
+            );
             let accuracy = RelAccuracy::new(1e-12).unwrap();
             let v = volume(
                 &made,
@@ -407,8 +415,9 @@ fn a_chamfer_a_hair_short_of_its_walls_height_turns_with_its_body() {
 /// Nothing is found: the band on the round folded there, its foot too slow, until the rim was held
 /// from the curve its faces meet in (row `PF5548`).
 ///
-/// Left open, under `Prove` alone (debts, row `PF8080`): the two bands beside the joint, within
-/// 4e-4 of it; on the hole-first twin as drawn, the round's band and the bottom at the joint; and
+/// Left open, under `Prove` alone (debts, row `PF8735`): the two bands beside the joint, within
+/// 4e-4 of it, unresolved or, on a turned body, a degenerate point (row `PF8424`); on the
+/// hole-first twin as drawn, the round's band and the bottom at the joint; and
 /// on the turned bodies the cut of the round's band by the next at the joint across the hole, a
 /// degenerate point within 1e-2 of it. Under `Sample` nothing is.
 #[test]
@@ -428,8 +437,8 @@ fn a_chamfer_a_hair_short_of_its_walls_height_owes_what_is_known() {
                     at = moved(body, &turn);
                 }
                 let what = format!("{first:?} {form} turned {turned}");
-                let made = held(&what, (&at, &rim), d, nurbs);
                 for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let made = held(&what, (&at, &rim), d, nurbs, proofs);
                     owes_what_is_known(
                         &format!("{what} {proofs:?}"),
                         &made,
@@ -468,6 +477,21 @@ fn owes_what_is_known(
     let band = |f: FaceId| comes(f, joint);
     assert_eq!(report.class, Class::Solid, "{what}");
     assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+    if proofs == Proofs::Prove {
+        // the one proof the body says it owes, so that no other stands behind it
+        let along = WarningKind::Sampled {
+            owed: Owed::ChamferAlong,
+        };
+        let owed = sampled_warnings(made);
+        assert!(
+            !owed.is_empty() && owed.iter().all(|w| w.kind == along),
+            "{what}: {owed:?}"
+        );
+        assert!(
+            deferred(made).is_empty() && decided(made).is_empty(),
+            "{what}"
+        );
+    }
     // nothing is open under `Sample`
     let (mut bands, mut end, mut mirror) = (0, 0, 0);
     for u in &report.undecided {
@@ -484,6 +508,18 @@ fn owes_what_is_known(
                 } else {
                     panic!("{what}: {u:?}");
                 }
+            }
+            // the two bands beside the joint again, read as a contact there and not as unresolved
+            Undecided::SsiRefused {
+                a,
+                b,
+                cause:
+                    SsiError::Singular {
+                        at,
+                        kind: SingularKind::DegenerateForm,
+                    },
+            } if proofs == Proofs::Prove && turned && band(*a) && band(*b) && near(*at, 4e-4) => {
+                bands += 1;
             }
             Undecided::SsiRefused {
                 a,

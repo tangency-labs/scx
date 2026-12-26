@@ -16,6 +16,12 @@
 //! [`GROWN`] part of itself: a section that touches a line. A stretch that shows neither is halved. What is still not known at [`SHORTEST`] is not
 //! known, and the section does not read.
 //!
+//! Where no crossing of a line is found in a stretch, one of its ends stands for it only where the
+//! section is shown to run along the line, or to cross it no farther off than a node may stand
+//! ([`runs_along`], [`Graph::crossing`]); else the stretch is halved. Such a section is read
+//! on the span above the line. The line's points are both spans'
+//! own, so the length is the same from either side, on a crease too.
+//!
 //! What is left to the nodes is the quadrature's error on spans they stand in, stated as sampled
 //! (`Owed::ChamferAlong`).
 
@@ -49,6 +55,10 @@ const GROWN: f64 = 1e-6;
 /// Two crossings nearer than this along the chord are asked whether they are one place
 /// ([`Graph::one_place`]); farther ones have room for the nodes between them.
 const CLOSE: f64 = 1e-9;
+
+/// How many times a bracket on a crossing is closed further ([`Graph::crossing`]): every other time
+/// halves it, so ten metres come under [`WALKED`].
+const CLOSING: usize = 90;
 
 /// The surface read at a node's parameters: its two plane equations there, the inverse of their
 /// Jacobian, the point and the first partials.
@@ -100,6 +110,27 @@ impl<'a> Graph<'a> {
             e,
             ee,
         })
+    }
+
+    /// The parameters of the section's point beside `from`, a point that may stand off the surface:
+    /// the one square across `on`, a direction along the section there, sought from `near`. `None`
+    /// where Newton does not settle.
+    pub(super) fn beside(
+        s: &'a Surface,
+        (c, d): (Vec3, Vec3),
+        (from, on): (Vec3, Vec3),
+        near: Point2,
+    ) -> Option<Vec3> {
+        let (e, ee) = (on, on.dot(on));
+        let g = Self {
+            s,
+            c,
+            d,
+            from,
+            e,
+            ee,
+        };
+        g.settled(near, 0.0).map(|(_, _, at)| at.p)
     }
 
     /// The system at `uv` for the node `tau`, on the piece `side` picks.
@@ -261,9 +292,39 @@ impl<'a> Graph<'a> {
                 .all(|(su, sv)| speed(su) * runs[0] + speed(sv) * runs[1] <= WALKED)
     }
 
-    /// Where the section crosses the line `k` of `axis` between the places `a` and `b`: Newton along
-    /// the line onto the plane. `None` where it finds no place between them.
-    fn crossing(&self, axis: usize, k: f64, a: &Place, b: &Place) -> Option<(f64, Point2)> {
+    /// Which side of the plane the point at `uv` is on: `Some(true)` where it is surely below,
+    /// `Some(false)` where surely above, `None` where its enclosure holds the plane or there is none. It
+    /// is enclosed on the net its points are exactly, where `cut` has one. A world coordinate far from
+    /// the origin is known no better than its own rounding, so a distance of exactly zero says nothing
+    /// (t2 1285W), and no allowance by the point's size bounds what cancels on the way to it (t2 1288E).
+    fn below(&self, cut: &Cut, uv: Point2) -> Option<bool> {
+        let patch = Patch::at(cut.net.as_ref().unwrap_or(self.s), uv)?;
+        let p = patch.jet1(Ivl::from(uv.x), Ivl::from(uv.y))?.p;
+        let far = (p - self.c.map(Ivl::from)).dot(self.d.map(Ivl::from));
+        if far.hi < 0.0 {
+            Some(true)
+        } else if far.lo > 0.0 {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Where the section crosses the line `k` of `axis` between the places `a` and `b`. `held` is the
+    /// box proved to hold the section. In it the plane's distance goes one way along the line, so the
+    /// line meets the plane there once at most. The meeting is kept in a bracket of the line that only
+    /// a sure side of the plane shrinks ([`Graph::below`]); Newton's steps say where to ask, not where
+    /// it is. [`Met::At`] where the bracket is no longer in space than [`WALKED`], by the partial along
+    /// the line enclosed over the box, else [`Met::Near`]. `None` where the plane does not meet the line
+    /// in the box.
+    pub(super) fn crossing(
+        &self,
+        cut: &Cut,
+        (axis, k): (usize, f64),
+        [a, b]: [&Place; 2],
+        held: [Ivl; 2],
+        work: &mut Work<'_>,
+    ) -> Option<Met> {
         let pair = |p: Point2| if axis == 0 { [p.x, p.y] } else { [p.y, p.x] };
         let on = |w: f64| {
             if axis == 0 {
@@ -272,35 +333,129 @@ impl<'a> Graph<'a> {
                 Point2::new(w, k)
             }
         };
+        let within = if axis == 0 { held[1] } else { held[0] };
+        let line = Ivl::new(k.next_down(), k.next_up());
+        let [u, v] = if axis == 0 {
+            [line, within]
+        } else {
+            [within, line]
+        };
+        let over = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
+        let (mut speed, mut climb): (f64, Option<Ivl>) = (0.0, None);
+        for (su, sv) in cut.partials(self.s, over, work)? {
+            let s = if axis == 0 { sv } else { su };
+            speed = speed.max(s.dot(s).hi.max(0.0).sqrt());
+            let c = s.dot(self.d.map(Ivl::from));
+            climb = Some(climb.map_or(c, |all| all.hull(c)));
+        }
+        if !(speed > 0.0 && speed.is_finite()) {
+            return None;
+        }
+        // whether the meeting is past `w`: not known where the line may go either way
+        let rises = climb.and_then(|c| match (c.lo >= 0.0, c.hi <= 0.0) {
+            (true, false) => Some(true),
+            (false, true) => Some(false),
+            _ => None,
+        });
+        let past = |w: f64| Some(self.below(cut, on(w))? == rises?);
+        if past(within.lo) == Some(false) || past(within.hi) == Some(true) {
+            return None;
+        }
+        let newton = |mut w: f64| {
+            for _ in 0..16 {
+                let j = self.s.jet::<1>(on(w), ABOVE);
+                let by = if axis == 0 {
+                    j.get(0, 1)?
+                } else {
+                    j.get(1, 0)?
+                };
+                let step = (j.get(0, 0)? - self.c).dot(self.d) / by.dot(self.d);
+                w -= step;
+                if !w.is_finite() {
+                    return None;
+                }
+                if step.abs() <= 4.0 * f64::EPSILON * (1.0 + w.abs()) {
+                    break;
+                }
+            }
+            Some(w)
+        };
         let ([ka, wa], [kb, wb]) = (pair(a.1), pair(b.1));
         let mut w = wa + (wb - wa) * ((k - ka) / (kb - ka));
-        for _ in 0..16 {
-            let j = self.s.jet::<1>(on(w), ABOVE);
-            let across = if axis == 0 {
-                j.get(0, 1)?
-            } else {
-                j.get(1, 0)?
-            };
-            let step = (j.get(0, 0)? - self.c).dot(self.d) / across.dot(self.d);
-            if !step.is_finite() {
-                return None;
+        let (mut lo, mut hi) = (within.lo, within.hi);
+        // perf: the enclosed points and partials make reading a bent sheet's section 1.1 to 2 times as
+        // long as Newton alone did (row PF8352)
+        for n in 0..CLOSING {
+            let was = hi - lo;
+            let inside = |w: &f64| lo < *w && *w < hi;
+            // every other time the middle, which halves the bracket wherever Newton goes
+            let to = if n % 2 == 0 { newton(w) } else { None };
+            w = to.filter(inside).unwrap_or(0.5 * (lo + hi));
+            if rises.is_none() || was * speed <= 0.5 * WALKED {
+                break;
             }
-            w -= step;
-            if step.abs() <= 4.0 * f64::EPSILON * (1.0 + w.abs()) {
+            // outwards from there until each side is sure
+            let mut off = (0.2 * WALKED / speed).max(2.0 * f64::EPSILON * w.abs());
+            let (at, mut sure, mut told) = (w, [false; 2], true);
+            while sure != [true; 2] {
+                for (up, sure) in sure.iter_mut().enumerate() {
+                    let x = if up == 1 { at + off } else { at - off };
+                    if *sure {
+                        continue;
+                    }
+                    if !(lo < x && x < hi) {
+                        // what is past the bracket is known; the other way it says nothing yet
+                        *sure = if up == 1 { x >= hi } else { x <= lo };
+                        continue;
+                    }
+                    match past(x) {
+                        Some(true) => (lo, *sure) = (x, up == 0),
+                        Some(false) => (hi, *sure) = (x, up == 1),
+                        None => told = false,
+                    }
+                }
+                off *= 8.0;
+            }
+            w = w.clamp(lo, hi);
+            // points no closer together than their rounding: no more to be had
+            if !told && hi - lo > 0.5 * was {
                 break;
             }
         }
+        let way = Ivl::from(speed) * (Ivl::from(hi) - Ivl::from(lo));
         let p = self.s.jet::<0>(on(w), ABOVE).get(0, 0)?;
-        let off = (p - self.c).dot(self.d).abs() / self.d.length();
         let tau = (p - self.from).dot(self.e) / self.ee;
-        let between = tau <= a.0 + self.told() && tau >= b.0 - self.told();
-        (between && off <= WALKED + 64.0 * f64::EPSILON * p.length())
-            .then_some((tau.clamp(b.0, a.0), on(w)))
+        let (near, tight) = (tau.clamp(b.0, a.0), way.hi <= WALKED);
+        let told = self.told();
+        if (tau - near).abs() <= told {
+            return Some(if tight {
+                Met::At(near, on(w))
+            } else {
+                Met::Near(near, on(w), way.hi / self.ee.sqrt() + told)
+            });
+        }
+        let end = if tau > a.0 { a } else { b };
+        Some(if tight && (end.2.p - p).length() <= WALKED {
+            Met::At(end.0, end.1)
+        } else {
+            let far = (tau - near).abs() + way.hi / self.ee.sqrt() + told;
+            Met::Near(end.0, end.1, far)
+        })
     }
 }
 
+/// Where a section meets a line of its surface's spans ([`Graph::crossing`]): its `tau` and parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Met {
+    /// There, to [`WALKED`] along the line, or at the stretch's end no farther from it than that.
+    At(f64, Point2),
+    /// Somewhere no farther along the chord from there than the last, as a part of it: the points are
+    /// not known well enough to say where, as where the section is at a small angle to the line.
+    Near(f64, Point2, f64),
+}
+
 /// The lines a surface's spans meet along, and which of its partials are enclosed how.
-struct Cut {
+pub(super) struct Cut {
     /// By axis, in increasing order, the domain's ends among them where it has any, each with how
     /// deep a box may reach past it, as a part of the span beyond ([`GROWN`]).
     lines: [Vec<(f64, f64)>; 2],
@@ -312,7 +467,7 @@ struct Cut {
 
 impl Cut {
     /// Of `s`; `None` where it is one span.
-    fn of(s: &Surface) -> Option<Self> {
+    pub(super) fn of(s: &Surface) -> Option<Self> {
         let lines = |kv: &KnotVector| {
             let d = kv.domain();
             let runs = kv.knots().chunk_by(|a, b| a == b);
@@ -344,7 +499,14 @@ impl Cut {
             Surface::Procedural(p) => match p.definition() {
                 Definition::Revolution(r) => [Vec::new(), along(&r.generator())],
                 Definition::Extrusion(e) => [along(&e.generator()), Vec::new()],
-                Definition::DraftWall(w) => [along(&w.generator()), Vec::new()],
+                Definition::DraftWall(w) => {
+                    // a wall that closes repeats, as a closed net does (row PF8949); a conic's
+                    // own turn has no lines
+                    if w.closes() {
+                        period = [p.domain().u.period(), None];
+                    }
+                    [along(&w.generator()), Vec::new()]
+                }
                 Definition::Blend(b) => {
                     net = Some(Surface::Nurbs(b.shared_net().clone()));
                     both(b.net())
@@ -458,14 +620,54 @@ impl Cut {
     }
 }
 
-/// Whether the section runs along the line `k` of `axis` from `a` to `b`: both stand on it, and the
-/// whole line lies in the section's plane.
-fn along(g: &Graph<'_>, axis: usize, k: f64, a: &Place, b: &Place) -> bool {
-    let on = |p: Point2| {
-        let x = if axis == 0 { p.x } else { p.y };
-        (x - k).abs() <= 1e3 * f64::EPSILON * (1.0 + k.abs())
+/// Whether the place `p` stands on the line `k` of `axis`, to what a place's parameters are known to.
+fn stands_on(axis: usize, k: f64, p: &Place) -> bool {
+    let x = if axis == 0 { p.1.x } else { p.1.y };
+    (x - k).abs() <= 1e3 * f64::EPSILON * (1.0 + k.abs())
+}
+
+/// Whether the section's way across from the place `p` to the line `k` of `axis` is no longer in space
+/// than [`WALKED`], how far each node may stand off its planes: by the partial across the line,
+/// enclosed over the box between them, `held` in the other direction. Nearness in the parameter says
+/// nothing of it: whole spans may lie within its rounding (t2 1277O).
+fn beside(
+    g: &Graph<'_>,
+    cut: &Cut,
+    (axis, k): (usize, f64),
+    p: &Place,
+    held: [Ivl; 2],
+    work: &mut Work<'_>,
+) -> bool {
+    let x = if axis == 0 { p.1.x } else { p.1.y };
+    let across = Ivl::new(x.min(k).next_down(), x.max(k).next_up());
+    let [u, v] = if axis == 0 {
+        [across, held[1]]
+    } else {
+        [held[0], across]
     };
-    if !(on(a.1) && on(b.1)) {
+    let over = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi);
+    let Some(parts) = over.and_then(|over| cut.partials(g.s, over, work)) else {
+        return false;
+    };
+    let way = (across.hi - across.lo).next_up();
+    parts.into_iter().all(|(su, sv)| {
+        let s = if axis == 0 { su } else { sv };
+        s.dot(s).hi.max(0.0).sqrt() * way <= WALKED
+    })
+}
+
+/// Whether the section runs along the line `k` of `axis` from `a` to `b`: both stand on it, in the
+/// parameter and in space ([`beside`]), and the whole line lies in the section's plane.
+fn along(
+    g: &Graph<'_>,
+    cut: &Cut,
+    (axis, k): (usize, f64),
+    [a, b]: [&Place; 2],
+    held: [Ivl; 2],
+    work: &mut Work<'_>,
+) -> bool {
+    let mut on = |p| stands_on(axis, k, p) && beside(g, cut, (axis, k), p, held, work);
+    if !(on(a) && on(b)) {
         return false;
     }
     let net = match g.s {
@@ -485,6 +687,29 @@ fn along(g: &Graph<'_>, axis: usize, k: f64, a: &Place, b: &Place) -> bool {
     };
     net.iso(line, k)
         .is_ok_and(|curve| !curve.points().iter().any(far))
+}
+
+/// Whether the section runs along a line of `axis` it meets, over the part `step` of its chord on
+/// either side of the meeting: its velocity across, at every place of the stretch, times that part is
+/// no longer than [`WALKED`], so no place of the part is farther from the line, on either span, and
+/// a cut anywhere in it leaves nothing out. An end near the line does not show it: the section may
+/// leave the line far from that end (t2 1279K).
+fn runs_along(
+    g: &Graph<'_>,
+    cut: &Cut,
+    (axis, rate): (usize, Ivl),
+    held: [Ivl; 2],
+    step: f64,
+    work: &mut Work<'_>,
+) -> bool {
+    let over = Extent2d::from_bounds(held[0].lo, held[1].lo, held[0].hi, held[1].hi);
+    let Some(parts) = over.and_then(|over| cut.partials(g.s, over, work)) else {
+        return false;
+    };
+    parts.into_iter().all(|(su, sv)| {
+        let s = if axis == 0 { su } else { sv };
+        s.dot(s).hi.max(0.0).sqrt() * rate.mag() * step <= WALKED
+    })
 }
 
 /// The lines crossed in the stretch from `a` back to `b`, or `None` where the stretch is not proved.
@@ -536,12 +761,25 @@ fn stretch(
                 (p, q.next_up())
             };
             for (k, _) in cut.between(axis, lo, hi) {
-                crossed.push(g.crossing(axis, k, a, b)?);
+                // of a section along the line the plane may meet it past the stretch, by the ends' own
+                // rounding, or nowhere (row PF8352)
+                let met = match g.crossing(cut, (axis, k), [a, b], held, work)? {
+                    Met::At(tau, at) => (tau, at),
+                    Met::Near(tau, at, part)
+                        if runs_along(g, cut, (axis, rate), held, part.min(step), work) =>
+                    {
+                        (tau, at)
+                    }
+                    Met::Near(..) => return None,
+                };
+                crossed.push(met);
             }
             continue;
         }
         let thin = |(k, [below, above]): &(f64, [f64; 2])| {
-            to.hi - k <= *above || k - to.lo <= *below || along(g, axis, *k, a, b)
+            to.hi - k <= *above
+                || k - to.lo <= *below
+                || along(g, cut, (axis, *k), [a, b], held, work)
         };
         if !cut.between(axis, to.lo, to.hi).iter().all(thin) {
             return None;

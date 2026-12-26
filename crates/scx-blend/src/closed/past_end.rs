@@ -47,7 +47,6 @@ use scx_surface::blend::{Section, Size};
 
 use super::{Ask, foot_on};
 use crate::TraceError;
-use crate::chain::curve_of;
 
 /// The most boxes the subdivision judges before it gives up, nothing proven (the pin's
 /// `BUDGET`). The refusals of fuzz body b27's edge 28 close in at most 221 (MEASURED in
@@ -120,14 +119,13 @@ pub(super) fn past_an_end(
         return Ok(None);
     };
     let r = radius.unwrap_or_else(|| r.mm());
-    let Some(edge) = ask.body.edge(ask.edge) else {
+    let Some(vertices) = ask.edge.vertices(ask.body) else {
         return Ok(None);
     };
-    let vertices = [edge.start(), edge.end()];
     if vertices[0].id() == vertices[1].id() || !(r > 0.0) {
         return Ok(None);
     }
-    let (curve, [a, b]) = curve_of(ask.body, ask.edge)?;
+    let (curve, [a, b]) = ask.edge.curve(ask.body)?;
     // the edge's two ends: their points and the unit tangents into the span
     let (Some(d0), Some(d1)) = (
         curve
@@ -177,7 +175,7 @@ pub(super) fn past_an_end(
         for v in vertices {
             let mut sides = v
                 .edges()
-                .filter(|x| x.id() != ask.edge && x.fins().any(|fin| fin.face == face));
+                .filter(|x| !ask.edge.covers(x.id()) && x.fins().any(|fin| fin.face == face));
             let (Some(side), None) = (sides.next(), sides.next()) else {
                 break;
             };
@@ -249,7 +247,7 @@ pub(super) fn past_an_end(
             let Some(v) = vertices.get(e) else {
                 continue;
             };
-            if join.is_some() || ask.rims.runs_on(v.id(), ask.edge) {
+            if join.is_some() || ask.rims.runs_on(v.id(), &ask.edge) {
                 continue;
             }
             let Some(sigma) = beyond(r, e) else {

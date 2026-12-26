@@ -3,6 +3,7 @@
 //! Pass a new file path as the first argument. With none, just verify.
 use scx_brep::{Document, op::PlainCx};
 use scx_field::{Error, Field, GraphBuilder};
+use scx_field_eval::Answer;
 use scx_hybrid::{Registry, Solid, native::BrepSolid};
 use scx_num::{
     budget::{Budget, Stop},
@@ -97,8 +98,14 @@ fn main() -> Result<(), String> {
         points.push(([x + 0.3, y + 0.4, 0.], false));
         points.push(([x + 3., y + 0.4, 0.], true));
     }
+    // Some signed distances can be undecided even where the kernel can
+    // classify membership. Keep those probes and check the others in order.
+    let probes: Vec<_> = points.iter().map(|&(p, _)| Point3::from(p)).collect();
+    let samples = reopened
+        .values_at(&probes, &mut budget, &stop)
+        .map_err(|e| e.to_string())?;
     let mut distances = 0;
-    for &(p, want) in &points {
+    for (&(p, want), distance) in points.iter().zip(samples) {
         let sample = source.sample_with(p, &mut budget, &stop).map_err(field)?;
         let class = scx_bodyq::classify_point(body, Point3::from(p), &mut budget, &stop)
             .map_err(|e| format!("{e:?}"))?;
@@ -108,10 +115,10 @@ fn main() -> Result<(), String> {
         if (sample < 0.) != want || body.region(id).map(scx_brep::Region::is_solid) != Some(want) {
             return Err(format!("Wrong membership at {p:?}"));
         }
-        match reopened.sample_with(p, &mut budget, &stop) {
-            Ok(d) if (d < 0.) == want => distances += 1,
-            Err(Error::Unknown) => (),
-            other => return Err(format!("Unexpected STEP distance at {p:?} {other:?}")),
+        match distance {
+            Answer::Value(d) if (d < 0.) == want => distances += 1,
+            Answer::Undecided { .. } => (),
+            Answer::Value(d) => return Err(format!("Unexpected STEP distance at {p:?} {d}")),
         }
     }
     println!(

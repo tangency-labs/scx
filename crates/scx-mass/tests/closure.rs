@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, Draft, FaceId};
-use scx_mass::{Mass, MassSpec, RelAccuracy, area, face_area, mass, volume};
+use scx_mass::{Mass, MassSpec, RelAccuracy, area, face_area, face_area_moment, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::math::Affine;
@@ -461,31 +461,38 @@ fn a_loose_bodys_area_holds_far_out_and_scaled() {
 
 /// Row PF7143: the error rests on the gaps' records, and says where nobody proved one. A body whose
 /// records are a sampled maker's is measured to the bit as one whose are proved, and is told
-/// apart; asked for finer than its records allow, the gap is proved where it is far under them.
+/// apart: the sampled records are the gaps themselves, which no search tells from them. With
+/// records twice the gaps a short search proves them, and the figures are the proved ones' to the bit
+/// (row PF8739).
 #[test]
 fn an_error_that_rests_on_an_unproved_record_says_so() {
-    let with = |basis: Basis| {
+    let with = |basis: Basis, room: f64| {
         let mut d = loose(Kind::Cylinder, 0, 2, 1e-5).unwrap();
         let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
         for f in faces {
             for u in (d.face_mut(f).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
-                u.bound = u
-                    .bound
-                    .take()
-                    .map(|r| Arc::new(Recorded { acc: r.acc, basis }));
+                u.bound = u.bound.take().map(|r| {
+                    let acc = Length::from_mm(r.acc.length().mm() / room);
+                    let acc = Accuracy::new(acc).unwrap();
+                    Arc::new(Recorded { acc, basis })
+                });
             }
         }
         finish(d)
     };
-    let proved = with(Basis::Certified(Cert {
+    let certified = Basis::Certified(Cert {
         claim: Claim::PcurveOnSurface,
         bound: Length::from_mm(1e-5),
         method: Method::Interval,
         reads: Reads::NONE,
-    }));
-    let sampled = with(Basis::Sampled {
-        owed: Owed::CurveOnSurface,
     });
+    let seen = Basis::Sampled {
+        owed: Owed::CurveOnSurface,
+    };
+    let [wide, searched] = [certified, seen].map(|b| measure(&with(b, 0.5), 1e-6, ORIGIN));
+    assert!(wide.gaps_proved && searched.gaps_proved);
+    assert_eq!(wide, searched);
+    let (proved, sampled) = (with(certified, 1.001), with(seen, 1.001));
     let [p, s] = [&proved, &sampled].map(|b| measure(b, 1e-6, ORIGIN));
     assert_eq!(p.area.to_bits(), s.area.to_bits());
     assert!(p.gaps_proved && !s.gaps_proved);
@@ -528,4 +535,43 @@ fn an_area_error_with_no_bound_says_so() {
             assert_eq!(v.area_owed, None, "{what}");
         }
     }
+}
+
+/// The estimate beside a face's moment is worth what [`face_area`]'s is: a sampled gap, a cone's
+/// wall about its apex and the edges' standing off are in both. The sampled records are the gaps
+/// themselves, with none of the fixture's room (a thousandth), and the accuracy is one they matter to:
+/// a short search proves any other (row PF8739).
+#[test]
+fn a_faces_moment_says_what_its_area_rests_on() {
+    let acc = RelAccuracy::new(1e-6).unwrap();
+    let (mut owed, mut unproved) = (0, 0);
+    for kind in [Kind::Cone, Kind::Cylinder] {
+        let mut d = loose(kind, 0, 1, 1e-5).unwrap();
+        let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
+        for f in faces {
+            for u in (d.face_mut(f).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
+                let made = u.bound.take();
+                let basis = Basis::Sampled {
+                    owed: Owed::CurveOnSurface,
+                };
+                u.bound = made.map(|r| {
+                    let gap = Length::from_mm(r.acc.length().mm() / 1.001);
+                    let acc = Accuracy::new(gap).unwrap();
+                    Arc::new(Recorded { acc, basis })
+                });
+            }
+        }
+        for f in finish(d).faces() {
+            let (s, b, stop) = (&mut Scratch::new(), &mut Budget::unlimited(), Stop::new());
+            let area = face_area(f, acc, s, b, &stop).unwrap();
+            let moment = face_area_moment(f, Point3::ORIGIN, acc, s, b, &stop).unwrap();
+            let with = moment.area;
+            assert_eq!(with.area_owed, area.area_owed);
+            assert_eq!(with.gaps_proved, area.gaps_proved);
+            assert_eq!(with.edges, area.edges);
+            owed += u32::from(with.area_owed.is_some());
+            unproved += u32::from(!with.gaps_proved);
+        }
+    }
+    assert!(owed > 0 && unproved > owed, "{owed} {unproved}");
 }

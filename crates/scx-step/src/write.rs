@@ -15,11 +15,16 @@
 //!   [`scx_mass`] gives them within the accuracy asked ([`WriteOptions::validation`]).
 //! - **Parts and assemblies.** A [`Part`] has bodies and placed children; the root part's
 //!   tree is written as products, next-assembly-usage occurrences and placements.
+//! - **One file per part** ([`write_files`]): the same tree as a structure file, which holds the
+//!   products and placements and names a file for each part with bodies, and those files.
 //! - **Colours and layers.** A [`Body`]'s colour styles its solids and surface model, its
 //!   faces' own colours style their faces (`STYLED_ITEM`s gathered in one
 //!   `MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION`), and bodies on one layer name,
 //!   in any part, share one `PRESENTATION_LAYER_ASSIGNMENT` (the pin's
 //!   `solidcore_step::write::product`; [`crate::presentation`] reads them back).
+//!
+//! - **User attributes** ([`Attribute`]) of a part, an occurrence or a face are written typed and
+//!   with their units, and each part states how many it has ([`Written::attributes`]).
 //!
 //! - **Provenance** (research 105 §5.3, PF3480). A body carrying sampled, deferred or decided
 //!   records, or nets with no proved bound, is written as any other, and the write says so:
@@ -28,11 +33,45 @@
 //!   characters each ([`Provenance::lines`]), that a reader gives back ([`Provenance::read`]).
 //!   A certified body's file is unchanged.
 //!
+//! - **Meshes.** With [`WriteOptions::meshes`] a part has tessellated solids and shells too,
+//!   alone or beside the exact bodies they are of and tied to them. None is written unless
+//!   asked for. With validation properties the file states how many triangles a part's have,
+//!   their area with its centroid and their box ([`MeshValidation`]).
+//! - **Composite parts.** [`write_composite`] takes the layers of the parts beside them: laminate
+//!   tables, plies, cores, materials and fibre directions ([`composite`]).
+//!
+//! - **The edition.** A file is in the lowest edition of AP242 that holds everything that is
+//!   written, or in the one [`WriteOptions::edition`] names, without what that one does not hold
+//!   ([`Written::omitted`]). [`Written::edition`] says which it is and [`Written::needing`] what
+//!   needed it. It changes the schema's identifier and the protocol's year alone.
+//!
+//! - **What cannot be written.** A PMI record, a user attribute or a piece of drawn PMI that does
+//!   not write is left out and listed in [`Written::omitted`] with its cause, with everything
+//!   that goes because of it, or, where the caller asks for [`OnUnwritable::Refuse`], refuses
+//!   the file. [`plan`] gives that list and the edition before anything is written. A fault in
+//!   the shape always refuses. A record that follows the practice and not a rule of the schema is
+//!   written and in the list too ([`Omitted::Rule`]).
+//!
+//! - **Persistent identifiers.** The UUIDs a caller hands in ([`WriteOptions::ids`]) stand on the
+//!   parts, faces, edges and PMI records they are for, in edition 4 only. One that does not write
+//!   is left out and listed in [`Written::omitted`], or refuses the file, as a PMI record
+//!   does; with none handed in the file is unchanged. [`crate::ids`] reads them back.
+//!
+//! - **Drawn PMI** ([`WriteOptions::drawn`], [`drawn`]): annotation planes, callouts,
+//!   placeholders and saved views.
+//!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
-
+mod attributes;
+pub mod composite;
+pub mod drawn;
+mod edition;
 mod error;
+mod files;
 pub mod geometry;
+mod ids;
+mod mesh;
+mod nets;
 mod pmi;
 mod provenance;
 mod style;
@@ -41,7 +80,8 @@ mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::Cx;
+use scx_bodyq::BodyqError;
+use scx_brep::op::{Cx, StepBudget};
 use scx_brep::{Brep, EdgeId, Entity, FaceId, VertexId};
 use scx_mass::{MassError, RelAccuracy};
 use scx_num::cert::Owed;
@@ -49,16 +89,34 @@ use scx_num::frame::Frame;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::geom::Placement;
 use scx_p21::part42::write as p42;
+use scx_p21::protocol::Ap242Edition;
 use scx_p21::{P21Error, Writer};
 
-use crate::pmi::{On, Pmi};
+use crate::pmi::{Item, On, Pmi};
+use attributes::{Attributes, Bearer};
 
-pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
+pub use attributes::{Attribute, AttributeCounts, AttributePlace};
+
+pub use composite::Composite;
+pub use drawn::Drawn;
+pub use edition::{EditionChoice, Element, Need};
+pub use error::{
+    AttributeCause, BodyCause, CompositeCause, IdCause, IdPlace, NetCause, PmiCause, Unwritable,
+    WriteError,
+};
+pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, write_files};
+pub use ids::{Identifier, Ids, PRACTICE, Target};
+pub use mesh::{Mesh, MeshCause, MeshFace};
+pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
 pub use validation::Validation;
+pub use validation::items::ItemValidation;
+pub use validation::meshes::MeshValidation;
 
+use edition::Needs;
+use nets::Given;
 use topology::Fault;
 
 /// The deepest assembly written: a tree with more levels is refused as recursive.
@@ -76,6 +134,34 @@ pub enum ContextUncertainty {
     Loosest,
 }
 
+/// What a write does about a PMI record that does not write ([`PmiCause`]): one that states no
+/// requirement (a dimension of 0), one the writer has no form for, or one the edition named
+/// for the file does not hold; about a persistent identifier the file does not take
+/// ([`IdCause`]); about a net of unused records that does not write or
+/// loses what named it ([`NetCause`]); about a user attribute that does not write ([`AttributeCause`]); about a mesh
+/// of a body that meets a limit of the file ([`Omitted::Mesh`]); and about a piece of drawn PMI
+/// ([`drawn::DrawnCause`]). A fault in a body or a mesh refuses the file in either case.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OnUnwritable {
+    /// Write the file without it, and list every such record and attribute in
+    /// [`Written::omitted`]. What rests on a record left out goes with it, listed with a cause of
+    /// its own ([`PmiCause::DatumLeftOut`], [`PmiCause::DatumTargetLeftOut`]), and the counts the
+    /// file states are of what is in it. The file is the one the part gives without these.
+    ///
+    /// The list has to reach whoever asked for the file: a caller that can hand on nothing but
+    /// the file asks for [`Refuse`](Self::Refuse).
+    #[default]
+    LeaveOut,
+    /// Refuse the whole file with the first such record, mesh, piece of drawn PMI, identifier, net or
+    /// attribute, also a record that writes but does not keep a rule of the schema
+    /// ([`Omitted::Rule`]), and a record's check that the edition named does not hold though the
+    /// record itself does ([`WriteError::Pmi`], [`WriteError::Mesh`], [`WriteError::Drawn`],
+    /// [`WriteError::Id`], [`WriteError::Net`], [`WriteError::Attribute`]); and also with a dimensioning standard that
+    /// has no text of its own ([`WriteError::Standard`]).
+    Refuse,
+}
+
 /// What the caller decides about a write. Every field starts at the default of the file the
 /// kernel stands behind.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,13 +171,47 @@ pub struct WriteOptions {
     pub file_name: FileName,
     /// The `FILE_DESCRIPTION` lines.
     pub description: Vec<String>,
+    /// The edition of AP242 the file is written in: by default the lowest that holds everything
+    /// that is written.
+    pub edition: EditionChoice,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
-    /// The accuracy the validation properties are measured at; `None` writes none.
+    /// The accuracy the validation properties are measured at; `None` writes none, the numbers of
+    /// PMI records and of user attributes among them.
     pub validation: Option<RelAccuracy>,
+    /// What a PMI record or a user attribute that does not write does: is left out of the file
+    /// and listed, by default, or refuses it.
+    pub unwritable: OnUnwritable,
+    /// Which bodies, faces and edges have validation properties of their own, beside their
+    /// part's, at the same accuracy; none by default, and none without [`Self::validation`].
+    pub item_validation: ItemValidation,
     /// The names the `ADVANCED_FACE`s are written with; a face given none, or an empty one,
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
+    /// The meshes the parts are written with as tessellated geometry; none by default. One of a
+    /// part the root does not reach is left out with the part, whatever is in it. The points,
+    /// triangles and faces of all of them have a limit together, taken in this order: a mesh of a
+    /// body that is past it is left out and listed ([`Omitted::Mesh`]).
+    pub meshes: Vec<Mesh>,
+    /// The persistent identifiers the file carries, none by default. They need edition 4 of
+    /// AP242, so with one handed in that writes and no [`edition`](Self::edition) named the file
+    /// is in that one. One that does not write, or that the edition named does not hold, is left out and
+    /// listed ([`Written::omitted`]), or refuses the file ([`unwritable`](Self::unwritable)).
+    ///
+    /// Everything else in the file keeps its entity number, with one exception: the seam of a
+    /// sphere, whole or with holes across it, may be written only where something names it, so an identifier on it moves the
+    /// numbers after it, as PMI on it does.
+    pub ids: Ids,
+    /// The drawn PMI of the parts, at most one of each. What of it does not write is left out
+    /// and listed, or refuses the whole file ([`WriteOptions::unwritable`]).
+    pub drawn: Vec<Drawn>,
+    /// The unused records of files that were read ([`crate::nets`]) which the file carries, none by
+    /// default, with what their anchors are now. They are written as they were read, neither
+    /// interpreted nor checked, after everything else in the file. With no
+    /// [`edition`](Self::edition) named the file is in the lowest one that has the entity types of
+    /// all of them too. A net that does not write whole is left out and listed
+    /// ([`Written::omitted`]), or refuses the file ([`unwritable`](Self::unwritable)).
+    pub nets: Vec<KeptNets>,
 }
 
 /// The name of one face of one body of one part, for its `ADVANCED_FACE`.
@@ -112,9 +232,16 @@ impl Default for WriteOptions {
         Self {
             file_name: FileName::default(),
             description: Vec::new(),
+            edition: EditionChoice::default(),
             uncertainty: ContextUncertainty::default(),
             validation: RelAccuracy::new(1e-6).ok(),
+            unwritable: OnUnwritable::default(),
+            item_validation: ItemValidation::default(),
             face_names: Vec::new(),
+            meshes: Vec::new(),
+            ids: Ids::default(),
+            drawn: Vec::new(),
+            nets: Vec::new(),
         }
     }
 }
@@ -127,6 +254,14 @@ impl WriteOptions {
         self
     }
 
+    /// These options with the file in `edition` of AP242, without what that one does not hold
+    /// ([`EditionChoice::Named`]).
+    #[must_use]
+    pub fn in_edition(mut self, edition: Ap242Edition) -> Self {
+        self.edition = EditionChoice::Named(edition);
+        self
+    }
+
     /// These options with the context stating `uncertainty`.
     #[must_use]
     pub fn stating(mut self, uncertainty: ContextUncertainty) -> Self {
@@ -134,10 +269,48 @@ impl WriteOptions {
         self
     }
 
+    /// These options with the file refused where a PMI record, a mesh, an identifier, a net or a
+    /// user attribute does not write, or the edition named does not hold a record's check
+    /// ([`OnUnwritable::Refuse`]). A
+    /// figure that could not be measured is still only reported ([`Written::omitted`]).
+    #[must_use]
+    pub fn refusing_unwritable(mut self) -> Self {
+        self.unwritable = OnUnwritable::Refuse;
+        self
+    }
+
     /// These options with `names` for the faces they name.
     #[must_use]
     pub fn naming_faces(mut self, names: impl IntoIterator<Item = FaceName>) -> Self {
         self.face_names.extend(names);
+        self
+    }
+
+    /// These options with `meshes` for the parts they are of.
+    #[must_use]
+    pub fn with_meshes(mut self, meshes: impl IntoIterator<Item = Mesh>) -> Self {
+        self.meshes.extend(meshes);
+        self
+    }
+
+    /// These options with the file carrying `ids`.
+    #[must_use]
+    pub fn identifying(mut self, ids: Ids) -> Self {
+        self.ids = ids;
+        self
+    }
+
+    /// These options with the drawn PMI `drawn` of one part.
+    #[must_use]
+    pub fn drawing(mut self, drawn: Drawn) -> Self {
+        self.drawn.push(drawn);
+        self
+    }
+
+    /// These options with the file carrying `nets` too.
+    #[must_use]
+    pub fn keeping(mut self, nets: KeptNets) -> Self {
+        self.nets.push(nets);
         self
     }
 
@@ -170,6 +343,9 @@ pub struct Body<'a> {
     pub layer: &'a str,
     /// The body's physical material, if the file is to state one ([`Material`]).
     pub material: Option<&'a Material>,
+    /// User attributes of its faces. One on a face the body does not have does not write
+    /// ([`AttributeCause::NotItsFace`]).
+    pub face_attributes: &'a [(FaceId, Attribute<'a>)],
 }
 
 /// A physical material as a STEP file states it: its name and its density (the pin's
@@ -184,11 +360,16 @@ pub struct Body<'a> {
 /// centimetre). Both are properties of the part's `PRODUCT_DEFINITION` when every body of the
 /// part that is written has the same material; otherwise each body with a material has them on a
 /// `SHAPE_ASPECT` of the part's shape that its solids and surface model represent. A body with no
-/// material writes none of this. [`crate::material::read`] reads them back.
+/// material writes none of this. An occurrence's own ([`Child::material`]) is a property of its
+/// `NEXT_ASSEMBLY_USAGE_OCCURRENCE`. [`crate::material::read`] and
+/// [`crate::material::occurrences`] read them back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     /// The material's name, written as both the id and the name of its
-    /// `DESCRIPTIVE_REPRESENTATION_ITEM`.
+    /// `DESCRIPTIVE_REPRESENTATION_ITEM`. It is written whole, however long: without it, or
+    /// cut, the file would say something else of the body. The readers of [`crate::material`] give
+    /// one of 4,096 bytes at most, and say of a longer one that it is there
+    /// ([`Stated::name_too_long`](crate::material::Stated::name_too_long)).
     pub name: String,
     /// Its density in grams per cubic centimetre: a finite number above 0, anything else is
     /// refused ([`BodyCause::Density`]).
@@ -196,7 +377,7 @@ pub struct Material {
 }
 
 impl<'a> Body<'a> {
-    /// `body` named `name`, with no colour, on no layer and with no material.
+    /// `body` named `name`, with no colour, on no layer, with no material and no attributes.
     #[must_use]
     pub const fn new(name: &'a str, body: &'a Brep) -> Self {
         Self {
@@ -206,6 +387,7 @@ impl<'a> Body<'a> {
             faces: &[],
             layer: "",
             material: None,
+            face_attributes: &[],
         }
     }
 }
@@ -220,6 +402,30 @@ pub struct Child<'a> {
     pub placement: Frame,
     /// The occurrence's name; `<part name>:<n>` when blank.
     pub name: &'a str,
+    /// Its reference designator, which tells it from the part's other occurrences (`R1`); empty:
+    /// none.
+    pub reference_designator: &'a str,
+    /// The user attributes of this occurrence alone.
+    pub attributes: Vec<Attribute<'a>>,
+    /// The material of this occurrence, where it is not that of the part's bodies. A density that
+    /// is not a finite number above 0 is refused ([`WriteError::ChildDensity`]).
+    pub material: Option<&'a Material>,
+}
+
+impl Child<'_> {
+    /// The part `part` placed at `placement`, with the default name, no reference designator, no
+    /// attributes and no material of its own.
+    #[must_use]
+    pub const fn new(part: usize, placement: Frame) -> Self {
+        Self {
+            part,
+            placement,
+            name: "",
+            reference_designator: "",
+            attributes: Vec::new(),
+            material: None,
+        }
+    }
 }
 
 /// A part or assembly: its own bodies and its placed children.
@@ -233,13 +439,18 @@ pub struct Part<'a> {
     pub part_number: &'a str,
     /// The revision (`PRODUCT_DEFINITION_FORMATION.id`), written as given; empty: none.
     pub revision: &'a str,
+    /// What describes the part (`PRODUCT.description`; the reader gives it as
+    /// [`crate::Part::product_description`]); empty: nothing.
+    pub description: &'a str,
     /// Its own bodies.
     pub bodies: Vec<Body<'a>>,
     /// Its placed children.
     pub children: Vec<Child<'a>>,
+    /// Its user attributes, which [`crate::attributes`] reads back.
+    pub attributes: Vec<Attribute<'a>>,
     /// Its semantic PMI ([`crate::pmi`]) on its bodies' items, written after its
-    /// representations. A record that does not write refuses the whole file
-    /// ([`WriteError::Pmi`]); the empty default writes nothing.
+    /// representations. A record that does not write is left out and listed, or refuses the
+    /// whole file ([`WriteOptions::unwritable`]); the empty default writes nothing.
     pub pmi: Pmi<On>,
 }
 
@@ -274,23 +485,56 @@ pub struct Written {
     /// What in the file is not certified; empty for a certified body, whose file has no
     /// `not certified` line.
     provenance: Provenance,
+    /// The edition of AP242 the file is in.
+    pub edition: Ap242Edition,
+    /// What the file holds that edition 1 does not, each with the first edition that does: what
+    /// [`edition`](Self::edition) was taken for where the options named none.
+    pub needing: Vec<Need>,
     /// The distance uncertainty the context states, mm.
     pub uncertainty: f64,
     /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order.
     pub faces: Vec<Vec<Vec<(FaceId, u64)>>>,
     /// Each edge written and its `EDGE_CURVE`, by part and body.
-    /// A whole sphere's seam is not among them unless the part's PMI is on it or on an end of
-    /// it: the face is bounded by a pole instead.
+    /// A sphere's seam from pole to pole may be left out, whole or in pieces between the holes that
+    /// lie across it: the face is then bounded by a pole, and each hole's rim, instead. One that
+    /// the part's PMI, an identifier or a net is on, or whose pole PMI or a net is on, is always here.
     pub edges: Vec<Vec<Vec<(EdgeId, u64)>>>,
     /// Each vertex written and its `VERTEX_POINT`, by part and body.
+    /// The point is the vertex's own, but for a pole that bounds a sphere's face alone: where the
+    /// vertex is off it by more than 0.999 of the [`uncertainty`](Self::uncertainty), the pole is
+    /// written.
     pub vertices: Vec<Vec<Vec<(VertexId, u64)>>>,
+    /// Each mesh written, by its index in [`WriteOptions::meshes`], and its
+    /// `TESSELLATED_SOLID` or `TESSELLATED_SHELL`.
+    pub meshes: Vec<(usize, u64)>,
     /// The edges, vertices and procedural faces (their nets' gaps, PF1477) written whose
     /// accuracy is worse than the resolution.
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
-    /// The parts whose validation properties are not written, and why.
+    /// Those of its meshes, one per part with a mesh.
+    pub mesh_validation: Vec<MeshValidation>,
+    /// What was left out and which written records depart from schema rules, each with the
+    /// index of its part and why. The user attributes of all parts come first. Then, for a part,
+    /// its meshes ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then each
+    /// record in the order the writer comes to them (datums, dimensions, datum targets,
+    /// tolerances), the sets of datum targets that got smaller, the records in the file that do
+    /// not keep a rule of the schema ([`Omitted::Rule`]), the modifiers their records are written
+    /// without ([`Omitted::Modifier`]), a dimensioning standard without a text of its own
+    /// ([`Omitted::Standard`]), the drawn PMI, and its validation properties:
+    /// those of single records that the edition does not take ([`Omitted::Check`]), then what
+    /// could not be measured, then the values of its meshes that are not known well enough. After
+    /// all parts come the layers of composite parts ([`Omitted::Composite`]), then the persistent
+    /// identifiers, in the order they were handed in ([`Omitted::Id`]), then the nets, in theirs
+    /// ([`Omitted::Net`]), and the records of those written that lost what named them
+    /// ([`Omitted::Unnamed`]).
     pub omitted: Vec<(usize, Omitted)>,
+    /// The nets of [`WriteOptions::nets`] that are in the file.
+    pub nets: WrittenNets,
+    /// The numbers of attributes written, for each part that has some (its index), itself or on
+    /// its faces or the occurrences in it. The file states them too, unless
+    /// [`WriteOptions::validation`] is `None`.
+    pub attributes: Vec<(usize, AttributeCounts)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
     /// part's.
@@ -310,16 +554,174 @@ impl Written {
     }
 }
 
-/// Why a part's validation properties are not written.
+/// What [`write`] takes and leaves out ([`plan`]).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+pub struct Plan {
+    /// The edition of AP242 the file will be in ([`Written::edition`]).
+    pub edition: Ap242Edition,
+    /// What it will hold that edition 1 does not ([`Written::needing`]).
+    pub needing: Vec<Need>,
+    /// What was left out and which written records depart from schema rules ([`Written::omitted`]).
+    pub omitted: Vec<(usize, Omitted)>,
+}
+
+/// What was left out and which written records depart from schema rules, with the cause. A
+/// caller that counts what is missing leaves [`Omitted::Rule`] out: that record is in the file.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[allow(clippy::large_enum_variant)] // one a part or item left out, which is rare
 pub enum Omitted {
-    /// The mass integrals failed.
+    /// A user attribute that does not write ([`OnUnwritable::LeaveOut`]). Nothing rests on one:
+    /// the others of its group keep the group.
+    Attribute {
+        /// Where the part has it.
+        at: AttributePlace,
+        /// Its name.
+        name: String,
+        /// Why.
+        cause: AttributeCause,
+    },
+    /// A PMI record that does not write, one the edition named for the file does not hold
+    /// ([`EditionChoice::Named`]), or one that would mean something else without another left
+    /// out ([`OnUnwritable::LeaveOut`]).
+    Pmi {
+        /// The record, by its index in the part's own list.
+        record: crate::pmi::Record,
+        /// Why.
+        cause: PmiCause,
+    },
+    /// Datum targets of one datum, each an [`Omitted::Pmi`] of its own: the file has fewer than
+    /// were given. With none written the datum is left out too.
+    TargetSet {
+        /// The datum's letters.
+        datum: String,
+        /// How many targets it was given.
+        given: usize,
+        /// How many of them are in the file.
+        written: usize,
+    },
+    /// A modifier of a record that is in the file without it: of a tolerance or of one of its datum
+    /// references, by a word that no edition of AP242 has ([`PmiCause::UnknownModifier`]), or of a
+    /// dimension with more of them than the reader takes ([`PmiCause::TooManyModifiers`]).
+    Modifier {
+        /// The dimension, or the tolerance, also where the modifier is of a frame below it.
+        record: crate::pmi::Record,
+        /// The letters of the datum reference; none for the record's own modifier.
+        datum: Option<String>,
+        /// The modifier's word.
+        word: String,
+    },
+    /// A persistent identifier or a relationship between two ([`WriteOptions::ids`]). Its part is
+    /// that of the first item it was to stand on, or the root where that names no part given.
+    Id {
+        /// Which of those handed in.
+        at: IdPlace,
+        /// Why.
+        cause: IdCause,
+    },
+    /// A net of unused records ([`WriteOptions::nets`]), of which the file has nothing. Its part is
+    /// that of the first of its anchors with a new item in one, or the root.
+    Net {
+        /// Which of those handed in.
+        at: NetPlace,
+        /// Why.
+        cause: NetCause,
+    },
+    /// A record of a net that is written, and that something in the file named where it was read
+    /// and does not here. Its part is the root.
+    Unnamed(Unnamed),
+    /// Layers of a composite part ([`write_composite`]) that do not write, or that the edition
+    /// named for the file does not hold. A table left out takes with it the plies, materials and
+    /// rosettes that no table in the file has. A record of no one part has the root's index.
+    Composite {
+        /// The record.
+        record: composite::Record,
+        /// Why.
+        cause: CompositeCause,
+    },
+    /// All of the part's PMI: each of its records is an [`Omitted::Pmi`] of its own.
+    WholePmi {
+        /// How many records it was given.
+        records: usize,
+    },
+    /// A mesh of a body ([`Mesh::body`]) that meets a limit of the file
+    /// ([`MeshCause::TooFar`], [`MeshCause::TooMany`]). The body is in the file.
+    Mesh {
+        /// The mesh, by its index in [`WriteOptions::meshes`].
+        mesh: usize,
+        /// Why.
+        cause: MeshCause,
+    },
+    /// The mass integrals failed: the part's volume, areas and centroids are not written.
     Mass(MassError),
-    /// They ran, and their error estimates are past the accuracy asked, or are no bounds
-    /// ([`Validation::area_owed`], [`Validation::gaps_proved`]): the values (with their
-    /// estimates) are here, and none is written.
+    /// They ran, and their error estimates are past the accuracy asked, or the area's is no bound
+    /// ([`Validation::area_owed`]): the values (with their estimates) are here, and none is written
+    /// but the box, which rests on none of them.
     Inexact(Validation),
+    /// The notional solids centroid of an assembly: its children stand so far out that the
+    /// rounding of their places, of the sum and of the division may take it past the 0.0001 mm
+    /// the practice lets it be off. The number of children is written all the same.
+    Notional {
+        /// How far it may be off, mm; infinite where nothing is known of it.
+        error: f64,
+    },
+    /// The centroid of what a child places, its solids' or its sheets': it is so far from the
+    /// origin of the part, or of one below it, that rounding alone may take it past the accuracy
+    /// asked, or the volumes it is a mean by are not known well enough for how far apart they
+    /// stand. The child is in the file, and counts in the part's own values.
+    Placed {
+        /// The child, by its index in the part's own list.
+        child: usize,
+    },
+    /// The validation properties of a PMI record that is in the file (RP 4.1 §10.1.2): the
+    /// edition named for the file takes none on a tolerance or an ordinary size.
+    Check {
+        /// The record.
+        record: crate::pmi::Record,
+        /// Why ([`PmiCause::CheckEdition`]).
+        cause: PmiCause,
+    },
+    /// The part's bounding box was not found. Its other properties are written.
+    Box(BodyqError),
+    /// The part's bounding box was found, but its corners are not known to 0.001 mm (or the
+    /// accuracy asked, where that is more), or not as well as a reader compares them: the bodies
+    /// record coarse accuracies, or are very small. Its other properties are written.
+    InexactBox {
+        /// How far a corner may be off, mm.
+        error: f64,
+    },
+    /// The properties of one item ([`WriteOptions::item_validation`]) are not written: the
+    /// integrator refused it, or its estimate is past the accuracy asked or no bound (`None`).
+    Item {
+        /// The body (its index in the part's).
+        body: usize,
+        /// Its face or edge; `None` for the body itself.
+        at: Option<Entity>,
+        /// The integrator's refusal, if it refused.
+        error: Option<MassError>,
+    },
+    /// A rule of AP242's schema that a PMI record in the file does not keep: the CAx-IF practice
+    /// has the record so, and what the rule asks for besides is not made up. A receiver that holds
+    /// a file against the schema may turn it down; [`OnUnwritable::Refuse`] does not write it.
+    Rule {
+        /// The record.
+        record: crate::pmi::Record,
+        /// What it lacks ([`PmiCause::GeneralPlaces`]).
+        cause: PmiCause,
+    },
+    /// A value of a part's meshes ([`Written::mesh_validation`]): rounding may take it further off
+    /// than the accuracy asked, or than a reader compares it by. That is the area of triangles so
+    /// thin that their sides say nothing of it, and a centre by such areas. The rest is written.
+    MeshValue {
+        /// The mesh whose own value it is, by its index in [`WriteOptions::meshes`]; `None`: that
+        /// of all the part's.
+        mesh: Option<usize>,
+        /// Which value.
+        kind: crate::validation::Kind,
+        /// How far it may be off, mm² or mm; infinite where nothing is known of it.
+        error: f64,
+    },
     /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
     /// integrator refused a face or edge it names, or its estimate is past the accuracy asked or
     /// no bound (`None`). The record's other figures are written.
@@ -328,6 +730,25 @@ pub enum Omitted {
         record: crate::pmi::Record,
         /// The integrator's refusal, if it refused.
         error: Option<MassError>,
+    },
+    /// The dimensioning standard of its PMI is one RP 4.1 §4 has no text for: the records are
+    /// written, and the file names no standard for them.
+    Standard(crate::pmi::Standard),
+    /// A piece of the part's drawn PMI that does not write, that the edition named for the file
+    /// does not hold, or that would mean something else without what is left out.
+    Drawn {
+        /// The piece, by its index in its list.
+        piece: drawn::Piece,
+        /// Why.
+        cause: drawn::DrawnCause,
+    },
+    /// The link of a callout that is in the file to a PMI record that is not: the callout is
+    /// drawn as given, and does not say which record it shows.
+    DrawnLink {
+        /// The callout, by its index.
+        callout: usize,
+        /// The record, an [`Omitted::Pmi`] of its own.
+        record: crate::pmi::Record,
     },
 }
 
@@ -473,7 +894,7 @@ fn units(w: &mut Writer) -> Result<[u64; 3], P21Error> {
     Ok([mm, rad, sr])
 }
 
-/// The material `m` as the properties of `of` (a part's `PRODUCT_DEFINITION` or a
+/// The material `m` as the properties of `of` (a part's `PRODUCT_DEFINITION`, an occurrence or a
 /// `SHAPE_ASPECT`): its name and its density in grams per cubic centimetre, the unit written once
 /// into `unit` (the pin's `material_property`). Their representations are in the context `ctx`.
 fn material_property(
@@ -550,6 +971,18 @@ fn material_property(
     Ok(())
 }
 
+/// Puts `items` on the layer `name`, if it is not blank.
+fn on_layer<'a>(layers: &mut Vec<(&'a str, Vec<u64>)>, name: &'a str, items: &[u64]) {
+    let name = name.trim();
+    if name.is_empty() || items.is_empty() {
+        return;
+    }
+    match layers.iter_mut().find(|(layer, _)| *layer == name) {
+        Some((_, assigned)) => assigned.extend(items),
+        None => layers.push((name, items.to_vec())),
+    }
+}
+
 /// A placement as its own `AXIS2_PLACEMENT_3D` named `name` (an item of its representation, so never
 /// shared with an equal one).
 fn axis_item(w: &mut Writer, name: &str, f: &Frame) -> Result<u64, P21Error> {
@@ -579,41 +1012,215 @@ fn loosest(b: &Brep) -> f64 {
 /// # Errors
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
-/// (a procedural surface, a shell of wires), or an instance the exchange structure refuses.
-#[allow(clippy::too_many_lines)]
+/// (a procedural surface, a shell of wires), an instance the exchange structure refuses, only
+/// with [`OnUnwritable::Refuse`] a PMI record or a piece of drawn PMI that does not write, or
+/// `cx.stop` set before the last part and its validation properties were done.
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Written, WriteError> {
+    write_composite(parts, root, &Composite::default(), opts, cx)
+}
+
+/// [`write`], with the layers `laminates` some of the parts are made of ([`composite`]). They
+/// need edition 4: by default the file is in that one, and one named before it is written
+/// without them, each table listed ([`Omitted::Composite`]). A table that would not read back as
+/// it is given is left out too, or refuses the file with [`OnUnwritable::Refuse`]. A part used
+/// as a layer is written, though nothing places it. How many layers one read follows
+/// ([`MAX_LINKS`](crate::composite::MAX_LINKS)) is the reader's own limit, for which no table is
+/// left out. With no layers this is [`write`].
+///
+/// # Errors
+///
+/// As [`write`], a body of a ply that does not write, and, only with [`OnUnwritable::Refuse`],
+/// layers that do not.
+pub fn write_composite(
+    parts: &[Part<'_>],
+    root: usize,
+    laminates: &Composite<'_>,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Written, WriteError> {
+    write_with(
+        parts,
+        root,
+        &BTreeMap::new(),
+        laminates,
+        opts,
+        &Given::all(&opts.nets),
+        &pmi::first,
+        cx,
+    )
+}
+
+/// [`write`], with the parts of `external` defined by the files it names ([`files`]), the nets
+/// `kept` for this file, and `first` saying which edition a PMI record needs.
+#[allow(clippy::too_many_arguments)]
+fn write_with(
+    parts: &[Part<'_>],
+    root: usize,
+    external: &BTreeMap<usize, &str>,
+    laminates: &Composite<'_>,
+    opts: &WriteOptions,
+    kept: &Given<'_>,
+    first: pmi::First<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Written, WriteError> {
+    let (mut out, w) = instances(parts, root, external, laminates, opts, kept, first, cx)?;
+    // A body not certified says so in the file, after the caller's own lines (research 105
+    // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
+    let mut lines = opts.description.clone();
+    if !external.is_empty() {
+        lines.push(files::PRACTICE.to_owned());
+    }
+    if out
+        .needing
+        .iter()
+        .any(|n| matches!(n.element, Element::Table { .. }))
+    {
+        lines.push(composite::PRACTICE.to_owned());
+    }
+    let is_id = |o: &&(usize, Omitted)| matches!(o.1, Omitted::Id { .. });
+    let identified = opts.ids.len() > out.omitted.iter().filter(is_id).count();
+    if identified && !lines.iter().any(|l| l == PRACTICE) {
+        lines.push(PRACTICE.to_owned());
+    }
+    lines.extend(out.provenance.lines());
+    let description = FileDescription {
+        description: lines,
+        implementation_level: "2;1".to_owned(),
+    };
+    let schema = edition::schema(out.edition);
+    let header = Header::new(&description, &opts.file_name, &[schema]);
+    out.file.exchange = Exchange::new(header, w.finish(None));
+    out.file.text = scx_p21::write(&out.file.exchange)?;
+    Ok(out)
+}
+
+/// What [`write`] with the same input and options takes and leaves out, and no file: for a
+/// caller to show before anything is saved.
+///
+/// It is the write but for the header and the text, which cannot fail, so the answers are the
+/// same, and the validation properties are measured for them too.
+///
+/// # Errors
+///
+/// As [`write`].
+pub fn plan(
+    parts: &[Part<'_>],
+    root: usize,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Plan, WriteError> {
+    plan_with(
+        parts,
+        root,
+        &BTreeMap::new(),
+        &Composite::default(),
+        opts,
+        &Given::all(&opts.nets),
+        cx,
+    )
+}
+
+/// [`plan`] for [`write_composite`].
+///
+/// # Errors
+///
+/// As [`write_composite`].
+pub fn plan_composite(
+    parts: &[Part<'_>],
+    root: usize,
+    laminates: &Composite<'_>,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Plan, WriteError> {
+    let kept = Given::all(&opts.nets);
+    plan_with(parts, root, &BTreeMap::new(), laminates, opts, &kept, cx)
+}
+
+/// [`plan`], with the parts of `external` defined by the files it names ([`files`]), and the nets
+/// `kept` for this file.
+fn plan_with(
+    parts: &[Part<'_>],
+    root: usize,
+    external: &BTreeMap<usize, &str>,
+    laminates: &Composite<'_>,
+    opts: &WriteOptions,
+    kept: &Given<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Plan, WriteError> {
+    let first = &pmi::first;
+    let out = instances(parts, root, external, laminates, opts, kept, first, cx)?.0;
+    Ok(Plan {
+        edition: out.edition,
+        needing: out.needing,
+        omitted: out.omitted,
+    })
+}
+
+/// Every instance of the file [`write`] gives, and what it says of them: all but the file.
+/// `external` names the parts' files ([`files`]), `kept` has the nets that go into this one, and
+/// `first` says which edition a PMI record needs.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn instances(
+    parts: &[Part<'_>],
+    root: usize,
+    external: &BTreeMap<usize, &str>,
+    laminates: &Composite<'_>,
+    opts: &WriteOptions,
+    kept: &Given<'_>,
+    first: pmi::First<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<(Written, Writer), WriteError> {
     if root >= parts.len() {
         return Err(WriteError::Nothing);
     }
-    let reach = reached(parts, root)?;
+    let placed = reached(parts, root)?;
+    let refuse = opts.unwritable == OnUnwritable::Refuse;
+    // The tables that write, and the parts they use as layers. In an edition named before the
+    // fourth there are none, and a part used as a layer alone is in no place: `reach` is final
+    // before anything is asked of the parts.
+    let mut laid = composite::Held::check(laminates, parts.len());
+    let mut reach = laid.reached(laminates, parts, &placed)?;
+    if laid.within(opts.edition) {
+        reach = placed;
+    }
+    laid.refused(refuse)?;
     let order: Vec<usize> = (0..parts.len())
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
+    let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable)?;
     if !order
         .iter()
         .filter_map(|&i| parts.get(i))
         .flat_map(|p| &p.bodies)
         .any(|b| b.body.faces().len() > 0)
+        && external.is_empty()
+        && drawn.kept.is_empty()
     {
         return Err(WriteError::Nothing);
     }
     // A material's density is refused before anything is written (the pin's
     // `ExportError::Material`).
+    let no_density = |m: &Material| !(m.density.is_finite() && m.density > 0.0);
     for &pi in &order {
+        let children = parts.get(pi).map_or(&[][..], |p| p.children.as_slice());
+        if let Some(child) = children
+            .iter()
+            .position(|c| c.material.is_some_and(no_density))
+        {
+            return Err(WriteError::ChildDensity { part: pi, child });
+        }
         for (bi, b) in parts
             .get(pi)
             .map_or(&[][..], |p| p.bodies.as_slice())
             .iter()
             .enumerate()
         {
-            if b.material
-                .is_some_and(|m| !(m.density.is_finite() && m.density > 0.0))
-            {
+            if b.material.is_some_and(no_density) {
                 return Err(WriteError::Body {
                     part: pi,
                     body: bi,
@@ -622,7 +1229,165 @@ pub fn write(
             }
         }
     }
+    let mut omitted = Vec::new();
+    for (part, fault) in attributes::faults(parts, &order) {
+        if opts.unwritable == OnUnwritable::Refuse {
+            return Err(fault.error(part));
+        }
+        omitted.push((part, fault.omitted()));
+    }
+    // The records and the edition before the first instance: the second states the protocol's
+    // year. A record that does not write is out first, so that it asks for no edition.
+    let refused = |part: usize, held: &pmi::Held<'_>| {
+        if opts.unwritable != OnUnwritable::Refuse {
+            return Ok(());
+        }
+        let mut unwritten = held.modifiers_left_out().map(|(record, _, word)| {
+            let word = word.to_owned();
+            let cause = if matches!(record, crate::pmi::Record::Dimension(_)) {
+                PmiCause::TooManyModifiers { word }
+            } else {
+                PmiCause::UnknownModifier { word }
+            };
+            (record, cause)
+        });
+        if let Some((record, cause)) = held.left.first().cloned().or_else(|| unwritten.next()) {
+            return Err(WriteError::Pmi {
+                part,
+                record,
+                cause,
+            });
+        }
+        match held.standard_left_out() {
+            Some(standard) => Err(WriteError::Standard {
+                part,
+                standard: standard.clone(),
+            }),
+            None => Ok(()),
+        }
+    };
+    let mut needs = Needs::default();
+    let mut held: BTreeMap<usize, pmi::Held<'_>> = BTreeMap::new();
+    for &pi in &order {
+        if let Some(p) = parts.get(pi) {
+            let mut checked = pmi::check(&p.bodies, &p.pmi, opts.validation.is_some());
+            checked.within_own(&p.pmi, first);
+            refused(pi, &checked)?;
+            pmi::needs(pi, &p.pmi, &checked.records, first, &mut needs);
+            held.insert(pi, checked);
+        }
+    }
+    laid.needs(&mut needs);
+    let refused_id = |ids: &ids::Held<'_>| match ids.left.first() {
+        Some((at, cause)) if opts.unwritable == OnUnwritable::Refuse => Err(WriteError::Id {
+            at: *at,
+            cause: cause.clone(),
+        }),
+        _ => Ok(()),
+    };
+    // The drawn PMI after the records it shows: what of it writes, and the edition that needs.
+    let mut held_drawn: BTreeMap<usize, drawn::Held<'_>> = BTreeMap::new();
+    for d in &opts.drawn {
+        if !order.contains(&d.part) || held_drawn.contains_key(&d.part) {
+            return Err(WriteError::DrawnPart { part: d.part });
+        }
+        held_drawn.insert(d.part, drawn::Held::all(d));
+    }
+    let refused_drawn = |part: usize, held: &drawn::Held<'_>| match held.left.first() {
+        Some((piece, cause)) if opts.unwritable == OnUnwritable::Refuse => Err(WriteError::Drawn {
+            part,
+            piece: *piece,
+            cause: cause.clone(),
+        }),
+        _ => Ok(()),
+    };
+    let ids = ids::Held::check(&opts.ids, parts, &held);
+    refused_id(&ids)?;
+    ids.needs(&mut needs);
     let zone = cx.doc.resolution().zone().mm();
+    let mut view_names: BTreeSet<&str> = BTreeSet::new();
+    for (&pi, drawn) in &mut held_drawn {
+        if let (Some(p), Some(held)) = (parts.get(pi), held.get(&pi)) {
+            drawn.check(&p.bodies, &p.pmi, &held.records, zone, &mut view_names);
+            refused_drawn(pi, drawn)?;
+            drawn.needs(pi, &mut needs);
+        }
+    }
+    let refused_net = |nets: &nets::Held<'_>| match nets.left.first() {
+        Some((at, cause)) if refuse => Err(WriteError::Net {
+            at: *at,
+            cause: *cause,
+        }),
+        _ => Ok(()),
+    };
+    let mut nets = nets::Held::check(kept, parts, &held, &drawn.kept);
+    refused_net(&nets)?;
+    nets.needs(&mut needs);
+    let mut taken = needs.take(opts.edition);
+    let given = laminates;
+    let (laminates, ply_of) = laid.kept(given);
+    for (&pi, held) in &mut held {
+        if let Some(p) = parts.get(pi) {
+            held.within(&p.pmi, first, &taken);
+            refused(pi, held)?;
+            let unruly = held.unruly().next();
+            if let (OnUnwritable::Refuse, Some((record, cause))) = (opts.unwritable, unruly) {
+                return Err(WriteError::Pmi {
+                    part: pi,
+                    record,
+                    cause,
+                });
+            }
+        }
+    }
+    // Then the validation properties on the records that are in the file, each a need of its own.
+    let mut checks: BTreeMap<usize, (pmi::Checks, StepBudget)> = BTreeMap::new();
+    if let Some(accuracy) = opts.validation {
+        for (&pi, held) in &held {
+            let Some(p) = parts.get(pi).filter(|_| !held.records.is_empty()) else {
+                continue;
+            };
+            let mut budget = cx.budget();
+            let measure = pmi::Measure {
+                accuracy,
+                scratch: cx.scratch,
+                budget: &mut budget,
+                stop: cx.stop,
+            };
+            let mut found = pmi::checks(&p.bodies, &held.records, measure);
+            found.settle(|record, first| taken.need(Element::Check { part: pi, record }, first));
+            let left = found.left().next();
+            if let (OnUnwritable::Refuse, Some((record, cause))) = (opts.unwritable, left) {
+                return Err(WriteError::Pmi {
+                    part: pi,
+                    record,
+                    cause,
+                });
+            }
+            checks.insert(pi, (found, budget));
+        }
+    }
+    let ids = ids.within(&taken);
+    refused_id(&ids)?;
+    // An edition named may have taken a PMI record that is an anchor.
+    if held.values().any(|h| !h.left.is_empty()) {
+        nets = nets::Held::check(kept, parts, &held, &drawn.kept);
+    }
+    let nets = nets.within(&taken);
+    refused_net(&nets)?;
+    if let (true, Some(unnamed)) = (refuse, nets.unnamed().next()) {
+        return Err(WriteError::Unnamed(unnamed));
+    }
+    let mut identified = ids::Entities::default();
+    for (&pi, drawn) in &mut held_drawn {
+        if let Some(held) = held.get(&pi) {
+            drawn.within(&held.records, &taken);
+            refused_drawn(pi, drawn)?;
+        }
+    }
+    let mut anchored = nets::Entities::default();
+    // What is written of each item, for what stands on it or names it.
+    let by_item = !ids.is_empty() || !nets.is_empty();
     let uncertainty = match opts.uncertainty {
         ContextUncertainty::Resolution => zone,
         ContextUncertainty::Loosest => order
@@ -647,7 +1412,7 @@ pub fn write(
         vec![
             s("international standard"),
             s("ap242_managed_model_based_3d_engineering"),
-            Param::Int(2014),
+            Param::Int(edition::year(taken.edition)),
             r(app),
         ],
     ))?;
@@ -684,27 +1449,41 @@ pub fn write(
             text: String::new(),
         },
         provenance: Provenance::default(),
+        edition: taken.edition,
+        needing: Vec::new(),
         uncertainty,
         faces: vec![Vec::new(); n],
         edges: vec![Vec::new(); n],
         vertices: vec![Vec::new(); n],
+        meshes: Vec::new(),
         accuracies: Vec::new(),
         validation: Vec::new(),
-        omitted: Vec::new(),
+        mesh_validation: Vec::new(),
+        omitted,
+        nets: WrittenNets::default(),
+        attributes: Vec::new(),
         pmi_owed: None,
     };
     let (mut pd, mut shape_rep, mut pds_of) = (vec![0u64; n], vec![0u64; n], vec![0u64; n]);
+    let (mut product_of, mut formation_of) = (vec![0u64; n], vec![0u64; n]);
     let mut products = Vec::new();
     let mut styled: Vec<u64> = Vec::new();
     let mut layers: Vec<(&str, Vec<u64>)> = Vec::new();
+    // The names of the parts' global draughting models: a model's name is no other's (UR1).
+    let mut models: BTreeSet<String> = BTreeSet::new();
     // The density unit, written with the first material.
     let mut density_unit: Option<u64> = None;
+    let mut attributes = Attributes::new(opts.validation.is_some(), ctx, unit_ids[0], unit_ids[1]);
     for &pi in &order {
-        let Some(p) = parts.get(pi) else { continue };
+        let (Some(p), Some(held)) = (parts.get(pi), held.get(&pi)) else {
+            continue;
+        };
+        let records = &held.records;
+        let pmi_drawn = held_drawn.get(&pi);
         let name = product_name(p);
         let prod = w.add_distinct(Instance::simple(
             "PRODUCT",
-            vec![s(p.part_number), s(&name), s(""), refs(&[pctx])],
+            vec![s(p.part_number), s(&name), s(p.description), refs(&[pctx])],
         ))?;
         products.push(prod);
         let pdf = w.add_distinct(Instance::simple(
@@ -732,15 +1511,28 @@ pub fn write(
             "SHAPE_DEFINITION_REPRESENTATION",
             vec![r(pds), r(srep)],
         ))?;
-        for slot in [(&mut pd, d), (&mut shape_rep, srep), (&mut pds_of, pds)] {
+        if let Some(file) = external.get(&pi) {
+            files::reference(&mut w, file, d, srep, ctx)?;
+        }
+        identified.part(pi, d, pds);
+        for slot in [
+            (&mut pd, d),
+            (&mut shape_rep, srep),
+            (&mut pds_of, pds),
+            (&mut product_of, prod),
+            (&mut formation_of, pdf),
+        ] {
             if let Some(x) = slot.0.get_mut(pi) {
                 *x = slot.1;
             }
         }
         let (mut solids, mut sheets) = (Vec::new(), Vec::new());
         let mut sheets_from: Vec<Option<u64>> = Vec::with_capacity(p.bodies.len());
+        let mut stated: Vec<validation::items::Written> = Vec::with_capacity(p.bodies.len());
         // Each written body's material and items, for its material property.
         let mut materials: Vec<(Option<&Material>, &str, Vec<u64>)> = Vec::new();
+        // Each body's items, for the meshes tied to them.
+        let mut written_items: Vec<Vec<u64>> = Vec::new();
         for (bi, b) in p.bodies.iter().enumerate() {
             let mut budget = cx.budget();
             let face_name = |f: FaceId| {
@@ -748,17 +1540,25 @@ pub fn write(
                     .get(&(pi, bi, f))
                     .map_or_else(String::new, |n| (*n).to_owned())
             };
-            let named = pmi::named(&p.pmi, bi);
+            let mut named = pmi::named(records, bi);
+            ids.name_edges(pi, bi, &mut named);
+            if let Some(drawn) = pmi_drawn {
+                drawn.name(&mut named, bi);
+            }
+            nets.name_items(pi, bi, &mut named);
             let written = topology::body(
                 &mut w,
                 b.body,
                 b.name,
                 &face_name,
                 &named,
+                uncertainty,
                 &mut budget,
                 cx.stop,
             )
             .map_err(|f| match f {
+                // The sign of a shell's volume was not measured to its end.
+                Fault::Body(BodyCause::Sign(_)) if cx.stop.is_set() => WriteError::Cancelled,
                 Fault::Body(cause) => WriteError::Body {
                     part: pi,
                     body: bi,
@@ -773,6 +1573,9 @@ pub fn write(
                 .chain(written.sheets)
                 .chain(written.closed)
                 .collect();
+            if by_item {
+                identified.body(pi, bi, &items);
+            }
             if let Some(c) = b.colour {
                 for &item in &items {
                     styled.push(style(&mut w, item, c)?);
@@ -795,14 +1598,14 @@ pub fn write(
             if !items.is_empty() {
                 materials.push((b.material, b.name, items.clone()));
             }
-            let layer = b.layer.trim();
-            if !layer.is_empty() && !items.is_empty() {
-                match layers.iter_mut().find(|(name, _)| *name == layer) {
-                    Some((_, assigned)) => assigned.extend(&items),
-                    None => layers.push((layer, items.clone())),
-                }
-            }
+            on_layer(&mut layers, b.layer, &items);
+            written_items.push(items);
             sheets_from.push(written.sheets_from);
+            stated.push(validation::items::Written {
+                solids: written.solids.clone(),
+                sheets: written.sheets.into_iter().chain(written.closed).collect(),
+                sheets_from: written.sheets_from,
+            });
             solids.extend(written.solids.iter().copied());
             sheets.extend(written.sheets.into_iter().chain(written.closed));
             let bad = |a: Option<f64>| a.filter(|a| *a > zone);
@@ -842,6 +1645,13 @@ pub fn write(
                     out.provenance.net(proof);
                 }
             }
+            if by_item {
+                let faces = written.faces.iter().map(|&(f, id)| (Item::Face(f), id));
+                let edges = written.edges.iter().map(|&(e, id, _)| (Item::Edge(e), id));
+                let vertices = written.vertices.iter();
+                let vertices = vertices.map(|&(v, id, _)| (Item::Vertex(v), id));
+                identified.items(pi, bi, faces.chain(edges).chain(vertices));
+            }
             if let Some(v) = out.faces.get_mut(pi) {
                 v.push(written.faces);
             }
@@ -868,6 +1678,47 @@ pub fn write(
                 vec![s(""), s(""), r(srep), r(rep)],
             ))?;
             *slot = Some(rep);
+        }
+        let meshes = mesh::write(
+            &mut w,
+            &opts.meshes,
+            &drawn.kept,
+            &mesh::Anchors {
+                part: pi,
+                name: &name,
+                shape: srep,
+                ctx,
+                bodies: &p.bodies,
+                items: &written_items,
+                faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
+            },
+            cx,
+        )?;
+        if !nets.is_empty() {
+            anchored.meshes(pi, &meshes.items);
+            let entities = nets::PartEntities {
+                product: prod,
+                version: pdf,
+                definition: d,
+                shape: pds,
+                representation: srep,
+                reps,
+                meshes: meshes.rep,
+                sheets_from: sheets_from.clone(),
+                assembly: !p.children.is_empty(),
+            };
+            anchored.part(pi, entities);
+        }
+        out.meshes.extend(&meshes.items);
+        let left = drawn.left.iter();
+        let left = left.filter(|(k, _)| opts.meshes.get(*k).is_some_and(|m| m.part == pi));
+        out.omitted.extend(left.map(|(mesh, cause)| {
+            let (mesh, cause) = (*mesh, cause.clone());
+            (pi, Omitted::Mesh { mesh, cause })
+        }));
+        styled.extend(meshes.styled);
+        for (layer, item) in meshes.layers {
+            on_layer(&mut layers, layer, &[item]);
         }
         // The part's material when all its written bodies share one, else each body's own on
         // a shape aspect of the part's shape that represents its items.
@@ -896,8 +1747,25 @@ pub fn write(
                 material_property(&mut w, &mut density_unit, aspect, m, ctx)?;
             }
         }
-        if !p.pmi.is_empty() {
-            let part_pmi = &p.pmi;
+        let [solid_rep, sheet_rep] = reps;
+        attributes.on(&mut w, pi, Bearer::Part(d), &p.attributes)?;
+        for (bi, b) in p.bodies.iter().enumerate() {
+            let faces = out.faces.get(pi).and_then(|v| v.get(bi));
+            let from = sheets_from.get(bi).copied().flatten();
+            // A face is written once for each solid it bounds.
+            let written = faces.into_iter().flatten().filter_map(|&(face, id)| {
+                let sheet = from.is_some_and(|from| id >= from);
+                let rep = if sheet { sheet_rep } else { solid_rep };
+                Some((face, rep?, id))
+            });
+            attributes.faces(&mut w, pi, pds, b.face_attributes, written)?;
+        }
+        out.omitted
+            .extend(held.omitted(&p.pmi).into_iter().map(|o| (pi, o)));
+        out.omitted
+            .extend(pmi_drawn.iter().flat_map(|d| d.omitted()).map(|o| (pi, o)));
+        let drawn = pmi_drawn.filter(|d| !d.is_empty());
+        if !records.is_empty() || drawn.is_some() {
             let (faces, edges, vertices) = (
                 out.faces.get(pi).map_or(&[][..], Vec::as_slice),
                 out.edges.get(pi).map_or(&[][..], Vec::as_slice),
@@ -923,19 +1791,59 @@ pub fn write(
                 mm: unit_ids[0],
                 rad: unit_ids[1],
                 ctx,
-                solid_rep: reps[0],
-                sheet_rep: reps[1],
+                solid_rep,
+                sheet_rep,
                 bodies: &bodies,
             };
-            let mut budget = cx.budget();
-            let measure = opts.validation.map(|accuracy| pmi::Measure {
-                accuracy,
-                scratch: cx.scratch,
-                budget: &mut budget,
-                stop: cx.stop,
+            let mut checks = checks.remove(&pi);
+            if let Some((checks, _)) = &checks {
+                let left = checks.left();
+                out.omitted
+                    .extend(left.map(|(record, cause)| (pi, Omitted::Check { record, cause })));
+            }
+            let validation = checks.as_mut().zip(opts.validation);
+            let validation = validation.map(|((checks, budget), accuracy)| {
+                let measure = pmi::Measure {
+                    accuracy,
+                    scratch: cx.scratch,
+                    budget,
+                    stop: cx.stop,
+                };
+                (measure, &*checks)
             });
-            let done = pmi::write(&mut w, &anchors, part_pmi, measure)?;
+            let done = if records.is_empty() {
+                pmi::Written::default()
+            } else {
+                pmi::write(&mut w, &anchors, records, validation)?
+            };
+            identified.records(pi, done.entities);
+            anchored.records(pi, done.others);
             out.pmi_owed = out.pmi_owed.or(done.owed);
+            for _ in 0..done.sampled {
+                out.provenance.figures();
+            }
+            if let Some(drawn) = drawn {
+                // An assembly is shown whole, through its own representation; a part alone by
+                // its geometry, bodies and meshes.
+                let assembly = (!p.children.is_empty()).then_some(srep);
+                let context = drawn::Context {
+                    at: &anchors,
+                    records: &done.records,
+                    shown: reps
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .chain(meshes.rep)
+                        .chain(assembly)
+                        .collect(),
+                    origin,
+                    edition: taken.edition,
+                    zone,
+                    global: drawn::global_name(&name, &opts.drawn, &mut models),
+                    counts: opts.validation.is_some(),
+                };
+                drawn::write(&mut w, &context, drawn)?;
+            }
             out.omitted.extend(done.unstated.into_iter().map(|u| {
                 (
                     pi,
@@ -947,16 +1855,79 @@ pub fn write(
             }));
         }
         if let Some(accuracy) = opts.validation.filter(|_| !p.bodies.is_empty()) {
+            let faces = out.faces.get(pi).into_iter().flatten().map(Vec::as_slice);
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();
+            let each = bodies.iter().copied().zip(faces);
             let mut budget = cx.budget();
-            match validation::totals(pi, &bodies, accuracy, cx.scratch, &mut budget, cx.stop) {
+            let totals = validation::totals(pi, each, accuracy, cx.scratch, &mut budget, cx.stop);
+            // The box rests on no integral: it stands or fails by itself.
+            let (around, no_box) = match validation::bounds(&bodies, cx) {
+                Ok(Some(b)) if b.stands(accuracy) => (Some(b), None),
+                Ok(Some(b)) => (None, Some(Omitted::InexactBox { error: b.error })),
+                Ok(None) => (None, None),
+                Err(e) => (None, Some(Omitted::Box(e))),
+            };
+            let totals = totals.map(|v| match &around {
+                Some(b) => Validation {
+                    bounding_box: Some(b.corners),
+                    bounding_box_error: b.error,
+                    ..v
+                },
+                None => v,
+            });
+            match totals {
                 Ok(v) if validation::within(&v, accuracy) => {
-                    validation::write(&mut w, &v, &name, pds, ctx)?;
+                    validation::state(&mut w, &v, &name, pds, ctx)?;
+                    if !v.gaps_proved {
+                        out.provenance.figures();
+                    }
                     out.validation.push(v);
                 }
                 Ok(v) => out.omitted.push((pi, Omitted::Inexact(v))),
                 Err(e) => out.omitted.push((pi, Omitted::Mass(e))),
             }
+            if let Some(b) = around {
+                validation::state_box(&mut w, b.corners, &name, pds, ctx)?;
+            }
+            out.omitted.extend(no_box.map(|o| (pi, o)));
+            let items = validation::items::Items {
+                part: pi,
+                which: opts.item_validation,
+                accuracy,
+                bodies: &p.bodies,
+                written: &stated,
+                faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
+                edges: out.edges.get(pi).map_or(&[][..], Vec::as_slice),
+                reps,
+                pds,
+                ctx,
+                mm: unit_ids[0],
+            };
+            let (left, sampled) = items.write(&mut w, cx)?;
+            for _ in 0..sampled {
+                out.provenance.figures();
+            }
+            out.omitted.extend(left.into_iter().map(|o| (pi, o)));
+        }
+        if let Some(accuracy) = opts.validation {
+            let meshes = validation::meshes::Meshes {
+                part: pi,
+                name: &name,
+                all: &opts.meshes,
+                items: &meshes.items,
+                rep: meshes.rep,
+                each: opts.item_validation.meshes,
+                accuracy,
+                pds,
+                ctx,
+            };
+            let (stated, left) = meshes.write(&mut w)?;
+            out.mesh_validation.extend(stated);
+            out.omitted.extend(left.into_iter().map(|o| (pi, o)));
+        }
+        // It stays set: whatever above was not measured for it is not merely left out.
+        if cx.stop.is_set() {
+            return Err(WriteError::Cancelled);
         }
     }
     if !products.is_empty() {
@@ -965,6 +1936,7 @@ pub fn write(
             vec![s("part"), s(""), refs(&products)],
         ))?;
     }
+    let mut placed = Vec::new();
     for &pi in &order {
         let Some(p) = parts.get(pi) else { continue };
         for (k, c) in p.children.iter().enumerate() {
@@ -1001,9 +1973,18 @@ pub fn write(
                     s(""),
                     r(parent_pd),
                     r(child_pd),
-                    Param::Unset,
+                    if c.reference_designator.is_empty() {
+                        Param::Unset
+                    } else {
+                        s(c.reference_designator)
+                    },
                 ],
             ))?;
+            identified.occurrence(pi, k, nauo);
+            attributes.on(&mut w, pi, Bearer::Occurrence(nauo), &c.attributes)?;
+            if let Some(m) = c.material {
+                material_property(&mut w, &mut density_unit, nauo, m, ctx)?;
+            }
             let pds = w.add_distinct(Instance::simple(
                 "PRODUCT_DEFINITION_SHAPE",
                 vec![s(""), s(""), r(nauo)],
@@ -1027,8 +2008,48 @@ pub fn write(
                 "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
                 vec![r(rr), r(pds)],
             ))?;
+            anchored.occurrence(pi, k, pds, rr);
+            placed.push(validation::assembly::Placed {
+                parent: pi,
+                child: c.part,
+                index: k,
+                placement: c.placement,
+                name: nm,
+                shape: pds,
+            });
         }
     }
+    if let Some(accuracy) = opts.validation {
+        let ids = validation::assembly::Ids {
+            definitions: &pd,
+            shapes: &pds_of,
+            ctx,
+        };
+        let left_out =
+            validation::assembly::write(&mut w, &placed, parts, &out.validation, &ids, accuracy)?;
+        out.omitted.extend(left_out);
+    }
+    if !laminates.is_empty() {
+        let at = composite::Anchors {
+            products: &product_of,
+            formations: &formation_of,
+            definitions: &pd,
+            pctx,
+            pdctx,
+            ctx,
+            mm: unit_ids[0],
+            rad: unit_ids[1],
+            validation: opts.validation,
+            zone,
+            ply_of: &ply_of,
+        };
+        composite::write(&mut w, &laminates, &at, &mut out, cx)?;
+        // As after each part: a ply's area not measured for the stop is not merely left out.
+        if cx.stop.is_set() {
+            return Err(WriteError::Cancelled);
+        }
+    }
+    out.attributes = attributes.counts(&mut w, &pd)?;
     if !styled.is_empty() {
         w.add_distinct(Instance::simple(
             "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
@@ -1041,19 +2062,39 @@ pub fn write(
             vec![s(name), s(""), refs(assigned)],
         ))?;
     }
-    // A body not certified says so in the file, after the caller's own lines (research 105
-    // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
-    let mut lines = opts.description.clone();
-    lines.extend(out.provenance.lines());
-    let description = FileDescription {
-        description: lines,
-        implementation_level: "2;1".to_owned(),
-    };
-    let schema = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }";
-    let header = Header::new(&description, &opts.file_name, &[schema.to_owned()]);
-    out.file.exchange = Exchange::new(header, w.finish(None));
-    out.file.text = scx_p21::write(&out.file.exchange)?;
-    Ok(out)
+    out.omitted.extend(laid.omitted(given, root));
+    ids.write(&mut w, &identified)?;
+    let left = ids.left.into_iter();
+    out.omitted.extend(left.map(|(at, cause)| {
+        let part = opts.ids.part(at).filter(|p| *p < parts.len());
+        let part = part.unwrap_or(root);
+        (part, Omitted::Id { at, cause })
+    }));
+    out.nets = nets.write(&mut w, &identified, &anchored)?;
+    let left = nets.left.iter();
+    out.omitted.extend(left.map(|&(at, cause)| {
+        let part = nets.part(at).filter(|p| *p < parts.len());
+        (part.unwrap_or(root), Omitted::Net { at, cause })
+    }));
+    let unnamed = nets
+        .unnamed()
+        .map(|unnamed| (root, Omitted::Unnamed(unnamed)));
+    out.omitted.extend(unnamed);
+    out.needing = taken.needing(|element| match element {
+        Element::Table { table } => !laid.holds(table),
+        Element::Pmi { part, record } => out.omitted.iter().any(|(p, o)| {
+            *p == part && matches!(o, Omitted::Pmi { record: r, .. } if *r == record)
+        }),
+        // A placeholder goes with its callout, and a default view with the view.
+        Element::Drawn { part, piece } => out.omitted.iter().any(|(p, o)| {
+            *p == part && matches!(o, Omitted::Drawn { piece: x, .. } if x.takes(piece))
+        }),
+        Element::Net { at } => !nets.holds(at),
+        // A check is asked for only where the record is in the file. An identifier that is left
+        // out asked for no edition, or for one the file is not in.
+        Element::Check { .. } | Element::Id { .. } => false,
+    });
+    Ok((out, w))
 }
 
 /// Writes one part of `bodies`, named `name`, with no part number and no revision ([`write`]
@@ -1070,11 +2111,8 @@ pub fn write_bodies(
 ) -> Result<Written, WriteError> {
     let part = Part {
         name,
-        part_number: "",
-        revision: "",
         bodies: bodies.to_vec(),
-        children: Vec::new(),
-        pmi: Pmi::default(),
+        ..Part::default()
     };
     write(&[part], 0, opts, cx)
 }

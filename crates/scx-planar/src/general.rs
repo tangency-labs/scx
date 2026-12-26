@@ -25,6 +25,7 @@
 
 use core::f64::consts::TAU;
 
+use scx_curve::arcs::Arcs;
 use scx_num::certified::Verdict;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -79,6 +80,25 @@ pub(crate) enum Param {
         p: [Point2; MAX_BEZIER_CTRL],
         mid: f64,
     },
+    /// An ellipse arc as its drafted wall's net runs (PF7703): `c + ax cos w + bx sin w`, `w` the
+    /// quarter-arc angle ([`Arcs::turn`], one unit a quarter) of `from + s len`. Its pieces are
+    /// the ellipse's quarters between its axes, wherever the arc starts and ends: rational
+    /// quadratics, `C1` where they join.
+    Quarters {
+        c: IP,
+        ax: IP,
+        bx: IP,
+        from: Iv,
+        len: Iv,
+    },
+    /// One quarter of [`Self::Quarters`], from the ellipse's axis end `c + a` to `c + b`: the
+    /// rational quadratic of controls `a`, `a + b`, `b` and weights `1, cos(pi/4), 1`, all taken
+    /// about the centre, which only the point adds.
+    Quarter {
+        c: IP,
+        a: IP,
+        b: IP,
+    },
 }
 
 /// The weighted control points `(p_i - p_0, w_i)` of a [`Param::Bernstein`] as enclosures, the
@@ -100,6 +120,45 @@ fn bernstein_terms(
         );
     }
     out
+}
+
+/// [`bernstein_terms`] of a [`Param::Quarter`]: its controls from the first of them, `a`.
+fn quarter_terms(a: IP, b: IP) -> [(IP, Iv); MAX_BEZIER_CTRL] {
+    let (zero, one) = (Iv::exact(0.0), Iv::exact(1.0));
+    let mut out = [(IP { x: zero, y: zero }, one); MAX_BEZIER_CTRL];
+    out[1] = (b, Iv::exact(0.5).sqrt());
+    out[2] = (b.sub(a), one);
+    out
+}
+
+/// `dP/ds` at `s` of the rational Bézier of degree `n` with these weighted controls.
+fn rational_deriv(n: usize, s: Iv, terms: &[(IP, Iv); MAX_BEZIER_CTRL]) -> IP {
+    // P = N / D: P' = (N' - P D') / D, with N' and D' the degree n - 1 forms of
+    // the differences of `w_i p_i` and of `w_i`, times n
+    let (num, den) = bernstein(n, s, terms);
+    let one = Iv::exact(1.0);
+    let zero = Iv::exact(0.0);
+    let point = num.scale(one.div(den));
+    let mut diffs = [(point, one); MAX_BEZIER_CTRL];
+    let mut wd = [(point, one); MAX_BEZIER_CTRL];
+    for (k, pair) in terms.windows(2).enumerate().take(n) {
+        if let ([(a, wa), (b, wb)], Some(d), Some(e)) = (pair, diffs.get_mut(k), wd.get_mut(k)) {
+            *d = (b.scale(*wb).sub(a.scale(*wa)), one);
+            *e = (
+                IP {
+                    x: *wb - *wa,
+                    y: zero,
+                },
+                one,
+            );
+        }
+    }
+    let m = n.saturating_sub(1);
+    let (dn, _) = bernstein(m, s, &diffs);
+    let (dd, _) = bernstein(m, s, &wd);
+    #[allow(clippy::cast_precision_loss)]
+    let k = Iv::exact(n as f64);
+    dn.sub(point.scale(dd.x)).scale(k.div(den))
 }
 
 /// `sum c_i B^n_i(s)` for the Bernstein basis of degree `n` at the enclosure `s`, `c` scalar
@@ -359,7 +418,40 @@ impl Param {
         }
     }
 
-    /// A closing-cut arc's (or ellipse arc's) parameter as its taper rows run (PF1722):
+    /// An ellipse arc's parameter as the rows of the wall drafted over `run` do
+    /// ([`Self::Quarters`]); `None` for any other kind, or a run that is not one of at most a
+    /// turn.
+    pub(crate) fn quarters_of(seg: &Segment, run: &EllipseRun) -> Option<Self> {
+        let Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            ..
+        } = *seg
+        else {
+            return None;
+        };
+        let turn = Arcs::turn(4.0);
+        let [from, to] = run.ends.map(|t| widened(turn.parameter(t)));
+        let len = to - from;
+        if !(len.0.lo > 0.0 && len.0.hi < 5.0) {
+            return None;
+        }
+        let axis = |x: f64, y: f64| IP {
+            x: Iv::exact(x),
+            y: Iv::exact(y),
+        };
+        let ax = axis(major.x, major.y);
+        Some(Self::Quarters {
+            c: IP::exact(centre),
+            ax,
+            bx: ax.perp().scale(Iv::exact(run.sense.sign() * ratio)),
+            from,
+            len,
+        })
+    }
+
+    /// A closing-cut arc's parameter as its taper rows run (PF1722):
     /// [`Self::Pieces`] of [`Segment::conic_pieces`]; `None` for any other kind, or more
     /// pieces than the controls hold.
     pub(crate) fn pieces_of(seg: &Segment) -> Option<Self> {
@@ -378,9 +470,51 @@ impl Param {
         })
     }
 
-    /// For [`Self::Pieces`], each piece `s` meets, as a [`Self::Bernstein`], with the
-    /// enclosure of its own parameter `n s - k` there (met with `[0, 1]`); empty otherwise.
+    /// For [`Self::Quarters`], [`Self::pieces_over`]: quarter `k` over `[k, k + 1]` of
+    /// `from + s len`, as a [`Self::Quarter`].
+    fn quarters_over(&self, s: Iv) -> Vec<(Self, Iv)> {
+        let Self::Quarters {
+            c,
+            ax,
+            bx,
+            from,
+            len,
+        } = *self
+        else {
+            return Vec::new();
+        };
+        let (zero, one) = (Iv::exact(0.0), Iv::exact(1.0));
+        let along = from + Iv(Ivl::new(s.0.lo.clamp(0.0, 1.0), s.0.hi.clamp(0.0, 1.0))) * len;
+        let on_axis = |k: i64| match k.rem_euclid(4) {
+            0 => ax,
+            1 => bx,
+            2 => ax.neg(),
+            _ => bx.neg(),
+        };
+        let (mut k, mut out) = (along.0.lo.floor(), Vec::with_capacity(2));
+        while k <= along.0.hi {
+            #[allow(clippy::cast_possible_truncation, reason = "within a few turns of 0")]
+            let (a, b) = (on_axis(k as i64), on_axis(k as i64 + 1));
+            let local = along - Iv::exact(k);
+            out.push((
+                Self::Quarter { c, a, b },
+                Iv(Ivl::new(
+                    local.0.lo.max(zero.0.lo),
+                    local.0.hi.min(one.0.hi),
+                )),
+            ));
+            k += 1.0;
+        }
+        out
+    }
+
+    /// For [`Self::Pieces`] and [`Self::Quarters`], each piece `s` meets, as a
+    /// [`Self::Bernstein`] or a [`Self::Quarter`], with the enclosure of its own parameter there
+    /// (`n s - k` for the first; met with `[0, 1]`); empty otherwise.
     fn pieces_over(&self, s: Iv) -> Vec<(Self, Iv)> {
+        if matches!(self, Self::Quarters { .. }) {
+            return self.quarters_over(s);
+        }
         let Self::Pieces { n, p, mid } = *self else {
             return Vec::new();
         };
@@ -403,21 +537,19 @@ impl Param {
         out
     }
 
-    /// The hull over [`Self::pieces_over`] of `f` at each piece, scaled by `n^order` (the
-    /// chain rule of `n s - k`).
+    /// The hull over [`Self::pieces_over`] of `f` at each piece, scaled by the `order`th power
+    /// of the pieces' rate in `s` (the chain rule of `n s - k`, or of `from + s len`).
     fn pieces_hull(&self, s: Iv, order: i32, f: impl Fn(&Self, Iv) -> IP) -> IP {
-        let Self::Pieces { n, .. } = *self else {
-            return f(self, s);
-        };
-        let mut scale = 1.0_f64;
-        for _ in 0..order {
-            // exact: at most 4^4
+        let rate = match *self {
             #[allow(clippy::cast_precision_loss, reason = "n is at most 4")]
-            {
-                scale *= n as f64;
-            }
+            Self::Pieces { n, .. } => Iv::exact(n as f64),
+            Self::Quarters { len, .. } => len,
+            _ => return f(self, s),
+        };
+        let mut k = Iv::exact(1.0);
+        for _ in 0..order {
+            k = k * rate;
         }
-        let k = Iv::exact(scale);
         let mut acc: Option<IP> = None;
         for (piece, local) in self.pieces_over(s) {
             let v = f(&piece, local).scale(k);
@@ -436,7 +568,7 @@ impl Param {
     /// The natural enclosure of the point at `s`.
     pub(crate) fn point(&self, s: Iv) -> IP {
         match *self {
-            Self::Pieces { .. } => self.pieces_hull(s, 0, Self::point),
+            Self::Pieces { .. } | Self::Quarters { .. } => self.pieces_hull(s, 0, Self::point),
             Self::Line { a, d } => a.add(d.scale(s)),
             Self::Conic {
                 c,
@@ -461,13 +593,17 @@ impl Param {
                 let (num, den) = bernstein(n, s, &terms);
                 IP::exact(p[0]).add(num.scale(Iv::exact(1.0).div(den)))
             }
+            Self::Quarter { c, a, b } => {
+                let (num, den) = bernstein(2, s, &quarter_terms(a, b));
+                c.add(a.add(num.scale(Iv::exact(1.0).div(den))))
+            }
         }
     }
 
     /// The natural enclosure of `dP/ds` at `s`.
     pub(crate) fn deriv(&self, s: Iv) -> IP {
         match *self {
-            Self::Pieces { .. } => self.pieces_hull(s, 1, Self::deriv),
+            Self::Pieces { .. } | Self::Quarters { .. } => self.pieces_hull(s, 1, Self::deriv),
             Self::Line { d, .. } => d,
             Self::Conic {
                 ax,
@@ -488,37 +624,8 @@ impl Param {
                     .add(d[2].scale(s * s))
                     .scale(Iv::exact(3.0))
             }
-            Self::Bernstein { n, p, mid } => {
-                // P = N / D: P' = (N' - P D') / D, with N' and D' the degree n - 1 forms of
-                // the differences of `w_i p_i` and of `w_i`, times n
-                let terms = bernstein_terms(n, &p, mid);
-                let (num, den) = bernstein(n, s, &terms);
-                let one = Iv::exact(1.0);
-                let zero = Iv::exact(0.0);
-                let point = num.scale(one.div(den));
-                let mut diffs = [(point, one); MAX_BEZIER_CTRL];
-                let mut wd = [(point, one); MAX_BEZIER_CTRL];
-                for (k, pair) in terms.windows(2).enumerate().take(n) {
-                    if let ([(a, wa), (b, wb)], Some(d), Some(e)) =
-                        (pair, diffs.get_mut(k), wd.get_mut(k))
-                    {
-                        *d = (b.scale(*wb).sub(a.scale(*wa)), one);
-                        *e = (
-                            IP {
-                                x: *wb - *wa,
-                                y: zero,
-                            },
-                            one,
-                        );
-                    }
-                }
-                let m = n.saturating_sub(1);
-                let (dn, _) = bernstein(m, s, &diffs);
-                let (dd, _) = bernstein(m, s, &wd);
-                #[allow(clippy::cast_precision_loss)]
-                let k = Iv::exact(n as f64);
-                dn.sub(point.scale(dd.x)).scale(k.div(den))
-            }
+            Self::Bernstein { n, p, mid } => rational_deriv(n, s, &bernstein_terms(n, &p, mid)),
+            Self::Quarter { a, b, .. } => rational_deriv(2, s, &quarter_terms(a, b)),
         }
     }
 
@@ -532,8 +639,8 @@ impl Param {
         let none = IP { x: zero, y: zero };
         let mut out = [none; MAX_DERIVATIVE_ORDER];
         match *self {
-            Self::Pieces { .. } => {
-                // each order's hull over the pieces, times `n^j` (not smooth past the first
+            Self::Pieces { .. } | Self::Quarters { .. } => {
+                // each order's hull over the pieces, times the rate's `j`th power (not smooth past the first
                 // order across a joint: an enclosure of the values, no more)
                 for (j, o) in out.iter_mut().enumerate() {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
@@ -571,6 +678,7 @@ impl Param {
                 let terms = bernstein_terms(n, &p, mid);
                 out = rational_derivs(n, s, &terms);
             }
+            Self::Quarter { a, b, .. } => out = rational_derivs(2, s, &quarter_terms(a, b)),
         }
         out
     }
@@ -1621,9 +1729,11 @@ struct Slot {
     /// Its chain (a run of smooth joints) and its position along it.
     chain: usize,
     pos: usize,
-    /// Its moved points stay on its normals: not a line at a corner of two lines, whose
-    /// moved end runs past them to the meet.
-    on_normals: bool,
+    /// For a line, the two ends of its wall at the full offset, as given ([`MovedLine`]).
+    ends: Option<[Point2; 2]>,
+    /// Whether it is a line that meets another line at a corner, where its moved end runs past
+    /// its normal to the meet: with no [`Self::ends`] its wall has no box.
+    past_normal: bool,
     /// The part of its moved curve its wall is ruled to, `[0, 1]` unless a closing corner
     /// cuts it ([`CornerCut::Closing`]): its section over `[s0, s1]` then lies between the
     /// piece and the moved curve over the affine image of `[s0, s1]` in this range.
@@ -1637,10 +1747,35 @@ impl Slot {
         b + s * (e - b)
     }
 
-    /// The parameters whose tangents a corner cell's sections over `[s0, s1]` turn
+    /// The parameters whose tangents the sections over `[s0, s1]` of a wall at a cut corner turn
     /// through: the piece's and its ruled image's.
     fn turned(&self, s0: f64, s1: f64) -> (f64, f64) {
         (s0.min(self.mapped(s0)), s1.max(self.mapped(s1)))
+    }
+}
+
+/// The run of an ellipse arc's drafted wall: the angles between which its ellipse is taken, `t`
+/// rising along the wall, at the ellipse's own angle `sense t`. The wall's net runs in the
+/// quarter-arc parameter of `t`, its pieces the quarters between the ellipse's axes. Chosen once
+/// from the segment as given, by the taper, which drafts a descending wall over the run
+/// [`Self::reversed`] and gives the clearance the same run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EllipseRun {
+    /// Whether the ellipse's own angle rises along the run.
+    pub sense: Sense,
+    /// The run's first and last `t`, the first the lesser.
+    pub ends: [f64; 2],
+}
+
+impl EllipseRun {
+    /// The same angles run backward: to the bit, the negatives in the other order.
+    #[must_use]
+    pub const fn reversed(self) -> Self {
+        let [a, b] = self.ends;
+        Self {
+            sense: self.sense.reversed(),
+            ends: [-b, -a],
+        }
     }
 }
 
@@ -1660,6 +1795,22 @@ pub enum CornerCut {
         end: f64,
         /// Where the next moved curve is cut.
         start: f64,
+        /// The run each of the two walls is drafted over, along its segment: of every ellipse
+        /// arc, and of nothing else.
+        runs: [Option<EllipseRun>; 2],
+    },
+    /// The moved segments cross, and at every height up to the full offset the two walls'
+    /// sections are cut where the segments moved to that height cross, the crossings one
+    /// curve from the joint that climbs all the way (the caller's to prove,
+    /// [`moved_crossing`]): each wall is
+    /// its segment's own, trimmed by its neighbour (row `PF8846`). Every section of either is
+    /// then part of its segment moved to that height, so it lies in the uncut wall's
+    /// enclosure, keeps its segment's tangents, and starts or ends at the crossing: in the
+    /// corner's cell the two sections and the joint between them are one path monotone
+    /// along the cell's direction, which meets itself nowhere.
+    Trimmed {
+        /// The segment ending at the joint.
+        at: SegmentRef,
     },
     /// The moved segments part: each wall is its segment's own, and the gap between their
     /// moved ends is closed by the two walls' tangent planes, which meet at `meet` at the
@@ -1675,65 +1826,122 @@ pub enum CornerCut {
 impl CornerCut {
     const fn at(&self) -> SegmentRef {
         match *self {
-            Self::Closing { at, .. } | Self::Gap { at, .. } => at,
+            Self::Closing { at, .. } | Self::Trimmed { at } | Self::Gap { at, .. } => at,
         }
     }
 }
 
-/// A corner's neighbourhood where its two walls are proved to meet only on their seam: slot
-/// `a` over `[alpha, 1]` and slot `c` over `[0, gamma]` (a path along them through the joint
-/// keeps its tangents, and the tangents of every section of their walls, within an open
-/// half turn: every section is monotone along one direction, so the two sections meet only
-/// where they join).
-#[derive(Debug, Clone, Copy)]
-struct Cell {
-    a: usize,
-    c: usize,
-    alpha: f64,
-    gamma: f64,
+/// A line's wall at the full offset, for [`walls_apart_cut`]: the plane between the line and the
+/// straight run between two points, which are the ends as the taper stores them, whatever the
+/// rounding of the corner they were solved for (PF8650).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MovedLine {
+    /// The line.
+    pub at: SegmentRef,
+    /// Its start and its end at the full offset.
+    pub ends: [Point2; 2],
 }
 
-impl Cell {
-    /// The pair of pieces lies inside the cell.
-    fn holds(&self, (i, s0): (usize, f64), (j, t1): (usize, f64)) -> bool {
-        i == self.a && j == self.c && s0 >= self.alpha && t1 <= self.gamma
-    }
-}
-
-/// The halvings of a corner's neighbourhood tried before its corner is left undecided.
-const CELL_HALVINGS: usize = 40;
-
-/// The cell of the corner from slot `a`'s end to slot `c`'s start, or `None` where no
-/// neighbourhood is found whose tangents keep within an open half turn about the bisector
-/// of the joint's two tangents.
-fn corner_cell(slots: &[Slot], a: usize, c: usize) -> Option<Cell> {
-    let (sa, sc) = (slots.get(a)?, slots.get(c)?);
-    let unit = |s: &Slot, t: f64| {
-        let d = s.param.deriv(Iv::exact(t));
-        let (x, y) = (0.5 * (d.x.0.lo + d.x.0.hi), 0.5 * (d.y.0.lo + d.y.0.hi));
-        let l = fmath::hypot(x, y);
-        (l > 0.0 && l.is_finite()).then(|| (x / l, y / l))
+/// Whether the walls of a cut corner, slot `a` over `[s0, 1]` and slot `c` over `[0, s1]`, are
+/// proved to meet only on their seam: a path along the two through the joint keeps its
+/// tangents, and the tangents of every section of their walls (each a positive sum of the
+/// piece's and its ruled image's, [`Slot::turned`]), within an open half turn, so every
+/// section is monotone along one direction, whichever it is, and the two meet only where they
+/// join. Asked pair by pair, each with a direction of its own: about the joint's own bisector
+/// alone a curve is followed a little way, and none of it where the cut leaves only the part of
+/// its moved curve past that (PF8650).
+fn cut_corner_ahead(slots: &[Slot], (a, s0): (usize, f64), (c, s1): (usize, f64)) -> bool {
+    let (Some(sa), Some(sc)) = (slots.get(a), slots.get(c)) else {
+        return false;
     };
-    let (ta, tc) = (unit(sa, 1.0)?, unit(sc, 0.0)?);
-    let w = (ta.0 + tc.0, ta.1 + tc.1);
-    let wl = fmath::hypot(w.0, w.1);
-    if !(wl > 0.0 && wl.is_finite()) {
+    let mut dirs = Vec::new();
+    let (t0, t1) = sa.turned(s0, 1.0);
+    tangent_cone(&sa.param, t0, t1, &mut dirs);
+    let (t0, t1) = sc.turned(0.0, s1);
+    tangent_cone(&sc.param, t0, t1, &mut dirs);
+    within_half_turn(&dirs)
+}
+
+/// A curve's one crossing with a line as both are moved ([`moved_crossing`]), over the range
+/// asked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MovedCrossing {
+    /// A lower bound of the sine of the angle between the two.
+    pub sine: f64,
+    /// A lower bound of the length of the curve's derivative over the range asked alone, by the
+    /// parameter that runs over that range from 0 to 1.
+    pub speed: f64,
+}
+
+/// The pieces a curve's tangents are enclosed over in [`moved_crossing`].
+const SINE_PIECES: u32 = 16;
+
+/// A sharp corner of `curve` and `line` whose moved segments cross ([`CornerCut::Trimmed`], row
+/// `PF8846`): the proof that they cross at every offset from 0 to `offset` (to the left of both)
+/// exactly once over `curve`'s parameters from the joint to `past`, given that no offset of
+/// `curve` there folds. `from_start`: the joint is `curve`'s start. `None` where it is not
+/// proved.
+///
+/// The height of the moved curve's point over the moved line, `n . (p(s) - joint) + d (n . n(s) - 1)`
+/// (`n` the line's left normal, `n(s)` the curve's, `d` the offset), is on the outer side at the
+/// joint for every `d` but 0, since the two tangents differ. Its derivative along the moved curve,
+/// by arc length, is the sine, of one sign over the whole range; and at `past` it is on the inner
+/// side for 0 and for `offset`, so, linear in `d`, for all between. A point of the moved curve
+/// `e` off the moved line therefore lies within `e / sine` of the crossing, along the curve.
+#[must_use]
+pub fn moved_crossing(
+    curve: &Segment,
+    from_start: bool,
+    past: f64,
+    line: &Segment,
+    offset: f64,
+) -> Option<MovedCrossing> {
+    let joint = if from_start {
+        curve.start()
+    } else {
+        curve.end()
+    };
+    let beside = if from_start { line.end() } else { line.start() };
+    let from = if from_start { 0.0 } else { 1.0 };
+    let inside = (0.0..=1.0).contains(&past) && past != from;
+    if !matches!(line, Segment::Line { .. }) || joint != beside || !inside || offset == 0.0 {
         return None;
     }
-    let w = IP::exact(Point2::new(w.0 / wl, w.1 / wl));
-    let ahead = |s: &Slot, (t0, t1): (f64, f64)| {
-        let d = s.param.deriv(Iv(Ivl::new(t0, t1)));
-        (d.x * w.x + d.y * w.y).pos() == Verdict::Yes
-    };
-    let mut len = 1.0;
-    for _ in 0..=CELL_HALVINGS {
-        let (alpha, gamma) = (1.0 - len, len);
-        if ahead(sa, sa.turned(alpha, 1.0)) && ahead(sc, sc.turned(0.0, gamma)) {
-            return Some(Cell { a, c, alpha, gamma });
-        }
-        len *= 0.5;
+    let param = Param::of(curve);
+    let along = IP::exact(line.end()).sub(IP::exact(line.start()));
+    let normal = along.perp().scale(Iv::exact(1.0).div(along.norm2().sqrt()));
+    // inward, the height over the line goes to the offset's side
+    let side = Iv::exact(offset.signum());
+    let inward = side * Iv::exact(if from_start { 1.0 } else { -1.0 });
+    let (mut least, mut speed) = (f64::INFINITY, f64::INFINITY);
+    for k in 0..SINE_PIECES {
+        let at = |k: u32| from + (past - from) * f64::from(k) / f64::from(SINE_PIECES);
+        let (a, b) = (
+            at(k),
+            if k + 1 == SINE_PIECES {
+                past
+            } else {
+                at(k + 1)
+            },
+        );
+        let d = param.deriv(Iv(Ivl::new(a.min(b), a.max(b))));
+        let length = d.norm2().sqrt();
+        speed = speed.min(length.0.lo);
+        let sine = (inward * normal.dot(d)).div(length);
+        least = least.min(sine.0.lo);
     }
-    None
+    if !(least > 0.0 && least.is_finite() && speed > 0.0) {
+        return None;
+    }
+    let s = Iv::exact(past);
+    let d = param.deriv(s);
+    let turned = normal.dot(d.perp()).div(d.norm2().sqrt()) - Iv::exact(1.0);
+    let still = normal.dot(param.point(s).sub(IP::exact(joint)));
+    let moved = still + Iv::exact(offset) * turned;
+    let within = [still, moved]
+        .iter()
+        .all(|&x| (side * x).pos() == Verdict::Yes);
+    within.then_some(MovedCrossing { sine: least, speed })
 }
 
 /// Whether every segment of `region`, each point `p` moved to `p + v offset n(p)` for `v`
@@ -1746,8 +1954,9 @@ fn corner_cell(slots: &[Slot], a: usize, c: usize) -> Option<Cell> {
 ///
 /// By subdivision of pairs of pieces: a pair passes when their boxes are proved more than
 /// `2 reach` plus the resolution apart, or the boxes swept by their moved points (the box
-/// plus `[0, 1] offset` times the enclosure of its normals) are proved more than the
-/// resolution apart (not for a line at a corner of two lines); when both are one line or arc; when they are two
+/// plus `[0, 1] offset` times the enclosure of its normals; for a line, the box of the
+/// piece and of its part of the straight run between its two moved ends as given, PF8650) are proved more than the resolution apart; when both are one line or arc;
+/// when they are two
 /// lines meeting at a corner; or when they lie on one run of smooth joints and the tangents
 /// over the run from one to the other keep within an open half turn (a direction `w` with
 /// `T·w > 0` along it: the run and every unfolded offset of it are monotone along `w`, so
@@ -1756,18 +1965,28 @@ fn corner_cell(slots: &[Slot], a: usize, c: usize) -> Option<Cell> {
 /// a sixteenth of the resolution, is reported [`Clearance::Undecided`].
 #[must_use]
 pub fn walls_apart(region: &Region, offset: f64, reach: f64) -> Clearance {
-    walls_apart_cut(region, offset, reach, &[])
+    walls_apart_cut(region, offset, reach, &[], &[])
 }
 
 /// [`walls_apart`] for a taper whose sharp corners other than two lines meeting are moved as
 /// `cuts` says (the pin's offset method, PF1473): at each such corner the two walls are
-/// proved to meet only on their seam in a neighbourhood of the joint ([`Cell`]), a wall
+/// proved to meet only on their seam as far as they turn less than half round
+/// ([`cut_corner_ahead`]), a wall
 /// ruled to a cut moved curve is enclosed between its piece and the moved curve over the
 /// piece's image, and a gap's two tangent-plane faces (within the box of the joint, the two
 /// moved ends and the meet) are proved apart from every other piece and from each other.
-/// A corner with no such neighbourhood is [`Clearance::Undecided`] between its segments.
+/// A line's wall is read between the line and its moved ends as `lines` gives them, the ends
+/// that are built; a line not in `lines` is held by its distance from the others where it meets
+/// another line.
+/// A corner whose walls turn half round at the joint is [`Clearance::Undecided`] between its segments.
 #[must_use]
-pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerCut]) -> Clearance {
+pub fn walls_apart_cut(
+    region: &Region,
+    offset: f64,
+    reach: f64,
+    cuts: &[CornerCut],
+    lines: &[MovedLine],
+) -> Clearance {
     let res = region.resolution().zone().mm();
     let mut slots: Vec<Slot> = Vec::new();
     let mut chains: Vec<(Vec<usize>, bool)> = Vec::new();
@@ -1823,20 +2042,21 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
                 param: Param::of(seg),
                 chain,
                 pos,
-                on_normals: true,
+                ends: lines
+                    .iter()
+                    .find(|l| l.at.in_loop == in_loop && l.at.segment == j)
+                    .map(|l| l.ends),
+                past_normal: false,
                 top: (0.0, 1.0),
             });
         }
     }
-    for c in &corners {
-        for &k in c {
-            if let Some(sl) = slots.get_mut(k) {
-                sl.on_normals = false;
-            }
+    for &k in corners.iter().flatten() {
+        if let Some(s) = slots.get_mut(k) {
+            s.past_normal = true;
         }
     }
-    // Each cut corner: its two slots, cut ranges, and its cell; a gap's faces' box.
-    let mut cells: Vec<Cell> = Vec::with_capacity(cuts.len());
+    // Each cut corner: its two slots and cut ranges; a gap's faces' box.
     let mut gaps: Vec<(usize, usize, IP)> = Vec::new();
     let mut ends: Vec<(usize, usize)> = Vec::with_capacity(cuts.len());
     for cut in cuts {
@@ -1859,20 +2079,27 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
         };
         ends.push((a, c));
         match *cut {
-            CornerCut::Closing { end, start, .. } => {
-                for (k, set_end) in [(a, true), (c, false)] {
+            CornerCut::Closing {
+                end, start, runs, ..
+            } => {
+                for (k, set_end, run) in [(a, true, runs[0]), (c, false, runs[1])] {
                     if let Some(sl) = slots.get_mut(k) {
-                        if matches!(sl.seg, Segment::Arc { .. }) {
-                            // an arc's wall is ruled from its rows (PF1722): its section over
-                            // `[s0, s1]` joins the rows' points there, so the slot reads the
-                            // rows' parameter, not the angle's
-                            let Some(param) = Param::pieces_of(&sl.seg) else {
-                                return Clearance::Undecided {
-                                    between: [at, next],
-                                };
+                        // an arc's wall is ruled from its rows (PF1722), an ellipse arc's from
+                        // its net's (PF7703): its section over `[s0, s1]` joins the rows'
+                        // points there, so the slot reads the rows' parameter, not the angle's
+                        let rows = match sl.seg {
+                            Segment::Arc { .. } => Param::pieces_of(&sl.seg),
+                            Segment::Ellipse { .. } => {
+                                run.and_then(|r| Param::quarters_of(&sl.seg, &r))
+                            }
+                            _ => Some(sl.param),
+                        };
+                        let Some(param) = rows else {
+                            return Clearance::Undecided {
+                                between: [at, next],
                             };
-                            sl.param = param;
-                        }
+                        };
+                        sl.param = param;
                         if set_end {
                             sl.top.1 = end;
                         } else {
@@ -1881,6 +2108,8 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
                     }
                 }
             }
+            // each wall whole: no ruled range to read
+            CornerCut::Trimmed { .. } => {}
             CornerCut::Gap { meet, .. } => {
                 let (Some(sa), Some(sc)) = (slots.get(a), slots.get(c)) else {
                     return Clearance::Undecided {
@@ -1901,7 +2130,7 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
         }
     }
     for &(a, c) in &ends {
-        let Some(cell) = corner_cell(&slots, a, c) else {
+        if !cut_corner_ahead(&slots, (a, 1.0), (c, 0.0)) {
             let at = |k: usize| slots.get(k).map(|x| x.at);
             return match (at(a), at(c)) {
                 (Some(x), Some(y)) => Clearance::Undecided { between: [x, y] },
@@ -1912,8 +2141,7 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
                     }; 2],
                 },
             };
-        };
-        cells.push(cell);
+        }
     }
     let gap = Iv::exact(2.0 * reach + res);
     let ires = Iv::exact(res);
@@ -1930,7 +2158,7 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
                 ids: [i, j],
                 chains: &chains,
                 slots: &slots,
-                cells: &cells,
+                ends: &ends,
             };
             if !pair_apart(a, b, &pair, [gap, Iv::exact(offset)], res) {
                 return Clearance::Undecided {
@@ -1941,7 +2169,7 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
     }
     for (g, &(ga, gc, tri)) in gaps.iter().enumerate() {
         for (k, s) in slots.iter().enumerate() {
-            if !piece_clear(s, k, &tri, (ga, gc), &cells, [gap, Iv::exact(offset)], res) {
+            if !piece_clear(&slots, k, &tri, (ga, gc), [gap, Iv::exact(offset)], res) {
                 return Clearance::Undecided {
                     between: [slots.get(ga).map_or(s.at, |x| x.at), s.at],
                 };
@@ -1968,19 +2196,29 @@ fn box_hull(a: &IP, b: &IP) -> IP {
 }
 
 /// What [`pair_apart`] reads besides the two slots: their indices, the chains, every slot
-/// and the corner cells.
+/// and the cut corners' slots.
 struct Pair<'a> {
     ids: [usize; 2],
     chains: &'a [(Vec<usize>, bool)],
     slots: &'a [Slot],
-    cells: &'a [Cell],
+    ends: &'a [(usize, usize)],
 }
 
 /// The box holding every section over `[s0, s1]` of the slot's wall: the swept box of its
-/// moved points (`None` off its normals), and where its wall is ruled to a cut moved curve,
-/// that box met with the swept box of the image piece.
+/// moved points, and where its wall is ruled to a cut moved curve, that box met with the
+/// swept box of the image piece (`None` where the tangent's enclosure reaches zero). A line
+/// is ruled to the straight piece between its two moved ends, so its section lies between the
+/// piece and the like part of that one (`None` at a corner of two lines whose ends are not given).
 fn wall_box(s: &Slot, (s0, s1): (f64, f64), b: &IP, offset: Iv) -> Option<IP> {
-    if !s.on_normals {
+    if let Some([q0, q1]) = s.ends {
+        let moved = |t: f64| {
+            let t = Iv::exact(t);
+            let from = IP::exact(q0).scale(Iv::exact(1.0) - t);
+            from.add(IP::exact(q1).scale(t))
+        };
+        return Some(box_hull(b, &box_hull(&moved(s0), &moved(s1))));
+    }
+    if s.past_normal {
         return None;
     }
     if s.top == (0.0, 1.0) {
@@ -1992,21 +2230,22 @@ fn wall_box(s: &Slot, (s0, s1): (f64, f64), b: &IP, offset: Iv) -> Option<IP> {
     Some(box_hull(b, &moved))
 }
 
-/// Every piece of slot `s` (index `k`) is proved apart from a gap's faces' box `tri`: by
-/// the corner's cell for the gap's own slots `(ga, gc)`, else its wall's box more than the
-/// resolution away (its box more than `gap` away off its normals).
+/// Every piece of slot `k` is proved apart from a gap's faces' box `tri`: its box more than
+/// `gap` away, its wall's box more than the resolution away, or, for the gap's own slots
+/// `(ga, gc)`, by [`cut_corner_ahead`] from the piece to the joint.
 fn piece_clear(
-    s: &Slot,
+    slots: &[Slot],
     k: usize,
     tri: &IP,
     (ga, gc): (usize, usize),
-    cells: &[Cell],
     [gap, offset]: [Iv; 2],
     res: f64,
 ) -> bool {
     let small = res / 16.0;
     let ires = Iv::exact(res);
-    let cell = cells.iter().find(|c| c.a == ga && c.c == gc);
+    let Some(s) = slots.get(k) else {
+        return false;
+    };
     let mut stack = vec![(0.0, 1.0)];
     let mut count = 0usize;
     while let Some((s0, s1)) = stack.pop() {
@@ -2014,17 +2253,17 @@ fn piece_clear(
         if count > MAX_PIECE_PAIRS {
             return false;
         }
-        if let Some(c) = cell
-            && ((k == ga && s0 >= c.alpha) || (k == gc && s1 <= c.gamma))
-        {
-            continue;
-        }
         let b = s.param.enclose(s0, s1);
         if boxes_apart(&b, tri, gap) {
             continue;
         }
         if let Some(w) = wall_box(s, (s0, s1), &b, offset)
             && boxes_apart(&w, tri, ires)
+        {
+            continue;
+        }
+        if (k == ga && cut_corner_ahead(slots, (ga, s0), (gc, 0.0)))
+            || (k == gc && cut_corner_ahead(slots, (ga, 1.0), (gc, s1)))
         {
             continue;
         }
@@ -2046,7 +2285,7 @@ fn pair_apart(a: &Slot, b: &Slot, pair: &Pair<'_>, [gap, offset]: [Iv; 2], res: 
         ids: [i, j],
         chains,
         slots,
-        cells,
+        ends,
     } = *pair;
     let small = res / 16.0;
     let ires = Iv::exact(res);
@@ -2062,17 +2301,17 @@ fn pair_apart(a: &Slot, b: &Slot, pair: &Pair<'_>, [gap, offset]: [Iv; 2], res: 
         if boxes_apart(&ba, &bb, gap) {
             continue;
         }
-        if cells
-            .iter()
-            .any(|c| c.holds((i, a0), (j, b1)) || c.holds((j, b0), (i, a1)))
-        {
-            continue;
-        }
         let sa = wall_box(a, (a0, a1), &ba, offset);
         let sb = wall_box(b, (b0, b1), &bb, offset);
         if let (Some(sa), Some(sb)) = (sa, sb)
             && boxes_apart(&sa, &sb, ires)
         {
+            continue;
+        }
+        if ends.iter().any(|&(ea, ec)| {
+            ((ea, ec) == (i, j) && cut_corner_ahead(slots, (i, a0), (j, b1)))
+                || ((ea, ec) == (j, i) && cut_corner_ahead(slots, (j, b0), (i, a1)))
+        }) {
             continue;
         }
         if a.chain == b.chain && chained(a, (a0, a1), b, (b0, b1), chains, slots) {
@@ -2213,14 +2452,14 @@ fn tangent_cone(par: &Param, s0: f64, s1: f64, out: &mut Vec<(f64, f64)>) {
             out.push(blossom(s0, s1));
             out.push(blossom(s1, s1));
         }
-        Param::Pieces { .. } => {
+        Param::Pieces { .. } | Param::Quarters { .. } => {
             // each piece a conic arc of at most a quarter turn: the cone of its part's end
             // tangents, piece after piece along it
             for (piece, local) in par.pieces_over(Iv(Ivl::new(s0, s1))) {
                 tangent_cone(&piece, local.0.lo, local.0.hi, out);
             }
         }
-        Param::Bernstein { n: 2, .. } => {
+        Param::Bernstein { n: 2, .. } | Param::Quarter { .. } => {
             // a conic arc in its triangle turns one way, less than a half turn: the cone of
             // its end tangents holds every tangent between
             out.push(mid(par.deriv(Iv::exact(s0))));
@@ -2322,7 +2561,285 @@ pub fn conic_share_lift(w: f64) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_8, PI};
+
     use super::*;
+
+    /// A line's wall box holds the ends its wall is built to, and every ruling between (PF8650),
+    /// though the ends given are 7e-5 past where the exact lines meet: the joint of two lines that
+    /// turn by `2^-21`, 1e6 from the origin.
+    #[test]
+    fn a_lines_wall_box_holds_the_ends_it_is_given() {
+        let joint = Point2::new(999_999.999_93, 1_000_000.0);
+        let start = joint - Vec2::new(1.0, 0.0);
+        let ends = [
+            start + Vec2::new(0.0, 1.0),
+            joint + Vec2::new(7.011_37e-5, 1.0),
+        ];
+        let seg = Segment::line(start, joint);
+        let mut slot = Slot {
+            seg,
+            at: SegmentRef {
+                in_loop: LoopId::Outer,
+                segment: 0,
+            },
+            param: Param::of(&seg),
+            chain: 0,
+            pos: 0,
+            ends: Some(ends),
+            past_normal: true,
+            top: (0.0, 1.0),
+        };
+        for (s0, s1) in [(0.0, 1.0), (0.75, 1.0), (0.25, 0.5)] {
+            let b = slot.param.enclose(s0, s1);
+            let held = wall_box(&slot, (s0, s1), &b, Iv::exact(1.0)).unwrap();
+            for s in [s0, 0.5 * (s0 + s1), s1] {
+                let (low, high) = (start.lerp(joint, s), ends[0].lerp(ends[1], s));
+                for h in [0.0, 0.5, 1.0] {
+                    let q = low.lerp(high, h);
+                    // the point's own rounding
+                    let holds = |iv: Iv, x: f64| iv.0.lo <= x + 1e-9 && x <= iv.0.hi + 1e-9;
+                    assert!(
+                        holds(held.x, q.x) && holds(held.y, q.y),
+                        "{s0} {s1} {s} {h}"
+                    );
+                }
+            }
+        }
+        // with no ends given the wall has no box here, rather than one that misses the meet
+        slot.ends = None;
+        let b = slot.param.enclose(0.0, 1.0);
+        assert!(wall_box(&slot, (0.0, 1.0), &b, Iv::exact(1.0)).is_none());
+    }
+
+    /// An arc of the ellipse of semi-axes 5 and 3 about `centre` between two angles.
+    fn oval(centre: Point2, ends: [f64; 2]) -> Segment {
+        let at = |t: f64| centre + Vec2::new(5.0 * fmath::cos(t), 3.0 * fmath::sin(t));
+        Segment::ellipse(
+            centre,
+            Vec2::new(5.0, 0.0),
+            0.6,
+            ends.map(at),
+            Sense::Forward,
+        )
+    }
+
+    /// The angle a drafted ellipse wall's net has at the part `s` of its range from `t0` to
+    /// `t1`, in closed form: with `x` the quarter-arc parameter, one unit a quarter,
+    /// `(k + 1/2) pi/2 + 2 atan((2 (x - k) - 1) tan(pi/8))`.
+    fn angle_along([t0, t1]: [f64; 2], s: f64) -> f64 {
+        let mid = |k: f64| k * FRAC_PI_2 + FRAC_PI_4;
+        let x = |t: f64| {
+            let k = (t / FRAC_PI_2).floor();
+            k + 0.5 + 0.5 * fmath::tan(0.5 * (t - mid(k))) / fmath::tan(FRAC_PI_8)
+        };
+        let x = x(t0) + s * (x(t1) - x(t0));
+        let k = x.floor();
+        mid(k) + 2.0 * fmath::atan((2.0 * (x - k) - 1.0) * fmath::tan(FRAC_PI_8))
+    }
+
+    /// The wall ruled from an ellipse arc to its moved arc cut at a corner is where the clearance
+    /// looks for it (PF7703), in every quarter the arc starts, ends or runs through: the upper
+    /// arc of a lens of two ellipses, `pi/6` to `5 pi/6`, both its cuts solved here for an
+    /// offset of 0.2. By the angle, or by equal pieces from the arc's own start, it is missed.
+    #[test]
+    fn a_cut_ellipse_arcs_wall_is_read_in_its_rows_parameter() {
+        let (d, ends) = (0.2, [PI / 6.0, 5.0 * PI / 6.0]);
+        let seg = oval(Point2::new(0.0, -1.5), ends);
+        let at = |s: f64, d: f64| {
+            let (sn, c) = fmath::sin_cos(angle_along(ends, s));
+            let n = fmath::hypot(3.0 * c, 5.0 * sn);
+            Point2::new(5.0 * c - 3.0 * d * c / n, 3.0 * sn - 1.5 - 5.0 * d * sn / n)
+        };
+        let (mut lo, mut hi) = (0.0, 0.25);
+        for _ in 0..60 {
+            let m = 0.5 * (lo + hi);
+            if at(m, d).y < 0.0 { lo = m } else { hi = m }
+        }
+        let slot = |param: Param| Slot {
+            seg,
+            at: SegmentRef {
+                in_loop: LoopId::Outer,
+                segment: 0,
+            },
+            param,
+            chain: 0,
+            pos: 0,
+            ends: None,
+            past_normal: false,
+            top: (lo, 1.0 - lo),
+        };
+        // how far the wall's rulings over the middle of a narrow range stand out of its box
+        let missed = |slot: &Slot, s: f64, w: f64| {
+            let range = (s - w, s + w);
+            let b = slot.param.enclose(range.0, range.1);
+            let b = wall_box(slot, range, &b, Iv::exact(d)).unwrap();
+            let mut off: f64 = 0.0;
+            for i in -4..=4 {
+                let s = s + w * f64::from(i) / 4.0;
+                let (p, q) = (at(s, 0.0), at(slot.mapped(s), d));
+                for v in 0..=4 {
+                    let r = p + (q - p) * (f64::from(v) / 4.0);
+                    off = off
+                        .max(b.x.0.lo - r.x)
+                        .max(r.x - b.x.0.hi)
+                        .max(b.y.0.lo - r.y)
+                        .max(r.y - b.y.0.hi);
+                }
+            }
+            off
+        };
+        let run = EllipseRun {
+            sense: Sense::Forward,
+            ends,
+        };
+        let rows = slot(Param::quarters_of(&seg, &run).unwrap());
+        for s in [0.1, 0.25, 0.4, 0.5, 0.65, 0.75, 0.9] {
+            for k in [6, 10, 14, 20] {
+                let off = missed(&rows, s, fmath::powi(0.5, k));
+                assert!(off <= 1e-12, "{s} {k}: {off:e}");
+            }
+        }
+        // the controls: the boxes of the other two parameters miss it
+        for param in [Param::of(&seg), Param::pieces_of(&seg).unwrap()] {
+            let off = missed(&slot(param), 0.25, fmath::powi(0.5, 14));
+            assert!(off > 1e-4, "{off:e}");
+        }
+    }
+
+    /// The clearance's reading of an ellipse arc's run is the closed form's, point and
+    /// derivative, wherever the run starts and ends, and the run reversed is the same points
+    /// backward: within a quarter, over parts of five, and with an end a rounding past an axis,
+    /// where the arc's own sweep would count one piece one way and two the other.
+    #[test]
+    fn an_ellipse_run_is_read_the_same_both_ways() {
+        let c = Point2::new(-7.0, 2.0);
+        for ends in [
+            [0.2, 1.1],
+            [0.3, 2.2],
+            [1.5, 7.7],
+            [0.0, FRAC_PI_2],
+            [8e-13, FRAC_PI_2 + 1.6e-12],
+        ] {
+            let seg = oval(c, ends);
+            let run = EllipseRun {
+                sense: Sense::Forward,
+                ends,
+            };
+            let there = Param::quarters_of(&seg, &run).unwrap();
+            let back = Param::quarters_of(&seg.reversed(), &run.reversed()).unwrap();
+            let at = |s: f64| {
+                let (sn, cs) = fmath::sin_cos(angle_along(ends, s));
+                Point2::new(c.x + 5.0 * cs, c.y + 3.0 * sn)
+            };
+            let e = 1e-5;
+            for i in 1..64 {
+                let s = f64::from(i) / 64.0;
+                let slope = (at(s + e) - at(s - e)) * (0.5 / e);
+                for (p, s, g) in [(&there, s, 1.0), (&back, 1.0 - s, -1.0)] {
+                    let q = p.point(Iv::exact(s));
+                    let v = p.deriv(Iv::exact(s));
+                    let want = at(if g > 0.0 { s } else { 1.0 - s });
+                    for (iv, x, slack) in [
+                        (q.x, want.x, 1e-12),
+                        (q.y, want.y, 1e-12),
+                        (v.x, g * slope.x, 1e-6),
+                        (v.y, g * slope.y, 1e-6),
+                    ] {
+                        let off = (iv.0.lo - x).max(x - iv.0.hi);
+                        assert!(off <= slack, "{ends:?} {s} {g}: {off:e}");
+                        assert!(iv.0.hi - iv.0.lo <= 1e-11, "{ends:?} {s} {g}: wide");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where a run crosses the ellipse's axes its tangent is `sqrt(2)` times the next semi-axis
+    /// for each quarter of the parameter: the enclosure there holds it, with no slack, wherever
+    /// the ellipse stands and whichever way the run goes, and is as narrow far out as at the
+    /// origin. With the centre added into rounded controls the first case missed by 7.2e-14.
+    #[test]
+    fn an_ellipse_runs_tangent_on_its_axes_is_enclosed_wherever_it_stands() {
+        for (semi, ratio, quarters) in [(0.05, 0.62, 1.0), (5.0, 0.6, 1.0), (0.05, 0.62, 3.0)] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let run = EllipseRun {
+                    sense,
+                    ends: [0.0, quarters * FRAC_PI_2],
+                };
+                let mut widths = Vec::new();
+                for centre in [
+                    Point2::ORIGIN,
+                    Point2::new(0.0, 1025.0),
+                    Point2::new(-1025.0, 0.3),
+                    Point2::new(1e5 + 0.1, -3e4),
+                ] {
+                    let g = sense.sign();
+                    let at = |t: f64| {
+                        centre + Vec2::new(semi * fmath::cos(t), g * semi * ratio * fmath::sin(t))
+                    };
+                    let major = Vec2::new(semi, 0.0);
+                    let seg = Segment::ellipse(centre, major, ratio, run.ends.map(at), sense);
+                    let par = Param::quarters_of(&seg, &run).unwrap();
+                    // the semi-axes the run meets in turn, enclosed: the product `ratio semi`
+                    // is not a double, nor is the root of two
+                    let minor = Iv::exact(g * ratio) * Iv::exact(semi);
+                    let (o, a) = (Iv::exact(0.0), Iv::exact(semi));
+                    let rate = Iv::exact(2.0).sqrt() * Iv::exact(quarters);
+                    let next = [(o, minor), (-a, o), (o, -minor), (a, o)];
+                    let mut k = 0.0;
+                    for (x, y) in next {
+                        if k > quarters {
+                            break;
+                        }
+                        // the run's part at the axis, a double beside it where a third is not one
+                        let s = k / quarters;
+                        let got =
+                            par.deriv(Iv(Ivl::new(s.next_down().max(0.0), s.next_up().min(1.0))));
+                        for (iv, want) in [(got.x, x * rate), (got.y, y * rate)] {
+                            assert!(
+                                iv.0.lo <= want.0.lo && want.0.hi <= iv.0.hi,
+                                "{centre:?} {sense:?} {k}: {iv:?} {want:?}"
+                            );
+                            widths.push((centre == Point2::ORIGIN, iv.0.hi - iv.0.lo));
+                        }
+                        k += 1.0;
+                    }
+                }
+                let widest = |origin: bool| {
+                    (widths.iter().filter(|w| w.0 == origin)).fold(0.0, |m: f64, w| m.max(w.1))
+                };
+                assert_eq!(widest(true), widest(false));
+                assert!(
+                    widest(true) <= 1e-13 * semi * quarters * quarters,
+                    "{widths:?}"
+                );
+            }
+        }
+    }
+
+    /// The arch over a line, cut at both ends: the least sine between them is the one at the far
+    /// end of the range, and a range past the arch's top, the wrong side or a line that is not at
+    /// the joint proves nothing.
+    #[test]
+    fn a_moved_arch_crosses_its_moved_base_once() {
+        let p = Point2::new;
+        let arch = Segment::cubic(p(8.0, 0.0), p(6.0, 4.0), p(2.0, 4.0), p(0.0, 0.0));
+        let base = Segment::line(p(0.0, 0.0), p(8.0, 0.0));
+        let d = arch.derivative_at(0.2);
+        let want = d.y / d.length();
+        for (from_start, past) in [(true, 0.2), (false, 0.8)] {
+            let s = moved_crossing(&arch, from_start, past, &base, 0.4).unwrap();
+            assert!(s.sine <= want && s.sine > want - 0.05, "{s:?} {want}");
+            assert!(s.speed <= d.length() && s.speed > d.length() - 1.0, "{s:?}");
+        }
+        assert_eq!(moved_crossing(&arch, true, 0.7, &base, 0.4), None);
+        assert_eq!(moved_crossing(&arch, true, 0.2, &base, -0.4), None);
+        // the moved arch is still outside the moved line at 0.01
+        assert_eq!(moved_crossing(&arch, true, 0.01, &base, 0.4), None);
+        let off = Segment::line(p(0.0, 0.0), p(8.0, 1.0));
+        assert_eq!(moved_crossing(&arch, true, 0.2, &off, 0.4), None);
+    }
 
     /// A piece of a curve is enclosed as tightly 4 m from the origin as at it: the box's width is
     /// the curve's own, not the distance times the range (PF7039).

@@ -14,10 +14,12 @@
 //! - ANCHOR, REFERENCE and SIGNATURE sections (§9, §10, §14) as their text.
 //!
 //! What a read normalises: comments are gone (§5.6); strings are decoded (§6.4.3);
-//! keywords, enumerations and binaries are upper case; the AP203 short entity names read as
+//! keywords, enumerations and binaries are upper case; short entity names read as
 //! their long names (§12.2.11); a repeated instance id keeps its first definition.
 
-use std::collections::BTreeMap;
+use core::cmp::Ordering;
+
+use crate::sections::Sections;
 
 /// A parameter value (ISO 10303-21:2016 §5.5 `PARAMETER`).
 #[derive(Clone, Debug, PartialEq)]
@@ -374,6 +376,32 @@ impl DataSection {
     }
 }
 
+/// A text that ended before its `END-ISO-10303-21;`, of which only the records it holds whole
+/// were read ([`ParseOptions::cut_off`](crate::ParseOptions::cut_off)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndsEarly {
+    /// The line it ends on, counted from 1.
+    pub line: usize,
+    /// How many references in what was read name an instance the text does not have. Counted
+    /// across the whole text (the header, the ANCHOR section, the DATA sections with their
+    /// parameters): a reference the file got wrong by itself counts too. A name the REFERENCE
+    /// section gives stands for an instance of another file and is not missing, also where the
+    /// text ends in that section after the whole entry.
+    pub references: usize,
+    /// How many different instances those references name.
+    pub records: usize,
+}
+
+impl core::fmt::Display for EndsEarly {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "line {}: the file ends early; {} reference(s) name {} missing record(s)",
+            self.line, self.references, self.records
+        )
+    }
+}
+
 /// An exchange structure (§5.5 `EXCHANGE_FILE`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Exchange {
@@ -384,9 +412,14 @@ pub struct Exchange {
     /// The REFERENCE section's text between `REFERENCE;` and `ENDSEC;` (§10), as written.
     pub reference: Option<String>,
     /// The DATA sections, in file order.
-    pub sections: Vec<DataSection>,
+    pub sections: Sections,
     /// The SIGNATURE sections' texts between `SIGNATURE;` and `ENDSEC;` (§14), as written.
     pub signatures: Vec<String>,
+    /// Set where the text read ended early. A record read may then belong to one that is
+    /// missing, which nothing in the exchange names (a shell whose solid came after it). It
+    /// says how the exchange was read and is no part of the file:
+    /// [`write`](crate::write()) writes a file with its end.
+    pub ends_early: Option<EndsEarly>,
 }
 
 /// The instances of every DATA section in id order: [`Exchange::in_id_order`].
@@ -410,6 +443,47 @@ impl<'a> InIdOrder<'a> {
             .map(|(id, e)| (*id, e))
             .chain(merged.into_iter().flatten().copied())
     }
+
+    /// The instance `#id`, the one [`Exchange::get`] finds, by one search.
+    #[must_use]
+    pub fn get(&self, id: u64) -> Option<&'a Instance> {
+        self.search(|x| x.cmp(&id))
+    }
+
+    /// The instance whose id `order` calls equal, asked of as few ids as a sorted list takes.
+    fn search(&self, mut order: impl FnMut(u64) -> Ordering) -> Option<&'a Instance> {
+        match self {
+            Self::One(one) => {
+                let at = one.binary_search_by(|x| order(x.0)).ok()?;
+                one.get(at).map(|x| &x.1)
+            }
+            Self::Merged(merged) => {
+                let at = merged.binary_search_by(|x| order(x.0)).ok()?;
+                merged.get(at).map(|x| x.1)
+            }
+        }
+    }
+}
+
+/// Where an instance is looked up by its id: the [`Exchange`], which asks each DATA section in
+/// turn, or its [`InIdOrder`], which halves one list. Both find the same instance. A reader that
+/// has the list passes that: a file may have as many sections as instances, and one look for each
+/// of them through all the sections is a number that grows with the square.
+pub trait Lookup {
+    /// The instance `#id` (of an id two sections define, the first).
+    fn instance(&self, id: u64) -> Option<&Instance>;
+}
+
+impl Lookup for Exchange {
+    fn instance(&self, id: u64) -> Option<&Instance> {
+        self.get(id)
+    }
+}
+
+impl Lookup for InIdOrder<'_> {
+    fn instance(&self, id: u64) -> Option<&Instance> {
+        self.get(id)
+    }
 }
 
 /// The most `ORIENTED_FACE` wrappers a face label is read through: the pin's bound, the one its
@@ -421,14 +495,20 @@ impl Exchange {
     pub fn new(header: Header, data: DataSection) -> Self {
         Self {
             header,
-            sections: vec![data],
+            sections: vec![data].into(),
             ..Self::default()
         }
     }
 
-    /// The instance `#id` (from the first section that defines it).
+    /// The instance `#id` (from the first section that defines it): one search, however many
+    /// sections there are.
     pub fn get(&self, id: u64) -> Option<&Instance> {
-        self.sections.iter().find_map(|s| s.get(id))
+        self.sections.first_of(id, || ())
+    }
+
+    /// The largest id of an instance; `None` where there is none.
+    pub fn last_id(&self) -> Option<u64> {
+        self.sections.last_id()
     }
 
     /// The label every listed face carries, repeats included: a face's label is its
@@ -468,11 +548,7 @@ impl Exchange {
         if self.sections.len() <= 1 {
             return InIdOrder::One(self.sections.first().map_or(&[], DataSection::instances));
         }
-        let mut all: BTreeMap<u64, &Instance> = BTreeMap::new();
-        for (id, e) in self.instances() {
-            all.entry(id).or_insert(e);
-        }
-        InIdOrder::Merged(all.into_iter().collect())
+        InIdOrder::Merged(self.sections.firsts())
     }
 
     /// Every instance, section by section, each in id order.
@@ -490,5 +566,47 @@ impl Exchange {
     /// Whether no section holds an instance.
     pub fn is_empty(&self) -> bool {
         self.sections.iter().all(DataSection::is_empty)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+
+    /// Finding every instance of a file asks for as many ids whether the instances are in one
+    /// section or each in one of its own, where asking section by section would be a number that
+    /// grows with the square: two million here. The ids asked for are counted.
+    #[test]
+    fn an_instance_is_found_in_as_few_steps_in_many_sections_as_in_one() {
+        const N: u64 = 2048;
+        let instances: Vec<String> = (1..=N)
+            .map(|id| format!("#{id}=X({id},'{}');", "x".repeat(60)))
+            .collect();
+        let steps = |between: &str| {
+            let text = format!(
+                "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'4;1');FILE_NAME('','',(''),(''),'','','');\
+                 FILE_SCHEMA(('X'));ENDSEC;DATA;{}ENDSEC;END-ISO-10303-21;",
+                instances.join(between)
+            );
+            let ex = crate::parse(&text).unwrap().exchange;
+            let all = ex.in_id_order();
+            let mut asked = 0;
+            for id in 1..=N {
+                let found = all.search(|x| {
+                    asked += 1;
+                    x.cmp(&id)
+                });
+                assert_eq!(found, ex.get(id));
+                assert_eq!(all.get(id), found);
+                assert!(found.is_some());
+            }
+            assert_eq!((all.get(0), all.get(N + 1)), (None, None));
+            (ex.sections.len() as u64, asked)
+        };
+        let (one, few) = steps("");
+        let (many, same) = steps("ENDSEC;DATA;");
+        assert_eq!((one, many), (1, N));
+        assert_eq!(few, same);
+        assert!(same <= N * 12, "{same}");
     }
 }

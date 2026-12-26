@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
-use scx_num::cert::{Cert, Claim, Method, Owed, Reads};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -26,6 +26,7 @@ use crate::analytic::{Contact, Overlap};
 /// Non-exhaustive: later rows may add fields.
 #[derive(Clone, Debug, PartialEq, Default)]
 #[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)] // debts independent of each other, each on its own
 pub struct Traced {
     /// The curves.
     pub branches: Vec<Branch>,
@@ -69,6 +70,14 @@ pub struct Traced {
     /// all the way from a branch's end to it: one contact, which may hold a second curve's start.
     /// Only a sampled answer has it. [`Self::debts`] lists both.
     pub start_unheld: bool,
+    /// Whether the answer owes [`Owed::NodeArmUnread`] too, beside [`Self::owed`] (row PF7767):
+    /// an arm of a crossing node on a patch's side is neither on a branch nor proved to leave the
+    /// patches. [`Self::debts`] lists it.
+    pub arm_unread: bool,
+    /// Whether the answer owes [`Owed::FoundCurveEnd`], whatever [`Self::owed`] holds, which is the
+    /// lowest code alone (row PF7767): a place near a crossing node was taken for the node's own by
+    /// its reach. [`Self::debts`] lists it, once.
+    pub found_end: bool,
     /// The strips thinner than the resolution that a branch along a patch's side stands in
     /// for (row PF3006): where a side lies along the other patch within the coincidence and
     /// the surfaces cross beside it, not on it, the side is the curve and the sliver between
@@ -140,7 +149,8 @@ impl Traced {
     /// [`Self::owed`], what is in [`Self::also`], [`Owed::StartUnheld`] where
     /// [`Self::start_unheld`], [`Owed::RimStripWidth`] where a sliver was left out (`strips`) or a
     /// meeting was (`by_fits`), whatever `owed` holds, [`Owed::BesideTangent`] where the surfaces may
-    /// meet beside its tangent curves ([`Self::beside`]), and what its nodes owe ([`Node::owed`]: an
+    /// meet beside its tangent curves ([`Self::beside`]), [`Owed::NodeArmUnread`] where
+    /// [`Self::arm_unread`], [`Owed::FoundCurveEnd`] where [`Self::found_end`], and what its nodes owe ([`Node::owed`]: an
     /// arm that was read says which branches there are, whatever the certificates of the branches
     /// say of their own fit).
     pub fn debts(&self) -> impl Iterator<Item = Owed> + '_ {
@@ -150,6 +160,8 @@ impl Traced {
             (self.start_unheld, Owed::StartUnheld),
             (read, Owed::RimStripWidth),
             (self.beside, Owed::BesideTangent),
+            (self.arm_unread, Owed::NodeArmUnread),
+            (self.found_end, Owed::FoundCurveEnd),
         ];
         let named = |kind: Owed| self.owed == Some(kind) || self.also.contains(&kind);
         let beside = beside.into_iter().filter(move |&(on, k)| on && !named(k));
@@ -161,6 +173,15 @@ impl Traced {
     pub(super) fn may_meet_beside(&mut self) {
         self.beside = true;
         self.owed = self.owed.or(Some(Owed::BesideTangent));
+    }
+
+    /// [`Self::debts`] as the basis of a record built from this answer, all of them; `None` where
+    /// nothing is owed.
+    #[must_use]
+    pub fn basis(&self) -> Option<Basis> {
+        self.debts()
+            .map(|owed| Basis::Sampled { owed })
+            .reduce(Basis::join)
     }
 
     /// Whether the surfaces do not meet within the extents (proved).
@@ -213,6 +234,8 @@ impl Traced {
             beside: self.beside,
             start_unheld: self.start_unheld,
             by_fits: self.by_fits,
+            arm_unread: self.arm_unread,
+            found_end: self.found_end,
             strips: self
                 .strips
                 .into_iter()
@@ -618,6 +641,15 @@ impl Branch {
 pub enum CurveBound {
     /// The surfaces cross: a unique true intersection point lies within this of the curve,
     /// on the plane across it, at every parameter.
+    ///
+    /// Along a side of a patch the true point may lie past the side by no more than this, on
+    /// the patch's own polynomials run on: two walls that share a rim to rounding cross there,
+    /// though the stored patches may part by a rounding. A side whose field is zero to its
+    /// rounding has this claim by a proof that the field crosses zero at every place along it
+    /// (`zeros::crossing_past`, row PF8460): a true point at each fixed parameter of the side.
+    /// That does not prove it the only one on the plane across the curve, where the patch's
+    /// parameter lines lean on the side. A side admitted by the coincidence margin alone
+    /// (`Rules::rim_within`) has the distance proved, not that the crossing exists.
     ToIntersection(Length),
     /// The surfaces touch: the curve lies within this of each surface.
     ToSurfaces(Length),
@@ -707,7 +739,8 @@ pub struct Certificate {
     /// strip", option (A)), with the span's proved bound in mm (its residuals on both
     /// surfaces, rounding included). Points, not parameters, so they hold through a reversal.
     /// `None` where the branch has no such span; empty where a step that remade its curve
-    /// dropped them (the branch still runs through the strip: [`Branch::contact`]). A tube read at
+    /// dropped them (the branch still runs through the strip: [`Branch::contact`]), and along a
+    /// side standing for the section beside it ([`Self::stretch`]). A tube read at
     /// its nodes marks so the pieces its selected crossing goes on through (`tube.rs`, "Crossings
     /// of a pair so read"). In either case the mark says which curve goes on, not that the
     /// surfaces are proved to cross there.
@@ -721,6 +754,14 @@ pub struct Certificate {
     /// where every span was proved, or the branch was built by another method: the bounds are
     /// what is judged.
     pub read: Option<Reading>,
+    /// Whether the branch is a side of one surface along which the two cross, standing for the
+    /// section beside it (a crossing stretch, row PF3006), and how far off it was asked for (row
+    /// PF7452); `None` for any other branch. `curve` ([`CurveBound::ToSurfaces`], `walls` empty: no
+    /// distance from the crossing is claimed) and `on_surface` are the side's own distance from the surfaces, proved over its whole length, and
+    /// the curve is no solution of the two: where it stands past half the coincidence off one
+    /// there is nothing nearer to re-trace it to, and up to the whole coincidence
+    /// ([`SideReach::Whole`](super::SideReach::Whole)) it is on both.
+    pub stretch: Option<super::SideReach>,
     /// The surfaces traced stood off the stored ones, and where the stored ones cross along this
     /// branch is not proved ([`Withheld::Displaced`]).
     pub displaced: bool,
@@ -771,6 +812,18 @@ impl Certificate {
         } else {
             bounds
         }
+    }
+
+    /// Whether this is a side the surfaces cross along ([`Self::stretch`]) on both within `zone`:
+    /// the curve is then taken as it stands, however near `zone` it is.
+    #[must_use]
+    pub fn is_side_within(&self, zone: Length) -> bool {
+        self.stretch == Some(super::SideReach::Whole)
+            && self.curve.to_surfaces() <= zone
+            && self.on_surface.iter().all(|o| match o {
+                OnSurface::Exact => true,
+                OnSurface::Within(w) => *w <= zone,
+            })
     }
 
     /// The certificate for the operands the other way round: each side's claims swapped.
@@ -999,6 +1052,7 @@ mod tests {
             walls: None,
             read,
             displaced: false,
+            stretch: None,
         };
         let read = Reading {
             curve: mm(4e-7),

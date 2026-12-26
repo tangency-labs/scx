@@ -11,24 +11,24 @@
 //   rounds  1 on every edge between the sphere and a wall (sixteen).
 //   shell   a wall of `wall` inside the faces, the top (z 100) open.
 //
-// Two causes, one row: a round cannot be carried through the offset (no bore needed), and with the
-// bore and no rounds the offset walls do not close.
+// Row PF7689 had two causes, the rounds and the bore. Each alone,
+// and both together, the shell builds now.
 //
 // Truth: volumes after the shell (1), derived from the dimensions, no kernel in it: the void is
 // every point 1 or more inside each face that stays, by the distance to the twisted walls. Where
 // the rounds end is left out (they take 14.815 in all), hence the allowance of 2 with them.
 //   loft                          16289.701 +- 0.05
 //   loft + sphere                 16295.983 +- 0.1
-//   loft + sphere + rounds        16281.168 +- 2     (refused: the rounds)
-//   loft + bore + sphere          20912.214 +- 0.1   (refused: the bore)
-//   all                           20897.399 +- 2     (the acid test's own stage 5)
+//   loft + sphere + rounds        16281.168 +- 2     (refused before PF7689: the rounds)
+//   loft + bore + sphere          20912.214 +- 0.1   (refused before PF7689: the bore)
+//   all                           20897.399 +- 2     (refused before PF7689; the acid test's own stage 5)
 //
 // Truth of the loft's own rounds, no shell: 144379.028330 less 39.285987 for r 1 at either end
 // (154.850911 for r 2): the ball's path along each twisted wall, and the wall's section less the
 // round's integrated over the height. The two ends are one shape, seen from either side. scx
-// does not carry either round through the shell (PF7689).
+// shells the body with the lower one rounded (PF7689).
 
-describe("acid_9_twisted_loft", "Acid test 9: a square lofted to a turned square, bored, cut to a sphere, the sphere's edges rounded, shelled from the top. Fails today: ball with rounds, ball with bore (PF7689); the same with nurbs on (PF7836)");
+describe("acid_9_twisted_loft", "Acid test 9: a square lofted to a turned square, bored, cut to a sphere, the sphere's edges rounded, shelled from the top. Fails today: with rounds or bore and nurbs on (PF7836)");
 
 let bore   = choice("bore", "no", ["no", "yes"]);
 let ball   = choice("ball", "no", ["yes", "no"]);
@@ -67,12 +67,14 @@ expect(out, #{ check: "clean" });
 show(out);
 
 if ball == "yes" && rounds == "yes" {
-    // on each wall the rulings 2% and 98% along it, where they cross the sphere: with p the
+    // on each wall the rulings 1%, 2% and 98% along it, where they cross the sphere: with p the
     // ruling's foot and d its run, |p + t d - (0, 0, 50)|^2 = 55^2 at two t
     let picks = [];
     for k in 0..4 {
         let j = (k + 1) % 4;
-        for u in [0.02, 0.98] {
+        // 1% too: the sphere's seam parts one of the edges in scx at 1.7%, and the short piece
+        // is picked with it
+        for u in [0.01, 0.02, 0.98] {
             let px = lower[k][0] + u * (lower[j][0] - lower[k][0]);
             let py = lower[k][1] + u * (lower[j][1] - lower[k][1]);
             let dx = upper[k][0] + u * (upper[j][0] - upper[k][0]) - px;
@@ -91,8 +93,7 @@ if ball == "yes" && rounds == "yes" {
     show(out);
 }
 if wall > 0.0 {
-    // PF7689: scx refuses here with the rounds (offset_unsupported_blend), and with the bore alone
-    // (offset_unsupported_topology_change). PF7836: the same bodies with nurbs on.
+    // PF7836: scx refuses here with nurbs on and the bore or the rounds.
     out = shell(out, [[0.0, 22.0, 100.0]], wall);
     expect(out, #{ check: "clean" });
     show(out);

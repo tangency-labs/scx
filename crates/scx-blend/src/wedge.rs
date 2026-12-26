@@ -193,7 +193,7 @@ pub(crate) fn unfold(
                         return None;
                     };
                     let at = asked
-                        .at_wedge(link.sole(), reading.faces, w, section)
+                        .at_wedge(link.lead(), reading.faces, w, section)
                         .ok()?;
                     Some(first_offset(asked, reading.faces, at.offsets))
                 })
@@ -210,7 +210,8 @@ pub(crate) fn unfold(
     }
     let tolerance = links
         .iter()
-        .filter_map(|l| body.edge(l.sole()))
+        .flat_map(|l| l.pieces().iter())
+        .filter_map(|e| body.edge(e))
         .map(|e| accuracy(body, e))
         .fold(zone, f64::max);
     let margin = FOLD_MARGIN * tolerance;
@@ -229,7 +230,7 @@ pub(crate) fn unfold(
         let Some(asked) = sizes.get(k) else {
             continue;
         };
-        let Ok(at) = asked.at_wedge(link.sole(), reading.faces, wedge, section) else {
+        let Ok(at) = asked.at_wedge(link.lead(), reading.faces, wedge, section) else {
             continue;
         };
         let moved = if at.setbacks[0] == at.setbacks[1] {
@@ -252,7 +253,9 @@ pub(crate) fn unfold(
                 let mut w = wedge;
                 for (j, l) in links.iter().enumerate() {
                     if measured.get(j).is_some_and(|o| o.wedge.is_some()) {
-                        w = w.max(widest_wedge(body, l.sole(), gap, &clear, budget)?);
+                        for e in l.pieces().iter() {
+                            w = w.max(widest_wedge(body, e, gap, &clear, budget)?);
+                        }
                     }
                 }
                 opens = Some(w);
@@ -293,7 +296,7 @@ fn planar_anchor(
             continue;
         };
         let at = asked
-            .at_wedge(link.sole(), reading.faces, w, section)
+            .at_wedge(link.lead(), reading.faces, w, section)
             .ok()?;
         planes.push((w, at.offsets));
     }
@@ -370,12 +373,13 @@ fn narrowest(
         };
         let [b0, b1] = reading.into;
         let middle = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
-        let own = match body
-            .edge(link.sole())
-            .map(|e| accuracy(body, e) / (2.0 * reach))
-        {
+        let own = match link.along(body)?.accuracy(body).map(|a| a / (2.0 * reach)) {
             Some(gap) if gap.is_finite() && gap > 0.0 => {
-                match narrowest_station(body, link.sole(), gap, budget) {
+                // the narrower of a pair's two; where one's search refuses, so does the link's
+                let least = link.pieces().iter().try_fold(f64::INFINITY, |w: f64, e| {
+                    Ok(w.min(narrowest_station(body, e, gap, budget)?))
+                });
+                match least {
                     // the search's gap or the rounding of an angle from two unit vectors:
                     // an edge whose wedge is constant to within either keeps its middle's
                     Ok(w) if w < middle - gap.max(64.0 * f64::EPSILON) / fmath::sin(middle) => w,
@@ -443,7 +447,7 @@ fn positive_at(
                 return true;
             };
             asked
-                .at_wedge(link.sole(), reading.faces, w, section)
+                .at_wedge(link.lead(), reading.faces, w, section)
                 .is_ok_and(|at| at.offsets.iter().all(|r| *r > 0.0))
         })
 }
@@ -688,6 +692,8 @@ fn least_key(
 /// face's surface, its use's pcurve and sense, and the edge's parameter interval in order.
 pub(crate) struct Sides<'a> {
     faces: [(&'a Surface, &'a Curve2); 2],
+    /// Which way each use runs along the edge, the face to its left.
+    runs: [Sense; 2],
     /// `1` where the uses run the same way, `-1` where they run against each other.
     sign: f64,
     t: [f64; 2],
@@ -761,6 +767,7 @@ impl<'a> Sides<'a> {
         };
         Ok(Self {
             faces: [(*s0, *p0), (*s1, *p1)],
+            runs: [*e0, *e1],
             sign: if e0 == e1 { 1.0 } else { -1.0 },
             t: [t0.min(t1), t0.max(t1)],
             spread: spread(s0, s1).filter(|w| *w <= CONSTANT_SPREAD),
@@ -770,6 +777,58 @@ impl<'a> Sides<'a> {
     /// `of` the two faces, each with the edge's pcurve on it.
     pub(crate) fn meeting<T>(&self, of: impl FnOnce([(&Surface, &Curve2); 2]) -> T) -> T {
         of(self.faces)
+    }
+
+    /// How far, in radians, a chamfer of depth `d` (mm) has its feet run off to one side at `t`
+    /// for `bend` (the edge's curvature vector as its curve gives it, whose unit direction is
+    /// `along`) not being the one the two faces meet with there; the larger of the two feet's.
+    /// `None` where a face has no normal or curvature at the point, or the faces are tangent.
+    ///
+    /// A foot held at `d` along a face runs along the edge at the rate `1 - d k`, `k` the edge's
+    /// curvature towards the face, and leaves the face's tangent plane at the edge at the rate
+    /// `d m`, `m` the face's own twist along the edge (its second form on `along` and the way into
+    /// it): to first order in `d`, its path is turned from the edge's by `atan(d m / (1 - d k))`.
+    /// The twist is the face's and does not know the edge's curve. `k` is read from the curve and
+    /// from the faces, whose crossing bends by what makes its curvature along each normal that
+    /// face's own (`k_n = II(T, T)`), and the two angles are compared.
+    pub(crate) fn runs_off(
+        &self,
+        (t, side): (f64, Approach),
+        (along, bend): (Vec3, Vec3),
+        d: f64,
+    ) -> Option<f64> {
+        let read = |i: usize| {
+            let (s, p) = *self.faces.get(i)?;
+            let jet = p.jet::<1>(t, side);
+            let (uv, way) = (jet.point, jet.d[0]);
+            // the side of the face's own knot lines the edge runs on
+            let on = |w: f64| match (side, w < 0.0) {
+                (Approach::Above, false) | (Approach::Below, true) => Approach::Above,
+                _ => Approach::Below,
+            };
+            let sides = [on(way.x), on(way.y)];
+            let n = s.normal(uv, sides)?.as_vec();
+            let run = if *self.runs.get(i)? == Sense::Forward {
+                1.0
+            } else {
+                -1.0
+            };
+            let into = (n.cross(along) * run).normalized()?.as_vec();
+            let bends = |w: Vec3| Some(s.normal_curvature(uv, sides, w)?.along);
+            // by polarization: `II(T, w) = (k(T + w) - k(T - w)) / 2` for unit `T` square to `w`
+            let twist = 0.5 * (bends(along + into)? - bends(along - into)?);
+            Some((n, into, bends(along)?, twist))
+        };
+        let (n0, w0, a0, m0) = read(0)?;
+        let (n1, w1, a1, m1) = read(1)?;
+        let c = n0.dot(n1);
+        let off = |w: Vec3, across: f64, [near, far]: [f64; 2], m: f64| {
+            let own = (far - c * near) / across;
+            let turn = |k: f64| fmath::atan2(d * m, 1.0 - d * k);
+            (turn(bend.dot(w)) - turn(own)).abs()
+        };
+        let most = off(w0, n1.dot(w0), [a0, a1], m0).max(off(w1, n0.dot(w1), [a1, a0], m1));
+        most.is_finite().then_some(most)
     }
 
     /// The wedge's cosine enclosed over the edge's parameters `[a, z]` (at `a` alone where
@@ -1953,6 +2012,7 @@ mod tests {
         let middle = Curve2::Line(middle);
         let sides = Sides {
             faces: [(&flat, &middle), (&ruled, &middle)],
+            runs: [Sense::Forward; 2],
             sign: 1.0,
             t: [0.0, 1.0],
             spread: None,

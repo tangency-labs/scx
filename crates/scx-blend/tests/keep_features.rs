@@ -29,7 +29,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 /// How far a volume may lie from its closed form, relative: the pin's `CLOSED_FORM_REL`.
@@ -158,7 +158,7 @@ fn assert_near_closed_form(v: f64, want: f64) {
     );
 }
 
-fn spandrel(r: f64) -> f64 {
+pub(crate) fn spandrel(r: f64) -> f64 {
     (1.0 - PI / 4.0) * r * r
 }
 
@@ -289,6 +289,44 @@ fn the_hole_in_the_band_is_kept() {
     let (v, n) = rounded(&cylinder_hole(), 8.0).unwrap();
     assert_near_closed_form(v, featured_rounded(false, 8.0) + column_under_footprint());
     assert_eq!(n, 9);
+}
+
+/// Row `PF8157`: the boss and the hole in the band are kept on the block's NURBS twin as on its
+/// planes, whatever the section: a net proved a plane is read as that.
+#[test]
+fn a_feature_in_the_band_is_kept_on_the_nets_of_the_block() {
+    let curvature = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    for (boss, body) in [(true, cylinder_boss()), (false, cylinder_hole())] {
+        let net = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        for section in [Section::Circle, Section::Chord, curvature] {
+            let [plane, net] = [&body, &net].map(|b| {
+                let doc = Document::default();
+                let mut plain = PlainCx::new();
+                let ask = BlendAsk {
+                    edges: vec![pick(b, [20.0, 0.0, 20.0])],
+                    size: Size::Radius(mm(8.0)),
+                    section,
+                };
+                let out = blend(b, &[ask], &mut plain.cx(&doc))
+                    .unwrap_or_else(|e| panic!("boss {boss}, {section}: {e:?}"))
+                    .done
+                    .body;
+                sound(&out);
+                volume_of(&out)
+            });
+            assert!(
+                (plane - net).abs() < 1e-5,
+                "boss {boss}, {section}: {net} on nets, {plane} on planes"
+            );
+            if matches!(section, Section::Circle) {
+                let want = featured_rounded(boss, 8.0) + column_under_footprint();
+                assert!((net - want).abs() < 1e-5, "boss {boss}: {net} for {want}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -749,7 +787,7 @@ fn step_rounded_with(feature: &Brep, how: BooleanOp) -> Result<(f64, usize), Ins
 
 /// The concave round r 3's material over the disc r 0.5 about (20, 12): the round's surface
 /// is z = 23 - sqrt(9 - (13 - y)^2), in the disc's polar coordinates, Simpson's rule.
-fn fill_over_disc() -> f64 {
+pub(crate) fn fill_over_disc() -> f64 {
     simpson(
         |s| {
             s * simpson(
@@ -1291,12 +1329,9 @@ fn a_deep_cut_leaning_by_a_hair_is_not_filled_at_its_foot() {
     }
 }
 
-/// A hole of 0.5 through the body whose walls widen by 1.5e-5 for each unit down, out through a
-/// sloping underside, its exit one closed edge 0.5 deep at one side and 5.5 at the other: nothing of
-/// what lies outside the mouth's prism is filled, whichever side the exit's one vertex is on. Told
-/// by the volume (2e-4 lies out there) and by a point 4 deep between the prism and the wall.
-#[test]
-fn a_hole_widening_by_a_hair_is_not_filled_at_its_sloping_exit() {
+/// A step undercut by a pocket, with a hole up from it through the lower tread that widens by 1.5e-5 a
+/// millimetre: its exit is on the pocket's sloping side. `seam` turns the cone's seam.
+pub(crate) fn hole_widening_by_a_hair(seam: f64) -> Brep {
     let step = op(
         &the_block(),
         &block([0.0, 0.0, 20.0], [40.0, 10.0, 10.0]),
@@ -1326,16 +1361,25 @@ fn a_hole_widening_by_a_hair_is_not_filled_at_its_sloping_exit() {
         .unwrap()
         .body;
     let plate = op(&step, &under, BooleanOp::Subtract);
+    let foot = Frame::new(
+        Point3::new(20.0, 12.0, 10.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(seam, 0.0, 0.0),
+    )
+    .unwrap();
+    let radii = [0.500_15, 0.499_925].map(mm);
+    let tool = made::cone(&foot, radii, mm(15.0), &doc).unwrap().body;
+    op(&plate, &tool, BooleanOp::Subtract)
+}
+
+/// A hole of 0.5 through the body whose walls widen by 1.5e-5 for each unit down, out through a
+/// sloping underside, its exit one closed edge 0.5 deep at one side and 5.5 at the other: nothing of
+/// what lies outside the mouth's prism is filled, whichever side the exit's one vertex is on. Told
+/// by the volume (2e-4 lies out there) and by a point 4 deep between the prism and the wall.
+#[test]
+fn a_hole_widening_by_a_hair_is_not_filled_at_its_sloping_exit() {
     for seam in [-1.0, 1.0] {
-        let foot = Frame::new(
-            Point3::new(20.0, 12.0, 10.0),
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(seam, 0.0, 0.0),
-        )
-        .unwrap();
-        let radii = [0.500_15, 0.499_925].map(mm);
-        let tool = made::cone(&foot, radii, mm(15.0), &doc).unwrap().body;
-        let b = op(&plate, &tool, BooleanOp::Subtract);
+        let b = hole_widening_by_a_hair(seam);
         let out = round(&b, vec![pick(&b, [20.0, 10.0, 20.0])], 3.0)
             .unwrap()
             .done

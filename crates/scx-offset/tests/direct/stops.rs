@@ -462,3 +462,50 @@ fn a_nurbs_twin_of_a_stop_is_refused_or_right() {
         }
     }
 }
+
+/// The top round must come off before the named bevel. Its triangular
+/// stop on the bottom round has to come off with the bevel itself.
+#[test]
+fn a_stopped_bevel_between_two_rounds_keeps_its_end() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    for lean in [0., 0.06] {
+        let make = |dy: f64, cx: &mut Cx<'_>| {
+            let b = corner(lean, 0., dy, ONE, Some(equal(0.4)), cx).unwrap();
+            let f = b.face(bevels(&b)[0]).unwrap();
+            let id = f
+                .uses()
+                .map(scx_brep::Use::edge)
+                .find(|e| [e.start(), e.end()].iter().all(|v| near(v.point().z, 10.)))
+                .unwrap()
+                .id();
+            let ask = BlendAsk {
+                edges: vec![id],
+                size: Size::Radius(mm(0.1)),
+                section: Section::Circle,
+            };
+            scx_blend::blend(&b, &[ask], cx).unwrap().done.body
+        };
+        let b = make(0., cx);
+        let top = plane(&b, Vec3::Z, Point3::new(0., 0., 10.));
+        let wall = rounded_wall(&b);
+        let named = bevels(&b);
+        let ends = caps(&b);
+        assert_eq!(ends.len(), 1);
+        assert!(direct::prepare_with_chamfers(&b, &[wall, top, ends[0]], &named, cx).is_err());
+        let want = make(0.1, cx);
+        for proofs in BOTH {
+            let got = moved(
+                &b,
+                &[wall, top],
+                &named,
+                Motion::Translate(Vec3::Y * 0.1),
+                proofs,
+            )
+            .unwrap();
+            is_fresh(&b, &named, &got, &want, cx);
+            assert_eq!(got.1.faces.kept(ends[0]), caps(&got.0));
+        }
+    }
+}

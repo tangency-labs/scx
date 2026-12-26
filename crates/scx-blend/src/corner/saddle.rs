@@ -24,7 +24,7 @@
 //!   upright edge between two drafted walls of a pocket): its cylinder meets `A` in an arc of
 //!   an ellipse, still tangent to both pair edges, and the second pass rolls `r` round that
 //!   foot as along any other edge, in place of the torus. A leaning odd edge with `R < r`
-//!   goes second ([`super::leaning_rim`]). Three distinct radii stay the setback; three equal ones the ball, except
+//!   goes second, beside nets too ([`super::leaning_rim`]). Three distinct radii stay the setback; three equal ones the ball, except
 //!   (row `PF5591`, the pin's #34256 `overflowing_equal_odd_slot`) a convex corner whose one
 //!   edge square to the other two is no longer than the radius and ends on a cliff (its far
 //!   vertex meets other edges, none concave): that edge goes first and the second pass rolls
@@ -38,7 +38,7 @@
 //! edge of one overflowing corner (above), whose round the second pass takes whole. An odd edge's
 //! other end must be a saddle corner of the same edge or carry no other asked edge, and no odd
 //! edge may be a pair edge elsewhere. Where one end is a saddle corner of one convexity, or a
-//! mixed one past the fold, the other may be a mixed corner below the fold (row `PF7198`; the
+//! mixed one past the fold, the other may be a mixed corner below the fold or under a curved face (row `PF7198`; the
 //! pin leaves the first to its setback, which is not the torus): the passes roll the ball round
 //! the odd round there at any `R`, and only the one pass has a fold. A corner that fails any of
 //! these is not a saddle corner and keeps its route.
@@ -57,8 +57,17 @@
 //! ([`larger_first`]): the pair's rounds cross in a crease that leaves along the odd edge and closes
 //! where their rails cross on the shared face, and the small ball rolls on along it to that point.
 //! That is the solid the tight corner's closed form states between planes ([`crate::tight`]). Where the
-//! corners of one blend ask an edge both first and second, it is refused by name. The corner of
-//! both convexities and the equal one at a cliff are taken between stored planes only.
+//! corners of one blend ask an edge both first and second, it is refused by name. The equal corner
+//! at a cliff is taken between stored planes only.
+//!
+//! **Beside another corner** (row `PF8191`). The corner of both convexities is taken for itself
+//! between stored planes and square alone. Under a curved shared face, one stored as a net or one that
+//! leans on the odd edge, or with a seam ending at its vertex, it is taken as a corner below the fold
+//! is: with another saddle corner on its odd edge, whose setback fill is not the torus. Its pair's
+//! ball rolls round the odd round there in either order of the passes, so this chooses no other solid
+//! at the corner itself. Its room and arc are read off the body the first pass built. Where the odd
+//! edge's whole group of rounds can go first ([`rolled`]), it does, and the other corner is found
+//! again in the pass that holds the group ([`Saddle::held`]).
 //!
 //! Decided from the plan and the body before anything is built. Work: one pass over the plan's
 //! corners, three directions and two lengths each.
@@ -68,7 +77,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::units::Length;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
@@ -114,6 +123,9 @@ pub(crate) struct SaddleCorner {
     /// Whether [`saddle`] takes the corner with a net among its walls: what the first pass
     /// leaves there is then read off its body. `false` in the other passes.
     pub(crate) nets: bool,
+    /// Whether it is a corner of both bends that [`saddle`] takes for the other corner of its odd
+    /// edge alone, under a curved or leaning shared face (row `PF8191`, module docs).
+    pub(crate) beside: bool,
 }
 
 /// What a first pass leaves at a corner for the second pass to round with the corner's
@@ -149,6 +161,23 @@ pub(crate) struct Saddle {
     /// built. The odd rounds are asked alone first, whose own refusal names a size that fits;
     /// where they build, this is the refusal.
     pub(crate) doubt: Option<(VertexId, RollRefusedWhy)>,
+    /// Whether the second pass is the blend its asks alone are on the first pass's body, with
+    /// all such a blend does where its one pass is refused (rows `PF8759`, `PF8825`: rounds
+    /// whose bands cross past their ends go in turns, a round too large names the size that
+    /// fits). Else it is one pass.
+    pub(crate) in_turn: bool,
+}
+
+impl Saddle {
+    /// The vertices [`rolled`] leaves to these passes: every corner but those of an odd edge
+    /// taken with a corner of both bends under a curved or leaning face ([`SaddleCorner::beside`]).
+    /// Where that edge's whole group of rounds can go first it does, and the edge's other corner
+    /// is found again in the pass that holds the group (row `PF8191`).
+    pub(crate) fn held(&self) -> Vec<VertexId> {
+        let free = |c: &SaddleCorner| self.corners.iter().any(|x| x.beside && x.odd == c.odd);
+        let held = self.corners.iter().filter(|c| !free(c));
+        held.map(|c| c.vertex).collect()
+    }
 }
 
 /// A corner of one round and two of one radius that bend the other way, read for [`rolled`].
@@ -382,7 +411,74 @@ pub(crate) fn rolled(
         owed,
         corners: found.into_iter().map(|c| c.corner).collect(),
         rolled: true,
+        in_turn: false,
     }))
+}
+
+/// The odd edge, the pair and the pair's radius of a corner of three asked edges, each a ball's
+/// circular round, one of one bend and two of the other of one radius, the pair sharing one face
+/// and each holding one side of the odd edge, its other edges at the vertex only seams
+/// ([`rolled`]); `None` where `c` is not one.
+fn mixed_corner(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    c: &crate::Corner,
+) -> Option<(EdgeId, [EdgeId; 2], f64)> {
+    let seam = |e: EdgeId| {
+        body.edge(e).is_some_and(|edge| {
+            let mut faces = edge.fins().map(|f| f.face);
+            matches!((faces.next(), faces.next(), faces.next()), (Some(a), Some(b), None) if a == b)
+        })
+    };
+    let faces_of = |e: EdgeId| -> Vec<FaceId> {
+        body.edge(e)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
+    };
+    let blended = c.blended();
+    let of = |bend: Bend| -> Vec<EdgeId> {
+        blended
+            .iter()
+            .copied()
+            .filter(|&e| super::bend_of(plan, e) == Some(bend))
+            .collect()
+    };
+    let (convex, concave) = (of(Bend::Convex), of(Bend::Concave));
+    let ((&[odd], &[a, b]) | (&[a, b], &[odd])) = (convex.as_slice(), concave.as_slice()) else {
+        return None;
+    };
+    if blended.len() != 3
+        || !c.others().iter().all(|&e| seam(e))
+        || !blended.iter().all(|&e| ball_round(plan, asks, e))
+    {
+        return None;
+    }
+    let size = |e: EdgeId| size_of(plan, asks, e).map(Length::mm);
+    let (Some(_), Some(r), Some(r_b)) = (size(odd), size(a), size(b)) else {
+        return None;
+    };
+    // one radius along the pair, so the second pass rolls one ball along the arc
+    if !same_radius(r, r_b) {
+        return None;
+    }
+    let (fa, fb, fo) = (faces_of(a), faces_of(b), faces_of(odd));
+    let mut floors = fa.iter().filter(|f| fb.contains(f) && !fo.contains(f));
+    let (Some(_), None) = (floors.next(), floors.next()) else {
+        return None;
+    };
+    // each pair edge's side of the odd edge
+    let side = |fs: &[FaceId]| -> Option<FaceId> {
+        let mut on = fs.iter().copied().filter(|f| fo.contains(f));
+        let first = on.next()?;
+        on.next().is_none().then_some(first)
+    };
+    let (Some(sa), Some(sb)) = (side(&fa), side(&fb)) else {
+        return None;
+    };
+    if sa == sb {
+        return None;
+    }
+    Some((odd, [a, b], r))
 }
 
 /// Corner `c` as [`rolled`] reads it; `held` where the saddle passes take it.
@@ -395,62 +491,14 @@ fn rolled_corner(
     c: &crate::Corner,
     held: bool,
 ) -> Result<Read, InsertError> {
-    let seam = |e: EdgeId| {
-        body.edge(e).is_some_and(|edge| {
-            let mut faces = edge.fins().map(|f| f.face);
-            matches!((faces.next(), faces.next(), faces.next()), (Some(a), Some(b), None) if a == b)
-        })
-    };
-    let faces_of = |e: EdgeId| -> Vec<FaceId> {
-        body.edge(e)
-            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
-    };
     let v = c.vertex();
-    let blended = c.blended();
-    let of = |bend: Bend| -> Vec<EdgeId> {
-        blended
-            .iter()
-            .copied()
-            .filter(|&e| super::bend_of(plan, e) == Some(bend))
-            .collect()
-    };
-    let (convex, concave) = (of(Bend::Convex), of(Bend::Concave));
-    let ((&[odd], &[a, b]) | (&[a, b], &[odd])) = (convex.as_slice(), concave.as_slice()) else {
-        return Ok(Read::Other);
-    };
-    if blended.len() != 3
-        || !c.others().iter().all(|&e| seam(e))
-        || !blended.iter().all(|&e| ball_round(plan, asks, e))
-        || opts.corner_style(v) == crate::CornerChoice::Setback
-    {
+    if opts.corner_style(v) == crate::CornerChoice::Setback {
         return Ok(Read::Other);
     }
-    let size = |e: EdgeId| size_of(plan, asks, e).map(Length::mm);
-    let (Some(_), Some(r), Some(r_b)) = (size(odd), size(a), size(b)) else {
+    let Some((odd, [a, b], r)) = mixed_corner(body, plan, asks, c) else {
         return Ok(Read::Other);
     };
-    // one radius along the pair, so the second pass rolls one ball along the arc
-    if !same_radius(r, r_b) {
-        return Ok(Read::Other);
-    }
-    let (fa, fb, fo) = (faces_of(a), faces_of(b), faces_of(odd));
-    let mut floors = fa.iter().filter(|f| fb.contains(f) && !fo.contains(f));
-    let (Some(_), None) = (floors.next(), floors.next()) else {
-        return Ok(Read::Other);
-    };
-    // each pair edge's side of the odd edge
-    let side = |fs: &[FaceId]| -> Option<FaceId> {
-        let mut on = fs.iter().copied().filter(|f| fo.contains(f));
-        let first = on.next()?;
-        on.next().is_none().then_some(first)
-    };
-    let (Some(sa), Some(sb)) = (side(&fa), side(&fb)) else {
-        return Ok(Read::Other);
-    };
-    if sa == sb {
-        return Ok(Read::Other);
-    }
-    let convex_odd = matches!(convex[..], [_]);
+    let convex_odd = super::bend_of(plan, odd) == Some(Bend::Convex);
     let needs = !held && !ring_corner(body, plan, asks, c, odd, [a, b]);
     // each pair edge run on through the vertices where only a seam parts it, to the
     // run's far end (row PF6274)
@@ -481,6 +529,7 @@ fn rolled_corner(
             radius: r,
             along: Along::Arc,
             nets: false,
+            beside: false,
         },
         needs,
         ends,
@@ -817,9 +866,10 @@ struct Candidate {
     /// An equal-radius convex corner whose ball reaches the odd edge's far cliff end (the
     /// pin's `overflows_odd`): the second pass takes the odd round whole on purpose.
     overflows: bool,
-    /// A mixed corner below the fold, which the one pass builds too: taken only with another
-    /// saddle corner on its odd edge (row `PF7198`).
-    below_fold: bool,
+    /// A mixed corner that needs no passes of its own: below the fold, which the one pass builds
+    /// too (row `PF7198`), or under a curved or leaning face, which [`rolled`] or the one pass's
+    /// wrapped round takes (row `PF8191`). Taken only with another saddle corner on its odd edge.
+    companion: bool,
 }
 
 /// The saddle passes of `asks` planned as `plan` on `body` (module docs); `None` where no
@@ -849,16 +899,23 @@ pub(crate) fn saddle(
     let mut candidates: Vec<Candidate> = Vec::new();
     for c in plan.corners() {
         if !matches!(c.kind(), CornerKind::Meet { .. } | CornerKind::Mixed)
-            || !c.others().is_empty()
             || opts.corner_style(c.vertex()) == crate::CornerChoice::Setback
         {
             continue;
         }
-        let overflow =
-            overflowing_odd(body, plan, asks, c.vertex(), c.blended(), tol, budget, stop)?;
-        let Some(found) = candidate(body, plan, asks, c.vertex(), c.blended(), tol, overflow)
-        else {
-            continue;
+        let found = if c.others().is_empty() {
+            let overflow =
+                overflowing_odd(body, plan, asks, c.vertex(), c.blended(), tol, budget, stop)?;
+            candidate(body, plan, asks, c.vertex(), c.blended(), tol, overflow)
+        } else {
+            None
+        };
+        let found = match found {
+            Some(found) => found,
+            None => match companion(body, plan, asks, c, tol)? {
+                Some(found) => found,
+                None => continue,
+            },
         };
         if found.corner.nets {
             // a setback asked there by its distance is the corner asked for (row `PF7379`)
@@ -874,10 +931,10 @@ pub(crate) fn saddle(
     if candidates.is_empty() {
         return Ok(None);
     }
-    // a corner below the fold needs no passes of its own (row PF7198)
+    // a companion needs no passes of its own (rows PF7198, PF8191)
     let needed: Vec<EdgeId> = candidates
         .iter()
-        .filter(|c| !c.below_fold)
+        .filter(|c| !c.companion)
         .map(|c| c.corner.odd)
         .collect();
     candidates.retain(|c| needed.contains(&c.corner.odd));
@@ -902,25 +959,20 @@ pub(crate) fn saddle(
     });
     // nor a pair edge of another corner, whose pair is not itself first
     let crossed = |c: &Candidate| c.corner.pair.iter().any(|p| odd.contains(p));
-    // an edge taken with a corner below the fold keeps both its corners or neither
+    // an edge taken with a companion keeps both its corners or neither
     let parted: Vec<EdgeId> = candidates
         .iter()
         .map(|c| c.corner.odd)
         .filter(|&o| {
             let mut on = candidates.iter().filter(|c| c.corner.odd == o);
-            on.clone().any(|c| c.below_fold) && on.any(crossed)
+            on.clone().any(|c| c.companion) && on.any(crossed)
         })
         .collect();
     candidates
         .retain(|c| odd.contains(&c.corner.odd) && !crossed(c) && !parted.contains(&c.corner.odd));
     // room along each edge for every corner on it, summed
-    let length = |e: EdgeId| {
-        body.edge(e).and_then(|edge| {
-            let [a, b] = edge.ends();
-            Some((body.vertex(a)?.point() - body.vertex(b)?.point()).length())
-        })
-    };
-    let fits = |e: EdgeId, need: f64| length(e).is_some_and(|len| roomy(need, len, tol));
+    let fits =
+        |run: &[EdgeId], need: f64| length_of(body, run).is_some_and(|len| roomy(need, len, tol));
     let mut dropped: Vec<EdgeId> = Vec::new();
     for c in &candidates {
         let o = c.corner.odd;
@@ -929,19 +981,19 @@ pub(crate) fn saddle(
             .filter(|x| x.corner.odd == o)
             .map(|x| x.corner.radius)
             .sum();
-        let crowded = c.corner.pair.iter().any(|&p| {
+        let crowded = c.corner.runs.iter().any(|run| {
             let back: f64 = candidates
                 .iter()
                 .flat_map(|x| x.corner.pair.into_iter().zip(x.setback))
-                .filter(|&(e, _)| e == p)
+                .filter(|(e, _)| run.contains(e))
                 .map(|(_, back)| back)
                 .sum();
-            !fits(p, back)
+            !fits(run, back)
         });
         // one overflowing corner on the odd edge: the second pass takes its round whole
         let single_overflow =
             c.overflows && candidates.iter().filter(|x| x.corner.odd == o).count() == 1;
-        if (crowded || !(single_overflow || fits(o, reach))) && !dropped.contains(&o) {
+        if (crowded || !(single_overflow || fits(&[o], reach))) && !dropped.contains(&o) {
             dropped.push(o);
         }
     }
@@ -969,6 +1021,7 @@ pub(crate) fn saddle(
         rolled: false,
         owed: Vec::new(),
         doubt: None,
+        in_turn: false,
     }))
 }
 
@@ -1166,7 +1219,7 @@ fn candidate(
         return None;
     }
     // both convexities: at or past the fold, or with the odd edge's other corner
-    let below_fold = mixed && {
+    let companion = mixed && {
         let fold = r * sin_t / (1.0 - sin_t);
         !(big_r >= fold * (1.0 - FOLD_MARGIN))
     };
@@ -1175,16 +1228,10 @@ fn candidate(
     } else {
         leaning_setbacks(big_r, d_odd, [d_a, d_b])?
     };
-    let length = |e: EdgeId| {
-        body.edge(e).and_then(|edge| {
-            let [s, t] = edge.ends();
-            (s != t).then_some(())?;
-            Some((body.vertex(s)?.point() - body.vertex(t)?.point()).length())
-        })
-    };
     let (ea, eb) = (*edges.get(a)?, *edges.get(b)?);
     let [back_a, back_b] = setback;
-    if !(roomy(back_a, length(ea)?, tol) && roomy(back_b, length(eb)?, tol)) {
+    if !(roomy(back_a, length_of(body, &[ea])?, tol) && roomy(back_b, length_of(body, &[eb])?, tol))
+    {
         return None;
     }
     Some(Candidate {
@@ -1196,16 +1243,83 @@ fn candidate(
             radius: r,
             along: Along::Arc,
             nets: !stored,
+            beside: false,
         },
         setback,
         overflows,
-        below_fold,
+        companion,
     })
 }
 
-/// The unit direction of `e` at its end `v`, along the edge, and its two faces, each stored as
-/// a plane or a net: `None` for any other edge, and for one with no direction there.
-fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [FaceId; 2])> {
+/// The corner `c` of both bends whose shared face is curved, stored as a net or leans on the odd
+/// edge, or whose vertex holds seams besides, read as the companion of the odd edge's other
+/// corner (row `PF8191`, module docs); `None` where it is not one or its odd round leaves no room
+/// on a pair run. The setbacks are the tangent directions' own at the vertex and decide
+/// room alone; what the first pass leaves is read off its body.
+///
+/// # Errors
+///
+/// As [`pair_run`].
+fn companion(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    c: &crate::Corner,
+    tol: f64,
+) -> Result<Option<Candidate>, InsertError> {
+    let v = c.vertex();
+    let Some((odd, [a, b], radius)) = mixed_corner(body, plan, asks, c) else {
+        return Ok(None);
+    };
+    let read = || {
+        let big_r = size_of(plan, asks, odd).map(Length::mm)?;
+        let [d_odd, d_a, d_b] = [odd, a, b].map(|e| away_at(body, e, v));
+        leaning_setbacks(big_r, d_odd?, [d_a?, d_b?])
+    };
+    let Some(setback) = read() else {
+        return Ok(None);
+    };
+    let (Some(run_a), Some(run_b)) = (
+        pair_run(body, plan, asks, v, a, radius)?,
+        pair_run(body, plan, asks, v, b, radius)?,
+    ) else {
+        return Ok(None);
+    };
+    let runs = [run_a, run_b];
+    let fits = |(run, back): (&Vec<EdgeId>, f64)| {
+        length_of(body, run).is_some_and(|len| roomy(back, len, tol))
+    };
+    if !runs.iter().zip(setback).all(fits) {
+        return Ok(None);
+    }
+    Ok(Some(Candidate {
+        corner: SaddleCorner {
+            vertex: v,
+            odd,
+            pair: [a, b],
+            runs,
+            radius,
+            along: Along::Arc,
+            nets: true,
+            beside: true,
+        },
+        setback,
+        overflows: false,
+        companion: true,
+    }))
+}
+
+/// The length of a run of edges, each at least its chord; `None` where one is closed or gone.
+fn length_of(body: &Brep, run: &[EdgeId]) -> Option<f64> {
+    run.iter().try_fold(0.0, |sum, &e| {
+        let [s, t] = body.edge(e)?.ends();
+        (s != t).then_some(())?;
+        Some(sum + (body.vertex(s)?.point() - body.vertex(t)?.point()).length())
+    })
+}
+
+/// The unit direction of `e` at its end `v`, along the edge; `None` where it has none.
+fn away_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3> {
     let edge = body.edge(e)?;
     let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
@@ -1215,7 +1329,14 @@ fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [FaceId; 2])> {
     } else {
         -curve.jet::<1>(interval.max(), Approach::Below).d[0]
     };
-    let dir = dir.normalized()?;
+    dir.normalized().map(UnitVec3::as_vec)
+}
+
+/// The unit direction of `e` at its end `v`, along the edge, and its two faces, each stored as
+/// a plane or a net: `None` for any other edge, and for one with no direction there.
+pub(crate) fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [FaceId; 2])> {
+    let dir = away_at(body, e, v)?;
+    let edge = body.edge(e)?;
     let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
     let &[f0, f1] = fins.as_slice() else {
         return None;
@@ -1224,7 +1345,7 @@ fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [FaceId; 2])> {
         body.face(f)
             .is_some_and(|x| matches!(x.surface(), Surface::Plane(_) | Surface::Nurbs(_)))
     };
-    (wall(f0) && wall(f1)).then_some((dir.as_vec(), [f0, f1]))
+    (wall(f0) && wall(f1)).then_some((dir, [f0, f1]))
 }
 
 /// `saddle` with each of its corners beside nets whose odd round is the smaller turned about
@@ -1245,7 +1366,7 @@ pub(crate) fn larger_first(
     saddle: Saddle,
 ) -> Result<Saddle, VertexId> {
     let small = |c: &SaddleCorner| {
-        c.nets
+        (c.nets && !c.beside)
             .then(|| size_of(plan, asks, c.odd))
             .flatten()
             .map(Length::mm)
@@ -1274,6 +1395,7 @@ pub(crate) fn larger_first(
                 radius,
                 along: Along::Mitre { plane, rim: c.pair },
                 nets: true,
+                beside: false,
             });
             (c.pair.to_vec(), vec![c.odd])
         } else {
@@ -1910,6 +2032,7 @@ mod tests {
             slight: false,
             owed: None,
             contact: None,
+            beside: None,
         }
     }
 
@@ -1929,6 +2052,7 @@ mod tests {
                 radius: 1.0,
                 along: Along::Arc,
                 nets: false,
+                beside: false,
             },
             needs: true,
             ends: Some(Ok(ends)),

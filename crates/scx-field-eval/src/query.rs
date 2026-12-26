@@ -7,6 +7,9 @@ use scx_num::{
 };
 use std::fmt;
 
+mod batch;
+pub use batch::{BatchQueryError, Sample};
+
 /// A numerical answer carries no certification guarantee.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum Answer<T> {
@@ -76,10 +79,14 @@ impl Evaluator<'_> {
             Ok(value) => value,
             Err(cause) => return answer(Err(cause), scratch.node),
         };
-        match value.grad {
-            Ok([x, y, z]) => Ok(Answer::Value(Vec3::new(x, y, z))),
-            Err(e) => answer(Err(e.cause), Some(e.node)),
-        }
+        gradient(value)
+    }
+}
+
+fn gradient(value: super::Value) -> Result<Answer<Vec3>, QueryError> {
+    match value.grad {
+        Ok([x, y, z]) => Ok(Answer::Value(Vec3::new(x, y, z))),
+        Err(e) => answer(Err(e.cause), Some(e.node)),
     }
 }
 

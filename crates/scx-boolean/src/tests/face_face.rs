@@ -877,8 +877,9 @@ fn a_speck_is_not_a_loop() {
 /// the span at. The face is the plane `z = 0` over `y >= 0`, its edge the `x` axis, and the
 /// piece a line along the edge, 10 long, that leaves both. Its end is accepted just under,
 /// at and just over `READ` (the window's outer bound), at either end and in either direction.
-/// It is not where the piece leaves the edge onto the face, where it leaves the edge before
-/// the face, or where no place beside the end is within `READ` of the edge.
+/// It is not where the piece leaves the edge onto the face, or where no place beside the end is
+/// within `READ` of the edge. Where the piece leaves the edge before the face, the pin's reading
+/// of the last place on the face decides ([`ends_along`], row PF8602).
 #[test]
 fn an_open_end_beside_an_edge_is_judged_at_the_distance_it_was_read_at() {
     use core::convert::Infallible;
@@ -886,12 +887,19 @@ fn an_open_end_beside_an_edge_is_judged_at_the_distance_it_was_read_at() {
     use scx_curve::{Curve, Line};
     use scx_num::extent1d::Extent1d;
 
-    use crate::faceface::ends_beside;
+    use crate::faceface::{ends_along, ends_beside};
 
     const READ: f64 = 1.45e-5;
+    // The coincidence: a point as near the face is on it.
     const ONE: f64 = 1e-5;
+    // Twice the zone: the pin's intersection tolerance of two exact entities.
+    const BAND: f64 = 2e-5;
+    // The edge, its vertices clear of the piece.
+    let rim = Curve::Line(Line::new(pt([0.0; 3]), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let over = Extent1d::new(-5.0, 15.0).unwrap();
     // The piece from `(0, 0, 0)` to `(10, y, z)`, its far end the open one.
-    let judged = |y: f64, z: f64| -> bool {
+    // `off` is how much too far from the face its points are read.
+    let judged_off = |y: f64, z: f64, off: f64| -> bool {
         let far = pt([10.0, y, z]);
         let answers = [false, true].map(|turned| {
             let (a, b) = if turned {
@@ -902,13 +910,19 @@ fn an_open_end_beside_an_edge_is_judged_at_the_distance_it_was_read_at() {
             let curve = Curve::Line(Line::new(a, b - a).unwrap());
             let t = Extent1d::new(0.0, 1.0).unwrap();
             let end = if turned { t.min() } else { t.max() };
-            let face = |t: f64, _: &mut Budget| Ok::<_, Infallible>(curve.point(t).z.abs() <= READ);
+            let face = |t: f64, _: &mut Budget| Ok::<_, Infallible>(curve.point(t).z.abs() + off);
             let edge = |t: f64, _: &mut Budget| {
                 let p = curve.point(t);
                 Ok(fmath::hypot(p.y, p.z) <= READ)
             };
             let mut budget = Budget::unlimited();
-            ends_beside(&curve, t, end, ONE, &mut budget, edge, face).unwrap()
+            let other = if turned { t.max() } else { t.min() };
+            let along = |at: f64, budget: &mut Budget| {
+                let on = (&rim, over);
+                Ok(ends_along(&curve, [other, at], on, BAND, budget, &Stop::new()).unwrap())
+            };
+            let stub = |_: f64, _: f64| false;
+            ends_beside(t, end, [READ, ONE], &mut budget, edge, face, stub, along).unwrap()
         });
         assert_eq!(
             answers[0], answers[1],
@@ -916,6 +930,7 @@ fn an_open_end_beside_an_edge_is_judged_at_the_distance_it_was_read_at() {
         );
         answers[0]
     };
+    let judged = |y: f64, z: f64| judged_off(y, z, 0.0);
     for z in [0.5 * READ, READ - 4e-13, READ, READ + 4e-13] {
         assert!(judged(0.0, z), "z {z:e}");
         assert!(judged(0.0, -z), "z {:e}", -z);
@@ -923,12 +938,133 @@ fn an_open_end_beside_an_edge_is_judged_at_the_distance_it_was_read_at() {
     // Off the edge and still on the face: the piece goes on over it.
     assert!(!judged(READ + 4e-13, 0.0));
     assert!(!judged(1.1 * READ, 0.5 * READ));
-    // Off the edge at 0.95 of the way, off the face at 0.99: two places 0.4 apart.
+    // Off the edge at 0.9 of the way, off the face at 0.95: two places 0.5 apart. The piece is
+    // straight, so at 0.95 it stands `0.95 / 0.9 READ = 1.5306e-5` from the edge, inside twice the
+    // zone, and makes `READ / 0.9 / 10 = 1.61e-6` with it, parallel within half a degree.
+    let off_at = |edge: f64, z: f64| ((READ / edge) * (READ / edge) - z * z).sqrt();
+    let z = ONE / 0.95;
+    let y = off_at(0.9, z);
+    assert!((0.95 * fmath::hypot(y, z) - 1.530_555_6e-5).abs() < 1e-12);
+    assert!(judged(y, z));
+    // Off the edge at 0.95 of the way, `READ` from the face at 0.99: on neither at its end.
     let z = READ / 0.99;
-    let y = ((READ / 0.95) * (READ / 0.95) - z * z).sqrt();
-    assert!(!judged(y, z));
+    assert!(judged(off_at(0.95, z), z));
+    // Off the edge, its end between the coincidence and `READ` from the face: off that too. An
+    // end as near as the coincidence is on the face, and the piece goes on over it.
+    assert!(judged(off_at(0.95, 1.01 * ONE), 1.01 * ONE));
+    assert!(!judged(off_at(0.95, 0.99 * ONE), 0.99 * ONE));
+    // One just inside the coincidence, read just outside: the pin's reading of the edge decides it
+    // alone, and `READ / 0.95 = 1.526e-5` from the edge the piece ends there.
+    let (z, wrong) = (0.9999 * ONE, 2e-8);
+    assert!(judged_off(off_at(0.95, z), z, wrong));
     // Past `READ` from the edge at the last sample too: not an end beside it.
     assert!(!judged(0.0, 1.2 * READ));
+}
+
+/// `PF8602`: a piece that leaves an edge at its vertex. The edge is the negative `x` axis, its
+/// vertex the origin, and the face the plane `z = 0`, which goes on past the vertex. A stub that
+/// leaves both together ends on the vertex, by however little its end is past the distance read.
+/// One that leaves the vertex square across the edge and stays by the face does not: where it is
+/// last on the face, `z = R`, it is `sqrt(1 + 2.1^2) R = 2.326 R` from the vertex, past the sum of
+/// the zones, though within `R` of its last place within `1.45 R` of the vertex.
+#[test]
+fn a_piece_leaves_an_edge_at_its_vertex_only_where_it_leaves_the_face_too() {
+    use core::convert::Infallible;
+
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use crate::faceface::{ends_along, ends_beside, leaves_at_vertex};
+
+    const R: f64 = 1e-5;
+    const BAND: f64 = 2.0 * R;
+    let rim = Curve::Line(Line::new(pt([-1.0, 0.0, 0.0]), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let vertices = [0.0, 1.0].map(|v| rim.point(v));
+    // The straight piece from the origin to `far`, most of its parameters spent beside the origin:
+    // at `t` it is `t / (100 - 99 t)` of the way.
+    let ends = |far: [f64; 3], read: f64| -> bool {
+        let answers = [false, true].map(|turned| {
+            let (mut points, mut weights) = (vec![[0.0; 3], far], vec![100.0, 1.0]);
+            if turned {
+                points.reverse();
+                weights.reverse();
+            }
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let curve = Curve::Nurbs(std::sync::Arc::new(
+                NurbsCurve::new(knots, points, Some(weights)).unwrap(),
+            ));
+            let t = Extent1d::new(0.0, 1.0).unwrap();
+            let (end, other) = if turned { (0.0, 1.0) } else { (1.0, 0.0) };
+            let from_vertex = |t: f64| curve.point(t).distance(vertices[1]);
+            let beside = |t: f64, _: &mut Budget| Ok::<_, Infallible>(from_vertex(t) <= read);
+            let face = |t: f64, _: &mut Budget| Ok(curve.point(t).z.abs());
+            let stub = |a: f64, b: f64| {
+                leaves_at_vertex(vertices, [a, b].map(|t| curve.point(t)), [read, R, BAND])
+            };
+            let along = |at: f64, budget: &mut Budget| {
+                let on = (&rim, over);
+                Ok(ends_along(&curve, [other, at], on, BAND, budget, &Stop::new()).unwrap())
+            };
+            let mut budget = Budget::unlimited();
+            ends_beside(t, end, [read, R], &mut budget, beside, face, stub, along).unwrap()
+        });
+        assert_eq!(answers[0], answers[1], "{far:?}: one answer both ways");
+        answers[0]
+    };
+    for read in [R, 1.45 * R] {
+        assert!(ends([0.0, 0.0, read + 4.3e-14], read), "read {read:e}");
+        assert!(
+            !ends([0.0, 2.1 * 1.46 * R, 1.46 * R], read),
+            "read {read:e}"
+        );
+    }
+}
+
+/// `PF8602`: where a piece that leaves an edge still ends on it, the pin's `ends_on_edge`. The
+/// edge is the `x` axis from 0 to 10; the piece starts on it at `x = 3` and ends at a height and
+/// an angle worked out here.
+#[test]
+fn an_unplaced_end_is_on_the_edge_within_the_band_clear_of_its_vertices_and_parallel_to_it() {
+    use scx_curve::{Curve, Line};
+    use scx_num::consts::PARALLEL_ANGLE_RAD;
+    use scx_num::extent1d::Extent1d;
+
+    use crate::faceface::ends_along;
+
+    const BAND: f64 = 2e-5;
+    let rim = Curve::Line(Line::new(pt([0.0; 3]), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let over = Extent1d::new(0.0, 10.0).unwrap();
+    // The piece from `(3, 0, 0)` to `to`, asked of either end.
+    let on = |to: [f64; 3]| -> bool {
+        let (a, b) = (pt([3.0, 0.0, 0.0]), pt(to));
+        let answers = [(a, b, [0.0, 1.0]), (b, a, [1.0, 0.0])].map(|(p, q, ends)| {
+            let curve = Curve::Line(Line::new(p, q - p).unwrap());
+            let mut budget = Budget::unlimited();
+            ends_along(&curve, ends, (&rim, over), BAND, &mut budget, &Stop::new()).unwrap()
+        });
+        assert_eq!(answers[0], answers[1], "{to:?}: one answer both ways");
+        answers[0]
+    };
+    // Just inside twice the zone, level or leaning off the edge at 60 degrees, and just past it.
+    let lean = |d: f64| [4.0, d * 0.75_f64.sqrt(), d * 0.5];
+    for (d, is) in [(BAND * (1.0 - 1e-6), true), (BAND * (1.0 + 1e-6), false)] {
+        assert_eq!(on([4.0, 0.0, d]), is, "{d:e}");
+        assert_eq!(on(lean(d)), is, "{d:e} leaning");
+    }
+    // Inside the band all along, but crossing the edge where it starts: `1.5e-5` high after a run
+    // that makes the angle just under and just over half a degree with it.
+    let high = 1.5e-5;
+    let run = |angle: f64| 3.0 + high / fmath::tan(angle);
+    assert!(on([run(PARALLEL_ANGLE_RAD * 0.999), 0.0, high]));
+    assert!(!on([run(PARALLEL_ANGLE_RAD * 1.001), 0.0, high]));
+    // Within the band of the edge's vertex, on that vertex or past the edge.
+    assert!(!on([10.0 - 0.5 * BAND, 0.0, 0.0]));
+    assert!(!on([10.0 + 0.5 * BAND, 0.0, 0.0]));
+    assert!(on([10.0 - 2.0 * BAND, 0.0, 0.0]));
+    // Past the edge altogether.
+    assert!(!on([11.0, 0.0, 0.0]));
 }
 
 /// `PF740`: only the piece is bounded, the whole of it. Two circles of radius 0.07 in one

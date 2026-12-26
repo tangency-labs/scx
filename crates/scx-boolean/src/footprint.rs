@@ -43,13 +43,36 @@
 //! along the face the lean has no bound, and the shadow is read square to its axis instead, both
 //! its sides, over all of its length in the box: at a height where it only touches the face it
 //! can lie in the film anywhere along that.
+//!
+//! All of this is read on `a`'s face, where `P`'s area is known: moved to `b`'s it would grow by the
+//! angle between them. On a cone or a torus (PF7597) the lines are the surface's own normals, and
+//! its walls are read in cells ([`sheet`]).
+//!
+//! `deep` past `P`. Where nothing in the film shows the face anything, `K` is over `P` alone, and
+//! how far the two part over that is read. Where something does, how far they part there too is
+//! asked: two planes by their tilt, two of one round kind in closed form ([`parting`]). For any
+//! other pair, and one that parts by more than the walls are looked for in, neither is known. What
+//! is stated then is the same sum at the thickness the pair has over `P`: an estimate, short where
+//! the two part farther over a wall's shadow, and tagged so ([`Owed::FilmLocal`], [`Amount`]).
+//!
+//! Where no such sum is read, what is stated is an estimate too: that of the film read on its other
+//! face, else the shared area times the thickness. So for one whose first face is a net, or bends
+//! too sharply for the film, and one between planes square to each other, whose heights run along the
+//! second. No walls are in the last. An estimate as well is any film beside a closed net whose box
+//! may leave out a part at its cut ([`cut_short`]).
+//!
+//! `P` is read on the first face, so an area measured on `b`'s is asked with the operands turned
+//! about ([`lump_volume`], [`Shared::on_b`]): moved to `a`'s it is no bound.
 
 use core::f64::consts::PI;
 
-use scx_brep::{Brep, Face, FaceId};
+use scx_brep::op::{Removal, Removed};
+use scx_brep::{Brep, Draft, Face, FaceId};
+use scx_num::cert::{Basis, Owed};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -58,6 +81,8 @@ use scx_surface::Surface;
 use crate::geom::Operands;
 use crate::guard::feet_rounding;
 
+mod sheet;
+
 /// What a film's two faces share, over one of them.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Shared {
@@ -65,28 +90,61 @@ pub(crate) struct Shared {
     pub(crate) area: f64,
     /// Their corners in the first face's uv, where the pieces are polygons there.
     pub(crate) corners: Vec<Point2>,
+    /// Whether the area is measured on `b`'s face, not `a`'s. It has no corners then.
+    pub(crate) on_b: bool,
 }
 
-/// An upper bound on the volume of the film between `faces` (`a`'s, then `b`'s) over `shared`:
-/// its whole footprint times the most its sides stand apart, no less than the resolution. Infinite
-/// where a face near it has no box.
+/// What a record states of the volume of a film left out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Amount {
+    /// The volume, mm3: an upper bound, or an estimate where `owed` names a debt.
+    pub(crate) mm3: f64,
+    /// Why it is no bound ([`Removed::owed`]).
+    pub(crate) owed: Option<Owed>,
+}
+
+impl Amount {
+    /// The same, no less than `mm3`.
+    pub(crate) fn at_least(self, mm3: f64) -> Self {
+        Self {
+            mm3: self.mm3.max(mm3),
+            ..self
+        }
+    }
+
+    /// Records on `draft` a feature left out as `how`, `area` of it, of this volume. The body notes
+    /// a debt too, so the result's warnings name it.
+    pub(crate) fn note(self, draft: &mut Draft, how: Removal, area: f64) {
+        draft.note_removed(Removed {
+            how,
+            area,
+            bound: self.mm3,
+            owed: self.owed,
+        });
+        if let Some(owed) = self.owed {
+            draft.note(Basis::Sampled { owed });
+        }
+    }
+}
+
+/// The volume of the film between `faces` (`a`'s, then `b`'s) over `shared`:
+/// its whole footprint times the most its sides stand apart, no less than the resolution. An upper
+/// bound, or tagged an estimate where the most is not known over all of it (module docs). Infinite
+/// where a face of the operands has no box, only: such a bound is true but cannot be saved, as
+/// `scx-record` refuses to read one back (no case known).
 /// `toward`: as [`crate::guard::pair_depth`]'s.
-///
-/// A film on a plane, a cylinder or a sphere. On any other surface the footprint is `shared`
-/// alone, as no width of its rim is read there: the bound does not cover walls that lean (open,
-/// PF7597). A wafer's record, a mouth's and a widened vertex's are not read here and state
-/// their area times the resolution (open, PF7598). An infinite bound
-/// is true but cannot be saved: `scx-record` refuses to read one back (open, PF7597; no case known).
 ///
 /// perf: one box test per face of both operands, again for each round that finds more of them near
 /// the film, and for each near it a closed form; `CELLS^2` boxes and normals for a shelf, and
-/// for a torus or a rod no closed form reads. Only for a film left out.
+/// for a torus or a rod no closed form reads. On a cone or a torus the cells of [`sheet::near`] for
+/// each wall near it; where no sum is read, all of that again on the other face. Only for a film left
+/// out.
 pub(crate) fn film_volume(
     ops: Operands<'_>,
     faces: [FaceId; 2],
     shared: &Shared,
     toward: Option<Vec3>,
-) -> f64 {
+) -> Amount {
     volume(ops, faces, shared, toward, ops.a.resolution().zone().mm())
 }
 
@@ -97,15 +155,24 @@ fn volume(
     shared: &Shared,
     toward: Option<Vec3>,
     least: f64,
-) -> f64 {
+) -> Amount {
+    if shared.on_b {
+        let first = Shared {
+            on_b: false,
+            ..shared.clone()
+        };
+        let [fa, fb] = faces;
+        return volume(turned(ops), [fb, fa], &first, toward.map(|u| -u), least);
+    }
     let (Some(a), Some(b)) = (ops.a.face(faces[0]), ops.b.face(faces[1])) else {
-        return f64::INFINITY;
+        return Amount {
+            mm3: f64::INFINITY,
+            owed: None,
+        };
     };
     // The pair was read as one place, so it stands within the reach it was read at.
     let depth = apart(a, b, shared)
-        .unwrap_or_else(|| {
-            crate::guard::pair_depth(ops, faces, toward).min(ops.coincidence(None, None))
-        })
+        .unwrap_or_else(|| crate::guard::pair_depth(ops, faces, toward).min(reach(ops, [a, b])))
         .max(least);
     // Two planes part farther over what the footprint gains, by their tilt: the tangent, as the
     // height is read along `a`'s normal. Infinite for planes square to each other, no film.
@@ -116,34 +183,100 @@ fn volume(
         }
         _ => 0.0,
     };
-    let grown = grown(ops, [a, b], shared, depth, tilt);
-    let gained = if grown.area > 0.0 {
-        grown.area * grown.deep
-    } else {
-        0.0
+    let over = shared.area * depth;
+    let sum = |grown: Grown| {
+        let gained = if grown.area > 0.0 {
+            grown.area * grown.deep
+        } else {
+            0.0
+        };
+        let mm3 = ((over + gained) * grown.outward + grown.whole) * (1.0 + gamma(6));
+        mm3.is_finite().then_some((mm3, grown.owed))
     };
-    (shared.area * depth + gained) * grown.outward * (1.0 + gamma(6))
+    let short = cut_short(ops).then_some(Owed::FilmLocal);
+    if let Some((mm3, owed)) = grown(ops, [a, b], shared, depth, tilt).and_then(sum) {
+        return Amount {
+            mm3,
+            owed: owed.or(short),
+        };
+    }
+    // The shared area is not `b`'s, nor are the corners in its uv: an estimate, whatever is known of
+    // the rest.
+    let other = Shared {
+        area: shared.area,
+        ..Shared::default()
+    };
+    let read = grown(turned(ops), [b, a], &other, depth, tilt).and_then(sum);
+    Amount {
+        mm3: read.map_or(over, |(mm3, _)| mm3),
+        owed: Some(Owed::FilmLocal),
+    }
 }
 
-/// An upper bound on the volume of a lump left out between `faces` (`a`'s, then `b`'s), `area` an
-/// upper bound on what it covers of one of them and `deep` on how far they part over it, for the
-/// records that know no more of its outline (PF7598). It is a film: walls that lean carry it wider
-/// as they do one ([`film_volume`], over all of the first face), so its area times its thickness is
-/// not enough. Never less than that, nor than its area times the resolution.
+/// `ops` with the second first.
+const fn turned(ops: Operands<'_>) -> Operands<'_> {
+    Operands { a: ops.b, b: ops.a }
+}
+
+/// Whether the box of a face may leave out a part of it: a closed net's, whose uv box is cut at the
+/// period by a rounding's bar that grows with its parameters ([`Face::uv_cover`], PF7782). The boxes
+/// here are of the uv box.
 ///
-/// perf: as [`film_volume`], once per record.
-pub(crate) fn lump_volume(ops: Operands<'_>, faces: [FaceId; 2], area: f64, deep: f64) -> f64 {
-    let shared = Shared {
-        area,
-        corners: Vec::new(),
+/// perf: for each net of the operands its cover, once per film.
+fn cut_short(ops: Operands<'_>) -> bool {
+    let mut faces = [ops.a, ops.b].into_iter().flat_map(Brep::faces);
+    faces.any(|f| {
+        matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
+            && f.uv_cover() != f.uv_box()
+    })
+}
+
+/// The most the faces `pair` (`a`'s, then `b`'s) part where they are read as one place: the
+/// coincidence of all either records, its edges' and their ends' records with it (what stage 4 reads
+/// them at is no more, [`crate::contact::pair_accuracy`]), and no less than the resolution.
+pub(crate) fn reach(ops: Operands<'_>, [a, b]: [Face<'_>; 2]) -> f64 {
+    ops.coincidence(a.rim_accuracy(), b.rim_accuracy())
+        .max(ops.a.resolution().zone().mm())
+}
+
+/// The volume of the lumps left out between `faces` (`a`'s, then `b`'s), `areas` upper bounds on what
+/// they cover of each, a lump in one of the two, and `deep` on how far they part over it, for the
+/// records that know no more of its outline (PF7598). Each is a film: walls that lean carry it wider
+/// as they do one ([`film_volume`], over all of the face its area is of), so its area times its
+/// thickness is not enough. A bound or an estimate as that film's is. Never less than its area times
+/// `deep`, nor than its area times the resolution.
+///
+/// perf: as [`film_volume`], once per record and face measured.
+pub(crate) fn lump_volume(
+    ops: Operands<'_>,
+    faces: [FaceId; 2],
+    areas: [f64; 2],
+    deep: f64,
+) -> Amount {
+    let deep = deep.max(ops.a.resolution().zone().mm());
+    let mut sum = Amount {
+        mm3: 0.0,
+        owed: None,
     };
-    volume(
-        ops,
-        faces,
-        &shared,
-        None,
-        deep.max(ops.a.resolution().zone().mm()),
-    )
+    for (area, on_b) in areas.into_iter().zip([false, true]) {
+        if area == 0.0 {
+            continue;
+        }
+        let shared = Shared {
+            area,
+            corners: Vec::new(),
+            on_b,
+        };
+        let one = volume(ops, faces, &shared, None, deep);
+        sum.mm3 = (sum.mm3 + one.mm3) * (1.0 + gamma(1));
+        sum.owed = sum.owed.or(one.owed);
+    }
+    sum
+}
+
+/// Two areas of one lump, on `a`'s face and on `b`'s, as [`lump_volume`] takes it: the smaller alone.
+pub(crate) fn smaller([a, b]: [f64; 2]) -> [f64; 2] {
+    if b < a { [0.0, b] } else { [a, 0.0] }
 }
 
 /// The most two planes stand apart over the shared polygons, along `a`'s normal, with its
@@ -173,23 +306,86 @@ struct Grown {
     deep: f64,
     /// The most an area on `a` grows moved off it by the film's thickness.
     outward: f64,
+    /// The volume of what no area is stated for ([`sheet::growth`]).
+    whole: f64,
+    /// Whether `deep` is only the pair's own thickness over what it shares.
+    owed: Option<Owed>,
+}
+
+/// The most two surfaces of one round kind part anywhere beside the box `all`, from the first; `None`
+/// for any other pair.
+///
+/// Proof. From a point of `a`'s axis (or centre) `e` off `b`'s, a line square to it meets `b`'s rod or
+/// ball no nearer than `r - e` and no farther than `(r + e) / cos`, `cos` of the axes' angle. How far
+/// one axis stands off the other is convex along it, so most at an end of the stretch. Two cones about
+/// one line part at each height by no more than their radii there, a difference linear in the height;
+/// two rings by no more than their centre circles do, and their tubes' radii.
+fn parting(a: &Surface, b: &Surface, all: &Extent3d) -> Option<f64> {
+    let size = |x: Vec3| x.length() + size_of(all);
+    let one = |a: &Frame, b: &Frame| {
+        let from = b.origin() - a.origin();
+        let z = a.z().as_vec();
+        (z.cross(b.z().as_vec()).length() <= gamma(8)
+            && from.cross(z).length() <= gamma(12) * size(from))
+        .then(|| from.dot(z))
+    };
+    let far = match (a, b) {
+        (Surface::Cylinder(c), Surface::Cylinder(w)) => {
+            let (z, y) = (c.frame().z().as_vec(), w.frame().z().as_vec());
+            let from = c.frame().origin() - w.frame().origin();
+            let off = |v: f64| (from + z * v).cross(y).length();
+            let [lo, hi] = stretch(c.frame(), all);
+            let e = off(lo).max(off(hi)) + gamma(16) * (size(from) + lo.abs().max(hi.abs()));
+            let (r, s) = (c.radius().mm(), w.radius().mm());
+            let sin = z.cross(y).length() + gamma(8);
+            let cos = (1.0 - sin * sin).max(0.0).sqrt();
+            (r - s).abs() + e + (s + e) * (1.0 / cos - 1.0)
+        }
+        (Surface::Sphere(c), Surface::Sphere(w)) => {
+            let from = c.frame().origin() - w.frame().origin();
+            (c.radius().mm() - w.radius().mm()).abs() + from.length() + gamma(16) * size(from)
+        }
+        (Surface::Cone(c), Surface::Cone(w)) => {
+            let up = one(c.frame(), w.frame())?;
+            let turned = c.frame().z().as_vec().dot(w.frame().z().as_vec()).signum();
+            let apart = |v: f64| {
+                let (k, m) = (c.slope() * v, w.slope() * turned * (v - up));
+                let sum = c.radius().mm() + k.abs() + w.radius().mm() + m.abs();
+                (c.radius().mm() + k - w.radius().mm() - m).abs() + gamma(16) * sum
+            };
+            let [lo, hi] = stretch(c.frame(), all);
+            let from = w.frame().origin() - c.frame().origin();
+            apart(lo).max(apart(hi)) + gamma(16) * size(from) * (1.0 + c.slope().abs())
+        }
+        (Surface::Torus(c), Surface::Torus(w)) => {
+            let up = one(c.frame(), w.frame())?;
+            let from = w.frame().origin() - c.frame().origin();
+            (c.major().mm() - w.major().mm()).abs()
+                + (c.minor().mm() - w.minor().mm()).abs()
+                + up.abs()
+                + gamma(16) * (size(from) + c.major().mm() + w.major().mm())
+        }
+        _ => return None,
+    };
+    Some(far * (1.0 + gamma(8)))
 }
 
 /// What the footprint `shared` gains over a film between `pair` that is `depth` thick over it,
-/// and thicker by `tilt` for each unit of length away from it (module docs).
-fn grown(ops: Operands<'_>, pair: [Face<'_>; 2], shared: &Shared, depth: f64, tilt: f64) -> Grown {
+/// and thicker by `tilt` for each unit of length away from it (module docs). `None` where nothing
+/// here bounds it.
+fn grown(
+    ops: Operands<'_>,
+    pair: [Face<'_>; 2],
+    shared: &Shared,
+    depth: f64,
+    tilt: f64,
+) -> Option<Grown> {
     let [a, b] = pair;
-    let none = |outward| Grown {
-        area: 0.0,
-        deep: depth,
-        outward,
-    };
-    if !matches!(
-        a.surface(),
-        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_)
-    ) {
-        return none(1.0);
+    let on = a.surface();
+    if matches!(on, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return None;
     }
+    let bent = matches!(on, Surface::Cone(_) | Surface::Torus(_));
     let first = Extent2d::hull(shared.corners.iter().copied())
         .and_then(|uv| a.surface().box_over(uv))
         .or_else(|| a.bounding_box());
@@ -199,8 +395,17 @@ fn grown(ops: Operands<'_>, pair: [Face<'_>; 2], shared: &Shared, depth: f64, ti
     let room = [ops.a, ops.b].into_iter().flat_map(Brep::faces);
     let room = room
         .map(Face::bounding_box)
-        .reduce(|x, y| Some(x?.union(y?)));
-    let most = room.flatten().map_or(f64::INFINITY, |x| {
+        .reduce(|x, y| Some(x?.union(y?)))
+        .flatten();
+    let planes = matches!((on, b.surface()), (Surface::Plane(_), Surface::Plane(_)));
+    let parts = room.and_then(|x| parting(on, b.surface(), &x));
+    // Walls are looked for within twice the thickness, so a pair that parts by no more is read so.
+    let past = if planes {
+        Some(depth)
+    } else {
+        parts.filter(|&p| p <= 2.0 * depth).map(|p| p.max(depth))
+    };
+    let most = room.map_or(f64::INFINITY, |x| {
         (depth + tilt * x.size().length()) * (1.0 + gamma(8))
     });
     // Thicker is wider: the box the film can reach is grown by four times `deep` on each side, so
@@ -210,27 +415,36 @@ fn grown(ops: Operands<'_>, pair: [Face<'_>; 2], shared: &Shared, depth: f64, ti
     // only where one more face has come into the box, and those are finitely many. From a tilt of
     // `1 / (16 3^(1/2))`, two degrees, that sum is large or there is none: `most` is taken at once.
     let feed = 8.0 * 3.0_f64.sqrt() * tilt;
-    let mut deep = depth;
+    let mut deep = past.unwrap_or(depth);
+    let owed = past.is_none().then_some(Owed::FilmLocal);
     loop {
         let band = 2.0 * deep;
-        let (area, far) = shadows(ops, [a, b], first, band);
-        let outward = outward(a.surface(), band);
-        if area <= 0.0 {
-            return none(outward);
-        }
-        let reached = if tilt > 0.0 {
-            depth + tilt * far
+        let (outward, whole) = if bent {
+            sheet::growth(on, band)?
         } else {
-            depth
+            (outward(on, band), 0.0)
         };
+        let (area, far) = shadows(ops, [a, b], first, band);
+        if area <= 0.0 {
+            return Some(Grown {
+                area: 0.0,
+                deep: depth,
+                outward,
+                whole,
+                owed: None,
+            });
+        }
+        let reached = if tilt > 0.0 { depth + tilt * far } else { deep };
         let enough = reached <= deep || deep >= most;
         if enough || !reached.is_finite() {
             let deep = if enough { deep } else { reached };
-            return Grown {
+            return Some(Grown {
                 area,
                 deep,
                 outward,
-            };
+                whole,
+                owed,
+            });
         }
         let next = (deep + (reached - deep) * (1.0 + 2.0 * feed)) * (1.0 + gamma(32));
         deep = if feed <= 0.5 { next.min(most) } else { most };
@@ -347,6 +561,22 @@ fn along(on: &Surface, face: &Surface, its: &Extent3d) -> bool {
             let from = w.frame().origin() - s.frame().origin();
             from.length() <= gamma(12) * size(from)
         }
+        (Surface::Cone(c), Surface::Cone(w)) => {
+            let (z, y) = (c.frame().z().as_vec(), w.frame().z().as_vec());
+            let from = w.frame().origin() - c.frame().origin();
+            let (k, m) = (c.slope(), w.slope() * z.dot(y).signum());
+            z.cross(y).length() <= gamma(8)
+                && from.cross(z).length() <= gamma(12) * size(from)
+                && (k - m).abs() <= gamma(8) * k.abs()
+        }
+        (Surface::Torus(t), Surface::Torus(w)) => {
+            let from = w.frame().origin() - t.frame().origin();
+            let turn = t.frame().z().as_vec().cross(w.frame().z().as_vec());
+            let (r, s) = (t.major().mm(), w.major().mm());
+            turn.length() <= gamma(8)
+                && from.length() <= gamma(12) * size(from)
+                && (r - s).abs() <= gamma(8) * r
+        }
         _ => false,
     }
 }
@@ -359,10 +589,18 @@ fn shown_by(on: &Surface, x: &Extent3d) -> f64 {
             n.x.abs() * s.y * s.z + n.y.abs() * s.z * s.x + n.z.abs() * s.x * s.y
         }
         Surface::Cylinder(c) => {
-            let [lo, hi] = stretch(c, x);
+            let [lo, hi] = stretch(c.frame(), x);
             2.0 * PI * c.radius().mm() * (hi - lo)
         }
         Surface::Sphere(s) => 4.0 * PI * s.radius().mm() * s.radius().mm(),
+        Surface::Cone(c) => {
+            // Its two ends' greater circle all the way: more than the side has, across the apex too.
+            let [lo, hi] = stretch(c.frame(), x);
+            let r = |v: f64| (c.radius().mm() + c.slope() * v).abs();
+            let (_, cos) = scx_num::fmath::sin_cos(c.half_angle());
+            2.0 * PI * r(lo).max(r(hi)) * (hi - lo) / cos
+        }
+        Surface::Torus(t) => 4.0 * PI * PI * t.major().mm() * t.minor().mm(),
         _ => f64::INFINITY,
     };
     area * (1.0 + gamma(12))
@@ -370,12 +608,13 @@ fn shown_by(on: &Surface, x: &Extent3d) -> f64 {
 
 /// Whether all of `wall`, a box, stays more than `band` off `on`.
 fn clear(on: &Surface, wall: &Extent3d, band: f64) -> bool {
-    // A point's distance from a cylinder's axis or a ball's centre changes by no more than the
-    // point moves.
-    let off = |rho: f64, r: f64| {
+    // A point's distance from any of these changes by no more than the point moves. `size`: of what
+    // it was computed from.
+    let beyond = |d: f64, size: f64| {
         let half = 0.5 * wall.size().length();
-        (rho - r).abs() > (half + band) * (1.0 + gamma(8)) + gamma(12) * (rho + r)
+        d > (half + band) * (1.0 + gamma(8)) + gamma(16) * size
     };
+    let off = |rho: f64, r: f64| beyond((rho - r).abs(), rho + r);
     match on {
         Surface::Plane(p) => {
             let [lo, hi] = wall.span_along(p.frame().origin(), p.frame().z().as_vec());
@@ -386,6 +625,23 @@ fn clear(on: &Surface, wall: &Extent3d, band: f64) -> bool {
             off(from.cross(c.frame().z().as_vec()).length(), c.radius().mm())
         }
         Surface::Sphere(s) => off((wall.mid() - s.frame().origin()).length(), s.radius().mm()),
+        Surface::Cone(c) => {
+            // From the two lines the cone cuts the plane through the axis and the point in.
+            let from = wall.mid() - c.frame().origin();
+            let z = c.frame().z().as_vec();
+            let r = c.radius().mm() + c.slope() * from.dot(z);
+            let (_, cos) = scx_num::fmath::sin_cos(c.half_angle());
+            let size = from.length() * (1.0 + c.slope().abs()) + c.radius().mm();
+            beyond((from.cross(z).length() - r.abs()).abs() * cos, size)
+        }
+        Surface::Torus(t) => {
+            let from = wall.mid() - t.frame().origin();
+            let z = t.frame().z().as_vec();
+            let aside = from.cross(z).length() - t.major().mm();
+            let d = scx_num::fmath::hypot(aside, from.dot(z));
+            let size = from.length() + t.major().mm() + t.minor().mm();
+            beyond((d - t.minor().mm()).abs(), size)
+        }
         _ => false,
     }
 }
@@ -410,6 +666,9 @@ fn inward(on: &Surface, band: f64) -> f64 {
 /// An upper bound on the area over `on` of what of all of the surface `wall`, whatever its trim,
 /// lies in the box `all` and within `band` of `on`; infinite where none is known.
 fn run_on(on: &Surface, wall: &Surface, all: &Extent3d, band: f64) -> f64 {
+    if matches!(on, Surface::Cone(_) | Surface::Torus(_)) {
+        return sheet::near(on, wall, all, band).unwrap_or(f64::INFINITY);
+    }
     let area = by_lean(on, wall, band, all).or_else(|| match wall {
         // No more than all of it.
         Surface::Sphere(s) => Some(4.0 * PI * s.radius().mm() * s.radius().mm()),
@@ -417,7 +676,7 @@ fn run_on(on: &Surface, wall: &Surface, all: &Extent3d, band: f64) -> f64 {
             Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).and_then(|uv| in_cells(on, wall, uv, band))
         }
         Surface::Cylinder(w) => {
-            let [lo, hi] = stretch(w, all);
+            let [lo, hi] = stretch(w.frame(), all);
             let round = 2.0 * PI * w.radius().mm() * (1.0 + gamma(4));
             Extent2d::from_bounds(0.0, lo, round, hi).and_then(|uv| in_cells(on, wall, uv, band))
         }
@@ -431,7 +690,7 @@ fn run_on(on: &Surface, wall: &Surface, all: &Extent3d, band: f64) -> f64 {
 /// area than the box.
 fn trimmed(on: &Surface, face: Face<'_>, its: &Extent3d, band: f64) -> f64 {
     let area = face
-        .uv_box()
+        .uv_cover()
         .and_then(|uv| in_cells(on, face.surface(), uv, band))
         .unwrap_or_else(|| 2.0 * its.size().dot(its.size()));
     area * inward(on, band) * (1.0 + gamma(8))
@@ -465,7 +724,7 @@ fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f
             if up <= gamma(8) {
                 return lean;
             }
-            let high = off_axis(w, over, p.frame().origin(), n);
+            let high = off_axis(w, over, p.frame().origin(), n).mag();
             let side = round(w.radius().mm(), high / up, band / up);
             least(lean, 2.0 * side * run(w, over))
         }
@@ -493,7 +752,12 @@ fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f
             // The normal's part along the radius to a point of the wall is no more than its part
             // square to the axis; and it is how far the axis stands off the wall beside the point,
             // over that radius: most at the least radius in the film.
-            let high = off_axis(c, over, w.frame().origin(), n);
+            let off = off_axis(c, over, w.frame().origin(), n);
+            // Farther off all of the axis beside the box than the film is from it: not in the film.
+            if off.mig() > (c.radius().mm() + band) * (1.0 + gamma(8)) {
+                return Some(0.0);
+            }
+            let high = off.mag();
             let r = c.radius().mm() - band;
             let near = if r > 0.0 { high / r } else { f64::INFINITY };
             leaning(z.cross(n).length().min(near), PI)
@@ -505,7 +769,12 @@ fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f
         (Surface::Sphere(s), Surface::Plane(w)) => {
             let n = w.frame().z().as_vec();
             let from = s.frame().origin() - w.frame().origin();
-            let high = from.dot(n).abs() + gamma(12) * from.length();
+            let (high, slack) = (from.dot(n).abs(), gamma(12) * from.length());
+            // Farther off the centre than the film is: not in it.
+            if high - slack > (s.radius().mm() + band) * (1.0 + gamma(8)) {
+                return Some(0.0);
+            }
+            let high = high + slack;
             // At the least radius in the film.
             let r = s.radius().mm() - band;
             if r <= 0.0 {
@@ -520,14 +789,14 @@ fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f
 
 /// How long the part of `rod` in the box `over` is along its axis.
 fn run(rod: &scx_surface::Cylinder, over: &Extent3d) -> f64 {
-    let [lo, hi] = stretch(rod, over);
+    let [lo, hi] = stretch(rod.frame(), over);
     (hi - lo) * (1.0 + gamma(4))
 }
 
-/// The stretch of the axis of `rod` beside the box `over`, from its frame's origin, which may lie
-/// anywhere along it.
-fn stretch(rod: &scx_surface::Cylinder, over: &Extent3d) -> [f64; 2] {
-    let (o, z) = (rod.frame().origin(), rod.frame().z().as_vec());
+/// The stretch of the axis of `frame`, a rod's or a cone's, beside the box `over`, from its origin,
+/// which may lie anywhere along it.
+fn stretch(frame: &Frame, over: &Extent3d) -> [f64; 2] {
+    let (o, z) = (frame.origin(), frame.z().as_vec());
     let [lo, hi] = over.span_along(o, z);
     // The corners' offsets from the origin are rounded, and multiplied out.
     let slack =
@@ -540,16 +809,16 @@ fn size_of(b: &Extent3d) -> f64 {
     Vec3::new(lo.x, lo.y, lo.z).length() + Vec3::new(hi.x, hi.y, hi.z).length()
 }
 
-/// The most the axis of `rod` stands off the plane through `at` square to `n`, beside the box
-/// `over`: linear along the axis, so at an end of the [`stretch`]. Its rounding is on it.
-fn off_axis(rod: &scx_surface::Cylinder, over: &Extent3d, at: Point3, n: Vec3) -> f64 {
+/// How far the axis of `rod` stands off the plane through `at` square to `n`, signed, beside the box
+/// `over`: linear along the axis, so between its ends of the [`stretch`]. Its rounding is in it.
+fn off_axis(rod: &scx_surface::Cylinder, over: &Extent3d, at: Point3, n: Vec3) -> Ivl {
     let (o, z) = (rod.frame().origin(), rod.frame().z().as_vec());
     let i = |x: f64| Ivl::new(x, x);
     let base =
         (i(o.x) - i(at.x)) * i(n.x) + (i(o.y) - i(at.y)) * i(n.y) + (i(o.z) - i(at.z)) * i(n.z);
     let rise = i(z.x) * i(n.x) + i(z.y) * i(n.y) + i(z.z) * i(n.z);
-    let [lo, hi] = stretch(rod, over);
-    (base + Ivl::new(lo, hi) * rise).mag()
+    let [lo, hi] = stretch(rod.frame(), over);
+    base + Ivl::new(lo, hi) * rise
 }
 
 /// How much of the circle of the rod `wall`, square to its axis, lies within `band` of the rod
@@ -578,7 +847,7 @@ fn rods(
     // The axes' distance beside the wall, not where the frames' origins lie: from one point there
     // it changes by no more than the axes turn apart over the wall.
     let mid = {
-        let [lo, hi] = stretch(wall, over);
+        let [lo, hi] = stretch(wall.frame(), over);
         wall.frame().origin() + w * (0.5 * (lo + hi))
     };
     let far = mid - on.frame().origin();
@@ -614,30 +883,10 @@ fn in_cells(on: &Surface, surface: &Surface, uv: Extent2d, band: f64) -> Option<
         return Some(crate::removed::area_over_cells(surface, uv)).filter(|a| a.is_finite());
     };
     let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
-    cells(uv)
+    sheet::cut(uv, CELLS)
         .map(|cell| shown(surface, cell?, o, n, band))
         .sum::<Option<f64>>()
         .map(|a| a * (1.0 + gamma(CELLS * CELLS)))
-}
-
-/// `uv` cut into [`CELLS`] by [`CELLS`] cells that share their computed sides.
-fn cells(uv: Extent2d) -> impl Iterator<Item = Option<Extent2d>> {
-    let (x, y) = (uv.x_interval(), uv.y_interval());
-    #[expect(clippy::cast_precision_loss, reason = "a small count")]
-    let at = |e: scx_num::extent1d::Extent1d, i: usize| {
-        if i == CELLS {
-            e.max()
-        } else {
-            e.min() + e.length() * (i as f64) / (CELLS as f64)
-        }
-    };
-    (0..CELLS * CELLS).map(move |k| {
-        let (i, j) = (k / CELLS, k % CELLS);
-        Extent2d::from_corners(
-            Point2::new(at(x, i), at(y, j)),
-            Point2::new(at(x, i + 1), at(y, j + 1)),
-        )
-    })
 }
 
 /// The area `surface` over `cell` shows the plane through `o` square to `n`, at most; 0 where

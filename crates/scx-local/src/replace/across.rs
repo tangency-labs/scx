@@ -10,7 +10,12 @@
 //!
 //! Closed form. With `r` the round's radius and `d` the moved plane's distance from the axis
 //! towards its ruling (negative past the axis), the plane's line on the cylinder has gone round
-//! by the angle `acos(d / r)`, the ruling at `d = r`. Angles are the true ones about the axis,
+//! by the angle `acos(d / r)` from the line it touched, at `d = r`. The ruling is that line, or
+//! stands beside it where the plane touches the round only by the tolerance
+//! ([`super::beside::touches`], row `PF8594`): the angle between the two is added. A plane along the
+//! axis only by the tolerance has another `d` at each height, and near `d = r` that moves its line by
+//! many tolerances: the least way over the stretch in question counts. Angles are the true ones
+//! about the axis,
 //! not the cylinder's `u`, which runs by rational quarters, and the round between two rulings is
 //! taken from the one into the face, so neither the seam's place nor the turn `u` is read on
 //! matters.
@@ -49,13 +54,14 @@ use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath::{acos, atan2, cos, sin};
+use scx_num::fmath::{acos, asin, atan2, cos, sin};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_surface::{Cylinder, Surface};
 
+use super::beside::touches;
 use super::flip::plane;
 use super::oval::{self, Oval};
 use super::step::Step;
@@ -74,15 +80,80 @@ enum Way {
     Unknown,
 }
 
-/// A plane tangent to a round along a ruling, moved in.
+/// A plane tangent to a round along a ruling, moved in. It is along the axis only by the tolerance:
+/// what it is changes evenly with the height, and is kept at the ruling's two ends.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Inset {
-    /// How far from the axis it now stands, towards the ruling.
-    at: f64,
-    /// The way out from the axis to the ruling.
+    /// The way out from the axis square to the plane.
     out: Vec3,
-    /// Where the wall's square end stands on it, from the axis.
-    foot: Vec3,
+    /// The angle from the ruling, into the face, to `out`: nothing where the ruling is the line the
+    /// plane touched.
+    lead: f64,
+    /// The heights of the ruling's ends.
+    heights: [f64; 2],
+    /// How far from the axis the plane now stands there, towards `out`.
+    at: [f64; 2],
+    /// Where the wall's square end stands on it there, from the axis.
+    foot: [Vec3; 2],
+}
+
+impl Inset {
+    /// Its distance from the axis and its square end's foot at the height `v`.
+    fn over(&self, v: f64) -> (f64, Vec3) {
+        let ([a, b], [near, far], [low, high]) = (self.heights, self.at, self.foot);
+        let t = if a == b { 0.0 } else { (v - a) / (b - a) };
+        (near + (far - near) * t, low + (high - low) * t)
+    }
+}
+
+/// The plane `before`, moved to `after` beside the ruling of the cylinder `c` with the ends `ends`, at
+/// the angle `angle`, the face on the side the angle grows to or not (`grows`), its square end coming
+/// down at `down`: `None` where it is not tangent there or not moved in along itself, by `tol`.
+/// Which way the ends run makes no difference.
+fn inset(
+    c: &Cylinder,
+    [before, after]: [(Point3, Vec3); 2],
+    (ends, down): ([Point3; 2], [Point3; 2]),
+    (angle, grows): (f64, bool),
+    tol: f64,
+) -> Option<Inset> {
+    let r = c.radius().mm();
+    let f = c.frame();
+    let (o, z) = (f.origin(), *f.z());
+    let (was, now) = (*before.1.normalized()?, *after.1.normalized()?);
+    let reach = (ends[1] - ends[0]).length().max(r);
+    // Along the axis, and parallel to where it was.
+    if was.dot(z).abs() * reach > tol
+        || now.dot(z).abs() * reach > tol
+        || was.cross(now).length() * reach > tol
+    {
+        return None;
+    }
+    let ruling = *f.x() * cos(angle) + *f.y() * sin(angle);
+    let across = now - z * now.dot(z);
+    let size = across.length() * across.dot(ruling).signum();
+    let out = across / size;
+    let turn = ruling.cross(out).dot(z);
+    if !touches(r, turn, tol) {
+        return None;
+    }
+    let axis = ends.map(|p| o + z * (p - o).dot(z));
+    let at = axis.map(|q| (after.0 - q).dot(now) / size);
+    if at.iter().any(|&d| d.is_nan() || d >= r - tol) {
+        return None;
+    }
+    let mut foot = [Vec3::ZERO; 2];
+    for ((foot, p), q) in foot.iter_mut().zip(down).zip(axis) {
+        let off = p - q;
+        *foot = off - z * off.dot(z);
+    }
+    Some(Inset {
+        out,
+        lead: asin(turn) * if grows { 1.0 } else { -1.0 },
+        heights: ends.map(|p| about(c, p).1),
+        at,
+        foot,
+    })
 }
 
 /// One ruling that bounds a round's face.
@@ -565,7 +636,7 @@ impl Round {
                     grows: run.grows,
                     stretch: run.stretch,
                     trace,
-                    way: way(work, (c, oval), wall, ends),
+                    way: way(work, (c, oval), wall, (ends, (run.angle, run.grows))),
                 });
             }
         }
@@ -601,16 +672,27 @@ impl Round {
         if between <= slack {
             between += TAU;
         }
-        let gone = |d: Inset| acos((d.at / self.radius).clamp(-1.0, 1.0));
+        // The plane's distance and its square end's foot at both ends of the stretch: between them
+        // each is on the line from one to the other.
+        let seen = |x: &Inset| along.map(|v| x.over(v));
+        // The least way it goes over the stretch: where it stands farthest out.
+        let gone = |x: &Inset| {
+            let [(a, _), (b, _)] = seen(x);
+            acos((a.max(b) / self.radius).clamp(-1.0, 1.0)) + x.lead
+        };
         let passed = match q.way {
             Way::Unknown => false,
-            Way::Stays => gone(d) >= between - slack,
+            Way::Stays => gone(&d) >= between - slack,
             // Each square end's foot is not in the other wall, nor on the other's foot.
             Way::In(e) => {
-                gone(d) + gone(e) >= between - slack
-                    && d.foot.dot(e.out) <= e.at
-                    && e.foot.dot(d.out) <= d.at
-                    && (d.foot - e.foot).length() > self.apart
+                let (own, theirs) = (seen(&d), seen(&e));
+                let [(_, a0), (_, a1)] = own;
+                let [(_, b0), (_, b1)] = theirs;
+                gone(&d) + gone(&e) >= between - slack
+                    && own.iter().zip(&theirs).all(|(&(at, foot), &(other, its))| {
+                        foot.dot(e.out) <= other && its.dot(d.out) <= at
+                    })
+                    && least([a0 - b0, a1 - b1]) > self.apart
             }
         };
         let clear = |[turn, over]: Seen| {
@@ -655,6 +737,18 @@ impl Round {
     }
 }
 
+/// The least length of a vector on its way straight from `a` to `b`.
+fn least([a, b]: [Vec3; 2]) -> f64 {
+    let step = b - a;
+    let len2 = step.dot(step);
+    let t = if len2 > 0.0 {
+        (-a.dot(step) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + step * t).length()
+}
+
 /// Whether the stretches `by` cover `over`, no gap longer than `tol`: one of them at least, however
 /// short `over` is.
 fn covered(over: [f64; 2], by: impl Iterator<Item = [f64; 2]>, tol: f64) -> bool {
@@ -670,12 +764,13 @@ fn covered(over: [f64; 2], by: impl Iterator<Item = [f64; 2]>, tol: f64) -> bool
 }
 
 /// How `wall` moves beside the cylinder `c`, the one `oval` stretches its round to where that is
-/// elliptic, along the ruling with the ends `ends`, not stretched.
+/// elliptic, along the ruling with the ends `ends`, not stretched, and its angle and the face's side
+/// of it `turned`, as [`inset`] takes them.
 fn way(
     work: &Work<'_, '_>,
     (c, oval): (&Cylinder, Option<&Oval>),
     wall: FaceId,
-    ends: [Point3; 2],
+    (ends, turned): ([Point3; 2], (f64, bool)),
 ) -> Way {
     let Some(new) = work.new.get(&wall) else {
         return Way::Stays;
@@ -694,36 +789,17 @@ fn way(
     let Some(up) = new.1.normalized() else {
         return Way::Unknown;
     };
-    let down = ends[0] - *up * (ends[0] - new.0).dot(*up);
+    let down = ends.map(|p| p - *up * (p - new.0).dot(*up));
     let seen = |p: Point3| oval.map_or(p, |o| o.point(p));
-    let [(_, before), (at, after)] = [old, new].map(|p| oval.map_or(p, |o| o.plane(p)));
-    let (ends, down) = (ends.map(seen), seen(down));
-    let (o, z) = (c.frame().origin(), *c.frame().z());
-    let run = ends[1] - ends[0];
-    let foot = o + z * (ends[0] - o).dot(z);
-    let (Some(out), Some(before), Some(after)) = (
-        (ends[0] - foot).normalized(),
-        before.normalized(),
-        after.normalized(),
-    ) else {
-        return Way::Unknown;
-    };
-    let reach = run.length().max(c.radius().mm());
-    if before.cross(*out).length() * reach > work.tol
-        || after.cross(*out).length() * reach > work.tol
-    {
-        return Way::Unknown;
-    }
-    let d = (at - foot).dot(*after) / out.dot(*after);
-    if d < c.radius().mm() - work.tol {
-        Way::In(Inset {
-            at: d,
-            out: *out,
-            foot: down - foot,
-        })
-    } else {
-        Way::Unknown
-    }
+    let planes = [old, new].map(|p| oval.map_or(p, |o| o.plane(p)));
+    inset(
+        c,
+        planes,
+        (ends.map(seen), down.map(seen)),
+        turned,
+        work.tol,
+    )
+    .map_or(Way::Unknown, Way::In)
 }
 
 impl Work<'_, '_> {
@@ -929,9 +1005,11 @@ mod tests {
         };
         let moved = |out: Vec3| {
             Way::In(Inset {
-                at: 3.0,
                 out,
-                foot: out * 3.0,
+                lead: 0.0,
+                heights: [0.0, 30.0],
+                at: [3.0; 2],
+                foot: [out * 3.0; 2],
             })
         };
         let mut rulings = vec![
@@ -953,6 +1031,100 @@ mod tests {
         };
         let on = round.passing();
         [on[0], on[1]]
+    }
+
+    /// A cylinder of 5, 10 long, its face from the ruling at 0 to the one at `far`. The wall at the
+    /// first, its normal turned by `turn` from the ruling and leaning along the axis by `lean`, is
+    /// moved in to the distance `at` from the axis at the height 0. The side at the other stays, or
+    /// does the same in its mirror (`both`). `down`: the first's ruling, then the second's, runs down.
+    /// Whether the first is passed.
+    fn passes(
+        (far, turn): (f64, f64),
+        (lean, at): (f64, f64),
+        both: bool,
+        down: [bool; 2],
+    ) -> bool {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let c = Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let side = |face: u32, u: f64, grows: bool, moves: bool, turned: bool| {
+            let radial = Vec3::new(cos(u), sin(u), 0.0);
+            let mut ends = [0.0, 10.0].map(|v| Point3::ORIGIN + radial * 5.0 + Vec3::Z * v);
+            if turned {
+                ends.swap(0, 1);
+            }
+            let way = if moves {
+                let to = if grows { u + turn } else { u - turn };
+                let (flat, n) = (
+                    Vec3::new(cos(to), sin(to), 0.0),
+                    Vec3::new(cos(to), sin(to), lean),
+                );
+                let before = (Point3::ORIGIN + radial * 5.0, n);
+                let after = (Point3::ORIGIN + flat * at, n);
+                let up = *n.normalized().unwrap();
+                let feet = ends.map(|p| p - up * (p - after.0).dot(up));
+                Way::In(inset(&c, [before, after], (ends, feet), (u, grows), 1e-6).unwrap())
+            } else {
+                Way::Stays
+            };
+            Ruling {
+                wall: FaceId::from_raw(face),
+                ends,
+                angle: u,
+                grows,
+                stretch: Stretch {
+                    ends: [0.0, 10.0],
+                    slop: 0.0,
+                },
+                trace: Trace::Held([[u; 2], [0.0, 10.0]]),
+                way,
+            }
+        };
+        let round = Round {
+            radius: 5.0,
+            tol: 1e-6,
+            apart: 1e-6,
+            rulings: vec![
+                side(0, 0.0, true, true, down[0]),
+                side(1, far, false, both, down[1]),
+            ],
+            others: Vec::new(),
+        };
+        round.passing()[0]
+    }
+
+    /// A plane may lean along the axis by less than the tolerance: here it stands 4e-7 to one side of
+    /// the meeting at one end of the ruling and 4e-7 to the other at the other end, where it is 2e-5
+    /// short of it round the cylinder. It passes only where it does at both ends, whichever way
+    /// either ruling is stored, beside a side that stays and beside one that moves in as it does.
+    #[test]
+    fn a_leaning_wall_passes_only_where_it_does_at_both_ends() {
+        // Each wall is to go 0.02 round, and its plane is square to the radius 4e-4 before its ruling.
+        let reach = 5.0 * cos(0.0204);
+        for (far, both) in [(0.02, false), (0.04, true)] {
+            for down in [[false, false], [false, true], [true, false], [true, true]] {
+                for lean in [-8e-8, 8e-8] {
+                    let edge = reach + 5.0 * lean;
+                    let asked = |at: f64| passes((far, -0.0004), (lean, at), both, down);
+                    assert!(!asked(edge), "on both sides: {far}, {lean}, {down:?}");
+                    assert!(asked(edge - 1e-6), "past it: {far}, {lean}, {down:?}");
+                    assert!(!asked(edge + 1e-6), "short of it: {far}, {lean}, {down:?}");
+                }
+                assert!(passes((far, -0.0004), (0.0, reach), both, down));
+            }
+        }
+    }
+
+    /// The least length of a vector is between the ends, at one of them, or everywhere.
+    #[test]
+    fn the_least_apart_is_read_between_the_ends() {
+        let v = |x: f64, y: f64| Vec3::new(x, y, 0.0);
+        for (ends, want) in [
+            ([v(-1.0, 2.0), v(1.0, 2.0)], 2.0),
+            ([v(3.0, 4.0), v(6.0, 8.0)], 5.0),
+            ([v(3.0, 4.0), v(3.0, 4.0)], 5.0),
+        ] {
+            assert!((least(ends) - want).abs() < 1e-14);
+        }
     }
 
     /// A wall is credited with what its straight edge covers, not with what its pcurve's control

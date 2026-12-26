@@ -754,6 +754,85 @@ impl OnChart {
         if self.over == other.over && self.reference == other.reference {
             return true;
         }
+        self.nears_line(other, a, b)
+    }
+
+    /// The whole periods, of `u` and of `v`, that `other`'s uv stands on from this one's all over
+    /// `[a, b]` of their one parameter: one count each (`0` for a coordinate with no period), or
+    /// `None` where it is not proved to be one. Both have to be one 3-D curve on one chart at one
+    /// shift, so at each parameter their uv are a whole number of periods apart; which, their
+    /// lifts tell. Proved here from the lifts themselves, on nothing the makers checked:
+    ///
+    /// - this one's values are held within a quarter period of its reference line over `[a, b]`;
+    /// - the two lines stand `n` periods apart to less than a quarter at both ends, so between
+    ///   them too. This one's value moved on by `n` is then less than half a period from
+    ///   `other`'s line: it is the lift `other` takes there.
+    #[must_use]
+    pub fn periods_on(&self, other: &Self, a: f64, b: f64) -> Option<[f64; 2]> {
+        if self.curve != other.curve || self.chart != other.chart || self.shift != other.shift {
+            return None;
+        }
+        let ts = self.curve_span(a, b);
+        let mut on = [0.0; 2];
+        for (axis, (on, period)) in on.iter_mut().zip(self.chart.periods()).enumerate() {
+            let Some(period) = period else { continue };
+            let apart = [ts.lo, ts.hi].map(|t| {
+                let t = Ivl::from(t);
+                (other.line_at(t, axis) - self.line_at(t, axis)) / Ivl::from(period)
+            });
+            let n = apart[0].mid().round();
+            let near = |x: Ivl| (x - Ivl::from(n)).mag() < 0.25;
+            if !(n.is_finite() && apart.into_iter().all(near)) {
+                return None;
+            }
+            *on = n;
+        }
+        self.nears_line(self, a, b).then_some(on)
+    }
+
+    /// The pcurve of this one over `mine` and `next`, a pcurve of the same 3-D curve, over `theirs`:
+    /// the one of the two that serves the other's span too ([`OnChart::serves`]), else, where the two
+    /// turn there and back so far that neither's line, run on, stays near both, their curve lifted by
+    /// a level line amid the values of both (row `PF7705`: a round's rail round half a wall, in two
+    /// pieces). `None` where neither is proved.
+    #[must_use]
+    pub fn joined(&self, mine: Extent1d, next: &Self, theirs: Extent1d) -> Option<Self> {
+        if self.serves(next, theirs.min(), theirs.max()) {
+            return Some(self.clone());
+        }
+        if next.serves(self, mine.min(), mine.max()) {
+            return Some(next.clone());
+        }
+        if self.curve != next.curve || self.chart != next.chart || self.shift != next.shift {
+            return None;
+        }
+        // perf: 64 boxes a piece, only where neither serves
+        let boxes = |of: &Self, over: Extent1d| -> Vec<Point2<Ivl>> {
+            let at = |i: u32| over.min() + over.length() * f64::from(i) / 64.0;
+            (0..64)
+                .map(|i| of.enclose_over(at(i), if i == 63 { over.max() } else { at(i + 1) }))
+                .collect()
+        };
+        let all = [boxes(self, mine), boxes(next, theirs)].concat();
+        let amid = |pick: fn(&Point2<Ivl>) -> Ivl| {
+            let hull = all.iter().map(pick).reduce(Ivl::hull)?;
+            let mid = 0.5 * (hull.lo + hull.hi);
+            mid.is_finite().then_some(mid)
+        };
+        let level = Point2::new(amid(|p| p.x)?, amid(|p| p.y)?);
+        let out = Self {
+            over: self.over.union(next.over),
+            reference: [level; 2],
+            ..self.clone()
+        };
+        (out.nears_line(self, mine.min(), mine.max())
+            && out.nears_line(next, theirs.min(), theirs.max()))
+        .then_some(out)
+    }
+
+    /// Whether `other`'s values over `[a, b]` are proved within a quarter period of this one's
+    /// reference line, run on past its own span; `other` is on this one's chart at its shift.
+    fn nears_line(&self, other: &Self, a: f64, b: f64) -> bool {
         let periods = self.chart.periods();
         // perf: at most 2^8 boxes, and one box where a rail turns a little on its wall
         let mut open = vec![(a, b, 8_u32)];
@@ -844,7 +923,7 @@ impl OnChart {
     }
 
     /// The same pcurve moved by `turns` whole periods in `u` and `v` (a coordinate with no
-    /// period ignores its count).
+    /// period ignores its count), at the parameter it has ([`OnChart::shift`]) and over its domain.
     ///
     /// # Errors
     ///
@@ -856,7 +935,13 @@ impl OnChart {
             pv.map_or(0.0, |p| turns[1] * p),
         );
         let reference = self.reference.map(|e| e + step);
-        Self::new(self.curve.clone(), self.chart, self.over, reference)
+        if !reference.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+            return Err(CurveError::NotFinite(Part::Origin));
+        }
+        Ok(Self {
+            reference,
+            ..self.clone()
+        })
     }
 }
 
@@ -1496,6 +1581,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn two_pieces_that_turn_back_are_lifted_by_a_line_amid_both() {
+        // PF7705: a circle beside a cylinder's axis, seen 48.6 degrees either side of the x axis.
+        // One piece runs across from side to side, the next back again: each one's own line, run on,
+        // is more than a quarter period off the other.
+        let f = frame();
+        let ch = chart(ChartKind::Cylinder { radius: mm(1.0) }, Sense::Forward);
+        let c = circle(at(&f, 2.0, 0.0, 0.0), *f.x(), *f.z(), 1.5);
+        let far = fmath::acos(-0.75);
+        let mine = Extent1d::new(-far, far).unwrap();
+        let theirs = Extent1d::new(far, TAU - far).unwrap();
+        let ends = [ch.inverse(c.point(far)), ch.inverse(c.point(-far))];
+        // the inverse reads u in one turn from 0; the lower side is lifted beside the upper
+        let low = Point2::new(ends[1].x - TAU, ends[1].y);
+        let a = OnChart::new(c.clone(), ch, mine, [low, ends[0]]).unwrap();
+        let b = OnChart::new(c.clone(), ch, theirs, [ends[0], low]).unwrap();
+        assert!(!a.serves(&b, theirs.min(), theirs.max()));
+        assert!(!b.serves(&a, mine.min(), mine.max()));
+        let one = a.joined(mine, &b, theirs).unwrap();
+        for (of, over) in [(&a, mine), (&b, theirs)] {
+            for i in 0..=50 {
+                let t = over.min() + over.length() * f64::from(i) / 50.0;
+                assert!((one.point(t) - of.point(t)).length() < 1e-12, "{t}");
+            }
+        }
+        // a piece lifted a whole turn on is not run on from the other
+        let on = OnChart::new(
+            c,
+            ch,
+            theirs,
+            [Point2::new(ends[0].x + TAU, ends[0].y), ends[1]],
+        )
+        .unwrap();
+        assert!(a.joined(mine, &on, theirs).is_none());
+    }
+
+    #[test]
     fn the_lift_follows_the_span_past_a_turn() {
         // A cylinder's circle over two turns: u runs on past the period.
         let f = frame();
@@ -1538,6 +1659,15 @@ pub(crate) mod tests {
         assert!(!oc.serves(&off, 0.0, 0.25 * TAU));
         let steep = made([0.0, 0.25 * TAU], [0.0, 0.4 * p]);
         assert!(!steep.serves(&oc, 0.25 * TAU, 2.0 * TAU));
+        // How many periods one stands on from the other, one count all over the stretch: the
+        // piece's from the whole, a turn off or not; not where a line parts from its own values,
+        // nor where the two lines part by more than the count tells.
+        let quarter = [0.0, 0.25 * TAU];
+        assert_eq!(oc.periods_on(&piece, 0.0, quarter[1]), Some([0.0; 2]));
+        assert_eq!(oc.periods_on(&off, 0.0, quarter[1]), Some([1.0, 0.0]));
+        assert_eq!(off.periods_on(&oc, 0.0, quarter[1]), Some([-1.0, 0.0]));
+        assert_eq!(steep.periods_on(&steep, 0.0, 2.0 * TAU), None);
+        assert_eq!(oc.periods_on(&steep, 0.0, 2.0 * TAU), None);
         // Shifted by a turn, and reversed.
         let s = oc.shifted([-1.0, 5.0]).unwrap();
         assert!((s.point(1.0).x - (oc.point(1.0).x - p)).abs() < 1e-12);
@@ -1825,6 +1955,36 @@ pub(crate) mod tests {
                 assert!((fwd - rev).length() <= 1e-12, "{oc:?} {s}: {fwd:?} {rev:?}");
             }
             assert_eq!(back.reversed().shift(), b);
+        }
+    }
+
+    /// A pcurve at a moved parameter keeps it, and its domain, when it is moved by whole periods:
+    /// the two moves are one, in either order. Its points move by the periods alone.
+    #[test]
+    fn a_move_by_periods_keeps_the_moved_parameter() {
+        for (oc, _) in pairs() {
+            for sh in shifts() {
+                let was = oc.reparametrized(sh).unwrap();
+                for turns in [[0.0, 0.0], [1.0, -1.0], [-2.0, 3.0]] {
+                    let now = was.shifted(turns).unwrap();
+                    assert_eq!(
+                        now,
+                        oc.shifted(turns).unwrap().reparametrized(sh).unwrap(),
+                        "{oc:?} {sh:?} {turns:?}"
+                    );
+                    assert_eq!((now.shift(), now.domain()), (was.shift(), was.domain()));
+                    let [pu, pv] = oc.chart().periods();
+                    let step = Vec2::new(
+                        pu.map_or(0.0, |p| turns[0] * p),
+                        pv.map_or(0.0, |p| turns[1] * p),
+                    );
+                    for i in 0..20 {
+                        let s = sh.apply(0.21 * f64::from(i));
+                        let miss = (now.point(s) - was.point(s) - step).length();
+                        assert!(miss <= 1e-12, "{oc:?} {sh:?} {turns:?} at {s}: {miss:e}");
+                    }
+                }
+            }
         }
     }
 

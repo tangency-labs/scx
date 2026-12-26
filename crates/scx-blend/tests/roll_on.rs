@@ -890,7 +890,7 @@ fn a_held_chamfers_rails_stand_within_their_bound_between_the_knots() {
                 mm(tol),
                 &mut Budget::new(100_000_000),
                 &Stop::new(),
-                proofs,
+                proofs.into(),
             )
             .unwrap();
             let held: Vec<_> = (plan.chains().iter())

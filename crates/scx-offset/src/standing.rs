@@ -640,7 +640,7 @@ fn put_back(mut joined: Changes, cut: &Changes, body: &Brep) -> Changes {
 }
 
 /// `changes` with every origin replaced by what `name` says it is.
-fn renamed(changes: &mut Changes, name: &impl Fn(Origin) -> Vec<Origin>) {
+pub(crate) fn renamed(changes: &mut Changes, name: &impl Fn(Origin) -> Vec<Origin>) {
     fn kind<I>(c: &mut EntityChanges<I>, name: &impl Fn(Origin) -> Vec<Origin>) {
         let all = |o: &Origins| o.iter().copied().flat_map(name).collect::<Vec<_>>();
         for (_, o) in &mut c.created {

@@ -81,6 +81,18 @@ fn chamfer(edges: &[EdgeId], d: f64) -> BlendAsk {
     ask(edges, &Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord)
 }
 
+/// A chamfer whose two setbacks are given each (`d` both), on `body`: read as one of unequal
+/// chamfers, which are not made to meet in a ridge as equal ones are (row `PF8849`).
+fn both_ways(body: &Brep, edges: &[EdgeId], d: f64) -> BlendAsk {
+    let along = body.edge(edges[0]).unwrap().fins().next().unwrap().face;
+    let size = Size::Chamfer(Chamfer::Distances {
+        first: mm(d),
+        second: mm(d),
+        along,
+    });
+    ask(edges, &size, Section::Chord)
+}
+
 fn round(edges: &[EdgeId], r: f64) -> BlendAsk {
     ask(edges, &Size::Radius(mm(r)), Section::Circle)
 }
@@ -193,7 +205,7 @@ fn unequal_rounds_past_half_a_wall_build_a_and_b() {
 
 /// A 30-long T: a 20 x 12 base with a 2-wide, 8-high wall on its middle. The wall's two top
 /// edges chamfered 1.5 tie (rule B, row `PF3953`, `A ∩ B`); the base's two floor edges
-/// chamfered 10.5 and 10 still overlap on the 20-wide floor. The refusal names the floor
+/// chamfered 10.5 and 10, each by two distances, still overlap on the 20-wide floor. The refusal names the floor
 /// pair's own fit (a floor edge, the floor), not the tied pair's smaller one on the wall's
 /// top: the overlap is read again without the carried edge, and its fit too.
 #[test]
@@ -231,8 +243,8 @@ fn a_tie_beside_overlapping_chamfers_names_the_pair_that_still_overlaps() {
     run(&b, &[chamfer(&wall, 1.5)], &BlendOptions::default()).unwrap();
     let asks = [
         chamfer(&wall, 1.5),
-        chamfer(&floor[..1], 10.5),
-        chamfer(&floor[1..], 10.0),
+        both_ways(&b, &floor[..1], 10.5),
+        both_ways(&b, &floor[1..], 10.0),
     ];
     let err = run(&b, &asks, &BlendOptions::default()).unwrap_err();
     let (edge, fits) = too_large(&err);
@@ -246,6 +258,17 @@ fn a_tie_beside_overlapping_chamfers_names_the_pair_that_still_overlaps() {
         .map(|f| f.face)
         .find(|f| fa.contains(f));
     assert_eq!(Some(site(&err).face), shared, "{err:?}");
+    // equal chamfers of those sizes meet in a ridge too (row PF8849): each pair takes its two
+    // triangles less the one they share
+    let asks = [
+        chamfer(&wall, 1.5),
+        chamfer(&floor[..1], 10.5),
+        chamfer(&floor[1..], 10.0),
+    ];
+    let got = run(&b, &asks, &BlendOptions::default()).unwrap();
+    let floors = (10.5 * 10.5 + 10.0 * 10.0) / 2.0 - 0.5 * 0.5 / 4.0;
+    let want = 30.0 * (256.0 - x::crossing_chamfers(1.5, 2.0) - floors);
+    assert!((vol(&got) - want).abs() < 1e-6, "{} {want}", vol(&got));
 }
 
 /// `b` checks Full-clean.
@@ -277,7 +300,7 @@ fn top(b: &Brep, es: [EdgeId; 2]) -> FaceId {
 }
 
 /// The refusals name where the bound is (the pin's `BandFit`): the bands of two chamfers of
-/// different setbacks (1.5 and 1.2) meet on the wall's top, at a point between the edges; a
+/// different setbacks (1.5 and 1.2, each given as two distances) meet on the wall's top, at a point between the edges; a
 /// round's band and a chamfer's (1.5 each) meet on it, found by a search of sizes, which names
 /// no point. (Equal chamfers or equal rounds there build `A ∩ B` under rule B, rows `PF3326`,
 /// `PF3953`, [`a_chamfer_past_half_a_wall_builds_a_ridge`]; a rail off its face, the pin's
@@ -287,7 +310,7 @@ fn a_fit_names_the_face_and_point_where_the_bands_meet() {
     let (b, es) = wall();
     let face = top(&b, es);
     let on_top = |p: Point3| p.y > 0.0 && p.y < 2.0 && (p.z - 10.0).abs() < 1e-6;
-    let asks = [chamfer(&es[..1], 1.5), chamfer(&es[1..], 1.2)];
+    let asks = [both_ways(&b, &es[..1], 1.5), both_ways(&b, &es[1..], 1.2)];
     let s = site(&run(&b, &asks, &BlendOptions::default()).unwrap_err());
     assert_eq!(s.face, face);
     let at = s.at.unwrap();
@@ -464,7 +487,7 @@ fn a_round_running_into_a_boss_is_cut_off_by_its_wall() {
 }
 
 /// Asks of several sizes hold their ratios at the size named (row `PF7080`). The wall's two top
-/// edges chamfered 1.5 and 1.2 meet where the smaller is `2 * 1.2 / 2.7`, 0.889, which is named
+/// edges chamfered 1.5 and 1.2, each given as two distances, meet where the smaller is `2 * 1.2 / 2.7`, 0.889, which is named
 /// less the fit's margin, and every ask in that ratio builds. With the two bottom edges
 /// chamfered 5 and 4.9 as well, that ratio leaves them 3.7 and 3.6 on a face 2 wide: refused at
 /// it, so no size is named.
@@ -472,16 +495,28 @@ fn a_round_running_into_a_boss_is_cut_off_by_its_wall() {
 fn a_size_named_for_asks_of_several_sizes_builds_in_their_ratio() {
     let (b, es) = wall();
     let run = |asks: &[BlendAsk]| run(&b, asks, &BlendOptions::default());
-    let two = |k: f64| [chamfer(&es[..1], 1.5 * k), chamfer(&es[1..], 1.2 * k)];
+    let two = |k: f64| {
+        [
+            both_ways(&b, &es[..1], 1.5 * k),
+            both_ways(&b, &es[1..], 1.2 * k),
+        ]
+    };
     let (edge, fits) = too_large(&run(&two(1.0)).unwrap_err());
     assert_eq!(edge, es[1]);
     assert!(fits < 2.0 * 1.2 / 2.7 && fits > 0.88, "{fits}");
     run(&two(fits / 1.2)).unwrap();
     let foot = [edge_at(&b, [15.0, 0.0, 0.0]), edge_at(&b, [15.0, 2.0, 0.0])];
     let mut four = two(1.0).to_vec();
-    four.extend([chamfer(&foot[..1], 5.0), chamfer(&foot[1..], 4.9)]);
+    four.extend([
+        both_ways(&b, &foot[..1], 5.0),
+        both_ways(&b, &foot[1..], 4.9),
+    ]);
     let (_, fits) = too_large(&run(&four).unwrap_err());
     assert_eq!(fits.to_bits(), 0.0_f64.to_bits(), "{fits}");
+    // equal chamfers of 1.5 and 1.2 build as asked, a ridge (row PF8849)
+    let ridge = run(&[chamfer(&es[..1], 1.5), chamfer(&es[1..], 1.2)]).unwrap();
+    let want = 600.0 - 30.0 * ((1.5 * 1.5 + 1.2 * 1.2) / 2.0 - 0.7 * 0.7 / 4.0);
+    assert!((vol(&ridge) - want).abs() < 1e-6, "{} {want}", vol(&ridge));
 }
 
 /// A plate 3 wide along its edge `b`, whose edges `a` and `b` would meet square but for a corner

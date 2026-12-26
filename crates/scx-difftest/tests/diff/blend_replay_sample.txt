@@ -1,5 +1,4 @@
 blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex#bulge47 built sampled owed=TraceMargin
-blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.2 built truth -
 blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48 built sampled owed=TraceMargin
 blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.05 built sampled owed=TraceMargin
 blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.1 built sampled owed=TraceMargin

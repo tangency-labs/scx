@@ -18,8 +18,9 @@
 //! the cap's uv box ([`Surface::range_along`]). `f` and both runs are removed, and the result is warned
 //! ([`WarningKind::FeatureRemoved`], [`Removal::Opened`]: a solid between two voids) and
 //! recorded: the wafer lies between `f` and `D`, within the zone of `f`'s plane, so its
-//! volume is at most `f`'s area (bounded over its uv box, [`crate::removed::area_over`])
-//! times the zone.
+//! volume is bounded as a lump's between the two, over `f`'s area (bounded over its uv box,
+//! [`crate::removed::area_over`]) and the zone thick, walls that lean included
+//! ([`crate::footprint::lump_volume`]).
 //!
 //! Anything else (more loops, more runs, a face across that is no plane, no branch through
 //! both ends, an arc or a cap past the zone, a loop that does not write) leaves the draft as
@@ -28,7 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Proofs, Removal, Removed, Warning, WarningKind};
+use scx_brep::op::{Proofs, Removal, Warning, WarningKind};
 use scx_brep::{
     Document, EdgeGeom, EdgeId, EdgeShape, Entity, ExactLoop, FaceId, Given, Origin, UseGeom,
     VertexId,
@@ -403,6 +404,12 @@ fn close_one(
     ) else {
         return Ok(None);
     };
+    // The wafer's own two faces, which its record is bounded by.
+    let Some((la, lb, _)) =
+        operand_pair(owner, [f, d], [SurfaceKind::Plane, SurfaceKind::of(&net)])
+    else {
+        return Ok(None);
+    };
     let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
     // perf: one plane-against-net trace per wafer lid under the zone.
     let traced = scx_ssi::general::intersect(
@@ -571,11 +578,16 @@ fn close_one(
             m.draft.remove_vertex(v).ok_or_else(defect)?;
         }
     }
-    m.draft.note_removed(Removed {
-        how: Removal::Opened,
+    // The walls beside it may lean (PF7598).
+    let areas = match owner.get(&f) {
+        Some((Side::B, _)) => [0.0, area],
+        _ => [area, 0.0],
+    };
+    crate::footprint::lump_volume(ops, [la, lb], areas, zone).note(
+        &mut m.draft,
+        Removal::Opened,
         area,
-        bound: area * zone,
-    });
+    );
     Ok(Some(Warning {
         entity: Entity::Face(f),
         kind: WarningKind::FeatureRemoved {

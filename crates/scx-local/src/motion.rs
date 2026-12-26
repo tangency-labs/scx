@@ -90,6 +90,7 @@ use scx_surface::{OffsetError, Surface, same_surface};
 use crate::blend::stored_supports;
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
+use crate::left_standing::{Goes, say_left_standing};
 use crate::passes::{PassError, Squeezed};
 use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, is_analytic, replace_carrying};
 use crate::swept::{Apart, Swept};
@@ -139,6 +140,26 @@ pub enum Motion {
     /// Every named face moves along its outward normal by this distance: positive grows the
     /// solid there.
     Offset(Length),
+}
+
+impl Motion {
+    /// The rigid map it is; `None` for an offset, or a turn that is not finite.
+    #[must_use]
+    pub fn rigid(self) -> Option<Affine> {
+        let turn =
+            |point, axis: UnitVec3, angle| Affine::rotation(point, axis.as_vec(), angle).ok();
+        match self {
+            Self::Translate(v) => Some(Affine::translation(v)),
+            Self::Rotate { point, axis, angle } => turn(point, axis, angle),
+            Self::TurnThenShift {
+                point,
+                axis,
+                angle,
+                shift,
+            } => Some(Affine::translation(shift) * turn(point, axis, angle)?),
+            Self::Offset(_) => None,
+        }
+    }
 }
 
 /// Why a move is refused.
@@ -282,7 +303,8 @@ pub enum MoveUnsupported {
 /// `body` with each of `faces` moved by `by` and the body closed around them (module docs). A
 /// motion that leaves every surface as it was returns the body as it was.
 ///
-/// The work in the report is [`replace_faces`](crate::replace_faces)'.
+/// The work in the report is [`replace_faces`](crate::replace_faces)' and the reading of the
+/// faces left standing ([`say_left_standing`]).
 ///
 /// # Errors
 ///
@@ -296,9 +318,12 @@ pub fn move_faces(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    moved(body, faces, by, Sweep::Asked, cx)?
-        .map(|done| done.say_used_up(body, faces))
-        .ok_or_else(|| LocalDefect::Boundary.into())
+    let done = moved(body, faces, by, Sweep::Asked, cx)?
+        .ok_or_else(|| LocalError::from(LocalDefect::Boundary))?
+        .say_used_up(body, faces);
+    let goes = |&f: &FaceId| Some((f, Goes::of(body.face(f)?, by)));
+    let asks: Vec<_> = faces.iter().filter_map(goes).collect();
+    Ok(say_left_standing(done, body, &asks, cx))
 }
 
 /// [`move_faces`] for a caller that reads the result's crossings itself (`scx-offset`'s direct

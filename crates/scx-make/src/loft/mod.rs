@@ -9,6 +9,7 @@
 //! itself (task PF1635). [`loft_sheet_planar_g1`] is the sheet through two closed sections that
 //! leaves one tangent to the step between them (task PF1636).
 
+mod apart;
 mod build;
 mod centerline;
 mod connect;
@@ -63,7 +64,7 @@ pub use centerline::{
 };
 pub use connect::{Connector, SectionPoint, loft_connectors};
 pub use dome::{dome_wall_net, loft_to_point_tangent};
-pub use error::{Crossed, DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
+pub use error::{Apart, Crossed, DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
 pub use frames::{EndFrame, ON_END, loft_end_frames, loft_sheet_end_frames};
 pub use g1::loft_sheet_planar_g1;
 pub use guide::{Guides, MAX_WIRES, RailNode, Wire, WireAt, loft_guided};

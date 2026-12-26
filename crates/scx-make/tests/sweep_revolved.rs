@@ -23,7 +23,7 @@ use scx_make::{
     sphere, sweep_solid, torus,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -188,12 +188,7 @@ fn a_ring_slid_along_its_axis_fills_itself_and_its_shadow() {
     let q = |x: f64, y: f64| Point2::new(x, y);
     let segs = vec![
         Segment::line(q(0.0, -1.5), q(1.5, -1.5)),
-        Segment::arc(
-            q(1.5, -1.0),
-            q(1.5, -1.5),
-            q(2.0, -1.0),
-            scx_num::frame::Sense::Forward,
-        ),
+        Segment::arc(q(1.5, -1.0), q(1.5, -1.5), q(2.0, -1.0), Sense::Forward),
         Segment::line(q(2.0, -1.0), q(2.0, 5.0)),
         Segment::line(q(2.0, 5.0), q(0.0, 5.0)),
         Segment::line(q(0.0, 5.0), q(0.0, -1.5)),
@@ -351,12 +346,7 @@ fn a_convex_mill_turned_about_a_parallel_axis_is_its_envelope_solid() {
     let q = |x: f64, y: f64| Point2::new(x, y);
     let segs = vec![
         Segment::line(q(0.0, -1.5), q(1.5, -1.5)),
-        Segment::arc(
-            q(1.5, -1.0),
-            q(1.5, -1.5),
-            q(2.0, -1.0),
-            scx_num::frame::Sense::Forward,
-        ),
+        Segment::arc(q(1.5, -1.0), q(1.5, -1.5), q(2.0, -1.0), Sense::Forward),
         Segment::line(q(2.0, -1.0), q(2.0, 5.0)),
         Segment::line(q(2.0, 5.0), q(0.0, 5.0)),
         Segment::line(q(0.0, 5.0), q(0.0, -1.5)),
@@ -373,4 +363,88 @@ fn a_convex_mill_turned_about_a_parallel_axis_is_its_envelope_solid() {
     let theta = 1.2;
     let s = turn_z(&mill, theta).unwrap();
     swept_to(&s, v + theta * 6.0 * section, 3);
+}
+
+/// A stem of radius 3 and height 1 under a cap of radius 5 and height 1. The cap's underside goes
+/// out from the stem in `n` arcs 0.006 wide, each falling 0.000008, less than the zone; with
+/// `back`, each rises again as far. Also the height it ends at.
+fn cap_on_a_stem(n: i32, back: bool) -> (Brep, f64) {
+    let (wide, down) = (0.006, 0.000_008);
+    let r = (wide * wide + down * down) / (2.0 * down);
+    let at = Point2::new;
+    let mut p = at(3.0, 1.0);
+    let mut segs = vec![
+        Segment::line(at(0.0, 0.0), at(3.0, 0.0)),
+        Segment::line(at(3.0, 0.0), p),
+    ];
+    for _ in 0..n {
+        let low = at(p.x + wide, p.y - down);
+        segs.push(Segment::arc(at(p.x, p.y - r), p, low, Sense::Reversed));
+        p = low;
+        if back {
+            let up = at(p.x + wide, p.y + down);
+            segs.push(Segment::line(p, up));
+            p = up;
+        }
+    }
+    let rest = [p, at(5.0, p.y), at(5.0, 2.0), at(0.0, 2.0), at(0.0, 0.0)];
+    segs.extend(
+        rest.iter()
+            .zip(rest.iter().skip(1))
+            .map(|(a, b)| Segment::line(*a, *b)),
+    );
+    let region = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let upright = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let body = revolve(
+        &region,
+        &upright,
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    );
+    (body.unwrap().body, p.y)
+}
+
+/// The cap slid 8 or turned about a line 20 off (PF8290). Its underside is one lip `n` falls deep,
+/// and the move fills what is under it: the true body is the stem's sweep to the lip's lowest
+/// point and the cap's from there. The band and the halves would leave the lip open, 3.1e-3 and
+/// 5.2e-3 short at 60 arcs with nothing for the full check to find, so many falls are refused as
+/// one deep one is. A lip less than a zone deep is still built, left open; so are small ones side
+/// by side, which no fall adds up over.
+#[test]
+fn a_lip_that_falls_in_small_arcs_is_refused_as_a_deep_one_is() {
+    let slide = Motion::Translate(Vec3::new(8.0, 0.0, 0.0));
+    let turn = Motion::Turn {
+        origin: p(20.0, 0.0, 0.0),
+        axis: Vec3::Z,
+        angle: 1.0,
+    };
+    let zone = doc().resolution().zone().mm();
+    for (n, back) in [(1, false), (6, true)] {
+        let (body, h) = cap_on_a_stem(n, back);
+        let truths = [
+            (slide, 9.0 * PI + 48.0, 25.0 * PI + 80.0),
+            (turn, 9.0 * PI + 120.0, 25.0 * PI + 200.0),
+        ];
+        for (motion, stem, cap) in truths {
+            let made = sweep(&body, motion).unwrap();
+            assert_eq!(made.route, Route::Revolved);
+            is_solid(&made.body);
+            let want = stem * h + cap * (2.0 - h);
+            let off = (volume(&made.body) - want).abs();
+            assert!(off <= zone * (cap - stem), "{n} falls: {off:e} off");
+        }
+    }
+    for n in [2, 20] {
+        let (body, _) = cap_on_a_stem(n, false);
+        for motion in [slide, turn] {
+            let made = sweep(&body, motion).map(|m| volume(&m.body));
+            assert!(
+                matches!(
+                    made,
+                    Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Profile))
+                ),
+                "{n} falls: {made:?}"
+            );
+        }
+    }
 }

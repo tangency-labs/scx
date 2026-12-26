@@ -644,7 +644,7 @@ fn fill(
         tolerance,
         budget,
         cx.stop,
-        proofs,
+        opts.reads(proofs),
         cx.promotes(),
     )
     .map_err(|e| match e {

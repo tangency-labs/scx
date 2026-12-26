@@ -438,6 +438,17 @@ impl Piece {
         padded(self.arc, self.pad)
     }
 
+    /// The arc it blocks at every tolerance from the one it was taken at to `times` that. `None`
+    /// where the larger might halve it: the halves' hulls are tighter, so that a search at the
+    /// larger tolerance may find room where one at the smaller finds none.
+    ///
+    /// A piece is halved where `tol` reaches its hull's least radius `r` ([`Perpendicular::span`]),
+    /// and its pad is `tol / r` and rounding: `times` the pad under 1 has `times * tol < r`.
+    pub(super) fn blocked_up_to(&self, times: f64) -> Option<[f64; 2]> {
+        let pad = self.pad * times;
+        (pad < 1.0).then(|| padded(self.arc, pad))
+    }
+
     /// The piece run the other way along its loop (a use against its edge).
     pub(super) fn reversed(self) -> Self {
         let ([a, b], [from, to]) = (self.ends, self.levels);
@@ -582,15 +593,27 @@ pub(super) fn winds(pieces: &[Piece]) -> bool {
 /// `None` for no pieces, a piece with no arc of its own, or a join of more than a quarter turn:
 /// half a turn could be either way round.
 pub(super) fn sweep(pieces: &[Piece], tol: f64) -> Option<Sweep> {
+    let last = pieces.last()?;
+    follow(pieces, [last.ends[1], last.levels[1]], tol)
+}
+
+/// What a run of `pieces` that does not close adds to the area [`sweep`] reads of a loop, and
+/// the most it is off by.
+pub(super) fn open_area(pieces: &[Piece], tol: f64) -> Option<[f64; 2]> {
+    let first = pieces.first()?;
+    let s = follow(pieces, [first.ends[0], first.levels[0]], tol)?;
+    Some([s.area, s.error])
+}
+
+/// [`sweep`] of `pieces` from an angle and a height.
+fn follow(pieces: &[Piece], [mut angle, mut level]: [f64; 2], tol: f64) -> Option<Sweep> {
     let (mut turned, mut area, mut error) = (0.0f64, 0.0f64, 0.0f64);
-    let mut follow = |change: f64, travel: f64, [lo, hi]: [f64; 2]| {
+    let mut add = |change: f64, travel: f64, [lo, hi]: [f64; 2]| {
         turned += change;
         area -= 0.5 * (lo + hi) * change;
         error +=
             (0.5 * (hi - lo) + tol) * travel + gamma(16) * lo.abs().max(hi.abs()) * (PI + travel);
     };
-    let last = pieces.last()?;
-    let (mut angle, mut level) = (last.ends[1], last.levels[1]);
     for p in pieces {
         let ([a, b], [from, to]) = (p.ends, p.levels);
         let join = wrap(a - angle);
@@ -598,8 +621,8 @@ pub(super) fn sweep(pieces: &[Piece], tol: f64) -> Option<Sweep> {
         if !own || join.is_nan() || join.abs() > FRAC_PI_2 {
             return None;
         }
-        follow(join, join.abs(), [level.min(from), level.max(from)]);
-        follow(wrap(b - a), p.travel, p.heights);
+        add(join, join.abs(), [level.min(from), level.max(from)]);
+        add(wrap(b - a), p.travel, p.heights);
         (angle, level) = (b, to);
     }
     #[allow(clippy::cast_possible_truncation)]

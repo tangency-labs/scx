@@ -97,7 +97,7 @@ pub(crate) fn read(
                 && match b.base().blend().section() {
                     scx_surface::blend::Section::Chord => true,
                     scx_surface::blend::Section::Smooth { .. } => matches!(
-                        crate::blends::stored(body, f, b.base().blend()),
+                        crate::blends::stored(body, f, b),
                         Ok(Some((supports, ..))) if supports.iter().all(|&g| ask(g) == ask(f))
                     ),
                     _ => false,

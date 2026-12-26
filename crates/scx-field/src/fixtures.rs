@@ -110,6 +110,24 @@ impl Sphere {
     }
 }
 impl Field for Sphere {
+    fn axis_regular_with(
+        &self,
+        b: Aabb,
+        budget: &mut crate::Budget,
+        stop: &crate::Stop,
+    ) -> Result<bool, Error> {
+        crate::charge(budget, stop, 1)?;
+        b.validate()?;
+        self.check_radius()?;
+        check(finite(self.center))?;
+        // Squared radius is strictly monotone on either closed half-axis.
+        Ok(self
+            .center
+            .into_iter()
+            .zip(b.min)
+            .zip(b.max)
+            .all(|((c, lo), hi)| c <= lo || c >= hi))
+    }
     fn metric(&self) -> Metric {
         Metric::SignedDistance
     }
@@ -166,6 +184,34 @@ impl BoxField {
     }
 }
 impl Field for BoxField {
+    fn axis_regular_with(
+        &self,
+        b: Aabb,
+        budget: &mut crate::Budget,
+        stop: &crate::Stop,
+    ) -> Result<bool, Error> {
+        crate::charge(budget, stop, 1)?;
+        self.check_half()?;
+        let (_, far) = extremes(self.center, b)?;
+        // If all other coordinates are strictly interior, the sign is
+        // that of a single slab. Stay on one side of its center plane.
+        let mut face = false;
+        for ((((d, h), c), lo), hi) in far
+            .into_iter()
+            .zip(self.half)
+            .zip(self.center)
+            .zip(b.min)
+            .zip(b.max)
+        {
+            if d >= h {
+                if face || (lo < c && c < hi) {
+                    return Ok(false);
+                }
+                face = true;
+            }
+        }
+        Ok(true)
+    }
     fn metric(&self) -> Metric {
         Metric::SignedDistance
     }

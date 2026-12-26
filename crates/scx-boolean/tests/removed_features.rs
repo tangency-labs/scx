@@ -24,11 +24,13 @@ use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{Region, Segment, Span, block, cone, extrude, sphere_cap};
+use scx_surface::Surface;
+use scx_testkit::bodies::made::{Region, Segment, Span, block, cone, extrude, sphere_cap, torus};
 
 fn at(c: [f64; 3]) -> Frame {
     Frame::new(Point3::new(c[0], c[1], c[2]), Vec3::Z, Vec3::X).unwrap()
@@ -64,11 +66,20 @@ fn nothing_left(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
 
 /// `a op b`, held to the contract.
 fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
+    held(a, b, op, Contacts::Refused)
+}
+
+/// [`run`], where the result may touch itself along a line.
+fn run_touching(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
+    held(a, b, op, Contacts::Radial)
+}
+
+fn held(a: &Brep, b: &Brep, op: BooleanOp, contacts: Contacts) -> Done<NoItems> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
-    scx_check::contract(&done.body, &mut cx, Contacts::Refused)
+    scx_check::contract(&done.body, &mut cx, contacts)
         .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
     done
 }
@@ -228,6 +239,11 @@ fn a_tilted_top_within_the_zone_opens_the_film_and_records_it() {
             &format!("{t0} {t1}"),
         );
     }
+}
+
+/// What the last record of `done` owes.
+fn debt(done: &Done<NoItems>) -> Option<Owed> {
+    done.body.removed().last().and_then(|r| r.owed)
 }
 
 /// The one record of `done` covers `gone`, an upper bound on what was left out, and says no
@@ -447,6 +463,320 @@ fn a_gap_under_a_flaring_post_is_recorded_past_its_wall() {
                 removed.iter().all(|r| r.how == Removal::Closed),
                 "{lean} {what}"
             );
+        }
+    }
+}
+
+/// PF7597: a film on a cone. A plug stands `g` off the side of the conical hole it fills, so the
+/// gap is a frustum's side, its two level ends leaning over it by the cone's angle. Between the
+/// radii `r` and `r - d` at each height, `d = g / cos(half)`, it holds `pi h d (r1 + r2 - d)`.
+#[test]
+fn a_film_on_a_cone_is_bounded_over_its_whole_footprint() {
+    use core::f64::consts::{PI, SQRT_2};
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let zone = thin()[2];
+    // From 0.9 of the resolution on this Boolean records no film (its rims are then over the resolution
+    // apart); whether that is right is open.
+    for g in [0.5 * zone] {
+        for (h, most) in [(3.0, 2.5), (0.25, 6.0)] {
+            let base = boxed([-20.0, -20.0, 0.0], [40.0, 40.0, h]);
+            let hole = cone(&at([0.0; 3]), [mm(5.0), mm(5.0 + h)], mm(h), &doc).unwrap();
+            let base = run(&base, &hole.body, BooleanOp::Subtract).body;
+            let d = g * SQRT_2;
+            let plug = cone(&at([0.0; 3]), [mm(5.0 - d), mm(5.0 + h - d)], mm(h), &doc).unwrap();
+            let gone = PI * h * d * (10.0 + h - d);
+            for (a, b) in [(&base, &plug.body), (&plug.body, &base)] {
+                let done = run(a, b, BooleanOp::Union);
+                covers(
+                    &done,
+                    Removal::Closed,
+                    gone * (1.0 - 1e-9),
+                    // The ends are cells of a plate 40 wide, coarse beside a low cone.
+                    most * zone / g,
+                    &format!("gap {g} cone {h}"),
+                );
+            }
+        }
+    }
+}
+
+/// PF7597: a film on a torus. The half ring that fills a round groove `r` deep stands `g` off its
+/// bottom, so the gap is `pi^2 R (r^2 - (r - g)^2)`.
+#[test]
+fn a_film_on_a_torus_is_bounded_over_its_whole_footprint() {
+    use core::f64::consts::PI;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let zone = thin()[2];
+    let base = boxed([-20.0, -20.0, -10.0], [40.0, 40.0, 10.0]);
+    let ring = |r: f64| torus(&at([0.0; 3]), mm(8.0), mm(r), &doc).unwrap().body;
+    let groove = run(&base, &ring(2.0), BooleanOp::Subtract).body;
+    for g in [0.5 * zone, zone] {
+        let fill = run(&ring(2.0 - g), &base, BooleanOp::Intersect).body;
+        let gone = PI * PI * 8.0 * g * (4.0 - g);
+        for (a, b) in [(&groove, &fill), (&fill, &groove)] {
+            let done = run(a, b, BooleanOp::Union);
+            assert_eq!(debt(&done), None, "gap {g} ring");
+            covers(
+                &done,
+                Removal::Closed,
+                gone * (1.0 - 1e-9),
+                3.0 * (zone / g).max(1.0),
+                &format!("gap {g} ring"),
+            );
+        }
+    }
+}
+
+/// PF7597: the same groove with its bottom stored as a net, whichever comes first: how far the two part
+/// is not read, nor a sum on a net. Whichever comes first, the sum on the ring is stated as an estimate.
+#[test]
+fn a_film_between_a_net_and_a_torus_is_bounded_over_its_whole_footprint() {
+    use core::f64::consts::PI;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let g = thin()[2];
+    let base = boxed([-20.0, -20.0, -10.0], [40.0, 40.0, 10.0]);
+    let ring = |r: f64| torus(&at([0.0; 3]), mm(8.0), mm(r), &doc).unwrap().body;
+    let groove = run(&base, &ring(2.0), BooleanOp::Subtract).body;
+    let bent: Vec<_> = groove
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let groove = scx_bodyq::nurbs_twin_of(&groove, &bent).unwrap().body;
+    let fill = run(&ring(2.0 - g), &base, BooleanOp::Intersect).body;
+    for (what, a, b) in [("net", &groove, &fill), ("ring", &fill, &groove)] {
+        let done = run(a, b, BooleanOp::Union);
+        assert_eq!(debt(&done), Some(Owed::FilmLocal), "{what} first");
+        covers(
+            &done,
+            Removal::Closed,
+            PI * PI * 8.0 * g * (4.0 - g) * (1.0 - 1e-9),
+            3.0,
+            &format!("{what} first"),
+        );
+    }
+}
+
+/// PF7598: a mouth whose ends lean. A hole of radius 2 lies half the resolution under a block's top and
+/// runs out of both its ends, which lean out by `lean` for each unit down (in, where it is below 0).
+/// What is gone is counted by columns between the lines where the hole is the resolution deep.
+///
+/// The film is between a plane and a rod, in both orders (bored out of a slab, and that cut by the
+/// block): how far they part under the ends is not proved, so the amount is an estimate, and says so on
+/// the record, on the body and in its mass, saved and reloaded too, beside a lens's debt or alone.
+#[test]
+fn a_mouth_between_leaning_ends_is_bounded_with_them() {
+    use scx_testkit::bodies::made::cylinder;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let zone = thin()[2];
+    let (r, g, long, high) = (2.0_f64, 0.5 * zone, 10.0, 8.0);
+    let side = Frame::new(
+        Point3::new(0.0, 5.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::X,
+    )
+    .unwrap();
+    for lean in [-0.5_f64, 0.5] {
+        let block = prism(
+            &[
+                [-lean * high, -high],
+                [long + lean * high, -high],
+                [long, 0.0],
+                [0.0, 0.0],
+            ],
+            &side,
+            [0.0, 10.0],
+        );
+        let axis = Frame::new(Point3::new(-10.0, 0.0, -r - g), Vec3::X, Vec3::Y).unwrap();
+        let hole = cylinder(&axis, mm(r), mm(30.0), &doc).unwrap().body;
+        let half = (r * r - (r + g - zone) * (r + g - zone)).sqrt();
+        let n = 10_000_u32;
+        let step = 2.0 * half / f64::from(n);
+        let gone: f64 = (0..n)
+            .map(|i| {
+                let x = (f64::from(i) + 0.5) * step - half;
+                let h = g + x * x / (r + (r * r - x * x).sqrt());
+                (long + lean * h) * h * step
+            })
+            .sum();
+        let slab = boxed([-5.0, -6.0, -20.0], [25.0, 12.0, 30.0]);
+        let bored = run(&slab, &hole, BooleanOp::Subtract).body;
+        // An intersection keeps the rod's touch line and records the web over all of the top.
+        let top = long * long * zone / gone;
+        for (what, a, b, op, most) in [
+            ("cut", &block, &hole, BooleanOp::Subtract, 2.0),
+            (
+                "plane first",
+                &block,
+                &bored,
+                BooleanOp::Intersect,
+                1.01 * top,
+            ),
+            ("rod first", &bored, &block, BooleanOp::Intersect, 5.0 * top),
+        ] {
+            let tag = format!("lean {lean} {what}");
+            let done = run_touching(a, b, op);
+            covers(&done, Removal::Opened, gone, most, &tag);
+            assert_eq!(debt(&done), Some(Owed::FilmLocal), "{tag}");
+            let film = Basis::Sampled {
+                owed: Owed::FilmLocal,
+            };
+            let lens = Basis::Sampled {
+                owed: Owed::LensBound,
+            };
+            assert!(done.body.noted().contains(&film), "{tag}");
+            let mut both = done.body.edit();
+            both.note(lens);
+            let both = both.finish(&doc).unwrap().0;
+            for (body, owed) in [(&done.body, Owed::FilmLocal), (&both, Owed::LensBound)] {
+                let saved = scx_record::encode(body).unwrap();
+                let back = scx_record::decode(&saved, &doc, scx_record::Limits::default());
+                for body in [body, &back.unwrap()] {
+                    assert_eq!(body.removed(), done.body.removed(), "{tag}");
+                    assert!(body.noted().contains(&film), "{tag}");
+                    assert_eq!(report(body).removed_owed, Some(owed), "{tag}");
+                }
+            }
+        }
+    }
+}
+
+/// PF7598: a mouth under the second operand's face. A pocket's floor stands half the resolution over a
+/// hole of radius 2, its sides leaning by `lean` for each unit up. Its two sides square to the pocket's
+/// length pass the hole 3 off it, so they show the film nothing. What is gone holds what lies over the floor's own length, or, where the
+/// sides lean in, over what is left of it at the resolution's height below.
+#[test]
+fn a_mouth_under_a_pockets_floor_is_bounded_with_its_leaning_sides() {
+    use scx_testkit::bodies::made::cylinder;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let zone = thin()[2];
+    let (r, g, long, high) = (2.0_f64, 0.5 * zone, 10.0, 15.0);
+    let side = Frame::new(
+        Point3::new(0.0, 5.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::X,
+    )
+    .unwrap();
+    let axis = Frame::new(Point3::new(-10.0, 0.0, -r - g), Vec3::X, Vec3::Y).unwrap();
+    let hole = cylinder(&axis, mm(r), mm(30.0), &doc).unwrap().body;
+    let slab = boxed([-15.0, -16.0, -20.0], [45.0, 32.0, 30.0]);
+    let bored = run(&slab, &hole, BooleanOp::Subtract).body;
+    let half = (r * r - (r + g - zone) * (r + g - zone)).sqrt();
+    let n = 10_000_u32;
+    let step = 2.0 * half / f64::from(n);
+    let web: f64 = (0..n)
+        .map(|i| {
+            let x = (f64::from(i) + 0.5) * step - half;
+            (g + x * x / (r + (r * r - x * x).sqrt())) * step
+        })
+        .sum();
+    for lean in [-0.2_f64, 0.0, 0.2] {
+        let tool = prism(
+            &[
+                [0.0, 0.0],
+                [long, 0.0],
+                [long + lean * high, high],
+                [-lean * high, high],
+            ],
+            &side,
+            [0.0, 10.0],
+        );
+        let done = run(&bored, &tool, BooleanOp::Subtract);
+        let gone = web * (long - 2.0 * lean.abs() * zone);
+        covers(
+            &done,
+            Removal::Opened,
+            gone,
+            2.0,
+            &format!("tool leaning {lean}"),
+        );
+        let owed = (lean != 0.0).then_some(Owed::FilmLocal);
+        assert_eq!(debt(&done), owed, "tool leaning {lean}");
+    }
+}
+
+/// PF7597: a traced strip in a file of version 33, which names no debt, in both encodings: its figures are
+/// kept and its mass says they are no bound, edited, saved and reloaded too.
+#[test]
+fn a_strip_saved_before_debts_were_stays_unproved() {
+    let doc = Document::default();
+    let limits = scx_record::Limits::default();
+    let strip = Removed {
+        how: Removal::Opened,
+        area: 0.5,
+        bound: 5e-6,
+        owed: Some(Owed::RimStripWidth),
+    };
+    let mut d = boxed([0.0; 3], [5.0; 3]).edit();
+    d.note_removed(strip);
+    d.note(Basis::Sampled {
+        owed: Owed::RimStripWidth,
+    });
+    let b = d.finish(&doc).unwrap().0;
+    let mut bytes = scx_record::encode(&b).unwrap();
+    // The debt, before the note, the flag and the empty list of contacts.
+    let at = bytes.len() - 4 - 1 - (4 + 2) - 2;
+    let gone: Vec<u8> = bytes.drain(at..at + 2).collect();
+    assert_eq!(gone, [1, 192]);
+    bytes[4..6].copy_from_slice(&33_u16.to_le_bytes());
+    let text = scx_record::write_text(&b).unwrap();
+    let now = format!("SCXB {} ", scx_record::FORMAT_VERSION);
+    let old = text.replacen(&now, "SCXB 33 ", 1);
+    let old = old.replacen(" true rim_strip_width\n", "\n", 1);
+    assert_eq!(old.len() + " true rim_strip_width".len(), text.len());
+    let want = Removed {
+        owed: Some(Owed::LegacyRemoved),
+        ..strip
+    };
+    for back in [
+        scx_record::decode(&bytes, &doc, limits).unwrap(),
+        scx_record::read_text(&old, &doc, limits).unwrap(),
+    ] {
+        let edited = back.edit().finish(&doc).unwrap().0;
+        let saved = scx_record::encode(&edited).unwrap();
+        let again = scx_record::decode(&saved, &doc, limits).unwrap();
+        let text = scx_record::write_text(&edited).unwrap();
+        let again_text = scx_record::read_text(&text, &doc, limits).unwrap();
+        for b in [&back, &edited, &again, &again_text] {
+            assert_eq!(b.removed(), [want]);
+            let m = report(b);
+            assert_eq!(m.removed_owed, Some(Owed::LegacyRemoved));
+            assert!(m.removed >= strip.bound);
+        }
+    }
+}
+
+/// PF8400: a post stands 8e-5 over a plate, its corners recorded to 1e-4. The record is an
+/// allowance for the corners, not a contact: the two planes are 8e-5 apart, eight times the
+/// resolution, so the union is the two bodies as they are, in either order, and nothing is closed or
+/// recorded. Until PF8400 the plate first was united with the post, the gap closed and 8.0e-3
+/// (100 mm² by 8e-5) stated for it (PF7597), and the post first was refused `NonManifold`.
+#[test]
+fn a_gap_past_the_resolution_is_not_closed_at_a_corners_own_record() {
+    use scx_num::cert::Recorded;
+    use scx_num::units::Accuracy;
+    let doc = Document::default();
+    let plate = boxed([-20.0, -20.0, -3.0], [40.0, 40.0, 3.0]);
+    for (g, held) in [(8e-5, 1e-4), (2.5e-5, 3e-5)] {
+        let mut post = boxed([-5.0, -5.0, g], [10.0, 10.0, 3.0]).edit();
+        let corners: Vec<_> = post.vertices().map(scx_brep::Vertex::id).collect();
+        for v in corners {
+            post.vertex_mut(v).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(held)).unwrap(),
+                basis: Basis::Measured,
+            }));
+        }
+        let post = post.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        for (a, b) in [(&plate, &post), (&post, &plate)] {
+            let done = run(a, b, BooleanOp::Union);
+            assert_eq!(done.body.lumps().count(), 2, "gap {g} held to {held}");
+            assert_eq!(done.body.removed(), [], "gap {g} held to {held}");
+            assert!((volume(&done.body) - 5100.0).abs() < 1e-7);
         }
     }
 }
