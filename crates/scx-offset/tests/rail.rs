@@ -504,6 +504,12 @@ fn tilt_past_a_bore_between_mitred_rounds() {
     assert!(checked.is_clean() && checked.class == scx_check::Class::Solid);
     assert_eq!(back.faces().count(), part.faces().count());
     assert_eq!(rounds(&back).len(), 2);
+    assert!(back.faces().any(|f| scx_surface::same_surface(
+        f.surface(),
+        lid.surface(),
+        &f.bounding_box().unwrap(),
+        back.resolution(),
+    )));
     // A separate piece of stock crosses the would-be sharp edge.
     let stop = scx_make::block(
         &Frame::new(P::new(-10.1, 10.85, -1.), V::Z, V::X).unwrap(),

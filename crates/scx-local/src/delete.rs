@@ -2053,12 +2053,14 @@ fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<
         let frame = Held::along([across.cross(z), across, z]);
         let old = [r.start(), r.end(), s.start(), s.end()].map(scx_brep::Vertex::point);
         let points = [*plan.points.get(&x)?, *plan.points.get(&y)?];
-        let grow = body.resolution().zone().mm() + f.accuracy().map_or(0., |a| a.length().mm());
+        // The fan includes the old edges and vertices, whose records
+        // may be wider than the supporting surface's own record.
+        let grow = body.resolution().zone().mm() + f.rim_accuracy().map_or(0., |a| a.length().mm());
         let mut area = frame.hull(old.into_iter().chain(points))?.expanded(grow)?;
         if matches!(f.surface(), Surface::Cylinder(_)) {
             // The four corners miss the bulge of the arcs. Include the
             // entire trimmed cylinder, even at an oblique mitre.
-            area = area.union(frame.face(f, body.resolution().zone().mm())?);
+            area = area.union(frame.face(f, grow)?);
         }
         parts.push((frame, area));
     }
