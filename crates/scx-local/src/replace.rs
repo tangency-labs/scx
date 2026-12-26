@@ -3396,8 +3396,9 @@ impl Work<'_, '_> {
             }
         }
         for &e in &changed {
-            // A carried edge is not met again: its faces need not be two (a sheet's open
-            // edge, carried with its one face).
+            // A carried edge keeps its image here, and its faces need not be two (a sheet's
+            // open edge, carried with its one face). Only one whose image stops short of a new
+            // end is met again, once the vertices have their places (`Self::falls_short`).
             if is_collapsed(body, e)? || self.carries_edge(e)? {
                 continue;
             }
