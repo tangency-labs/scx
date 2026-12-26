@@ -296,3 +296,60 @@ fn a_flat_keeps_a_taper_s_first_chord_until_it_touches() {
         }
     });
 }
+
+/// The traced sphere/cone intersection closes opposite the existing vertex
+/// on the cone seam. The edge still has to start and end at that vertex.
+#[test]
+fn a_ball_moves_across_the_seam_of_its_chamfer() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let ball = scx_make::sphere(&frame(0., 8., 0.), mm(5.), cx)
+        .unwrap()
+        .body;
+    let cut = scx_boolean::boolean(&cube(cx), &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let sphere = |b: &Brep| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id()
+    };
+    let rim = cut
+        .face(sphere(&cut))
+        .unwrap()
+        .uses()
+        .map(scx_brep::Use::edge)
+        .find(|e| e.start().id() == e.end().id() && (e.start().point().y - 10.).abs() < 1e-9)
+        .unwrap()
+        .id();
+    let body = scx_blend::blend(
+        &cut,
+        &[BlendAsk {
+            edges: vec![rim],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.1))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let moved = |by: Vec3, cx: &mut Cx<'_>| {
+        let done = direct::move_faces(&body, &[sphere(&body)], Motion::Translate(by), cx).unwrap();
+        no_tool(&done.changes);
+        let out = &done.body;
+        assert_eq!(out.edges().count(), body.edges().count());
+        let Surface::Sphere(s) = out.face(sphere(out)).unwrap().surface() else {
+            panic!("expected the pocket wall");
+        };
+        assert!(s.frame().origin().distance(Point3::new(0., 8., 0.) + by) < 1e-10);
+        valid(out, cx)
+    };
+    let left = moved(Vec3::X * -0.01, cx);
+    // The cut along Z puts the new start within rounding of an existing knot.
+    for by in [Vec3::X * 0.01, Vec3::Z * 0.01] {
+        assert!((left - moved(by, cx)).abs() < 1e-7);
+    }
+}

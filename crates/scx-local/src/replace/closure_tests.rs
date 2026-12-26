@@ -169,3 +169,26 @@ fn a_run_leaving_and_reaching_its_ends_against_the_old_edge_is_the_other_arc() {
     let round = Extent1d::new(0.25, 3.5).unwrap();
     assert!(!runs_the_other_arc(&c, [0.25, 3.5], &c, &round));
 }
+
+#[test]
+fn restarting_a_closed_edge_keeps_its_vertex_and_rejects_an_open_trace() {
+    let c = square();
+    let vertex = c.point(1.0);
+    for t in [1.0 - TOL / 4.0, 1.0, 1.0 + TOL / 4.0] {
+        let again = restart_at_vertex(&c, t, vertex, TOL).unwrap();
+        let ParamDomain::Bounded(d) = again.domain() else {
+            panic!("a bounded domain");
+        };
+        assert_eq!((d.min(), d.max()), (1.0, 5.0));
+        assert_eq!(again.point(d.min()), vertex);
+        assert_eq!(again.point(d.max()), vertex);
+        assert_eq!(again.point(1.5), c.point(1.5));
+        assert_eq!(again.point(4.5), c.point(0.5));
+    }
+    let away = c.point(1.5);
+    assert!(restart_at_vertex(&c, 1.5, away, TOL).is_some());
+    assert!(restart_at_vertex(&c, 1.5, vertex, TOL).is_none());
+    assert!(restart_at_vertex(&open_square(), 1.5, away, TOL).is_none());
+    let short = traced([0.0, TOL / 4.0, 0.0]);
+    assert!(restart_at_vertex(&short, 1.5, away, TOL).is_none());
+}

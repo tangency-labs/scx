@@ -6550,16 +6550,29 @@ impl Work<'_, '_> {
             // A traced section that closes on the vertex, both its ends there, is one turn
             // as it is: its whole interval. A section the surfaces' seams cut short is not
             // (the shell's seam step turns them clear first, research 80 `SE1b`).
-            return match curve.domain() {
-                ParamDomain::Bounded(whole)
-                    if [whole.min(), whole.max()]
+            let closes_at_vertex = |c: &Curve| match c.domain() {
+                ParamDomain::Bounded(d)
+                    if [d.min(), d.max()]
                         .iter()
-                        .all(|&t| curve.point(t).distance(p0) <= self.tol) =>
+                        .all(|&t| c.point(t).distance(p0) <= self.tol) =>
                 {
-                    Ok((curve, whole))
+                    Some(d)
                 }
-                _ => Err(ReplaceUnsupported::ClosedTraced { edge: e }.into()),
+                _ => None,
             };
+            if let Some(whole) = closes_at_vertex(&curve) {
+                return Ok((curve, whole));
+            }
+            // A complete traced loop may start away from the edge's vertex.
+            // Keep the vertex and the seam it bounds. Start the same oriented
+            // section there, only if it closes and both new ends fit the vertex.
+            if let Some(again) =
+                restart_at_vertex(&curve, t0, p0, self.res.zone().mm().min(self.tol))
+                && let Some(whole) = closes_at_vertex(&again)
+            {
+                return Ok((again, whole));
+            }
+            return Err(ReplaceUnsupported::ClosedTraced { edge: e }.into());
         }
         let t1 = match period {
             Some(per) if closed => t0 + per,
@@ -6747,6 +6760,34 @@ pub(crate) fn restarted(c: &Curve, start: f64, gap: f64) -> Option<Curve> {
     let same = scx_num::math::EFF_ZERO * (1.0 + d.max_dimension());
     ((got.min() - start).abs() <= same && (got.max() - (start + d.length())).abs() <= same)
         .then(|| Curve::Nurbs(Arc::new(joined)))
+}
+
+/// Cutting a traced loop a rounding error off an existing knot can
+/// leave indistinguishable end poles. Prefer an adjacent knot only
+/// when the entire intervening arc is within the vertex zone. A
+/// nearby point on another part of the loop is not such a knot.
+fn restart_at_vertex(curve: &Curve, t: f64, vertex: Point3, zone: f64) -> Option<Curve> {
+    use scx_num::trig::Ranged;
+    let Curve::Nurbs(n) = curve else { return None };
+    let d = n.domain();
+    if curve.point(d.min()) != curve.point(d.max()) || curve.point(t).distance(vertex) > zone {
+        return None;
+    }
+    let knots = n.knots();
+    let i = knots.partition_point(|&k| k < t);
+    let start = [i.saturating_sub(1), i]
+        .into_iter()
+        .filter_map(|j| knots.get(j).copied())
+        .filter(|&k| {
+            if k == t {
+                return true;
+            }
+            let r = curve.enclose_over(k.min(t), k.max(t)) - vertex.map(Ivl::from);
+            (r.x.sqr() + r.y.sqr() + r.z.sqr()).hi <= Ivl::from(zone).sqr().lo
+        })
+        .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+        .unwrap_or(t);
+    restarted(curve, start, zone)
 }
 
 /// The run of `c` from `t0` on to `t1`, read across [`closure`]: where `t1` does not come after
