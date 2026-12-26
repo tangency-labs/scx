@@ -656,8 +656,8 @@ fn read_ends(
         if unread {
             if !bulged
                 && !square_flat(body, wall, (at, onward), (near, outward))
-                && !seen_flat(body, (faces, wall), (at, outward), near)
-                && beside_unread(body, wall, (at, onward), (&about, near), budget, cx)?
+                && !seen_flat(body, (faces, wall), (at, outward), fine)
+                && beside_unread(body, wall, (at, onward), (&about, fine), budget, cx)?
             {
                 return Err(refuse(BesideWhy::FreeForm));
             }
@@ -798,8 +798,8 @@ fn square_flat(
         })
 }
 
-/// Whether the free-form `wall` is seen to lie on its tangent plane at `at`, of outward normal
-/// `outward`, over its whole net and where the face runs on past it, however it leans: the ordinary
+/// Whether the free-form `wall` is seen to lie to the resolution (`fine`: not to a share of the
+/// opening's width) on its tangent plane at `at`, of outward normal `outward`, over its whole net and where the face runs on past it, however it leans: the ordinary
 /// blend carries such a net on along itself, and ends right on it. A question of what is stored:
 /// no plane is made of the net, and none is handed on.
 /// Only with one of the edge's `faces` a spline too: between two stored planes the ordinary blend ends
@@ -808,14 +808,14 @@ fn seen_flat(
     body: &Brep,
     (faces, wall): ([FaceId; 2], FaceId),
     (at, outward): (Point3, Vec3),
-    near: f64,
+    fine: f64,
 ) -> bool {
     faces.iter().any(|f| Forms::is_net(body, *f))
         && body.face(wall).is_some_and(|f| {
             f.net_reach().is_some_and(|over| {
                 let over =
                     [over.x_interval(), over.y_interval()].map(|i| Ivl::new(i.min(), i.max()));
-                scx_surface::net_on_plane(f.surface(), over, (at, outward), near)
+                scx_surface::net_on_plane(f.surface(), over, (at, outward), fine)
             })
         })
 }
@@ -830,18 +830,19 @@ fn beside_unread(
     body: &Brep,
     wall: FaceId,
     (at, onward): (Point3, Vec3),
-    (about, near): (&[Vec3], f64),
+    (about, fine): (&[Vec3], f64),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    // a rail lies on one of the edge's faces, whose border the wall ends at: read just inside
+    // a rail lies on one of the edge's faces, whose border the wall ends at: read just inside, by the
+    // resolution there (a share of a wide opening is more than a small blend)
     let n = f64::from(u32::try_from(about.len().max(1)).unwrap_or(u32::MAX));
     let middle = about.iter().fold(Vec3::ZERO, |s, c| s + *c) * (1.0 / n);
     for c in about.iter().filter(|c| c.length() > 0.0) {
         let Some(inward) = (middle - *c).normalized() else {
             return Ok(true);
         };
-        let on = at + *c + Vec3::from(inward) * (2.0 * near);
+        let on = at + *c + Vec3::from(inward) * (2.0 * fine);
         match scx_bodyq::face_line_hits(body, wall, on, onward, budget, cx.stop) {
             Ok(hits) if !hits.is_empty() => {}
             Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),

@@ -170840,7 +170840,10 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   least one spline face of the edge, is now the ordinary blend's (`seen_flat`, `scx_surface::net_on_plane`), which carries
   the net on along itself. This reads the net to choose the route; no plane is made of it, and the body
   comes out as on main. Between two stored planes that blend ends square at the wall's foot, and a net that
-  bulges inside its border has no such continuation: both stay refused.
+  bulges inside its border has no such continuation: both stay refused. How flat is asked to the
+  resolution at the pick, not to a millionth of the gap: beside an opening 20000 wide that let a bulge of 0.004
+  in a wall 0.007 high pass for flat. A top parted by such an opening into two spline faces is not
+  seen to go on past it with promotion off, and the end is the ordinary blend's, as on main.
 - *Near by the opening's own size.* The flat end's clearance is asked to the resolution (`resolved`), not to a
   millionth of the gap: beside an opening 20000 wide a chamfer of 0.014 was `Crowded` by the notch's own sides.
 - *Each opening by its own bend.* An opening is filled by the bend of the edges it parts, not the

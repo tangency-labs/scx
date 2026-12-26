@@ -332,6 +332,67 @@ fn a_leaning_flat_wall_of_a_spline_copy_is_the_ordinary_blends_with_promotion_of
     }
 }
 
+/// The wall of an opening 20000 wide, leaning 10 degrees, on a net beside one of the edge's faces on
+/// its own, promotion off. A millionth of the width is 0.020: a net bulging 0.004 off its plane inside
+/// a flat border, its tangent at the pick unmoved, is no flat wall by that much, and is refused by
+/// name; the flat one is the ordinary blend's.
+#[test]
+fn a_wall_beside_a_very_wide_opening_is_flat_to_the_resolution() {
+    let (w, r) = (20000.0, 0.014_f64);
+    let (t, d) = (fmath::tan(10.0_f64.to_radians()), 0.5 * r);
+    let f = frame([30.0, 0.0, 20.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let wide = [
+        [d * t, -d],
+        [w - d * t, -d],
+        [w + 6.0 * t, 6.0],
+        [-6.0 * t, 6.0],
+    ];
+    let wide = crate::sc::extrude_in(&f, crate::sc::polygon(&wide), vec![], -45.0, 12.0);
+    let body = cut(&block([0.0; 3], [90.0 + w, 60.0, 20.0]), &wide);
+    // the faces all of whose corners are as asked
+    let face = |on: &dyn Fn(scx_num::vector3d::Point3) -> bool| {
+        let all = |f: &scx_brep::Face<'_>| {
+            f.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .flat_map(|u| u.edge().ends())
+                .all(|v| on(body.vertex(v).unwrap().point()))
+        };
+        body.faces()
+            .filter(all)
+            .map(scx_brep::Face::id)
+            .collect::<Vec<_>>()
+    };
+    let wall = face(&|p| (p.x - 30.0).abs() < 0.01 && p.z > 19.0)[0];
+    // the opening stops short of the back, so the top is one face past it, spline or not
+    let top = face(&|p| (p.z - 20.0).abs() < 1e-9);
+    let front = face(&|p| p.y.abs() < 1e-9);
+    let truth = 0.5 * r * r * (30.0 + t * r / 3.0);
+    assert_eq!((top.len(), front.len()), (1, 1));
+    for side in [top, front] {
+        let nets = [vec![wall], side].concat();
+        let flat = scx_bodyq::nurbs_twin_of(&body, &nets).unwrap().body;
+        for proofs in MODES {
+            let off = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(true);
+            let done = blended_under(&flat, &[LEFT], r, &off)
+                .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+            sound(&format!("{proofs:?}"), &done.done.body);
+            let v = vol(&flat) - vol(&done.done.body);
+            assert!((v - truth).abs() < 1e-7, "{proofs:?}: {v} vs {truth}");
+            // the inner point of nine weighs a quarter at the middle
+            match blended_under(&bulged(&flat, wall, 0.016), &[LEFT], r, &off) {
+                Err(InsertError::BesideOpening {
+                    why: BesideWhy::FreeForm,
+                    ..
+                }) => {}
+                Err(e) => panic!("bulges {proofs:?}: {e:?}"),
+                Ok(_) => panic!("bulges {proofs:?}: built"),
+            }
+        }
+    }
+}
+
 /// The opening is the same wall after the blend: its face keeps its name and its surface, and the
 /// rim where it comes out of the part away from the blend is the edges it was.
 #[test]
