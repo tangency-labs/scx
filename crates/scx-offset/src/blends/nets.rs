@@ -36,6 +36,8 @@ use crate::round_left::Left;
 struct Round {
     supports: [FaceId; 2],
     radius: f64,
+    /// One of a chain of net rounds of its radius.
+    chained: bool,
 }
 
 /// The nets read so far; `None` for one that is no such round.
@@ -125,8 +127,14 @@ pub(super) fn picked(
             }
         }
         let linked = group.len() > 1;
-        // a round alone beside a moved face is followed by [`super::sampled`]
-        if follows && !linked {
+        // A round alone beside a moved face is followed by [`super::sampled`]. So is one that ends
+        // on rounds of other sizes, where none of them rolls on a moved face: they stay, and it
+        // goes back up to them.
+        let rolls = |r: &Round| r.supports.iter().any(|s| asked.contains_key(s));
+        if follows
+            && group.iter().all(|(_, r)| !r.chained)
+            && group.iter().filter(|(_, r)| rolls(r)).count() == 1
+        {
             continue;
         }
         for (g, r) in group {
@@ -234,6 +242,7 @@ fn round(
                 angle.then_some(Round {
                     supports: [a, b],
                     radius,
+                    chained: chain.faces().len() > 1,
                 })
             }
             _ => None,

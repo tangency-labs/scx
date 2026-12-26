@@ -106,6 +106,11 @@ fn rounds(b: &Brep) -> Vec<FaceId> {
     found.into_iter().map(|(_, f)| f).collect()
 }
 
+/// `b` with its rounds alone written as nets.
+fn net_rounds(b: &Brep) -> Brep {
+    scx_bodyq::nurbs_twin_of(b, &rounds(b)).unwrap().body
+}
+
 /// `b` with every face written as a net.
 fn nets(b: &Brep) -> Brep {
     scx_bodyq::nurbs_twin(b, &[]).unwrap().body
@@ -205,7 +210,7 @@ fn a_mitred_pair_of_nets_beside_a_leaning_front_moves_with_the_top() {
 #[test]
 fn a_mitred_pair_of_nets_rides_with_a_moved_face() {
     let b = block(0.0, true);
-    let net = nets(&b);
+    let net = net_rounds(&b);
     let (top, front) = (flat(&b, Vec3::Z), flat(&b, -Vec3::Y));
     for asked in [&[top][..], &[front], &[top, front]] {
         for d in [2.0, 0.3, -0.3, -2.0] {
