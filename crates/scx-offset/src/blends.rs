@@ -1378,6 +1378,17 @@ fn analytic(
             {
                 return Err(unsupported(f, BlendWhy::NotTangent { edge }));
             }
+            // A cut whose wall runs along the round (a bend relief) is no rail of it: it is still
+            // the round of its two faces (row PF9490).
+            Ok(Recognised::NotRecognised {
+                why:
+                    NotAFillet::NotTangent { .. }
+                    | NotAFillet::TangencyUndecided { .. }
+                    | NotAFillet::RailsOffTwoSides,
+            }) if !picked && !asked.contains_key(&f) => {
+                return Ok(cuts::read(body, f, radius, asked, cx)?
+                    .map(|on| (on, AskSize::Radius(radius), Section::Circle)));
+            }
             Ok(_) => return Ok(None),
             Err(e) => return Err(OffsetError::Local(e)),
         };
@@ -1939,6 +1950,8 @@ fn cut_rounds(
     carried
         .iter()
         .filter(|c| c.route == Route::Reblend && !c.linked && !c.picked)
+        // one that other faces cut would leave the step it is read to prevent (row PF9490)
+        .filter(|c| cuts::walls(body, c).is_empty())
         .map(|c| c.face)
         .filter(|&f| body.face(f).is_some_and(crate::features::full_round))
         .collect()
@@ -2252,6 +2265,7 @@ fn follow<K>(
 }
 
 mod behind;
+mod cuts;
 mod flat_end;
 mod link;
 mod turn;
@@ -2560,7 +2574,8 @@ fn rebuild<K>(
             cx,
             &mut budget,
             |cx| {
-                scx_blend::blend_step(&moved, &blend_asks, &opts, cx).map_err(OffsetError::Reblend)
+                scx_blend::blend_step(&moved, &blend_asks, &opts, cx)
+                    .map_err(|e| cuts::renamed(body, carried, &owners, OffsetError::Reblend(e)))
             },
             |m| Some(&m.done.report),
         )?;
@@ -2602,7 +2617,20 @@ fn rebuild<K>(
             new.push((*f, of.copied().collect()));
         }
         let mut out = Done::new(moved, changes, report).then(done.kind());
+        // first, so that a flat end stands as its own in the check of the cuts
         flat_end::name(body, carried, &new, &mut out, cx)?;
+        let before = budget.used();
+        let held = cuts::held(
+            body,
+            carried,
+            &new,
+            (&out.body, &out.changes),
+            (&mut budget, cx.stop),
+        );
+        let work = budget.used() - before;
+        cx.scratch.note_charged(work);
+        out.report.extend(scx_brep::op::Report::empty(work));
+        held?;
         restore(body, carried, &new, &mut out);
         out.report.warnings.extend(unasked);
         out

@@ -1,5 +1,31 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc
+
+point final
+  note The full acid test, all 8 stages: round, bosses, draft, shell and bores, then the body's mirror image in x 80 joined to it by a bar. Derived volume 47982.191, allowance 0.1.
+  mode sample
+  param bosses yes
+  param lean 3.0
+  param nurbs off
+  param rounded yes
+  param twin joined
+  param vented yes
+  param wall 1.5
+  pin {"area":64084.710447314785,"edges":104,"faces":48,"outcome":"valid","rank":4,"vertices":68,"volume":47982.191991936874}
+  expect match
+
+point round_bosses_draft_vented
+  note The acid test's stage 6: round_bosses_draft with a bore through each hollow boss. Derived volume 22816.784.
+  mode sample
+  param bosses yes
+  param lean 3.0
+  param nurbs off
+  param rounded yes
+  param twin no
+  param vented yes
+  param wall 1.5
+  pin {"area":31388.90237738051,"edges":34,"faces":19,"outcome":"valid","rank":4,"vertices":22,"volume":22816.784524464107}
+  expect match
 
 point round_draft
   note The smallest body scx refused before PF7687: the top round and the 3 degree draft. Derived volume 22263.864, allowance 0.05.
@@ -8,9 +34,10 @@ point round_draft
   param lean 3.0
   param nurbs off
   param rounded yes
+  param twin no
   param vented no
   param wall 1.5
-  pin {"area":30157.3980571734,"edges":10,"faces":7,"outcome":"valid","rank":4,"vertices":6,"volume":22263.864217432416}
+  pin {"area":30157.398057173312,"edges":10,"faces":7,"outcome":"valid","rank":4,"vertices":6,"volume":22263.864217432292}
   expect match
 
 point round_draft_nurbs
@@ -20,9 +47,10 @@ point round_draft_nurbs
   param lean 3.0
   param nurbs on
   param rounded yes
+  param twin no
   param vented no
   param wall 1.5
-  pin {"area":30157.398051892767,"edges":10,"faces":7,"outcome":"valid","rank":4,"vertices":6,"volume":22263.86407528398}
+  pin {"area":30157.398051892753,"edges":10,"faces":7,"outcome":"valid","rank":4,"vertices":6,"volume":22263.86407528382}
   expect match
   twin pin PF7836 readback,undecided-patches,undecided-shape right=both
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
@@ -34,9 +62,10 @@ point round_bosses_draft
   param lean 3.0
   param nurbs off
   param rounded yes
+  param twin no
   param vented no
   param wall 1.5
-  pin {"area":31288.371412465716,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":23112.09423390158}
+  pin {"area":31288.371412465625,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":23112.09423390155}
   expect match
 
 point round_bosses_draft_nurbs
@@ -46,9 +75,10 @@ point round_bosses_draft_nurbs
   param lean 3.0
   param nurbs on
   param rounded yes
+  param twin no
   param vented no
   param wall 1.5
-  pin {"area":31288.371407185088,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":23112.09409175339}
+  pin {"area":31288.371407185074,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":23112.094091753333}
   expect match
   twin pin PF7836 readback,undecided-patches,undecided-shape right=both
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
@@ -60,6 +90,7 @@ point draft
   param lean 3.0
   param nurbs off
   param rounded no
+  param twin no
   param vented no
   param wall 1.5
   pin {"area":30862.127448382467,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":22790.34554761685}
@@ -72,6 +103,7 @@ point round
   param lean 0.0
   param nurbs off
   param rounded yes
+  param twin no
   param vented no
   param wall 1.5
   pin {"area":29236.693607327583,"edges":10,"faces":7,"outcome":"valid","rank":4,"vertices":6,"volume":21573.810105089276}
@@ -84,9 +116,10 @@ point round_bosses
   param lean 0.0
   param nurbs off
   param rounded yes
+  param twin no
   param vented no
   param wall 1.5
-  pin {"area":30367.6669626199,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":22422.040121558417}
+  pin {"area":30367.6669626199,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":22422.040121558453}
   expect match
 
 point bare
@@ -96,19 +129,8 @@ point bare
   param lean 0.0
   param nurbs off
   param rounded no
+  param twin no
   param vented no
   param wall 1.5
   pin {"area":29845.9223089245,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":22028.96396239755}
-  expect match
-
-point round_bosses_draft_vented
-  note The acid test's stage 6: round_bosses_draft with a bore through each hollow boss. Derived volume 22816.784.
-  mode sample
-  param bosses yes
-  param lean 3.0
-  param nurbs off
-  param rounded yes
-  param vented yes
-  param wall 1.5
-  pin {"area":31388.9023773806,"edges":34,"faces":19,"outcome":"valid","rank":4,"vertices":22,"volume":22816.78452446414}
   expect match

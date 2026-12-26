@@ -260,6 +260,22 @@ impl Work<'_, '_> {
         if n == 6 {
             return self.coplanar_corner(v, old, &faces, &edges, &round);
         }
+        // An end that leaves its corner to stop on the face behind it: no split of the corner
+        // uncovers that face (row PF9536).
+        for (&f, to) in &self.new {
+            if let Some(face) = body.face(f)
+                && faces.contains(&f)
+                && crate::corner_stop::uncovers_the_next(
+                    body,
+                    face,
+                    to,
+                    |w| self.new.contains_key(&w),
+                    self.tol,
+                )
+            {
+                return Ok(None);
+            }
+        }
         let at = |i: usize| faces.get(i % 4).copied().ok_or_else(|| absent(v.into()));
         let edge = |i: usize| edges.get(i % 4).copied().ok_or_else(|| absent(v.into()));
         // Each face's new surface.
@@ -406,7 +422,13 @@ impl Work<'_, '_> {
     /// side of that cut. Its infinite plane must not discard A.
     pub(super) fn bevel_stop(&self, faces: [FaceId; 4], old: Point3, a: Point3, b: Point3) -> bool {
         let [left, barrel, right, tip] = faces;
-        if self.new.len() != 1 || !self.new.contains_key(&tip) || old.distance(a) > self.tol {
+        if !self.new.contains_key(&tip) || self.new.contains_key(&barrel) {
+            return false;
+        }
+        // The wall may move with the stop, in the same edit. A is then
+        // the wall's new corner on the barrel, not the old one.
+        let kept = |f: FaceId| !self.new.contains_key(&f);
+        if kept(left) && kept(right) && old.distance(a) > self.tol {
             return false;
         }
         let (Ok(Surface::Cylinder(c)), Ok(Surface::Plane(p))) =
@@ -420,6 +442,17 @@ impl Work<'_, '_> {
         let (Ok(x), Ok(y)) = (self.surface_of(left), self.surface_of(right)) else {
             return false;
         };
+        let (side, blend) = if matches!(x, Surface::Plane(_)) {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let Some(before) = self.body.face(side).and_then(|f| Flat::of(f.surface())) else {
+            return false;
+        };
+        if !kept(blend) || self.new.keys().any(|&f| f != tip && f != side) {
+            return false;
+        }
         let ((Surface::Plane(wall), Surface::Cone(cone))
         | (Surface::Cone(cone), Surface::Plane(wall))) = (x, y)
         else {
@@ -456,6 +489,7 @@ impl Work<'_, '_> {
             || axis.cross(z).length() > eps
             || natural.cross(original.n).length() > eps
             || natural.dot(original.n) <= 0.
+            || wall_normal.cross(before.n).length() > eps
             || wall_normal.dot(tip_normal) >= -eps
             || (cone.frame().origin() - c.frame().origin())
                 .cross(axis)
@@ -471,7 +505,7 @@ impl Work<'_, '_> {
         };
         let (ra, rb) = (radial(a), radial(b));
         let r = c.radius().mm();
-        if tip_normal.dot(ra).abs() > self.tol || wall_normal.dot(ra) <= self.tol {
+        if tip_normal.dot(radial(old)).abs() > self.tol || wall_normal.dot(ra) <= self.tol {
             return false;
         }
         // The projected ridge is a line on the wall. Its distance

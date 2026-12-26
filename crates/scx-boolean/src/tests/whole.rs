@@ -335,7 +335,7 @@ pub(super) fn face_from(c: &Changes, f: FaceId) -> Vec<(u32, FaceId)> {
     out
 }
 
-fn edge_from(c: &Changes, e: EdgeId) -> Vec<(u32, EdgeId)> {
+pub(super) fn edge_from(c: &Changes, e: EdgeId) -> Vec<(u32, EdgeId)> {
     let mut out = Vec::new();
     let mut add = |o: &Origin| match *o {
         Origin::Edge(g) => out.push((0, g)),

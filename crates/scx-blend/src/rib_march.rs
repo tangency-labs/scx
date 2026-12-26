@@ -31,20 +31,21 @@ use scx_algo::bernstein::{RootLimits, bernstein_roots};
 
 use scx_curve::{Curve, Curve2, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::eft::two_sum;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, norm3_upper};
-use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
-use scx_num::tol::within_contact_tol;
+use scx_num::math::{Affine, EFF_ZERO, EFF_ZERO_SQRT};
+use scx_num::tol::{rounding_of_copies, within_contact_tol};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::bezier::{Patch as Piece, patch_at};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::Surface;
 use scx_surface::patch::Patch;
+use scx_surface::{Surface, UvMap};
 
 use crate::plan::Fin;
 
@@ -84,6 +85,9 @@ const ROOM: f64 = 1.0 + 1.0 / 32.0;
 /// runs along the whole rib (as a chord's sag does toward a tangent end) and the area and
 /// volume of the faces it bounds move by it times the rib's length.
 const FIT: f64 = TANGENT_SAG * TANGENT_SAG;
+
+/// The share of the tolerance under which a correction's step has settled ([`Pair::correct`]).
+const STILL: f64 = 1e-4;
 
 /// The share of the tolerance a chord toward a tangent end may sag. The face the rib
 /// bounds thins to nothing at that end, so the area it loses is the sag along the whole
@@ -450,10 +454,56 @@ impl Pair<'_> {
         self.correct_within(guess, q, t, true)
     }
 
+    /// The surfaces moved to a place near `q`, and where that place is: the frame
+    /// [`Pair::correct`] works in far from the origin. Where the two normals close up the Newton
+    /// step magnifies the rounding of the two points it subtracts, and past the length it stops
+    /// at the steps never settle. `None` where that rounding is below it, so nothing changes near
+    /// the origin, and where a surface has no exact move: a net, or a frame's origin whose
+    /// difference from the place is not a float.
+    ///
+    /// Exact for the two surfaces and for `q` itself. Any other point less the place can round.
+    fn beside(&self, q: Point3) -> Option<([Surface; 2], Point3)> {
+        let size = q.max_dimension();
+        if rounding_of_copies(size).mm() < STILL * self.tol {
+            return None;
+        }
+        // Whole steps of about a millionth of the largest coordinate; a coordinate a thousand
+        // times finer than that one stays, so a frame at a small one still moves exactly.
+        let step = fmath::powi(2.0, fmath::log2(size).floor() as i32 - 20);
+        let to = |x: f64| {
+            if x.abs() < size / 1024.0 {
+                0.0
+            } else {
+                (x / step).round() * step
+            }
+        };
+        let place = Point3::new(to(q.x), to(q.y), to(q.z));
+        let by = Affine::translation(Point3::ORIGIN - place);
+        let moved = |s: &Surface| {
+            let o = match s {
+                Surface::Plane(p) => p.frame().origin(),
+                Surface::Cylinder(c) => c.frame().origin(),
+                Surface::Cone(c) => c.frame().origin(),
+                Surface::Sphere(b) => b.frame().origin(),
+                Surface::Torus(t) => t.frame().origin(),
+                _ => return None,
+            };
+            let exact = |a: f64, b: f64| two_sum(a, -b).1 == 0.0;
+            if !(exact(o.x, place.x) && exact(o.y, place.y) && exact(o.z, place.z)) {
+                return None;
+            }
+            let (near, map) = s.transformed(&by).ok()?;
+            (map == UvMap::IDENTITY).then_some(near)
+        };
+        Some(([moved(self.s[0])?, moved(self.s[1])?], place))
+    }
+
     /// [`Pair::correct`], held inside the domains where `bounded`; else a point outside one
     /// is taken only within the tolerance of its side ([`Pair::by_side`]): a rib's end just
     /// past an open side (the pin's `surface_plane_curve`, #23575, takes an end within its
-    /// tolerance of an open side), not one on the surface's continuation well past it.
+    /// tolerance of an open side), not one on the surface's continuation well past it. Far from
+    /// the origin the steps are taken beside the place ([`Pair::beside`]); the point they come
+    /// to is read, and judged, on the surfaces as they stand.
     fn correct_within(
         &self,
         guess: [Point2; 2],
@@ -461,10 +511,15 @@ impl Pair<'_> {
         t: Vec3,
         bounded: bool,
     ) -> Option<State> {
+        let near = self.beside(q);
+        let (work, q) = match &near {
+            Some(([a, b], place)) => (Pair { s: [a, b], ..*self }, Point3::ORIGIN + (q - *place)),
+            None => (Pair { ..*self }, q),
+        };
         let mut x = [guess[0].x, guess[0].y, guess[1].x, guess[1].y];
         for _ in 0..24 {
             let uv = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
-            let (a, b) = (self.eval(0, uv[0])?, self.eval(1, uv[1])?);
+            let (a, b) = (work.eval(0, uv[0])?, work.eval(1, uv[1])?);
             let d = a.p - b.p;
             let rhs = [-d.x, -d.y, -d.z, -(a.p - q).dot(t)];
             let m = [
@@ -478,7 +533,7 @@ impl Pair<'_> {
                 *xi += di;
             }
             let moved = (a.su * dx[0] + a.sv * dx[1]).length();
-            if moved <= 1e-4 * self.tol && d.length() <= 1e-3 * self.tol {
+            if moved <= STILL * self.tol && d.length() <= 1e-3 * self.tol {
                 let uv = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
                 let st = self.state(uv)?;
                 let [a, b] = st.at;
@@ -734,6 +789,26 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Miss> {
+        // Far from the origin the whole walk is taken beside the end ([`Pair::beside`]): the gap
+        // there is read to the coordinates' rounding, and beside a tangency the cut goes off by
+        // the root of that. From there it can move again, where another coordinate of the end is
+        // still large ([`Pair::beside`] leaves one under a 1024th of the largest). Each move takes
+        // the largest to at most a 1024th of what it was, so they end. `cur`'s place less the
+        // end's can round; its feet are read afresh on the moved surfaces.
+        if let Some(([a, b], place)) = self.beside(end.p) {
+            let work = Pair {
+                s: [&a, &b],
+                ..*self
+            };
+            let here = |st: &State| {
+                let p = Point3::ORIGIN + (st.p - place);
+                work.state(st.uv).map(|at| State { p, ..at })
+            };
+            let (Some(cur), Some(end)) = (here(cur), here(end)) else {
+                return Ok(false);
+            };
+            return work.leads_to(&cur, &end, t, budget, stop);
+        }
         let [a, b] = end.at;
         let Some(angle) = cur.turn().map(Vec3::length) else {
             return Ok(false);
@@ -4630,6 +4705,59 @@ mod tests {
         (p, [ua, ub])
     }
 
+    /// Two round walls under a tilted lid. The side point is transverse,
+    /// the ends on the lid are tangent. The cut must not stall just short
+    /// of the lid because adding the placement rounds the Newton residual.
+    #[test]
+    fn a_distant_cylinder_mitre_reaches_the_tangent_rail() {
+        let cylinder = |o, x, z, r| {
+            let f = Frame::from_axes(o, x, z).unwrap();
+            Surface::Cylinder(Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let a = cylinder(
+            Point3::new(630007.75, -220499.60790024215, 693008.1033949959),
+            Vec3::X,
+            Vec3::new(0., -0.9988313960820002, 0.04833055142332259),
+            2.25,
+        );
+        let b = cylinder(
+            Point3::new(630000., -220507.85373039357, 693008.6062385327),
+            Vec3::Y,
+            -Vec3::X,
+            2.1462696064186684,
+        );
+        let side = Point3::new(630010., -220510., 693008.6062385327);
+        let touch = Point3::new(630007.75, -220507.75, 693010.75);
+        let tol = 5e-6;
+        for ends in [[side, touch], [touch, side]] {
+            let m = between(
+                &a,
+                &b,
+                [None, None],
+                ends.map(|p| feet(&a, &b, p)),
+                tol,
+                2e-5,
+                None,
+                &mut Budget::new(1_000_000),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(m.tangent_end);
+            let knots = rib_knots(&m);
+            assert!((m.curve.point(knots[0]) - ends[0]).length() <= tol);
+            assert!((m.curve.point(*knots.last().unwrap()) - ends[1]).length() <= tol);
+            for span in knots.windows(2) {
+                for j in 0..=8 {
+                    let t = span[0] + (span[1] - span[0]) * f64::from(j) / 8.;
+                    let p = m.curve.point(t);
+                    for (s, on) in [&a, &b].into_iter().zip(&m.on) {
+                        assert!((s.point(on.point(t)) - p).length() <= tol);
+                    }
+                }
+            }
+        }
+    }
+
     /// The tilted plane `z = y / 2` cuts the cylinder `x^2 + y^2 = 4` in an ellipse: the
     /// march from the point at -60 degrees to the one at 60 runs through `x > 0`, every
     /// vertex and every chord's middle on both surfaces within the tolerance, its pcurves
@@ -7491,5 +7619,63 @@ mod tests {
         }
         let (_, p, ended) = on(1.0, &patch, dom, 0.3, t);
         assert!(!ended && p.y < 0.4, "{p:?}");
+    }
+
+    /// Review 1322F: a place with a second coordinate under a 1024th of the first is moved to in
+    /// two exact moves, and the walk to a tangent end there takes both.
+    #[test]
+    fn a_far_place_is_moved_to_until_every_coordinate_is_small() {
+        let (far, less) = (fmath::powi(2.0, 30), fmath::powi(2.0, 19));
+        let q = Point3::new(far, less, 0.0);
+        let level = plane(q, Vec3::new(0.0, 0.0, 1.0));
+        let lean = plane(q, Vec3::new(0.0, 0.6, 0.8));
+        let of = |s| Pair {
+            s,
+            dom: [None, None],
+            tol: 5e-6,
+            fin: None,
+        };
+        let pair = of([&level, &lean]);
+        let ([a, b], first) = pair.beside(q).unwrap();
+        assert_eq!(first, Point3::new(far, 0.0, 0.0));
+        let left = Point3::ORIGIN + (q - first);
+        let moved = of([&a, &b]);
+        let ([a, b], second) = moved.beside(left).unwrap();
+        assert_eq!(second, Point3::new(0.0, less, 0.0));
+        let here = Point3::ORIGIN + (left - second);
+        assert_eq!(here, Point3::ORIGIN);
+        assert!(of([&a, &b]).beside(here).is_none());
+
+        // the planes meet along x: from 1 mm off, the cut leads to `q` one way only
+        let at = |x: f64| pair.state([Point2::new(x, 0.0); 2]).unwrap();
+        let (cur, end) = (at(1.0), at(0.0));
+        let back = Vec3::new(-1.0, 0.0, 0.0);
+        for (t, leads) in [(back, true), (-back, false)] {
+            let mut budget = Budget::new(1_000_000);
+            let got = pair.leads_to(&cur, &end, t, &mut budget, &Stop::new());
+            assert_eq!(got, Ok(leads), "{t:?}");
+        }
+    }
+
+    /// A frame's origin whose difference from the place is not a float leaves both surfaces
+    /// where they are, whichever of the two it is on.
+    #[test]
+    fn no_move_where_a_frames_origin_would_round() {
+        let far = fmath::powi(2.0, 30);
+        let q = Point3::new(far, 0.0, 0.0);
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let level = plane(q, up);
+        for (x, moves) in [(0.25, true), (1.0 / 3.0, false)] {
+            let other = plane(Point3::new(x, 0.0, 0.0), up);
+            for s in [[&level, &other], [&other, &level]] {
+                let pair = Pair {
+                    s,
+                    dom: [None, None],
+                    tol: 5e-6,
+                    fin: None,
+                };
+                assert_eq!(pair.beside(q).is_some(), moves, "{x}");
+            }
+        }
     }
 }

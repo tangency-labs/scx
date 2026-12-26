@@ -756,6 +756,14 @@ pub(crate) fn extend_resolved(
     {
         return Ok(Gated::passed(done.kind()));
     }
+    // The end of a blend round a cylinder, moved along the blend from the corner of a wall,
+    // stops on the cylinder by the direct move's rule (row `PF9536`, `crate::direct::blend_end`).
+    if matches!(offsetting, Offsetting::Faces)
+        && rounds.is_empty()
+        && let Some(done) = crate::direct::blend_end::offset(body, asks, cx)?
+    {
+        return Ok(Gated::passed(done.kind()));
+    }
     // A face beside a moved plane that closes on the way is taken out first, and the move made
     // on the body without it (row `PF875`, `crate::passes`).
     // Where every moved plane lands on a face that stays, the move is made there, the faces
