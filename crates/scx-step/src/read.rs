@@ -458,7 +458,10 @@ pub(crate) fn read_with(
     for (r, rep) in whole.representations.iter().enumerate() {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
             ItemKind::Body(k) => *k != BodyKind::FaceBasedSurfaceModel,
-            ItemKind::Other(name) => tessellated::is_name(name),
+            // A scan beside a body no representation lists leaves that body to be read.
+            ItemKind::Other(name) => {
+                tessellated::is_name(name) && !ex.get(i.entity).is_some_and(tessellated::is_scan)
+            }
             _ => false,
         });
         let listed: Vec<_> = rep
@@ -892,7 +895,7 @@ fn any_representation_lists_a_body(ex: &Exchange) -> bool {
                     ex.get(i).is_some_and(|ie| {
                         product::body_kind(ie.name())
                             .is_some_and(|k| k != BodyKind::FaceBasedSurfaceModel)
-                            || tessellated::is_item(ie)
+                            || (tessellated::is_item(ie) && !tessellated::is_scan(ie))
                     })
                 })
             })

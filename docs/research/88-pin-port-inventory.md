@@ -169804,7 +169804,7 @@ Not a port: scx's own, by maxwxyz, on PF8559.
 - **Ours, content that was still silent:** an identifier given to anything but documents (`APPLIED_IDENTIFICATION_ASSIGNMENT`, `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT`, `SAME_AS_EXTERNAL_ITEM_ASSIGNMENT`: a customer's part number stands in the link itself), a date without a time (`APPLIED_DATE_ASSIGNMENT`),
   a `CHARACTERIZED_LOCATION_OBJECT`, and a `HYBRID_BREP_SHAPE_REPRESENTATION` with its assignments, whose other surfaces nothing reads and which main names.
 - `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE` stands in "other uses of parts" until a reader takes it: PF9412 (below) does, and it is in `KNOWN`.
-- **Open gaps (#561, #427): a plain `PRODUCT_DEFINITION_RELATIONSHIP` between two parts and a property without a `GENERAL_PROPERTY` are still silent.** Points and placements a shape representation lists are silent on purpose.
+- **Open gap (#561): a plain `PRODUCT_DEFINITION_RELATIONSHIP` between two parts is still silent.** A named property without a `GENERAL_PROPERTY` is an attribute where it has a value (#427); one with no name or no value is silent. Points and placements a shape representation lists are silent on purpose.
 - Cost: linear. 100,000 records in a chain, a ring or a star take up to about twice main's instructions for the whole read (1,727M for 829M at worst, the ring), as grouped records are walked and unknown ones were not.
 - **For the walks and the links to documents, a record many others refer to has its names read once** (`Kinds::traits`; what representations list by itself is PF9528, below): each reference to one outside the group read them again, an unknown name of any length or a record of up to 64 types (t2 1310A). `a_shared_record_is_classified_once` counts it. 100,000 records on one of 20,000 letters: 1,065M instructions, 8,385M before; 100,000 tessellated sets on it: 1,263M, 11,824M before and 11,731M on main.
 - An entity name of more than 100 letters is shortened in the warning's text, with its length and the first record; `ImportWarning::Unused::what` has it in full, and two such names stay two entries.
@@ -171810,3 +171810,19 @@ or two asked in different sizes, stop at the slot (D161, D166, the coordinator's
 - **Work.** One line against the blend's surface, only where both rails end past a foot; the direction test per open piece, only between rivals;
   one certified gap search a side of a seam made whole. No retries.
 - **Tests**, `closed_end_cut`: five blends whole or in three, both modes, and one on nets.
+
+## PF9930 as built (2026-12-26): point clouds and scans, and a property without a general one (PR #681, #427)
+
+Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It reads the text of a property alone, and warns of one on no product.
+- **`POINT_CLOUD_DATASET` and its kinds, `POINT_CLOUD_SUPERDATASET` and `SCAN_3D_MODEL` are `ImportedMesh`es** of kind `PointCloud` or `Scan`, placed, styled and layered as a point set is. `TessellatedPoints` has `normals`, `colours` and `intensities`, each empty or as long as the points. Compared with the published schema of ISO 10303-42 (2021), `scan_data_3d_shape_model_schema`.
+- Lists are compared by length, and the points held against `MAX_CLOUD_POINTS` (1,000,000 in a file, for each use), before memory is taken. A cloud that does not read is refused whole, with its reason. A superdataset takes data sets alone and a scan no scan, so there is no ring.
+- **Ours, a body that was lost:** a file whose bodies no representation lists is read from its topology only where no representation lists a shape. A listed scan counted as one, so the body beside it was not read any more. A scan does not count.
+- **Ours, a difference that is none:** an aspect that names a cloud was held against a stated tessellated area as one of 0. It stays unchecked (`Why::Item`), as on main.
+- **Ours, a body that failed:** `tessellated::tessellated` gives what a caller makes bodies of. It listed a scan as an item that does not read, so a part with a scan beside it had a body that failed. It leaves scans out; `import` has them.
+- **Ours:** a cloud that a superdataset lists twice is there twice, as `sublists` is a list.
+- **A named `PROPERTY_DEFINITION` with a value and no `GENERAL_PROPERTY` is an attribute** on a part, an occurrence, an aspect or a PMI record, with each value. Checks, and what another reader gives, are not.
+- **Ours, values that were dropped without a word:** what stands beside the class of general tolerances, in that representation or in another of the property; a length on a ply beside its thickness. Both are attributes. **What a laminate table has is told by the property, its representation and the item** (`composite::consumed`): the same item or representation that another property gives, of the part or of the ply under another name, is an attribute (t2 1324Z). Values that disagree, of which the table has none, are attributes. A property alone on anything else, as a product, is in `left_out` as `NotOnAPart`.
+- Each parameter of a list that is walked for a property on nothing an attribute is on counts against the file's limit, also one that names no item.
+- Not told, as before: a property with no name or no value. Not read: `TRIANGULATED_POINT_CLOUD_DATASET` (`Unsupported`) and the scanner's data (named as unused). No writer writes a cloud.
+- sampled: none. retries: none. pin functions ported: none.
+- Tests: `scx-step` `tessellated::clouds`, `attributes`, `composite::read`, `validation_meshes`, `analytic`.

@@ -45,9 +45,10 @@
 //! reader goes by the associations, and lists itself what it leaves out of those. An identifier
 //! given to documents alone is not reported ([`IDENTIFIERS`]): it goes with them.
 //!
-//! What is not told: a property without a `GENERAL_PROPERTY` (its values may be read as
-//! validation or material, by name), a point a shape representation lists (a centroid for
-//! validation is given so), a placement among construction geometry (every such list has its
+//! What is not told: a property without a `GENERAL_PROPERTY` that [`crate::attributes`] takes for
+//! none (it has no name or no value, or its name is another reader's; one that is on nothing an
+//! attribute is on is in what that reader left out), a point a shape representation lists (a
+//! centroid for validation is given so), a placement among construction geometry (every such list has its
 //! origin's), a plain `PRODUCT_DEFINITION_RELATIONSHIP` (a usage of several types names it too),
 //! and the links whose two ends are told or read by themselves.
 pub(crate) mod editions;

@@ -102,8 +102,8 @@ pub enum ImportWarning {
     /// every representation. It may have layers' ([`Imported::layers`](crate::Imported::layers))
     /// and construction geometry ([`Imported::construction`](crate::Imported::construction)).
     NoBodies,
-    /// The file lists no body that this crate reads or skips, only tessellated geometry
-    /// ([`Import::meshes`](crate::Import::meshes)).
+    /// The file lists no body that this crate reads or skips, only tessellated geometry or point
+    /// clouds ([`Import::meshes`](crate::Import::meshes)).
     OnlyMeshes {
         /// How many ([`Imported::meshes`](crate::Imported::meshes)).
         meshes: usize,
@@ -374,7 +374,7 @@ impl core::fmt::Display for ImportWarning {
             Self::OnlyMeshes { meshes } => {
                 write!(
                     f,
-                    "the file lists no body, only tessellated geometry ({meshes})"
+                    "the file lists no body, only tessellated geometry or point clouds ({meshes})"
                 )
             }
             Self::AlternativeBodies { placed } => write!(

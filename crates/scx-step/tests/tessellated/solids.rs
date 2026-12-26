@@ -460,7 +460,7 @@ fn a_file_of_meshes_only_says_so() {
     assert!(!said.contains(&ImportWarning::NoBodies));
     assert_eq!(
         ImportWarning::OnlyMeshes { meshes: 1 }.to_string(),
-        "the file lists no body, only tessellated geometry (1)"
+        "the file lists no body, only tessellated geometry or point clouds (1)"
     );
 }
 
