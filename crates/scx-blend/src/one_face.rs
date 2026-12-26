@@ -35,8 +35,9 @@
 //! Which places are tried first is by samples; that a line parts the face is proved
 //! ([`crossings`]): every trim of every loop is walked by enclosures, the line meets the outer
 //! loop at two places and no other loop, and each trim keeps to one side of it from there on.
-//! The places it meets the edges at are known in space ([`lands`]). A line not proved is not
-//! taken, and with none left the face is not parted.
+//! Each crossing is kept as the stretch of the trim it is proved to be in, and all of that is held
+//! to the place the edge is cut at, in space ([`lands`]). A line not proved is not taken, and with
+//! none left the face is not parted.
 //!
 //! **Taken out again.** Line by line, the last one first, each read through what the blend and
 //! the lines taken out before it did ([`undo`]). A line of which a part is left refuses the
@@ -196,7 +197,7 @@ impl From<InsertError> for Uncut {
 /// [`Parted`] of `body` for `asks`; `None` where no asked edge is one, or ends at one, of the
 /// module docs. A face that only stands beside an asked edge's end and does not part is left as
 /// it is: the blend answers for it as before. The work is charged to `budget`: a unit for each
-/// place read, and for each stretch of a trim enclosed.
+/// place read, for each stretch of a trim enclosed, and for each place a crossing is narrowed by.
 ///
 /// # Errors
 ///
@@ -439,19 +440,25 @@ const fn along_axis(p: Point2, axis: ParamAxis) -> f64 {
     }
 }
 
-/// Where a line crosses the face's boundary: the loop, the use in it, the edge's parameter, and
-/// the stretch round it over which the trim runs one way across the line.
+/// A place a trim meets the line at.
+#[derive(Debug, Clone, Copy)]
+struct Met {
+    /// The parameter to cut the edge at, in `within`.
+    t: f64,
+    /// The stretch the crossing is proved to be in, as narrow as the trim's own enclosures tell
+    /// it: before it the trim is on one side of the line, after it on the other.
+    within: [f64; 2],
+    /// The stretch round it over which the trim runs one way across the line.
+    run: [f64; 2],
+}
+
+/// Where a line crosses the face's boundary: the loop, the use in it, its edge, and the place.
 #[derive(Clone, Copy)]
 struct Crossing {
     at: (usize, usize),
     edge: EdgeId,
-    t: f64,
-    run: [f64; 2],
+    met: Met,
 }
-
-/// A place a trim meets the line at: its parameter, and the stretch round it over which the trim
-/// runs one way across the line.
-type Met = (f64, [f64; 2]);
 
 /// How many times a trim is halved for a stretch that is clear of the line, or runs one way
 /// across it. A trim that needs more runs all but along the line, and the line is not taken.
@@ -479,8 +486,8 @@ fn side_of(x: Ivl, m: f64) -> Option<bool> {
 /// Where the line at `m` along `axis` crosses the trim `curve` over `over`, each place with the
 /// stretch round it over which the trim runs one way: every one there is, proved. The trim is
 /// halved until each stretch is clear of the line or moves across it one way all along, by its
-/// enclosures, so between two of the places it is on one side of the line. `None` where that is
-/// not shown.
+/// enclosures, so between two of the places' stretches it is on one side of the line. `None`
+/// where that is not shown.
 fn crossed_by(
     curve: &Curve2,
     over: Extent1d,
@@ -525,21 +532,74 @@ fn crossed_by(
         if from == to {
             continue;
         }
-        let [mut lo, mut hi] = run;
-        loop {
-            let mid = 0.5 * (lo + hi);
-            if !(lo < mid && mid < hi) {
-                break;
-            }
-            if (along_axis(curve.point(mid), axis) < m) == up {
+        let within = narrowed(curve, run, up, axis, m, meter)?;
+        out.push(Met {
+            t: 0.5 * (within[0] + within[1]),
+            within,
+            run,
+        });
+    }
+    Ok(Some(out))
+}
+
+/// The part of `run` the trim `curve` crosses the line in. Over `run` it goes one way across the
+/// line, up or down, and its ends are proved on the two sides. Halved where the middle is proved
+/// on a side; where it is not (the trim is there as near the line as its coordinates are
+/// rounded), the crossing is no farther from the middle than the middle may be off the line over
+/// the least slope there, or, with no such slope, between two places nearer it that are proved.
+/// What that does not narrow stays.
+fn narrowed(
+    curve: &Curve2,
+    run: [f64; 2],
+    up: bool,
+    axis: ParamAxis,
+    m: f64,
+    meter: &mut Meter<'_>,
+) -> Result<[f64; 2], InsertError> {
+    let [mut lo, mut hi] = run;
+    loop {
+        let mid = 0.5 * (lo + hi);
+        if !(lo < mid && mid < hi) {
+            return Ok([lo, hi]);
+        }
+        meter.spend(1)?;
+        let x = across_axis(curve.point_over(Ivl::from(mid)), axis);
+        if let Some(below) = side_of(x, m) {
+            if below == up {
                 lo = mid;
             } else {
                 hi = mid;
             }
+            continue;
         }
-        out.push((hi, run));
+        let [d] = curve.enclose_jet_over(lo, hi).d;
+        let slope = match axis {
+            ParamAxis::U => d.x,
+            ParamAxis::V => d.y,
+        };
+        if side_of(slope, 0.0).is_some() {
+            let at = Ivl::from(mid) - (x - Ivl::from(m)) / slope;
+            let (a, b) = (lo.max(at.lo), hi.min(at.hi));
+            if a <= b && b - a <= 0.5 * (hi - lo) {
+                (lo, hi) = (a, b);
+                continue;
+            }
+        }
+        // no slope is proved over all of it, or it is down to the rounding: from both sides
+        meter.spend(2)?;
+        let (from, to) = (0.5 * (lo + mid), 0.5 * (mid + hi));
+        let on = |t: f64| side_of(across_axis(curve.point_over(Ivl::from(t)), axis), m);
+        let (low, high) = (on(from) == Some(up), on(to) == Some(!up));
+        if low {
+            lo = from;
+        }
+        if high {
+            hi = to;
+        }
+        if !(low || high) {
+            return Ok([lo, hi]);
+        }
     }
-    Ok(Some(out))
 }
 
 /// Where the line at `m` along `axis` crosses the trims of `loops`, every place of it
@@ -561,58 +621,79 @@ fn crossings(
             let Some(found) = crossed_by(curve, interval, axis, m, meter)? else {
                 return Ok(None);
             };
-            out.extend(found.into_iter().map(|(t, run)| Crossing {
+            out.extend(found.into_iter().map(|met| Crossing {
                 at: (l, i),
                 edge: u.edge,
-                t,
-                run,
+                met,
             }));
         }
     }
     Ok(Some(out))
 }
 
-/// Whether the edges `line` crosses may be cut at its two crossings, in space: each crossed
-/// trim, at the parameter its edge is cut at, is on the line to within the resolution (or what
-/// the edge states of itself, where that is more), all of it that is past the line with it; and
-/// the places cut are clear of the edges' ends and of each other. A seam crossed on both its
-/// sides is cut once, at the first crossing's parameter, so both its trims are held to that.
+/// Whether the trim `curve` of `surface`, its edge cut at `t` and at `p` in space, may end there
+/// on the line at `m` along `axis`: the surface over all of the trim between `t` and the place
+/// it meets the line at, wherever in `met.within` that is, and from there to the line, is no
+/// farther than `room` from `p`. So what of the trim is left past the line is in that room too.
+fn held(
+    surface: &Surface,
+    curve: &Curve2,
+    (axis, m): (ParamAxis, f64),
+    met: &Met,
+    t: f64,
+    p: Point3,
+    room: f64,
+) -> bool {
+    if !(met.run[0] < t && t < met.run[1]) {
+        return false;
+    }
+    let (a, b) = (met.within[0].min(t), met.within[1].max(t));
+    let q = if a < b {
+        curve.enclose_jet_over(a, b).point
+    } else {
+        curve.point_over(Ivl::from(t))
+    };
+    let line = Ivl::from(m);
+    let (u, v) = match axis {
+        ParamAxis::U => (q.x.hull(line), q.y),
+        ParamAxis::V => (q.x, q.y.hull(line)),
+    };
+    Extent2d::spanning(Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi))
+        .and_then(|uv| surface.box_over(uv))
+        .is_some_and(|b| b.radius_upper(p) <= room)
+}
+
+/// Whether the edges the line at `m` along `axis` crosses may be cut at its two crossings `x`,
+/// in space: each crossed trim is [`held`] at the parameter its edge is cut at to the resolution
+/// (or what the edge states of itself, where that is more), and the places cut are clear of the
+/// edges' ends and of each other. A seam crossed on both its sides is cut once, at the first
+/// crossing's parameter, so both its trims are held to that.
 fn lands(body: &Brep, face: Face<'_>, axis: ParamAxis, m: f64, x: &[Crossing; 2]) -> bool {
     let zone = body.resolution().zone().mm();
     let seam = x[0].edge == x[1].edge;
     let at = |x: &Crossing, t: f64| -> Option<(Point3, f64)> {
-        if !(x.run[0] < t && t < x.run[1]) {
-            return None;
-        }
         let edge = body.edge(x.edge)?;
         let EdgeShape::Curve { curve, .. } = edge.shape() else {
             return None;
         };
         let p = curve.point(t);
-        let within = edge
+        let room = edge
             .accuracy()
             .map_or(zone, |a| zone.max(a.acc.length().mm()));
         let u = face.record().loops.get(x.at.0)?.uses.get(x.at.1)?;
         let UseGeom::Pcurve { curve, .. } = &u.geom else {
             return None;
         };
-        let q = curve.point_over(Ivl::from(t));
-        let line = Ivl::from(m);
-        let (u, v) = match axis {
-            ParamAxis::U => (q.x.hull(line), q.y),
-            ParamAxis::V => (q.x, q.y.hull(line)),
-        };
-        let from = Extent2d::spanning(Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi))?;
-        let near = face.surface().box_over(from)?.radius_upper(p) <= within;
         let clear = edge.ends().into_iter().all(|v| {
             body.vertex(v)
-                .is_some_and(|v| (v.point() - p).length() > within)
+                .is_some_and(|v| (v.point() - p).length() > room)
         });
-        (near && clear).then_some((p, within))
+        let near = held(face.surface(), curve, (axis, m), &x.met, t, p, room);
+        (near && clear).then_some((p, room))
     };
     let (Some((p, a)), Some((q, b))) = (
-        at(&x[0], x[0].t),
-        at(&x[1], if seam { x[0].t } else { x[1].t }),
+        at(&x[0], x[0].met.t),
+        at(&x[1], if seam { x[0].met.t } else { x[1].met.t }),
     ) else {
         return false;
     };
@@ -735,7 +816,7 @@ fn cut(on: &Parted, c: &Crease, meter: &mut Meter<'_>, cx: &mut Cx<'_>) -> Resul
         // a seam's two uses are cut by one cut of their edge
         if k == 0 || crossed[0].edge != x.edge {
             let (v, next) =
-                (draft.split_edge(x.edge, x.t)).map_err(|e| no(OneFaceError::Cut(e)))?;
+                (draft.split_edge(x.edge, x.met.t)).map_err(|e| no(OneFaceError::Cut(e)))?;
             ends.push(v);
             halves.push((x.edge, next));
         }
@@ -1171,9 +1252,9 @@ fn undo(
 }
 
 /// Whether a part of `line` is still on `body`, `since` what was done since it was cut: an edge
-/// come of its edge that is on its curve or has what is left of the face on both sides, a piece
-/// on another surface than the face's, or an edge on a part of its curve only. `bands` are the
-/// blend's own faces, whose ends may run along the line.
+/// come of its edge that is on its curve or has what is left of the face on both sides, a piece,
+/// or a part of one under another id, on another surface than the face's, or an edge on a part of
+/// its curve only. `bands` are the blend's own faces, whose ends may run along the line.
 fn remains(line: &Line, body: &Brep, since: &Changes, bands: &BTreeSet<FaceId>) -> bool {
     let wall: BTreeSet<FaceId> = (line.pieces.iter())
         .flat_map(|(f, _)| since.faces.kept(*f))
@@ -1185,8 +1266,9 @@ fn remains(line: &Line, body: &Brep, since: &Changes, bands: &BTreeSet<FaceId>) 
             on_it || e.fins().all(|f| wall.contains(&f.face))
         })
     });
-    let moved = (line.pieces.iter())
-        .filter_map(|(f, _)| body.face(*f))
+    // the pieces by their own ids, and what a split or a merge made of them by another
+    let moved = (line.pieces.iter().map(|(f, _)| f).chain(&wall))
+        .filter_map(|f| body.face(*f))
         .any(|f| *f.surface() != line.surface);
     let parts = (line.curves.iter())
         .flat_map(|(e, _, part)| since.edges.kept(*e).into_iter().map(move |e| (e, part)))
@@ -1201,6 +1283,7 @@ fn remains(line: &Line, body: &Brep, since: &Changes, bands: &BTreeSet<FaceId>) 
 #[cfg(test)]
 mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::*;
 
@@ -1228,7 +1311,7 @@ mod tests {
         };
         crossings(loops, ParamAxis::U, m, &mut meter)
             .unwrap()
-            .map(|x| x.iter().map(|x| (x.at.0, x.at.1, x.t)).collect())
+            .map(|x| x.iter().map(|x| (x.at.0, x.at.1, x.met.t)).collect())
     }
 
     /// The unit square with a closed trim in it whose left side bows over u = 1/2 by 1/16384
@@ -1265,5 +1348,153 @@ mod tests {
         let clear = met(&grazed(-dip), 0.5).unwrap();
         assert_eq!(clear.len(), 2, "{clear:?}");
         assert_eq!(met(&grazed(0.0), 0.5), None);
+    }
+
+    /// Where the line at `m` meets a trim of its own, the walk charged to `budget`.
+    fn walked(curve: &Curve2, m: f64, mut budget: Budget) -> Result<Vec<Met>, InsertError> {
+        let stop = Stop::new();
+        let mut meter = Meter {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        crossed_by(curve, over, ParamAxis::U, m, &mut meter).map(Option::unwrap)
+    }
+
+    /// The steep trim of review 1319A about `m`: (m - 1/2, 0) to (m + 1/2, 1024).
+    fn steep(m: f64) -> Curve2 {
+        let line = Line2::new(Point2::new(m - 0.5, 0.0), Vec2::new(1.0, 1024.0));
+        Curve2::Line(line.unwrap())
+    }
+
+    /// The flat net (u - m, 0, v) over u = m - 1/2 to m + 1/2 and `rows` of v, x of each row
+    /// taken by its factor.
+    fn flat_net(m: f64, rows: &[(f64, f64)]) -> Surface {
+        let [first, last] = [rows[0].0, rows[rows.len() - 1].0];
+        let v = [vec![first], rows.iter().map(|r| r.0).collect(), vec![last]].concat();
+        let u = vec![m - 0.5, m - 0.5, m + 0.5, m + 0.5];
+        let points = [-0.5, 0.5]
+            .iter()
+            .flat_map(|x| rows.iter().map(move |(v, by)| [x * by, 0.0, *v]))
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(1, u).unwrap(),
+            KnotVector::new(1, v).unwrap(),
+            Net::new(2, rows.len(), points).unwrap(),
+            None,
+        );
+        Surface::Nurbs(Arc::new(net.unwrap()))
+    }
+
+    /// Where parameters are so large that they round to more than the resolution along a steep
+    /// trim, the stretch a crossing is in is kept, holds it, and is told in space (review 1319A).
+    /// By a rounded point the crossing was put 1.2e-7 before its place, and the net there passed
+    /// for within 1e-5 of it, 1.2e-4 mm off; beside a pinched row the trim was 6.1e-5 mm past
+    /// the line.
+    #[test]
+    fn a_crossing_known_only_to_the_rounding_is_not_taken() {
+        let z = 512.0 - fmath::powi(0.5, 14);
+        let e = fmath::powi(0.5, 15);
+        let plain = [(0.0, 1.0), (1024.0, 1.0)];
+        let pinched = [
+            (0.0, 1.0),
+            (z - e, 1.0),
+            (z, 1024.0),
+            (z + e, 1.0),
+            (1024.0, 1.0),
+        ];
+        for (m, taken) in [(0.0, true), (fmath::powi(2.0, 30) + 10.0, false)] {
+            let trim = steep(m);
+            let found = walked(&trim, m, Budget::unlimited()).unwrap();
+            let [met] = *found.as_slice() else {
+                panic!("{found:?}");
+            };
+            let [lo, hi] = met.within;
+            assert!(lo <= 0.5 && 0.5 <= hi, "{met:?}");
+            assert!(lo <= met.t && met.t <= hi, "{met:?}");
+            // a few roundings of the parameter
+            assert!(hi - lo <= 8.0 * f64::EPSILON * m.max(1.0), "{met:?}");
+            for rows in [&plain[..], &pinched[..]] {
+                let net = flat_net(m, rows);
+                // the place the edge would be cut at, and the one the rounded point gave
+                for t in [met.t, 0.499_999_880_790_710_45] {
+                    let p = Point3::new(t - 0.5, 0.0, 1024.0 * t);
+                    let ok = held(&net, &trim, (ParamAxis::U, m), &met, t, p, 1e-5);
+                    let near = t == met.t;
+                    assert_eq!(ok, taken && near, "m {m}, t {t}, {} rows", rows.len());
+                }
+            }
+        }
+    }
+
+    /// A trim whose middle is on the line, and whose slope is not proved over all of it at once,
+    /// is narrowed from both sides; each step is charged.
+    #[test]
+    fn a_crossing_at_the_middle_of_a_wavy_trim_is_narrowed() {
+        let wavy = trim(0, &[[0.0, 0.0], [0.8, 0.3], [0.2, 0.7], [1.0, 1.0]]);
+        let UseGeom::Pcurve { curve, .. } = wavy.geom else {
+            panic!("a trim has a curve");
+        };
+        let found = walked(&curve, 0.5, Budget::unlimited()).unwrap();
+        let [met] = *found.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert!(met.within[0] <= 0.5 && 0.5 <= met.within[1], "{met:?}");
+        assert!(met.within[1] - met.within[0] < 1e-13, "{met:?}");
+        // a straight trim is one stretch, a unit; the second is the first step on it
+        let one = walked(&steep(0.0), 0.25, Budget::new(1));
+        assert!(
+            matches!(one, Err(InsertError::Exhausted(x)) if x.limit == 1),
+            "{one:?}"
+        );
+    }
+
+    /// With the edge between the two parts gone, a piece of the wall that a split put on another
+    /// face, on another surface than the wall's, is still seen (review 1319A).
+    #[test]
+    fn a_piece_split_off_on_another_surface_is_seen() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mm = scx_num::units::Length::from_mm;
+        let frame = &scx_num::frame::Frame::WORLD;
+        let size = [mm(10.0), mm(10.0), mm(10.0)];
+        let body = scx_make::block(frame, size, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let faces: Vec<(FaceId, Surface)> = (body.faces())
+            .map(|f| (f.id(), f.surface().clone()))
+            .collect();
+        let [wall, other] = [0, 1].map(|i| faces[i].clone());
+        let edge = body.edges().next().unwrap();
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+            panic!("a block's edge has a curve");
+        };
+        let line = Line {
+            face: wall.0,
+            surface: wall.1.clone(),
+            pieces: [wall.clone(), wall.clone()],
+            edge: edge.id(),
+            curve: curve.clone(),
+            ends: Vec::new(),
+            curves: Vec::new(),
+        };
+        let at = |since: &Changes, bands: &[FaceId]| {
+            remains(&line, &body, since, &bands.iter().copied().collect())
+        };
+        // the edge gone, and the wall one face on its own surface
+        let mut since = Changes::default();
+        since.edges.removed = vec![edge.id()];
+        assert!(!at(&since, &[]));
+        since.faces.split = vec![scx_brep::Split {
+            from: wall.0,
+            pieces: vec![wall.0, other.0],
+        }];
+        assert!(at(&since, &[]));
+        // a face the blend made of the wall is its own
+        assert!(!at(&since, &[other.0]));
+        // and with the piece's own id gone
+        since.faces.split[0].pieces = vec![other.0];
+        since.faces.removed = vec![wall.0];
+        assert!(at(&since, &[]));
     }
 }

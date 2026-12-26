@@ -16,11 +16,14 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use std::sync::Arc;
+
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, OneFaceError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_check::{Class, Scope};
+use scx_curve::{Curve2, Line2};
 use scx_make::{Span, Turn, cylinder, extrude_joined, revolve_joined};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -29,7 +32,10 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 const H: f64 = 17.320_508_075_7;
@@ -724,6 +730,72 @@ fn the_reading_stops_and_is_charged() {
     let e = run(&few, &Stop::new()).unwrap_err();
     assert!(
         matches!(e, InsertError::Exhausted(x) if x.limit == 3),
+        "{e}"
+    );
+}
+
+/// `body` with the round parameter of its spline wall, and the wall's trims, moved by `by`.
+fn renumbered(body: &Brep, by: f64) -> Brep {
+    let mut draft = body.edit();
+    for f in body.faces() {
+        let Surface::Nurbs(net) = f.surface() else {
+            continue;
+        };
+        let u: Vec<f64> = net.knots(ParamAxis::U).iter().map(|k| k + by).collect();
+        let u = KnotVector::new(net.degree(ParamAxis::U), u).unwrap();
+        let v = net.knot_vector(ParamAxis::V).clone();
+        let net = NurbsSurface::new(u, v, net.points().clone(), None).unwrap();
+        draft.edit_face(f.id(), |rec| {
+            rec.surface = Surface::Nurbs(Arc::new(net));
+            for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                let UseGeom::Pcurve { curve, .. } = &mut u.geom else {
+                    panic!("a wall's trim has a curve");
+                };
+                *curve = match &*curve {
+                    Curve2::Line(l) => {
+                        let o = l.origin();
+                        Curve2::Line(Line2::new(at(o.x + by, o.y), l.direction()).unwrap())
+                    }
+                    Curve2::Nurbs(n) => {
+                        let poles = n.points().iter().map(|p| [p[0] + by, p[1]]).collect();
+                        let n = NurbsCurve::new(n.knot_vector().clone(), poles, None).unwrap();
+                        Curve2::Nurbs(Arc::new(n))
+                    }
+                    other => panic!("a wall's trim is {other:?}"),
+                };
+            }
+        });
+    }
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// The wall parted where its round parameter is counted from a large number: the same body while
+/// the number still tells the places apart to the resolution, and refused by name where it does
+/// not (a step of it is 0.01 mm along the wall), as no line is proved to part it.
+#[test]
+fn a_wall_numbered_from_far_is_parted_or_refused_by_name() {
+    let near = raised(drop_outline(&[0.25, 0.5], true, 0.0), None);
+    let want = sound(
+        &blended(&near, &tip(&near), round(0.5)).unwrap().done.body,
+        "near",
+    );
+    let far = renumbered(&near, fmath::powi(2.0, 16));
+    let got = sound(
+        &blended(&far, &tip(&far), round(0.5)).unwrap().done.body,
+        "2^16",
+    );
+    assert_eq!(got.1, want.1);
+    assert!((got.0 / want.0 - 1.0).abs() < 1e-9, "{} {}", got.0, want.0);
+    let lost = renumbered(&near, fmath::powi(2.0, 40));
+    let e = blended(&lost, &tip(&lost), round(0.5)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            InsertError::OneFace {
+                cause: OneFaceError::NoLine,
+                ..
+            }
+        ),
         "{e}"
     );
 }
