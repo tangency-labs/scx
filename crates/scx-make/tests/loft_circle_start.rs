@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Lofts of circles alone that start at different angles (issue #637,
 //! `bug:loft-circle-seam-twists`). A circle is the same set of points wherever it starts, so
-//! the loft is the same solid: every circle starts where the first does, in the carried frame.
+//! where a later one starts changes nothing: every circle starts where the first does, in the
+//! carried frame. (The first one's own start still changes a loft of three or more circles that
+//! are moved aside or tilted a little.)
 //!
 //! **Truth.** Between circles of radii `r` and `s` on parallel planes `h` apart, wherever their
 //! centres are, the solid whose rulings join equal angles has the volume
@@ -79,9 +81,8 @@ fn clean(b: &Brep) {
     assert!(found.is_clean(), "{found:?}");
 }
 
-#[track_caller]
-fn holds(b: &Brep, want: f64) {
-    let got = volume(
+fn volume_of(b: &Brep) -> f64 {
+    volume(
         b,
         RelAccuracy::new(1e-10).unwrap(),
         &mut Scratch::new(),
@@ -89,7 +90,12 @@ fn holds(b: &Brep, want: f64) {
         &Stop::new(),
     )
     .unwrap()
-    .value;
+    .value
+}
+
+#[track_caller]
+fn holds(b: &Brep, want: f64) {
+    let got = volume_of(b);
     assert!((got - want).abs() <= 1e-9 * want, "{got} against {want}");
 }
 
@@ -277,6 +283,52 @@ fn straight_rails_hold_circles_wherever_they_start() {
             )
             .unwrap();
             holds(&m.body, 490.0 * PI / 3.0);
+        }
+    }
+}
+
+/// Three rails that bow out and turn round the loft: they say where the wall runs, a circle's start
+/// does not. The body is the one of circles that both start at angle 0, also where a rail meets
+/// each circle at that circle's own start.
+#[test]
+fn bowed_and_turned_rails_are_followed_wherever_circles_start() {
+    let on = |r: f64, z: f64, degrees: f64| {
+        let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+        [r * cos, r * sin, z]
+    };
+    for turn in [0.0, 25.0] {
+        let rails: Vec<_> = [0.0, 120.0, 240.0]
+            .map(|a| {
+                NurbsCurve::new(
+                    KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                    vec![
+                        on(5.0, 0.0, a),
+                        on(6.0, 5.0, a + 0.5 * turn),
+                        on(3.0, 10.0, a + turn),
+                    ],
+                    None,
+                )
+                .unwrap()
+            })
+            .into();
+        let railed = |start: f64| {
+            let m = loft_rails(
+                &[at(0.0, 5.0, 0.0), at(10.0, 3.0, start)],
+                &Loft::new(),
+                &rails,
+                RailFit::Scale,
+                Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+                &mut PlainCx::new().cx(&Document::default()),
+            );
+            let b = m.unwrap().body;
+            clean(&b);
+            b
+        };
+        let plain = volume_of(&railed(0.0));
+        // more than the frustum, by the bow
+        assert!(plain > 490.0 * PI / 3.0 + 1.0, "{plain}");
+        for start in [turn, 90.0, 180.0, 300.0] {
+            holds(&railed(start), plain);
         }
     }
 }
