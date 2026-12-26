@@ -1792,7 +1792,8 @@ fn replace_core(
     // closed section ([`split`]), whoever asks.
     // perf: the meetings of each pair of edges of each such face, only at those corners.
     let beside = (plan.splits.iter().filter(|s| s.beside).map(|s| s.v))
-        .chain(caps.iter().filter(|c| c.step).map(|c| c.v));
+        .chain(caps.iter().filter(|c| c.step).map(|c| c.v))
+        .chain(plan.reshape.curved_ends());
     for v in beside {
         let at = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let fins = at.edges().flat_map(|e| e.fins().map(|u| u.face));
@@ -1813,7 +1814,7 @@ fn replace_core(
     for f in faces.iter().chain(&capping) {
         let ridge = plan.splits.iter().filter(|s| s.fits());
         let ridge = ridge.flat_map(|s| &s.ridge).any(|(g, _, _)| g == f);
-        let near = ridge || stepped.contains(f) || through.contains(f);
+        let near = ridge || plan.reshape.fitted(*f) || stepped.contains(f) || through.contains(f);
         if near || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
             let fitted = draft
                 .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
@@ -3648,7 +3649,14 @@ impl Work<'_, '_> {
         let mut decided = fixed.clone();
         decided.extend(splits.iter().map(|s| s.v));
         self.came_back(&vertices)?;
-        let reshape = self.reshape(&touched, &changed, &mut vertices, &decided)?;
+        let reshape = self.reshape(
+            &curves,
+            corners.as_ref(),
+            &touched,
+            &changed,
+            &mut vertices,
+            &decided,
+        )?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();
         // A far end not originally moved can now be part of a
         // squeeze or a flip. Recut just its incident edges.

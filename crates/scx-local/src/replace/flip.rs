@@ -17,10 +17,13 @@
 //!   part, and the two faces at its ends (`sides`, one more at each end, which joins exactly
 //!   three edges) meet instead, along their planes' line from where it meets the wall's plane
 //!   (`p`) to where it meets the other's (`q`). The end vertices become `p` (with the wall's
-//!   edges) and `q` (with the other face's). Only between four planes, no end shared by two
+//!   edges) and `q` (with the other face's). Between four planes or at a round stop, no end shared by two
 //!   flips, as in the pin; anything else leaves the gap refused as before.
 //!
-//! Each is decided from the vertices' closed-form places, before any edge is built.
+//! At a wall cutting a ring fillet opposite a conical bevel the two ridges are
+//! curved. Only a run proved monotone on its own axis can close. Past the
+//! stop, the same two triple intersections as for a split give the other
+//! ridge, with its own section and an independent monotonicity check.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,6 +32,7 @@ use scx_brep::{Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, U
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -51,6 +55,8 @@ pub(super) struct Flip {
     /// Where the sides' line meets the wall's plane and the other face's.
     pub(super) p: Point3,
     pub(super) q: Point3,
+    /// The new intersection, only for a curved flip.
+    section: Option<Box<super::split::Ridge>>,
 }
 
 /// What the new ends of the changed edges reshape.
@@ -70,6 +76,23 @@ impl Reshape {
             .iter()
             .map(|s| s.0)
             .chain(self.flips.iter().map(|f| f.edge))
+    }
+
+    /// Both old ends name the planes that now meet the curved edge.
+    pub(super) fn curved_ends(&self) -> impl Iterator<Item = VertexId> + '_ {
+        self.flips
+            .iter()
+            .filter(|f| f.section.is_some())
+            .flat_map(|f| f.ends)
+    }
+
+    pub(super) fn fitted(&self, face: FaceId) -> bool {
+        self.flips.iter().any(|f| {
+            f.sides.contains(&face)
+                && f.section
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.curve.0, Curve::Nurbs(_)))
+        })
     }
 
     /// The ends edge `e` has after the reshape, its old ones `ends`.
@@ -162,12 +185,80 @@ fn corner(
     Ok(Some((s, x, y)))
 }
 
+/// The entire run advances in one direction, including between knots.
+/// A fold, a complete turn or an undecided bound gives no permission.
+fn advances(c: &Curve, span: Extent1d, axis: Vec3, tol: f64) -> bool {
+    let run = (c.point(span.max()) - c.point(span.min())).dot(axis);
+    if run.abs() <= tol {
+        return false;
+    }
+    let d = (axis * run.signum()).map(Ivl::from);
+    c.enclose_derivs_over::<1>(Ivl::new(span.min(), span.max()))
+        .d[0]
+        .dot(d)
+        .lo
+        > 0.
+}
+
 impl Work<'_, '_> {
+    // For each minor angle the wall cuts the corresponding parallel
+    // circle twice. Indeed the circle at the tube centre has projected
+    // radius R |z x n| along the wall normal n. Changing the minor
+    // angle changes either extreme by at most the tube radius.
+    // The wall therefore cuts the ring in two disjoint ovals.
+    // The cap touches the
+    // ring along a circle. From that contact to the bevel, only the
+    // arc on one side of the tube can run monotonically along the
+    // cap/wall line. The rest of the oval goes past a turning point.
+    fn round_stop(&self, pair: [FaceId; 2], ends: [FaceId; 2]) -> Option<Vec3> {
+        if self.new.len() != 1 {
+            return None;
+        }
+        let (&wall, Surface::Plane(now)) = self.new.iter().next()? else {
+            return None;
+        };
+        let (across, along, along_wall) = if pair.contains(&wall) {
+            (pair, ends, true)
+        } else {
+            (ends, pair, false)
+        };
+        let round = across.into_iter().find(|&f| f != wall)?;
+        let Surface::Torus(torus) = self.surface(round)? else {
+            return None;
+        };
+        let ((Surface::Cone(c), Surface::Plane(cap)) | (Surface::Plane(cap), Surface::Cone(c))) =
+            (self.surface(along[0])?, self.surface(along[1])?)
+        else {
+            return None;
+        };
+        let (base, n) = plane(self.body.face(wall)?.surface())?;
+        let z = torus.frame().z().as_vec();
+        let origin = torus.frame().origin();
+        let radius = torus.major().mm();
+        let tube = torus.minor().mm();
+        let eps = 128. * f64::EPSILON;
+        if !across.contains(&wall)
+            || !radius.is_finite()
+            || n.cross(now.frame().z().as_vec()).length() > eps
+            || n.cross(c.frame().z().as_vec()).length() > eps
+            || z.cross(cap.frame().z().as_vec()).length() > eps
+            || ((cap.frame().origin() - origin).dot(z).abs() - tube).abs() > self.tol
+            || [base, now.frame().origin()].iter().any(|&p| {
+                (p - origin).dot(n).abs() + tube + self.tol >= radius * z.cross(n).length()
+            })
+        {
+            return None;
+        }
+        Some(if along_wall { z.cross(n) } else { n })
+    }
+
     /// The squeezes and flips of the touched edges, or of the changed ones alone
     /// ([`Work::passing`]), `vertices` their ends' new places
     /// (module docs). A flip's ends are moved to `p` and `q` in `vertices`.
     pub(super) fn reshape(
-        &self,
+        &mut self,
+        curves: &BTreeMap<EdgeId, super::NewCurve>,
+        bounds: Option<&[Point3; 8]>,
         touched: &BTreeSet<EdgeId>,
         changed: &BTreeSet<EdgeId>,
         vertices: &mut BTreeMap<VertexId, Point3>,
@@ -186,16 +277,26 @@ impl Work<'_, '_> {
             let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                 continue;
             };
-            // The ridge left by a bevel stop is a single nonperiodic
-            // branch. It can close back onto the fixed barrel corner,
-            // but crossing that corner is a different change.
+            // A fixed cap/cone branch can close back onto the round
+            // and reopen on the wall. The barrel stop below only closes.
             if matches!(curve, Curve::Hyperbola(_)) && !changed.contains(&e) {
                 let (held, moving, p) = match (vertices.get(&v0), vertices.get(&v1)) {
                     (Some(&p), None) => (edge.end(), edge.start(), p),
                     (None, Some(&p)) => (edge.start(), edge.end(), p),
                     _ => continue,
                 };
-                if p.distance(held.point()) > self.tol || edge.fins().len() != 2 {
+                if p.distance(held.point()) > self.tol && edge.fins().len() == 2 {
+                    let places = if v0 == held.id() {
+                        [held.point(), p]
+                    } else {
+                        [p, held.point()]
+                    };
+                    if let Some(f) = self.round_flip(e, places, curves, bounds)? {
+                        flips.push(f);
+                    }
+                    continue;
+                }
+                if edge.fins().len() != 2 {
                     continue;
                 }
                 let mut fins = edge.fins();
@@ -203,6 +304,15 @@ impl Work<'_, '_> {
                     continue;
                 };
                 let sides = [l.face, r.face];
+                if let Some((round, _, _)) = corner(body, e, held.id(), sides)?
+                    && let Some((wall, _, _)) = corner(body, e, moving.id(), sides)?
+                    && self.new.contains_key(&wall)
+                    && let Some(dir) = self.round_stop(sides, [round, wall])
+                    && advances(curve, *interval, dir, self.tol)
+                {
+                    out.squeezed.push((e, held.id(), moving.id()));
+                    continue;
+                }
                 if let Some((barrel, _, _)) = corner(body, e, held.id(), sides)?
                     && let Some((stop, _, _)) = corner(body, e, moving.id(), sides)?
                     && self.bevel_stop(
@@ -268,6 +378,27 @@ impl Work<'_, '_> {
             };
             let [w, a] = [first.face, second.face];
             if w == a {
+                continue;
+            }
+            if crossed
+                && !closed
+                && changed.contains(&e)
+                && matches!(curve, Curve::Nurbs(_))
+                && far.is_none()
+                && let Some(f) = self.round_flip(e, [p0, p1], curves, bounds)?
+            {
+                flips.push(f);
+                continue;
+            }
+            if closed
+                && changed.contains(&e)
+                && far.is_none()
+                && let Some((end0, _, _)) = corner(body, e, v0, [w, a])?
+                && let Some((end1, _, _)) = corner(body, e, v1, [w, a])?
+                && let Some(dir) = self.round_stop([w, a], [end0, end1])
+                && advances(curve, *interval, dir, self.tol)
+            {
+                out.squeezed.push((e, v0, v1));
                 continue;
             }
             let (Some(pw), Some(pa)) = (plane(self.surface_of(w)?), plane(self.surface_of(a)?))
@@ -448,6 +579,116 @@ impl Work<'_, '_> {
         Ok(out)
     }
 
+    /// A translated wall crosses the point shared by the bevel, round
+    /// and cap. Each end of the old ridge has a rail on either side.
+    /// Pair those rails the other way, exactly as for a four-face split.
+    fn round_flip(
+        &mut self,
+        e: EdgeId,
+        places: [Point3; 2],
+        curves: &BTreeMap<EdgeId, super::NewCurve>,
+        bounds: Option<&[Point3; 8]>,
+    ) -> Result<Option<Flip>, LocalError> {
+        let body = self.body;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let ends = edge.geometry().ends;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        let faces = self.fins(e)?;
+        let [w, a] = faces;
+        let Some((s0, w0, a0)) = corner(body, e, ends[0], faces)? else {
+            return Ok(None);
+        };
+        let Some((s1, w1, a1)) = corner(body, e, ends[1], faces)? else {
+            return Ok(None);
+        };
+        let sides = [s0, s1];
+        let Some(axis) = self.round_stop(faces, sides) else {
+            return Ok(None);
+        };
+        let from = edge.start().point();
+        let to = edge.end().point();
+        if (places[1] - places[0]).dot(axis) * (to - from).dot(axis).signum() >= -self.tol
+            || !advances(curve, *interval, axis, self.tol)
+        {
+            return Ok(None);
+        }
+        let Some(bounds) = bounds else {
+            return Ok(None);
+        };
+        let near = from + (to - from) * 0.5;
+        let Some(p) = self.triple(&[(w0, s1), (w1, s0)], [w, s0, s1], near, curves, bounds)? else {
+            return Ok(None);
+        };
+        let Some(q) = self.triple(&[(a0, s1), (a1, s0)], [a, s0, s1], near, curves, bounds)? else {
+            return Ok(None);
+        };
+        // The stationary triple point must actually have been swept
+        // by the wall. Both ridges stay on its side of the ring.
+        let Some((&wall, now)) = self.new.iter().next() else {
+            return Ok(None);
+        };
+        let Some((old, n)) = body.face(wall).and_then(|f| plane(f.surface())) else {
+            return Ok(None);
+        };
+        let Some((new, _)) = plane(now) else {
+            return Ok(None);
+        };
+        let fixed = if w == wall {
+            q
+        } else if a == wall {
+            p
+        } else if s0 == wall {
+            to
+        } else {
+            from
+        };
+        let before = (fixed - old).dot(n);
+        let after = (fixed - new).dot(n);
+        if before.abs() <= self.tol || after * before.signum() >= -self.tol {
+            return Ok(None);
+        }
+        let Some(axis2) = self.round_stop(sides, faces) else {
+            return Ok(None);
+        };
+        let (support, along) = if faces.contains(&wall) {
+            (faces, axis)
+        } else {
+            (sides, axis2)
+        };
+        let Some(round) = support.into_iter().find(|&f| f != wall) else {
+            return Ok(None);
+        };
+        let Surface::Torus(ring) = self.surface_of(round)? else {
+            return Ok(None);
+        };
+        let side = |x: Point3| (x - ring.frame().origin()).dot(along);
+        if [from, to, p, q, places[0], places[1]]
+            .into_iter()
+            .any(|x| side(x) * side(fixed).signum() <= self.tol)
+        {
+            return Ok(None);
+        }
+        let Some(section) = self.ridge_curve(e, sides, [p, q])? else {
+            return Ok(None);
+        };
+        let (link, span) = &section.curve;
+        if !advances(link, *span, axis2, self.tol) {
+            return Ok(None);
+        }
+        Ok(Some(Flip {
+            edge: e,
+            ends,
+            wall_edges: [w0, w1],
+            across_edges: [a0, a1],
+            sides,
+            p,
+            q,
+            section: Some(Box::new(section)),
+        }))
+    }
+
     /// The flip of edge `e` between the planes of `faces`, or `None` where its ends are not
     /// each a vertex of three edges with one more plane face, two different ones, whose line
     /// meets both planes.
@@ -490,6 +731,7 @@ impl Work<'_, '_> {
             sides: [s0, s1],
             p,
             q,
+            section: None,
         }))
     }
 
@@ -544,15 +786,20 @@ pub(super) fn build(draft: &mut Draft, reshape: &Reshape) -> Result<(), LocalErr
         let [v0, v1] = f.ends;
         rewire(draft, v1, v0, Some(f.wall_edges[1]))?;
         rewire(draft, v0, v1, Some(f.across_edges[0]))?;
-        let line = Line::new(f.p, f.q - f.p).map_err(LocalDefect::Curve)?;
-        let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| absent(f.edge.into()))?;
-        let e = draft.add_edge(EdgeGeom::new(
-            EdgeShape::Curve {
-                curve: Curve::Line(line),
-                interval: unit,
-            },
-            [v0, v1],
-        ))?;
+        let (curve, interval) = if let Some(section) = &f.section {
+            section.curve.clone()
+        } else {
+            let line = Line::new(f.p, f.q - f.p).map_err(LocalDefect::Curve)?;
+            let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| absent(f.edge.into()))?;
+            (Curve::Line(line), unit)
+        };
+        let mut geometry = EdgeGeom::new(EdgeShape::Curve { curve, interval }, [v0, v1]);
+        geometry.accuracy = f
+            .section
+            .as_ref()
+            .and_then(|s| s.taken)
+            .map(super::Taken::record);
+        let e = draft.add_edge(geometry)?;
         for (side, pair) in [
             (f.sides[0], [f.wall_edges[0], f.across_edges[0]]),
             (f.sides[1], [f.wall_edges[1], f.across_edges[1]]),
