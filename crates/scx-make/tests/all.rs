@@ -58,6 +58,7 @@ mod loft_capped;
 mod loft_centerline;
 mod loft_centerline_spline;
 mod loft_check_since;
+mod loft_circle_start;
 mod loft_cone_kept;
 mod loft_connectors;
 mod loft_corners;
