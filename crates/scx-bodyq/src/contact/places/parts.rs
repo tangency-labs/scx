@@ -61,7 +61,7 @@ pub(super) struct Patch<'a> {
 
 /// One side of a search.
 pub(super) struct Side<'a> {
-    body: &'a Brep,
+    pub(super) body: &'a Brep,
     /// The faces searched, in order.
     pub(super) faces: &'a [FaceId],
     pub(super) patches: Vec<Patch<'a>>,
@@ -104,11 +104,30 @@ pub(super) struct Find {
     pub(super) tracks: Vec<Track>,
     /// Whether its pairs are proved to be equally far apart.
     pub(super) tie: Tie,
-    /// Whether its points are proved to slide nearer along the faces beside them, by more than they
-    /// stand off those. Such a one is no place, and is kept only where it may be the nearest of all.
+    /// Whether its points are proved to slide nearer along the faces beside them. Such a one is no
+    /// place, and is kept only where it may be the nearest of all. (From [`solve`] by the slope and
+    /// the bend at the start; where the points are stored off those faces the search asks more:
+    /// [`super::descent`].)
     pub(super) fallen: bool,
     /// The box of what it is found on in the first body.
     pub(super) bx: Extent3d,
+}
+
+impl Find {
+    /// The pairs of points it is tried at.
+    pub(super) fn tried(&self) -> Vec<[Point3; 2]> {
+        match &self.form {
+            Form::Pair | Form::Area(_) => vec![self.witness],
+            Form::Run(runs) => {
+                let of = |r: &Run| {
+                    let (from, long) = (r.from, r.to - r.from);
+                    let at = TRIED.map(|k| from + k * long);
+                    at.map(|t| [r.a.point(t), r.b.point(t)])
+                };
+                runs.iter().flat_map(of).collect()
+            }
+        }
+    }
 }
 
 impl Patch<'_> {
@@ -460,6 +479,17 @@ impl<'a> Side<'a> {
         Ok(vec![at])
     }
 
+    /// Whether the patch `i` is proved to lie on the faces beside it as they are stored.
+    pub(super) fn is_on_faces(&self, i: usize) -> bool {
+        self.patches.get(i).is_some_and(|p| p.stands == 0.0)
+    }
+
+    /// The trim of `face`, and the most its edges and vertices stand off.
+    pub(super) fn ground_of(&mut self, face: FaceId) -> Option<(&mut Ground<'a>, f64)> {
+        let &i = self.of_face.get(&face)?.first()?;
+        self.patches.get_mut(i).map(|p| (&mut p.ground, p.stands))
+    }
+
     /// The most an edge of the faces searched may stand off them.
     pub(super) fn stray(&self) -> f64 {
         self.patches.iter().map(|p| p.stray).fold(0.0, f64::max)
@@ -517,21 +547,16 @@ pub(super) fn solve<'a>(
         sizes,
     };
     let stray = pair.a.stray + pair.b.stray;
-    let stands = pair.a.stands + pair.b.stands;
     let mut finds = pair.places(work)?;
     let mut kept = Vec::new();
     for mut f in finds.drain(..) {
         let touches = f.gap.hi <= sizes.touch;
-        let falls = pair.falls(&f, 0.0, work)?;
+        f.fallen = pair.falls(&f, work)?;
         // a touch is read to a coincidence, and has the normal of those beside it that lead no
         // nearer; its gap stays
-        if touches && falls {
+        if touches && f.fallen {
             f.tracks.clear();
         }
-        // a point stored nearer than its faces lead to is a place all the same: one is no place only
-        // where a step as long as a coincidence leads down by more than it stands off
-        f.fallen =
-            falls && (stands <= sizes.slack || pair.falls(&f, stands / sizes.touch, work)?);
         f.gap = Ivl::new((f.gap.lo - stray).max(0.0), f.gap.hi + stray);
         for t in &mut f.tracks {
             t.off += stray;
@@ -1054,7 +1079,7 @@ impl<'a> Pair<'_, 'a> {
             } else {
                 (None, Some(&stand))
             };
-            if slide(first, second, n, [0.0; 3], 0.0, work)? == Slide::Holds {
+            if slide(first, second, n, [0.0; 2], 0.0, work)? == Slide::Holds {
                 return Ok(Some(n));
             }
         }
@@ -1985,21 +2010,9 @@ impl<'a> Pair<'_, 'a> {
     }
 
     /// Whether the points of a find slide nearer along the faces beside the edge or the vertex they
-    /// lie on, with a slope above `steep`; where that is 0 by the bend of the faces too.
-    fn falls(&mut self, f: &Find, steep: f64, work: &mut Work<'_>) -> Result<bool, Halt> {
-        let mut at = Vec::new();
-        match &f.form {
-            Form::Pair | Form::Area(_) => at.push(f.witness),
-            Form::Run(runs) => {
-                for r in runs {
-                    at.extend(TRIED.map(|k| {
-                        let t = r.from + k * (r.to - r.from);
-                        [r.a.point(t), r.b.point(t)]
-                    }));
-                }
-            }
-        }
-        for [p, q] in at {
+    /// lie on.
+    fn falls(&mut self, f: &Find, work: &mut Work<'_>) -> Result<bool, Halt> {
+        for [p, q] in f.tried() {
             let d = p.distance(q);
             let n = if d > self.sizes.touch {
                 (q - p).normalized().map(UnitVec3::as_vec)
@@ -2016,7 +2029,7 @@ impl<'a> Pair<'_, 'a> {
             }
             let off = self.a.stray + self.b.stray + self.sizes.slack;
             let touch = self.sizes.touch;
-            if slide(Some(&a), Some(&b), n, [d, off, steep], touch, work)? == Slide::Falls {
+            if slide(Some(&a), Some(&b), n, [d, off], touch, work)? == Slide::Falls {
                 return Ok(true);
             }
         }

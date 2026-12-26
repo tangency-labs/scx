@@ -607,6 +607,55 @@ fn a_vertex_stored_nearer_on_a_second_pin_is_listed() {
     }
 }
 
+/// 1315R: a closing vertex stored nearer than its rim over a ball a hair inside of it, beside a pin
+/// over a nearer ball. The flat leads down from the vertex at the start, with a slope of 0.0013, but
+/// is level 4e-6 further on, where it has gained 2.7e-9. Lowered by 1e-8 the vertex is nearer than
+/// any point of its flat, so it is a place through the whole reach. Lowered by 1e-9 it is not: the
+/// way over the flat ends nearer.
+#[test]
+fn a_vertex_stored_nearer_than_its_flat_leads_to_is_listed() {
+    let doc = Document::default();
+    let pin = |x: f64| {
+        let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        cylinder(&f, mm(0.1), mm(0.2), &doc).unwrap().body
+    };
+    let small = |x: f64, z: f64| {
+        let f = Frame::new(Point3::new(x, 0.0, z), Vec3::new(1.0, 1.0, 1.0), Vec3::Y).unwrap();
+        sphere(&f, mm(0.002), &doc).unwrap().body
+    };
+    let inside = 4e-6;
+    let balls = [small(0.1 - inside, -0.003), small(1.0, -0.0025)];
+    let [near, far] = [&balls[0], &balls[1]];
+    let below = compound(&[near, far], &doc).unwrap().0;
+    let (first, other) = (pin(0.0), pin(1.0));
+    let both = |p: &Brep| compound(&[p, &other], &doc).unwrap().0;
+    let at = Point3::new(0.1, 0.0, 0.0);
+    let stored = both(&lowered(&first, at, 1e-8));
+    let gap = fmath::hypot(inside, 0.003 - 1e-8) - 0.002;
+    let is_vertex = |e| matches!(e, Entity::Vertex(_));
+    let is_any = |_| true;
+    // the reach ends between the vertex and the flat, and past both
+    let reaches = [0.000_499_996_333_337_185_3, 0.000_51];
+    for within in reaches {
+        // (the pins are the second body, whose feature is asked for)
+        check_listed([&below, &stored], within, 2, gap, is_vertex, "1e-8");
+    }
+    check_listed([&below, &both(&first)], reaches[0], 1, 0.0005, is_any, "0");
+    check_listed([&below, &both(&first)], reaches[1], 2, 0.001, is_any, "0");
+    let less = both(&lowered(&first, at, 1e-9));
+    for swap in [false, true] {
+        let [a, b] = if swap {
+            [&less, &below]
+        } else {
+            [&below, &less]
+        };
+        let got = places(a, b, reaches[1]);
+        assert_eq!(got.places().len(), 2);
+        let on = got.places().iter().flat_map(|p| p.on.iter().flatten());
+        assert!(!on.copied().any(is_vertex), "{swap}: {:?}", got.places());
+    }
+}
+
 /// The same with the pins upright and the block leaning by 1e-8 along x, about the line under the
 /// middle of the first: its top is 2e-8 lower under the vertex than under the middle, less than the
 /// vertex stands off its rim.

@@ -37,9 +37,10 @@
 //!    steps find it. Every bound is an interval, rounded outward.
 //!
 //! A least place of an edge or a vertex is dropped where moving into a face beside it brings the
-//! two nearer (`places/slide.rs`), by more than the edge or the vertex is stored off the faces: one
-//! stored nearer than the faces beside it is a place of its own. So may a seam be, or the vertex
-//! where a circle closes. What is left is united where it touches.
+//! two nearer (`places/slide.rs`). Where the edge or the vertex is stored off the faces a slope at
+//! the start is not enough: the way down is followed until it has made up that step
+//! (`places/descent.rs`). One stored nearer than the faces beside it lead to is a place of its own.
+//! So may a seam be, or the vertex where a circle closes. What is left is united where it touches.
 //!
 //! **Two limits of floating point.** Where the distance grows with the fourth power about its least
 //! value, as over a line that touches the circle below it, it is level to rounding over a length
@@ -76,6 +77,7 @@ use crate::geom::coincidence;
 
 mod area;
 mod cover;
+mod descent;
 mod gather;
 mod knots;
 mod least;
@@ -509,6 +511,7 @@ impl Search {
                 .then_with(|| x.1.total_cmp(&y.1))
                 .then_with(|| (x.2, x.3).cmp(&(y.2, y.3)))
         });
+        let mut open = Vec::new();
         for (_, d, i, j) in order {
             let most = self.least + self.within + spare;
             if d > most {
@@ -525,9 +528,34 @@ impl Search {
                 cross,
             };
             let found = parts::solve(&mut side_a, i, &mut side_b, j, sizes, work)?;
-            for f in found {
+            // one stored off its faces may be nearer than any point the way down leads to: it is a
+            // place until that is followed
+            let on_faces = side_a.is_on_faces(i) && side_b.is_on_faces(j);
+            for mut f in found {
                 self.least = self.least.min(f.gap.hi);
+                if f.fallen && !on_faces {
+                    f.fallen = false;
+                    open.push(self.finds.len());
+                }
                 self.finds.push(f);
+            }
+        }
+        let most = self.least + self.within;
+        let sizes = Sizes {
+            slack,
+            far,
+            touch: self.touch,
+            most,
+            cross,
+        };
+        for i in open {
+            // the nearest of all stays, and what is out of reach is left out
+            if let Some(f) = self.finds.get_mut(i)
+                && f.gap.lo > self.least
+                && f.gap.lo <= most
+            {
+                self.at = f.on;
+                f.fallen = descent::leads_nearer(&mut side_a, &mut side_b, f, &sizes, work)?;
             }
         }
         Ok(())
