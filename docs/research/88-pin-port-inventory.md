@@ -171138,6 +171138,10 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   short thread 15 moves that built with the same errors are refused, as on the plain body. With every face but one asked,
   or all of them, these shafts are refused before and after, so they show nothing about the end round; the corpus cases do,
   with the flat end asked (`-moved-cap`) and not.
+- **Still wrong, as before:** the round on a coil's helical edge, stored as a net and asked itself, isn't read as a round and
+  moves as a face. A 4 x 4 wire at radius 20, its outer upper edge rounded 0.5, the round moved by 0.1 in Sample: 1004.4406
+  for about 1002.891 (pitch 30, half a turn) and 2511.1545 for about 2507.355 (pitch 8, 1.25 turns), by the length of the
+  round's own helix. The stored blend itself is refused there. Why `identify` turns the net down wasn't looked at.
 - **Left:** a round of varying radius on a net moves as a face, as its procedural twin does and as in the pin. With every
   face a net 645 of the 2,111 are still refused in Prove (1,819 before) and 180 in Sample (1,814), most of them by the blend
   on the moved edge (`KnotLine`, `Stalled`), two of these among the 67 that were wrong. With the rounds alone as nets 90 of
