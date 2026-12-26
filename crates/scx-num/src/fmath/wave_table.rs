@@ -261,3 +261,12 @@ pub(super) const WAVE: [[u64; 2]; 256] = [
     [0xbfa9_1f65_f10d_d814, 0x3c29_12bd_0d56_9a90],
     [0xbf99_2155_f7a3_667e, 0x3bfb_1d63_091a_0130],
 ];
+
+/// The bits of the sine of 0 to 3 quarter turns. A zero is `-0`, so that `wave::at_quarter` can give
+/// it the sign of the zero that it adds.
+pub(super) const QUARTERS: [u64; 4] = [
+    0x8000_0000_0000_0000,
+    0x3ff0_0000_0000_0000,
+    0x8000_0000_0000_0000,
+    0xbff0_0000_0000_0000,
+];

@@ -262,21 +262,21 @@ pub fn sin_cos_terms(x: f64) -> ([f64; 3], [f64; 3]) {
 #[inline]
 #[must_use]
 pub fn sind(x: f64) -> f64 {
-    degrees::sind(x)
+    wave::sind(x)
 }
 
 /// The cosine of an angle in degrees, exact at every multiple of 90.
 #[inline]
 #[must_use]
 pub fn cosd(x: f64) -> f64 {
-    degrees::cosd(x)
+    wave::cosd(x)
 }
 
 /// `(sind(x), cosd(x))`, sharing one reduction.
 #[inline]
 #[must_use]
 pub fn sincosd(x: f64) -> (f64, f64) {
-    degrees::sincosd(x)
+    wave::sincosd(x)
 }
 
 /// The tangent.

@@ -237,6 +237,43 @@ the functions from before, with the same code. They take the arguments that the 
   101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`. These include the vendored worst cases.
   The `sin`, `cos` and `sin_cos` rows of §6 are of the functions before.
 
+**12-26: `sind`, `cosd` and `sincosd` use the same table and the same sum**, in `wave.rs`, for `|x| <= 2^17`
+degrees. `sind_rare`, `cosd_rare` and `sincosd_rare` in `degrees.rs` are the functions from before, with the
+same code. They take the arguments that the fast path leaves. The module docs there give their bounds.
+
+- **The reduction** is `x = k 45/32 + r`, because 45/32 degrees are `pi/128`. The product and the difference
+  are exact. So only `r pi/180` has an error, and it is a pair within `2^-103` of its value.
+- **The rounding test** is the test of `sin`, and it allows the same error.
+- **Exact results.** A multiple of 90 degrees takes its result from a table of four entries. These are the only
+  arguments with a result of 0. A zero of `sind` has the sign of `x`, and a zero of `cosd` is `+0`. The results
+  of one half, such as `sind(30)`, pass the rounding test.
+- **What the fast path leaves.** The rounding test of `sind` fails for 7,813 of 1,000,000 random arguments in
+  `[-360, 360]`. A result below `2^-27` that is not at a multiple of 90 also goes to the function from before.
+  So does an argument above `2^17`.
+- **The last phase does not change.** `accurate::sin_quadrant_deg` takes what the two double-double phases
+  leave: 128 bits, and then 512. It is the same code as before.
+- **What decides at the limit.** No result is a midpoint of two doubles: the sine of a rational number of
+  degrees is irrational, or 0, `±1/2` or `±1` (Niven). So some precision decides each argument. It is not
+  proved that 512 bits are sufficient for each double, and CORE-MATH's vendored files have no cases for these
+  functions. A search for this change found 27 arguments for the tests, each so near to a midpoint that 128
+  bits do not decide. 512 bits decide all of them. If 512 bits did not decide, `ziv` would return its 512-bit
+  value rounded, as for every function.
+- **The time has a limit.** A call of `sind` or `cosd` makes at most two evaluations, at 128 and at 512 bits. A
+  call of `sincosd` makes at most two for each of its results. The functions before had the same limit.
+  The slowest call seen, MEASURED 2026-12-26 on 514 arguments that reach the last phase or come near it:
+  13 µs on x86-64 and 42 µs on wasm32 (before: 14 µs and 46 µs).
+- **What is proved.** The proof of `sin` covers these fast paths too: a value that the fast path returns is
+  the double nearest to the true value, and a zero has the correct sign. It is at the tag `degrees-1` of the
+  same repository, and holds on the same targets.
+- **What is not proved.** `sind_rare`, `cosd_rare`, `sincosd_rare` and `accurate::sin_quadrant_deg` as they are
+  here (the repository has proofs of later texts of them), and `two_prod_split`. Tests cover these parts.
+- **How to run it again.** As for `sin`, with `--part degrees`. That part also covers `sin`, `cos` and
+  `sin_cos`.
+- **The source.** The fast path was written for this repository. No code, constant or table of it is from
+  Fushimi, Rattle or CORE-MATH. Fushimi and Rattle have no function of an angle in degrees.
+- **Seen.** The functions before and these agree bit for bit on 100 million inputs for each function on x86-64,
+  101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`.
+
 ### 4.4 `asin`, `acos`, `atan`, `atan2`
 
 | path | bound | radius | seen |

@@ -16,11 +16,25 @@
 //! 17 ns (wasm32: 42 ns and 14 ns, 60 ns and 19 ns). An argument below `2^-27` in size, also 0,
 //! takes 11 ns (before: 2 ns), because it goes through the fast path first. The slowest call seen
 //! takes 13 µs, as before (research note 70, section 4.3).
+//!
+//! `sind`, `cosd` and `sincosd` use the same table and the same sum, for `|x| <= 2^17` degrees,
+//! and the functions in `degrees` take the arguments that they leave. The rest `r` of an argument
+//! in degrees is exact. For `k = 0` it is `x`, so it can be very small. Then an inexact low part of
+//! `r pi/180` has no effect: `sind` refuses the result, and `cosd` is 1. For other `k`, `r` is 0 or
+//! at least `2^-53` in size.
+//!
+//! Speed of these three, measured in the same way for `[-360, 360]`: `sind` 31 ns and 12 ns, `cosd`
+//! 27 ns and 13 ns, `sincosd` 46 ns and 25 ns (wasm32: 45 ns and 17 ns, 40 ns and 17 ns, 70 ns and
+//! 28 ns). Tiny arguments are slower than before: `sind` 35 ns (before: 26 ns), `cosd` 12 ns
+//! (before: 5 ns). The slowest call seen: 13 µs, as before.
 
 use super::dd::at;
 use super::trig::{cos_rare, sin_cos_rare, sin_rare};
 use super::wave_table::WAVE;
 use crate::eft::{fast_two_sum, two_prod_err};
+
+use super::degrees::{cosd_rare, sincosd_rare, sind_rare};
+use super::wave_table::QUARTERS;
 
 /// `1.5 2^52`: the sum with it is a whole number, whose last bits are in the low bits.
 const SHIFT: f64 = 6_755_399_441_055_744.0;
@@ -43,6 +57,14 @@ const CLEAR: f64 = f64::from_bits(0x3ff0_2040_0000_0000);
 /// The largest argument of the fast paths, and `2^-27`, their smallest result.
 const MOST: f64 = 2048.0;
 const LEAST: f64 = 7.450_580_596_923_828e-9;
+/// 32/45, 45/32, and `pi/180` in two parts.
+const DEGREES_RATE: f64 = f64::from_bits(0x3fe6_c16c_16c1_6c17);
+const DEGREES_STEP: f64 = 1.40625;
+const DEGREE_HIGH: f64 = f64::from_bits(0x3f91_df46_a252_9d39);
+const DEGREE_LOW: f64 = f64::from_bits(0x3c15_c1d8_becd_d291);
+/// The largest argument in degrees of the fast paths.
+const MOST_DEGREES: f64 = 131_072.0;
+const ZERO: f64 = 0.0;
 
 /// `(k mod 256, y, yl)` for `x = k pi/128 + (y + yl)`, where `y + yl` is about `pi/256` at most.
 #[inline]
@@ -51,6 +73,22 @@ fn reduced(x: f64) -> (u64, f64, f64) {
     let k = shifted - SHIFT;
     let (y, e) = fast_two_sum(x - k * STEP_HIGH, -(k * STEP_MIDDLE));
     (shifted.to_bits() & 255, y, e - k * STEP_LOW)
+}
+
+/// `(k mod 256, r)` for `x = k 45/32 + r`, where the size of `r` is about 45/64 at most, and
+/// `r` is exact. 45/32 degrees are `pi/128`.
+#[inline]
+fn degrees_reduced(x: f64) -> (u64, f64) {
+    let shifted = x * DEGREES_RATE + SHIFT;
+    let k = shifted - SHIFT;
+    (shifted.to_bits() & 255, x - k * DEGREES_STEP)
+}
+
+/// `r pi/180` in two parts.
+#[inline]
+fn radians(r: f64) -> (f64, f64) {
+    let y = r * DEGREE_HIGH;
+    (y, two_prod_err(r, DEGREE_HIGH, y) + r * DEGREE_LOW)
 }
 
 /// `sin(x + more pi/128)` as a pair.
@@ -125,6 +163,84 @@ pub(super) fn sin_cos(x: f64) -> (f64, f64) {
         }
     }
     sin_cos_rare(x)
+}
+
+/// The sine of `q` quarter turns, with the given zero.
+#[inline]
+fn at_quarter(q: u64, zero: f64) -> f64 {
+    f64::from_bits(at(&QUARTERS, (q & 3) as usize)) + zero
+}
+
+/// The sine of an angle in degrees, correctly rounded: exact at a multiple of 90, and else
+/// [`crest`] when its rounding test passes. `None` leaves the argument to [`sind_rare`].
+#[inline]
+#[expect(
+    clippy::verbose_bit_mask,
+    reason = "the test stays as in the copy that is proved"
+)]
+fn fast_sind(x: f64) -> Option<f64> {
+    if x.abs() <= MOST_DEGREES {
+        let (j, r) = degrees_reduced(x);
+        if r == ZERO && j & 63 == 0 {
+            let h = at_quarter(j >> 6, ZERO.copysign(x));
+            return Some(h);
+        }
+        let (y, yl) = radians(r);
+        let (h, l) = crest(j, y, yl);
+        if LEAST <= h.abs() && h + l * CLEAR == h {
+            return Some(h);
+        }
+    }
+    None
+}
+
+/// The cosine of an angle in degrees, as [`fast_sind`].
+#[inline]
+#[expect(
+    clippy::verbose_bit_mask,
+    reason = "the test stays as in the copy that is proved"
+)]
+fn fast_cosd(x: f64) -> Option<f64> {
+    if x.abs() <= MOST_DEGREES {
+        let (j, r) = degrees_reduced(x);
+        if r == ZERO && j & 63 == 0 {
+            let h = at_quarter((j >> 6) + 1, ZERO);
+            return Some(h);
+        }
+        let (y, yl) = radians(r);
+        let (h, l) = crest(j + 64, y, yl);
+        if LEAST <= h.abs() && h + l * CLEAR == h {
+            return Some(h);
+        }
+    }
+    None
+}
+
+/// The sine of an angle in degrees, correctly rounded.
+#[inline]
+pub(super) fn sind(x: f64) -> f64 {
+    match fast_sind(x) {
+        Some(sine) => sine,
+        None => sind_rare(x),
+    }
+}
+
+/// The cosine of an angle in degrees, correctly rounded.
+#[inline]
+pub(super) fn cosd(x: f64) -> f64 {
+    match fast_cosd(x) {
+        Some(cosine) => cosine,
+        None => cosd_rare(x),
+    }
+}
+
+/// The two. The compiler joins the common part of the two calls.
+#[inline]
+pub(super) fn sincosd(x: f64) -> (f64, f64) {
+    match (fast_sind(x), fast_cosd(x)) {
+        (Some(sine), Some(cosine)) => (sine, cosine),
+        _ => sincosd_rare(x),
+    }
 }
 
 #[cfg(test)]
@@ -216,6 +332,175 @@ mod tests {
             check(x);
         }
         assert_eq!(sin(-0.0).to_bits(), (-0.0_f64).to_bits());
+    }
+
+    /// As [`check`], for the functions of an angle in degrees.
+    fn check_degrees(x: f64) {
+        for x in [x, -x] {
+            let (sine, cosine) = (sind_rare(x).to_bits(), cosd_rare(x).to_bits());
+            assert_eq!(sind(x).to_bits(), sine, "sind({x:e})");
+            assert_eq!(cosd(x).to_bits(), cosine, "cosd({x:e})");
+            for (s, c) in [sincosd(x), sincosd_rare(x)] {
+                assert_eq!(s.to_bits(), sine, "sincosd({x:e}).0");
+                assert_eq!(c.to_bits(), cosine, "sincosd({x:e}).1");
+            }
+        }
+    }
+
+    /// As [`run`], for the functions of an angle in degrees.
+    fn run_degrees(n: u64) {
+        let (mut left, mut near) = (0, 0);
+        let mut r = Rng::new(0x51d3_77c1);
+        for i in 0..n {
+            let x = match i % 4 {
+                0 => uniform(&mut r, -360.0, 360.0),
+                1 => uniform(&mut r, -140_000.0, 140_000.0),
+                2 => log_uniform(&mut r, -40.0, 60.0),
+                // Near a multiple of 45/64: a table entry, or the limit between two.
+                _ => {
+                    let k = (r.next_u64() % 200_000) as f64;
+                    ulps(k * (45.0 / 64.0), (r.next_u64() % 17) as i64 - 8)
+                }
+            };
+            check_degrees(x);
+            if i % 4 == 0 {
+                near += 1;
+                left += u64::from(fast_sind(x).is_none());
+            }
+        }
+        println!("sind: {left} of {near} inputs in [-360, 360] left to the function before");
+        assert!(left < near / 50 + 10, "{left} of {near}");
+        for _ in 0..n / 4 {
+            check_degrees(log_uniform(&mut r, -1074.0, 1024.0));
+        }
+        for x in [
+            MOST_DEGREES,
+            LEAST,
+            // Here the sine is `LEAST`.
+            LEAST / DEGREE_HIGH,
+            // Here the cosine starts to be below 1.
+            pow2(-26),
+            30.0,
+            45.0,
+            60.0,
+            90.0,
+            180.0,
+            360.0,
+            // The limit between the two reductions of `degrees`.
+            pow2(52),
+            // The limit for the scaled product of `degrees`.
+            pow2(-900),
+            f64::MIN_POSITIVE,
+        ] {
+            for i in -200..=200 {
+                check_degrees(ulps(x, i));
+            }
+        }
+        for x in [0.0, 5e-324, f64::MAX, f64::INFINITY, f64::NAN] {
+            check_degrees(x);
+        }
+    }
+
+    #[test]
+    fn degrees_change_no_bit() {
+        run_degrees(count(20_000));
+    }
+
+    #[test]
+    #[ignore = "minutes; for release builds"]
+    fn degrees_change_no_bit_long() {
+        run_degrees(count(100_000_000));
+    }
+
+    /// The exact results of the functions in degrees, with the signs of zero, and that the fast
+    /// path gives them: 0 and 1 at a multiple of 90, one half at the other multiples of 30.
+    #[test]
+    fn degrees_are_exact_at_multiples_of_30() {
+        let exact = |x: f64, sine: Option<f64>, cosine: Option<f64>| {
+            check_degrees(x);
+            if let Some(s) = sine {
+                assert_eq!(
+                    fast_sind(x).map(f64::to_bits),
+                    Some(s.to_bits()),
+                    "sind({x})"
+                );
+            }
+            if let Some(c) = cosine {
+                assert_eq!(
+                    fast_cosd(x).map(f64::to_bits),
+                    Some(c.to_bits()),
+                    "cosd({x})"
+                );
+            }
+        };
+        for i in -4369_i32..=4369 {
+            let x = f64::from(i) * 30.0;
+            let zero = ZERO.copysign(x);
+            let (sine, cosine) = match i.rem_euclid(12) {
+                0 => (Some(zero), Some(1.0)),
+                1 | 5 => (Some(0.5), None),
+                2 | 10 => (None, Some(0.5)),
+                3 => (Some(1.0), Some(0.0)),
+                4 | 8 => (None, Some(-0.5)),
+                6 => (Some(zero), Some(-1.0)),
+                7 | 11 => (Some(-0.5), None),
+                _ => (Some(-1.0), Some(0.0)),
+            };
+            exact(x, sine, cosine);
+        }
+        exact(-0.0, Some(-0.0), Some(1.0));
+    }
+
+    /// Arguments whose sine, or cosine, is so near to a halfway point that only the 512 bits of
+    /// the last phase decide: `2^-84` of the value or nearer, where 128 bits resolve `2^-81`. A
+    /// search for this test found them. An integer computation of 320 bits, outside this
+    /// repository, gave the results.
+    #[test]
+    fn degrees_at_hard_cases() {
+        let sines: [(u64, u64); 15] = [
+            (0x407c_0380_001f_3abe, 0x3fef_fc0a_a07d_3930),
+            (0x4067_1325_1a8b_5c38, 0xbfb4_85f4_6f79_e49d),
+            (0x4020_7f9b_9463_b0a8, 0x3fc2_5d88_58cc_45e7),
+            (0x40fd_99d0_eb56_c8ff, 0xbfee_e6bb_f60b_9966),
+            (0x4067_c586_79df_db28, 0xbfc6_9b53_8af8_7973),
+            (0x4045_8e88_fb4c_3310, 0x3fe5_decb_31ee_e367),
+            (0x405b_0394_de11_5878, 0x3fee_6c94_29fe_5d4d),
+            (0x4076_78fa_d0e4_ce26, 0xbf7f_5dd1_15df_e9f2),
+            (0x3f5a_2f7b_8e3a_fceb, 0x3efd_3fdc_aa81_3e27),
+            (0x4024_52f4_4046_375b, 0x3fc6_9555_6158_3437),
+            (0x4025_3ad3_3011_79ee, 0x3fc7_9416_e721_b9fb),
+            (0x4048_6c02_eee1_a5f4, 0x3fe8_17e8_eace_e37f),
+            // Tiny ones, where the sine is the angle in radians. The last is below 2^-900.
+            (0x3c39_6bdf_4aa9_cd3b, 0x3bdc_655c_f14d_66cb),
+            (0x3c3b_bda1_da49_3c04, 0x3bde_fc99_6ed3_8ab1),
+            (0x0737_1a1c_bb0a_5e72, 0x06d9_ce20_73c7_42e6),
+        ];
+        let cosines: [(u64, u64); 12] = [
+            (0x40f5_b410_ddc1_4ac5, 0x3fed_77cc_0392_b467),
+            (0x4067_56c1_9fad_0fb8, 0xbfef_c7de_387e_31d1),
+            (0x4047_4765_aba4_cb29, 0x3fe6_0101_17c0_1717),
+            (0x40b7_e4af_15bc_7000, 0x3fef_f248_9619_7660),
+            (0x4040_9216_7f8a_59af, 0x3fea_cb5d_4463_27fc),
+            (0x3fca_dff2_68e0_c0e4, 0x3fef_fff1_eb56_c657),
+            (0x3ff0_270b_23ff_e65f, 0x3fef_feba_79ba_1a8b),
+            (0x402b_fa0e_5336_a5c6, 0x3fef_0d10_61a9_2395),
+            (0x40f1_8aae_c98f_2cbf, 0xbfeb_737d_5368_171e),
+            (0x40ba_9697_cdef_149e, 0x3fea_b685_87c2_b7e5),
+            (0x3f5d_2f55_8589_431a, 0x3fef_ffff_ffbd_9400),
+            (0x3ffe_0f0f_e534_939e, 0x3fef_fb98_c018_a674),
+        ];
+        for (bits, sine) in sines {
+            let x = f64::from_bits(bits);
+            check_degrees(x);
+            assert_eq!(fast_sind(x), None, "sind({x:e})");
+            assert_eq!(sind(x).to_bits(), sine, "sind({x:e})");
+        }
+        for (bits, cosine) in cosines {
+            let x = f64::from_bits(bits);
+            check_degrees(x);
+            assert_eq!(fast_cosd(x), None, "cosd({x:e})");
+            assert_eq!(cosd(x).to_bits(), cosine, "cosd({x:e})");
+        }
     }
 
     #[test]
