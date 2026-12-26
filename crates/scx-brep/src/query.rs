@@ -312,13 +312,17 @@ fn on_net(net: &NurbsSurface<3>, axis: ParamAxis, [from, to]: [f64; 2]) -> Optio
     let (a, b) = (from.max(lo), to.min(hi));
     let first = knots.iter().find(|&&k| k > lo)?.min(b) - lo;
     let last = hi - knots.iter().rev().find(|&&k| k < hi)?.max(a);
-    if !(first > 0.0 && last > 0.0) {
-        return None;
-    }
+    // Finite knots can lie further apart than the number range. Over such a span any share would
+    // read as nothing, so it is declined.
+    let share = |over: f64, span: f64| {
+        let over = over.max(0.0);
+        let share = over / span;
+        (span > 0.0 && span.is_finite() && over.is_finite() && share.is_finite()).then_some(share)
+    };
     // It runs past, so this is over 0: a share that rounds to nothing or to a subnormal is
     // raised to the least normal number, which is over it.
-    let t = ((lo - from).max(0.0) / first)
-        .max((to - hi).max(0.0) / last)
+    let t = share(lo - from, first)?
+        .max(share(to - hi, last)?)
         .max(f64::MIN_POSITIVE);
     // the mean value of the power's slope, at most its last: no digits lost for a small `t`
     let p = net.degree(axis);
@@ -818,7 +822,52 @@ pub(crate) fn vertex_box(v: &VertexRecord, resolution: Resolution) -> Option<Ext
 mod tests {
     use super::*;
     use scx_curve::{AngleLine2, arcs::Arcs};
-    use scx_num::{extent1d::Extent1d, frame::Sense};
+    use scx_num::{extent1d::Extent1d, frame::Sense, rational::scale_by_pow2};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    /// A flat net 16 by 1 whose first direction has the knots `[lo, lo, hi, hi]`.
+    fn flat_net(lo: f64, hi: f64) -> NurbsSurface<3> {
+        let points = vec![[0., 0., 0.], [0., 1., 0.], [16., 0., 0.], [16., 1., 0.]];
+        NurbsSurface::new(
+            KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap(),
+            KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+            Net::new(2, 2, points).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// An eighth of the span past either end, over the widest span whose length is a number and
+    /// over one twice as wide, whose length is not.
+    #[test]
+    fn a_span_longer_than_the_number_range_is_declined() {
+        for (exp, answered) in [(1022, true), (1023, false)] {
+            let h = scale_by_pow2(1., exp);
+            let net = flat_net(-h, h);
+            for asked in [[-1.25 * h, h], [-h, 1.25 * h]] {
+                let got = on_net(&net, ParamAxis::U, asked);
+                assert_eq!(got.is_some(), answered, "2^{exp}, {asked:?}");
+                if let Some((kept, size)) = got {
+                    assert_eq!(kept, [-h, h]);
+                    assert!((0.25..=0.25 * (1. + 1e-11)).contains(&size), "{size:e}");
+                }
+            }
+        }
+    }
+
+    /// The least number past either end of a span of 16: the share rounds to nothing, and what is
+    /// told is still over it.
+    #[test]
+    fn a_share_that_rounds_to_nothing_is_told_as_a_positive_number() {
+        let least = f64::from_bits(1);
+        assert_eq!(least / 16., 0.);
+        for (lo, hi, asked) in [(0., 16., [-least, 16.]), (-16., 0., [-16., least])] {
+            let (kept, size) = on_net(&flat_net(lo, hi), ParamAxis::U, asked).unwrap();
+            assert_eq!(kept, [lo, hi]);
+            assert!((f64::MIN_POSITIVE..1e-300).contains(&size), "{size:e}");
+        }
+    }
 
     #[test]
     fn a_single_arc_inside_its_patch_and_one_reaching_beyond_it() {
