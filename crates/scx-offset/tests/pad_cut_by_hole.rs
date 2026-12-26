@@ -271,7 +271,7 @@ fn look_boss_table() {
 fn look_undercut() {
     let prism = |pts: &[[f64; 2]], at: f64, long: f64| {
         let f = crate::sc_b12::frame([at, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        crate::sc_b12::extrude_in(&f, crate::sc_b12::polygon(pts), long)
+        crate::sc_b12::extrude_in(&f, crate::sc_b12::polygon(pts), Vec::new(), 0.0, long)
     };
     let run = move |t: f64| {
         let foot = 26.1;
