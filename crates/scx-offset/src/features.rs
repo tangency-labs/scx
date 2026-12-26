@@ -50,6 +50,21 @@
 //! edge is smooth in `B` as in the body, and both offsets keep it so. A notch joined so whose
 //! deletion refuses is not split off, as a pocket is not.
 //!
+//! **Caps** (rows `PF9004`, `PF10155`). A lump's faces are the pockets' own walls and its caps,
+//! where the pockets open through `A`. A cap that moves out by the wall takes too much at a sharp
+//! corner of the pocket: the mitre, longer than the wall, runs on past the cap into whatever of `A`
+//! stands beside it (a boss's column). And a pad's side cut by a slot's round end would pass the
+//! tangent edge from the end onto the flat wall. A closed flat cap that no wall leans past stays
+//! ([`resting`]). No wall comes out thinner for it: let a point of `A`'s inset outside the grown
+//! lump be nearer than the wall `t` to `B`. Its nearest point is on no cap, a cap being `A`'s
+//! boundary, which the inset is `t` from; so it is on a pocket's wall, and the way to it crosses
+//! the plane of a cap that stayed, so that the wall leans past that cap, by an angle `a`. The
+//! cap's rim is on `A`'s boundary too, `t` or more from the point, so the point is `t cos a` or
+//! more from the wall: at the most a wall may lean, [`EFF_ZERO_RAD`], that is `t` less
+//! `t a^2 / 2`, 1.5e-12 of `t`. Any other cap moves, which covers every such point: a wall that
+//! leans out under the cap, with a ramp of `A` rising beside the rim, needs it. The cap of an open
+//! face moves too, to run past the opening.
+//!
 //! **A landed floor** (row `PF5723`). Where a slot's moved floor lands on the face below it, or
 //! passes it, the split is chosen up front for that feature alone ([`cavity_less`],
 //! `crate::landing`); the rest of the body keeps the ordinary offset and its gate.
@@ -78,12 +93,15 @@
 //! row PF1491.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::PI;
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_boolean::{BooleanOp, NoItems};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, PartError, RegionId, UvSide};
-use scx_num::budget::Budget;
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FaceSide, Origin, PartError, RegionId, UvSide,
+};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
@@ -91,7 +109,7 @@ use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceError};
 
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::{Join, Offset, offset_body_by, offset_faces_opened};
@@ -608,7 +626,13 @@ fn split(
     let lumps: Vec<RegionId> = material.body.lumps().collect();
     for &lump in &lumps {
         let (b, _) = material.body.part(&[lump], cx.doc).map_err(parted)?;
-        let b_asks: Vec<(FaceId, Length)> = b.faces().map(|f| (f.id(), out)).collect();
+        let stay = resting(&b, &material.changes, opened, cx.stop)?;
+        let b_asks: Vec<(FaceId, Length)> = b
+            .faces()
+            .map(Face::id)
+            .filter(|f| !stay.contains(f))
+            .map(|f| (f, out))
+            .collect();
         let grown = offset_body_by(&b, &b_asks, join, cx)?;
         let grown = crate::apex::capped(&b, &b_asks, join, grown, cx)?;
         made.report.extend(grown.report);
@@ -623,6 +647,68 @@ fn split(
         return Err(Unsplit::Empty);
     }
     Ok(made)
+}
+
+/// The caps of the lump `b` that stay where they are while its other faces move out by the wall
+/// (module docs, **Caps**): each flat face that `made`, the changes of the filled body less the
+/// body, took from the filled body, not from an open face, and that no pocket wall leans past.
+fn resting(
+    b: &Brep,
+    made: &Changes,
+    opened: &BTreeSet<FaceId>,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let from = |f: FaceId| made.faces.origins(f).into_iter().flat_map(|o| o.iter());
+    let own = |f: FaceId| from(f).any(|o| matches!(o, Origin::Operand(..)));
+    let open = |f: FaceId| {
+        opened.contains(&f) || from(f).any(|o| matches!(o, Origin::Face(x) if opened.contains(x)))
+    };
+    let walls: Vec<Face<'_>> = b.faces().filter(|f| own(f.id())).collect();
+    let mut stay = BTreeSet::new();
+    for cap in b.faces().filter(|f| !own(f.id()) && !open(f.id())) {
+        let Some(plane) = outward_plane(cap) else {
+            continue;
+        };
+        let mut clear = true;
+        for &w in &walls {
+            clear = clear && !leans_past(w, plane, stop)?;
+        }
+        if clear {
+            stay.insert(cap.id());
+        }
+    }
+    Ok(stay)
+}
+
+/// Whether the wall `w` of a lump may lean past the plane through `at` with the outward normal
+/// `n` (module docs, **Caps**): `false` only where, at every point of it behind the plane, its
+/// outward normal is proved to turn to the plane's outside by [`EFF_ZERO_RAD`] at most.
+fn leans_past(w: Face<'_>, (at, n): (Point3, Vec3), stop: &Stop) -> Result<bool, OffsetError> {
+    // A round with the lump inside it: its normal turns to the plane's outside only past its
+    // axis, and the plane cuts that part off where the axis lies on it or outside it.
+    if let Surface::Cylinder(c) = w.surface()
+        && full_round(w)
+        && c.frame().z().as_vec().dot(n).abs() <= EFF_ZERO_RAD
+        && (c.frame().origin() - at).dot(n) >= -EFF_ZERO_RAD * c.radius().mm()
+    {
+        return Ok(false);
+    }
+    let solid = |side| w.shell(side).region().is_solid();
+    let away = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => n,
+        (true, false) => -n,
+        _ => return Ok(true),
+    };
+    let Some(over) = w.uv_box() else {
+        return Ok(true);
+    };
+    let budget = &mut Budget::unlimited();
+    match (w.surface()).normal_angle_over(over, away, &mut |_| false, budget, stop) {
+        Ok(turned) => Ok(turned.is_none_or(|[least, _]| least < 0.5 * PI - EFF_ZERO_RAD)),
+        Err(SurfaceError::Stopped) => Err(OffsetError::Stopped),
+        // Not read: the cap moves, which covers every point.
+        Err(_) => Ok(true),
+    }
 }
 
 /// A lump that could not be taken out of the pockets' material: a defect, as the lump is the
