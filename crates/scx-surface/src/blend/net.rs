@@ -113,6 +113,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOri
 use super::breaks;
 use super::corrected::Off;
 use super::narrow;
+use super::rail::Allowance;
 use super::section::SectionMemo;
 use super::spine::Spine;
 use super::station::{self, Home, Lines, OFF_LINES, Over, SizeAt};
@@ -2593,7 +2594,11 @@ fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
             return Some(rate.map(|s| s.at(1).mid()));
         }
         let near = |u: f64| station::feet_from(blend, u, x).map(|f| feet_x(&f));
-        blend.rate_on(t, x, approach, false, near).ok().flatten()
+        // the sign picks the piece a proof is then made on, which does not check it
+        blend
+            .rate_within(Allowance::Summed, t, x, approach, false, near)
+            .ok()
+            .flatten()
     })
 }
 

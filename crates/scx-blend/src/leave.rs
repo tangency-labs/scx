@@ -1533,6 +1533,33 @@ impl<'l> Leaver<'_, 'l> {
         &self,
         candidates: &[Candidate<'_>],
         (k, c): (usize, &Candidate<'_>),
+        at: (bool, [f64; 2], usize),
+        best: &mut Option<Best>,
+        (fenced, kinked): (&mut Vec<usize>, &mut Vec<usize>),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Unsettled, TraceError> {
+        let lists = (&mut *fenced, &mut *kinked);
+        let read = self.across_fence(candidates, (k, c), at, best, lists, budget, stop)?;
+        match (read, self.licence) {
+            // no line or surface holds the edge, or none shows a crossing: the Sample arm reads
+            // which side of the edge itself the rail's feet lie on
+            (Unsettled::Refused, Some(licence)) => {
+                fenced.retain(|&f| f != k);
+                kinked.retain(|&f| f != k);
+                self.beyond_edge(licence, (k, c), at, best, (fenced, kinked), budget, stop)
+            }
+            (read, _) => Ok(read),
+        }
+    }
+
+    /// [`Self::undecided`]'s read across the edge's fence, the support's iso line or the pcurve's
+    /// graph.
+    #[allow(clippy::too_many_arguments)]
+    fn across_fence(
+        &self,
+        candidates: &[Candidate<'_>],
+        (k, c): (usize, &Candidate<'_>),
         (seams, bracket, end): (bool, [f64; 2], usize),
         best: &mut Option<Best>,
         (fenced, kinked): (&mut Vec<usize>, &mut Vec<usize>),
