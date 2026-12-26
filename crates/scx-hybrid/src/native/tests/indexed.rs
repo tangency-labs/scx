@@ -404,3 +404,139 @@ fn point_bounds_use_the_region_even_when_outer_planes_allow_both_signs() -> Resu
     );
     Ok(())
 }
+
+// The circular arc reaches y=5 between the samples taken by finish.
+// Restate the cap with exactly the same affine map (u,v,8), changing
+// only its stated V domain. The trims and all 3D edges are unchanged.
+fn procedural_cap(end: f64) -> Result<BrepSolid, String> {
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_surface::{Extrusion, Procedural, Surface};
+    use std::sync::Arc;
+
+    fn explain(e: impl std::fmt::Debug) -> String {
+        format!("{e:?}")
+    }
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(10_000_000);
+    let a = Point2::new(4., 3.);
+    let b = Point2::new(-3., 4.);
+    let profile = Region::new(
+        vec![
+            Segment::Arc {
+                centre: Point2::ORIGIN,
+                start: a,
+                end: b,
+                sense: Sense::Forward,
+            },
+            Segment::line(b, a),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .map_err(explain)?;
+    let block = scx_make::extrude(
+        &profile,
+        &Frame::WORLD,
+        scx_make::Span::new(Length::ZERO, Length::from_mm(8.)),
+        &mut plain.cx(&doc),
+    )
+    .map_err(explain)?;
+    let top = block.faces.end;
+    let mut draft = block.body.into_draft();
+    let curve = Curve::Line(Line::new(Point3::new(0., 0., 8.), Axis::X).map_err(explain)?);
+    let cap = Extrusion::new(
+        &curve,
+        Extent1d::new(-10., 10.).ok_or("u")?,
+        Axis::Y,
+        Extent1d::new(-10., end).ok_or("v")?,
+    )
+    .map_err(explain)?;
+    let surface = Surface::Procedural(Arc::new(Procedural::new(cap).map_err(explain)?));
+    draft.restate_surface(top, surface, 0.).ok_or("replace")?;
+    let (body, _) = draft.finish(&doc).map_err(|e| explain(e.cause))?;
+    let checked = scx_check::contract(&body, &mut plain.cx(&doc), scx_check::Contacts::Manifold)
+        .map_err(explain)?;
+    BrepSolid::metered_only(checked.into_body()).map_err(explain)
+}
+
+#[test]
+fn shortened_procedural_cap_does_not_certify_a_gap() -> Result<(), String> {
+    let full = procedural_cap(10.)?;
+    let short = procedural_cap(4.999)?;
+    // The cap is 0.0003 mm above the point. The cylindrical wall is
+    // 0.0005 mm away. Previously the report named the wall and returned
+    // a positive value, while the bounds excluded every negative value.
+    let p = Point3::new(0., 4.9995, 7.9997);
+    let stop = Stop::new();
+    let range = full
+        .distance_bounds_at(p, &mut Budget::unlimited(), &stop)
+        .map_err(|e| format!("{e:?}"))?;
+    let d = p.z - 8.;
+    assert!(range.lo <= d && d <= range.hi);
+    let run = |n| short.distance_bounds_at(p, &mut Budget::new(n), &stop);
+    assert_eq!(run(0), Err(Error::Limit));
+    assert_eq!(run(1), Err(Error::Unsupported));
+    assert_eq!(
+        short.distance_report_at(p, &mut Budget::new(1), &stop),
+        Err(Error::Unsupported)
+    );
+    stop.set();
+    assert_eq!(run(1), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn motion_at_the_shortened_procedural_cap_stays_unresolved() -> Result<(), String> {
+    use crate::sweep::motion::{BallPath, Motion, Outcome, Pose, Rates, Reason, ToolBall};
+    use scx_num::extent1d::Extent1d;
+
+    struct Still(Frame);
+    impl Motion for Still {
+        fn pose(&self, _: f64, _: &mut Budget, _: &Stop) -> Result<Pose, Error> {
+            Ok(Pose {
+                frame: self.0,
+                origin_error: Length::ZERO,
+                basis_error: 0.,
+            })
+        }
+        fn rates(&self, _: Extent1d, _: &mut Budget, _: &Stop) -> Result<Rates, Error> {
+            Err(Error::Defect)
+        }
+    }
+
+    // At the same interior point a 0.0004 mm radius reaches the cap
+    // without reaching the farther cylindrical wall.
+    let p = Point3::new(0., 4.9995, 7.9997);
+    let pose = Still(Frame::from_axes(p, Axis::X, Axis::Z).map_err(|e| format!("{e:?}"))?);
+    let tool = [ToolBall::new(Axis::ZERO, Length::from_mm(0.0004)).map_err(|e| format!("{e:?}"))?];
+    let path = BallPath::new(&tool, &pose, Extent1d::point(0.).ok_or("parameter")?, 1)
+        .map_err(|e| format!("{e:?}"))?;
+    let stop = Stop::new();
+    let full = procedural_cap(10.)?;
+    let short = procedural_cap(4.999)?;
+    let hit = path
+        .against_brep(&full, &mut Budget::new(1_000_000), &stop)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(hit.outcome, Outcome::Overlap { .. }), "{hit:?}");
+    let mut work = Budget::unlimited();
+    let answer = path
+        .against_brep(&short, &mut work, &stop)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(
+        matches!(
+            answer.outcome,
+            Outcome::Unresolved {
+                reason: Reason::Boundary(_),
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    let run = |n| path.against_brep(&short, &mut Budget::new(n), &stop);
+    assert_eq!(run(work.used()), Ok(answer));
+    assert_eq!(run(work.used() - 1), Err(Error::Limit));
+    stop.set();
+    assert_eq!(run(work.used()), Err(Error::Cancelled));
+    Ok(())
+}

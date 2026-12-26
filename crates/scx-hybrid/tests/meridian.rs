@@ -188,8 +188,12 @@ fn overlap_does_not_depend_on_a_later_unverified_face_box() -> Result<(), Error>
     );
     let p = Point3::new(1., 1., 1.);
     let frame = Frame::from_axes(p, Vec3::X, Vec3::Z).map_err(|_| Error::Defect)?;
-    let range = body.distance_bounds_at(p, &mut work, &stop)?;
-    assert!(range.hi < radius.mm());
+    // The point report rejects the same unverified trim. Motion
+    // preserves its own first failed exclusion on this snapshot.
+    assert_eq!(
+        body.distance_bounds_at(p, &mut Budget::new(1), &stop),
+        Err(Error::Unsupported)
+    );
     let tool = [ToolBall::new(Vec3::ZERO, radius)?];
     let pose = Extent1d::point(0.).ok_or(Error::Invalid)?;
     let report =
