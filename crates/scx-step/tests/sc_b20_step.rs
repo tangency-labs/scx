@@ -2946,11 +2946,8 @@ mod dimensions {
 
     fn dim(measured: Measured<On>, value: f64, limits: Option<Limits>) -> Dimension<On> {
         Dimension {
-            measured,
-            value,
             limits,
-            qualifier: None,
-            datum: None,
+            ..Dimension::new(measured, value)
         }
     }
 
@@ -3109,7 +3106,7 @@ mod dimensions {
             to.clear();
         }
         let mut zero = from_corner(&b, v);
-        zero.value = 0.0;
+        zero.value = Some(0.0);
         let mut upside_down = from_corner(&b, v);
         upside_down.limits = Some(Limits::Deviations {
             upper: -0.1,

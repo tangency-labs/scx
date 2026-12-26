@@ -16469,10 +16469,12 @@ an import.
 - **Complex instances** read as the simple ones: each type's record holds only what that type
   declares. All 405,112 simple instances of a type with supertypes in the 33 NIST files (AP203 and
   AP242), written as complex ones, gave the same attributes, list and materials.
-- **Limits.** 256 attributes a part, those on its geometry and PMI among them, and 4,096 bytes a text.
-  An occurrence has its own 256. The bytes are of each text, as SolidCraft's reader has it, not of
-  the part. Over the file, shared values and items are read at most as often as it has entities, so
-  that 100 parts naming one list of 200 values do not give 20,000 attributes.
+- **Limits.** By default 256 attributes a part, those on its geometry and PMI among them, and 4,096
+  bytes a text; a caller sets others in `attributes::Limits` (`attributes`, `text_bytes`). An
+  occurrence has as many of its own as a part. The bytes are of each text, as SolidCraft's reader has
+  it, not of the part. Whatever the limits, shared values and items are read over the file at most as
+  often as it has entities, so that 100 parts naming one list of 200 values do not give 20,000
+  attributes.
 - **Descriptions.** `Part` has the definition's (`description`, as before), the formation's and the
   product's; the caller picks one.
 
@@ -16500,8 +16502,9 @@ an import.
   `characterized_definition` takes a part, an occurrence and a shape aspect from edition 1 on. The
   schemas' rules were not evaluated.
 - **The counts** (section 8) are of what is in the file, by element and by type. An occurrence's are
-  stated at the assembly it is in, a group's on the group. `Written::attributes` has the same numbers
-  for validation (scx#428).
+  stated at the assembly it is in, a group's on the group. They are validation properties, so none is
+  written with `WriteOptions::validation` off. `Written::attributes` has the numbers either way
+  (scx#428).
 - **Without any of this** the file is byte for byte the earlier writer's (`tests/data/plate_pmi.step`).
 
 ## Materials that are products, and on one occurrence (12-24, scx#420)

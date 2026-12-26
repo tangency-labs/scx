@@ -14,12 +14,13 @@ use scx_p21::{P21Error, Writer};
 
 use super::composite::Composite;
 
+use super::drawn::{DrawnCause, Piece};
 use super::ids::{Share, share};
 use super::mesh::Mesh;
 use super::pmi::first;
 use super::{
-    Element, IdPlace, Ids, Need, Omitted, Part, Plan, WriteError, WriteOptions, Written, plan,
-    plan_with, product_name, r, reached, refs, s, write, write_with,
+    Element, IdPlace, Ids, Need, Omitted, OnUnwritable, Part, Plan, WriteError, WriteOptions,
+    Written, plan, plan_with, product_name, r, reached, refs, s, write, write_with,
 };
 use crate::external::join::walked;
 use crate::external::{ExternalFile, Location, device};
@@ -214,11 +215,15 @@ pub struct PartPlan {
 }
 
 /// Writes the part tree under `root` as a structure file and one file per part with bodies,
-/// named by `names`. What a part has on its bodies (names, colours, layers, materials, PMI,
-/// validation properties) is in its own file, and `opts` holds for every file; the
+/// named by `names`. What a part has on its bodies (names, colours, layers, materials, PMI, drawn
+/// PMI, validation properties) is in its own file, and `opts` holds for every file; the
 /// `FILE_NAME` record's name is each file's own. So is the edition where `opts` names none
 /// ([`EditionChoice`](super::EditionChoice)): the lowest that holds what is in that file. What is
 /// left out is in [`Written::omitted`] of the file it would be in; [`plan_files`] gives it before.
+/// So are the saved views of a part that has bodies and components as well, in the part's file:
+/// the components are not in it. A saved view of an assembly is in the structure file and maps the
+/// assembly's own shape, whose components stand there by their placements alone: read by itself,
+/// that file shows of such a view only what it has geometry of, the meshes of parts without a file.
 ///
 /// A persistent identifier ([`WriteOptions::ids`]) goes into each file that has everything it
 /// stands on: a body's, a face's, an edge's or a PMI record's into its part's, a use of a part's
@@ -248,6 +253,7 @@ pub fn write_files(
         let held = split.held(Some(part));
         let mut written = write(&alone, 0, &own, cx).map_err(|e| held.of_part(e, part))?;
         held.place_all(&mut written);
+        written.omitted.extend(split.left_views(part));
         files.push(PartFile {
             part,
             name: name.to_owned(),
@@ -293,6 +299,7 @@ pub fn plan_files(
         let held = split.held(Some(part));
         let mut plan = plan(&alone, 0, &own, cx).map_err(|e| held.of_part(e, part))?;
         held.place(&mut plan.needing, &mut plan.omitted);
+        plan.omitted.extend(split.left_views(part));
         plans.push(PartPlan { part, plan });
     }
     let (bare, own) = split.structure();
@@ -326,6 +333,8 @@ struct Split<'a, 'b> {
     drawn: BTreeMap<Option<usize>, Vec<usize>>,
     /// The parts with a file, and its name.
     external: BTreeMap<usize, &'b str>,
+    /// How many views of those with components are left out: their files lack the components.
+    views: BTreeMap<usize, usize>,
     /// The identifiers of the structure file.
     shared: Share,
     /// Those of the parts' files.
@@ -364,6 +373,22 @@ impl<'a, 'b> Split<'a, 'b> {
         if external.is_empty() {
             return Err(WriteError::Nothing);
         }
+        // A part with bodies and components has its components in the structure file alone.
+        let mut views = BTreeMap::new();
+        for d in &opts.drawn {
+            let assembly = parts.get(d.part).is_some_and(|p| !p.children.is_empty());
+            if !assembly || !external.contains_key(&d.part) || d.views.is_empty() {
+                continue;
+            }
+            if opts.unwritable == OnUnwritable::Refuse {
+                return Err(WriteError::Drawn {
+                    part: d.part,
+                    piece: Piece::View(0),
+                    cause: DrawnCause::Components,
+                });
+            }
+            views.insert(d.part, d.views.len());
+        }
         let (shared, ids) = share(&opts.ids, &external.keys().copied().collect());
         let mut drawn = BTreeMap::<_, Vec<usize>>::new();
         for (k, m) in opts.meshes.iter().enumerate() {
@@ -385,10 +410,12 @@ impl<'a, 'b> Split<'a, 'b> {
                 face_names: opts.face_names.clone(),
                 meshes: Vec::new(),
                 ids: Ids::default(),
+                drawn: opts.drawn.clone(),
             },
             meshes: &opts.meshes,
             drawn,
             external,
+            views,
             shared,
             ids,
         })
@@ -427,7 +454,23 @@ impl<'a, 'b> Split<'a, 'b> {
         for m in &mut own.meshes {
             m.part = 0;
         }
+        own.drawn.retain(|d| d.part == pi);
+        for d in &mut own.drawn {
+            d.part = 0;
+            if self.views.contains_key(&pi) {
+                d.views.clear();
+            }
+        }
         (alone.into_iter().collect(), own)
+    }
+
+    /// The views the file of part `pi` leaves out for the components it does not have.
+    fn left_views(&self, pi: usize) -> impl Iterator<Item = (usize, Omitted)> + use<> {
+        let views = self.views.get(&pi).copied().unwrap_or(0);
+        (0..views).map(|k| {
+            let (piece, cause) = (Piece::View(k), DrawnCause::Components);
+            (0, Omitted::Drawn { piece, cause })
+        })
     }
 
     /// The parts as the structure file has them, and its options.
@@ -447,6 +490,8 @@ impl<'a, 'b> Split<'a, 'b> {
         });
         let mut own = self.options(&self.names.structure, &self.held(None));
         own.face_names.clear();
+        // An assembly's is in the structure file, as the views of the whole are.
+        own.drawn.retain(|d| !self.external.contains_key(&d.part));
         (bare.collect(), own)
     }
 }
@@ -534,6 +579,13 @@ impl Held<'_> {
                 name,
                 cause,
             },
+            WriteError::Drawn { piece, cause, .. } => WriteError::Drawn {
+                part: pi,
+                piece,
+                cause,
+            },
+            WriteError::DrawnPart { .. } => WriteError::DrawnPart { part: pi },
+            WriteError::Standard { standard, .. } => WriteError::Standard { part: pi, standard },
             e => e,
         }
     }

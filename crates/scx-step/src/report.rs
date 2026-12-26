@@ -8,6 +8,10 @@ use scx_p21::units::{UndefinedPrefix, UnitKind, Units};
 
 use crate::units::MissingUnits;
 
+/// The most letters of an entity name the text of a warning shows: every name of AP242 is shorter
+/// (the longest has 85), and a file may hold one of any length.
+const MAX_NAME_SHOWN: usize = 100;
+
 /// The gap an accuracy was raised to enclose (research 74 §6.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -81,7 +85,7 @@ pub enum SkipReason {
 /// A body the read dropped, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skipped {
-    /// The body (entity id).
+    /// The body, or the set of curves (entity id).
     pub entity: u64,
     /// Why.
     pub why: SkipReason,
@@ -198,6 +202,29 @@ pub enum ImportWarning {
         /// Whether some of them are components of one another.
         looping: bool,
     },
+    /// These usages are for another amount of their part than one piece ("four screws here", half
+    /// a kilogram of glue), or for one that cannot be read. The file gives each one place, so the
+    /// tree has the part there once: where the others are it does not say.
+    /// [`Use::quantity`](crate::Use::quantity) has the amount.
+    OtherAmounts {
+        /// The usages (entity ids), in id order; at least one.
+        usages: Vec<u64>,
+    },
+    /// These records name one placement of a part several levels down
+    /// (`SPECIFIED_HIGHER_USAGE_OCCURRENCE`) and give it a place of its own. The part stands where
+    /// the usages on the way to it put it; whether that is the same place is not compared. Where
+    /// they put it nowhere, the record's own place is used and it is not named here.
+    OwnPlacesNotUsed {
+        /// The records (entity ids), in id order; at least one.
+        usages: Vec<u64>,
+    },
+    /// Several `SPECIFIED_HIGHER_USAGE_OCCURRENCE`s name one placement of a part, where only one
+    /// may (ISO 10303-44, `UR1`). Where a place of theirs is needed and they do not give the same,
+    /// none is used.
+    PlacementNamedTwice {
+        /// All such records (entity ids), in id order; at least two.
+        usages: Vec<u64>,
+    },
     /// Part of the assembly was not walked and is left out, the rest read (the pin's kernel
     /// walk, which warns and goes on): a use of a part that cycles back to itself
     /// (`EntityCause::Cycle`) or nests past `MAX_ASSEMBLY_DEPTH` (`Limit::TooDeep`), on the
@@ -251,14 +278,28 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
+    /// The parts have more than [`MAX_CURVE_SETS`](crate::curves::MAX_CURVE_SETS) sets of curves
+    /// beside their bodies; the rest are left out.
+    CurveSetsLeftOut {
+        /// The limit met.
+        limit: usize,
+    },
+    /// The sets of curves hold more than [`MAX_CURVES`](crate::curves::MAX_CURVES) curves and
+    /// points; the rest are left out.
+    CurvesLeftOut {
+        /// The limit met.
+        limit: usize,
+    },
     /// The file holds content no reader of this crate takes, given once for every kind of
     /// content ([`MAX_UNUSED`](crate::MAX_UNUSED) at most). Records that belong to another one
     /// given, or only serve what was read (points, units, links), are not counted.
     /// Nor is what has a reader of its own, which the import does not call: [`crate::attributes`],
     /// [`crate::material`], [`crate::pmi`] and [`crate::validation`].
+    /// Drawn annotations and saved views are given too: [`callouts::read`](crate::callouts::read)
+    /// and [`views::read`](crate::views::read) read them for a caller who asks.
     Unused {
         /// What it is, in words (`drawn annotations`, `curves`), or the entity name of a kind
-        /// this crate has no word for.
+        /// this crate has no word for, in full: the text of the warning shortens a very long one.
         what: String,
         /// How many there are; at least one.
         count: usize,
@@ -441,6 +482,24 @@ impl core::fmt::Display for ImportWarning {
                 },
                 definitions.first().copied().unwrap_or_default(),
             ),
+            Self::OtherAmounts { usages } => write!(
+                f,
+                "{} usage(s) are for another amount of their part than one piece, or one that cannot be read (first #{}): the part is placed once for each",
+                usages.len(),
+                usages.first().copied().unwrap_or_default(),
+            ),
+            Self::OwnPlacesNotUsed { usages } => write!(
+                f,
+                "{} record(s) give one placement of a part several levels down a place of its own (first #{}): it is placed by its assemblies instead",
+                usages.len(),
+                usages.first().copied().unwrap_or_default(),
+            ),
+            Self::PlacementNamedTwice { usages } => write!(
+                f,
+                "{} records name a placement several levels down that another of them names too (first #{}): where they give it different places, none is used",
+                usages.len(),
+                usages.first().copied().unwrap_or_default(),
+            ),
             Self::AssemblyLeftOut(e) => {
                 write!(f, "assembly: some components were left out: {e}")
             }
@@ -486,8 +545,25 @@ impl core::fmt::Display for ImportWarning {
                 f,
                 "more than {limit} items of construction geometry: the rest are left out"
             ),
+            Self::CurveSetsLeftOut { limit } => {
+                write!(f, "more than {limit} sets of curves: the rest are left out")
+            }
+            Self::CurvesLeftOut { limit } => {
+                write!(
+                    f,
+                    "more than {limit} curves and points: the rest are left out"
+                )
+            }
             Self::Unused { what, count, first } => {
-                write!(f, "not used: {what}, {count} record(s), first #{first}")
+                f.write_str("not used: ")?;
+                match what.char_indices().nth(MAX_NAME_SHOWN) {
+                    Some((cut, _)) => {
+                        let (shown, all) = (what.get(..cut).unwrap_or(""), what.chars().count());
+                        write!(f, "{shown}... (a name of {all} letters)")?;
+                    }
+                    None => f.write_str(what)?,
+                }
+                write!(f, ", {count} record(s), first #{first}")
             }
             Self::UnusedInAll { groups, records } => write!(
                 f,

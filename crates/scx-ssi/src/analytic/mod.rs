@@ -551,8 +551,9 @@ impl<'a> Beyond<'a> {
     /// tolerance is read as the touch line wherever that line is, on the extents or past them, where
     /// it is clipped away: beside a seam the crossing is the next face's touch, and told apart from
     /// one that is lost by the faces alone. A deeper crossing is given as ever. For a caller that asks whether faces cross by more than
-    /// the tolerance, or one that ends two faces on the line they touch along (row PF9432), not
-    /// one that cuts faces it keeps the trims of.
+    /// the tolerance, or one that ends two faces on the line they touch along (row PF9432), its
+    /// extents a work box or the faces' grown boxes, which say where it searches and not where a
+    /// face ends. Not for one that cuts faces it keeps the trims of.
     #[must_use]
     pub const fn untold() -> Self {
         Self([&Untold, &Untold])

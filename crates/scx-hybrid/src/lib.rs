@@ -357,6 +357,7 @@ pub mod body;
 mod solid;
 pub use solid::Solid;
 pub mod native;
+pub mod quilt;
 pub mod ray;
 #[cfg(test)]
 mod tests;

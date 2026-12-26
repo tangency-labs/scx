@@ -17,6 +17,7 @@ use scx_surface::{
     revolved_halves,
 };
 
+use super::trims::runs_as_made;
 use super::{NotMade, Recognize, curve, point, surface_err, vec};
 use crate::import::{GeomCause, Waits};
 use scx_num::units::Length;
@@ -39,7 +40,7 @@ fn made(e: &SweptError, waits: Waits) -> NotMade {
 }
 
 /// A `VECTOR` in millimetres: `scale[i] . magnitude . orientation[i] / |orientation|`.
-fn vector_mm(v: &geom::Vector) -> Option<Vec3> {
+pub(super) fn vector_mm(v: &geom::Vector) -> Option<Vec3> {
     let o = vec(v.orientation);
     let unit = o.normalized()?.as_vec();
     let w = Vec3::new(
@@ -89,7 +90,7 @@ const FURTHEST_ANGLE: f64 = (1_u64 << 40) as f64;
 /// itself where it lies on from `t1` the way the piece runs (up with `sense`, else down), or
 /// the fewest turns on from it that it first does, as computed: strictly past `t1`. `None` where
 /// either is past [`FURTHEST_ANGLE`] or not finite.
-fn wound(t1: f64, t2: f64, sense: bool) -> Option<f64> {
+pub(super) fn wound(t1: f64, t2: f64, sense: bool) -> Option<f64> {
     if !(t1.abs() <= FURTHEST_ANGLE && t2.abs() <= FURTHEST_ANGLE) {
         return None;
     }
@@ -156,11 +157,19 @@ fn generator(c: &geom::Curve) -> Result<SweptCurve, NotMade> {
                 })
             }
         }
-        _ => Ok(SweptCurve {
-            curve: curve(c)?,
-            mid: None,
-            ends: None,
-        }),
+        // A replica of a trimmed curve runs as the trimmed curve does.
+        _ => {
+            let made = curve(c)?;
+            Ok(SweptCurve {
+                curve: if runs_as_made(c) {
+                    made
+                } else {
+                    made.reversed()
+                },
+                mid: None,
+                ends: None,
+            })
+        }
     }
 }
 

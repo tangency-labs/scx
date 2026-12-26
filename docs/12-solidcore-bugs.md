@@ -19,6 +19,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`step-trimmed-curve-sense-ignored`](#step-trimmed-curve-sense-ignored): a STEP edge on a trimmed arc that runs against its circle comes in as the other arc, and the solid as the rest of the circle.
 - [`offset-flats-that-part-keep-their-edge-outside-the-bar`](#offset-flats-that-part-keep-their-edge-outside-the-bar): two flats of a round bar moved until they no longer meet inside it keep their common edge outside the bar.
 - [`step-ring-in-patches-all-reversed-seven-fold`](#step-ring-in-patches-all-reversed-seven-fold): a STEP ring in eight patches, every loop written the wrong way round, comes in as a solid of seven times its volume.
 - [`step-face-between-circles-unasked`](#step-face-between-circles-unasked): a STEP bend bounded by its two circles alone, or a dome bounded by its rim alone, comes in as the rest of its torus or ball where its loops are written the wrong way round.
@@ -4229,6 +4230,16 @@ Evidence: a pin probe of both families over 24 seam placements, research 88, "pa
 
 Evidence: a pin probe of the round at seven radii (research 88, "blend-cases3 slice 1 as built"). Current pin.
 
+### `step-trimmed-curve-sense-ignored`
+
+**An `EDGE_CURVE` on a STEP `TRIMMED_CURVE` whose `sense_agreement` is `.F.` is read as the other arc of its circle, ellipse or closed spline.**
+
+- Input: a prism 3 high over the piece a quarter turn of a circle of radius 2 and its chord cut off, each arc's edge on a `TRIMMED_CURVE` from the arc's end back to its start, sense `.F.`; written with either `same_sense`.
+- Truth: ISO 10303-42. The trimmed curve runs against its basis, and `same_sense` is said of the trimmed curve. The trims say the same arc. Volume 3 (pi - 2) = 3.424778.
+- solidcore (d917cbe37f, every fix on, run): 34.274334, the prism over the rest of the disc, with nothing failed in its full check. The same with an ellipse (38.358623 for 4.052878) and a closed quadratic spline (36 for 4). `topology::Builder::edge_geometry` takes the basis and drops the sense. A half disc comes out the other half, with the right volume.
+- scx did the same until PF9324 and is now right.
+- Row: PF9324. Evidence: `crates/scx-step/tests/trimmed_edges.rs`.
+
 ### `step-trimmed-surface-senses-ignored`
 
 **A face on a STEP `RECTANGULAR_TRIMMED_SURFACE` whose `usense` and `vsense` differ is read with its normal the wrong way round, and only the loop check turns it back.** The file is a 2 x 3 x 5 block written by scx with one face's plane wrapped in a `RECTANGULAR_TRIMMED_SURFACE` (bounds +-1000), the `ADVANCED_FACE`'s `same_sense` written against the trimmed surface.
@@ -6529,7 +6540,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input (row PF5768, SolidCraft user case 32): the sphere of radius 10 at the origin less a triangle-section coil (axis z, base `(0, 0, -16)`, diameter 20, pitch 8, 4 turns, triangle side 3 on the radius 10, its apex at radius `10 - 1.5 sqrt 3 = 7.401924` toward the axis); volume 3985.3595, both kernels. Both groove rims (each a flank's crossing with the sphere, 98.27 long, from one groove tip to the other) chamfered by an equal distance `d` in one blend.
 - Truth: the asked chamfer takes `d` along each face from the edge everywhere (D50 b, D59), so it removes the integral of `d^2 sin(alpha) / 2` over both rims, `alpha` the material angle (78 to 160 degrees along the rims): 7.5126 at `d = 0.3` and 0.2087 at `d = 0.05` (the tips' closures are of order `d^3`, inside 0.1). Volume 3977.85 +- 0.1 at `d = 0.3`.
 - solidcore (SolidCraft bbb1e5b47b): 3981.519587 at `d = 0.3`, a removal of 3.840; the sphere-side setback read from its mesh runs 0.050, 0.058, ..., 0.321 along one rim and back along the other, not 0.3. 3985.254185 at `d = 0.05` (removal 0.105, again about half). `d = 0.5` and `d = 1` are refused. One rim alone gives 3983.4399 (removal 1.92), the same taper.
-- scx (PF5768): refuses `blend_corner_solve` at the groove's tip `(3.98553, -6.23731, 6.72395)`, "two rail ends are 7.0321 mm apart", after 24 to 37 s.
+- solidcore (pin 0b976da3bc, row PF9477, on SolidCraft g1066's body): 3979.757942407 at `d = 0.3`, a removal of 5.6016 in 11 faces, still short of the 7.5042 asked.
+- Truth, closer (row PF9477): the section integral with the faces' and the rims' curvature, 7.522936 at `d = 0.3`, less `0.346099 d^3` at each tip where the two chamfers end in each other: 7.504246, right to `d^4`; 0.834496 at 0.1, 0.00834723 at 0.01.
+- scx (rows PF5768, PF9477): builds both rims in 5 faces, Full clean under Sample: 7.501567 at `d = 0.3`, 0.834462 at 0.1 and 0.00834730 at 0.01 on that body, whose flanks are nets; 7.501499, 0.834461 and 0.00834727 on the body swept from the triangle.
 - Evidence: the drop's derivation (`geom32.py`, `alpha_check.py`, the mesh setback read), row PF5768.
 - Seen: SolidCraft bbb1e5b47b (pin bbb1e5b47b).
 - One rim alone (row PF5802, SolidCraft g1066's body `coil_groove_sphere_g1066.step`, every upstream fix on, pin a04dce878a): 3982.559323 at `d = 0.3` (removal 2.8002, either rim; truth under D59 `41.737 d^2` per rim, 3.756), and `d = 0.05` refused `NotSolidBecause(Invalid)` (truth 0.10434). scx builds both, Full clean, with its one-station law for an open chain (row PF1992, carried): 5.2395 and 0.14260, `56.817 d^2` plus `d^3` terms.
@@ -8621,6 +8634,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF8917, PF8928. Evidence: crates/scx-blend/tests/side_trim.rs.
 - scx: 10 faces on the cones, the round in two at the law's station and no line around the boss. On the NURBS images it builds the same solid since PF8611, 22707.6488, in 12 faces: the wall and the boss's flat side are each left in two there (PF4787). solidcore joins the flat side.
 - Row: PF4787, for scx's own line. Evidence: the two points' pin lines.
+
+### `blend-end-runs-on-past-a-short-shelf`
+
+**A chamfer or a round whose end is cut on a leaning shelf's own face is cut there past the shelf's end too.**
+
+- Input: a block x -30..60, y 0..30, z 0..20 with a shelf on its side (y -5..0, x from -30 to 5 or 14) above the plane `z = 0.6 x - 2 y`; the bottom's edge at y = 0 from x = 0 to 60 chamfered or rounded.
+- Truth, an integral over the section: each point is kept up to the station where the shelf's plane leaves it, and not past the shelf's end. Shelf to 14: chamfer 6 takes 906.48, round 6 412.0413. Shelf to 5: chamfer 3 takes 251.25, round 3 109.7062.
+- solidcore (0b976da3bc, every fix on, run): 900, 411.769984, 247.5 and 109.413744, with no error: the end lies on the shelf's plane over the whole section, so a wedge under it is left past the shelf's end. Right up to the size where the plane reaches the shelf's end on the bottom (4.2 and 1.5).
+- scx did the same until PF9065.
+- Row: PF9065. Evidence: crates/scx-blend/tests/side_trim.rs, `an_end_on_a_short_shelf_s_own_face_stops_where_the_shelf_does`.
 ### `patch-of-two-rounds-stands-out-past-the-chamfer`
 
 **Two rounds and a chamfer at one corner, asked in one kernel call, are closed by a patch that stands out past the chamfer's plane.**
@@ -8667,6 +8690,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, every fix on, run): with the block 255.221267 at 11 and 233.164800 at 12; without it 42.933333 and 46.933333. At 10 it is right (500) on both. It carries the turned side on through the part as a wall over the face, and keeps all the chamfer would take behind it.
 - scx took 10.933333 and 11.933333 with the block until PF8833, and was wrong at exactly 10 as well; both are now right.
 - Row: PF8833. Evidence: crates/scx-blend/tests/side_trim.rs.
+### `step-higher-usage-adds-a-part`
+
+**A STEP record that names one placement of a part several levels down puts the part in once more, and the part of a usage written as several types is loose beside its assembly.**
+- Input: (a) Top has Sub, Sub has one plate, and a `SPECIFIED_HIGHER_USAGE_OCCURRENCE` names that plate from Top. (b) An assembly with a screw, the usage one instance of `ASSEMBLY_COMPONENT_USAGE`, `NEXT_ASSEMBLY_USAGE_OCCURRENCE` and `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE` with count 4.
+- Truth: (a) one plate; (b) the screw in its assembly, four of it (ISO 10303-44; PDM schema usage guide 4.3, §4.1.2 and §4.2.1.1).
+- solidcore (pin 0b976da3bc, read, not run): its import (`step_in/mod.rs`) takes every such record as a usage, so (a) has two plates; it takes an instance by its first type and reads the parts from that record, which has none, so (b) has no usage.
+- scx (PF9412): both right, and a warning that four are meant and one is placed.
+- Evidence: crates/scx-step/tests/usages.rs. Row: PF9412.
 
 ### `bevel-stop-along-a-flat-refused`
 

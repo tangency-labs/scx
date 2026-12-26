@@ -3207,3 +3207,57 @@ fn what_is_no_unit_is_not_read_as_one() {
         }
     }
 }
+
+/// What a context's units say of a value does not go by the order they are listed in. A square
+/// metre whose type does not say that it is an area's keeps two areas that differ from being
+/// no unit at all, whether it comes before, between or after them and whether its size is known.
+#[test]
+fn the_order_of_a_contexts_units_does_not_matter() {
+    // Square metres and square centimetres by their type, and by their elements alone a square
+    // metre and the square of a length without a size.
+    let units = format!(
+        "{DIMENSIONS}#50=DERIVED_UNIT_ELEMENT(#44,2.);\n#51=AREA_UNIT((#50));\n\
+         #52=SI_UNIT(*,.CENTI.,.METRE.);\n#53=DERIVED_UNIT_ELEMENT(#52,2.);\n\
+         #54=AREA_UNIT((#53));\n#55=DERIVED_UNIT((#50));\n\
+         #56=CONTEXT_DEPENDENT_UNIT(#40,'smoot');\n#57=DERIVED_UNIT_ELEMENT(#56,2.);\n\
+         #58=DERIVED_UNIT((#57));\n"
+    );
+    let found = |list: &[u64]| {
+        let list: Vec<String> = list.iter().map(|id| format!("#{id}")).collect();
+        let entities = format!(
+            "{units}#80=( GLOBAL_UNIT_ASSIGNED_CONTEXT(({})) REPRESENTATION_CONTEXT('','') );\n",
+            list.join(",")
+        ) + &attribute(
+            100,
+            "a",
+            PART,
+            "VALUE_REPRESENTATION_ITEM('',AREA_MEASURE(2.))",
+        )
+        .replace("),#5);", "),#80);");
+        let read = all(&file(MM, &entities));
+        match (&read.attributes[..], &read.left_out[..]) {
+            ([a], []) => Ok(a.value.clone()),
+            ([], [l]) => Err(l.reason),
+            _ => panic!("{read:?}"),
+        }
+    };
+    let area = |value, unit| Ok(measure(Quantity::Area, value, unit));
+    let unread = |entity| Err(Reason::Unread { entity });
+    for ([a, b, c], expected) in [
+        ([51, 54, 55], unread(55)),
+        ([51, 54, 58], unread(58)),
+        ([51, 55, 58], area(2e6, Unit::SquareMillimetre)),
+    ] {
+        for list in [
+            [a, b, c],
+            [a, c, b],
+            [b, a, c],
+            [b, c, a],
+            [c, a, b],
+            [c, b, a],
+        ] {
+            assert_eq!(found(&list), expected, "{list:?}");
+        }
+    }
+    assert_eq!(found(&[51, 54]), area(2.0, Unit::Missing));
+}

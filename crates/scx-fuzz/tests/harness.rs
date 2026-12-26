@@ -56,7 +56,7 @@ fn the_product_data_seed_is_read_back() {
     let pmi = &part.pmi;
     assert_eq!(
         (pmi.datums.len(), pmi.dimensions.len(), pmi.tolerances.len()),
-        (2, 4, 2)
+        (2, 4, 3)
     );
     // The third datum is the one a size establishes.
     assert_eq!(pmi.dimensions[0].datum.as_deref(), Some("C"));

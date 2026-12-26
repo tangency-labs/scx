@@ -337,7 +337,7 @@ impl Reader<'_> {
                     }
                     shape = Some(of);
                     if let NoteOn::Items(more) = on {
-                        items.extend(more.into_iter().filter(|i| has.insert(*i)));
+                        items.extend(more.into_iter().filter(|i| has.insert(i.clone())));
                     }
                 }
                 // A link to a dimension beside it, or to nothing, says nothing of the symbol's.

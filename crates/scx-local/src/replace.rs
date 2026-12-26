@@ -1735,11 +1735,21 @@ fn replace_core(
         }
     }
     let mut capping = Vec::new();
+    // The faces of a step and beside it, whose pcurves are fitted where they are not exact.
+    let mut stepped = BTreeSet::new();
     for c in &caps {
-        capping.push(cap::build(&mut draft, c)?);
+        let f = cap::build(&mut draft, c)?;
+        capping.push(f);
+        if c.step {
+            stepped.insert(f);
+            stepped.extend(c.beside());
+        }
     }
     for s in &plan.splits {
         split::build(&mut draft, s)?;
+        if let Some(step) = &s.step {
+            draft.note_removed(step.left);
+        }
     }
     flip::build(&mut draft, &plan.reshape)?;
     capping.extend(step::build(&mut draft, &plan.steps)?);
@@ -1777,11 +1787,33 @@ fn replace_core(
             }
         }
     }
+    // So too a plane face at a corner closed beside a tangent edge ([`cap`]) or on an arc of a
+    // closed section ([`split`]), whoever asks.
+    // perf: the meetings of each pair of edges of each such face, only at those corners.
+    let beside = (plan.splits.iter().filter(|s| s.beside).map(|s| s.v))
+        .chain(caps.iter().filter(|c| c.step).map(|c| c.v));
+    for v in beside {
+        let at = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let fins = at.edges().flat_map(|e| e.fins().map(|u| u.face));
+        for f in fins.collect::<BTreeSet<_>>() {
+            let Some(face) = draft.face(f) else {
+                continue;
+            };
+            if matches!(face.surface(), Surface::Plane(_))
+                && crate::crossing::draft_loop_crosses(face, res, &mut budget, cx.stop)?
+            {
+                return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
+            }
+        }
+    }
     // A face on a NURBS surface, or with a traced edge, has pcurves with no closed form:
     // they are fitted (FT6). Every other face's are exact, as before.
     let mut raised = Vec::new();
-    for f in &faces {
-        if through.contains(f) || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
+    for f in faces.iter().chain(&capping) {
+        let ridge = plan.splits.iter().filter(|s| s.fits());
+        let ridge = ridge.flat_map(|s| &s.ridge).any(|(g, _, _)| g == f);
+        let near = ridge || stepped.contains(f) || through.contains(f);
+        if near || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
             let fitted = draft
                 .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
@@ -1794,11 +1826,6 @@ fn replace_core(
                 .write_pcurves(*f, cx.doc)
                 .map_err(LocalDefect::Pcurves)?;
         }
-    }
-    for &f in &capping {
-        draft
-            .write_pcurves(f, cx.doc)
-            .map_err(LocalDefect::Pcurves)?;
     }
     faces.extend(capping);
     // A face whose uses stay on its own surface's domain keeps that surface: the wide one is
@@ -1861,6 +1888,15 @@ fn replace_core(
             entity: Entity::Face(f),
             kind: WarningKind::RoundOpenedAcross,
         })
+        // a step under the resolution left out, on the faces it stood between
+        .chain(plan.splits.iter().flat_map(|s| {
+            let step = s.step.iter();
+            step.flat_map(|n| s.ridge.iter().map(|(f, _, _)| (n.left.how, *f)))
+                .map(|(how, f)| Warning {
+                    entity: Entity::Face(f),
+                    kind: WarningKind::FeatureRemoved { how },
+                })
+        }))
         .collect();
     Ok((
         Done::new(
@@ -3558,10 +3594,14 @@ impl Work<'_, '_> {
                         self.cut.insert(v);
                         // A given edge whose curve misses the faces' meet is linked to it
                         // there (row `PF2667`, [`split`]).
-                        if let Some(c) = &corners
-                            && let Some(s) = self.given_split(v, p, &curves, c)?
-                        {
-                            splits.push(s);
+                        if let Some(c) = &corners {
+                            let own = match self.given_split(v, p, &curves, c)? {
+                                None if self.sampled.is_some() => {
+                                    self.touch_split(v, p, &curves, c)?
+                                }
+                                own => own,
+                            };
+                            splits.extend(own);
                         }
                         p
                     }
@@ -3583,10 +3623,16 @@ impl Work<'_, '_> {
                         if let Some(p) = own.first().map(|s| s.a) {
                             splits.extend(own);
                             p
-                        } else if let Some(p) = self.cap(v, &curves)? {
-                            p
                         } else {
-                            return Err(gap(faces, cause).into());
+                            match self.cap(v, &curves, &boxed(&corners)?)? {
+                                Some(cap::Closed::Face(p)) => p,
+                                Some(cap::Closed::Edge(s)) => {
+                                    let p = s.a;
+                                    splits.push(*s);
+                                    p
+                                }
+                                None => return Err(gap(faces, cause).into()),
+                            }
                         }
                     }
                     Err(e) => return Err(e),
@@ -4363,8 +4409,8 @@ impl Work<'_, '_> {
         // An analytic pair with no closed form here (a spiric section, say) is traced too
         // (research 80 OF3n), held to the same bar.
         // Two faces that touch along their edge are cut again along it, wherever the new
-        // surfaces touch within the tolerance: the extents here are the work box's and say
-        // nothing of where a face ends, so the touch line is asked for wherever it runs, not
+        // surfaces touch within the tolerance: the extents here are the work box's, or the
+        // faces' grown boxes where both move, and say nothing of where a face ends, so the touch line is asked for wherever it runs, not
         // the crossing a hair beside it, which the edge's ends do not lie on (row PF9432).
         // perf: the old surfaces' section once more for each such edge of a curved face.
         let flat = matches!((&sa, &sb), (Surface::Plane(_), Surface::Plane(_)));

@@ -1492,3 +1492,118 @@ fn a_hole_or_a_notch_where_the_ends_meet_decides_what_is_told() {
         }
     }
 }
+
+/// [`shelved`]'s shelf at t 0.6 and s 2, ended by the wall `x = to + q y`.
+fn short_shelf(to: f64, q: f64) -> Brep {
+    let beyond = behind(
+        Point3::new(to, 0.0, 0.0),
+        Vec3::new(-1.0, q, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let main = block([-30.0, 0.0, 0.0], [90.0, 30.0, 20.0]);
+    union(&main, &cut(&shelf([0.0, 0.6], 2.0, to + 6.0, 1.0), &beyond))
+}
+
+/// What a chamfer of `d` takes beside [`short_shelf`]: each point (y, z) of the triangle is kept up to the
+/// station the shelf's plane leaves it at, or to the wall that ends the shelf, or the foot's end where that wall leans on.
+fn takes_short(to: f64, q: f64, d: f64) -> f64 {
+    let n = 1500_u32;
+    let h = d / f64::from(n);
+    let half = h / 3.0;
+    let kept = |y: f64, z: f64| ((z + 2.0 * y) / 0.6).min(to).min(to + q * y);
+    let mut sum = 0.0;
+    for i in 0..n {
+        for j in 0..n - i {
+            let (y, z) = (f64::from(i) * h, f64::from(j) * h);
+            // the square's two triangles, each by its centroid
+            sum += 0.5 * (60.0 - kept(y + half, z + half));
+            if i + j + 1 < n {
+                sum += 0.5 * (60.0 - kept(y + 2.0 * half, z + 2.0 * half));
+            }
+        }
+    }
+    sum * h * h
+}
+
+/// Row `PF9065`: the shelf's edge on the bottom leaves the picked edge's line by 16.7 degrees, so the end is cut on
+/// the shelf's own face, and the plane of that face still crossed the section past the shelf's end: 900 for 906.48
+/// at 6 beside a shelf to 14. Either side of the size where the plane first reaches past it, on planes and nets.
+#[test]
+fn an_end_on_a_short_shelf_s_own_face_stops_where_the_shelf_does() {
+    let mut wrong = Vec::new();
+    for (to, q, sizes) in [
+        (5.0, 0.0, vec![1.5, 1.500_001, 1.6, 2.0, 2.9]),
+        (14.0, 0.0, vec![4.2, 4.200_001, 4.5, 6.0, 8.0]),
+        (14.0, 0.5, vec![4.0, 4.5, 6.0]),
+        (14.0, -0.5, vec![3.0, 4.0, 6.0]),
+    ] {
+        let planes = short_shelf(to, q);
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for (on, body) in [("planes", &planes), ("nets", &nets)] {
+            let edge = [edge_at(body, [50.0, 0.0, 0.0])];
+            for &d in &sizes {
+                let mut asks = vec![("chamfer", chamfer(body, &edge, d), takes_short(to, q, d))];
+                if q == 0.0 {
+                    let want = round_takes(0.6, 2.0, to, d);
+                    asks.push(("round", round(body, &edge, d), want));
+                }
+                for (kind, got, want) in asks {
+                    let what = format!("to {to} q {q} on {on}, {kind} {d}");
+                    match got {
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                        Ok(out) => {
+                            sound(&what, &out);
+                            let got = vol(body) - vol(&out);
+                            if (got - want).abs() >= 1e-3 {
+                                wrong.push(format!("{what}: takes {got}, not {want}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The points either side of the shelf's end, chamfered by 6.
+#[test]
+fn nothing_is_kept_past_a_short_shelf_s_end() {
+    let body = short_shelf(14.0, 0.0);
+    let out = cut_by(&body, 1.0, 6.0).unwrap();
+    assert_eq!(classify(&out, [13.5, 5.8, 0.1]), Where::Inside);
+    assert_eq!(classify(&out, [14.5, 5.8, 0.1]), Where::Outside);
+}
+
+/// A window through a plate 10 thick, its sides leaning in by 0.02 for each 1 down and two of them skew: a chamfer
+/// of one rim edge ends on the skew sides' planes, though they run out at the plate's bottom after 0.2
+/// of the edge. The triangle times the length between the planes at its centroid.
+#[test]
+fn a_leaning_window_s_side_carries_its_plane_on_past_the_plate() {
+    let (lean, l, h) = (0.02, 15.0, 12.0);
+    let sides = |skew: f64| {
+        [
+            (Point3::new(0.0, -h, 10.0), Vec3::new(0.0, 1.0, lean)),
+            (Point3::new(0.0, h, 10.0), Vec3::new(0.0, -1.0, lean)),
+            (Point3::new(-l, 0.0, 10.0), Vec3::new(1.0, -skew, lean)),
+            (Point3::new(l, 0.0, 10.0), Vec3::new(-1.0, skew, lean)),
+        ]
+    };
+    for skew in [-0.8, 0.3] {
+        let whole = block([-50.0, -50.0, -5.0], [100.0, 100.0, 20.0]);
+        let hole = sides(skew).iter().fold(whole, |b, &(at, into)| {
+            common(&b, &behind(at, -into, Vec3::new(into.y, -into.x, 0.0)))
+        });
+        let body = cut(&block([-60.0, -60.0, 0.0], [120.0, 120.0, 10.0]), &hole);
+        let edge = [edge_at(&body, [-h * skew, -h, 10.0])];
+        for d in [0.5, 2.0, 5.0] {
+            let what = format!("skew {skew} by {d}");
+            let out = chamfer(&body, &edge, d).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            sound(&what, &out);
+            let down = d / (1.0 + lean * lean).sqrt();
+            let want = 0.5 * d * down * (2.0 * l - 2.0 * lean * down / 3.0);
+            let got = vol(&body) - vol(&out);
+            assert!((got - want).abs() < 1e-6, "{what}: takes {got}, not {want}");
+        }
+    }
+}

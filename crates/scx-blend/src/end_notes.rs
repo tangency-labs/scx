@@ -57,18 +57,47 @@ pub(crate) fn said(
     cx: &Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
-    let mut found: BTreeMap<(EdgeId, VertexId), Rib> = BTreeMap::new();
     let edges: BTreeSet<EdgeId> = (made.made.iter())
         // the choice is a round's: a chamfer has nothing to say of it
         .filter(|m| (asks.get(m.ask)).is_none_or(|a| a.section != Section::Chord))
         .map(|m| m.edge)
         .collect();
-    for e in edges {
+    let found = ends_that_follow(body, &made, &edges, &mut budget, cx.stop)?;
+    let report = &mut made.done.report;
+    report.work += budget.used();
+    report
+        .warnings
+        .extend(found.into_iter().map(|(e, why)| Warning {
+            entity: Entity::Edge(e),
+            kind: WarningKind::PickNotHonoured { why },
+        }));
+    report.warnings.sort();
+    report.warnings.dedup();
+    Ok(made)
+}
+
+/// The ends of the rounds `made` of `edges` of `body` that follow a face which stopped at their
+/// wall (module docs): [`NotHonoured::EndFollowsFace`], or [`NotHonoured::EndNotVerified`] where
+/// neither is shown. [`crate::BlendOptions::surface_extension`] asks for them or not; a caller
+/// that puts back a round whose choice it does not know says so with these.
+///
+/// # Errors
+///
+/// [`InsertError::Stopped`] alone: a budget that runs out is an end not verified.
+pub fn ends_that_follow(
+    body: &Brep,
+    made: &Blended,
+    edges: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(EdgeId, NotHonoured)>, InsertError> {
+    let mut found: BTreeMap<(EdgeId, VertexId), Rib> = BTreeMap::new();
+    for &e in edges {
         let Some(edge) = body.edge(e) else {
             continue;
         };
         for v in edge.ends() {
-            let told = match told(body, &made, (e, v), &mut budget, cx.stop) {
+            let told = match told(body, made, (e, v), budget, stop) {
                 Ok(told) => told,
                 Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
                 // out of budget, or a search that failed: not known, and said so
@@ -79,23 +108,34 @@ pub(crate) fn said(
             }
         }
     }
-    let report = &mut made.done.report;
-    report.work += budget.used();
-    report
-        .warnings
-        .extend(found.into_iter().map(|((e, vertex), told)| Warning {
-            entity: Entity::Edge(e),
-            kind: WarningKind::PickNotHonoured {
-                why: if told == Rib::Off {
-                    NotHonoured::EndFollowsFace { vertex }
-                } else {
-                    NotHonoured::EndNotVerified { vertex }
-                },
-            },
-        }));
-    report.warnings.sort();
-    report.warnings.dedup();
-    Ok(made)
+    let why = |vertex, told| match told {
+        Rib::Off => NotHonoured::EndFollowsFace { vertex },
+        _ => NotHonoured::EndNotVerified { vertex },
+    };
+    Ok((found.into_iter().map(|((e, v), t)| (e, why(v, t)))).collect())
+}
+
+/// Whether a round of the edge `e` of `body` ends on a curved face that stops at its wall, at either
+/// end: where [`crate::BlendOptions::surface_extension`] decides its shape. An end that is not read
+/// counts as one.
+///
+/// # Errors
+///
+/// [`InsertError::Stopped`] alone.
+pub fn ends_by_choice(
+    body: &Brep,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+        match stopped(body, e, v, budget, stop) {
+            Ok(faces) if faces.is_empty() => {}
+            Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+            Ok(_) | Err(_) => return Ok(true),
+        }
+    }
+    Ok(false)
 }
 
 /// Where the curves a round meets a face in lie against that face as it was.

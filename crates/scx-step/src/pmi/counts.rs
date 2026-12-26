@@ -90,7 +90,8 @@ impl Count {
         }
     }
 
-    fn of(name: &str) -> Option<Self> {
+    /// The one a representation item named `name` states.
+    pub(crate) fn of(name: &str) -> Option<Self> {
         let mut all = [Self::DatumFeatures]
             .into_iter()
             .chain(Self::WRITTEN)
@@ -184,7 +185,8 @@ pub struct Stated {
     pub shape: u64,
     /// Which count.
     pub count: Count,
-    /// The figure (the file writes it as a real).
+    /// The figure (the file writes it as a real, in an `INTEGER_REPRESENTATION_ITEM` or in a
+    /// `VALUE_REPRESENTATION_ITEM`).
     pub value: u64,
 }
 
@@ -193,6 +195,8 @@ pub struct Stated {
 /// one of Table 22's, or not a whole non-negative number, is not read.
 #[must_use]
 pub fn stated(ex: &Exchange) -> Vec<Stated> {
+    use crate::validation;
+
     let mut out = Vec::new();
     for (_, link) in ex.in_id_order().iter() {
         let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
@@ -228,23 +232,14 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
             .and_then(Param::as_list)
             .unwrap_or(&[]);
         for item in items.iter().filter_map(Param::as_ref_id) {
-            let Some(e) = ex
-                .get(item)
-                .and_then(|e| e.record("INTEGER_REPRESENTATION_ITEM"))
-            else {
-                continue;
-            };
-            let count = e.first().and_then(Param::as_str).and_then(Count::of);
-            let value = e
-                .get(1)
-                .and_then(Param::as_f64)
-                .filter(|v| *v >= 0.0 && v.fract() == 0.0 && *v <= f64::from(u32::MAX));
-            if let (Some(count), Some(value)) = (count, value) {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let Some(e) = ex.get(item) else { continue };
+            if let (Some(count), Some(value)) =
+                (Count::of(validation::item_name(e)), validation::count(e))
+            {
                 out.push(Stated {
                     shape,
                     count,
-                    value: value as u64,
+                    value,
                 });
             }
         }
@@ -278,73 +273,98 @@ impl Mismatch {
     }
 }
 
+/// What [`read`](super::read) found of each count, and left out of it, by the part's shape.
+pub(crate) struct Figures {
+    /// Counted once, however many counts a file states of a part.
+    records: BTreeMap<u64, [(Count, u64); 7]>,
+    /// The notes on the part, on geometry and on PMI.
+    notes: BTreeMap<u64, [u64; 3]>,
+    skipped: BTreeMap<(u64, Count), u64>,
+}
+
+impl Figures {
+    /// Those of `read`, which is [`read`](super::read) of `ex`.
+    pub(crate) fn new(ex: &Exchange, read: &Read) -> Self {
+        let reader = Reader::new(ex);
+        let ids = read.parts.iter().flat_map(|p| {
+            // No note is on a general tolerance, as the reader has it.
+            let ids = p.ids.records().into_iter();
+            let ids = ids.filter(|(_, r)| !matches!(r, Record::General(_)));
+            ids.map(|(id, _)| (id, p.shape))
+        });
+        let places = reader.note_places(&ids.collect());
+        let mut skipped: BTreeMap<(u64, Count), u64> = BTreeMap::new();
+        let mut unread = BTreeSet::new();
+        for s in &read.skipped {
+            if let Some(&(shape, place)) = places.get(&s.entity) {
+                // A note is no element.
+                unread.insert(s.entity);
+                for kind in [Count::Notes, place] {
+                    *skipped.entry((shape, kind)).or_default() += 1;
+                }
+                continue;
+            }
+            let Some(e) = reader.find(s.entity) else {
+                continue;
+            };
+            let Some((shape, kinds)) = reader.kinds_and_shape(s.entity, e) else {
+                continue;
+            };
+            // A composite relationship is no element of its own: its frames are.
+            let element = !kinds.contains(&Count::CompositeTolerances);
+            for kind in kinds.iter().chain(element.then_some(&Count::Elements)) {
+                *skipped.entry((shape, *kind)).or_default() += 1;
+            }
+        }
+        let mut notes: BTreeMap<u64, [u64; 3]> = BTreeMap::new();
+        for (_, (shape, place)) in places.iter().filter(|(id, _)| !unread.contains(id)) {
+            let [part, geometry, pmi] = notes.entry(*shape).or_default();
+            *match place {
+                Count::NotesOnPart => part,
+                Count::NotesOnGeometry => geometry,
+                _ => pmi,
+            } += 1;
+        }
+        let mut records = BTreeMap::new();
+        for p in &read.parts {
+            records.entry(p.shape).or_insert_with(|| p.pmi.counts());
+        }
+        Self {
+            records,
+            notes,
+            skipped,
+        }
+    }
+
+    /// How many of `count` were read of the part shape `#shape`: none of one with no record.
+    pub(crate) fn of(&self, shape: u64, count: Count) -> u64 {
+        let of = match count {
+            Count::DatumFeatures => Count::Datums,
+            count => count,
+        };
+        let records = self.records.get(&shape).into_iter().flatten();
+        let notes = note_figures(self.notes.get(&shape).copied().unwrap_or_default());
+        let mut all = records.chain(&notes);
+        all.find(|f| f.0 == of).map_or(0, |f| f.1)
+    }
+}
+
 /// Each stated count of `ex` that is not the number of `read`'s records of its part
 /// (`read` is [`read`](super::read) of the same file); a part with no record has none read.
 #[must_use]
 pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
-    let reader = Reader::new(ex);
-    let records = read.parts.iter().flat_map(|p| {
-        // No note is on a general tolerance, as the reader has it.
-        let ids = p.ids.records().into_iter();
-        let ids = ids.filter(|(_, r)| !matches!(r, Record::General(_)));
-        ids.map(|(id, _)| (id, p.shape))
-    });
-    let places = reader.note_places(&records.collect());
-    let mut skipped: BTreeMap<(u64, Count), u64> = BTreeMap::new();
-    let mut unread = BTreeSet::new();
-    for s in &read.skipped {
-        if let Some(&(shape, place)) = places.get(&s.entity) {
-            // A note is no element.
-            unread.insert(s.entity);
-            for kind in [Count::Notes, place] {
-                *skipped.entry((shape, kind)).or_default() += 1;
-            }
-            continue;
-        }
-        let Some(e) = reader.find(s.entity) else {
-            continue;
-        };
-        let Some((shape, kinds)) = reader.kinds_and_shape(s.entity, e) else {
-            continue;
-        };
-        // A composite relationship is no element of its own: its frames are.
-        let element = !kinds.contains(&Count::CompositeTolerances);
-        for kind in kinds.iter().chain(element.then_some(&Count::Elements)) {
-            *skipped.entry((shape, *kind)).or_default() += 1;
-        }
-    }
-    let mut notes: BTreeMap<u64, [u64; 3]> = BTreeMap::new();
-    for (_, (shape, place)) in places.iter().filter(|(id, _)| !unread.contains(id)) {
-        let [part, geometry, pmi] = notes.entry(*shape).or_default();
-        *match place {
-            Count::NotesOnPart => part,
-            Count::NotesOnGeometry => geometry,
-            _ => pmi,
-        } += 1;
-    }
-    let empty = Pmi::<super::FileItem>::default();
+    let figures = Figures::new(ex, read);
     let mut out = Vec::new();
     for s in stated(ex) {
-        let pmi = read
-            .parts
-            .iter()
-            .find(|p| p.shape == s.shape)
-            .map_or(&empty, |p| &p.pmi);
-        let found = pmi.counts();
-        let notes = note_figures(notes.get(&s.shape).copied().unwrap_or_default());
-        let of = match s.count {
-            Count::DatumFeatures => Count::Datums,
-            c => c,
-        };
-        let figure = found.iter().chain(&notes).find(|f| f.0 == of);
-        let read_n = figure.map_or(0, |f| f.1);
+        let read_n = figures.of(s.shape, s.count);
         if read_n != s.value {
+            let skipped = figures.skipped.get(&(s.shape, s.count));
             out.push(Mismatch {
                 shape: s.shape,
                 count: s.count,
                 stated: s.value,
                 read: read_n,
-                skipped: skipped.get(&(s.shape, s.count)).copied().unwrap_or(0),
+                skipped: skipped.copied().unwrap_or(0),
             });
         }
     }

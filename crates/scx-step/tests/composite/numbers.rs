@@ -493,3 +493,51 @@ fn an_item_listed_twice_counts_twice_for_the_end_of_the_old_list() {
     let p = &tree.placed[6_000];
     assert_eq!((p.number, p.body), (6_000, last));
 }
+
+/// Face-based models, which had no place, beside a layer and two alternatives: mapped once, eleven
+/// times (past the limit of such models) and 10,000 times, all else keeps its number, that of its
+/// placement and of its body, and theirs come after.
+#[test]
+fn face_based_models_beside_an_alternative_and_a_layer_come_last() {
+    const MODELS: usize = 1_000;
+    let numbered = |read: &Imported| -> Vec<(char, u64, usize)> {
+        let all = entries(read).into_iter();
+        all.map(|(list, p)| (list, p.body, p.number)).collect()
+    };
+    let (plain, _) = laminate_and_shape();
+    let was = plain.imported();
+    let old = numbered(&was);
+    let places = old.len();
+    // The numbers have no gap, so what comes after them starts at their count.
+    assert_eq!(old.last().unwrap().2, places - 1);
+    let bodies = [&was.bodies, &was.layers].map(|l| l.len()).iter().sum();
+    for (maps, sheets) in [(1, MODELS), (11, MAX_PLACED), (10_000, MAX_PLACED)] {
+        let (mut f, own) = laminate_and_shape();
+        // The shell of a surface model is written just before it.
+        let shell = f.sheet([5.0, 5.0], 9.0) - 1;
+        let model = format!("FACE_BASED_SURFACE_MODEL('',(#{shell}))");
+        let models: Vec<u64> = (0..MODELS).map(|_| f.add(&model)).collect();
+        let source = f.rep(&models, 4);
+        let copies: Vec<u64> = (0..maps).map(|_| f.copy(source)).collect();
+        let copies = f.rep(&copies, 4);
+        f.same(own, copies);
+        let read = f.imported();
+        assert_eq!(read.products.old_places, was.products.old_places);
+        let now = numbered(&read);
+        assert_eq!(now[..places], old, "{maps} maps");
+        assert_eq!(now.len(), places + sheets, "{maps} maps");
+        for (n, &(list, body, number)) in now.iter().enumerate().skip(places) {
+            assert_eq!((list, number), ('P', n), "{maps} maps");
+            assert!(models.contains(&body), "{maps} maps");
+        }
+        for n in 0..bodies {
+            let entity = |read: &Imported| read.numbered(n).unwrap().entity;
+            assert_eq!(entity(&read), entity(&was), "{maps} maps");
+        }
+        let first = read.numbered(bodies).unwrap();
+        assert_eq!(first.entity, models[0], "{maps} maps");
+        assert_eq!(read.numbered(bodies + MODELS), None, "{maps} maps");
+        let limit = ImportWarning::BodiesLeftOut { limit: MAX_PLACED };
+        assert_eq!(read.report.warnings.contains(&limit), maps > 1);
+    }
+}

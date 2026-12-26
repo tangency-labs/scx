@@ -19,9 +19,11 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
-use scx_step::validation::{self, Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
+use scx_step::validation::{
+    self, Found, Kind, Limits, Near, On, Outcome, Report, Unchecked, Value, Why, needed,
+};
 use scx_step::write::{Body, Child, Omitted, Part, Validation, WriteOptions, write};
-use scx_step::{ClosedModels, ProductTree, Unplaced, World};
+use scx_step::{ClosedModels, ProductTree, Unplaced, UseFault, World};
 use scx_testkit::bodies::Kind as Shape;
 
 mod validation_files;
@@ -150,6 +152,53 @@ fn a_row_of_four_blocks_states_its_children_and_its_notional_centroid() {
     assert_eq!(of_kind(&report, Kind::Children).len(), 1);
     assert_eq!(of_kind(&report, Kind::NotionalCentre).len(), 1);
     assert_eq!(placed(&report).len(), 4);
+}
+
+/// One of the four usages is of two cubes, and the file gives them one place: their centre is not
+/// known, so the one cube there is not compared with what the file states of the two. The usages
+/// and their places are as many as before. A usage of one cube is as one that has no quantity. One
+/// dozen is not one cube, nor is an amount that cannot be read, here for want of its unit.
+#[test]
+fn of_a_usage_of_several_pieces_no_centre_is_compared() {
+    let text = cubes(&row(false), &WriteOptions::default());
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    let (id, usage) = (ex.instances())
+        .find(|(_, e)| e.has("NEXT_ASSEMBLY_USAGE_OCCURRENCE"))
+        .unwrap();
+    let assembly = usage.params()[3].as_ref_id().unwrap();
+    let start = text.find(&format!("#{id}=")).unwrap();
+    let line = &text[start..=start + text[start..].find(';').unwrap()];
+    let (inherited, designator) = (line[..line.len() - 2].split_once('(').unwrap().1)
+        .rsplit_once(',')
+        .unwrap();
+    let of = |n: u32, unit: &str| {
+        let quantified = format!(
+            "#90001=CONTEXT_DEPENDENT_UNIT($,'each');\
+             #90003=MEASURE_WITH_UNIT(COUNT_MEASURE(12.),#90001);\
+             #90004=(CONVERSION_BASED_UNIT('dozen',#90003)NAMED_UNIT(*));\
+             #90002=MEASURE_WITH_UNIT(COUNT_MEASURE({n}.),{unit});\
+             #{id}=(ASSEMBLY_COMPONENT_USAGE({designator})NEXT_ASSEMBLY_USAGE_OCCURRENCE()\
+             PRODUCT_DEFINITION_RELATIONSHIP({inherited})PRODUCT_DEFINITION_USAGE()\
+             QUANTIFIED_ASSEMBLY_COMPONENT_USAGE(#90002));"
+        );
+        open(&replaced(&text, line, &quantified)).compare()
+    };
+    assert_eq!(of(1, "#90001").outcome(), Outcome::Matches);
+    let why = Why::Incomplete {
+        definition: assembly,
+    };
+    for other in [of(2, "#90001"), of(1, "#90004"), of(1, "#99999")] {
+        for a in &other.answers {
+            let several = a.on == On::Occurrence(id) && a.kind == Kind::Centre;
+            let is = if several {
+                Outcome::NotChecked { why }
+            } else {
+                Outcome::Matches
+            };
+            assert_eq!(a.outcome, is, "{a}");
+        }
+        assert_eq!(placed(&other).len(), 4);
+    }
 }
 
 /// The fourth cube turned a quarter about its own z: its (10, 10, 10) goes to (290, 10, 10), and
@@ -488,6 +537,31 @@ fn a_file_in_inches_may_mean_either_ten() {
     };
     assert_eq!(stated, Value::Point([12.0 * 25.4, 254.0, 254.0]));
     assert!((stated.distance(found).unwrap() - 25.4).abs() < 1e-9);
+}
+
+/// Each reading of the ten has the limit for its own distance from the origin. Two parts at the
+/// origin have the centroid (10, 10, 10) mm or (10, 10, 10) in, and the file states 100 mm on each
+/// axis: that is nearer to the first, but 0.7 of the distance reaches it from the second alone.
+/// Where neither does, the nearer is the one said.
+#[test]
+fn each_reading_of_the_ten_has_its_own_limit() {
+    let at = 100.0 / 25.4;
+    let item = format!("CARTESIAN_POINT('centre point',({at:?},{at:?},{at:?}))");
+    let o = open(&pair(INCH, "0.", &stating(ASSEMBLY, 13, &item)));
+    let outcome = |of_size: f64| {
+        let mut limits = Limits::default();
+        limits.notional = Near::new(0.0, of_size);
+        let report = validation::compare(&o.ex, &o.found().within(limits));
+        let [(_, outcome)] = of_kind(&report, Kind::NotionalCentre)[..] else {
+            panic!("{report:?}")
+        };
+        outcome
+    };
+    assert_eq!(outcome(0.7), Outcome::Matches);
+    let Outcome::Differs { found, .. } = outcome(0.5) else {
+        panic!()
+    };
+    assert!(found.distance(Value::Point([10.0; 3])).unwrap() < 1e-9);
 }
 
 /// What keeps a value of an assembly or of a placed part from being checked is said.
@@ -1645,10 +1719,10 @@ fn a_part_is_counted_where_it_is_whole_and_placed_only_there() {
 }
 
 /// An assembly cut for its depth wherever it stands has fewer children than the file says, which is
-/// what was imported. Of nothing else that is cut a difference is said: not of where the children
-/// stand, nor of the centre of what holds them.
+/// right. No difference is said of it: not of their number, nor of where they stand, nor of the
+/// centre of what holds them.
 #[test]
-fn of_an_assembly_that_was_cut_only_the_count_differs() {
+fn of_an_assembly_that_was_cut_nothing_differs() {
     let cube = block([20.0; 3]);
     let mut parts = vec![Part {
         name: "cube",
@@ -1667,18 +1741,23 @@ fn of_an_assembly_that_was_cut_only_the_count_differs() {
         });
     }
     let report = open(&file(&parts, &WriteOptions::default())).compare();
-    let (mut differs, mut incomplete) = (0, 0);
+    let mut cut = [0; 3];
     for a in &report.answers {
-        match a.outcome {
-            Outcome::Differs { .. } => {
-                assert_eq!(a.kind, Kind::Children, "{a}");
-                differs += 1;
-            }
+        assert!(!matches!(a.outcome, Outcome::Differs { .. }), "{a}");
+        let too_deep = matches!(
+            a.outcome,
             Outcome::NotChecked {
-                why: Why::Incomplete { .. },
-            } => incomplete += 1,
-            _ => {}
+                why: Why::UseLeftOut {
+                    why: UseFault::TooDeep,
+                    ..
+                }
+            }
+        );
+        let kinds = [Kind::Children, Kind::NotionalCentre, Kind::Centre];
+        for (cut, _) in (cut.iter_mut().zip(kinds)).filter(|(_, kind)| too_deep && *kind == a.kind)
+        {
+            *cut += 1;
         }
     }
-    assert!(differs > 0 && incomplete > 0, "{differs} {incomplete}");
+    assert!(cut.iter().all(|&n| n > 0), "{cut:?}");
 }

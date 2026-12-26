@@ -33,11 +33,11 @@ pub fn document() -> Uuid {
 }
 
 /// The `k`-th identifier of a test.
-fn uuid(k: usize) -> Uuid {
+pub fn uuid(k: usize) -> Uuid {
     Uuid::new(format!("a0000000-0000-4000-8000-{k:012x}")).unwrap()
 }
 
-fn certified(w: Written) -> String {
+pub fn certified(w: Written) -> String {
     let (text, p, _) = w.into_parts();
     assert!(p.is_certified(), "{p:?}");
     text
@@ -1089,8 +1089,9 @@ fn a_trimmed_spline_ends_at_its_vertex_in_decimals() {
     }
 }
 
-/// The control points written are not the ones the kernel evaluates: at this weight both
-/// numerators of z are 0, so its curve is at 0 and the document's 2e-5 mm above (t2, 1301F).
+/// The control points given are not the ones the kernel evaluates: at this weight both
+/// numerators of z are 0, so its curve is at 0 and they are 2e-5 mm above (t2, 1301F). The
+/// evaluated ones are written, and the edge states no more than its own record and roundings.
 #[test]
 fn a_spline_of_little_weight_ends_at_its_vertex_in_decimals() {
     trimmed_ends_at_its_vertex(35, 2e-5, Some(vec![tiny(); 2]));
@@ -1157,6 +1158,7 @@ fn trimmed_ends_at_its_vertex(k: i32, z: f64, weights: Option<Vec<f64>>) {
         let mut edge = edge.filter(|e| doc.to(e.at("Curve")).name == "Nurbs13");
         let edge = edge.next().unwrap();
         let says: f64 = edge.given("tolerance").unwrap().parse().unwrap();
+        assert!(says < 1.1e-10, "{k} {unit:?}: {says} stated");
         let net = core.at("CPs").numbers();
         let vertex = doc.vertex(edge.at("VertexEnd"));
         for i in 0..3 {
@@ -1172,8 +1174,8 @@ fn trimmed_ends_at_its_vertex(k: i32, z: f64, weights: Option<Vec<f64>>) {
     }
 }
 
-/// The same of a surface: the kernel's is flat at 0, with its edges, and the document's control
-/// points are 2e-5 mm above.
+/// The same of a surface: the kernel's is flat at 0, with its edges, and its control points are
+/// 2e-5 mm above.
 #[test]
 fn a_surface_of_little_weight_is_as_near_its_edges_as_they_say() {
     let ku = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
@@ -1194,7 +1196,8 @@ fn a_surface_of_little_weight_is_as_near_its_edges_as_they_say() {
         let edges = root.named("Edge");
         assert_eq!((face.len(), edges.len()), (4, 4));
         for e in edges {
-            let says: f64 = e.given("tolerance").unwrap().parse().unwrap();
+            let says = e.given("tolerance").map_or(0.0, |t| t.parse().unwrap());
+            assert!(says < 1e-12, "{says} stated");
             for v in ["VertexBeg", "VertexEnd"] {
                 let z = doc.vertex(e.at(v))[2];
                 for f in &face {

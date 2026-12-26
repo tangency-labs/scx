@@ -12,6 +12,7 @@ mod delete_across_seam;
 mod delete_at_rim;
 mod delete_cross_bore;
 mod delete_crossed_spoke;
+mod delete_cut_edges;
 mod delete_gaps;
 mod delete_grown;
 mod delete_hole_by_rim;

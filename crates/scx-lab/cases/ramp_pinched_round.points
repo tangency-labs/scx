@@ -2,7 +2,7 @@ points 1
 pin c72e97cac7
 
 point design
-  note The design (r 5, ramp 30, crease 20, gap 0). Both kernels end the round under the ramp plane continued: 167.795209 removed from 37654.554357. Intended, the selected edge's round over the crease onto the ramp: 186.692426 removed, V 37467.861931, an approximate check to 0.01. Convert to truth by hand, only once the_ball_rides_onto_the_ramp passes whole (volume, contact lines, kept ramp).
+  note The design. Both kernels end the round under the ramp plane continued: solidcore removes 167.795209 from 37654.554357, scx 168.666024 (its plane stops at the block's front, PF9065). Intended, the edge's round over the crease onto the ramp: 186.692426 removed, V 37467.861931, to 0.01. Make it truth by hand, only once the_ball_rides_onto_the_ramp passes whole (volume, contact lines, kept ramp).
   row PF6357
   mode sample
   param crease 20.0
@@ -12,7 +12,7 @@ point design
   param ramp 30.0
   pin {"area":7461.702363839401,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":37486.75914813231}
   expect known
-  scx {"area":7461.702363839408,"edges":24,"faces":10,"outcome":"warned","rank":3,"vertices":16,"volume":37486.75914813229}
+  scx {"area":7461.166983554621,"edges":27,"faces":11,"outcome":"warned","rank":3,"vertices":18,"volume":37485.888332914314}
   wrong scx pin
 
 point design_nurbs

@@ -390,7 +390,7 @@ pub(super) struct Anchors<'a> {
 pub(super) struct Out<'a> {
     /// The solid or shell of each, by its index among the meshes.
     pub items: Vec<(usize, u64)>,
-    /// The representation that lists them.
+    /// The representation that lists them, if there is one.
     pub rep: Option<u64>,
     /// The `STYLED_ITEM`s.
     pub styled: Vec<u64>,

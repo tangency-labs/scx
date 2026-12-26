@@ -532,6 +532,8 @@ fn delete(
     }
     if dropped.first.is_empty() {
         let faces: Vec<FaceId> = dropped.faces.iter().copied().collect();
+        // a round's flat end goes with it (row PF9478)
+        let faces = scx_blend::with_flat_ends(body, &faces, cx).map_err(OffsetError::Local)?;
         return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
     }
     let first: Vec<FaceId> = dropped.first.iter().copied().collect();

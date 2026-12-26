@@ -2911,23 +2911,26 @@ fn section_of(
     let Some(w) = w? else {
         return Ok(None);
     };
+    Ok(backs_of(&w, &ask.size).map(|backs| (w, backs)))
+}
+
+/// The setback of a cut of `size` on each face of the wedge `w` ([`section_of`]); `None` for a law and
+/// where it is not read.
+pub(crate) fn backs_of(w: &Wedge, size: &Size) -> Option<[f64; 2]> {
     let angle = scx_num::fmath::acos(w.into[0].dot(w.into[1]).clamp(-1.0, 1.0));
     let tan_h = scx_num::fmath::tan(0.5 * angle);
     if !(tan_h > 0.0 && tan_h.is_finite()) {
-        return Ok(None);
+        return None;
     }
-    let backs = match &ask.size {
+    let backs = match size {
         Size::Radius(r) => [r.mm() / tan_h; 2],
-        Size::Law(_) => return Ok(None),
-        size => match size.setbacks(p.edge, w.faces, angle) {
-            Ok(Some(b)) => b,
-            _ => return Ok(None),
-        },
+        Size::Law(_) => return None,
+        size => size.setbacks(w.edge, w.faces, angle).ok()??,
     };
-    Ok(backs
+    backs
         .iter()
         .all(|b| b.is_finite() && *b > 0.0)
-        .then_some((w, backs)))
+        .then_some(backs)
 }
 
 /// How far from its edge a pick's cut `section` ([`section_of`]) reaches on either face: its

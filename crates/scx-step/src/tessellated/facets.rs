@@ -88,21 +88,21 @@ struct Whole {
 }
 
 /// A face (or surface set) as the file writes it: its counts agree, its lists are not read.
-struct Written<'a> {
+pub(crate) struct Written<'a> {
     /// The `COORDINATES_LIST` and how many points it has.
-    list: u64,
+    pub(crate) list: u64,
     listed: usize,
     /// How many couples of a point and a normal the triangles index (`pnmax`).
-    couples: usize,
+    pub(crate) couples: usize,
     normals: &'a [Param],
     link: Option<u64>,
     /// `pnindex`.
     points: &'a [Param],
-    facets: Facets<'a>,
+    pub(crate) facets: Facets<'a>,
 }
 
 /// How a face's triangles are written.
-enum Facets<'a> {
+pub(crate) enum Facets<'a> {
     Triangles(&'a [Param]),
     Strips {
         strips: &'a [Param],
@@ -111,8 +111,29 @@ enum Facets<'a> {
 }
 
 impl Facets<'_> {
+    /// How many entries its lists have: triangles, or strips and fans.
+    pub(crate) fn runs(&self) -> usize {
+        match self {
+            Self::Triangles(list) => list.len(),
+            Self::Strips { strips, fans } => strips.len() + fans.len(),
+        }
+    }
+
+    /// How many triangles it has, by the lengths of its lists alone: one or more for each run;
+    /// `None` where a run is none.
+    pub(crate) fn count(&self) -> Option<usize> {
+        match self {
+            Self::Triangles(list) => Some(list.len()),
+            Self::Strips { strips, fans } => strips
+                .iter()
+                .chain(*fans)
+                .map(|run| run.as_list()?.len().checked_sub(2).filter(|n| *n > 0))
+                .sum(),
+        }
+    }
+
     /// Calls `f` with the couples (0-based, below `couples`) of each triangle, in order.
-    fn each(
+    pub(crate) fn each(
         &self,
         couples: usize,
         mut f: impl FnMut([usize; 3]),
@@ -157,7 +178,7 @@ impl Facets<'_> {
 }
 
 /// The points of `COORDINATES_LIST` `id`, as many as it says.
-pub(super) fn coordinates(ex: &Exchange, id: u64) -> Option<Result<&[Param]>> {
+pub(crate) fn coordinates(ex: &Exchange, id: u64) -> Option<Result<&[Param]>> {
     let e = ex
         .get(id)
         .filter(|c| !c.is_complex() && c.name() == "COORDINATES_LIST")?;
@@ -179,7 +200,7 @@ pub(super) fn coordinates(ex: &Exchange, id: u64) -> Option<Result<&[Param]>> {
 
 impl<'a> Written<'a> {
     /// Face or surface set `id`, its counts checked against each other.
-    fn of(ex: &'a Exchange, id: u64, e: &'a Instance) -> Result<Self> {
+    pub(crate) fn of(ex: &'a Exchange, id: u64, e: &'a Instance) -> Result<Self> {
         let bad = |what| TessellatedError::Malformed { entity: id, what };
         let form = Form::of(e);
         let Form::Facets { face, strips } = form else {
@@ -231,7 +252,7 @@ impl<'a> Written<'a> {
     }
 
     /// The point of couple `i`, 0-based in the coordinates list.
-    fn point(&self, i: usize) -> Option<usize> {
+    pub(crate) fn point(&self, i: usize) -> Option<usize> {
         if self.points.is_empty() {
             (i < self.listed).then_some(i)
         } else {
@@ -632,6 +653,13 @@ impl<'a> Reader<'a> {
         });
         Ok(())
     }
+}
+
+/// A point of a coordinates list, in millimetres.
+pub(crate) fn point(p: &Param, mm: f64) -> Option<Point3> {
+    let p = numbers(p)?.map(|v| v * mm);
+    let near = p.iter().all(|v| v.abs() < MAX_COORDINATE);
+    near.then(|| Point3::from_array(p))
 }
 
 /// The coordinates of a point of a coordinates list, in file units.

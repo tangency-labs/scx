@@ -294,7 +294,7 @@ impl Reader<'_> {
             known.clone()?
         } else {
             let found = self.items_or_nothing(definition, &mut notes.budget.entries);
-            if found == Err(Skip::TooManyNotes) {
+            if found == Err(Skip::TooManyItems) {
                 return Err(Skip::TooManyNotes);
             }
             notes.items.insert(definition, found.clone());
@@ -309,15 +309,5 @@ impl Reader<'_> {
             return Err(other());
         }
         Ok((shape, NoteOn::Part))
-    }
-
-    /// The items of the shape aspect `aspect`, which may stand for nothing at all: none then, and
-    /// a cause where only a part of it does. What it goes through is taken from `left`.
-    fn items_or_nothing(&self, aspect: u64, left: &mut usize) -> Why<Vec<FileItem>> {
-        match self.walk(aspect, left, false).ok_or(Skip::TooManyNotes)?? {
-            // Components that only lead to one another name nothing and are no plain aspect.
-            (items, missing) if items.is_empty() != missing => Err(Skip::NoItems),
-            (items, _) => Ok(items),
-        }
     }
 }

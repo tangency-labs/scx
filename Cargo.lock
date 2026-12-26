@@ -591,6 +591,7 @@ dependencies = [
 name = "scx-hybrid"
 version = "0.1.0"
 dependencies = [
+ "scx-blend",
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
@@ -599,11 +600,17 @@ dependencies = [
  "scx-field-eval",
  "scx-field-mesh",
  "scx-make",
+ "scx-mass",
  "scx-mesh",
  "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-p21",
  "scx-planar",
+ "scx-record",
  "scx-step",
+ "scx-stitch",
+ "scx-surface",
 ]
 
 [[package]]
@@ -614,9 +621,12 @@ dependencies = [
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
+ "scx-curve",
  "scx-make",
  "scx-mass",
  "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-p21",
  "scx-planar",
  "scx-step",
@@ -1010,6 +1020,7 @@ dependencies = [
 name = "scx-step"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-blend",
  "scx-bodyq",
  "scx-boolean",

@@ -15,7 +15,7 @@ impl Out<'_, '_, '_> {
         // Unnamed, as the figure has it: a named property of one text is a user attribute to
         // some readers.
         let property = self.add("PROPERTY_DEFINITION", vec![s(""), s(""), r(self.at.pds)])?;
-        self.done.entities.push((Record::General(k), property));
+        self.did(Record::General(k), property, property);
         let class = self.add(
             "DESCRIPTIVE_REPRESENTATION_ITEM",
             vec![s(names::CLASS), s(&g.class)],

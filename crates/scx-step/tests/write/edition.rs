@@ -40,7 +40,7 @@ pub(crate) fn plate() -> (Brep, Pmi<On>) {
         Zone::Diameter,
         Some(Material::Maximum),
         vec![to("A", None), to("B", None)],
-        vec![wall],
+        vec![wall.clone()],
     );
     position.lower = vec![tol(
         ToleranceKind::Position,
@@ -49,7 +49,7 @@ pub(crate) fn plate() -> (Brep, Pmi<On>) {
         Zone::Diameter,
         None,
         vec![to("A", None)],
-        vec![wall],
+        vec![wall.clone()],
     )];
     let mut pmi = Pmi {
         standard: Some(Standard::Asme2009),
@@ -58,7 +58,7 @@ pub(crate) fn plate() -> (Brep, Pmi<On>) {
             dim(
                 Measured::Size {
                     size: Size::Diameter,
-                    items: vec![wall],
+                    items: vec![wall.clone()],
                 },
                 12.0,
                 Some(Limits::Fit {
@@ -600,18 +600,18 @@ fn only_a_check_that_is_written_asks_for_an_edition() {
     let across = Measured::Distance {
         location: Location::Linear,
         from: vec![far],
-        to: vec![face],
+        to: vec![face.clone()],
     };
     let size = Some(Record::Dimension(0));
     let cases = [
         (
             "a size of a face",
-            of(vec![sized(vec![face], None)], vec![]),
+            of(vec![sized(vec![face.clone()], None)], vec![]),
             size,
         ),
         (
             "a size of a corner",
-            of(vec![sized(vec![corner], None)], vec![]),
+            of(vec![sized(vec![corner.clone()], None)], vec![]),
             None,
         ),
         (

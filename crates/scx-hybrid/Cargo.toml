@@ -8,6 +8,8 @@ publish.workspace = true
 description = "Revisioned closed solids for external field queries"
 
 [dependencies]
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-field = { path = "../scx-field" }
 scx-field-eval = { path = "../scx-field-eval" }
 scx-field-mesh = { path = "../scx-field-mesh" }
@@ -21,10 +23,25 @@ scx-boolean = { path = "../scx-boolean" }
 scx-check = { path = "../scx-check" }
 
 [dev-dependencies]
+# Save, round and reopen a quilted solid.
+scx-blend = { path = "../scx-blend" }
+scx-mass = { path = "../scx-mass" }
+scx-record = { path = "../scx-record" }
+scx-surface = { path = "../scx-surface" }
+scx-stitch = { path = "../scx-stitch" }
 # Write and reimport the flange example.
 scx-step = { path = "../scx-step" }
 scx-p21 = { path = "../scx-p21" }
 scx-planar = { path = "../scx-planar" }
+
+# Their tests round-trip solids through STEP; cargo skips an example's tests otherwise.
+[[example]]
+name = "quilt_solid"
+test = true
+
+[[example]]
+name = "step_field"
+test = true
 
 [lints]
 workspace = true

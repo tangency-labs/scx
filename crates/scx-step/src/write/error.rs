@@ -13,8 +13,9 @@ use super::attributes::AttributePlace;
 
 use super::ids::Target;
 
+use super::drawn::{DrawnCause, Piece};
 use super::mesh::MeshCause;
-use crate::pmi::{Item, On, Record, ToleranceKind};
+use crate::pmi::{Contradiction, Item, On, Record, ToleranceKind, Unit};
 
 /// A curve or surface kind that has no form in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +86,7 @@ pub enum PmiCause {
         /// The face.
         item: On,
     },
-    /// A centre among other items: only a lone centre is a distance's end.
+    /// A centre among other items: a feature has centres alone or none.
     CentreNotAlone,
     /// A feature with no item.
     NoItems,
@@ -98,6 +99,31 @@ pub enum PmiCause {
     UnknownDatum {
         /// The letters.
         letters: String,
+    },
+    /// Faces that have no one centre: they are neither cylinders about one axis nor two parallel
+    /// planes apart, each of one face or more. Or they are not two faces or more, each once.
+    NoCentre {
+        /// The centre.
+        item: On,
+    },
+    /// A tolerance, or one of its datum references, that says two things that exclude each other.
+    Contradiction(Contradiction),
+    /// A tolerance modifier that AP242's rules do not have on such a feature or beside another of
+    /// the tolerance's (`geometric_tolerance_with_modifiers`): the derived feature (Ⓐ) of several
+    /// centres or of the whole part, two of `EACH_RADIAL_ELEMENT`, `EACH_ELEMENT` and
+    /// `INDIVIDUALLY`, or one of the last two on fewer than two items. In a file of edition 4,
+    /// also where another record takes it there, Ⓐ on anything but a centre and
+    /// `EACH_RADIAL_ELEMENT` on one item too.
+    ModifierRule {
+        /// The modifier's word.
+        word: String,
+    },
+    /// A modifier of the tolerance or of a datum reference by a word that no edition of AP242
+    /// has. The tolerance is written without it ([`Omitted::Modifier`](crate::write::Omitted)), or
+    /// the file refused.
+    UnknownModifier {
+        /// The modifier's word.
+        word: String,
     },
     /// More than three datum references.
     TooManyDatums,
@@ -182,6 +208,41 @@ pub enum PmiCause {
         /// The datum's letters.
         letters: String,
     },
+    /// A dimension without a nominal value, which RP 4.1 §5.2.1 asks for.
+    NoValue,
+    /// Limits written as values that are not finite or not in order, or none of them.
+    Range {
+        /// The lower limit.
+        lower: Option<f64>,
+        /// The upper limit.
+        upper: Option<f64>,
+    },
+    /// A path of an angle: only a length is measured along one.
+    PathOfAnAngle,
+    /// A number format of a deviation the dimension does not have, one in a unit of another
+    /// kind, or the two deviations' in two units.
+    Format,
+    /// A dimension modifier without words, given twice, with words that name something else, or
+    /// with more than 200 bytes of them, which the reader does not keep.
+    DimensionModifier {
+        /// Its words.
+        words: String,
+    },
+    /// A number that the unit of its format does not hold: written in it, it would be zero or past
+    /// the largest number, or two limits or deviations would no longer read back in their order.
+    ValueInUnit {
+        /// The number, in mm or radians; of two out of order, one with a unit.
+        value: f64,
+        /// The unit.
+        unit: Unit,
+    },
+    /// More modifiers than the reader takes of one dimension: 64, its qualifier counted as one.
+    /// The dimension is written without the last ones
+    /// ([`Omitted::Modifier`](crate::write::Omitted)), or the file refused.
+    TooManyModifiers {
+        /// The first that is not written.
+        word: String,
+    },
     /// A text note with no text.
     NoteText,
     /// A text note on a record the part does not have, on another note or on a general tolerance,
@@ -225,6 +286,10 @@ impl PmiCause {
             Self::NoItems => "step_pmi_no_items",
             Self::Letters { .. } => "step_pmi_letters",
             Self::UnknownDatum { .. } => "step_pmi_unknown_datum",
+            Self::NoCentre { .. } => "step_pmi_no_centre",
+            Self::Contradiction(c) => c.name(),
+            Self::ModifierRule { .. } => "step_pmi_modifier_rule",
+            Self::UnknownModifier { .. } => "step_pmi_unknown_modifier",
             Self::TooManyDatums => "step_pmi_too_many_datums",
             Self::NeedsDatum => "step_pmi_needs_datum",
             Self::TakesNoDatum => "step_pmi_takes_no_datum",
@@ -246,6 +311,13 @@ impl PmiCause {
             Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
             Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
             Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
+            Self::NoValue => "step_pmi_no_value",
+            Self::Range { .. } => "step_pmi_range",
+            Self::PathOfAnAngle => "step_pmi_path_of_an_angle",
+            Self::Format => "step_pmi_format",
+            Self::DimensionModifier { .. } => "step_pmi_dimension_modifier",
+            Self::ValueInUnit { .. } => "step_pmi_value_in_unit",
+            Self::TooManyModifiers { .. } => "step_pmi_too_many_modifiers",
             Self::NoteText => "step_pmi_note_text",
             Self::NoteRecord => "step_pmi_note_record",
             Self::RecordLeftOut => "step_pmi_record_left_out",
@@ -259,12 +331,13 @@ impl PmiCause {
 }
 
 /// A PMI item's kind as words, with its article.
-const fn item_word(item: Item) -> &'static str {
+const fn item_word(item: &Item) -> &'static str {
     match item {
         Item::Face(_) => "a face",
         Item::Edge(_) => "an edge",
         Item::Vertex(_) => "a vertex",
         Item::Centre(_) => "the centre of a face",
+        Item::CentreOf(_) => "the centre of several faces",
     }
 }
 
@@ -275,20 +348,36 @@ impl fmt::Display for PmiCause {
                 write!(
                     f,
                     "{} of body {} was not written",
-                    item_word(item.item),
+                    item_word(&item.item),
                     item.body
                 )
             }
             Self::NotACylinder { item } => write!(
                 f,
                 "{} of body {} is not a cylinder, so it has no centre",
-                item_word(item.item),
+                item_word(&item.item),
                 item.body
             ),
-            Self::CentreNotAlone => f.write_str("a centre is only a lone end of a distance"),
+            Self::CentreNotAlone => {
+                f.write_str("a centre is in one feature with something that is none")
+            }
             Self::NoItems => f.write_str("a feature names no face, edge or vertex"),
             Self::Letters { letters } => write!(f, "datum `{letters}` is empty or repeated"),
             Self::UnknownDatum { letters } => write!(f, "no datum `{letters}` is written"),
+            Self::NoCentre { item } => write!(
+                f,
+                "{} of body {} is no axis and no middle plane of two faces or more",
+                item_word(&item.item),
+                item.body
+            ),
+            Self::Contradiction(c) => c.fmt(f),
+            Self::ModifierRule { word } => write!(
+                f,
+                "the modifier {word} does not go with its feature or the other modifiers"
+            ),
+            Self::UnknownModifier { word } => {
+                write!(f, "no edition of AP242 has the modifier {word}")
+            }
             Self::TooManyDatums => f.write_str("more than three datums"),
             Self::NeedsDatum => f.write_str("its kind needs a datum"),
             Self::TakesNoDatum => f.write_str("its kind takes no datum"),
@@ -361,6 +450,27 @@ impl fmt::Display for PmiCause {
                 write!(
                     f,
                     "every datum target of the datum `{letters}` was left out"
+                )
+            }
+            Self::NoValue => f.write_str("it has no nominal value"),
+            Self::Range { lower, upper } => match (lower, upper) {
+                (Some(l), Some(u)) => write!(f, "{l} and {u} are not a lower and an upper limit"),
+                (Some(v), None) | (None, Some(v)) => write!(f, "{v} is not a limit"),
+                (None, None) => f.write_str("a range has no limit"),
+            },
+            Self::PathOfAnAngle => f.write_str("an angle is not measured along a path"),
+            Self::Format => f.write_str("a number format does not fit the number it is of"),
+            Self::ValueInUnit { value, unit } => {
+                let unit = unit.name();
+                write!(f, "{value:e} is lost, or its order, when written in {unit}")
+            }
+            Self::TooManyModifiers { word } => {
+                write!(f, "more than 64 modifiers and qualifiers, from {word} on")
+            }
+            Self::DimensionModifier { words } => {
+                write!(
+                    f,
+                    "`{words}` is no dimension modifier, is too long, or is there twice"
                 )
             }
         }
@@ -742,7 +852,7 @@ impl fmt::Display for IdCause {
                 Target::Item { part, on } => write!(
                     f,
                     "{} of body {} of part {part} was not written",
-                    item_word(on.item),
+                    item_word(&on.item),
                     on.body
                 ),
                 Target::Record { part, record } => {
@@ -833,6 +943,15 @@ pub enum WriteError {
         /// Why.
         cause: PmiCause,
     },
+    /// A part's dimensioning standard is one RP 4.1 §4 has no text for, and the options leave
+    /// nothing out ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no
+    /// file.
+    Standard {
+        /// The part.
+        part: usize,
+        /// The standard.
+        standard: crate::pmi::Standard,
+    },
     /// A persistent identifier does not write, and the options leave nothing out
     /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Id {
@@ -847,6 +966,20 @@ pub enum WriteError {
     Composite {
         /// Why.
         cause: CompositeCause,
+    },
+    /// Drawn PMI of a part the root does not reach, or of one that has some already.
+    DrawnPart {
+        /// The part.
+        part: usize,
+    },
+    /// A piece of a part's drawn PMI does not write; nothing of the file is written.
+    Drawn {
+        /// The part.
+        part: usize,
+        /// The piece.
+        piece: Piece,
+        /// Why.
+        cause: DrawnCause,
     },
 }
 
@@ -890,9 +1023,12 @@ impl WriteError {
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
             | Self::Recursive
+            | Self::DrawnPart { .. }
             | Self::FileName { .. }
             | Self::Attribute { .. }
+            | Self::Standard { .. }
             | Self::Pmi { .. } => ErrorKind::Refused,
+            Self::Drawn { cause, .. } => cause.kind(),
             Self::Body { cause, .. } => cause.kind(),
             Self::Id { cause, .. } => cause.kind(),
             Self::Composite { cause } => cause.kind(),
@@ -909,8 +1045,10 @@ impl WriteError {
             Self::Nothing => "step_write_nothing",
             Self::BadReference { .. } => "step_write_bad_reference",
             Self::ChildDensity { .. } => "step_write_child_density",
+            Self::DrawnPart { .. } => "step_write_drawn_part",
             Self::Recursive => "step_write_recursive",
             Self::FileName { .. } => "step_write_file_name",
+            Self::Standard { .. } => "step_write_standard",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Mesh { cause, .. } => cause.name(),
@@ -919,6 +1057,7 @@ impl WriteError {
             Self::Pmi { cause, .. } => cause.name(),
             Self::Id { cause, .. } => cause.name(),
             Self::Composite { cause } => cause.name(),
+            Self::Drawn { cause, .. } => cause.name(),
         }
     }
 
@@ -999,7 +1138,15 @@ impl fmt::Display for WriteError {
                 f,
                 "the material of child {child} of part {part}: its density is not a number above 0"
             ),
+            Self::DrawnPart { part } => {
+                write!(f, "part {part} is not written, or has drawn PMI twice")
+            }
             Self::Recursive => f.write_str("the part tree contains a part inside itself"),
+            Self::Standard { part, standard } => write!(
+                f,
+                "STEP has no agreed text for the dimensioning standard `{}` of part {part}",
+                standard.edition().unwrap_or_else(|| standard.product())
+            ),
             Self::FileName { part } => {
                 match part {
                     Some(part) => write!(f, "the file name of part {part}")?,
@@ -1016,6 +1163,16 @@ impl fmt::Display for WriteError {
                 write!(f, "attribute `{name}` of part {part} does not write")
             }
             Self::Cancelled => f.write_str("STEP export cancelled"),
+            Self::Drawn { part, piece, .. } => {
+                let (what, k) = match piece {
+                    Piece::Plane(k) => ("annotation plane", k),
+                    Piece::Callout(k) => ("callout", k),
+                    Piece::View(k) => ("saved view", k),
+                    Piece::Placeholder(k) => ("the placeholder of callout", k),
+                    Piece::DefaultView(k) => ("the mark of the default view on view", k),
+                };
+                write!(f, "{what} {k} of part {part} does not write")
+            }
             Self::Pmi { part, record, .. } => {
                 let (what, k) = record_words(*record);
                 write!(f, "PMI {what} {k} of part {part} does not write")
@@ -1050,6 +1207,7 @@ impl std::error::Error for WriteError {
             Self::Mesh { cause, .. } => Some(cause),
             Self::Id { cause, .. } => Some(cause),
             Self::Composite { cause } => Some(cause),
+            Self::Drawn { cause, .. } => Some(cause),
             _ => None,
         }
     }
@@ -1087,8 +1245,13 @@ impl scx_brep::Located for AttributeCause {
 impl scx_brep::Located for PmiCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::NotWritten { item } | Self::NotACylinder { item } => item.loci(),
+            Self::NotWritten { item } | Self::NotACylinder { item } | Self::NoCentre { item } => {
+                item.loci()
+            }
             Self::CentreNotAlone
+            | Self::Contradiction(_)
+            | Self::ModifierRule { .. }
+            | Self::UnknownModifier { .. }
             | Self::NoItems
             | Self::Letters { .. }
             | Self::UnknownDatum { .. }
@@ -1107,6 +1270,13 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetId { .. }
             | Self::TargetMovable
             | Self::TargetGeometry
+            | Self::NoValue
+            | Self::Range { .. }
+            | Self::PathOfAnAngle
+            | Self::Format
+            | Self::DimensionModifier { .. }
+            | Self::ValueInUnit { .. }
+            | Self::TooManyModifiers { .. }
             | Self::TargetExtent
             | Self::Edition { .. }
             | Self::CheckEdition { .. }
@@ -1176,11 +1346,14 @@ impl scx_brep::Located for WriteError {
             Self::Pmi { cause, .. } => cause.loci(),
             Self::Mesh { cause, .. } => cause.loci(),
             Self::Composite { cause } => cause.loci(),
+            Self::Drawn { cause, .. } => cause.loci(),
             Self::Nothing
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
+            | Self::DrawnPart { .. }
             | Self::Recursive
             | Self::FileName { .. }
+            | Self::Standard { .. }
             | Self::Exchange(..)
             | Self::Cancelled => Vec::new(),
             Self::Id { cause, .. } => cause.loci(),

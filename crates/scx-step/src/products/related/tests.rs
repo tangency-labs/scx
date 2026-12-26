@@ -390,6 +390,7 @@ fn walked_in(
     let lengths = Lengths {
         bodies: all().collect(),
         meshes: all().collect(),
+        others: BTreeMap::new(),
     };
     let mut holders = Holders::default();
     let (tree, warnings) = tree(
