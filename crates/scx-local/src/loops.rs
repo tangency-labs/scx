@@ -1950,6 +1950,69 @@ fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zo
     false
 }
 
+/// Two oblique plane sections reverse direction at their joint. Their
+/// shared angle chart is one-to-one, so compare heights at the same
+/// angle, even when the two sections run in opposite senses. Prove
+/// that any root is inside the joint zone and that every possible root
+/// crosses in the same direction (two simple roots must alternate).
+fn waves_join(
+    a: &scx_curve::AngleWave2,
+    ts: [f64; 2],
+    b: &scx_curve::AngleWave2,
+    joint: Point2,
+    scale: f64,
+    zone: f64,
+) -> bool {
+    use scx_num::trig::Trig;
+
+    if a.arcs() != b.arcs() {
+        return false;
+    }
+    let height = |w: &scx_curve::AngleWave2, t: Ivl| {
+        let (s, c) = t.sin_cos();
+        let (x, y) = w.amplitudes();
+        let (x, y) = (Ivl::from(x), Ivl::from(y));
+        let slope = (c * y - s * x) * Ivl::from(w.sense().sign());
+        (Ivl::from(w.mean()) + c * x + s * y, slope)
+    };
+    let mut runs = vec![(ts[0], ts[1])];
+    let mut rising = None;
+    // Limit the work of this sufficient test. An inconclusive pair
+    // goes back to the general loop check.
+    for _ in 0..128 {
+        let Some((l, r)) = runs.pop() else {
+            return true;
+        };
+        let t = Ivl::new(l.min(r), l.max(r));
+        let angle = Ivl::from(a.start()) + Ivl::from(a.sense().sign()) * t;
+        let other = (angle - Ivl::from(b.start())) * Ivl::from(b.sense().sign());
+        let (v, dv) = height(a, t);
+        let (w, dw) = height(b, other);
+        if v.hi < w.lo || v.lo > w.hi {
+            continue;
+        }
+        if (dv.lo > dw.hi || dv.hi < dw.lo)
+            && (v.hi - joint.y).abs().max((v.lo - joint.y).abs()) <= zone
+            && [l, r]
+                .into_iter()
+                .all(|u| (a.point(u).x - joint.x).abs() * scale <= zone)
+        {
+            let up = dv.lo > dw.hi;
+            if rising.is_some_and(|was| was != up) {
+                return false;
+            }
+            rising = Some(up);
+            continue;
+        }
+        let m = f64::midpoint(l, r);
+        if m == l || m == r {
+            return false;
+        }
+        runs.extend([(l, m), (m, r)]);
+    }
+    false
+}
+
 /// A cylinder cut at its seam, often the wall between two tilted caps.
 /// Try one box per use before subdividing. With the loop closed in this
 /// chart and the seam present there are no shifted copies to meet. Each
@@ -2019,9 +2082,8 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
             && apart(b.bx, d.bx)
             && pairs.iter().all(|(p, q)| p.mask & q.mask != 0);
     }
-    // A partial turn between level rims and two oblique cuts.
-    // All four are graphs over u. Exclude periodic copies, opposite
-    // sides and each pair of neighbours away from their common end.
+    // A partial turn cut by four planes. Exclude periodic copies,
+    // opposite sides and neighbours away from their common end.
     let lo = |p: &Side<'_>| p.start.x.min(p.end.x);
     let hi = |p: &Side<'_>| p.start.x.max(p.end.x);
     let apart_u = |p: &Side<'_>, q: &Side<'_>| (lo(p) - hi(q)).max(lo(q) - hi(p)) * sc[0] > zone;
@@ -2030,26 +2092,51 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
         if l.axis() == scx_curve::AngleAxis::U && l.rate() == 0.0)
     };
     let wave = |p: &Side<'_>| matches!(p.curve, Curve2::AngleWave(_));
-    let [r, s, u, v] = if level(a) { [a, c, b, d] } else { [b, d, a, c] };
-    if !(level(r)
-        && level(s)
-        && wave(u)
-        && wave(v)
-        && apart_u(u, v)
-        && (r.start.y - s.start.y).abs() > zone)
-    {
-        return false;
-    }
     let min = lo(a).min(lo(b)).min(lo(c)).min(lo(d));
     let max = hi(a).max(hi(b)).max(hi(c)).max(hi(d));
-    (period - (max - min)) * sc[0] > zone
-        && pairs.iter().all(|(p, q)| {
-            if level(p) {
-                cut_ends_at(q.curve, q.ts[0], q.ts[1], p.end, sc[0], zone)
-            } else {
-                cut_ends_at(p.curve, p.ts[1], p.ts[0], q.start, sc[0], zone)
-            }
-        })
+    if (period - (max - min)) * sc[0] <= zone {
+        return false;
+    }
+    let advances = |p: &Side<'_>, q: &Side<'_>| (p.end.x - p.start.x) * (q.end.x - q.start.x) > 0.0;
+    if [a, b, c, d].into_iter().all(wave) {
+        return apart(a.bx, c.bx)
+            && apart(b.bx, d.bx)
+            && pairs.iter().all(|(p, q)| {
+                advances(p, q)
+                    || matches!((p.curve, q.curve), (Curve2::AngleWave(x), Curve2::AngleWave(y))
+                if waves_join(x, p.ts, y, q.start, sc[0], zone))
+            });
+    }
+    let [r, s, u, v] = if level(a) {
+        [a, c, b, d]
+    } else if level(b) {
+        [b, d, a, c]
+    } else if level(c) {
+        [c, a, b, d]
+    } else {
+        [d, b, a, c]
+    };
+    if !(level(r) && wave(u) && wave(v) && apart_u(u, v)) {
+        return false;
+    }
+    if level(s) {
+        if (r.start.y - s.start.y).abs() <= zone {
+            return false;
+        }
+    } else if !wave(s) || !apart(r.bx, s.bx) {
+        return false;
+    }
+    pairs.iter().all(|(p, q)| {
+        if level(p) {
+            cut_ends_at(q.curve, q.ts[0], q.ts[1], p.end, sc[0], zone)
+        } else if level(q) {
+            cut_ends_at(p.curve, p.ts[1], p.ts[0], q.start, sc[0], zone)
+        } else {
+            // Each wave advances strictly in u. If the two run in the
+            // same direction, only their joined ends can meet.
+            advances(p, q)
+        }
+    })
 }
 
 /// Whether face `face`'s loops stand apart in its uv, and each clear of itself, read
@@ -2396,6 +2483,28 @@ mod tests {
     use super::*;
     use crate::extend::ExtendRefusal;
     use crate::replace::{ReplaceRefusal, Verdict};
+
+    #[test]
+    fn two_oblique_cuts_must_not_cross_again_after_the_joint() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let arcs = Arcs::turn(TAU);
+        let zone = Resolution::DEFAULT.zone().mm();
+        // Measured from the same angle, the heights are 2 cos t
+        // and cos t + cos e. The crossings are at -e and +e.
+        let a = AngleWave2::new(arcs, 0., Sense::Forward, 0., 2., 0.).unwrap();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for e in [0.1_f64, zone / 4.] {
+                let b = AngleWave2::new(arcs, 0., sense, fmath::cos(e), 1., 0.).unwrap();
+                for sign in [-1., 1.] {
+                    let t = e * sign;
+                    let joint = b.point(t * sense.sign());
+                    assert!(waves_join(&a, [sign, t], &b, joint, 1., zone));
+                    assert!(!waves_join(&a, [-sign, t], &b, joint, 1., zone));
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_level_rim_can_touch_the_cut_but_not_meet_it_again() {

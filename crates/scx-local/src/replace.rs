@@ -5094,7 +5094,7 @@ impl Work<'_, '_> {
                     && e.fins().any(|f| !self.new.contains_key(&f.face))
             })?;
             let EdgeShape::Curve {
-                curve: Curve::Circle(c),
+                curve: c @ (Curve::Circle(_) | Curve::Ellipse(_)),
                 interval,
             } = arc.shape()
             else {
@@ -5105,7 +5105,10 @@ impl Work<'_, '_> {
             } else {
                 (interval.max(), -1.0)
             };
-            let tangent = *c.jet::<1>(t, Approach::Above).d[0].normalized()? * sign;
+            // A slanted cap cuts an ellipse. Its axial travel does not
+            // change which way the arc runs around the cylinder.
+            let d = c.jet::<1>(t, Approach::Above).d[0];
+            let tangent = *(d - axis * d.dot(axis)).normalized()? * sign;
             if tangent.cross(way).length() > SAME_DIRECTION {
                 return None;
             }

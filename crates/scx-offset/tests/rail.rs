@@ -381,7 +381,7 @@ fn an_open_round_goes_where_it_is_put_and_leaves_a_sharp_edge() {
 }
 
 /// Shift a round out along both walls and lean them to touch it at one
-/// end. At the other each wall cuts the circle twice. The nearer hit
+/// end. At the other each wall cuts the end arc twice. The nearer hit
 /// extends the old arc outside the wall, the farther one trims it.
 #[test]
 fn leaning_walls_cut_the_moved_round_on_its_own_side() {
@@ -392,39 +392,64 @@ fn leaning_walls_cut_the_moved_round_on_its_own_side() {
     let mut scratch = PlainCx::new();
     let cx = &mut scratch.cx(&doc);
     for sign in [1., -1.] {
-        let body = rounded(sign, false, cx);
-        let round = body.face(cylinder(&body)).unwrap();
+        let blank = rounded(sign, false, cx);
         for end in [1., -1.] {
-            let out = 0.1;
-            let by = (V::Z - V::Y * sign) * out;
-            let shift = Affine::from_axes(V::X, V::Y, V::Z, P::ORIGIN + by);
-            let mut with = vec![(round.id(), round.surface().transformed(&shift).unwrap().0)];
-            for normal in [V::Z, V::Y * -sign] {
-                let wall = body
-                    .faces()
-                    .find(|f| {
-                        matches!(f.surface(), Surface::Plane(p)
+            let out: f64 = 0.1;
+            let x = -end * 10.;
+            let a = 4. - out;
+            let b = 6. + out + (16. - a * a).sqrt();
+            let points = [P::new(x, -sign * b, 10.), P::new(x, -sign * 10., b)];
+            let normal = V::X * -end;
+            let cap = blank
+                .faces()
+                .find(|f| {
+                    matches!(f.surface(), Surface::Plane(p)
+                if p.frame().z().as_vec().dot(normal) > 0.99)
+                })
+                .unwrap();
+            // Tilt about the line through the two expected hits. The old end
+            // arc becomes an ellipse but the new endpoints stay the same.
+            for slope in [0., -0.03, 0.03] {
+                let axis = normal + (V::Z - V::Y * sign) * slope;
+                let tilted;
+                let body = if slope == 0. {
+                    &blank
+                } else {
+                    let frame = Frame::new(points[0], axis, V::Y).unwrap();
+                    tilted =
+                        replace_faces(&blank, &[(cap.id(), Surface::Plane(Plane::new(frame)))], cx)
+                            .unwrap();
+                    &tilted.body
+                };
+                let round = body.face(cylinder(body)).unwrap();
+                let by = (V::Z - V::Y * sign) * out;
+                let shift = Affine::from_axes(V::X, V::Y, V::Z, P::ORIGIN + by);
+                let mut with = vec![(round.id(), round.surface().transformed(&shift).unwrap().0)];
+                for normal in [V::Z, V::Y * -sign] {
+                    let wall = body
+                        .faces()
+                        .find(|f| {
+                            matches!(f.surface(), Surface::Plane(p)
                     if p.frame().z().as_vec().dot(normal) > 0.99)
-                    })
-                    .unwrap();
-                let hinge = P::ORIGIN + normal * 10. - V::X * (end * 10.);
-                let tilt = normal - V::X * (end * out / 20.);
-                let frame = Frame::new(hinge, tilt, V::X).unwrap();
-                with.push((wall.id(), Surface::Plane(Plane::new(frame))));
-            }
-            for _ in 0..2 {
-                with.reverse();
-                let done = replace_faces(&body, &with, cx).unwrap();
-                let check = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
-                assert!(check.is_clean() && check.class == scx_check::Class::Solid);
-                let x = -end * 10.;
-                let a = 4. - out;
-                let b = 6. + out + (16. - a * a).sqrt();
-                for p in [P::new(x, -sign * b, 10.), P::new(x, -sign * 10., b)] {
-                    assert!(
-                        done.body.vertices().any(|v| v.point().distance(p) < 1e-8),
-                        "{p:?}"
-                    );
+                        })
+                        .unwrap();
+                    let hinge = P::ORIGIN + normal * 10. - V::X * (end * 10.);
+                    let tilt = normal - V::X * (end * out / 20.);
+                    let frame = Frame::new(hinge, tilt, V::X).unwrap();
+                    with.push((wall.id(), Surface::Plane(Plane::new(frame))));
+                }
+                for _ in 0..2 {
+                    with.reverse();
+                    let done = replace_faces(body, &with, cx)
+                        .unwrap_or_else(|e| panic!("{sign} {end} {slope}: {e:?}"));
+                    let check = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+                    assert!(check.is_clean() && check.class == scx_check::Class::Solid);
+                    for p in points {
+                        assert!(
+                            done.body.vertices().any(|v| v.point().distance(p) < 1e-8),
+                            "{p:?}"
+                        );
+                    }
                 }
             }
         }
