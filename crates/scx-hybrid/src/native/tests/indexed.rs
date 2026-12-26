@@ -104,8 +104,7 @@ fn keeping_the_overrun_face_still_misses_the_nearest_point() -> Result<(), Error
     Ok(())
 }
 
-#[test]
-fn a_spline_continuation_cannot_hide_outside_the_face_box() -> Result<(), Error> {
+fn block_with_spline_cap(end: f64) -> Result<(Brep, FaceId), Error> {
     use scx_num::extent2d::Extent2d;
     let doc = Document::default();
     let made = scx_make::block(
@@ -117,21 +116,23 @@ fn a_spline_continuation_cannot_hide_outside_the_face_box() -> Result<(), Error>
     let id = made.faces.top;
     // The same top plane x=u, y=v, z=1. Only the end knot changes.
     // The outer trim still reaches x=1 on the end piece's continuation.
-    let with_top = |end| {
-        let uv = Extent2d::from_bounds(0., 0., end, 1.).ok_or(Error::Invalid)?;
-        let mut draft = made.body.edit();
-        let top = draft.face_mut(id).ok_or(Error::Defect)?;
-        top.surface = top
-            .surface
-            .to_nurbs(&uv)
-            .map_err(|_| Error::Invalid)?
-            .into();
-        draft
-            .finish(&doc)
-            .map(|(body, _)| body)
-            .map_err(|_| Error::Defect)
-    };
-    let short = with_top(1. - 1e-6)?;
+    let uv = Extent2d::from_bounds(0., 0., end, 1.).ok_or(Error::Invalid)?;
+    let mut draft = made.body.edit();
+    let top = draft.face_mut(id).ok_or(Error::Defect)?;
+    top.surface = top
+        .surface
+        .to_nurbs(&uv)
+        .map_err(|_| Error::Invalid)?
+        .into();
+    draft
+        .finish(&doc)
+        .map(|(body, _)| (body, id))
+        .map_err(|_| Error::Defect)
+}
+
+#[test]
+fn a_spline_continuation_cannot_hide_outside_the_face_box() -> Result<(), Error> {
+    let (short, id) = block_with_spline_cap(1. - 1e-6)?;
     let face = short.face(id).ok_or(Error::Defect)?;
     let uv = face.uv_box().ok_or(Error::Defect)?;
     assert!(uv.x_max() < 1.);
@@ -143,10 +144,131 @@ fn a_spline_continuation_cannot_hide_outside_the_face_box() -> Result<(), Error>
         BrepSolid::metered_only(short),
         Err(Error::Unsupported)
     ));
-    let exact = BrepSolid::metered_only(with_top(1.)?)?;
+    // One step short leaves a genuine continuation. Its travel fits
+    // within the rounding allowance. The original trim is unchanged.
+    let (rounded, id) = block_with_spline_cap(1.0_f64.next_down())?;
+    let pad = continuation(rounded.face(id).ok_or(Error::Defect)?).ok_or(Error::Defect)?;
+    assert!(pad >= 1. - 1.0_f64.next_down());
+    let bx = rounded.bounding_box().ok_or(Error::Defect)?;
+    let solid = BrepSolid::metered_only(rounded)?;
+    assert!(solid.spatial_bounds().max[0] > bx.max().x);
+    let boxes = solid.boxes.as_ref().ok_or(Error::Defect)?;
+    for (face, padded) in solid.body().faces().zip(boxes) {
+        let original = index::cover(face).ok_or(Error::Defect)?;
+        assert!(padded.x_min() < original.x_min());
+        assert!(padded.x_max() > original.x_max());
+    }
+    assert_eq!(
+        solid
+            .body()
+            .face(id)
+            .ok_or(Error::Defect)?
+            .uv_box()
+            .ok_or(Error::Defect)?
+            .x_max(),
+        1.0_f64.next_down()
+    );
+    for x in [0.5, 0.95] {
+        let d = solid.query([x, 0.5, 1.25], &mut Budget::unlimited(), &Stop::new())?;
+        assert!((d - 0.25).abs() < 1e-14);
+    }
+    // At the seam the surface and wall tie. Even if the sign or
+    // global proof is inconclusive, the trim witness must survive.
+    let seam = solid.closest_with(
+        Point3::new(1., 0.5, 1.25),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )?;
+    assert_eq!(seam.distance.mm(), 0.25);
+    assert_eq!(seam.point, Point3::new(1., 0.5, 1.));
+    let exact = BrepSolid::metered_only(block_with_spline_cap(1.)?.0)?;
     assert!(exact.boxes.is_some());
     let [x, y, z] = exact.spatial_bounds().max;
     assert!(x >= 1. && y >= 1. && z >= 1.);
+    Ok(())
+}
+
+#[test]
+fn a_clamped_inside_foot_can_hide_a_closer_point_on_an_admitted_strip() -> Result<(), Error> {
+    let step = 1. / 1_073_741_824.; // 2^-30 mm
+    let end = 1. - 4. * step;
+    let (body, cap) = block_with_spline_cap(end)?;
+    let block = BrepSolid::metered_only(body)?;
+    let height = 1. / 8192.;
+    let above = |x| Point3::new(x, 0.5, 1. + height);
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+
+    // The wall wins when closer to x=1 than to the clamped foot.
+    // Replacing the same wall by a spline forces the rim-verification
+    // path as well as the fast path on the original block.
+    let Entity::Face(wall) = block
+        .nearest(above(1. - step), &mut work, &stop)?
+        .hit
+        .member
+    else {
+        return Err(Error::Defect);
+    };
+    assert_ne!(wall, cap);
+    let uv = block
+        .body
+        .face(wall)
+        .and_then(Face::uv_box)
+        .ok_or(Error::Defect)?;
+    let mut draft = block.body.edit();
+    let side = draft.face_mut(wall).ok_or(Error::Defect)?;
+    side.surface = side
+        .surface
+        .to_nurbs(&uv)
+        .map_err(|_| Error::Invalid)?
+        .into();
+    let second = BrepSolid::metered_only(
+        draft
+            .finish(&Document::default())
+            .map_err(|_| Error::Defect)?
+            .0,
+    )?;
+
+    for (solid, fast) in [(&block, true), (&second, false)] {
+        for (x, winner) in [(end + step, cap), (1. - step, wall)] {
+            let p = above(x);
+            let trim = solid.body.face(cap).ok_or(Error::Defect)?;
+            let uv = Point2::new(x, p.y);
+            assert_eq!(trim.contains_uv(uv), Some(UvSide::Inside));
+            assert_eq!(trim.surface().point(uv), Point3::new(x, p.y, 1.));
+            let foot = face_uv(&solid.body, cap, p, &mut work, &stop).map_err(query_error)?;
+            assert_eq!(foot.side, Some(UvSide::Inside));
+            assert_eq!(foot.uv.x, end);
+            let raw = solid.nearest(p, &mut work, &stop)?.hit;
+            assert_eq!(raw.exact, fast);
+            assert_eq!(
+                solid.unresolved_continuation(p, &raw, &mut work, &stop)?,
+                Some(cap)
+            );
+            let mut budget = Budget::unlimited();
+            let hit = solid.closest_with(p, &mut budget, &stop)?;
+            assert_eq!(hit.member, Entity::Face(winner));
+            assert!(hit.distance.mm() > height);
+            assert!(!hit.exact);
+            assert_eq!(
+                solid.query(p.to_array(), &mut work, &stop),
+                Err(Error::Unknown)
+            );
+            assert_eq!(
+                solid.closest_with(p, &mut Budget::new(budget.used() - 1), &stop),
+                Err(Error::Limit)
+            );
+        }
+        // A nearby foot in the natural span still gives the signed distance.
+        assert_eq!(
+            solid.query(above(end - step).to_array(), &mut work, &stop)?,
+            height
+        );
+    }
+    let contact = Point3::new(end, 0.5, 1.);
+    let zero = block.closest_with(contact, &mut work, &stop)?;
+    assert_eq!(zero.point, contact);
+    assert!(zero.exact);
     Ok(())
 }
 

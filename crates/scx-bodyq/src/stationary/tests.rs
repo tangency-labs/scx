@@ -62,6 +62,25 @@ fn a_trim_past_an_open_end_needs_more_than_the_natural_spans() {
     // then has an interior zero on the continuation of the last span.
     let uv = scx_num::vector2d::Point2::new(end.midpoint(1.), 0.5);
     assert_eq!(face.contains_uv(uv), Some(UvSide::Inside));
+    // This threshold includes the entire face. Only the slope can
+    // exclude the distant foot, including on the continued cell.
+    let mut work = Budget::unlimited();
+    let stop = Stop::new();
+    let excludes = |budget: &mut Budget| {
+        excludes_interior_minimum(
+            face,
+            Point3::new(2., 0.5, 0.),
+            Length::from_mm(4.),
+            budget,
+            &stop,
+        )
+    };
+    assert!(excludes(&mut work).unwrap());
+    assert!(excludes(&mut Budget::new(work.used())).unwrap());
+    assert!(matches!(
+        excludes(&mut Budget::new(work.used() - 1)),
+        Err(BodyqError::Exhausted { .. })
+    ));
     let p = face.surface().point(uv);
     assert_eq!(
         trimmed_spline_distance(
@@ -124,6 +143,10 @@ fn removal_of_the_stationary_point_changes_the_proof() {
 }
 
 fn trough(crease: bool) -> NurbsSurface<3> {
+    trough_to(crease, 1.)
+}
+
+fn trough_to(crease: bool, end: f64) -> NurbsSurface<3> {
     let (degree, knots, mid) = if crease {
         (1, vec![0., 0., 0.5, 1., 1.], 0.)
     } else {
@@ -131,15 +154,45 @@ fn trough(crease: bool) -> NurbsSurface<3> {
     };
     let points = [(0., 1.), (0.5, mid), (1., 1.)]
         .into_iter()
-        .flat_map(|(x, z)| [[x, 0., z], [x, 1., z]])
+        .flat_map(|(x, z)| [[x, 0., z], [x, end, z]])
         .collect();
     NurbsSurface::new(
         KnotVector::new(degree, knots).unwrap(),
-        KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+        KnotVector::new(1, vec![0., 0., end, end]).unwrap(),
         Net::new(3, 2, points).unwrap(),
         None,
     )
     .unwrap()
+}
+
+#[test]
+fn the_crease_continues_past_the_transverse_end() {
+    let body = sheet(&trough(true), None);
+    let id = body.faces().next().unwrap().id();
+    let mut draft = body.edit();
+    let end = 1. - 1e-6;
+    draft.face_mut(id).unwrap().surface = Surface::from(trough_to(true, end));
+    let body = draft
+        .finish(&Document::default())
+        .map_err(|e| e.cause)
+        .unwrap()
+        .0;
+    let face = body.face(id).unwrap();
+    assert!(face.net_reach().unwrap().y_max() >= 1.);
+    let excludes = |x| {
+        excludes_interior_minimum(
+            face,
+            Point3::new(x, end.midpoint(1.), -0.125),
+            Length::from_mm(8.),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    // Below the crease the minimum is on its continuation. Far to
+    // the right both sides descend, including the neighbouring strip.
+    assert!(!excludes(0.5));
+    assert!(excludes(4.));
 }
 
 #[test]
