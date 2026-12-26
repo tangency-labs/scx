@@ -94,7 +94,8 @@ fn left(by: Vec3) -> f64 {
     8000. - sum * h
 }
 
-/// `run` with no net read as another surface, under Prove and under Sample.
+/// `run` with geometry promotion disabled, under Prove and under Sample: the moved wall's net is not
+/// read as a ball. The bevel's, which stays, is still read as a cone to be continued.
 fn unread(run: impl Fn(&mut Cx<'_>)) {
     let doc = Document::default();
     let mut pc = PlainCx::new();

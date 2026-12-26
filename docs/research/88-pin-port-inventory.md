@@ -167214,7 +167214,7 @@ loop that closes across from the rim's vertex, and the edge was refused `ClosedT
 7589.364512, Full clean. The wall had become the 0.05 mm wide patch round the ball's far pole, and the bevel a cone down to it.
 
 - **Why.** A net made over a face's own box ends at its mouth. Moved, its mouth's crossing with the bevel runs off that end, so no closed section was found there. The bevel's net is a kept one and was continued, 7 mm down, where the cone meets the ball again beside
-  the far pole. That was the only crossing left, and `vertex` takes the nearest of those it is given. Nothing asked whether it was the same one. No net was read as a ball for it, and it does not depend on promotion.
+  the far pole. That was the only crossing left, and `vertex` takes the nearest of those it is given. Nothing asked whether it was the same one. The wall was not continued at all, so nothing read it as a ball there; the bevel's net was read as a cone. The fault does not depend on promotion.
 - **The cure is the pin's**: its executive continues every face (`get_create_extended_surface`), scx only the kept ones, since a surface given by a caller holds only where the caller says. A net the rigid map carries is the old one, so it is now continued too:
   `Work::widen`, sized by `local_reach` with the map undone on the faces beside it (`moved_beside`). Only where those faces now cut it past its ends (`runs_off_its_net`, at the stations its reach is read at); a net still cut within them is met as it is.
   Continued always, a ball boss pushed in 0.4 was lost (`ClosedTraced`, its section in pieces on the longer net).

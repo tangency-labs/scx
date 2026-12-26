@@ -3304,6 +3304,9 @@ impl Work<'_, '_> {
     /// where the edge stands, and that is no other crossing. Where either reading is of faces
     /// that touch, nothing is said.
     ///
+    /// A veto, not a proof that the edge kept its crossing: an open edge between two faces is not
+    /// asked, and two crossings with a third between them can run the same way.
+    ///
     /// perf: up to eight feet for a closed edge or a seam's end beside a net, none elsewhere.
     ///
     /// # Errors
