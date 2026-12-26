@@ -8916,3 +8916,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): `NoRoom` at 0.5 and 5 on the whole joint and at 2 on either half.
 - scx: builds them, sampled to within the fit's 5e-6 mm over the round's area (3.1e-5 to 1.2e-4 mm3 out at 5) and proved 7e-9 mm3 out at 5.
 - Row: none (scx right; PF9555 and PF9556 are scx's own refusals of it). Evidence: crates/scx-blend/tests/smooth_point_vertex.rs.
+
+### `wall-and-recess-moved-in-together-refused`
+
+**solidcore refuses some moves of a wall and a recess together that have a plain answer.**
+
+- Input: a block from (-12, -12, -10) to (8.2, 12, 10) less a torus about (0, 0, 9), radii 7 and 2, axis z; the wall x = 8.2 and the torus face moved together by (-0.6, 0.9, -0.2). Also the wall at 8.7 by (-0.6, 0.9, 0.5), and a ball of radius 4 about (6, 0, 9) with the wall at 8, by (-0.6, 0.9, -0.2) and (-0.6, 0.9, 0.5).
+- Truth: 8941.686700643 and 9285.610966046 for the ring, by slices integrated outside either kernel; 9151.587464367 and 9178.770725234 for the ball, solidcore's own fresh cut at the new place.
+- solidcore (pin e5dbdcde30, every fix on, run): `Status(1001)` on all four, in either pick order. It builds the same parts for moves outwards.
+- scx: builds all four at those volumes, Full clean.
+- Evidence: crates/scx-local/tests/move_faces.rs holds the arrangement. Row: PF9921.

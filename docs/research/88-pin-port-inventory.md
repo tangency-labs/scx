@@ -170788,3 +170788,12 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
 - Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+
+## PF9921 as built (2026-12-26, PR #690)
+
+- A wall and a curved recess moved together carry their shared section with them. Its ends on a face that stays can lie past the traced curve's end; the edit stopped as `LoopOpen`. The plan asked only the curves of kept edges whether they reach their ends (`Work::falls_short`); it now asks a carried curve too, on its image, and meets the two new surfaces again over the work box where it falls short. This is the pin's route: `mate_edges` puts the edge on the section of the extended surfaces.
+- An end carried by the edge's own map is not asked. One section serves all short edges of a pair of faces.
+- Compared with main cd99005b2e over moved rings, cylinders, cones, balls and grooves: every body main builds is unchanged. The pin e5dbdcde30 builds 40 of 45 ring moves asked; scx builds those 40, main 19 of them.
+- A ring sunk so far that its inner rim passes the wall keeps the rim's lip past the wall, as the pin does: the wall never bounded that part of the top.
+- Tests: scx-local `move_faces.rs`. sampled: none new. retries: none.
+- Left, refused by name on main too: moves after which the opening no longer reaches the wall's top edge or reaches another way round.
