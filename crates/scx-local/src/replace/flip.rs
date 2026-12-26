@@ -210,48 +210,70 @@ fn stands(x: Point3, (at, n): Stored) -> Ivl {
     height(x, at, n) / n.map(Ivl::from).norm()
 }
 
-/// The wall cuts the ring in two disjoint ovals, one on either side of the plane through the
-/// ring's axis and the wall's normal.
+/// The ring's axes as its points are evaluated (`O + w (cos u X + sin u Y) + s Z`): X and Z as
+/// stored, which may be a hair off square (`Frame::from_axes`), and Y as the frame makes it.
+fn axes(ring: &Torus) -> [Vec3<Ivl>; 3] {
+    let f = ring.frame();
+    [f.x(), f.y(), f.z()].map(|a| a.map(Ivl::from))
+}
+
+/// The wall cuts the ring in two disjoint ovals, one on either side of the plane [`beside`]
+/// measures from.
 ///
-/// For each minor angle the wall cuts the corresponding parallel circle twice: the circle at the
-/// tube's centre reaches `R |z x n|` along the wall's normal, and the minor angle moves either
-/// extreme by at most the tube's radius. An enclosure that leaves this open says no.
+/// For each minor angle the wall cuts the corresponding parallel circle twice: with `n` the
+/// wall's unit normal the circle at the tube's centre reaches `R |(X . n, Y . n)|` along it, and
+/// the minor angle moves either extreme by at most `r |(X . n, Y . n, Z . n)|`. An enclosure that
+/// leaves this open says no.
 fn two_ovals(ring: &Torus, wall: Stored, tol: f64) -> bool {
-    let (z, n) = (ring.frame().z().map(Ivl::from), wall.1.map(Ivl::from));
+    let Some(n) = wall.1.map(Ivl::from).unit() else {
+        return false;
+    };
+    let [a, b, c] = axes(ring).map(|x| x.dot(n));
     let off = Ivl::from(stands(ring.frame().origin(), wall).mag());
-    let near = off + Ivl::from(ring.minor().mm()) + Ivl::from(tol);
-    let reach = Ivl::from(ring.major().mm()) * z.cross(n).norm() / (z.norm() * n.norm());
-    near.hi < reach.lo
+    let tube = Ivl::from(ring.minor().mm()) * Vec3::new(a, b, c).norm();
+    let reach = Ivl::from(ring.major().mm()) * Vec3::new(a, b, Ivl::from(0.0)).norm();
+    (off + tube + Ivl::from(tol)).hi < reach.lo
 }
 
 /// The lid, square to the ring's axis, touches the ring along a circle: the whole upper or the
-/// whole lower circle `O +- r z + R e` of the ring lies within `tol` of it.
+/// whole lower circle `O +- r Z + R (cos u X + sin u Y)` of the ring lies within `tol` of it.
 ///
 /// Along the lid's unit normal `m` a point of that circle stands off by the circle's centre's
-/// own distance and `R (e . m)`, which over the turn of `e` reaches `R |z x m|`: a lean too small
-/// to see at the centre counts by the ring's radius.
+/// own distance and `R (cos u (X . m) + sin u (Y . m))`, which over the turn reaches
+/// `R |(X . m, Y . m)|`: a lean too small to see at the centre counts by the ring's radius, the
+/// lid's or that of the ring's own X.
 fn rests(ring: &Torus, lid: Stored, tol: f64) -> bool {
-    let (Some(z), Some(m)) = (
-        ring.frame().z().map(Ivl::from).unit(),
-        lid.1.map(Ivl::from).unit(),
-    ) else {
+    let Some(m) = lid.1.map(Ivl::from).unit() else {
         return false;
     };
+    let [a, b, c] = axes(ring).map(|x| x.dot(m));
     let h = stands(ring.frame().origin(), lid);
-    let lean = Ivl::from(ring.major().mm()) * z.cross(m).norm();
-    let rise = Ivl::from(ring.minor().mm()) * z.dot(m);
+    let lean = Ivl::from(ring.major().mm()) * Vec3::new(a, b, Ivl::from(0.0)).norm();
+    let rise = Ivl::from(ring.minor().mm()) * c;
     [h + rise, h - rise]
         .iter()
         .any(|centre| (Ivl::from(centre.mag()) + lean).hi <= tol)
 }
 
-/// How far `x` lies to one side of the plane through the ring's axis and the wall's normal,
-/// which parts the two ovals of [`two_ovals`].
+/// How far `x` lies to one side of the plane that parts the two ovals of [`two_ovals`].
+///
+/// With `(a, b) = (X . n, Y . n)` the wall meets a parallel circle of radius `w` at two angles
+/// alike on either side of `(a, b)`'s own. The measure is `w` times the sine of the angle from
+/// there: `w (a sin u - b cos u) / |(a, b)|`, the parts of `x` along X and Y read with the axes'
+/// dual, as they need not be square.
 fn beside(x: Point3, ring: &Torus, wall: Stored) -> Ivl {
-    let along = (ring.frame().z().map(Ivl::from)).cross(wall.1.map(Ivl::from));
-    let (x, o) = (x.to_vec().map(Ivl::from), ring.frame().origin().to_vec());
-    let o = o.map(Ivl::from);
-    Vec3::new(x.x - o.x, x.y - o.y, x.z - o.z).dot(along) / along.norm()
+    let n = wall.1.map(Ivl::from);
+    let [ex, ey, ez] = axes(ring);
+    let (a, b) = (ex.dot(n), ey.dot(n));
+    let (x, o) = (x.to_vec(), ring.frame().origin().to_vec());
+    let d = Vec3::new(
+        Ivl::difference(x.x, o.x),
+        Ivl::difference(x.y, o.y),
+        Ivl::difference(x.z, o.z),
+    );
+    let (yz, zx) = (ey.cross(ez), ez.cross(ex));
+    let reach = Vec3::new(a, b, Ivl::from(0.0)).norm();
+    (d.dot(zx) * a - d.dot(yz) * b) / (reach * ex.dot(yz))
 }
 
 /// The wall went from one side of `x` to the other, by more than `off` on either: `old` and
@@ -1081,5 +1103,79 @@ mod tests {
             (Point3::new(0.0, 0.0, 0.0), Vec3::Z),
             2e-5
         ));
+    }
+
+    /// `Frame::from_axes` keeps an X a hair off square to Z, and the ring's points follow it. On
+    /// a ring of 2^31 an X that leans by 2^-49 and a lid that leans the other way by 9 * 2^-50
+    /// part by 2.1e-5 where the lid should rest. Square, or leaning the same way, they stay
+    /// within 2e-5.
+    #[test]
+    fn a_ring_whose_x_leans_is_read_by_its_own_axes() {
+        let unit = 1.0 / 1_125_899_906_842_624.0; // 2^-50
+        let (r, t) = (Length::from_mm(2_147_483_648.0), Length::from_mm(1.0));
+        let ring = |lean: f64| {
+            let x = Vec3::new(1.0, 0.0, lean * unit);
+            let f = Frame::from_axes(Point3::new(0.0, 0.0, 0.0), x, Vec3::Z).unwrap();
+            Torus::new(f, r, t, Sense::Forward).unwrap()
+        };
+        let lid = |lean: f64| {
+            let n = Vec3::new(lean * unit, 0.0, 1.0);
+            let f = Frame::new(Point3::new(0.0, 0.0, 1.0), n, Vec3::Y).unwrap();
+            (f.origin(), f.z().as_vec())
+        };
+        for side in [1.0, -1.0] {
+            for (x, z, off, holds) in [
+                (2.0, 9.0, 2.098_08e-5, false),
+                (0.0, 9.0, 1.716_61e-5, true),
+                (2.0, -9.0, 1.335_14e-5, true),
+            ] {
+                let (ring, lid) = (ring(side * x), lid(side * z));
+                // The ring's own points, on opposite sides of the lid.
+                let at = |u: f64| stands(ring.point(Point2::new(u, 0.25)), lid).mid();
+                assert!((at(0.0).abs() - off).abs() < 1e-9, "{}", at(0.0));
+                assert!((at(0.0) + at(0.5)).abs() < 1e-9);
+                assert_eq!(rests(&ring, lid, 2e-5), holds, "{side} {x} {z}");
+            }
+        }
+    }
+
+    /// The reach of the ring along a wall leaning over it takes the ring's own X too. On a ring
+    /// of 2^40 along a normal (2^-10, 0, -1) it is 2^30 with a square frame, and 2^-9 less with
+    /// an X that leans by 2^-49: a wall 1e-3 inside the first misses the inner circle.
+    #[test]
+    fn a_ring_whose_x_leans_reaches_no_further_than_its_points() {
+        let two_ovals_at = |lean: f64, inside: f64| {
+            let x = Vec3::new(1.0, 0.0, lean / 562_949_953_421_312.0);
+            let f = Frame::from_axes(Point3::new(0.0, 0.0, 0.0), x, Vec3::Z).unwrap();
+            let (r, t) = (1_099_511_627_776.0, 1.0);
+            let (r, t) = (Length::from_mm(r), Length::from_mm(t));
+            let ring = Torus::new(f, r, t, Sense::Forward).unwrap();
+            let at = (1_073_741_824.0 - 1.0 - inside) * 1024.0;
+            let n = Vec3::new(1.0 / 1024.0, 0.0, -1.0);
+            two_ovals(&ring, (Point3::new(at, 0.0, 0.0), n), 2e-5)
+        };
+        assert!(two_ovals_at(0.0, 1e-3));
+        assert!(two_ovals_at(-1.0, 1e-3));
+        assert!(!two_ovals_at(1.0, 1e-3));
+        assert!(two_ovals_at(1.0, 1e-2));
+    }
+
+    /// The side of a point of the ring is the sine of its angle from the wall's normal, times
+    /// its distance from the axis, a leaning wall and a leaning X alike.
+    #[test]
+    fn the_side_of_a_point_is_its_sine_from_the_walls_normal() {
+        let x = Vec3::new(1.0, 0.0, 1.0 / 562_949_953_421_312.0);
+        let o = Point3::new(3.0, -2.0, 5.0);
+        let f = Frame::from_axes(o, x, Vec3::Z).unwrap();
+        let (r, t) = (Length::from_mm(10.0), Length::from_mm(1.0));
+        let ring = Torus::new(f, r, t, Sense::Forward).unwrap();
+        let wall = (o, Vec3::new(0.6, 0.0, 0.8));
+        for (u, side) in [(0.0, 0.0), (0.25, 10.0), (0.5, 0.0), (0.75, -10.0)] {
+            let s = beside(ring.point(Point2::new(u, 0.25)), &ring, wall);
+            assert!(
+                (s.mid() - side).abs() < 1e-12 && s.hi - s.lo < 1e-12,
+                "{u}: {s:?}"
+            );
+        }
     }
 }
