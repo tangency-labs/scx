@@ -1113,6 +1113,10 @@ impl fmt::Display for GapCause {
                 f,
                 "the new surfaces of edge {edge}'s two faces have no one curve through its new ends"
             ),
+            Self::OtherCrossing { edge } => write!(
+                f,
+                "the new surfaces of edge {edge}'s faces meet for it only at another of their crossings"
+            ),
             Self::NoPoint { vertex } => {
                 write!(
                     f,

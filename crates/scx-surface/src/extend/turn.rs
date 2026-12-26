@@ -26,7 +26,7 @@ use scx_num::math::UnitVec3;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
-use scx_nurbs::NurbsCurve;
+use scx_nurbs::Approach;
 use scx_nurbs_surface::bezier::{Hb, patches_within};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
@@ -66,6 +66,9 @@ const LEAST_ROW: f64 = 4.0;
 /// two places on the net, and an edge's pcurve found from the wrong one runs off the net's end. The
 /// margin does not bound it: the box is grown at the speed of the chord across the face, which is
 /// short where the face goes nearly all the way round.
+///
+/// Where the net itself goes on past the face, what is grown past its other end lies beside all of
+/// it: the turn left open is the whole net's (row PF9549), or the face's where the net's is not proved.
 ///
 /// The turn is proved over the whole box (the module docs). Growth that is not proved is not made:
 /// a side is drawn in to where it is, and a face whose own turn is not proved is not continued. So
@@ -108,11 +111,20 @@ pub fn extend_short_of_itself(
         axis,
         within: within.length().mm(),
     };
-    let Some(short) = about.stopped(fb, to) else {
+    // what is grown lies beside the whole net, not the face's part of it only
+    let own = match s {
+        Surface::Nurbs(n) if net.domain() != n.domain() => beside(n, fb),
+        _ => fb,
+    };
+    let stopped = match about.stopped(own, to) {
+        None if own != fb => about.stopped(fb, to),
+        x => x,
+    };
+    let Some(short) = stopped else {
         return (s.clone(), fb);
     };
     let short = match known {
-        Surface::Torus(t) => short_of_its_tube(net, t, [fb, short], within),
+        Surface::Torus(t) => short_of_its_tube(net, t, [own, short], within),
         _ => short,
     };
     if short == to {
@@ -124,13 +136,29 @@ pub fn extend_short_of_itself(
     }
 }
 
+/// The face box `fb` and the whole range of the net `n` it is on, but along a direction that repeats.
+fn beside(n: &NurbsSurface<3>, fb: Extent2d) -> Extent2d {
+    let along = |axis, own: Extent1d, of: Extent1d| {
+        if n.period(axis).is_some() {
+            own
+        } else {
+            own.union(of)
+        }
+    };
+    let d = n.domain();
+    Extent2d::from_intervals(
+        along(ParamAxis::U, fb.x_interval(), d.x_interval()),
+        along(ParamAxis::V, fb.y_interval(), d.y_interval()),
+    )
+}
+
 /// The box `to`, `fb` grown over `net`, which is the torus `t`, each side drawn in to where the net
 /// past it goes round the tube by at most half of what the face leaves open. Grown past that from
 /// both sides the net came round onto itself, and a rim's place on it was found on the wrong turn.
 ///
 /// The turn is read off the length of the net's meridian in the middle of the face, over the tube's
-/// radius: a proved bracket, which counts each time round. A net whose lines are no meridians, or
-/// whose length is not had, is left as it is.
+/// radius: a proved bracket, which counts each time round. That the line is a meridian is read at
+/// three places. A net whose lines are no meridians, or whose length is not had, is left as it is.
 ///
 /// perf: the meridian's length over the face and over each grown side; [`HALVINGS`] more where a
 /// side is stopped.
@@ -166,7 +194,8 @@ fn short_of_its_tube(
         if net.period(along).is_some() {
             continue;
         }
-        let Ok(line) = net.iso(held, at) else {
+        // a face may stand whole periods from the net's own parameters
+        let Ok(line) = net.iso(held, net.home(held, at, Approach::Above).0) else {
             continue;
         };
         let line = Curve::Nurbs(Arc::new(line));
@@ -197,7 +226,12 @@ fn short_of_its_tube(
         let half = 0.5 * (TAU - had).max(0.0);
         for (side, end) in [own.min(), own.max()].into_iter().zip(out) {
             let fits = |t: f64| turn(side.min(t), side.max(t)).is_some_and(|by| by <= half);
-            if *end == side || fits(*end) {
+            let past = if side == own.min() {
+                *end < side
+            } else {
+                *end > side
+            };
+            if !past || fits(*end) {
                 continue;
             }
             let (mut kept, mut lost) = (side, *end);
@@ -216,58 +250,59 @@ fn short_of_its_tube(
     Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(to)
 }
 
-/// `grown`, a net continued Ruled from `own` to `to`, cut back where the lines it goes on along come
-/// together (row PF9549): past that the net runs through itself (a cone's through its apex) and lies
-/// the other way up. No net is read as another surface for it.
+/// `grown`, a net of the domain `own` continued Ruled on every side it could be, cut back where the
+/// lines it goes on along come together (row PF9549): past that the net runs through itself (a
+/// cone's through its apex) and lies the other way up. No net is read as another surface for it.
+/// `None` where a side that must be cut back cannot be, or its rows
+/// are not had: the net is then not to be continued.
+///
+/// The net itself is looked at, not the box a face asked for: [`super::extend_ruled_by_margin`]
+/// grows every side of the net, also one the face stops short of, and whoever holds the net alone
+/// meets all of it.
 ///
 /// Past a side each control point goes on straight, so the leg between two neighbours of the end
 /// row is linear in how far it has gone. Each side stops [`SHORT_OF_APEX`] of the way before the
 /// first leg has turned square to what it was. Where the points' weights change along the way the
-/// place is only near: it chooses how far the net goes on, and nothing is proved by it.
+/// place is only near: it chooses how far the net goes on, and proves nothing. Legs that keep
+/// their way round do not say that the net nowhere meets itself.
 #[must_use]
-pub fn ruled_short_of_crossing(grown: Surface, own: Extent2d, to: Extent2d) -> (Surface, Extent2d) {
-    let Surface::Nurbs(net) = &grown else {
-        return (grown, to);
+pub fn ruled_short_of_crossing(
+    grown: Arc<NurbsSurface<3>>,
+    own: Extent2d,
+) -> Option<Arc<NurbsSurface<3>>> {
+    let to = grown.domain();
+    let legs = |axis: ParamAxis, at: f64| -> Option<Vec<Vec3>> {
+        let row = grown.iso(axis, at).ok()?;
+        let leg = |w: &[[f64; 3]]| match w {
+            [p, q] => Some(Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2])),
+            _ => None,
+        };
+        row.points().windows(2).map(leg).collect()
     };
-    let share = |axis: ParamAxis, side: f64, end: f64| {
-        let (Ok(a), Ok(b)) = (net.iso(axis, side), net.iso(axis, end)) else {
-            return 1.0;
-        };
-        let legs = |c: &NurbsCurve<3>| -> Vec<Vec3> {
-            (c.points().windows(2))
-                .filter_map(|w| match w {
-                    [p, q] => Some(Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2])),
-                    _ => None,
-                })
-                .collect()
-        };
-        (legs(&a).into_iter().zip(legs(&b)))
+    let stop = |axis: ParamAxis, side: f64, end: f64| {
+        if end == side {
+            return Some(end);
+        }
+        let share = (legs(axis, side)?.into_iter().zip(legs(axis, end)?))
             .filter(|(a, b)| a.dot(*b) <= 0.0 && a.dot(*a) > 0.0)
             .map(|(a, b)| (1.0 - SHORT_OF_APEX) * a.dot(a) / (a.dot(a) - a.dot(b)))
-            .fold(1.0, f64::min)
-    };
-    let stop = |axis, side: f64, end: f64| {
-        if end == side {
-            return end;
-        }
-        match share(axis, side, end) {
-            s if s < 1.0 => side + s * (end - side),
-            _ => end,
-        }
+            .fold(1.0, f64::min);
+        Some(if share < 1.0 {
+            side + share * (end - side)
+        } else {
+            end
+        })
     };
     let short = Extent2d::from_bounds(
-        stop(ParamAxis::U, own.x_min(), to.x_min()),
-        stop(ParamAxis::V, own.y_min(), to.y_min()),
-        stop(ParamAxis::U, own.x_max(), to.x_max()),
-        stop(ParamAxis::V, own.y_max(), to.y_max()),
-    );
-    match short {
-        Some(short) if short != to => match net.restrict(&short) {
-            Ok(cut) => (Surface::Nurbs(Arc::new(cut)), short),
-            Err(_) => (grown, to),
-        },
-        _ => (grown, to),
+        stop(ParamAxis::U, own.x_min(), to.x_min())?,
+        stop(ParamAxis::V, own.y_min(), to.y_min())?,
+        stop(ParamAxis::U, own.x_max(), to.x_max())?,
+        stop(ParamAxis::V, own.y_max(), to.y_max())?,
+    )?;
+    if short == to {
+        return Some(grown);
     }
+    grown.restrict(&short).ok().map(Arc::new)
 }
 
 /// A net about an axis it goes round.

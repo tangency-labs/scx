@@ -34,8 +34,9 @@ use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Offset, Plane, Procedural,
     Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_by_side_margins, extend_offset_by_distance, extend_short_of_itself, extend_sides,
-    extend_sides_over, extend_sides_over_by, grown_to_hold, ruled_short_of_crossing,
+    extend_by_side_margins, extend_offset_by_distance, extend_ruled_by_margin,
+    extend_short_of_itself, extend_sides, extend_sides_over, extend_sides_over_by, grown_to_hold,
+    ruled_short_of_crossing,
 };
 
 fn frame() -> Frame {
@@ -3103,8 +3104,21 @@ fn a_torus_s_net_is_not_continued_round_over_itself() {
     }
 }
 
+/// How far `s` goes round a tube of radius `r` on the line `u` over the heights of `over`, in radians,
+/// by chords.
+fn round_the_tube(s: &Surface, u: f64, over: Extent2d, r: f64) -> f64 {
+    let steps = 4000;
+    let at = |i: i32| {
+        let v = over.y_min() + (over.y_max() - over.y_min()) * f64::from(i) / f64::from(steps);
+        s.point(Point2::new(u, v))
+    };
+    (0..steps).map(|i| at(i).distance(at(i + 1))).sum::<f64>() / r
+}
+
 /// Row PF9549: a torus's net 200 degrees round its tube, asked for a margin of twice the tube's
-/// radius at both sides: it goes round the tube no more than once.
+/// radius at both sides: it goes round the tube no more than once. So does one that repeats round
+/// the axis, wherever its face's box stands on it: the line through the middle of the box is read a
+/// period away from the net's own knots.
 #[test]
 fn a_torus_s_net_is_not_continued_round_its_tube_over_itself() {
     use core::f64::consts::TAU;
@@ -3112,31 +3126,85 @@ fn a_torus_s_net_is_not_continued_round_its_tube_over_itself() {
     let known = Surface::Torus(torus);
     let turn = known.domain().u.period().unwrap();
     let tube = known.domain().v.period().unwrap();
-    let fb = boxed(0.0, 0.0, 0.25 * turn, tube * 200.0 / 360.0);
-    let n = Arc::new(torus.to_nurbs(&fb).unwrap());
-    let (fb, s) = (n.domain(), Surface::Nurbs(n));
-    let (grown, to) = extend_short_of_itself(&s, fb, 4.0, &known, zone());
-    assert!(to.y_min() < fb.y_min() && to.y_max() > fb.y_max());
-    let steps = 4000;
-    let at = |i: i32| {
-        let v = to.y_min() + (to.y_max() - to.y_min()) * f64::from(i) / f64::from(steps);
-        grown.point(Point2::new(fb.mid().x, v))
-    };
-    let round: f64 = (0..steps).map(|i| at(i).distance(at(i + 1))).sum::<f64>() / 2.0;
-    // both sides are stopped, each at half of what was open, a thousandth of a radian short
-    assert!(round < TAU + 1e-6 && round > TAU - 5e-3, "{round}");
+    for (part, shifts) in [(0.25, &[0.0][..]), (1.0, &[0.0, 1.0, -1.0])] {
+        let fb = boxed(0.0, 0.0, part * turn, tube * 200.0 / 360.0);
+        let mut n = torus.to_nurbs(&fb).unwrap();
+        if part == 1.0 {
+            n = n.with_period(ParamAxis::U).unwrap();
+        }
+        let d = n.domain();
+        let s = Surface::Nurbs(Arc::new(n));
+        for shift in shifts {
+            let by = shift * d.x_interval().length();
+            let fb = boxed(d.x_min() + by, d.y_min(), d.x_max() + by, d.y_max());
+            let (grown, to) = extend_short_of_itself(&s, fb, 4.0, &known, zone());
+            assert!(to.y_min() < fb.y_min() && to.y_max() > fb.y_max());
+            let round = round_the_tube(&grown, d.mid().x, to, 2.0);
+            // both sides are stopped, each at half of what was open, a thousandth of a radian short
+            assert!(round < TAU + 1e-6 && round > TAU - 5e-3, "{shift}: {round}");
+        }
+    }
 }
 
-/// Row PF9549: a cone's net going on Ruled past its apex, 15 below it, is cut back a little above it.
+/// Row PF9549: a face on a part of its net. The net goes on past the face on one side, so what is
+/// grown past its other end comes round onto that part of it: a cylinder's 300 degrees with a face
+/// of 100, a torus's 300 round its tube with one of 100.
+#[test]
+fn a_net_is_not_continued_over_the_part_its_face_leaves() {
+    use core::f64::consts::TAU;
+    let cylinder = Cylinder::new(frame(), mm(2.0), Sense::Forward).unwrap();
+    let known = Surface::Cylinder(cylinder);
+    let turn = known.domain().u.period().unwrap();
+    let n = cylinder
+        .to_nurbs(&boxed(0.0, 0.0, turn * 300.0 / 360.0, 1.0))
+        .unwrap();
+    let (d, s) = (n.domain(), Surface::Nurbs(Arc::new(n)));
+    let fb = boxed(
+        d.x_min(),
+        d.y_min(),
+        d.x_interval().length() / 3.0,
+        d.y_max(),
+    );
+    let (grown, to) = extend_short_of_itself(&s, fb, 2.0, &known, zone());
+    let Surface::Nurbs(g) = &grown else { panic!() };
+    let g = g.domain();
+    assert!(to.x_min() < fb.x_min() && g.x_max() == d.x_max(), "{to:?}");
+    let at = |i: i32| {
+        let u = g.x_min() + g.x_interval().length() * f64::from(i) / 4000.0;
+        grown.point(Point2::new(u, d.y_min()))
+    };
+    let round = (0..4000).map(|i| at(i).distance(at(i + 1))).sum::<f64>() / 2.0;
+    assert!((round - TAU * 330.0 / 360.0).abs() < 1e-2, "{round}");
+
+    let torus = Torus::new(frame(), mm(5.0), mm(2.0), Sense::Forward).unwrap();
+    let known = Surface::Torus(torus);
+    let tube = known.domain().v.period().unwrap();
+    let n = torus
+        .to_nurbs(&boxed(0.0, 0.0, 0.25, tube * 300.0 / 360.0))
+        .unwrap();
+    let (d, s) = (n.domain(), Surface::Nurbs(Arc::new(n)));
+    let fb = boxed(
+        d.x_min(),
+        d.y_min(),
+        d.x_max(),
+        d.y_interval().length() / 3.0,
+    );
+    let (grown, _) = extend_short_of_itself(&s, fb, 2.0, &known, zone());
+    let Surface::Nurbs(g) = &grown else { panic!() };
+    let round = round_the_tube(&grown, d.mid().x, g.domain(), 2.0);
+    assert!((round - TAU * 330.0 / 360.0).abs() < 1e-2, "{round}");
+}
+
+/// Row PF9549: a cone's net going on Ruled past its apex, 15 below it, is cut back a little above it,
+/// also where the face stops short of that side and asked for no more than the net has.
 #[test]
 fn a_cone_s_net_going_on_ruled_stops_short_of_its_apex() {
-    let points = |z: f64| {
-        let r = 3.0 + 0.2 * z;
-        [[r, 0.0, z], [r, r, z], [0.0, r, z]]
-    };
     let net = |z: [f64; 2]| {
         let h = core::f64::consts::FRAC_1_SQRT_2;
-        let grid: Vec<[f64; 3]> = (0..3).flat_map(|i| z.map(|z| points(z)[i])).collect();
+        let grid: Vec<[f64; 3]> = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+            .into_iter()
+            .flat_map(|[x, y]| z.map(|z| [x * (3.0 + 0.2 * z), y * (3.0 + 0.2 * z), z]))
+            .collect();
         NurbsSurface::new(
             KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
             KnotVector::new(1, vec![z[0], z[0], z[1], z[1]]).unwrap(),
@@ -3145,16 +3213,49 @@ fn a_cone_s_net_going_on_ruled_stops_short_of_its_apex() {
         )
         .unwrap()
     };
-    let s = Surface::Nurbs(Arc::new(net([-20.0, 7.0])));
     let own = boxed(0.0, 0.0, 1.0, 7.0);
-    let to = boxed(0.0, -20.0, 1.0, 7.0);
-    let (cut, short) = ruled_short_of_crossing(s, own, to);
-    assert!((short.y_min() + 15.0 * 0.999).abs() < 1e-9, "{short:?}");
-    assert!(matches!(&cut, Surface::Nurbs(n) if n.domain() == short));
+    let s = Surface::Nurbs(Arc::new(net([0.0, 7.0])));
+    for from in [0.0, 1.0] {
+        let fb = boxed(0.0, from, 1.0, 7.0);
+        let (grown, to, _) =
+            extend_ruled_by_margin(&s, fb, 20.0, &mut Budget::unlimited(), &Stop::new());
+        let Surface::Nurbs(grown) = grown else {
+            panic!()
+        };
+        // the net goes on through the apex, whatever the face asked for
+        assert!(grown.domain().y_min() < -20.0, "{from}: {to:?}");
+        let cut = ruled_short_of_crossing(grown, own).unwrap();
+        let low = cut.domain().y_min();
+        assert!((low + 15.0 * 0.999).abs() < 1e-9, "{from}: {low}");
+        let end = Surface::Nurbs(cut).point(Point2::new(0.0, low));
+        assert!(end.x > 0.0, "{end:?}");
+    }
     // nothing comes together above: left as it is
-    let s = Surface::Nurbs(Arc::new(net([-10.0, 7.0])));
-    let to = boxed(0.0, -10.0, 1.0, 7.0);
-    assert_eq!(ruled_short_of_crossing(s.clone(), own, to), (s, to));
+    let n = Arc::new(net([-10.0, 7.0]));
+    assert!(Arc::ptr_eq(
+        &ruled_short_of_crossing(Arc::clone(&n), own).unwrap(),
+        &n
+    ));
+}
+
+/// Row PF9549: a net that repeats, its face's box a period away or over the cut: the box it is
+/// continued over holds the face.
+#[test]
+fn a_repeating_net_goes_on_for_a_face_off_its_own_parameters() {
+    let cylinder = Cylinder::new(frame(), mm(2.0), Sense::Forward).unwrap();
+    let s = Surface::Cylinder(cylinder);
+    let turn = s.domain().u.period().unwrap();
+    let n = cylinder.to_nurbs(&boxed(0.0, 0.0, turn, 1.0)).unwrap();
+    let n = n.with_period(ParamAxis::U).unwrap();
+    let s = Surface::Nurbs(Arc::new(n));
+    for (a, b) in [(0.0, 1.0), (1.0, 2.0), (-1.0, 0.0), (0.8, 1.2)] {
+        let (a, b) = (a * turn, b * turn);
+        let fb = boxed(a, 0.0, b, 1.0);
+        let (_, to, _) =
+            extend_ruled_by_margin(&s, fb, 0.5, &mut Budget::unlimited(), &Stop::new());
+        assert!(to.x_min() <= a && to.x_max() >= b, "{a} {b}: {to:?}");
+        assert!(to.y_min() <= -0.49 && to.y_max() >= 1.49, "{a} {b}: {to:?}");
+    }
 }
 
 /// A cylinder's net from end to end that records no period is grown along the axis and not

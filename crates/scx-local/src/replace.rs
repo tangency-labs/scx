@@ -155,6 +155,7 @@ mod closure_tests;
 mod continued;
 mod ends_short;
 mod flip;
+mod held_line;
 mod kept;
 mod nodes;
 mod one_visit;
@@ -3214,12 +3215,16 @@ impl Work<'_, '_> {
         Ok(Some(NewCurve::Carried(image, ivl)))
     }
 
-    /// The line a carried edge goes on along where a net beside it goes on Ruled
-    /// ([`Carry::promotes`]), if that is a line of the net (its seam, or a side it shares): the
-    /// continued net's own. The edge's own curve goes on otherwise (a ball's meridian goes round
-    /// where its net goes straight), and is on the net only as far as the edge was. An edge the
-    /// map carries whole keeps its image, and one that is no line of a net has only its curve,
-    /// refused where its new end is off a face ([`GapCause::OffSurface`]).
+    /// The line a carried seam goes on along where its net goes on Ruled ([`Carry::promotes`]):
+    /// the continued net's own, where the seam is known to be that line of it. The seam's own
+    /// curve goes on otherwise (a ball's meridian goes round where its net goes straight), and is
+    /// on the net only as far as the edge was: it is refused where its new end is off a face
+    /// ([`GapCause::OffSurface`]). So is an edge between two faces, which are continued each on
+    /// its own.
+    ///
+    /// Known is meant over the whole run, not at places on it ([`held_line::on`]), at both of the seam's
+    /// sides, and the net's lines there one curve within the tolerance. An edge the map carries
+    /// whole keeps its image.
     fn carried_on(&self, e: EdgeId) -> Result<Option<NewCurve>, LocalError> {
         if self.carry.as_ref().is_none_or(|c| c.promotes) {
             return Ok(None);
@@ -3233,44 +3238,29 @@ impl Work<'_, '_> {
         if curve.as_line().is_some() || self.carries_vertex(a)? && self.carries_vertex(b)? {
             return Ok(None);
         }
-        for fin in edge.fins() {
-            let Some(Surface::Nurbs(n)) = self.wide.get(&fin.face) else {
-                continue;
+        let faces = self.around(e)?;
+        let Some(&f) = faces.first().filter(|f| faces.iter().all(|g| g == *f)) else {
+            return Ok(None);
+        };
+        let Some(Surface::Nurbs(n)) = self.wide.get(&f) else {
+            return Ok(None);
+        };
+        let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+        let mut line: Option<NurbsCurve<3>> = None;
+        for u in face.uses().filter(|u| u.record().edge == e) {
+            let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
+                return Ok(None);
             };
-            let face = (self.body.face(fin.face)).ok_or_else(|| absent(fin.face.into()))?;
-            for u in face.uses().filter(|u| u.record().edge == e) {
-                let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
-                    continue;
-                };
-                let [p, m, q] =
-                    [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
-                let d = n.domain();
-                for (axis, held, run, lo, hi) in [
-                    (
-                        ParamAxis::U,
-                        [p.x, m.x, q.x],
-                        q.y - p.y,
-                        d.min().x,
-                        d.max().x,
-                    ),
-                    (
-                        ParamAxis::V,
-                        [p.y, m.y, q.y],
-                        q.x - p.x,
-                        d.min().y,
-                        d.max().y,
-                    ),
-                ] {
-                    let slack = 1.0e-6 * run.abs();
-                    if held.iter().all(|h| (h - held[1]).abs() <= slack)
-                        && let Ok(line) = n.iso(axis, held[1].clamp(lo, hi))
-                    {
-                        return Ok(Some(NewCurve::Seam(Curve::Nurbs(Arc::new(line)))));
-                    }
-                }
+            let Some(at) = held_line::on(n, curve, interval, self.tol) else {
+                return Ok(None);
+            };
+            match &line {
+                None => line = Some(at),
+                Some(one) if held_line::are_one(one, &at, self.tol) => {}
+                Some(_) => return Ok(None),
             }
         }
-        Ok(None)
+        Ok(line.map(|l| NewCurve::Seam(Curve::Nurbs(Arc::new(l)))))
     }
 
     /// The face's surface after the replacement.
@@ -4014,18 +4004,26 @@ impl Work<'_, '_> {
             let (x, to, owed) =
                 scx_surface::extend_ruled_by_margin(s, fb, margin, self.budget, self.stop);
             // perf: the end rows of a carried net's continuation, compared once a side
-            let (x, to) = match (carried, s) {
-                (Some(_), Surface::Nurbs(own)) if to != fb => {
-                    scx_surface::ruled_short_of_crossing(x, own.domain(), to)
+            let (x, to) = match (carried, s, x) {
+                (Some(_), Surface::Nurbs(own), Surface::Nurbs(x)) => {
+                    match scx_surface::ruled_short_of_crossing(x, own.domain()) {
+                        Some(x) => (Surface::Nurbs(x), to),
+                        None => (s.clone(), fb),
+                    }
                 }
-                _ => (x, to),
+                (_, _, x) => (x, to),
             };
             if to != fb {
                 self.owed.extend(owed);
             }
             (x, to)
         };
-        if to != fb {
+        // the net may have been grown where the face's own box was not
+        let grown = match (&x, s) {
+            (Surface::Nurbs(x), Surface::Nurbs(s)) => x.domain() != s.domain(),
+            _ => false,
+        };
+        if grown || to != fb {
             let x = match carried {
                 Some(c) => x.transformed(&c.map)?.0,
                 None => x,
