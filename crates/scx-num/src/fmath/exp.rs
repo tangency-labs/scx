@@ -133,7 +133,8 @@ fn fast_exp_edge(zh: f64, zl: f64) -> Option<(f64, f64, i32)> {
 }
 
 /// `y 2^e` rounded to nearest, for `y` within `2^-68` of `h + l`, `1/2 < h < 2` and `e` in
-/// `-1021..=1023`; `None` where `l` does not decide it.
+/// `-1021..=1023`, or -1022 with `h > 1` (the result is normal); `None` where `l` does not
+/// decide it.
 #[inline]
 fn round_near(h: f64, l: f64, e: i32) -> Option<f64> {
     let above = if h >= 1.0 { NEAR1 } else { NEAR0 };

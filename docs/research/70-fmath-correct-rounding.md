@@ -102,6 +102,12 @@ for the hyperbolic functions, `exp_m1` and `powf`. `docs/06-licence-and-source.m
   2,508 inputs over the domain and for the vendored worst cases, with both evaluations forced: at most
   9.5 us on x86-64 and 33 us on `wasm32-wasip1`. Of the 1,000 worst cases, 995 are in `(-745, 709.78)`;
   128 bits decide 551 of them and 512 bits the other 444. The function before had the same limit.
+- **The bound, by hand.** `h + l` is within `2^-70.2` of `e^z 2^-e`, and the test allows `2^-68`. With `|r| < 2^-13.53`
+  and `k C2` below `2^-21.1`: the reduction is off by `2^-73.4` (the rest of `ln(2)/4096` after `C1 + C2`, `2^-98.2`,
+  times `k`, and two roundings), the series by `2^-74.5`, the sum of the low parts by `2^-74.0`, all times a
+  table value below 2; the products by `2^-71.2`, most of it the product of the two low parts, which is left out. The
+  tables' own rest is below `2^-106`. All 192 table entries and the constants were computed again in 90 digits, with
+  the same bits. The largest error seen in 400,000 pairs is `2^-71.09`.
 - **What is proved.** `fast_exp_near_correct` in Fushimi's `rocq/theories/FastExp.v`: a value that the
   path returns for a finite `x` is `e^x` rounded to nearest. That proof is about a copy of Fushimi's
   Rust in Rocq. A second proof, in Rattle (<https://github.com/anthropics/rattle>), is about the text

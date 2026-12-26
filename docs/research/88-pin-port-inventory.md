@@ -171107,3 +171107,11 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+### PF9333 as built (12-26)
+
+**`fmath::exp` has a faster first phase** (outside PR #559 by Mattias Grönlund, from his Fushimi). The reduction is by `ln(2)/4096` with two tables of 64 entries and a polynomial of degree 4. A test of the low part says whether the result is decided; every input it leaves goes to `accurate::exp`, which is unchanged. No result changes. Research 70, section 4.1, has the details and the bound.
+
+- `exp2`, `powf`, `exp_m1` and the hyperbolic functions keep `exp_core`.
+- Tests: the first phase against the function before it over the domain, beside each limit and at the vendored worst cases, with the last phase forced; `two_prod_err` against the FMA.
+- pin: nothing to port. Its `det::exp` is the libm crate's, which does not round correctly. sampled: none. retries: none (the last phase was there before). slow-downs: none.
