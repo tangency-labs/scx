@@ -104,6 +104,15 @@ pub fn least_squares_along<const N: usize>(
     let (&q0, &qn) = data.first().zip(data.last()).ok_or(FitError::Defect {
         why: "data went missing",
     })?;
+    if t0.is_none() && t1.is_none() {
+        // There are no reach columns to project out. Use the points directly: computing
+        // endpoint derivatives to pin them can overflow on a very short span.
+        return Ok(Directed {
+            spline: super::lsq::fit_pinned(knots, data, t, None, vec![q0], vec![qn])?,
+            start_reach: None,
+            end_reach: None,
+        });
+    }
     let free = count - head - tail;
     // The columns of the reaches, where held: P[1] and P[count - 2].
     let a_col = t0.map(|_| 1);

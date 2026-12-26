@@ -105,6 +105,21 @@ fn fit<const N: usize>(
     })?;
     let first_pins = pinned_points(knots, *q0, start, false)?;
     let last_pins = pinned_points(knots, *qn, end, true)?;
+    fit_pinned(knots, data, t, weights, first_pins, last_pins)
+}
+
+/// Solve for the free points after validation, with both sets of fixed points in curve order.
+pub(super) fn fit_pinned<const N: usize>(
+    knots: &KnotVector,
+    data: &[[f64; N]],
+    t: &[f64],
+    weights: Option<&[f64]>,
+    first_pins: Vec<[f64; N]>,
+    last_pins: Vec<[f64; N]>,
+) -> Result<Spline<N>, FitError> {
+    let p = knots.degree();
+    let count = knots.point_count();
+    let (head, tail) = (first_pins.len(), last_pins.len());
     let free = count - head - tail;
     let mut band = Band::<N>::new(free, p + 1)?;
 
