@@ -3188,6 +3188,56 @@ fn a_foots_line_is_the_same_wherever_its_parameter_starts() {
     }
 }
 
+/// Row PF9706 (t2 1322K): a rail along its support's crease, the equator of a ball's net of 10 whose
+/// flat cut 3 below is rounded by 3. The rate across the line is a rounding, which falls out of both
+/// pieces at some stations. A sampled rail takes it there; held to the terms summed, as where its
+/// sign picks the piece a proof is made on, it is no rate. Where both take one the two are one rate
+/// to the rounding alone: they may be read on different pieces, the rate across the line then of the
+/// other sign, so the wider scale may not stand in for the narrower where that sign is used.
+#[test]
+fn a_rate_along_a_crease_is_taken_for_a_sampled_rail_alone() {
+    let whole = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ball = crate::Sphere::new(Frame::WORLD, mm(10.0), Sense::Forward).map(Surface::from);
+    let ball = ball.unwrap().to_nurbs(&whole).unwrap();
+    let flat = Point3::new(0.0, 0.0, -3.0);
+    let rim = Circle::new(
+        Frame::new(flat, UP, Vec3::X).unwrap(),
+        mm(91.0_f64.sqrt()),
+        Sense::Forward,
+    );
+    let rail = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let supports = [
+        (Surface::Nurbs(Arc::new(ball)), Side::Back),
+        (plane(flat, UP, Vec3::X), Side::Front),
+    ]
+    .map(|(s, side)| Support::new(Arc::new(s), side, rail.clone()));
+    let spine = Curve::Circle(rim.unwrap());
+    let b = Blend::new(supports, spine, Size::Constant(mm(3.0)), Section::Circle).unwrap();
+    let mut refused = 0;
+    for i in 1..200 {
+        let t = 0.03 * f64::from(i);
+        let (c, s) = (7.0 * scx_num::fmath::cos(t), 7.0 * scx_num::fmath::sin(t));
+        let near = [
+            Point2::new(t / core::f64::consts::TAU, 0.5),
+            Point2::new(c, s),
+        ];
+        let f = b.feet_from(t, near).unwrap().uv;
+        let x = [f[0].x, f[0].y, f[1].x, f[1].y];
+        let rate = |a| b.sampled_rate(a, t, x, Approach::Above);
+        let taken = rate(Allowance::Evaluated).unwrap();
+        let off = (taken[2] + s).abs().max((taken[3] - c).abs());
+        assert!(taken[1].abs() < 1e-12 && off < 1e-9, "{t}: {taken:?}");
+        match rate(Allowance::Summed) {
+            Some(r) => assert!(
+                r.iter().zip(taken).all(|(r, k)| (r - k).abs() < 1e-12),
+                "{t}: {r:?} {taken:?}"
+            ),
+            None => refused += 1,
+        }
+    }
+    assert!(refused > 0);
+}
+
 /// t2 1221zzXC: an end of a support's domain is no line of it: the end span's polynomial runs
 /// on past it, so a foot there has the one rate, the incident span's, read from either side,
 /// and a step over the end meets no crease there.
