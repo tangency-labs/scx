@@ -42,6 +42,93 @@ fn volume(h: f64, lands: [f64; 2]) -> f64 {
     core::f64::consts::PI * (100. * h - loss)
 }
 
+// At distance d between the axes the final contact of a 45-degree
+// land of width w is at depth w + d, not w. Until then, integrate
+// the overlap of the cylindrical and conical disks in each section.
+#[test]
+fn two_partial_lands_end_at_their_last_generators() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, ends) = stock(cx);
+    let by = Motion::Translate(Vec3::new(0.18, 0.24, 0.));
+    let off = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    let caps = ends.map(|id| off.changes.faces.kept(id)[0]);
+    let b = off.body;
+    for (depth, expected) in [
+        (0.499, 5027.176563390297),
+        (0.5, 5026.548245743669),
+        (0.501, 5025.919927212951),
+    ] {
+        let mut ids = caps;
+        for _ in 0..2 {
+            ids.reverse();
+            let result = direct::move_faces(&b, &ids, Motion::Offset(mm(-depth)), cx).unwrap();
+            let gone = depth >= 0.5;
+            assert_eq!(result.body.faces().len(), if gone { 3 } else { 5 });
+            assert!((valid(&result.body, cx) - expected).abs() < 1e-7);
+            no_tool(&result.changes);
+            for f in b.faces() {
+                let lost = gone && matches!(f.surface(), Surface::Cone(_));
+                assert_eq!(result.changes.faces.kept(f.id()).is_empty(), lost);
+            }
+            assert_eq!(result.report.warnings.len(), if gone { 2 } else { 0 });
+            for w in &result.report.warnings {
+                let WarningKind::FaceUsedUp {
+                    after: Some(after), ..
+                } = w.kind
+                else {
+                    panic!("{w:?}");
+                };
+                assert!((after.mm() - 0.5).abs() < 1e-8);
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_one_end_off_a_partial_land_keeps_the_opposite_trim() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, ends) = stock(cx);
+    let by = Motion::Translate(Vec3::new(0.18, 0.24, 0.));
+    let off = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    let [lo, hi] = ends.map(|id| off.changes.faces.kept(id)[0]);
+    let b = off.body;
+    let before = valid(&b, cx);
+    for (cap, other, dz) in [(lo, hi, 0.5), (hi, lo, -0.7)] {
+        let mut full = PlainCx::new();
+        let motion = Motion::Translate(Vec3::Z * dz);
+        let cut = direct::move_faces(&b, &[cap], motion, &mut full.cx(&doc)).unwrap();
+        assert_eq!(cut.report.work, full.charged());
+        no_tool(&cut.changes);
+        for id in [cap, wall(&b), other] {
+            assert_eq!(cut.changes.faces.kept(id), [id]);
+        }
+        for edge in b.edges().filter(|e| {
+            e.ends().iter().all(|&v| {
+                let z = b.vertex(v).unwrap().point().z;
+                if cap == lo { z > 16. } else { z < 1. }
+            })
+        }) {
+            assert_eq!(
+                edge.geometry(),
+                cut.body.edge(edge.id()).unwrap().geometry()
+            );
+        }
+        let area = 100. * core::f64::consts::PI;
+        let want = (before + area * 17.) / 2. - dz.abs() * area;
+        assert_eq!(cut.body.faces().len(), 4);
+        assert!((valid(&cut.body, cx) - want).abs() < 1e-7);
+        let mut short = PlainCx::with_budget(cut.report.work - 1);
+        assert!(direct::move_faces(&b, &[cap], motion, &mut short.cx(&doc)).is_err());
+        let again = direct::move_faces(&cut.body, &[other], Motion::Offset(mm(-0.6)), cx).unwrap();
+        assert_eq!(again.body.faces().len(), 3);
+        assert!((valid(&again.body, cx) - area * (16.4 - dz.abs())).abs() < 1e-7);
+    }
+}
+
 // Each horizontal slice is the overlap of disks of radii 10 and
 // min(9.8 + z, 9.8 + 17 - z), centres separated by the lateral travel.
 // The reference volumes integrate that lens area over the cap interval.
