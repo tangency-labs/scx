@@ -29,7 +29,8 @@
 //! past that. So a piece that lets lines back counts that many times over where it meets another that
 //! stands as near square to the edge ([`Past::sharpest`]); as `phi` nears a half turn there is no bound, and
 //! the other routes take the blend. A side that faces out along the edge by more than the first leans past
-//! square draws the corner back by more than that one takes it out, and counts for nothing.
+//! square draws the corner back by more than that one takes it out, and counts for nothing. A plane face met
+//! only along edges proved to stand at one place along the sweep makes no such corner ([`stands`]).
 //!
 //! **All of a face is read** ([`Cover`]): what its uv box takes off at the cut of a closed net or past a net's
 //! open end, and what the records of its edges and vertices allow them. The step a closed net may
@@ -37,8 +38,10 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_brep::{Brep, EdgeId, Face, FaceId, FaceSide, UvSide};
+use scx_brep::{Brep, EdgeId, Face, FaceId, FaceSide, UseGeom, UvSide};
+use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -93,8 +96,8 @@ struct Leaning<'a> {
     outward: bool,
     /// What the face may step at the cut of a closed net and past a net's open end ([`Cover::step`]).
     step: f64,
-    /// The outward normals of the plane faces beside it that meet it along an edge of some length along the
-    /// sweep. (An edge square to the sweep is met whole at one place: no corner runs along it.)
+    /// The outward normals of the plane faces beside it, but for those met only along edges that stand at one
+    /// place along the sweep ([`stands`]): such an edge is met whole there, and no corner runs along it.
     flats: Vec<Vec3>,
 }
 
@@ -175,6 +178,26 @@ fn largest(p: Point3) -> f64 {
 fn reach_over(s: &Surface, r: Extent2d, du: Vec3) -> Option<f64> {
     let range = s.range_along(du, r)?;
     Some((Ivl::from(range.hi) - Ivl::from(range.lo)).hi)
+}
+
+/// Whether the image `c` over `t` on `s` is proved to stand at one place along `du`, up to the rounding of
+/// that place ([`PLACED`]). A corner on an edge that travels along the sweep at all may run its whole length
+/// across it meanwhile, however short the travel, so no tolerance is let by: not the zone, nor that of a line
+/// fitted to the edge. What is read is the surface along its own trim, not the edge's curve, which the
+/// surface may stand off by the zone.
+fn stands(s: &Surface, c: &Curve2, t: Extent1d, du: Vec3) -> bool {
+    if !(t.min() < t.max()) {
+        return false;
+    }
+    let at = c.enclose_held_over(t.min(), t.max());
+    let Some(range) = Extent2d::from_bounds(at.x.lo, at.y.lo, at.x.hi, at.y.hi)
+        .and_then(|uv| Some((s.range_along(du, uv)?, s.box_over(uv)?)))
+    else {
+        return false;
+    };
+    let (along, held) = range;
+    let size = largest(held.min()).max(largest(held.max()));
+    (Ivl::from(along.hi) - Ivl::from(along.lo)).hi <= PLACED * size
 }
 
 /// The curved faces the sweep meets at one end of an edge along `du`.
@@ -571,19 +594,19 @@ impl Strip {
                 way,
                 outward: !front,
                 step: cover.step,
-                flats: self.flats(body, face, tol)?,
+                flats: self.flats(body, face)?,
             }),
         })
     }
 
     /// [`Leaning::flats`] of `h`; `None` where a normal is not read.
-    fn flats(&self, body: &Brep, h: Face<'_>, tol: f64) -> Option<Vec<Vec3>> {
+    fn flats(&self, body: &Brep, h: Face<'_>) -> Option<Vec<Vec3>> {
         let mut out = Vec::new();
         for u in h.uses() {
             let e = u.edge();
-            let at = [e.start(), e.end()].map(|v| (v.point() - self.corners[0]).dot(self.du));
-            let straight = crate::on_edge::is_straight(body, e.id(), tol);
-            if straight && (at[0] - at[1]).abs() <= tol {
+            if let UseGeom::Pcurve { curve, interval } = u.geom()
+                && stands(h.surface(), curve, *interval, self.du)
+            {
                 continue;
             }
             for g in faces_of(body, e.id()) {

@@ -10,6 +10,7 @@ use scx_brep::{Document, EdgeShape, UseGeom};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
@@ -19,7 +20,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use super::{Cover, Leaning, Past, Strip, placed, reach_over};
+use super::{Cover, Leaning, Past, Strip, placed, reach_over, stands};
 
 /// The net of degree 1 both ways over the unit square with the inner knots `us` and `vs` and the poles `at`.
 fn net(us: &[f64], vs: &[f64], at: impl Fn(f64, f64) -> [f64; 3]) -> Surface {
@@ -41,6 +42,11 @@ fn unit() -> Extent2d {
 
 /// Whether `faces` at an end along +X are shown to lean out by no more than `held` together, and the work.
 fn within(faces: &[&Surface], held: f64) -> (bool, u64) {
+    within_beside(faces, &[], held)
+}
+
+/// [`within`], each face beside planes with the outward normals `flats`.
+fn within_beside(faces: &[&Surface], flats: &[Vec3], held: f64) -> (bool, u64) {
     let past = Past {
         du: Vec3::X,
         faces: (faces.iter())
@@ -51,7 +57,7 @@ fn within(faces: &[&Surface], held: f64) -> (bool, u64) {
                 way: Vec3::X,
                 outward: true,
                 step: 0.0,
-                flats: Vec::new(),
+                flats: flats.to_vec(),
             })
             .collect(),
     };
@@ -146,6 +152,47 @@ fn a_sharp_corner_s_own_travel_is_counted() {
         net(&[0.25, 0.75], &[], |u, v| [u, h(u), 1.0 - v]),
     );
     assert!(within(&[&floor, &wall], 5e-6).0);
+}
+
+/// A net beside a plane at a wedge 0.02 wide, their edge at `v = 1` three straight pieces that travel 4, 8 and
+/// 4e-6 along the sweep and 149e-6 across it (t2's 1318Q): each is straight and within a zone of square, and
+/// none stands at one place. The corner is counted, and turns the end down; without it the net alone passes.
+/// The same edge with no travel along the sweep makes no corner, and nor does it on a sweep that leans by a rounding.
+#[test]
+fn an_edge_a_zone_off_square_is_a_corner_and_a_square_one_is_none() {
+    let beside: Vec3 = *Vec3::new(0.02, 0.01, -1.0).normalized().unwrap();
+    let bitten = |travel: f64| {
+        net(&[0.25, 0.75], &[], move |u, v| {
+            let h = 1e-6
+                * if u == 0.25 {
+                    1.8
+                } else if u == 0.75 {
+                    1.5
+                } else {
+                    3.3 * u
+                };
+            let y = (h - 0.02 * 16e-6 * u) / 0.02 - (1.0 - v);
+            [travel * u, y, h - 0.01 * y]
+        })
+    };
+    let rim = |a: f64, b: f64| {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let c = NurbsCurve::new(knots, vec![[a, 1.0], [b, 1.0]], None).unwrap();
+        Curve2::Nurbs(Arc::new(c))
+    };
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let off = bitten(16e-6);
+    assert!(within(&[&off], 5e-6).0);
+    assert!(!within_beside(&[&off], &[beside], 5e-6).0);
+    for [a, b] in [[0.0, 1.0], [0.0, 0.25], [0.25, 0.75], [0.75, 1.0]] {
+        assert!(!stands(&off, &rim(a, b), whole, Vec3::X), "{a} {b}");
+    }
+    // however little it travels: at a thousandth of that the corner still goes 149e-6 across
+    assert!(!stands(&bitten(16e-9), &rim(0.0, 1.0), whole, Vec3::X));
+    let square = bitten(0.0);
+    assert!(stands(&square, &rim(0.0, 1.0), whole, Vec3::X));
+    let leaning = Vec3::new(1.0, 1e-16, 0.0);
+    assert!(stands(&square, &rim(0.0, 1.0), whole, leaning));
 }
 
 /// A side of a block 1 thick laid on a closed net that starts at -2^34, and run 1/128 past the net's cut
@@ -246,6 +293,20 @@ fn a_face_is_not_dropped_for_what_runs_past_a_net_s_cut() {
     assert!(way.at[0] <= -8e-6 + 1e-9, "{}", way.at[0]);
     let cover = Cover::of(face).unwrap();
     assert!(!cover.boxed && cover.step < 1e-9, "{}", cover.step);
+
+    // of the four planes beside it the one past the upright edge short of the cut meets it at one place along
+    // Y and is left out; past the cut, 2^34 from the net's start, the other edge's place is not read so
+    // finely, and it counts. Along a sweep 5e-7 off the edge travels 2.5e-6, less than a zone, and counts too
+    let beside = |du: Vec3| {
+        let strip = Strip {
+            corners: strip.corners,
+            du,
+            length: 1.0,
+        };
+        strip.flats(&body, face).unwrap().len()
+    };
+    assert_eq!(beside(Vec3::Y), 3);
+    assert_eq!(beside(Vec3::new(0.0, 1.0, 5e-7)), 4);
 
     // and what the records of its edges allow them
     let near = [-1.0, -4e-3];

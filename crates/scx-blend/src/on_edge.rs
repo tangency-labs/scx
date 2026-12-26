@@ -700,11 +700,6 @@ fn radial(c: &Cylinder, line: &Line, du: Vec3, tol: f64) -> bool {
     a.dot(du).abs() <= 1e-9 && off.length() <= tol
 }
 
-/// Whether edge `e` is a line ([`straight`]).
-pub(crate) fn is_straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
-    straight(body, e, tol).is_some()
-}
-
 /// Edge `e` as a line: its own line, or a curve proved to lie within `tol` of one
 /// ([`crate::flat::line_of`]; a straight edge an import wrote as a degree-1 NURBS curve).
 fn straight(body: &Brep, e: EdgeId, tol: f64) -> Option<Line> {
