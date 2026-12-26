@@ -48,6 +48,8 @@
 //! end.
 //! A cap that passes a whole conical band (a chamfer or a countersink)
 //! goes on along the cylinder behind it, short of its far rim (`rim`).
+//! On a cylindrical bar with one or two conical bevels, a lateral
+//! translation can take part of a bevel off the cap and back again.
 //! Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
@@ -75,6 +77,7 @@ use crate::breakthrough::Read;
 use crate::error::something_left;
 
 pub(crate) mod along;
+mod eccentric;
 mod end;
 mod feature;
 mod lip;
@@ -1150,6 +1153,12 @@ fn construct(
         done.report = done.report.plus_work(prior);
         done
     };
+    let prior = remaining.used();
+    if let Some(made) = cx.metered(&mut remaining, |cx| {
+        eccentric::trim(body, faces, request, cx)
+    })? {
+        return Ok(include(made, prior));
+    }
     // Choose from the input surfaces. Never retry a refused construction.
     let shift = match request {
         Request::Supports(with) => translated_walls(body, with),
