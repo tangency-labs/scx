@@ -596,7 +596,7 @@ mod motion_domains {
 
     #[test]
     fn a_motion_ball_cannot_clear_a_corner_outside_the_face_box() -> Result<(), Error> {
-        let solid = super::super::pruned::loose_corner(28e-6, 26e-6, None)?;
+        let solid = pruned::loose_corner(28e-6, 26e-6, None)?;
         let tool = [ToolBall::new(Axis::ZERO, Length::from_mm(1.))?];
         let at = Extent1d::point(0.).ok_or(Error::Invalid)?;
         let check = |gap| {
