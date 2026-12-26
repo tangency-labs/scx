@@ -195,6 +195,72 @@ These checks address one spherical volume, straight segments and a fixed
 target. Tool shanks, holders, fixtures, positioning errors and machine
 motion require separate models.
 
+## A ball cover under a continuous rigid motion
+
+`sweep::motion::BallPath` checks a nonempty list of `ToolBall`s fixed in
+the tool frame against one field or validated B-rep in the part frame.
+The caller supplies a stable `Motion`. Its origin and rotation may vary
+independently. A point domain checks a single pose. Over every requested
+closed interval, `rates` must bound displacement of the origin in mm and
+relative rotation in radians per parameter unit, including roll. Endpoint
+differences can miss reversals. The caller also owns tool coverage, units,
+allowances and the error bounds on each returned pose.
+
+Let R be the distance from the tool origin to a ball's centre, r its radius,
+and h the farther endpoint's distance in parameter from the computed
+midpoint. With rates v and w, the centre moves by at most
+`v h + R min(2, w h)` from its true midpoint location. The first term
+bounds translation. A unit vector's chord is at most both the angle and
+two. Rotation about the ball's own centre does not change it.
+
+The computed centre can differ from that location by at most e, the sum
+of the origin error, R times the basis operator error and the transform's
+rounding error. `Pose::enclosing` derives the first two bounds from supplied
+intervals for the true origin and all three true rotation columns. The
+calculation rounds the enclosing radius `r + e + v h + R min(2, w h)`
+outward. The ball of radius `r − e`, rounded down when positive, lies
+inside the true ball at the midpoint.
+
+- `against_field` tests the enclosing ball for separation and the smaller
+  ball for strict overlap. It never interprets a field level as distance.
+- `against_brep` excludes the boundary from the enclosing ball and needs
+  one exterior point per ball across the path. A ball reaching beyond the
+  body box can supply it. A signed distance enclosure at the nominal
+  centre can also establish an exterior point, exclude the whole ball
+  when its lower bound exceeds the enclosing radius, or prove strict
+  overlap from a negative upper bound inside the smaller ball. General
+  STEP solids often lack tight enough signed bounds.
+- The search bisects unresolved time intervals in breadth-first order.
+  Caps on spans and spatial work can leave `Unresolved`. The shared budget
+  pays one unit per pose and rate call, ball placement and final anchor
+  check, plus callback and target work. Exhaustion or cancellation aborts
+  the query. An overlap identifies one witness pose. Contact may be earlier.
+  The cover may overlap in space the physical tool does not occupy.
+  A machine check requires the rest of the assembly and its errors too.
+
+The example moves a curved tool-origin path with changing yaw and tilt.
+Three balls of radius 1.25 mm at local z = 0, 2 and 4 mm cover a cylinder
+of radius 0.75 mm between the end centres. Run it against the field alone
+by omitting the STEP argument, or compare the same flange dimensions
+with the body written by `field_flange` at a fresh file path.
+
+```sh
+cargo run -p scx-hybrid --example field_flange -- target/flange.step
+cargo run -p scx-hybrid --example tool_motion -- target/flange.step
+```
+
+| Target | Lateral shift | Evidence | Spans | Work units |
+| --- | ---: | --- | ---: | ---: |
+| Field | 0 mm | Separated through the 16 mm bore | 7 | 241,179 |
+| STEP | 0 mm | Separated | 7 | 16,985 |
+| Field | 10 mm | Overlap of ball 0 at t = 0.5 | 1 | 24,341 |
+| STEP | 10 mm | Unresolved at a face | 63 | 105,711 |
+
+The motion tests also include a rolling offset ball. Both endpoints and
+the midpoint are clear, but at t = 0.25 a strict overlap is found. The
+STEP saddle regression checks two balls independently. Exterior evidence
+from one cannot clear the other when it is trapped inside material.
+
 ## From a field back to a body
 
 Use `solid.native_body(&registry, &doc, &mut budget, &stop)` to replay material
