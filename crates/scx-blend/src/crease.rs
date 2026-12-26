@@ -1181,6 +1181,34 @@ pub(crate) fn walled_fill(
     take(body, plan, asks, ready, budget, cx).map(Some)
 }
 
+/// Where the blend `ask` (the `i`-th) on the circular edge `edge` alone touches its face `face`, in
+/// the section through the edge's start: the same in every section, for faces coaxial with the edge.
+/// `None` where the edge's section is not turned, or not the trim's to read.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+pub(crate) fn turned_contact(
+    body: &Brep,
+    (i, ask): (usize, &BlendAsk),
+    edge: EdgeId,
+    face: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Point3>, InsertError> {
+    budget.charge(1)?;
+    let mut flats = Flats::default();
+    let nets = Nets::default();
+    let Ok(r) = section(body, 0, i, ask, edge, false, &nets, &mut flats, budget, cx)? else {
+        return Ok(None);
+    };
+    if r.turned.is_none() {
+        return Ok(None);
+    }
+    let at = r.faces.iter().position(|f| *f == face);
+    Ok(at.and_then(|k| r.feet.get(k)).map(|foot| r.start + *foot))
+}
+
 /// The first turned arc of `plan` whose rail runs past a wall between its ends ([`walled_fill`]),
 /// as the [`Overflow::Off`] of its face; `None` where none does or a section is not read.
 fn walled_off(

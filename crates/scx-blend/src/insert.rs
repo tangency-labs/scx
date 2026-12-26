@@ -5633,6 +5633,10 @@ fn blend_supported(
     if let Some(back) = crate::split_back::ahead(body, asks, opts, cx) {
         return crate::split_back::blend_put_back(back, opts, &mut budget, cx);
     }
+    // a flat floor in pieces beside a whole circle, the blend's band over a line between them: blended with the splits it crosses out, then put back (row PF9587)
+    if let Some(back) = crate::split_back::floor_splits(body, asks, opts, &mut budget, cx)? {
+        return crate::split_back::blend_put_back(back, opts, &mut budget, cx);
+    }
     // a closed face's own seam that ends at an asked edge's end where the end would be refused
     // with it in place: turned clear first, decided from the body (row `PF915`)
     if let Some(vertex) = crate::seam_pieces::seam_end_to_turn(body, asks, cx)?

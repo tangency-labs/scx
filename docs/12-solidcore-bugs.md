@@ -8925,3 +8925,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, every fix on, run): refuses both, `TooLarge`. While the band crosses the long sides alone it builds, and is right (3: 23147.774186).
 - scx (PF9584): builds every size tried, 2 to 6 and 4 to 10, within 1e-7, Full clean.
 - Evidence: crates/scx-blend/tests/boss_past_plate_corner.rs.
+
+### `foot-round-over-lines-drawn-on-its-floor-refused`
+
+**A boss's foot round is refused where lines drawn on the floor part its face.**
+
+- Input: a cube of 20, on its top a boss of radius 6 leaning in 5 degrees, 10 high, and two squares drawn round it, 12 and 16 wide. Its foot rounded 1.5 and 3.
+- Truth: the lines change no solid, so the uncut cube's round, in closed form: 9038.770476 at 3.
+- solidcore (0b976da3bc, every fix on, run): `BlendFailed` at 1.5, `NoRoom` at 3.
+- scx (PF9587): builds both, the volume to 1e-9, what is left of the lines kept.
+- Evidence: crates/scx-blend/tests/foot_over_drawn_lines.rs.
