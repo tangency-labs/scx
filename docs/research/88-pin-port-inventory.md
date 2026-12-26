@@ -171125,7 +171125,10 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
   it only within the approximation tolerance, so where the rail runs nearly along the plane the crossing may be far from it.
   Two proofs. A bracket: a piece of the rail about the foot, all of it within the tolerance of the foot, that starts short of
   the plane and ends past it. The way there from the edge's other end: over each piece the rail is enclosed short of the plane
-  or its rate towards it is enclosed above zero. Not proved is refused, by the end face's name. Each piece is a unit of the
+  or its rate towards it is enclosed above zero. Both proofs need a rail with no step: a net with a period may stand apart at
+  its cut (`Surface::step_over`), so a bracket or a rising piece that meets a cut whose step is not known to be nothing proves
+  nothing (`Rail::unbroken`). A traced rail has to hold the whole way in its spans. Not proved is refused, by the end face's
+  name. Each piece is a unit of the
   operation's budget and polls its stop.
 - **Left**: the part turned about no axis of the coordinates, refused by the wall's name, as a flat floor's end beside the same
   wall already was; the uprights over the floor (rows PF9632, PF9720), the ramp's end alone, and both nets as supports of a curved

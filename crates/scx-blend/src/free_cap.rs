@@ -81,7 +81,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::piece_bounds::enclosed_piece;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{OnSurface, Surface, SurfaceError, curve_on_surface};
+use scx_surface::{Definition, OnSurface, Surface, SurfaceError, curve_on_surface};
 
 use crate::corner::{self, Cap, EndPlane, Spoke, SpokeKind};
 use crate::flat::Halt;
@@ -242,7 +242,10 @@ const WALK_PIECES: usize = 4096;
 /// material. A rail in a plane support beside a straight edge is a line, which crosses once.
 ///
 /// Proved rail by rail ([`first_reached`]), the first crossing within the approximation tolerance
-/// of the foot. Not proved is no: the end is refused by that face.
+/// of the foot. Not proved is no: the end is refused by that face. So is what the proof cannot be
+/// asked of: a run whose parameter is not this edge's all the way, over two edges or a piece rolled
+/// on over a seam, two supports on one face, whose rails are not told apart by it, and a foot
+/// behind the edge's other end, which the walk does not come to.
 ///
 /// # Errors
 ///
@@ -262,14 +265,18 @@ fn walked_to(
     if is_line(edge, tol) && cap.spokes.iter().all(|s| is_plane(body, s.face)) {
         return Ok(true);
     }
-    let Some((run, _)) = corner::planned_of(plan, e).and_then(|p| p.run_ending(e, v)) else {
+    let Some((run, None)) = corner::planned_of(plan, e).and_then(|p| p.run_ending(e, v)) else {
         return Ok(false);
     };
+    if run.pieces().single() != Some(e) || run.faces()[0] == run.faces()[1] {
+        return Ok(false);
+    }
     let (EdgeShape::Curve { interval, .. }, Some(back)) = (edge.shape(), leaving(body, e, v))
     else {
         return Ok(false);
     };
-    let from = if edge.start().id() == v {
+    let back_along = edge.start().id() == v;
+    let from = if back_along {
         interval.max()
     } else {
         interval.min()
@@ -293,6 +300,14 @@ fn walked_to(
         else {
             return Ok(false);
         };
+        let ahead = if back_along {
+            spoke.t < from
+        } else {
+            from < spoke.t
+        };
+        if !ahead {
+            return Ok(false);
+        }
         let rail = Rail {
             surface: s.surface(),
             curve: s.rail(),
@@ -329,11 +344,40 @@ impl Rail<'_> {
         Some((cell, [d.x, d.y]))
     }
 
-    /// How far over the plane `n . p = level` the rail lies over `[a, b]`, and its rate there.
-    fn over_plane(&self, (n, level): (Vec3, Ivl), a: f64, b: f64) -> Option<[Ivl; 2]> {
+    /// How far over the plane `n . p = level` the rail lies over `[a, b]`, its rate there, and the
+    /// cell of uv both are read over.
+    fn over_plane(&self, (n, level): (Vec3, Ivl), a: f64, b: f64) -> Option<([Ivl; 2], Extent2d)> {
         let (cell, [du, dv]) = self.cell(a, b)?;
         let on = self.surface.along(n, cell)?;
-        Some([on.range - level, on.du * du + on.dv * dv])
+        Some(([on.range - level, on.du * du + on.dv * dv], cell))
+    }
+
+    /// Whether the surface is proved to take no step over the closed cell `uv`, nor at its border.
+    /// A rail's own curve takes none, but a net with a period may stand apart at its cut by as much
+    /// as the period's proof allows, which no rate counts ([`Surface::step_over`]). The cell is
+    /// widened to the next numbers, so a cut along its border is in it: the two pieces of a rail
+    /// that meet there read the point apart. Only a step of nothing is none; one not known is not.
+    fn unbroken(&self, uv: Extent2d) -> bool {
+        let (lo, hi) = (uv.min(), uv.max());
+        let Some(wide) = Extent2d::from_corners(
+            Point2::new(lo.x.next_down(), lo.y.next_down()),
+            Point2::new(hi.x.next_up(), hi.y.next_up()),
+        ) else {
+            return false;
+        };
+        let step = match self.surface {
+            Surface::Procedural(p) => match p.definition() {
+                // a circle's turn, a line and a continuous generator: closed only where it is a conic
+                Definition::Revolution(_) | Definition::Extrusion(_) => Some(0.0),
+                // a blend's face is its net; of the others no step is told
+                _ => p
+                    .exact_shared_net()
+                    .filter(|_| p.net_over(&uv).is_some())
+                    .and_then(|n| Surface::Nurbs(std::sync::Arc::clone(n)).step_over(wide)),
+            },
+            s => s.step_over(wide),
+        };
+        step == Some(0.0)
     }
 
     /// Whether the whole rail over `[a, b]` is proved within `tol` of `p`.
@@ -362,12 +406,16 @@ type Vec2Ivl = [Ivl; 2];
 /// where the rail runs nearly along the plane its crossing may be far from there.
 ///
 /// - **The bracket**: a piece of the rail about the foot, all of it proved within `tol` of the
-///   foot, that starts proved short of the plane and ends proved past it. It holds a crossing.
+///   foot, that starts proved short of the plane and ends proved past it, with no step in the rail
+///   over it ([`Rail::unbroken`]). It holds a crossing.
 /// - **The way there**, from the first end to the bracket's start: over each piece the rail is
-///   enclosed short of the plane, or its rate towards the plane is enclosed above zero. A crossing
-///   in it would lie in a piece of the second kind, and every later piece would then start past
-///   the plane, be of the second kind too and end past it, the last one as well, where the
-///   bracket starts short of it.
+///   enclosed short of the plane, or its rate towards the plane is enclosed above zero with no step
+///   over the piece or at its ends. A crossing in it would lie in a piece of the second kind, and
+///   every later piece would then start past the plane, be of the second kind too and end past it,
+///   the last one as well, where the bracket starts short of it. A step lies between pieces of the
+///   first kind alone, both sides of it short of the plane.
+///
+/// A traced rail is a rail over its spans alone, so all of the walk has to lie in them.
 ///
 /// Not proved within [`WALK_PIECES`] is no. Each piece is a unit of `budget` and polls `stop`.
 ///
@@ -395,6 +443,11 @@ fn first_reached(
         pieces += 1;
         Ok(pieces <= WALK_PIECES)
     };
+    // the bracket reaches past the foot, and is asked for itself
+    let traced = |a: f64, b: f64| rail.over.is_none_or(|[lo, hi]| lo <= a && b <= hi);
+    if !traced(from.min(foot), from.max(foot)) {
+        return Ok(false);
+    }
     let sign = if from < foot { 1.0 } else { -1.0 };
     let way = Ivl::from(sign);
     // the widest bracket about the foot that stays within the tolerance of it
@@ -410,8 +463,10 @@ fn first_reached(
         if !(a < foot && foot < b) {
             return Ok(false);
         }
-        let whole = rail.over.is_none_or(|[lo, hi]| lo <= a && b <= hi);
-        if whole && rail.within(p, a, b, tol) {
+        if traced(a, b) && rail.within(p, a, b, tol) {
+            if !rail.cell(a, b).is_some_and(|(uv, _)| rail.unbroken(uv)) {
+                return Ok(false);
+            }
             break ends;
         }
         half *= 0.5;
@@ -431,10 +486,10 @@ fn first_reached(
         if !(a < b) {
             continue;
         }
-        let Some([h, rate]) = rail.over_plane(plane, a, b) else {
+        let Some(([h, rate], uv)) = rail.over_plane(plane, a, b) else {
             return Ok(false);
         };
-        if h.hi < 0.0 || (rate * way).lo > 0.0 {
+        if h.hi < 0.0 || (rate * way).lo > 0.0 && rail.unbroken(uv) {
             continue;
         }
         let mid = a.midpoint(b);
@@ -5888,6 +5943,123 @@ mod tests {
             stop.set();
             let (_, took) = walk(-4.0, -2.4, &mut Budget::unlimited(), &stop);
             assert_eq!(took, Err(Halt::Stopped), "side {side}");
+        }
+    }
+
+    /// A net of degree one with a stated period of 5 in `u`, whose rows stand at `rows` of `(x, z)`.
+    fn cut_net(rows: [[f64; 2]; 6]) -> Surface {
+        let u = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]);
+        let v = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
+        let points = rows
+            .iter()
+            .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        let points = scx_nurbs_surface::Net::new(6, 2, points).unwrap();
+        let net = scx_nurbs_surface::NurbsSurface::new(u.unwrap(), v.unwrap(), points, None)
+            .unwrap()
+            .with_stated_period(ParamAxis::U)
+            .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(net))
+    }
+
+    /// What [`first_reached`] says of the rail `uv(t) = (t + shift, 0.5)` on [`cut_net`] of `rows`:
+    /// walked between `ends` to the plane `z = 0` of normal `up` along z, over `over` alone where it is
+    /// traced.
+    fn over_the_cut(
+        rows: [[f64; 2]; 6],
+        ends: [f64; 2],
+        (up, shift): (f64, f64),
+        over: Option<[f64; 2]>,
+    ) -> bool {
+        let surface = cut_net(rows);
+        let start = Point2::new(shift, 0.5);
+        let line = scx_curve::Line2::new(start, Vec2::new(1.0, 0.0)).unwrap();
+        let rail = Rail {
+            surface: &surface,
+            curve: &Curve2::Line(line),
+            over,
+        };
+        let plane = (Point3::ORIGIN, Vec3::new(0.0, 0.0, up));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        first_reached(&rail, plane, ends, 5e-6, &mut budget, &stop).unwrap()
+    }
+
+    /// The rows of the net of t2's review 1326C, its end rows `2 d` apart: it climbs
+    /// by 1e-6 a unit each side of the cut.
+    fn stepped(d: f64) -> [[f64; 2]; 6] {
+        let h = 1e-6;
+        [
+            [0.0, -d],
+            [1.0, h - d],
+            [1.0, 3.0 + h],
+            [-1.0, 3.0 - h],
+            [-1.0, d - h],
+            [0.0, d],
+        ]
+    }
+
+    /// A step down at a net's cut lets the rail cross again, 0.02 past its first crossing, and a step
+    /// up takes it over the plane with no crossing at all. Neither foot is taken, walked either way;
+    /// the same net closed to the bit is.
+    #[test]
+    fn a_step_at_a_nets_cut_proves_no_first_crossing() {
+        for side in [1.0, -1.0] {
+            for (d, foot, want) in [(1e-8, 0.01, false), (-1e-8, 0.0, false), (0.0, 0.0, true)] {
+                let took = over_the_cut(stepped(d), [-0.75 * side, foot * side], (side, 0.0), None);
+                assert_eq!(took, want, "side {side}, d {d}");
+            }
+        }
+    }
+
+    /// A step between two pieces of the way: walked down in `u` the rail crosses the plane 1e-8 of a
+    /// unit before the cut, steps back short of it there, stays short and crosses again at -1.25. The
+    /// first halving of the way cuts it at the net's cut. The net closed to the bit does not cross
+    /// there, and its foot is taken. A cell that only touches the cut, from either side, has the
+    /// step at its border.
+    #[test]
+    fn a_step_between_two_pieces_of_the_way_is_seen() {
+        let ends = [1.25, -1.25];
+        // the bracket is the widest halving of the way within 5e-6 of the foot, at 4 mm a unit
+        let start = ends[1] + 2.5 / f64::from(1 << 21);
+        let shift = -ends[0].midpoint(start);
+        for (d, want) in [(1e-8, false), (-1e-8, true)] {
+            let rows = [
+                [0.0, d],
+                [1.0, -1.0],
+                [1.0, -2.0],
+                [-1.0, 3.0],
+                [-1.0, -1.0],
+                [0.0, -1e-8],
+            ];
+            let took = over_the_cut(rows, ends, (1.0, shift), None);
+            assert_eq!(took, want, "d {d}");
+        }
+        let line = scx_curve::Line2::new(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0)).unwrap();
+        for (d, closed) in [(1e-8, false), (0.0, true)] {
+            let rail = Rail {
+                surface: &cut_net(stepped(d)),
+                curve: &Curve2::Line(line),
+                over: None,
+            };
+            let over =
+                |a: f64, b: f64| rail.unbroken(Extent2d::from_bounds(a, 0.4, b, 0.6).unwrap());
+            for (a, b) in [(0.0, 1.0), (-1.0, 0.0), (4.0, 5.0), (5.0, 6.0)] {
+                assert_eq!(over(a, b), closed, "d {d}, over {a} to {b}");
+            }
+            assert!(over(0.5, 4.5), "d {d}");
+        }
+    }
+
+    /// The whole of the way has to lie in a traced rail's spans, not the bracket alone.
+    #[test]
+    fn a_way_that_leaves_the_trace_is_not_proved() {
+        for side in [1.0, -1.0] {
+            for (reach, want) in [(0.5, false), (0.75, false), (1.0, true)] {
+                let over = Some([-reach, reach]);
+                let from = if reach == 0.75 { -0.8 } else { -0.75 };
+                let took = over_the_cut(stepped(0.0), [from * side, 0.0], (side, 0.0), over);
+                assert_eq!(took, want, "side {side}, trace to {reach}");
+            }
         }
     }
 
