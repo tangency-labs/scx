@@ -61,11 +61,12 @@ impl Evaluator<'_> {
     /// Each numerical uncertainty becomes an [`Answer::Undecided`]. Any other
     /// point failure discards the whole result and identifies the input index.
     ///
-    /// The first admitted point pays for a fresh revision check of every
-    /// external instruction. The provider must lend immutable snapshots for
-    /// the duration of the batch. Any binding failure aborts the request.
-    /// An empty batch still checks external revisions at a cost of one tape.
-    /// Each point pays for its own tape and provider work, as in [`Self::value_at`].
+    /// Each point costs one tape plus the provider work it reaches, as in
+    /// [`Self::value_at`]. The first admitted point also resolves each external
+    /// instruction once for the batch. These lookups take time but add no
+    /// budget units. An empty batch with externals charges one tape to check
+    /// revisions. The provider must lend immutable snapshots for the duration
+    /// of the batch. Any binding failure aborts the request.
     pub fn values_at(
         &self,
         points: &[Point3],

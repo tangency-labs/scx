@@ -59,9 +59,12 @@ These are numerical samples, with the same interpretation as `value_at` and
 `gradient_at`. For pruning, use cell bounds.
 
 Both APIs accept up to 1,048,576 kernel points. They reuse scalar scratch and
-charge in input order. The first admitted point pays for resolving all
-reachable external instructions before any frame transform or arithmetic.
-An empty batch with externals checks revisions for the cost of one tape.
+charge each point one tape plus the provider queries reached in input order.
+The first admitted point resolves every reachable external instruction before
+any frame transform or arithmetic. These lookups can make the first point
+slower, but add no units to its budget charge. A binding failure retains
+that first tape charge. An empty batch with externals charges one tape to
+check revisions. An empty self-contained batch costs zero units.
 Providers must keep each borrowed snapshot immutable during the call.
 The following batch resolves afresh. Any binding failure, cancellation,
 exhaustion or hard point error discards the entire batch. `BatchQueryError`

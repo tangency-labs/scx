@@ -14,10 +14,13 @@ struct Asset {
 impl Provider for Asset {
     fn resolve(&self, id: u64, revision: u64) -> Result<&dyn Field, Error> {
         self.resolutions.fetch_add(1, Relaxed);
-        if id == 4 && revision == 2 && !self.stale.load(Relaxed) {
-            Ok(self)
-        } else {
-            Err(Error::Missing)
+        match (id, revision) {
+            (4, 2) if !self.stale.load(Relaxed) => Ok(self),
+            (5, 1) => Ok(&scx_field::Sphere {
+                center: [0.; 3],
+                radius: 1.,
+            }),
+            _ => Err(Error::Missing),
         }
     }
 }
@@ -140,6 +143,79 @@ fn shared_placed_leaf_matches_individual_queries() -> Result<(), Box<dyn std::er
     }
     assert_eq!(scalar.used(), work.used());
     assert_eq!(asset.resolutions.load(Relaxed), 22);
+    Ok(())
+}
+
+#[test]
+fn restart_after_partial_tape_with_two_bindings() -> Result<(), Box<dyn std::error::Error>> {
+    let asset = Asset::default();
+    let plan = Evaluator::new(
+        &Graph {
+            nodes: vec![
+                Node::Y,
+                LEAF,
+                Node::Add(0, 1),
+                Node::External { id: 5, revision: 1 },
+                Node::Sub(2, 3),
+            ],
+            root: 4,
+        },
+        Some(&asset),
+    )?;
+    // At x = -2 the Y slot has been written and only the first binding
+    // consumed. The next point must start with fresh slots and both fields.
+    let first = p(3., 4.);
+    let points = [first, p(-2., 6.), p(1., 0.), first];
+    let stop = Stop::new();
+    // Each completed point costs 5 tape units plus 2 + 1 for the values
+    // and, when requested, 3 + 1 for the gradients. The early exit costs 7.
+    let mut value_work = Budget::new(8 + 7 + 8 + 8);
+    let mut sample_work = Budget::new(12 + 7 + 12 + 12);
+    let values = plan.values_at(&points, &mut value_work, &stop)?;
+    let samples = plan.samples_at(&points, &mut sample_work, &stop)?;
+    assert_eq!(
+        values,
+        [
+            Answer::Value(3.),
+            Answer::Undecided { node: Some(1) },
+            Answer::Value(1.),
+            Answer::Value(3.),
+        ]
+    );
+    assert_eq!(samples.len(), points.len());
+    assert_eq!(value_work.remaining(), 0);
+    assert_eq!(sample_work.remaining(), 0);
+    assert_eq!(asset.resolutions.swap(0, Relaxed), 4);
+
+    let mut scalar_values = Budget::unlimited();
+    let mut scalar_gradients = Budget::unlimited();
+    for ((point, value), sample) in points.into_iter().zip(values).zip(samples) {
+        let v = plan.value_at(point, &mut scalar_values, &stop)?;
+        let g = plan.gradient_at(point, &mut scalar_gradients, &stop)?;
+        assert_eq!(value, v);
+        match v {
+            Answer::Value(value) => {
+                assert!(matches!(g, Answer::Value(_)));
+                assert_eq!(sample, Answer::Value(Sample { value, gradient: g }));
+            }
+            Answer::Undecided { node } => {
+                assert_eq!(g, Answer::Undecided { node });
+                assert_eq!(sample, Answer::Undecided { node });
+            }
+        }
+    }
+    assert_eq!(scalar_values.used(), value_work.used());
+    assert_eq!(scalar_gradients.used(), sample_work.used());
+    assert_eq!(asset.resolutions.swap(0, Relaxed), 14);
+
+    // A repeated probe costs the same as the first one despite the
+    // up-front lookups. Both batches resolve exactly two instructions.
+    for (probes, count) in [(&[first][..], 1), (&[first, first][..], 2)] {
+        let mut work = Budget::new(count * 12);
+        plan.samples_at(probes, &mut work, &stop)?;
+        assert_eq!(work.used(), count * 12);
+        assert_eq!(asset.resolutions.swap(0, Relaxed), 2);
+    }
     Ok(())
 }
 
