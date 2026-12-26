@@ -1,0 +1,402 @@
+// Written for solidcorex. Apache-2.0.
+//! Where a surface may pass through itself, by samples: the pairs of cells of a mesh of it that
+//! cross (the [parent](super)'s rules).
+
+use scx_num::budget::{Stop, Stopped};
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
+
+use super::Cell;
+use super::sheet::Sheet;
+
+/// How many parts each span along `u` and `v` begins with where the surface is straight that way.
+const PARTS: [u32; 2] = [4, 2];
+/// And where it is curved that way.
+const CURVED: u32 = 8;
+/// How often a part is halved at most where the surface turns in it by more than [`TURN`]: a tight
+/// smooth turn is a cell or two wide after as many, a loop that has all but closed too.
+const HALVED: u32 = 10;
+/// The cosine of the turn from one part to the next at which both are halved: 20 degrees.
+const TURN: f64 = 0.94;
+/// The most lines each way.
+const LINES: usize = 512;
+/// The part of a triangle by which a side may pass it and still be taken to meet it.
+const SLACK: f64 = 1.0e-3;
+/// The most pairs of blocks read, eight times the most that any of 1982 lofts took: a surface that
+/// lies on itself all over ends the search there, with what it has found.
+const READ: u32 = 1 << 22;
+/// The most crossing pairs kept.
+const FOUND: usize = 256;
+
+/// The two cells of a pair that cross, and how squarely.
+pub(super) struct Pair {
+    pub(super) cells: [Cell; 2],
+    /// The sine between the two, times the lesser size.
+    pub(super) weight: f64,
+}
+
+/// A box round points.
+#[derive(Clone, Copy)]
+struct Bounds(Vec3, Vec3);
+
+impl Bounds {
+    fn of(points: [Vec3; 4]) -> Self {
+        let [first, rest @ ..] = points;
+        rest.into_iter()
+            .fold(Self(first, first), |b, p| b.join(Self(p, p)))
+    }
+
+    fn join(self, o: Self) -> Self {
+        let each = |a: Vec3, b: Vec3, f: fn(f64, f64) -> f64| {
+            Vec3::new(f(a.x, b.x), f(a.y, b.y), f(a.z, b.z))
+        };
+        Self(each(self.0, o.0, f64::min), each(self.1, o.1, f64::max))
+    }
+
+    fn apart(self, o: Self) -> bool {
+        self.0.x > o.1.x
+            || o.0.x > self.1.x
+            || self.0.y > o.1.y
+            || o.0.y > self.1.y
+            || self.0.z > o.1.z
+            || o.0.z > self.1.z
+    }
+}
+
+/// A block of the mesh's cells, `[from, to)` each way, and what it holds.
+#[derive(Clone, Copy)]
+struct Block {
+    range: [[usize; 2]; 2],
+    bounds: Bounds,
+    /// The mean way its cells face, and the least cosine of any with it; a cell with no area
+    /// faces no way and is left out.
+    faces: Vec3,
+    least: f64,
+    /// Its two halves in the list, where it is more than a cell.
+    halves: Option<[usize; 2]>,
+}
+
+struct Mesh<'a> {
+    sheet: &'a Sheet<'a>,
+    lines: [Vec<f64>; 2],
+    points: Vec<Vec3>,
+    blocks: Vec<Block>,
+}
+
+/// The pairs of cells of a mesh of `sheet` that cross, the most squarely first.
+pub(super) fn pairs(sheet: &Sheet<'_>, stop: &Stop) -> Result<Vec<Pair>, Stopped> {
+    let Some(mut mesh) = Mesh::new(sheet, stop)? else {
+        return Ok(Vec::new());
+    };
+    let whole = [0, 1].map(|k: usize| [0, mesh.lines.get(k).map_or(0, |l| l.len() - 1)]);
+    let Some(root) = mesh.block(whole) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    let mut next = vec![(root, root)];
+    let mut read = 0_u32;
+    while let Some((i, j)) = next.pop() {
+        if read >= READ {
+            break;
+        }
+        read += 1;
+        if read.is_multiple_of(1024) {
+            stop.check()?;
+        }
+        let (Some(&a), Some(&b)) = (mesh.blocks.get(i), mesh.blocks.get(j)) else {
+            continue;
+        };
+        if a.bounds.apart(b.bounds) || mesh.touch(a, b) && one_way(a, b) {
+            continue;
+        }
+        match (a.halves, b.halves) {
+            (Some([c, d]), _) if i == j => next.extend([(c, c), (d, d), (c, d)]),
+            (Some([c, d]), None) => next.extend([(c, j), (d, j)]),
+            (None, Some([c, d])) => next.extend([(i, c), (i, d)]),
+            (Some([c, d]), Some([e, f])) => {
+                let size = |b: Block| (b.bounds.1 - b.bounds.0).length_squared();
+                if size(a) >= size(b) {
+                    next.extend([(c, j), (d, j)]);
+                } else {
+                    next.extend([(i, e), (i, f)]);
+                }
+            }
+            (None, None) => {
+                if i != j
+                    && !mesh.touch(a, b)
+                    && let Some(pair) = mesh.meets(a, b)
+                {
+                    out.push(pair);
+                    if out.len() >= FOUND {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+    Ok(out)
+}
+
+/// Whether all cells of two blocks face one way, less than a right angle off it. Two such blocks
+/// side by side hold no fold, so what they hold does not come back on itself but round a turn of
+/// a ramp, which is not looked for.
+fn one_way(a: Block, b: Block) -> bool {
+    let Some(way) = (a.faces + b.faces).normalized().map(Vec3::from) else {
+        return false;
+    };
+    // The angle to the common way is at most the block's own and that of its way to it.
+    let within = |x: Block| {
+        let c = x.faces.dot(way).clamp(-1.0, 1.0);
+        let (s, t) = (
+            (1.0 - c * c).sqrt(),
+            (1.0 - x.least * x.least).max(0.0).sqrt(),
+        );
+        x.least > 0.0 && c > 0.0 && c * x.least - s * t > 0.0
+    };
+    within(a) && within(b)
+}
+
+impl<'a> Mesh<'a> {
+    fn new(sheet: &'a Sheet<'a>, stop: &Stop) -> Result<Option<Self>, Stopped> {
+        let point = |u: f64, v: f64| {
+            sheet
+                .net
+                .point([u, v], [Approach::Above; 2])
+                .map_or(Vec3::ZERO, Vec3::from)
+        };
+        // Coarse lines the one way, to see where the surface turns along the other.
+        let coarse = [0, 1].map(|k: usize| -> Vec<f64> {
+            let breaks = sheet.breaks.get(k).map_or(&[][..], Vec::as_slice);
+            split(breaks, 2)
+        });
+        let mut lines = [Vec::new(), Vec::new()];
+        for (k, out) in lines.iter_mut().enumerate() {
+            let (Some(breaks), Some(across)) = (sheet.breaks.get(k), coarse.get(1 - k)) else {
+                return Ok(None);
+            };
+            // No more than enough of the others.
+            let across: Vec<f64> = across
+                .iter()
+                .copied()
+                .step_by(across.len().div_ceil(24))
+                .collect();
+            let at = |t: f64| -> Vec<Vec3> {
+                let one = |&s: &f64| if k == 0 { point(t, s) } else { point(s, t) };
+                across.iter().map(one).collect()
+            };
+            // Over all the spans at once: a turn may lie on both sides of a knot line.
+            let parts = match (sheet.straight.get(k), PARTS.get(k)) {
+                (Some(true), Some(&few)) => few,
+                _ => CURVED,
+            };
+            let mut all: Vec<(f64, Vec<Vec3>)> = Vec::new();
+            for t in split(breaks, parts) {
+                stop.check()?;
+                all.push((t, at(t)));
+            }
+            if all.len() > LINES {
+                return Ok(None);
+            }
+            // A corner turns as much however finely it is cut.
+            let corners = sheet.corners.get(k).map_or(&[][..], Vec::as_slice);
+            for _ in 0..HALVED {
+                stop.check()?;
+                let mut cut = vec![false; all.len()];
+                for (i, w) in all.windows(3).enumerate() {
+                    if let [a, b, c] = w
+                        && !corners.contains(&b.0)
+                        && turns(&a.1, &b.1, &c.1)
+                    {
+                        for c in cut.iter_mut().skip(i).take(2) {
+                            *c = true;
+                        }
+                    }
+                }
+                let more = cut.iter().filter(|&&c| c).count();
+                if more == 0 || all.len() + more > LINES {
+                    break;
+                }
+                let ends: Vec<f64> = all.iter().map(|s| s.0).collect();
+                let mut finer = Vec::with_capacity(all.len() + more);
+                for ((i, s), cut) in all.into_iter().enumerate().zip(cut) {
+                    let t = s.0;
+                    finer.push(s);
+                    if let (true, Some(&next)) = (cut, ends.get(i + 1)) {
+                        let mid = f64::midpoint(t, next);
+                        finer.push((mid, at(mid)));
+                    }
+                }
+                all = finer;
+            }
+            out.extend(all.iter().map(|s| s.0));
+        }
+        let [us, vs] = &lines;
+        if us.len() < 2 || vs.len() < 2 {
+            return Ok(None);
+        }
+        let mut points = Vec::with_capacity(us.len() * vs.len());
+        for &u in us {
+            stop.check()?;
+            points.extend(vs.iter().map(|&v| point(u, v)));
+        }
+        Ok(Some(Self {
+            sheet,
+            lines,
+            points,
+            blocks: Vec::new(),
+        }))
+    }
+
+    fn point(&self, i: usize, j: usize) -> Vec3 {
+        let wide = self.lines.get(1).map_or(0, Vec::len);
+        self.points.get(i * wide + j).copied().unwrap_or(Vec3::ZERO)
+    }
+
+    /// The four corners of a cell, round it.
+    fn corners(&self, [[i, _], [j, _]]: [[usize; 2]; 2]) -> [Vec3; 4] {
+        [
+            self.point(i, j),
+            self.point(i + 1, j),
+            self.point(i + 1, j + 1),
+            self.point(i, j + 1),
+        ]
+    }
+
+    /// Lists the block over `range` and those it is halved into; its place in the list.
+    fn block(&mut self, range: [[usize; 2]; 2]) -> Option<usize> {
+        let [[a, b], [c, d]] = range;
+        let (wide, high) = (b.checked_sub(a)?, d.checked_sub(c)?);
+        let made = if wide <= 1 && high <= 1 {
+            let [p, q, r, s] = self.corners(range);
+            let bounds = Bounds::of([p, q, r, s]);
+            let faces = (r - p).cross(s - q).normalized();
+            Block {
+                range,
+                bounds,
+                faces: faces.map_or(Vec3::ZERO, Vec3::from),
+                least: 1.0,
+                halves: None,
+            }
+        } else {
+            let halves = if wide >= high {
+                let m = usize::midpoint(a, b);
+                [[[a, m], [c, d]], [[m, b], [c, d]]]
+            } else {
+                let m = usize::midpoint(c, d);
+                [[[a, b], [c, m]], [[a, b], [m, d]]]
+            };
+            let [i, j] = [self.block(halves[0])?, self.block(halves[1])?];
+            let (x, y) = (*self.blocks.get(i)?, *self.blocks.get(j)?);
+            let faces = (x.faces + y.faces)
+                .normalized()
+                .map_or(Vec3::ZERO, Vec3::from);
+            // The angle of any cell to the mean way is at most its half's own and that half's to it.
+            let least = [x, y]
+                .into_iter()
+                .filter(|h| h.faces != Vec3::ZERO || h.least < 1.0)
+                .map(|h| {
+                    let c = h.faces.dot(faces).clamp(-1.0, 1.0);
+                    let s = (1.0 - c * c).sqrt() * (1.0 - h.least * h.least).max(0.0).sqrt();
+                    if c > 0.0 && h.least > 0.0 {
+                        c * h.least - s
+                    } else {
+                        -1.0
+                    }
+                })
+                .fold(1.0, f64::min);
+            Block {
+                range,
+                bounds: x.bounds.join(y.bounds),
+                faces,
+                least,
+                halves: Some([i, j]),
+            }
+        };
+        self.blocks.push(made);
+        Some(self.blocks.len() - 1)
+    }
+
+    /// Whether two blocks share a point of the mesh, a closed side's two ends being one.
+    fn touch(&self, a: Block, b: Block) -> bool {
+        (0..2).all(|k| {
+            let (Some(&[a0, a1]), Some(&[b0, b1])) = (a.range.get(k), b.range.get(k)) else {
+                return false;
+            };
+            let last = self.lines.get(k).map_or(0, |l| l.len() - 1);
+            let round = self.sheet.closed.get(k) == Some(&true)
+                && (a0 == 0 && b1 == last || b0 == 0 && a1 == last);
+            a0 <= b1 && b0 <= a1 || round
+        })
+    }
+
+    fn cell(&self, range: [[usize; 2]; 2]) -> Option<Cell> {
+        let one = |k: usize| -> Option<[f64; 2]> {
+            let (line, &[a, b]) = (self.lines.get(k)?, range.get(k)?);
+            Some([*line.get(a)?, *line.get(b)?])
+        };
+        Some([one(0)?, one(1)?])
+    }
+
+    /// The pair of two cells, where a triangle of the one is met by a side of the other's.
+    fn meets(&self, a: Block, b: Block) -> Option<Pair> {
+        let (p, q) = (self.corners(a.range), self.corners(b.range));
+        let halves = |[a, b, c, d]: [Vec3; 4]| [[a, b, c], [a, c, d]];
+        let cuts = |s: [Vec3; 3], t: [Vec3; 3]| {
+            let [a, b, c] = s;
+            [(a, b), (b, c), (c, a)]
+                .into_iter()
+                .any(|(p, q)| pierces(p, q, t))
+        };
+        let met = halves(p)
+            .into_iter()
+            .any(|s| halves(q).into_iter().any(|t| cuts(s, t) || cuts(t, s)));
+        if !met {
+            return None;
+        }
+        let size = |b: Block| (b.bounds.1 - b.bounds.0).length();
+        let sine = a.faces.cross(b.faces).length();
+        Some(Pair {
+            cells: [self.cell(a.range)?, self.cell(b.range)?],
+            weight: sine * size(a).min(size(b)),
+        })
+    }
+}
+
+/// `breaks` with each stretch in `parts`.
+fn split(breaks: &[f64], parts: u32) -> Vec<f64> {
+    let mut out: Vec<f64> = breaks
+        .windows(2)
+        .flat_map(|w| {
+            let (a, b) = (
+                w.first().copied().unwrap_or(0.0),
+                w.last().copied().unwrap_or(0.0),
+            );
+            (0..parts).map(move |i| a + (b - a) * f64::from(i) / f64::from(parts))
+        })
+        .collect();
+    out.extend(breaks.last());
+    out
+}
+
+/// Whether one of the ways through `a`, `b` and `c`, point by point, turns by more than [`TURN`].
+fn turns(a: &[Vec3], b: &[Vec3], c: &[Vec3]) -> bool {
+    a.iter().zip(b).zip(c).any(|((&a, &b), &c)| {
+        let (p, q) = (b - a, c - b);
+        p.dot(q) < TURN * (p.length_squared() * q.length_squared()).sqrt()
+    })
+}
+
+/// Whether the way from `p` to `q` goes through the triangle `t`, or by as little as [`SLACK`] of
+/// it past a side: the sheets of a surface of revolution meet along the mesh's own lines, so there
+/// each side goes through a border.
+fn pierces(p: Vec3, q: Vec3, [a, b, c]: [Vec3; 3]) -> bool {
+    let n = (b - a).cross(c - a);
+    let (from, to) = (n.dot(p - a), n.dot(q - a));
+    if from * to >= 0.0 {
+        return false;
+    }
+    let x = p + (q - p) * (from / (from - to));
+    let on = |a: Vec3, b: Vec3| n.dot((b - a).cross(x - a)) >= -SLACK * n.length_squared();
+    on(a, b) && on(b, c) && on(c, a)
+}

@@ -1,0 +1,295 @@
+// Written for solidcorex. Apache-2.0.
+//! The proof that one sheet of a surface passes through another.
+//!
+//! A patch `x = x0 + (h0 a, h1 b)`, `|a|, |b| <= 1`, of the one sheet, a line `L(t)` of the other
+//! along a parameter, `X0` near `S(x0)`, `B` two rows and `n` a vector, each a plain number taken
+//! as it stands. Every other quantity is enclosed, rounded outward.
+//!
+//! 1. `F(a, b) = B (S(x) - X0)` has partials `B [Su h0, Sv h1]`. Let `k` bound the row sums of
+//!    `I` less these over the patch, and `d` those of `F(0, 0)`. For `|y| <= 1 - k - d` the map
+//!    `a -> a - F(a) + y` takes the square into itself and brings points nearer by `k < 1`, so it
+//!    has one fixed point, where `F = y`, and that point moves continuously with `y`.
+//! 2. `B (L(t) - X0)` stays within that square for all `t`. So over each `t` there is one point
+//!    `x(t)` of the patch with `B S(x(t)) = B L(t)`.
+//! 3. `n . (L(t) - S(x(t)))` is continuous. At one end of the line it is below minus two zones, at
+//!    the other above two. It is 0 between them, and there `L = S`, since `n` and the rows of `B`
+//!    are independent. At either end `x(t)` is `(a, b) = B (L(t) - X0)` to within `k + d`, by 1, so
+//!    `S(x(t))` is enclosed over that part of the patch alone.
+//!
+//! The patch and the line are apart in the domain, round a closed side too: two places of the surface are one point, and the one sheet comes out of the other on
+//! both sides by more than the zone.
+
+use scx_num::interval::Ivl;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
+
+use super::sheet::{Box3, Sheet, about, dot, dual};
+use super::{Cell, Crossing, Range};
+
+/// The steps toward a place where two sheets meet.
+const STEPS: usize = 24;
+/// How often the patch is halved.
+const HALVED: usize = 12;
+
+/// The two places of a proved crossing near the cells `a` and `b`.
+pub(super) fn proved(s: &Sheet<'_>, a: Cell, b: Cell) -> Option<Crossing> {
+    let [p, q] = meet(s, a, b)?;
+    let reach = [(a, p), (b, q)]
+        .into_iter()
+        .filter_map(|([u, v], at)| {
+            let [su, sv] = Jet::at(s, at)?.along;
+            Some((su.length() * (u[1] - u[0])).max(sv.length() * (v[1] - v[0])))
+        })
+        .fold(0.0_f64, f64::max);
+    // Each sheet as the patch, the other's line along either parameter, the steepest first.
+    let mut ways = Vec::new();
+    for (p, q) in [(p, q), (q, p)] {
+        let (Some(at), Some(other)) = (Jet::at(s, p), Jet::at(s, q)) else {
+            continue;
+        };
+        let n = Vec3::from(at.along[0].cross(at.along[1]).normalized()?);
+        for (k, d) in other.along.into_iter().enumerate() {
+            let sine = d.normalized().map_or(0.0, |d| Vec3::from(d).dot(n).abs());
+            ways.push((sine, p, q, k));
+        }
+    }
+    ways.sort_by(|a, b| b.0.total_cmp(&a.0));
+    ways.into_iter()
+        .filter(|w| w.0 > 1.0e-3)
+        .find_map(|(_, p, q, k)| through(s, p, q, k, reach))
+        .map(|by| Crossing { at: [p, q], by })
+}
+
+/// A point and its two partials, plain numbers.
+struct Jet {
+    point: Vec3,
+    along: [Vec3; 2],
+}
+
+impl Jet {
+    fn at(s: &Sheet<'_>, uv: [f64; 2]) -> Option<Self> {
+        let jet = s.net.jet::<1>(uv, [Approach::Above; 2]).ok()?;
+        Some(Self {
+            point: Vec3::from(jet.point()),
+            along: [jet.get(1, 0)?.into(), jet.get(0, 1)?.into()],
+        })
+    }
+}
+
+/// Two places near the middles of `a` and `b` with one image, about.
+fn meet(s: &Sheet<'_>, a: Cell, b: Cell) -> Option<[[f64; 2]; 2]> {
+    let start = |c: Cell| c.map(|[lo, hi]| f64::midpoint(lo, hi));
+    let (mut p, mut q) = (start(a), start(b));
+    // Each parameter measured by its cell's width.
+    let wide = |c: Cell| c.map(|[lo, hi]| hi - lo);
+    let (wp, wq) = (wide(a), wide(b));
+    let within = |x: f64, axis: usize| match s.domain.get(axis) {
+        Some(&[lo, hi]) => x.clamp(lo, hi),
+        None => x,
+    };
+    for _ in 0..STEPS {
+        let (at, other) = (Jet::at(s, p)?, Jet::at(s, q)?);
+        let off = at.point - other.point;
+        if off.length() <= 1.0e-3 * s.zone {
+            return Some([p, q]);
+        }
+        let columns = [
+            at.along[0] * wp[0],
+            at.along[1] * wp[1],
+            other.along[0] * -wq[0],
+            other.along[1] * -wq[1],
+        ];
+        // The shortest step: `x = J' y`, `(J J') y = -off`.
+        let row = |e: Vec3| columns.iter().fold(Vec3::ZERO, |s, &c| s + c * c.dot(e));
+        let (x, y, z) = (row(Vec3::X), row(Vec3::Y), row(Vec3::Z));
+        let det = x.dot(y.cross(z));
+        if !(det.is_finite() && det != 0.0) {
+            return None;
+        }
+        let r = off * (-1.0 / det);
+        let w = y.cross(z) * r.x + z.cross(x) * r.y + x.cross(y) * r.z;
+        let step = columns.map(|c| c.dot(w));
+        // No farther than a few cells at once.
+        let most = step.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        let part = if most > 2.0 { 2.0 / most } else { 1.0 };
+        p = [
+            within(p[0] + part * step[0] * wp[0], 0),
+            within(p[1] + part * step[1] * wp[1], 1),
+        ];
+        q = [
+            within(q[0] + part * step[2] * wq[0], 0),
+            within(q[1] + part * step[3] * wq[1], 1),
+        ];
+    }
+    None
+}
+
+/// The line through `q` along the parameter `k` proved to pass through a patch about `p`.
+fn through(s: &Sheet<'_>, p: [f64; 2], q: [f64; 2], k: usize, reach: f64) -> Option<f64> {
+    let (at, other) = (Jet::at(s, p)?, Jet::at(s, q)?);
+    let n = Vec3::from(at.along[0].cross(at.along[1]).normalized()?);
+    let along = *other.along.get(k)?;
+    let mut size = 0.5 * reach;
+    for _ in 0..HALVED {
+        let h = at.along.map(|d| size / d.length());
+        let rows = dual(at.along[0] * h[0], at.along[1] * h[1])?;
+        // The line covers half the patch, or as much of its height as the patch is wide.
+        let across = rows.map(|r| r.dot(along).abs());
+        let t = (0.5 / across[0].max(across[1])).min(size / along.length());
+        if let Some(by) = passes(
+            s,
+            &Ask {
+                p,
+                q,
+                k,
+                h,
+                t,
+                n,
+                rows,
+                about: at.point,
+            },
+        ) {
+            return Some(by);
+        }
+        size *= 0.5;
+    }
+    None
+}
+
+/// What [`passes`] is asked.
+struct Ask {
+    p: [f64; 2],
+    q: [f64; 2],
+    /// The parameter the line runs along.
+    k: usize,
+    /// The patch's half widths, and the line's half length.
+    h: [f64; 2],
+    t: f64,
+    n: Vec3,
+    rows: [Vec3; 2],
+    /// `X0`.
+    about: Vec3,
+}
+
+/// The range `t - h ..= t + h`, where it lies in the domain.
+fn range(s: &Sheet<'_>, axis: usize, t: f64, h: f64) -> Option<Range> {
+    let &[lo, hi] = s.domain.get(axis)?;
+    let made = [t - h, t + h];
+    (lo <= made[0] && made[0] < t && t < made[1] && made[1] <= hi).then_some(made)
+}
+
+/// The three steps of the module's proof.
+fn passes(s: &Sheet<'_>, ask: &Ask) -> Option<f64> {
+    let &Ask {
+        p,
+        q,
+        k,
+        h,
+        t,
+        n,
+        rows,
+        about: x0,
+    } = ask;
+    let patch = [range(s, 0, p[0], h[0])?, range(s, 1, p[1], h[1])?];
+    let run = range(s, k, *q.get(k)?, t)?;
+    let line = if k == 0 {
+        [run, [q[1], q[1]]]
+    } else {
+        [[q[0], q[0]], run]
+    };
+    let apart = (0..2).any(|axis| match (patch.get(axis), line.get(axis)) {
+        (Some(&a), Some(&b)) => s.between(axis, a, b) > 0.0,
+        _ => false,
+    });
+    // `n` and the rows are independent
+    let [a, b] = rows;
+    let det = dot(a, cross(n, b));
+    if !apart || det.mig() <= 0.0 {
+        return None;
+    }
+    let net = s.net;
+    let from = |uv: [f64; 2]| -> Box3 {
+        let [x, y, z] = net.point_over(uv.map(Ivl::from), [Approach::Above; 2]);
+        let [a, b, c] = x0.to_array().map(Ivl::from);
+        [x - a, y - b, z - c]
+    };
+    // The half widths from the middle to either end as they are stored, rounded up.
+    let reach = |[lo, hi]: Range, t: f64| {
+        let t = Ivl::from(t);
+        ((Ivl::from(hi) - t).hi).max((t - Ivl::from(lo)).hi)
+    };
+    let (hu, hv) = (reach(patch[0], p[0]), reach(patch[1], p[1]));
+    // 1
+    let parts = s.partials(patch)?;
+    let middle = from(p);
+    let (mut most, mut off) = (0.0_f64, 0.0_f64);
+    for (i, r) in rows.into_iter().enumerate() {
+        let one = |k: usize| Ivl::from(if i == k { 1.0 } else { 0.0 });
+        most = parts
+            .iter()
+            .map(|part| {
+                let a = one(0) - dot(r, part[0]).times_point(hu);
+                let b = one(1) - dot(r, part[1]).times_point(hv);
+                (Ivl::from(a.mag()) + Ivl::from(b.mag())).hi
+            })
+            .fold(most, f64::max);
+        off = off.max(dot(r, middle).mag());
+    }
+    let left = (Ivl::from(1.0) - Ivl::from(most) - Ivl::from(off)).lo;
+    if left.is_nan() || left <= 0.0 {
+        return None;
+    }
+    // 2
+    let pieces = s.partials(line)?;
+    let (from_q, half) = (from(q), reach(run, *q.get(k)?));
+    for r in rows {
+        let slope = pieces
+            .iter()
+            .filter_map(|part| Some(dot(r, *part.get(k)?)))
+            .reduce(Ivl::hull)?;
+        if (dot(r, from_q) + slope * about(half)).mag() > left {
+            return None;
+        }
+    }
+    // 3
+    let near = (Ivl::from(most) + Ivl::from(off)).hi;
+    // How far the line stands off the patch at `t`, along `n`.
+    let over = |t: f64| -> Option<Ivl> {
+        let at = from(if k == 0 { [t, q[1]] } else { [q[0], t] });
+        let mut held = patch;
+        for (((range, r), &p), h) in held.iter_mut().zip(rows).zip(&p).zip([hu, hv]) {
+            let x = Ivl::from(p) + (dot(r, at) + about(near)).times_point(h);
+            *range = [x.lo.max(range[0]), x.hi.min(range[1])];
+            if range[0] >= range[1] {
+                return None;
+            }
+        }
+        let middle = held.map(|[lo, hi]| f64::midpoint(lo, hi));
+        let parts = s.partials(held)?;
+        let mut height = dot(n, from(middle));
+        for (axis, (&range, &m)) in held.iter().zip(&middle).enumerate() {
+            let slope = parts
+                .iter()
+                .filter_map(|part| Some(dot(n, *part.get(axis)?)))
+                .reduce(Ivl::hull)?;
+            height = height + slope * about(reach(range, m));
+        }
+        Some(dot(n, at) - height)
+    };
+    let (first, last) = (over(run[0])?, over(run[1])?);
+    // `n` is a unit vector but for rounding
+    let unit = 1.0 + 1.0e-12;
+    let by = (-first.hi).min(last.lo).max(first.lo.min(-last.hi)) / unit;
+    (by > 2.0 * s.zone).then_some(by)
+}
+
+/// `a x b`, enclosed.
+fn cross(a: Vec3, b: Vec3) -> Box3 {
+    let term =
+        |p: f64, q: f64, r: f64, s: f64| Ivl::from(p).times_point(q) - Ivl::from(r).times_point(s);
+    [
+        term(a.y, b.z, a.z, b.y),
+        term(a.z, b.x, a.x, b.z),
+        term(a.x, b.y, a.y, b.x),
+    ]
+}
