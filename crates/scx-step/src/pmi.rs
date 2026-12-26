@@ -49,6 +49,9 @@
 //!   one (§5.2.4), modifiers a `COMPOUND_REPRESENTATION_ITEM` of notes (§5.3), number formats
 //!   and a `maximum` or `minimum` the qualifiers of a value (§5.2.2, §5.4), and a value whose
 //!   format counts in another unit than the millimetre is written in that unit;
+//! - a distance or an angle between components of an assembly, two parts or two placements of one,
+//!   ends on `COMPONENT_PATH_SHAPE_ASPECT`s of the assembly (RP 4.1 §9.3.4). It reads with the items
+//!   of each component's own part and the way to each ([`Placements`]), and is not written;
 //! - a size of like features (`4X Ø6`) is on a `COMPOSITE_GROUP_SHAPE_ASPECT` described as
 //!   `pattern of features`, related to one shape aspect per feature (RP 4.1 §6.4.1);
 //! - a distance from a hole's centre ends on a `CENTRE_OF_SYMMETRY` derived from its cylinder
@@ -92,6 +95,7 @@ mod note;
 mod notes;
 mod part;
 mod per_unit;
+mod placements;
 mod standard;
 pub mod symbol;
 pub mod symbols;
@@ -104,7 +108,8 @@ pub use contradiction::Contradiction;
 pub use datum::{Compartment, Datum, DatumRef, Material};
 pub use datum_modifier::{DatumModifier, DatumValue};
 pub use dimension::{
-    AngleSide, Bound, Dimension, Formats, Limit, Limits, Location, Measured, Qualifier, Range, Size,
+    AngleSide, Bound, Dimension, Formats, Limit, Limits, Location, Measured, Placements, Qualifier,
+    Range, Size,
 };
 pub use dimension_modifier::{DimensionModifier, Principle};
 pub(crate) use dimensions::MAX_NOTES;
@@ -117,6 +122,7 @@ pub use note::{Line, Note, NoteOn};
 pub(crate) use notes::{PROPERTY as NOTE_PROPERTY, is_note};
 pub use part::{Pmi, Record, Unspecified};
 pub use per_unit::PerUnit;
+pub(crate) use placements::placed_ends;
 pub use standard::Standard;
 pub use symbol::{Symbol, SymbolError};
 pub use target::{Target, TargetKind, TargetShape};
@@ -226,6 +232,13 @@ pub enum Skip {
     /// datum, a common datum with a modifier of its own, or a datum of another part where the
     /// tolerance's own has one of the same letters, which they would name.
     DatumReference,
+    /// A dimension in an assembly whose ends are not placed by chains that hold together (RP 4.1
+    /// §9.3.4): a chain is missing or empty, an occurrence in it is not of a part in the one before
+    /// it, it comes to a part twice or goes deeper than the product tree is read
+    /// ([`MAX_ASSEMBLY_DEPTH`](scx_p21::product::MAX_ASSEMBLY_DEPTH)), or its first or its last
+    /// occurrence is not of the part whose shape aspect it leads from or to. Or the two ends start
+    /// from two assemblies.
+    PlacementChain,
     /// An entity missing or of the wrong kind where a reference points.
     Broken,
     /// A dimension or a tolerance of a kind this reader has no record for, by its entity's name:

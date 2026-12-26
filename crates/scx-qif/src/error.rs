@@ -128,6 +128,8 @@ pub enum Unsaid {
     Principle,
     /// A modifier of a dimension.
     DimensionModifier,
+    /// Which placements in an assembly a dimension is between.
+    Placements,
 }
 
 impl Unsaid {
@@ -149,6 +151,7 @@ impl Unsaid {
             Self::Range => "limits written as values",
             Self::Principle => "a tolerance principle of its own",
             Self::DimensionModifier => "a modifier of the dimension",
+            Self::Placements => "which placements in an assembly it is between",
         }
     }
 }

@@ -29,7 +29,9 @@
 //! used where the PMI read takes a part's dimensioning standard from it, or where it
 //! is a part's file, or the managed document that gave it, in
 //! [`Part::external_files`](crate::Part). A number format or a type qualifier is used where it
-//! qualifies a value of a dimension; that of a tolerance's value is not read. A laminate table
+//! qualifies a value of a dimension; that of a tolerance's value is not read. A shape aspect on a
+//! component of an assembly is used, with the way it gives, where a dimension that is read ends on
+//! it. A laminate table
 //! that is read, its layers, and what they
 //! are given by are used ([`composite::read`](crate::composite::read()) takes it or says so); a
 //! table only listed there is not.
@@ -62,7 +64,9 @@ use scx_p21::{Exchange, Instance, Param, Record};
 
 use crate::attributes;
 use crate::external;
-use crate::pmi::{NOTE_PROPERTY, dimension_qualifiers, is_note, plane_lines, standard_documents};
+use crate::pmi::{
+    NOTE_PROPERTY, dimension_qualifiers, is_note, placed_ends, plane_lines, standard_documents,
+};
 use crate::report::ImportWarning;
 use crate::tessellated;
 use kinds::{ABOUT, GROUPS, HELPERS, KNOWN, POINTERS};
@@ -316,7 +320,8 @@ pub(crate) struct Kinds<'a> {
     /// to place: what holds the mapped item holds what they list.
     mapped: BTreeSet<u64>,
     /// The documents that are read, for a standard by the PMI read or as a part's external file,
-    /// the qualifiers of a dimension's values, the general properties that the attribute reader
+    /// the qualifiers of a dimension's values, its ends on components of an assembly with the ways
+    /// to them, the general properties that the attribute reader
     /// takes ([`attributes::taken`]), and the identifiers of documents ([`IDENTIFIERS`]).
     read: BTreeSet<u64>,
     /// The general properties of notes.
@@ -365,6 +370,7 @@ impl<'a> Kinds<'a> {
             scanned: 0,
         };
         kinds.read.extend(standard_documents(ex));
+        kinds.read.extend(placed_ends(ex));
         kinds.read.extend(&taken.files);
         kinds.place();
         for line in plane_lines(ex) {

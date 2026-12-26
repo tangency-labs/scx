@@ -54,8 +54,8 @@ mod tessellated;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use component::definition_of;
-pub use component::instances_of;
+pub(crate) use component::{COMPONENT_PATH, aspect_of, definition_of, ends, location_of, path};
+pub use component::{instances_along, instances_of};
 pub use flat::NotFlat;
 pub use placeholder::{Extent, Leader, LeaderEnd, LeaderPoint, Placeholder, Role, Symbol};
 pub(crate) use placeholder::{boxed, frame, measure};

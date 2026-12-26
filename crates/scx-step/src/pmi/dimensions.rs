@@ -7,7 +7,8 @@
 use super::losses::{MAX_TEXT, Room, attributes, members, representation};
 use super::{
     AngleSide, Bound, Dimension, DimensionModifier, FileItem, FileLimits, Format, Formats, Limit,
-    Limits, Location, Measured, Principle, Qualifier, Range, Reader, Size, Skip, Unit, Why,
+    Limits, Location, Measured, Placements, Principle, Qualifier, Range, Reader, Size, Skip, Unit,
+    Why,
 };
 use std::collections::BTreeMap;
 
@@ -74,6 +75,7 @@ impl<'a> Reader<'a> {
         e: &Instance,
         room: &mut Room,
     ) -> Why<(u64, Dimension<FileItem>, Option<u64>)> {
+        let mut placements = None;
         let (shape, measured) = if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             // Simple: the shape aspect's four, then `applies_to` and the size's name.
             let (name, shape) = if e.is_complex() {
@@ -101,7 +103,9 @@ impl<'a> Reader<'a> {
             let aspect = p.first().and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
             self.sized(size, aspect, room)?
         } else {
-            self.located(e, room)?
+            let (shape, measured, placed) = self.located(e, room)?;
+            placements = placed;
+            (shape, measured)
         };
         let (mut datum, mut datum_entity) = (None, None);
         if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
@@ -142,6 +146,7 @@ impl<'a> Reader<'a> {
             shape,
             Dimension {
                 measured,
+                placements,
                 path,
                 value: value.nominal,
                 bound: value.bound,
@@ -235,19 +240,26 @@ impl<'a> Reader<'a> {
         Ok((shape, Measured::Pattern { size, features }))
     }
 
-    /// A distance or an angle between two features, with the part's shape.
-    fn located(&self, e: &Instance, room: &mut Room) -> Why<(u64, Measured<FileItem>)> {
+    /// A distance or an angle between two features, with the part's shape before it and where its
+    /// ends are after: between components it is of the assembly their placements start from.
+    fn located(
+        &self,
+        e: &Instance,
+        room: &mut Room,
+    ) -> Why<(u64, Measured<FileItem>, Option<Placements>)> {
         let p = attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
         let end = |k: usize| p.get(k).and_then(Param::as_ref_id).ok_or(Skip::Broken);
         let (from, to) = (end(2)?, end(3)?);
         let shape = self.shape(from).ok_or(Skip::Broken)?;
+        let ([from, to], placements) = self.component_ends([from, to], room)?;
         let (from, to) = (self.items(from, room)?, self.items(to, room)?);
         if e.has("ANGULAR_LOCATION") {
-            return Ok((shape, Measured::Angle { from, to }));
+            return Ok((shape, Measured::Angle { from, to }, placements));
         }
         let name = p.first().and_then(Param::as_str).unwrap_or("");
         let location = Location::of(name).ok_or_else(|| Skip::LocationName(name.to_owned()))?;
-        Ok((shape, Measured::Distance { location, from, to }))
+        let measured = Measured::Distance { location, from, to };
+        Ok((shape, measured, placements))
     }
 
     /// The nominal value of a dimension's value items with its entity, the last one that is a

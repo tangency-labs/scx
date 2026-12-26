@@ -1159,6 +1159,34 @@ figure.
 Not read: the orientation of a distance (§5.1.3), the default decimal places of a part (§4.1) and
 the angle selection of an `ANGULAR_LOCATION`, which the writer derives from the value.
 
+### Dimensions between components of an assembly (issue 424)
+
+A distance or an angle may be between two parts of an assembly, or two placements of one part (RP 4.1
+§9.3.4). Each end is then a `COMPONENT_PATH_SHAPE_ASPECT` of the assembly: a shape aspect of the
+component's own part, and the `NEXT_ASSEMBLY_USAGE_OCCURRENCE`s down to it. Such a dimension was
+skipped as `NoItems`.
+
+- **Read** (`pmi/placements.rs`). The record is one of the assembly the ways start from. Its items
+  are those of the components' own parts, and `Dimension::placements` has the way to each end, the
+  outermost first, by the ids `Use::entity` has. The way is read by the function that reads a
+  callout's; `callouts::instances_along` finds where it leads in the product tree. An end on the
+  assembly itself has an empty way.
+- **`Skip::PlacementChain`** where a chain does not hold together: an occurrence not of a part in the
+  one before it, a part come to twice, more than `MAX_ASSEMBLY_DEPTH` occurrences, a first or last
+  one not of the part the aspect is of, or ends that start from two assemblies. So is a dimension
+  from a component to an aspect of a part placed in the assembly: which placement is not said.
+- **Bounds.** The list of a chain is counted in the read's room, for each dimension that names it,
+  before it is gone through.
+- **Not written.** Without its ways the dimension would be one of a part's own, so both writers leave
+  it out by name: `PmiCause::Placements` (`step_pmi_placements`) and, in QIF, `Unsaid::Placements`.
+- `unused.rs` takes the ends of a dimension that is read, and what gives their ways, for used.
+- **Not read:** a size, a tolerance, a datum or a datum target on a component is skipped as before
+  (`NoItems`). Each record would need a way of its own, and a tolerance a rule for the datums of
+  other parts it names by their letters.
+
+No NIST file has an assembly; the tests are small files of their own and an assembly this crate
+writes (`tests/write/placements.rs`).
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - Group against union.
