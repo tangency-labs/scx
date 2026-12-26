@@ -11,7 +11,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, blend, blend_with};
 use scx_bodyq::closest_to_point;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
@@ -23,6 +23,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 fn mm(x: f64) -> Length {
@@ -371,4 +372,174 @@ fn an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued() {
         .flatten()
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The hole reaches into the chamfer and forces a crease trim. At
+/// the front the top runs tangentially into a quarter cylinder. No
+/// material may remain in front of the chamfer plane, even where a
+/// line tangent to the round appears to have two roots in f64.
+#[test]
+fn a_chamfer_runs_out_over_a_tangent_round_beside_a_bore() {
+    for x in [Vec3::X, Vec3::new(3.0, 4.0, 0.0)] {
+        let axes = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, x).unwrap();
+        let point = |x, y, z| axes.to_world(Point3::new(x, y, z));
+        let coord = |x, y, z| {
+            let p = point(x, y, z);
+            [p.x, p.y, p.z]
+        };
+        let drill = |body: &Brep| {
+            with_cx(|cx| {
+                let hole = Frame::new(point(8.8, 5.0, -1.0), Vec3::Z, x).unwrap();
+                let tool = scx_make::cylinder(&hole, mm(1.0), mm(6.0), cx).unwrap();
+                boolean(body, &tool.body, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            })
+        };
+        let block = with_cx(|cx| scx_make::block(&axes, [mm(10.0), mm(10.0), mm(4.0)], cx))
+            .unwrap()
+            .body;
+        let round = |body: &Brep| {
+            let front = BlendAsk {
+                edges: vec![edge_at(body, coord(5.0, 0.0, 4.0))],
+                size: Size::Radius(mm(0.8)),
+                section: Section::Circle,
+            };
+            with_cx(|cx| blend(body, &[front], cx)).unwrap().done.body
+        };
+        let rounded = round(&block);
+        let drilled = round(&drill(&block));
+        for width in [0.25, 0.75] {
+            let bevel = |body: &Brep| {
+                let ask = BlendAsk {
+                    edges: vec![edge_at(body, coord(10.0, 5.0, 4.0))],
+                    size: Size::Chamfer(Chamfer::Equal(mm(width))),
+                    section: Section::Chord,
+                };
+                with_cx(|cx| blend(body, &[ask], cx)).unwrap().done.body
+            };
+            let cut = bevel(&drilled);
+            let report = with_cx(|cx| scx_check::check(&cut, cx, Scope::Full)).unwrap();
+            assert!(report.is_clean(), "{report:?}");
+            for v in cut.vertices() {
+                let p = axes.to_local(v.point());
+                assert!(p.x + p.z <= 14.0 - width + 1e-10, "{width}: {p:?}");
+            }
+            // Cutting the same hole last avoids the crease trim.
+            let want = vol(&drill(&bevel(&rounded)));
+            let got = vol(&cut);
+            assert!(
+                (got - want).abs() <= 1e-10 * want,
+                "{width}: {got} vs {want}"
+            );
+        }
+    }
+}
+
+/// Row `PF9554`: the top edge x = 10 of a 10 x 10 x 4 block chamfered `a` back on the top and
+/// `b` down the side, its front top edge rounded `r` before, an upright bore of radius `q`
+/// about `(bx, 5)` reaching into the chamfer. The section at height z is a rectangle, from the
+/// round at `y = r - sqrt(r^2 - (z - 4 + r)^2)` to y = 10 and from x = 0 to the chamfer's
+/// plane, less the part of the bore's disc on this side of that plane. The chamfer's edge ends
+/// along the round's ruling, touching it: read as a crossing, the chamfer stopped on the round
+/// carried on as a whole cylinder, and stood off its own plane there. In the last case the
+/// bore's circle on the bottom starts at another point after the cut, its ends a last digit
+/// short of a turn.
+#[test]
+fn a_chamfer_ending_along_a_rounds_ruling_keeps_its_plane() {
+    let turned = [
+        (Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X),
+        (
+            Point3::new(1e5, -1e5, 1e5),
+            Vec3::Z,
+            Vec3::new(3.0, 4.0, 0.0),
+        ),
+        (
+            Point3::new(3.1, -7.7, 2.3),
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(0.3, -0.7, 0.2),
+        ),
+    ];
+    for (place, r, [a, b], [bx, q]) in [
+        (0, 0.8, [0.75, 0.75], [8.8, 1.0]),
+        (1, 0.8, [0.75, 0.25], [8.8, 1.0]),
+        (2, 2.0, [0.75, 0.75], [9.2, 0.5]),
+        (2, 1.0, [1.2, 0.4], [8.0, 1.0]),
+    ] {
+        let plane = |z: f64| 10.0 - (a * (z - 4.0 + b) / b).max(0.0);
+        let section = |z: f64| {
+            let u = (z - 4.0 + r).max(0.0);
+            let c = ((plane(z) - bx) / q).clamp(-1.0, 1.0);
+            let disc = q * q * (std::f64::consts::PI - fmath::acos(c) + c * (1.0 - c * c).sqrt());
+            plane(z) * (10.0 - r + (r * r - u * u).max(0.0).sqrt()) - disc
+        };
+        // z where the plane meets the bore's sides and the round begins
+        let meets = |x: f64| (4.0 - b + (10.0 - x) * b / a).clamp(4.0 - b, 4.0);
+        let mut at = [0.0, 4.0 - b, 4.0 - r, meets(bx + q), meets(bx - q), 4.0];
+        at.sort_by(f64::total_cmp);
+        // eased in at both ends of each piece, where the section has a root
+        let want: f64 = at
+            .windows(2)
+            .map(|w| {
+                let (lo, l) = (w[0], w[1] - w[0]);
+                let eased =
+                    |s: f64| section(lo + l * s * s * (3.0 - 2.0 * s)) * l * 6.0 * s * (1.0 - s);
+                simpson(eased, 0.0, 1.0, 2000)
+            })
+            .sum();
+        let (o, z, x) = turned[place];
+        let axes = Frame::new(o, z, x).unwrap();
+        let world = |x, y, z| axes.to_world(Point3::new(x, y, z));
+        let edge = |body: &Brep, x, y| {
+            let p = world(x, y, 4.0);
+            edge_at(body, [p.x, p.y, p.z])
+        };
+        let made = with_cx(|cx| {
+            let block = scx_make::block(&axes, [mm(10.0), mm(10.0), mm(4.0)], cx).unwrap();
+            let round = BlendAsk {
+                edges: vec![edge(&block.body, 5.0, 0.0)],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let rounded = blend(&block.body, &[round], cx).unwrap().done.body;
+            let hole = Frame::new(world(bx, 5.0, -1.0), z, axes.x().as_vec()).unwrap();
+            let bore = scx_make::cylinder(&hole, mm(q), mm(6.0), cx).unwrap().body;
+            let body = boolean(&rounded, &bore, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            let edge = edge(&body, 10.0, 9.0);
+            let up = Vec3::from(axes.z());
+            let top = body
+                .edge(edge)
+                .unwrap()
+                .fins()
+                .map(|f| f.face)
+                .find(|f| match body.face(*f).unwrap().surface() {
+                    Surface::Plane(p) => p.frame().z().as_vec().dot(up).abs() > 0.5,
+                    _ => false,
+                })
+                .unwrap();
+            let chamfer = BlendAsk {
+                edges: vec![edge],
+                size: Size::Chamfer(Chamfer::Distances {
+                    first: mm(a),
+                    second: mm(b),
+                    along: top,
+                }),
+                section: Section::Chord,
+            };
+            blend(&body, &[chamfer], cx)
+                .unwrap_or_else(|e| panic!("{place} {r} {a} {b}: {e:?}"))
+                .done
+                .body
+        });
+        let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+        assert!(report.is_clean(), "{place} {r} {a} {b}: {report:?}");
+        let got = vol(&made);
+        // coordinates of 1e5 are kept to 1.5e-11, on faces of 100
+        assert!(
+            (got - want).abs() <= 1e-8,
+            "{place} {r} {a} {b}: {got} for {want}"
+        );
+    }
 }

@@ -171257,3 +171257,29 @@ nothing where the edge's ends are curved (row PF9129) or where a side goes on pa
   origin and 2^30 out, and of an arc of 100 degrees; a far end 3 * 2^37 from its line's origin; the other of two rulings 0.04 apart; ahead on
   an oblique ellipse).
 - sampled: none new. retries: none. slow-downs: none; at such a leave one walk of the rail.
+
+## PF9554 as built (12-26): a chamfer's edge that ends along a round's ruling is run on (PR #593)
+A block's front top edge is rounded, a bore reaches into the band beside the adjacent top edge, and that edge is chamfered. The bore makes the chamfer a crease trim (`crease.rs`), whose region has to end at the round, where the edge touches the cylinder. `curved_cap` asked [`EndWall`] first whether the edge runs outside the
+cylinder. The line's two crossings are one point there but for rounding, so the answer was a coin's toss: where it came out "outside" the region was taken less the whole cylinder, and a wedge stayed in front of the chamfer's plane, clean at Full, without a warning.
+
+- `crease_end::edge_touches`: the line is shown to go nowhere deeper into the solid than the resolution, a length (`approx`, 5e-6 by default), on a cylinder, cone, ball or torus. Then the end wall is not asked and the region is run on, under the checks every run-on has (each edge at the vertex convex or smooth without bending out, no face changed past the end face).
+  Shown over the whole line: it misses the solid inset by that length. For a cylinder and a ball that is its distance from the axis or the centre; for a cone the same cone with a smaller circle; for a torus a plane holding the line, with the inset hull on one side. All of it is read from the vertex less the origin of the surface's own frame, in intervals. A cone's apex is not used: worked out in the world it is rounded far out, and a line 5.13e-6 deep passed at 2^33 (review of 12-26).
+  The line is the edge's curve as stored: a line's own direction, or for a NURBS curve its last pole less its first, from the numerators and weights, exactly but for one enclosure. The unit direction the round is built on joins two evaluated ends, and at 2^33 those read a weighted edge 5.13e-6 deep as 4.88e-6 (review of 12-26). How far any pole stands off that line through the vertex is taken off the allowance, so a curve straight only within the resolution, or a vertex beside it, is covered.
+  Where it is not shown (deeper, a line within rounding of an axis or of a cone's rulings, a torus's line that leans along the core circle) the end wall is asked as before; that the line has no chord does not count as a touch.
+  A first form read the depth at the chord's middle, which is no bound (review of 12-26): a torus passed with the line 3 mm inside the tube on the way, a cone at 1.4 times the length, and at 2^33 from the origin the middle was rounded.
+- `reseamed_plane` (PR #593): the cut through the bore's wall can turn the wall's seam, so the bore's circle on the bottom starts at another point and the bottom is named as replaced. `ran_past` took that for a cut there and refused. Such a plane is left out where its plane, sides, loops and edges are the same and each edge is
+  as it was, or closed on one vertex and on the same circle run once round the same way (`turned_start`: one turn to an angle of 1e-9, since a seam at 6.7e-16 leaves the interval a digit short). The edit stays in the result's history.
+- Block 10 x 10 x 4, round 0.8, bore r 1 at (8.8, 5), chamfer 0.25 and 0.75: 385.762917077 and 383.484961885, by an integral over heights, by the same cuts with Booleans alone, and on the pin (0b976da3bc). Main gave 0.0204 and 0.2931 too much.
+- One build with main's rule, the PR's and ours, rounds 0.1 to 3.5 at the front, the back or both, nine chamfers from 0.05 to 1.5, equal or not, five bores or none, six placements out to 1e5:
+
+| analytic bodies | asked | main: right / wrong / refused | the PR | with ours |
+|---|---|---|---|---|
+| no bore | 1134 | 1134 / 0 / 0 | the same | the same |
+| a bore | 5670 | 3831 / 655 / 1184 | 5118 / 0 / 552 | 5146 / 0 / 524 |
+
+- On nets, promotion on and off, main has no wrong body in 648 requests and all three rules answer alike. With promotion off a bore in the band is refused (`TracedWall`, `ContinuesTangentially`).
+- The same tables with the touch shown over the whole line give the same answer at each of these requests, and with a torus in place of the round, an oblique round and a cone under the top. A top 1e-14 to 0.1 below or above the round's crest: no answer changes at the resolution.
+- A cone in place of the round, tangent to the top along a ruling, half angles 0.02 to 0.2 opening either way, two bores, six placements, 720 requests: main 496 right, 24 wrong and clean, 200 refused; now 570, 0 and 150. With the top 1e-3 lower 642 of 720 on main, now all.
+- A slot's straight wall running into its half-round end: the chamfer stops square at the wall's end, as before.
+- With Tangent Chain off the chamfer still runs on past the smooth end, as it does without a bore. Row PF7967 makes the square end the default for both.
+- Tests: scx-blend `cylinder_end_overflow` (the PR's, and `a_chamfer_ending_along_a_rounds_ruling_keeps_its_plane`: four bodies against the integral), `crease_end::tests::a_line_touches_a_solid_it_goes_no_deeper_into_than_the_length_given` and `a_line_that_goes_deep_past_its_chords_middle_or_far_out_is_no_touch` and `a_cones_touch_is_the_same_far_out`, `a_weighted_straight_edge_is_read_by_its_stored_poles` and `an_edge_off_its_line_has_that_much_less_room`, `crease::tests::a_circle_is_the_same_started_elsewhere_only_once_round`.
