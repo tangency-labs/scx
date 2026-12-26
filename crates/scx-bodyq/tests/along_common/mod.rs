@@ -26,7 +26,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::{Cylinder, Plane, Surface, pcurve_of};
 use scx_testkit::bodies::made::{ExtrudeFaces, Span, extrude};
@@ -636,7 +636,7 @@ pub fn plane_into_bezier_in(profile: &[[f64; 2]], spans: usize) -> (Brep, EdgeId
     let back =
         Curve::Line(Line::new(pt([4.0, end[1], end[2]]), Vec3::new(-4.0, 0.0, 0.0)).unwrap());
     let ends = [rim(0.0, true), rim(4.0, false), back];
-    floor_and_patch(&patch, &shared, &ends, [end[1], end[2]])
+    floor_and_patch(&patch, [0.0, 1.0], &shared, &ends)
 }
 
 /// The plane `z = 0` over `[0, 4] x [0, 4]` and a patch 2 wide from its edge along x, level but for its middle: `S(u, v) = (4 u, -2 v, 2 v s(u))`, `s` linear
@@ -668,40 +668,88 @@ pub fn plane_beside_a_tilt_in_the_middle(slope: f64) -> (Brep, EdgeId, FaceId) {
     };
     let shared = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
     let ends = [side(0.0, -2.0, 2.0), side(4.0, 0.0, -2.0), far];
-    floor_and_patch(&patch, &shared, &ends, [-2.0, 0.0])
+    floor_and_patch(&patch, [0.0, 1.0], &shared, &ends)
 }
 
-/// The plane `z = 0` over `[0, 4] x [0, 4]` and `patch`, over `[0, 1]` both ways, whose side
-/// `v = 0` is the floor's edge along x, `shared` that edge's pcurve on it, and whose side `v = 1`
-/// ends at `(y, z) = far`. `rims` are its other sides over `[0, 1]`: `u = 0` run back to the
-/// floor, `u = 1` run out from it, `v = 1` run back in x. Returns the sheet, the shared edge and
-/// the patch's face.
+/// The plane `z = 0` and a patch 2 wide from its edge along x over `u` in `over`, flat but for a
+/// bump: `S(u, v) = (4 u, -2 v, 0.04 v^k 64 s^3 (1 - s)^3)`, `s` running from 0 to 1 over `bump`
+/// and the height 0 outside it. Along the edge the height's derivatives across it below the `k`th
+/// are 0, and the `k`th is `0.04 k! / 2^k` at the bump's middle, its largest, where `s = 1/2`.
+pub fn plane_beside_a_bump(k: usize, bump: [f64; 2], over: [f64; 2]) -> (Brep, EdgeId) {
+    let mut cuts = vec![0.0, bump[0], bump[1], 1.0];
+    cuts.dedup();
+    let mut knots = vec![0.0; 7];
+    let mut rows = vec![];
+    for w in cuts.windows(2) {
+        for i in usize::from(!rows.is_empty())..=6 {
+            let x = 4.0 * (w[0] + (w[1] - w[0]) * i as f64 / 6.0);
+            let up = |j| {
+                if w[0] == bump[0] && i == 3 && j == k {
+                    0.04 * 3.2
+                } else {
+                    0.0
+                }
+            };
+            rows.extend((0..=k).map(|j| [x, -2.0 * j as f64 / k as f64, up(j)]));
+        }
+        knots.extend([w[1]; 6]);
+    }
+    knots.push(1.0);
+    let net = NurbsSurface::<3>::new(
+        KnotVector::new(6, knots).unwrap(),
+        KnotVector::new(k, [vec![0.0; k + 1], vec![1.0; k + 1]].concat()).unwrap(),
+        Net::new(rows.len() / (k + 1), k + 1, rows).unwrap(),
+        None,
+    )
+    .unwrap();
+    let [lo, hi] = over;
+    let side = |u| net.iso(ParamAxis::U, u).unwrap();
+    let back = net.iso(ParamAxis::V, 1.0).unwrap();
+    let back = back.trimmed(Extent1d::new(lo, hi).unwrap()).unwrap();
+    let rims = [side(lo).reversed(), side(hi), back.reversed()];
+    let rims = rims.map(|c| Curve::Nurbs(Arc::new(c)));
+    let shared = Line2::new(Point2::new(lo, 0.0), Vec2::new(hi - lo, 0.0)).unwrap();
+    let patch = Surface::Nurbs(Arc::new(net));
+    let (body, e, _) = floor_and_patch(&patch, over, &Curve2::Line(shared), &rims);
+    (body, e)
+}
+
+/// The plane `z = 0`, 4 deep, and `patch` over `u` in `over`, `v` in `[0, 1]`, `x = 4 u`, whose
+/// side `v = 0` is the floor's edge along x, `shared` that edge's pcurve on it. `rims` are its other sides, a NURBS curve over its domain and
+/// any other over `[0, 1]`: the least `u` run back to the floor, the greatest run out from it,
+/// `v = 1` run back in x. Returns the sheet, the shared edge and the patch's face.
 fn floor_and_patch(
     patch: &Surface,
+    over: [f64; 2],
     shared: &Curve2,
     rims: &[Curve; 3],
-    far: [f64; 2],
 ) -> (Brep, EdgeId, FaceId) {
     let floor = Surface::Plane(Plane::new(Frame::WORLD));
     let line2 = |o: [f64; 2], d: [f64; 2]| {
         Curve2::Line(Line2::new(Point2::new(o[0], o[1]), Vec2::new(d[0], d[1])).unwrap())
     };
+    let [x0, x1] = over.map(|u| 4.0 * u);
+    let spans = rims.each_ref().map(|c| match c {
+        Curve::Nurbs(n) => [n.domain().min(), n.domain().max()],
+        _ => [0.0, 1.0],
+    });
+    let [[_, near_end], _, [back_start, _]] = spans;
     let body = first_finished(|ta, tb| {
         let mut s = Sheet::new();
-        let a = s.vertex(pt([0.0, 0.0, 0.0]));
-        let b = s.vertex(pt([4.0, 0.0, 0.0]));
-        let fa = s.vertex(pt([4.0, 4.0, 0.0]));
-        let fb = s.vertex(pt([0.0, 4.0, 0.0]));
-        let pa = s.vertex(pt([4.0, far[0], far[1]]));
-        let pb = s.vertex(pt([0.0, far[0], far[1]]));
+        let a = s.vertex(pt([x0, 0.0, 0.0]));
+        let b = s.vertex(pt([x1, 0.0, 0.0]));
+        let fa = s.vertex(pt([x1, 4.0, 0.0]));
+        let fb = s.vertex(pt([x0, 4.0, 0.0]));
+        let pa = s.vertex(rims[1].point(spans[1][1]));
+        let pb = s.vertex(rims[0].point(spans[0][0]));
         let [near, out, back] = rims.clone();
         let e = s.line(a, b);
         let f1 = s.line(b, fa);
         let f2 = s.line(fa, fb);
         let f3 = s.line(fb, a);
-        let p1 = s.edge(out, 0.0, 1.0, [b, pa]);
-        let p2 = s.edge(back, 0.0, 1.0, [pa, pb]);
-        let p3 = s.edge(near, 0.0, 1.0, [pb, a]);
+        let p1 = s.edge(out, spans[1][0], spans[1][1], [b, pa]);
+        let p2 = s.edge(back, spans[2][0], spans[2][1], [pa, pb]);
+        let p3 = s.edge(near, spans[0][0], spans[0][1], [pb, a]);
         s.face(
             floor.clone(),
             &[
@@ -716,9 +764,13 @@ fn floor_and_patch(
             patch.clone(),
             vec![
                 (e, Sense::Reversed, shared.clone()),
-                (p3, Sense::Reversed, line2([0.0, 1.0], [0.0, -1.0])),
-                (p2, Sense::Reversed, line2([1.0, 1.0], [-1.0, 0.0])),
-                (p1, Sense::Reversed, line2([1.0, 0.0], [0.0, 1.0])),
+                (p3, Sense::Reversed, line2([over[0], near_end], [0.0, -1.0])),
+                (
+                    p2,
+                    Sense::Reversed,
+                    line2([over[1] + back_start, 1.0], [-1.0, 0.0]),
+                ),
+                (p1, Sense::Reversed, line2([over[1], 0.0], [0.0, 1.0])),
             ],
             tb,
         );
