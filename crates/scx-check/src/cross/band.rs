@@ -133,8 +133,13 @@
 //! the wall's gap and says nothing of the round, whose own bound is measured all the same: the
 //! round's side then holds the images' link, 5.02e-6, and little of its own, whatever share of
 //! its allowance the rail's fit used. Read off the record it held 9.86e-6 before any slack, and
-//! no count proved the bands. A band resting on one measured side is proved on the edge's share
-//! of the pair's budget, so that the pair's asks keep theirs where it does not come out.
+//! no count proved the bands. The side that keeps its record is as well bounded as the record is
+//! (`gaps::trim_bound_by`), no better. The proofs of a band resting on one measured side spend no
+//! more than the edge's share of the pair's budget, so that the pair's asks keep theirs where it
+//! does not come out; laying the edge and measuring its sides draw on the pair's budget as before.
+//! An image is measured, against the edge or the other image, on its surface unrolled at the cuts
+//! it may meet: a closed net steps there by up to the gap its period was shown to
+//! ([`unrolled`]).
 //!
 //! **Stalled sides** (row `PF3223`: a font glyph's walls at its tip, raised on cubics whose
 //! handle is collapsed on the tip). Where the band's side is a side of the face's domain
@@ -557,10 +562,12 @@ use scx_surface::Surface;
 
 use super::Bound;
 use crate::gaps::{KeptLifts, Lifts, trim_bound_by};
+use unrolled::{Unrolled, unrolled};
 
 pub(super) mod both;
 pub(super) mod crease;
 mod tube;
+mod unrolled;
 pub(super) use tube::KeptBoxes;
 
 /// How many allowances apart, over `sin theta`, the band's far side is put from the other
@@ -1549,8 +1556,10 @@ pub(super) struct Banded {
     pub(super) bands: Vec<(EdgeId, [Strip; 2])>,
     /// Each laid edge's two trims' distances from it, the faces' in order, whether its band
     /// is proved or not: each side's accuracy, recorded or measured (module doc, "Measured
-    /// edges"), a certified bound on its pcurve's image's distance from the edge over its
-    /// whole span (row PF2541).
+    /// edges"), a bound on its pcurve's image's distance from the edge over its whole span (row
+    /// PF2541). A measured one is certified. A recorded one is what `gaps::trim_bound_by` gives,
+    /// and is as good as that: certified with the lifts searched, an estimate that the gate owes
+    /// for with the lifts sampled ([`Lifts::sampled`]).
     pub(super) trims: Trims,
     /// An edge's optional finer proof ran out of its share of the pair's budget ([`Finer`]),
     /// so a larger one may prove more. The share is a part of the pair's grant, so what limited
@@ -2680,7 +2689,8 @@ fn image_gap_under(
     )
 }
 
-/// `x` grown by a procedural net's bound `pad` (module doc, "Procedural nets"), rounded up;
+/// `x` grown by a bound `pad`, a procedural net's (module doc, "Procedural nets") or a cut's
+/// ([`Unrolled::step`]), rounded up;
 /// `x` itself with no pad.
 fn padded(x: f64, pad: f64) -> f64 {
     if pad == 0.0 {
@@ -2821,7 +2831,8 @@ fn variation(a: f64, m: f64, b: f64, slope: Vec3<Ivl>) -> Option<f64> {
 }
 
 /// The pieces' bound behind [`image_gap`] and [`image_gap_under`]: a piece is halved until
-/// `settled` holds for its measured gap and derivative term.
+/// `settled` holds for its measured gap and derivative term. The image is followed on the surface
+/// [`unrolled`] at the cuts it may meet, and the gap holds the step there.
 fn gap_by(
     surface: &Surface,
     pcurve: &Curve2,
@@ -2834,6 +2845,8 @@ fn gap_by(
     if !t0.is_finite() || !t1.is_finite() || t1 <= t0 || !cap.is_finite() {
         return None;
     }
+    let on = unrolled(surface, pcurve, (t0, t1))?;
+    let surface = &*on.surface;
     let up = 1.0 + 16.0 * f64::EPSILON;
     let mut worst = 0.0f64;
     let mut todo: Vec<(f64, f64)> = (0..FIRST_PIECES)
@@ -2860,6 +2873,7 @@ fn gap_by(
         let m = a.midpoint(b);
         let at_m =
             upper_norm(image_at(surface, pcurve, m)? - curve.point_over(Ivl::from(m)).to_vec())?;
+        let at_m = padded(at_m, on.step);
         let di = image_tangent(surface, pcurve, a, b)?;
         let dc = curve.enclose_jet_over(a, b).d[0];
         let term = variation(a, m, b, di - dc)?;
@@ -3031,11 +3045,14 @@ fn hair_under(least: f64, allowed: f64) -> bool {
 /// `g = S_a o p_a - S_b o p_b` (the mean value theorem), `g'` enclosed over the piece as the
 /// two image tangents' difference. A piece is halved until its derivative term is within
 /// [`ROOM_SHARE`] of the room under `cap` its middle leaves, or until it cannot be halved.
+///
+/// Each image is followed on its surface [`unrolled`] at the cuts it may meet, and the bound holds
+/// both steps there: it is of the faces' own images and of the unrolled ones.
 // perf: the two images enclosed apart do not cancel, so the derivative term shrinks with the
 // square of the piece: about 40 k pieces a rim on rig 4567's shelled vase, whose whole check
 // goes 102.0e9 -> 242.5e9 instructions (result) and 10.0e9 -> 77.2e9 (input; PF1541, check18).
 fn images_apart(
-    [sa, sb]: [&Surface; 2],
+    [on_a, on_b]: &[Unrolled<'_>; 2],
     [pa, pb]: [&Curve2; 2],
     (t0, t1): (f64, f64),
     cap: f64,
@@ -3044,6 +3061,8 @@ fn images_apart(
     if !t0.is_finite() || !t1.is_finite() || t1 <= t0 || !cap.is_finite() {
         return None;
     }
+    let (sa, sb) = (&*on_a.surface, &*on_b.surface);
+    let step = padded(on_a.step, on_b.step);
     let up = 1.0 + 16.0 * f64::EPSILON;
     let mut worst = 0.0f64;
     let mut todo: Vec<(f64, f64)> = (0..FIRST_PIECES)
@@ -3068,6 +3087,7 @@ fn images_apart(
         }
         let m = a.midpoint(b);
         let at_m = upper_norm(image_at(sa, pa, m)? - image_at(sb, pb, m)?)?;
+        let at_m = padded(at_m, step);
         if at_m >= cap {
             return None;
         }
@@ -3090,7 +3110,9 @@ fn images_apart(
 /// against each other"): side `b`'s image, which the proof's `tau` follows, and how far
 /// side `a`'s lies from it.
 struct Images<'a> {
-    surface: &'a Surface,
+    /// Side `b`'s surface, [`unrolled`] at the cuts its image may meet, so that the tangent the
+    /// proof follows carries it over them.
+    surface: Cow<'a, Surface>,
     pcurve: &'a Curve2,
     /// The certified bound on the two images' distance, in mm.
     gap: f64,
@@ -3117,7 +3139,9 @@ impl<'a> Images<'a> {
         // both pads further apart.
         let pads = Ivl::from(a.pad) + Ivl::from(b.pad);
         let cap = (Ivl::from(allowed) - Ivl::from(a.acc.min(b.acc)) - pads).lo;
-        let gap = images_apart([sa, sb], [pa, pb], (t0, t1), cap, budget)?;
+        let on = [unrolled(sa, pa, (t0, t1))?, unrolled(sb, pb, (t0, t1))?];
+        let gap = images_apart(&on, [pa, pb], (t0, t1), cap, budget)?;
+        let [_, Unrolled { surface: sb, .. }] = on;
         let gap = if pads.hi == 0.0 {
             gap
         } else {
@@ -3155,21 +3179,30 @@ impl<'a> Images<'a> {
         budget: &mut Budget,
     ) -> Option<Self> {
         let key = (edge, [a.acc, b.acc, a.pad, b.pad].map(f64::to_bits));
-        let link = *links.entry(key).or_insert_with(|| {
-            Self::of(a, b, span, closed, allowed, budget).map(|i| (i.gap, i.seam))
+        let link = links.entry(key).or_insert_with(|| {
+            Self::of(a, b, span, closed, allowed, budget).map(|i| {
+                let over_a_cut = match i.surface {
+                    Cow::Owned(s) => Some(s),
+                    Cow::Borrowed(_) => None,
+                };
+                (i.gap, i.seam, over_a_cut)
+            })
         });
-        link.map(|(gap, seam)| Self {
-            surface: b.surface(),
+        link.as_ref().map(|(gap, seam, over_a_cut)| Self {
+            surface: over_a_cut
+                .clone()
+                .map_or(Cow::Borrowed(b.surface()), Cow::Owned),
             pcurve: b.pcurve(),
-            gap,
-            seam,
+            gap: *gap,
+            seam: *seam,
         })
     }
 }
 
 /// Each edge's image link ([`Images::kept`]) by the edge and its sides' accuracies and pads
-/// (their bits): the link's gap and seam, `None` where it was not proved.
-type KeptLinks = BTreeMap<(EdgeId, [u64; 4]), Option<(f64, f64)>>;
+/// (their bits): the link's gap, its seam and side `b`'s surface where its image may meet a cut
+/// ([`unrolled`]); `None` where it was not proved.
+type KeptLinks = BTreeMap<(EdgeId, [u64; 4]), Option<(f64, f64, Option<Surface>)>>;
 
 /// A side's tube boxes for the asks, and at each end of the edge how far its dropped run
 /// reaches, in mm, and how many pieces of the cut it holds (empty, 0 and 0 for a side band).
@@ -3472,7 +3505,7 @@ fn proved(
             // The tangent the link follows: the edge's, or side `b`'s image's where the
             // images are linked directly (module doc, "Images measured against each other").
             let tangent = |a: f64, b: f64| match via {
-                Some(v) => image_tangent(v.surface, v.pcurve, a, b),
+                Some(v) => image_tangent(&v.surface, v.pcurve, a, b),
                 None => Some(curve.enclose_jet_over(a, b).d[0]),
             };
             let (tau, seam) = match reach {
@@ -3569,9 +3602,9 @@ fn proved(
                 && unsettled(ks, &ties)
             {
                 let split = match reach {
-                    Stretch::Within(a, b) => image_tangent_split(v.surface, v.pcurve, a, b),
-                    Stretch::Across(a, b) => image_tangent_split(v.surface, v.pcurve, a, t1)
-                        .zip(image_tangent_split(v.surface, v.pcurve, t0, b))
+                    Stretch::Within(a, b) => image_tangent_split(&v.surface, v.pcurve, a, b),
+                    Stretch::Across(a, b) => image_tangent_split(&v.surface, v.pcurve, a, t1)
+                        .zip(image_tangent_split(&v.surface, v.pcurve, t0, b))
                         .map(|((x, ex, sx), (y, ey, sy))| (x.hull(y), (ex + ey) * up, sx || sy)),
                 };
                 if let Some((tau, extra, _)) = split.filter(|s| s.2) {
@@ -4414,6 +4447,141 @@ mod tests {
             let [lower, on] = fit(swap).unwrap_or_else(|| unreachable!());
             assert_eq!(lower.to_bits(), 9.83e-6_f64.to_bits());
             assert!(on < allowed / 3.0, "{on:e}");
+        }
+    }
+
+    /// Row PF9421: a closed net 1e6 mm out whose end rows stand `gap` apart, `[0, 4]` round and
+    /// `[0, 1]` up from there, on the edge `(0, d, H + t)`: its first end `d` off the edge where
+    /// `gap` is `d`, its last end on it.
+    fn far_ring(gap: f64) -> (Curve, Surface) {
+        use scx_num::vector3d::Point3;
+        use std::sync::Arc;
+        let (h, d) = (1e6, 4.95e-6);
+        let edge = scx_curve::Line::new(Point3::new(0.0, d, h), Vec3::Z);
+        let round = [(0.0, d - gap), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, d)];
+        let rows: Vec<[f64; 3]> = round
+            .iter()
+            .flat_map(|&(x, y)| [[x, y, h], [x, y, h + 1.0]])
+            .collect();
+        let knots =
+            |k: Vec<f64>| scx_nurbs::KnotVector::new(1, k).unwrap_or_else(|_| unreachable!());
+        let net = scx_nurbs_surface::NurbsSurface::new(
+            knots(vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]),
+            knots(vec![0.0, 0.0, 1.0, 1.0]),
+            scx_nurbs_surface::Net::new(5, 2, rows).unwrap_or_else(|_| unreachable!()),
+            None,
+        )
+        .and_then(|n| n.with_period(ParamAxis::U))
+        .unwrap_or_else(|e| unreachable!("{e:?}"));
+        (
+            Curve::Line(edge.unwrap_or_else(|_| unreachable!())),
+            Surface::Nurbs(Arc::new(net)),
+        )
+    }
+
+    /// The degree-one pcurve through `at`, evenly over `[0, 1]`.
+    fn through(at: Vec<[f64; 2]>) -> Curve2 {
+        let n = at.len() - 1;
+        let inner = (0..=n).map(|k| k as f64 / n as f64);
+        let knots = core::iter::once(0.0).chain(inner).chain([1.0]).collect();
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap_or_else(|_| unreachable!());
+        let c = scx_nurbs::NurbsCurve::new(knots, at, None);
+        Curve2::Nurbs(std::sync::Arc::new(c.unwrap_or_else(|_| unreachable!())))
+    }
+
+    /// Row PF9421: an image that meets the cut of a closed net steps by what its ends stand apart,
+    /// which no partial counts. Past the cut in its last hundredth, up to it, along it, and over it
+    /// and back between two samples, the bound holds the step; with the end rows equal, none.
+    #[test]
+    fn an_image_over_a_cut_is_no_nearer_than_its_step() {
+        let d = 4.95e-6;
+        let e = 1e-8;
+        // over, up to, along, and an excursion about 3/32
+        let mut out = vec![[4.0 - e, 0.0]];
+        for k in 1..=32 {
+            let u = if k == 3 { 4.0 + e } else { 4.0 - e };
+            out.push([u, f64::from(k) / 32.0]);
+        }
+        let ways = [
+            through(vec![[4.0 - e, 0.0], [4.0 + 0.01 * e, 1.0]]),
+            through(vec![[4.0 - e, 0.0], [4.0, 1.0]]),
+            through(vec![[4.0, 0.0], [4.0, 1.0]]),
+            through(out),
+        ];
+        let plane = Surface::Plane(scx_surface::Plane::new(
+            scx_num::frame::Frame::new(
+                scx_num::vector3d::Point3::new(0.0, d, 1e6),
+                Vec3::Y,
+                Vec3::Z,
+            )
+            .unwrap_or_else(|| unreachable!()),
+        ));
+        let up = through(vec![[0.0, 0.0], [1.0, 0.0]]);
+        for (k, way) in ways.iter().enumerate() {
+            for (gap, least, most) in [(d, d, 1.05 * d), (0.0, 0.0, 0.05 * d)] {
+                let (edge, ring) = far_ring(gap);
+                let budget = &mut Budget::unlimited();
+                let to_edge = image_gap_under(&ring, way, &edge, (0.0, 1.0), 1e-5, budget);
+                // against the plane's image, which is the edge
+                let span = (0.0, 1.0);
+                let on = |s, p| unrolled(s, p, span).unwrap_or_else(|| unreachable!());
+                let ab = [on(&ring, way), on(&plane, &up)];
+                let ba = [on(&plane, &up), on(&ring, way)];
+                let links = [
+                    images_apart(&ab, [way, &up], span, 1e-5, budget),
+                    images_apart(&ba, [&up, way], span, 1e-5, budget),
+                ];
+                for got in [to_edge, links[0], links[1]] {
+                    let got = got.unwrap_or_else(|| unreachable!("{k} {gap:e}"));
+                    // the rounding of a point 1e6 mm out
+                    assert!(
+                        got >= least - 1e-9 && got <= most,
+                        "way {k}, ends {gap:e} apart: {got:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Row PF9421: the other side past its cap, the ring's bound still holds its step at the cut,
+    /// in both orders; with the ring's end rows equal it is measured close, as before.
+    #[test]
+    fn a_side_past_its_cap_leaves_a_step_at_a_cut_in_the_other() {
+        use scx_num::vector3d::Point3;
+        let (d, allowed) = (4.95e-6, 1e-5);
+        let plane = Surface::Plane(scx_surface::Plane::new(
+            scx_num::frame::Frame::new(Point3::new(0.0, d, 1e6), Vec3::Y, Vec3::Z)
+                .unwrap_or_else(|| unreachable!()),
+        ));
+        let weave = through(
+            (0..=16)
+                .map(|k| [f64::from(k) / 16.0, if k % 2 == 0 { 0.0 } else { d }])
+                .collect(),
+        );
+        let over = through(vec![[4.0 - 1e-8, 0.0], [4.0 + 1e-10, 1.0]]);
+        for (gap, swap) in [(d, false), (d, true), (0.0, false), (0.0, true)] {
+            let (edge, ring) = far_ring(gap);
+            let miss = (ring.point(over.point(1.0)) - edge.point(1.0)).length();
+            let (mut s, mut p, mut acc) = ([&plane, &ring], [&weave, &over], [6e-6, 9e-6]);
+            if swap {
+                s.reverse();
+                p.reverse();
+                acc.reverse();
+            }
+            let budget = &mut Budget::unlimited();
+            let got = fitted(s, p, &edge, (0.0, 1.0), acc, [0.0; 2], allowed, budget);
+            let (mut out, alone) = got.unwrap_or_else(|| unreachable!("{gap:e} {swap}"));
+            if swap {
+                out.reverse();
+            }
+            assert!(alone);
+            assert_eq!(out[0].to_bits(), 6e-6_f64.to_bits());
+            assert!(out[1] >= miss, "{:e} under {miss:e}", out[1]);
+            if gap == 0.0 {
+                assert!(out[1] < 0.05 * d, "{:e}", out[1]);
+            } else {
+                assert!(miss > 0.99 * d, "{miss:e}");
+            }
         }
     }
 

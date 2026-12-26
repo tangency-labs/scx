@@ -167059,13 +167059,17 @@ At the left or right knot of the step the blend is one of its two controls; it w
   link between the two images, 5.02e-6: 9.86e-6 of the allowance's 1e-5, and the slacks took the rest. On main the same sum was 9.66e-6, so it passed by luck of the fit.
 - `band.rs` `fitted` measures both images for this. It sizes each side's cap from nine samples; they miss the wall's farthest place, the wall passed its cap, and the round's measurement was dropped with it. Now a side past its cap keeps its
   record and is measured no further, and the other keeps its own bound.
-- A band that rests on one measured side is proved on the edge's share of the pair's budget. Without that share a tapered thread's flank (`024-internal-rc-1-2-taper`), clean before by asking its pair whole, spent the pair's units on
+- The side that keeps its record is as well bounded as the record is (`trim_bound_by`): certified with the lifts searched, an estimate the gate owes for with the lifts sampled.
+- **At a cut.** A net with a period closes only to within the scale its period was shown at, and a measured image that met the cut left that step out: no partial counts it. 1e6 mm out, an image that missed the edge by 4.95e-6 at its end was
+  bounded at 1.1e-8, and with one side past its cap that bound was kept. The measure against the edge, the link between the images and the tangent the linked bands follow now read the net's copies laid end to end (`band/unrolled.rs`,
+  `NurbsSurface::repeated`) and hold their stated gap. A definition that repeats and states no such gap is not measured over its cut (a revolution's turn has none).
+- The proofs of a band that rests on one measured side spend no more than the edge's share of the pair's budget; laying the edge and measuring its sides draw on the pair's budget as before. Without that share a tapered thread's flank (`024-internal-rc-1-2-taper`), clean before by asking its pair whole, spent the pair's units on
   its new band and ended undecided.
-- No allowance, cap or count is changed, and nothing is asked of the fit. The bounds are certified as before.
+- No allowance, cap or count is changed, and nothing is asked of the fit. A measured bound is certified.
 - **Table:** walls 2.30 to 3.00 by 0.05, 3 degrees out and in, Prove and Sample, 60 shells. Clean at Full: main 52, with PF9321 39, now 52, the same ones, each volume as before to the last digit printed. The 13 were 2.35 to 2.95, drafted out, Sample. The other eight are as on
   main: six refused by the shell (drafted in, 2.40, 2.65 and 2.70), and drafted in at 2.95 the pair of the cavity's top and round undecided in both modes.
 - **Controls** (`faces_cross_rail.rs`): a wall that comes back up through the sheet beside such a rail is found at 2.5 and 5 times the allowance, in both orders, turned and 2 m away; where the rail weaves about the edge the search stops
-  undecided. The same verdicts as without the change. A crossing that stays within twice the allowance of the edge is read as the edge's own, before and after.
+  undecided. The same verdicts as without the change. A crossing that stays within twice the allowance of the edge is read as the edge's own, before and after (row PF9566).
 - sampled: none. retries: none. pin: its check asks no pair of faces.
 - slow-downs: a band that was not tried before spends up to the edge's share, once for each such edge; the pair's grant is as it was. That thread's body: 17.1 s for 10.5 s, one run each on CI.
-- Tests: `a_side_past_its_cap_leaves_the_other_its_own_bound` (red before), `faces_cross_rail.rs`, and PF9321's red test.
+- Tests: `a_side_past_its_cap_leaves_the_other_its_own_bound` (red before), `a_side_past_its_cap_leaves_a_step_at_a_cut_in_the_other` and `an_image_over_a_cut_is_no_nearer_than_its_step`, `faces_cross_rail.rs`, and PF9321's red test.
