@@ -83,6 +83,43 @@ unless marked absolute.
 `sinh` and `tanh` state their error absolutely. The cost of cancellation then shows up as a
 fallback only where it happens.
 
+**12-26: `exp` has a fast path of its own.** It is that of `exp_rn` in Fushimi
+(<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`): the reduction
+`x = k ln(2)/4096 + r`, two tables of 64 entries (the second is every other entry of `EXP2_J`),
+a polynomial of degree 4, and a direct test of `lo` against half a gap less `2^-68`. `exp_core` stays
+for the hyperbolic functions, `exp_m1` and `powf`. `docs/06-licence-and-source.md` records the source.
+
+- **The last phase does not change.** `accurate::exp` takes the arguments that the rounding test
+  leaves, 3 in 100,000: 128 bits, and then 512. It is the same code as before.
+- **The end of the ladder is not reached.** V. Lefèvre and J.-M. Muller ("Worst Cases for Correct
+  Rounding of the Elementary Functions in Double Precision", ARITH-15, 2001, table 2 and property 1)
+  searched all doubles whose exponential does not underflow or overflow. An error below `2^-112` is
+  sufficient to round `e^x` correctly for `|x| >= 2^-30`, and `2^-157` for a smaller `|x|`. The 512-bit
+  phase resolves `2^-464`. If it did not decide, `ziv` would return its 512-bit value rounded, as for
+  every function; `an_undecided_value_ends_beside_its_halfway_point` in `big.rs` forces that.
+- **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits, and their
+  cost is almost the same for each `x`. MEASURED 2026-12-26 on a Ryzen 9 3900X, off the repository, for
+  2,508 inputs over the domain and for the vendored worst cases, with both evaluations forced: at most
+  9.5 us on x86-64 and 33 us on `wasm32-wasip1`. Of the 1,000 worst cases, 995 are in `(-745, 709.78)`;
+  128 bits decide 551 of them and 512 bits the other 444. The function before had the same limit.
+- **What is proved.** `fast_exp_near_correct` in Fushimi's `rocq/theories/FastExp.v`: a value that the
+  path returns for a finite `x` is `e^x` rounded to nearest. That proof is about a copy of Fushimi's
+  Rust in Rocq. A second proof, in Rattle (<https://github.com/anthropics/rattle>), is about the text
+  here: <https://github.com/mattiasgronlund/scx-profs>, tag `exp-1`. It covers all functions of `exp.rs`
+  from `fast_exp` to `exp_edge`, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64).
+  A script compares the two texts.
+- **What is not proved.** `accurate::exp` as it is here (the repository has a proof of a later text of
+  it), and the product without an FMA, `two_prod_split`, which wasm32 uses. Tests cover these parts.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part exp --scx SCX`
+  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+  Rattle, and its `README.md` says how to build it.
+- **What differs from Fushimi.** `fast_exp` counts its steps from `FROM`, because the Rattle proof needs a
+  count that is never negative. `exp` returns infinity at once above 709.7827.., the last `x` with a
+  finite result; Fushimi leaves `(709.7827.., 710)` to its slow phase.
+- **Seen.** The function before and this one agree bit for bit on 400 million random inputs on x86-64,
+  401 million on `x86-64-v3` and 202 million on `wasm32-wasip1`, and on the vendored worst cases.
+  The `exp` row of §6 is of the function before.
+
 ### 4.2 `ln`, `log2`, `log10`
 
 `split`'s reduced logarithm is within `2^-73.5` absolute plus `2^-100` relative everywhere. In the
@@ -161,6 +198,80 @@ relative plus `2^-127.3` absolute. The old module doc claimed `2^-120` absolute,
 The old `2^-63` middle kernel was replaced. As a middle stage its `2^-64.5` radius sent 0.2-0.5%
 of calls to the fallback. `sin` now takes the fast path, which only `cos` had before. `tan`
 divides the fast pair and runs the same test.
+
+**12-26: `sin`, `cos` and `sin_cos` have a fast path of their own**, in `wave.rs`, for `|x| <= 2048`. The
+text above holds for `sin_rare`, `cos_rare`, `sin_cos_rare` and `tan_rare` in `trig.rs`. These four are
+the functions from before, with the same code. They take the arguments that the fast paths leave.
+
+- **The reduction** is `x = k pi/128 + y + yl`, with `pi/128` in three parts. The first two products with `k`
+  are exact, and so is the first difference. The size of `y + yl` is about `pi/256` at most.
+- **The table** has the sine of each multiple of `pi/128` for a full turn. The cosine is 64 entries further.
+  So the quadrant needs no branch.
+- **The sum** is `s + c y`, exact in two parts, and small terms: `c (sin(y) - y) - s (1 - cos(y))`. Doubles are
+  enough for them.
+- **The bound** is `80 2^-68` of the result. The rounding test allows `127 2^-68`.
+- **A tiny argument.** Below `2^-27` in size, also for 0, the sine is the argument and the cosine is 1. The
+  functions return them at once, as the functions from before do. The proof covers this.
+- **What the fast path leaves.** The rounding test fails for less than 1 in 100 arguments in `[-4, 4]`. A
+  result below `2^-27` of another argument also goes to the function from before, and so does an argument
+  above 2048.
+- **The last phase does not change.** `accurate::sin_quadrant` takes what the two double-double phases leave:
+  128 bits, and then 512. It is the same code as before.
+- **What decides at the limit.** No result is a midpoint of two doubles (§5), so some precision decides each
+  argument. It is not proved that 512 bits are sufficient for each double. Of the 1,000 vendored worst
+  cases of each function, 128 bits decide 487 (`sin`) and 488 (`cos`), and 512 bits decide all others. If
+  512 bits did not decide, `ziv` would return its 512-bit value rounded, as for every function.
+- **The time has a limit.** A call of `sin` or `cos` makes at most two evaluations, at 128 and at 512 bits. A
+  call of `sin_cos` makes at most two for each of its results. The functions before had the same limit.
+  The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 13 µs on x86-64 and 42 µs on
+  wasm32, for each of the three functions, before and now.
+- **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `trig-2`. A value that the fast path returns is the
+  double nearest to the true value. The proof covers the three functions, all that they call in `wave.rs`,
+  and the table, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts.
+- **What is not proved.** The three `*_rare` functions and `accurate::sin_quadrant` as they are here (the
+  repository has proofs of later texts of them), and the product without an FMA, `two_prod_split`, which
+  wasm32 uses. Tests cover these parts.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part trig --scx SCX`
+  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+  Rattle, and its `README.md` says how to build it.
+- **The source.** The fast path was written for this repository. `docs/06-licence-and-source.md` has an entry.
+- **Seen.** The functions before and these agree bit for bit on 100 million inputs for each function on x86-64,
+  101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`. These include the vendored worst cases.
+  The `sin`, `cos` and `sin_cos` rows of §6 are of the functions before.
+
+**12-26: `tan` has a fast path of its own**, also in `wave.rs` and for `|x| <= 2048`. It divides the pair of
+the sine by the pair of the cosine. `tan_rare` in `trig.rs` is the function from before, with the same code.
+
+- **The division** (`quotient`) takes `q`, near the quotient of the two high parts. It then adds what `q` times
+  the cosine leaves of the sine, divided by the cosine. One reciprocal serves for both divisions.
+- **The bound** is `127 2^-68` of the result, which is what the rounding test allows.
+- **What the fast path leaves.** The rounding test failed for 5,915 of 750,000 random arguments in `[-4, 4]`, about
+  1 in 127. `tan_rare` also takes an argument above 2048, and one whose sine or cosine is below `2^-27`. Of the
+  1,000 vendored worst cases, it takes 984.
+- **A tiny argument.** Below `2^-27` in size, also for 0, the tangent is the argument, and `tan` returns it at
+  once, as the function from before does. The proof covers this.
+- **The last phase does not change.** `accurate::tan` takes what the two double-double phases leave: 128 bits,
+  and then 512. It is the same code as before.
+- **What decides at the limit.** No result is a midpoint of two doubles (§5), so some precision decides each
+  argument. It is not proved that 512 bits are sufficient for each double. Of the 1,000 vendored worst cases,
+  128 bits decide 504, and 512 bits decide the other 496. If 512 bits did not decide, `ziv` would return its
+  512-bit value rounded.
+- **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits, as before. The slowest
+  call seen, MEASURED 2026-12-26 on the vendored worst cases: 27 µs on x86-64 and 88 µs on wasm32 (before:
+  27 µs and 87 µs).
+- **What is proved.** The same proof repository, tag `tan-2`. A value that the fast path returns is the double
+  nearest to the true value, on the targets where `two_prod_err` is a `mul_add`.
+- **What is not proved.** `tan_rare` and `accurate::tan` as they are here (the repository has proofs of later
+  texts of them), and `two_prod_split`, which wasm32 uses. Tests cover these parts.
+- **How to run it again.** As for `sin`, in a checkout of the tag `tan-2`, with `--part tan`. This part also
+  covers `sin`, `cos` and `sin_cos`.
+- **The source.** The fast path was written for this repository. The division has the form of `dd::div`, which
+  was here before. It differs in the reciprocal, and in the order of the sum of the small terms. `fast_div` of
+  Fushimi (`src/dyadic/trig.rs`) has the same known form, with two divisions. The `quotient` of Rattle differs
+  more: it divides by the sum of the two parts, and its last sum is one `mul_add`.
+- **Seen.** `tan_rare` and `tan` agree bit for bit on 100 million inputs on x86-64, 101 million on `x86-64-v3` and
+  52 million on `wasm32-wasip1`, with the vendored worst cases. The `tan` row of §6 is of the function before.
 
 ### 4.4 `asin`, `acos`, `atan`, `atan2`
 
