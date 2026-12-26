@@ -263,62 +263,6 @@ fn operations_of_one_kind() {
     holds(("INTERSECTION", common), 6, 400.0, 360.0, [8.0, 5.0, 5.0]);
 }
 
-/// A box from `at` in the frame `place`, `size` along its axes, by its faces: the solid #`id` of the
-/// entity type `kind`, on the 45 records that are next.
-pub(super) fn faceted(kind: &str, id: u64, place: Place, at: [f64; 3], size: [f64; 3]) -> String {
-    // A corner is the bits of x, y and z at the far end; the faces run left about their normals.
-    const FACES: [[u64; 4]; 6] = [
-        [0, 4, 6, 2],
-        [1, 3, 7, 5],
-        [0, 1, 5, 4],
-        [2, 6, 7, 3],
-        [0, 2, 3, 1],
-        [4, 5, 7, 6],
-    ];
-    let mut text = format!("#{id}={kind}('',#{});\n", id + 1);
-    let of = |face: u64| id + 10 + 6 * face;
-    let faces: Vec<_> = (0..6).map(|f| format!("#{}", of(f))).collect();
-    writeln!(text, "#{}=CLOSED_SHELL('',({}));", id + 1, faces.join(",")).unwrap();
-    for corner in 0..8 {
-        let far = |k: usize| f64::from(u32::from(corner >> k & 1 == 1));
-        let p = place.point([0, 1, 2].map(|k| at[k] + size[k] * far(k)));
-        writeln!(
-            text,
-            "#{}=CARTESIAN_POINT('',{});",
-            id + 2 + corner,
-            list(p)
-        )
-        .unwrap();
-    }
-    for (face, corners) in (0..).zip(FACES) {
-        let (f, side) = (of(face), if face % 2 == 0 { -1.0 } else { 1.0 });
-        let mut normal = [0.0; 3];
-        normal[usize::try_from(face / 2).unwrap()] = side;
-        let corners = corners.map(|c| format!("#{}", id + 2 + c));
-        writeln!(
-            text,
-            "#{f}=FACE_SURFACE('',(#{}),#{},.T.);\n#{}=FACE_OUTER_BOUND('',#{},.T.);
-#{}=POLY_LOOP('',({}));\n#{}=PLANE('',#{});
-#{}=AXIS2_PLACEMENT_3D('',{},#{},$);\n#{}=DIRECTION('',{});",
-            f + 1,
-            f + 3,
-            f + 1,
-            f + 2,
-            f + 2,
-            corners.join(","),
-            f + 3,
-            f + 4,
-            f + 4,
-            corners[0],
-            f + 5,
-            f + 5,
-            list(place.direction(normal))
-        )
-        .unwrap();
-    }
-    text
-}
-
 /// Operands that are given by their faces, of either kind.
 #[test]
 fn solids_by_faces_in_a_tree() {

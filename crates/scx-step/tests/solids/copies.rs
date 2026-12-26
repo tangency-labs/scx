@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 use scx_p21::P21Error;
 
 use super::faults::{beside, fault};
-use super::operations::{block, faceted, holds, moved, tree};
+use super::operations::{block, holds, moved, tree};
 use super::*;
 
 /// The operator #`id` that takes the world to the frame `place` at `at` there, scaled by `scale`,
