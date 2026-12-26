@@ -15904,6 +15904,16 @@ impl<'a> Tracer<'a> {
             {
                 creeps = true;
             }
+            // row PF9744: past the edge's end a sampled march can lose the root it follows (a chamfer
+            // run on along the next link's edge, a hair before the tubes turn tangent), its rate
+            // at a knot no longer the rail's. Then a span strays farther than its feet move however
+            // short it is, and that holds the step down: the march went on in steps of 1e-10,
+            // 65,000 or a million of them, until a station happened to be refused. The leg ends at
+            // the first such span as it does at that refusal
+            if here.sampled() && !here.inside_edge(knot.t()) && here.strays(&cur, &knot, &span) {
+                leg.out = !here.approach(&cur, dir, &mut leg, budget, stop)?;
+                break;
+            }
             // toward a vanishing end the system turns singular: a span whose certified
             // bound passes the tolerance is not kept where the closing piece from the last
             // knot is certified instead (research 80 `BL52d`)
@@ -16581,6 +16591,15 @@ impl<'a> Tracer<'a> {
         let to = cur.ahead(h);
         (self.blend.supports().iter().zip(cur.near().uv).zip(to))
             .any(|((s, a), b)| s.surface().point(a).distance(s.surface().point(b)) > self.tol)
+    }
+
+    /// Whether `span`, from `cur` to `knot`, strays farther from its rail than its feet move, less than
+    /// the tolerance, by an error that holds the next step down ([`grow`]): a sliver cut at a
+    /// break has only rounding for its bound, and the steps after it double.
+    fn strays(&self, cur: &RailKnot, knot: &RailKnot, span: &RailSpan) -> bool {
+        let last = Last::of(span, 0.0, false);
+        let moved = reach(cur, knot);
+        moved < self.tol && worst(span) > moved && grow(AIM * self.tol, last) < 2.0 * last.took
     }
 
     /// Where a step of the trace the caller samples from `cur` towards `t1` ends: where a
