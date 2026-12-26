@@ -21,9 +21,10 @@ use crate::breakthrough::Read;
 use crate::direct::{Request, construct, stage, topology};
 use crate::thin::outward_plane;
 use scx_brep::op::Report;
-use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceSide, RegionId, Use, UvSide, Vertex};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceSide, RegionId, Use, UseGeom, UvSide, Vertex};
 use scx_curve::Curve;
 use scx_local::{Motion, TANGENT_ANGLE};
+use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
@@ -31,11 +32,15 @@ use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_surface::Cylinder;
+use scx_surface::{Cylinder, Plane};
 
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
 type Side = (Point3, Vec3);
+
+/// A picked face, the surface it goes to, and the plane it is on there.
+type Target = (FaceId, Surface, Side);
 
 /// An outer round wall: the cylinder, and its patches all over its lump.
 struct Round {
@@ -59,6 +64,208 @@ struct Plan {
     r: f64,
     /// The patches of the wall written as nets.
     nets: Vec<FaceId>,
+    /// The faces of the bar on flat nets, with the planes they are to be
+    /// written as, and whether the edit cannot be made without that one.
+    flats: Vec<(FaceId, Plane, bool)>,
+    /// Whether a picked face of the bar is sent to a net.
+    onto_net: bool,
+}
+
+/// A face written as a net that may be flat.
+struct Flat {
+    plane: Plane,
+    side: Side,
+    /// Whether all of the net's control points lie on the plane, not only the
+    /// edges of the face.
+    whole: bool,
+}
+
+/// The faces of a body written as nets that may be flat. They are read to ask
+/// whether an edit parts two of them. What is built on a plane is left to
+/// `flat::net`, which has to prove the net to be it.
+struct Flats(BTreeMap<FaceId, Flat>);
+
+impl Flats {
+    fn of(b: &Brep, tick: &mut dyn FnMut() -> Option<()>) -> Option<Self> {
+        let zone = b.resolution().zone().mm();
+        let mut out = BTreeMap::new();
+        for f in b.faces() {
+            tick()?;
+            let whole = flat_net(f.surface(), zone);
+            if let Some(plane) = whole.or_else(|| used(f, zone))
+                && let Some(side) = outward(f, &plane)
+            {
+                let whole = whole.is_some();
+                out.insert(f.id(), Flat { plane, side, whole });
+            }
+        }
+        Some(Self(out))
+    }
+
+    /// The plane of `f` with its outward side, on a plane or a flat net.
+    fn side(&self, f: Face<'_>) -> Option<Side> {
+        outward_plane(f).or_else(|| self.0.get(&f.id()).map(|flat| flat.side))
+    }
+}
+
+/// How far the edges of a face on a net may stand off one plane, as a share of
+/// its width, and the face still be read as a flat that may part from another.
+/// A piece of a round wall does so up to a fiftieth of its radius wide.
+const LEVEL: f64 = 2.5e-3;
+
+/// The plane that the edges of the face `f` on a net give, by the net's points
+/// on them. The control points also say what the net does past them, and stand
+/// off a net that is nearly flat by more than it does. What the net does between
+/// its edges is not asked, nor how it leans on them: a corner of the face runs
+/// on along them.
+fn used(f: Face<'_>, zone: f64) -> Option<Plane> {
+    let s = f.surface();
+    matches!(s, Surface::Nurbs(_)).then(|| level(s, &ring(f), zone))?
+}
+
+/// Places on the chart of `f` along its loops, a list for each edge.
+fn ring(f: Face<'_>) -> Vec<Vec<Point2>> {
+    let mut out = Vec::new();
+    for u in f.uses() {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            continue;
+        };
+        let mut own: Vec<Point2> = [0., 0.25, 0.5, 0.75, 1.]
+            .map(|k| curve.point(interval.min() + k * interval.length()))
+            .to_vec();
+        if u.sense().sign() < 0. {
+            own.reverse();
+        }
+        out.push(own);
+    }
+    out
+}
+
+/// The plane `s` is on along `ring` within `LEVEL`, facing as the surface does
+/// there on the whole.
+fn level(s: &Surface, ring: &[Vec<Point2>], zone: f64) -> Option<Plane> {
+    let all = || ring.iter().flatten();
+    let count = all().fold(0., |n, _| n + 1.);
+    let base = s.point(*all().next()?);
+    let points: Vec<Vec<Vec3>> = ring
+        .iter()
+        .map(|own| own.iter().map(|&at| s.point(at) - base).collect())
+        .collect();
+    // The area they go round gives the plane, and how wide the face is.
+    let (mut area, mut mid) = (Vec3::new(0., 0., 0.), Vec3::new(0., 0., 0.));
+    for own in &points {
+        for two in own.windows(2) {
+            if let [a, b] = two {
+                area += a.cross(*b) * 0.5;
+            }
+        }
+    }
+    for v in points.iter().flatten() {
+        mid += *v * (1. / count);
+    }
+    let (mut size, mut far) = (0., None);
+    for v in points.iter().flatten() {
+        let v = *v - mid;
+        if v.length() > size {
+            (size, far) = (v.length(), Some(v));
+        }
+    }
+    let frame = Frame::new(base + mid, area, far?)?;
+    let n = frame.z().as_vec();
+    let most = zone.max(LEVEL * area.length() / (2. * size));
+    if !(points.iter().flatten()).all(|v| (*v - mid).dot(n).abs() <= most) {
+        return None;
+    }
+    let facing = all()
+        .filter_map(|&at| s.normal(at, [Approach::Above; 2]))
+        .fold(0., |sum, m| sum + m.as_vec().dot(n));
+    if facing < 0. {
+        return Some(Plane::new(Frame::new(base + mid, -area, far?)?));
+    }
+    (facing > 0.).then(|| Plane::new(frame))
+}
+
+/// The plane of the net `to` where the face `f` of outward normal `out` comes
+/// to lie on it: at the points of the net over or under its edges.
+fn used_there(
+    (f, out): (Face<'_>, Vec3),
+    to: &Surface,
+    zone: f64,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Plane>, OffsetError> {
+    // The nearest point of a net that is not level there lies to the side. From
+    // the height it is at the next is nearer, by the square of the slope.
+    const STEPS: usize = 8;
+    let Surface::Nurbs(net) = to else {
+        return Ok(None);
+    };
+    let mut there = Vec::new();
+    for own in ring(f) {
+        let mut feet: Vec<Point2> = Vec::new();
+        for at in own {
+            let p = f.surface().point(at);
+            let (mut from, mut near) = (p, feet.last().copied());
+            let mut foot = None;
+            for _ in 0..STEPS {
+                let before = budget.used();
+                let read = to.invert(from, near, Some(&net.domain()), budget, cx.stop);
+                cx.scratch.note_charged(budget.used() - before);
+                let read = match read {
+                    Ok(read) => read.into_foot(),
+                    Err(e) => match e.kind() {
+                        ErrorKind::Exhausted => return Err(OffsetError::Exhausted),
+                        ErrorKind::Cancelled => return Err(OffsetError::Stopped),
+                        // The other points still tell.
+                        _ => break,
+                    },
+                };
+                foot = Some(read.at);
+                near = foot;
+                from = p + out * (read.point - p).dot(out);
+                if (read.point - from).length() <= zone {
+                    break;
+                }
+            }
+            feet.extend(foot);
+        }
+        there.push(feet);
+    }
+    Ok(level(to, &there, zone))
+}
+
+/// The plane of a net whose control points all lie on one within `zone`, its
+/// normal the net's. None for any other surface.
+fn flat_net(s: &Surface, zone: f64) -> Option<Plane> {
+    let Surface::Nurbs(net) = s else {
+        return None;
+    };
+    let mid = net.domain().mid();
+    let o = s.point(mid);
+    let n = s.normal(mid, [Approach::Above; 2])?.as_vec();
+    let mut far = Vec3::new(0., 0., 0.);
+    for [x, y, z, w] in scx_nurbs_surface::parameter_line::homogeneous_net(net) {
+        if w <= 0. {
+            return None;
+        }
+        let v = Point3::new(x / w, y / w, z / w) - o;
+        // Not a number is no height either.
+        if !v.dot(n).abs().le(&zone) {
+            return None;
+        }
+        if v.length() > far.length() {
+            far = v;
+        }
+    }
+    Some(Plane::new(Frame::new(o, n, far)?))
+}
+
+/// The plane `flat` of the face `f` with the side away from the material; None
+/// where both sides are solid, or neither.
+fn outward(f: Face<'_>, flat: &Plane) -> Option<Side> {
+    let [front, back] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region().is_solid());
+    let z = flat.frame().z().as_vec();
+    (front != back).then_some((flat.frame().origin(), if front { -z } else { z }))
 }
 
 /// The solid on one side of `f`; None where both sides are solid, or neither.
@@ -283,34 +490,63 @@ fn targets(
     b: &Brep,
     faces: &[FaceId],
     request: Request<'_>,
-) -> Option<Vec<(FaceId, Surface, Side)>> {
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Vec<Target>>, OffsetError> {
+    let zone = b.resolution().zone().mm();
     let mut out = Vec::new();
     for &id in faces {
-        let face = b.face(id)?;
-        let (_, n) = outward_plane(face)?;
-        let target = match request {
-            Request::Supports(with) => with.iter().find(|w| w.0 == id)?.1.clone(),
-            Request::Motion(by) => {
-                let by = match by {
-                    Motion::Offset(d) => Affine::translation(n * d.mm()),
-                    by => by.rigid()?,
-                };
-                face.surface().transformed(&by).ok()?.0
-            }
+        let Some((face, n, target)) = target(b, id, request) else {
+            return Ok(None);
         };
-        let Surface::Plane(t) = &target else {
-            return None;
+        let read = match &target {
+            Surface::Plane(t) => Some(*t),
+            net => match flat_net(net, zone) {
+                None => used_there((face, n), net, zone, cx, budget)?,
+                flat => flat,
+            },
+        };
+        let Some(t) = read else {
+            return Ok(None);
         };
         let z = t.frame().z().as_vec();
         let side = (t.frame().origin(), if z.dot(n) > 0. { z } else { -z });
         out.push((id, target, side));
     }
-    Some(out)
+    Ok(Some(out))
+}
+
+/// The picked flat `id`, its outward normal, and the surface it goes to.
+fn target<'a>(b: &'a Brep, id: FaceId, request: Request<'_>) -> Option<(Face<'a>, Vec3, Surface)> {
+    let face = b.face(id)?;
+    let zone = b.resolution().zone().mm();
+    let own = flat_net(face.surface(), zone).or_else(|| used(face, zone));
+    let on = own.map_or_else(|| face.surface().clone(), Surface::Plane);
+    let Surface::Plane(was) = &on else {
+        return None;
+    };
+    let (_, n) = outward(face, was)?;
+    let target = match request {
+        Request::Supports(with) => with.iter().find(|w| w.0 == id)?.1.clone(),
+        Request::Motion(by) => {
+            let by = match by {
+                Motion::Offset(d) => Affine::translation(n * d.mm()),
+                by => by.rigid()?,
+            };
+            on.transformed(&by).ok()?.0
+        }
+    };
+    Some((face, n, target))
 }
 
 /// The outer cylinders the flats of `pair` bound, on their lump. A wall written
 /// as a net counts by the circles on its rim.
-fn rounds(b: &Brep, pair: [FaceId; 2], tick: &mut dyn FnMut() -> Option<()>) -> Option<Vec<Round>> {
+fn rounds(
+    b: &Brep,
+    pair: [FaceId; 2],
+    flats: &Flats,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Vec<Round>> {
     let zone = b.resolution().zone().mm();
     let own = lump(b.face(pair[0])?);
     let outer = |id: FaceId| {
@@ -320,7 +556,9 @@ fn rounds(b: &Brep, pair: [FaceId; 2], tick: &mut dyn FnMut() -> Option<()>) -> 
             Surface::Cylinder(c) => (w.shell(FaceSide::Front).region().is_solid()
                 != (c.sense().sign() > 0.))
                 .then(|| (*c.frame(), c.radius().mm())),
-            Surface::Nurbs(_) => rims(b, w, zone),
+            Surface::Nurbs(_) if !flats.0.get(&id).is_some_and(|flat| flat.whole) => {
+                rims(b, w, zone)
+            }
             _ => None,
         }
     };
@@ -429,10 +667,11 @@ fn comes_back(
     round: &Round,
     pair: [FaceId; 2],
     edge: &Run<'_>,
+    flats: &Flats,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<bool> {
     if !round.nets.is_empty() {
-        return by_rims(b, round, pair, edge, tick);
+        return by_rims(b, round, pair, edge, flats, tick);
     }
     let [p, q] = edge.ends.map(Vertex::point);
     let s = p + (q - p) * 0.5;
@@ -454,13 +693,14 @@ fn by_rims(
     round: &Round,
     pair: [FaceId; 2],
     edge: &Run<'_>,
+    flats: &Flats,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<bool> {
     let [p, q] = edge.ends;
     let mut read = Vec::new();
     for (v, w) in [(p, q), (q, p)] {
         tick()?;
-        read.extend(on_the_end(b, round, pair, v, w.point() - v.point()));
+        read.extend(on_the_end(b, round, pair, flats, v, w.point() - v.point()));
     }
     match read[..] {
         [a] => return Some(a > PI),
@@ -494,6 +734,7 @@ fn on_the_end(
     b: &Brep,
     round: &Round,
     pair: [FaceId; 2],
+    flats: &Flats,
     v: Vertex<'_>,
     into: Vec3,
 ) -> Option<f64> {
@@ -505,7 +746,7 @@ fn on_the_end(
         }
     }
     let end = b.face(end?)?;
-    if outward_plane(end)?.1.dot(into) >= 0. {
+    if flats.side(end)?.1.dot(into) >= 0. {
         return None;
     }
     let ring = end.loops().find(|l| {
@@ -522,7 +763,7 @@ fn on_the_end(
             };
             sum += rim(curve, *interval, round, zone)?.turn;
         } else {
-            let (_, n) = outward_plane(b.face(other)?)?;
+            let (_, n) = flats.side(b.face(other)?)?;
             if !beside(n, round.at.z().as_vec()) {
                 return None;
             }
@@ -1006,11 +1247,7 @@ fn beside(n: Vec3, z: Vec3) -> bool {
     n.dot(z).abs() < n.cross(z).length()
 }
 
-fn plan(
-    b: &Brep,
-    to: &[(FaceId, Surface, Side)],
-    tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<Plan> {
+fn plan(b: &Brep, to: &[Target], tick: &mut dyn FnMut() -> Option<()>) -> Option<Plan> {
     if !b
         .faces()
         .any(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Nurbs(_)))
@@ -1018,6 +1255,7 @@ fn plan(
         return None;
     }
     let zone = b.resolution().zone().mm();
+    let flats = Flats::of(b, tick)?;
     let target = |id: FaceId| to.iter().find(|t| t.0 == id).map(|t| t.2);
     for edge in b.edges() {
         tick()?;
@@ -1026,7 +1264,7 @@ fn plan(
             continue;
         };
         let pair = [i, j];
-        let [Some(old), Some(next)] = pair.map(|id| b.face(id).and_then(outward_plane)) else {
+        let [Some(old), Some(next)] = pair.map(|id| b.face(id).and_then(|f| flats.side(f))) else {
             continue;
         };
         if old.1.cross(next.1).length() <= TANGENT_ANGLE {
@@ -1051,7 +1289,11 @@ fn plan(
         if !asked {
             continue;
         }
-        for round in rounds(b, pair, tick)? {
+        for round in rounds(b, pair, &flats, tick)? {
+            // A narrow or shallow piece of a round wall is nearly flat too.
+            if pair.iter().any(|f| round.patches.contains(f)) {
+                continue;
+            }
             let (o, z) = (round.at.origin(), round.at.z().as_vec());
             // Of two sides, an edge of the bar. An end that passes a flat's
             // chord is read by `flat::event`.
@@ -1081,7 +1323,7 @@ fn plan(
                 // is read at the station where it stands.
                 let mut cap = (*at, z);
                 if let [f] = on.iter().copied().collect::<Vec<_>>()[..]
-                    && let Some(plane) = target(f).or_else(|| b.face(f).and_then(outward_plane))
+                    && let Some(plane) = target(f).or_else(|| b.face(f).and_then(|f| flats.side(f)))
                 {
                     cap = plane;
                 }
@@ -1100,16 +1342,31 @@ fn plan(
                 leaves |= off(*at) <= zone && off(to) > 0.5 * zone;
             }
             let back = if leaves {
-                comes_back(b, &round, pair, &run, tick)
+                comes_back(b, &round, pair, &run, &flats, tick)
             } else {
                 Some(false)
             };
             if back != Some(false) {
+                let own = lump(b.face(i)?);
+                let of_it = |id: FaceId| b.face(id).is_some_and(|f| lump(f) == own);
+                let onto_net = to
+                    .iter()
+                    .any(|t| of_it(t.0) && !matches!(t.1, Surface::Plane(_)));
+                let nets: Vec<(FaceId, Plane, bool)> = flats
+                    .0
+                    .iter()
+                    .filter(|(id, _)| of_it(**id))
+                    .map(|(&id, flat)| (id, flat, pair.contains(&id) || target(id).is_some()))
+                    .filter(|(_, flat, must)| flat.whole || *must)
+                    .map(|(id, flat, must)| (id, flat.plane, must))
+                    .collect();
+                let unread = onto_net || nets.iter().any(|flat| flat.2);
                 let mut lift = Vec::new();
                 for id in pair {
                     // Not known: neither is taken off, and the edit is refused.
                     if back.is_some()
                         && round.nets.is_empty()
+                        && !unread
                         && ready(b, id, target(id), &round.patches, tick)?
                     {
                         lift.push(id);
@@ -1122,6 +1379,8 @@ fn plan(
                     at: round.at,
                     r: round.r,
                     nets: round.nets,
+                    flats: nets,
+                    onto_net,
                 });
             }
         }
@@ -1175,20 +1434,46 @@ pub(in crate::direct) fn leaves(
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let Some(to) = targets(b, faces, request) else {
+    let mut budget = cx.budget();
+    let Some(to) = targets(b, faces, request, cx, &mut budget)? else {
         return Ok(None);
     };
-    let mut budget = cx.budget();
     let Some(plan) = scan(cx, &mut budget, |tick| plan(b, &to, tick))? else {
         return Ok(None);
     };
     let refused = || topology(&plan.pair);
-    if !plan.nets.is_empty() {
+    if !plan.nets.is_empty() || plan.onto_net || plan.flats.iter().any(|flat| flat.2) {
         // Nothing says how a net goes on past its rim. Proved to be the
-        // cylinder of its rims it is written as one, and read again.
+        // cylinder of its rims, or the plane of its points, it is written as
+        // that, and read again.
         let at = (plan.at, plan.r);
-        let Some((stock, changes)) = flat::net::read(b, &plan.nets, at, cx, &mut budget)? else {
+        let read = flat::net::read(b, &plan.nets, at, &plan.flats, cx, &mut budget)?;
+        let Some((stock, changes)) = read else {
             return Err(refused());
+        };
+        // So is a net that a face of the bar is sent to.
+        let mut onto = Vec::new();
+        if let Request::Supports(with) = request
+            && plan.onto_net
+        {
+            let own = b.face(plan.pair[0]).map(lump);
+            let zone = b.resolution().zone().mm();
+            for (id, target) in with {
+                let mut target = target.clone();
+                if b.face(*id).map(lump) == own && !matches!(target, Surface::Plane(_)) {
+                    let flat = flat_net(&target, zone).ok_or_else(refused)?;
+                    if !flat::net::on_plane(&target, flat, zone, cx, &mut budget)? {
+                        return Err(refused());
+                    }
+                    target = Surface::Plane(flat);
+                }
+                onto.push((*id, target));
+            }
+        }
+        let request = if onto.is_empty() {
+            request
+        } else {
+            Request::Supports(&onto)
         };
         let made = cx.metered(&mut budget, |cx| leaves(&stock, faces, request, cx))?;
         return Ok(made.map(|made| {
@@ -1467,7 +1752,7 @@ mod tests {
                 continue;
             }
             let tick = &mut || Some(());
-            let rounds = rounds(b, [i, j], tick).unwrap();
+            let rounds = rounds(b, [i, j], &Flats(BTreeMap::new()), tick).unwrap();
             let [round] = rounds.as_slice() else {
                 continue;
             };
@@ -1812,7 +2097,7 @@ mod tests {
             .flat_map(|l| &mut l.uses)
             .find(|u| u.edge == rim)
             .unwrap();
-        let scx_brep::UseGeom::Pcurve { curve, interval } = &rim.geom else {
+        let UseGeom::Pcurve { curve, interval } = &rim.geom else {
             panic!("a rim has an image");
         };
         let (curve, interval) = (curve.clone(), *interval);
@@ -1836,7 +2121,7 @@ mod tests {
         knots.push(at(512));
         let line = scx_nurbs::KnotVector::new(1, knots).unwrap();
         let image = NurbsCurve::new(line, points, None).unwrap();
-        rim.geom = scx_brep::UseGeom::Pcurve {
+        rim.geom = UseGeom::Pcurve {
             curve: scx_curve::Curve2::Nurbs(std::sync::Arc::new(image)),
             interval,
         };
@@ -2024,7 +2309,7 @@ mod tests {
                         f.id(),
                         &doc,
                         scx_brep::op::Proofs::Prove,
-                        &mut scx_num::budget::Budget::unlimited(),
+                        &mut Budget::unlimited(),
                         &scx_num::budget::Stop::new(),
                     )
                     .unwrap();

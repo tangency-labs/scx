@@ -16,7 +16,7 @@ use scx_num::{
     vector3d::Point3,
 };
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Cylinder, StandIn, normals_oppose};
+use scx_surface::{Cylinder, Plane, StandIn, normals_oppose};
 use std::sync::Arc;
 
 /// Two ruled patches bounded by the same analytic rim. The rim gives
@@ -160,14 +160,14 @@ fn spread(net: &NurbsSurface<3>, over: Extent2d) -> Option<f64> {
     most.hi.is_finite().then_some(most.hi)
 }
 
-/// Prove distance and normal side over all that the face reads of the net.
-/// The distance is proved beside the rim's origin, on the net's stored
+/// Prove distance and normal side to `c0`, whose own origin is `o`, over all that
+/// the face reads of the net. The distance is proved beside that origin, on the net's stored
 /// numerators moved there: in place, large coordinates hide it. The side is
 /// proved on the net itself as well, since a move may open or close a narrow
 /// row.
 fn agrees(
     s: &Surface,
-    c: Cylinder,
+    (c0, o): (&Surface, Point3),
     trims: Extent2d,
     zone: f64,
     budget: &mut Budget,
@@ -179,8 +179,6 @@ fn agrees(
     let Some(over) = scope(net, trims) else {
         return Ok(false);
     };
-    let c0 = Surface::Cylinder(c);
-    let o = c.frame().origin();
     let local = Affine::translation(Point3::ORIGIN - o);
     let (Ok((patch, off)), Ok((claim, _))) = (net.less([o.x, o.y, o.z]), c0.transformed(&local))
     else {
@@ -206,7 +204,7 @@ fn agrees(
         return ended(e.kind());
     }
     let before = budget.used();
-    let side = normals_oppose(&c0, s, &over, Length::ZERO, budget, cx.stop);
+    let side = normals_oppose(c0, s, &over, Length::ZERO, budget, cx.stop);
     cx.scratch.note_charged(budget.used() - before);
     match side {
         Ok(side) => Ok(side.is_some_and(|n| !n.opposed && n.owed.is_empty() && n.short.is_none())),
@@ -226,16 +224,19 @@ pub(in super::super) fn stock(
     let Some((sides, c)) = scan(cx, budget, |tick| flanks(b, id, tick))? else {
         return Ok(None);
     };
-    Ok(written(b, &sides, c, cx, budget)?.map(|(body, changes)| (body, changes, c)))
+    let sides = sides.map(|id| (id, Surface::Cylinder(c), true));
+    Ok(written(b, &sides, cx, budget)?.map(|(body, changes)| (body, changes, c)))
 }
 
 /// `b` with its outer walls `faces`, nets with circles about `at` on their rims,
-/// written as that cylinder. None where one is not proved to be it, or nets are
-/// to stay nets.
+/// written as that cylinder, and its nets `flats` as their planes. None where one
+/// that has to be is not proved so, or nets are to stay nets. A flat marked false
+/// keeps its net where it is not proved.
 pub(in super::super) fn read(
     b: &Brep,
     faces: &[FaceId],
     (at, r): (Frame, f64),
+    flats: &[(FaceId, Plane, bool)],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<(Brep, Changes)>, OffsetError> {
@@ -245,40 +246,62 @@ pub(in super::super) fn read(
     let Ok(c) = Cylinder::new(at, Length::from_mm(r), Sense::Forward) else {
         return Ok(None);
     };
-    written(b, faces, c, cx, budget)
+    let walls = faces.iter().map(|&id| (id, Surface::Cylinder(c), true));
+    let flats = flats
+        .iter()
+        .map(|&(id, flat, must)| (id, Surface::Plane(flat), must));
+    let all: Vec<_> = walls.chain(flats).collect();
+    written(b, &all, cx, budget)
+}
+
+/// Whether the net `s` is proved to be the plane `flat` over its whole domain.
+pub(in super::super) fn on_plane(
+    s: &Surface,
+    flat: Plane,
+    zone: f64,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let Surface::Nurbs(net) = s else {
+        return Ok(false);
+    };
+    let to = (&Surface::Plane(flat), flat.frame().origin());
+    Ok(cx.promotes() && agrees(s, to, net.domain(), zone, budget, cx)?)
 }
 
 fn written(
     b: &Brep,
-    faces: &[FaceId],
-    c: Cylinder,
+    faces: &[(FaceId, Surface, bool)],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<(Brep, Changes)>, OffsetError> {
     let mut draft = b.edit();
-    for &face in faces {
+    for &(face, ref to, must) in faces {
+        let o = match to {
+            Surface::Cylinder(c) => c.frame().origin(),
+            Surface::Plane(p) => p.frame().origin(),
+            _ => return Ok(None),
+        };
         let Some(f) = b.face(face) else {
             return Ok(None);
         };
         // None for a net that closes, or loops that are not proved to bound
         // the face from outside: those keep their nets.
-        let Some(trims) = f.record().containment_box() else {
-            return Ok(None);
+        let zone = b.resolution().zone().mm();
+        let proved = match f.record().containment_box() {
+            Some(trims) => agrees(f.surface(), (to, o), trims, zone, budget, cx)?,
+            None => false,
         };
-        if !agrees(
-            f.surface(),
-            c,
-            trims,
-            b.resolution().zone().mm(),
-            budget,
-            cx,
-        )? {
-            return Ok(None);
+        if !proved {
+            if must {
+                return Ok(None);
+            }
+            continue;
         }
         let Some(rec) = draft.face_mut(face) else {
             return Ok(None);
         };
-        rec.surface = Surface::Cylinder(c);
+        rec.surface = to.clone();
         if draft.write_pcurves(face, cx.doc).is_err() {
             return Ok(None);
         }
@@ -302,7 +325,7 @@ fn an_interior_pole_off_the_circle_prevents_extension() {
     assert!(matches!(
         agrees(
             &original,
-            c,
+            (&Surface::Cylinder(c), c.frame().origin()),
             domain,
             zone,
             &mut Budget::unlimited(),
@@ -313,7 +336,7 @@ fn an_interior_pole_off_the_circle_prevents_extension() {
     assert!(matches!(
         agrees(
             &original,
-            c,
+            (&Surface::Cylinder(c), c.frame().origin()),
             domain,
             zone,
             &mut Budget::new(0),
@@ -326,7 +349,7 @@ fn an_interior_pole_off_the_circle_prevents_extension() {
         let before = pc.charged();
         let ok = agrees(
             &Surface::Nurbs(Arc::new(n)),
-            c,
+            (&Surface::Cylinder(c), c.frame().origin()),
             domain,
             zone,
             &mut budget,
@@ -384,7 +407,7 @@ fn reads(net: NurbsSurface<3>, height: f64, trims: [f64; 2]) -> bool {
     let doc = Document::default();
     agrees(
         &Surface::Nurbs(Arc::new(net)),
-        c,
+        (&Surface::Cylinder(c), c.frame().origin()),
         Extent2d::from_bounds(0., trims[0], 1., trims[1]).unwrap(),
         1e-5,
         &mut Budget::unlimited(),
