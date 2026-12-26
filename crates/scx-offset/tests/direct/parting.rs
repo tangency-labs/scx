@@ -1109,21 +1109,28 @@ fn a_flat_net_that_bends_out_of_sight_does_not_hide_that_the_flats_part() {
             ("cubic", as_cubics(&bar, &[x], 1.6e-5, doc), true, 2e-3),
             ("both", as_cubics(&bar, &[x, y], 1.6e-5, doc), true, 2e-3),
         ] {
-            let mut look =
-                |made: Result<Done<Moved>, scx_offset::OffsetError>, flats: &[f64]| match made {
-                    Ok(made) => {
-                        assert!(!named, "{name}");
-                        let v = valid(&made.body, cx);
-                        assert!((v - apart(17., flats)).abs() < 1e-6, "{name} {v}");
+            let mut look = |made: Result<Done<Moved>, scx_offset::OffsetError>,
+                            flats: &[f64],
+                            own: bool| match made {
+                Ok(made) => {
+                    assert!(!named, "{name}");
+                    let v = valid(&made.body, cx);
+                    assert!((v - apart(17., flats)).abs() < 1e-6, "{name} {v}");
+                }
+                Err(e) => {
+                    let e = format!("{e:?}");
+                    // A net with a crease or a narrow bump has no normal offset that far, and
+                    // one sent out as it is may end short of the wall, wherever the edge goes.
+                    let short = ["Move(Offset", "GapDoesNotClose"].map(|why| e.contains(why));
+                    if named && own && short.contains(&true) {
+                        return;
                     }
-                    Err(e) => {
-                        let e = format!("{e:?}");
-                        assert!(named && e.contains("TopologyChanges"), "{name} {e}");
-                        for id in [x, y] {
-                            assert!(e.contains(&format!("{id:?}")), "{name} {e}");
-                        }
+                    assert!(named && e.contains("TopologyChanges"), "{name} {e}");
+                    for id in [x, y] {
+                        assert!(e.contains(&format!("{id:?}")), "{name} {e}");
                     }
-                };
+                }
+            };
             for (picks, flats) in [
                 (vec![x], [10.7, 10.]),
                 (vec![y], [10.7, 10.]),
@@ -1134,6 +1141,7 @@ fn a_flat_net_that_bends_out_of_sight_does_not_hide_that_the_flats_part() {
                 look(
                     direct::move_faces(&b, &picks, Motion::Offset(mm(0.7)), cx),
                     &flats,
+                    picks.contains(&x),
                 );
             }
             // Sent to a net that bends there too.
@@ -1141,7 +1149,11 @@ fn a_flat_net_that_bends_out_of_sight_does_not_hide_that_the_flats_part() {
             let on = b.face(x).unwrap().surface().transformed(&go).unwrap().0;
             let mut scratch = Scratch::new();
             let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            look(direct::replace_faces(&b, &[(x, on)], cx), &[10.7, 10.]);
+            look(
+                direct::replace_faces(&b, &[(x, on)], cx),
+                &[10.7, 10.],
+                true,
+            );
             // The corner stays in the bar.
             let near = direct::move_faces(&b, &[y], Motion::Offset(mm(0.1)), cx).unwrap();
             assert_eq!(near.body.faces().count(), 5, "{name}");
@@ -1149,5 +1161,195 @@ fn a_flat_net_that_bends_out_of_sight_does_not_hide_that_the_flats_part() {
             let same = direct::move_faces(&bar, &[y], Motion::Offset(mm(0.1)), cx).unwrap();
             assert!((v - valid(&same.body, cx)).abs() < bulge, "{name} {v}");
         }
+    }
+}
+
+/// The flat `id` of a bar of `stock`, sent to an unweighted net of degree 2 both ways on its
+/// chart, 3 mm larger all round. At `z` along `along` it stands `d + a (1 - k^2) + lean k`
+/// further out, with `k = z / 8.5`.
+pub(super) fn barrelled(b: &Brep, id: FaceId, [d, a, lean]: [f64; 3], along: Vec3) -> Surface {
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::KnotVector;
+    let f = b.face(id).unwrap();
+    let Surface::Plane(plane) = f.surface() else {
+        panic!()
+    };
+    let uv = f.uv_box().unwrap();
+    let out = scx_bodyq::outward_normal(b, id, uv.mid()).unwrap().unwrap();
+    let grow = scx_num::vector2d::Vec2::new(3., 3.);
+    let (l, h) = (uv.min() - grow, uv.max() + grow);
+    let on = |i: i32, j: i32| {
+        let [i, j] = [i, j].map(|k| 0.5 * f64::from(k));
+        plane.point(Point2::new(l.x + i * (h.x - l.x), l.y + j * (h.y - l.y)))
+    };
+    // Whichever way the chart runs along the bar.
+    let upright = (on(0, 0) - on(2, 0)).dot(along).abs() > 1.;
+    let mut points = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            let ends = if upright {
+                [on(0, j), on(2, j)]
+            } else {
+                [on(i, 0), on(i, 2)]
+            };
+            // The height a control point stands at is the square's with one factor from each
+            // of two ends: twice the first, one of each, twice the last.
+            let [first, last] = ends.map(|p| p.to_vec().dot(along) / 8.5);
+            let row = if upright { i } else { j };
+            let [k, m] = match row {
+                0 => [first, first],
+                1 => [first, last],
+                _ => [last, last],
+            };
+            let p = on(i, j) + out * (d + a * (1. - k * m) + 0.5 * lean * (k + m));
+            points.push([p.x, p.y, p.z]);
+        }
+    }
+    let knots = |a: f64, b: f64| KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        knots(l.x, h.x),
+        knots(l.y, h.y),
+        scx_nurbs_surface::Net::new(3, 3, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    Surface::Nurbs(std::sync::Arc::new(net))
+}
+
+/// The volume of the bar where its flats 40 degrees apart meet at every height: the first on
+/// the net of `barrelled`, the second at `h`. In polar form each section is the wall's
+/// sector and four right triangles; Simpson's rule over the height.
+pub(super) fn meeting([d, a, tilt]: [f64; 3], h: f64) -> f64 {
+    let lean = 40_f64.to_radians();
+    let (c, s) = (scx_num::fmath::cos(lean), scx_num::fmath::sin(lean));
+    let area = |z: f64| {
+        let k = z / 8.5;
+        let g = 10. + d + a * (1. - k * k) + tilt * k;
+        // Half chords, how far the corner is along each flat, and the angles of the chords.
+        let [m, n] = [g, h].map(|h| ((11. - h) * (11. + h)).sqrt());
+        let (along, back) = ((h - g * c) / s, (g - h * c) / s);
+        let gone = lean + scx_num::fmath::atan2(m, g) + scx_num::fmath::atan2(n, h);
+        0.5 * (121. * (std::f64::consts::TAU - gone) + g * (along + m) + h * (back + n))
+    };
+    let step = 17. / 400.;
+    let sum: f64 = (0..=400)
+        .map(|k| {
+            let weight = match k {
+                0 | 400 => 1.,
+                k if k % 2 == 1 => 4.,
+                _ => 2.,
+            };
+            weight * area(-8.5 + step * f64::from(k))
+        })
+        .sum();
+    sum * step / 3.
+}
+
+/// No plane says of a curved net where it meets the next flat. The two part where the edge they
+/// come to share passes the wall anywhere: only between the caps, only at them, or by less than
+/// a micrometre. That is refused by name. Where all of the edge stands in the bar
+/// the edit is made, however close: the wall is passed at 0.60607.
+#[test]
+fn a_curved_flat_parts_from_the_next_only_where_their_edge_leaves_the_bar() {
+    use scx_brep::op::{NoTrace, Proofs, Settings};
+    for (proofs, off) in [
+        (Proofs::Prove, false),
+        (Proofs::Sample, false),
+        (Proofs::Prove, true),
+        (Proofs::Sample, true),
+    ] {
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(off);
+        let (doc, stop) = (Document::default(), Stop::new());
+        let mut scratch = Scratch::new();
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let bar = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let [x, y] = [0., 40.].map(|a| facing(&bar, at(a)));
+        let top = facing(&bar, Vec3::Z);
+        let named = |e: scx_offset::OffsetError, what: &str| {
+            let e = format!("{e:?}");
+            assert!(e.contains("TopologyChanges"), "{what} {e}");
+            for id in [x, y] {
+                assert!(e.contains(&format!("{id:?}")), "{what} {e}");
+            }
+        };
+        let look = |made: Result<Done<Moved>, scx_offset::OffsetError>,
+                    parts: bool,
+                    want: f64,
+                    what: &str| match made {
+            Ok(made) => {
+                assert!(!parts, "{what} {proofs:?} {off}");
+                assert_eq!(made.body.faces().count(), 5, "{what}");
+                for v in made.body.vertices() {
+                    let p = v.point();
+                    assert!((p.x * p.x + p.y * p.y).sqrt() < 11. + 1e-5, "{what} {p:?}");
+                }
+                let mut scratch = Scratch::new();
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let v = valid(&made.body, cx);
+                assert!((v - want).abs() < 1e-3, "{what} {v} {want}");
+            }
+            Err(e) => {
+                assert!(parts, "{what} {proofs:?} {off} {e:?}");
+                named(e, what);
+            }
+        };
+        for (d, a, lean, parts) in [
+            (0.7, 0.05, 0., true),
+            (0.7, 0.01, 0., true),
+            (0.607, -0.01, 0., true),
+            (0.61, -0.01, 0., true),
+            // Out of the wall between the caps alone, and at one cap.
+            (0.6, 0.01, 0., true),
+            (0.6, -0.002, 0.02, true),
+            (0.6, -0.002, 0.004, false),
+            (0.6, -0.01, 0., false),
+            (0.6055, -0.01, 0., false),
+            (0.6, 0.005, 0., false),
+            (0.1, 0.05, 0., false),
+            (0.1, -0.4, 0., false),
+        ] {
+            let mut scratch = Scratch::new();
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made =
+                direct::replace_faces(&bar, &[(x, barrelled(&bar, x, [d, a, lean], Vec3::Z))], cx);
+            look(
+                made,
+                parts,
+                meeting([d, a, lean], 10.),
+                &format!("to {d} {a} {lean}"),
+            );
+        }
+        // The other flat moved, or both, the first being such a net.
+        for (d, a, parts) in [
+            (0.7, 0.05, true),
+            (0.7, 0.01, true),
+            (0.607, -0.01, true),
+            (0.6, 0.05, true),
+            (0.6, -0.01, false),
+            (0.1, 0.05, false),
+        ] {
+            let mut scratch = Scratch::new();
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let net =
+                direct::replace_faces(&bar, &[(x, barrelled(&bar, x, [0., a, 0.], Vec3::Z))], cx);
+            let net = net.unwrap().body;
+            let made = direct::move_faces(&net, &[y], Motion::Offset(mm(d)), cx);
+            let want = meeting([0., a, 0.], 10. + d);
+            look(made, parts, want, &format!("other {d} {a}"));
+            if d == 0.7 {
+                let made = direct::move_faces(&net, &[x, y], Motion::Offset(mm(d)), cx);
+                look(made, true, 0., &format!("both {d} {a}"));
+            }
+        }
+        // Two planes, one moved out as the end is sent to a net.
+        let mut scratch = Scratch::new();
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let go = Affine::translation(at(0.) * 0.7);
+        let on = bar.face(x).unwrap().surface().transformed(&go).unwrap().0;
+        let end = barrelled(&bar, top, [0.7, 0.05, 0.], Vec3::X);
+        let made = direct::replace_faces(&bar, &[(x, on), (top, end)], cx);
+        look(made, true, 0., "arched end");
     }
 }

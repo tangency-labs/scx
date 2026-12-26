@@ -171112,14 +171112,19 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 
 Two flats of a round bar that part, where a flat is itself a net: nothing read it as a plane, so the local edit was
 kept, silently, with the corner outside the bar.
-- **May the pair part** is asked of any net that may be flat. That it is flat all over (`flat_net`, its control points
-  within the resolution of one plane) is not needed: a span past the trim may bend, and control points stand off a nearly
-  flat net by more than it does. Else the points of the net on the edges of its face give the plane (`used`), within
-  0.0025 of the face's width. What the net does between them, a small bump or a dome, does not say that the flats stay
-  together: with straight edges the corner runs along them. Past that width it is no flat, and keeps the local edit.
+- **Flat nets**: a net whose control points all lie on one plane within the resolution (`flat_net`) is asked beforehand
+  where its corner goes, as a plane is.
+- **Every other net** (one that bends past its trim or between its edges, is domed, or leans) has no plane that says so.
+  A mean plane was tried, with a limit on how far the face may stand off it: past the limit the wrong corner came back
+  silently, and inside it too, since the two caps and the middle leave the wall at different moves. So nothing is
+  guessed. The edit is made, and the edge the two sides then share is held against the wall (`corner/shared.rs`): both its
+  ends and its whole length, enclosed (`radial_sq_range`), with what they are recorded to be off by, within half the
+  resolution. An edge that isn't is refused with the names of the two, unless the wall goes no more than half way round.
+- That reads every edge between two planes or nets of a bar next to a picked face, also where the end is the net, or a
+  round wall is picked too and the flats were not asked about at all.
 - **Before anything is built** the net is proved to be that plane, distance and side, by the proof a wall's net has
   (`flat::net::read`), and is written as one with the other flat nets of its lump. Then the edit is the analytic one.
-- A plane that Replace Face sends a flat to may be a net too, read where the face comes to lie, and proved the same way.
-- **With promotion off, or where that proof fails**, the edit is refused and names the two flats. Flats that still meet
+- A plane that Replace Face sends a flat to may be a net too, and is proved the same way.
+- **With promotion off, or where that proof fails**, such an edit is refused and names the two flats. Flats that still meet
   in the bar, and a plate's corners, keep the local edit, and their nets.
 - solidcore, the bar turned to nets by its own `turn_to_nurbs`, keeps the corner outside the bar too.
