@@ -34,7 +34,7 @@
 //! given.
 
 use scx_num::units::Resolution;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 
 use crate::error::{LoopId, PlanarError, SegmentRef};
 use crate::region::{Pending, Region, check_numbers, close};
@@ -251,7 +251,7 @@ impl Region {
                 }
                 loops.push(kept);
             } else if n > 2
-                && let Some(split) = split_at_repeats(&l, read)
+                && let Some(split) = split_at_repeats(&l, read, r)
             {
                 // a loop passing a point twice: its simple pieces, pinched there
                 seams.extend(split.at);
@@ -432,14 +432,17 @@ struct Split {
 /// every point once, as the pin's `prism::sheet::region_loops_with_data` splits each loop of a
 /// profile (`prism::profile::simple_loops_with_data`): where segment `j`'s start lies within
 /// `r` of an earlier segment `i`'s, segments `i..j` close a loop of their own and the rest, from
-/// `j` round to `i`, another; the joints there are made exactly the point where `i` starts.
+/// `j` round to `i`, another; the joints there are made exactly the point where `i` starts, or
+/// the one point of the two starts where they are an isolated pair ([`isolated_pairs`], PF9999).
+/// The search goes on over the pieces with their starts moved; that a pair's point matches no other
+/// start given is what its isolation says.
 /// The pin's pieces turning the loop's way are material and the others holes. Here a pinch
 /// keeps them apart ([`Region::with_pinches`]), so the split is taken only where it leaves
 /// what one region holds: an outer loop of one piece turning its way and holes inside it, or
 /// a hole of pieces all turning its way. `None` where the loop passes no point twice, or
 /// where its pieces are none of those (material touching material, an island in a hole, a
 /// piece whose turning is undecided): the loop is then kept whole and refused as before.
-fn split_at_repeats(l: &Pending, read: Reading) -> Option<Split> {
+fn split_at_repeats(l: &Pending, read: Reading, zone: f64) -> Option<Split> {
     // closing moves only ends, so the starts read here are the pieces' starts
     if !passes_twice(&l.segments, read.near) {
         return None;
@@ -477,6 +480,7 @@ fn split_at_repeats(l: &Pending, read: Reading) -> Option<Split> {
         })
         .collect();
     let whole = crate::winding::orientation(&given.iter().map(|(s, _)| *s).collect::<Vec<_>>())?;
+    let pairs = isolated_pairs(&given, read.near, zone);
     let mut todo = vec![given];
     let mut done: Vec<Vec<(Segment, SegmentRef)>> = Vec::new();
     let mut at: Vec<Point2> = Vec::new();
@@ -494,16 +498,21 @@ fn split_at_repeats(l: &Pending, read: Reading) -> Option<Split> {
                 })
                 .map(|j| (i, j, a))
         });
-        let Some((i, j, p)) = repeat else {
+        let Some((i, j, a)) = repeat else {
             done.push(segs);
             continue;
         };
+        let b = segs.get(j).map(|(s, _)| s.start());
+        let pair = pairs
+            .iter()
+            .find(|q| q.ends == [a, b.unwrap_or(a)] || q.ends == [b.unwrap_or(a), a]);
+        let p = pair.map_or(a, |q| q.at);
         if !at.contains(&p) {
             at.push(p);
         }
         let mut rest: Vec<(Segment, SegmentRef)> = segs.split_off(j);
         let mut inner: Vec<(Segment, SegmentRef)> = segs.split_off(i);
-        // the joints at the repeat made exactly the earlier start, the pieces of a segment split to
+        // the joints at the repeat made exactly that point, the pieces of a segment split to
         // end there keeping the segment they came from
         let named = |(s, from): (Segment, SegmentRef), ends| {
             let moved = s.moved_to(ends);
@@ -516,7 +525,16 @@ fn split_at_repeats(l: &Pending, read: Reading) -> Option<Split> {
         if let Some(&first) = rest.first() {
             rest.splice(..1, named(first, [p, first.0.end()]));
         }
-        let rest: Vec<(Segment, SegmentRef)> = rest.into_iter().chain(segs).collect();
+        let mut rest: Vec<(Segment, SegmentRef)> = rest.into_iter().chain(segs).collect();
+        if pair.is_some() {
+            // the earlier start moves too: the segment leaving it and the one that ends there
+            if let Some(&first) = inner.first() {
+                inner.splice(..1, named(first, [p, first.0.end()]));
+            }
+            if let Some(last) = rest.pop() {
+                rest.extend(named(last, [last.0.start(), p]));
+            }
+        }
         todo.push(inner);
         todo.push(rest);
     }
@@ -556,6 +574,112 @@ fn split_at_repeats(l: &Pending, read: Reading) -> Option<Split> {
         })
         .collect();
     Some(Split { pieces, at })
+}
+
+/// Two starts of a loop read as one point, and that point.
+struct Pair {
+    ends: [Point2; 2],
+    at: Point2,
+}
+
+/// The pairs of `segs`' starts more than `zone` and at most `near` apart that no other start has
+/// to do with: none within `near` of either or of the point they are read as ([`opened_at`], else
+/// their middle), nor the point of another such pair within `near` of theirs. These tests are what
+/// keeps a pair's point from matching another of the starts given (one that [`Segment::moved_to`]
+/// adds, splitting an ellipse, is not among them). The point is the same whichever way the loop runs
+/// and wherever it starts (PF9999: the two ends of an opened corner, met in opposite orders on the two
+/// faces of a cut). Any other group, three starts or a chain, keeps the first start its loop comes
+/// to, and so depends on that order.
+///
+/// Read once from the starts as given, before any joint is moved; none where `near` is no more than
+/// the zone, as in [`Region::drawn`].
+fn isolated_pairs(segs: &[(Segment, SegmentRef)], near: f64, zone: f64) -> Vec<Pair> {
+    if near <= zone {
+        return Vec::new();
+    }
+    let starts: Vec<Point2> = segs.iter().map(|(s, _)| s.start()).collect();
+    let within = |p: Point2| {
+        let starts = starts.iter().enumerate();
+        starts
+            .filter(move |(_, q)| p.distance(**q) <= near)
+            .map(|(k, _)| k)
+    };
+    let mut pairs = Vec::new();
+    for (i, &a) in starts.iter().enumerate() {
+        let mut others = within(a).filter(|&k| k != i);
+        let (Some(j), None) = (others.next(), others.next()) else {
+            continue;
+        };
+        let Some(&b) = starts.get(j).filter(|b| i < j && a.distance(**b) > zone) else {
+            continue;
+        };
+        let at = opened_at(segs, [i, j], near, zone).unwrap_or_else(|| a.midpoint(b));
+        if within(b).chain(within(at)).all(|k| k == i || k == j) {
+            pairs.push(Pair { ends: [a, b], at });
+        }
+    }
+    let points: Vec<Point2> = pairs.iter().map(|q| q.at).collect();
+    pairs.retain(|q| points.iter().filter(|p| q.at.distance(**p) <= near).count() == 1);
+    pairs
+}
+
+/// The point the corner was at whose two ends the starts `at` of `segs` are, where two thin ends of
+/// material met there and were opened: each side of either end then stops short of that point, at its
+/// own foot, and the four sides run on to it.
+///
+/// The two sides of an end stop at different feet, so whoever closed the loop moved one of them to
+/// the other's: at both joints the side that leaves, or at both the one that arrives. The two sides
+/// that kept their feet run on, past their ends, to meet at the corner; the two that were moved do
+/// not. So the point is where the two arriving sides meet or the two leaving ones, whichever do so
+/// beyond both their ends (by more than a hundredth of the zone, and within `near`). `None` where
+/// neither pair does or both do. A side that bends is read by its tangent there, off by less than the
+/// square of `near` over its radius.
+///
+/// Each end was taken back as far off its two sides as the other, so how far a side ran back and
+/// the angle at its end say how far the other's did. Where that is off by more than the zone the four
+/// sides never met in one point (a cut whose corner lay that much beside the line), the other
+/// face would name another one, and the answer is `None` too.
+///
+/// The middle of the two starts is no substitute: with the moved sides the other way round, as on
+/// the other face of the same cut, it is another point by up to the zone, and a line across a shallow
+/// side then meets the two readings of it several zones apart.
+fn opened_at(
+    segs: &[(Segment, SegmentRef)],
+    at: [usize; 2],
+    near: f64,
+    zone: f64,
+) -> Option<Point2> {
+    let (n, [i, j]) = (segs.len(), at);
+    let unit =
+        |v: Vec2| Some(v * (1.0 / v.length())).filter(|u| u.x.is_finite() && u.y.is_finite());
+    // where a side of the joint at `k` ends there, and the way it would run on
+    let arriving = |k: usize| {
+        let (s, _) = segs.get((k + n - 1) % n)?;
+        Some((s.end(), unit(s.derivative_at(1.0))?))
+    };
+    let leaving = |k: usize| {
+        let (s, _) = segs.get(k)?;
+        Some((s.start(), unit(s.derivative_at(0.0))? * -1.0))
+    };
+    // the tangent of half the angle the material fills at the joint at `k`
+    let slope = |k: usize| {
+        let ((_, u), (_, v)) = (arriving(k)?, leaving(k)?);
+        Some((u - v).length() / (u + v).length())
+    };
+    let slopes = slope(i).zip(slope(j));
+    let meet = |a: Option<(Point2, Vec2)>, b: Option<(Point2, Vec2)>| {
+        let ((p, u), (q, v), (at_a, at_b)) = (a?, b?, slopes?);
+        let (d, turn) = (q - p, u.cross(v));
+        let (on_a, on_b) = (d.cross(v) / turn, d.cross(u) / turn);
+        let beyond = |t: f64| t > 0.01 * zone && t <= near;
+        let (as_b, as_a) = (on_b * at_b / at_a, on_a * at_a / at_b);
+        let one = (on_a - as_b).abs() <= zone && (on_b - as_a).abs() <= zone;
+        (beyond(on_a) && beyond(on_b) && one).then(|| p + u * on_a)
+    };
+    match (meet(arriving(i), arriving(j)), meet(leaving(i), leaving(j))) {
+        (Some(p), None) | (None, Some(p)) => Some(p),
+        _ => None,
+    }
 }
 
 /// How near two points of a loop are read as one: the pin's reader

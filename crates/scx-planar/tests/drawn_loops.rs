@@ -612,3 +612,165 @@ fn a_chain_holds_a_curve_turning_a_half_turn_in_halves() {
     let e = scx_planar::Polycurve::new(vec![looped], res).unwrap_err();
     assert_eq!(e.name(), "Touching", "{e}");
 }
+
+/// A loose outline read at a tolerance of 1.2 zones: starts up to 12 zones apart are one point.
+fn read_loose(pts: &[(f64, f64)]) -> Region {
+    let given = scx_planar::Region2::new(loose(pts), vec![]);
+    let read = scx_num::units::Length::from_mm(1.2e-5);
+    Region::from_loose_drawn(&given, read, Resolution::DEFAULT).unwrap()
+}
+
+/// `pts` from every start, one way round and then the other.
+fn every_way(pts: &[(f64, f64)]) -> impl Iterator<Item = Vec<(f64, f64)>> {
+    let back: Vec<_> = pts.iter().rev().copied().collect();
+    [pts.to_vec(), back].into_iter().flat_map(|run| {
+        (0..run.len()).map(move |first| {
+            let mut run = run.clone();
+            run.rotate_left(first);
+            run
+        })
+    })
+}
+
+/// Two corners of an outline 2.4 zones apart, read as one point: a slit's two lips where a corner
+/// of a hole was opened on the side `x = 0`. The pinch is their middle, whichever way the loop is
+/// run and wherever it starts, so two readings of one outline are one region (PF9999). Two within
+/// the zone stay the first of them.
+#[test]
+fn a_loose_outline_pinches_at_the_middle_of_two_corners_past_the_zone() {
+    let outline = |half: f64| {
+        [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+            (8e-6, 5.0 + half),
+            (3.0, 6.0),
+            (3.0, 4.0),
+            (8e-6, 5.0 - half),
+        ]
+    };
+    for pts in every_way(&outline(1.2e-5)) {
+        let r = read_loose(&pts);
+        assert_eq!(r.holes().len(), 1);
+        let [pinch] = r.pinches() else {
+            panic!("one pinch: {:?}", r.pinches())
+        };
+        let off = pinch.distance(p(8e-6, 5.0));
+        assert!(off < 1e-14, "{off} off the middle: {pts:?}");
+        // a triangle on the base 2 with its tip at the pinch
+        let want = 100.0 - 2.0 * (3.0 - 8e-6) / 2.0 - 10.0 * 8e-6 / 2.0;
+        assert!((r.area() - want).abs() < 1e-9, "{} of {want}", r.area());
+    }
+    let r = read_loose(&outline(4e-6));
+    assert_eq!(r.pinches(), [p(8e-6, 5.0 + 4e-6)]);
+}
+
+/// Three starts near one point are no pair, and are read as before PF9999: pinched at the first start
+/// the loop comes to that another is near, with the starts within 12 zones of that one. Three
+/// groups, lengths in millionths of a millimetre, from every start and both ways round:
+/// - two ends 100 apart, and a third start 128 from each, 118 from their middle: never a second
+///   hole, which it was when the middle was asked who is near it;
+/// - three within 96 of each other: two holes;
+/// - a chain, its ends 158 apart: two holes only where its middle one comes first.
+#[test]
+fn a_group_of_starts_that_is_no_pair_is_read_from_the_first_of_them() {
+    let along = |up: f64, down: f64| {
+        vec![
+            (0.0, 5.0 + up),
+            (3.0, 7.6),
+            (3.0, 6.4),
+            (0.0, 5.0),
+            (3.0, 5.6),
+            (3.0, 4.4),
+            (0.0, 5.0 - down),
+        ]
+    };
+    let aside = vec![
+        (0.000_118, 5.000_05),
+        (3.0, 7.6),
+        (3.0, 6.4),
+        (0.000_118, 4.999_95),
+        (3.0, 4.7),
+        (3.0, 1.0),
+        (0.0, 5.0),
+    ];
+    // each group with the starts that match another, and the holes read from each of them
+    let groups = [
+        (aside, vec![(0, 1), (3, 1)]),
+        (along(48e-6, 48e-6), vec![(0, 2), (3, 2), (6, 2)]),
+        (along(94e-6, 64e-6), vec![(0, 1), (3, 2), (6, 1)]),
+    ];
+    for (tail, starts) in groups {
+        let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let outline: Vec<_> = square.into_iter().chain(tail.iter().copied()).collect();
+        for pts in every_way(&outline) {
+            let (first, holes) = pts
+                .iter()
+                .find_map(|q| starts.iter().find(|(k, _)| tail[*k] == *q))
+                .map(|&(k, holes)| (tail[k], holes))
+                .unwrap();
+            let r = read_loose(&pts);
+            assert_eq!(r.holes().len(), holes, "{pts:?}");
+            assert_eq!(r.pinches(), [p(first.0, first.1)], "{pts:?}");
+        }
+    }
+}
+
+/// The two faces of one cut, read alike (PF9999): a plate 100 by 76 with a triangle of slopes 1/3
+/// cut in from (0, 58.5), whose tip was opened, 1.2e-5 back along the plate's side and 1.2e-5 along
+/// the cut's. The caller closed each joint by moving the leaving side's end, on one face with the loop
+/// one way round and on the other the other way. Both are pinched at the tip itself, so a line
+/// across the cut meets both in one point: what one face lost beyond y = 58.712 less what the other
+/// kept there is what it lost.
+#[test]
+fn an_opened_corner_is_pinched_where_it_was_whichever_sides_were_moved() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_planar::{RegionOp, boolean_with_sources};
+    let (y, back) = (58.5, 1.2e-5);
+    let along = back / 10.0_f64.sqrt();
+    let [side, cut] = [(0.0, back), (3.0 * along, along)];
+    // the feet of the upper and the lower end, on the plate's side and on the cut's
+    let up = [(side.0, y + side.1), (cut.0, y + cut.1)];
+    let low = [(side.0, y - side.1), (cut.0, y - cut.1)];
+    let face = |a: (f64, f64), b: (f64, f64)| {
+        [
+            (0.0, 0.0),
+            (100.0, 0.0),
+            (100.0, 76.0),
+            (0.0, 76.0),
+            a,
+            (3.0, y + 1.0),
+            (3.0, y - 1.0),
+            b,
+        ]
+    };
+    let op = |a: &Region, b: &Region, op| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let made = boolean_with_sources(&[a], &[b], op, Resolution::DEFAULT, &mut budget, &stop);
+        let [one] = made.unwrap().try_into().unwrap();
+        one.region
+    };
+    let whole = read_loose(&[(0.0, 0.0), (100.0, 0.0), (100.0, 76.0), (0.0, 76.0)]);
+    let far = read_loose(&[(0.0, 58.712), (100.0, 58.712), (100.0, 76.0), (0.0, 76.0)]);
+    let mut lost = Vec::new();
+    for outline in [face(up[0], low[1]), face(up[1], low[0])] {
+        for pts in every_way(&outline) {
+            let r = read_loose(&pts);
+            let [pinch] = r.pinches() else {
+                panic!("one pinch: {:?}", r.pinches())
+            };
+            assert!(pinch.distance(p(0.0, y)) < 1e-10, "{pinch:?}");
+            assert!((r.area() - 7597.0).abs() < 1e-8, "{}", r.area());
+        }
+        lost.push(op(&whole, &read_loose(&outline), RegionOp::Subtract));
+    }
+    // the cut's side is at x = 0.636 on that line
+    let want = (3.0 - 0.636) * (y + 1.0 - 58.712) / 2.0;
+    for (a, b) in [(0, 1), (1, 0)] {
+        let gone = op(&lost[a], &far, RegionOp::Intersect);
+        let kept = op(&far, &lost[b], RegionOp::Subtract);
+        let off = op(&gone, &kept, RegionOp::Subtract);
+        assert!((off.area() - want).abs() < 1e-8, "{} of {want}", off.area());
+    }
+}
