@@ -1670,12 +1670,7 @@ fn volume_unmet(got: Option<(f64, f64)>, want: f64, tol: f64) -> Option<String> 
 
 /// The nodes a mode must build: the shown one and every expectation's, with their operands.
 fn needed(case: &Case) -> BTreeSet<usize> {
-    let mut todo: Vec<usize> = case
-        .expects
-        .iter()
-        .map(|e| e.node)
-        .chain(case.shown())
-        .collect();
+    let mut todo: Vec<usize> = case.expected().chain(case.shown()).collect();
     let mut out = BTreeSet::new();
     while let Some(n) = todo.pop() {
         if !out.insert(n) {
@@ -2230,6 +2225,15 @@ fn report_on(
             if let Some(why) = volume_unmet(got, want, tol) {
                 report.unmet.push(format!("{n}: {why}"));
             }
+        }
+        if let Some(a) = &e.apart
+            && let Some(other) = made(a.to)
+            && let Some(why) = crate::apart::unmet(
+                &a.stand,
+                &crate::apart::seen(&m.body, &other.body, &a.stand, stop),
+            )
+        {
+            report.unmet.push(format!("{n} and {}: {why}", a.to));
         }
         if let Some(why) = e.seams.and_then(|w| seams::unmet(&m.body, w, stop)) {
             report.unmet.push(format!("{n}: {why}"));

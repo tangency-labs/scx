@@ -107,7 +107,7 @@ pub enum Read {
 /// The pin's result at a point.
 #[derive(Debug, Clone)]
 pub struct PinRun {
-    /// 4 valid, 1 invalid (the pin's check failed a test, or could not run), 0 not made.
+    /// 4 valid, 2 differs (valid, two shapes not standing as the script says), 1 invalid (the pin's check failed a test, or could not run), 0 not made.
     pub outcome: Outcome,
     /// The first shape not made, by the pin's error name.
     pub not_made: Option<NotMade>,
@@ -115,6 +115,9 @@ pub struct PinRun {
     pub validity: Option<Validity>,
     /// The check's error name, where it did not run.
     pub check_error: Option<String>,
+    /// How two shapes stand where that is not as the script says ([`scx_lab::apart`]): the only
+    /// expectations asked of the pin.
+    pub unmet: Vec<String>,
     /// The shown body's volume, or the pin's error name.
     pub volume: Option<Result<f64, String>>,
     /// The shown body's boundary area, or the pin's error name.
@@ -1282,12 +1285,7 @@ fn outward(case: &Case, pick: Pick) -> Option<[f64; 3]> {
 
 /// The nodes the pin must build: the shown one and every expectation's, with their operands.
 fn needed(case: &Case) -> BTreeSet<usize> {
-    let mut todo: Vec<usize> = case
-        .expects
-        .iter()
-        .map(|e| e.node)
-        .chain(case.shown())
-        .collect();
+    let mut todo: Vec<usize> = case.expected().chain(case.shown()).collect();
     let mut need = BTreeSet::new();
     while let Some(n) = todo.pop() {
         if !need.insert(n) {
@@ -1429,6 +1427,7 @@ fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
             }),
         validity: None,
         check_error: None,
+        unmet: Vec::new(),
         volume: None,
         area: None,
         counts: None,
@@ -1548,10 +1547,24 @@ fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
             out.timing.record = clock() - at;
         }
     }
+    let made = |n: usize| built.get(n).and_then(|b| b.as_ref()?.as_ref().ok());
+    for e in &case.expects {
+        if let Some(a) = &e.apart
+            && let (Some(x), Some(y)) = (made(e.node), made(a.to))
+            && let Some(why) = scx_lab::apart::unmet(&a.stand, &crate::apart::seen(x, y, &a.stand))
+        {
+            out.unmet.push(format!("{} and {}: {why}", e.node, a.to));
+        }
+    }
     if out.validity.as_ref().is_none_or(|v| v.failures > 0) {
         out.outcome = Outcome {
             rank: 1,
             name: "invalid".to_string(),
+        };
+    } else if !out.unmet.is_empty() {
+        out.outcome = Outcome {
+            rank: 2,
+            name: "differs".to_string(),
         };
     }
     out

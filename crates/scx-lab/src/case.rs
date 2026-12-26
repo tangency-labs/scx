@@ -730,6 +730,8 @@ pub struct Expect {
     /// tolerances SolidCraft hides an edge by, with no crease above 1e-9 rad witnessed on them;
     /// every other one has to be proved a crease. An edge proved neither fails it.
     pub seams: Option<usize>,
+    /// How it stands to another shape ([`crate::apart`], PF9590).
+    pub apart: Option<crate::apart::Apart>,
     /// Why the shape is held to less than its case's full gate (PF6354): shown with the
     /// report, never a failure.
     pub reduced: Option<String>,
@@ -811,6 +813,13 @@ pub struct Case {
 }
 
 impl Case {
+    /// The shapes its expectations name: each one's own and the other it is measured to.
+    pub fn expected(&self) -> impl Iterator<Item = usize> + '_ {
+        self.expects
+            .iter()
+            .flat_map(|e| std::iter::once(e.node).chain(e.apart.map(|a| a.to)))
+    }
+
     /// The checks the case holds a shape to in part only, each as `node: why`
     /// ([`Expect::reduced`]).
     #[must_use]

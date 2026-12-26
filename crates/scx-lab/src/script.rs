@@ -98,8 +98,9 @@
 //!   (each kernel's own default when not given), and `corner: "setback"` sets back and fills the
 //!   corners where two of them meet beside an edge that stays sharp too (each kernel's default
 //!   when not given: a mitre);
-//! - `expect(shape, #{check: "clean", faces, edges, vertices, solids, volume, seams, rails, smooth, reduced})`, `show(shape)`,
+//! - `expect(shape, #{check: "clean", faces, edges, vertices, solids, volume, apart, overlaps, seams, rails, smooth, reduced})`, `show(shape)`,
 //!   `solids` how many solids the body is, `volume: [v, tol]` its volume and how closely that is known (mm³), derived outside both kernels,
+//!   `apart: [other, d, tol]` that it is clear of the shape `other` by `d` mm, `overlaps: other` that the two share material, asked of both kernels ([`crate::apart`]),
 //!   `seams` how many curve edges are proved G2 with no crease above 1e-9 rad witnessed, every other one a crease ([`crate::case::Expect::seams`]),
 //!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
 //!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `smooth` a free corner's tangency gate
@@ -123,6 +124,7 @@ use rhai::packages::{
 use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position};
 use scx_num::fmath;
 
+use crate::apart::{Apart, Stand};
 use crate::case::{
     Bend, BlendKind, Case, Edges, Expect, Extension, FaceName, Foot, NURBS, Node, Op, Overflow,
     Param, Pick, Place, Point, Range, SmoothNear, Sweep, Value,
@@ -454,6 +456,40 @@ fn volume_of(v: &Dynamic) -> Fallible<(f64, f64)> {
     Ok((volume, tol))
 }
 
+/// The other shape an expectation names, by its node.
+fn other_shape(v: &Dynamic, what: &str) -> Fallible<usize> {
+    match v.clone().try_cast::<Shape>() {
+        Some(s) => Ok(s.0),
+        None => fail(format!("{what}: not a shape")),
+    }
+}
+
+/// `expect`'s `apart: [shape, distance, tol]`: the distance and its allowance, both above 0.
+fn apart_of(v: &Dynamic) -> Fallible<Apart> {
+    let Some(a) = v.read_lock::<Array>() else {
+        return fail("expect apart: not [shape, distance, tol]".to_string());
+    };
+    let [to, distance, tol] = a.as_slice() else {
+        return fail("expect apart: not [shape, distance, tol]".to_string());
+    };
+    let to = other_shape(to, "expect apart")?;
+    let above_0 = |v: &Dynamic, what: &str| -> Fallible<f64> {
+        let x = finite(num(v, what)?, what)?;
+        if x > 0.0 {
+            Ok(x)
+        } else {
+            fail(format!("{what}: {x} is not above 0"))
+        }
+    };
+    Ok(Apart {
+        to,
+        stand: Stand::Clear {
+            distance: above_0(distance, "expect apart distance")?,
+            tol: above_0(tol, "expect apart tol")?,
+        },
+    })
+}
+
 fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
     let mut e = Expect {
         node,
@@ -480,6 +516,19 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 }
             }
             "volume" => e.volume = Some(volume_of(v)?),
+            "apart" | "overlaps" => {
+                if e.apart.is_some() {
+                    return fail("expect: apart and overlaps together".to_string());
+                }
+                e.apart = Some(if k == "apart" {
+                    apart_of(v)?
+                } else {
+                    Apart {
+                        to: other_shape(v, "expect overlaps")?,
+                        stand: Stand::Overlap,
+                    }
+                });
+            }
             "rails" => {
                 let Some(r) = v.read_lock::<Map>() else {
                     return fail("expect rails: not a map of path, angle and tol".to_string());
@@ -1716,6 +1765,11 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
         let node = st.known(shape)?;
         let ex = expect_of(node, &m)?;
+        if let Some(a) = &ex.apart
+            && st.known(Shape(a.to))? == node
+        {
+            return fail(format!("expect: shape {node} measured to itself"));
+        }
         if ex.rails.is_some()
             && !matches!(
                 st.case.nodes.get(node),
