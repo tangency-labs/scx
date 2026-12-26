@@ -18,6 +18,7 @@ use scx_curve::{Curve, Line};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -149,6 +150,112 @@ fn a_foot_round_over_lines_drawn_on_its_floor_is_the_uncut_floors() {
             if class != Class::Solid || (v - want).abs() > 1e-6 || found != pieces {
                 failed.push(format!(
                     "{proofs:?} {r}: {class:?}, {v} for {want}, {found} top faces for {pieces}"
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A foot whose band leaves the floor in two pieces, over two lines that cross: a plate 40 x 12, a
+/// boss of radius 4 in its middle, its foot rounded 4, so the band (radius 8) runs out over both
+/// long sides. `y = 5` goes on over the band into both pieces, `x = 7` meets the right one alone, in
+/// two stretches either side of the band. The left piece is parted in 2, the right one in 5: the
+/// strip past `y = 5` in two, the corner below, the piece between the band and the lines, and the
+/// rest. The volume is the uncut plate's: the circle of radius `rho` is on the plate over four times
+/// `asin(6 / rho)`.
+#[test]
+fn a_line_over_both_pieces_of_a_floor_and_one_over_a_single_piece_are_put_back() {
+    let doc = Document::default();
+    let block = made::block(
+        &frame([-20.0, -6.0, 10.0]),
+        [40.0, 12.0, 10.0].map(mm),
+        &doc,
+    )
+    .unwrap();
+    let boss = made::cylinder(&frame([0.0, 0.0, 20.0]), mm(4.0), mm(10.0), &doc).unwrap();
+    let plate = with_cx(Proofs::Prove, |cx| {
+        boolean(&block.body, &boss.body, BooleanOp::Union, cx)
+    })
+    .unwrap()
+    .body;
+    let &[top] = tops(&plate).as_slice() else {
+        panic!("one top");
+    };
+    let line = |a: [f64; 2], b: [f64; 2]| {
+        let [a, b] = [a, b].map(|p| Point3::new(p[0], p[1], 20.0));
+        let line = Line::new(a, (b - a) * (1.0 / (b - a).length())).unwrap();
+        Cut::over(
+            Curve::Line(line),
+            Extent1d::new(0.0, (b - a).length()).unwrap(),
+        )
+    };
+    let lines = [
+        line([-20.0, 5.0], [20.0, 5.0]),
+        line([7.0, -6.0], [7.0, 6.0]),
+    ];
+    let cut = with_cx(Proofs::Prove, |cx| imprint_curves(&plate, top, &lines, cx))
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(tops(&cut).len(), 4);
+    let foot = |body: &Brep| {
+        edges(body, |c, m| {
+            matches!(c, Curve::Circle(c) if (c.radius().mm() - 4.0).abs() < 1e-9)
+                && (m.z - 20.0).abs() < 1e-9
+        })
+    };
+    // Simpson over `rho = a + (b - a) sin^2 u`, smooth at the roots at its ends
+    let piece = |a: f64, b: f64| {
+        let n = 400_u32;
+        (0..=n)
+            .map(|i| {
+                let u = PI / 2.0 * f64::from(i) / f64::from(n);
+                let rho = a + (b - a) * fmath::sin(u) * fmath::sin(u);
+                let on = if rho <= 6.0 {
+                    2.0 * PI
+                } else {
+                    4.0 * fmath::asin(6.0 / rho)
+                };
+                let high = 4.0 - (16.0 - (8.0 - rho) * (8.0 - rho)).max(0.0).sqrt();
+                let weight = match i {
+                    0 => 1.0,
+                    i if i == n => 1.0,
+                    i => f64::from(2 + 2 * (i % 2)),
+                };
+                weight * rho * on * high * (b - a) * fmath::sin(2.0 * u)
+            })
+            .sum::<f64>()
+            * PI
+            / 2.0
+            / f64::from(3 * n)
+    };
+    let want = 4800.0 + 160.0 * PI + piece(4.0, 6.0) + piece(6.0, 8.0);
+    let mut failed = Vec::new();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (name, body, pieces) in [("uncut", &plate, 2), ("cut", &cut, 7)] {
+            let ask = BlendAsk {
+                edges: foot(body),
+                size: Size::Radius(mm(4.0)),
+                section: Section::Circle,
+            };
+            let made = with_cx(proofs, |cx| {
+                blend_with(body, &[ask], &BlendOptions::default(), cx)
+            });
+            let out = match made {
+                Ok(b) => b.done.body,
+                Err(e) => {
+                    failed.push(format!("{proofs:?} {name}: {e}"));
+                    continue;
+                }
+            };
+            let class = with_cx(Proofs::Prove, |cx| {
+                scx_check::check(&out, cx, Scope::Full).unwrap().class
+            });
+            let (v, found) = (vol(&out), tops(&out).len());
+            if class != Class::Solid || (v - want).abs() > 1e-6 || found != pieces {
+                failed.push(format!(
+                    "{proofs:?} {name}: {class:?}, {v} for {want}, {found} top faces for {pieces}"
                 ));
             }
         }

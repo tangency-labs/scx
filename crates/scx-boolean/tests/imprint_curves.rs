@@ -1177,3 +1177,39 @@ fn a_line_the_zone_off_a_net_wall_is_undecided_not_off_the_face() {
     // opposite the seam: half the wall either side
     assert_areas(&on, &[PI * r * h, PI * r * h]);
 }
+
+/// A curve that cuts nothing of the face is refused after it was read against the boundary: that
+/// work is noted, on a plane's route (a line inside a hole) and on the uv route (the same line as a
+/// spline), so a caller that drops the curve and asks again can charge it.
+#[test]
+fn the_work_of_a_refused_imprint_is_noted() {
+    let doc = Document::default();
+    let (body, top) = cube();
+    let holed = run(&body, top, &[circle([0.5, 0.5, 1.0], 0.3)]).unwrap();
+    // the ring round the disc
+    let ring = holed
+        .regions
+        .iter()
+        .map(|r| r.face)
+        .find(|f| holed.done.body.face(*f).unwrap().loops().len() == 2)
+        .unwrap();
+    let ends = [[0.4, 0.5, 1.0], [0.6, 0.5, 1.0]].map(|p| Point3::new(p[0], p[1], p[2]));
+    let straight = Curve::Line(Line::through(ends[0], ends[1]).unwrap());
+    let long = Extent1d::new(0.0, 1.0).unwrap();
+    let spline = Curve::Nurbs(Arc::new(straight.nurbs_over(long).unwrap()));
+    for (name, curve) in [("line", straight), ("spline", spline)] {
+        let cut = Cut::over(curve, long);
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let refused = imprint_curves(&holed.done.body, ring, &[cut], &mut cx).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Misses(0)))
+            ),
+            "{name}: {refused}"
+        );
+        assert!(cx.scratch.unreported() > 0, "{name}");
+        assert_eq!(cx.scratch.charged(), 0, "{name}");
+    }
+}
