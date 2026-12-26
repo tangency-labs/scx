@@ -33,6 +33,36 @@ fn wall(s: &Surface, n: Vec3) -> bool {
     }
 }
 
+// Projection of a world box double counts the width of a tilted
+// end. Enclose its actual height along the slide. Allow the whole
+// torus regardless of where the periodic parameter seams lie.
+fn bottom(f: scx_brep::Face<'_>, n: Vec3, zone: f64) -> Option<f64> {
+    use scx_num::interval::Ivl;
+    let dot = |p: Vec3| {
+        Ivl::from(p.x) * Ivl::from(n.x)
+            + Ivl::from(p.y) * Ivl::from(n.y)
+            + Ivl::from(p.z) * Ivl::from(n.z)
+    };
+    let range = match f.surface() {
+        Surface::Plane(_) => f.surface().range_along(n, f.uv_box()?)?,
+        Surface::Torus(t) => {
+            let frame = t.frame();
+            let r = Ivl::from(t.minor().mm());
+            let radial = Ivl::from(t.major().mm()) + r;
+            let unit = Ivl::new(-1., 1.);
+            dot(frame.origin().to_vec())
+                + (dot(frame.x().as_vec()) * unit + dot(frame.y().as_vec()) * unit) * radial
+                + dot(frame.z().as_vec()) * r * unit
+        }
+        _ => return None,
+    };
+    let error = f.rim_accuracy().map_or(0., |r| r.length().mm());
+    let pad = (Ivl::from(error) + Ivl::from(zone))
+        * (Ivl::from(n.x.abs()) + Ivl::from(n.y.abs()) + Ivl::from(n.z.abs()));
+    let bound = range - pad;
+    bound.is_finite().then_some(bound.lo)
+}
+
 fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Band> {
     let delta = n * distance;
     let zone = b.resolution().zone().mm();
@@ -47,9 +77,16 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
         let end = Extent3d::hull(bx.corners().map(|p| p + delta))?;
         let swept = bx.union(end);
         sweep = Some(sweep.map_or(swept, |prev| prev.union(swept)));
+        let mut height = f64::INFINITY;
         for p in bx.corners() {
-            low = low.min(p.to_vec().dot(n));
+            height = height.min(p.to_vec().dot(n));
         }
+        if n.x.abs().max(n.y.abs()).max(n.z.abs()) < 1.
+            && let Some(h) = bottom(f, n, zone)
+        {
+            height = height.max(h);
+        }
+        low = low.min(height);
         for u in f.uses() {
             let e = u.edge();
             edges.insert(e.id());
@@ -158,10 +195,22 @@ pub(super) fn slide(
     chamfers: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let [id, rest @ ..] = ids else {
-        return Ok(None);
-    };
-    let Some(f) = b.face(*id) else {
+    // A picked toroidal rim can share a translation with its cap. Let
+    // the caps prove which rounds they carry before checking the pick.
+    // Seeding the moving set with a rim would skip its recognition.
+    // A normal offset of the torus is not a translation.
+    let rigid = ids.len() > 1
+        && chamfers.is_empty()
+        && matches!(request, Request::Motion(Motion::Translate(_)));
+    let caps = ids.iter().filter(|&&id| {
+        !rigid
+            || !matches!(
+                b.face(id).map(scx_brep::Face::surface),
+                Some(Surface::Torus(_))
+            )
+    });
+    let mut rest = caps.clone();
+    let Some(f) = rest.next().and_then(|&id| b.face(id)) else {
         return Ok(None);
     };
     let Surface::Plane(p) = f.surface() else {
@@ -188,14 +237,12 @@ pub(super) fn slide(
     }
     // A group of parallel caps can share one translation and a single
     // collision proof. Mixed directions need the general local operator.
-    if rest
-        .iter()
-        .any(|&other| b.face(other).and_then(outward) != Some(n))
-    {
+    if rest.any(|&other| b.face(other).and_then(outward) != Some(n)) {
         return Ok(None);
     }
-    let mut moving = ids.iter().copied().collect::<BTreeSet<_>>();
-    for id in ids {
+    let mut moving = caps.clone().copied().collect::<BTreeSet<_>>();
+    let named = moving.len() != ids.len();
+    for id in caps {
         let Some(f) = b.face(*id) else {
             return Ok(None);
         };
@@ -237,6 +284,9 @@ pub(super) fn slide(
                 moving.insert(member);
             }
         }
+    }
+    if named && !ids.iter().all(|id| moving.contains(id)) {
+        return Ok(None);
     }
     if moving.len() == 1 && matches!(request, Request::Supports(_)) {
         return Ok(None);
