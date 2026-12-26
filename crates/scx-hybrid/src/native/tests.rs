@@ -839,3 +839,61 @@ fn a_tangent_plane_and_half_cylinder_tie_on_their_shared_line() -> Result<(), Er
     );
     Ok(())
 }
+
+#[test]
+fn enclosure_excludes_a_distant_torus_but_retains_the_horn_pole() -> Result<(), Error> {
+    use scx_num::{extent2d::Extent2d, frame::Sense};
+    use scx_surface::{Surface, Torus};
+    let r = Length::from_mm(2.);
+    let ring = Surface::Torus(
+        Torus::new(Frame::WORLD, Length::from_mm(5.), r, Sense::Forward)
+            .map_err(|_| Error::Invalid)?,
+    );
+    let horn =
+        Surface::Torus(Torus::horn(Frame::WORLD, r, Sense::Reversed).map_err(|_| Error::Invalid)?);
+    let uv = Extent2d::from_bounds(0., 0., 1., 1.).ok_or(Error::Invalid)?;
+    let stop = Stop::new();
+    let ask = |s, p, d, work: &mut Budget| support::torus_farther(s, uv, p, d, work, &stop);
+    let mut work = Budget::unlimited();
+    // The ring misses the origin by 3 mm. Its unsplit box contains it.
+    assert!(ask(&ring, Point3::ORIGIN, 2., &mut work)?);
+    let cost = work.used();
+    assert!(cost > 1);
+    assert_eq!(
+        ask(&ring, Point3::ORIGIN, 2., &mut Budget::new(cost - 1)),
+        Err(Error::Limit)
+    );
+    assert!(!ask(&ring, Point3::ORIGIN, 3., &mut work)?);
+    assert!(!ask(&horn, Point3::ORIGIN, 0., &mut work)?);
+    assert!(ask(&horn, Point3::new(0., 0., 10.), 6., &mut work)?);
+    stop.set();
+    assert_eq!(
+        ask(&ring, Point3::ORIGIN, 2., &mut work),
+        Err(Error::Cancelled)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_meridian_endpoint_on_a_trimmed_ring_cannot_beat_a_closer_face() -> Result<(), Error> {
+    use scx_num::{extent2d::Extent2d, frame::Sense};
+    use scx_surface::{Surface, Torus};
+    let ring = Surface::Torus(
+        Torus::new(
+            Frame::WORLD,
+            Length::from_mm(41.),
+            Length::from_mm(2.),
+            Sense::Forward,
+        )
+        .map_err(|_| Error::Invalid)?,
+    );
+    // At longitude 1.5, p faces the meridian centred on (-41,0,0).
+    // The whole torus is at least sqrt(25²+13²)-2 away. Its foot
+    // lies on this patch's upper boundary in longitude.
+    let p = Point3::new(-16., 0., -13.);
+    let uv = Extent2d::from_bounds(1., 0.5, 1.5, 0.6875).ok_or(Error::Invalid)?;
+    let test = |d| support::torus_farther(&ring, uv, p, d, &mut Budget::unlimited(), &Stop::new());
+    assert!(test(18.)?);
+    assert!(!test(27.)?);
+    Ok(())
+}

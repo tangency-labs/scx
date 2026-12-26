@@ -264,6 +264,20 @@ impl BrepSolid {
             {
                 continue;
             }
+            if hit.member != Entity::Face(id)
+                && (exterior || foot.side == Some(UvSide::Near))
+                && matches!(face.surface(), scx_surface::Surface::Torus(_))
+                && let Some(uv) = face.uv_cover()
+                && let Some(upper) = support::upper(
+                    p,
+                    hit,
+                    zone,
+                    face.rim_accuracy().map_or(0., |a| a.length().mm()),
+                )
+                && support::torus_farther(face.surface(), uv, p, upper, budget, stop)?
+            {
+                continue;
+            }
             if let scx_surface::Surface::Sphere(s) = face.surface() {
                 let gap = support::sphere(s, p);
                 // The trim edges have already been searched. If even

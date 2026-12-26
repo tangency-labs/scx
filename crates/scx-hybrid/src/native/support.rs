@@ -220,3 +220,60 @@ pub(super) fn upper(p: Point3, hit: &Nearest, zone: f64, rim: f64) -> Option<f64
         .add_ulp(Ivl::from(rim));
     (witness.is_finite() && limit.is_finite()).then_some(limit.hi)
 }
+
+// Enclose the actual trimmed chart, including the pole of a horn.
+// Across a broad longitude interval the first box may fill the hole
+// of a ring. Narrow it in u only, keeping both copies of every cut.
+// The limits bound each enclosure to three turns per axis and the
+// search to 31 boxes. Any unresolved strip keeps the question open.
+pub(super) fn torus_farther(
+    surface: &scx_surface::Surface,
+    cover: scx_num::extent2d::Extent2d,
+    p: Point3,
+    through: f64,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, scx_field::Error> {
+    use scx_num::extent2d::Extent2d;
+    if !matches!(surface, scx_surface::Surface::Torus(_))
+        || cover.x_min() < -1.
+        || cover.x_max() > 2.
+        || cover.y_min() < -1.
+        || cover.y_max() > 2.
+    {
+        return Ok(false);
+    }
+    let query = scx_num::vector3d::Vec3::from(p.to_array().map(Ivl::from));
+    let mut cells = vec![(cover, 0)];
+    while let Some((uv, depth)) = cells.pop() {
+        scx_field::charge(budget, stop, 1)?;
+        // The jet encloses positions via the analytic formula. The
+        // independent arc box can be tighter across an entire turn.
+        // Either lower bound suffices, including on the final strip.
+        if let Some(jet) = surface.jet1_over(uv) {
+            let r = jet.p - query;
+            let gap = (r.x.square() + r.y.square() + r.z.square()).sqrt_ulp().lo;
+            if gap.is_finite() && gap > through {
+                continue;
+            }
+        }
+        scx_field::charge(budget, stop, 1)?;
+        if let Some(bounds) = surface.box_over_whole_arcs(uv) {
+            let gap = bounds.separation_lower(p);
+            if gap.is_finite() && gap > through {
+                continue;
+            }
+        }
+        let m = uv.mid().x;
+        if depth == 4 || !(uv.x_min() < m && m < uv.x_max()) {
+            return Ok(false);
+        }
+        for (a, b) in [(m, uv.x_max()), (uv.x_min(), m)] {
+            let Some(strip) = Extent2d::from_bounds(a, uv.y_min(), b, uv.y_max()) else {
+                return Ok(false);
+            };
+            cells.push((strip, depth + 1));
+        }
+    }
+    Ok(true)
+}
