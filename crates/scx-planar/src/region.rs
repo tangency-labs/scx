@@ -231,7 +231,9 @@ impl Polycurve {
     /// A cubic or Bézier whose tangent turns a half turn or more (a spline that leaves its first
     /// end square to an axis and comes back square to it) is held in halves that turn less, as
     /// [`Region::drawn`] holds it: pieces of the one segment given ([`Polycurve::sources`]), so
-    /// a curve that crosses itself is found between them, and it still sweeps one wall.
+    /// a curve that crosses itself is found between them, and it still sweeps one wall. A cubic's
+    /// own crossing is asked before, of the whole curve: between its halves a small loop is not
+    /// found (issue #738).
     ///
     /// # Errors
     ///
@@ -260,7 +262,14 @@ impl Polycurve {
         let mut of = from
             .clone()
             .unwrap_or_else(|| (0..l.segments.len()).collect());
-        if crate::drawn::halve_turning(&mut l.segments, &mut of, r) {
+        let halved =
+            crate::drawn::halve_turning(&mut l.segments, &mut of, r).map_err(|segment| {
+                crate::drawn::touches_itself(SegmentRef {
+                    in_loop: LoopId::Outer,
+                    segment,
+                })
+            })?;
+        if halved {
             from = Some(of);
         }
         let from = [from];

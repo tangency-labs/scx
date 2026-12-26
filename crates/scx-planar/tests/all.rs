@@ -49,6 +49,7 @@ mod near_conics;
 mod nurbs_segments;
 mod offset;
 mod one_curve_overlap;
+mod own_crossing;
 mod pin_chord_touch;
 mod pin_ports;
 mod pin_zone_boolean;
