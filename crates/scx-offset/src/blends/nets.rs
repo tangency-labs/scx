@@ -51,6 +51,11 @@ type Read = BTreeMap<FaceId, Option<Round>>;
 /// A net asked with both the faces it rolls on by its own distance is none: the three offsets are
 /// tangent again, so it moves as a face, unless it ends on a pick and comes off with it.
 ///
+/// Nor is a round the join keeps on a flat end that stays ([`crate::round_end::fixed_caps`], row
+/// `PF4279`): the round at the end of a thread whose flanks move with it. They run out through
+/// it, so it can't come off alone, and its offset slid along its axis is tangent to both faces.
+/// The pin tries that route first too (`try_prepared_screw_offset`, before `picked_rounds`).
+///
 /// **Cost.** `identify`'s sampled test on each asked net and each net beside an asked face, and on
 /// each net across the ends of those that come off. perf: a net round alone beside a moved face is
 /// identified here and again by [`super::sampled`]. A body with no such net costs a look at each
@@ -69,6 +74,8 @@ pub(super) fn picked(
     let mut read: Read = BTreeMap::new();
     let mut taken: BTreeSet<FaceId> = BTreeSet::new();
     let mut out: Vec<Carried> = Vec::new();
+    // read once there is a round to ask about
+    let mut kept: Option<BTreeSet<FaceId>> = None;
     // the asked nets, then those beside an asked face
     let beside: BTreeSet<FaceId> = asked
         .keys()
@@ -84,6 +91,15 @@ pub(super) fn picked(
         let Some(first) = round(body, f, &mut read, cx)? else {
             continue;
         };
+        let on_cap = kept.get_or_insert_with(|| {
+            let by = asked.iter().map(|(&g, d)| (g, d.mm())).collect();
+            crate::round_end::fixed_caps(body, &by)
+                .into_keys()
+                .collect()
+        });
+        if on_cap.contains(&f) {
+            continue;
+        }
         let follows = match asked.get(&f) {
             Some(&d) => {
                 if d.mm() == 0.0 || both_asked(first, d, asked) {
@@ -101,7 +117,7 @@ pub(super) fn picked(
         while let Some(&(g, r)) = group.get(next) {
             next += 1;
             for n in at_its_ends(body, g, r) {
-                if taken.contains(&n) {
+                if taken.contains(&n) || on_cap.contains(&n) {
                     continue;
                 }
                 let Some(face) = body.face(n) else { continue };
