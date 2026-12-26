@@ -342,6 +342,7 @@ scx post_cross_cut_seam ring_seam_93_nurbs
 scx post_cross_cut_seam ring_seam_95_nurbs
 scx post_cross_cut_seam ring_seam_95_r1_45
 scx post_cross_cut_seam ring_seam_98
+scx post_cross_cut_seam ring_seam_98_nurbs
 scx post_cross_cut_seam seam_100
 scx post_cross_cut_seam seam_100_nurbs
 scx post_cross_cut_seam seam_260

@@ -2642,6 +2642,14 @@ impl March<'_, '_> {
         let n = self.side(k).n.clone()?;
         let off = self.side(k).off;
         let bx = box2(pc);
+        if self.side(k).one_copy {
+            // Past its one copy the form's end piece runs on, and the surface does not.
+            let (d, [u, v]) = (n.domain(), bx);
+            let within = d.x_min() <= u.lo && u.hi <= d.x_max();
+            if !(within && d.y_min() <= v.lo && v.hi <= d.y_max()) {
+                return None;
+            }
+        }
         let found = match rough_pieces(&n, bx) {
             None => self.residual_on(k, &n, None, a, b, pc, c, delta),
             // Never empty: each axis lists the piece its range starts in.

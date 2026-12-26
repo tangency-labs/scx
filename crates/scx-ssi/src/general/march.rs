@@ -822,6 +822,8 @@ struct Side<'a> {
     off: f64,
     /// Whether that form's partials are the surface's past the net's own domain too.
     exact: bool,
+    /// Whether that form is the one copy a run keeps to ([`Self::keep_to`]).
+    one_copy: bool,
     e: Extent2d,
     /// Whether the extent's `u` (then `v`) edges are one curve of points: a periodic seam.
     seam: [bool; 2],
@@ -837,10 +839,34 @@ impl<'a> Side<'a> {
             s,
             off: form.as_ref().map_or(0.0, |f| f.off),
             exact: form.as_ref().is_none_or(|f| f.exact),
+            one_copy: false,
             n: form.map(|f| f.n),
             e: *e,
             seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
             around: OnceCell::new(),
+        }
+    }
+
+    /// Takes, for a run through `uv` that keeps to one copy of a net laid out with a rounding, that
+    /// copy alone as the form. The copies laid out share one row at a cut, so where a net's end rows
+    /// differ they are off the surface by that; one copy alone has its own rows.
+    fn keep_to(&mut self, uv: impl Iterator<Item = Point2>) {
+        let Surface::Nurbs(own) = self.s else { return };
+        if self.exact {
+            return;
+        }
+        let over = uv
+            .filter_map(|q| Extent2d::from_bounds(q.x, q.y, q.x, q.y))
+            .reduce(Extent2d::union);
+        let Some(form) = over.and_then(|over| certify::nurbs(self.s, &over)) else {
+            return;
+        };
+        let (d, whole) = (form.n.domain(), own.domain());
+        let one = |axis, long: f64, turn: f64| own.period(axis).is_none() || long < 1.5 * turn;
+        if one(ParamAxis::U, d.x_length(), whole.x_length())
+            && one(ParamAxis::V, d.y_length(), whole.y_length())
+        {
+            (self.n, self.off, self.one_copy) = (Some(form.n), form.off, true);
         }
     }
 
@@ -1530,6 +1556,13 @@ pub(super) struct March<'a, 'b> {
 }
 
 impl<'a, 'b> March<'a, 'b> {
+    /// [`Side::keep_to`] of both sides, for a run through `pts`.
+    fn keep_to(&mut self, pts: &[([Point2; 2], Point3)]) {
+        let [a, b] = &mut self.sides;
+        a.keep_to(pts.iter().map(|([q, _], _)| *q));
+        b.keep_to(pts.iter().map(|([_, q], _)| *q));
+    }
+
     fn new(
         surfaces: [&'a Surface; 2],
         extents: [&Extent2d; 2],
@@ -1656,6 +1689,7 @@ pub(super) fn through(
     let (verts, spent) = on_share(budget, thin, |own| {
         let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
         m.rule = rule;
+        m.keep_to(pts);
         thinned(&mut m, pts, closed)
     })?;
     let Some(verts) = verts else {
@@ -1666,6 +1700,7 @@ pub(super) fn through(
     let (b, _) = on_share(budget, prove, |own| {
         let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
         m.rule = rule;
+        m.keep_to(pts);
         proved_through(&mut m, verts, pts, closed)
     })?;
     Ok(b)
@@ -2400,6 +2435,7 @@ pub(crate) fn arms_of(
         n: None,
         off: 0.0,
         exact: true,
+        one_copy: false,
         e: *e,
         seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
         around: OnceCell::new(),
