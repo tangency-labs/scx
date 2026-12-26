@@ -122,7 +122,7 @@ impl BrepSolid {
     ///
     /// # Errors
     /// Invalid input, cancellation, exhausted work or kernel failure.
-    /// An unproved procedural or sphere trim domain costs one unit and
+    /// An unproved spherical trim domain costs one unit and
     /// returns [`Error::Unsupported`].
     pub fn cell_report(
         &self,
@@ -130,8 +130,8 @@ impl BrepSolid {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<CellReport, Error> {
-        // The body box itself can omit part of a clipped face. Check
-        // the same domain proof as the point reports before using it.
+        // Registration rejects unsafe procedural trims. An unproved
+        // spherical trim can still prevent use of a local face box.
         if !self.report_domains {
             cell.validate()?;
             charge(budget, stop, 1)?;

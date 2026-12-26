@@ -31,6 +31,12 @@ Even [passing every face to the kernel](../../docs/research/113-field-body-round
 can miss the nearest point on a continuation and report a farther wall
 as exact.
 
+Registration also checks the trim domain of every procedural face.
+A cap can run past a cut between the samples checked by the body
+builder. The resulting face box may cause both a wrong nearest point
+and an incorrect sign, even on a full scan. If the domain check fails,
+registration returns `Error::Unsupported` before exposing the snapshot.
+
 The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 
 - `body()` retains the original B-rep topology. `closest()` reports a boundary witness and its entity. An inexact witness gives an upper estimate only. Multiple points can minimize distance, so a selected witness does not guarantee a unique gradient.
@@ -50,10 +56,10 @@ work on a local `Aabb`. The closed signed `range` is in mm, negative inside.
 A zero crossing alone does not establish contact. The field graph and
 `distance_range_with` keep their usual one-unit native enclosure.
 
-The cell report requires the same [trim domain check](#undecided-distances)
-as the point reports. If a domain is unproved, even the body box can be
-clipped. A valid cell then costs one unit and returns `Error::Unsupported`
-before the query uses any boxes.
+Registration rejects unproved procedural trims. For a spherical trim the
+cell report requires the same [domain proof](#undecided-distances) as
+the point reports. If that proof is missing, a valid cell costs one unit
+and returns `Error::Unsupported` before the query uses any face boxes.
 
 `padding` is the largest one-sided margin used by an analytic bound that
 tightened the range. This is the resolution for recognized primitives or
@@ -107,10 +113,10 @@ checks 27 locations per cube against the dimensions of a plate with
 
 ## Undecided distances
 
-Both point report methods require the procedural and spherical trims
+After registration, both point reports also require spherical trims
 to stay inside the domain used for their face boxes. A sphere box covering
 both poles and a full turn suffices independently. The snapshot checks
-this once. An unproved trim costs one query unit and returns
+this once. An unproved sphere trim costs one query unit and returns
 `Error::Unsupported`. A clipped domain can otherwise hide a closer face
 and reverse the reported sign, even after the sampled finish checks pass.
 

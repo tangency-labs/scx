@@ -407,41 +407,20 @@ fn a_cap_reports_its_recorded_rim_in_the_margin() -> Result<(), Error> {
 }
 
 #[test]
-fn a_clipped_procedural_cap_cannot_certify_a_cell() -> Result<(), String> {
-    let full = indexed::procedural_cap(10.)?;
-    let short = indexed::procedural_cap(4.999)?;
+fn a_clipped_procedural_cap_is_refused_before_cell_queries() -> Result<(), String> {
+    let full =
+        BrepSolid::metered_only(indexed::procedural_cap(10.)?).map_err(|e| format!("{e:?}"))?;
     let centre = [0., 4.9995, 7.9997];
-    let stop = Stop::new();
     for half in [0., 0.00005] {
         // The cap is closer than the wall throughout this cube. Shrinking
         // its stated domain hides every foot, with no change to the rim.
         let cell = cube(centre, half);
-        let range = full
-            .cell_report(cell, &mut Budget::unlimited(), &stop)
-            .map_err(|e| format!("{e:?}"))?
-            .range;
+        let range = report(&full, cell).map_err(|e| format!("{e:?}"))?.range;
         assert!(range.lo <= cell.min[2] - 8. && range.hi >= cell.max[2] - 8.);
-        let mut budget = Budget::new(1);
-        assert_eq!(
-            short.cell_report(cell, &mut budget, &stop),
-            Err(Error::Unsupported)
-        );
-        assert_eq!(budget.used(), 1);
-        assert_eq!(
-            short.cell_report(cell, &mut budget, &stop),
-            Err(Error::Limit)
-        );
     }
-    let mut budget = Budget::new(1);
-    assert_eq!(
-        short.cell_report(cube(centre, -1.), &mut budget, &stop),
-        Err(Error::Invalid)
-    );
-    stop.set();
-    assert_eq!(
-        short.cell_report(cube(centre, 0.), &mut budget, &stop),
-        Err(Error::Cancelled)
-    );
-    assert_eq!(budget.used(), 0);
+    assert!(matches!(
+        BrepSolid::metered_only(indexed::procedural_cap(4.999)?),
+        Err(Error::Unsupported)
+    ));
     Ok(())
 }
