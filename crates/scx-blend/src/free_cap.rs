@@ -84,6 +84,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::{OnSurface, Surface, SurfaceError, curve_on_surface};
 
 use crate::corner::{self, Cap, EndPlane, Spoke, SpokeKind};
+use crate::flat::Halt;
 use crate::runout::{leaving, outward};
 use crate::{Bend, Corner, CornerKind, EndKind, Plan, PlanError};
 
@@ -100,13 +101,37 @@ const ALONG: f64 = 1e-9;
 /// # Errors
 ///
 /// That end face, where its plane closes the end and no cap on it is proved: the round's
-/// rails do not both reach it on their faces, or a face of the body is in its way.
+/// rails do not both reach it on their faces, or a face of the body is in its way, or a rail is not
+/// proved to come to that plane first where it ends ([`walked_to`]). The outer error is [`Halt`]:
+/// the budget ran out or the call was stopped.
 pub(crate) fn free_cap(
+    body: &Brep,
+    plan: &Plan,
+    (v, e): (VertexId, EdgeId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<Option<Cap>, FaceId>, Halt> {
+    Ok(match unwalked_cap(body, plan, v, e) {
+        Ok(Some((cap, Some(face)))) => {
+            if walked_to(body, plan, (v, e), &cap, budget, stop)? {
+                Ok(Some(cap))
+            } else {
+                Err(face)
+            }
+        }
+        Ok(cap) => Ok(cap.map(|(cap, _)| cap)),
+        Err(face) => Err(face),
+    })
+}
+
+/// [`free_cap`]'s cap, with the end face it is on where its rails are still to be proved to come
+/// to that face's plane first where they end.
+fn unwalked_cap(
     body: &Brep,
     plan: &Plan,
     v: VertexId,
     e: EdgeId,
-) -> Result<Option<Cap>, FaceId> {
+) -> Result<Option<(Cap, Option<FaceId>)>, FaceId> {
     let Some(c) = plan.corner(v) else {
         return Ok(None);
     };
@@ -122,9 +147,9 @@ pub(crate) fn free_cap(
             .and_then(|(end, _)| body.face(end))
             .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)));
         return if curved {
-            on_tangent_plane(body, plan, v, e)
+            Ok(on_tangent_plane(body, plan, v, e)?.map(|cap| (cap, None)))
         } else {
-            Ok(on_step(body, plan, v, e, c.others()))
+            Ok(on_step(body, plan, v, e, c.others()).map(|cap| (cap, None)))
         };
     }
     let supports: Vec<FaceId> = body
@@ -136,7 +161,7 @@ pub(crate) fn free_cap(
     // a support that another face carries on past the vertex (row PF7373): the ledge's end is
     // the same as where the two are one face
     if let Some(cap) = on_tangent_plane(body, plan, v, e)? {
-        return Ok(Some(cap));
+        return Ok(Some((cap, None)));
     }
     if follows_past_split(plan, v, e) {
         return Ok(None);
@@ -167,12 +192,8 @@ pub(crate) fn free_cap(
                 corner::CapOn::Tangent(on.out)
             };
             return corner::cap_by(body, plan, v, e, corner::Next::One, cap_on)
-                .filter(|cap| {
-                    sections_straight(body, cap)
-                        && (net_round(body, e, supports) || walked_to(body, plan, (v, e), cap))
-                        && proved_by(body, e, cap, true)
-                })
-                .map(Some)
+                .filter(|cap| sections_straight(body, cap) && proved_by(body, e, cap, true))
+                .map(|cap| Some((cap, (!net_round(body, e, supports)).then_some(on.face))))
                 .ok_or(on.face);
         }
         Some(Walls::Cut) => return Ok(None),
@@ -204,14 +225,14 @@ pub(crate) fn free_cap(
     {
         return Ok(None);
     }
-    Ok(
-        corner::cap_by(body, plan, v, e, corner::Next::One, on).filter(|cap| {
+    Ok(corner::cap_by(body, plan, v, e, corner::Next::One, on)
+        .filter(|cap| {
             sections_straight(body, cap) && proved_by(body, e, cap, net || cap.on.is_some())
-        }),
-    )
+        })
+        .map(|cap| (cap, None)))
 }
 
-/// The most pieces [`walked_to`] cuts one rail into.
+/// The most pieces [`first_reached`] cuts one rail into.
 const WALK_PIECES: usize = 4096;
 
 /// Whether each foot of `cap`, on an end face's plane, is the first point of its rail on that plane
@@ -220,25 +241,33 @@ const WALK_PIECES: usize = 4096;
 /// round ended at the far crossing, or at one behind the vertex, is a clean body with the wrong
 /// material. A rail in a plane support beside a straight edge is a line, which crosses once.
 ///
-/// Proved over pieces of the rail from the edge's other end to the foot: on each, the rail is
-/// enclosed short of the plane, or the rate at which it nears the plane is enclosed above zero.
-/// A crossing before the foot would lie in a piece of the second kind, and every later piece would
-/// then lie past the plane and go farther from it, the foot too. Not proved within
-/// [`WALK_PIECES`] is no: the end is refused by that face.
-fn walked_to(body: &Brep, plan: &Plan, (v, e): (VertexId, EdgeId), cap: &Cap) -> bool {
+/// Proved rail by rail ([`first_reached`]), the first crossing within the approximation tolerance
+/// of the foot. Not proved is no: the end is refused by that face.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn walked_to(
+    body: &Brep,
+    plan: &Plan,
+    (v, e): (VertexId, EdgeId),
+    cap: &Cap,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
     let tol = body.resolution().approx().mm();
     let (Some(edge), Surface::Plane(p)) = (body.edge(e), &cap.plane) else {
-        return false;
+        return Ok(false);
     };
     if is_line(edge, tol) && cap.spokes.iter().all(|s| is_plane(body, s.face)) {
-        return true;
+        return Ok(true);
     }
     let Some((run, _)) = corner::planned_of(plan, e).and_then(|p| p.run_ending(e, v)) else {
-        return false;
+        return Ok(false);
     };
     let (EdgeShape::Curve { interval, .. }, Some(back)) = (edge.shape(), leaving(body, e, v))
     else {
-        return false;
+        return Ok(false);
     };
     let from = if edge.start().id() == v {
         interval.max()
@@ -248,62 +277,173 @@ fn walked_to(body: &Brep, plan: &Plan, (v, e): (VertexId, EdgeId), cap: &Cap) ->
     // out past the vertex: the cap's normal is that or its opposite
     let n = Vec3::from(p.frame().z());
     let n = if n.dot(back) > 0.0 { -n } else { n };
-    let level = [(cap.point.x, n.x), (cap.point.y, n.y), (cap.point.z, n.z)]
+    // a traced rail is a curve over its spans alone
+    let traced = run
+        .spans()
+        .iter()
+        .map(scx_surface::blend::RailSpan::t)
+        .reduce(|[a, b], [c, d]| [a.min(c), b.max(d)]);
+    for spoke in &cap.spokes {
+        let Some((s, _)) = run
+            .blend()
+            .supports()
+            .iter()
+            .zip(run.faces())
+            .find(|(_, f)| *f == spoke.face)
+        else {
+            return Ok(false);
+        };
+        let rail = Rail {
+            surface: s.surface(),
+            curve: s.rail(),
+            over: traced,
+        };
+        if !first_reached(&rail, (cap.point, n), [from, spoke.t], tol, budget, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A rail as [`first_reached`] walks it: `curve` in the uv of `surface`, over `over` alone where it
+/// is a traced one.
+struct Rail<'a> {
+    surface: &'a Surface,
+    curve: &'a Curve2,
+    over: Option<[f64; 2]>,
+}
+
+impl Rail<'_> {
+    /// How far over the plane `n . p = level` the rail's point at `t` lies.
+    fn height(&self, (n, level): (Vec3, Ivl), t: f64) -> Option<Ivl> {
+        let Point2 { x: u, y: v } = self.curve.point_over(Ivl::from(t));
+        let cell = Extent2d::from_corners(Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi))?;
+        Some(self.surface.range_along(n, cell)? - level)
+    }
+
+    /// The rail's cell of uv over `[a, b]`, `a < b`, with its rate there.
+    fn cell(&self, a: f64, b: f64) -> Option<(Extent2d, Vec2Ivl)> {
+        let jet = self.curve.enclose_jet_over(a, b);
+        let ([u, v], [d]) = ([jet.point.x, jet.point.y], jet.d);
+        let cell = Extent2d::from_corners(Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi))?;
+        Some((cell, [d.x, d.y]))
+    }
+
+    /// How far over the plane `n . p = level` the rail lies over `[a, b]`, and its rate there.
+    fn over_plane(&self, (n, level): (Vec3, Ivl), a: f64, b: f64) -> Option<[Ivl; 2]> {
+        let (cell, [du, dv]) = self.cell(a, b)?;
+        let on = self.surface.along(n, cell)?;
+        Some([on.range - level, on.du * du + on.dv * dv])
+    }
+
+    /// Whether the whole rail over `[a, b]` is proved within `tol` of `p`.
+    fn within(&self, p: Point3, a: f64, b: f64, tol: f64) -> bool {
+        let axes = [
+            (Vec3::new(1.0, 0.0, 0.0), p.x),
+            (Vec3::new(0.0, 1.0, 0.0), p.y),
+            (Vec3::new(0.0, 0.0, 1.0), p.z),
+        ];
+        let square = self.cell(a, b).and_then(|(cell, _)| {
+            axes.iter().try_fold(Ivl::from(0.0), |sum, &(n, at)| {
+                let off = self.surface.range_along(n, cell)? - Ivl::from(at);
+                Some(sum + off * off)
+            })
+        });
+        square.is_some_and(|q| q.hi <= (Ivl::from(tol) * Ivl::from(tol)).lo)
+    }
+}
+
+/// The rate of a uv point along each parameter.
+type Vec2Ivl = [Ivl; 2];
+
+/// Whether the first point of `rail` on the plane through `at` of normal `n`, walking from the first
+/// of `ends` to the second and on, is proved to lie within `tol` of the rail's point at the second,
+/// the foot. The foot itself is on the plane only within the tolerance (`corner::station_on`), and
+/// where the rail runs nearly along the plane its crossing may be far from there.
+///
+/// - **The bracket**: a piece of the rail about the foot, all of it proved within `tol` of the
+///   foot, that starts proved short of the plane and ends proved past it. It holds a crossing.
+/// - **The way there**, from the first end to the bracket's start: over each piece the rail is
+///   enclosed short of the plane, or its rate towards the plane is enclosed above zero. A crossing
+///   in it would lie in a piece of the second kind, and every later piece would then start past
+///   the plane, be of the second kind too and end past it, the last one as well, where the
+///   bracket starts short of it.
+///
+/// Not proved within [`WALK_PIECES`] is no. Each piece is a unit of `budget` and polls `stop`.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn first_reached(
+    rail: &Rail<'_>,
+    (at, n): (Point3, Vec3),
+    [from, foot]: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let level = [(at.x, n.x), (at.y, n.y), (at.z, n.z)]
         .into_iter()
         .fold(Ivl::from(0.0), |sum, (o, n)| {
             sum + Ivl::from(o) * Ivl::from(n)
         });
-    // a traced rail is a curve over its spans alone
-    let traced = run.spans().iter().map(scx_surface::blend::RailSpan::t);
-    let within = traced
-        .reduce(|[a, b], [c, d]| [a.min(c), b.max(d)])
-        .is_none_or(|[a, b]| {
-            cap.spokes
-                .iter()
-                .all(|s| [from, s.t].into_iter().all(|t| a <= t && t <= b))
-        });
-    within
-        && cap.spokes.iter().all(|spoke| {
-            run.blend()
-                .supports()
-                .iter()
-                .zip(run.faces())
-                .find(|(_, f)| *f == spoke.face)
-                .is_some_and(|(s, _)| {
-                    nears(s.surface(), s.rail(), (n, level), [from, spoke.t]) == Some(true)
-                })
-        })
-}
-
-/// Whether the curve `rail` of `s` is proved, over pieces of it from the first of `ends` to the
-/// second, to lie short of the plane `n . p = level` or to near it all along the piece
-/// ([`walked_to`]); `None` where a piece has no enclosure.
-fn nears(s: &Surface, rail: &Curve2, (n, level): (Vec3, Ivl), ends: [f64; 2]) -> Option<bool> {
-    let way = Ivl::from(if ends[0] < ends[1] { 1.0 } else { -1.0 });
-    let mut left = vec![[ends[0].min(ends[1]), ends[0].max(ends[1])]];
+    let plane = (n, level);
     let mut pieces = 0;
-    while let Some([a, b]) = left.pop() {
+    let mut spend = || -> Result<bool, Halt> {
+        stop.check().map_err(|_| Halt::Stopped)?;
+        budget.charge(1).map_err(Halt::Exhausted)?;
         pieces += 1;
-        if pieces > WALK_PIECES {
-            return Some(false);
+        Ok(pieces <= WALK_PIECES)
+    };
+    let sign = if from < foot { 1.0 } else { -1.0 };
+    let way = Ivl::from(sign);
+    // the widest bracket about the foot that stays within the tolerance of it
+    let on = |t: f64| rail.surface.point(rail.curve.point(t));
+    let p = on(foot);
+    let mut half = (foot - from).abs();
+    let [start, end] = loop {
+        if !spend()? {
+            return Ok(false);
         }
+        let ends = [foot - sign * half, foot + sign * half];
+        let [a, b] = [ends[0].min(ends[1]), ends[0].max(ends[1])];
+        if !(a < foot && foot < b) {
+            return Ok(false);
+        }
+        let whole = rail.over.is_none_or(|[lo, hi]| lo <= a && b <= hi);
+        if whole && rail.within(p, a, b, tol) {
+            break ends;
+        }
+        half *= 0.5;
+    };
+    let (Some(short), Some(past)) = (rail.height(plane, start), rail.height(plane, end)) else {
+        return Ok(false);
+    };
+    if !(short.hi < 0.0 && past.lo > 0.0) {
+        return Ok(false);
+    }
+    let mut left = vec![[from.min(start), from.max(start)]];
+    while let Some([a, b]) = left.pop() {
+        if !spend()? {
+            return Ok(false);
+        }
+        // the bracket starts at the edge's other end, short of the plane
         if !(a < b) {
             continue;
         }
-        let jet = rail.enclose_jet_over(a, b);
-        let ([u, v], [d]) = ([jet.point.x, jet.point.y], jet.d);
-        let cell = Extent2d::from_corners(Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi))?;
-        let on = s.along(n, cell)?;
-        if (on.range - level).hi < 0.0 || ((on.du * d.x + on.dv * d.y) * way).lo > 0.0 {
+        let Some([h, rate]) = rail.over_plane(plane, a, b) else {
+            return Ok(false);
+        };
+        if h.hi < 0.0 || (rate * way).lo > 0.0 {
             continue;
         }
-        let mid = 0.5 * (a + b);
+        let mid = a.midpoint(b);
         if !(a < mid && mid < b) {
-            return Some(false);
+            return Ok(false);
         }
         left.extend([[a, mid], [mid, b]]);
     }
-    Some(true)
+    Ok(true)
 }
 
 fn is_plane(body: &Brep, f: FaceId) -> bool {
@@ -5667,6 +5807,88 @@ mod tests {
             Vec3::new(0.0, 1.0, 0.0),
         )
         .unwrap()
+    }
+
+    /// The rail `uv(t) = (t, 0)` round a cylinder of radius 5 about z, `P(t)` its point, walked from
+    /// `from` and met from `start` with the plane `x = P(at).x`, its normal +x: the station `corner::station_on` finds,
+    /// and what [`first_reached`] says of it within `budget`.
+    fn walked(
+        [from, start]: [f64; 2],
+        at: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> (f64, Result<bool, Halt>) {
+        let z = scx_num::frame::Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let five = scx_num::units::Length::from_mm(5.0);
+        let surface =
+            Surface::Cylinder(scx_surface::Cylinder::new(z, five, Sense::Forward).unwrap());
+        let along = Vec2::new(1.0, 0.0);
+        let curve = Curve2::Line(scx_curve::Line2::new(Point2::new(0.0, 0.0), along).unwrap());
+        let on = |t: f64| surface.point(curve.point(t));
+        let (at, n, tol) = (on(at), Vec3::new(1.0, 0.0, 0.0), 5e-6);
+        let rate = surface
+            .jet::<1>(curve.point(start), [Approach::Above; 2])
+            .get(1, 0)
+            .unwrap();
+        let foot = corner::station_on(on, (at, n), start, rate, tol).unwrap();
+        let rail = Rail {
+            surface: &surface,
+            curve: &curve,
+            over: None,
+        };
+        (
+            foot,
+            first_reached(&rail, (at, n), [from, foot], tol, budget, stop),
+        )
+    }
+
+    /// t2's review 1325A: beside the cylinder's farthest point the rail nears the plane by 1.6e-6
+    /// a unit, so a foot 2.0e-6 past the plane is on it within the tolerance and stands 0.0045 mm
+    /// past the crossing. It is refused, walked either way.
+    #[test]
+    fn a_foot_a_long_way_past_its_rails_crossing_is_not_the_first_reached() {
+        for side in [1.0, -1.0] {
+            let ends = [-0.5 * side, -1e-5 * side];
+            let (foot, took) = walked(ends, -0.005 * side, &mut Budget::unlimited(), &Stop::new());
+            assert!(
+                (foot - ends[1]).abs() < 1e-15,
+                "side {side}: the foot is at {foot}"
+            );
+            assert_eq!(took, Ok(false), "side {side}");
+        }
+    }
+
+    /// A rail that crosses the plane steeply, 2.5 round from the cylinder's farthest point: its first crossing is taken either way, the
+    /// one after a whole turn more and the one back through the plane are not. The walk is charged to
+    /// the operation and stops with it.
+    #[test]
+    fn a_rails_first_crossing_is_taken_and_a_later_one_is_not() {
+        let (met, turn) = (2.5, 5.0 * core::f64::consts::TAU);
+        for side in [1.0, -1.0] {
+            let walk = |from: f64, start: f64, budget: &mut Budget, stop: &Stop| {
+                walked([from * side, start * side], met, budget, stop)
+            };
+            let mut spent = Budget::unlimited();
+            let (foot, took) = walk(-4.0, -2.4, &mut spent, &Stop::new());
+            assert!((foot + met * side).abs() < 1e-9, "side {side}: {foot}");
+            assert_eq!(took, Ok(true), "side {side}");
+            for (from, start) in [(-4.0 - turn, -2.4), (-4.0, 2.4)] {
+                let (_, took) = walk(from, start, &mut Budget::unlimited(), &Stop::new());
+                assert_eq!(took, Ok(false), "side {side}, from {from} to {start}");
+            }
+            let mut short = Budget::new(spent.used() - 1);
+            let (_, took) = walk(-4.0, -2.4, &mut short, &Stop::new());
+            assert!(matches!(took, Err(Halt::Exhausted(_))), "side {side}");
+            let stop = Stop::new();
+            stop.set();
+            let (_, took) = walk(-4.0, -2.4, &mut Budget::unlimited(), &stop);
+            assert_eq!(took, Err(Halt::Stopped), "side {side}");
+        }
     }
 
     /// t2's review 1247V: two planes 8e-10 apart in direction are one over a small part and two over

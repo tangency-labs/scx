@@ -200,7 +200,7 @@ mod tip;
 
 use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
-use crate::flat::{Flats, line_of};
+use crate::flat::{Flats, Halt, line_of};
 use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
 use crate::region_writer::RegionError;
@@ -298,23 +298,40 @@ impl core::fmt::Display for CreaseError {
 
 /// The plan's first [`Overflow::Leaves`] the crease trim is for: every overflow a rail
 /// leaving and one of them not past a cap. `None` leaves the plan to [`crate::plan_overflow`].
-pub(crate) fn leaves(body: &Brep, plan: &Plan) -> Option<Overflow> {
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn leaves(
+    body: &Brep,
+    plan: &Plan,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Overflow>, Halt> {
     let all = plan.overflows();
     if !all
         .iter()
         .all(|o| matches!(o, Overflow::Leaves { .. } | Overflow::Off { .. }))
     {
-        return None;
+        return Ok(None);
     }
-    all.iter().copied().find(|o| match o {
-        Overflow::Leaves { chain, run, leave } => !past_cap(body, plan, *chain, *run, leave),
-        Overflow::Off { .. } => true,
-        Overflow::Unsettled { .. }
-        | Overflow::End { .. }
-        | Overflow::Crosses { .. }
-        | Overflow::UsesUp { .. }
-        | Overflow::Touches { .. } => false,
-    })
+    for o in all {
+        let takes = match o {
+            Overflow::Leaves { chain, run, leave } => {
+                !past_cap(body, plan, (*chain, *run, leave), budget, stop)?
+            }
+            Overflow::Off { .. } => true,
+            Overflow::Unsettled { .. }
+            | Overflow::End { .. }
+            | Overflow::Crosses { .. }
+            | Overflow::UsesUp { .. }
+            | Overflow::Touches { .. } => false,
+        };
+        if takes {
+            return Ok(Some(*o));
+        }
+    }
+    Ok(None)
 }
 
 /// The section of one round at the edge's start, and the round's surface.
@@ -5757,8 +5774,8 @@ fn strip_stays(
         ) {
             Ok(Some(Asked::Past | Asked::Open(_))) => return Ok(true),
             Ok(Some(Asked::Within) | None) => {}
-            Err(crate::flat::Halt::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(crate::flat::Halt::Stopped) => return Err(InsertError::Stopped),
+            Err(Halt::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(Halt::Stopped) => return Err(InsertError::Stopped),
         }
     }
     Ok(false)

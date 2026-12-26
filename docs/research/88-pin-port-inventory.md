@@ -171107,7 +171107,8 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
-## PF9632 as built, slice 1 (12-26, area-lab-ramp-foot-2): the end of a hollow groove floor beside a leaning wall
+
+## PF9632 as built, slice 1 (12-26, area-lab-ramp-foot-3): the end of a hollow groove floor beside a leaning wall
 
 - **The part**: a disc with a groove whose floor starts level under a half disc's flat wall and turns up into a ramp. With
   the half disc's walls leaning in, five edges meet at the start of the floor's end: the floor's end, the wall's foot and
@@ -171120,9 +171121,12 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
   on down. An end where a plane end face holds the other side edge stays the crease trim's (`plane_over_side`).
 - **What closes it**: the floor's own surface, its cylinder, is carried on past the vertex, and the wall's plane cuts the round.
   The pin does the same.
-- **Which crossing** (`free_cap::walked_to`): a curved rail may meet the wall's plane twice. Each foot is proved the first
-  point of its rail on that plane, walking the edge from its other end: over pieces of the rail, each is enclosed short of
-  the plane or its rate towards it is enclosed above zero. Not proved is refused, by the end face's name.
+- **Which crossing** (`free_cap::walked_to`, `first_reached`): a curved rail may meet the wall's plane twice, and a foot is on
+  it only within the approximation tolerance, so where the rail runs nearly along the plane the crossing may be far from it.
+  Two proofs. A bracket: a piece of the rail about the foot, all of it within the tolerance of the foot, that starts short of
+  the plane and ends past it. The way there from the edge's other end: over each piece the rail is enclosed short of the plane
+  or its rate towards it is enclosed above zero. Not proved is refused, by the end face's name. Each piece is a unit of the
+  operation's budget and polls its stop.
 - **Left**: the part turned about no axis of the coordinates, refused by the wall's name, as a flat floor's end beside the same
   wall already was; the uprights over the floor (rows PF9632, PF9720), the ramp's end alone, and both nets as supports of a curved
   edge (`net_round` asks a straight one).

@@ -1902,109 +1902,110 @@ fn auto_route(
             || (matches!(event, CornerEvent::Turn(_)) && crate::end_face::takes(body, corner))
     };
     // the closed forms' conditions, in the order they are refused
-    let closed = |event: CornerEvent, sharp: usize| {
-        let ask = |e: EdgeId| ask_of(plan, asks, e);
-        let chords = blended
-            .iter()
-            .filter(|&&e| ask(e).is_some_and(|a| a.section == Section::Chord))
-            .count();
-        if chords > 0 && chords == blended.len() {
-            // chords and chamfers alone: plane faces, a corner of their own
-            chord_corner(body, plan, asks, corner, opts)
-        } else if chords > 0
-            && event == CornerEvent::Ball
-            && corner.others().is_empty()
-            && blended.iter().all(|&e| {
-                plane_round(body, e)
-                    && (ball_round(plan, asks, e)
-                        || ask(e).is_some_and(|a| a.section == Section::Chord))
-            })
-            && blended.len() == 3
-            && !blended.iter().any(|&e| opts.asked(e, v).is_some())
-        {
-            // chords or chamfers among ball rounds, three of one convexity along lines between
-            // planes, every edge there blended: the pin's three-sided patch between the rails'
-            // crossings (row `PF2442`), which the blend comes to only where `bevel_rim` finds
-            // no order that ends the rounds on the chamfers (row `PF8825`)
-            CornerRoute::ConvexNxN
-        } else if chords > 0 {
-            // a chord meeting rounds: no sphere or bisector plane meets both tangentially
-            via(event, SetbackWhy::Section)
-        } else if matches!(event, CornerEvent::Turn(_))
-            && crate::law_turn::takes(body, plan, asks, corner)
-            && !blended
+    let closed =
+        |event: CornerEvent, sharp: usize, budget: &mut Budget| -> Result<CornerRoute, Halt> {
+            let ask = |e: EdgeId| ask_of(plan, asks, e);
+            let chords = blended
                 .iter()
-                .chain(corner.others())
-                .any(|&e| opts.asked(e, v).is_some())
-        {
-            // law rounds at a turn (row `PF712`): the pin's two-fillet mitre, as for radii
-            CornerRoute::Built(event)
-        } else if event == CornerEvent::Ball
-            && !blended.iter().any(|&e| opts.asked(e, v).is_some())
-            && (crate::law_ball::takes(body, plan, asks, corner)
-                || quadric_ball::takes_laws(body, plan, asks, corner)
-                || crate::law_coons::takes(body, plan, asks, corner))
-        {
-            // three law rounds ending on one ball (row `PF1244`): its sphere; or one round
-            // ending on both its crossings and the other two apart on their shared face: the
-            // pin's four-sided Coons corner
-            CornerRoute::Built(event)
-        } else if blended
-            .iter()
-            .any(|&e| ask(e).is_some_and(|a| a.size.radius().is_none()))
-        {
-            via(event, SetbackWhy::SizeNotRadius)
-        } else if matches!(event, CornerEvent::Turn(TurnKind::Mitre))
-            && matches!(
-                opts.turn_at(blended, v),
-                TurnChoice::Mitre | TurnChoice::MitreFirst | TurnChoice::Auto
-            )
-            && blended
+                .filter(|&&e| ask(e).is_some_and(|a| a.section == Section::Chord))
+                .count();
+            Ok(if chords > 0 && chords == blended.len() {
+                // chords and chamfers alone: plane faces, a corner of their own
+                chord_corner(body, plan, asks, corner, opts, budget, stop)?
+            } else if chords > 0
+                && event == CornerEvent::Ball
+                && corner.others().is_empty()
+                && blended.iter().all(|&e| {
+                    plane_round(body, e)
+                        && (ball_round(plan, asks, e)
+                            || ask(e).is_some_and(|a| a.section == Section::Chord))
+                })
+                && blended.len() == 3
+                && !blended.iter().any(|&e| opts.asked(e, v).is_some())
+            {
+                // chords or chamfers among ball rounds, three of one convexity along lines between
+                // planes, every edge there blended: the pin's three-sided patch between the rails'
+                // crossings (row `PF2442`), which the blend comes to only where `bevel_rim` finds
+                // no order that ends the rounds on the chamfers (row `PF8825`)
+                CornerRoute::ConvexNxN
+            } else if chords > 0 {
+                // a chord meeting rounds: no sphere or bisector plane meets both tangentially
+                via(event, SetbackWhy::Section)
+            } else if matches!(event, CornerEvent::Turn(_))
+                && crate::law_turn::takes(body, plan, asks, corner)
+                && !blended
+                    .iter()
+                    .chain(corner.others())
+                    .any(|&e| opts.asked(e, v).is_some())
+            {
+                // law rounds at a turn (row `PF712`): the pin's two-fillet mitre, as for radii
+                CornerRoute::Built(event)
+            } else if event == CornerEvent::Ball
+                && !blended.iter().any(|&e| opts.asked(e, v).is_some())
+                && (crate::law_ball::takes(body, plan, asks, corner)
+                    || quadric_ball::takes_laws(body, plan, asks, corner)
+                    || crate::law_coons::takes(body, plan, asks, corner))
+            {
+                // three law rounds ending on one ball (row `PF1244`): its sphere; or one round
+                // ending on both its crossings and the other two apart on their shared face: the
+                // pin's four-sided Coons corner
+                CornerRoute::Built(event)
+            } else if blended
                 .iter()
-                .all(|&e| ask(e).is_some_and(|a| matches!(a.section, Section::Smooth { .. })))
-            && !blended
-                .iter()
-                .chain(corner.others())
-                .any(|&e| opts.asked(e, v).is_some())
-            && corner.others().len() == sharp
-            && crate::turn::closes(body, plan, corner)
-        {
-            // a mitre asked of two smooth-section rounds whose side rails meet at one point
-            // (row `PF1971`, from PR #1 by `@AlexMitchellMus`): the two nets' rib
-            // ([`crate::turn::net_mitre`]), as asked, not a setback fill. The pin refuses it
-            // (`NotSolid`); the mitre is the body less both rounds' regions cut on the
-            // bisector, at the closed form for a box's turn (`g2_turn_mitre.rs`). Auto takes
-            // it too (PF1969): the swept turn takes no smooth section, and the setback fill
-            // at a turn is tangent only, so the mitre is the one route that keeps the
-            // rounds' order of contact; decided here, before anything is built.
-            CornerRoute::Built(event)
-        } else if !blended.iter().all(|&e| ball_round(plan, asks, e)) {
-            via(event, SetbackWhy::Section)
-        } else if blended.iter().any(|&e| opts.asked(e, v).is_some())
+                .any(|&e| ask(e).is_some_and(|a| a.size.radius().is_none()))
+            {
+                via(event, SetbackWhy::SizeNotRadius)
+            } else if matches!(event, CornerEvent::Turn(TurnKind::Mitre))
+                && matches!(
+                    opts.turn_at(blended, v),
+                    TurnChoice::Mitre | TurnChoice::MitreFirst | TurnChoice::Auto
+                )
+                && blended
+                    .iter()
+                    .all(|&e| ask(e).is_some_and(|a| matches!(a.section, Section::Smooth { .. })))
+                && !blended
+                    .iter()
+                    .chain(corner.others())
+                    .any(|&e| opts.asked(e, v).is_some())
+                && corner.others().len() == sharp
+                && crate::turn::closes(body, plan, corner)
+            {
+                // a mitre asked of two smooth-section rounds whose side rails meet at one point
+                // (row `PF1971`, from PR #1 by `@AlexMitchellMus`): the two nets' rib
+                // ([`crate::turn::net_mitre`]), as asked, not a setback fill. The pin refuses it
+                // (`NotSolid`); the mitre is the body less both rounds' regions cut on the
+                // bisector, at the closed form for a box's turn (`g2_turn_mitre.rs`). Auto takes
+                // it too (PF1969): the swept turn takes no smooth section, and the setback fill
+                // at a turn is tangent only, so the mitre is the one route that keeps the
+                // rounds' order of contact; decided here, before anything is built.
+                CornerRoute::Built(event)
+            } else if !blended.iter().all(|&e| ball_round(plan, asks, e)) {
+                via(event, SetbackWhy::Section)
+            } else if blended.iter().any(|&e| opts.asked(e, v).is_some())
             // at a turn, a setback asked on its sharp edge too (row `PF933`): the pin refuses
             // it, and scx keeps the setback and its fill where one is asked
             || (matches!(event, CornerEvent::Turn(_))
                 && corner.others().iter().any(|&e| opts.asked(e, v).is_some()))
-        {
-            via(event, SetbackWhy::AskedSetback)
-        } else if let Err(why) = sizes(event)
+            {
+                via(event, SetbackWhy::AskedSetback)
+            } else if let Err(why) = sizes(event)
             // a turn crosses a sharp edge, so not every edge at the vertex is blended: the pin
             // sets none back (`classify_setback`) and mitres it, whatever the radii (row `PF933`)
             && !matches!(event, CornerEvent::Turn(_))
-        {
-            via(event, why)
-        } else if !planar(event, sharp) {
-            via(event, SetbackWhy::NotPlanar)
-        } else if corner.others().len() != sharp
+            {
+                via(event, why)
+            } else if !planar(event, sharp) {
+                via(event, SetbackWhy::NotPlanar)
+            } else if corner.others().len() != sharp
             // a turn of two rounds crossed by its two other edges (row PF35)
             && !(sharp == 1 && crate::turn::crossed(body, corner))
             && !crate::end_face::takes(body, corner)
-        {
-            via(event, SetbackWhy::Crowded)
-        } else {
-            CornerRoute::Built(event)
-        }
-    };
+            {
+                via(event, SetbackWhy::Crowded)
+            } else {
+                CornerRoute::Built(event)
+            })
+        };
     // a setback asked at this very vertex where the round only ends: there is no corner to set
     // back. `crate::blend_with` takes such setbacks out up front from the plan of the asks on
     // the body it is given and names each (row `PF3126`), so this is met only on a body a pass
@@ -2039,9 +2040,10 @@ fn auto_route(
             // whatever the section (row PF5182): the pin's free cap is bounded by the end's
             // rib, a chamfer's chord as a round's arc, so a chamfer ends flush there as a
             // round does
-            let free = || match blended {
-                [e] => matches!(crate::free_cap::free_cap(body, plan, v, *e), Ok(Some(_))),
-                _ => false,
+            let mut free = || match blended {
+                [e] => crate::free_cap::free_cap(body, plan, (v, *e), budget, stop)
+                    .map(|cap| matches!(cap, Ok(Some(_)))),
+                _ => Ok(false),
             };
             // faces between two end faces, the end on one's plane, built or refused by that
             // face in the geometry step (row PF976)
@@ -2068,7 +2070,7 @@ fn auto_route(
             // both side edges lean and one is a curve: nothing closes the end (row PF6777)
             if corner.hold() == Some(crate::free_cap::EndHold::Nothing) {
                 via(event, SetbackWhy::NoEndSurface)
-            } else if corner.others().len() == 2 || two || plane() || held() || free() || short() {
+            } else if corner.others().len() == 2 || two || plane() || held() || free()? || short() {
                 CornerRoute::Built(event)
             } else {
                 via(event, SetbackWhy::Crowded)
@@ -2094,7 +2096,7 @@ fn auto_route(
                 [e] if (ball_round(plan, asks, *e)
                     || (chamfered(plan, asks, *e) && crate::side_trim::clear(body, *e, v)))
                     && bend_of(plan, *e) == Some(Bend::Convex)
-                    && crease_takes(body, plan, *e) =>
+                    && crease_takes(body, plan, *e, budget, stop)? =>
                 {
                     CornerRoute::Built(event)
                 }
@@ -2169,7 +2171,7 @@ fn auto_route(
         CornerKind::Turn => match asked_turn(body, plan, asks, corner, opts, budget, stop)? {
             (_, Some(Ok(()))) => CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)),
             (TurnChoice::Swept, Some(Err(why))) => CornerRoute::TurnRefused(why),
-            _ => match closed(CornerEvent::Turn(TurnKind::Mitre), 1) {
+            _ => match closed(CornerEvent::Turn(TurnKind::Mitre), 1, budget)? {
                 CornerRoute::ViaSetback {
                     why: SetbackWhy::Crowded,
                     ..
@@ -2189,9 +2191,11 @@ fn auto_route(
         {
             CornerRoute::Built(CornerEvent::Ball)
         }
-        CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
+        CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => {
+            closed(CornerEvent::Ball, 0, budget)?
+        }
         CornerKind::Meet { bend: Some(_) } if all_chords(plan, asks, blended) => {
-            chord_corner(body, plan, asks, corner, opts)
+            chord_corner(body, plan, asks, corner, opts, budget, stop)?
         }
         // four or more equal rounds between spheres whose offsets meet in one point, and no
         // other edge (row `PF5326`): the pin's `classify_ball` ([`quadric_ball`]); or beside
@@ -2199,7 +2203,7 @@ fn auto_route(
         CornerKind::Meet { bend: Some(_) }
             if blended.len() >= 4 && quadric_ball::takes(body, plan, asks, corner) =>
         {
-            closed(CornerEvent::Ball, 0)
+            closed(CornerEvent::Ball, 0, budget)?
         }
         // four or more equal plane rounds and no other edge (row BL29b): one ball where the
         // planes `r` inside the faces meet in one point; four whose planes meet on one short
@@ -2208,7 +2212,8 @@ fn auto_route(
         // the rolling ball; the pin fills it with its own N-sided patch)
         CornerKind::Meet { bend: Some(_) }
             if blended.len() >= 4
-                && closed(CornerEvent::Ball, 0) == CornerRoute::Built(CornerEvent::Ball)
+                && closed(CornerEvent::Ball, 0, budget)?
+                    == CornerRoute::Built(CornerEvent::Ball)
                 && let Some(apex) = apex_of(body, plan, asks, corner) =>
         {
             match apex {
@@ -2226,7 +2231,7 @@ fn auto_route(
                 && all_chords(plan, asks, blended)
                 && opts.chamfer_corner == ChamferCorner::Mitre =>
         {
-            chord_corner(body, plan, asks, corner, opts)
+            chord_corner(body, plan, asks, corner, opts, budget, stop)?
         }
         // the rest of three or more chamfers of both convexities: a facet the pin refuses,
         // four or more it declines, an unblended edge besides (row BL22b)
@@ -3327,7 +3332,9 @@ fn chord_corner(
     asks: &[BlendAsk],
     corner: &Corner,
     opts: &BlendOptions,
-) -> CornerRoute {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<CornerRoute, Halt> {
     let v = corner.vertex();
     let blended = corner.blended();
     let (event, sharp) = match (corner.kind(), blended.len()) {
@@ -3347,7 +3354,7 @@ fn chord_corner(
         .any(|&e| ask_of(plan, asks, e).is_none_or(|a| matches!(a.size, Size::Law(_))));
     // a curved support: a turn of two nets or of two analytic faces ([`crate::turn`])
     let curved = || !blended.iter().all(|&e| plane_round(body, e));
-    if blended.iter().any(|&e| opts.asked(e, v).is_some()) {
+    Ok(if blended.iter().any(|&e| opts.asked(e, v).is_some()) {
         CornerRoute::ViaSetback {
             event,
             why: SetbackWhy::AskedSetback,
@@ -3397,7 +3404,7 @@ fn chord_corner(
     } else if corner.kind() == CornerKind::Turn
         && !law
         && blended.iter().all(|&e| is_arc(body, e))
-        && blended.iter().any(|&e| crease_takes(body, plan, e))
+        && any_crease_takes(body, plan, blended, budget, stop)?
         && crate::crease::crease_shaped(body, plan, body.resolution().approx().mm())
     {
         // a turn one of whose chords or chamfers the crease trim takes (row PF6244: a chamfer
@@ -3433,7 +3440,7 @@ fn chord_corner(
         later
     } else {
         CornerRoute::Built(event)
-    }
+    })
 }
 
 /// A size scaled by `k`; `None` for a law, which has no one scale.
@@ -3518,9 +3525,12 @@ pub(crate) fn too_large(
     let routes = |at: usize, size: Size| {
         let mut moved = asks.to_vec();
         moved.get_mut(at)?.size = size;
+        // (nothing is charged: only a turn's reading asks a walk ([`crease_takes`]), and this
+        // is a facet's or a mitre's corner of three)
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         Some(matches!(
-            chord_corner(body, plan, &moved, corner, opts),
-            CornerRoute::Built(_)
+            chord_corner(body, plan, &moved, corner, opts, &mut budget, &stop),
+            Ok(CornerRoute::Built(_))
         ))
     };
     let mut best: Option<(f64, EdgeId, Length)> = None;
@@ -4469,19 +4479,41 @@ fn mitre_ends(
     }
 }
 
+/// Whether the crease trim takes a blend of `edges` ([`crease_takes`]).
+fn any_crease_takes(
+    body: &Brep,
+    plan: &Plan,
+    edges: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    for &e in edges {
+        if crease_takes(body, plan, e, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether the crease trim takes the round of `e` ([`crate::crease::leaves`]): every
 /// overflow of the plan is a rail leaving its face or a round wider than its face, the trim
 /// takes one, and one is on `e`'s chain. The trim then builds the round continued and cut at
 /// its creases, its ends included, before any corner is built here.
-fn crease_takes(body: &Brep, plan: &Plan, e: EdgeId) -> bool {
+fn crease_takes(
+    body: &Brep,
+    plan: &Plan,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
     let Some(mine) = plan
         .chains()
         .iter()
         .position(|c| c.chain().links().iter().any(|l| l.covers(e)))
     else {
-        return false;
+        return Ok(false);
     };
-    crate::crease::leaves(body, plan).is_some()
+    Ok(crate::crease::leaves(body, plan, budget, stop)?.is_some()
         && plan.overflows().iter().any(|o| match o {
             Overflow::Off { chain, .. } | Overflow::Leaves { chain, .. } => *chain == mine,
             Overflow::Unsettled { .. }
@@ -4489,7 +4521,7 @@ fn crease_takes(body: &Brep, plan: &Plan, e: EdgeId) -> bool {
             | Overflow::Crosses { .. }
             | Overflow::UsesUp { .. }
             | Overflow::Touches { .. } => false,
-        })
+        }))
 }
 
 /// Whether `e` is an arc of a circle.
@@ -5587,7 +5619,7 @@ fn met_on_end(curve: &Curve, interval: &Extent1d, near: Point3) -> Option<Point3
 /// vertex's `t0`, the spine straight and run at `d` ([`straight_rate`]): the parameter moved by the point's distance
 /// from the plane along the spine until it comes no nearer (one move for a rail parallel to
 /// the spine). `None` where it does not come within `tol` of the plane.
-fn station_on(
+pub(crate) fn station_on(
     rail: impl Fn(f64) -> Point3,
     (at, m): (Point3, Vec3),
     t0: f64,
