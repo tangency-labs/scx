@@ -197,30 +197,56 @@ pub fn outward_normal(body: &Brep, f: FaceId) -> Option<(Vec3, Vec3)> {
     Some((s.point(uv).to_vec(), n.as_vec() * out))
 }
 
-/// Whether a flat with straight edges on `corners` lies in the material once the face `support`
-/// is carried on over it, to the resolution (rows `PF9798`, `PF9761`): what a closure over the
-/// flat has to show of each face it carries on before the flat may go with a deleted one. `None`
-/// for a support that is neither plane nor cylinder, or has no outward normal.
+/// Whether a flat with straight edges on `corners` is shown to lie in the material once the
+/// face `support` is carried on over it, to the resolution (rows `PF9798`, `PF9761`): what a
+/// closure over the flat has to show of each face it carries on before the flat may go with a
+/// deleted one. `None` for a support that is neither plane nor cylinder, or has no outward side.
 ///
 /// Behind a plane, and inside a cylinder with its material inside, the material is convex, so
 /// the whole flat is where its corners are. Outside a hollow cylinder it is not: there the
-/// corners must be past the tangent plane at `tip`, the flat's corner on the support.
+/// corners must be past the plane that touches the cylinder on the side of `tip`, the flat's
+/// corner on the support.
+///
+/// The distances are taken from the stored origin and axis and enclosed, as a rounded one can
+/// read as within the zone from just past it. One the enclosure leaves open is not shown:
+/// `Some(false)`.
 #[must_use]
 pub fn covers(body: &Brep, support: FaceId, corners: &[Point3], tip: Point3) -> Option<bool> {
-    let zone = body.resolution().zone().mm();
+    let zone = Ivl::from(body.resolution().zone().mm());
     let (on, out) = outward_normal(body, support)?;
-    let on = Point3::ORIGIN + on;
-    let behind = |n: Vec3, at: Point3| corners.iter().all(|&v| (v - at).dot(n) <= zone);
+    let (on, out) = (on.to_point(), out.map(Ivl::from));
+    let from = |o: Point3, p: Point3| {
+        Vec3::new(
+            Ivl::difference(p.x, o.x),
+            Ivl::difference(p.y, o.y),
+            Ivl::difference(p.z, o.z),
+        )
+    };
+    // whether `x` is positive, where its sign is shown
+    let sign = |x: Ivl| (x.lo > 0.0 || x.hi < 0.0).then_some(x.lo > 0.0);
     match body.face(support)?.surface() {
-        Surface::Plane(_) => Some(behind(out, on)),
+        Surface::Plane(p) => {
+            let (o, n) = (p.frame().origin(), p.frame().z().as_vec().map(Ivl::from));
+            let outward = sign(n.dot(out))?;
+            let most = zone * n.norm();
+            Some(corners.iter().all(|&v| {
+                let height = from(o, v).dot(n);
+                let height = if outward { height } else { -height };
+                height.hi <= most.lo
+            }))
+        }
         Surface::Cylinder(c) => {
-            let (o, axis) = (c.frame().origin(), c.frame().z().as_vec());
-            let radial = |p: Point3| (p - o) - axis * (p - o).dot(axis);
-            if out.dot(radial(on)) > 0.0 {
-                let r = c.radius().mm() + zone;
-                return Some(corners.iter().all(|&v| radial(v).length() <= r));
+            let (o, axis) = (c.frame().origin(), c.frame().z().as_vec().map(Ivl::from));
+            // at a right angle to the axis, as long as `p` is far from it times the axis' length
+            let arm = |p: Point3| from(o, p).cross(axis);
+            let r = Ivl::from(c.radius().mm());
+            if sign(arm(on).dot(out.cross(axis)))? {
+                let most = (r + zone) * axis.norm();
+                return Some(corners.iter().all(|&v| arm(v).norm().hi <= most.lo));
             }
-            Some(behind(-radial(tip).normalized()?.as_vec(), tip))
+            let side = arm(tip);
+            let least = (r - zone) * axis.norm() * side.norm();
+            Some(corners.iter().all(|&v| arm(v).dot(side).lo >= least.hi))
         }
         _ => None,
     }
