@@ -4808,6 +4808,7 @@ mod tests {
                     );
                     assert!(held < 2.1 * d, "{swap} {v}: {held:e}");
                 } else {
+                    assert!(on.step < 3.1 * d && held < 6.2 * d, "{swap} {v}: {held:e}");
                     assert!(
                         miss > 2.9 * d && moved > 2.9 * d,
                         "{swap} {v}: {miss:e} {moved:e}"
@@ -4815,6 +4816,26 @@ mod tests {
                 }
             }
         }
+        // with weights, what each side runs on by holds it
+        let weights = scx_nurbs_surface::Net::new(5, 2, vec![1.0, 2.0].repeat(5));
+        let heavy = scx_nurbs_surface::NurbsSurface::new(
+            net.knot_vector(ParamAxis::U).clone(),
+            net.knot_vector(ParamAxis::V).clone(),
+            net.points().clone(),
+            weights.ok(),
+        )
+        .and_then(|n| n.with_period(ParamAxis::U))
+        .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let heavy = Surface::Nurbs(std::sync::Arc::new(heavy));
+        let way = through(vec![[4.0 - e, 1.2], [4.0 + e, 1.2]]);
+        let on = unrolled(&heavy, &way, (0.0, 1.0), || Some(())).unwrap_or_else(|| unreachable!());
+        let end = way.point(1.0);
+        let miss = (on.surface.point(end) - heavy.point(end)).length();
+        assert!(
+            miss > 1.05 * d && miss <= on.step,
+            "{miss:e} over {:e}",
+            on.step
+        );
         // the units asked first: none given, no bound
         let ring = Surface::Nurbs(std::sync::Arc::new(net));
         let strip =

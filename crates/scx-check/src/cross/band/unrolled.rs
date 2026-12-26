@@ -17,6 +17,10 @@
 //! That pays for the image alone. A band goes from the image into the face by the partial across,
 //! which counts no step either: a band that one measured side made possible holds what its strip may
 //! step by ([`over_cuts`]) as it holds a procedural net's pad, in its depth and in its link.
+//!
+//! Both gaps are known over the other parameter's domain. Past an open end of that the two rows part
+//! further as they run on: by a factor from the last span's length ([`grown`]), or on a net with
+//! weights by no more than each runs on by ([`run_on`]).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -55,7 +59,8 @@ pub(super) fn unrolled<'a>(
     (t0, t1): (f64, f64),
     mut tick: impl FnMut() -> Option<()>,
 ) -> Option<Unrolled<'a>> {
-    let (net, copies) = met(s, p.enclose_over(t0, t1))?;
+    let at = p.enclose_over(t0, t1);
+    let (net, copies) = met(s, at)?;
     let Some(net) = net.filter(|_| copies.into_iter().any(over)) else {
         return Some(Unrolled {
             surface: Cow::Borrowed(s),
@@ -78,10 +83,149 @@ pub(super) fn unrolled<'a>(
         }
         laid = Some(r.surface);
     }
+    let laid = Surface::Nurbs(Arc::new(laid?));
+    if step != 0.0 {
+        // The stated gap holds over the other parameter's domain; past an open end both run on.
+        let on = hull_of(p, (t0, t1)).unwrap_or(at);
+        step = match grown(s, copies, on) {
+            Some(by) => (Ivl::from(step) * Ivl::from(by)).hi,
+            None => {
+                let mut sum = Ivl::from(step);
+                for of in [s, &laid] {
+                    sum = sum + Ivl::from(run_on(of, net, copies, at, on, &mut tick)?);
+                }
+                sum.hi
+            }
+        };
+        if !step.is_finite() {
+            return None;
+        }
+    }
     Some(Unrolled {
-        surface: Cow::Owned(Surface::Nurbs(Arc::new(laid?))),
+        surface: Cow::Owned(laid),
         step,
     })
+}
+
+/// The hull of `p` over [`HULL_PIECES`] equal pieces of `[t0, t1]`: a pcurve that ends on an open end
+/// of a net is known to stay by it far closer than its enclosure in one piece tells.
+fn hull_of(p: &Curve2, (t0, t1): (f64, f64)) -> Option<Point2<Ivl>> {
+    let cut = |k: u32| {
+        if k == HULL_PIECES {
+            t1
+        } else {
+            t0 + (t1 - t0) * (f64::from(k) / f64::from(HULL_PIECES))
+        }
+    };
+    (0..HULL_PIECES)
+        .map(|k| p.enclose_over(cut(k), cut(k + 1)))
+        .reduce(|a, b| Point2::new(a.x.hull(b.x), a.y.hull(b.y)))
+}
+
+/// The pieces [`hull_of`] reads a pcurve in, a reading each.
+const HULL_PIECES: u32 = 16;
+
+/// How many times the gap at a cut of the net `s` may be over the parameters `on` across, those past
+/// an open end included; one inside the domain. `None` on a net with weights, and on a definition,
+/// whose own points past the end need not be its net's ([`run_on`] then).
+///
+/// The two sides of the cut are apart by a spline across whose control points are no longer than the
+/// gap: the difference of the end rows, or of the net's rows on knots along that rounding moved. Past
+/// an end it is its end piece carried on. Each of de Boor's `p` steps there takes `(1 - a) x + a y`
+/// with `a` a ratio over a stretch of knots that holds the end's span, `h` long, so at `d` past the
+/// end no step makes the points longer than `|1 - a| + |a| <= 1 + 2 d / h` times.
+fn grown(s: &Surface, copies: [Copies; 2], on: Point2<Ivl>) -> Option<f64> {
+    let Surface::Nurbs(net) = s else {
+        return None;
+    };
+    if net.weights().is_some() {
+        return None;
+    }
+    let one = Ivl::from(1.0);
+    let mut most = 1.0_f64;
+    // each axis across the cut of the copies beside it
+    for ((axis, c), x) in [ParamAxis::V, ParamAxis::U]
+        .into_iter()
+        .zip(copies)
+        .zip([on.y, on.x])
+    {
+        if !over(c) || net.period(axis).is_some() {
+            continue;
+        }
+        let kv = net.knot_vector(axis);
+        // the proof's stretches end on the end itself
+        if !kv.is_clamped() {
+            return None;
+        }
+        let (a, b) = kv.ends();
+        let inside = |t: &&f64| **t > a && **t < b;
+        let first = kv.knots().iter().find(inside).copied().unwrap_or(b);
+        let last = kv.knots().iter().rev().find(inside).copied().unwrap_or(a);
+        for (way, span) in [
+            (
+                Ivl::from(a) - Ivl::from(x.lo),
+                Ivl::from(first) - Ivl::from(a),
+            ),
+            (
+                Ivl::from(x.hi) - Ivl::from(b),
+                Ivl::from(b) - Ivl::from(last),
+            ),
+        ] {
+            if way.hi <= 0.0 {
+                continue;
+            }
+            let step = one + Ivl::from(2.0) * Ivl::from(way.hi) / span;
+            let by = (0..kv.degree()).fold(one, |by, _| by * step);
+            most = most.max(by.hi);
+        }
+    }
+    most.is_finite().then_some(most)
+}
+
+/// The most, in mm, that a point of `of` at parameters of `on` past an open end of `net` is from the
+/// point of `of` on that end at the same parameter along the cut: its speed across over the way there.
+///
+/// The gap at a cut is known between the two end rows over the other parameter's domain. Past an
+/// open end of that the rows part further. Where [`grown`] does not say by how much, a step there is no more than the gap at the end and this on either side of it. A direction that repeats has no
+/// such end, and one of rounding size costs as little. `at` is the box asked along the cut; `None`
+/// where the speed is not known, or `tick` gives no unit.
+fn run_on(
+    of: &Surface,
+    net: &NurbsSurface<3>,
+    copies: [Copies; 2],
+    at: Point2<Ivl>,
+    on: Point2<Ivl>,
+    tick: &mut impl FnMut() -> Option<()>,
+) -> Option<f64> {
+    let mut most = 0.0_f64;
+    for (axis, c) in [ParamAxis::U, ParamAxis::V].into_iter().zip(copies) {
+        let across = axis.opposite();
+        if !over(c) || net.period(across).is_some() {
+            continue;
+        }
+        let (a, b) = net.knot_vector(across).ends();
+        let (cut, x) = match axis {
+            ParamAxis::U => (at.x, on.y),
+            ParamAxis::V => (at.y, on.x),
+        };
+        // both sides of a cut the range only comes to
+        let by = 4.0 * f64::EPSILON * (cut.mag() + net.period(axis).unwrap_or(0.0));
+        for (lo, hi) in [(x.lo, a), (b, x.hi)] {
+            if hi <= lo {
+                continue;
+            }
+            // perf: one speed reading for a pcurve or a strip past an open end, over a cut only.
+            tick()?;
+            let (from, to) = (cut.lo - by, cut.hi + by);
+            let (uv, k) = match axis {
+                ParamAxis::U => (Extent2d::from_bounds(from, lo, to, hi)?, 1),
+                ParamAxis::V => (Extent2d::from_bounds(lo, from, hi, to)?, 0),
+            };
+            let speed = *super::speeds(of, uv)?.get(k)?;
+            most = most.max((Ivl::from(speed) * (Ivl::from(hi) - Ivl::from(lo))).hi);
+        }
+    }
+    most.is_finite().then_some(most)
 }
 
 /// The most, in mm, that the points of `s` step by at cuts on a way in the box `uv`, which no partial
@@ -90,8 +234,15 @@ pub(super) fn unrolled<'a>(
 /// A band's way from the image to a point of its strip is a straight run along the pcurve's side or
 /// piece and one across. A straight run goes over each cut once at most, and there the surface steps
 /// from one end row of the net to the other at one parameter across, by no more than
-/// [`NurbsSurface::cut_gap`]: so twice that for every cut in the box.
-pub(super) fn over_cuts(s: &Surface, uv: Extent2d) -> Option<f64> {
+/// [`NurbsSurface::cut_gap`]: so twice that for every cut in the box, and where the box runs past an
+/// open end across, what the rows part by there ([`grown`], [`run_on`]). `tick` is asked for a
+/// unit for every [`A_UNIT`] numbers of the two end rows before they are read; `None` where it gives
+/// none.
+pub(super) fn over_cuts(
+    s: &Surface,
+    uv: Extent2d,
+    mut tick: impl FnMut() -> Option<()>,
+) -> Option<f64> {
     let at = Point2::new(
         Ivl::new(uv.x_min(), uv.x_max()),
         Ivl::new(uv.y_min(), uv.y_max()),
@@ -102,8 +253,20 @@ pub(super) fn over_cuts(s: &Surface, uv: Extent2d) -> Option<f64> {
         if !over(c) {
             continue;
         }
-        let gap = net?.cut_gap(axis)?;
+        let net = net?;
+        for _ in 0..row_numbers(net, axis).div_ceil(A_UNIT) {
+            tick()?;
+        }
+        let gap = net.cut_gap(axis)?;
         if gap != 0.0 {
+            let gap = match grown(s, copies, at) {
+                Some(by) => Ivl::from(gap) * Ivl::from(by),
+                None => {
+                    let on = run_on(s, net, copies, at, at, &mut tick)?;
+                    Ivl::from(gap) + Ivl::from(2.0) * Ivl::from(on)
+                }
+            }
+            .hi;
             let cuts = f64::from(c.1) - f64::from(c.0);
             sum = (Ivl::from(sum) + Ivl::from(2.0 * cuts) * Ivl::from(gap)).hi;
         }
@@ -115,6 +278,20 @@ const fn over(c: Copies) -> bool {
     c.0 != c.1
 }
 
+/// The numbers in the two end rows of `net` across `axis`.
+fn row_numbers(net: &NurbsSurface<3>, axis: ParamAxis) -> usize {
+    let row = match axis {
+        ParamAxis::U => net.points().ncols(),
+        ParamAxis::V => net.points().nrows(),
+    };
+    row.saturating_mul(2 * numbers_each(net))
+}
+
+/// `P`, and on a rational net `w` and `w P`.
+fn numbers_each(net: &NurbsSurface<3>) -> usize {
+    if net.weights().is_some() { 7 } else { 3 }
+}
+
 /// The numbers `net` holds laid out over `copies` each way, the first row of every copy but the
 /// first left out; `None` past [`MOST`].
 fn laid_numbers(net: &NurbsSurface<3>, copies: [Copies; 2]) -> Option<usize> {
@@ -124,9 +301,7 @@ fn laid_numbers(net: &NurbsSurface<3>, copies: [Copies; 2]) -> Option<usize> {
     };
     let points = net.points();
     let all = rows(points.nrows(), copies[0])?.checked_mul(rows(points.ncols(), copies[1])?)?;
-    // `P`, and on a rational net `w` and `w P`
-    let each = if net.weights().is_some() { 7 } else { 3 };
-    all.checked_mul(each).filter(|&n| n <= MOST)
+    all.checked_mul(numbers_each(net)).filter(|&n| n <= MOST)
 }
 
 /// The net a surface is read on, where it is one.
