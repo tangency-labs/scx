@@ -171627,3 +171627,10 @@ on its rim, which the kernel's search has already read.
 - `exp2`, `powf`, `exp_m1` and the hyperbolic functions keep `exp_core`.
 - Tests: the first phase against the function before it over the domain, beside each limit and at the vendored worst cases, with the last phase forced; `two_prod_err` against the FMA.
 - pin: nothing to port. Its `det::exp` is the libm crate's, which does not round correctly. sampled: none. retries: none (the last phase was there before). slow-downs: none.
+
+## PF10130 as built (12-26): zero stays in a primitive's enclosure at its vertices (PR #749)
+
+- **Before:** the kernel reads a point as on a vertex when it is within the zone along each axis, up to 1.7 zones away (docs/12 `vertex-box-band`). The short cut of `scx-hybrid` for blocks, cylinders and spheres goes by the distance alone, so such a point got a signed distance, and its enclosure left out zero.
+- **Now:** where a cell meets the box of a vertex the enclosure holds zero, and a point there is classified as on any other body. The up to eight corners and the zone are kept when the body is recognised.
+- Checked at 9 bodies (a block and a cylinder at the origin, 2.3 m off and turned, a 4 m block, a sphere at the origin and off), each at its corners, edges, seam, rims, poles and walls, up to 2.5 zones along each axis: 11,972 points on a vertex had a nonzero answer and an enclosure without zero, none has now. Every other count is the same, so no answer off a vertex was lost. 394 of them are at a sphere's poles, at an offset of one whole zone along the axis, which rounds to just over it.
+- Tests: `native::tests`, the band at a block's and a cylinder's corner, and at all eight corners of a block with a gap in its vertex numbers. sampled: none. retries: none. slow-downs: at most eight comparisons a query.
