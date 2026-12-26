@@ -320,7 +320,9 @@ impl Work<'_, '_> {
             let sign = |x: f64| if x < 0.0 { -1.0 } else { 1.0 };
             let before = run.dot(old) * sign(run.dot(axis)) * sign(old.dot(normal));
             let lean = (axis.dot(normal) / normal.length() - before).abs();
-            2.0 * r * lean * length > self.tol * self.tol
+            // Two stored directions tell no less than this apart: a round of 217 whose own axis was
+            // 2e-15 off its edge has not leaned, though over 1007 mm that parts the rulings.
+            lean > SAME_DIRECTION && 2.0 * r * lean * length > self.tol * self.tol
         });
         (!touched || leaned || turned > self.tol).then_some(Turn {
             round: (c.frame().origin(), axis),

@@ -801,3 +801,53 @@ fn a_lid_that_leans_along_the_round_keeps_no_middle_line() {
     }
     assert_eq!((kept, refused), (40, 60));
 }
+
+/// On a block of 1000 with a round of 200 the last bits of a stored normal are worth more than the
+/// resolution in the chord they open: 8e-15 of lean over 1000 mm. They are no lean: the lid keeps
+/// the line it touches the round in.
+#[test]
+fn a_long_lids_rounding_is_no_lean() {
+    use scx_surface::Plane;
+
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let frame = Frame::new(P::new(-500., -500., -500.), V::Z, V::X).unwrap();
+    let blank = scx_make::block(&frame, [Length::from_mm(1000.); 3], cx)
+        .unwrap()
+        .body;
+    let sharp = blank
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()]
+                .iter()
+                .all(|v| v.point().y == -500. && v.point().z == 500.)
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![sharp],
+        size: Size::Radius(Length::from_mm(200.)),
+        section: Section::Circle,
+    };
+    let body = scx_blend::blend(&blank, &[ask], cx).unwrap().done.body;
+    let lid = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z > 0.999))
+        .unwrap()
+        .id();
+    for h in [0., 2e-15, 8e-15, -8e-15] {
+        let frame = Frame::new(P::new(0., -300., 500.), V::new(h, 0., 1.), V::X).unwrap();
+        let with = [(lid, Surface::Plane(Plane::new(frame)))];
+        let done = scx_local::replace_faces(&body, &with, cx).unwrap().body;
+        for x in [-500., 500.] {
+            let off = done
+                .vertices()
+                .map(|v| v.point().distance(P::new(x, -300., 500.)))
+                .fold(f64::INFINITY, f64::min);
+            assert!(off < 1e-9, "{off} off at {h} {x}");
+        }
+        let check = scx_check::check(&done, cx, scx_check::Scope::Full).unwrap();
+        assert!(check.is_clean(), "{check:?}");
+    }
+}
