@@ -349,8 +349,8 @@ fn found(
             }
             // A NURBS round beside a moved face follows it as the pin's offset follows one
             // (row `PF1448`), and as an analytic one follows a turn, unless geometry promotion
-            // is off: a turn then moves the net as the plain face it is (row `PF8350`). Never
-            // asked itself.
+            // is off: a turn then moves the net as the plain face it is (row `PF8350`). One asked
+            // itself, or that ends on another, is read by `nets::picked` (row `PF9872`).
             Surface::Nurbs(_)
                 if !asked.contains_key(&f) && (moves == Moves::Offset || cx.promotes()) =>
             {
@@ -514,7 +514,7 @@ fn found(
 /// `None` (read by the routes, as before picked rounds were read) for a face that is no clean
 /// round, as the pin moves such a face as a face: one `identify` or the read refuses (the
 /// pin's `recognised(..).ok()`, a classification, not a retry), a chord or smooth section, a
-/// NURBS round, and a round asked with both its faces (moved as a face about its own axis)
+/// NURBS round (read before by [`nets::picked`]), and a round asked with both its faces (moved as a face about its own axis)
 /// or with a face at another distance.
 ///
 /// **Cost.** Only an asked cylinder, torus or stored blend is read: `identify`'s tangency
@@ -1643,7 +1643,7 @@ fn at_an_angle([n1, n2]: [Vec3; 2]) -> bool {
 /// [`follow`]), the proof that its ribs between the samples are the round's.
 ///
 /// Every other reading leaves it an ordinary face, as before NURBS rounds were followed: a
-/// face that is no round, a chain, a round of another section or of a varying radius, one
+/// face that is no round, a chain (followed by [`nets::picked`] in an offset), a round of another section or of a varying radius, one
 /// whose supports are not two, and a half round between parallel faces (the pin's
 /// `at_an_angle`, which skips it too). The pin refuses the chains and other sections
 /// (`OffsetFacesRefusal::Unsupported`); scx keeps its ordinary offset there, so no case that
