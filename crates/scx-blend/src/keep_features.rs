@@ -5634,6 +5634,22 @@ fn rim_of(body: &Brep, support: FaceId, walls: &[FaceId]) -> BTreeSet<scx_brep::
         .collect()
 }
 
+/// A place on a rim where one of its stretches ends: a vertex of it, or a cut within an edge of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Station {
+    Vertex(scx_brep::VertexId),
+    Cut(scx_brep::EdgeId, usize),
+}
+
+/// A part of a rim between two neighbouring cuts ([`at_rim`]), however short.
+#[derive(Debug)]
+struct Stretch {
+    ends: [Station; 2],
+    length: f64,
+    /// The solids proved to hold all of it, none where it is on none; `None` where that is not told.
+    held: Option<BTreeSet<scx_brep::RegionId>>,
+}
+
 /// Which solids of a piece reach a rim ([`at_rim`]).
 #[derive(Debug, Default)]
 struct Reached {
@@ -5644,8 +5660,10 @@ struct Reached {
     unsure: BTreeSet<scx_brep::RegionId>,
     /// Whether part of the rim was not told, which may be any solid's.
     unread: bool,
-    /// Whether part of the rim is on no solid.
-    bare: bool,
+    /// All of the rim, in stretches.
+    stretches: Vec<Stretch>,
+    /// How far from what is held a place of the rim still is one with it.
+    reach: f64,
 }
 
 impl Reached {
@@ -5658,13 +5676,43 @@ impl Reached {
             && !apart.iter().any(|r| self.unsure.contains(r));
         (apart.is_empty() || told).then_some(apart)
     }
+
+    /// Whether `solid` holds all of the rim: another question than whether it is joined, which one stretch
+    /// tells. No stretch is on none or on others alone. Those not told, a rounding between two cuts of one
+    /// place or what lies within the resolution of a corner, are taken together where they meet, over the
+    /// rim's vertices too: every place of them is within the reach of what is held on either side, or the
+    /// rim is not held.
+    fn covers(&self, solid: scx_brep::RegionId) -> bool {
+        let mut open: Vec<(BTreeSet<Station>, f64)> = Vec::new();
+        for s in &self.stretches {
+            match &s.held {
+                Some(held) if held.contains(&solid) => {}
+                Some(_) => return false,
+                None => {
+                    let mut run = (BTreeSet::from(s.ends), s.length);
+                    open.retain(|(at, length)| {
+                        let apart = at.is_disjoint(&run.0);
+                        if !apart {
+                            run.0.extend(at);
+                            run.1 += length;
+                        }
+                        apart
+                    });
+                    open.push(run);
+                }
+            }
+        }
+        open.iter().all(|(_, length)| *length <= 2.0 * self.reach)
+    }
 }
 
 /// Which solids of `piece` reach the edges `rim` of `body`: a solid is joined by a stretch of the rim,
 /// never by a point of it, so what is told does not hang on where an edge of either is split. Each edge
 /// of the rim is cut where an edge of the piece or the surface of one of its faces meets it. Between two
 /// cuts it lies on one face of the piece, inside it, or on none, as its middle does; that it lies on a
-/// face is proved along all of the stretch, and so is that it runs along an edge.
+/// face is proved along all of the stretch, and so is that it runs along an edge. Where an edge of that
+/// face is not proved to be met only at the cuts, the stretch may leave the face unseen: it joins the
+/// solid by its middle, and is not told to be held.
 ///
 /// The work is `budget`'s, one for all of the rim.
 ///
@@ -5691,14 +5739,19 @@ fn at_rim(
             .flat_map(solids)
             .collect()
     };
-    let mut got = Reached::default();
+    let mut got = Reached {
+        reach: near(Accuracy::ZERO, Accuracy::ZERO),
+        ..Reached::default()
+    };
     for g in rim.iter().filter_map(|&g| body.edge(g)) {
         let EdgeShape::Curve { curve, interval } = g.shape() else {
             continue;
         };
         let held = g.bounding_box();
         let mut cuts = vec![interval.min(), interval.max()];
-        let mut shared: Vec<Extent1d> = Vec::new();
+        let mut shared: Vec<(Extent1d, Vec<scx_brep::RegionId>)> = Vec::new();
+        // the edges that may meet this one elsewhere too
+        let mut doubted: BTreeSet<scx_brep::EdgeId> = BTreeSet::new();
         for e in piece.edges() {
             cx.stop
                 .check()
@@ -5726,15 +5779,22 @@ fn at_rim(
                 }
                 Err(_) => {
                     got.unread = true;
+                    doubted.insert(e.id());
                     continue;
                 }
             };
+            // two lines are near each other along one stretch at most, which is then all there is
+            let lines = matches!((curve, c), (Curve::Line(_), Curve::Line(_)));
+            if !met.proved && !(lines && met.owed.is_none() && !met.meets.is_empty()) {
+                doubted.insert(e.id());
+                got.unsure.extend(beside(e));
+            }
             for m in met.meets {
                 match m {
                     Meeting::Overlap { over: [on, _], .. } => {
                         cuts.extend([on.min(), on.max()]);
                         if met.owed.is_none() {
-                            shared.push(on);
+                            shared.push((on, beside(e)));
                             got.joined.extend(beside(e));
                         } else {
                             got.unsure.extend(beside(e));
@@ -5781,47 +5841,127 @@ fn at_rim(
             }
         }
         cuts.sort_by(f64::total_cmp);
-        let zone = near(acc(g), Accuracy::ZERO);
-        for (&lo, &hi) in cuts.iter().zip(cuts.iter().skip(1)) {
-            let p = curve.point(0.5 * (lo + hi));
-            // two cuts at one place
-            if [lo, hi]
+        cuts.dedup();
+        let last = cuts.len().saturating_sub(1);
+        let station = |k: usize| match k {
+            0 => Station::Vertex(g.start().id()),
+            k if k == last => Station::Vertex(g.end().id()),
+            k => Station::Cut(g.id(), k),
+        };
+        for (k, (&lo, &hi)) in cuts.iter().zip(cuts.iter().skip(1)).enumerate() {
+            let at = |i: u32| curve.point(lo + (hi - lo) * f64::from(i) / 8.0);
+            let length = (0..8).map(|i| at(i).distance(at(i + 1))).sum();
+            let along: BTreeSet<_> = shared
                 .iter()
-                .all(|&t| curve.point(t).distance(p) <= 2.0 * zone)
-                || shared.iter().any(|s| s.min() <= lo && hi <= s.max())
-            {
-                continue;
-            }
-            match placed(piece, p, support, budget, cx)? {
-                Some(PointClass::On(Entity::Face(f))) => {
-                    let Some(f) = piece.face(f) else { continue };
-                    let reach = near(acc(g), f.accuracy().unwrap_or(Accuracy::ZERO));
-                    let proved = match Extent1d::new(lo, hi) {
-                        Some(over) => lies_on((curve, &over), f, reach, budget, cx)?,
-                        None => false,
-                    };
-                    let of = if proved {
-                        &mut got.joined
-                    } else {
-                        &mut got.unsure
-                    };
-                    of.extend(solids(f));
+                .filter(|(s, _)| s.min() <= lo && hi <= s.max())
+                .flat_map(|(_, of)| of.iter().copied())
+                .collect();
+            let held = if along.is_empty() {
+                // the rim's own end is no cut unless the piece is met there: it tells as the middle does
+                // where that is within the resolution of a corner
+                let mut looks = vec![0.5 * (lo + hi)];
+                looks.extend(
+                    [lo, hi]
+                        .into_iter()
+                        .filter(|t| *t == interval.min() || *t == interval.max()),
+                );
+                let mut held = None;
+                for t in looks {
+                    held = on_stretch(
+                        (curve, t, [lo, hi]),
+                        piece,
+                        support,
+                        &doubted,
+                        near,
+                        acc(g),
+                        &mut got,
+                        budget,
+                        cx,
+                    )?;
+                    if held.is_some() {
+                        break;
+                    }
                 }
-                Some(PointClass::On(Entity::Edge(e))) => {
-                    got.unsure
-                        .extend(piece.edge(e).into_iter().flat_map(beside));
-                }
-                Some(PointClass::In(r))
-                    if piece.region(r).is_some_and(scx_brep::Region::is_solid) =>
-                {
-                    got.joined.insert(r);
-                }
-                Some(PointClass::In(_)) => got.bare = true,
-                Some(_) | None => got.unread = true,
-            }
+                held
+            } else {
+                Some(along)
+            };
+            got.stretches.push(Stretch {
+                ends: [station(k), station(k + 1)],
+                length,
+                held,
+            });
         }
     }
     Ok(got)
+}
+
+/// The solids that hold the stretch of `curve` between two neighbouring cuts, as its place at `t` tells,
+/// none where it is on none; `None` where that does not tell it. What is learnt of who is joined goes to
+/// `got`.
+///
+/// # Errors
+///
+/// As [`at_rim`].
+#[allow(clippy::too_many_arguments)]
+fn on_stretch(
+    (curve, t, [lo, hi]): (&Curve, f64, [f64; 2]),
+    piece: &Brep,
+    support: FaceId,
+    doubted: &BTreeSet<scx_brep::EdgeId>,
+    near: impl Fn(Accuracy, Accuracy) -> f64,
+    acc: Accuracy,
+    got: &mut Reached,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<BTreeSet<scx_brep::RegionId>>, InsertError> {
+    let beside = |e: scx_brep::Edge<'_>| -> Vec<scx_brep::RegionId> {
+        e.fins()
+            .filter_map(|fin| piece.face(fin.face))
+            .flat_map(solids)
+            .collect()
+    };
+    Ok(match placed(piece, curve.point(t), support, budget, cx)? {
+        Some(PointClass::On(Entity::Face(f))) => {
+            let Some(f) = piece.face(f) else {
+                return Ok(None);
+            };
+            let reach = near(acc, f.accuracy().unwrap_or(Accuracy::ZERO));
+            let proved = match Extent1d::new(lo, hi) {
+                Some(over) => lies_on((curve, &over), f, reach, budget, cx)?,
+                None => false,
+            };
+            if !proved {
+                got.unsure.extend(solids(f));
+                return Ok(None);
+            }
+            got.joined.extend(solids(f));
+            let whole = !f.uses().any(|u| doubted.contains(&u.edge().id()));
+            whole.then(|| solids(f).collect())
+        }
+        Some(PointClass::On(Entity::Edge(e))) => {
+            got.unsure
+                .extend(piece.edge(e).into_iter().flat_map(beside));
+            None
+        }
+        Some(PointClass::On(Entity::Vertex(v))) => {
+            let at = piece.vertex(v).into_iter();
+            got.unsure.extend(
+                at.flat_map(|v| v.edges().collect::<Vec<_>>())
+                    .flat_map(beside),
+            );
+            None
+        }
+        Some(PointClass::In(r)) if piece.region(r).is_some_and(scx_brep::Region::is_solid) => {
+            got.joined.insert(r);
+            Some(BTreeSet::from([r]))
+        }
+        Some(PointClass::In(_)) => Some(BTreeSet::new()),
+        Some(_) | None => {
+            got.unread = true;
+            None
+        }
+    })
 }
 
 /// Where the curve meets the surface of `face` over the face's box: its crossings and touches, and the ends
@@ -5984,7 +6124,7 @@ fn piece_at_foot(
     let foot = at_rim(body, &rim, tool, support, &mut budget, cx)?;
     let mut held = foot.joined.iter();
     let one = match (held.next(), held.next()) {
-        (Some(&one), None) if !foot.bare && foot.apart(tool).is_some() => {
+        (Some(&one), None) if foot.covers(one) && foot.apart(tool).is_some() => {
             crate::carry_on::piece(tool, one, cx)?
         }
         _ => None,
@@ -6640,8 +6780,9 @@ mod tests {
             let cx = plain.cx(&doc);
             let mut budget = cx.budget();
             let got = at_rim(&below, &rim, &piece, top, &mut budget, &cx).unwrap();
-            assert!(budget.used() > 0 && !got.unread && got.bare);
-            assert!(got.joined.contains(&solid_at(&piece, 2.0)));
+            let one = solid_at(&piece, 2.0);
+            assert!(budget.used() > 0 && !got.unread && !got.covers(one));
+            assert!(got.joined.contains(&one));
             (got, piece)
         };
         for rim in [
@@ -6710,6 +6851,126 @@ mod tests {
                 let apart = got.apart(&piece);
                 assert_eq!(apart, joins.then(Vec::new), "{x} {at:?} {got:?}");
             }
+        }
+    }
+
+    /// A foot is held where one solid holds all of it, wherever it is split (row `PF9565`, review 1325G): an
+    /// opening nine zones wide under it is seen in three parts of three zones as in one, one of two and a half
+    /// zones too, where the middles of the parts are within the resolution of its sides. Under a foot held
+    /// all along, the same splits tell nothing else.
+    #[test]
+    fn a_foot_is_held_where_one_solid_holds_all_of_it_however_it_is_split() {
+        // the prism over `p` from -0.5 to 0.5, and a box clear of the mouth
+        let ask = |p: &[[f64; 2]], at: &[f64]| {
+            let doc = scx_brep::Document::default();
+            let mut plain = scx_brep::op::PlainCx::new();
+            let q = |i: usize| Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
+            let segs = (0..p.len())
+                .map(|i| Segment::line(q(i), q(i + 1)))
+                .collect();
+            let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+            let to = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+            let mm = Length::from_mm;
+            let under = extrude(
+                &region,
+                &to,
+                Span::new(mm(-0.5), mm(0.5)),
+                &mut plain.cx(&doc),
+            )
+            .unwrap()
+            .body;
+            let clear = split_box([15.0, 16.0], [0.0, 1.0], [0.0, 1.0], &[]);
+            let (below, rim, top, piece) = over_a_mouth(at, &[under, clear]);
+            let cx = &mut plain.cx(&doc);
+            let one = solid_at(&piece, 2.0);
+            let got = at_rim(&below, &rim, &piece, top, &mut cx.budget(), cx).unwrap();
+            assert!(
+                !got.unread && got.joined == BTreeSet::from([one]),
+                "{at:?} {got:?}"
+            );
+            let rim: Vec<_> = rim.into_iter().collect();
+            let foot = piece_at_foot(&below, &piece, &rim, top, cx).unwrap().0;
+            assert_eq!(foot.is_some(), got.covers(one), "{at:?}");
+            got.covers(one)
+        };
+        let slit = |w: f64| {
+            let (a, b) = (7.0, 7.0 + w);
+            [
+                [-1.0, -1.0],
+                [a, -1.0],
+                [a, 1.0],
+                [b, 1.0],
+                [b, -1.0],
+                [11.0, -1.0],
+                [11.0, 5.0],
+                [-1.0, 5.0],
+            ]
+        };
+        let whole = [[-1.0, -1.0], [11.0, -1.0], [11.0, 5.0], [-1.0, 5.0]];
+        // its corners on the rim's, which is split close to one of them too
+        let level = [[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]];
+        for at in [
+            &[][..],
+            &[7.000_03],
+            &[7.000_03, 7.000_06],
+            &[7.000_015],
+            &[5.0],
+        ] {
+            assert!(!ask(&slit(9e-5), at), "{at:?}");
+            assert!(ask(&whole, at), "{at:?}");
+            assert!(ask(&level, at), "{at:?}");
+        }
+        assert!(ask(&level, &[0.000_012]) && ask(&level, &[9.999_988]));
+        for at in [&[][..], &[7.000_012]] {
+            assert!(!ask(&slit(2.5e-5), at), "{at:?}");
+        }
+    }
+
+    /// Stretches that are not told add up over the rim's vertices, and one that others hold is not `solid`'s.
+    #[test]
+    fn short_stretches_not_told_add_up() {
+        let below = split_box([0.0, 10.0], [0.0, 4.0], [-1.0, 0.0], &[]);
+        let v: Vec<_> = below.vertices().map(|v| Station::Vertex(v.id())).collect();
+        let r: Vec<_> = below.regions().map(|r| r.id()).collect();
+        let (one, other) = (r[0], r[1]);
+        let covers = |parts: &[(usize, usize, f64, Option<&[scx_brep::RegionId]>)]| {
+            let stretches = parts.iter().map(|&(a, b, length, held)| Stretch {
+                ends: [v[a], v[b]],
+                length,
+                held: held.map(|h| h.iter().copied().collect()),
+            });
+            let got = Reached {
+                stretches: stretches.collect(),
+                reach: 1e-5,
+                ..Reached::default()
+            };
+            got.covers(one)
+        };
+        let held = Some(&[one][..]);
+        assert!(covers(&[
+            (0, 1, 5.0, held),
+            (1, 2, 1.9e-5, None),
+            (2, 0, 5.0, held)
+        ]));
+        assert!(!covers(&[
+            (0, 1, 5.0, held),
+            (1, 2, 1.5e-5, None),
+            (3, 0, 5.0, held),
+            (2, 3, 1.5e-5, None)
+        ]));
+        // the third joins the two
+        assert!(!covers(&[
+            (0, 1, 9e-6, None),
+            (2, 3, 9e-6, None),
+            (1, 2, 9e-6, None)
+        ]));
+        assert!(covers(&[
+            (0, 1, 1.5e-5, None),
+            (1, 2, 5.0, held),
+            (2, 3, 1.5e-5, None)
+        ]));
+        for none in [Some(&[][..]), Some(&[other][..])] {
+            assert!(!covers(&[(0, 1, 5.0, held), (1, 0, 1e-9, none)]));
         }
     }
 
