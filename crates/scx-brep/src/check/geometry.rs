@@ -113,7 +113,7 @@ fn speeds(surface: &Surface, uv: Point2) -> (f64, f64) {
 /// Whether a loop's joint from `end` to `start` holds within `budget` (3-D) away from any
 /// pole: the two lifted points within `budget`, and the joint's image too: each direction's
 /// gap taken to 3-D by that direction's own speed, summed, or where that sum is over the
-/// budget, the enclosed displacement along the joint ([`displacement`]). The larger speed
+/// budget, the enclosed displacement along the joint ([`Surface::displacement`]). The larger speed
 /// alone, the rule kept within `budget` of a pole, overstates a gap along the slower
 /// direction by the ratio of the speeds: a cone's slant gap of 2.3e-7 against a budget of
 /// 6e-5 was refused because its turn is 300 times faster (`QK3c`). The sum overstates a gap
@@ -139,7 +139,10 @@ fn joint_by(surface: &Surface, end: Point2, start: Point2, budget: f64, enclose:
     }
     let (su, sv) = speeds(surface, end);
     (end.x - start.x).abs() * su + (end.y - start.y).abs() * sv <= budget
-        || enclose && displacement(surface, end, start).is_some_and(|d| d <= budget)
+        || enclose
+            && surface
+                .displacement(end, start)
+                .is_some_and(|d| d <= budget)
 }
 
 /// Whether the joint from `end` to `start` moves along a NURBS net's iso line that is one
@@ -234,7 +237,7 @@ fn nearest_in(dom: &ParamDomain, x: f64) -> f64 {
 /// direction's overshoot by its own speed at `uv`, summed, and the distance between the two
 /// lifted points. The second is the distance itself, so a speed that changes over the
 /// overshoot cannot hide one. Where the sum is over the budget the overshoot may still be
-/// within it (two that cancel): the enclosed displacement decides ([`displacement`]), as it
+/// within it (two that cancel): the enclosed displacement decides ([`Surface::displacement`]), as it
 /// does in the joint's rule.
 ///
 /// At a pole, a NURBS side collapsed within `budget` included, a direction may have no speed
@@ -274,22 +277,6 @@ fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
         _ => false,
     };
     !at_line && joint_by(&net, uv, nearest, budget, true)
-}
-
-/// At least the distance between the surface's points at `from` and `to`: the length of
-/// `S_u du + S_v dv`, the partials enclosed over the box between them (the mean value form).
-/// `None` where they have no enclosure.
-fn displacement(surface: &Surface, from: Point2, to: Point2) -> Option<f64> {
-    let jet = surface.jet1_over(Extent2d::hull([from, to])?)?;
-    let du = Ivl::from(to.x) - Ivl::from(from.x);
-    let dv = Ivl::from(to.y) - Ivl::from(from.y);
-    let along = |a: Ivl, b: Ivl| a * du + b * dv;
-    let d = Vec3::new(
-        along(jet.su.x, jet.sv.x),
-        along(jet.su.y, jet.sv.y),
-        along(jet.su.z, jet.sv.z),
-    );
-    Some(d.norm().hi)
 }
 
 /// Every check on the selected edges, then the selected faces.
@@ -2334,11 +2321,7 @@ mod tests {
         ]);
         let near = |d: f64| near_domain(&s, Point2::new(1.0 + d, 1.0 + d), 1e-5);
         assert!(near(4e-6) && near(6e-6) && !near(8e-6));
-        let d = displacement(
-            &s,
-            Point2::new(1.0, 1.0),
-            Point2::new(1.0 + 3e-6, 1.0 + 4e-6),
-        );
+        let d = s.displacement(Point2::new(1.0, 1.0), Point2::new(1.0 + 3e-6, 1.0 + 4e-6));
         assert!((d.unwrap() - 5e-6).abs() < 1e-14);
     }
 

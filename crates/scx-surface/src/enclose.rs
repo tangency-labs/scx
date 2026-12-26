@@ -545,6 +545,23 @@ impl Surface {
         met?.step()
     }
 
+    /// At least the distance between the surface's points at `from` and `to`: the length of
+    /// `S_u du + S_v dv`, the partials enclosed over the box between them (the mean value form).
+    /// `None` where they have no enclosure.
+    #[must_use]
+    pub fn displacement(&self, from: Point2, to: Point2) -> Option<f64> {
+        let jet = self.jet1_over(Extent2d::hull([from, to])?)?;
+        let du = Ivl::from(to.x) - Ivl::from(from.x);
+        let dv = Ivl::from(to.y) - Ivl::from(from.y);
+        let along = |a: Ivl, b: Ivl| a * du + b * dv;
+        let d = Vec3::new(
+            along(jet.su.x, jet.sv.x),
+            along(jet.su.y, jet.sv.y),
+            along(jet.su.z, jet.sv.z),
+        );
+        Some(d.norm().hi)
+    }
+
     /// [`Surface::jet1_over`], unless `fails` holds of the hull of the parts read so far:
     /// then `None`, as where a part cannot be enclosed. For a test that holds of every
     /// enclosure wider than one it holds of (a bound worked out from the jet in outward

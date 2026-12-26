@@ -13594,7 +13594,7 @@ fn projected(
 /// given, one above `reach` too, and only a gap that cannot be enclosed is an error.
 // perf: one certified gap search to a width of NEAR * reach, only where the rail's gap was
 // proved past its reach (row PF5231)
-fn enclosed(
+pub(crate) fn enclosed(
     surface: &Surface,
     pc: &Curve2,
     curve: &Curve,

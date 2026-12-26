@@ -22908,7 +22908,7 @@ impl Insert<'_> {
         for (face, pieces) in paired {
             self.close_gap_with(face, &pieces)?;
         }
-        self.join_under()?;
+        self.join_under(budget)?;
         // and on the rail's support, between the side edge's end and the rail's
         for x in &extended {
             let (face, on) = if x.both && taken.contains(&(x.edge, x.support.0)) {

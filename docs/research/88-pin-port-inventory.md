@@ -171798,9 +171798,14 @@ or two asked in different sizes, stop at the slot (D161, D166, the coordinator's
   move the seam.
 - **Nets.** A bore's net ends at its seam. After the join the opening is a loop of its own, and `room::swallowed` asks whether the wall's end lies
   within it, at the end's corner; that stood 6e-15 past the net's range, read as outside, and refused `blend_consumed`, with the seam clear of
-  the opening too. The point is held in the surface's range now (`room::held`).
+  the opening too. The point is held in the surface's range now where that is
+  proved to move it by no more than the zone in space (`room::held`, `Surface::displacement`); further past, it is on the continuation and stays.
 - **Measured**, against the integral over the section and the Full check: the 508 blends of PF9039's table left refused, wrong or faulted at the
   bore are all right; 600 more with the seam's feet at 2 % to 102 % of the size, on either side, all right. On nets, of 300 blends 64 were refused
   `blend_consumed` and are right now, 167 were right, and 69 gave no answer in 200 s.
-- **Work.** One line against the blend's surface, only where both rails end past a foot; the direction test per open piece, only between rivals. No retries.
+- **The joined seam's record.** Each side's image is enclosed against the edge over the whole seam, the piece between the feet too, and must hold to the
+  zone or to what the two uses state; otherwise the end is refused. Edge and uses keep both parts' debts and the larger of their lengths and that gap
+  (`op::spanning`), no part's certificate as the whole's.
+- **Work.** One line against the blend's surface, only where both rails end past a foot; the direction test per open piece, only between rivals;
+  one certified gap search a side of a seam made whole. No retries.
 - **Tests**, `closed_end_cut`: five blends whole or in three, both modes, and one on nets.

@@ -112,7 +112,7 @@ use scx_check::{CheckError, Finding, Undecided, Why};
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{DecisionSite, Owed};
-use scx_num::domain::{ParamDomain, UvDomain};
+use scx_num::domain::ParamDomain;
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -619,7 +619,7 @@ fn swallowed(
             };
             let ats = (i == 0).then_some(start).into_iter().chain(middle);
             for at in ats {
-                let at = held(&face.surface().domain(), at);
+                let at = held(face.surface(), at, zone);
                 let side = by_blend
                     .contains_uv(at)
                     .or_else(|| with_others.contains_uv(at));
@@ -634,14 +634,23 @@ fn swallowed(
     Ok(false)
 }
 
-/// `at`, a point of a face's own loop, held in the bounded ends of its surface's domain: a
-/// loop along a net's side may stand past it by a rounding, where every point reads as outside.
-fn held(domain: &UvDomain, at: Point2) -> Point2 {
+/// `at`, a point of a face's own loop, held in the bounded ends of its surface's domain where
+/// that is proved to move it by no more than `zone` in space: a loop along a net's side may stand
+/// past it by a rounding, where every point reads as outside. A point further past, or whose move
+/// has no enclosure, is on the surface's continuation and stays.
+// perf: PF9223: one jet's enclosure over a box of a rounding's width, only for a point past the domain
+fn held(surface: &Surface, at: Point2, zone: f64) -> Point2 {
+    let domain = surface.domain();
     let hold = |d: &ParamDomain, x: f64| match d {
         ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
         _ => x,
     };
-    Point2::new(hold(&domain.u, at.x), hold(&domain.v, at.y))
+    let to = Point2::new(hold(&domain.u, at.x), hold(&domain.v, at.y));
+    if to != at && surface.displacement(at, to).is_some_and(|d| d <= zone) {
+        to
+    } else {
+        at
+    }
 }
 
 /// Whether `p` lies within `zone` of an edge between one of `loops` and a face of `new`.
@@ -1297,6 +1306,29 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_testkit::bodies::made;
     use std::sync::Arc;
+
+    /// Row PF9223: a net 51 long, all but 1 of it over its first 1e-9 of `u`. 6e-15 past its slow
+    /// end is 6e-15 in space and is held; past its fast end it is 3e-4, and stays; as does a
+    /// point well past the slow end.
+    #[test]
+    fn a_point_is_held_in_the_domain_only_where_that_moves_it_by_nothing() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::NurbsSurface;
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1e-9, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let rows = [0.0, 50.0, 51.0].map(|x| [[x, 0.0, 0.0], [x, 10.0, 0.0]]);
+        let points = scx_nurbs_surface::Net::new(3, 2, rows.concat()).unwrap();
+        let net = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, points, None).unwrap()));
+        let at = |u: f64| held(&net, Point2::new(u, 0.5), 1e-6).x;
+        let slow = 1.0 + 6e-15;
+        assert!(slow > 1.0 && at(slow) == 1.0);
+        assert_eq!(at(-6e-15), -6e-15);
+        assert_eq!(at(1.01), 1.01);
+        assert_eq!(at(0.5), 0.5);
+        // both ways at once: neither coordinate is moved alone
+        let both = Point2::new(-6e-15, slow);
+        assert_eq!(held(&net, both, 1e-6), both);
+    }
 
     /// A 10 mm block with its least corner at `at`.
     fn block(at: f64) -> Brep {
