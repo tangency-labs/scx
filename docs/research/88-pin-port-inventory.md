@@ -171133,15 +171133,20 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   is lost. In Sample and with promotion off none is wrong either.
 - **Threads, grooves and a ring:** a shaft's rim round beside threads and grooves of pitch 3, 6 and 15, short of the rim and
   through it, and a ring with four closed rounds, tilted too, in and out. On the ring 60 net moves were wrong; 45 are right
-  and 15 refused, and 30 former refusals are right. The shafts have no closed form. Beside the short groove the nets now
-  give the plain body's volume, but for one tilted move that refuses; main's were off it by up to 14.4 mm3. Beside the
-  short thread 15 moves that built with the same errors are refused, as on the plain body. With every face but one asked,
-  or all of them, these shafts are refused before and after, so they show nothing about the end round; the corpus cases do,
-  with the flat end asked (`-moved-cap`) and not.
-- **Still wrong, as before:** the round on a coil's helical edge, stored as a net and asked itself, isn't read as a round and
-  moves as a face. A 4 x 4 wire at radius 20, its outer upper edge rounded 0.5, the round moved by 0.1 in Sample: 1004.4406
-  for about 1002.891 (pitch 30, half a turn) and 2511.1545 for about 2507.355 (pitch 8, 1.25 turns), by the length of the
-  round's own helix. The stored blend itself is refused there. Why `identify` turns the net down wasn't looked at.
+  and 15 refused, and 30 former refusals are right. Beside the short groove and thread the truth is a closed form, the
+  rounded drum less or plus the helical part (it gives the plain groove to 1e-5). The groove's nets are right now but for one
+  tilted move that refuses, and 15 thread moves refuse as on the plain body; all 16 were wrong on main, by 0.45 to 18.71
+  mm3. Where the helix runs through the rim nothing changed. With all of the faces asked, or all but one, these shafts refuse
+  before and after, so they show nothing about the end round; the corpus cases do, with the flat end asked (`-moved-cap`)
+  and not.
+- **Still wrong, as before (`PF10064`):** the round on a coil's helical edge, stored as a net and asked itself, isn't read as
+  a round and moves as a face. A 4 x 4 wire at radius 20, its outer upper edge rounded 0.5, the round moved by 0.1 in Sample:
+  1004.4406 for about 1002.891 (pitch 30, half a turn) and 2511.1545 for about 2507.355 (pitch 8, 1.25 turns), by the length
+  of the round's own helix. The stored blend itself is refused there. Why `identify` turns the net down wasn't looked at.
+- **Found beside it, wrong before and after, no row yet:** where the helix runs through the rim, (a) a thread of pitch 6 on
+  the plain body, round and top moved by 0.1, gives 9899.536; pitch 15 and the nets give 9903.309. (b) A groove of pitch 3
+  or 6 with every face a net, the top moved by -0.1, gives 8934.323; the plain body and the round alone as a net give
+  8930.116.
 - **Left:** a round of varying radius on a net moves as a face, as its procedural twin does and as in the pin. With every
   face a net 645 of the 2,111 are still refused in Prove (1,819 before) and 180 in Sample (1,814), most of them by the blend
   on the moved edge (`KnotLine`, `Stalled`), two of these among the 67 that were wrong. With the rounds alone as nets 90 of
