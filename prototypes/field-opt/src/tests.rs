@@ -105,24 +105,45 @@ fn graph_and_grid_reject_incomplete_or_extra_density_samples() {
 }
 
 #[test]
-fn graph_interpolates_centers_and_trims_slab() {
+fn graph_and_grid_match_at_centers_edges_and_slab_caps() {
     let mut state = strip()
         .solve(1, &mut Budget::unlimited(), &Stop::new())
         .unwrap()
         .remove(0);
     state.density[0] = 1.;
     state.density[1] = 0.25;
+    state.density[WIDTH * HEIGHT - 1] = 0.75;
+    let asset: Vec<_> = state.density.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let grid = grid::Grid::from_asset(1, WIDTH, HEIGHT, &asset).unwrap();
+    let plate = external_plate(1, grid.revision()).unwrap();
+    let compact = Evaluator::new(&plate, Some(&grid)).unwrap();
     let bytes = state.graph().unwrap().to_bytes().unwrap();
     let g = Graph::from_bytes(&bytes).unwrap();
     let e = Evaluator::new(&g, None).unwrap();
+    let (w, h) = (WIDTH as f64, HEIGHT as f64);
     for (point, expected) in [
         ([0.5, 0.5, 3.], -0.5),
         ([1., 0.5, 3.], -0.125),
         ([1.5, 0.5, 3.], 0.25),
+        // Nonzero edge samples fade to zero at the ghost centres.
+        ([-0.25, 0.5, 3.], 0.25),
+        ([-0.5, 0.5, 3.], 0.5),
+        ([w - 0.5, h + 0.25, 3.], 0.3125),
+        ([w - 0.5, h + 0.5, 3.], 0.5),
+        ([-1., 0.5, 3.], 0.5),
+        ([0.5, -1., 3.], 0.5),
+        ([w + 1., h - 0.5, 3.], 0.5),
+        ([w - 0.5, h + 1., 3.], 0.5),
         ([0.5, 0.5, 7.], 1.),
         ([0.5, 0.5, -1.], 1.),
     ] {
-        assert_eq!(e.sample(point).unwrap(), expected);
+        let expanded = e.sample(point).unwrap();
+        assert_eq!(expanded, expected, "{point:?}");
+        assert_eq!(
+            compact.sample(point).unwrap().to_bits(),
+            expanded.to_bits(),
+            "{point:?}"
+        );
     }
 }
 
