@@ -1092,6 +1092,25 @@ impl<'a> RailGuide<'a> {
         self.fit
     }
 
+    /// The most the rails enlarge any length of the profile in a section, along a path no point of
+    /// which is farther than `far` from its start: never less than 1, the size it keeps along the
+    /// tangent and, for [`RailFit::Stretch`], the third way.
+    #[must_use]
+    pub fn most(&self, far: f64) -> f64 {
+        let balls: Vec<Vec<(Point3, f64)>> = self.rails.iter().map(Rail::within).collect();
+        let path = [(self.s0, far)];
+        let (from, to) = match balls.as_slice() {
+            [a, b, ..] => (a.as_slice(), b.as_slice()),
+            [a] => (path.as_slice(), a.as_slice()),
+            [] => return f64::INFINITY,
+        };
+        let across = from
+            .iter()
+            .flat_map(|a| to.iter().map(move |b| a.0.distance(b.0) + a.1 + b.1))
+            .fold(0.0, f64::max);
+        (across / self.d0.length()).max(1.0)
+    }
+
     /// The most control points of any of the rails (a skin through the stations has at
     /// least one station fewer, [`fractions`]).
     #[must_use]
@@ -2355,7 +2374,10 @@ fn swept_joined(
     let reads = |f: &PathFrame| lawless_parallel(f) || *f == PathFrame::Shaped(Shape::PLAIN);
     // a law or rails shape the sections, and what is one line or one circle is one wall of them (PF7381)
     let own = !(reads(frame) || upright_square(frame, path).is_some_and(|f| reads(&f)));
-    let made = if let Some(m) = merged::merged(profile, joins, own)? {
+    let res = cx.doc.resolution();
+    let made = if let Some(m) = merged::merged(profile, joins, own, || {
+        along_path(profile, plane, path, frame, res)
+    })? {
         let joins = crate::pieces::joins_of_region(&m.region, &m.joins);
         joined_region(&m.region, &joins, plane, path, frame, cx)
             .map(|mut made| {
@@ -2411,19 +2433,147 @@ fn plain_turn(path: &Path, frame: &PathFrame, doc: Document) -> Result<Option<Pa
 /// The merged region's refusal ([`MakeError::Refused`]), naming the segments given.
 ///
 /// With `own`, for the sections of a skin, also the lines of one line and the arcs of one circle,
-/// asked for or not (PF7381).
+/// asked for or not (PF7381). `most` is the most the sweep enlarges any length of the profile
+/// ([`enlarged`]), asked only where a joint is: a line made of a run passes the run's joints within
+/// the zone in every section (PF8291). `None` where nothing bounds it: only lines on one line
+/// exactly are made one.
 pub fn merged_straight(
     profile: &Region,
     joins: &[Vec<bool>],
     own: bool,
+    most: impl FnOnce() -> Option<f64>,
 ) -> Result<Option<Straightened>, MakeError> {
     let joins = crate::pieces::joins_of_region(profile, joins);
-    let merged = merged::merged(profile, &joins, own)
+    let merged = merged::merged(profile, &joins, own, most)
         .map_err(|e| crate::pieces::error_of_region(e, profile))?;
     Ok(merged.map(|m| Straightened {
         region: m.region,
         joins: m.joins,
     }))
+}
+
+/// The most `frame` enlarges any length of a profile in a section it places, for a path of the
+/// `corners` given (the unit tangents either side of each joint, a closed path's closing one too),
+/// from `start` (its point and unit tangent), no point of it farther than `far` from there. `None`
+/// where that is not bounded.
+///
+/// - Shape laws scale the profile from 1 to the end's, and a mitre stretches it by the secant of
+///   half the corner ([`Corner::stretch`]).
+/// - Rails along a path with no corner enlarge it by the line across over the one at the start
+///   ([`RailGuide::place`]), and that line is no longer than the farthest a point of the rail is from
+///   the path, or from the other rail ([`RailGuide::most`]).
+#[must_use]
+pub fn enlarged(
+    frame: &PathFrame,
+    corners: &[(UnitVec3, UnitVec3)],
+    start: (Point3, UnitVec3),
+    far: f64,
+    res: Resolution,
+) -> Option<f64> {
+    // 1 / cos(half the turn) = 2 / |from + to|
+    let mitre = corners
+        .iter()
+        .map(|(from, to)| 2.0 / (from.as_vec() + to.as_vec()).length())
+        .fold(1.0, f64::max);
+    let most = match frame {
+        PathFrame::Shaped(shape) => shape.end_scale.max(1.0) * mitre,
+        PathFrame::Railed { rails, fit } => {
+            let turns = |(from, to): &(UnitVec3, UnitVec3)| {
+                (to.as_vec() - from.as_vec()).length() > crate::frames::G1_TANGENTS
+            };
+            if corners.iter().any(turns) {
+                return None;
+            }
+            let tiny = res.zone().mm();
+            RailGuide::new(rails, *fit, start, tiny).ok()?.most(far)
+        }
+    };
+    most.is_finite().then_some(most)
+}
+
+/// [`enlarged`] for the exact walls of `profile` in `plane` along `path`, a corner next to an arc
+/// too ([`past_arc`]).
+fn along_path(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    frame: &PathFrame,
+    res: Resolution,
+) -> Option<f64> {
+    let [first] = *frames(path, &[Stop::At(0.0)]).ok()?.as_slice() else {
+        return None;
+    };
+    let pieces: Vec<(Piece, UnitVec3, UnitVec3)> = path
+        .joints()
+        .map(|(p, _, _)| p.tangents().map(|(from, to)| (*p, from, to)))
+        .collect::<Option<_>>()?;
+    let closing = path.is_closed(res).then(|| pieces.first()).flatten();
+    let mut corners = Vec::with_capacity(pieces.len());
+    let mut most = 1.0_f64;
+    for (a, b) in pieces.iter().zip(pieces.iter().skip(1).chain(closing)) {
+        let turn = (b.1.as_vec() - a.2.as_vec()).length();
+        let arcs = [(&a.0, a.2), (&b.0, b.1)]
+            .map(|(p, t)| (!matches!(p, Piece::Line { .. })).then_some((p, t)));
+        if turn > path.smooth() && arcs.iter().any(Option::is_some) {
+            if *frame != PathFrame::Shaped(Shape::PLAIN) {
+                return None;
+            }
+            let reach = reach_from(profile, plane, first.at, res)?;
+            let mitre = (a.2.as_vec() + b.1.as_vec()).normalized()?;
+            for (arc, along) in arcs.into_iter().flatten() {
+                most = most.max(past_arc(arc, along, mitre, reach)?);
+            }
+        }
+        corners.push((a.2, b.1));
+    }
+    let start = (first.at, first.tangent);
+    Some(enlarged(frame, &corners, start, path.length(), res)?.max(most))
+}
+
+/// A length no point of `profile` in `plane` is farther than from `at`, for a plane through `at`:
+/// a plain sweep keeps each point's distance from the path. `None` for another plane.
+fn reach_from(profile: &Region, plane: &Frame, at: Point3, res: Resolution) -> Option<f64> {
+    let at = plane.to_local(at);
+    let reach = |x, y| walls::reach(profile.outer().segments(), (x, y), res.zone().mm());
+    let x = (reach(1.0, 0.0) - at.x).max(reach(-1.0, 0.0) + at.x);
+    let y = (reach(0.0, 1.0) - at.y).max(reach(0.0, -1.0) + at.y);
+    (at.z.abs() <= res.zone().mm()).then(|| fmath::hypot(x, y))
+}
+
+/// The most the mitre at an end of `arc` enlarges a length of a section, no point of which is
+/// farther than `reach` from the path. `along` is the arc's tangent there, `mitre` the normal of
+/// the mitre's plane. `None` where a point's circle may only touch the plane or miss it, and past
+/// a half turn, where the cut is kept short of the arc's far end (module `cornered`).
+///
+/// A point `q` turns about the arc's axis on a circle of radius `r`, and with `s` the sine between
+/// the axis and `mitre`, and `h` the plane's distance from the circle's centre, it crosses the
+/// plane at `sqrt((r s)^2 - h^2)` a radian. A miss of `d` in the section moves that crossing by at
+/// most `d` over this rate, so by `d r` over it along the circle, besides `d` itself. The section
+/// lies in a ball about the joint, which bounds `r` and `h`.
+fn past_arc(arc: &Piece, along: UnitVec3, mitre: UnitVec3, reach: f64) -> Option<f64> {
+    let Piece::Arc {
+        centre,
+        axis,
+        start,
+        angle,
+    } = arc
+    else {
+        return None;
+    };
+    if angle.abs() > PI {
+        return None;
+    }
+    let (axis, mitre) = (axis.as_vec(), mitre.as_vec());
+    let out = *start - *centre;
+    let radius = (out - axis * out.dot(axis)).length();
+    // the joint from the axis, square to it and to the tangent: either way round, as `h` is squared
+    let square = along.as_vec().cross(axis);
+    let tilt = mitre.dot(axis).abs();
+    let s = mitre.cross(axis).length();
+    let h = radius * mitre.dot(square).abs() + tilt * reach;
+    let least = (radius - reach).max(0.0) * s;
+    let rate = least * least - h * h;
+    (rate > 0.0).then(|| 1.0 + (radius + reach) / rate.sqrt())
 }
 
 /// A profile with its asked straight runs merged ([`merged_straight`]).
@@ -2605,6 +2755,28 @@ fn from_start(
     // parallel along one straight line from its start is on the plain walls, the pin's
     // linear sweep (PF4240).
     let oblique = plain && smooth && !on_start && !linear_translate;
+    // Along one line piece it is only moved: the pin's linear sweep of the profile's own form
+    // (`walls_along`, a line piece), so each wall is the exact oblique prism on the plain walls
+    // (PF8675). The procedural walls' net is a fit within the resolution: a tube's rim there
+    // is up to 3e-6 off the ball about its end, on which it lies, and their section is refused.
+    // Where it starts beside the path the line is moved with it: every point goes the same way.
+    // The moved line's ends are rounded, which can lift a line lying in the profile's plane off
+    // it, so the line as given is asked first whether it crosses that plane. A run of lines
+    // that joins into one stays on the procedural walls: each of its lines has to cross, and
+    // the joined line does not show whether they do.
+    let mut pieces = path.joints().map(|(piece, _, _)| *piece);
+    if oblique
+        && profile.pinches().is_empty()
+        && let (Some(given @ Piece::Line { from, to }), None) = (pieces.next(), pieces.next())
+    {
+        along::one_way(&given, plane.z().as_vec(), (&[], &[]), 0.0, 0.0)?;
+        let from_here = Piece::Line {
+            from: plane.origin(),
+            to: plane.origin() + (to - from),
+        };
+        let line = Path::new(&[from_here], doc.resolution())?;
+        return ends::plain(profile, joins, plane, &line, cx);
+    }
     // Rails, or a helix piece, along a smooth open path: the skin through the stations
     // (module `skin`, the pin's `sweep_controlled`), decided up front.
     let skinned =
@@ -2644,7 +2816,7 @@ fn from_start(
     if let PathFrame::Shaped(shape) = frame
         && smooth_open(path, doc.resolution())
     {
-        return along::build(
+        let mut made = along::build(
             walls::Profile::Region(profile),
             joins,
             plane,
@@ -2652,7 +2824,15 @@ fn from_start(
             shape,
             (&at, &placed),
             *doc,
-        );
+        )?;
+        // a run of lines on one line names its one wall for each of them, as the plain walls do
+        if plain
+            && walls::straight(path, *doc).is_some()
+            && let [one] = &made.faces.walls[..]
+        {
+            made.faces.walls = vec![one.clone(); path.joints().count()];
+        }
+        return Ok(made);
     }
     // A region translated round corners: run by run on the procedural walls, each run
     // sharing its start with the run before's end (`along::build_runs`; PF1961 pinched,

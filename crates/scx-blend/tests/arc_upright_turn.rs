@@ -384,33 +384,28 @@ fn a_torus_cut_off_its_axis_is_marched() {
 }
 
 /// Nearer the tie than that, what the top round takes of the upright's rail is under the
-/// document's zone: the upright run on is the true part within it, and is built.
+/// document's zone: the corner is the same one, however thin its cut (row `PF8620`). With the
+/// upright run on instead, its cut ran back along the front rail, and the volume and the
+/// vertices did not show it.
 #[test]
-fn a_torus_deeper_by_less_than_the_zone_is_built_with_the_upright_run_on() {
+fn a_torus_deeper_by_less_than_the_zone_still_runs_on() {
     for (wall, front) in [
         (Wall::Hollow, -0.47),
         (Wall::Hollow, -0.499),
+        // the two ends 2.002e-5 and 2.003e-5 apart: the cut is hardly longer than it may be
+        (Wall::Hollow, -0.49978),
+        (Wall::Crown, -0.50018),
         (Wall::Crown, -0.53),
         (Wall::Crown, -0.501),
     ] {
-        let (part, t) = (wall.part(front), truth(wall, front, 1.0));
-        assert!(t.top_deep);
-        for swap in [false, true] {
-            let body = blended(&part, front, 1.0, swap, None).unwrap();
-            assert_eq!(body.vertices().count(), 12, "{wall:?} front {front}");
-            for p in t.at {
-                assert!(
-                    body.vertices().any(|v| (v.point() - p).length() < 1e-5),
-                    "{wall:?} front {front}: no vertex at {p:?}"
-                );
-            }
-            let v = mass(&body);
-            assert!(
-                (v - t.volume).abs() < 1e-7 * t.volume,
-                "{wall:?} front {front}: volume {v}, {}",
-                t.volume
-            );
-        }
+        assert!(truth(wall, front, 1.0).top_deep);
+        sweep(wall, front, &[1.0]);
+        let body = blended(&wall.part(front), front, 1.0, false, None).unwrap();
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let full = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+        assert!(full.list.is_empty(), "{wall:?} front {front}: {full:?}");
     }
 }
 

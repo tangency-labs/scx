@@ -316,7 +316,7 @@ fn a_larger_odd_round_between_nets_is_rolled_round() {
                         .rounded(&net, [r, big], reversed, &s)
                         .unwrap_or_else(|e| panic!("{name}: {e:?}"));
                     let body = &out.done.body;
-                    assert!(out.fills.is_empty(), "{name}: filled");
+                    assert!(out.fills().is_empty(), "{name}: filled");
                     assert_eq!(body.faces().count(), c.body.faces().count() + 4, "{name}");
                     let v = vol(body);
                     // each round's net lies within the approximation tolerance of the rolled
@@ -376,7 +376,7 @@ fn rolled_along_the_crease(c: &Corner, orders: bool) {
                     Err(e) => panic!("{name}: {e:?}"),
                 };
                 let body = &out.done.body;
-                assert!(out.fills.is_empty(), "{name}: filled");
+                assert!(out.fills().is_empty(), "{name}: filled");
                 assert_eq!(body.faces().count(), c.body.faces().count() + 4, "{name}");
                 let v = vol(body);
                 // the rounds' area by the tolerance, as above
@@ -425,7 +425,7 @@ fn a_smaller_odd_round_under_a_bowed_top_is_rolled_or_refused() {
             let name = format!("bow {bow:e} {mode}");
             match c.rounded(&net, [2.0, 1.0], false, &s) {
                 Ok(o) => {
-                    assert!(o.fills.is_empty(), "{name}: filled");
+                    assert!(o.fills().is_empty(), "{name}: filled");
                     let took = vol(&net) - vol(&o.done.body);
                     let off = took - c.creased(2.0, 1.0) + 9.222_498 * bow;
                     assert!(
@@ -490,7 +490,7 @@ fn a_corner_under_a_bowed_top_is_rolled_round() {
             let name = format!("bow {bow:e} {mode}");
             let o = c.rounded(&net, [2.0, 3.0], false, &s);
             let o = o.unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            assert!(o.fills.is_empty(), "{name}: filled");
+            assert!(o.fills().is_empty(), "{name}: filled");
             let off = vol(&net)
                 - vol(&o.done.body)
                 - c.moved(2.0, 3.0)
@@ -598,7 +598,7 @@ fn a_corner_beside_a_bowed_side_is_rolled_round() {
                 let name = format!("bow {bow:e} {mode}");
                 let o = c.rounded(&net, [2.0, 3.0], false, &s);
                 let o = o.unwrap_or_else(|e| panic!("{name}: {e:?}"));
-                assert!(o.fills.is_empty(), "{name}: filled");
+                assert!(o.fills().is_empty(), "{name}: filled");
                 let off = vol(&net) - vol(&o.done.body) - c.moved(2.0, 3.0) - SIDE * bow;
                 assert!(
                     off.abs() <= slack(&net) + 10.0 * size * size,
@@ -719,7 +719,7 @@ fn a_net_raised_outside_its_face_leaves_the_corner_as_it_is() {
             for body in [twin(&flat), net.clone()] {
                 let o = c.rounded(&body, [2.0, 3.0], false, &s);
                 let o = o.unwrap_or_else(|e| panic!("{name}: {e:?}"));
-                assert!(o.fills.is_empty(), "{name}: filled");
+                assert!(o.fills().is_empty(), "{name}: filled");
                 let off = vol(&flat) - vol(&o.done.body) - c.moved(2.0, 3.0);
                 assert!(off.abs() <= slack(&body), "{name}: {off:e}");
                 // `Prove` on nets, refused as above
@@ -728,7 +728,7 @@ fn a_net_raised_outside_its_face_leaves_the_corner_as_it_is() {
                 }
                 let o = c.rounded(&body, [2.0, 1.0], false, &s);
                 let o = o.unwrap_or_else(|e| panic!("{name}: {e:?}"));
-                assert!(o.fills.is_empty(), "{name}: filled");
+                assert!(o.fills().is_empty(), "{name}: filled");
                 let off = vol(&flat) - vol(&o.done.body) - c.creased(2.0, 1.0);
                 assert!(off.abs() <= slack(&body), "{name}: {off:e}");
             }

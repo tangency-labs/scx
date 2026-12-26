@@ -1,0 +1,179 @@
+// Written for solidcorex. Apache-2.0.
+//! Closed shells of a block with a small pad on top and a hole or slot that cuts the pad's side
+//! (row `PF8975`; solidcore refuses some of them). Moved out by the wall, the hole's wall takes the thin
+//! horns of the pad beside it, and at a thick wall the pad's whole column of the cavity.
+//!
+//! The truth is by hand. The cavity is the block moved in by the wall, less the hole grown by it,
+//! with the pad's column on top: the pad's section moved in, less the grown hole's, three high
+//! whatever the wall.
+//!
+//! Still refused, as by solidcore (row `PF9004`): a slot with a round end in the square pad, at walls
+//! where the pad's side, moved, passes the end's axis. The slot's material has a step there, and its
+//! offset does not carry the step's edge across the tangent edge from the round onto the flat wall.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::f64::consts::PI;
+
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_num::budget::Stop;
+use scx_num::fmath;
+use scx_offset::{Join, shell};
+
+use crate::sc_b12::{
+    block, circle, cut, cylinder, extrude_xy, mm, solid_shells, sound, union, vol,
+};
+
+/// The hole's radius, and the slot's half width.
+const R: f64 = 1.5;
+/// The block's top, the pad's height on it, and how deep the blind hole goes.
+const TOP: f64 = 20.0;
+const HIGH: f64 = 3.0;
+const DEEP: f64 = 8.0;
+
+#[derive(Clone, Copy, Debug)]
+enum Pad {
+    /// 5 across and 4 deep, its cut side at y 22.
+    Square,
+    /// Radius 2, its near point at y 22.
+    Round,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Hole {
+    Blind,
+    Through,
+    /// A blind slot with round ends, 5 long between their middles, that runs away from the pad.
+    Slot,
+}
+
+/// The block and pad with the hole's axis at (25, 22 - d).
+fn body(pad: Pad, hole: Hole, d: f64) -> Brep {
+    let up = [0.0, 0.0, 1.0];
+    let pad = match pad {
+        Pad::Square => block([22.5, 22.0, TOP], [5.0, 4.0, HIGH]),
+        Pad::Round => cylinder([25.0, 24.0, TOP], up, 2.0, HIGH),
+    };
+    let b = union(&block([0.0; 3], [50.0, 40.0, TOP]), &pad);
+    let (y, floor) = (22.0 - d, TOP - DEEP);
+    let tool = match hole {
+        Hole::Blind => cylinder([25.0, y, floor], up, R, 30.0),
+        Hole::Through => cylinder([25.0, y, -1.0], up, R, 40.0),
+        Hole::Slot => {
+            let ends = union(
+                &extrude_xy(circle([25.0, y], R), floor, 42.0),
+                &extrude_xy(circle([25.0, y - 5.0], R), floor, 42.0),
+            );
+            union(
+                &ends,
+                &block([25.0 - R, y - 5.0, floor], [2.0 * R, 5.0, 42.0 - floor]),
+            )
+        }
+    };
+    cut(&b, &tool)
+}
+
+/// The integral of `sqrt(r^2 - s^2)` from 0 to `s`.
+fn half(r: f64, s: f64) -> f64 {
+    let s = s.clamp(-r, r);
+    0.5 * (s * (r * r - s * s).max(0.0).sqrt() + r * r * fmath::asin(s / r))
+}
+
+/// The area common to a disc of radius `r` about the origin and the box `|x| <= a, p <= y <= q`.
+fn disc_in_box(r: f64, a: f64, p: f64, q: f64) -> f64 {
+    let (p, q) = (p.clamp(-r, r), q.clamp(-r, r));
+    let flat = (r * r - a * a).max(0.0).sqrt();
+    let (lo, hi) = (p.clamp(-flat, flat), q.clamp(-flat, flat));
+    2.0 * (half(r, q) - half(r, p)) - 2.0 * (half(r, hi) - half(r, lo)) + 2.0 * a * (hi - lo)
+}
+
+/// The area common to discs of radii `r` and `s`, their middles `c` apart.
+fn disc_in_disc(r: f64, s: f64, c: f64) -> f64 {
+    if c >= r + s {
+        return 0.0;
+    }
+    if c <= (r - s).abs() {
+        let least = r.min(s);
+        return PI * least * least;
+    }
+    // Where the common chord crosses the line of the middles, from the first middle.
+    let x = (c * c + r * r - s * s) / (2.0 * c);
+    let cap = |r: f64, x: f64| 2.0 * (half(r, r) - half(r, x));
+    cap(r, x) + cap(s, c - x)
+}
+
+/// The cavity's volume by hand (module docs), for `d >= 0` or a slot whose straight part stays
+/// clear of the pad: the pad's section meets the round end nearest it alone.
+fn cavity(pad: Pad, hole: Hole, d: f64, t: f64) -> f64 {
+    let grown = R + t;
+    let section = match hole {
+        Hole::Slot => PI * grown * grown + 2.0 * grown * 5.0,
+        _ => PI * grown * grown,
+    };
+    let deep = match hole {
+        Hole::Through => TOP - 2.0 * t,
+        _ => DEEP,
+    };
+    let block = (50.0 - 2.0 * t) * (40.0 - 2.0 * t) * (TOP - 2.0 * t);
+    let column = match pad {
+        Pad::Square => {
+            let (a, p, q) = (2.5 - t, d + t, d + 4.0 - t);
+            if a <= 0.0 || q <= p {
+                0.0
+            } else {
+                2.0 * a * (q - p) - disc_in_box(grown, a, p, q)
+            }
+        }
+        Pad::Round => {
+            let r = 2.0 - t;
+            if r <= 0.0 {
+                0.0
+            } else {
+                PI * r * r - disc_in_disc(grown, r, d + 2.0)
+            }
+        }
+    };
+    block - section * deep + column * HIGH
+}
+
+/// What stays refused (row `PF9004`, module docs), of the walls and distances asked below.
+fn step_passes(pad: Pad, hole: Hole, d: f64, t: f64) -> bool {
+    matches!((pad, hole), (Pad::Square, Hole::Slot)) && d < 1.0 && t > 1.0
+}
+
+fn shells(proofs: Proofs) {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    for pad in [Pad::Square, Pad::Round] {
+        for hole in [Hole::Blind, Hole::Through, Hole::Slot] {
+            for d in [0.0, 0.7, 1.4] {
+                let b = body(pad, hole, d);
+                for t in [0.1, 0.3, 0.5, 1.2, 1.5] {
+                    if step_passes(pad, hole, d, t) {
+                        continue;
+                    }
+                    let case = format!("{pad:?} {hole:?}, axis {d} off the pad, wall {t}");
+                    let mut scratch = Scratch::new();
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let made = shell(&b, &[], mm(-t), Join::Extend, &mut cx)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                        .body;
+                    let (got, want) = (vol(&b) - vol(&made), cavity(pad, hole, d, t));
+                    assert!((got - want).abs() < 1e-6, "{case}: {got}, by hand {want}");
+                    sound(&case, &made);
+                    assert_eq!(solid_shells(&made), 2, "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pad_a_hole_cuts_is_shelled_as_by_hand() {
+    shells(Proofs::Prove);
+}
+
+#[test]
+fn a_pad_a_hole_cuts_is_shelled_as_by_hand_sampled() {
+    shells(Proofs::Sample);
+}

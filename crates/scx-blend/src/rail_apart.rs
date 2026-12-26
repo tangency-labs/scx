@@ -297,7 +297,7 @@ mod tests {
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let tol = Length::from_mm(TOL);
-        crate::plan::plan_under(body, &[ask], tol, &mut budget, &stop, proofs).unwrap()
+        crate::plan::plan_under(body, &[ask], tol, &mut budget, &stop, proofs.into()).unwrap()
     }
 
     /// The run of `plan` along `edge`.

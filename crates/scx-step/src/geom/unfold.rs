@@ -111,6 +111,13 @@ fn unfold_line(line: &mut [Point3], original: &[Point3], tol: f64) {
     straighten_brackets(line, original, tol);
 }
 
+/// Whether `n`'s control polygon turns back on itself anywhere, by however little: where it does
+/// not, [`curve`] leaves it as it is at every allowance.
+pub(crate) fn turns_back(n: &NurbsCurve<3>) -> bool {
+    let line: Vec<Point3> = n.points().iter().map(|&p| Point3::from(p)).collect();
+    first_turn_back(&line, 0).is_some()
+}
+
 /// The widest bracket [`straighten_brackets`] tries, in steps (the pin's `MAX_BRACKET_WIDTH`).
 const MAX_BRACKET_WIDTH: usize = 32;
 /// The most brackets [`straighten_brackets`] tries over one line (the pin's

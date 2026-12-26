@@ -802,7 +802,10 @@ fn a_contact_not_proved_one_point_is_refused_where_both_sides_are_kept() {
     };
     let mut touch = |sides: &[Side]| {
         let mut m = m.clone();
-        let live = kept(sides);
+        let live = crate::cells::Pieces {
+            live: kept(sides),
+            merged: Vec::new(),
+        };
         crate::cells::touches(ops, &mut m, &ff.edge_touches, &live, &mut budget, &stop)
     };
     match touch(&Side::BOTH) {
@@ -815,6 +818,107 @@ fn a_contact_not_proved_one_point_is_refused_where_both_sides_are_kept() {
     for side in Side::BOTH {
         assert!(touch(&[side]).is_ok(), "{side:?}");
     }
+}
+
+/// A cube on its corner on the top of a slab, the top kept only as a part of a face it was merged into
+/// (`PF8892`). That face gets the corner as a point of its own only where its surface passes it: it
+/// is as the top lies, and 5 or 20 millionths over it, half and twice the tolerance. On a net the
+/// foot is a search: out of work, or stopped, the step says so, and never leaves the point out
+/// without a word.
+#[test]
+fn a_touch_is_joined_to_a_merged_face_only_where_that_face_passes_it() {
+    use scx_surface::{Plane, Surface};
+    let doc = Document::default();
+    let slab = cuboid([-5.0, -5.0, -4.0], [5.0, 5.0, 0.0], doc);
+    let up = Vec3::new(1.0, 1.0, 1.0) / 3.0_f64.sqrt();
+    let across = Vec3::new(1.0, -1.0, 0.0) / 2.0_f64.sqrt();
+    // The cube's edges from the corner, each `up` of the axis z.
+    let turned = |v: [f64; 3]| {
+        let v = pt(v).to_vec();
+        Vec3::new(v.dot(across), v.dot(up.cross(across)), v.dot(up))
+    };
+    let frame = Frame::new(
+        pt([0.0; 3]),
+        turned([0.0, 0.0, 1.0]),
+        turned([1.0, 0.0, 0.0]),
+    )
+    .unwrap();
+    let cube = scx_testkit::bodies::made::block(&frame, [2.0; 3].map(Length::from_mm), &doc)
+        .unwrap()
+        .body;
+    let top = slab
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z == 0.0))
+        .unwrap()
+        .id();
+    let ops = Operands { a: &slab, b: &cube };
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let found = run(&slab, &cube).unwrap();
+    let none = FaceFace::default();
+    let ff = FaceFace {
+        edge_touches: edge_touches(ops, &found.points, &found.spans, &none),
+        ..none
+    };
+    assert!(!ff.edge_touches.is_empty());
+    assert!(ff.edge_touches.iter().all(|t| t.alone), "{ff:?}");
+    let m = imprint(
+        ops,
+        &found,
+        &ff,
+        doc,
+        Proofs::Prove,
+        Dangling::Dropped,
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    let kept = |side: Side| -> Vec<(FaceId, Side, FaceId)> {
+        let of = m.pieces.iter().filter(|((s, _), _)| *s == side);
+        of.flat_map(|(&(s, of), fs)| fs.iter().map(move |&f| (f, s, of)))
+            .collect()
+    };
+    let pieces = crate::cells::Pieces {
+        live: kept(Side::B),
+        merged: kept(Side::A),
+    };
+    let survivor = m.pieces[&(Side::A, top)][0];
+    // the loops the survivor gets with its surface so, and the work done
+    let touch = |surface: Surface, limit: u64, stop: &Stop| {
+        let mut m = m.clone();
+        m.draft.face_mut(survivor).unwrap().surface = surface;
+        let mut budget = Budget::new(limit);
+        let one = &ff.edge_touches[..1];
+        crate::cells::touches(ops, &mut m, one, &pieces, &mut budget, stop)?;
+        let loops = m.draft.face(survivor).unwrap().record().loops.len();
+        Ok::<_, BooleanError>((loops, budget.used()))
+    };
+    let own = m.draft.face(survivor).unwrap().record().clone();
+    let before = own.loops.len();
+    let Surface::Plane(plane) = &own.surface else {
+        panic!("{:?}", own.surface)
+    };
+    for (off, joined) in [(0.0, 1), (5e-6, 1), (-5e-6, 1), (2e-5, 0), (-2e-5, 0)] {
+        let f = plane.frame();
+        let at = f.origin() + Vec3::new(0.0, 0.0, off);
+        let moved = Frame::new(at, f.z().as_vec(), f.x().as_vec()).unwrap();
+        let got = touch(Surface::Plane(Plane::new(moved)), u64::MAX, &stop).unwrap();
+        assert_eq!(got.0 - before, joined, "{off}");
+    }
+    let uv = m.draft.face(survivor).unwrap().uv_box().unwrap();
+    let net = Surface::Nurbs(std::sync::Arc::new(own.surface.to_nurbs(&uv).unwrap()));
+    let (loops, work) = touch(net.clone(), u64::MAX, &stop).unwrap();
+    assert_eq!(loops - before, 1);
+    assert!(work > 1);
+    for limit in [0, work / 2, work - 1] {
+        let out = touch(net.clone(), limit, &stop);
+        assert!(
+            matches!(out, Err(BooleanError::Exhausted { .. })),
+            "{limit}: {out:?}"
+        );
+    }
+    let stopped = Stop::new();
+    stopped.set();
+    assert_eq!(touch(net, u64::MAX, &stopped), Err(BooleanError::Cancelled));
 }
 
 /// PF8382 (review 1268M): the gap recorded for a straight run along a plane bounds how far the

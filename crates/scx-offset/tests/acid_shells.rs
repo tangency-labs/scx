@@ -9,17 +9,20 @@
 use core::f64::consts::PI;
 use std::collections::BTreeSet;
 
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, Refusal};
 use scx_curve::{Curve, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{acos, cos, sin};
+use scx_num::units::Length;
+use scx_offset::{Join, shell};
 use scx_surface::Surface;
 
 use crate::sc_b11::{
-    block, common, cut, cylinder, extrude_xy, face_at, fillet, polygon, shelled, sound, sphere,
-    torus, vol, with_cx,
+    at, block, common, cut, cylinder, extrude_xy, face_at, fillet, mm, polygon, shelled, sound,
+    sphere, torus, vol, with_cx,
 };
 
 /// Half a ring torus, or half a ball (`major` zero), standing on `z = 0`, with a round notch
@@ -352,6 +355,143 @@ fn a_notch_s_nurbs_twin_is_refused_or_right() {
         if let Ok(s) = shelled(&twin, &[], t) {
             let (v, want) = (vol(&s), TORUS.offset(0.0) - TORUS.offset(t));
             assert!((v - want).abs() <= 1e-3, "wall {t}: {v:.9}, want {want:.9}");
+        }
+    }
+}
+
+/// `b` with every face a net, shelled closed by the wall `t` under Sample, its faces read as the
+/// nets they are: the shell, Full-clean.
+fn nets_shelled(case: &str, b: &Brep, t: f64) -> Brep {
+    let twin = scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    assert!(
+        twin.faces()
+            .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    );
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(Proofs::Sample)
+        .with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = shell(&twin, &[], Length::from_mm(-t), Join::Extend, &mut cx)
+        .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+        .body;
+    let found = scx_check::check(&made, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.is_clean(), "{case}: {found:?}");
+    made
+}
+
+/// Half the ring torus as NURBS faces, its rims sharp or rounded, shelled as its own faces are:
+/// the offset of the skin's net is a torus, whose seam runs along the tube where the net's did
+/// (row PF7833; it was laid round the axis, and the shell refused).
+///
+/// The void is the half disc turned about the axis, its centroid on the tube's centre by
+/// symmetry (Pappus). Sharp, the half disc of radius `r = 8 - t` standing `h = t` over the tube's
+/// centre has the area `r^2 acos(h / r) - h sqrt(r^2 - h^2)`. Rounded by `ROUND` it is the sharp
+/// one `ROUND` deep (area `a`, perimeter `p`) grown by the ball of `ROUND - t`: the area
+/// `a + p (ROUND - t) + pi (ROUND - t)^2` (Steiner).
+#[test]
+fn a_half_torus_of_nets_is_shelled_as_its_own_faces_are() {
+    let sharp = |t: f64| {
+        let r = TORUS.tube - t;
+        let (half, chord) = (acos(t / r), (r * r - t * t).sqrt());
+        (r * r * half - t * chord, 2.0 * r * half + 2.0 * chord)
+    };
+    let rounded = |t: f64| {
+        let ((a, p), by) = (sharp(ROUND), ROUND - t);
+        a + p * by + PI * by * by
+    };
+    for (rims, t) in [(false, 0.6), (false, 1.5), (true, 0.6), (true, 0.3)] {
+        let mut b = TORUS.whole();
+        if rims {
+            let [out, inner] = [1.0, -1.0].map(|s| TORUS.major + s * TORUS.tube);
+            b = fillet(&b, &[[0.0, out, 0.0], [0.0, inner, 0.0]], ROUND);
+        }
+        let made = nets_shelled(&format!("rounded {rims}, wall {t}"), &b, t);
+        let area = if rims {
+            rounded(0.0) - rounded(t)
+        } else {
+            sharp(0.0).0 - sharp(t).0
+        };
+        let (v, want) = (vol(&made), 2.0 * PI * TORUS.major * area);
+        assert!(
+            (v - want).abs() <= 1e-4,
+            "rounded {rims}, wall {t}: {v:.9}, want {want:.9}"
+        );
+    }
+}
+
+/// A cone's frustum as NURBS faces, shelled closed (row PF7834): the wall and its own cap meet
+/// at a crease along a side of both nets, decided there as a wall and a plane are, where the
+/// search for a crossing ran to its limit. The void is the frustum whose wall is moved in by
+/// `t / cos` of its lean and whose caps are moved in by `t`.
+#[test]
+fn a_cone_of_nets_is_shelled_as_its_own_faces_are() {
+    let (r, high, lean, t) = (100.0, 200.0, 0.3_f64, 2.0);
+    let made =
+        with_cx(|cx| scx_make::cone(&at([0.0; 3]), [r, r - lean * high].map(mm), mm(high), cx))
+            .unwrap()
+            .body;
+    let frustum = |a: f64, b: f64, h: f64| PI * h * (a * a + a * b + b * b) / 3.0;
+    let at_height = |z: f64| r - lean * z - t * (1.0 + lean * lean).sqrt();
+    let want = frustum(r, r - lean * high, high)
+        - frustum(at_height(t), at_height(high - t), high - 2.0 * t);
+    let v = vol(&nets_shelled("cone", &made, t));
+    assert!((v - want).abs() <= 1e-3, "{v:.9}, want {want:.9}");
+}
+
+/// A block's bore, and two neighbouring ones that run into each other once grown, every face a
+/// net, shelled closed (row PF7739): the bore's filling carries the block's own seams, whose
+/// vertices stand on no other face, and is grown as the plain bore's is.
+#[test]
+fn bores_of_nets_are_shelled_as_their_own_faces_are() {
+    let bore = |x: f64| cylinder([x, 20.0, 22.0], [0.0, 0.0, 1.0], 3.0, 19.0);
+    let one = cut(&block([0.0; 3], [40.0; 3]), &bore(16.0));
+    // the bores r 3, 18 deep; the void a block 36 less the bores r 5 from its top down to 20
+    let shell_of = |n: f64, shared: f64| {
+        64_000.0 - n * PI * 9.0 * 18.0 - 46_656.0 + (n * PI * 25.0 - shared) * 18.0
+    };
+    let v = vol(&nets_shelled("one bore", &one, 2.0));
+    let want = shell_of(1.0, 0.0);
+    assert!((v - want).abs() <= 1e-4, "one bore: {v:.9}, want {want:.9}");
+    let two = cut(&one, &bore(24.0));
+    let v = vol(&nets_shelled("two bores", &two, 2.0));
+    let want = shell_of(2.0, common_area(5.0, 5.0, 8.0));
+    assert!(
+        (v - want).abs() <= 1e-4,
+        "two bores: {v:.9}, want {want:.9}"
+    );
+}
+
+/// Two and three blind bores of 3 round a drum of 50, 15 degrees apart, the first across the
+/// drum's seam, every face a net, shelled closed by 2 as their own faces are (row PF7739). A bore
+/// grown for the cavity ends in the drum's side, whose net closes at the seam and is not grown past
+/// it; and each bore off the seam is filled though its neighbour lies in the box of the two along the axes.
+///
+/// The void is the cylinder of 48, 116 high, less the bores grown to 5 from 28 out to it, two neighbours
+/// overlapping in twice the part of one beyond 7.5 degrees from its axis; each integral by
+/// Gauss-Legendre quadrature in slices along the drum.
+#[test]
+fn a_drum_s_bores_of_nets_are_shelled_as_their_own_faces_are() {
+    let mut body = cylinder([0.0; 3], [0.0, 0.0, 1.0], 50.0, 120.0);
+    for (k, want) in [
+        (0_i32, None),
+        (1, Some(104_795.599_550)),
+        (2, Some(105_747.196_113)),
+    ] {
+        let turn = PI * f64::from(k) / 12.0;
+        let (s, c) = (sin(turn), cos(turn));
+        body = cut(
+            &body,
+            &cylinder([50.0 * c, 50.0 * s, 20.0], [-c, -s, 0.0], 3.0, 20.0),
+        );
+        if let Some(want) = want {
+            let v = vol(&nets_shelled(&format!("{} bores", k + 1), &body, 2.0));
+            assert!(
+                (v - want).abs() <= 1e-3,
+                "{} bores: {v:.9}, want {want:.9}",
+                k + 1
+            );
         }
     }
 }

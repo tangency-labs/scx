@@ -3930,7 +3930,7 @@ mod tests {
             tol,
             &mut budget,
             &stop,
-            cx.settings.proofs,
+            cx.settings.proofs.into(),
             cx.promotes(),
         );
         let plan = plan.unwrap();

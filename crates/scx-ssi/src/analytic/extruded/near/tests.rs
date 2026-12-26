@@ -9,14 +9,17 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use scx_curve::{Circle, Curve};
+use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Cone, Cylinder, Extrusion, Plane, Procedural, Surface};
 
+use super::{PIECE_BUDGET, Sweep, on_sweep};
 use crate::analytic::{NearRuling, near_rulings};
 
 const TOL: f64 = 1e-5;
@@ -161,4 +164,167 @@ fn a_slanted_wall_standing_on_its_rim_has_no_stretch() {
         let got = near_rulings(&s, &over, &floor(), TOL);
         assert!(got.is_empty(), "{got:?}");
     }
+}
+
+/// PF8793: the plane square to a wall's rulings, at the wall's end and through its middle, has no
+/// stretch of any, and no turn of the generator is looked for. Turned off the axes, the wall's
+/// generator is flat over the plane but for rounding, and the search for its turns ran through its
+/// whole budget. A leaning wall's turns are looked for as before.
+#[test]
+fn a_plane_square_to_a_turned_wall_asks_for_no_turn() {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.45).unwrap();
+    let points = vec![[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]];
+    let points = points.into_iter().map(|[x, y, z]| {
+        let p = turn.apply(Point3::new(x, y, z));
+        [p.x, p.y, p.z]
+    });
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let generator = NurbsCurve::new(knots, points.collect(), None).unwrap();
+    let sweep = Sweep {
+        generator: &generator,
+        along: turn.apply_vec(Vec3::Z),
+        u: [0.0, 1.0],
+        v: [0.0, 1000.0],
+        v_at: 0.0,
+        off: 0.0,
+        held: 0.0,
+        read: 0.0,
+        swapped: false,
+        net: None,
+    };
+    let asked = |n: Vec3, p: Point3| {
+        let mut budget = Budget::new(PIECE_BUDGET);
+        let at = (turn.apply_vec(n), turn.apply(p));
+        let got = on_sweep(&sweep, at, TOL, &mut budget).unwrap_or_default();
+        (got.len(), budget.used())
+    };
+    for z in [0.0, 1000.0, 500.0, 5e-6] {
+        let p = Point3::new(0.0, 0.0, z);
+        assert_eq!(asked(Vec3::Z, p), (0, 0), "{z}");
+        assert_eq!(asked(-Vec3::Z, p), (0, 0), "{z}");
+    }
+    let (found, work) = asked(Vec3::new(0.0, 1.0, 3e-8), Point3::ORIGIN);
+    assert!(
+        found == 1 && work > 0 && work < PIECE_BUDGET,
+        "{found} {work}"
+    );
+}
+
+/// The early answer holds only for a generator wider than a square wall is near the plane for: a
+/// sliver of a wall, 1e-6 across, is within the tolerance over 2e-5 of its rulings, and is said.
+#[test]
+fn a_sliver_square_to_the_plane_is_still_read() {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![[0.0, 0.0, 0.0], [1e-6, 0.0, 0.0]];
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let (u, v) = (
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Extent1d::new(-1.0, 1.0).unwrap(),
+    );
+    let e = Extrusion::new(&c, u, Vec3::Z, v).unwrap();
+    let s = Surface::Procedural(Arc::new(Procedural::new(e).unwrap()));
+    let over = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+    let plane = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());
+    let got = near_rulings(&s, &over, &plane, TOL);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let long = got[0].along[1] - got[0].along[0];
+    assert!((long - 2.0 * TOL).abs() < 1e-12, "{long}");
+}
+
+/// Either side of each limit of the early answer, a straight generator `wide` across that rises by
+/// `rise` over it, its rulings leaning so that they climb `sine` of their length: the search is run
+/// up to the limit and not past it. The stretch is `2 TOL / sine` long, and is said where the wall
+/// is under half as wide.
+#[test]
+fn the_early_answer_stops_at_its_limits() {
+    for (wide, rise, sine, searched, said) in [
+        // eight tolerances wide
+        (8.1 * TOL, 0.0, 1.0, false, 0),
+        (7.9 * TOL, 0.0, 1.0, true, 0),
+        (0.9 * TOL, 0.0, 1.0, true, 1),
+        // climbing `CLIMB` of its length
+        (8.1 * TOL, 0.0, 0.61, false, 0),
+        (8.1 * TOL, 0.0, 0.59, true, 0),
+        (8.1 * TOL, 0.0, 0.1, true, 1),
+        // heights a tolerance apart
+        (1.0, 0.99 * TOL, 1.0, false, 0),
+        (1.0, 1.01 * TOL, 1.0, true, 0),
+    ] {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0, 0.0, 0.0], [wide, 0.0, rise]];
+        let generator = NurbsCurve::new(knots, points, None).unwrap();
+        let sweep = Sweep {
+            generator: &generator,
+            along: Vec3::new(0.0, f64::sqrt(1.0 - sine * sine), sine),
+            u: [0.0, 1.0],
+            v: [-1.0, 1.0],
+            v_at: 0.0,
+            off: 0.0,
+            held: 0.0,
+            read: 0.0,
+            swapped: false,
+            net: None,
+        };
+        let mut budget = Budget::new(PIECE_BUDGET);
+        let got = on_sweep(&sweep, (Vec3::Z, Point3::ORIGIN), TOL, &mut budget);
+        let what = format!("{wide:e} {rise:e} {sine}: {got:?}");
+        assert_eq!(budget.used() > 0, searched, "{what}");
+        assert_eq!(got.map_or(0, |g| g.len()), said, "{what}");
+    }
+}
+
+/// Only the part of the generator asked for says how wide the wall is: a sliver 1e-6 across whose
+/// generator goes on for 1 mm past its trim is searched, and its one stretch is said. The trim ends
+/// at -2^-35, and from -2^20 the length of the range rounds to 2^20, so a place a whole such length
+/// on is 0, out on the part cut off (t2 1283A).
+#[test]
+fn a_trimmed_slivers_long_rest_is_not_its_width() {
+    let (a, b) = (-1_048_576.0, -1.0 / 34_359_738_368.0);
+    assert_eq!(a + (b - a), 0.0);
+    let knots = KnotVector::new(1, vec![a, a, b, 0.0, 0.0]).unwrap();
+    let points = vec![[0.0, 0.0, 0.0], [1e-6, 0.0, 0.0], [1.0, 0.0, 0.0]];
+    let generator = NurbsCurve::new(knots, points, None).unwrap();
+    let sweep = Sweep {
+        generator: &generator,
+        along: Vec3::Z,
+        u: [a, b],
+        v: [-1.0, 1.0],
+        v_at: 0.0,
+        off: 0.0,
+        held: 0.0,
+        read: 0.0,
+        swapped: false,
+        net: None,
+    };
+    let mut budget = Budget::new(PIECE_BUDGET);
+    let got = on_sweep(&sweep, (Vec3::Z, Point3::ORIGIN), TOL, &mut budget).unwrap();
+    assert!(budget.used() > 0);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let long = got[0].along[1] - got[0].along[0];
+    assert!((long - 2.0 * TOL).abs() < 1e-12, "{long}");
+}
+
+/// Heights that are no numbers hold nothing: they are not passed over by the least and the
+/// greatest of the others.
+#[test]
+fn heights_that_are_no_numbers_are_not_given() {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+    let generator = NurbsCurve::new(knots, points, None).unwrap();
+    let sweep = Sweep {
+        generator: &generator,
+        along: Vec3::Z,
+        u: [0.0, 1.0],
+        v: [-1.0, 1.0],
+        v_at: 0.0,
+        off: 0.0,
+        held: 0.0,
+        read: 0.0,
+        swapped: false,
+        net: None,
+    };
+    let over = |z: f64| super::parallel::heights_over(&sweep, Vec3::Z, Point3::new(0.0, 0.0, z));
+    assert!(over(0.0).is_some_and(|[lo, hi]| lo <= 0.0 && 0.0 <= hi && hi - lo < 1e-9));
+    assert_eq!(over(f64::NAN), None);
+    assert_eq!(over(f64::INFINITY), None);
 }

@@ -414,7 +414,7 @@ fn past_edge_a_no_size_is_named_while_the_bound_is_unresolved() {
         let refused = blend_with(&b, &asks, &opts, &mut cx).unwrap_err();
         off_the_bore(&refused);
         let shown = format!("{refused}");
-        assert!(!shown.contains("builds up to"), "{shown}");
+        assert!(!shown.contains("mm builds"), "{shown}");
     }
 }
 

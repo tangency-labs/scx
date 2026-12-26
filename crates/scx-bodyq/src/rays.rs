@@ -16,12 +16,14 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
-    Contact, CurveSurfaceHit, Cylinder, Surface, SurfaceError, intersect_curve,
+    Contact, Cylinder, Surface, SurfaceError, TurnedHit, Turns, intersect_curve,
     intersect_line_sampled, read_as, read_stated,
 };
 
 use crate::error::{BodyqDefect, BodyqError};
-use crate::geom::{ABOVE, coincidence, loose, may_reach, recorded, segment_distance, slab};
+use crate::geom::{
+    ABOVE, coincidence, loose, may_reach, recorded, segment_distance, slab, uv_rank,
+};
 
 /// The ray directions, tried in this order (72 §12.4 row 2).
 ///
@@ -206,6 +208,12 @@ fn cast_read(
         let se = face
             .uv_box()
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
+        // On the surface's own period, each hit moved back to the box's turn (PF9299). A box
+        // that cannot be covered so leaves the ray undecided: a farther hit would be read first.
+        let Ok(turns) = Turns::of(face.surface(), &se) else {
+            return Ok(Cast::Unclean);
+        };
+        let se = *turns.window();
         // A procedural face is cast against its net (`BO32c`), `gap` the net's bound.
         let zone = body.resolution().zone().mm();
         let (target, gap) = match rays {
@@ -227,9 +235,19 @@ fn cast_read(
             Err(SurfaceError::Undecided { .. }) => return Ok(Cast::Unclean),
             Err(e) => return Err(BodyqError::of_surface(e, face.id())),
         };
+        // A hit that has no place in the box leaves the ray undecided too.
+        let Ok(found) = turns.hits(found, body.resolution(), |uv| uv_rank(*face, uv)) else {
+            return Ok(Cast::Unclean);
+        };
         for h in found {
             let hit = match h {
-                CurveSurfaceHit::Point { t, uv, contact, .. } => {
+                TurnedHit::Point {
+                    t,
+                    uv,
+                    home,
+                    contact,
+                    ..
+                } => {
                     let side = face.contains_uv(uv);
                     if side == Some(UvSide::Outside) {
                         continue;
@@ -237,10 +255,10 @@ fn cast_read(
                     let crossing =
                         contact == Contact::Crossing && side == Some(UvSide::Inside) && t > c;
                     let (clean, c) = if gap > 0.0 {
-                        net_crossing(*face, &target, uv, d, t, c, gap, crossing)
+                        net_crossing(*face, &target, home, d, t, c, gap, crossing)
                     } else {
                         let clean = crossing
-                            .then(|| face.surface().normal(uv, ABOVE))
+                            .then(|| face.surface().normal(home, ABOVE))
                             .flatten()
                             .and_then(|n| {
                                 let nd = n.dot(d);
@@ -250,7 +268,7 @@ fn cast_read(
                     };
                     Hit { t, c, clean }
                 }
-                CurveSurfaceHit::Overlap { t } => Hit {
+                TurnedHit::Overlap { t } => Hit {
                     t: t.min(),
                     c: c + gap,
                     clean: None,

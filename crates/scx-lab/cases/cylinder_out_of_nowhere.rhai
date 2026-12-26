@@ -124,8 +124,15 @@ let h         = param("h", 20.0, #{ min: 4.0, max: 36.0, unit: "mm" });
 let fillet1   = choice("fillet1", "full", ["none", "full", "radius"]);
 let fillet1_r = param("fillet1_r", 5.0, #{ min: 0.5, max: 20.0, unit: "mm" });
 let fillet2_r = param("fillet2_r", 9.0, #{ min: 0.0, max: 39.0, unit: "mm" });
-let nose      = choice("nose", "fillet", ["fillet", "arc", "union", "spline", "drafted"]);
+let nose      = choice("nose", "fillet", ["fillet", "arc", "union", "spline", "drafted", "log"]);
 let nose_tilt = param("nose_tilt", 5.0, #{ min: -30.0, max: 30.0, unit: "deg" });
+// what closes Fillet2's end behind the wall (Brett, D120): the nose's tangent plane, or the nose carried on
+let surface   = choice("surface", "tangent", ["tangent", "follow"]);
+// a round wider than the block it is on: keeps the far edge (the default), or rolls past it
+let overflow  = choice("overflow", "keep_edges", ["keep_edges", "roll_past"]);
+// how far the union nose's cylinder sticks out past the block's end cap: past 0 the round lands on the
+// cylinder that is there, under either surface
+let ext       = param("ext", 0.0, #{ min: 0.0, max: 60.0, unit: "mm" });
 
 let x = [1.0, 0.0, 0.0];
 let up = [0.0, 0.0, 1.0];
@@ -201,15 +208,26 @@ if nose == "spline" || nose == "drafted" {
         throw "nose union: the whole cylinder (radius h/2 about y t) passes the back face y 40; needs h/2 <= 40 - t";
     }
     let back = box(frame([0.0, t, 0.0], up, x), 100.0, 40.0 - t, 40.0);
-    let whole = cylinder(frame([0.0, t, h / 2.0], along, across), h / 2.0, 100.0);
+    let whole = cylinder(frame([0.0, t, h / 2.0], along, across), h / 2.0, 100.0 + ext);
     solid = union(back, whole);
-    if h == 2.0 * t {
+    if h == 2.0 * t && ext == 0.0 {
         expect(solid, #{ check: "clean", faces: 7, edges: 15, vertices: 10 });
     } else {
         expect(solid, #{ check: "clean" });
     }
     show(solid);
 }
+if nose == "log" {
+    // page D120's block on a log (PF7246): 16 mm wide, its top at z 40, on a log of radius 10
+    // about (y t + 8, z 0) that ends flush with it. The log's
+    // tangent plane rises behind the wall: the round ends on z = 6 + 4 u / 3
+    let block_on_log = [[t + 16.0, 6.0], [t + 16.0, 40.0], [t, 40.0], [t, 6.0]];
+    let profile = arc_polygon(block_on_log, [t + 8.0, -10.0]);
+    solid = tapered(frame([0.0, 0.0, 0.0], along, across), profile, 100.0, 0.0);
+    expect(solid, #{ check: "clean" });
+    show(solid);
+}
+if ext > 0.0 && nose != "union" { throw "ext: only the union nose has a cylinder to stick out"; }
 if fillet2_r > 0.0 {
     // the end cap x = 100 with the notch's inner wall y = t (z h..40)
     let edge = if nose == "fillet" {
@@ -217,7 +235,7 @@ if fillet2_r > 0.0 {
     } else {
         meeting(solid, [100.0, 0.0, 0.0], along, [0.0, t, 0.0], [0.0, -1.0, 0.0])
     };
-    let out = round(solid, edge, fillet2_r);
+    let out = round(solid, edge, fillet2_r, #{ surface: surface, overflow: overflow });
     // counts where checked on scx (model.faces / model.edges): no fillet1, or one that leaves
     // both the lip's front and top faces, with the round short of the end cap's width (40 - t)
     let plain = nose == "fillet" && (r1 == 0.0 || (r1 < t && 2.0 * r1 < h));
@@ -255,6 +273,12 @@ sweep("one_face", #{ nose: ["arc", "union"], fillet2_r: [3.0, 9.0, 12.0, 20.0] }
 // Intended: the round's end on the nose's tangent plane along the junction, z = h + u tan:
 // removes (40 - h) k r^2 - (5/6 - pi/4) r^3 tan from the unrounded body.
 sweep("tilted", #{ nose: ["spline", "drafted"], fillet2_r: [3.0, 9.0, 12.0, 20.0] });
+sweep("followed", #{ surface: ["follow"], nose: ["fillet", "arc", "spline", "drafted"], fillet2_r: [3.0, 9.0, 12.0] });
+sweep("sticking_out", #{ surface: ["tangent", "follow"], nose: ["union"], ext: [0.01, 25.0], fillet2_r: [3.0, 9.0] });
+// Rounds wider than the 16 mm block on the log, either choice at its far edge (Brett, D120).
+// Rolled past: int_0^16 (r - sqrt(2ru - u^2)) (34 - 4u/3) du, 1990.419378 at r 18 and 3984.931547
+// at r 27; the far edge kept: less (r - sqrt(32 r - 256)) 1120/3, 1948.809070 and 3110.456458.
+sweep("wide", #{ nose: ["log"], overflow: ["keep_edges", "roll_past"], fillet2_r: [9.0, 16.0, 18.0, 27.0] });
 sweep("lip_shape", #{ t: [5.0, 8.0, 10.0, 15.0], h: [10.0, 16.0, 20.0], fillet1: ["full"], fillet2_r: [3.0, 9.0] });
 
 // The points proposed for pinning: each is pinned only once a person approves its body in the

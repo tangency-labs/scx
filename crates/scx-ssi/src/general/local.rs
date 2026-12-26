@@ -185,6 +185,11 @@ impl Local {
         p - self.c
     }
 
+    /// The local origin, in the world.
+    pub(super) const fn shift(&self) -> Vec3 {
+        self.c
+    }
+
     /// The bits of the local origin, as a key of the moved copies (the same move gives the
     /// same bits of a moved surface).
     pub(super) fn bits(&self) -> [u64; 3] {
@@ -543,6 +548,7 @@ mod tests {
                 walls: Some(vec![(ends, 1e-9)].into()),
                 read: None,
                 displaced: false,
+                stretch: None,
             },
         };
         let moved = local

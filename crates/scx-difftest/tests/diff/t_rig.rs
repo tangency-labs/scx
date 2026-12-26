@@ -754,8 +754,8 @@ const RETRUTHED: &[Retruth] = &[
     Retruth {
         case: "fillets/14283-chamfer-tangent-bore-edges",
         call: 3,
-        volume: 741_088.050_905_254,
-        row: "PF5162",
+        volume: 741_058.092_27,
+        row: "PF8076",
     },
     Retruth {
         case: "fillets/every-chamfer-pocket-rim-5-5-past-the-floor",
@@ -818,7 +818,26 @@ struct ResultTruth {
 /// synthetic one `160000 - int_t^1 -k r(v)^2 y'(v) dv - k (10 / 3) (32^2 + 32 b + b^2)`,
 /// `k = 6277 / 2000`, `b = 214 / 7`. The strip left on the plate's top, 3.0e-6 and 4.5e-6 high,
 /// holds 3.8e-7 and 2.7e-5.
+///
+/// The letter S drafted 10 degrees (row `PF8846`): the recorded 27.26748168 is the pin's, whose
+/// walls lose their lean at the outline's four corners with a line (docs/12
+/// `drafted-curve-loses-its-lean-at-a-corner`). The truth is the integral over the height of the
+/// outline's exact offset sections, each closing corner cut where the two moved curves cross and
+/// the one gap run on to its tangents' meet: 27.26850342. The same sum over walls ruled to their
+/// cut top curves gives 27.26748170.
 const RESULT_TRUTHS: &[ResultTruth] = &[
+    ResultTruth {
+        case: "booleans/831-tapered-extrude-text-glyph",
+        volume: 27.268_503_42,
+        rel: 1e-8,
+        row: "PF8846",
+    },
+    ResultTruth {
+        case: "fillets/36165-chamfer-an-upright-edge-beside-a-cylinder-seam",
+        volume: 8_882.951_895_107,
+        rel: 1e-8,
+        row: "PF5783",
+    },
     ResultTruth {
         case: "fillets/11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
         volume: 11_931.109_252_931,

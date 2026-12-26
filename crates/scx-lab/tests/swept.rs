@@ -975,9 +975,9 @@ fn cap_rounds_on_walls_past_the_bend_s_axis_are_the_derived_bodies() {
             };
             assert!((v - want).abs() < within, "{at}: {v} against {want}");
             if coarse {
-                // today's answer (row PF8371): four of them are strips 1.1e-3 wide where a root
-                // corner's cap round begins, that the body with promotion, of 98 faces, has not
-                assert_eq!(out.faces().count(), 102, "{at}");
+                // the faces of the body with promotion: the strips 1.1e-3 wide where a root
+                // corner's cap round begins (row PF8371) are one face with it (row PF7705)
+                assert_eq!(out.faces().count(), 98, "{at}");
             }
             if disabled {
                 let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);

@@ -113,7 +113,7 @@ fn seam_first(asm: &mut Assembler<'_>, case: &str) {
         budget: &mut budget,
         stop: &stop,
     };
-    asm.read_neighbours(&mut work);
+    asm.read_neighbours(BTreeMap::default(), &mut work).unwrap();
     asm.seam_face(0, &mut work)
         .unwrap_or_else(|e| panic!("{case}: {e:?}"));
 }
@@ -263,6 +263,26 @@ fn a_cap_beside_a_rim_settles_it_where_it_looks_the_same_way() {
         assert_eq!(asm.faces[0].loops != before, settled, "{case}");
         assert!(asm.notes.is_empty(), "{case}: {:?}", asm.notes);
     }
+}
+
+/// A face's rim is turned once, whatever asks for it again: so no pass that turns a rim and reads
+/// the face anew can go on for ever.
+#[test]
+fn a_rim_is_turned_once() {
+    let doc = Document::default();
+    let mut asm = assembler(&doc);
+    let frame = Frame::new(O + Vec3::Y * 4.0, Vec3::Y, Vec3::X).unwrap();
+    let v = asm.add_vertex(10, Point3::new(3.0, 4.0, 0.0)).unwrap();
+    let rim = edge(&mut asm, 10, circle(frame, 3.0), [v, v]);
+    let surface = ball(Vec3::Z, Vec3::X);
+    face(&mut asm, 1, surface, true, vec![vec![(rim, false)]]);
+    let before = asm.faces[0].loops.clone();
+    assert!(asm.turn_rim(0));
+    let turned = asm.faces[0].loops.clone();
+    assert_ne!(turned, before);
+    assert!(!asm.turn_rim(0));
+    assert_eq!(asm.faces[0].loops, turned);
+    assert_eq!(asm.notes, [Note::TurnedFace { face: 1 }]);
 }
 
 /// The faces beside the sphere's, each its bounds, each its edges by number, minus for an edge

@@ -42,6 +42,9 @@
 //! |---|---|---|
 //! | `tapered(frame, disc / stadium, h, draft)` | `scx_taper::extrude` of the [`scx_planar::Region`], [`Corner::Extend`], span `0..h` | `solidcore_ops::sweep::extrude` of the curves along z, `h`, the draft in radians, `DraftCorner::Curvature`, capped, then the frame |
 //!
+//! `tapered(frame, profile, h, draft, corner)` names the rule at a sharp corner: `"extend"`, as
+//! without it, or `"tangent"` ([`Corner::Tangent`], `DraftCorner::Tangent`).
+//!
 //! Both kernels get the profile from [`Profile::pieces`], the same points to the bit.
 
 use rhai::{Array, Dynamic, Engine, EvalAltResult};
@@ -235,6 +238,17 @@ pub enum Piece {
     },
 }
 
+/// How a tapered extrusion closes a sharp corner of its profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CornerRule {
+    /// Each wall runs on as itself: only where every piece at a corner is a line or an arc.
+    #[default]
+    Extend,
+    /// The walls run on as their tangent planes: SolidCraft's rule for a profile with a corner
+    /// and a piece that is neither a line nor an arc.
+    Tangent,
+}
+
 /// A tapered extrusion of a profile, a primitive of the recipe.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tapered {
@@ -246,6 +260,8 @@ pub struct Tapered {
     pub height: f64,
     /// The walls' draft, degrees, positive narrowing upward.
     pub draft: f64,
+    /// How its sharp corners are closed.
+    pub corner: CornerRule,
 }
 
 /// The angle of `p - c`, radians in `(-pi, pi]`.
@@ -974,7 +990,7 @@ pub(crate) fn segment(piece: Piece) -> Option<Segment> {
 }
 
 /// `t` built on scx in `frame` (its [`Tapered::at`]): the profile's region extruded from 0 to
-/// the height with [`Corner::Extend`]. A failure is node `node`'s, by the kernel's name:
+/// the height with its corner rule. A failure is node `node`'s, by the kernel's name:
 /// `lab_profile_degenerate` for a profile [`Profile::pieces`] refuses, the region's
 /// [`scx_planar::PlanarError`] or the taper's [`scx_taper::TaperError`].
 ///
@@ -996,7 +1012,11 @@ pub fn build(t: &Tapered, node: usize, frame: &Frame, cx: &mut Cx<'_>) -> Result
     let region = Region::new(segments, Vec::new(), cx.doc.resolution())
         .map_err(|e| named(e.kind().name(), e.name()))?;
     let span = Span::new(Length::ZERO, Length::from_mm(t.height));
-    let taper = Taper::new(t.draft.to_radians(), Corner::Extend);
+    let corner = match t.corner {
+        CornerRule::Extend => Corner::Extend,
+        CornerRule::Tangent => Corner::Tangent,
+    };
+    let taper = Taper::new(t.draft.to_radians(), corner);
     let joins = match &t.profile {
         // a closed spline's cubics are one curve: one wall with one seam, as SolidCraft joins them
         Profile::EllipseArcs { one_wall: true, .. } | Profile::ClosedSpline { .. } => {

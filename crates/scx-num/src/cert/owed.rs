@@ -45,6 +45,8 @@ owed_kinds! {
     BoundaryCurve = 106, "boundary_curve", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
     CoincidentPatches = 105, "coincident_patches", "solidcore::surface::surface::p8::Surface::base_coincidence_check", pending;
     MorphFit = 48, "morph_fit", "solidcore::deform::brep::deform_brep", pending;
+    FilmLocal = 49, "film_local", "none", pending;
+    LegacyRemoved = 102, "legacy_removed", "none", pending;
     FootNet = 50, "foot_net", "solidcore::blend::foot_blend::FootBlend::prove_feet", pending;
     ColumnRise = 51, "column_rise", "solidcore::query::face_rise::spline_face_rise", pending;
     CrestMarch = 52, "crest_march", "solidcore::blend::blend_corner::end::cap_end_whose_rail_misses_side_edge", pending;
@@ -191,6 +193,7 @@ owed_kinds! {
     OwnEdgeCross = 66, "own_edge_cross", "none", decision;
     ChamferAlong = 67, "chamfer_along", "none", pending;
     KeptSpan = 240, "kept_span", "none", pending;
+    StationAxis = 72, "station_axis", "crates/kernel-solidcore/src/loft_rails.rs::unfolded", pending;
     TraceAlongKnot = 19, "trace_along_knot", "solidcore::blend::fillet_section::station::feet_on_knots", pending;
     WallReading = 207, "wall_reading", "solidcore::query::offset_wall::read_wall", pending;
     TangentSampled = 68, "tangent_sampled", "crates/kernel-solidcore/src/smooth_edges.rs::join", pending;
@@ -212,6 +215,7 @@ owed_kinds! {
     FitPastProof = 95, "fit_past_proof", "none", pending;
     StripArea = 41, "strip_area", "none", pending;
     HeightSlices = 84, "height_slices", "none", pending;
+    ContactHeightSampled = 96, "contact_height_sampled", "none", pending;
     LawArcLength = 71, "law_arc_length", "solidcore::blend::fillet_law::arc_length::ArcLengthMap::for_edge", pending;
     RoundedPole = 88, "rounded_pole", "none", pending;
     RunsBack = 89, "runs_back", "none", pending;
@@ -229,5 +233,13 @@ owed_kinds! {
     RimBetween = 35, "rim_between", "none", pending;
     EndBallGrown = 39, "end_ball_grown", "none", pending;
     RimCornerLeave = 124, "rim_corner_leave", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
+    FigureGaps = 18, "figure_gaps", "none", pending;
     CutInSampled = 158, "cut_in_sampled", "solidcore::offset::offset_faces::convex_on_moved", pending;
+    LineBesideTouch = 53, "line_beside_touch", "none", pending;
+    NodeArmUnread = 42, "node_arm_unread", "none", pending;
+    OtherWallGap = 113, "other_wall_gap", "none", pending;
+    RimParting = 119, "rim_parting", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
+    OneTouchHeld = 234, "one_touch_held", "none", decision;
+    MissedRun = 69, "missed_run", "none", pending;
+    ShellFacing = 111, "shell_facing", "none", pending;
 }

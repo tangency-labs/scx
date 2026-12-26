@@ -755,8 +755,8 @@ fn a_chamfer_deeper_than_the_face_its_edge_ends_on_runs_on_into_the_wall_past_it
 
 /// The tab's chamfer 4 where a hole drilled down through the tab (radius 0.5, at x 1, y 8.5)
 /// takes the middle of the chamfer's face: the same cut, less the `x + 1` of it over the hole,
-/// `2 pi r^2`. A hole of 1.5 takes the run-out's inside point too, which it cannot build: the
-/// blend answers, and refuses the tab's top, which it would take whole with the hole's mouth in it.
+/// `2 pi r^2`. A hole of 1.5 takes the run-out's inside point too: it was refused until the cut was
+/// made without the hole and the hole taken from it (row `PF8643`).
 #[test]
 fn a_chamfer_past_a_narrow_face_runs_on_beside_a_hole_through_its_middle() {
     let drilled = |r: f64| {
@@ -767,15 +767,12 @@ fn a_chamfer_past_a_narrow_face_runs_on_beside_a_hole_through_its_middle() {
         )
     };
     let blend = |b: &Brep| chamfer(b, &[edge_at(b, [3.0, 8.5, 12.0])], 4.0);
-    let (b, r) = (drilled(0.5), 0.5);
-    let done = blend(&b).unwrap();
-    sound("hole", &done);
-    let want = 40.0 - lune(11.0) + lune(6.0) - 2.0 * PI * r * r;
-    let took = vol(&b) - vol(&done);
-    assert!((took - want).abs() < 1e-6, "{took} against {want}");
-    let refused = blend(&drilled(1.5));
-    assert!(
-        matches!(refused, Err(InsertError::Consumed { loops: 2, .. })),
-        "{refused:?}"
-    );
+    for r in [0.5, 1.5] {
+        let b = drilled(r);
+        let done = blend(&b).unwrap();
+        sound("hole", &done);
+        let want = 40.0 - lune(11.0) + lune(6.0) - 2.0 * PI * r * r;
+        let took = vol(&b) - vol(&done);
+        assert!((took - want).abs() < 1e-6, "r {r}: {took} against {want}");
+    }
 }

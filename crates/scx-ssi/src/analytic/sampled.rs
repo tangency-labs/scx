@@ -181,6 +181,7 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
             } else {
                 Approach::Above
             },
+            touch: false,
         });
     }
     Some(out)

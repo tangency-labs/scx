@@ -146,6 +146,49 @@ pub(crate) fn scale_of(a: &Affine, stretches: &[f64]) -> f64 {
     }
 }
 
+/// How much the map `a` scales every length: `None` where it is not finite or not a
+/// similarity.
+pub(crate) fn length_scale(a: &Affine) -> Option<f64> {
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|v| a.apply_vec(v));
+    if !a.is_finite() || !similar(&axes) {
+        return None;
+    }
+    let k = stated_scale(&axes).unwrap_or_else(|| scale_of(a, &axes.map(Vec3::length_any_order)));
+    (k.is_finite() && k > 0.0).then_some(k)
+}
+
+/// The scale a map states: the one length its axes' `images` have along the axes, signed or
+/// not, nothing rounded in it (the mean of three lengths alike may be a rounding off each).
+/// `None` for any other map.
+fn stated_scale(images: &[Vec3; 3]) -> Option<f64> {
+    let along = |v: &Vec3| {
+        let mut parts = [v.x, v.y, v.z].into_iter().filter(|&c| c != 0.0);
+        parts
+            .next()
+            .filter(|_| parts.next().is_none())
+            .map(f64::abs)
+    };
+    let [a, b, c] = images.each_ref().map(along);
+    a.filter(|_| a == b && b == c)
+}
+
+/// How far [`length_scale`] may stand from how much the map takes any one length by, relative:
+/// the squared lengths of the axes' images agree to [`SIMILAR`] of their sum and their products
+/// are within it, so the squares of the map's stretches lie within six of it either way, the
+/// stretches within three, and the mean's own roundings add less than one more.
+const SCALE_ROUNDINGS: f64 = 4.0 * SIMILAR;
+
+/// The least and the greatest [`length_scale`] may be: the scale itself, twice, where the map
+/// states it or keeps sizes ([`Affine::keeps_sizes`]).
+pub(crate) fn length_scale_bounds(a: &Affine) -> Option<[f64; 2]> {
+    let k = length_scale(a)?;
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|v| a.apply_vec(v));
+    if a.keeps_sizes() || stated_scale(&axes).is_some() {
+        return Some([k, k]);
+    }
+    Some([1.0 - SCALE_ROUNDINGS, 1.0 + SCALE_ROUNDINGS].map(|s| k * s))
+}
+
 /// The image frame, its sense and scale under a similarity: the frame through
 /// [`Frame::transformed`], the scale the mean stretch of the axes ([`scale_of`]).
 fn similarity(frame: &Frame, a: &Affine) -> Result<(Frame, Sense, f64)> {

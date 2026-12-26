@@ -13,8 +13,9 @@
 //!
 //! **Truth.** No closed form for the rounded groove: the bar is the pin's volume for the same
 //! input (solidcore at the comparison pin, 8 faces each), to the rounds' fitting: the body's
-//! area times the resolution's approximation tolerance. Each body is Full-check clean with the
-//! pin's 8 faces.
+//! area times the resolution's approximation tolerance. Each body is Full-check clean with 7
+//! faces: the cylinder's round goes on past the torus's seam as one face (row `PF7705`), where
+//! the pin splits its own (docs/12 `seam-split-blend-face`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -71,7 +72,7 @@ fn check(r: f64, proofs: Proofs, pin: f64) {
     let out = rounded(r, proofs);
     let case = format!("r {r} {proofs:?}");
     sound(&case, &out);
-    assert_eq!(out.faces().count(), 8, "{case}: faces");
+    assert_eq!(out.faces().count(), 7, "{case}: faces");
     let tol = area(&out) * Resolution::DEFAULT.approx().mm();
     let v = vol(&out);
     assert!(

@@ -18614,3 +18614,69 @@ The pin moves from SolidCraft c72e97cac7 to d917cbe37f, whose `solidcore/` is th
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 166 pin bodies changed. 116 of their rows are annotated; the other 50 have no port to look at again. 1240 rows are added, unmapped, 1052 of them from #38282, and 11 marked stale.
 
 **Tests.** 320 `#[test]` functions under `solidcore/` (275 added, 37 changed, 8 removed) and 441 in SolidCraft outside it (356 added, 66 changed, 19 removed), 348 of them app only.
+
+## repin-c32 as built (pin 0b976da3bc, 12-25)
+
+The pin moves from SolidCraft d917cbe37f to 0b976da3bc, whose `solidcore/` is the public mirror at 91bb553629 (tree e2298b670a). 308 first-parent PRs touch `solidcore/` in the range (+108973/-7935).
+
+**Rows.** PF8950 chamfers; PF8951 rounds, wrong bodies; PF8952 rounds, refusals; PF8953 rounds, large ones, speed and tests; PF8954 shells; PF8955 offset, transform, thicken; PF8956 drafts and delete face; PF8957 Booleans, wrong bodies; PF8958 Booleans, refusals; PF8959 Booleans, speed and messages (P); PF8960 lofts, sweeps, extrudes; PF8961 STEP; PF8962 meshes; PF8963 surfaces and forms; PF8964 sheet metal; PF8965 measure, contact, hidden lines; PF8966 helpers only the application calls (C); PF8967 the SolidCraft tests of no group (T). The others are S.
+
+**Taken out by the pin.** #39356 takes out #37511 (the seven bores are refused again) and #39070 takes out #37586 (shells beside a ball or a loft). scx keeps its seven bores: nothing is taken out here.
+
+**Re-record.** `record --all` at the new pin: 7,154 answers, 170 move, none from built to refused. Eight turn from refused to built, each at its closed form:
+- `20515-fillet-step-riser-…-r1`: 4599.0473751, the riser's top rounded, then its foot onto that round. scx refuses (`blend_too_large`). PF8952 (#36723).
+- `pt-744e341c91cd7350`, `pt-d87f1d20dd751c97`, `pt-423311845bdd2e1f`, `pt-7dcd5abbfbe1c382`, a boss 1 high with its top edge and its foot rounded 0.6, 0.99999, 1 and 1.00001: 11636.0543306, 11628.4211298, 11628.4208730 and 11628.4206161, the integral by discs to 5e-7. scx refuses all four (`blend_too_large`). PF8952 (#36723).
+- `pt-cb5c8a1236d6917d`, a 40 x 30 x 6 plate, every edge chamfered 3: 5994 exactly. scx stops at `blend_corner_solve`. PF8950 (#35064).
+- `20980-fillet-four-rim-edges-…-r4`: 866563.298737, the derived 866563.29869 within its bound. scx built it before. docs/12's entry is now under "Fixed in solidcore".
+- `rounded-corner-two-events` (taper): 34.5951327211, the closed form. scx built it before; it leaves the list of the pin's defects (#38211).
+
+In the rig corpus the recorded answer of `25721-shell-d-plate-with-box-at-its-arc-tangent-side` turns from refused to built too; scx built it before.
+
+Two built answers move by 1.1e-5 of themselves, towards the truth: `15505-chamfer-end-cap-between-two-faces-of-one-cylinder` 4819.076629 to 4819.022931 (truth 4819.022041) and `15505-chamfer-end-cap-on-one-cylinder-face` 4820.062314 to 4820.008616 (4820.007726). Both leave t_fillets' `DIFFERS`. Two refusals of drafts past a closed neck are worded anew. The pin builds `20176-fillet-stem-foot-…-r1-998`, but its volume is not measured now (status 1001). The other answers with a volume move by less than 1e-6 of themselves.
+
+`slice_pin.txt`: points called inside turn outside at 558 places (#37454), 15 the other way, 3 fail. On the points whose side is certain the pin is wrong at 210, in 26 recipes, where it was at 589 in 37; scx is right at all.
+
+**Cases.** `sync-pin-cases` adds 13. The pin meets the case's own figure in the eleven fillet calls, 38242 within 1.5e-4 mm3.
+- scx builds nine: `booleans/37154-…`, `fillets/36165-…` (3), `36240-…` (2), `38397-…`, `shell/shell-three-quarter-disc-chamfered-rim`, `surfaces/stitch-half-turned-blunt-nose-…`, all at the figure but one. `36165-chamfer-an-upright-edge-beside-a-cylinder-seam`: the case takes the wall's foot at the chord 1 (8882.949627822, the pin's), scx at the arc 1 as ruled (Brett D59), 8882.951895107 by the case's own method. Under Sample the two `36240-…` calls are sampled (TraceMargin), at the same volumes.
+- scx refuses four: `18424-…-r0-3` (`blend_corner`), `36231-…` (`blend_too_large`), `3650-…-r2` (`blend_via_setback`), `38242-…` (`blend_unrolled`). The first two are PF8953's (#35081, #36232), the others PF8952's (#36569, #38319).
+- The full check of `38397-…` #6 takes 369 s: on the slow lists, PF2126.
+
+**The lab.** The points stay at the pins they were taken at; they move in the next slice. One case was asked now, because the viewer's test compares each published case at its defaults: `disc_rim_overflow`, a disc 20 high with a bite in its rim, the top rim rounded. The new pin refuses every round higher than the wall there (`TooLarge`; five wrong bodies go, and one right one, the design's `roll_past` at 22, 126185.502083, which scx builds). It builds the rounds and chamfers wider than the bite and lower than the wall, which it refused: eight bodies, each at the integral by slices (140745.014983 at 15). The case's default round is 15 now, which both kernels build; it was 22.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 789 pin bodies changed. 668 of their rows are annotated, 135 of them turn from ported to partial; the other 121 have no port to look at again. 1499 rows are added, unmapped, 2 are re-keyed and 31 marked stale. `band_islands::around` and two more bodies are those of c72e97cac7 again.
+
+**Tests.** 851 `#[test]` functions under `solidcore/` (757 added, 88 changed, 6 removed) and 2214 in SolidCraft outside it (1635 added, 564 changed, 15 removed), 1846 of them app only. None is ported here.
+
+## repin-c33 as built (pin e5dbdcde30, 12-26)
+
+The pin moves from SolidCraft 0b976da3bc to e5dbdcde30, whose `solidcore/` is the public mirror at 700c9b4e85 (tree 6e9963a9ed). 101 first-parent PRs touch `solidcore/` in the range.
+
+**Rows.** PF9646 blends that came out wrong; PF9647 blends no longer refused; PF9648 blend speed and one message (P); PF9649 shells and offsets that came out wrong; PF9650 shells no longer refused; PF9651 offsets, drafts and thickening; PF9652 Booleans; PF9653 lofts, sweeps and extrudes; PF9654 STEP; PF9655 meshes; PF9656 patches, forms and extend; PF9657 sheet metal; PF9658 curves (P); PF9659 helpers only the application calls (C); PF9660 the SolidCraft tests of PRs without solidcore code (T). The others are S.
+
+**Taken out by the pin.** Seven PRs take a right body away again, each undoing an earlier fix or part of one, by their titles and messages: #40533 (parts whose curves nearly cross), #40587, #40640, #40667 (blends), #40527 (outlines with a very short curve handle), #40923 (a smooth crown over curved edges) and #40924 (a union of mesh parts that meet along an edge). Nothing is taken out of scx. The pin's corpus loses three cases with them, and scx builds all three at their figures, so they stay as tests of ours:
+- `36240-round-a-rib-s-top-edge-at-a-boss-seam-r1` and `-r2`: `pin_c32_rounds.rs`, `a_ribs_top_edge_rounds_with_the_boss_seam_beside_it`, from plain values, with the seam on either side and out of the way, in both proof modes: 9969.223970741 and 9952.068287514.
+- `37154-web-trimmed-at-an-arch-joins-the-arch`: `t_boolean_inputs.rs`, `a_web_trimmed_at_an_arch_joins_the_arch`, on the pin's own record of the two bodies, 52497.902925 within the case's 1e-6.
+
+**Re-record.** `record --all` at the new pin. 108 answers move, none from built to refused or back, and with the cases 2 leave and 3 come. 103 move by less than 1e-9 of themselves. The other five:
+
+| answer | 0b976da3bc | e5dbdcde30 | truth |
+|---|---|---|---|
+| `pt-a02defbcc61e60d8` (a cube's edge rounded 21, two uprights 5) | 6257.075224 | 6202.668566481 | 6202.668566481 |
+| `pt-66300e06a28183d2` (four chamfers, 0.3 and 0.5, at a seam) | 9329.383337 | 9328.406611 | 9328.385133873 |
+| `pt-b1fb511519270cf2` (the same, all 0.3) | 9330.007969 | 9329.495076 | 9329.487634738 |
+| `20176-…-r1-998` #8 | built, volume not measured (status 1001) | 380366.869315 | the figure recorded at d917cbe37f, to the last bit |
+| `slice` `crease-0.3c` | 18 vertices, two of them 5.2e-6 apart | 17: one of the two is gone | volume and area unchanged; three of the 2,000 points now read outside, 1035 and 1328 (they read inside) and 1410 (it failed), counted from 0, all three in the band beside the boundary where the reading is not certain, and the recipe has no finding |
+
+On the points of `slice` whose side is certain the pin is wrong at 210, in 26 recipes, as before.
+
+The first is #41035: an edge that a larger round takes off whole gets its own round too. scx had that body already. docs/12, `overflowed-round-drops-an-asked-edge` and `pin-mitre-drops-a-round`, say what is fixed. The two chamfers come nearer to the truth, 2.3e-6 and 8e-7 of it off; scx is on it.
+
+**New cases.**
+- `20018-round-past-a-short-edge-of-its-tangent-chain` (#36798), a round of 2 along seven smooth edges of a plate: 68362.118664. scx builds it at the figure, sampled (RollSections).
+- `38749-chamfer-round-a-slanted-hole-rim` (#39866), a hole's rim chamfered 0.739 on a slanted face that rises only 0.395 over the top: 19548.900246. scx refuses the rim (`geom_past_side_edge`, naming 0.3949). PF9646.
+
+**The lab.** The points stay at the pins they were taken at; they move in a later slice.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 393 pin bodies changed, 276 of their rows annotated, 26 of them from ported to partial. 573 rows are added, unmapped, 2 re-keyed and 15 marked stale.
+
+**Tests.** 299 `#[test]` functions under `solidcore/` (240 added, 37 changed, 22 removed) and 1223 in SolidCraft outside it (962 added, 234 changed, 27 removed), 1073 of them app only. None is ported here.

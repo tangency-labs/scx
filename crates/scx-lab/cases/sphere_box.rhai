@@ -58,6 +58,11 @@
 // every `sink`) to `rise` above it. There a mixed corner is a torus in closed form, on stored planes
 // and on their NURBS images alike.
 
+// `later` (PF8727) rounds one upright edge alone with that radius, in a second blend after the first
+// (0: none). It ends at the top of the mitre of the junction's two rounds and runs on smoothly there
+// into an edge not picked, so its round ends square at that vertex. A radius whose ball reaches both
+// sides' junction rounds before that end is refused by both kernels.
+
 describe("sphere_box", "Box standing out of a sphere's top, united; the junction loop, the box's upright edges, both, or every edge rounded in one blend; the sphere's seam crossing the loop at chosen places");
 
 let w      = param("w", 6.0, #{ min: 1.0, max: 18.0, unit: "mm" });
@@ -71,6 +76,7 @@ let edges  = choice("edges", "junction", ["junction", "vertical", "both", "all"]
 let fillet = param("fillet", 1.0, #{ min: 0.1, max: 4.0, unit: "mm" });
 let fillet_top = choice("fillet_top", "off", ["off", "on"]);
 let top_fillet = param("top_fillet", 0.5, #{ min: 0.1, max: 3.0, unit: "mm" });
+let later  = param("later", 0.0, #{ min: 0.0, max: 1.0, unit: "mm" });
 let base   = choice("base", "sphere", ["sphere", "slab"]);
 
 const R = 10.0;
@@ -143,6 +149,12 @@ if blend != "none" {
     let out = if blend == "chamfer" { chamfer(body, picks, fillet) } else { round(body, picks, fillet) };
     expect(out, #{ check: "clean" });
     show(out);
+    if later > 0.0 {
+        let corner = [0.5 * (w * c - d * sn), 0.5 * (w * sn + d * c), top - 0.5];
+        let done = round(out, edges_at([corner]), later);
+        expect(done, #{ check: "clean" });
+        show(done);
+    }
 }
 
 // Square and oblong boxes, barely out and well clear, the seam crossing the loop at several
@@ -205,6 +217,7 @@ gate(#{ angle: 326.30993247402023 });
 gate(#{ poles: "horizontal" });
 gate(#{ w: 4.0, d: 4.0, angle: 315.0, fillet: 0.5 });
 gate(#{ fillet_top: "on" });
+gate(#{ later: 0.5 });
 gate(#{ nurbs: "on" });
 gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0 });
 gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, edges: "vertical" });

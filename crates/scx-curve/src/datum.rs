@@ -20,6 +20,7 @@
 //! |---|---|
 //! | [`line_of`] (by `Curve::line_within`) | `line_of`, `straight`, `finite`, `euclidean` |
 //! | [`circle_of`], [`CircleDatum`] | `circle_of`, `circle_on`, `datum::Circle` |
+//! | [`beside`], [`Beside`] | `beside`, `Beside` (#37372) |
 //! | [`point_at_fraction`], [`Along`] | `point_at_fraction`, `point_within`, `along_by_arc_length`, `Along` |
 //! | [`point_at_fraction_of_chain`] | `point_at_fraction_of_chain`, `end_point` |
 
@@ -147,6 +148,74 @@ pub fn circle_of(c: &Curve) -> Result<CircleDatum> {
         }
         _ => Err(DatumError::NotCircular),
     }
+}
+
+/// How a line or a circle, continued past the ends of the piece of it an edge is, runs beside a
+/// point ([`beside`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Beside {
+    /// The unit tangent of the whole line or circle at its point nearest the point.
+    pub tangent: UnitVec3,
+    /// How far the point is from the whole line or circle.
+    pub across: f64,
+    /// How far past the end of the piece the point lies: `sqrt(nearest^2 - across^2)`. For a line
+    /// that is the length past the end; past the end of an arc it is a score of distance, neither
+    /// the arc's length nor its chord. 0 beside the piece itself, to the root of the rounding of
+    /// `nearest` squared.
+    pub past: f64,
+}
+
+/// How the line or the circle `c` is over `over` runs beside `p`, taken whole: past the ends of
+/// the piece over `over`, which lies `nearest` from `p`. A line is [`line_of`]'s and a circle
+/// [`circle_of`]'s. `past` is the leg, beside `across`, of the right triangle whose hypotenuse is
+/// `nearest` ([`Beside::past`]).
+///
+/// `None` for a curve that is neither, and for `p` within `tol.linear` of a circle's axis, where
+/// every point of the circle is as near and no tangent is meant.
+///
+/// # Errors
+///
+/// [`DatumError::NotFinite`] for a number not finite; those of [`line_of`] but for the refusals
+/// that say the curve is no line.
+pub fn beside(
+    c: &Curve,
+    over: Extent1d,
+    p: Point3,
+    nearest: f64,
+    tol: &Tolerances,
+) -> Result<Option<Beside>> {
+    if !p.is_finite() || !nearest.is_finite() {
+        return Err(DatumError::NotFinite);
+    }
+    let past = |across: f64| ((nearest - across) * (nearest + across)).max(0.0).sqrt();
+    match line_of(c, over, tol) {
+        Ok(line) => {
+            let across = (p - line.origin).cross(line.direction.as_vec()).length();
+            return Ok(Some(Beside {
+                tangent: line.direction,
+                across,
+                past: past(across),
+            }));
+        }
+        Err(DatumError::NotStraight | DatumError::NoDirection) => {}
+        Err(e) => return Err(e),
+    }
+    let Ok(circle) = circle_of(c) else {
+        return Ok(None);
+    };
+    let axis = circle.axis.as_vec();
+    let from_centre = p - circle.centre;
+    let out = from_centre - axis * from_centre.dot(axis);
+    if out.length() <= tol.linear.mm() {
+        return Ok(None);
+    }
+    let out = unit_or_no_direction(out)?.as_vec();
+    let across = p.distance(circle.centre + out * circle.radius);
+    Ok(Some(Beside {
+        tangent: unit_or_no_direction(axis.cross(out))?,
+        across,
+        past: past(across),
+    }))
 }
 
 /// The curve's points at the two ends of `over`.

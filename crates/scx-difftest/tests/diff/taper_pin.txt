@@ -1,9 +1,9 @@
-# pin d917cbe37fe31a56665c1226ee670f3d3eab26a5 driver 06d38ff744c22b0f
+# pin e5dbdcde309ddb6089e0bb2cc84c11d274b94a33 driver 06d38ff744c22b0f
 chamfer-vanishes 971cce27544fa278 2 volume ok 404150c7f2cccab9 faces ok 4018000000000000
 cone-circle-apex a83e99c2dc4d6cac 2 volume ok 4020c152382d7367 faces ok 4000000000000000
 dumbbell-below-the-neck 6a1dc311bfc1b175 2 volume ok 4025ee402bb0cf8a faces ok 402c000000000000
-dumbbell-past-the-neck 0b4486b5ffb9243d 1 error err NotSolid
-dumbbell-to-the-apexes ebfb9e52f2a7c9e4 1 error err DraftCornerRefused%20%7b%20why:%20WallCloses%2c%20at:%20Some%28%5b6.0%2c%200.0%2c%200.0%5d%29%20%7d
+dumbbell-past-the-neck 0b4486b5ffb9243d 1 error err DraftCornerRefused%20%7b%20why:%20WallCloses%2c%20at:%20Some%28%5b5.0%2c%202.0%2c%200.5000000000000001%5d%29%20%7d
+dumbbell-to-the-apexes ebfb9e52f2a7c9e4 1 error err DraftCornerRefused%20%7b%20why:%20WallCloses%2c%20at:%20Some%28%5b5.0%2c%202.0%2c%200.5000000000000001%5d%29%20%7d
 frustum-circle-in-15 b5fe23a275fe434b 2 volume ok 4068f89be53c6b27 faces ok 4008000000000000
 frustum-circle-out-15 565e22346fbe1d51 2 volume ok 4071387a62efc077 faces ok 4008000000000000
 frustum-square-in-10 7aaefe78e77cc26c 2 volume ok 4075a3a7dd034c9c faces ok 4018000000000000
@@ -16,5 +16,5 @@ prismatoid-rect-6x3-in-10 047717dda0ea3cac 2 volume ok 403dfbdec964c797 faces ok
 pyramid-triangle-apex 74942556d2aec776 2 volume ok 4000000000000000 faces ok 4010000000000000
 rect-6x3-round-out-10 01578693e9731257 2 volume ok 40454ddad2048ba8 faces ok 4024000000000000
 ridge-strip-3x2 838f2e0c4d380028 2 volume ok 4002aaaaaaaaaaaa faces ok 4014000000000000
-rounded-corner-two-events bb1a3ae53bd041b8 1 error err DraftCornerRefused%20%7b%20why:%20WallCloses%2c%20at:%20Some%28%5b9.707106781186548%2c%203.7071067811865475%2c%200.0%5d%29%20%7d
+rounded-corner-two-events bb1a3ae53bd041b8 2 volume ok 40414c2d4f1b0590 faces ok 4018000000000000
 v-notch-splits d6099bd3e88b3aac 2 volume ok 40367ee7d69ac25a faces ok 4024000000000000

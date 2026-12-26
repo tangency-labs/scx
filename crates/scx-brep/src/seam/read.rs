@@ -46,7 +46,8 @@
 //!
 //! At a pole or an apex `c` has no value: an end there stands on the seam's end and has no side.
 
-use std::sync::OnceLock;
+use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
@@ -59,6 +60,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::patch::Jet1;
 use scx_surface::{Aim, GapError, Short, Surface, pcurve_edge_gap};
 
@@ -531,7 +533,7 @@ impl SeamPiece {
             (proved @ Bound::Proved(_), _) | (_, proved) => proved,
         };
         let mut out = Self {
-            wall: wall.clone(),
+            wall: closed_wall(wall).into_owned(),
             curve: curve.clone(),
             pcurve: one.pcurve.clone(),
             interval,
@@ -1260,6 +1262,25 @@ impl SeamEdge {
     }
 }
 
+/// `wall` with the period of each direction its net is proved to close in, though none is recorded
+/// (row `PF7311`): a sphere's NURBS image over its face's box closes and says nothing of it, and its
+/// seam's two uses, a whole domain apart, are one line only modulo that period. A creased net closes
+/// too: the reading is of points, and on each side of the cut they are the net's own.
+// perf: two rows of poles compared for each axis with no period
+fn closed_wall(wall: &Surface) -> Cow<'_, Surface> {
+    let Surface::Nurbs(net) = wall else {
+        return Cow::Borrowed(wall);
+    };
+    let unsaid = |axis| net.period(axis).is_none() && net.closes(axis);
+    if [ParamAxis::U, ParamAxis::V].into_iter().any(unsaid) {
+        Cow::Owned(Surface::Nurbs(Arc::new(
+            NurbsSurface::clone(net).with_periods(),
+        )))
+    } else {
+        Cow::Borrowed(wall)
+    }
+}
+
 /// Whether the two uses of `edge` in a face's `loops` on `wall` hold one line of the chart, not
 /// two a period apart ([`SeamEdge::slit`]).
 #[must_use]
@@ -1273,7 +1294,7 @@ pub fn is_slit(wall: &Surface, loops: &[LoopRecord], edge: EdgeId) -> bool {
             UseGeom::Point(_) => None,
         })
         .collect();
-    let domain = wall.domain();
+    let domain = closed_wall(wall).domain();
     let periods = [domain.u.period(), domain.v.period()];
     match mids.as_slice() {
         [p, q] => [p.x - q.x, p.y - q.y]
@@ -2538,12 +2559,16 @@ mod tests {
             .collect();
         let us = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
         let vs = KnotVector::new(1, vec![-3.0, -3.0, 3.0, 3.0]).unwrap();
-        let wall = Surface::Nurbs(Arc::new(
-            NurbsSurface::new(us, vs, Net::new(6, 2, net).unwrap(), None)
-                .unwrap()
-                .with_periods(),
-        ));
-        assert_eq!(wall.domain().u.period(), Some(5.0));
+        let net = NurbsSurface::new(us, vs, Net::new(6, 2, net).unwrap(), None).unwrap();
+        let said = net.clone().with_periods();
+        assert_eq!(said.period(ParamAxis::U), Some(5.0));
+        for net in [said, net] {
+            misses_on_the_other_lip(&Surface::Nurbs(Arc::new(net)), THICK);
+        }
+    }
+
+    /// The same whether the net's record says it closes or not (row `PF7311`).
+    fn misses_on_the_other_lip(wall: &Surface, thick: f64) {
         let line = |p: [f64; 3], d: [f64; 3], q: Point2, e: Vec2| -> (Curve, Curve2) {
             let k = || KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
             let three = [-1.0, 1.0]
@@ -2560,17 +2585,17 @@ mod tests {
         let (_, two) = line([0.0; 3], [0.0, 0.0, 1.0], Point2::new(5.0, 0.0), up);
         let uses = [&one, &two].map(|pcurve| SeamUse {
             pcurve,
-            gap: Bound::Proved(THICK),
+            gap: Bound::Proved(thick),
         });
-        let piece = SeamPiece::new(&wall, &c, uses, over(-1.0, 1.0), REACH);
+        let piece = SeamPiece::new(wall, &c, uses, over(-1.0, 1.0), REACH);
         let slant = Vec2::new(-0.05, 1.0);
         let r = line(
-            [0.0, THICK, 0.0],
+            [0.0, thick, 0.0],
             [0.1, 0.0, 1.0],
             Point2::new(2.5, 0.0),
             slant,
         );
-        for gap in [1e-12, THICK] {
+        for gap in [1e-12, thick] {
             let met = read(&piece, &r, (-0.5, 0.5), gap, [None; 2]).unwrap();
             assert_eq!(met, Met::Miss, "{gap}");
         }
@@ -2578,7 +2603,7 @@ mod tests {
             gap: Bound::Proved(0.0),
             ..u
         });
-        let piece = SeamPiece::new(&wall, &c, exact, over(-1.0, 1.0), REACH);
+        let piece = SeamPiece::new(wall, &c, exact, over(-1.0, 1.0), REACH);
         // `u` from 4.86 to 5.04.
         let r = line(
             [-0.05, 0.0, 0.0],

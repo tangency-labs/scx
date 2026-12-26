@@ -574,6 +574,13 @@ pub enum BooleanDefect {
     /// The draft refused an entity or a lineage record the imprint wrote, or lost one it
     /// read.
     Draft,
+    /// The search for how far a draft edge stands off a face it was written on failed inside.
+    EdgeGap {
+        /// The draft's edge.
+        edge: EdgeId,
+        /// The search's own reason.
+        cause: &'static str,
+    },
     /// One component of the imprinted faces (faces joined across edges where the operands
     /// do not meet) took two answers: two seeds disagree, or a coincident piece is joined
     /// to one that is not. The lowest face of the component, by the operand's face it was cut
@@ -787,6 +794,7 @@ impl BooleanError {
                 | BooleanDefect::Piece { operand, edge, .. } => vec![(*operand, (*edge).into())],
                 BooleanDefect::LooseSection { faces } => pair(*faces),
                 BooleanDefect::Draft
+                | BooleanDefect::EdgeGap { .. }
                 | BooleanDefect::NoVolume { .. }
                 | BooleanDefect::EmptyRefuted { .. }
                 | BooleanDefect::Build
@@ -886,6 +894,7 @@ impl BooleanError {
             Self::Defect(BooleanDefect::Loops { .. }) => "imprint_loops",
             Self::Defect(BooleanDefect::Piece { .. }) => "imprint_piece",
             Self::Defect(BooleanDefect::Draft) => "imprint_draft",
+            Self::Defect(BooleanDefect::EdgeGap { .. }) => "edge_gap",
             Self::Defect(BooleanDefect::Seeds { .. }) => "classify_seeds",
             Self::Defect(BooleanDefect::Classify { .. }) => "classify_point",
             Self::Defect(BooleanDefect::NoVolume { .. }) => "no_volume",
@@ -1222,7 +1231,7 @@ impl fmt::Display for BooleanError {
                 cause,
             }) => write!(
                 f,
-                "operand 0 {a} ({ka}) and operand 1 {b} ({kb}) meet in no closed form yet: {cause}"
+                "operand 0 {a} ({ka}) and operand 1 {b} ({kb}) were not intersected: {cause}"
             ),
             Self::Unsupported(BooleanUnsupported::Pcurve { operand, face }) => {
                 write!(f, "{operand}: {face}: a new loop needs a fitted pcurve")
@@ -1345,6 +1354,9 @@ impl fmt::Display for BooleanError {
             Self::Defect(BooleanDefect::Draft) => {
                 f.write_str("the draft refused or lost an entity the imprint wrote")
             }
+            Self::Defect(BooleanDefect::EdgeGap { edge, cause }) => {
+                write!(f, "the draft's {edge}: how far it stands off a face was not found ({cause})")
+            }
             Self::Defect(BooleanDefect::Seeds { operand, face }) => {
                 write!(f, "{operand}: {face}: a component took two answers")
             }
@@ -1387,7 +1399,12 @@ impl scx_brep::Located for BooleanDefect {
             }
             Self::EmptyRefuted { at } => at.loci(),
             Self::Query(c0) => c0.loci(),
-            Self::Draft | Self::NoVolume { .. } | Self::Build | Self::Interference => Vec::new(),
+            // the draft's edge is no entity of either operand
+            Self::Draft
+            | Self::EdgeGap { .. }
+            | Self::NoVolume { .. }
+            | Self::Build
+            | Self::Interference => Vec::new(),
         }
     }
 }

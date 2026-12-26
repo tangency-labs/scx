@@ -21,9 +21,7 @@
     clippy::panic
 )]
 
-use scx_blend::{
-    BlendAsk, BlendOptions, InsertError, PlanError, RollRefusedWhy, Size, TraceError, blend_with,
-};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, RollRefusedWhy, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -413,34 +411,10 @@ fn one_corner_on_a_flat_floor_rolls_in_either_form() {
     }
 }
 
-/// Row `PF6099`: the post's twin on the sphere, uprights 1, refused under `Prove` because the
-/// march along one of the junction's sides stalls, its step gone to nothing, named as the
-/// caller picked it. It is not the shape of the corner:
-/// [`the_same_corner_under_a_taller_post_builds_under_prove`].
-fn stalls(body: &Brep, got: Result<Brep, InsertError>, at: Stand, what: &str) {
-    let Err(InsertError::Plan(PlanError::Trace {
-        cause: TraceError::Stalled { edge, t, step },
-        ..
-    })) = &got
-    else {
-        panic!("{what}: {:?}", got.map(|b| vol(&b)));
-    };
-    assert!(
-        (t - 1.583_916).abs() < 1e-3 && *step < 1e-9,
-        "{what}: {got:?}"
-    );
-    // the side facing +y: both ends on the sphere, one half side out
-    let ends = body.edge(*edge).unwrap().ends();
-    for v in ends {
-        let p = body.vertex(v).unwrap().point() - at.by;
-        assert!((p.to_vec().length() - R).abs() < 1e-5, "{what}: {p:?}");
-        assert!((p.y - H).abs() < 1e-5, "{what}: {p:?}");
-        assert!((p.x.abs() - H).abs() < 1e-5, "{what}: {p:?}");
-    }
-}
-
-/// The body [`stalls`] names with its post 1 mm taller, its junction the same: built, and right,
-/// here and moved 7 mm down whole. (Moved alone, the shorter post stalls there too.)
+/// Row `PF6099`: the post's twin on the sphere, uprights 1, under `Prove`: at home, 1 mm taller,
+/// and moved 7 mm down whole. The post of its own height was refused (`Stalled`), its march along
+/// one of the junction's sides run in planes that fold at the edge's tightest bend, unseen
+/// (row `PF8471`).
 #[test]
 fn the_same_corner_under_a_taller_post_builds_under_prove() {
     let a = Asked {
@@ -462,19 +436,14 @@ fn the_same_corner_under_a_taller_post_builds_under_prove() {
             ..HOME
         };
         let what = format!("{way:?} {at:?}");
-        if taller == 0.0 {
-            let (body, got) = blended_at(true, &a, way, at);
-            stalls(&body, got, at, &what);
-            continue;
-        }
         let out = built_at(true, &a, way, at);
         near(vol(&out), TRUTH_1 + more * taller, way, &what);
         rolls_at(&out, true, &a, &[0, 1, 2, 3], 1.0, at, &what);
     }
 }
 
-/// The post on the sphere, uprights 1 and 2.9. The twin under `Prove` is refused at the
-/// uprights 1 (row `PF6099`, [`stalls`]), never built otherwise.
+/// The post on the sphere, uprights 1 and 2.9. The twin under `Prove` was refused at the
+/// uprights 1 (row `PF6099`).
 #[test]
 fn a_post_on_a_sphere_rolls_in_either_form() {
     for (q, truth) in [(1.0, TRUTH_1), (2.9, TRUTH_29)] {
@@ -485,11 +454,6 @@ fn a_post_on_a_sphere_rolls_in_either_form() {
         };
         for way in ways() {
             let what = format!("{a:?} {way:?}");
-            if way.net && matches!(way.proofs, Proofs::Prove) && q < 2.0 {
-                let (body, got) = blended_at(true, &a, way, HOME);
-                stalls(&body, got, HOME, &what);
-                continue;
-            }
             let out = built(true, &a, way);
             near(vol(&out), truth, way, &what);
             rolls(&out, true, &a, &[0, 1, 2, 3], 1.0, &what);

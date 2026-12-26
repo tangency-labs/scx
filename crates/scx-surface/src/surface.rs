@@ -570,6 +570,11 @@ impl Surface {
     #[must_use]
     pub fn principal_curvatures(&self, uv: Point2, side: [Approach; 2]) -> Option<[f64; 2]> {
         let n = self.normal(uv, side)?.as_vec();
+        // a ball bends alike everywhere, at its poles too, where its chart's partials do not say
+        // so (row PF7490)
+        if let Self::Sphere(s) = self {
+            return Some([s.curvature(uv); 2]);
+        }
         let jet = self.curvature_jet(uv, side);
         let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
         let (suu, suv, svv) = (jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?);
@@ -1577,6 +1582,40 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(k1, k2, "({u}, {v})");
             assert!((k1.abs() * 4.0 - 1.0).abs() <= 1e-12, "({u}, {v}): {k1}");
+        }
+    }
+
+    /// Row `PF7490`: a ball's curvatures at its poles are those beside them, on either side of it.
+    #[test]
+    fn a_balls_poles_bend_as_the_rest_of_it() {
+        for (sense, k) in [(Sense::Forward, -0.25), (Sense::Reversed, 0.25)] {
+            let ball = Sphere::new(Frame::WORLD, Length::from_mm(4.0), sense).unwrap();
+            let s = Surface::from(ball);
+            for v in [0.0, 0.1, 0.5, 0.999, 1.0] {
+                let got = s.principal_curvatures(Point2::new(0.3, v), [Approach::Above; 2]);
+                assert_eq!(got, Some([k, k]), "{sense:?}, v {v}");
+            }
+        }
+    }
+
+    /// Row `PF7490`: a small ball so far out that its placed points round to its centre bends as it
+    /// does at home, at its equator, at its poles and past one, where its chart's normal turns.
+    #[test]
+    fn a_ball_far_out_bends_as_at_home() {
+        let far = Point3::new(17_592_186_044_416.0, 0.0, 0.0); // 2^44
+        let frame = Frame::new(far, Vec3::Z, Vec3::X).unwrap();
+        for (sense, k) in [(Sense::Forward, -1024.0), (Sense::Reversed, 1024.0)] {
+            let ball = Sphere::new(frame, Length::from_mm(1.0 / 1024.0), sense).unwrap();
+            assert_eq!(
+                ball.point(Point2::new(0.0, 0.5)),
+                far,
+                "rounded to the centre"
+            );
+            let s = Surface::from(ball);
+            for (v, k) in [(0.5, k), (0.0, k), (1.0, k), (1.1, -k), (-0.1, -k)] {
+                let got = s.principal_curvatures(Point2::new(0.0, v), [Approach::Above; 2]);
+                assert_eq!(got, Some([k, k]), "{sense:?}, v {v}");
+            }
         }
     }
 

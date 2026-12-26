@@ -89,8 +89,8 @@ fn a_g2_corner_is_filled_with_its_rail_ends_at_the_closed_form_setbacks() {
     let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
-    assert_eq!(got.fills.len(), 1);
-    assert!(!got.fills[0].faces().is_empty());
+    assert_eq!(got.fills().len(), 1);
+    assert!(!got.fills()[0].faces().is_empty());
     // each round's rail ends: 1.5 back along its edge, 1 off each of its faces
     let ends = [
         p(8.5, 9.0, 10.0),

@@ -25,6 +25,7 @@
 //! blocks past one for a stack, and cells past one along a side for a checkerboard. Size
 //! 0 is size 1.
 
+mod bowed_prism;
 pub mod check;
 mod curved;
 mod loose;
@@ -49,6 +50,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{PcurveError, SurfaceError};
 
+pub use bowed_prism::bowed_prism;
 pub use check::Invariant;
 pub use loose::loose;
 pub use past_trims::{past_trims, past_trims_over};

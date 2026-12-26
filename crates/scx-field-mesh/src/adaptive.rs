@@ -121,7 +121,11 @@ pub(super) fn adapt(
         field,
         domain,
         settings,
-        measure,
+        if measure {
+            super::Purpose::Distance
+        } else {
+            super::Purpose::Preview
+        },
         options.refinement_queries,
         work,
         Some(&mut cells),

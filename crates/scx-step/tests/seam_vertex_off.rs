@@ -26,7 +26,7 @@ use std::f64::consts::PI;
 
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, settle};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{MassError, MassUnsupported, RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_p21::parse;
@@ -809,10 +809,10 @@ fn a_torus_tilts_the_half_whose_rim_starts_past_its_seam() {
 
 /// Row PF4357 (`Owed::SolidFacesOut`): a spline tube whose seam vertex stands 0.7 mm round
 /// from its seam, past the tube's 0.25 mm radius. The tilt's gap holds the volume enclosure at
-/// zero, so under Prove the sign is undecided and the build refused (after the enclosure's
-/// whole cell cap, row PF4363); the pin keeps the file's sides on its volume estimate
-/// (`solid_faces_out`) and builds it. Under Sample the estimate keeps the sides: the tube is
-/// built, a solid of the closed form's volume, the decision noted.
+/// zero, so under Prove the sign is undecided and the build refused (row PF4363); the pin keeps
+/// the file's sides on its volume estimate (`solid_faces_out`) and builds it. Under Sample the
+/// estimate keeps the sides: the tube is built, a solid of the closed form's volume, the
+/// decision noted.
 #[test]
 fn a_tube_whose_seam_gap_holds_its_sign_undecided_keeps_its_sides_under_sample() {
     let truth = tube_area() * 2.0 * TUBE_H;
@@ -822,6 +822,19 @@ fn a_tube_whose_seam_gap_holds_its_sign_undecided_keeps_its_sides_under_sample()
     let v = vol(&b);
     assert!((v - truth).abs() <= 1e-6 * truth, "{v} vs {truth}");
     assert!(decided, "the decision is noted");
+    let (b, _) = built_under(&tube_file(0.7, 0.01), Proofs::Prove);
+    let e = b.expect_err("under Prove an undecided sign refuses the build");
+    assert!(
+        matches!(
+            e,
+            BuildError::Mass {
+                cause: MassError::Unsupported(MassUnsupported::SignUndecided { .. }),
+                ..
+            }
+        ),
+        "{e} ({})",
+        e.name()
+    );
 }
 
 /// `Owed::SolidFacesOut`'s twin: where Prove certifies the sign, the side the Sample arm keeps

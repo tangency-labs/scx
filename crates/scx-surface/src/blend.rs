@@ -135,6 +135,8 @@ pub struct Support {
     /// (row `PF6113`: a rim chamfer over a round's tangent line at both its joints), or the
     /// roll-on piece's one.
     leads: Option<Arc<Vec<RolledOff>>>,
+    /// Whether the surface is a blend's own net ([`Support::of_blend_net`]); no record writes it.
+    blend_net: bool,
 }
 
 /// Row `PF5145` (Brett's ruling D59): where a chamfer held from the edge rolls on past a smooth
@@ -213,6 +215,7 @@ impl Support {
             stand_in: None,
             spindle: None,
             leads: None,
+            blend_net: false,
         }
     }
 
@@ -235,6 +238,7 @@ impl Support {
             stand_in: Some(Arc::new(stand_in)),
             spindle: None,
             leads: None,
+            blend_net: false,
         }
     }
 
@@ -283,6 +287,7 @@ impl Support {
             stand_in: self.stand_in.clone(),
             spindle: self.spindle.clone(),
             leads: self.leads.clone(),
+            blend_net: self.blend_net,
         }
     }
 
@@ -310,6 +315,75 @@ impl Support {
     /// it (row PF6407).
     fn wall(&self, at: Point2, sides: [scx_nurbs::Approach; 2]) -> Option<corrected::Wall<'_>> {
         corrected::Wall::at_from(self.surface(), self.corrected(), at, sides)
+    }
+
+    /// The same support, its surface a blend's own net standing for the blend's face
+    /// (`crate::Procedural::exact_net`): a line of constant `v`, the section's parameter, is
+    /// no turn where the net's two sides are proved close enough there for the trace asking
+    /// ([`Support::turns_across`], row PF6129).
+    ///
+    /// The net has one knot down `v`, and only where the section is two arcs: the arcs'
+    /// joint. Each station's row is one circle there, so at a station the net does not turn.
+    /// Between two stations the rows' cubic Hermites do not keep the circle's identity where
+    /// the section's angle and its middle both vary, so the two arcs' tangents part by a
+    /// little, which [`scx_nurbs_surface::NurbsSurface::turns_across`], exact, reads as a
+    /// turn. How much is measured at the line, not taken from the support being a blend's.
+    /// A line of constant `u` is asked as any B-spline's: the net is `C0` at a joint of the
+    /// blend's own rail across a fold of its wall.
+    #[must_use]
+    pub fn of_blend_net(mut self) -> Self {
+        self.blend_net = true;
+        self
+    }
+
+    /// Whether the surface is marked as a blend's own net ([`Support::of_blend_net`]).
+    pub(crate) const fn is_blend_net(&self) -> bool {
+        self.blend_net
+    }
+
+    /// Whether the support turns across its surface's knot line `knot` of `axis` for a step
+    /// whose foot starts at `at` and stays in `over`, values of the other parameter: on the
+    /// span of the line holding `at`, [`scx_nurbs_surface::NurbsSurface::turns_across`].
+    ///
+    /// A line down the section of a blend's net ([`Support::of_blend_net`]) is asked on every
+    /// span `over` meets, since a step may cross it in another span than the one it starts in.
+    /// It is a turn unless on each of them it does not turn or its sides' normals are proved to differ
+    /// by so little that the ball's centre, `reach` along them, moves by at most half of the
+    /// tolerance traced to, `tol` (mm), from one side to the other
+    /// ([`scx_nurbs_surface::NurbsSurface::line_normals_within`]). `reach` bounds how far the
+    /// centre stands off the support anywhere on the step, on either side of the line;
+    /// infinite where nothing does, and then nothing is proved. The pin asks no line of a
+    /// blend's face (`may_kink`: only a stored B-spline's). Where the bound is not proved the
+    /// line is a turn, joined as any other's.
+    #[must_use]
+    pub fn turns_across(
+        &self,
+        axis: ParamAxis,
+        knot: f64,
+        at: f64,
+        over: [f64; 2],
+        reach: f64,
+        tol: f64,
+    ) -> bool {
+        let Surface::Nurbs(n) = self.surface() else {
+            return false;
+        };
+        if axis == ParamAxis::U || !self.blend_net {
+            return n.turns_across(axis, knot, at);
+        }
+        let [lo, hi] = over;
+        n.knots(ParamAxis::U).windows(2).any(|w| {
+            let &[a, b] = w else { return false };
+            let mid = 0.5 * (a + b);
+            // a range past the net's ends is on its end spans
+            let first = n.knots(ParamAxis::U).first() == Some(&a);
+            let last = n.knots(ParamAxis::U).last() == Some(&b);
+            a < b
+                && (lo <= b || last)
+                && (hi >= a || first)
+                && n.turns_across(axis, knot, mid)
+                && n.line_normals_within(axis, knot, mid, reach, tol) != Ok(true)
+        })
     }
 
     /// The same support led from the face rolled off by `lead` too (row `PF5145`): a link
@@ -460,8 +534,9 @@ pub enum Size {
 }
 
 impl Size {
-    /// The length the size states (the larger offset for [`Size::Offsets`], a law's
-    /// largest value for [`Size::Law`]).
+    /// The length the size states (the larger offset for [`Size::Offsets`], by its sign, a law's
+    /// largest value for [`Size::Law`]). Offsets may be signed ([`Blend::new`]), so this bounds
+    /// no distance: [`Size::farthest`] does.
     #[must_use]
     pub fn length(&self) -> Length {
         match *self {
@@ -471,6 +546,15 @@ impl Size {
             }
             Self::Law(ref law) => Length::from_mm(law.largest()),
         }
+    }
+
+    /// The greatest of the magnitudes of the lengths the size states: how far the point whose
+    /// feet are the rails stands off either support at most, where the size holds that distance
+    /// ([`Size::Constant`], [`Size::Offsets`]).
+    #[must_use]
+    pub fn farthest(&self) -> Length {
+        let [a, b] = self.lengths().map(|l| l.mm().abs());
+        Length::from_mm(a.max(b))
     }
 
     /// The lengths the size states: the length twice, or the two offsets.

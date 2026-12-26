@@ -425,7 +425,12 @@ fn put_removed<S: Sink>(w: &mut S, r: &Removed) -> Result<(), WriteError> {
             ));
         }
     });
-    put_all(w, &[r.area, r.bound])
+    put_all(w, &[r.area, r.bound])?;
+    w.bool(r.owed.is_some());
+    if let Some(owed) = r.owed {
+        w.tag(owed);
+    }
+    Ok(())
 }
 
 fn put_ids<S: Sink>(w: &mut S, ids: impl ExactSizeIterator<Item = u32>) -> Result<(), WriteError> {
@@ -608,7 +613,9 @@ fn take_body<R: Source>(
     // with none. Version 18 adds the list of notes after it ([`Brep::noted`]); an earlier
     // body reads with none (its notes are on its records, where it kept them). Version 27 adds
     // the contacts the removed features were collapsed into ([`Brep::removed_on`]); an earlier
-    // body reads with none. A version whose layout differs gets its own arm here, at the record
+    // body reads with none. Version 35 adds the proof a removed feature's volume lacks
+    // ([`Removed::owed`]); an earlier one does not say, so all but a rounded one read as unproved
+    // ([`Owed::LegacyRemoved`]). A version whose layout differs gets its own arm here, at the record
     // boundary (63 §7.2).
     let version = r.header(BODY)?;
     let regions = r.slots(limits.slots.saturating_sub(1), |r, _| r.bool())?;
@@ -622,7 +629,7 @@ fn take_body<R: Source>(
         r.line();
         r.list(|r| {
             r.line();
-            take_removed(r)
+            take_removed(r, version)
         })?
     } else {
         Vec::new()
@@ -845,6 +852,9 @@ fn take_vertex<R: Source>(r: &mut R) -> Result<VertexRecord, ReadError> {
 /// The first format version that stores [`Brep::removed`].
 const REMOVED_SINCE: u16 = 15;
 
+/// The first format version that stores [`Removed::owed`].
+const REMOVED_OWED_SINCE: u16 = 35;
+
 /// The first format version that stores [`Brep::noted`].
 const NOTED_SINCE: u16 = 18;
 
@@ -864,7 +874,7 @@ fn take_note<R: Source>(r: &mut R) -> Result<(usize, Basis), ReadError> {
     Ok((at, note))
 }
 
-fn take_removed<R: Source>(r: &mut R) -> Result<Removed, ReadError> {
+fn take_removed<R: Source>(r: &mut R, version: u16) -> Result<Removed, ReadError> {
     let how = match r.tag()? {
         RemovalKind::Opened => Removal::Opened,
         RemovalKind::Closed => Removal::Closed,
@@ -877,7 +887,18 @@ fn take_removed<R: Source>(r: &mut R) -> Result<Removed, ReadError> {
     if area < 0.0 || bound < 0.0 {
         return Err(ReadError::new(at, ReadCause::BadRemoved));
     }
-    Ok(Removed { how, area, bound })
+    let owed = if version >= REMOVED_OWED_SINCE {
+        if r.bool()? { Some(r.tag()?) } else { None }
+    } else {
+        // Known exact: the flat is the round's.
+        (how != Removal::Rounded).then_some(Owed::LegacyRemoved)
+    };
+    Ok(Removed {
+        how,
+        area,
+        bound,
+        owed,
+    })
 }
 
 fn take_interval<R: Source>(r: &mut R) -> Result<Extent1d, ReadError> {

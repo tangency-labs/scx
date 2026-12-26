@@ -5,17 +5,17 @@
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Entity, Face, FaceSide};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{MassError, MassRefusal, MassUnsupported};
-use crate::face::reference;
+use crate::face::{debt, reference};
 use crate::guard::Shells;
 use crate::integrand::{FIRST_MONOMIAL, Set, monomial, shift};
 use crate::kronrod::{MAX_COMPONENTS, Meter};
 use crate::memo;
 use crate::rounding::{Sum, gamma};
-use crate::spec::{Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};
+use crate::spec::{AreaMoment, Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};
 
 /// Whether the region on `side` of `face` is solid.
 fn solid(face: Face<'_>, side: FaceSide) -> bool {
@@ -108,7 +108,7 @@ pub fn volume(
         shift(Set::Volume, r.reference - about, &mut r.value, &mut r.error);
         value.add(sign * r.value[1]);
         error += r.error[1];
-        owed = owed.or(r.owed);
+        owed = debt(owed, r.owed);
         gaps_proved &= r.gaps_proved;
         shells.add(f, r.value[1], r.error[1]);
     }
@@ -176,7 +176,7 @@ pub fn area(
         value.add(r.value[0]);
         error += r.error[0];
         edges += r.edges;
-        owed = owed.or(r.owed);
+        owed = debt(owed, r.owed);
         gaps_proved &= r.gaps_proved;
         area_owed = area_owed.or(r.area_owed);
     }
@@ -211,6 +211,42 @@ pub fn face_area(
         gaps_proved: r.gaps_proved,
         area_owed: r.area_owed,
         owed: r.owed,
+    })
+}
+
+/// One face's area and that area's first moment about `about`: what the face adds to
+/// [`Mass::area`] and [`Mass::area_first`], whatever is on its sides. A face [`mass`] measured at
+/// `accuracy` is read from the memo.
+///
+/// # Errors
+///
+/// As [`volume`], for the face; [`MassRefusal::BadReference`] for `about`.
+pub fn face_area_moment(
+    face: Face<'_>,
+    about: Point3,
+    accuracy: RelAccuracy,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<AreaMoment, MassError> {
+    if !(about.x.is_finite() && about.y.is_finite() && about.z.is_finite()) {
+        return Err(MassError::Refused(MassRefusal::BadReference));
+    }
+    let mut meter = Meter::new(budget, stop);
+    let mut r = memo::integrate(face, Set::Full, accuracy.get(), scratch, &mut meter)?;
+    shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
+    let area = Estimate {
+        value: r.value[0],
+        error: r.error[0],
+        edges: r.edges,
+        gaps_proved: r.gaps_proved,
+        area_owed: r.area_owed,
+        owed: r.owed,
+    };
+    Ok(AreaMoment {
+        area,
+        first: Vec3::new(r.value[1], r.value[2], r.value[3]),
+        first_error: Vec3::new(r.error[1], r.error[2], r.error[3]),
     })
 }
 
@@ -252,7 +288,7 @@ pub fn mass(
         }
         let mut r = memo::integrate(f, Set::Full, spec.accuracy.get(), scratch, &mut meter)?;
         shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
-        owed = owed.or(r.owed);
+        owed = debt(owed, r.owed);
         gaps_proved &= r.gaps_proved;
         if in_area {
             area_edges += r.edges;
@@ -336,17 +372,27 @@ pub fn mass(
         reach: reach(body, about),
         guard,
         removed: removed_bound(body),
-        removed_owed: (body.noted().iter()).find_map(|n| {
-            n.owed()
-                .filter(|o| matches!(o, Owed::LensBound | Owed::FilmReadApart))
-        }),
+        removed_owed: removed_owed(body),
         owed,
     })
 }
 
+/// Why [`removed_bound`]'s sum is no bound, if it is none: what it may hold no figure for first (a
+/// lens, or a film between two nets, whichever the body notes first), then the first record whose
+/// figure is an estimate.
+fn removed_owed(body: &Brep) -> Option<Owed> {
+    let missing = body
+        .noted()
+        .iter()
+        .filter_map(Basis::owed)
+        .find(|o| matches!(o, Owed::LensBound | Owed::FilmReadApart));
+    missing.or_else(|| body.removed().iter().find_map(|r| r.owed))
+}
+
 /// The most the operations that made `body` may have moved its volume by leaving out
 /// features thinner than the resolution: the sum of the recorded bounds (PF2791). A flat a
-/// round took whole (`Removal::Rounded`) records bound 0, so it adds nothing.
+/// round took whole (`Removal::Rounded`) records bound 0, so it adds nothing. An estimate among
+/// them is summed as it stands, and [`removed_owed`] says so.
 fn removed_bound(body: &Brep) -> f64 {
     let mut sum = Sum::default();
     for r in body.removed() {

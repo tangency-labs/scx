@@ -346,6 +346,10 @@ struct Search<'a> {
     /// The ends of the stretch.
     ends: [f64; 2],
     zone: f64,
+    /// How far at most the curve as stored, which a place is read from, lies from the curve of
+    /// its control points, which the slopes and the pieces' jets are of
+    /// ([`scx_nurbs::NurbsCurve::numerators_off`]); zero but for a rational curve.
+    off: f64,
     /// The place met whose distance has the least upper end.
     top: Met,
     /// The leasts of the settled pieces.
@@ -360,6 +364,10 @@ impl<'a> Search<'a> {
             ellipse: Ellipse::of(ray, curve),
             ends,
             zone,
+            off: match curve {
+                Curve::Nurbs(n) => n.numerators_off(ends[0], ends[1]),
+                _ => 0.0,
+            },
             top: Met {
                 s: f64::NAN,
                 gap: Ivl::from(f64::INFINITY),
@@ -368,10 +376,23 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// `w`, a point of the curve in one reading, with the point there in the other
+    /// ([`Search::off`]).
+    fn both(&self, w: Vec3<Ivl>) -> Vec3<Ivl> {
+        if self.off == 0.0 {
+            return w;
+        }
+        w.map(|x| x + Ivl::new(-self.off, self.off))
+    }
+
+    /// The point at `s` from the ray's start, enclosed in both readings.
+    fn about(&self, s: f64) -> Vec3<Ivl> {
+        self.both(self.curve.point_about(Ivl::from(s), self.ray.p))
+    }
+
     /// The distance at `s`, enclosed.
     fn gap(&self, s: f64) -> Ivl {
-        self.ray
-            .gap(self.curve.point_about(Ivl::from(s), self.ray.p))
+        self.ray.gap(self.about(s))
     }
 
     /// The distance at `s`, enclosed, and kept where it is the least met.
@@ -439,8 +460,7 @@ impl<'a> Search<'a> {
     /// The slope of `f` at `s`, enclosed, from `side` at a knot.
     fn slope(&self, s: f64, side: Approach) -> Ivl {
         let [at] = self.curve.jet_over::<Ivl, 1>(Ivl::from(s), side).d;
-        let w = self.curve.point_about(Ivl::from(s), self.ray.p);
-        self.ray.off(w).dot(at)
+        self.ray.off(self.about(s)).dot(at)
     }
 
     /// Keeps the least of the piece `[p, q]`, at `s`, among the dips: not where `s` is an end of
@@ -458,6 +478,21 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// Whether the places of the stored curve as near as its place at `s` are all about as deep, to
+    /// the zone, where the control points' curve has its one least at `s`, `gap` off. Between the
+    /// two curves ([`Search::off`]) a slope or a bend says nothing of the stored one, but a place
+    /// of it no farther than `s` is at most twice `off` farther on the control points' curve:
+    /// `far` bounds how far along that is from the rise of `f`, and `d1` how deep.
+    fn one_place(&self, gap: Ivl, d1: Vec3<Ivl>, far: impl Fn(Ivl) -> Ivl) -> bool {
+        if self.off == 0.0 {
+            return true;
+        }
+        let twice = Ivl::from(2.0) * Ivl::from(self.off);
+        let rise = twice * (Ivl::from(gap.hi) + Ivl::from(self.off));
+        let deep = Ivl::from(d1.dot(self.ray.enclosed_direction()).mag());
+        (deep * Ivl::from(far(rise).hi) + twice).hi <= self.zone
+    }
+
     /// `piece`, no knot inside, with its own lower bound of the distances, the rounding of one,
     /// and whether it is settled; its depths where it is not.
     fn bound(&mut self, piece: &Piece) -> Piece {
@@ -470,7 +505,18 @@ impl<'a> Search<'a> {
             _ => self.curve.point_about(over, self.ray.p),
         };
         let r = self.ray.off(w);
-        let boxed = piece.low.max(r.norm().lo);
+        // Slopes and bends are of the control points' curve: a bound by them is `off` less for
+        // the stored one.
+        let seen = self.both(w);
+        let boxed = piece.low.max(self.ray.gap(seen).lo);
+        let off = self.off;
+        let stored = |low: f64| {
+            if off == 0.0 {
+                low
+            } else {
+                (low - off).next_down()
+            }
+        };
         let slope = r.dot(d1);
         // The end the distance falls to all along, and whether it is known to fall.
         let falls_to = if slope.lo >= 0.0 {
@@ -482,11 +528,23 @@ impl<'a> Search<'a> {
         };
         if let Some(s) = falls_to.filter(|_| slope.lo > 0.0 || slope.hi < 0.0) {
             let gap = self.meet(s);
+            if !self.one_place(gap, d1, |rise| rise / Ivl::from(slope.mig())) {
+                // As near all along, for all that is known of the stored curve.
+                let depths = self.depths(seen);
+                return Piece {
+                    low: boxed.max(stored(gap.lo)),
+                    bounded: true,
+                    rounding: width(gap) + self.off,
+                    depth: Ivl::new(piece.depth.lo.max(depths.lo), piece.depth.hi.min(depths.hi)),
+                    settled: false,
+                    ..*piece
+                };
+            }
             self.settle([p, q], s, gap);
             return Piece {
-                low: boxed.max(gap.lo),
+                low: boxed.max(stored(gap.lo)),
                 bounded: true,
-                rounding: width(gap),
+                rounding: width(gap) + self.off,
                 settled: true,
                 ..*piece
             };
@@ -506,22 +564,33 @@ impl<'a> Search<'a> {
         };
         // A foot found badly leaves the piece open. One rounding short of what ends the search, so
         // a settled piece is not halved.
-        let settled = bend > 0.0 && own >= gap.lo - (ROUNDINGS - 1.0) * width(gap);
+        // `f` rises by no less than `bend x^2 / 2 - g x` at `x` from `s`, `g` the slope there.
+        let far = |rise: Ivl| {
+            let side = if s < q {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            let (g, m) = (Ivl::from(self.slope(s, side).mag()), Ivl::from(bend));
+            (g + (g * g + Ivl::from(2.0) * m * rise).sqrt()) / m
+        };
+        let settled = bend > 0.0
+            && own >= gap.lo - (ROUNDINGS - 1.0) * width(gap)
+            && self.one_place(gap, d1, far);
         let mut depth = piece.depth;
         if settled {
             self.settle([p, q], s, gap);
         } else {
             // The box's depths, and those by the slope of the depth from the middle.
-            let about = self.curve.point_about(Ivl::from(mid), self.ray.p);
-            let by_slope = self.depths(about + d1 * (over - Ivl::from(mid)));
-            for own in [self.depths(w), by_slope] {
+            let by_slope = self.both(self.about(mid) + d1 * (over - Ivl::from(mid)));
+            for own in [self.depths(seen), self.depths(by_slope)] {
                 depth = Ivl::new(depth.lo.max(own.lo), depth.hi.min(own.hi));
             }
         }
         Piece {
-            low: boxed.max(own),
+            low: boxed.max(stored(own)),
             bounded: true,
-            rounding: width(gap),
+            rounding: width(gap) + self.off,
             depth,
             settled,
             ..*piece

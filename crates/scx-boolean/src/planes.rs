@@ -40,6 +40,7 @@
 
 use scx_brep::{EdgeShape, Face};
 use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{above, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -51,7 +52,8 @@ use scx_ssi::analytic::Intersection;
 use scx_surface::{Closed, Plane, Surface};
 
 use crate::error::BooleanError;
-use crate::geom::{Operands, recorded};
+use crate::geom::{Operands, Side, recorded};
+use crate::reading::Readings;
 
 /// The most halvings of Bézier pieces while one edge's gap to a plane is enclosed (the pin's
 /// `PLANE_GAP_HALVINGS`).
@@ -60,12 +62,9 @@ const PLANE_GAP_HALVINGS: usize = 1024;
 const PLANE_GAP_DEPTH: usize = 40;
 
 /// Whether the planar faces `a` and `b` (of A and B) are proved to part by more than the
-/// band of their own accuracies (module docs). `false` for a face that is not planar, or
-/// where nothing is proved: the pair is then read at its pair reach.
-pub(crate) fn planes_part(ops: Operands<'_>, [a, b]: [Face<'_>; 2]) -> bool {
-    let (Surface::Plane(pa), Surface::Plane(pb)) = (a.surface(), b.surface()) else {
-        return false;
-    };
+/// band of their own accuracies (module docs), each on its plane and off it by at most `off`
+/// together. `false` where nothing is proved: the pair is then read at its pair reach.
+fn planes_part(ops: Operands<'_>, [a, b]: [Face<'_>; 2], [pa, pb]: [&Plane; 2], off: f64) -> bool {
     let Some(level) = PlaneLevel::new(pa, pb) else {
         return false;
     };
@@ -84,21 +83,24 @@ pub(crate) fn planes_part(ops: Operands<'_>, [a, b]: [Face<'_>; 2]) -> bool {
         zone(ops, acc_a) + zone(ops, acc_b) + rounding_of_copies(ops.size()).mm()
     } else {
         coincidence
-    };
+    } + off;
     plane_gap(ops, a, pa, pb, band) || plane_gap(ops, b, pb, pa, band)
 }
 
 /// Whether stage 4 reads the planar faces `a` and `b` (over their uv boxes `extents`) at
 /// their own accuracies rather than at their pair accuracies `pair` ([`pair_accuracy`]): the
 /// pair reach is wider than their own, the closed form reads them as one surface at that
-/// reach, and [`planes_part`] proves them apart.
+/// reach, and [`planes_part`] proves them apart. A net counts as the plane it is read as: read as
+/// one surface with a plane it stands off, a post's bottom was taken for the plate's top it is
+/// sunk under, and the union came out as two lumps one inside the other (PF8878).
 ///
 /// perf: a second plane-plane closed form, only for a planar pair the pair reach reads as
-/// coincident where a rim record widened it, and the edges' gap enclosures then.
+/// coincident where a rim record widened it, and the edges' gap enclosures then; a net's reading
+/// is stage 2's, or made here for stage 4 to read on.
 ///
 /// # Errors
 ///
-/// [`Operands::closed_form`]'s.
+/// [`Operands::closed_form`]'s and [`Readings::of`]'s.
 ///
 /// [`pair_accuracy`]: crate::contact::pair_accuracy
 pub(crate) fn parted(
@@ -106,30 +108,58 @@ pub(crate) fn parted(
     [a, b]: [Face<'_>; 2],
     extents: [&Extent2d; 2],
     pair: [Option<Accuracy>; 2],
+    readings: &mut Readings,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let (sa, sb) = (a.surface(), b.surface());
-    if !matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_)))
-        || pair == [a.accuracy(), b.accuracy()]
-    {
+    if pair == [a.accuracy(), b.accuracy()] {
         return Ok(false);
     }
+    let [ua, ub] = extents;
+    let Some((qa, xa, off_a)) = flat(ops, Side::A, a, ua, readings, budget, stop)? else {
+        return Ok(false);
+    };
+    let Some((qb, xb, off_b)) = flat(ops, Side::B, b, ub, readings, budget, stop)? else {
+        return Ok(false);
+    };
     let [pa, pb] = pair;
     let one = matches!(
         ops.closed_form(
-            [sa, sb],
-            extents,
+            [&Surface::Plane(qa), &Surface::Plane(qb)],
+            [&xa, &xb],
             pa,
             pb,
             crate::geom::rims([a, b], ops.a.resolution())
         )?,
         Closed::Solved(Intersection::Coincident(_) | Intersection::Mixed { .. })
     );
-    Ok(one && planes_part(ops, [a, b]))
+    Ok(one && planes_part(ops, [a, b], [&qa, &qb], off_a + off_b))
+}
+
+/// The plane `face` lies in, the box of it in that plane's uv (`uv` for its own plane) and how far
+/// off it the face may be, in mm; `None` for a face that is no plane.
+fn flat(
+    ops: Operands<'_>,
+    side: Side,
+    face: Face<'_>,
+    uv: &Extent2d,
+    readings: &mut Readings,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Plane, Extent2d, f64)>, BooleanError> {
+    if let Surface::Plane(p) = face.surface() {
+        return Ok(Some((*p, *uv, 0.0)));
+    }
+    let read = readings.of(ops, side, face, budget, stop)?;
+    Ok(read.and_then(|r| match r.surface() {
+        Surface::Plane(p) => Some((*p, *r.over(), r.gap)),
+        _ => None,
+    }))
 }
 
 /// The zone of an entity of accuracy `acc`: the larger of the resolution's zone and `acc`
 /// (the pin's `zone_tol3d` of the entity's tolerance).
-fn zone(ops: Operands<'_>, acc: Option<Accuracy>) -> f64 {
+pub(crate) fn zone(ops: Operands<'_>, acc: Option<Accuracy>) -> f64 {
     let z = ops.a.resolution().zone().mm();
     acc.map_or(z, |a| a.length().mm().max(z))
 }

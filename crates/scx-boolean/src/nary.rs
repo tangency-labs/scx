@@ -57,7 +57,9 @@ struct Folded<'a> {
 /// **Report**: every step's, composed ([`Report::then`]): each warning and raise a step
 /// reports is kept (a crevice a step closes warns `FeatureRemoved` as the single Boolean does,
 /// row PF3563), and the work is their sum. A step before the last names the entities of its
-/// own body or draft, as a chain of single Booleans would.
+/// own body or draft, as a chain of single Booleans would. A point at which the result touches
+/// itself alone (`Pinched`) is asked of the finished body against every operand given, not step by
+/// step, so it does not depend on their order (row PF8581).
 ///
 /// **Changes** describe the final step only, against the body of its left operand (the fold
 /// of the leading operands); the lineage of the earlier steps is not composed. For lineage
@@ -127,14 +129,21 @@ fn all(
     let wired = core::iter::once(first)
         .chain(rest.iter().copied())
         .any(crate::wires::has_wires);
-    if !wired
+    let (done, proof) = if !wired
         && matches!(op, BooleanOp::Subtract | BooleanOp::Union)
         && rest.len() >= 2
         && let Some(split) = Split::of(rest)
     {
-        return composed(first, &split, op, limit, prove, cx);
-    }
-    folded(first, rest, op, limit, cx).map(|done| (done, None))
+        composed(first, &split, op, limit, prove, cx)?
+    } else {
+        (folded(first, rest, op, limit, cx)?, None)
+    };
+    // A step knows its own two operands only: a touch is old where any body the caller gave had it,
+    // and new where only the tools together make it (row PF8581).
+    let given: Vec<&Brep> = core::iter::once(first)
+        .chain(rest.iter().copied())
+        .collect();
+    Ok((done.say_pinched(&given), proof))
 }
 
 /// The balanced fold of `first` and `rest` (BO11): `rest` unioned then subtracted for a
@@ -301,6 +310,7 @@ pub(crate) fn composed(
             limit.saturating_sub(report.work),
             cx,
         )
+        .inspect_err(|_| cx.scratch.note_unreported(report.work))
         .map_err(|e| relimit(e, limit))?;
         report.extend(done.report);
         unions.push(done.body);
@@ -313,9 +323,10 @@ pub(crate) fn composed(
     } else {
         report = report.plus_work(copied(&parts));
         if report.work > limit {
+            cx.scratch.note_unreported(report.work);
             return Err(BooleanError::Exhausted { limit });
         }
-        built = compose(&parts, cx)?;
+        built = compose(&parts, cx).inspect_err(|_| cx.scratch.note_unreported(report.work))?;
         &built
     };
     let settings = cx.settings.with_budget(limit.saturating_sub(report.work));
@@ -329,7 +340,9 @@ pub(crate) fn composed(
             boolean(first, tools, op, &mut step).map(|done| (done, None))
         }
     };
-    let (done, proof) = done.map_err(|e| relimit(e, limit))?;
+    let (done, proof) = done
+        .inspect_err(|_| cx.scratch.note_unreported(report.work))
+        .map_err(|e| relimit(e, limit))?;
     Ok((
         Done::new(done.body, done.changes, report.then(done.report)),
         proof,
@@ -452,7 +465,11 @@ fn fold<'a>(
     }
     let (l, r) = operands.split_at(operands.len().div_ceil(2));
     let left = fold(l, op, limit, cx)?;
-    let right = fold(r, op, limit, cx)?;
+    // Failed children account for their own work. Carry the completed sibling
+    // too, since no report will leave this fold on that path.
+    let right = fold(r, op, limit.saturating_sub(left.report.work), cx)
+        .inspect_err(|_| cx.scratch.note_unreported(left.report.work))
+        .map_err(|e| relimit(e, limit))?;
     join(left, right, op, limit, cx)
 }
 
@@ -471,10 +488,9 @@ fn join<'a>(
         let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
         boolean(left.body.body(), right.body.body(), op, &mut step)
     };
-    let done = done.map_err(|e| match e {
-        BooleanError::Exhausted { .. } => BooleanError::Exhausted { limit },
-        other => other,
-    })?;
+    let done = done
+        .inspect_err(|_| cx.scratch.note_unreported(before))
+        .map_err(|e| relimit(e, limit))?;
     let report = left.report.then(right.report).then(done.report);
     Ok(Folded {
         report,

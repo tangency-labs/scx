@@ -150,7 +150,7 @@ fn walks_past(
         tolerance,
         &mut budget,
         cx.stop,
-        cx.settings.proofs,
+        opts.reads(cx.settings.proofs),
         cx.promotes(),
     ) {
         Ok(p) => p,

@@ -17,8 +17,9 @@
 //! - **Edges.** Each `EDGE_CURVE` runs from the edge's first vertex to its second on the edge's
 //!   curve, `same_sense` true (the curve keeps its parameter). A collapsed edge (a pole) has no
 //!   STEP form: its uses are left out, and a loop of nothing else is a `VERTEX_LOOP`.
-//! - **A whole sphere's seam** is no edge of the solid. The loop out and back along it, where it
-//!   is the face's only one, is a `VERTEX_LOOP` at a pole ([`Item::sphere_pole`]).
+//! - **A sphere's seam** is no edge of the solid. Where it runs from pole to pole, alone on a whole
+//!   sphere or through the holes that lie across it, the face is bounded by a `VERTEX_LOOP` at a
+//!   pole and a loop for each rim ([`Item::unseamed`]).
 //! - **Pcurves** are not written: the edge's 3-D curve and the surface say everything, and a
 //!   reader that wants a pcurve fits one.
 //! - **Edges of more than two uses.** Where a solid touches itself along a line, or two solids
@@ -33,16 +34,15 @@ use std::sync::Arc;
 use scx_brep::op::Scratch;
 
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, RegionId, Shell, UseGeom,
-    Vertex, VertexId,
+    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, RegionId, Shell, Use,
+    UseGeom, VertexId,
 };
-use scx_curve::Curve;
 use scx_mass::{Sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::part42::geom::{self as g, Placement};
@@ -52,6 +52,8 @@ use scx_surface::{Definition, NetProof, Procedural, Surface, TorusPart};
 
 use super::error::{BodyCause, Unwritable};
 use super::geometry;
+
+mod ball;
 
 /// Why a body is not written.
 pub(crate) enum Fault {
@@ -131,8 +133,12 @@ struct Item<'a> {
     b: &'a Brep,
     face_name: &'a dyn Fn(FaceId) -> String,
     /// The edges and vertices something else in the file refers to: a sphere's seam among
-    /// them, or with an end among them, is written.
+    /// them, or with a pole among them, is written.
     named: &'a Named,
+    /// The distance uncertainty the file states, in mm: what a reader may take for one point.
+    uncertainty: f64,
+    /// What the feet of a ball's rims are charged to, and what stops their search.
+    search: (&'a mut Budget, &'a Stop),
     vertices: BTreeMap<VertexId, u64>,
     /// Each `EDGE_CURVE` by its edge and the radial sector it bounds ([`sector`]).
     edges: BTreeMap<(EdgeId, usize), u64>,
@@ -223,7 +229,7 @@ pub fn layout<'b>(
                 at: Entity::Face(face.id()),
             });
         }
-        if regions.iter().all(|r| !r.is_solid()) {
+        if in_surface_model(face) {
             walls.insert(face.id());
         }
     }
@@ -372,14 +378,16 @@ fn inside<'b>(
 
 /// Writes `b`'s solids and sheets, each item named `name` and each face named by `face_name`
 /// (unnamed where it gives an empty name). What `named` holds has an entity of its own even
-/// where it is a whole sphere's seam or that seam's end. `budget` and `stop` serve the volume sign that tells a
-/// solid's outer shell from its voids' (only where a region has several shells).
+/// where it is a sphere's seam or that seam's end. `uncertainty` is the one the file states, in
+/// mm. `budget` and `stop` serve the rims of a ball, and the volume sign that tells a solid's outer
+/// shell from its voids' (only where a region has several shells).
 pub(crate) fn body(
     w: &mut Writer,
     b: &Brep,
     name: &str,
     face_name: &dyn Fn(FaceId) -> String,
     named: &Named,
+    uncertainty: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Out> {
@@ -387,7 +395,15 @@ pub(crate) fn body(
     let item_name = Param::Str(name.to_owned());
     let items = layout(b, budget, stop)?;
     for (outer, voids) in items.solids {
-        let mut item = Item::new(w, b, face_name, named, &mut out);
+        let mut item = Item::new(
+            w,
+            b,
+            face_name,
+            named,
+            uncertainty,
+            (&mut *budget, stop),
+            &mut out,
+        );
         let outer = item.shell(outer, true)?;
         let mut oriented = Vec::with_capacity(voids.len());
         for v in voids {
@@ -415,7 +431,15 @@ pub(crate) fn body(
         out.sheets_from = Some(w.len() as u64 + 1);
     }
     if !items.sheets.is_empty() || !open.is_empty() {
-        let mut item = Item::new(w, b, face_name, named, &mut out);
+        let mut item = Item::new(
+            w,
+            b,
+            face_name,
+            named,
+            uncertainty,
+            (&mut *budget, stop),
+            &mut out,
+        );
         for shell in items.sheets {
             open_ids.push(item.sheet_shell(shell)?);
         }
@@ -425,7 +449,15 @@ pub(crate) fn body(
         }
     }
     for piece in closed {
-        let mut item = Item::new(w, b, face_name, named, &mut out);
+        let mut item = Item::new(
+            w,
+            b,
+            face_name,
+            named,
+            uncertainty,
+            (&mut *budget, stop),
+            &mut out,
+        );
         item.sectors = piece.whole;
         closed_ids.push(item.piece(&piece)?);
     }
@@ -464,9 +496,53 @@ fn sector(b: &Brep, edge: Edge<'_>, fin: Fin, side: FaceSide) -> usize {
     if after == side { i } else { (i + n - 1) % n }
 }
 
+/// Whether a use is a point in the file, not an edge: a collapsed edge's (a pole).
+fn point(u: Use<'_>) -> bool {
+    matches!(u.geom(), UseGeom::Point(_))
+        || matches!(u.edge().geometry().shape, EdgeShape::Collapsed)
+}
+
+/// The edges and vertices of `b` that [`body`] gives an entity where something names them: the
+/// edges in its faces' loops with their ends, and the vertex of a loop that is a point. Every
+/// face has one.
+pub(crate) fn writable(b: &Brep) -> Named {
+    let mut out = Named::default();
+    // perf: one pass over the loops of a body whose part has PMI, which writes it whole
+    for lp in b.faces().flat_map(Face::loops) {
+        let mut drawn = lp.uses().filter(|u| !point(*u)).peekable();
+        if drawn.peek().is_none() {
+            out.vertices
+                .extend(lp.uses().next().map(|u| u.edge().ends()[0]));
+        }
+        for edge in drawn.map(Use::edge) {
+            out.edges.insert(edge.id());
+            out.vertices.extend(edge.ends());
+        }
+    }
+    out
+}
+
 /// A face with the same shell on both sides: a sheet.
 pub fn sheet(f: Face<'_>) -> bool {
     f.record().sides[0] == f.record().sides[1]
+}
+
+/// Whether [`body`] writes solids of `b`, and whether it writes surface models.
+pub(crate) fn forms(b: &Brep) -> [bool; 2] {
+    let solids = b.regions().any(|r| r.is_solid() && !r.is_outside());
+    let sheets = b.faces().any(|f| {
+        let sides = FaceSide::BOTH.map(|side| f.shell(side).region());
+        sheet(f) || sides.iter().all(|r| !r.is_solid())
+    });
+    [solids, sheets]
+}
+
+/// Whether [`layout`] has `f` in a surface model and in no solid: a [`sheet`], also one with
+/// material all round it, or a face between two regions without material. The validation
+/// properties ask here too which area a face belongs to.
+pub(crate) fn in_surface_model(f: Face<'_>) -> bool {
+    let empty = |side: &FaceSide| !f.shell(*side).region().is_solid();
+    sheet(f) || FaceSide::BOTH.iter().all(empty)
 }
 
 /// A solid region's outer shell and its voids' linings, in shell id order. A region with one
@@ -505,6 +581,8 @@ impl<'a> Item<'a> {
         b: &'a Brep,
         face_name: &'a dyn Fn(FaceId) -> String,
         named: &'a Named,
+        uncertainty: f64,
+        search: (&'a mut Budget, &'a Stop),
         out: &'a mut Out,
     ) -> Self {
         Self {
@@ -512,6 +590,8 @@ impl<'a> Item<'a> {
             b,
             face_name,
             named,
+            uncertainty,
+            search,
             vertices: BTreeMap::new(),
             edges: BTreeMap::new(),
             sectors: true,
@@ -567,13 +647,19 @@ impl<'a> Item<'a> {
     }
 
     fn vertex(&mut self, v: VertexId) -> Result<u64> {
+        self.vertex_at(v, None)
+    }
+
+    /// The `VERTEX_POINT` of `v`, with the point `at` in place of its own where one is given.
+    fn vertex_at(&mut self, v: VertexId, at: Option<Point3>) -> Result<u64> {
         if let Some(&id) = self.vertices.get(&v) {
             return Ok(id);
         }
         let Some(vx) = self.b.vertex(v) else {
             return Err(BodyCause::NotFinite.into());
         };
-        let p = p42::point(self.w, geometry::pt(vx.point()))?;
+        let at = at.unwrap_or_else(|| vx.point());
+        let p = p42::point(self.w, geometry::pt(at))?;
         let id = self
             .w
             .add_distinct(Instance::simple("VERTEX_POINT", vec![s(), r(p)]))?;
@@ -616,82 +702,9 @@ impl<'a> Item<'a> {
         Ok(id)
     }
 
-    /// The pole a whole sphere's face is bounded by, where its one loop is the seam alone: one
-    /// edge out and back along a meridian from pole to pole. That edge is where the sphere's
-    /// longitude starts, no edge of the solid, and a reader that finds no face inside a
-    /// boundary enclosing nothing takes the file for empty (#36258). ISO 10303-42 has the
-    /// `VERTEX_LOOP` for it: a face may cover a whole sphere (5.5.21), and one vertex and one
-    /// loop keep its Euler equation as the seam's two vertices and edge do (5.5.14).
-    ///
-    /// The pole is the one along the placement's axis, where other systems write it. `None`
-    /// (the seam is then written) for a face with another loop, where something else meets an
-    /// end of the seam (a face's bounds share no vertex) or the file refers to the seam or an
-    /// end of it ([`Self::named`]), and for a seam that is not an arc of a circle. An arc whose
-    /// circle has the sphere's centre and radius and whose ends are the two poles is a
-    /// meridian, so nothing between them is looked at.
-    fn sphere_pole(&self, face: Face<'_>) -> Option<VertexId> {
-        let Surface::Sphere(ball) = face.surface() else {
-            return None;
-        };
-        let mut loops = face.loops();
-        let only = loops.next().filter(|_| loops.next().is_none())?;
-        let mut drawn = only
-            .uses()
-            .filter(|u| !matches!(u.edge().geometry().shape, EdgeShape::Collapsed));
-        let (Some(out), Some(back), None) = (drawn.next(), drawn.next(), drawn.next()) else {
-            return None;
-        };
-        let seam = out.edge();
-        if back.edge().id() != seam.id() || back.sense() == out.sense() || seam.fins().len() != 2 {
-            return None;
-        }
-        let ends = [seam.start(), seam.end()];
-        if self.named.edges.contains(&seam.id())
-            || ends.iter().any(|v| self.named.vertices.contains(&v.id()))
-        {
-            return None;
-        }
-        // At each end only the seam and this loop's own pole.
-        let own = |e: Edge<'_>| {
-            e.id() == seam.id()
-                || (matches!(e.geometry().shape, EdgeShape::Collapsed)
-                    && e.fins().all(|f| f.face == face.id()))
-        };
-        if !ends.iter().all(|v| v.edges().all(own)) {
-            return None;
-        }
-        let EdgeShape::Curve {
-            curve: Curve::Circle(arc),
-            ..
-        } = &seam.geometry().shape
-        else {
-            return None;
-        };
-        let zone = self.b.resolution().zone().mm();
-        let within = |a: Option<&Recorded>| a.map_or(zone, |a| a.acc.length().mm().max(zone));
-        let (frame, radius) = (ball.frame(), ball.radius().mm());
-        let on_seam = within(seam.accuracy());
-        if (arc.frame().origin() - frame.origin()).length() > on_seam
-            || (arc.radius().mm() - radius).abs() > on_seam
-        {
-            return None;
-        }
-        let at_pole = |v: Vertex<'_>, side: f64| {
-            let pole = frame.origin() + *frame.z() * (side * radius);
-            (v.point() - pole).length() <= within(v.accuracy())
-        };
-        let [a, z] = ends;
-        if at_pole(a, 1.0) && at_pole(z, -1.0) {
-            Some(a.id())
-        } else if at_pole(z, 1.0) && at_pole(a, -1.0) {
-            Some(z.id())
-        } else {
-            None
-        }
-    }
-
-    fn vertex_loop(&mut self, v: VertexId) -> Result<u64> {
-        let v = self.vertex(v)?;
+    /// The `VERTEX_LOOP` at the vertex `v`, whose point the file has `at`.
+    fn vertex_loop(&mut self, v: VertexId, at: Option<Point3>) -> Result<u64> {
+        let v = self.vertex_at(v, at)?;
         Ok(self
             .w
             .add_distinct(Instance::simple("VERTEX_LOOP", vec![s(), r(v)]))?)
@@ -749,18 +762,21 @@ impl<'a> Item<'a> {
         // whole domain).
         let outer_first = face.record().is_bounded_region() != Some(false);
         let mut bounds = Vec::with_capacity(face.loops().len());
-        let pole = self.sphere_pole(face);
-        if let Some(pole) = pole {
+        let unseamed = self.unseamed(face);
+        let seamless = unseamed.is_some();
+        let loops: Vec<Vec<Use<'_>>> = if let Some(ball) = unseamed {
             // No outer bound: that one separates the face's inside from its outside (ISO
-            // 10303-42, 5.5.18), which a point does not.
-            let bound = self.vertex_loop(pole)?;
+            // 10303-42, 5.5.18), which a point does not, nor one rim of several.
+            let bound = self.vertex_loop(ball.pole, ball.moved)?;
             bounds.push(self.w.add_distinct(Instance::simple(
                 "FACE_BOUND",
                 vec![s(), r(bound), boolean(true)],
             ))?);
-        }
-        for lp in face.loops().filter(|_| pole.is_none()) {
-            let mut uses: Vec<_> = lp.uses().collect();
+            ball.rims
+        } else {
+            face.loops().map(|lp| lp.uses().collect()).collect()
+        };
+        for (i, mut uses) in loops.into_iter().enumerate() {
             if !natural_out {
                 uses.reverse();
             }
@@ -768,9 +784,7 @@ impl<'a> Item<'a> {
             let mut lone = None;
             for u in uses {
                 let edge = u.edge();
-                if matches!(u.geom(), UseGeom::Point(_))
-                    || matches!(edge.geometry().shape, EdgeShape::Collapsed)
-                {
+                if point(u) {
                     lone = lone.or_else(|| Some(edge.ends()[0]));
                     continue;
                 }
@@ -790,10 +804,10 @@ impl<'a> Item<'a> {
                 (false, _) => self
                     .w
                     .add_distinct(Instance::simple("EDGE_LOOP", vec![s(), list(oriented)]))?,
-                (true, Some(v)) => self.vertex_loop(v)?,
+                (true, Some(v)) => self.vertex_loop(v, None)?,
                 (true, None) => continue,
             };
-            let kind = if outer_first && lp.index() == 0 {
+            let kind = if outer_first && !seamless && i == 0 {
                 "FACE_OUTER_BOUND"
             } else {
                 "FACE_BOUND"

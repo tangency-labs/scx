@@ -555,6 +555,19 @@ fn a_rail_resting_on_another_edge_ends_there() {
             let leg = s + zones * zone;
             let got = run(&body, vec![e], leg, Section::Chord);
             let got = got.unwrap_or_else(|e| panic!("{s} {zones}: {e:?}"));
+            // within the zone of the edge the rail rests on it; further, it rolls past, and that is said
+            let passed = |w: &scx_brep::op::Warning| {
+                matches!(
+                    w.kind,
+                    scx_brep::op::WarningKind::PickNotHonoured {
+                        why: scx_brep::op::NotHonoured::EdgeRolledPast
+                    }
+                )
+            };
+            let mut got = got;
+            let warned = &mut got.done.report.warnings;
+            assert_eq!(warned.iter().any(passed), zones > 1.0, "{s} {zones}");
+            warned.retain(|w| !passed(w));
             owes_only_its_reading(&got);
             let out = got.done.body;
             // moved, the walls' stored points are a rounding off one plane: nets, whose distances

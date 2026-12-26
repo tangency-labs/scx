@@ -10,11 +10,13 @@
 )]
 
 use crate::sc::b3::{
-    blend, block, chain, chamfer, chamfer_ask, close, cut, fillet, full_clean, p3, vol,
+    blend, block, chain, chamfer, chamfer_ask, close, cut, fillet, full_clean, p3, vol, with_cx,
 };
 use core::f64::consts::FRAC_PI_4;
 use scx_blend::InsertError;
 use scx_num::fmath;
+use scx_ssi::SsiError;
+use scx_surface::Surface;
 
 /// SolidCraft `chamfer_no_size_builds.rs` (solidcore#3328): a 20 mm cube with r 2 rounds on
 /// two top edges meeting at its corner (20, 0, 20), and an equal chamfer on the upright edge
@@ -81,10 +83,43 @@ fn a_chained_chamfer_into_a_rounded_corner_builds_below_the_radius() {
     assert_eq!(edges.len(), 2);
     // each foot `d` along its face in the plane square to the edge (D59), integrated apart from
     // both kernels
-    for (d, want) in [(1.0, 10.360_116_108), (1.9, 37.125_577)] {
+    for (d, want) in [(1.0, 10.360_116_108), (1.9, 37.125_577), (1.99, 40.672_591)] {
         let b = blend(&rounded, &[chamfer_ask(edges.clone(), d)])
             .unwrap_or_else(|e| panic!("d = {d}: {e}"));
-        full_clean(&b, &format!("d = {d}"));
+        if d < 1.99 {
+            full_clean(&b, &format!("d = {d}"));
+        } else {
+            // the upright edge's flat chamfer and the corner's band are left open against each
+            // other (a debt, row `PF8738`): the feet move on at the rate 0.005 there, and the
+            // crossing does not read the band
+            let found = with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full)).unwrap();
+            let band = |f| matches!(b.face(f).unwrap().surface(), Surface::Procedural(_));
+            let flat = |f| matches!(b.face(f).unwrap().surface(), Surface::Plane(_));
+            // the joint the two share: the section square to the upright edge at its upper end
+            let share = |a, c| {
+                let mut shared = (b.edges()).filter(|e| {
+                    let on = |f| e.fins().any(|fin| fin.face == f);
+                    on(a) && on(c)
+                });
+                let at = |e: scx_brep::Edge<'_>| {
+                    [e.start().point(), e.end().point()].map(|p| (p.z - 18.0).abs())
+                };
+                matches!((shared.next(), shared.next()), (Some(e), None)
+                    if at(e).iter().all(|off| *off < 1e-5))
+            };
+            let known = |u: &scx_check::Undecided| match u {
+                scx_check::Undecided::SsiRefused {
+                    a,
+                    b,
+                    cause: SsiError::Procedural { .. },
+                } => band(*a) != band(*b) && [*a, *b].into_iter().any(flat) && share(*a, *b),
+                _ => false,
+            };
+            let open = &found.undecided;
+            assert_eq!(found.class, scx_check::Class::Solid);
+            assert!(found.list.is_empty(), "{:?}", found.list);
+            assert!(open.len() <= 1 && open.iter().all(known), "{open:?}");
+        }
         let removed = vol(&rounded) - vol(&b);
         assert!((removed - want).abs() < 2e-5, "d = {d}: {removed}");
     }
@@ -109,7 +144,7 @@ fn a_chained_chamfer_into_a_rounded_corner_builds_below_the_radius() {
 #[test]
 #[ignore = "sweep, run on demand"]
 fn curved_wall_turn_sweep() {
-    use crate::sc::b3::{edges_at, frame, mm, op, round_ask, with_cx};
+    use crate::sc::b3::{edges_at, frame, mm, op, round_ask};
     use scx_boolean::BooleanOp;
     use scx_num::vector3d::Vec3;
     for rt in [8.0, 10.0] {

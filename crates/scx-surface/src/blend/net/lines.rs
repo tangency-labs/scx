@@ -155,7 +155,11 @@ pub(super) struct Proved {
 /// At a knot of the spine the two spans' stations read two pieces of it, so their equations
 /// differ by the spine's rounding or its turn: the feet read from above are enclosed too, they
 /// are the ones that lie in `after`'s box, and the ball moves from the one feet to the other by
-/// at most `tol`. Elsewhere the equations are one, the law being one polynomial.
+/// at most `tol`. So does the circle the ball touches the round on: where the spine's curvature
+/// jumps the station's plane starts to turn, and the centre's tangent, square to the circle,
+/// jumps with it though feet and centre stay (row PF6966). Past `tol` the two sides' rounds
+/// leave a gap on the ball or run through each other, and the join is not one round. Elsewhere
+/// the equations are one, the law being one polynomial.
 pub(super) fn one_branch(blend: &Blend, t: f64, before: &Proved, after: &Proved, tol: f64) -> bool {
     let turns = breaks::at_spine_knot(blend.spine(), t) && !station::reads_alike(blend, t);
     // perf: away from every knot line, on one reading of the spine, the feet at `t` need no
@@ -195,7 +199,8 @@ pub(super) fn one_branch(blend: &Blend, t: f64, before: &Proved, after: &Proved,
                 let x = station::point_root_on(blend, t, Approach::Above, below, *lines)?;
                 let root = station::over_point(blend, t, Approach::Above, x, *lines)?.root;
                 let moved = station::moved_between(blend, Ivl::from(t), x, *lines, [feet, root])?;
-                (moved <= tol).then_some(root)
+                let turned = super::circle_turned(blend, t, [below, x], *lines)?;
+                (moved <= tol && turned <= tol).then_some(root)
             };
             let Some(above) = above() else {
                 return false;

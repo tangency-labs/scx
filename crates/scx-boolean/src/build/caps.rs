@@ -21,9 +21,10 @@
 //! the result's own material, thinner than the resolution: gone, the walls (as before) and
 //! the caps with them, recorded as the walls' film.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, FaceId};
+use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_num::frame::Sense;
 
 use crate::classify::{Class, Classes};
 use crate::faceface::FaceFace;
@@ -111,8 +112,8 @@ pub(crate) struct Copies {
     /// Whether each piece's outline reaches past the other's: a vertex of it farther than
     /// the zone from every vertex of the other.
     past: [bool; 2],
-    /// A bound on the larger piece's area (over its uv box).
-    area: f64,
+    /// A bound on each piece's area (over its uv box).
+    areas: [f64; 2],
 }
 
 /// Each coincident pair whose faces are one same-facing piece each (a cone and a cone one
@@ -159,26 +160,86 @@ pub(crate) fn parted_copies(m: &Imprint, cls: &Classes, ff: &FaceFace, zone: f64
         if !past.contains(&true) {
             continue;
         }
-        let area = [pa, pb]
-            .into_iter()
-            .map(|p| {
-                m.draft
-                    .face(p)
-                    .and_then(|f| {
-                        f.uv_box()
-                            .map(|b| crate::removed::area_over(f.surface(), b))
-                    })
-                    .unwrap_or(f64::INFINITY)
-            })
-            .fold(0.0_f64, f64::max);
+        let areas = [pa, pb].map(|p| {
+            let face = m.draft.face(p);
+            face.and_then(|f| Some(crate::removed::area_over(f.surface(), f.uv_cover()?)))
+                .unwrap_or(f64::INFINITY)
+        });
         out.push(Copies {
             pieces: [pa, pb],
             faces: c.faces,
             past,
-            area,
+            areas,
         });
     }
     out
+}
+
+/// Each piece of a coincident wall of which `b`'s copy stands in the common part (row `PF8764`):
+/// `b`'s piece, `a`'s, and `a`'s face. The wall ends at a corner where another flat wall of `b`
+/// leaves it at a shallow angle ([`crate::points::SharedWall`]), and in the common part the two meet
+/// there: `b`'s copy meets the other wall at the corner's edge, where `a`'s, a gap within the
+/// coincidence off it, crosses it that gap over the sine of the angle away (`5.1e-5` for `8e-6` at 9
+/// degrees), past what the edge records. A piece that also has a corner of `a`'s keeps `a`'s copy, as
+/// any coincident pair does. In a difference or a union the shared wall and the wall leaving it
+/// do not both bound the result there.
+///
+/// The two pieces are those of the two walls the corner was read by that have its vertex on their
+/// boundary and are bounded alike: the same edges, each used as often and the same way round (all
+/// the other way where the two surfaces face apart). Two copies of one plane so bounded are one
+/// region. A piece with none, or more than one, such twin is left as it was.
+// perf: nothing where no touch was read by a shared wall; else the walls' pieces per corner.
+pub(crate) fn corner_copies(m: &Imprint, ff: &FaceFace) -> Vec<(FaceId, FaceId, FaceId)> {
+    // a piece's boundary, turned round where `flip`
+    let bounds = |f: FaceId, flip: bool| -> Vec<(EdgeId, bool)> {
+        let mut uses: Vec<(EdgeId, bool)> = m.draft.face(f).map_or_default(|x| {
+            x.uses()
+                .map(|u| {
+                    (
+                        u.record().edge,
+                        (u.record().sense == Sense::Forward) != flip,
+                    )
+                })
+                .collect()
+        });
+        uses.sort_unstable();
+        uses
+    };
+    let has = |f: FaceId, v: VertexId| {
+        m.draft.face(f).is_some_and(|x| {
+            x.uses()
+                .filter_map(|u| m.draft.edge(u.record().edge))
+                .any(|e| e.ends().contains(&v))
+        })
+    };
+    let twins = |pa: FaceId, pb: FaceId| {
+        let (to, back) = (bounds(pa, false), bounds(pa, true));
+        let b = bounds(pb, false);
+        !b.is_empty() && (b == to || b == back)
+    };
+    let mut found: BTreeMap<(FaceId, FaceId, FaceId), BTreeSet<Side>> = BTreeMap::new();
+    for (shared, at) in &ff.shared_corners {
+        let Some(&v) = m.points.get(*at) else {
+            continue;
+        };
+        let [fa, fb] = shared.walls;
+        let of = |side: Side, f: FaceId| -> Vec<FaceId> {
+            let pieces = m.pieces.get(&(side, f)).into_iter().flatten().copied();
+            pieces.filter(|&p| has(p, v)).collect()
+        };
+        let (of_a, of_b) = (of(Side::A, fa), of(Side::B, fb));
+        for &pa in &of_a {
+            let mut alike = of_b.iter().copied().filter(|&pb| twins(pa, pb));
+            if let (Some(pb), None) = (alike.next(), alike.next()) {
+                found.entry((pb, pa, fa)).or_default().insert(shared.corner);
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter(|(_, sides)| !sides.contains(&Side::A))
+        .map(|(one, _)| one)
+        .collect()
 }
 
 impl Copies {
@@ -186,7 +247,7 @@ impl Copies {
     /// `a`'s copy standing would leave out what `b`'s reaches past it or fill what its own
     /// reaches past `b`'s ([`Self::removed`]) and `b`'s copy standing would do neither, so the
     /// result is the exact one whichever operand comes first (PF5236, the 12-17 ruling: a cone
-    /// united with one a hair taller, one surface by their radii gap, is the taller cone either
+    /// united with one a hair taller, one surface within the resolution, is the taller cone either
     /// way round; their intersection the lower). Else `None`: `a`'s copy stands, as for any
     /// coincident pair. `solid` as for [`Self::removed`].
     pub(crate) fn b_stands(&self, solid: [bool; 2]) -> Option<(FaceId, FaceId, FaceId)> {
@@ -213,7 +274,7 @@ impl Copies {
         &self,
         kept: impl Fn(FaceId) -> bool,
         solid: [bool; 2],
-    ) -> Option<(FaceId, scx_brep::op::Removal, f64)> {
+    ) -> Option<(FaceId, scx_brep::op::Removal, [f64; 2])> {
         let [ka, kb] = self.pieces.map(&kept);
         let (k, d) = match (ka, kb) {
             (true, false) => (0, 1),
@@ -221,13 +282,16 @@ impl Copies {
             _ => return None,
         };
         let piece = *self.pieces.get(k)?;
-        let how = if *self.past.get(d)? && *solid.get(d)? {
-            scx_brep::op::Removal::Opened
+        // The reach that goes is over its own piece.
+        let (how, of) = if *self.past.get(d)? && *solid.get(d)? {
+            (scx_brep::op::Removal::Opened, d)
         } else if *self.past.get(k)? && !*solid.get(k)? {
-            scx_brep::op::Removal::Closed
+            (scx_brep::op::Removal::Closed, k)
         } else {
             return None;
         };
-        Some((piece, how, self.area))
+        let [a, b] = self.areas;
+        let areas = if of == 0 { [a, 0.0] } else { [0.0, b] };
+        Some((piece, how, areas))
     }
 }

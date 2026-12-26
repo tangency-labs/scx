@@ -593,4 +593,28 @@ mod motion_domains {
         assert_eq!(run(work.used()), Err(Error::Cancelled));
         Ok(())
     }
+
+    #[test]
+    fn a_motion_ball_cannot_clear_a_corner_outside_the_face_box() -> Result<(), Error> {
+        let solid = super::super::pruned::loose_corner(28e-6, 26e-6, None)?;
+        let tool = [ToolBall::new(Axis::ZERO, Length::from_mm(1.))?];
+        let at = Extent1d::point(0.).ok_or(Error::Invalid)?;
+        let check = |gap| {
+            let p = Point3::new(1. + gap, 2., 2.);
+            let pose = Still(Frame::from_axes(p, Axis::X, Axis::Z).map_err(|_| Error::Invalid)?);
+            let path = BallPath::new(&tool, &pose, at, 1)?;
+            path.against_brep(&solid, &mut Budget::unlimited(), &Stop::new())
+        };
+        // The nearer ball misses every wall and edge but contains the
+        // vertex 28 nm past its wall. A wider gap clears the whole rim.
+        assert!(matches!(
+            check(27e-6)?.outcome,
+            Outcome::Unresolved {
+                reason: Reason::Boundary(_),
+                ..
+            }
+        ));
+        assert_eq!(check(50e-6)?.outcome, Outcome::Separated);
+        Ok(())
+    }
 }

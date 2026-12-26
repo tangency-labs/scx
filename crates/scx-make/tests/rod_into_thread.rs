@@ -1000,10 +1000,19 @@ fn a_rod_moved_back_a_nanometre_leaves_its_lying_walls_out() {
                 done.report.warnings
             );
             let removed = got.removed();
+            // Each opened wall is at least its area the zone thick, and no more than what is near any
+            // face of the two (PF7597). Rod first, the wall along the rod is among them; thread first,
+            // the strips alone.
+            let opened: Vec<_> = removed.iter().filter(|r| r.how == how).collect();
             assert!(
-                removed
-                    .iter()
-                    .any(|r| r.how == how && r.bound <= r.area * 1e-5 * (1.0 + 1e-12)),
+                !opened.is_empty(),
+                "thread first {a_is_thread}: {removed:?}"
+            );
+            assert!(
+                (a_is_thread || opened.iter().any(|r| r.area > 1.0))
+                    && opened
+                        .iter()
+                        .all(|r| r.area > 0.0 && r.bound >= r.area * 1e-5 && r.bound <= 1e-2),
                 "thread first {a_is_thread}: {removed:?}"
             );
         }

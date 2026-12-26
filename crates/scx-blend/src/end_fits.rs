@@ -55,12 +55,17 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
 use scx_surface::{CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
 use crate::chain::read;
 use crate::geom::{bounds, exact_net, padded, padded_in_period};
-use crate::{Bend, BlendFace, CornerKind, FaceEnd, InsertError, Overflow, Plan, Rib, TraceError};
+use crate::{
+    Bend, BlendAsk, BlendFace, Chamfer, CornerKind, FaceEnd, InsertError, Overflow, Plan, Rib,
+    Size, TraceError,
+};
 
 /// The most work one edge's crossing with one blend is given: the closed forms take a few
 /// units, a NURBS edge more.
@@ -160,6 +165,112 @@ pub(crate) fn overflow(
         }
     }
     Ok(None)
+}
+
+/// The end of a round on a ledge ([`crate::free_cap::ledge_plane`]) that no free cap closes: the
+/// first whose cap is not proved clear ([`crate::free_cap::on_tangent_plane`]: a slot across the
+/// round's end, a face of the body through its section), or whose plane climbs out through the
+/// edge's other end inside the section ([`climbs_out`]). The end is still the ledge's plane
+/// (Brett, D120: built as it is drawn): the crease trim takes the corner's region down to that
+/// plane from the body as it stands there ([`crate::crease`]), or refuses by name.
+pub(crate) fn open_ledge(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Overflow> {
+    for (chain, planned) in plan.chains().iter().enumerate() {
+        for link in planned.chain().links() {
+            let e = link.sole();
+            let (Some(edge), Some(ask)) = (body.edge(e), asks.get(planned.ask())) else {
+                continue;
+            };
+            let [a, b] = edge.ends();
+            for (v, w) in [(a, b), (b, a)] {
+                let Some(ledge) = crate::free_cap::ledge_plane(body, plan, v, e) else {
+                    continue;
+                };
+                let Some(face) = crate::free_cap::ledge_end(body, plan, v, e) else {
+                    continue;
+                };
+                if crate::free_cap::on_tangent_plane(body, plan, v, e).is_err()
+                    || climbs_out(body, ask, edge, (v, ledge), w)
+                {
+                    return Some(Overflow::End {
+                        chain,
+                        vertex: v,
+                        face,
+                        met: None,
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether the ledge's plane at the end `v` of `edge` passes the plane face the edge ends on at
+/// `w` within the section of `ask` (row `PF7246`): a nose still rising steeply at the wall, whose
+/// tangent plane leaves through the block's top before the round's far rail. That rail then
+/// has no length on its face, so no loop of rails and ribs closes the round's face; the region
+/// is the corner between the two planes, cut where they cross.
+///
+/// Read in closed form, for a round or an equal chamfer along a straight edge between two
+/// planes: over each support's foot, square to the edge, the height along the edge of the one
+/// plane against the other's. `false` for any other end.
+fn climbs_out(
+    body: &Brep,
+    ask: &BlendAsk,
+    edge: Edge<'_>,
+    (v, (at, n)): (VertexId, (Point3, Vec3)),
+    w: VertexId,
+) -> bool {
+    let e = edge.id();
+    let line = matches!(
+        edge.shape(),
+        EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        }
+    );
+    let (true, Some(far), Some(m)) = (
+        line,
+        body.vertex(w).map(scx_brep::Vertex::point),
+        end_plane(body, e, w),
+    ) else {
+        return false;
+    };
+    let into: Vec<Vec3> = edge
+        .fins()
+        .filter_map(|f| crate::free_cap::into_support(body, f.face, e, v))
+        .collect();
+    let [a, b] = into.as_slice() else {
+        return false;
+    };
+    let foot = match (&ask.size, ask.section) {
+        (Size::Radius(r), Section::Circle) => r.mm() * (1.0 + a.dot(*b)) / a.cross(*b).length(),
+        (Size::Chamfer(Chamfer::Equal(c)), Section::Chord) => c.mm(),
+        _ => return false,
+    };
+    let length = (far - at).length();
+    let d = (far - at) * (1.0 / length);
+    // how far along the edge from `v` a plane stands over a foot
+    let over = |from: f64, n: Vec3, foot: Vec3| from - n.dot(foot) / n.dot(d);
+    [a, b].into_iter().any(|&i| {
+        let foot = i * foot;
+        over(length, m, foot) - over(0.0, n, foot) <= body.resolution().approx().mm()
+    })
+}
+
+/// The normal of the one plane face `e` ends on at `w`, a vertex of three edges.
+fn end_plane(body: &Brep, e: EdgeId, w: VertexId) -> Option<Vec3> {
+    let supports: Vec<_> = body.edge(e)?.fins().map(|f| f.face).collect();
+    let mut on = body
+        .vertex(w)?
+        .edges()
+        .flat_map(|g| g.fins().map(|f| f.face).collect::<Vec<_>>())
+        .filter(|f| !supports.contains(f));
+    let first = on.next()?;
+    let Surface::Plane(p) = body.face(first)?.surface() else {
+        return None;
+    };
+    on.all(|f| f == first)
+        .then(|| Vec3::from(p.normal(Point2::new(0.0, 0.0))))
 }
 
 /// A box that holds `rib` grown by `reach`, and the edges of the end face other than its

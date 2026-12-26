@@ -46,7 +46,8 @@ use scx_surface::{Surface, end_reach};
 use super::super::loops::Side;
 use super::super::net::up;
 use super::{
-    Cut, Kind, Patch, Rim, RimPoint, Rims, SIDES, Stretch, StretchEnd, Work, on_side, ordered,
+    Cut, Kind, Patch, Rim, RimPoint, Rims, SIDES, SideReach, Stretch, StretchEnd, Work, on_side,
+    ordered,
 };
 use crate::error::SsiError;
 
@@ -196,11 +197,13 @@ fn on_rim<T>(
         approx: tol.mm(),
         res,
         proofs: Proofs::Prove,
+        sides: SideReach::Half,
         budget,
         stop,
         out: Rims::default(),
         beside: Vec::new(),
         met: Vec::new(),
+        runs: Vec::new(),
     };
     let Some(rim) = w.rim(own, side, this, other)? else {
         return Ok(None);
@@ -972,11 +975,13 @@ mod reach_tests {
             approx: TOL,
             res: Resolution::new(Length::from_mm(TOL)).unwrap(),
             proofs: Proofs::Prove,
+            sides: SideReach::Half,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
             out: Rims::default(),
             beside: Vec::new(),
             met: Vec::new(),
+            runs: Vec::new(),
         };
         // Made by hand: [`Work::rim`] gives no side whose curve is off the other patch all along.
         let (axis, at, ivl) = this.held(Side::UHigh);
@@ -1061,11 +1066,13 @@ mod reach_tests {
             approx: 0.5 * TOL,
             res: Resolution::new(Length::from_mm(TOL)).unwrap(),
             proofs: Proofs::Prove,
+            sides: SideReach::Half,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
             out: Rims::default(),
             beside: Vec::new(),
             met: Vec::new(),
+            runs: Vec::new(),
         };
         let rim = w.rim(0, Side::VLow, &this, &other).ok().flatten().unwrap();
         ask(&mut w, &rim)
@@ -1147,11 +1154,13 @@ mod reach_tests {
             approx: 0.5 * TOL,
             res: Resolution::new(Length::from_mm(TOL)).unwrap(),
             proofs: Proofs::Prove,
+            sides: SideReach::Half,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
             out: Rims::default(),
             beside: Vec::new(),
             met: Vec::new(),
+            runs: Vec::new(),
         };
         let rim = w.rim(0, Side::VLow, &this, &other).ok().flatten().unwrap();
         ask(&mut w, &rim)

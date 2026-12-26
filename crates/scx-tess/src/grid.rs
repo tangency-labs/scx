@@ -2070,9 +2070,15 @@ impl Grid {
         let net = read.as_deref().unwrap_or(net);
         let chord = spec.chord().mm();
         // A C0 knot line the surface is proved C1 across is no crease: its hinge is charged
-        // to the gap and its jump to the partials (row PF1817). Not beside a pole, whose
-        // turn bound ([`pole_turn`]) reads the net's own mixed partial, not one within a jump.
-        let poles = poles_of(net, lo, hi);
+        // to the gap and its jump to the partials (row PF1817). Not beside a pole whose turn
+        // bound ([`pole_turn`]) is read, under an angle bound: that reads the net's own mixed
+        // partial, not one within a jump. With no angle bound no pole is read, and a side that
+        // is one point exactly is meshed as one a rounding wide (row PF8632).
+        let poles = if own {
+            poles_of(net, lo, hi)
+        } else {
+            Vec::new()
+        };
         let budget = poles.is_empty().then_some(MERGE * chord);
         let (creases, hinge, kinks) = creases_of(net, lo, hi, budget);
         delta += hinge;
@@ -2092,7 +2098,7 @@ impl Grid {
             angle: spec.angle(),
             floor: spec.angle_floor().map_or(0.0, scx_num::units::Length::mm),
             fold_floor: spec.angle_floor().map_or(0.0, scx_num::units::Length::mm),
-            poles: if own { poles } else { Vec::new() },
+            poles,
             creases,
             scale,
             aspect: 1.0,
@@ -5701,6 +5707,41 @@ mod tests {
             }
             let worst = [1.0, 2.0, 3.0].map(|at| sampled_jump(&net, at));
             assert!(worst.iter().any(|&w| w > 1.0), "{name}: {worst:?}");
+        }
+    }
+
+    /// PF8632: a cone's net, its section four arcs on double knots, has an apex that is one point
+    /// exactly. With the chord alone no pole is read, so it is meshed as with the apex a rounding
+    /// wide: no knot line is a crease (PF1817), and the lattice is the same. Under an angle bound the
+    /// pole's turn bound reads the net's own mixed partial, and the lines stay.
+    #[test]
+    fn an_exact_apex_is_meshed_as_one_a_rounding_wide() {
+        let wall = quarter_arcs(|_, xy, w| (xy, w));
+        let cone = |off: f64| {
+            let pts = wall.points().points().iter().enumerate();
+            let pts = pts.map(|(k, p)| match k {
+                17 => [off, 0.0, 5.0],
+                _ if k % 2 == 1 => [0.0, 0.0, 5.0],
+                _ => *p,
+            });
+            let net = Net::new(9, 2, pts.collect()).unwrap();
+            wall.with_points(net).unwrap()
+        };
+        let box_ = (Point2::new(0.0, 0.0), Point2::new(4.0, 1.0));
+        let spec = TessSpec::new(Length::from_mm(0.01), Resolution::default()).unwrap();
+        let grid = |net: &NurbsSurface<3>, spec: &TessSpec| {
+            Grid::over_box(&Surface::Nurbs(Arc::new(net.clone())), box_, spec).expect("a bound")
+        };
+        let (exact, near) = (cone(0.0), cone(1e-15));
+        assert_eq!(poles_of(&exact, box_.0, box_.1).len(), 1);
+        assert!(poles_of(&near, box_.0, box_.1).is_empty());
+        let (a, b) = (grid(&exact, &spec), grid(&near, &spec));
+        assert!(a.creases.is_empty() && b.creases.is_empty());
+        assert_eq!((a.us, a.vs), (b.us, b.vs));
+        let turned = spec.with_angle(20f64.to_radians()).unwrap();
+        for net in [&exact, &near] {
+            let g = grid(net, &turned);
+            assert_eq!((g.poles.len(), g.creases.len()), (1, 3));
         }
     }
 

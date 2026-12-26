@@ -26,8 +26,10 @@
 //! section (WR-680) is a rational curve in the azimuth, not in the edge's parameter.
 
 use scx_num::domain::ParamDomain;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet2;
 use scx_num::trig::Trig;
 use scx_num::vector2d::{Point2, Vec2};
@@ -256,6 +258,87 @@ impl AngleLine2 {
             AngleAxis::V => Point2::new(b, a),
         };
         CurveJet2 { point, d }
+    }
+
+    /// Whether the line over `over` is proved at `at` or on one side of it in the coordinate `axis`:
+    /// `above` it or below. Both coordinates are monotone in `t`, so the two ends tell.
+    ///
+    /// The affine coordinate is compared on the stored numbers with no rounding. So is the angle's
+    /// where `at` is a break of the arcs: the parameter is past the break exactly where the angle
+    /// `start + s t` is past that multiple of `pi / 2` (the real one, between two neighbouring
+    /// numbers), whatever a rounded evaluation of it says. At any other `at` the two ends'
+    /// enclosures are read. If one straddles `at` on a single arc, an exact comparison with
+    /// a bound on the tangent can still prove the side. This extra proof requires the whole
+    /// interval to lie within one radian either way of the arc's middle.
+    #[must_use]
+    pub fn stays(&self, axis: AngleAxis, over: Extent1d, at: f64, above: bool) -> bool {
+        /// The angles, either way, up to which a half turn's end arcs and a single arc rise.
+        const RISES: f64 = 3.0;
+        let side = |s: i32| if above { s >= 0 } else { s <= 0 };
+        let ends = [over.min(), over.max()];
+        if axis != self.axis {
+            let (o, r) = (Expansion::of(self.other), Expansion::of(self.rate));
+            return ends.iter().all(|t| {
+                side(
+                    o.add(&r.mul(&Expansion::of(*t)))
+                        .sub(&Expansion::of(at))
+                        .sign(),
+                )
+            });
+        }
+        if !self.arcs.is_turn() && !ends.iter().all(|&t| self.angle(t).abs() <= RISES) {
+            return false;
+        }
+        if let Some(quarters) = self.arcs.break_quarters(at) {
+            // the multiple of `pi / 2` hardest to be on the asked side of
+            let up = core::f64::consts::FRAC_PI_2.next_up();
+            let quarter = if (quarters > 0.0) == above {
+                up
+            } else {
+                core::f64::consts::FRAC_PI_2
+            };
+            let to = Expansion::of(quarters).mul(&Expansion::of(quarter));
+            let (start, s) = (Expansion::of(self.start), self.sense.sign());
+            return ends
+                .iter()
+                .all(|t| side(start.add(&Expansion::of(s * t)).sub(&to).sign()));
+        }
+        let mut straddles = false;
+        for t in ends {
+            let p = self.point_over(Ivl::new(t, t));
+            let x = match axis {
+                AngleAxis::U => p.x,
+                AngleAxis::V => p.y,
+            };
+            if (above && x.lo >= at) || (!above && x.hi <= at) {
+                continue;
+            }
+            if !self.arcs.is_mobius() || !at.is_finite() || !(x.lo..=x.hi).contains(&at) {
+                return false;
+            }
+            straddles = true;
+        }
+        if !straddles {
+            return true;
+        }
+        // Only a single arc, with neither end proved past the cut. Compare
+        // the limiting end using the odd, increasing tangent of the half angle.
+        let (lo, hi) = match self.sense {
+            Sense::Forward => (over.min(), over.max()),
+            Sense::Reversed => (-over.max(), -over.min()),
+        };
+        let start = Expansion::of(self.start);
+        let (lo, hi) = (start.add(&Expansion::of(lo)), start.add(&Expansion::of(hi)));
+        if lo.add(&Expansion::of(1.0)).sign() < 0 || hi.sub(&Expansion::of(1.0)).sign() > 0 {
+            return false;
+        }
+        if above {
+            self.arcs
+                .mobius_within(&lo.neg(), &Expansion::difference(self.offset, at))
+        } else {
+            self.arcs
+                .mobius_within(&hi, &Expansion::difference(at, self.offset))
+        }
     }
 
     /// The same line run the other way, `C'(t) = C(-t)`: the sense and the rate reversed.
@@ -637,7 +720,6 @@ mod tests {
     }
     use super::*;
     use core::f64::consts::{FRAC_PI_2, PI};
-    use scx_num::interval::Ivl;
 
     fn lines() -> Vec<AngleLine2> {
         let mut out = Vec::new();
@@ -763,6 +845,93 @@ mod tests {
                 assert_eq!(r.point(-t), c.point(t));
             }
         }
+    }
+
+    #[test]
+    fn a_single_arc_cannot_be_proved_from_ends_across_a_pole() {
+        let v = AngleAxis::V;
+        let a =
+            AngleLine2::on_arc(Arcs::mobius(1.0).unwrap(), 0., v, 0., Sense::Forward, 1.).unwrap();
+        let span = Extent1d::new(0., 2. * PI).unwrap();
+        assert!(!a.stays(v, span, 2., false));
+        assert!(!a.stays(v, span, -2., true));
+    }
+
+    #[test]
+    fn a_straddling_single_arc_needs_both_ends_within_one_radian() {
+        // At the near end the enclosure of the parameter straddles zero.
+        // Move the far end from one radian to just beyond it, so little
+        // that the rounded angle is still one radian.
+        let v = AngleAxis::V;
+        let span = Extent1d::new(0., 1.25).unwrap();
+        let room = 0.151_679_167_450_762_38;
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let s = sense.sign();
+            for start in [0.25_f64, 0.25_f64.next_down()] {
+                let line = AngleLine2::on_arc(
+                    Arcs::mobius(1.).unwrap(),
+                    s * room,
+                    v,
+                    -s * start,
+                    sense,
+                    0.,
+                )
+                .unwrap();
+                assert_eq!(line.angle(span.max()), s);
+                assert_eq!(line.stays(v, span, 0., s > 0.), start == 0.25);
+                // Clear enclosures still decide either way.
+                assert!(line.stays(v, span, -s, s > 0.));
+                assert!(!line.stays(v, span, s, s > 0.));
+            }
+        }
+    }
+
+    /// A meridian to the pole and a latitude circle of a ball stay within the ends they run to, to the
+    /// bit, where their enclosures pass them; a number past the end does not, nor does an end that is
+    /// cut inside the line's range.
+    #[test]
+    fn a_line_stays_on_its_side_of_an_end_it_reaches() {
+        let over = |lo, hi| Extent1d::new(lo, hi).unwrap();
+        let (u, v) = (AngleAxis::U, AngleAxis::V);
+        let line = |arcs, axis, start, other, rate| {
+            AngleLine2::new(arcs, axis, start, Sense::Forward, other, rate).unwrap()
+        };
+        let up = line(Arcs::half(), v, -FRAC_PI_2, 0.25, 0.0);
+        let whole = over(0.0, PI);
+        assert!(up.stays(v, whole, 0.0, true) && up.stays(v, whole, 1.0, false));
+        assert!(up.stays(u, whole, 0.25, true) && up.stays(u, whole, 0.25, false));
+        assert!(!up.stays(u, whole, 0.25_f64.next_up(), true));
+        assert!(!up.stays(v, over(0.0, PI.next_up()), 1.0, false));
+        assert!(!up.stays(v, over(-1e-15, PI), 0.0, true));
+        assert!(!up.stays(v, whole, 0.5, true) && !up.stays(v, whole, 0.5, false));
+        assert!(up.stays(v, over(FRAC_PI_2, PI), 0.5, true));
+        assert!(!up.stays(v, over(FRAC_PI_2.next_down(), PI), 0.5, true));
+        // between two breaks: by the ends' enclosures
+        assert!(up.stays(v, over(2.0, PI), 0.6, true) && !up.stays(v, over(2.0, PI), 0.7, true));
+        // past either end of the half turn the end arc's formula runs on: `v` is 1.705 to 1.820 and
+        // -0.820 to -0.705 here, and a multiple of the span is no break
+        let on = line(Arcs::half(), v, 0.0, 0.0, 0.0);
+        for (lo, hi, at, inner, above) in
+            [(2.8, 2.9, 1.5, 1.9, false), (-2.9, -2.8, -0.5, -0.9, true)]
+        {
+            assert!(!on.stays(v, over(lo, hi), at, above), "{at}");
+            assert!(on.stays(v, over(lo, hi), at, !above), "{at}");
+            assert!(on.stays(v, over(lo, hi), inner, above), "{inner}");
+        }
+        // a turn has a break at every multiple
+        let round = line(Arcs::turn(1.0), u, 0.0, 0.5, 0.0);
+        assert!(round.stays(u, over(12.0, 4.0 * PI), 2.0, false));
+        assert!(round.stays(u, over(-FRAC_PI_2, -1.0), -0.25, true));
+        // past the pole the map turns back
+        assert!(!up.stays(v, over(0.0, 7.0), 1.0, false));
+        let turn = over(0.0, 2.0 * PI);
+        assert!(round.stays(u, turn, 0.0, true) && round.stays(u, turn, 1.0, false));
+        assert!(!round.stays(u, over(0.0, (2.0 * PI).next_up()), 1.0, false));
+        assert!(!round.stays(u, over(-1e-300, 1.0), 0.0, true));
+        // the affine coordinate with a rate
+        let slant = line(Arcs::turn(1.0), u, 0.0, 0.5, -0.25);
+        assert!(slant.stays(v, over(0.0, 1.0), 0.25, true));
+        assert!(!slant.stays(v, over(0.0, 1.0), 0.25_f64.next_up(), true));
     }
 
     #[test]

@@ -7,6 +7,11 @@
 //! 2026-10-30, the pin's chamfers). Each case is a plain solid, asserted against its section
 //! integral, one sound solid.
 //!
+//! Where the foot runs along the whole of a lone picked edge, a blend wider than the face
+//! between them keeps that foot by default (row `PF7858`, the owner's D134 of 12-24): it is
+//! fitted to the foot and has not reached the wall. The figures of a blend stopped on such a
+//! wall are asked for with [`EdgeOverflow::RollPast`](scx_blend::EdgeOverflow::RollPast).
+//!
 //! - The pin's WR-631 stepped bar (the profile (0,0) (10,0) (10,5) (7,5) (7,10) (0,10) swept 20
 //!   along z), the convex edge at (10, 5) between the 5 high side and the 3 wide step: an equal
 //!   chamfer of `d` past the step's foot takes `20 d^2 / 2` cut under, and `20 (d - 3)^2 / 2`
@@ -39,10 +44,18 @@ use scx_num::vector3d::Vec3;
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    Where, arc, blended, blended_cut_under, block, chamfer, chamfer_cut_under, classify, common,
-    cut, edge_at, ellipse_within, extrude_in, extrude_xy, frame, kept_below, line, mm, polygon,
-    rect, rel, round, round_cut_under, sound, union, vol, with_cx,
+    Where, arc, blended, blended_cut_under, blended_keeping, blended_past, block, chamfer,
+    chamfer_cut_under, classify, common, cut, edge_at, ellipse_within, extrude_in, extrude_xy,
+    frame, kept_below, line, mm, polygon, rect, rel, round, round_cut_under, sound, union, vol,
+    with_cx,
 };
+
+/// Chamfers rolled past a foot, so stopped on the wall: kept, a foot leaves no cut in the wall's
+/// column to give back (row PF7858).
+fn chamfer_past(b: &Brep, edges: &[EdgeId], d: f64) -> Result<Brep, InsertError> {
+    let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+    blended_past(b, edges, size, Section::Chord)
+}
 
 /// WR-631's stepped bar, swept 20 along z.
 fn stepped_bar() -> Brep {
@@ -65,17 +78,25 @@ fn stepped_bar() -> Brep {
 fn the_stepped_bar_s_chamfer_stops_on_the_riser_or_cuts_under_it() {
     let bar = stepped_bar();
     let whole = 1700.0;
-    for (d, stopped, under) in [
-        (3.5, 1580.0, 1577.5),
-        (4.0, 1550.0, 1540.0),
-        (5.0, 1490.0, 1450.0),
+    // by default the foot, 3 from the edge all along it, is kept (row PF7858): `20 * 3 d / 2` goes
+    for (d, kept, stopped, under) in [
+        (3.5, 1595.0, 1580.0, 1577.5),
+        (4.0, 1580.0, 1550.0, 1540.0),
+        (5.0, 1550.0, 1490.0, 1450.0),
     ] {
         let o: f64 = d - 3.0;
+        assert!(rel(whole - 30.0 * d, kept) < 1e-15);
         assert!(rel(whole - 10.0 * d * d + 10.0 * o * o, stopped) < 1e-15);
         assert!(rel(whole - 10.0 * d * d, under) < 1e-15);
         let e = edge_at(&bar, [10.0, 5.0, 10.0]);
         let got = chamfer(&bar, &[e], d).unwrap_or_else(|err| panic!("d {d}: {err:?}"));
         sound(&format!("bar chamfer {d}"), &got);
+        let v = vol(&got);
+        assert!(rel(v, kept) < 1e-9, "d {d}: volume {v} against {kept}");
+        let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+        let got = blended_past(&bar, &[e], size, Section::Chord)
+            .unwrap_or_else(|err| panic!("d {d} rolled past: {err:?}"));
+        sound(&format!("bar chamfer {d} rolled past"), &got);
         let v = vol(&got);
         assert!(
             rel(v, stopped) < 1e-9,
@@ -155,7 +176,8 @@ fn face_of(b: &Brep, e: EdgeId, n: [f64; 3]) -> FaceId {
         .unwrap()
 }
 
-/// A two-distance chamfer of the bar: `a` along the step's top, `b` down the side. Stopped,
+/// A two-distance chamfer of the bar: `a` along the step's top, `b` down the side. By default the
+/// step's foot is kept, `20 * 3 b / 2` taken where `a` is longer than 3 (row PF7858). Stopped,
 /// the riser keeps the triangle past x = 7, `20 b max(a - 3, 0)^2 / (2a)` (t2's figure); cut
 /// under, the whole wedge goes. Swapped (a 2, b 4) the top's leg ends short of the riser and
 /// both settings agree.
@@ -164,10 +186,14 @@ fn the_stepped_bar_s_two_distance_chamfer_follows_the_setting() {
     let bar = stepped_bar();
     let e = edge_at(&bar, [10.0, 5.0, 10.0]);
     let top = face_of(&bar, e, [0.0, 1.0, 0.0]);
-    for (a, b, stopped, under) in [(4.0, 2.0, 1625.0, 1620.0), (2.0, 4.0, 1620.0, 1620.0)] {
+    for (a, b, kept, stopped, under) in [
+        (4.0, 2.0, 1640.0, 1625.0, 1620.0),
+        (2.0, 4.0, 1620.0, 1620.0, 1620.0),
+    ] {
         let back = 20.0 * b * scx_num::fmath::powi(f64::max(a - 3.0, 0.0), 2) / (2.0 * a);
         assert!(rel(1700.0 - 10.0 * a * b + back, stopped) < 1e-15);
         assert!(rel(1700.0 - 10.0 * a * b, under) < 1e-15);
+        assert!(rel(1700.0 - 10.0 * a.min(3.0) * b, kept) < 1e-15);
         let size = Size::Chamfer(Chamfer::Distances {
             first: mm(a),
             second: mm(b),
@@ -175,8 +201,13 @@ fn the_stepped_bar_s_two_distance_chamfer_follows_the_setting() {
         });
         for (what, got, want) in [
             (
+                "keep",
+                blended_keeping(&bar, &[e], size.clone(), Section::Chord),
+                kept,
+            ),
+            (
                 "stop",
-                blended(&bar, &[e], size.clone(), Section::Chord),
+                blended_past(&bar, &[e], size.clone(), Section::Chord),
                 stopped,
             ),
             (
@@ -211,7 +242,7 @@ fn the_stepped_bar_s_angle_chamfer_follows_the_setting() {
     for (what, got, want) in [
         (
             "stop",
-            blended(&bar, &[e], size.clone(), Section::Chord),
+            blended_keeping(&bar, &[e], size.clone(), Section::Chord),
             1625.0,
         ),
         (
@@ -240,7 +271,10 @@ fn kept_lens(r: f64) -> f64 {
 
 /// A chord-width round of the bar of width `4 sqrt 2` across the right angle is the round of 4
 /// (setbacks 4): stopped it keeps the lens under the riser, cut under it takes the whole
-/// corner, as the round of 4 does.
+/// corner, as the round of 4 does rolled past. By default the round of 4 keeps the riser's foot (row
+/// PF7858): its ball, tangent to the side, passes through the foot, so by the length it
+/// takes `3 sqrt 15` less the circle's area over 1 to 4. The width `w` typed keeps the foot and the
+/// width: tangent `sqrt(w^2 - 9)` down the side, its ball has `r = w^2 / 6`.
 #[test]
 fn the_stepped_bar_s_chord_width_round_follows_the_setting() {
     let bar = stepped_bar();
@@ -250,12 +284,30 @@ fn the_stepped_bar_s_chord_width_round_follows_the_setting() {
     let stopped = 1700.0 - corner + 20.0 * kept_lens(r);
     let under = 1700.0 - corner;
     let size = Size::ChordWidth(mm(r * 2.0_f64.sqrt()));
-    let radius = round(&bar, &[e], r).unwrap_or_else(|err| panic!("round: {err:?}"));
+    let radius = blended_past(&bar, &[e], Size::Radius(mm(r)), Section::Circle)
+        .unwrap_or_else(|err| panic!("round: {err:?}"));
     assert!(rel(vol(&radius), stopped) < 1e-9, "round {}", vol(&radius));
+    let under_arc =
+        |h: f64| 0.5 * (h * (r * r - h * h).sqrt() + r * r * scx_num::fmath::asin(h / r));
+    let kept = 1700.0 - 20.0 * (3.0 * 15.0_f64.sqrt() - (under_arc(r) - under_arc(1.0)));
+    // `w^2 / 6` with `w^2 = 32`: down to `sqrt 23`, over `r - 3` to `r`
+    let (wide, down) = (16.0 / 3.0, 23.0_f64.sqrt());
+    let arc = |h: f64| {
+        0.5 * (h * (wide * wide - h * h).sqrt() + wide * wide * scx_num::fmath::asin(h / wide))
+    };
+    let width_kept = 1700.0 - 20.0 * (3.0 * down - (arc(wide) - arc(wide - 3.0)));
+    let radius = round(&bar, &[e], r).unwrap_or_else(|err| panic!("round kept: {err:?}"));
+    sound("bar round kept", &radius);
+    assert!(rel(vol(&radius), kept) < 1e-9, "kept {}", vol(&radius));
     for (what, got, want) in [
         (
-            "stop",
+            "keep",
             blended(&bar, &[e], size.clone(), Section::Circle),
+            width_kept,
+        ),
+        (
+            "stop",
+            blended_past(&bar, &[e], size.clone(), Section::Circle),
             stopped,
         ),
         (
@@ -435,7 +487,12 @@ fn a_grouped_chamfer_stops_on_a_wall_another_pick_stands_on() {
         for (name, other, taken) in [("A+B", b, 160.0), ("A+C", c, 56.0)] {
             for edges in [[a, other], [other, a]] {
                 let at = format!("h {h} {name} {edges:?}");
-                let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                // unasked, a foot 3 from the edge is kept: `20 * 3 * 4 / 2`
+                let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{at} kept: {e:?}"));
+                sound(&format!("{at} kept"), &got);
+                let (v, kept) = (vol(&got), whole - 120.0 - taken);
+                assert!(rel(v, kept) < 1e-9, "{at} kept: volume {v} against {kept}");
+                let got = chamfer_past(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{at}: {e:?}"));
                 sound(&at, &got);
                 let stopped = whole - 150.0 - taken;
                 let v = vol(&got);
@@ -488,7 +545,12 @@ fn a_column_under_a_wall_gives_back_no_other_pick_s_cut() {
         let d = edge_at(&bar, [x, 0.0, 10.0]);
         for edges in [[a, d], [d, a]] {
             let at = format!("X {x} {edges:?}");
-            let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            // unasked, a foot 3 from the edge is kept: `20 * 3 * 4 / 2`
+            let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{at} kept: {e:?}"));
+            sound(&format!("{at} kept"), &got);
+            let (v, kept) = (vol(&got), whole - 120.0 - 160.0);
+            assert!(rel(v, kept) < 1e-9, "{at} kept: volume {v} against {kept}");
+            let got = chamfer_past(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{at}: {e:?}"));
             sound(&at, &got);
             let stopped = whole - 310.0;
             let v = vol(&got);
@@ -550,7 +612,15 @@ fn a_turned_bar_s_column_gives_back_no_other_pick_s_cut() {
         let d = edge_at(&bar, at([x, 0.0, 10.0]));
         for edges in [[a, d], [d, a]] {
             let case = format!("turned X {x} {edges:?}");
-            let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            // unasked, a foot 3 from the edge is kept: `20 * 3 * 4 / 2`
+            let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{case} kept: {e:?}"));
+            sound(&format!("{case} kept"), &got);
+            let (v, kept) = (vol(&got), whole - 120.0 - 160.0);
+            assert!(
+                rel(v, kept) < 1e-9,
+                "{case} kept: volume {v} against {kept}"
+            );
+            let got = chamfer_past(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &got);
             let stopped = whole - 310.0;
             let v = vol(&got);
@@ -609,7 +679,15 @@ fn two_picks_stopped_on_two_walls_each_keep_their_own_cut() {
         let d = edge_at(&bar, [x, 0.0, 10.0]);
         for edges in [[a, d], [d, a]] {
             let case = format!("two walls X {x} {edges:?}");
-            let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            // unasked, a foot 3 from the edge is kept: `20 * 3 * 4 / 2`
+            let got = chamfer(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{case} kept: {e:?}"));
+            sound(&format!("{case} kept"), &got);
+            let (v, kept) = (vol(&got), whole - 120.0 - 120.0);
+            assert!(
+                rel(v, kept) < 1e-9,
+                "{case} kept: volume {v} against {kept}"
+            );
+            let got = chamfer_past(&bar, &edges, 4.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &got);
             let stopped = whole - 300.0;
             let v = vol(&got);
@@ -648,7 +726,8 @@ fn two_picks_stopped_on_two_walls_each_keep_their_own_cut() {
 /// 150 as before; the cuts are disjoint. Before, D's band ended a band's width past the
 /// edge's end (z 12) and A's column, reaching back over D's cut, gave back the cut past it,
 /// (8 - 4)^3 / 24 at s 2 ((X+3, 0.5, 13) Inside). Both singles, both orders, X -8 and -10 at
-/// slope 2, X -6 at 1.5 (230).
+/// slope 2, X -6 at 1.5 (230). A alone keeps the riser's foot, 3 in (row PF7858), so it takes
+/// `20 * 3 * 4 / 2`, and the same beside D, whose corners it does not share.
 #[test]
 fn an_oblique_end_s_cut_past_its_edge_is_not_given_back() {
     for (x, s) in [(-8.0, 2.0), (-10.0, 2.0), (-6.0, 1.5)] {
@@ -684,10 +763,10 @@ fn an_oblique_end_s_cut_past_its_edge_is_not_given_back() {
         let d = edge_at(&part, [x, 0.0, 4.0]);
         let takes_d = 64.0 + 32.0 * s / 3.0;
         for (edges, takes) in [
-            (vec![a], 150.0),
+            (vec![a], 120.0),
             (vec![d], takes_d),
-            (vec![a, d], 150.0 + takes_d),
-            (vec![d, a], 150.0 + takes_d),
+            (vec![a, d], 120.0 + takes_d),
+            (vec![d, a], 120.0 + takes_d),
         ] {
             let case = format!("oblique X {x} slope {s} {edges:?}");
             let got = chamfer(&part, &edges, 4.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));

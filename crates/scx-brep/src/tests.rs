@@ -88,6 +88,7 @@ fn an_empty_edit_keeps_slots_notes_and_origins() {
         how: op::Removal::Rounded,
         area: 1.0,
         bound: 0.0,
+        owed: None,
     });
     s.draft.note(Basis::Sampled {
         owed: Owed::CrossPairs,
@@ -568,6 +569,7 @@ fn a_removed_feature_s_contact_follows_the_body() {
         how: op::Removal::Collapsed,
         area: 1.0,
         bound: 1e-5,
+        owed: None,
     };
     let doc = Document::default();
     let named = |b: &Brep, i| b.removed_along(i).collect::<Vec<_>>();
@@ -731,6 +733,7 @@ fn a_contact_needs_the_two_walls_it_was_noted_at() {
         how: op::Removal::Collapsed,
         area: 1.0,
         bound: 1e-5,
+        owed: None,
     };
     let at = |z: f64| {
         let on = Frame::new(

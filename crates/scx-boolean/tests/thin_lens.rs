@@ -1453,6 +1453,79 @@ fn a_weld_clipped_by_its_face_closes_across_the_edge() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// PF8416: the block's top parted by a seam the weld's circle crosses, square to a side or oblique,
+/// up to 5e-3 beside the touch or through it: the plane runs on over the seam and so does the weld,
+/// one circle in two arcs that end on the seam. One solid of 11 faces (9 with the block cut corner to corner), the volume the whole top's,
+/// one crevice closed and recorded once. A diagonal through the middle leaves two triangles, each
+/// with the whole top for its box: the circle is cut at the seam's line, not at a box, and a touch off
+/// the far triangle of a diagonal is none of its. Refused `ThinnerThanResolution` before.
+///
+/// The ball touches at its pole, then at a point of its own seam, which crosses the plane's inside
+/// the band: the two are cut there.
+#[test]
+fn a_weld_over_a_seam_of_its_plane_is_the_whole_planes() {
+    let doc = doc(1e-5);
+    let zone = doc.resolution().zone().mm();
+    let (block_v, ball_v) = (20.0 * 20.0 * 10.0, 4.0 / 3.0 * PI * R * R * R);
+    let size = [20.0, 20.0, 10.0].map(Length::from_mm);
+    let whole = block(&at([-10.0, -10.0, -10.0]), size, &doc).unwrap().body;
+    let mut wrong = Vec::new();
+    // The seam's direction and how far it passes from the touch.
+    let square = [0.0, 3e-6, 1e-3, -1e-3, 5e-3, 0.5].map(|s| ([1.0, 0.0], s));
+    let oblique = [
+        ([1.0, 1.0], 0.0),
+        ([1.0, 1.0], 1e-3),
+        ([1.0, 1.0], -1e-3),
+        ([1.0, 0.3], 0.0),
+        ([1.0, 0.3], 5e-3),
+        ([-1.0, 1.0], 2e-3),
+        ([0.0, 1.0], 1e-3),
+        ([0.0, 1.0], -1e-3),
+        ([1.0, 1.0], 4.0),
+    ];
+    for o in [1e-6, 5e-6] {
+        for ([dx, dy], seam) in square.into_iter().chain(oblique) {
+            let blk = {
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let n = Vec3::new(-dy, dx, 0.0).normalized().unwrap().as_vec();
+                let on = Point3::new(0.0, 0.0, 0.0) + n * seam;
+                let by = Frame::new(on, n, Vec3::Z).unwrap();
+                let by = scx_surface::Surface::Plane(scx_surface::Plane::new(by));
+                let faces: Vec<_> = whole.faces().map(scx_brep::Face::id).collect();
+                let by = [scx_boolean::Tool::Surface(&by)];
+                scx_boolean::split_faces(&whole, &faces, &by, &mut cx)
+                    .unwrap()
+                    .body
+            };
+            let faces = blk.faces().count() + 1;
+            // Its pole at the touch, then a point of its seam.
+            let c = Point3::new(0.0, 0.0, R - o);
+            let on_seam = Frame::new(c, Vec3::X, -Vec3::Z).unwrap();
+            let on_seam = sphere(&on_seam, Length::from_mm(R), &doc).unwrap().body;
+            let balls = [ball([0.0, 0.0, R - o], doc), on_seam];
+            let want = block_v + ball_v - cap(R, o);
+            for (order, (x, y)) in balls
+                .iter()
+                .flat_map(|b| [(&blk, b), (b, &blk)])
+                .enumerate()
+            {
+                let tag = format!("o {o} seam {dx} {dy} {seam} order {order}");
+                match run_done(x, y, BooleanOp::Union, doc) {
+                    Ok(done) if solids(&done.body) == 1 => {
+                        if done.body.faces().count() != faces {
+                            wrong.push(format!("{tag}: {} faces", done.body.faces().count()));
+                        }
+                        wrong.extend(weld_closed(&done, want, cap(R, o), zone, &tag));
+                    }
+                    other => wrong.push(format!("{tag}: {:?}", other.map(|d| solids(&d.body)))),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// PF4146: a ball whose touch (its lowest point) lies just past a block's top edge, 1e-4 to
 /// 3e-3 beyond it, dipping under the top by `o` under the resolution: the ball still overlaps
 /// the block about the edge (its circle on the top's plane, `sqrt(2 R o)` across, reaches
@@ -1495,8 +1568,9 @@ fn a_weld_whose_touch_lies_just_past_the_edge_closes_across_it() {
     }
     // Past the lens: the cap stays off the top (its circle short of the edge), the ball apart
     // from the block across the edge by under the resolution. Not welded (gaps are not,
-    // `WELD_GAPS`): two solids, Full-clean, nothing named or recorded, as the pin builds them.
-    for (o, e) in [(1e-6, 5e-3), (5e-6, 8e-3), (1e-6, 2e-2)] {
+    // `WELD_GAPS`): two solids, Full-clean, nothing recorded, as the pin builds them. Where the gap is
+    // under the resolution they share one vertex, and that is said (PF8581); past it nothing is.
+    for (o, e, touches) in [(1e-6, 5e-3, 1), (5e-6, 8e-3, 1), (1e-6, 2e-2, 0)] {
         let blk = block(
             &at([-10.0, -10.0, -10.0]),
             [20.0, 20.0, 10.0].map(Length::from_mm),
@@ -1510,7 +1584,9 @@ fn a_weld_whose_touch_lies_just_past_the_edge_closes_across_it() {
             match run_done(x, y, BooleanOp::Union, doc) {
                 Ok(done)
                     if solids(&done.body) == 2
-                        && done.report.warnings.is_empty()
+                        && done.report.warnings.len() == touches
+                        && (done.report.warnings.iter())
+                            .all(|w| matches!(w.kind, WarningKind::Pinched { .. }))
                         && done.body.removed().is_empty() =>
                 {
                     wrong.extend(full_clean(&done.body, doc, &tag));

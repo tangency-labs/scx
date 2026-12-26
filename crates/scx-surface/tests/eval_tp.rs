@@ -599,3 +599,69 @@ fn a_line_through_the_strip_past_a_wrapped_walls_seam_meets_the_read() {
     let s = Surface::from(Procedural::new(wall).unwrap());
     line_through_the_strip_is_met(&s, "wrapped", turn, 0.1, Extent1d::new(0.0, 0.2).unwrap());
 }
+
+/// Row PF8450: the box of a face whose rail runs a little past its wall's net, over the top or
+/// past an end of half a turn, is read through the net, and the gap holds how far the wall's own
+/// points past the net are from the net's edge. By more than the zone it is not.
+#[test]
+fn a_box_a_little_past_a_wrapped_walls_edge_is_read_through_its_net() {
+    let half = core::f64::consts::TAU;
+    let at = Frame::new(Point3::new(0.0, 40.0, 3.0), Vec3::Y, Vec3::X).unwrap();
+    let base = Cylinder::new(at, Length::from_mm(2.0), Sense::Forward).unwrap();
+    let about = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::Y).unwrap();
+    let bend = scx_surface::Bend::new(about, Length::from_mm(40.0)).unwrap();
+    let wall = scx_surface::InVolume::new(
+        Surface::Cylinder(base),
+        scx_surface::VolumeMap::Bend(bend),
+        Extent2d::from_bounds(0.0, 0.0, half, 0.2).unwrap(),
+        1e-6,
+        &mut scx_num::budget::Budget::unlimited(),
+        &scx_num::budget::Stop::new(),
+    )
+    .unwrap();
+    let s = Surface::from(Procedural::new(wall).unwrap());
+    let read = |x: [f64; 4]| {
+        let over = Extent2d::from_bounds(x[0], x[1], x[2], x[3]).unwrap();
+        let (read, gap) = scx_surface::read_as(
+            &s,
+            &over,
+            1e-5,
+            scx_num::Proofs::Prove,
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
+        (matches!(read.as_ref(), Surface::Nurbs(_)), gap)
+    };
+    let (through, pad) = read([1.0, 0.1, half, 0.2]);
+    assert!(through);
+    for by in [5.7e-9, 3e-6] {
+        for (what, over, past, edge) in [
+            (
+                "top",
+                [1.0, 0.1, 5.0, 0.2 + by],
+                [2.0, 0.2 + by],
+                [2.0, 0.2],
+            ),
+            (
+                "end",
+                [1.0, 0.1, half + by, 0.2],
+                [half + by, 0.15],
+                [half, 0.15],
+            ),
+        ] {
+            let (through, gap) = read(over);
+            assert!(through, "{what} by {by}");
+            let far = s
+                .point(Point2::new(past[0], past[1]))
+                .distance(s.point(Point2::new(edge[0], edge[1])));
+            // the wall's points move about a millimetre a millimetre along both directions
+            assert!(far > 0.9 * by, "{what} by {by}: {far}");
+            assert!(
+                gap - pad >= far * (1.0 - 1e-6) && gap - pad < 1.2 * by,
+                "{what} by {by}: gap {gap}, net {pad}, {far} off"
+            );
+        }
+    }
+    assert!(!read([1.0, 0.1, 5.0, 0.21]).0);
+}

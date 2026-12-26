@@ -22,13 +22,11 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, InsertError, RollWhy, SetbackWhy, Size, blend_with,
-};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, RollWhy, Size, blend_with};
 use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, FaceId, RegionId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, RegionId};
 use scx_check::{Scope, Undecided};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -211,12 +209,18 @@ fn known_pair(b: &Brep, u: &Undecided) -> bool {
 /// Full finds nothing and leaves nothing undecided, under Prove but the pairs of
 /// [`known_pair`].
 fn sound(b: &Brep, proofs: Proofs, what: &str) {
+    sound_but(b, proofs, what, |_| false);
+}
+
+/// [`sound`], and what `open` names may be left undecided too.
+fn sound_but(b: &Brep, proofs: Proofs, what: &str, open: impl Fn(&Undecided) -> bool) {
     let report = in_mode(proofs, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
     assert!(report.list.is_empty(), "{what}: {report:?}");
     let new: Vec<&Undecided> = report
         .undecided
         .iter()
         .filter(|u| proofs == Proofs::Sample || !known_pair(b, u))
+        .filter(|u| !open(u))
         .collect();
     assert!(new.is_empty(), "{what}: {new:?}");
     if proofs == Proofs::Sample {
@@ -314,9 +318,104 @@ fn on_section(x: f64, r: f64, e: P2, m: [P2; 2], t: f64) -> P2 {
     [p[1], p[2]]
 }
 
+/// Where the chamfer of `d` stands at the station `t` of an edge between the bores, `half` the
+/// angle from either axis to the edge's plane: the foot's `x`, its height in that plane, and its
+/// distance off it. The edge is `(R cos t, R sin t / sin half)`. In the plane square to it a foot
+/// stands the arc length `d` along its wall, or on the wall's ruling at `x = +-R` where that is
+/// nearer: past it the chord would run inside the wall.
+fn held_foot(half: f64, d: f64, t: f64) -> [f64; 3] {
+    let (sh, ch) = (fmath::sin(half), fmath::cos(half));
+    let (st, ct) = (fmath::sin(t), fmath::cos(t));
+    let (cx, cm) = (R * ct, R * st / sh);
+    let len = fmath::hypot(R * ct / sh, R * st);
+    let (wx, wm) = (R * ct / sh / len, R * st / len);
+    // the wall: (cx + v wx)^2 + ((cm + v wm) sh - u ch)^2 = R^2, v(0) = 0
+    let out = |u: f64| {
+        let y = cm * sh - u * ch;
+        let (a, b) = (wx * wx + wm * wm * sh * sh, cx * wx + y * wm * sh);
+        let c = cx * cx + y * y - R * R;
+        (-b + (b * b - a * c).max(0.0).sqrt()) / a
+    };
+    let slope = |u: f64| {
+        let v = out(u);
+        let (x, y) = (cx + v * wx, (cm + v * wm) * sh - u * ch);
+        y * ch / (x * wx + y * wm * sh)
+    };
+    let length = |u: f64| {
+        let n = 40;
+        let h = u / f64::from(n);
+        let speed = |i: i32| fmath::hypot(1.0, slope(f64::from(i) * h));
+        let sum: f64 = (1..n)
+            .map(|i| if i % 2 == 0 { 2.0 } else { 4.0 } * speed(i))
+            .sum();
+        h / 3.0 * (speed(0) + sum + speed(n))
+    };
+    let ruling = if wx > 1e-9 {
+        (cm + (R - cx) / wx * wm) * sh / ch
+    } else {
+        f64::INFINITY
+    };
+    let (mut lo, mut hi) = (0.0, d.min(ruling));
+    if ruling >= d || length(ruling) > d {
+        for _ in 0..50 {
+            let mid = 0.5 * (lo + hi);
+            if length(mid) < d { lo = mid } else { hi = mid }
+        }
+    } else {
+        lo = hi;
+    }
+    let u = 0.5 * (lo + hi);
+    let v = out(u);
+    [cx + v * wx, cm + v * wm, u]
+}
+
+/// What the chamfer of `d` takes off along the edge whose plane stands `turn + lean / 2` degrees
+/// from z: a chord lies in one slice `x`, so there it cuts a triangle off the wedge, clipped to
+/// the cube's square. By `n` steps over a quarter of the edge; the rest are its images.
+fn chamfered(lean: f64, turn: f64, d: f64, n: u32) -> f64 {
+    let bearing = (turn + 0.5 * lean).to_radians();
+    // the angle either axis makes with the edge's plane, the wedge's half
+    let half = if turn == 0.0 { bearing } else { PI - bearing };
+    let (up, side) = (
+        [fmath::sin(bearing), fmath::cos(bearing)],
+        [fmath::cos(bearing), -fmath::sin(bearing)],
+    );
+    // where the whole distance starts to fit
+    let (mut lo, mut hi) = (1e-6, FRAC_PI_2);
+    for _ in 0..50 {
+        let mid = 0.5 * (lo + hi);
+        if held_foot(half, d, mid)[0] >= R - 1e-12 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let slice = |t: f64| {
+        let [x, m, u] = held_foot(half, d, t);
+        let corner = (R * R - x * x).max(0.0).sqrt() / fmath::sin(half);
+        let at = |m: f64, u: f64| [m * up[0] + u * side[0], m * up[1] + u * side[1]];
+        (x, in_square(vec![at(corner, 0.0), at(m, u), at(m, -u)]))
+    };
+    let at: Vec<(f64, f64)> = (0..=n)
+        .map(|i| slice(hi + (FRAC_PI_2 - hi) * f64::from(i) / f64::from(n)))
+        .collect();
+    let quarter: f64 = at
+        .windows(2)
+        .map(|w| 0.5 * (w[0].1 + w[1].1) * (w[0].0 - w[1].0))
+        .sum();
+    4.0 * quarter
+}
+
 /// The equal bores at `lean` blended by `r` (0: not at all), by `n` slices (the midpoint rule
 /// in `x = R cos p`) and `n` chords across a round's section.
 fn sliced(lean: f64, kind: Kind, r: f64, n: u32) -> f64 {
+    if kind == Kind::Chamfer {
+        let taken: f64 = [0.0, 90.0]
+            .map(|turn| chamfered(lean, turn, r, 4 * n))
+            .iter()
+            .sum();
+        return sliced(lean, Kind::Round, 0.0, n) - taken;
+    }
     let (s, c) = (fmath::sin(lean.to_radians()), fmath::cos(lean.to_radians()));
     // two of the four wedges; the others are their images through the origin
     let wedges = [
@@ -338,9 +437,6 @@ fn sliced(lean: f64, kind: Kind, r: f64, n: u32) -> f64 {
                     let whole = in_square(vec![corner, at(far, 0.0), at(far, far), at(0.0, far)]);
                     let taken = if r == 0.0 {
                         0.0
-                    } else if kind == Kind::Chamfer {
-                        let d = r * fmath::sin(p);
-                        in_square(vec![corner, at(d, 0.0), at(0.0, d)])
                     } else {
                         let round = (0..=n).map(|j| {
                             // closer together toward the contacts
@@ -367,7 +463,8 @@ fn reference(lean: f64, kind: Kind, r: f64) -> (f64, f64) {
 }
 
 /// The slices give the closed form of the unblended part and PF5982's flux quadrature of the
-/// rounded one at lean 90, and a chamfer's loss `16 d² sin(lean)` where nothing is cut.
+/// rounded one at lean 90, and for the held chamfers the same loss integrated over the sections
+/// square to the edges in place of the slices (row `PF8082`; to 1e-5, no kernel).
 #[test]
 fn the_reference_holds() {
     let near = |(got, room): (f64, f64), want: f64| {
@@ -381,7 +478,15 @@ fn the_reference_holds() {
     near(reference(90.0, Kind::Round, 0.0), bare);
     near(reference(90.0, Kind::Round, 0.5), 4_626.491_997_435);
     near(reference(90.0, Kind::Round, 1.0), 4_621.679_709_647);
-    near(reference(90.0, Kind::Chamfer, 1.0), bare - 16.0);
+    let held = |lean: f64, d: f64, want: f64| {
+        let (got, room) = reference(lean, Kind::Chamfer, d);
+        assert!(
+            (got - want).abs() <= 1e-4 && room < 1e-4,
+            "{lean} {d}: {got} within {room}, not {want}"
+        );
+    };
+    held(90.0, 1.0, 4_596.729_36);
+    held(63.5, 1.5, 4_461.653_70);
 }
 
 /// The equal bores at `lean` blended: sound, 16 faces with the neck gone at both ends, and the
@@ -413,6 +518,45 @@ fn the_reported_round_builds_proved() {
     takes_the_neck(63.5, Kind::Round, 1.5, Proofs::Prove);
 }
 
+/// The same round picked on edges cut in two, a third along each: the filled part's edges are
+/// joined again there (row `PF8082`) and it is the uncut pick's body. So with a smaller second
+/// bore, whose edges are rings.
+#[test]
+fn a_round_picked_on_cut_edges_takes_the_neck_the_same() {
+    for (rb, r) in [(R, 1.5), (5.9, 1.5)] {
+        let whole = bored(rb, 63.5);
+        let mut draft = whole.edit();
+        for e in between(&whole) {
+            let EdgeShape::Curve { interval, .. } = whole.edge(e).unwrap().shape() else {
+                panic!("rb {rb}: an edge between the bores is a curve");
+            };
+            let t = interval.min() + interval.length() / 3.0;
+            draft.split_edge(e, t).unwrap();
+        }
+        let body = draft.finish(&Document::default()).unwrap().0;
+        let picks = between(&body);
+        assert_eq!(picks.len(), 2 * between(&whole).len(), "rb {rb}");
+        let round = |b: &Brep| {
+            let b = blend(b, &[ask(between(b), Kind::Round, r)], Proofs::Sample)
+                .unwrap_or_else(|e| panic!("rb {rb}: {e:?}"));
+            sound(&b, Proofs::Sample, &format!("rb {rb}"));
+            assert!(neck_gone(rb, 63.5, &b), "rb {rb}: the neck stands");
+            b
+        };
+        let (cut, uncut) = (round(&body), round(&whole));
+        let (got, want) = (vol(&cut), vol(&uncut));
+        let room = reach(&cut) + reach(&uncut);
+        assert!((got - want).abs() <= room, "rb {rb}: {got}, uncut {want}");
+        if rb == R {
+            let (want, slack) = reference(63.5, Kind::Round, r);
+            assert!(
+                (got - want).abs() <= reach(&cut) + slack,
+                "{got}, not {want}"
+            );
+        }
+    }
+}
+
 /// The body row PF5982 built, square bores and no face passed: what Prove leaves undecided on
 /// it is what it may leave on the ones here ([`known_pair`]).
 #[test]
@@ -427,28 +571,155 @@ fn the_square_bores_leave_the_same_pairs() {
     sound(&b, Proofs::Prove, "lean 90");
 }
 
-/// The same bores chamfered 1.5, the two edges together: refused by name (rows `PF7293`, `PF1992`).
-/// Bores of one radius touch where their edges end, and there two chamfers that stand their distance
-/// along each wall run into each other along it: they would meet in an edge, a corner not built yet (row `PF8082`).
-/// Before, the chamfer's distance fell with the walls' angle, `d sin p` along the bore at `p` from the
-/// touching point: 1.5 at the middle, but in the plane square to the edge 0.920 at 60 degrees, 0.392 at
-/// 30 and 0.125 at 10, and none at the end.
+/// The same bores chamfered 1.5, the two edges together (row `PF8082`, a user's report). Where the
+/// bores touch, each chamfer narrows to the chord touching both walls, its feet on their rulings
+/// there, so two chamfers share a ruling and meet in one edge along it. Before row `PF1992` the
+/// chamfer's distance fell with the walls' angle (1.5 at the middle, 0.392 at 30 degrees from the
+/// touch, none at it) and the part came out 35 mm^3 too large.
 #[test]
-fn the_reported_chamfer_is_refused_as_its_two_ends_meet_along_a_wall() {
-    let body = bored(R, 63.5);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let got = blend(&body, &[ask(between(&body), Kind::Chamfer, 1.5)], proofs).map(|b| vol(&b));
-        assert!(
-            matches!(
-                got,
-                Err(InsertError::ViaSetback {
-                    why: SetbackWhy::ChamfersMeetAlong { .. },
-                    ..
-                })
-            ),
-            "{proofs:?}: {got:?}"
-        );
+fn the_reported_chamfer_builds() {
+    takes_the_neck(63.5, Kind::Chamfer, 1.5, Proofs::Sample);
+}
+
+#[test]
+fn the_reported_chamfer_builds_proved() {
+    takes_the_neck(63.5, Kind::Chamfer, 1.5, Proofs::Prove);
+}
+
+/// The equal bores at `lean` chamfered `d`: sound and of the reference's volume.
+fn chamfers_meet(body: &Brep, lean: f64, d: f64, proofs: Proofs) {
+    let what = format!("lean {lean} chamfer {d} {proofs:?}");
+    let b = blend(body, &[ask(between(body), Kind::Chamfer, d)], proofs)
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    sound(&b, proofs, &what);
+    let (want, slack) = reference(lean, Kind::Chamfer, d);
+    let (got, room) = (vol(&b), reach(&b) + slack);
+    assert!(
+        (got - want).abs() <= room,
+        "{what}: {got}, not {want} within {room}"
+    );
+}
+
+/// Square bores and a lean with room under the top, where no face is passed.
+#[test]
+fn chamfers_meet_along_the_walls_where_the_bores_touch() {
+    for (lean, d) in [(90.0, 0.5), (90.0, 1.0), (90.0, 2.0), (75.0, 1.5)] {
+        chamfers_meet(&bored(R, lean), lean, d, Proofs::Sample);
     }
+}
+
+/// At lean 60 the edges run out through the top and bottom, and the two chamfers stop on their
+/// ruling far apart (0.398 and 0.229 from the touch at 0.2).
+#[test]
+fn chamfers_meet_where_their_edges_leave_the_part() {
+    for d in [0.2, 1.5] {
+        chamfers_meet(&bored(R, 60.0), 60.0, d, Proofs::Sample);
+    }
+}
+
+#[test]
+fn chamfers_meet_along_the_walls_proved() {
+    chamfers_meet(&bored(R, 90.0), 90.0, 1.0, Proofs::Prove);
+}
+
+/// The bores at `lean` with the leaning one of radius `rb` and its axis `dx` off along x, the whole
+/// turned 0.7 about a skew axis and moved where `placed`.
+fn bored_off(rb: f64, lean: f64, dx: f64, placed: bool) -> Brep {
+    let mm = Length::from_mm;
+    let axis = Vec3::new(0.36, 0.48, 0.8);
+    let way = |p: [f64; 3]| {
+        let v = Vec3::new(p[0], p[1], p[2]);
+        if !placed {
+            return v;
+        }
+        let (s, c) = (fmath::sin(0.7), fmath::cos(0.7));
+        v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c))
+    };
+    let shift = if placed {
+        Vec3::new(13.1, -7.3, 21.7)
+    } else {
+        Vec3::new(0.0, 0.0, 0.0)
+    };
+    let from = |o: [f64; 3], z: [f64; 3]| {
+        let o = way(o) + shift;
+        Frame::new(Point3::new(o.x, o.y, o.z), way(z), way([1.0, 0.0, 0.0])).unwrap()
+    };
+    let (s, c) = (fmath::sin(lean.to_radians()), fmath::cos(lean.to_radians()));
+    let up = [0.0, 0.0, 1.0];
+    let [a, b] = [
+        ([0.0, 0.0, -11.0], up, R, 22.0),
+        ([dx, -20.0 * s, -20.0 * c], [0.0, s, c], rb, 40.0),
+    ]
+    .map(|(o, z, r, h)| {
+        in_mode(Proofs::Sample, |cx| {
+            scx_make::cylinder(&from(o, z), mm(r), mm(h), cx)
+        })
+        .unwrap()
+        .body
+    });
+    let cube = in_mode(Proofs::Sample, |cx| {
+        scx_make::block(&from([-HALF; 3], up), [mm(2.0 * HALF); 3], cx)
+    })
+    .unwrap()
+    .body;
+    op(&op(&cube, &a, BooleanOp::Subtract), &b, BooleanOp::Subtract)
+}
+
+/// Turned and moved, so that nothing at the touch is exact: the same bodies.
+#[test]
+fn chamfers_meet_on_a_turned_and_moved_part() {
+    for (lean, d) in [(90.0, 1.0), (63.5, 1.5)] {
+        chamfers_meet(&bored_off(R, lean, 0.0, true), lean, d, Proofs::Sample);
+    }
+}
+
+/// The touch opened or closed by up to a few resolutions (a sliver of wall left between the bores,
+/// or bores that just cross): the chamfers take off what they do at the touch, or the trace refuses
+/// the edges; never another body.
+#[test]
+fn a_touch_off_by_a_few_resolutions_builds_right_or_refuses() {
+    let (whole, _) = reference(90.0, Kind::Chamfer, 0.0);
+    let (left, slack) = reference(90.0, Kind::Chamfer, 1.0);
+    for (rb, dx) in [
+        (R - 1e-6, 0.0),
+        (R - 2e-5, 0.0),
+        (R - 5e-5, 0.0),
+        (R + 2e-5, 0.0),
+        (R + 5e-5, 0.0),
+        (R, 1e-6),
+        (R, 2e-5),
+        (R, 5e-5),
+    ] {
+        let what = format!("rb {rb} dx {dx}");
+        let body = bored_off(rb, 90.0, dx, false);
+        match blend(
+            &body,
+            &[ask(between(&body), Kind::Chamfer, 1.0)],
+            Proofs::Sample,
+        ) {
+            Ok(b) => {
+                sound(&b, Proofs::Sample, &what);
+                let (got, want) = (vol(&body) - vol(&b), whole - left);
+                let room = reach(&body) + reach(&b) + slack;
+                assert!((got - want).abs() <= room, "{what}: off {got}, not {want}");
+            }
+            Err(e) => assert!(matches!(e, InsertError::Plan(_)), "{what}: {e:?}"),
+        }
+    }
+}
+
+/// The same walls written as NURBS surfaces, geometry promotion off: a net has no ruling to
+/// read, so the trace refuses the station at the touch by name.
+#[test]
+fn equal_bores_written_as_nets_are_refused_at_the_touch() {
+    let body = bored(R, 90.0);
+    let edges = between(&body);
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let got = blend_nets(&twin, &edges, (Kind::Chamfer, 1.0), Proofs::Sample, false);
+    let Err(e) = got else {
+        panic!("built: hold it to the reference");
+    };
+    assert!(format!("{e:?}").contains("NoSection"), "{e:?}");
 }
 
 /// Other leans across the band.
@@ -461,6 +732,9 @@ fn rounds_across_the_band_build() {
 
 /// Either side of the size whose contact just reaches the top face (lean 70: 10 tan 35° - 6 =
 /// 1.0021), and at it to the last place: the right volume, or refused, never another body.
+/// Within the contact's bound of the face (some 3e-13) the plan reads no overflow and its body was
+/// one side's or the other's by rounding, some pinched at a vertex (row `PF6126`): refused, and
+/// not at 1e-6 short of it.
 #[test]
 fn a_contact_level_with_the_face_builds_right_or_refuses() {
     let lean = 70.0_f64;
@@ -469,7 +743,11 @@ fn a_contact_level_with_the_face_builds_right_or_refuses() {
     for r in [
         level - 1e-2,
         level - 1e-4,
+        level - 1e-6,
+        level - 1e-13,
+        level - 1e-14,
         level,
+        level + 1e-14,
         level + 1e-4,
         level + 1e-2,
     ] {
@@ -479,6 +757,10 @@ fn a_contact_level_with_the_face_builds_right_or_refuses() {
             Proofs::Sample,
         ) {
             Ok(b) => {
+                assert!(
+                    (r - level).abs() > 5e-13,
+                    "r {r}: built in the undecided band"
+                );
                 sound(&b, Proofs::Sample, &format!("r {r}"));
                 let (want, slack) = reference(lean, Kind::Round, r);
                 let (got, room) = (vol(&b), reach(&b) + slack);
@@ -567,6 +849,19 @@ fn net_walls(b: &Brep, edges: &[EdgeId]) -> Vec<FaceId> {
 /// `PF7262`): `turn` turns the leaning bore's seam, which decides which of its faces has a
 /// net at all.
 fn nets_give_the_same(rb: f64, turn: f64, how: (Kind, f64), nets: usize, proofs: Proofs) {
+    nets_give_the_same_but(rb, turn, how, nets, proofs, |_| false);
+}
+
+/// [`nets_give_the_same`], what `open` names left undecided or not; how many faces, edges and
+/// vertices the nets' body has.
+fn nets_give_the_same_but(
+    rb: f64,
+    turn: f64,
+    how: (Kind, f64),
+    nets: usize,
+    proofs: Proofs,
+    open: impl Fn(&Undecided) -> bool,
+) -> [usize; 3] {
     let what = format!("rb {rb} turn {turn} {how:?} {proofs:?}");
     let body = bored_turned(rb, 63.5, turn);
     // the edges keep their ids in the twin
@@ -575,7 +870,7 @@ fn nets_give_the_same(rb: f64, turn: f64, how: (Kind, f64), nets: usize, proofs:
     assert_eq!(net_walls(&twin, &edges).len(), nets, "{what}");
     let exact = blend_nets(&body, &edges, how, proofs, false).unwrap();
     let b = blend_nets(&twin, &edges, how, proofs, false).unwrap_or_else(|e| panic!("{what}: {e}"));
-    sound(&b, proofs, &what);
+    sound_but(&b, proofs, &what, open);
     assert_eq!(
         neck_gone(rb, 63.5, &b),
         neck_gone(rb, 63.5, &exact),
@@ -589,6 +884,7 @@ fn nets_give_the_same(rb: f64, turn: f64, how: (Kind, f64), nets: usize, proofs:
             .count()
     };
     assert_eq!(planes(&b), 0, "{what}: a plane in place of a net");
+    [b.faces().count(), b.edges().count(), b.vertices().count()]
 }
 
 /// The points the pin builds, and the one both rounds of which pass the face.
@@ -614,9 +910,24 @@ fn a_round_that_takes_the_neck_of_nets_builds_proved() {
     nets_give_the_same(5.9, 0.0, (Kind::Round, 1.5), 1, Proofs::Prove);
 }
 
+/// At 5.500001 the check proves everything. At 5.5 it may leave one pair open, a wall's net and
+/// the round beside it, and nothing else: the trim of the edge they share lies 1.06e-5 off it on
+/// the net, and the check's proof about that edge's end needs the gap 1.5% under the allowance
+/// (row `PF8123`). The body there has the proved one's faces, edges and vertices, and the
+/// cylinders' volume.
 #[test]
 fn both_walls_of_an_edge_written_as_nets_build_proved() {
-    nets_give_the_same(5.5, 45.0, (Kind::Round, 1.0), 2, Proofs::Prove);
+    let how = (Kind::Round, 1.0);
+    let proved = nets_give_the_same_but(5.500_001, 45.0, how, 2, Proofs::Prove, |_| false);
+    let [wall, round] = [22, 42].map(FaceId::from_raw);
+    let near = nets_give_the_same_but(5.5, 45.0, how, 2, Proofs::Prove, |u| {
+        matches!(
+            u,
+            Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } }
+                if [*a, *b] == [wall, round]
+        )
+    });
+    assert_eq!(near, proved);
 }
 
 #[test]
@@ -886,5 +1197,131 @@ fn what_stands_on_the_face_is_kept_or_refused() {
             Proofs::Sample,
         );
         assert!(r.is_err(), "{what} at the neck");
+    }
+}
+
+/// A block 10 long whose top at 3.2 opens two bores of radius 4 along it, 6 apart, which cross in
+/// an edge at `sqrt 7` under the top; with a ledge 0.5 wide on one side where `ledge`. A ball of
+/// radius 1 rolled along that edge touches both bores at `4 * 4 / 5 = 3.2`, level with the top all
+/// along. The body, that edge and the ledge's outer edge.
+fn grooved(ledge: bool) -> (Brep, EdgeId, Option<EdgeId>) {
+    let mm = Length::from_mm;
+    let bar = |o: [f64; 3], size: [f64; 3]| {
+        in_mode(Proofs::Sample, |cx| {
+            scx_make::block(
+                &frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                size.map(mm),
+                cx,
+            )
+        })
+        .unwrap()
+        .body
+    };
+    let mut b = bar([0.0, -10.0, -10.0], [10.0, 20.0, 13.2]);
+    if ledge {
+        let more = bar([0.0, 10.0, -10.0], [10.0, 0.5, 5.0]);
+        b = op(&b, &more, BooleanOp::Union);
+    }
+    for y in [-3.0, 3.0] {
+        let bore = in_mode(Proofs::Sample, |cx| {
+            let at = frame([-1.0, y, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            scx_make::cylinder(&at, mm(4.0), mm(12.0), cx)
+        })
+        .unwrap()
+        .body;
+        b = op(&b, &bore, BooleanOp::Subtract);
+    }
+    let through = |y: f64, z: f64| {
+        b.edges()
+            .find(|e| {
+                let [p, q] = [e.start().point(), e.end().point()];
+                (p.x - q.x).abs() > 9.0
+                    && [p, q]
+                        .iter()
+                        .all(|p| (p.y - y).abs() < 1e-6 && (p.z - z).abs() < 1e-6)
+            })
+            .map(scx_brep::Edge::id)
+    };
+    let edge = through(0.0, 7.0_f64.sqrt()).unwrap();
+    let outer = through(10.5, -5.0);
+    (b, edge, outer)
+}
+
+fn is_level(r: &Result<Brep, InsertError>) -> bool {
+    matches!(
+        r,
+        Err(InsertError::Unrolled {
+            why: RollWhy::Level { .. },
+            ..
+        })
+    )
+}
+
+/// Row PF6126 (t2 1231F): a rail level with a face all along its edge rises nowhere between two
+/// places of it. 1e-14 short of the level it is refused by name. At the level to the last place
+/// and past it the plan may read the rail along the rims themselves: refused by name, or the right
+/// body, whose section the lens under the ball's chord closes: 175.80779 square, 10 long. The bores
+/// cut the wedge free, so the part is two solids and the walls are not carried on past the top:
+/// the body is the crease trim's, and owes in both modes which side of the top the rail is on. At
+/// 0.9 it builds and owes nothing of it.
+#[test]
+fn a_rail_level_with_a_face_all_along_is_refused_or_right() {
+    let (b, edge, _) = grooved(false);
+    assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 2);
+    let build = |r: f64, proofs: Proofs| {
+        let asks = [ask(vec![edge], Kind::Round, r)];
+        in_mode(proofs, |cx| {
+            blend_with(&b, &asks, &BlendOptions::default(), cx)
+        })
+        .map(|got| {
+            let owes = format!("{:?}", got.done.report.warnings).contains("ContactHeightSampled");
+            (got.done.body, owes)
+        })
+    };
+    // the block's section less both bores, less the wedge under the top but the ball's lens
+    let (at, cusp) = (3.2_f64, 7.0_f64.sqrt());
+    let disc = 16.0 * (PI - fmath::acos(0.8)) + at * 2.4;
+    let both = 32.0 * fmath::acos(0.75) - 3.0 * 28.0_f64.sqrt();
+    let under = |z: f64| {
+        3.0 * z - 0.5 * z * (16.0 - z * z).sqrt() - 8.0 * (FRAC_PI_2 - fmath::acos(z / 4.0))
+    };
+    let wedge = 2.0 * (under(at) - under(cusp));
+    let lens = fmath::acos(0.8) - 0.48;
+    let want = 10.0 * (264.0 - (2.0 * disc - both) - wedge + lens);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for d in [-1e-14, 0.0, 1e-14] {
+            let what = format!("{proofs:?} {d:e}");
+            let (got, owes) = match build(1.0 + d, proofs) {
+                Ok(built) if d >= 0.0 => built,
+                other => {
+                    let refused = other.map(|(b, _)| b);
+                    assert!(is_level(&refused), "{what}: {:?}", refused.err());
+                    continue;
+                }
+            };
+            assert!(owes, "{what}");
+            sound(&got, proofs, &what);
+            let v = vol(&got);
+            assert!((v - want).abs() <= reach(&got), "{what}: {v}, not {want}");
+        }
+        let (got, owes) = build(0.9, proofs).unwrap();
+        assert!(!owes, "{proofs:?} 0.9");
+        sound(&got, proofs, "0.9");
+    }
+}
+
+/// Row PF6126 (t2 1231F): another chain's overflow does not hide it: the same edge asked with the
+/// edge of a ledge narrower than its round.
+#[test]
+fn an_overflow_elsewhere_does_not_hide_a_level_contact() {
+    let (b, edge, outer) = grooved(true);
+    let one = |e, r| ask(vec![e], Kind::Round, r);
+    let (outer, short) = (outer.unwrap(), 1.0 - 1e-14);
+    for asks in [
+        [one(edge, short), one(outer, 1.0)],
+        [one(outer, 1.0), one(edge, short)],
+    ] {
+        let got = blend(&b, &asks, Proofs::Sample);
+        assert!(is_level(&got), "{:?}", got.err());
     }
 }

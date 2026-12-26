@@ -33,6 +33,7 @@
 //! | `seam_cuts`: the helix cut at the cylinder face's seam | not needed: the seam edge meets the wall at a point, and the boolean cuts each curve at its points |
 //! | a cylinder face short of a whole turn goes the general way | taken: the helix cut at the face's angles ([`Turning`]), beyond the pin |
 //! | a wall of less than a whole turn goes the general way (to keep saved names' face order) | taken: the order is the app's, and a part turn's helix is as exact |
+//! | `touch`, asked for by `ContactReading::Exact` and given up where the caller's check fails | [`super::screw_touch`]: a touch told from a strip and a crossing by the profile alone (row PF7888) |
 //! | the wall's uv line as its pcurve | the curve only, as every closed form here (63 §4.2): the writer's [`scx_surface::pcurve_of`] gives each helix the row's uv line on the wall (its procedural iso branch, PF1135), certified within the wall's bound: the pin's wall is the net, scx's the definition the net follows (row `PF1578`) |
 //! | the deviation `residual + off radius + 2 ARC_SLACK R + misaligned + rounding` | the same, with the net's bound, within the tolerance or `None` |
 
@@ -52,6 +53,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Cylinder, Definition, Generator, Motion, Procedural, Surface};
 
 use super::coaxial::{Form, Revolution};
+use super::screw_touch::touches;
 use super::{Contact, GivenPcurve, Intersection, IntersectionCurve};
 
 /// Bisection steps per crossing of a height: enough to reach the last bit of a parameter.
@@ -97,7 +99,20 @@ pub(super) fn screw_cylinder(
     ce: &Extent2d,
     (tol, wall_first, on): (f64, bool, On),
 ) -> Option<Intersection> {
+    let Definition::Sweep(sweep) = wall.definition() else {
+        return None;
+    };
+    // The profile alone tells a touch, or a profile clear of the radius, from a crossing
+    // (row PF7888). A net's caller asks for crossings (the face replacement's rails).
+    let profile = match on {
+        On::Definition => sweep.generator_nurbs(),
+        On::Net => None,
+    };
     helices(wall, we, (c, cyl), ce, (tol, wall_first, on), |g, at| {
+        // perf: every wall about a coaxial cylinder is asked: a few halvings per crossing.
+        if let Some(found) = profile.as_ref().and_then(|n| touches(n, at)) {
+            return Some(found);
+        }
         // The span kind chooses the closed form up front: a conic's (or a degree-2 NURBS
         // profile's) rational quadratic spans by [`quadratic_crossings`] (row PF5320).
         let Some(spans) = straight_spans(g, at.range) else {
@@ -210,7 +225,13 @@ pub(super) fn helices(
         return Some(Intersection::Empty);
     }
     let mut curves = Vec::new();
-    for Root { v: v0, at: p, side } in roots {
+    for Root {
+        v: v0,
+        at: p,
+        side,
+        touch,
+    } in roots
+    {
         let q = p - o;
         // The row is a chain of arcs at the point's own distance from the axis, which is
         // within `residual` of the radius.
@@ -270,7 +291,8 @@ pub(super) fn helices(
         } else {
             n_cyl.cross(n_wall)
         };
-        let forward = tangent.dot(along);
+        // Where they are tangent no direction is told: the turn's own.
+        let forward = if touch { 1.0 } else { tangent.dot(along) };
         if !(forward.abs() > 0.0) {
             return None;
         }
@@ -306,9 +328,15 @@ pub(super) fn helices(
             } else {
                 Extent1d::new(-s1, -s0)?
             };
+            let (contact, near) = if touch {
+                (Contact::Tangent, Length::from_mm(residual))
+            } else {
+                (Contact::Transversal, Length::ZERO)
+            };
             curves.push(IntersectionCurve {
                 pcurves: pcurves.clone(),
-                ..IntersectionCurve::new(curve.clone(), span, Contact::Transversal)
+                near,
+                ..IntersectionCurve::new(curve.clone(), span, contact)
             });
         }
     }
@@ -526,7 +554,13 @@ pub(super) fn quadratic_crossings(at: &Asked, tol: f64) -> Option<Vec<Root>> {
             } else {
                 Approach::Above
             };
-            roots.push((Root { v, at: p, side }, slope));
+            let root = Root {
+                v,
+                at: p,
+                side,
+                touch: false,
+            };
+            roots.push((root, slope));
             crossed = true;
         }
         if !near && !crossed {
@@ -565,6 +599,9 @@ pub(super) struct Root {
     pub(super) at: Point3,
     /// The side of `v` the wall's normal is read from: into the window at its top.
     pub(super) side: Approach,
+    /// The profile only touches the radius there ([`super::screw_touch`]): the surfaces are
+    /// tangent along the helix.
+    pub(super) touch: bool,
 }
 
 /// The profile parameters in `[lo, hi]` where the straight spans cross the cylinder of
@@ -698,6 +735,7 @@ pub(super) fn crossings(
                 } else {
                     Approach::Above
                 },
+                touch: false,
             });
         }
     }

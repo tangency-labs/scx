@@ -56,7 +56,9 @@ pub struct Estimate {
     pub area_owed: Option<Owed>,
     /// [`Owed::ScxRetry`] where scx's own integration retry made part of the value (PF1222:
     /// a face's or edge's first attempt gave up and it was integrated again on looser terms);
-    /// `None` otherwise. A caller holding an operation's scratch owes it on the result.
+    /// before it [`Owed::MissedRun`], where the stated error holds a trim's turn the integration
+    /// did not find by an estimate (PF8596); `None` otherwise. A caller holding an operation's
+    /// scratch owes it on the result.
     pub owed: Option<Owed>,
 }
 
@@ -151,7 +153,8 @@ pub struct Mass {
     /// Whether every gap between a face's trims and its edges that [`Mass::error`] allows for is
     /// proved no wider than it is taken for. False where one rests on a record nobody proved (a body
     /// made under [`Proofs::Sample`](scx_num::cert::Proofs::Sample), an imported file's stated
-    /// accuracy) and measuring had no cause to prove it, or on one that a sample contradicts and no
+    /// accuracy) and that a short search did not prove (row PF8739; on an analytic surface only, and a volume alone,
+    /// [`volume`](crate::volume), does not search), or on one that a sample contradicts and no
     /// search bounded: the error then counts the widest gap recorded or seen, and is no bound for
     /// one wider in between. True for a body with no recorded gap.
     pub gaps_proved: bool,
@@ -182,16 +185,31 @@ pub struct Mass {
     /// Where [`Mass::removed_owed`] names a debt it is the sum of the figures there are, no
     /// bound on the volume.
     pub removed: f64,
-    /// [`Owed::LensBound`] where an operation left out a lens no proved bound reads, or an edit
-    /// moved a part of what stands at one that has a bound (PF6251, PF6834);
-    /// [`Owed::FilmReadApart`] where it may have left out a film between two NURBS faces read in
-    /// contact at points only (PF8353). The first the body notes: it is no part of [`Mass::removed`], so `volume` has no proved distance from the
-    /// exact body's. The body keeps the note through edits and when saved and reloaded
-    /// (`Brep::noted`).
+    /// Why [`Mass::removed`] is no bound, so that `volume` has no proved distance from the exact
+    /// body's; `None` where it is one. First a volume that is no part of it, the first the body
+    /// notes (`Brep::noted`): [`Owed::LensBound`] where an operation left out a lens no proved
+    /// bound reads, or an edit moved a part of what stands at one that has a bound (PF6251,
+    /// PF6834); [`Owed::FilmReadApart`] where it may have left out a film between two NURBS faces
+    /// read in contact at points only (PF8353). With neither, the debt of the first record whose
+    /// figure is an estimate (`Removed::owed`, PF7597): [`Owed::FilmLocal`],
+    /// [`Owed::RimStripWidth`], [`Owed::LegacyRemoved`]. The body keeps all of them through edits
+    /// and when saved and reloaded.
     pub removed_owed: Option<Owed>,
     /// As [`Estimate::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
-    /// retry (PF1222).
+    /// retry (PF1222), [`Owed::MissedRun`] before it.
     pub owed: Option<Owed>,
+}
+
+/// One face's area and that area's first moment ([`face_area_moment`](crate::face_area_moment)).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AreaMoment {
+    /// The area.
+    pub area: Estimate,
+    /// `∫ p dA` over the face, less the reference times the area.
+    pub first: Vec3,
+    /// The error estimate of `first`, per component. What [`Estimate::area_owed`] and
+    /// [`Estimate::gaps_proved`] say of the area's holds for it too.
+    pub first_error: Vec3,
 }
 
 /// The error estimates of a [`Mass`], field for field.

@@ -2262,3 +2262,59 @@ fn a_cap_and_its_chamfer_scaled_together_keep_the_seam() {
         }
     }
 }
+
+/// Row `PF8422`: a ball leaning in a plate's top, the top put on its plane in another frame and the
+/// ball's rim given as the circle it is. The ball's seam is laid again on the rim, so nothing crosses
+/// the circle to place the rim's one vertex, which stays where it was.
+#[test]
+fn the_vertex_of_a_given_rim_on_a_leaning_ball_stays_on_it() {
+    let axis = Vec3::new(0.3, -0.4, 0.86);
+    let lean = Frame::new(Point3::ORIGIN, axis, Vec3::new(1.0, 0.2, 0.0)).unwrap();
+    let corner = Frame::new(
+        Point3::new(-10.0, -10.0, -10.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = with_cx(|cx| {
+        let plate = scx_make::block(&corner, [mm(20.0), mm(20.0), mm(10.0)], cx).unwrap();
+        let ball = scx_make::sphere(&lean, mm(5.0), cx).unwrap();
+        let op = scx_boolean::BooleanOp::Subtract;
+        scx_boolean::boolean(&plate.body, &ball.body, op, cx)
+            .unwrap()
+            .body
+    });
+    let rim = (b.edges())
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            ) && e.start().id() == e.end().id()
+        })
+        .unwrap();
+    let at = rim.start();
+    assert_eq!(at.edges().count(), 2, "the rim and the ball's seam");
+    let EdgeShape::Curve { curve, .. } = rim.shape() else {
+        unreachable!()
+    };
+    let top = (rim.fins().map(|f| f.face))
+        .find(|f| matches!(b.face(*f).unwrap().surface(), Surface::Plane(_)))
+        .unwrap();
+    let turned = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.6, 0.8, 0.0),
+    )
+    .unwrap();
+    let plane = Surface::Plane(Plane::new(turned));
+    let given = [(rim.id(), curve.clone())].into();
+    let done =
+        with_cx(|cx| scx_local::replace_faces_given(&b, &[(top, plane)], given, cx)).unwrap();
+    assert_eq!(class(&done.body), class(&b));
+    close(vol(&done.body), 4000.0 - 250.0 * PI / 3.0);
+    let near = |v: scx_brep::Vertex<'_, _>| (v.point() - at.point()).length() < 1e-9;
+    assert!(done.body.vertices().any(near), "the rim's vertex moved");
+}

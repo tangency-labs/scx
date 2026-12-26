@@ -73,6 +73,11 @@ impl DraftMiss {
     }
 }
 
+/// `x` to two figures, the nearest.
+pub(super) fn two_figures(x: f64) -> f64 {
+    format!("{x:.1e}").parse().unwrap_or(x)
+}
+
 /// What a [`LoftRefusal::WallsCross`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -85,6 +90,18 @@ pub enum Crossed {
     /// The whole wall, which runs through its own centre between two sections and back through
     /// it: a lobe between that no section asks for (PF7644).
     Centre,
+}
+
+/// An end angle to try for a loft refused as [`LoftRefusal::WallsCross`], everything else as asked
+/// (PF8730): a suggestion. The loft's skin at that angle was made, found regular and passed the
+/// screen for crossing walls, which leaves open what it cannot decide; no body was made. It was
+/// found by halving, so an angle nearer the one asked may do too.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Apart {
+    /// The end whose angle it is.
+    pub end: End,
+    /// The angle ([`Leave::angle`](super::Leave::angle), radians), between 0 and the one asked.
+    pub angle: f64,
 }
 
 /// Why the input of a loft is refused: the caller can change it.
@@ -497,6 +514,9 @@ pub enum LoftRefusal {
         at: [f64; 2],
         /// What crosses.
         how: Crossed,
+        /// An angle to try at one end, where a solid loft's ends ask for angles and one was found,
+        /// rounded toward 0 to two figures in degrees.
+        apart: Option<Apart>,
     },
     /// A section of a solid loft reaches an end section's plane inside that section, so the
     /// wall would lie on the end face or go through it (PF3287).
@@ -1229,7 +1249,17 @@ impl fmt::Display for LoftError {
                 f,
                 "the loft would turn inside out between its sections, at v = {at}"
             ),
-            Self::Refused(LoftRefusal::WallsCross { at: [u, v], how }) => match how {
+            Self::Refused(LoftRefusal::WallsCross {
+                at: [u, v],
+                how: Crossed::Walls,
+                apart: Some(Apart { end, angle }),
+            }) => write!(
+                f,
+                "the loft walls cross between sections, near u = {u}, v = {v}: try {} degrees at the loft's {}",
+                two_figures(angle.to_degrees()),
+                end.name()
+            ),
+            Self::Refused(LoftRefusal::WallsCross { at: [u, v], how, .. }) => match how {
                 Crossed::Walls => write!(
                     f,
                     "the loft walls cross between sections, near u = {u}, v = {v}: where an end asks an angle or a strength, a smaller one may keep them apart"

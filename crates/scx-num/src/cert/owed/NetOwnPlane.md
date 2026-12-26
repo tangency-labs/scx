@@ -8,6 +8,10 @@ kept where every point tried, a grid of 8 by 8 over the face's box less those no
 its loops, is within the same half zone. The bound is of place, not of the net's normals. Under `Proofs::Prove` and `Proofs::Defer` the round rolls
 past the edge with the `EdgeRolledPast` warning and owes `NetPlaneUntold`. The pin reads such a
 face as a plane by its own test of the surface and rolls past any other.
+The same reading decides whether the step face at a round's smooth end lies on the end cap's plane
+(row `PF7720`; `scx_blend::insert`'s `untold_steps`), where the face is cut at the round's section
+instead of lying twice under the cap: under `Proofs::Sample` by the same points, under
+`Proofs::Prove` and `Proofs::Defer` the round is refused as `blend_step_face`.
 Arms prove+sample. A decision site (class `decision`): it chooses the body.
 Twin: scx-blend::net_walls_sized::a_net_not_told_from_its_plane_is_named_and_owed
 Owed: a certified bound of the net from that plane over the trimmed face, its knot spans divided

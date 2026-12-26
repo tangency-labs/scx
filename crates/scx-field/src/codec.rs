@@ -285,8 +285,11 @@ mod tests {
             root: 767,
         };
         let mut bytes = graph.to_bytes()?;
-        assert_eq!(&bytes[..7], b"SCFG\x02\x00\x03");
-        bytes[..4].copy_from_slice(b"SCXF");
+        assert_eq!(bytes.get(..7).ok_or(Error::Invalid)?, b"SCFG\x02\x00\x03");
+        bytes
+            .get_mut(..4)
+            .ok_or(Error::Invalid)?
+            .copy_from_slice(b"SCXF");
         assert_eq!(Graph::from_bytes(&bytes), Err(Error::Invalid));
         Ok(())
     }

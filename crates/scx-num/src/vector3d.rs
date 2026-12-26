@@ -208,6 +208,27 @@ pub enum Axis {
 impl Axis {
     /// Every axis, in x, y, z order.
     pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+
+    /// Put this axis last by a cyclic permutation. The first two components
+    /// span the transverse plane in right-handed order (YZ, ZX or XY).
+    #[must_use]
+    pub fn cyclic_to_last<T>(self, [x, y, z]: [T; 3]) -> [T; 3] {
+        match self {
+            Self::X => [y, z, x],
+            Self::Y => [z, x, y],
+            Self::Z => [x, y, z],
+        }
+    }
+
+    /// Restore XYZ order after [`Self::cyclic_to_last`].
+    #[must_use]
+    pub fn cyclic_from_last<T>(self, [u, v, h]: [T; 3]) -> [T; 3] {
+        match self {
+            Self::X => [h, u, v],
+            Self::Y => [v, h, u],
+            Self::Z => [u, v, h],
+        }
+    }
 }
 
 /// How two directions lie ([`Vec3::alignment`]).
@@ -1849,6 +1870,18 @@ mod tests {
             Vec3::new(0.0, f64::NEG_INFINITY, 1.0),
         ] {
             assert_eq!(v.length_and_unit(), None, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn cyclic_axis_coordinates_preserve_orientation_and_bits() {
+        let xyz = [1, 2, 3];
+        let p = [-0.0_f64, f64::from_bits(1), f64::MAX];
+        for (axis, local) in Axis::ALL.into_iter().zip([[2, 3, 1], [3, 1, 2], xyz]) {
+            assert_eq!(axis.cyclic_to_last(xyz), local);
+            assert_eq!(axis.cyclic_from_last(local), xyz);
+            let restored = axis.cyclic_from_last(axis.cyclic_to_last(p));
+            assert_eq!(restored.map(f64::to_bits), p.map(f64::to_bits));
         }
     }
 

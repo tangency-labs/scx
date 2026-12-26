@@ -117,8 +117,11 @@ fn a_hole_tilted_a_hair_at_a_blocks_side_parts_it_and_names_the_wall() {
             gone.area
         );
         let thick = gone.bound / gone.area;
+        // Leaning away, the strip is on the hole's wall. The block's top and bottom then lean beside it,
+        // so the block's other sides, which that wall meets elsewhere, are counted in: 3.6 % more.
+        let most = if lean < 0.0 { 1.05e-5 } else { 1e-5 + 1e-11 };
         assert!(
-            (1e-5 * (1.0 - 1e-12)..1e-5 + 1e-11).contains(&thick),
+            (1e-5 * (1.0 - 1e-12)..most).contains(&thick),
             "{tag}: {thick:e} thick"
         );
         let r =
@@ -335,11 +338,14 @@ fn a_small_hole_leaning_into_a_blocks_side_from_its_edge_builds_the_vertex_touch
         (-3e-6, 10.0, 10.0, 208.584_074_703_312),
     ] {
         let got = small_cut(t, pivot).unwrap_or_else(|e| panic!("t {t:e} pivot {pivot}: {e:?}"));
+        // besides the dip, the touch the slot leaves is said, once (PF8581)
+        let list = &got.report.warnings;
+        let touch = |w: &&scx_brep::op::Warning| matches!(w.kind, WarningKind::Pinched { .. });
+        let touches = list.iter().filter(touch).count();
         assert_eq!(
-            crate::x::removed_named(&got),
-            got.report.warnings.len(),
-            "t {t:e} pivot {pivot}: {:?}",
-            got.report.warnings
+            (touches, crate::x::removed_named(&got)),
+            (1, list.len() - 1),
+            "t {t:e} pivot {pivot}: {list:?}"
         );
         assert!(
             crate::x::removed_named(&got) > 0,

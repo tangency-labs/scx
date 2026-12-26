@@ -141,6 +141,81 @@ fn a_rim_s_rounds_through_holes_come_off() {
     }
 }
 
+/// `b` with every face a net, and `faces` there.
+fn as_nets(b: &Brep, faces: &[FaceId]) -> (Brep, Vec<FaceId>) {
+    let twin = scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    assert!(
+        twin.faces()
+            .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    );
+    let ids: Vec<FaceId> = twin.faces().map(scx_brep::Face::id).collect();
+    let there = |f: &FaceId| ids[b.faces().position(|x| x.id() == *f).unwrap()];
+    let faces = faces.iter().map(there).collect();
+    (twin, faces)
+}
+
+/// [`under`] with no net read as the plane or cylinder it is.
+fn unread<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The same with every face a net (row PF8819): the top is a flat net, and the holes' walls are
+/// nets of most of a turn.
+#[test]
+fn a_rim_s_rounds_come_off_faces_that_are_nets() {
+    for holes in RIMS {
+        let (round, sharp) = (drum(holes, true), drum(holes, false));
+        let (b, gone) = as_nets(&round, &rounds(&round));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let d = unread(proofs, |cx| delete_faces(&b, &gone, cx))
+                .unwrap_or_else(|e| panic!("{holes:?} {proofs:?}: {e:?}"))
+                .body;
+            sound(&format!("{holes:?}"), &d);
+            assert!(rel(vol(&d), vol(&sharp)) < 1e-9, "{holes:?}: {}", vol(&d));
+            assert_eq!(d.faces().count(), sharp.faces().count(), "{holes:?}");
+        }
+    }
+}
+
+/// A cone from r 10 to r 0.5 over 10, its apex 0.53 above the top, both rims rounded, every
+/// face a net: the side runs on past both its ends, and keeps no more than its rims reach.
+#[test]
+fn a_cone_of_nets_loses_both_its_rounds_and_keeps_no_more_side_than_it_uses() {
+    let sharp = with_cx(|cx| {
+        scx_make::cone(&at([0.0; 3]), [mm(10.0), mm(0.5)], mm(10.0), cx)
+            .unwrap()
+            .body
+    });
+    let b = fillet(&sharp, &[[10.0, 0.0, 0.0], [0.5, 0.0, 10.0]], 0.05);
+    assert_eq!(rounds(&b).len(), 2);
+    let (b, gone) = as_nets(&b, &rounds(&b));
+    let want = PI * 10.0 / 3.0 * (100.0 + 5.0 + 0.25);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let d = unread(proofs, |cx| delete_faces(&b, &gone, cx))
+            .unwrap()
+            .body;
+        sound("cone, both rims", &d);
+        assert!(rel(vol(&d), want) < 1e-9, "{proofs:?}: {}", vol(&d));
+        assert_eq!(d.faces().count(), 3);
+        // the side's net ends at the two rims
+        let side = d.faces().find(|f| {
+            let on = |z: f64| f.uses().any(|u| (u.start().point().z - z).abs() < 1e-6);
+            on(0.0) && on(10.0)
+        });
+        let Surface::Nurbs(n) = side.unwrap().surface() else {
+            panic!("no net")
+        };
+        let z = n.points().points().iter().map(|p| p[2]);
+        let (lo, hi) = z.fold((f64::MAX, f64::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+        assert!(lo.abs() < 1e-4 && (hi - 10.0).abs() < 1e-4, "{lo} {hi}");
+    }
+}
+
 /// A block's top, chamfered 0.5 all round, with two pockets through its front whose walls lean
 /// out 1 in 3 up to z = 9 and are closed in by lips from there to the top at z = 10; `lips`
 /// false, the pockets lean out to the top and nothing is chamfered.
@@ -235,6 +310,36 @@ fn stretches_that_would_cross_are_refused() {
     );
 }
 
+/// The same block with every face a net: the loop on the top is read there too, so the pockets
+/// apart build and those that would pass each other are refused (row PF8819).
+#[test]
+fn stretches_that_would_cross_on_a_flat_net_are_refused() {
+    for (second, builds) in [(26.0, true), (22.4, false)] {
+        let b = pocketed(second, true);
+        let (b, gone) = as_nets(&b, &round_the_top(&b));
+        match unread(Proofs::Sample, |cx| delete_faces(&b, &gone, cx)) {
+            Ok(d) => {
+                assert!(builds, "{second}: built, {}", vol(&d.body));
+                sound("apart, nets", &d.body);
+                let sharp = vol(&pocketed(second, false));
+                assert!(rel(vol(&d.body), sharp) < 1e-9, "{}", vol(&d.body));
+            }
+            Err(e) => {
+                assert!(!builds, "{second}: {e:?}");
+                assert!(
+                    matches!(
+                        &e,
+                        LocalError::Refused(LocalRefusal::Delete(
+                            DeleteRefusal::GapDoesNotClose { .. }
+                        )) | LocalError::Unsupported(_)
+                    ),
+                    "{e:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The acid test's cone: r 100 to 40 over 200, holes r 5 from z = 150 round r 32, the side
 /// drafted to 18 degrees, the rim and the holes' edges at the top rounded 0.5. The cavity is
 /// that of the body with sharp edges, whose own shell's volume is derived apart from both
@@ -283,6 +388,17 @@ fn a_drafted_cone_rounded_through_six_holes_shells() {
                 "{proofs:?} {} for {hollow}",
                 vol(&s)
             );
+        }
+        // every face a net (row PF8819); the case lab holds the six holes so
+        if holes == 1 {
+            let (nets, open) = as_nets(&b, &[face_at(&b, [0.0; 3])]);
+            let s = unread(Proofs::Sample, |cx| {
+                shell(&nets, &open, mm(-2.0), Join::Extend, cx)
+            })
+            .unwrap_or_else(|e| panic!("{holes} holes, nets: {e:?}"))
+            .body;
+            sound("cone of nets", &s);
+            assert!((vol(&s) - hollow).abs() < 1e-3, "{} for {hollow}", vol(&s));
         }
         if holes == 6 {
             // the pocket's liner, r 60 to 62 and 80 to 82 high, is a solid of its own

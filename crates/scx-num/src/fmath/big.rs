@@ -388,6 +388,24 @@ pub(super) fn round_ball(v: &Big, c: i64) -> Option<f64> {
     (lo.to_bits() == hi.to_bits()).then_some(lo)
 }
 
+/// [`round_ball`] for a value whose error is stated against `max(|v|, 1)`: a sum whose terms
+/// may cancel. The rounded value of `v`, if every real within `2^(c - 1 - 64p) max(|v|, 1)`
+/// of it rounds to the same double (`c >= 2`).
+///
+/// The ends are summed with truncation as there, which moves each by below `2^(1 - 64p)`
+/// of the larger of `|v|` and the radius, so by less than half the radius.
+fn round_ball_abs(v: &Big, c: i64) -> Option<f64> {
+    let size = if v.exponent() > 0 {
+        v.with_sign(false)
+    } else {
+        Big::from_u64(1, v.p)
+    };
+    let r = size.mul_pow2(c - 64 * v.p as i64);
+    let lo = v.sub(r).to_f64();
+    let hi = v.add(r).to_f64();
+    (lo.to_bits() == hi.to_bits()).then_some(lo)
+}
+
 /// Ziv's accurate phase: `f(p)` at each precision of [`LADDER`] until [`round_ball`]
 /// decides it with error constant `c`, else the last one rounded (see the research note:
 /// no input known needs it).
@@ -397,13 +415,38 @@ pub(super) fn ziv(c: i64, f: impl Fn(usize) -> Big) -> f64 {
 
 /// [`ziv`] on the precisions `ladder` (ascending, the last [`LADDER`]'s).
 pub(super) fn ziv_on(ladder: &[usize], c: i64, f: impl Fn(usize) -> Big) -> f64 {
+    climb(ladder, |v| round_ball(v, c), f)
+}
+
+/// [`ziv_on`] for a value whose error is stated against `max(|v|, 1)` ([`round_ball_abs`]).
+pub(super) fn ziv_abs(ladder: &[usize], c: i64, f: impl Fn(usize) -> Big) -> f64 {
+    climb(ladder, |v| round_ball_abs(v, c), f)
+}
+
+/// `f(p)` at each precision of `ladder` until `test` decides it, else [`undecided`]: at most
+/// one evaluation a precision.
+fn climb(ladder: &[usize], test: impl Fn(&Big) -> Option<f64>, f: impl Fn(usize) -> Big) -> f64 {
     let mut last = Big::zero(1);
     for &p in ladder {
         last = f(p);
-        if let Some(r) = round_ball(&last, c) {
+        if let Some(r) = test(&last) {
             return r;
         }
     }
+    undecided(last)
+}
+
+/// The result where no precision decided: the most precise value, rounded. The true value and
+/// `last` then lie within the last radius of a halfway point, so this is one of the two doubles
+/// next to it, at worst the neighbour of the correct one, and the same one on every platform.
+/// That needs a radius far below the spacing of the doubles there. It is at most `2^-440` of the
+/// value for [`round_ball`], and `2^-464` of `max(|v|, 1)` for `ln_gamma`, whose results are
+/// zero or above `2^-54` in size (shown at `accurate::ln_gamma`), so spaced by `2^-106` or more.
+///
+/// For most functions a theorem or an exact check keeps every input from here. For `erfc` and
+/// `ln_gamma` only a search for the nearest cases does (research note 70, section 5).
+#[cold]
+fn undecided(last: Big) -> f64 {
     last.to_f64()
 }
 
@@ -468,5 +511,28 @@ mod tests {
         assert_eq!(b(f64::MAX).add(half_ulp).sub(b(1.0)).to_f64(), f64::MAX);
         assert_eq!(round_ball(&tie, 8), None);
         assert_eq!(round_ball(&up, 8), Some(1.0 + f64::EPSILON));
+        // An error of 2^(c - 1 - 64p) absolute decides 1, and no value as small as itself.
+        assert_eq!(round_ball_abs(&up, 8), Some(1.0 + f64::EPSILON));
+        assert_eq!(round_ball_abs(&up.mul_pow2(-140), 8), None);
+        assert!(round_ball(&up.mul_pow2(-140), 8).is_some());
+        assert_eq!(round_ball_abs(&Big::zero(3), 8), None);
+    }
+
+    /// A value no precision decides (a halfway point) ends after one evaluation at each, as
+    /// one of the two doubles beside it.
+    #[test]
+    fn an_undecided_value_ends_beside_its_halfway_point() {
+        use core::sync::atomic::Ordering::Relaxed;
+        let half_ulp = f64::EPSILON / 2.0;
+        let calls = core::sync::atomic::AtomicUsize::new(0);
+        for run in [ziv_on, ziv_abs] {
+            calls.store(0, Relaxed);
+            let r = run(&LADDER, 8, |p| {
+                calls.fetch_add(1, Relaxed);
+                Big::from_u64(1, p).add(Big::from_f64(half_ulp, p))
+            });
+            assert_eq!(calls.load(Relaxed), LADDER.len());
+            assert!(r == 1.0 || r == 1.0f64.next_up(), "{r:e}");
+        }
     }
 }

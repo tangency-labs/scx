@@ -8,7 +8,7 @@ pub mod motion;
 
 use crate::native::BrepSolid;
 use scx_algo::geom::triangle::segment_distance;
-use scx_brep::{Face, FaceId, UseGeom, UvSide};
+use scx_brep::{EdgeShape, Face, FaceId, UseGeom, UvSide};
 use scx_curve::{AngleAxis, Curve2};
 use scx_field::{Aabb, Error, Field, Interval, Vec3, charge};
 use scx_field_eval::{Interference, interference_with_budget};
@@ -48,81 +48,6 @@ fn within(geom: &UseGeom, axis: ParamAxis, span: Extent1d) -> bool {
         return span.min() <= line.other() && line.other() <= span.max();
     }
     geom.stays(axis, span.min(), true) && geom.stays(axis, span.max(), false)
-}
-
-// A usable face box may still lack a trim cover for subdivision.
-struct FaceCover {
-    cover: Option<Extent2d>,
-    controls: u64,
-    uses: u64,
-}
-
-fn inspect(face: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<Option<FaceCover>, Error> {
-    let mut uses = 0;
-    let domain = match face.surface() {
-        scx_surface::Surface::Procedural(_) | scx_surface::Surface::Sphere(_) => {
-            Some(face.surface().domain())
-        }
-        _ => None,
-    };
-    let mut within_domain = true;
-    for u in face.uses() {
-        charge(budget, stop, 1)?;
-        uses += 1;
-        // The face box maps uv_box, which can clip bounded
-        // directions at the ends. Verify the trims stay within them
-        // before accepting the box. net_reach only handles NURBS.
-        if let Some(d) = domain {
-            for (axis, range) in [(ParamAxis::U, d.u), (ParamAxis::V, d.v)] {
-                if let ParamDomain::Bounded(span) = range
-                    && !within(u.geom(), axis, span)
-                {
-                    within_domain = false;
-                }
-            }
-        }
-    }
-    if !within_domain {
-        // A meridian's interval may run past a pole. Even past it
-        // the continuation is on the sphere. Accept only a box
-        // mapping a full turn and both poles, with no trim pruning.
-        let whole_sphere = matches!(face.surface(), scx_surface::Surface::Sphere(_))
-            && face.uv_box().is_some_and(|b| {
-                b.y_min() <= 0.
-                    && b.y_max() >= 1.
-                    && Ivl::from(b.x_max()).sub_ulp(Ivl::from(b.x_min())).lo >= 1.
-            })
-            && face.bounding_box().is_some();
-        return Ok(whole_sphere.then_some(FaceCover {
-            cover: None,
-            controls: 0,
-            uses,
-        }));
-    }
-    // Check the trim reach before relying on a spline box or on
-    // the body's exterior anchor. An open end can clip uv_cover.
-    let (cover, controls) = match face.surface() {
-        scx_surface::Surface::Nurbs(n) => {
-            let Some(cover) = face.net_reach() else {
-                return Ok(None);
-            };
-            if !cover.is_contained_by(&n.domain(), 0.)
-                || !face.uv_box().is_some_and(|b| cover.is_contained_by(&b, 0.))
-            {
-                return Ok(None);
-            }
-            (Some(cover), n.points().points().len() as u64)
-        }
-        // The grown face box can exclude a distant procedural face.
-        // There is no subdivision fallback for a box that still meets it.
-        scx_surface::Surface::Procedural(_) => (None, 0),
-        _ => (face.uv_cover(), 0),
-    };
-    Ok(Some(FaceCover {
-        cover,
-        controls,
-        uses,
-    }))
 }
 
 /// The swept volume is a capsule, including both endpoint balls.
@@ -227,10 +152,11 @@ impl BallSweep {
     /// centre endpoint must lie strictly outside the body's box. From
     /// there, the connected capsule cannot enter material without meeting
     /// the boundary. Exclude every face over its trim cover, including
-    /// the resolution and rim records. A stalled proof stays unresolved.
+    /// the resolution and rim records, and every edge and vertex by its own
+    /// record. A stalled proof stays unresolved.
     ///
-    /// Charges one unit for entry, each face and use, each UV cell and
-    /// each use per trim check. Spline boxes also charge the control count.
+    /// Charges one unit for entry, each face, each UV cell and each use per
+    /// trim check. Each use costs two units and one for each piece of its edge. Spline boxes also charge the control count.
     /// Cancellation and shared work exhaustion return errors.
     pub fn against_brep(
         self,
@@ -300,11 +226,73 @@ impl BallSweep {
     ) -> Result<Option<FaceId>, Error> {
         let zone = solid.body().resolution().zone().mm();
         for face in solid.body().faces() {
-            if !self.excludes(face, zone, budget, stop)? {
+            if !self.excludes(face, zone, budget, stop)?
+                || !self.excludes_rim(face, zone, budget, stop)?
+            {
                 return Ok(Some(face.id()));
             }
         }
         Ok(None)
+    }
+
+    // A valid body's edge may leave its face, and a vertex its edges, by the sum of both
+    // reaches, so no bound on the face's own surface holds them. Each stored curve and point
+    // is kept off by its own reach. Two neighbours are then never far enough apart to let the
+    // ball through between them.
+    fn excludes_rim(
+        self,
+        face: Face<'_>,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Error> {
+        for u in face.uses() {
+            charge(budget, stop, 1)?;
+            let edge = u.edge();
+            for v in [edge.start(), edge.end()] {
+                if !v.bounding_box().is_some_and(|b| self.range(b).lo > 0.) {
+                    return Ok(false);
+                }
+            }
+            if edge.bounding_box().is_some_and(|b| self.range(b).lo > 0.) {
+                continue;
+            }
+            // A collapsed edge is its vertex, but its own record can be the wider one. Its box
+            // is all there is to test.
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return Ok(false);
+            };
+            let record = edge
+                .geometry()
+                .accuracy
+                .as_deref()
+                .map_or(0., |r| r.acc.length().mm());
+            let margin = Ivl::from(zone).add_ulp(Ivl::from(record)).hi;
+            let mut stack = vec![(interval.min(), interval.max(), 0)];
+            for _ in 0..8192 {
+                let Some((a, b, depth)) = stack.pop() else {
+                    break;
+                };
+                charge(budget, stop, 1)?;
+                let q = curve.enclose_over(a, b);
+                let piece = (q.x.is_finite() && q.y.is_finite() && q.z.is_finite())
+                    .then(|| Extent3d::from_bounds(q.x.lo, q.y.lo, q.z.lo, q.x.hi, q.y.hi, q.z.hi))
+                    .flatten();
+                if piece.is_some_and(|held| self.range(held).lo > margin) {
+                    continue;
+                }
+                let m = 0.5 * (a + b);
+                if depth == 16 || !(a < m && m < b) {
+                    return Ok(false);
+                }
+                stack.push((a, m, depth + 1));
+                stack.push((m, b, depth + 1));
+            }
+            if !stack.is_empty() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn excludes(
@@ -315,13 +303,60 @@ impl BallSweep {
         stop: &Stop,
     ) -> Result<bool, Error> {
         charge(budget, stop, 1)?;
-        let Some(FaceCover {
-            cover,
-            controls,
-            uses,
-        }) = inspect(face, budget, stop)?
-        else {
-            return Ok(false);
+        let mut uses = 0;
+        let domain = match face.surface() {
+            scx_surface::Surface::Procedural(_) | scx_surface::Surface::Sphere(_) => {
+                Some(face.surface().domain())
+            }
+            _ => None,
+        };
+        let mut within_domain = true;
+        for u in face.uses() {
+            charge(budget, stop, 1)?;
+            uses += 1;
+            // The face box maps uv_box, which can clip bounded
+            // directions at the ends. Verify the trims stay within them
+            // before accepting the box. net_reach only handles NURBS.
+            if let Some(d) = domain {
+                for (axis, range) in [(ParamAxis::U, d.u), (ParamAxis::V, d.v)] {
+                    if let ParamDomain::Bounded(span) = range
+                        && !within(u.geom(), axis, span)
+                    {
+                        within_domain = false;
+                    }
+                }
+            }
+        }
+        if !within_domain {
+            // A meridian's interval may run past a pole. Even past it
+            // the continuation is on the sphere. Accept only a box
+            // mapping a full turn and both poles, with no trim pruning.
+            return Ok(matches!(face.surface(), scx_surface::Surface::Sphere(_))
+                && face.uv_box().is_some_and(|b| {
+                    b.y_min() <= 0.
+                        && b.y_max() >= 1.
+                        && Ivl::from(b.x_max()).sub_ulp(Ivl::from(b.x_min())).lo >= 1.
+                })
+                && face.bounding_box().is_some_and(|b| self.range(b).lo > 0.));
+        }
+        // Check the trim reach before relying on a spline box or on
+        // the body's exterior anchor. An open end can clip uv_cover.
+        let (cover, controls) = match face.surface() {
+            scx_surface::Surface::Nurbs(n) => {
+                let Some(cover) = face.net_reach() else {
+                    return Ok(false);
+                };
+                if !cover.is_contained_by(&n.domain(), 0.)
+                    || !face.uv_box().is_some_and(|b| cover.is_contained_by(&b, 0.))
+                {
+                    return Ok(false);
+                }
+                (Some(cover), n.points().points().len() as u64)
+            }
+            // The grown face box can exclude a distant procedural face.
+            // There is no subdivision fallback for a box that still meets it.
+            scx_surface::Surface::Procedural(_) => (None, 0),
+            _ => (face.uv_cover(), 0),
         };
         // This box already includes the source accuracy and resolution.
         if face.bounding_box().is_some_and(|b| self.range(b).lo > 0.) {

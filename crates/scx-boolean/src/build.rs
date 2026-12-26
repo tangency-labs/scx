@@ -34,7 +34,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{MergeFaces, Mm, Raise, Removal, Removed, Trace, Warning, WarningKind};
+use scx_brep::op::{
+    MergeFaces, Mm, Raise, Removal, Removed, Trace, Warning, WarningKind, carry_debts,
+};
 use scx_brep::pcurve::{moved_by_periods, pole_segment};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
@@ -48,14 +50,16 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Aim, Closed, GapError, Short, Surface, curve_surface_gap};
@@ -69,6 +73,7 @@ use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::own_crossing::OwnCrossings;
 use crate::pinch;
+use crate::standing;
 
 mod caps;
 mod cusp;
@@ -266,6 +271,7 @@ fn slit(
             got => break got,
         }
     };
+    let mut fits = Vec::new();
     let mut written = match first {
         Ok(w) => w,
         Err(PcurveWriteError::NeedsFit { .. }) => {
@@ -273,7 +279,10 @@ fn slit(
                 .draft
                 .fitted_loops(&surface, &loops, &[], &doc, m.proofs, budget, stop)
             {
-                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => w,
+                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => {
+                    fits = fit;
+                    w
+                }
                 // A fit's budget running out is the Boolean's, and a stop its cancel.
                 Err(PcurveWriteError::Fit {
                     cause: FitCause::Exhausted(x),
@@ -344,6 +353,8 @@ fn slit(
             u.geom = g;
         }
     }
+    let zone = doc.resolution().zone().mm();
+    crate::imprint::record_left_off(&mut m.draft, &lr.uses, &fits, &surface, zone, budget, stop)?;
     budget.charge(1)?;
     m.draft
         .edit_face(p, |r| match at {
@@ -617,7 +628,7 @@ fn crevice_roof(
                 continue;
             };
             let area = m.draft.face(f).map_or(f64::INFINITY, |face| {
-                face.uv_box().map_or(f64::INFINITY, |b| {
+                face.uv_cover().map_or(f64::INFINITY, |b| {
                     crate::removed::area_over(face.surface(), b)
                 })
             });
@@ -838,7 +849,7 @@ fn selected(
             .filter_map(scx_brep::Use::start)
             .map(scx_brep::Vertex::point)
             .collect();
-        let area = face.uv_box().map_or(f64::INFINITY, |b| {
+        let area = face.uv_cover().map_or(f64::INFINITY, |b| {
             crate::removed::area_over(face.surface(), b)
         });
         let faces = match side {
@@ -884,7 +895,12 @@ fn selected(
     // (`shortened_at`).
     // PF6816: crossings read as one end's touch are one removal, naming the pieces that hold
     // any of them ([`crate::points::end_cuts`]).
-    let cuts = crate::points::end_cuts(&ff.vertex_touches);
+    // PF8416: but for one a weld or a held neck holds whole ([`crate::loss`]).
+    let cuts = crate::loss::unheld_cuts(
+        ops,
+        crate::points::end_cuts(&ff.vertex_touches),
+        [&ff.welds, &ff.held],
+    )?;
     let touches = cuts.iter().map(|c| (c.side, c.edge, c.at.as_slice(), None));
     let shortened = ff
         .shortened
@@ -920,7 +936,7 @@ fn selected(
     let mut face_area: BTreeMap<(Side, FaceId), f64> = BTreeMap::new();
     let mut area_of = |side: Side, of: FaceId, face: &scx_brep::Face| {
         *face_area.entry((side, of)).or_insert_with(|| {
-            face.uv_box().map_or(f64::INFINITY, |b| {
+            face.uv_cover().map_or(f64::INFINITY, |b| {
                 crate::removed::area_over_cells(face.surface(), b)
             })
         })
@@ -965,25 +981,31 @@ fn selected(
     // PF3421: a union's touch whose weld's band the faces cannot hold is kept, the neck
     // under the resolution removed ([`crate::weld::Welded::Held`]): named the same way, its
     // band recorded ([`crate::weld::Weld::area`], the bound the weld itself records).
-    let dips = ff
-        .dips
-        .iter()
-        .map(|d| (d.faces, d.at, d.gap, core::f64::consts::PI * d.gap * d.gap))
-        .chain(
-            ff.held
-                .iter()
-                .map(|w| (w.faces, w.at, w.radius + w.rounding, w.area())),
-        );
-    for (faces, at, gap, area) in dips {
+    // PF8416: one neck is one record: a side parted by a seam holds it once for each piece, and
+    // the seam's own dip into the other solid there is the same neck ([`crate::loss`]).
+    let necks = crate::loss::necks(ops, &ff.held)?;
+    let mut dips: Vec<(Vec<[FaceId; 2]>, Point3, f64, f64)> = Vec::new();
+    for d in &ff.dips {
+        if !crate::loss::dip_held(ops, &necks, d)? {
+            let area = core::f64::consts::PI * d.gap * d.gap;
+            dips.push((vec![d.faces], d.at, d.gap, area));
+        }
+    }
+    dips.extend(necks.into_iter().map(|n| (n.pairs, n.at, n.radius, n.area)));
+    for (pairs, at, gap, area) in dips {
         let mut named = Vec::new();
-        for (side, of) in [Side::A, Side::B].into_iter().zip(faces) {
+        let on: BTreeSet<(Side, FaceId)> = pairs
+            .iter()
+            .flat_map(|&[a, b]| [(Side::A, a), (Side::B, b)])
+            .collect();
+        for (side, of) in on {
             let Some(face) = ops.of(side).face(of) else {
                 continue;
             };
             let (uv, _, _) = crate::geom::surface_foot(face, side, at, budget, stop)?;
             named.extend(m.holding(side, of, &[uv]));
         }
-        recorded.push((faces, Place::Ball(at, gap)));
+        recorded.extend(pairs.into_iter().map(|p| (p, Place::Ball(at, gap))));
         corner_slivers.push((area, named));
     }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
@@ -1060,10 +1082,18 @@ fn selected(
     // PF5236: likewise `b`'s copy of a parted pair where it, not `a`'s, bounds the exact
     // result ([`caps::Copies::b_stands`]); both copies face the same way.
     let solid_alone = [Membership::A, Membership::B].map(|x| (rule.solid)(x));
-    let parted_b: Vec<(FaceId, FaceId, FaceId)> = parted
+    let mut parted_b: Vec<(FaceId, FaceId, FaceId)> = parted
         .iter()
         .filter_map(|c| c.b_stands(solid_alone))
         .collect();
+    // PF8764: and `b`'s copy of a shared wall whose corner with the wall beside it is `b`'s.
+    if common_only {
+        for one in caps::corner_copies(&m, ff) {
+            if parted_b.iter().all(|p| p.0 != one.0) {
+                parted_b.push(one);
+            }
+        }
+    }
     let b_stands: BTreeMap<FaceId, (FaceId, bool)> = strip_copies
         .iter()
         .filter(|c| c.b_stands)
@@ -1321,16 +1351,16 @@ fn selected(
         m.draft.note_removed(r);
     }
     for copies in &parted {
-        if let Some((piece, how, area)) = copies.removed(|p| kept.contains_key(&p), solid_alone) {
+        if let Some((piece, how, areas)) = copies.removed(|p| kept.contains_key(&p), solid_alone) {
             warnings.push(Warning {
                 entity: Entity::Face(piece),
                 kind: WarningKind::FeatureRemoved { how },
             });
-            m.draft.note_removed(Removed {
+            lump_volume(ops, copies.faces(), areas, ops.a.resolution().zone().mm()).note(
+                &mut m.draft,
                 how,
-                area,
-                bound: lump_volume(ops, copies.faces(), area, ops.a.resolution().zone().mm()),
-            });
+                areas.iter().sum(),
+            );
         }
     }
     let zone = ops.a.resolution().zone().mm();
@@ -1364,17 +1394,12 @@ fn selected(
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved { how: film.how },
         }));
-        m.draft.note_removed(Removed {
-            how: film.how,
-            area: film.area,
-            // the strips' own gap where a face's accuracy widens it past what the film is
-            // read to (PF6749)
-            bound: film.volume.max(
-                strip_depth
-                    .get(&film.faces)
-                    .map_or(0.0, |&gap| film.area * gap),
-            ),
-        });
+        // The strips' own gap where a face's accuracy widens it past what the film is read to
+        // (PF6749).
+        let gap = strip_depth.get(&film.faces).copied().unwrap_or(0.0);
+        film.volume
+            .at_least(film.area * gap)
+            .note(&mut m.draft, film.how, film.area);
         filmed.insert(film.faces);
     }
     // PF3875 (the 12-12 sub-resolution rule: a dent thinner than the resolution is gone, named
@@ -1429,11 +1454,7 @@ fn selected(
                     how: Removal::Closed,
                 },
             }));
-            m.draft.note_removed(Removed {
-                how: Removal::Closed,
-                area: dent.area,
-                bound: dent.volume,
-            });
+            dent.volume.note(&mut m.draft, Removal::Closed, dent.area);
         }
     }
     // PF2786: each wall opened at a pinch ([`crate::mouth`]): the plane's pieces between its
@@ -1444,6 +1465,12 @@ fn selected(
         Removal::Closed
     } else {
         Removal::Opened
+    };
+    // The most a pair's faces part where they are read as one place: what a mouth or a traced
+    // strip between them is thick.
+    let reach = |[fa, fb]: [FaceId; 2]| {
+        let pair = ops.a.face(fa).zip(ops.b.face(fb));
+        pair.map_or(f64::INFINITY, |(a, b)| crate::footprint::reach(ops, [a, b]))
     };
     for pair in &ff.opened {
         let pieces: Vec<&([FaceId; 2], Side, FaceId, f64)> =
@@ -1458,16 +1485,15 @@ fn selected(
         }
         let named = |p: FaceId| warnings.iter().any(|w| w.entity == Entity::Face(p));
         let fresh: Vec<FaceId> = pieces.iter().map(|x| x.2).filter(|&p| !named(p)).collect();
-        let area: f64 = pieces.iter().map(|x| x.3).sum();
+        // Each piece's area is of its own side's face.
+        let on = |side| pieces.iter().filter(|x| x.1 == side).map(|x| x.3).sum();
+        let areas: [f64; 2] = [on(Side::A), on(Side::B)];
         warnings.extend(fresh.into_iter().map(|p| Warning {
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved { how },
         }));
-        m.draft.note_removed(Removed {
-            how,
-            area,
-            bound: area * ops.a.resolution().zone().mm(),
-        });
+        // The walls its lines end at may lean (PF7598).
+        lump_volume(ops, *pair, areas, reach(*pair)).note(&mut m.draft, how, areas.iter().sum());
         recorded.push((*pair, Place::Pieces(pieces.iter().map(|x| x.2).collect())));
     }
     // PF3631: a union whose crossing line, read whole across a lying hole's crossings, had a
@@ -1586,8 +1612,13 @@ fn selected(
             how: Removal::Closed,
             area: w.area(),
             bound: w.area() * ops.a.resolution().zone().mm(),
+            owed: None,
         });
-        recorded.push((w.faces, Place::Ball(w.at, w.radius + w.rounding)));
+        // On both pairs of a weld over an edge: an edge shortened there lies on either (PF8416).
+        recorded.extend(
+            w.pairs()
+                .map(|p| (p, Place::Ball(w.at, w.radius + w.rounding))),
+        );
     }
     let sheets = crate::guard::sheets(
         ops,
@@ -1622,6 +1653,7 @@ fn selected(
                 how: lens.how,
                 area,
                 bound: area * depth.max(ops.a.resolution().zone().mm()),
+                owed: None,
             };
             // PF6251: a neck is noted with the edges it is collapsed into, once they are the
             // result's (below).
@@ -1683,15 +1715,13 @@ fn selected(
         // rings' pinch by 24585 mm^2, 25 times the tube's 987.
         // perf: CELLS^2 normal enclosures per curved face of a record made here (PF3409's
         // cost, about 3.6M instructions a face), only where a wall is lost or pinched.
-        let area = [ops.a.face(faces[0]), ops.b.face(faces[1])]
-            .into_iter()
-            .map(|f| {
-                f.and_then(|f| f.uv_box().map(|b| (f, b)))
-                    .map_or(f64::INFINITY, |(f, b)| {
-                        crate::removed::area_over_cells(f.surface(), b)
-                    })
-            })
-            .fold(f64::INFINITY, f64::min);
+        let whole = [ops.a.face(faces[0]), ops.b.face(faces[1])];
+        let areas = crate::footprint::smaller(whole.map(|f| {
+            f.and_then(|f| f.uv_cover().map(|b| (f, b)))
+                .map_or(f64::INFINITY, |(f, b)| {
+                    crate::removed::area_over_cells(f.surface(), b)
+                })
+        }));
         warnings.extend(pieces.into_iter().map(|p| Warning {
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved {
@@ -1701,11 +1731,11 @@ fn selected(
         // PF4881: a pair proved one place within its reach, not under the zone, holds a
         // solid up to its proved depth thick.
         let depth = thin.at_reach.get(faces).map_or(zone, |&d| d.max(zone));
-        m.draft.note_removed(Removed {
-            how: Removal::Opened,
-            area,
-            bound: lump_volume(ops, *faces, area, depth),
-        });
+        lump_volume(ops, *faces, areas, depth).note(
+            &mut m.draft,
+            Removal::Opened,
+            areas.iter().sum(),
+        );
         said.insert(*faces);
     }
     // PF8353: two nets proved one place from above only, with no removal recorded over all they
@@ -1760,7 +1790,10 @@ fn selected(
         m.draft.note_removed(Removed {
             how,
             area: strip.area,
-            bound: strip.area * ops.a.resolution().zone().mm(),
+            // Sampled as the area is (`Owed::RimStripWidth`), what a wall beside it that leans
+            // adds with it (PF7598).
+            bound: strip.area * reach(*faces),
+            owed: Some(Owed::RimStripWidth),
         });
     }
     // PF3279 (route (A) of the coordinator's 12-12 ruling): the sliver between an edge and
@@ -1813,6 +1846,7 @@ fn selected(
             how: Removal::Collapsed,
             area,
             bound: area * ops.a.resolution().zone().mm(),
+            owed: None,
         });
     }
     // PF3958: a strip's copy of `b` standing for it stands for `a`'s face there too, in the
@@ -1848,12 +1882,14 @@ fn selected(
         }
         let lump = lumps
             .entry((copy.faces, how))
-            .or_insert((0.0, zone, Vec::new()));
-        lump.0 += copy.area;
+            .or_insert(([0.0; 2], zone, Vec::new()));
+        for (sum, area) in lump.0.iter_mut().zip(copy.areas) {
+            *sum += area;
+        }
         lump.1 = lump.1.max(copy.gap);
         lump.2.push(goes);
     }
-    for ((faces, how), (area, depth, goes)) in lumps {
+    for ((faces, how), (areas, depth, goes)) in lumps {
         let named = goes
             .iter()
             .any(|p| warnings.iter().any(|w| w.entity == Entity::Face(*p)));
@@ -1865,11 +1901,7 @@ fn selected(
             kind: WarningKind::FeatureRemoved { how },
         }));
         recorded.push((faces, Place::Pieces(goes)));
-        m.draft.note_removed(Removed {
-            how,
-            area,
-            bound: lump_volume(ops, faces, area, depth),
-        });
+        lump_volume(ops, faces, areas, depth).note(&mut m.draft, how, areas.iter().sum());
     }
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
@@ -2027,6 +2059,14 @@ fn selected(
             .filter(|(f, _)| m.draft.face(**f).is_some())
             .map(|(&f, k)| (f, k.side, k.of))
             .collect();
+        // A wall that runs on in the other operand's is one face named after one of the two; the
+        // step reads it for the other too, where the touch is proved on it.
+        let merged: Vec<(FaceId, Side, FaceId)> = absorbed
+            .values()
+            .copied()
+            .filter(|(f, ..)| kept.contains_key(f) && m.draft.face(*f).is_some())
+            .collect();
+        let live = cells::Pieces { live, merged };
         cells::touches(ops, &mut m, &ff.touches, &live, budget, stop)?;
         cells::touches(ops, &mut m, &ff.edge_touches, &live, budget, stop)?;
     }
@@ -2244,7 +2284,7 @@ fn selected(
 
 /// The strips' lumps of one pair of faces: their area, in mm², the most their sides stand apart, in
 /// mm, and the dropped copies.
-type Lumps = (f64, f64, Vec<FaceId>);
+type Lumps = ([f64; 2], f64, Vec<FaceId>);
 
 /// What dropping `film` moved the result by (PF2684): each edge of a kept piece of either
 /// face of the pair stands off the exact result's by up to the film's `bound`, its recorded
@@ -2761,6 +2801,18 @@ fn merge(
             .ok_or_else(defect)?;
         if !m.bridged.is_empty() {
             joined.push(joined_of(m, &faces, survivor));
+        }
+        // An edge of a face absorbed goes onto the survivor's surface, up to the coincidence from its
+        // own: what it states holds there too before its use is written (PF8592).
+        let on = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
+        let mut moved: BTreeSet<EdgeId> = BTreeSet::new();
+        for &f in &faces {
+            if m.draft.face(f).is_some_and(|v| *v.surface() != on) {
+                moved.extend(edges_of(m, f));
+            }
+        }
+        for e in moved {
+            standing::restate(&mut m.draft, e, &on, zone, budget, stop)?;
         }
         let loops = splice(ops, m, &faces, survivor, kept, doc, zone, budget, stop)?;
         for &f in &faces {
@@ -3679,6 +3731,8 @@ fn spliced(
     {
         return Ok(Err(PcurveWriteError::Winds { lp }));
     }
+    // What the members' uses owe the merged face's owe, their pcurves written again (row PF8524).
+    let mut was: Vec<(EdgeId, Sense, Arc<Recorded>)> = Vec::new();
     let mut seqs: Vec<Vec<(EdgeId, Sense)>> = cycles
         .into_iter()
         .map(|c| {
@@ -3690,6 +3744,7 @@ fn spliced(
                     } else {
                         u.sense
                     };
+                    was.extend(u.bound.map(|b| (u.edge, sense, b)));
                     Ok::<_, BooleanError>((u.edge, sense))
                 })
                 .collect::<Result<Vec<_>, _>>()
@@ -3793,7 +3848,20 @@ fn spliced(
                     {
                         head.rotate_right(1);
                     }
-                    scx_brep::pcurve::placed(&surface, alone)
+                    let placed = scx_brep::pcurve::placed(&surface, alone);
+                    // only once the loops are placed: a refused placement leaves the draft as it was
+                    if let Ok(loops) = &placed {
+                        crate::imprint::record_left_off(
+                            &mut m.draft,
+                            loops.iter().flat_map(|l| &l.uses),
+                            &fit,
+                            &surface,
+                            doc.resolution().zone().mm(),
+                            budget,
+                            stop,
+                        )?;
+                    }
+                    placed
                 }
                 Err(e) => Err(e),
             };
@@ -3810,13 +3878,14 @@ fn spliced(
         }
         recorded.push(edge);
     };
-    if fitted {
-        return Ok(written);
-    }
-    let loops = match written {
+    let mut loops = match written {
         Ok(loops) => loops,
         Err(e) => return Ok(Err(e)),
     };
+    carry_debts(&was, &mut loops);
+    if fitted {
+        return Ok(Ok(loops));
+    }
     // The walk finds the loops in the order of the uses it starts from, so where the
     // pieces close round a hole (faces of the two operands joined along two separate
     // edges, a ring closed by a union) the hole's loop may come first. The outer loop
@@ -3830,7 +3899,11 @@ fn spliced(
         return Ok(Ok(loops));
     };
     head.rotate_right(1);
-    Ok(m.draft.exact_loops_under(&surface, &seqs, &doc, m.proofs))
+    let mut written = m.draft.exact_loops_under(&surface, &seqs, &doc, m.proofs);
+    if let Ok(loops) = &mut written {
+        carry_debts(&was, loops);
+    }
+    Ok(written)
 }
 
 /// Where the first of a face's `loops` is proved a hole (`outer` gives its turn in uv:
@@ -4467,6 +4540,9 @@ fn drop_lenses(
             .map_or_else(Vec::new, |v| v.fins().map(|x| x.face).collect());
         m.draft.merge_edge(gone, keep).ok_or_else(defect)?;
         for g in beside {
+            // The edge kept stands up to the lens's width off the faces the other bounded (PF8592).
+            let on = m.draft.face(g).ok_or_else(defect)?.surface().clone();
+            standing::restate(&mut m.draft, keep, &on, zone, budget, stop)?;
             m.draft
                 .edit_face(g, |r| {
                     for u in r.loops.iter_mut().flat_map(|lp| lp.uses.iter_mut()) {
@@ -4502,6 +4578,7 @@ fn drop_lenses(
             how: Removal::Collapsed,
             area,
             bound: area * width,
+            owed: None,
         });
     }
     Ok(())
@@ -4823,6 +4900,36 @@ pub(crate) fn lines_run_on(
     Some((*line, Extent1d::new(s, e)?))
 }
 
+/// How far any point of `a` over `t` is from the line `b`, at most: farthest at an end. Zero where
+/// `a` runs along `b` to the bit, which is read exactly, so an edge cut in two and joined again
+/// states what it did.
+pub(crate) fn line_gap(a: &scx_curve::Line, t: Extent1d, b: &scx_curve::Line) -> f64 {
+    let of = Expansion::of;
+    let d = b.direction();
+    let off = |t: f64| {
+        // a point of `a` from `b`'s origin, exactly
+        let along = |o: f64, d: f64, p: f64| Expansion::difference(o, p).add(&of(d).mul(&of(t)));
+        let (o, e, p) = (a.origin(), a.direction(), b.origin());
+        let [x, y, z] = [
+            along(o.x, e.x, p.x),
+            along(o.y, e.y, p.y),
+            along(o.z, e.z, p.z),
+        ];
+        let [u, v, w] = [d.x, d.y, d.z].map(of);
+        let cross = [
+            y.mul(&w).sub(&z.mul(&v)),
+            z.mul(&u).sub(&x.mul(&w)),
+            x.mul(&v).sub(&y.mul(&u)),
+        ];
+        if cross.iter().all(|c| c.sign() == 0) {
+            return Ivl::from(0.0);
+        }
+        let [x, y, z] = cross.map(|c| c.enclosure());
+        Vec3::new(x, y, z).norm() / d.map(Ivl::from).norm()
+    };
+    off(t.min()).hi.max(off(t.max()).hi)
+}
+
 /// The edge run the other way, `C'(t) = C(-t)`, its interval negated: exact for a line and a
 /// circle (the same points to the bit). `None` for every other curve.
 pub(crate) fn backwards(curve: &Curve, i: Extent1d) -> Option<(Curve, Extent1d)> {
@@ -4905,8 +5012,10 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     if beside {
         return None;
     }
-    // The larger of what the pieces claim ([`joined_accuracy`]), and how far the joined curve
-    // lies from the piece it was not taken from.
+    // The larger of what the pieces claim ([`joined_accuracy`]), and how far the joined curve may
+    // lie from the piece it was not taken from: a bound, zero only where the two are one curve to
+    // the bit. No allowance for rounding is taken off it: a short piece's line carried on is off by
+    // its slope times the whole joined length (row PF8466).
     let accuracy;
     let mut by = 0.0;
     let one_curve = !turned
@@ -4930,6 +5039,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
             reach,
             rounding_of_copies(ops.size()).mm(),
         )?;
+        by = arc_gap(k1, *i1, k0);
         (c0.clone(), i)
     } else if let (Curve::Line(l0), Curve::Line(l1)) = (c0, c1) {
         // One line within the edges' coincidence: every end of both pieces lies that near
@@ -4937,39 +5047,34 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         // front merged across its jog, §14.42). The joined edge claims the larger of the two
         // pieces' accuracies ([`joined_accuracy`]; PF1179: a joined top's run, one piece on the
         // plane, the other recorded its gap off it) and the distance between the lines, which
-        // is in neither (row PF8402): past the rounding of copies, as for circles.
+        // is in neither (row PF8402).
         let reach = ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
         let (line, i) = lines_run_on((l0, *i0), (l1, *i1), runs_in, reach)?;
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
         let (gone, over) = if runs_in { (l1, i1) } else { (l0, i0) };
-        by = [over.min(), over.max()]
-            .map(|t| {
-                (gone.point(t) - line.origin())
-                    .cross(line.direction())
-                    .length()
-            })
-            .into_iter()
-            .fold(0.0, f64::max)
-            / line.direction().length();
-        if by <= rounding_of_copies(ops.size()).mm() {
-            by = 0.0;
-        }
+        by = line_gap(gone, *over, &line);
         (Curve::Line(line), i)
     } else {
         return None;
     };
     let mut faces: Vec<FaceId> = fa.into_iter().map(|f| f.0).collect();
     faces.dedup();
-    // A length stated is one of both pieces. A pair that states none lies within the resolution.
+    // A length stated is one of both pieces. A pair that states none lies within the resolution,
+    // and its joined curve is held to that where it is not the curve of both.
+    let zone = ops.a.resolution().zone();
+    let moved = Length::from_mm(by);
     let accuracy = match accuracy {
         Some(r) if r.stated().is_some() => Some(m.draft.joined_record(
             r,
             [keep.id(), gone.id()],
             &faces,
-            Length::from_mm(by),
-            (ops.a.resolution().zone(), m.proofs),
+            moved,
+            (zone, m.proofs),
         )?),
-        r => r,
+        r if by == 0.0 => r,
+        r => m
+            .draft
+            .joined_unstated(r, (&curve, &interval), &faces, moved, zone)?,
     };
     Some(Join {
         keep: keep.id(),
@@ -4992,8 +5097,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 /// claim both (PF6511: a foot round's rail kept a vertex under Sample wherever its pieces owed
 /// different proofs):
 /// - the two circles are the same but for `rounding`, so the second piece's length, stated about
-///   its own circle, holds about the first's. A displacement would add to it, and is in neither
-///   record;
+///   its own circle, holds about the first's but for that rounding, which [`join_plan`] adds;
 /// - the joined record owes a proof ([`Basis::owes`]), so it claims no bound: the larger length
 ///   and one of the proofs owed ([`joined_accuracy`]), the same whichever piece comes first. Two
 ///   records that owe none, a certificate beside a measured length or another certificate, stay
@@ -5128,6 +5232,22 @@ fn apply_join(
             }
             Err(e) => return Err(loops_error(&e, Side::A.operand(), f)),
         }
+    }
+    for (&f, w) in faces.iter().zip(&mut written) {
+        // the joined edge's uses owe what those of both its pieces did (row PF8524)
+        let was = m.draft.face(f).ok_or_else(defect)?.record();
+        let uses = was.loops.iter().flat_map(|l| &l.uses);
+        let was: Vec<_> = uses
+            .filter_map(|u| {
+                let (edge, sense) = match (u.edge == j.gone, j.turned) {
+                    (true, true) => (j.keep, u.sense.reversed()),
+                    (true, false) => (j.keep, u.sense),
+                    (false, _) => (u.edge, u.sense),
+                };
+                Some((edge, sense, u.bound.clone()?))
+            })
+            .collect();
+        carry_debts(&was, w);
     }
     m.draft.merge_edge(j.gone, j.keep).ok_or_else(defect)?;
     for (f, w) in faces.into_iter().zip(written) {

@@ -15,6 +15,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_p21::parse;
 use scx_p21::units::{UnitKind, Units};
+use scx_step::units::resolve;
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{Import, ImportWarning, MissingUnits, ReadOptions, StepError, import};
 
@@ -114,7 +115,8 @@ fn a_block_in_readable_units_is_its_size() {
 }
 
 /// A length unit that states its size in a record scx does not know, in none, in a unit that
-/// has no size of its own, or as a conversion of such a unit.
+/// has no size of its own, or as a conversion of such a unit. (A prefix STEP does not define is
+/// read as none and named: `an_undefined_prefix_is_read_as_none_and_named`.)
 #[test]
 fn a_length_unit_that_cannot_be_read_is_refused() {
     for unit in [
@@ -295,13 +297,89 @@ fn an_unreadable_unit_beside_a_readable_one_is_ignored_and_named() {
     }
 }
 
+/// Who asks for a context's units alone learns which of them is a guess: a `.WIBBLE.` metre and a
+/// metre are both 1000 mm. Beside a unit that states its size the guess is not used.
+#[test]
+fn a_context_s_units_say_which_is_a_guess() {
+    let guessed = |length: &str, angle: &str, listed: &str| {
+        let ex = parse(&format!(
+            "ISO-10303-21;\nHEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT({length},.METRE.));\n\
+             #2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT({angle},.RADIAN.));\n\
+             #3=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n\
+             #9=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT(({listed}))\
+             REPRESENTATION_CONTEXT('',''));\nENDSEC;\nEND-ISO-10303-21;\n"
+        ))
+        .unwrap()
+        .exchange;
+        let r = resolve(&ex, Some(9), None).unwrap();
+        assert_eq!((r.units.len, r.units.ang), (1000.0, 1.0));
+        assert!(!r.assumed.any());
+        (r.guessed.length, r.guessed.angle)
+    };
+    assert_eq!(guessed("$", "$", "#1,#2"), (false, false));
+    assert_eq!(guessed(".WIBBLE.", "$", "#1,#2"), (true, false));
+    assert_eq!(guessed("$", ".WIBBLE.", "#1,#2"), (false, true));
+    for listed in ["#1,#3,#2", "#3,#1,#2"] {
+        assert_eq!(guessed(".WIBBLE.", "$", listed), (false, false), "{listed}");
+    }
+}
+
 /// The plane angle unit is read by the same rule.
 #[test]
 fn a_plane_angle_unit_that_cannot_be_read_is_refused() {
-    let unit = "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() WIBBLE_UNIT($,.RADIAN.) )";
     let angle = MissingUnits {
         length: false,
         angle: true,
     };
+    let unit = "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() WIBBLE_UNIT($,.RADIAN.) )";
     assert_eq!(missing(&block_with(RAD, unit)), angle);
+}
+
+/// A length or plane angle unit with an SI prefix STEP does not define, or converted from one, is
+/// read as if it had none, whatever the caller assumes, and the import names the unit, the prefix
+/// as written and the size used: an inch of 25.4 such metres is 25400 mm, so the block is 25400³
+/// times its 6000.
+#[test]
+fn an_undefined_prefix_is_read_as_none_and_named() {
+    let metre = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.WIBBLE.,.METRE.) )";
+    let inch = format!(
+        "( CONVERSION_BASED_UNIT('INCH',#9001) LENGTH_UNIT() NAMED_UNIT(*) );\n\
+         #9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n#9002={metre}"
+    );
+    let radian = "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT(.WIBBLE.,.RADIAN.) )";
+    let degree = format!(
+        "( CONVERSION_BASED_UNIT('DEGREE',#9001) NAMED_UNIT(*) PLANE_ANGLE_UNIT() );\n\
+         #9001=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.0174532925),#9002);\n\
+         #9002={radian}"
+    );
+    let of = "is a conversion of #9002, which has";
+    for (old, unit, mm, what, size) in [
+        (MM, metre, 1000.0, "length unit", "has|1000 mm"),
+        (MM, &inch, 25400.0, "length unit", "of|25400 mm"),
+        (RAD, radian, 1.0, "plane angle unit", "has|1 rad"),
+        (RAD, &degree, 1.0, "plane angle unit", "of|0.0174532925 rad"),
+    ] {
+        let text = block_with(old, unit);
+        let (how, size) = size.split_once('|').unwrap();
+        let how = if how == "of" { of } else { "has" };
+        let said = format!(
+            "{what} #{} {how} the SI prefix .WIBBLE., which STEP does not define, so it is read as \
+             no prefix ({size} per unit)",
+            id_of(&text, unit)
+        );
+        for opts in [
+            ReadOptions::default(),
+            ReadOptions::default().assuming_units(Units::default()),
+        ] {
+            let i = read(&text, &opts).unwrap();
+            assert_volume(volume_of(&i), 6000.0 * mm * mm * mm);
+            assert_eq!(i.read.report.assumed, []);
+            let [w @ ImportWarning::UnknownPrefix { .. }] = i.read.report.warnings.as_slice()
+            else {
+                panic!("{unit}: {:?}", i.read.report.warnings);
+            };
+            assert!(w.to_string().ends_with(&said), "{w}\n{said}");
+        }
+    }
 }

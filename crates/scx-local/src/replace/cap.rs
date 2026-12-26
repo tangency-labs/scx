@@ -37,11 +37,39 @@
 //!    largest of those proved gaps: a corner is a side's end, so it is on the plane within
 //!    that bound too.
 //!
+//! **A step beside a tangent edge** (row `PF9478`). A round over a log ends on a small flat
+//! that goes straight on from the log where the wall's foot was; both are offset inward, and
+//! the wall with them, so the wall's foot passes the line the flat and the log still touch
+//! along. That tangent edge then has no neighbour's end on it (step 2), and past the line the
+//! log and the flat stand apart by a step. The tangent edge ends at the old point's foot on
+//! it, as a crossing edge does. The three corners there are then give the cap plane, and a face
+//! whose straight side is not on it takes its own section by that plane, the one piece through
+//! both ends. Only where there are exactly three corners; every side is proved as above. Height
+//! (the other two corners' distance) and width (to the tangent edge's own) are each over the
+//! tolerance, so the face is one however small its area against its perimeter (4): that test is
+//! for a polygon whose corners say nothing of its width.
+//!
+//! Where the step's height is within the tolerance (its two corners are one), or one corner is
+//! within it of all four faces (a height of up to twice it), there is no face: the
+//! vertex splits in two, and a new edge between the tangent edge's faces runs straight from the
+//! corner to the tangent edge's end, the whole edge proved within the tolerance of each of the two.
+//! The two may themselves stand more than one tolerance apart there, up to twice it. The corner is
+//! within the tolerance of every face at the vertex. The step is recorded as
+//! a feature removed. Both are decided here, from the corners, before anything is built. A step
+//! is left out only between closed forms: where a net ends at the vertex the corner stays refused,
+//! since two nets that part along a crease beside it can be past what the full check decides
+//! (a rim chamfer in pieces, offset by 0.1).
+//!
+//! A corner closed in any of these ways is still refused where a plane face at it comes out with a
+//! loop that crosses itself, as a curved one's is everywhere: a round over a log grown past an end
+//! that stays leaves its flat so, and what closes there is another shape than this one's.
+//!
 //! Anything else leaves the gap refused as before, and so does a vertex of three edges whose
 //! faces all cross: pairwise crossings give no reason for a bevel there.
 
 use std::collections::BTreeMap;
 
+use scx_brep::op::{Removal, Removed};
 use scx_brep::{
     Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, Fin, LoopRecord, Origin,
     UseGeom, VertexId, VertexRecord,
@@ -52,14 +80,15 @@ use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::Contact;
 use scx_surface::{Aim, GapError, Plane, Short, Surface, curve_surface_gap};
 
-use super::split::Held;
-use super::{NewCurve, Work, absent};
+use super::split::{Held, Narrow, Split};
+use super::{NewCurve, Work, absent, is_analytic};
 use crate::error::{LocalDefect, LocalError};
 
 /// The cap of one vertex, planned.
@@ -78,6 +107,16 @@ pub(super) struct Cap {
     /// (finite, at least 0) by construction: a distance that is not one leaves no cap
     /// (PF1570), never a zero (exact) record.
     pub(super) dev: Accuracy,
+    /// Whether it is a step beside a tangent edge (module docs). Its corners are close, and its
+    /// plane turned by their rounding: a side may stand off it, or off its face, within its record.
+    pub(super) step: bool,
+}
+
+impl Cap {
+    /// The faces its sides lie on.
+    pub(super) fn beside(&self) -> impl Iterator<Item = FaceId> + '_ {
+        self.sides.iter().map(|s| s.face)
+    }
 }
 
 /// A side of a cap: the face across it, the use of that face's loop after which its own
@@ -127,7 +166,8 @@ impl Work<'_, '_> {
         &mut self,
         v: VertexId,
         curves: &BTreeMap<EdgeId, NewCurve>,
-    ) -> Result<Option<Point3>, LocalError> {
+        corners: &[Point3; 8],
+    ) -> Result<Option<Closed>, LocalError> {
         if self.sampled.is_none() || self.on_open_face(v) {
             return Ok(None);
         }
@@ -233,6 +273,8 @@ impl Work<'_, '_> {
         }
         // 2. The running edges' ends: a crossing neighbour's end on the curve, nearest the
         // far end.
+        let mut stepped: Vec<EdgeId> = Vec::new();
+        let crossing = ends.clone();
         for (&e, (c, running, far)) in &runs {
             if !running {
                 continue;
@@ -246,7 +288,7 @@ impl Work<'_, '_> {
                 } else {
                     continue;
                 };
-                let Some(&q) = ends.get(&other) else {
+                let Some(&q) = crossing.get(&other) else {
                     continue;
                 };
                 let on = self
@@ -259,11 +301,49 @@ impl Work<'_, '_> {
                     best = Some((d, q));
                 }
             }
-            let Some((_, q)) = best else {
-                return Ok(None);
+            let q = match best {
+                Some((_, q)) => q,
+                None if matches!(curves.get(&e), Some(NewCurve::Seam(_))) => return Ok(None),
+                None => {
+                    stepped.push(e);
+                    let foot = self.feet.invert(c, old, None, self.budget, self.stop)?;
+                    foot.foot().point
+                }
             };
             ends.insert(e, q);
         }
+        // The plane of a step's three corners (module docs).
+        let step = if let [touch, more @ ..] = stepped.as_slice() {
+            if !more.is_empty() {
+                return Ok(None);
+            }
+            // a face beside it that the tangent edge runs into ends it there, with no step
+            let (Some((c, _, _)), Some(&foot)) = (runs.get(touch), ends.get(touch)) else {
+                return Ok(None);
+            };
+            let clear = self.crossed_beside(v, *touch, (&c.clone(), foot), foot, corners)?;
+            if !matches!(clear, Crossed::Neither) {
+                return Ok(None);
+            }
+            if let Some(split) = self.narrow_step(v, *touch, &ends)? {
+                return Ok(Some(Closed::Edge(Box::new(split))));
+            }
+            let mut at: Vec<Point3> = Vec::new();
+            for &q in ends.values() {
+                if at.iter().all(|p| p.distance(q) > self.tol) {
+                    at.push(q);
+                }
+            }
+            let &[p, q, r] = at.as_slice() else {
+                return Ok(None);
+            };
+            let Some(frame) = Frame::new(p, (q - p).cross(r - p), q - p) else {
+                return Ok(None);
+            };
+            Some(Surface::from(Plane::new(frame)))
+        } else {
+            None
+        };
         // 3. The faces' sides, run backwards into the cap's.
         let mut dev = 0.0_f64;
         let mut open: Vec<(Point3, Point3, Side)> = Vec::new();
@@ -275,18 +355,27 @@ impl Work<'_, '_> {
                 continue;
             }
             let s = self.surface_of(p.face)?.clone();
-            let curve = match side_on(&s, from, to, self.tol, self.budget, self.stop)? {
-                Some(d) => {
-                    dev = dev.max(d);
-                    None
-                }
+            let curve = if let Some(d) = side_on(&s, from, to, self.tol, self.budget, self.stop)? {
+                dev = dev.max(d);
+                None
+            } else {
                 // The cap's side runs from `to` to `from`: the bridge run back.
-                None => match self.bridge(p.face, p.into.0, &faces, [from, to])? {
+                let bridge = match &step {
+                    Some(plane) => match self.held_on(p.into.0, [&s, plane], [from, to]) {
+                        Ok(Held::One(c, i)) => Bridge::One(c, i),
+                        Ok(Held::None | Held::Two) | Err(LocalError::Unsupported(_)) => {
+                            Bridge::NotEstablished
+                        }
+                        Err(x) => return Err(x),
+                    },
+                    None => self.bridge(p.face, p.into.0, &faces, [from, to])?,
+                };
+                match bridge {
                     Bridge::One(c, i) => {
                         Extent1d::new(-i.max(), -i.min()).map(|j| (c.reversed(), j))
                     }
                     Bridge::NotEstablished => return Ok(None),
-                },
+                }
             };
             open.push((
                 to,
@@ -335,7 +424,9 @@ impl Work<'_, '_> {
         // bridge on its face too.
         let curves: Vec<Option<(Curve, Extent1d)>> =
             chain.iter().map(|s| s.2.curve.clone()).collect();
-        let Some(plane) = cap_plane(&corners, &curves, self.tol) else {
+        // a step's height and width are each over the tolerance (its corners are apart)
+        let narrow = if step.is_some() { 0.0 } else { self.tol };
+        let Some(plane) = cap_plane(&corners, &curves, narrow) else {
             return Ok(None);
         };
         let Some(flat) = on_plane(&plane, &corners, &curves, self.tol, self.budget, self.stop)?
@@ -374,13 +465,217 @@ impl Work<'_, '_> {
                 sides,
                 plane,
                 dev,
+                step: step.is_some(),
             });
             for (&e, &p) in &ends {
                 sampled.ends.insert((e, v), p);
             }
         }
-        Ok(Some(origin))
+        Ok(Some(Closed::Face(origin)))
     }
+
+    /// The step at `v` beside the tangent edge `touch`, the edges ending at `ends`, where its height
+    /// is within the tolerance: every other edge ends at one corner, and the straight side from it
+    /// to `touch`'s end lies within the tolerance of both faces of `touch`. `None` for a higher
+    /// step, or a side not proved so.
+    fn narrow_step(
+        &mut self,
+        v: VertexId,
+        touch: EdgeId,
+        ends: &BTreeMap<EdgeId, Point3>,
+    ) -> Result<Option<Split>, LocalError> {
+        let others: Vec<Point3> = (ends.iter())
+            .filter(|(e, _)| **e != touch)
+            .map(|(_, &p)| p)
+            .collect();
+        let (Some(&b), Some(&a)) = (ends.get(&touch), others.first()) else {
+            return Ok(None);
+        };
+        if others.iter().any(|p| p.distance(a) > self.tol) {
+            return Ok(None);
+        }
+        self.side_to_touch(v, touch, [a, b])
+    }
+
+    /// The split of `v`, placed at `a`, by a straight edge between the faces of its tangent edge
+    /// `touch`, which ends at `b`: the step between them there is left out (module docs). `None`
+    /// where the side is not proved within the tolerance of both.
+    fn side_to_touch(
+        &mut self,
+        v: VertexId,
+        touch: EdgeId,
+        [a, b]: [Point3; 2],
+    ) -> Result<Option<Split>, LocalError> {
+        if a.distance(b) <= self.tol {
+            return Ok(None);
+        }
+        let faces = self.fins(touch)?;
+        let (mut dev, mut height) = (0.0_f64, 0.0_f64);
+        for f in faces {
+            let s = self.surface_of(f)?.clone();
+            let Some(d) = side_on(&s, a, b, self.tol, self.budget, self.stop)? else {
+                return Ok(None);
+            };
+            dev = dev.max(d);
+            height += d;
+        }
+        let Some(dev) = Accuracy::new(Length::from_mm(dev)) else {
+            return Ok(None);
+        };
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        // a net that ends there stays refused (module docs)
+        for &e in &edges {
+            for f in self.fins(e)? {
+                if !is_analytic(self.surface_of(f)?) {
+                    return Ok(None);
+                }
+            }
+        }
+        let Some(mut split) = self.planned_on(v, [a, b], faces, vec![touch], &edges)? else {
+            return Ok(None);
+        };
+        // the step lies between the two faces, each within its own distance of the side
+        let area = (Ivl::from(height) * Ivl::from(a.distance(b))).hi;
+        split.beside = true;
+        split.step = Some(Narrow {
+            dev,
+            left: Removed {
+                how: Removal::Collapsed,
+                area,
+                bound: (Ivl::from(area) * Ivl::from(height)).hi,
+                owed: None,
+            },
+        });
+        Ok(Some(split))
+    }
+
+    /// Where the tangent edge `touch`'s new curve `c` crosses a face beside `v` on the way from
+    /// `foot`, its foot nearest `v`'s old place, to its far end, more than the tolerance from `a`.
+    fn crossed_beside(
+        &mut self,
+        v: VertexId,
+        touch: EdgeId,
+        (c, foot): (&Curve, Point3),
+        a: Point3,
+        corners: &[Point3; 8],
+    ) -> Result<Crossed, LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        let Some(far) = self.far_end(touch, vx.point())? else {
+            return Ok(Crossed::Unread);
+        };
+        let pair = self.fins(touch)?;
+        let mut crossed = Crossed::Neither;
+        for &e in edges.iter().filter(|&&e| e != touch) {
+            let fins = self.fins(e)?;
+            let (Some(&beside), Some(&on)) = (
+                fins.iter().find(|f| pair.contains(f)),
+                fins.iter().find(|f| !pair.contains(f)),
+            ) else {
+                continue;
+            };
+            let Some(&other) = pair.iter().find(|&&f| f != beside) else {
+                continue;
+            };
+            let s = self.surface_of(on)?.clone();
+            let Some(b) = self.hit_toward(c, &s, foot, Some(far), corners)? else {
+                continue;
+            };
+            let way = far - foot;
+            let along = (b - foot).dot(way);
+            if along > 0.0 && along < way.dot(way) && a.distance(b) > self.tol {
+                if !matches!(crossed, Crossed::Neither) {
+                    return Ok(Crossed::Unread);
+                }
+                crossed = Crossed::Beside(b, [on, other], e);
+            }
+        }
+        Ok(crossed)
+    }
+
+    /// The split of a vertex of four edges placed at `a`, on every face there within the tolerance,
+    /// where one of them runs along a tangent meet that passes `a` by more than it: a thin wall's
+    /// step beside a tangent edge (module docs), its faces nowhere told apart at `a`. The meet ends
+    /// on the face beside it that it crosses on the way to its far end, and a new edge runs there on
+    /// that face from `a`; where it crosses neither, a side runs from `a` to its foot.
+    pub(super) fn touch_split(
+        &mut self,
+        v: VertexId,
+        a: Point3,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Split>, LocalError> {
+        let body = self.body;
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        if edges.len() != 4 {
+            return Ok(None);
+        }
+        let mut found: Option<(EdgeId, Curve, Point3)> = None;
+        for &e in &edges {
+            let Some(c @ (NewCurve::Pieces(..) | NewCurve::Kept(_))) = curves.get(&e) else {
+                continue;
+            };
+            let Some(ps) = c.picks() else { continue };
+            let touching = ps
+                .certified()
+                .iter()
+                .filter(|p| p.contact == Contact::Tangent);
+            let mut best: Option<(f64, &Curve, Point3)> = None;
+            for piece in touching {
+                let foot = self
+                    .feet
+                    .invert(&piece.curve, a, None, self.budget, self.stop)?;
+                let foot = foot.foot();
+                if best.is_none_or(|b| foot.distance < b.0) {
+                    best = Some((foot.distance, &piece.curve, foot.point));
+                }
+            }
+            let Some((off, c, foot)) = best else { continue };
+            if off > self.tol && found.replace((e, c.clone(), foot)).is_some() {
+                return Ok(None);
+            }
+        }
+        let Some((touch, c, foot)) = found else {
+            return Ok(None);
+        };
+        let crossed = match self.crossed_beside(v, touch, (&c, foot), a, corners)? {
+            Crossed::Beside(b, ridge, e) => Some((b, ridge, e)),
+            Crossed::Neither => None,
+            Crossed::Unread => return Ok(None),
+        };
+        let Some((b, ridge, e)) = crossed else {
+            return self.side_to_touch(v, touch, [a, foot]);
+        };
+        let Some(mut split) = self.planned_on(v, [a, b], ridge, vec![touch, e], &edges)? else {
+            return Ok(None);
+        };
+        let Some(section) = self.ridge_curve(e, ridge, [a, b])? else {
+            return Ok(None);
+        };
+        split.runs_on(section);
+        split.beside = true;
+        Ok(Some(split))
+    }
+}
+
+/// What [`Work::crossed_beside`] found.
+enum Crossed {
+    /// The point, the crossed face with the tangent edge's face it does not border, and the edge
+    /// it does border the other by.
+    Beside(Point3, [FaceId; 2], EdgeId),
+    /// The tangent edge runs clear of both.
+    Neither,
+    Unread,
+}
+
+/// How [`Work::cap`] closes a vertex.
+pub(super) enum Closed {
+    /// By a face, kept in the work; the vertex goes to its first corner.
+    Face(Point3),
+    /// By an edge, the step beside it under the tolerance.
+    Edge(Box<Split>),
 }
 
 /// What [`Work::bridge`] found.
@@ -628,7 +923,7 @@ fn newell(corners: &[Point3]) -> (Vec3, f64) {
 }
 
 /// The record of a cap's side proved within `dev` of its face and of the cap plane.
-fn record(dev: Accuracy) -> std::sync::Arc<Recorded> {
+pub(super) fn record(dev: Accuracy) -> std::sync::Arc<Recorded> {
     std::sync::Arc::new(Recorded {
         acc: dev,
         basis: Basis::Certified(Cert {

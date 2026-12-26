@@ -482,7 +482,7 @@ pub(crate) fn ring(
         cx.stop,
         // the trace picks the loops with the net: every fork a plan's trace takes is a decision
         // site, opened under Sample alone, so Defer keeps the certified trace
-        cx.settings.proofs,
+        plan.reads(cx.settings.proofs),
         cx.promotes(),
     )
     .map_err(InsertError::Plan)?;
@@ -2889,7 +2889,7 @@ mod tests {
             approx,
             &mut budget,
             &stop,
-            Proofs::Prove,
+            Proofs::Prove.into(),
             false,
         )
         .unwrap();
@@ -3006,7 +3006,7 @@ mod tests {
             tol,
             &mut unlimited,
             &fresh,
-            Proofs::Prove,
+            Proofs::Prove.into(),
             false,
         )
         .unwrap();

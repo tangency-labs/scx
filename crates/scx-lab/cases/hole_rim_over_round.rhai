@@ -45,7 +45,8 @@
 // Expected (closed form, distance along each face): d 8: 21698.958397 mm^3; d 9: 21250.603204;
 // d 10: 20749.4388 (truths of PF5366, n 40, nr 64); d 10 pi / 3: 20503.402509; d 10.5:
 // 20488.739840; d 12: 19682.225548 (PF6216). The pin builds d 8 to its own setback law
-// (21705.536770) and refuses d 9 and up; scx builds the truths, d 10 alone refused (PF5548).
+// (21705.536770) and refuses d 9 and up; scx builds the truths, at 10 without the wall (PF5548).
+// d 9.999985 leaves the wall 1.5e-5 tall, over the resolution: it stands, 20749.446533 (PF7665).
 
 describe("hole_rim_over_round", "A hole's rim chamfered where it runs over an earlier round of the block's edge, up to and through the block's bottom");
 

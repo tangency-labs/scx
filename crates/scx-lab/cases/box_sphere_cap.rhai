@@ -64,6 +64,9 @@
 //   distances from the ball's centre, so their two blends end at different points of the edge.
 // The pin is the reference (scx and the pin agree to 1e-9 at R 15: round 0.5/1/2
 // 7899.542408 / 7895.887372 / 7880.336833, chamfer 0.5/1 7885.028941 / 7838.932004, 38 faces).
+// With `edges` all, the ball that rounds a corner rests on the three cube faces from
+// R = s + sqrt 3 (a - s) up (16.588457 at round 1): the ball's patch there is a point, then gone,
+// and the body is the plain rounded cube (row PF8547; the pin refuses).
 // Past the size that uses the cube edges up the pin refuses (docs/12
 // pin-ball-rim-arcs-blend-stops-at-the-used-up-edge) and scx builds each circle's blend whole, the
 // six meeting in sharp creases: R 14.2 round 1.5 is 7720.732413, R 15 chamfer 2 (past 1.18) is
@@ -179,6 +182,9 @@ if blend != "none" {
         } else {
             expect(out, #{ check: "clean" });
         }
+    } else if centred && edges == "all" && blend == "round" && R > s + sqrt(3.0) * (A - s) + 0.00001 {
+        // no ball patch left at the corners: the rounded cube
+        expect(out, #{ check: "clean", faces: 26 });
     } else if centred && !touch && left == 0 && past < 0.0 {
         // whole rings that stay apart
         expect(out, #{ check: "clean", faces: 13, edges: 21 });

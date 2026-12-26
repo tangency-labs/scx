@@ -19,6 +19,10 @@
 //! the hole at the boss's top, past the floor).
 //!
 //! **Not joined.**
+//! - One that stands in the gap and touches its walls: a rib on the floor, alone or with a pin (row
+//!   PF8789), and the other way about the floor of a slot open to a boss's side. It is told from a
+//!   ledge by its outline ([`Front::stands`]). A bar that hangs on the gap's walls alone stays as long as
+//!   the front leaves them some of it, and goes along from there, as it would be loose.
 //! - A tread beside the moved face's outer outline: a step's shelf, the plate a boss stands
 //!   on, a notch in the side. The face keeps its own footprint there and passes it by
 //!   (rulings D108 and D129, rows PF7508 and PF7643).
@@ -39,13 +43,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, Face, FaceId, FaceSide, Loop, RegionId, Use};
+use scx_bodyq::Convexity;
+use scx_brep::{Brep, Face, FaceId, FaceSide, Loop, RegionId, Use, VertexId};
 use scx_local::{LocalRefusal, MoveRefusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{
@@ -54,10 +59,10 @@ use super::{
 use crate::error::OffsetError;
 
 /// A loop of the body: its face and its place in it.
-type At = (FaceId, usize);
+pub(crate) type At = (FaceId, usize);
 
 /// `asks` on `body` with the faces that go along with them (module docs), or `None` where
-/// none does or `body` is not the winding path's input.
+/// none does and none is left standing on the gap's walls, or `body` is not the winding path's input.
 ///
 /// # Errors
 ///
@@ -83,18 +88,22 @@ pub(crate) fn past_ends(
     // How far each face that goes along moves out along its normal: the farthest of the faces
     // that take it.
     let mut along: BTreeMap<FaceId, f64> = BTreeMap::new();
+    let mut stood = false;
     for &(f, _) in asks {
         let Some(front) = Front::of(body, &ins, f, tol) else {
             continue;
         };
-        for (g, d) in front.joined(budget, stop)? {
+        let (treads, left) = front.joined(budget, stop)?;
+        stood |= left;
+        for (g, d) in treads {
             let far = along.entry(g).or_insert(d);
             if d * front.way > *far * front.way {
                 *far = d;
             }
         }
     }
-    if along.is_empty() {
+    // The footprint cut would take what stands on a wall of the hole for a post under it.
+    if along.is_empty() && !stood {
         return Ok(None);
     }
     let kept = asks.iter().filter(|a| !along.contains_key(&a.0)).copied();
@@ -129,6 +138,9 @@ enum Turn {
 
 /// A loop as a polygon in the front's plane.
 type Outline = Vec<Point2>;
+
+/// The treads that join a front, each with its distance along its normal, and whether one stands.
+type Joined = (Vec<(FaceId, f64)>, bool);
 
 impl<'b> Front<'b> {
     fn of(body: &'b Brep, ins: &'b BTreeMap<FaceId, In>, f: FaceId, tol: f64) -> Option<Self> {
@@ -170,32 +182,38 @@ impl<'b> Front<'b> {
     }
 
     /// The treads that join the front, each with its distance along its normal to the front's
-    /// target. Every inner loop is its own gap.
-    fn joined(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<(FaceId, f64)>, OffsetError> {
+    /// target, and whether one it came to stands instead. Every inner loop is its own gap.
+    fn joined(&self, budget: &mut Budget, stop: &Stop) -> Result<Joined, OffsetError> {
         let mut all: Vec<(FaceId, f64)> = Vec::new();
+        let mut stood = false;
         for gap in self.face.loops().filter(|l| !outer(*l)) {
-            for (tread, d) in self.climbed(gap, budget, stop)? {
+            let (treads, left) = self.climbed(gap, budget, stop)?;
+            stood |= left;
+            for (tread, d) in treads {
                 if !all.iter().any(|a| a.0 == tread) {
                     all.push((tread, d));
                 }
             }
         }
-        if all.is_empty() {
-            return Ok(all);
+        if !all.is_empty() || stood {
+            self.alone()?;
         }
-        self.alone()?;
-        Ok(all)
+        Ok((all, stood))
     }
 
     /// The treads the front comes to from the loop `gap` and joins, by the least height at
-    /// which it can come to each loop of a face.
+    /// which it can come to each loop of a face; and whether one it comes to stands instead.
     fn climbed(
         &self,
         gap: Loop<'b>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Vec<(FaceId, f64)>, OffsetError> {
+    ) -> Result<Joined, OffsetError> {
         let mut out = Vec::new();
+        let mut stood = false;
+        let mut hung: BTreeSet<FaceId> = BTreeSet::new();
+        // The walls round the gap: past them is stock the front takes.
+        let mut round = self.round(gap.uses().flat_map(across).map(Loop::face));
         // The loops the front has yet to climb, and those it has.
         let mut open: BTreeMap<At, f64> = BTreeMap::new();
         let mut done: BTreeSet<At> = BTreeSet::from([at(gap)]);
@@ -207,7 +225,16 @@ impl<'b> Front<'b> {
                 .min_by(|a, b| a.1.total_cmp(b.1))
                 .map(|(&l, &level)| (l, level));
             let Some((by, level)) = next else {
-                return Ok(out);
+                // What hangs goes as a whole: a part of it that stays would be loose.
+                let sent = |g: &In| (g.h - self.me.h + g.d) * self.way;
+                let goes = |f: &FaceId| {
+                    out.iter().any(|(t, _)| t == f)
+                        || (self.ins.get(f)).is_some_and(|g| sent(g) >= self.travel - self.tol)
+                };
+                if !hung.iter().all(goes) {
+                    return Err(self.refused());
+                }
+                return Ok((out, stood));
             };
             open.remove(&by);
             let id = by.0;
@@ -230,6 +257,16 @@ impl<'b> Front<'b> {
                     && !self.stands_on(own, g.d)
                     && self.takes(gap, face, own, budget, stop)?
                 {
+                    let (stands, walls) = self.stands(face, own, &round)?;
+                    match self.held(face, own, &round, budget, stop)? {
+                        Some(tops) => hung.extend(tops),
+                        None if stands => {
+                            stood = true;
+                            continue;
+                        }
+                        None => {}
+                    }
+                    round.extend(self.round(walls.into_iter()));
                     out.push((id, self.me.h + self.me.d - g.h));
                     // One face with the front now: it goes on from every loop.
                     for l in face.loops() {
@@ -253,6 +290,266 @@ impl<'b> Front<'b> {
                 }
             }
         }
+    }
+
+    /// Whether the tread `face` at `own`, with the treads of its plane it meets, stands in the gap
+    /// rather than narrows it. Its outline is wall of the gap in some parts and the drop into what is left of the
+    /// gap in the others (the rise out of it, where the move adds). A ledge has the drop on one side,
+    /// straight or round the hole left, and fills a wall of the gap from one neighbour wall to the other.
+    /// The side of something higher that stands in the gap is no wall of it: `round` has those ([`Front::round`]).
+    /// A rib or a pin has the drop round itself: one run of drops turns about the tread, or two part the gap
+    /// and neither turns back. What fills no wall is no ledge either: a wedge in a corner, ribs that cross,
+    /// and, the same shape, a floor with a hole in each corner. Holes inside the outline say nothing.
+    ///
+    /// A block that fills a wall is the same shape as a ledge, and is read as one.
+    ///
+    /// # Errors
+    ///
+    /// [`MoveRefusal::PassesEnd`] where the outline meets itself at a corner.
+    fn stands(
+        &self,
+        face: Face<'b>,
+        own: f64,
+        round: &BTreeSet<FaceId>,
+    ) -> Result<(bool, Vec<Face<'b>>), OffsetError> {
+        let (sides, walls) = self.sides(face, own, round)?;
+        let last = sides.iter().cycle().skip(sides.len().saturating_sub(1));
+        let Some(first) = sides
+            .iter()
+            .zip(last)
+            .position(|(s, b)| s.is == Is::Drop && b.is != Is::Drop)
+        else {
+            // Drops all round, or none.
+            return Ok((!walls.is_empty(), walls));
+        };
+        // Runs of drops and of what is no drop in turn, the first of drops.
+        let mut runs: Vec<(bool, Vec<Side>)> = Vec::new();
+        for &side in sides.iter().cycle().skip(first).take(sides.len()) {
+            let drop = side.is == Is::Drop;
+            match runs.last_mut() {
+                Some((is, run)) if *is == drop => run.push(side),
+                _ => runs.push((drop, vec![side])),
+            }
+        }
+        for (_, run) in &mut runs {
+            *run = straight(run, self.tol);
+        }
+        let drops = runs.iter().filter(|r| r.0);
+        let turns: Vec<f64> = drops.map(|r| turning(&r.1, self.tol)).collect();
+        let turned = turns.iter().any(|&t| t > 0.0);
+        let parts = turns.iter().filter(|&&t| t >= 0.0).count() > 1;
+        // A wall of the gap between two other sides in one run.
+        let filled = runs.iter().filter(|r| !r.0).any(|(_, run)| {
+            let mut inner = run.iter().skip(1).take(run.len().saturating_sub(2));
+            inner.any(|s| s.is == Is::Wall)
+        });
+        Ok((turned || parts || !filled, walls))
+    }
+
+    /// The faces `walls` round the gap and those that carry them on: across any edge the other pieces of a
+    /// wall cut in its own plane, and across an edge that is level and convex, as from a bevel to the wall
+    /// under it. Every wall set [`Front::sides`] and [`Front::held`] read is made here.
+    fn round(&self, walls: impl Iterator<Item = Face<'b>>) -> BTreeSet<FaceId> {
+        let mut next: Vec<Face<'b>> = walls.collect();
+        let mut all = BTreeSet::new();
+        while let Some(f) = next.pop() {
+            if f.id() == self.me.id || !all.insert(f.id()) {
+                continue;
+            }
+            let Some(of) = self.ins.get(&f.id()) else {
+                continue;
+            };
+            for u in f.uses() {
+                let [a, b] = [u.start(), u.end()].map(|v| self.height(v.point().to_vec()));
+                let bevel = (a - b).abs() <= self.tol
+                    && scx_bodyq::convex_mid(self.body, u.edge().id(), scx_num::math::EFF_ZERO_RAD)
+                        .is_ok_and(|c| c == Convexity::Convex);
+                let on = |g: &Face<'b>| {
+                    self.ins.get(&g.id()).is_some_and(|g| {
+                        // They share an edge, so one way is one plane.
+                        let piece = (g.n - of.n).max_dimension() <= SAME_DIR;
+                        self.turn(g) != Turn::Tread && (piece || bevel)
+                    })
+                };
+                next.extend(across(u).map(Loop::face).filter(on));
+            }
+        }
+        all
+    }
+
+    /// The outline of the tread `face` at `own` and the treads it meets in its plane, as one, each side
+    /// left to right with the tread on its left; and the walls it drops down.
+    fn sides(
+        &self,
+        face: Face<'b>,
+        own: f64,
+        round: &BTreeSet<FaceId>,
+    ) -> Result<(Vec<Side>, Vec<Face<'b>>), OffsetError> {
+        let level = |f: Face<'b>| {
+            self.ins.get(&f.id()).is_some_and(|g| {
+                self.turn(g) == Turn::Tread
+                    && ((g.h - self.me.h) * self.way - own).abs() <= self.tol
+            })
+        };
+        let mut group = BTreeSet::from([face.id()]);
+        let mut next = vec![face];
+        // Each side by the vertex it starts at.
+        let mut from: BTreeMap<VertexId, (Use<'b>, Face<'b>)> = BTreeMap::new();
+        while let Some(f) = next.pop() {
+            for u in f.uses() {
+                let Some(over) = across(u).next().map(Loop::face) else {
+                    return Err(self.refused());
+                };
+                if level(over) {
+                    if group.insert(over.id()) {
+                        next.push(over);
+                    }
+                } else if from.insert(u.start().id(), (u, over)).is_some() {
+                    // The outline meets itself at a corner.
+                    return Err(self.refused());
+                }
+            }
+        }
+        // The loop round the most is the outline; the others are holes in it.
+        let mut best: (f64, Vec<(Use<'b>, Face<'b>)>) = (0.0, Vec::new());
+        while let Some((_, mut side)) = from.pop_first() {
+            let start = side.0.start().id();
+            let mut lp = vec![side];
+            while side.0.end().id() != start {
+                side = from
+                    .remove(&side.0.end().id())
+                    .ok_or_else(|| self.refused())?;
+                lp.push(side);
+            }
+            let pts: Vec<Point2> = lp
+                .iter()
+                .map(|(u, _)| self.flat(u.start().point().to_vec()))
+                .collect();
+            let o = get(&pts, 0, Point2::new(0.0, 0.0));
+            let area: f64 = pts
+                .iter()
+                .zip(pts.iter().cycle().skip(1))
+                .map(|(&a, &b)| (a - o).cross(b - o))
+                .sum();
+            if area.abs() > best.0.abs() {
+                best = (area, lp);
+            }
+        }
+        let (area, lp) = best;
+        let mut walls = Vec::new();
+        let mut sides: Vec<Side> = lp
+            .into_iter()
+            .map(|(u, wall)| {
+                let [a, b] = [u.start(), u.end()].map(|v| self.flat(v.point().to_vec()));
+                let way = b - a;
+                let n = self.ins.get(&wall.id()).map_or(self.me.n, |g| g.n);
+                // The wall looks away from the tread where it drops from it.
+                let away = way.cross(Vec2::new(n.dot(self.x), n.dot(self.y))) * -area.signum();
+                let drop = away * -self.way > 0.0;
+                if drop {
+                    walls.push(wall);
+                }
+                let is = if drop {
+                    Is::Drop
+                } else if round.contains(&wall.id()) {
+                    Is::Wall
+                } else {
+                    Is::Other
+                };
+                Side { way, is }
+            })
+            .collect();
+        if area < 0.0 {
+            sides.reverse();
+            for s in &mut sides {
+                s.way = -s.way;
+            }
+        }
+        Ok((sides, walls))
+    }
+
+    /// The treads of what hangs in the gap with `face`, a tread at `own`, once the front is through; `None`
+    /// where it is held: under some place of one of them the stock goes on down to the front's target. They
+    /// are found by the faces that meet from `face` on, but for the walls `round` the gap, whose stock is
+    /// gone above the target. What a move adds leaves is a space, which nothing need hold.
+    ///
+    /// # Errors
+    ///
+    /// [`MoveRefusal::PassesEnd`] where it goes on past the target without such a place, on a leaning leg;
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    fn held(
+        &self,
+        face: Face<'b>,
+        own: f64,
+        round: &BTreeSet<FaceId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<FaceId>>, OffsetError> {
+        if self.way > 0.0 || self.stock_under(face, own, budget, stop)? {
+            return Ok(None);
+        }
+        let mut tops = vec![face.id()];
+        let mut seen = BTreeSet::from([face.id(), self.me.id]);
+        let mut next = vec![face];
+        let mut past = false;
+        while let Some(f) = next.pop() {
+            for g in f.uses().flat_map(across).map(Loop::face) {
+                if round.contains(&g.id()) || !seen.insert(g.id()) {
+                    continue;
+                }
+                budget.charge(1).map_err(exhausted)?;
+                let deep = g
+                    .uses()
+                    .map(|u| self.height(u.start().point().to_vec()))
+                    .fold(f64::NEG_INFINITY, f64::max);
+                past |= deep > self.travel + self.tol;
+                if self
+                    .ins
+                    .get(&g.id())
+                    .is_some_and(|g| self.turn(g) == Turn::Tread)
+                {
+                    if deep >= self.travel - self.tol {
+                        past = true;
+                    } else if self.stock_under(g, deep, budget, stop)? {
+                        return Ok(None);
+                    } else {
+                        tops.push(g.id());
+                    }
+                }
+                next.push(g);
+            }
+        }
+        if past {
+            return Err(self.refused());
+        }
+        Ok(Some(tops))
+    }
+
+    /// Whether somewhere under the tread `face` at `own` there is stock all the way to the front's target.
+    fn stock_under(
+        &self,
+        face: Face<'b>,
+        own: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let under = self.between(own, |looks| looks > SQUARE);
+        if under.is_empty() {
+            return Ok(true);
+        }
+        let tread = self.loops(face);
+        let lines: Vec<&Outline> = tread.iter().collect();
+        let cells = cells(&lines, &under, self.tol, budget, stop)?;
+        let on = |q: Point2| tread.iter().map(|l| wind(l, q)).sum::<i32>() != 0;
+        Ok(cells
+            .iter()
+            .any(|&q| on(q) && under.iter().all(|f| open(f, q))))
+    }
+
+    /// The loops of `face` in the front's plane.
+    fn loops(&self, face: Face<'b>) -> Vec<Outline> {
+        let flat = |u: Use<'b>| self.flat(u.start().point().to_vec());
+        face.loops().map(|l| l.uses().map(flat).collect()).collect()
     }
 
     /// Whether the move cuts and every wall at the moved face's outline ends at `own` on
@@ -331,14 +628,7 @@ impl<'b> Front<'b> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
-        let tread: Vec<Outline> = face
-            .loops()
-            .map(|l| {
-                l.uses()
-                    .map(|u| self.flat(u.start().point().to_vec()))
-                    .collect()
-            })
-            .collect();
+        let tread = self.loops(face);
         let room = self.carried(gap, own);
         let outline: Vec<Outline> = self
             .face
@@ -347,14 +637,12 @@ impl<'b> Front<'b> {
             .map(|l| self.carried(l, own))
             .collect();
         let over = if self.way > 0.0 {
-            self.over(own)
+            self.between(own, |looks| looks < -SQUARE)
         } else {
             Vec::new()
         };
         let lines: Vec<&Outline> = tread.iter().chain([&room]).chain(&outline).collect();
         let cells = cells(&lines, &over, self.tol, budget, stop)?;
-        // A face is over `q` by all its loops together: a hole in it is open.
-        let open = |f: &[Cover], q: Point2| f.iter().map(|c| wind(&c.pts, q)).sum::<i32>() == 0;
         let on = |q: Point2| tread.iter().map(|l| wind(l, q)).sum::<i32>() != 0;
         let taken = cells
             .iter()
@@ -369,16 +657,16 @@ impl<'b> Front<'b> {
         Ok(taken)
     }
 
-    /// The faces that look back at the front between `own` and its target, clipped to there,
-    /// each by its loops.
-    fn over(&self, own: f64) -> Vec<Vec<Cover>> {
+    /// The faces between `own` and the front's target, clipped to there, each by its loops: those that
+    /// `takes` chooses by how far they look the way the front goes, `-1` straight back at it.
+    fn between(&self, own: f64, takes: impl Fn(f64) -> bool) -> Vec<Vec<Cover>> {
         let mut covers = Vec::new();
         for face in self.body.faces() {
-            let faces_back = self.ins.get(&face.id()).is_some_and(|g| {
-                let up = g.n.dot(self.me.n) * self.way;
-                up < -SQUARE
-            });
-            if !faces_back {
+            let taken = self
+                .ins
+                .get(&face.id())
+                .is_some_and(|g| takes(g.n.dot(self.me.n) * self.way));
+            if !taken {
                 continue;
             }
             let mut loops = Vec::new();
@@ -468,8 +756,60 @@ impl<'b> Front<'b> {
     }
 }
 
+/// Whether the face whose loops are `f` leaves `q` free: by all its loops together, as a hole in it is open.
+fn open(f: &[Cover], q: Point2) -> bool {
+    f.iter().map(|c| wind(&c.pts, q)).sum::<i32>() == 0
+}
+
+/// A side of a tread's outline, the way it runs.
+#[derive(Clone, Copy)]
+struct Side {
+    way: Vec2,
+    is: Is,
+}
+
+/// What a tread's outline has at a side.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Is {
+    /// The drop into what is left of the gap, or the rise out of it where the move adds.
+    Drop,
+    /// A wall round the gap.
+    Wall,
+    /// The side of something else that stands in the gap.
+    Other,
+}
+
+/// `sides` in a row, those of one kind that run on as one within `tol` joined.
+fn straight(sides: &[Side], tol: f64) -> Vec<Side> {
+    let mut out: Vec<Side> = Vec::new();
+    for &s in sides {
+        let on = |p: Side| {
+            let off = p.way.cross(s.way).abs();
+            p.is == s.is && p.way.dot(s.way) > 0.0 && off <= tol * (p.way + s.way).length()
+        };
+        match out.last_mut() {
+            Some(p) if on(*p) => p.way += s.way,
+            _ => out.push(s),
+        }
+    }
+    out
+}
+
+/// How far the line of the straight sides `run` turns to the left from its first to its last, in radians:
+/// zero where the last runs as the first does, within `tol` over its length.
+fn turning(run: &[Side], tol: f64) -> f64 {
+    let turn: f64 = run
+        .iter()
+        .zip(run.iter().skip(1))
+        .map(|(a, b)| scx_num::fmath::atan2(a.way.cross(b.way), a.way.dot(b.way)))
+        .sum();
+    let ends = run.first().zip(run.last());
+    let short = ends.map_or(0.0, |(a, b)| a.way.length().min(b.way.length()));
+    if turn.abs() * short <= tol { 0.0 } else { turn }
+}
+
 /// The loops across the edge of `u`.
-fn across(u: Use<'_>) -> impl Iterator<Item = Loop<'_>> {
+pub(crate) fn across(u: Use<'_>) -> impl Iterator<Item = Loop<'_>> {
     let from = u.fin();
     u.edge()
         .uses()
@@ -477,12 +817,12 @@ fn across(u: Use<'_>) -> impl Iterator<Item = Loop<'_>> {
         .map(Use::lp)
 }
 
-fn at(l: Loop<'_>) -> At {
+pub(crate) fn at(l: Loop<'_>) -> At {
     (l.face().id(), l.index())
 }
 
 /// Whether `l` bounds its face from outside, or cannot be shown not to.
-fn outer(l: Loop<'_>) -> bool {
+pub(crate) fn outer(l: Loop<'_>) -> bool {
     l.record().is_outer(l.face().surface()) != Some(false)
 }
 

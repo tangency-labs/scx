@@ -35,6 +35,7 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
         (TraceError::NoEdge { edge: e }, ErrorKind::Refused),
         (TraceError::Repeated { edge: e }, ErrorKind::Refused),
         (TraceError::Gap { edge: e }, ErrorKind::Refused),
+        (TraceError::SeveralEdges { edge: e }, ErrorKind::Refused),
         (TraceError::NotSmooth { vertex: v }, ErrorKind::Refused),
         (
             TraceError::Size {

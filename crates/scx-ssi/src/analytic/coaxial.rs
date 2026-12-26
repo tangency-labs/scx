@@ -16,9 +16,7 @@
 //! its extent by more than the tolerance: that move's bound `delta` (the axis's offset and
 //! tilt over the extent's reach) is the snap's slack. Projecting onto the meridian plane
 //! moves no two points apart, so meridians more than `tol + delta` apart are surfaces more
-//! than `tol` apart: that is the only `Empty` here, besides the extents' heights apart and two
-//! lines of one slope, which part by the radii gap that says whether they are one (`lines`):
-//! more than `tol` of it is no crossing, though the walls may stand within `tol` square to them.
+//! than `tol` apart: that is the only `Empty` here, besides the extents' heights apart.
 //! Between `tol` and `tol + delta` the answer is [`Closed::General`].
 //!
 //! A ball against a cylinder or a cone (a line and the ball's circle) is read as the pin
@@ -252,14 +250,14 @@ fn lines(
     }
     // Each line's rho at a height (no line here is level: its u has a height).
     let rho = |p: Point2, u: Vec2, h: f64| p.x + u.x * (h - p.y) / u.y;
-    // The lines' gap at a height is their radii's difference there, the pin's test for two
-    // coaxial cones (`coaxial_cones_agree`, surface/surface/p8.rs: radii within the tolerance
-    // at both ends along the axis; its enclosed-bound fallback `revolved_within` bounds the
-    // same radii gap from above, so it never passes a pair this fails). PF5236: two cones a
-    // radii gap `w` past the tolerance are two surfaces though they stand `w cos a` apart
-    // square to the walls (the pin builds the wall between them; 12-13 PF3843 read the square
-    // distance, overturned).
-    let gap = |h: f64| (rho(p1, u1, h) - rho(p2, u2, h)).abs();
+    // The lines' gap at a height, square to them: a point of one line is its rho gap times the
+    // other's `|u.y|` (the cosine of its half angle) from that line, so the larger cosine
+    // bounds both ways. A cone wall or gap is as thick as it stands square to the wall, as a
+    // flat one and a cylinder's (`u.y` 1) are (D138, PF8382; PF5236 read the radii's
+    // difference, the pin's `coaxial_cones_agree`, and kept a wall 0.71 of the tolerance
+    // thick at 45 degrees).
+    let square = u1.y.abs().max(u2.y.abs());
+    let gap = |h: f64| (rho(p1, u1, h) - rho(p2, u2, h)).abs() * square;
     // One line over both extents' heights, end to end (the gap is linear in the height, so
     // its ends bound it): one cylinder or one cone, the same apex and half angle within the
     // tolerance over each extent, decided before any crossing is looked for. The crossing of
@@ -279,16 +277,12 @@ fn lines(
         return Some(Meet::Coincident);
     }
     let Some(x) = x else {
-        // Parallel and apart, by the radii gap that says whether they are one: read square to
-        // them, a pair past the tolerance in radii and within it square to the walls was
-        // neither one nor apart, and the general intersector searched two cones that never
-        // meet for their crossing (PF8381: minutes a union).
-        // `slack` past the tolerance is how far the snap onto one axis moved the second surface
-        // in space. Moved that far, a point's radius less the cone's at its height changes by
-        // up to that over the cosine of the half angle (`|u.y|`), so by so much the gap must
-        // clear the tolerance: a cone turned a hair crosses one its snapped copy stands off.
+        // Parallel and apart, by the gap that says whether they are one: read by two measures,
+        // a pair between them was neither one nor apart, and the general intersector searched
+        // two cones that never meet for their crossing (PF8381: minutes a union).
+        // It is their distance in space, so what the snap moved comes off it as it is.
         let apart = gap(lo.min(hi)).min(gap(lo.max(hi)));
-        return (apart > tol + (slack - tol) / u1.y.abs()).then(|| Meet::Points(Vec::new()));
+        return (apart > slack).then(|| Meet::Points(Vec::new()));
     };
     if x.x >= -tol {
         return Some(Meet::Points(vec![(x, Transversal)]));

@@ -644,7 +644,7 @@ pub(crate) fn solve(
     // perf: on a circle among Gn rounds the corner costs 1.7x to 3.9x the pin's op, most of it
     // the interval enclosures of this patch and the nets downstream (row `SD241`)
     let face = Surface::Nurbs(Arc::new(
-        tangent_to_sides(&srf, &on).map_err(|_| CornerError::Patch)?,
+        tangent_to_sides(&srf, &on, crate::MixedPatch::Current).map_err(|_| CornerError::Patch)?,
     ));
     // tangent to the rounds and T only to the fields' fit and WR-547's angle (module docs)
     let acc = Accuracy::new(Length::from_mm(reach)).ok_or(CornerError::Patch)?;

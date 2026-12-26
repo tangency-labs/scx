@@ -1306,3 +1306,34 @@ fn a_slanted_section_along_three_curved_rails_sweeps_its_lines() {
         }
     }
 }
+
+/// PF8960: the axis a leaning span's stations turn about is read off trial stations, and the
+/// returned sheet owes it in both modes: a segment lofted to one moved 10 along itself, along a
+/// rail that bows between their ends.
+#[test]
+fn the_axis_of_a_leaning_span_in_space_is_the_returned_sheets_debt() {
+    let segment = |x: f64, z: f64| CurveSection {
+        curve: bezier(vec![[x - 5.0, 0.0, z], [x + 5.0, 0.0, z]]),
+        plane: Some((Point3::new(x, 0.0, z), UnitVec3::Z)),
+    };
+    let rail = bezier(vec![[5.0, 0.0, 0.0], [11.0, 0.0, 5.0], [15.0, 0.0, 10.0]]);
+    let doc = fine();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let m = loft_rails_space(
+            &[segment(0.0, 0.0), segment(10.0, 10.0)],
+            core::slice::from_ref(&rail),
+            RailFit::Scale,
+            Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            SpaceEnds::Open,
+            &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
+        )
+        .unwrap();
+        let owed = sampled_on(&m);
+        assert!(owed.contains(&Owed::StationAxis), "{proofs:?}: {owed:?}");
+    }
+}

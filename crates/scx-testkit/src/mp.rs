@@ -17,7 +17,9 @@
 //! only inputs it cannot decide are those whose true value is exactly halfway between two
 //! doubles; those are known for the algebraic functions and the powers `x^(n / 2^k)`, which are
 //! decided exactly instead ([`cbrt`], [`hypot`], [`pow`]), and do not occur for the others
-//! (Lindemann: `e^x`, `ln x`, `sin x`, ... of a nonzero rational are transcendental).
+//! (Lindemann: `e^x`, `ln x`, `sin x`, ... of a nonzero rational are transcendental). No such
+//! theorem is known to cover [`erfc`] and [`ln_gamma`]; a halfway value there would come out as
+//! `None` at a finite argument, and none has.
 //!
 //! No result depends on `fmath`.
 
@@ -654,6 +656,161 @@ fn sinh_cosh_iv(a: f64, p: u64) -> Option<(Iv, Iv)> {
     Some((e.sub(&r, w).scale(-1), e.add(&r, w).scale(-1)))
 }
 
+/// `erfc x` for `|x| <= 28`: `1 - 2/sqrt(pi) (x - x^3/3 + x^5/(5 2!) - ...)`.
+///
+/// The terms rise to `e^(x^2)`, and for `x > 0` the value falls to `e^(-x^2)`: the sum carries
+/// `x^2 log2(e)` bits more than asked for each. The terms alternate, and fall where the sum
+/// is cut.
+fn erfc_iv(x: f64, p: u64) -> Option<Iv> {
+    let lost = if x > 0.0 { 2.9 } else { 1.45 };
+    let w = p + (lost * x * x) as u64 + 64;
+    let v = Iv::f64(x);
+    let x2 = v.mul(&v, w);
+    let mut pw = v.clone();
+    let s = series(v.clone(), w, v.mag_hi().mag().min(0), 1, |_, n| {
+        pw = pw.mul(&x2, w).div_u(n, w).neg();
+        pw.div_u(2 * n + 1, w)
+    });
+    let erf = s.scale(1).div(&pi(w).sqrt(w)?, w)?;
+    Some(Iv::int(1).sub(&erf, w))
+}
+
+/// `Gamma(y)` for `1 <= y <= 2`: the part of `int t^(y-1) e^-t dt` up to a whole `n`, which is
+/// `n^y e^-n (1/y + n/(y (y + 1)) + n^2/(y (y + 1) (y + 2)) + ...)`, and the part past it, between
+/// 0 and `int_n^inf t e^-t dt = (n + 1) e^-n`.
+fn gamma_iv(y: &Iv, p: u64) -> Option<Iv> {
+    let w = p + 32;
+    // (n + 1) e^-n < 2^-w
+    let n = (0.7 * w as f64) as u64 + 16;
+    let ni = Iv::int(n as i64);
+    // Every term is positive, and they fall by half or more from the 2n-th on, which is far
+    // above the cut: the rest is below the last term kept.
+    let mut den = y.clone();
+    let mut term = Iv::int(1).div(y, w)?;
+    let mut s = term.clone();
+    while term.mag_hi().mag() >= -(w as i64) - 8 {
+        den = den.add(&Iv::int(1), w);
+        term = term.mul(&ni, w).div(&den, w)?;
+        s = s.add(&term, w);
+    }
+    let s = s.tail(&term.mag_hi(), w);
+    let head = exp_iv(&y.mul(&ln_iv(n as f64, w), w).sub(&ni, w), w).mul(&s, w);
+    let past = exp_iv(&ni.neg(), w).mul(&Iv::int(n as i64 + 1), w);
+    Some(Iv {
+        lo: head.lo,
+        hi: head.hi.add(&past.hi).round(w, true),
+    })
+}
+
+/// `ln v` for an interval above zero.
+fn ln_of_iv(v: &Iv, p: u64) -> Iv {
+    let (s, e) = ln_iv_parts(v, p);
+    s.add(&ln2(p + 64).mul(&Iv::int(e), p), p)
+}
+
+/// The most terms of the Stirling series [`ln_gamma_stirling`] takes.
+const STIRLING_TERMS: usize = 100;
+
+/// `B_2k / (2k (2k - 1))` for `k` from 1, exactly: the Bernoulli numbers from
+/// `C(n + 1, 0) B_0 + C(n + 1, 1) B_1 + ... + C(n + 1, n) B_n = 0`.
+fn stirling_coefficients() -> &'static [Rat] {
+    static C: OnceLock<Vec<Rat>> = OnceLock::new();
+    C.get_or_init(|| {
+        let mut b = vec![Rat::one()];
+        // row n + 1 of Pascal's triangle
+        let mut row = vec![Rat::one(), Rat::one()];
+        for n in 1..=2 * STIRLING_TERMS {
+            let mut next = vec![Rat::one()];
+            next.extend(row.iter().zip(row.iter().skip(1)).map(|(a, b)| a + b));
+            next.push(Rat::one());
+            row = next;
+            let sum = b
+                .iter()
+                .zip(&row)
+                .fold(Rat::zero(), |s, (b, c)| &s + &(b * c));
+            let last = Rat::from(n as i64 + 1).recip();
+            b.push(-(&sum * &last.unwrap_or_default()));
+        }
+        (1..=STIRLING_TERMS as i64)
+            .filter_map(|k| {
+                let d = Rat::from(2 * k * (2 * k - 1)).recip()?;
+                Some(b.get(2 * k as usize)? * &d)
+            })
+            .collect()
+    })
+}
+
+/// `ln Gamma(x)` for `x > 0` by the Stirling series at `y = x + n`, `y >= 4p`, less
+/// `ln(x (x + 1) ... (y - 1))`. The first term left out bounds the rest. `None` where
+/// [`STIRLING_TERMS`] terms are too few (past 2048 bits).
+fn ln_gamma_stirling(x: f64, p: u64) -> Option<Iv> {
+    let w = p + 64;
+    let least = Dy::int(4 * w as i64);
+    let mut y = Dy::of_f64(x);
+    let mut product = Iv::int(1);
+    while y.cmp(&least) == Ordering::Less {
+        product = product.mul(&Iv::point(y.clone()), w);
+        y = y.add(&Dy::int(1));
+    }
+    let y = Iv::point(y);
+    let half = Iv::int(1).scale(-1);
+    let ln_y = ln_of_iv(&y, w);
+    let mut v = y.sub(&half, w).mul(&ln_y, w).sub(&y, w);
+    v = v.add(&ln_of_iv(&pi(w).scale(1), w).scale(-1), w);
+    let step = y.mul(&y, w).recip(w)?;
+    let mut pw = y.recip(w)?;
+    for c in stirling_coefficients() {
+        let (m, d, e) = c.parts();
+        let top = Iv::point(Dy { m: m.clone(), e });
+        let term = pw
+            .mul(&top, w)
+            .div(&Iv::point(Dy { m: d.clone(), e: 0 }), w)?;
+        let m = term.mag_hi();
+        if m.mag() < -(w as i64) {
+            v = v.tail(&m, w);
+            return Some(v.sub(&ln_of_iv(&product, w), w));
+        }
+        v = v.add(&term, w);
+        pw = pw.mul(&step, w);
+    }
+    None
+}
+
+/// `ln |Gamma(x)|` for a finite `x` that is no pole: below 200 in size from [`gamma_iv`] at the
+/// `y` in `[1, 2)` a whole number away, past that from the Stirling series, below zero with
+/// `|Gamma(-a)| = pi / (a |sin(pi a)| Gamma(a))`.
+fn ln_gamma_iv(x: f64, p: u64) -> Option<Iv> {
+    let w = p + 64;
+    if x.abs() < 200.0 {
+        let shift = x.floor() as i64 - 1;
+        let at = |k: i64| Dy::of_f64(x).add(&Dy::int(k));
+        let factors = if shift > 0 { -shift..0 } else { 0..-shift };
+        let product = factors.fold(Iv::int(1), |m, k| {
+            m.mul(&Iv::point(at(k).abs()).round(w), w)
+        });
+        let g = ln_of_iv(&gamma_iv(&Iv::point(at(-shift)).round(w), w)?, w);
+        let l = ln_of_iv(&product, w);
+        return Some(if shift > 0 {
+            g.add(&l, w)
+        } else {
+            g.sub(&l, w)
+        });
+    }
+    if x > 0.0 {
+        return ln_gamma_stirling(x, p);
+    }
+    let a = -x;
+    let f = a - a.floor();
+    let f = f.min(1.0 - f);
+    let s = if f < 0.25 {
+        sin_cos_small(&pi(w).mul(&Iv::f64(f), w), w).0
+    } else {
+        sin_cos_small(&pi(w).mul(&Iv::f64(0.5 - f), w), w).1
+    };
+    let q = pi(w).div(&s.mul(&Iv::f64(a), w), w)?;
+    Some(ln_of_iv(&q, w).sub(&ln_gamma_stirling(a, p)?, w))
+}
+
 // ---------------------------------------------------------------- the references
 
 /// The double the interval `f(p)` rounds to, at the first precision of the ladder where
@@ -940,6 +1097,31 @@ pub fn atanh(x: f64) -> Option<f64> {
     Some(r.copysign(x))
 }
 
+/// `erfc x`, correctly rounded; `None` for `x` not finite.
+pub fn erfc(x: f64) -> Option<f64> {
+    if !finite(&[x]) {
+        return None;
+    }
+    if x.abs() > 28.0 {
+        // below 2^-1100, and that near 2
+        return Some(if x > 0.0 { 0.0 } else { 2.0 });
+    }
+    if x.abs() < 1e-18 {
+        // within 1.13 |x| of 1
+        return Some(1.0);
+    }
+    correctly_rounded(|p| erfc_iv(x, p))
+}
+
+/// `ln |Gamma(x)|`, correctly rounded; `None` for `x` not finite, a pole (zero or a negative
+/// integer), or 1 or 2, where the value is 0.
+pub fn ln_gamma(x: f64) -> Option<f64> {
+    if !finite(&[x]) || (x <= 0.0 && x == x.floor()) || x == 1.0 || x == 2.0 {
+        return None;
+    }
+    correctly_rounded(|p| ln_gamma_iv(x, p))
+}
+
 /// The double nearest the positive true value `t`, ties to even, found by bisection over
 /// the doubles with `side(q)`, the exact sign of `t - q` at a halfway point `q`.
 pub fn round_by_side(side: impl Fn(&Dy) -> Ordering) -> f64 {
@@ -1097,9 +1279,9 @@ fn exact_pow(a: f64, n: f64) -> Option<f64> {
 // ---------------------------------------------------------------- input
 
 /// A double written as C99 hex (`0x1.8p+3`, `-0x.fffffffffffffp-1022`, `0xd.71bfp-4`), in
-/// decimal (`1`, `-0`, `-1000.0`, `1e-300`), or as `inf`, `nan` or `snan`, each with an optional sign,
-/// rounded to the nearest double as C's `strtod` does (CORE-MATH's files hold a few hex
-/// values below the subnormals); `None` for anything else.
+/// decimal (`1`, `-0`, `-1000.0`, `1e-300`), or as `inf`, `nan`, `qnan` or `snan`, each with an
+/// optional sign, rounded to the nearest double as C's `strtod` does (CORE-MATH's files hold a
+/// few hex values below the subnormals); `None` for anything else.
 pub fn parse_f64(s: &str) -> Option<f64> {
     let s = s.trim();
     let (neg, body) = match s.as_bytes().first() {
@@ -1110,7 +1292,7 @@ pub fn parse_f64(s: &str) -> Option<f64> {
     let sign = |v: f64| if neg { -v } else { v };
     match body {
         "inf" | "infinity" => return Some(sign(f64::INFINITY)),
-        "nan" | "snan" => return Some(f64::NAN),
+        "nan" | "qnan" | "snan" => return Some(f64::NAN),
         _ => {}
     }
     let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) else {
@@ -1187,6 +1369,37 @@ mod tests {
         assert_eq!(exp(-746.0), Some(0.0));
     }
 
+    /// The table of issue 522 and values known in closed form.
+    #[test]
+    fn error_and_gamma_functions_at_known_values() {
+        assert_eq!(erfc(0.0), Some(1.0));
+        assert_eq!(erfc(1.0), Some(0.157_299_207_050_285_13));
+        assert_eq!(erfc(5.0), Some(1.537_459_794_428_035e-12));
+        assert_eq!(erfc(-1.0), Some(1.842_700_792_949_714_8));
+        assert_eq!(erfc(27.5), Some(0.0));
+        assert_eq!(ln_gamma(0.5), Some(0.572_364_942_924_700_1));
+        assert_eq!(ln_gamma(-0.5), Some(1.265_512_123_484_645_4));
+        assert_eq!(ln_gamma(10_001.0), Some(82_108.927_836_814_36));
+        assert_eq!(ln_gamma(3.0), ln(2.0));
+        assert_eq!(ln_gamma(171.0), Some(706.573_062_245_787_4));
+        assert_eq!(ln_gamma(-3.0), None);
+        // The two ways to the same value: Gamma(y) by its integral, and the Stirling series.
+        for x in [1e-3, 0.7, 1.5, 3.25, 42.0, 150.5] {
+            let (a, b) = (ln_gamma_iv(x, 256), ln_gamma_stirling(x, 256));
+            let (Some(a), Some(b)) = (a, b) else {
+                panic!("{x}")
+            };
+            let off = a.sub(&b, 256);
+            assert!(off.lo.sign() <= 0 && off.hi.sign() >= 0, "{x}");
+            assert!(off.mag_hi().mag() < -240, "{x}");
+        }
+        // The Bernoulli numbers: B_2/2 = 1/12, B_12/132 = -691/360360.
+        let c = stirling_coefficients();
+        assert_eq!(c.len(), STIRLING_TERMS);
+        assert_eq!(c[0].to_f64(), 1.0 / 12.0);
+        assert_eq!(c[5].to_f64(), -691.0 / 360_360.0);
+    }
+
     #[test]
     fn parses_hex() {
         assert_eq!(parse_f64("0x1.8p+3"), Some(12.0));
@@ -1204,7 +1417,9 @@ mod tests {
         assert_eq!(parse_f64("0.1"), Some(0.1));
         assert!(parse_f64("-0").is_some_and(|v| v == 0.0 && v.is_sign_negative()));
         assert_eq!(parse_f64("-inf"), Some(f64::NEG_INFINITY));
-        assert!(parse_f64("snan").is_some_and(f64::is_nan));
+        for nan in ["snan", "-qnan"] {
+            assert!(parse_f64(nan).is_some_and(f64::is_nan));
+        }
         // rounded, ties to even
         assert_eq!(parse_f64("0x1.00000000000008p+0"), Some(1.0));
         assert_eq!(

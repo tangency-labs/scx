@@ -78,15 +78,6 @@ const KNOWN: &[Known] = &[
         row: "PF4380",
         under: None,
     },
-    // Under Prove the round near a focal distance (the pin's blend_overflow_first test,
-    // PF2076) builds at the pin's volume, but its certified net of about 12k spans fails the
-    // inner-pole check; Sample's sampled net passes. Its check is slow-listed (73 s).
-    Known {
-        case: "fillets_pin_tests:pt-b66d1ca16293d90b#0",
-        kinds: "CurveShape:InnerPoles",
-        row: "PF2287",
-        under: Some(Proofs::Prove),
-    },
 ];
 
 /// The check's slow list: `<suite>:<case> <row>: <why>` per line.

@@ -1563,6 +1563,8 @@ struct Walked {
     lost: bool,
     /// Where that was seen on the target, and the foot on the tool.
     at: Option<[Point3; 2]>,
+    /// The region of the target that place is in.
+    seen: Option<usize>,
     /// The shallow regions walked through, in order; empty where the side was seen in the
     /// piece beside the cut.
     shallow: Vec<usize>,
@@ -1689,6 +1691,7 @@ fn walk(
         side: None,
         lost: false,
         at: None,
+        seen: None,
         shallow: vec![home],
         beside: 0.0,
         step: met.reach,
@@ -1730,6 +1733,7 @@ fn walk(
                 }
                 out.side = Some(h.signum());
                 out.at = Some([q, foot]);
+                out.seen = Some(r);
                 last = Some(r);
                 if r == home {
                     out.beside = h;
@@ -1775,6 +1779,7 @@ fn walk(
         if h.abs() > met.reach {
             out.side = Some(h.signum());
             out.at = Some([q, foot]);
+            out.seen = Some(seen);
             last = Some(seen);
             out.by = came;
             out.step = step;
@@ -2113,12 +2118,23 @@ fn no_deeper(
         }
     }
     let band = band.expanded(2.0 * met.reach).ok_or_else(defect)?;
-    // The side of the target the tool is on, where the target was seen past the reach from it.
+    // The side of the target the tool is on, where the target was seen past the reach from it: on
+    // the piece it was seen on, which is none of the shallow ones where cuts stand on both sides
+    // of this one (PF8112: a tool's seam inside a dip, a crossing beside it).
+    let ended: BTreeSet<usize> = walks.iter().filter_map(|w| w.seen).collect();
+    let ends = met.on.region.iter().filter(|(_, r)| ended.contains(r));
+    let on = Patch(
+        pieces
+            .iter()
+            .copied()
+            .chain(ends.map(|(&f, _)| f))
+            .collect(),
+    );
     let all = Patch(pieces);
     let mut seen = Vec::with_capacity(2);
     for w in walks.iter().filter(|w| w.side == Some(side)) {
         if let Some([_, foot]) = w.at
-            && let Some((h, _)) = sheet.height(&all, foot, budget, stop)?
+            && let Some((h, _)) = sheet.height(&on, foot, budget, stop)?
         {
             seen.push(h.signum());
         }

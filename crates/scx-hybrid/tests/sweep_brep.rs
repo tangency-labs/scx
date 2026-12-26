@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Check path connectivity and trimmed face exclusion on constructed solids.
 
-use scx_brep::{Brep, Document, op::PlainCx};
+use scx_brep::{Brep, Document, Edge, EdgeShape, op::PlainCx};
+use scx_curve::{Curve, Line};
 use scx_field::Error;
 use scx_hybrid::{
     native::BrepSolid,
@@ -10,13 +11,16 @@ use scx_hybrid::{
 use scx_make::{Span, Turn};
 use scx_num::{
     budget::{Budget, Stop},
+    cert::{Basis, Recorded},
+    fmath::hypot,
     frame::{Frame, Sense},
-    units::Length,
+    units::{Accuracy, Length},
     vector2d::{Point2, Vec2},
     vector3d::Point3,
 };
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
+use std::sync::Arc;
 
 const P: fn(f64, f64) -> Point2 = Point2::new;
 const Q: fn(f64, f64, f64) -> Point3 = Point3::new;
@@ -205,5 +209,154 @@ fn procedural_revolution_has_a_usable_distant_box() -> Result<(), String> {
         segment(&body, Q(6., -4., 0.), Q(6., 4., 0.), 0.125)?,
         Separation::Unresolved(wall.id())
     );
+    Ok(())
+}
+
+/// A valid block whose corner stands 28 nm off its wall: the wall's edges there end 9 nm off
+/// it, and the corner 19 nm off them, inside the check's two reaches of 10 nm. The ball meets
+/// what the wall's own box does not hold.
+#[test]
+fn a_corner_and_an_edge_off_their_wall_keep_the_ball_away() -> Result<(), String> {
+    let doc = Document::default();
+    let size = [MM(2.), MM(2.), MM(2.)];
+    let made = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc));
+    let body = made.map_err(explain)?.body;
+    let most = |x: fn(Point3) -> f64| {
+        body.vertices()
+            .map(|v| x(v.point()))
+            .fold(f64::MIN, f64::max)
+    };
+    let corner = Q(most(|p| p.x), most(|p| p.y), most(|p| p.z));
+    let id = body
+        .vertices()
+        .find(|v| v.point() == corner)
+        .ok_or("no corner")?
+        .id();
+    let ends = body
+        .edges()
+        .filter(|e| e.start().id() == id || e.end().id() == id);
+    let edges: Vec<_> = ends.map(Edge::id).collect();
+    assert_eq!(edges.len(), 3);
+    let mut draft = body.into_draft();
+    for e in edges {
+        let shape = &mut draft.edge_mut(e).ok_or("no edge")?.shape;
+        let EdgeShape::Curve {
+            curve: Curve::Line(l),
+            ..
+        } = shape
+        else {
+            return Err("a block's edge is a line".into());
+        };
+        let o = l.origin();
+        *l = Line::new(Q(o.x + 9e-6, o.y, o.z), l.direction()).map_err(explain)?;
+    }
+    draft.vertex_mut(id).ok_or("no corner")?.point.x += 28e-6;
+    let (body, _) = draft.finish(&doc).map_err(explain)?;
+    let solid = checked(&body, doc)?;
+    let still = |x: f64, z: f64| {
+        let at = Q(corner.x + 1. + x, corner.y, corner.z + z);
+        segment(&solid, at, at, 1.)
+    };
+    // 27 nm off the wall: clear of its box and of the edges', but the corner is in the ball
+    assert!(matches!(still(27e-6, 0.)?, Separation::Unresolved(_)));
+    // 15 nm off the wall beside the edge's middle: clear of the wall, in reach of the edge
+    assert!(matches!(still(15e-6, -1.)?, Separation::Unresolved(_)));
+    assert_eq!(still(50e-6, 0.)?, Separation::Separated);
+    assert_eq!(still(25e-6, -1.)?, Separation::Separated);
+    Ok(())
+}
+
+/// A sphere's pole edge is a point with a record of its own, 1 um, wider than its vertex's. The
+/// vertex stands 18 nm above the pole, so the edge's reach ends at z = 2.001028.
+#[test]
+fn a_pole_edge_keeps_the_ball_off_by_its_own_record() -> Result<(), String> {
+    let doc = Document::default();
+    let made = scx_make::sphere(&Frame::WORLD, MM(2.), &mut PlainCx::new().cx(&doc));
+    let body = made.map_err(explain)?.body;
+    let is_pole = |e: &Edge<'_>| matches!(e.shape(), EdgeShape::Collapsed);
+    let north = body
+        .edges()
+        .find(|e| is_pole(e) && e.start().point().z > 0.)
+        .ok_or("no north pole")?;
+    let (edge, vertex) = (north.id(), north.start().id());
+    let mut draft = body.into_draft();
+    draft.edge_mut(edge).ok_or("no edge")?.accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(MM(0.001)).ok_or("no accuracy")?,
+        basis: Basis::Measured,
+    }));
+    draft.vertex_mut(vertex).ok_or("no vertex")?.point.z += 18e-6;
+    let (body, _) = draft.finish(&doc).map_err(explain)?;
+    let solid = checked(&body, doc)?;
+    let still = |d: f64| segment(&solid, Q(0., 0., 3. + d), Q(0., 0., 3. + d), 1.);
+    for d in [0.001_009, 0.001_014, 0.001_025] {
+        assert!(matches!(still(d)?, Separation::Unresolved(_)), "{d}");
+    }
+    assert_eq!(still(0.001_030)?, Separation::Separated);
+    Ok(())
+}
+
+/// The least distance from the segment `a b` to the solid of revolution about Z whose half
+/// section holds `(r, z)` at the distance `off`: the least over 2,001 places, less their spacing.
+fn clearance(a: Point3, b: Point3, off: impl Fn(f64, f64) -> f64) -> f64 {
+    let d = b - a;
+    let least = (0..=2000).map(|i| {
+        let q = a + d * (f64::from(i) / 2000.);
+        off(hypot(q.x, q.y), q.z)
+    });
+    least.fold(f64::INFINITY, f64::min) - d.dot(d).sqrt() / 4000.
+}
+
+/// Seeded sweeps past a whole ball, a cone with its tip and a ring, told apart by the solids'
+/// own formulas: a separated sweep has a true gap, and one with a wide gap is separated.
+#[test]
+fn separated_sweeps_have_a_true_gap() -> Result<(), String> {
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(50_000_000);
+    let mut cx = plain.cx(&doc);
+    let ball = scx_make::sphere(&Frame::WORLD, MM(2.), &mut cx).map_err(explain)?;
+    let cone = scx_make::cone(&Frame::WORLD, [MM(2.), MM(0.)], MM(3.), &mut cx).map_err(explain)?;
+    let ring = scx_make::torus(&Frame::WORLD, MM(3.), MM(1.), &mut cx).map_err(explain)?;
+    let in_ball = |r: f64, z: f64| hypot(r, z) - 2.;
+    // the cone's slant from (2, 0) to (0, 3), and its base
+    let in_cone = |r: f64, z: f64| {
+        let t = ((2. - r) * 2. + z * 3.) / 13.;
+        let slant = hypot(r - 2. + 2. * t.clamp(0., 1.), z - 3. * t.clamp(0., 1.));
+        let base = hypot((r - 2.).max(0.), z);
+        let inside = z >= 0. && 3. * r + 2. * z <= 6.;
+        slant.min(base) * if inside { -1. } else { 1. }
+    };
+    let in_ring = |r: f64, z: f64| hypot(r - 3., z) - 1.;
+    let offs: [&dyn Fn(f64, f64) -> f64; 3] = [&in_ball, &in_cone, &in_ring];
+    let mut seed = 20_261_226_u64;
+    let mut next = |wide: f64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        wide * ((seed >> 40) as f64 / 8_388_608. - 1.)
+    };
+    for (body, off) in [ball.body, cone.body, ring.body].iter().zip(offs) {
+        let solid = checked(body, Document::default())?;
+        let (mut apart, mut wide) = (0, 0);
+        for _ in 0..200 {
+            let a = Q(next(6.), next(6.), next(6.));
+            let b = Q(next(6.), next(6.), next(6.));
+            let r = 0.75 + next(0.5);
+            let gap = clearance(a, b, off) - r;
+            let anchored = segment(&solid, a, b, r)?;
+            if anchored == Separation::Separated {
+                assert!(gap > -0.01, "{a:?} {b:?} {r} {gap}");
+                apart += 1;
+            } else if gap > 0.05 {
+                assert_eq!(
+                    anchored,
+                    Separation::NoExteriorAnchor,
+                    "{a:?} {b:?} {r} {gap}"
+                );
+                wide += 1;
+            }
+        }
+        eprintln!("{apart} separated, {wide} with a gap and no anchor");
+        assert!(apart >= 40);
+    }
     Ok(())
 }

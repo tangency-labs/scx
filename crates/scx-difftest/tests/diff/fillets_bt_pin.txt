@@ -1,4 +1,4 @@
-# pin d917cbe37fe31a56665c1226ee670f3d3eab26a5 driver d7323f3f575e5a1f
+# pin e5dbdcde309ddb6089e0bb2cc84c11d274b94a33 driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -63,7 +63,7 @@
 17130-shell-slot-wall-chamfer-consumed-by-a-2-mm-inward-shell%233 be26b82d11e1f3e7 built ok 40c2081800000001 ok
 17130-shell-slot-wall-chamfer-consumed-with-the-side-open%233 5056078689b184d8 built ok 40c309c000000000 ok
 17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2%235 d3692ff56bdca95c built ok 40e1d940eac792ce ok
-17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6%235 bf29447690af38dc built ok 40dd1d0fdc328c11 ok
+17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6%235 bf29447690af38dc built ok 40dd1d0fdc328c12 ok
 17991-fillet-head-bottom-round-then-neck-underside-round-r8%235 bfbba19c4bc6fadf built ok 41100e0f489fb1d1 ok
 17991-fillet-head-bottom-round-then-neck-underside-round-r8%238 3d66014ec9fa9d6e built ok 41101f83b3bfd317 ok
 17991-fillet-neck-underside-round-then-head-bottom-round-r8%235 2fa3601064b5d738 built ok 4110336f6faceb06 ok
@@ -130,7 +130,7 @@
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3%239 1495d98ebfa0c628 built ok 40c6da744b3693b6 ok
 20515-fillet-bore-edge-under-a-square-pocket-r2%237 7fae302ddc9f9709 built ok 40c250d29f2fd055 ok
 20515-fillet-plate-end-four-edges-at-half-thickness-r5%233 1ef20ed764a0c7ce built ok 40bd576e3a635122 ok
-20515-fillet-step-riser-concave-and-convex-edges-r1%235 49df76f0bda6d2a7 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.7499999999997726
+20515-fillet-step-riser-concave-and-convex-edges-r1%235 49df76f0bda6d2a7 built ok 40b1f70c20c63a5b ok
 20515-fillet-wall-back-round-r4-5-then-front-round-r6%233 cd3df2350a1b3904 built ok 40ae922c29c4fdb4 ok
 20515-fillet-wall-back-round-r4-5-then-front-round-r6%236 c7b4df773c952bdc refused too%20large:%20it%20builds%20at%20a%20Radius%20of%205.4990000000000006
 20516-chamfer-bar-edge-where-it-joins-a-ball-d1%235 07c39f09430e2ca3 built ok 40b0b265be279a73 ok
@@ -155,7 +155,7 @@
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2%233 7df9abafdaa076f5 built ok 412a9813a3bdf5e0 ok
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2%238 9c5ee83271c01a17 built ok 412a72c712b71307 ok
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4%233 7df9abafdaa076f5 built ok 412a9813a3bdf5e0 ok
-20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4%238 09bcc685e2a933b7 refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20SmFilletEdge::CalcFilletIntSideFace%28%29:%20failure%20to%20calculate%20intersection%20of%20fillet%20surface%20with%20side%20face
+20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4%238 09bcc685e2a933b7 built ok 412a720698f419b9 ok
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1%235 14cf98cb2c86245c built ok 40c037ed387fe99e ok
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1-5%235 efff1d50a8afa4fd built ok 40c03a04721ec2e6 ok
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r2-5%235 f9d1e217a8d9fa26 built ok 40c0408914e191d6 ok

@@ -20,6 +20,7 @@ use scx_surface::blend::{Section, Side};
 use scx_surface::{Definition, Plane, Surface};
 
 use crate::TraceError;
+use crate::link_edge::LinkEdge;
 use crate::pieces::EdgePieces;
 
 /// Directions closer than this (the sine of the angle between unit vectors) are one: a
@@ -67,6 +68,31 @@ impl Link {
         self.pieces.sole()
     }
 
+    /// The edge or the pair it is traced along.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`LinkEdge::of`].
+    pub(crate) fn along<'a>(&self, body: &'a Brep) -> Result<LinkEdge<'a>, TraceError> {
+        LinkEdge::of(body, &self.pieces)
+    }
+
+    /// The edge the chain leaves it by (`exit`), or enters it by.
+    pub(crate) fn end_piece(&self, exit: bool) -> EdgeId {
+        self.pieces.at_end(exit)
+    }
+
+    /// The vertex the chain leaves it at (`exit`), or enters it at.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::NoEdge`].
+    pub(crate) fn end_vertex(&self, body: &Brep, exit: bool) -> Result<VertexId, TraceError> {
+        let edge = self.end_piece(exit);
+        let [start, end] = body.edge(edge).ok_or(TraceError::NoEdge { edge })?.ends();
+        Ok(if exit == self.forward { end } else { start })
+    }
+
     /// Whether the chain runs along the edge's own direction.
     #[must_use]
     pub const fn is_forward(&self) -> bool {
@@ -109,6 +135,45 @@ pub struct Chain {
 }
 
 impl Chain {
+    /// Refuses a link over several edges, in this chain or the one its wedge is measured along
+    /// (row `PF7118`): what takes a finished trace, or a chain that starts off its face, still
+    /// reads a link's one edge ([`Link::sole`]), which of several is the first, without a word in
+    /// a release build.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::SeveralEdges`].
+    pub(crate) fn one_edge_each(&self) -> Result<(), TraceError> {
+        let wedge = self.wedge.iter().flat_map(|w| &w.links);
+        match self
+            .links
+            .iter()
+            .chain(wedge)
+            .find(|l| l.pieces.iter().count() > 1)
+        {
+            Some(l) => Err(TraceError::SeveralEdges { edge: l.lead() }),
+            None => Ok(()),
+        }
+    }
+
+    /// An open chain of one link over two edges, which no maker gives yet.
+    #[cfg(test)]
+    pub(crate) fn over_pair(edges: [EdgeId; 2]) -> Self {
+        Self {
+            links: vec![Link {
+                pieces: EdgePieces::pair(edges),
+                forward: true,
+            }],
+            closed: false,
+            turned: Vec::new(),
+            across: Vec::new(),
+            behind: Vec::new(),
+            sharp: Vec::new(),
+            cornered: false,
+            wedge: None,
+        }
+    }
+
     /// The chain of `edges` of `body`, in order.
     ///
     /// # Errors
@@ -235,8 +300,8 @@ impl Chain {
             .links
             .iter()
             .map(|l| {
-                let edge = body.edge(l.sole())?;
-                let mut f = edge.fins().map(|f| f.face);
+                // a joined link's edges lie between the same two, in the same order
+                let mut f = l.pieces().faces(body);
                 Some([f.next()?, f.next()?])
             })
             .collect();
@@ -423,6 +488,16 @@ struct Tangent {
 /// of the pin's tolerances, so this is the pin's default, fixed.
 pub(crate) const TANGENCY_TOL: f64 = 10.0 * (core::f64::consts::PI / 180.0);
 
+/// Whether two unit directions stand within [`TANGENCY_TOL`] of each other, that angle itself
+/// included (row `PF8740`): it is measured to [`ROUNDING`], so that two edges drawn 10 degrees
+/// apart are read the same whatever the size of the part and wherever it stands, and not by the
+/// last bits of their tangents. The pin compares without the margin: at just 10 degrees it ends
+/// square for most shapes, and for a few by the size of the part.
+pub(crate) fn within_tangency(a: Vec3, b: Vec3) -> bool {
+    let (sin, cos) = (a.cross(b).length(), a.dot(b));
+    cos > 0.0 && fmath::atan2(sin, cos) <= TANGENCY_TOL + ROUNDING
+}
+
 /// How much two blended edges' tangents may turn at their joint and the edges still run on into
 /// each other: the pin's `sm_TestG1Continuity` (solidcore `fillet_corner/g1.rs`
 /// `test_g1_continuity`), the angle between the end tangents under [`TANGENCY_TOL`], whatever
@@ -447,11 +522,10 @@ impl Turns {
     /// How `b` runs on from `a`: `Some(false)` parallel to rounding, `Some(true)` turned within
     /// [`TANGENCY_TOL`], `None` where it does not run on.
     fn joint(self, a: Tangent, b: Tangent) -> Option<bool> {
-        let (sin, cos) = (a.unit.cross(b.unit).length(), a.unit.dot(b.unit));
-        if cos > 0.0 && a.parallel(b) {
+        if a.unit.dot(b.unit) > 0.0 && a.parallel(b) {
             Some(false)
         } else {
-            (cos > 0.0 && self.blended && fmath::atan2(sin, cos) < TANGENCY_TOL).then_some(true)
+            (self.blended && within_tangency(a.unit, b.unit)).then_some(true)
         }
     }
 }
@@ -488,7 +562,8 @@ pub(crate) fn one_direction(
 
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.
 fn chain_tangent(body: &Brep, link: &Link, at_exit: bool) -> Result<Tangent, TraceError> {
-    let (curve, [a, b]) = curve_of(body, link.sole())?;
+    // the edge at the join, on its own parameter: a pair's far edge has its joint elsewhere
+    let (curve, [a, b]) = curve_of(body, link.end_piece(at_exit))?;
     // the end the join is at: the exit of a link runs at its far end along the chain
     let at_end = at_exit == link.forward;
     let (t, side) = if at_end {
@@ -623,18 +698,18 @@ fn fitted_joint(body: &Brep, prev: &Link, next: &Link, read: [Vec3; 2]) -> Optio
         return None;
     }
     let of = |link: &Link, at_exit: bool, unit: Vec3| {
-        let (curve, _) = curve_of(body, link.sole()).ok()?;
+        let (curve, _) = curve_of(body, link.end_piece(at_exit)).ok()?;
         if !matches!(curve, Curve::Nurbs(_)) {
             return Some(unit);
         }
-        let d = faces_tangent(body, link.sole(), at_exit == link.forward)?;
+        let d = faces_tangent(body, link.pieces(), at_exit == link.forward)?;
         Some(if d.dot(unit) < 0.0 { -d } else { d })
     };
     let (a, b) = (of(prev, true, a)?, of(next, false, b)?);
     (a.cross(b).length() <= ROUNDING && a.dot(b) > 0.0).then_some(a)
 }
 
-/// The unit direction (either sense) `e`'s two faces cross in at its end (its last
+/// The unit direction (either sense) the two faces of `pieces` cross in at its end (its last
 /// parameter `at_end`, else its first); `None` where they meet there within
 /// [`PARALLEL_ANGLE_RAD`], or the edge's end cannot be turned onto it ([`turns`]), or a
 /// face has no normal there. A net face is read as an analytic one: the edge is where the
@@ -642,15 +717,17 @@ fn fitted_joint(body: &Brep, prev: &Link, next: &Link, read: [Vec3; 2]) -> Optio
 /// has it. A net's own fit is the face's, and the joint is held to [`ROUNDING`] all the same,
 /// so a corner stays a corner unless the net's normal turns by the corner's own angle to the
 /// bit (row PF840, the concave round first).
-fn faces_tangent(body: &Brep, e: EdgeId, at_end: bool) -> Option<Vec3> {
-    let (curve, [a, b]) = curve_of(body, e).ok()?;
+fn faces_tangent(body: &Brep, pieces: &EdgePieces, at_end: bool) -> Option<Vec3> {
+    // over a pair the edge ends where the two of them do: neither runs the curve's whole length
+    let e = LinkEdge::of(body, pieces).ok()?;
+    let (curve, [a, b]) = e.curve(body).ok()?;
     let Curve::Nurbs(c) = curve else { return None };
     if !turns(c, [a, b]) {
         return None;
     }
     let p = curve.point(if at_end { b } else { a });
-    let mut fins = body.edge(e)?.fins();
-    let (f, g) = (fins.next()?.face, fins.next()?.face);
+    let faces = e.faces(body);
+    let (f, g) = (*faces.first()?, *faces.get(1)?);
     let normal = |f: FaceId| {
         let s = body.face(f)?.surface();
         let at = s
@@ -1164,23 +1241,33 @@ fn rolled_along(body: &Brep, e: EdgeId, r: &Reading) -> bool {
 }
 
 /// Whether `support` is the surface `own`, or `own` carried past its domain by its definition
-/// ([`scx_surface::extend`], as a trace runs a sweep's wall on past an open end, row `PF5521`):
+/// ([`scx_surface::extend`], as a trace runs a sweep's wall on past an open end, row `PF5521`),
+/// or a spline wall run on by its ruled extension ([`crate::trace::ruled_over`], row `PF6126`: a
+/// loft's side beside its rounded seam, whose contact showed `6e-8` rad and was read a crease):
 /// the same surface on `own`'s domain. The two are first compared at `at`, a point of that
 /// domain, where the carried surface is `own` bit for bit.
 fn carried(own: &Surface, support: &Surface, at: Point2) -> bool {
     if own == support {
         return true;
     }
-    let (Surface::Procedural(_), Surface::Procedural(_)) = (own, support) else {
+    if own.point(at) != support.point(at) {
         return false;
-    };
-    let d = support.domain();
-    let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (d.u, d.v) else {
-        return false;
-    };
-    own.point(at) == support.point(at)
-        && scx_surface::extend(own, Extent2d::from_intervals(u, v))
-            .is_ok_and(|x| x.surface == *support)
+    }
+    match (own, support) {
+        (Surface::Procedural(_), Surface::Procedural(_)) => {
+            let d = support.domain();
+            let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (d.u, d.v) else {
+                return false;
+            };
+            scx_surface::extend(own, Extent2d::from_intervals(u, v))
+                .is_ok_and(|x| x.surface == *support)
+        }
+        // perf: the wall run on once more, only where a contact's crease shows past rounding
+        (Surface::Nurbs(n), Surface::Nurbs(s)) => {
+            crate::trace::ruled_over(n, s.domain()).is_ok_and(|x| x == **s)
+        }
+        _ => false,
+    }
 }
 
 /// The side of each face's surface the ball lies on, from the reading (the knife-edge
@@ -1281,6 +1368,49 @@ pub(crate) fn sides_across(
         return Err(TraceError::Smooth { edge });
     }
     sides(body, edge, size, budget, stop)
+}
+
+/// The parts [`sides_along`] reads an edge in: 17 readings, both ends and 15 between.
+const ALONG: u32 = 16;
+
+/// [`sides`] where they are the same at all 17 readings along `edge`, both ends and 15 between;
+/// `None` where they differ, or the faces continue each other or fold onto each other at one of
+/// them. **This proves nothing between the readings**, and must not be used to choose the side
+/// the material is on: it serves only to put off a judgement that is made again after the build
+/// ([`crate::runout::takes_away`]).
+///
+/// # Errors
+///
+/// As [`sides`], but [`TraceError::Smooth`] and [`TraceError::Osculating`], which answer.
+pub(crate) fn sides_along(
+    body: &Brep,
+    edge: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Side; 2]>, TraceError> {
+    let (_, [a, b]) = curve_of(body, edge)?;
+    let mut all = None;
+    for i in 0..=ALONG {
+        let t = if i == ALONG {
+            b
+        } else {
+            a + (b - a) * f64::from(i) / f64::from(ALONG)
+        };
+        let r = read(body, edge, t, budget, stop)?;
+        let here = match decide_sides(body, edge, &r, size) {
+            Ok((here, None)) => here,
+            Ok((_, Some(_))) | Err(TraceError::Smooth { .. } | TraceError::Osculating { .. }) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        if all.is_some_and(|s| s != here) {
+            return Ok(None);
+        }
+        all = Some(here);
+    }
+    Ok(all)
 }
 
 /// Whether `edge`'s two faces meet tangentially at its middle, running on into each other
@@ -1511,9 +1641,12 @@ pub(crate) fn measure_chain(
     let mut own: Vec<Own> = links
         .iter()
         .map(|link| {
-            let e = link.sole();
-            let reading = curve_of(body, e)
-                .and_then(|(_, [a, b])| read(body, e, 0.5 * (a + b), budget, stop));
+            // a pair is read on the edge its own middle lies on
+            let (e, t) = match link.along(body).and_then(|e| e.middle(body)) {
+                Ok(at) => at,
+                Err(cause) => return (Err(cause), None),
+            };
+            let reading = read(body, e, t, budget, stop);
             let wedge = reading.as_ref().ok().and_then(|r| wedge_of(e, r));
             (reading, wedge)
         })
@@ -1560,7 +1693,8 @@ pub(crate) fn measure_chain(
     // spent budget cut short says nothing of the law (row PF5145, t2 1221zzTB)
     let chain_bends = links
         .iter()
-        .any(|link| crate::chamfer_section::held_from_edge(body, link.sole()));
+        .flat_map(|link| link.pieces().iter())
+        .any(|e| crate::chamfer_section::held_from_edge(body, e));
     let chain_bend = match (chain_bends, conflict) {
         (false, _) => ChainBend::Straight,
         (true, false) => ChainBend::Bends,
@@ -1601,15 +1735,10 @@ pub(crate) fn split_runs(body: &Brep, chain: &Chain) -> Vec<Vec<usize>> {
         let (Some(a), Some(b)) = (links.get(k), links.get(next)) else {
             return false;
         };
-        let Some(edge) = body.edge(a.sole()) else {
+        let Ok(v) = a.end_vertex(body, true) else {
             return false;
         };
-        let v = if a.is_forward() {
-            edge.end().id()
-        } else {
-            edge.start().id()
-        };
-        matches!(seam_step(body, a.sole(), v, true), Ok(Some(s)) if b.covers(s.next))
+        matches!(seam_step(body, a.end_piece(true), v, true), Ok(Some(s)) if b.covers(s.next))
     };
     let mut runs: Vec<Vec<usize>> = Vec::new();
     for k in 0..links.len() {
@@ -1644,9 +1773,12 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
     let mut parts = Vec::with_capacity(run.len());
     for &k in run {
         let link = links.get(k)?;
-        let (curve, [a, b]) = curve_of(body, link.sole()).ok()?;
-        let width = accuracy(body, body.edge(link.sole())?);
-        parts.push((link, curve, a, b, width));
+        // every piece in the chain's order, each over its own interval
+        for e in link.pieces().iter() {
+            let (curve, [a, b]) = curve_of(body, e).ok()?;
+            let width = accuracy(body, body.edge(e)?);
+            parts.push(((link, e), curve, a, b, width));
+        }
     }
     let (_, first, ..) = parts.first()?;
     let shared = parts.iter().all(|(_, c, ..)| c == first);
@@ -1664,7 +1796,7 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
     }
     let half = 0.5 * spans.iter().sum::<f64>();
     let mut before = 0.0;
-    for ((link, c, a, b, width), s) in parts.iter().zip(&spans) {
+    for (((link, e), c, a, b, width), s) in parts.iter().zip(&spans) {
         if before + s < half {
             before += s;
             continue;
@@ -1688,7 +1820,7 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
                 | scx_nurbs::arc_length::AtLength::PastEnd { param, .. } => param,
             }
         };
-        return Some((link.sole(), t));
+        return Some((*e, t));
     }
     None
 }
@@ -2009,16 +2141,17 @@ mod tests {
     }
 
     /// The pin's `sm_TestG1Continuity` at its default tolerance: a blended joint runs on under
-    /// 10 degrees, whatever the size, and not at or over it, nor where the next edge turns back.
+    /// 10 degrees, whatever the size, and not over it, nor where the next edge turns back; at 10
+    /// degrees it runs on ([`within_tangency`]).
     /// With no blend only a parallel joint runs on.
     #[test]
     fn a_blended_joint_runs_on_under_the_pin_s_ten_degrees() {
         let blended = Turns::of(Some(Length::from_mm(2.0)));
-        for deg in [0.0, 1e-9, 4.4e-2, 1.0, 9.999] {
+        for deg in [0.0, 1e-9, 4.4e-2, 1.0, 9.999, 10.0, 10.0 + 1e-9] {
             let (a, b) = apart(deg);
             assert!(blended.joint(a, b).is_some(), "{deg}");
         }
-        for deg in [10.0001, 10.01, 45.0, 170.0, 180.0] {
+        for deg in [10.000_001, 10.0001, 10.01, 45.0, 170.0, 180.0] {
             let (a, b) = apart(deg);
             assert!(blended.joint(a, b).is_none(), "{deg}");
         }
@@ -2339,6 +2472,37 @@ mod tests {
         }
     }
 
+    /// Row `PF7118`: a link over a pair is read at its outer ends, on the edge that ends there,
+    /// whichever way the chain runs; its faces are those of both edges.
+    #[test]
+    fn a_link_over_a_pair_is_read_at_its_outer_ends() {
+        let body = crate::link_edge::tests::rods(90.0);
+        let pair = crate::link_edge::tests::a_pair(&body);
+        let ([first, last], [start, end]) = (pair.edges(), pair.ends(&body).unwrap());
+        for (forward, [into, out], [from, to]) in [
+            (true, [first, last], [start, end]),
+            (false, [last, first], [end, start]),
+        ] {
+            let link = Link {
+                pieces: EdgePieces::pair([into, out]),
+                forward,
+            };
+            for (exit, edge, vertex) in [(false, into, from), (true, out, to)] {
+                assert_eq!(link.end_vertex(&body, exit), Ok(vertex));
+                let alone = Link::over(edge, forward);
+                let got = chain_tangent(&body, &link, exit).unwrap();
+                let own = chain_tangent(&body, &alone, exit).unwrap();
+                assert_eq!((got.unit, got.rounding), (own.unit, own.rounding));
+            }
+        }
+        let chain = Chain::over_pair([first, last]);
+        for f in body.faces() {
+            let beside = pair.faces(&body).contains(&f.id());
+            let along = crate::insert::along_every_link(&body, &chain, f.id());
+            assert_eq!(along, beside);
+        }
+    }
+
     /// A blended chain takes a fitted edge's joint as the pin does, a turn within its
     /// tangency tolerance that both runs reach in one section (row `PF1001`, the pin's Join);
     /// unblended, the edge's faces still say it runs on straight (row `PF840`).
@@ -2652,5 +2816,37 @@ mod tests {
         let (body, _, wall, _) = two_creases_at_one_vertex(1.2 * bound);
         let at = along(&body, wall).unwrap();
         assert!(!unseen_at(&body, wall, &at, reach, 1.0, &mut budget, &stop).unwrap());
+    }
+
+    /// Row PF6126: a round holds a spline wall run on past its edge, and its contact with the
+    /// wall is no crease: the run-on is the wall carried on. A wall one point of whose net is a
+    /// unit in the last place off is another wall, whose crease is read; so is one run on by its
+    /// end pieces' own polynomials in place of the ruled extension.
+    #[test]
+    fn a_spline_wall_run_on_is_the_wall_and_no_other_is() {
+        let wall = |last: f64| {
+            let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 20.0],
+                [5.0, 2.0, 0.0],
+                [5.0, 1.0, 20.0],
+                [10.0, 0.0, 0.0],
+                [9.0, last, 20.0],
+            ];
+            NurbsSurface::new(u, v, Net::new(3, 2, net).unwrap(), None).unwrap()
+        };
+        let own = wall(0.5);
+        let to = Extent2d::from_corners(Point2::new(-1.0, 0.0), Point2::new(2.0, 1.0)).unwrap();
+        let on = Surface::Nurbs(Arc::new(crate::trace::ruled_over(&own, to).unwrap()));
+        let at = Point2::new(0.3, 0.0);
+        assert!(carried(&Surface::Nurbs(Arc::new(own.clone())), &on, at));
+        // the same foot row, so the same point at `at`: the net alone tells them apart
+        let other = Surface::Nurbs(Arc::new(wall(0.5_f64.next_up())));
+        assert_eq!(other.point(at), on.point(at));
+        assert!(!carried(&other, &on, at));
+        let smooth = Surface::Nurbs(Arc::new(own.extended(to).unwrap()));
+        assert!(!carried(&Surface::Nurbs(Arc::new(own)), &smooth, at));
     }
 }

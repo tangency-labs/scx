@@ -164,12 +164,16 @@ fn whole_and_split() -> Vec<(&'static str, Brep)> {
 /// Stretched along the round alone the net is a cylinder, across it an elliptic one. Either way
 /// walls that do not reach each other run on to it (the pin builds 3400.346516 and 4662.127608
 /// twice as long at walls of 1 and 1.4), those that pass each other end square where it begins,
-/// and a split of it changes nothing, though each piece is on its own net.
+/// and a split of it moves nothing, though each piece is on its own net. What is left of the round
+/// keeps the split (row PF7489): one face more where it runs round the opening, one more over each
+/// end wall where the walls end square.
 #[test]
 fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
     let mut wrong = Vec::new();
+    let mut whole = Vec::new();
     for (what, b) in whole_and_split() {
         let faces = rounds(&b);
+        let mut case = 0;
         for (long, by) in [(2.0, 1.0), (1.0, 1.0001), (1.0, 2.0)] {
             let net = stretched(&b, [long, by, 1.0], 0.0);
             assert!(matches!(
@@ -197,6 +201,14 @@ fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
                         if sound != Class::Solid || (v - want).abs() > 1e-9 * want {
                             wrong.push(format!("{what}: {sound:?}, {v} for {want}"));
                         }
+                        let n = made.faces().count();
+                        if faces.len() == 1 {
+                            whole.push(n);
+                        } else if n != whole[case] + if top > side { 1 } else { 2 } {
+                            let one = whole[case];
+                            wrong.push(format!("{what}: {n} faces, {one} with the round whole"));
+                        }
+                        case += 1;
                     }
                     Err(e) => wrong.push(format!("{what}: {e:?}")),
                 }

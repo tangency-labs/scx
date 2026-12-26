@@ -84,6 +84,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{creased_at, net_turns_back};
 
+use super::apart;
 use super::connect::SectionPoint;
 use super::crossing::{Necks, Walls, crossing_alone, named};
 use super::draft::DraftEnd;
@@ -250,7 +251,7 @@ impl Loft {
     }
 
     /// `ends` held by its rule.
-    const fn leaves(&self, ends: [Leave; 2]) -> Leaves {
+    pub(super) const fn leaves(&self, ends: [Leave; 2]) -> Leaves {
         Leaves {
             ends,
             rule: self.leave_rule,
@@ -561,15 +562,15 @@ fn loft_within(
     // The plan with its first normal pointing `way`, its ends' leaves on its skin. A leave turns
     // toward the side the free loft leaves its section to, whichever way the normals point, so
     // both ways round have the one skin.
+    let holds = |way: Way| Holds {
+        connectors: &how.connectors,
+        corners: &how.corners,
+        way,
+        piecewise,
+        ..Holds::default()
+    };
     let planned = |way: Way, cx: &mut Cx<'_>, budget: &mut Budget| -> Result<Plan, MakeError> {
-        let to = Holds {
-            connectors: &how.connectors,
-            corners: &how.corners,
-            way,
-            piecewise,
-            ..Holds::default()
-        };
-        let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
+        let mut plan = Plan::build(sections, how.ends, holds(way), *doc, budget, stop)?;
         plan.owe(cx);
         if let Some(leaves) = leave::leaves_of(plan.ends)? {
             plan.turn(
@@ -593,6 +594,14 @@ fn loft_within(
             plan.crossing(zone, stop)
         }
     };
+    // A refusal of crossing walls suggests an angle. The free skin is planned
+    // again for it, so only a refused loft pays.
+    let named = |e: LoftError, way: Way, budget: &mut Budget| -> MakeError {
+        apart::named(e, how, zone, stop, || {
+            Plan::build(sections, how.ends, holds(way), *doc, budget, stop)
+        })
+        .into()
+    };
     let mut first = crossed(&plan);
     if let Ok(found) = &mut first {
         plan.neck(core::mem::take(found), cx);
@@ -600,7 +609,7 @@ fn loft_within(
     if plan.necks.is_empty()
         && let Some(made) = super::flat::flat(&plan, cx)?
     {
-        first?;
+        first.map_err(|e| named(e, Way::Step, budget))?;
         return Ok(made);
     }
     let inside_out = |e: &MakeError| {
@@ -615,7 +624,7 @@ fn loft_within(
             let mut plan = planned(Way::Back, cx, budget)?;
             // Matched anew, its sections may lie back where the first plan's did not.
             lies_back(&plan, &how.folds, zone, budget, stop)?;
-            let found = crossed(&plan)?;
+            let found = crossed(&plan).map_err(|e| named(e, Way::Back, budget))?;
             plan.neck(found, cx);
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
@@ -626,10 +635,10 @@ fn loft_within(
             Ok(back)
         }
         // Only now: a loft that is inside out may cross itself this way round and not the other.
-        other => {
-            first?;
-            other
-        }
+        other => match first {
+            Ok(_) => other,
+            Err(e) => Err(named(e, Way::Step, budget)),
+        },
     }
 }
 
@@ -702,7 +711,7 @@ impl Plan {
     }
 
     /// [`crossing`](super::crossing::crossing) of its skin.
-    fn crossing(&self, zone: f64, stop: &Stop) -> Result<Necks, LoftError> {
+    pub(super) fn crossing(&self, zone: f64, stop: &Stop) -> Result<Necks, LoftError> {
         let us = self.cuts(&self.plain.surface).us;
         let level = self.placed.first().map(|on| on.n);
         let last = self.placed.last().filter(|_| self.apex.is_none());
@@ -921,7 +930,7 @@ impl Plan {
     }
 
     /// Its skin turned at its ends as `leaves` say, its swell as `swell` does.
-    fn turn(
+    pub(super) fn turn(
         &mut self,
         leaves: Leaves,
         swell: Swell,

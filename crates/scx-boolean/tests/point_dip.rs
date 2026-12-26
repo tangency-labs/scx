@@ -280,11 +280,15 @@ fn each_order(
         if let Some(exact) = removed {
             crate::x::removal_recorded(&done, exact, &tag);
         } else {
-            assert!(
-                done.report.warnings.is_empty(),
-                "{tag}: {:?}",
-                done.report.warnings
-            );
+            if solids == 2 && op == BooleanOp::Union {
+                crate::x::touch_named_alone(&done, &tag);
+            } else {
+                assert!(
+                    done.report.warnings.is_empty(),
+                    "{tag}: {:?}",
+                    done.report.warnings
+                );
+            }
             assert!(b.removed().is_empty(), "{tag}");
         }
         if solids > 0 {

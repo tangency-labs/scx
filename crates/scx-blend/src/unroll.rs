@@ -38,10 +38,27 @@ fn exact_sum(x: f64, y: f64) -> Option<f64> {
     (s.is_finite() && err == 0.0).then_some(s)
 }
 
+pub(crate) use scx_nurbs_surface::closure::closed_exactly;
 /// The axis along which a NURBS surface closes exactly across its domain's ends, with that
 /// domain's length ([`scx_nurbs_surface::closure::closed_exactly_axis`], the one test the
 /// check reads too).
 pub(crate) use scx_nurbs_surface::closure::closed_exactly_axis as closed_axis;
+
+/// The most the unit normals on the two sides of a cut may be apart for one support to run on
+/// across it: the angle in radians up to which the offset takes an edge as smooth.
+const CUT_NORMALS: f64 = 1e-4;
+
+/// Whether the oriented tangent planes of `n` on the two sides of its cut across `axis`, where it
+/// closes ([`closed_axis`]), are shown to be one to [`CUT_NORMALS`] all along the cut
+/// ([`NurbsSurface::seam_normals_within`], the offset by 1 closing to that): a ball rolls on
+/// across it. The partials across the cut alone do not say it, as
+/// [`NurbsSurface::with_smooth_periods`] reads them: where they lean along the cut by far more
+/// than they leave it, they are near each other over a right angle between the normals. A cut
+/// that is not decided is not smooth here.
+pub(crate) fn one_plane_at_cut(n: &NurbsSurface<3>, axis: ParamAxis) -> bool {
+    n.seam_normals_within(axis, 1.0, 2.0 * CUT_NORMALS)
+        .unwrap_or(false)
+}
 
 /// Whole lengths moved per axis, with the lengths ([`scx_brep::pcurve::shifted`]'s `m` and
 /// `periods`).
@@ -52,28 +69,59 @@ pub(crate) type Moves = ([f64; 2], [Option<f64>; 2]);
 /// [`scx_brep::pcurve::shifted`]); `uv` itself and `None` where it is inside or `s` does
 /// not close.
 pub(crate) fn home(s: &Surface, uv: Point2) -> (Point2, Option<Moves>) {
-    let Some((axis, l, d)) = closed_on(s) else {
-        return (uv, None);
-    };
-    let x = match axis {
-        ParamAxis::U => uv.x,
-        ParamAxis::V => uv.y,
-    };
-    let k = if x > d.max() {
-        -((x - d.min()) / l).floor()
-    } else if x < d.min() {
-        ((d.max() - x) / l).floor()
-    } else {
-        0.0
-    };
-    if k == 0.0 || !k.is_finite() {
-        return (uv, None);
+    let (mut at, mut m, mut lengths) = ([uv.x, uv.y], [0.0; 2], [None; 2]);
+    for (i, closing) in closings(s).into_iter().enumerate() {
+        let (Some((_, l, d)), Some(x)) = (closing, at.get_mut(i)) else {
+            continue;
+        };
+        let k = if *x > d.max() {
+            -((*x - d.min()) / l).floor()
+        } else if *x < d.min() {
+            ((d.max() - *x) / l).floor()
+        } else {
+            0.0
+        };
+        if k == 0.0 || !k.is_finite() {
+            continue;
+        }
+        *x += k * l;
+        if let (Some(m), Some(length)) = (m.get_mut(i), lengths.get_mut(i)) {
+            (*m, *length) = (k, Some(l));
+        }
     }
-    let moved = x + k * l;
-    match axis {
-        ParamAxis::U => (Point2::new(moved, uv.y), Some(([k, 0.0], [Some(l), None]))),
-        ParamAxis::V => (Point2::new(uv.x, moved), Some(([0.0, k], [None, Some(l)]))),
+    let moved = lengths.iter().any(Option::is_some);
+    (Point2::new(at[0], at[1]), moved.then_some((m, lengths)))
+}
+
+/// Each axis `s` closes on, u then v: a net closed both ways (a torus's) has two
+/// ([`closed_on`] names the axis of one closed one way only).
+fn closings(s: &Surface) -> [Option<(ParamAxis, f64, Extent1d)>; 2] {
+    if let Surface::Nurbs(n) = s {
+        return [ParamAxis::U, ParamAxis::V].map(|axis| {
+            let l = closed_exactly(n, axis)?;
+            Some((axis, l, n.knot_vector(axis).domain()))
+        });
     }
+    match closed_on(s) {
+        Some(c) if c.0 == ParamAxis::U => [Some(c), None],
+        c => [None, c],
+    }
+}
+
+/// `uv` on `s` moved to `line`'s side of the cut: where `s` closes along `line`'s axis (0 for u,
+/// 1 for v) and `uv` is at the other end of its domain than `line`'s value, by the whole length
+/// between them. The two are one point of `s` in space; a face beside the cut holds only its own.
+/// This picks the nearest copy for a seed, no more: a closed net that records no period need not
+/// read the same a little past the cut and a little inside its other end, so what is solved from the
+/// seed is still held to its place.
+pub(crate) fn beside(s: &Surface, uv: Point2, line: (usize, f64)) -> Point2 {
+    let (axis, value) = line;
+    let mut at = [uv.x, uv.y];
+    let length = closings(s).get(axis).copied().flatten().map(|c| c.1);
+    if let (Some(l), Some(x)) = (length, at.get_mut(axis)) {
+        *x += ((value - *x) / l).round() * l;
+    }
+    Point2::new(at[0], at[1])
 }
 
 /// Where pcurve `c`, over `over` and near its parameter `t`, crosses the line `s` is cut open
@@ -255,8 +303,12 @@ fn norm(v: &[f64]) -> f64 {
 pub(crate) fn home_gap(s: &Surface) -> Option<f64> {
     match s {
         Surface::Nurbs(n) => {
-            let (axis, l) = closed_axis(n)?;
-            copy_gap(n, axis, l)
+            let gaps = closings(s).into_iter().flatten();
+            let mut all = None;
+            for (axis, l, _) in gaps {
+                all = Some(all.unwrap_or(0.0) + copy_gap(n, axis, l)?);
+            }
+            all
         }
         // the face is read by its definition, whose period is exact: the copy the rail was
         // traced on is its support's, whose gap the rail's bound carries already
@@ -301,13 +353,18 @@ pub(crate) fn past_copies(
     over: Extent1d,
     budget: &mut Budget,
 ) -> Result<Option<f64>, Exhausted> {
-    let (Some((axis, _, own)), Surface::Nurbs(n)) = (closed_on(face), support) else {
+    let Surface::Nurbs(n) = support else {
+        return Ok(Some(0.0));
+    };
+    // the one axis the support is the face's copies along
+    let copied = closings(face).into_iter().flatten().find(|(axis, _, own)| {
+        let all = n.knot_vector(*axis).domain();
+        all.min() < own.min() && own.max() < all.max()
+    });
+    let Some((axis, _, own)) = copied else {
         return Ok(Some(0.0));
     };
     let all = n.knot_vector(axis).domain();
-    if !(all.min() < own.min() && own.max() < all.max()) {
-        return Ok(Some(0.0));
-    }
     let side = match axis {
         ParamAxis::U => n.knot_vector(ParamAxis::V).domain(),
         ParamAxis::V => n.knot_vector(ParamAxis::U).domain(),
@@ -432,6 +489,7 @@ pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<N
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::frame::{Frame, Sense};
     use scx_num::interval::round_up;
     use scx_nurbs::Approach;
 
@@ -482,6 +540,52 @@ mod tests {
                     let gap = (0..3).map(|i| (got[i] - at[i]).abs()).fold(0.0, f64::max);
                     assert!(gap < 1e-12, "u {u} copy {c}: {gap}");
                 }
+            }
+        }
+    }
+
+    /// A closed wall 50 high over one span of degree 5, its first leg leaning along the cut by
+    /// 10 for 0.0005 off it, its last leg `last`.
+    fn leaning(last: [f64; 3]) -> NurbsSurface<3> {
+        let u = KnotVector::new(5, [[0.0; 6], [1.0; 6]].concat()).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let end = [0.0; 3];
+        let before = last.map(|x| 0.0 - x);
+        let rows = [
+            end,
+            [0.0005, 0.0, 10.0],
+            [2.0, 0.0, 0.0],
+            [0.0, -2.0, 0.0],
+            before,
+            end,
+        ];
+        let pts = rows
+            .iter()
+            .flat_map(|p| [0.0, 50.0].map(|z| [p[0], p[1], p[2] + z]))
+            .collect();
+        NurbsSurface::new(u, v, Net::new(6, 2, pts).unwrap(), None).unwrap()
+    }
+
+    /// Row `PF7311`: the legs of the two sides are within 1e-4 of each other's length, and the
+    /// normals at a right angle: a crease, whichever parameter closes. The same wall with its
+    /// last leg as its first is smooth, and so is a ball's image, whose cut ends at its poles.
+    #[test]
+    fn a_crease_whose_legs_lean_along_the_cut_is_not_one_plane() {
+        let ten = scx_num::units::Length::from_mm(10.0);
+        let ball = scx_surface::Sphere::new(Frame::WORLD, ten, Sense::Forward).unwrap();
+        let over = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let ball = ball.to_nurbs(&over).unwrap();
+        for (n, smooth) in [
+            (leaning([0.0, 0.0005, 10.0]), false),
+            (leaning([0.0005, 0.0, 10.0]), true),
+            (ball, true),
+        ] {
+            for n in [n.swapped(), n] {
+                let (axis, _) = closed_axis(&n).unwrap();
+                assert_eq!(one_plane_at_cut(&n, axis), smooth, "{axis:?}");
+                // what the partials alone say
+                let said = std::sync::Arc::new(n).with_smooth_periods();
+                assert!(said.period(axis).is_some(), "{axis:?}");
             }
         }
     }

@@ -12,12 +12,15 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::{LocalError, LocalRefusal, ReplaceRefusal};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_offset::{OffsetError, OffsetUnsupported};
 use scx_planar::{Region, Segment};
 use scx_surface::{Plane, Surface, blend::Section};
@@ -368,6 +371,82 @@ fn a_smooth_lip_comes_off_only_where_none_of_it_stands_out() {
             let (made, want) = draft(rise, top);
             let v = made.unwrap();
             assert!((v - want).abs() < 1e-6, "{off} {top}: {v} for {want}");
+        }
+    });
+}
+
+/// `body` of [`lipped`] with its flat lip, z = 10 to 11, on a net that runs to `end` there (1 the
+/// lip's end), its uses those of the flat lip, recorded to 0.05 as a read file's may be. The net is flat to 0.969; from
+/// there it swells out between the lip's two sides, to `out` at the lip's end, as a square.
+fn on_short_net(body: &Brep, end: f64, out: f64, cx: &Cx<'_>) -> Brep {
+    let bend = 0.969;
+    let net = |end: f64, out: f64| {
+        let far = (end - bend) / (1. - bend);
+        let last = 2. * out * far * far;
+        let up = [
+            (0., 0.),
+            (0.5 * bend, 0.),
+            (0.5 * (bend + end), 0.),
+            (end, last),
+        ];
+        let points = up.iter().flat_map(|&(z, h)| {
+            [(0., 0.), (10., h), (20., 0.)].map(|(x, h)| [x, 10. + h, 10. + z])
+        });
+        let u = KnotVector::new(2, vec![0., 0., 0., bend, end, end, end]).unwrap();
+        let v = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let net = NurbsSurface::new(u, v, Net::new(4, 3, points.collect()).unwrap(), None);
+        Surface::Nurbs(Arc::new(net.unwrap()))
+    };
+    let lip = body
+        .faces()
+        .find(|f| {
+            f.uses()
+                .all(|u| u.start().point().y > 9.999 && u.start().point().z > 9.999)
+        })
+        .unwrap()
+        .id();
+    let mut draft = body.edit();
+    draft.face_mut(lip).unwrap().surface = net(1., 0.);
+    let mut budget = Budget::unlimited();
+    draft
+        .write_pcurves_fitting(lip, cx.doc, Proofs::Prove, &mut budget, &Stop::new())
+        .unwrap();
+    let face = draft.face_mut(lip).unwrap();
+    face.surface = net(end, out);
+    for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+        u.bound = Some(Arc::new(Recorded {
+            acc: Accuracy::new(mm(0.05)).unwrap(),
+            basis: Basis::Measured,
+        }));
+    }
+    draft.finish(cx.doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// One lip on a net that ends past it, at its end, or 0.03 short of it with a last span 0.001
+/// long: the net's own parameters then show under a thousandth of what stands out. The answer is
+/// the same on all three: taken off whole where it stands out by less than the zone, 1e-5, or
+/// bends in, and never where it stands out by more.
+#[test]
+fn a_lip_past_the_end_of_its_net_stays_as_on_a_longer_net() {
+    in_each(|cx, off| {
+        let lean = 0.02;
+        let neutral = Plane::new(Frame::WORLD);
+        let pull = Frame::WORLD.z();
+        let (body, want) = lipped([0., 0.], 11., lean, cx);
+        for out in [-1e-3, 0., 2e-6, 5e-5, 1e-3] {
+            for end in [1.1, 1., 0.97] {
+                let body = on_short_net(&body, end, out, cx);
+                let side = plane(&body, Vec3::Y, Point3::new(1., 10., 1.));
+                let angle = fmath::atan(lean);
+                let made = scx_offset::draft_faces(&body, &[side], &neutral, pull, angle, cx)
+                    .map(|m| volume(&m.body, cx));
+                let said = format!("off {off} out {out} end {end}: {made:?} for {want}");
+                if out > 1e-5 {
+                    assert!(matches!(made, Err(OffsetError::Local(_))), "{said}");
+                } else {
+                    assert!((made.unwrap() - want).abs() < 1e-6, "{said}");
+                }
+            }
         }
     });
 }

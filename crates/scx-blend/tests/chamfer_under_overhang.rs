@@ -11,13 +11,16 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::InsertError;
+use scx_blend::{Chamfer, InsertError, Size};
 use scx_brep::{Brep, Document};
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
-use crate::sc::{block, chamfer, chamfer_cut_under, cut, edge_at, mm, sound, union, vol};
+use crate::sc::{
+    blended_past, block, chamfer, chamfer_cut_under, cut, edge_at, mm, sound, union, vol,
+};
 
 /// A block x -30..60, y 0..30, z 0..20 with an overhang `out` deep (y -out..0) over x -30..40
 /// above the plane P, `z = x t - y`: for x in 0..40 the side shows a wedge between the bottom
@@ -82,7 +85,9 @@ fn chamfer_takes(what: &str, body: &Brep, at: [f64; 3], takes: f64) {
 /// A slab under a top 5 high standing on all of it but a gap at one corner: the gap's sides, at
 /// x = 10 and y = 0.5 on the slab, lean in over it by `z / 4`. The run of their feet wraps
 /// round the gap, so the top's material is either wall's, not both's. Carried down by `d` they
-/// leave the chamfer the length `10 + d / 4` and the width `min(1 - d, 1 / 2 + d / 4)`.
+/// leave the chamfer the length `10 + d / 4` and the width `min(1 - d, 1 / 2 + d / 4)` where it is
+/// rolled past the foot at y = 0.5. That foot runs along the whole edge, so by default it is kept
+/// (row PF7858): the width is `(1 - d) / 2`, the end still on the wall at x = 10 carried down.
 #[test]
 fn a_chamfer_beside_leaning_walls_round_a_gap_stops_on_either() {
     let gap = intersect(
@@ -94,7 +99,14 @@ fn a_chamfer_beside_leaning_walls_round_a_gap_stops_on_either() {
     // d from 0 to 0.4 under the wall at y = 0.5, then the whole triangle's width
     let under = 5.0 * 0.4 + 2.625 * 0.08 + 0.0625 * 0.064 / 3.0;
     let past = 6.0 - 9.75 * 0.42 - 0.25 * 0.312;
-    chamfer_takes("round a gap", &body, [5.0, 0.0, 0.0], under + past);
+    let e = edge_at(&body, [5.0, 0.0, 0.0]);
+    let size = Size::Chamfer(Chamfer::Equal(mm(1.0)));
+    let out = blended_past(&body, &[e], size, Section::Chord).unwrap_or_else(|e| panic!("{e:?}"));
+    sound("rolled past", &out);
+    let got = vol(&body) - vol(&out);
+    assert!((got - under - past).abs() < 1e-7, "rolled past: {got}");
+    let kept = 0.5 * (10.0 / 2.0 + 0.25 / 6.0);
+    chamfer_takes("round a gap", &body, [5.0, 0.0, 0.0], kept);
 }
 
 /// The bottom's edge with the side, chamfered by 1, loses [`UNDER`].

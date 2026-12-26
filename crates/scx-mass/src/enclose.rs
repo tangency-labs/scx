@@ -36,7 +36,9 @@
 //!   rigorous sum, so refining never widens it.
 //! - **Outcomes.** As narrow as asked ([`Settle::Reached`]), or the cell cap or the floor
 //!   of the arithmetic first; the sign of an enclosure that still holds zero is a typed
-//!   refusal ([`MassUnsupported::SignUndecided`]), never a guess. The budget is charged per
+//!   refusal ([`MassUnsupported::SignUndecided`]), never a guess. A sign the corners' caps
+//!   alone leave open is refused as soon as the cells show it: no refinement narrows the
+//!   caps, so none of the cells to come could decide it. The budget is charged per
 //!   cell evaluation; running out is [`MassError::Exhausted`], never a sign.
 
 use std::cmp::Ordering;
@@ -564,6 +566,10 @@ struct Set<'a> {
     flux: Flux,
     /// The caps' bound, and the weighted values of the faces taken whole ([`rechart`]).
     caps: Ivl,
+    /// The weighted values of the faces taken whole alone.
+    whole: Ivl,
+    /// The caps' bound alone, at least zero: no refinement narrows it.
+    corners: f64,
     /// Whether any face was taken whole.
     recharted: bool,
 }
@@ -598,6 +604,17 @@ fn body_weights(body: &Brep) -> Vec<(Face<'_>, f64)> {
             (w != 0.0).then_some((f, w))
         })
         .collect()
+}
+
+/// Whether `shell` is closed: the uses of each of its edges by its faces, a sheet's two sides
+/// cancelling, balance, so that it has an inside and a volume to enclose.
+///
+/// # Errors
+///
+/// [`MassRefusal::NoShell`] for a shell the body does not have, [`MassRefusal::OpenBoundary`]
+/// for an edge whose uses do not balance.
+pub fn shell_closed(body: &Brep, shell: ShellId) -> Result<(), MassError> {
+    balanced(&shell_weights(body, shell)?)
 }
 
 /// Refuses a weighted face set whose edges' uses do not balance: its boundary is open.
@@ -2495,10 +2512,27 @@ impl<'a> Engine<'a, '_> {
         self.cells.iter().fold(self.set.caps, |a, c| a + c.value)
     }
 
+    /// The rigorous sum without the caps' bound: what refining narrows.
+    fn inner(&self) -> Ivl {
+        self.cells.iter().fold(self.set.whole, |a, c| a + c.value)
+    }
+
     /// Refines until `done` holds of the enclosure, the cell cap, or the floor.
     fn run(&mut self, done: impl Fn(Ivl) -> bool) -> Result<(Ivl, Settle), MassError> {
+        self.run_unless(done, |_, _| false)
+    }
+
+    /// [`Engine::run`], ended as at the floor once `spent(inner, corners)` says, of the
+    /// enclosure without the caps' bound and of that bound, that no refinement can bring
+    /// about `done`.
+    fn run_unless(
+        &mut self,
+        done: impl Fn(Ivl) -> bool,
+        spent: impl Fn(Ivl, f64) -> bool,
+    ) -> Result<(Ivl, Settle), MassError> {
         let mut best = self.total();
         let (mut next_check, mut next_resum) = (0, 0);
+        let mut next_spent = 0;
         loop {
             if self.drift > 1e-9 * (1.0 + self.lo.abs().max(self.hi.abs()))
                 && self.cells.len() >= next_resum
@@ -2513,6 +2547,13 @@ impl<'a> Engine<'a, '_> {
                     return Ok((best, Settle::Reached));
                 }
                 next_check = self.cells.len() + self.cells.len() / 8 + 1;
+            }
+            let quick = Ivl::new(self.lo + self.set.whole.lo, self.hi + self.set.whole.hi);
+            if self.open == 0 && spent(quick, self.set.corners) && self.cells.len() >= next_spent {
+                if spent(self.inner(), self.set.corners) {
+                    return Ok((intersect(best, self.total()), Settle::Floor));
+                }
+                next_spent = self.cells.len() + self.cells.len() / 8 + 1;
             }
             if self.cells.len() >= CELL_BUDGET {
                 return Ok((intersect(best, self.total()), Settle::CellCap));
@@ -2782,10 +2823,13 @@ fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets, rechart: bool) -> Result<S
             piece_brackets: Vec::new(),
         });
     }
+    let corners = caps_bound(areas, reach_all);
     Ok(Set {
         faces: data,
         flux,
-        caps: caps_bound(areas, reach_all) + whole,
+        caps: corners + whole,
+        whole,
+        corners: corners.hi,
         recharted,
     })
 }
@@ -2811,6 +2855,29 @@ enum Start {
     Columns,
 }
 
+/// What an enclosure is refined for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Goal {
+    /// A width: refining is worth its cost to the end.
+    Width,
+    /// A sign, and what is asked only of a decided one: over once [`signless`].
+    Sign,
+}
+
+/// Whether no refinement can decide the sign: `inner`, the enclosure without the corners'
+/// caps, lies within their bound `corners` and the nets' `pad`. The true value `inner` holds
+/// is then within them too, and every enclosure to come holds that value widened by both, so
+/// it holds zero.
+fn signless(inner: Ivl, corners: f64, pad: f64) -> bool {
+    let fixed = at_least(corners + pad);
+    -fixed <= inner.lo && inner.hi <= fixed
+}
+
+/// `x`, a rounded sum, moved below its true value; an unbounded one as it is.
+fn at_least(x: f64) -> f64 {
+    if x.is_finite() { round_down(x) } else { x }
+}
+
 /// Refines the weighted faces' enclosure until `done`, the faces [`rechart`] takes taken
 /// whole. When that stops short of `done` (a thin body, whose closed forms' pads are wider
 /// than it), the cells alone run too and the two enclosures, both true, are intersected:
@@ -2820,6 +2887,7 @@ fn settle(
     budget: &mut Budget,
     stop: &Stop,
     (nets, start): (Nets, Start),
+    goal: Goal,
     done: impl Fn(Ivl) -> bool,
 ) -> Result<(Ivl, Settle, usize), MassError> {
     let pad = if nets == Nets::Refused {
@@ -2828,7 +2896,8 @@ fn settle(
         0.0
     };
     let done = |x: Ivl| done(padded(x, pad));
-    let (v, settle, cells) = settle_nets(faces, budget, stop, (nets, start), done)?;
+    let spent = |inner: Ivl, corners: f64| goal == Goal::Sign && signless(inner, corners, pad);
+    let (v, settle, cells) = settle_nets(faces, budget, stop, (nets, start), done, spent)?;
     Ok((padded(v, pad), settle, cells))
 }
 
@@ -2839,17 +2908,18 @@ fn settle_nets(
     stop: &Stop,
     (nets, start): (Nets, Start),
     done: impl Fn(Ivl) -> bool,
+    spent: impl Fn(Ivl, f64) -> bool,
 ) -> Result<(Ivl, Settle, usize), MassError> {
     let (v, settle, cells, recharted) = {
         let mut e = engine(faces, Meter::new(budget, stop), nets, true, start)?;
-        let (v, settle) = e.run(&done)?;
+        let (v, settle) = e.run_unless(&done, &spent)?;
         (v, settle, e.cells.len(), e.set.recharted)
     };
     if done(v) || !recharted {
         return Ok((v, settle, cells));
     }
     let mut e = engine(faces, Meter::new(budget, stop), nets, false, start)?;
-    let (w, settle) = e.run(&done)?;
+    let (w, settle) = e.run_unless(&done, &spent)?;
     let both = Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi));
     let settle = if done(both) { Settle::Reached } else { settle };
     Ok((both, settle, cells + e.cells.len()))
@@ -3226,10 +3296,13 @@ fn change_set<'a>(
             piece_brackets: Vec::new(),
         });
     }
+    let caps = caps_bound(areas, reach_all);
     Ok(Some(Set {
         faces: data,
         flux,
-        caps: caps_bound(areas, reach_all),
+        caps,
+        whole: Ivl::from(0.0),
+        corners: caps.hi,
         recharted: false,
     }))
 }
@@ -3399,9 +3472,14 @@ fn enclose(
     stop: &Stop,
     nets: Nets,
 ) -> Result<VolumeEnclosure, MassError> {
-    let (v, settle, cells) = settle(faces, budget, stop, (nets, Start::Spans), |x| {
-        x.hi - x.lo <= width
-    })?;
+    let (v, settle, cells) = settle(
+        faces,
+        budget,
+        stop,
+        (nets, Start::Spans),
+        Goal::Width,
+        |x| x.hi - x.lo <= width,
+    )?;
     Ok(VolumeEnclosure {
         lo: v.lo,
         hi: v.hi,
@@ -3420,9 +3498,14 @@ fn sign_of(
     if faces.is_empty() {
         return Ok(SignedVolume::ZERO);
     }
-    let (v, _, _) = settle(faces, budget, stop, (nets, Start::Columns), |x| {
-        x.lo > 0.0 || x.hi < 0.0
-    })?;
+    let (v, _, _) = settle(
+        faces,
+        budget,
+        stop,
+        (nets, Start::Columns),
+        Goal::Sign,
+        |x| x.lo > 0.0 || x.hi < 0.0,
+    )?;
     SignedVolume::of(v.lo, v.hi).ok_or(MassError::Unsupported(MassUnsupported::SignUndecided {
         shell,
     }))
@@ -3509,8 +3592,9 @@ pub fn enclose_shell(
 /// # Errors
 ///
 /// [`MassUnsupported::SignUndecided`] when the enclosure still holds zero at the cell cap or
-/// the floor (a gap between faces as large as the volume, or a volume below the rounding);
-/// otherwise as [`enclose_shell`].
+/// the floor (a volume below the rounding), or as soon as no refinement can decide it (a
+/// vertex so far off its faces and edges that the gap there may hold the volume); otherwise
+/// as [`enclose_shell`].
 pub fn volume_sign(
     body: &Brep,
     shell: ShellId,
@@ -3552,9 +3636,65 @@ pub fn solid_sign(
         scratch,
         budget,
         stop,
-        |budget| thick_sign_of(&faces, shell, zone, budget, stop),
+        |budget| thick_sign_of(&faces, shell, (zone, Thin::Refused), budget, stop),
     )
     .map(|s| s.sign)
+}
+
+/// As [`volume_sign`], sought only as far as a solid at least `zone` across needs it: where
+/// [`solid_sign`] refuses a shell as bounding no volume, its sign is left undecided, for that
+/// refusal rests on an estimate of the shell's area. A face with no box, or whose area is not
+/// supported, has no such test: its shell's enclosure runs on as [`volume_sign`]'s.
+///
+/// # Errors
+///
+/// As [`volume_sign`].
+pub fn resolved_sign(
+    body: &Brep,
+    shell: ShellId,
+    zone: f64,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Sign, MassError> {
+    let faces = shell_weights(body, shell)?;
+    if faces.is_empty() {
+        return Ok(Sign::Zero);
+    }
+    sign_memo::sign(
+        &faces,
+        shell,
+        Nets::Refused,
+        false,
+        scratch,
+        budget,
+        stop,
+        |budget| thick_sign_of(&faces, shell, (zone, Thin::Undecided), budget, stop),
+    )
+    .map(|s| s.sign)
+}
+
+/// What [`thick_sign_of`] says of a shell thinner than its zone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Thin {
+    /// It bounds no volume ([`solid_sign`]); a test that cannot be made is an error.
+    Refused,
+    /// Its sign is undecided ([`resolved_sign`]); a test that cannot be made is left out.
+    Undecided,
+}
+
+/// A bound no enclosure lies within: the thin test left out.
+const NO_THIN_TEST: f64 = -1.0;
+
+/// The bound below which a shell of the measured `area` is thinner than `zone`. An area that
+/// is not supported leaves the test out under [`Thin::Undecided`]; every other error, a defect
+/// among them, is the caller's.
+fn thin_limit(area: Result<f64, MassError>, zone: f64, on_thin: Thin) -> Result<f64, MassError> {
+    match area {
+        Ok(area) => Ok(round_down(round_down(zone * area) / THIN_RATIO).max(0.0)),
+        Err(MassError::Unsupported(_)) if on_thin == Thin::Undecided => Ok(NO_THIN_TEST),
+        Err(e) => Err(e),
+    }
 }
 
 /// The relative accuracy of [`thick_sign_of`]'s area: only its scale is read.
@@ -3572,7 +3712,7 @@ const THIN_RATIO: f64 = 6.0;
 fn thick_sign_of(
     faces: &[(Face<'_>, f64)],
     shell: ShellId,
-    zone: f64,
+    (zone, on_thin): (f64, Thin),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SignedVolume, MassError> {
@@ -3585,11 +3725,21 @@ fn thick_sign_of(
         let x = padded(x, pad);
         x.lo >= -t && x.hi <= t
     };
+    // Neither can come: no sign ([`signless`]), and past `t` the least of what is enclosed.
+    let spent = |inner: Ivl, corners: f64, t: f64| {
+        let least = inner.lo.max(-inner.hi).max(0.0);
+        signless(inner, corners, pad) && at_least(least + corners) > t
+    };
     let mut gate = 0.0_f64;
+    let mut boxed = true;
     for &(f, _) in faces {
-        let b = f
-            .bounding_box()
-            .ok_or_else(|| no_box(Entity::from(f.id())))?;
+        let Some(b) = f.bounding_box() else {
+            if on_thin == Thin::Undecided {
+                boxed = false;
+                break;
+            }
+            return Err(no_box(Entity::from(f.id())));
+        };
         let (x, y, z) = (
             b.x_max() - b.x_min(),
             b.y_max() - b.y_min(),
@@ -3597,8 +3747,17 @@ fn thick_sign_of(
         );
         gate = round_up(gate + 2.0 * (x * y + y * z + z * x));
     }
-    let gate = round_up(round_up(zone * gate) / THIN_RATIO);
-    let no_volume = || MassError::Unsupported(MassUnsupported::NoVolume { shell });
+    let gate = if boxed {
+        round_up(round_up(zone * gate) / THIN_RATIO)
+    } else {
+        NO_THIN_TEST
+    };
+    let no_volume = || {
+        MassError::Unsupported(match on_thin {
+            Thin::Refused => MassUnsupported::NoVolume { shell },
+            Thin::Undecided => MassUnsupported::SignUndecided { shell },
+        })
+    };
     let (v, thin, recharted) = {
         let mut e = engine(
             faces,
@@ -3610,7 +3769,7 @@ fn thick_sign_of(
         let mut thin: Option<f64> = None;
         let v = loop {
             let t = thin.unwrap_or(gate);
-            let (v, _) = e.run(|x| decided(x) || inside(x, t))?;
+            let (v, _) = e.run_unless(|x| decided(x) || inside(x, t), |x, c| spent(x, c, t))?;
             if decided(v) || !inside(v, t) {
                 break v;
             }
@@ -3619,12 +3778,11 @@ fn thick_sign_of(
             }
             // Near zero: the shell's area, less its error, sets the test. The error is an
             // estimate, not a bound: the refusal owes `Owed::NoVolumeArea` (its caller records it).
-            let mut area = 0.0_f64;
-            for &(f, w) in faces {
+            let area = faces.iter().try_fold(0.0_f64, |area, &(f, w)| {
                 let r = face_mass::integrate(f, Integral::Area, THIN_AREA_ACCURACY, &mut e.meter)?;
-                area += w.abs() * (r.value[0] - r.error[0]).max(0.0);
-            }
-            thin = Some(round_down(round_down(zone * area) / THIN_RATIO).max(0.0));
+                Ok(area + w.abs() * (r.value[0] - r.error[0]).max(0.0))
+            });
+            thin = Some(thin_limit(area, zone, on_thin)?);
         };
         (v, thin, e.set.recharted)
     };
@@ -3640,7 +3798,16 @@ fn thick_sign_of(
             Start::Columns,
         )?;
         let t = thin.unwrap_or(0.0);
-        let (w, _) = e.run(|x| decided(x) || (thin.is_some() && inside(x, t)))?;
+        let (w, _) = e.run_unless(
+            |x| decided(x) || (thin.is_some() && inside(x, t)),
+            |x, c| {
+                if thin.is_some() {
+                    spent(x, c, t)
+                } else {
+                    signless(x, c, pad)
+                }
+            },
+        )?;
         Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi))
     };
     if !decided(v) && thin.is_some_and(|t| inside(v, t)) {
@@ -3770,9 +3937,14 @@ pub fn net_volume_certified(
         budget,
         stop,
         |budget| {
-            let (v, _, _) = settle(&faces, budget, stop, (Nets::Read, Start::Columns), |x| {
-                firm(x, CERTIFIED)
-            })?;
+            let (v, _, _) = settle(
+                &faces,
+                budget,
+                stop,
+                (Nets::Read, Start::Columns),
+                Goal::Sign,
+                |x| firm(x, CERTIFIED),
+            )?;
             SignedVolume::of(v.lo, v.hi).ok_or(MassError::Unsupported(
                 MassUnsupported::SignUndecided { shell },
             ))
@@ -3902,6 +4074,37 @@ mod tests {
         let far = padded(Ivl::new(1.0, 2.0), 5e-12);
         assert!(far.lo > 0.0 && far.lo <= 1.0 - 5e-12 && far.hi >= 2.0 + 5e-12);
         assert_eq!(padded(near, 0.0), near);
+    }
+
+    /// PF8999: only an unsupported area leaves the thin test out, and only where a thin shell
+    /// is undecided. A defect, a cancellation and a spent budget are never lost.
+    #[test]
+    fn only_an_unsupported_area_leaves_the_thin_test_out() {
+        let shell = ShellId::from_raw(0);
+        let unsupported = MassError::Unsupported(MassUnsupported::SignUndecided { shell });
+        assert_eq!(
+            thin_limit(Err(unsupported), 1e-5, Thin::Undecided),
+            Ok(NO_THIN_TEST)
+        );
+        assert_eq!(
+            thin_limit(Err(unsupported), 1e-5, Thin::Refused),
+            Err(unsupported)
+        );
+        let at = Entity::from(shell);
+        for e in [
+            MassError::Defect(MassDefect::IntegrandNotFinite { at }),
+            MassError::Defect(MassDefect::StepControl { at }),
+            MassError::Cancelled,
+            MassError::Exhausted { limit: 7 },
+        ] {
+            for on_thin in [Thin::Undecided, Thin::Refused] {
+                assert_eq!(thin_limit(Err(e), 1e-5, on_thin), Err(e));
+            }
+        }
+        for on_thin in [Thin::Undecided, Thin::Refused] {
+            let t = thin_limit(Ok(6.0), 1e-5, on_thin).unwrap();
+            assert!(t <= 1e-5 && t > 0.999e-5, "{t}");
+        }
     }
 
     /// PF3163: the net is read over the face's own uv box, not the whole domain. Along a
@@ -4509,6 +4712,8 @@ mod tests {
                 }],
                 flux,
                 caps: Ivl::from(0.0),
+                whole: Ivl::from(0.0),
+                corners: 0.0,
                 recharted: false,
             },
             meter: Meter::new(&mut budget, &stop),

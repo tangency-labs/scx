@@ -20,6 +20,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
 
@@ -44,11 +45,20 @@ fn blended(
     kind: &str,
     size: f64,
 ) -> Result<Brep, InsertError> {
-    blended_at(&Document::default(), &o.body, o, picks, kind, size)
+    blended_at(
+        &Settings::new(),
+        &Document::default(),
+        &o.body,
+        o,
+        picks,
+        kind,
+        size,
+    )
 }
 
-/// [`blended`] on `body`, `o`'s at `doc`'s resolution.
+/// [`blended`] on `body`, `o`'s at `doc`'s resolution, under `settings`.
 fn blended_at(
+    settings: &Settings,
     doc: &Document,
     body: &Brep,
     o: &scx_import_sc::Opened,
@@ -78,9 +88,9 @@ fn blended_at(
         .map_err(|l| format!("{l:?}"))
         .unwrap()
     };
-    let (settings, stop) = (Settings::new(), Stop::new());
+    let stop = Stop::new();
     let mut scratch = Scratch::new();
-    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(doc, settings, &mut scratch, &stop, &NoTrace);
     scx_blend::blend_with(body, &asks, &opts, &mut cx).map(|b| b.done.body)
 }
 
@@ -166,7 +176,8 @@ fn a_sloped_boss_chamfer_names_the_length_from_its_edge_to_the_slots_wall() {
         let misses = [1e-5, 5e-6, 1e-6, 2e-7].map(|acc| {
             let doc = Document::with_resolution(Resolution::new(Length::from_mm(acc)).unwrap());
             let body = boss.body.edit().finish(&doc).unwrap().0;
-            let made = blended_at(&doc, &body, &boss, &[4], "chamfer", d).unwrap();
+            let made =
+                blended_at(&Settings::new(), &doc, &body, &boss, &[4], "chamfer", d).unwrap();
             assert!(solid(&made), "chamfer {d} to {acc}");
             let miss = volume(&body) - volume(&made) - off;
             assert!(
@@ -294,7 +305,12 @@ fn a_tile_chamfer_passing_over_its_end_face_is_refused_as_a_round_is() {
         });
     assert!(on_f, "the wall rail ends on the end face");
     let limit = 24_f64.sqrt() - 21_f64.sqrt() - zone(&o);
-    for size in [0.33, 0.38, 0.5, 1.0] {
+    // the size named is the largest: it and a hair under it build, a hair over its margin does not
+    for size in [limit - 1e-6, limit] {
+        let built = blended(&o, &chain, "chamfer", size).expect("a chamfer at the fit");
+        assert!(solid(&built), "chamfer {size}");
+    }
+    for size in [limit + 1.1 * zone(&o), 0.33, 0.38, 0.5, 1.0] {
         let e = blended(&o, &chain, "chamfer", size).expect_err("a chamfer over the fit");
         let (cause, named) =
             end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
@@ -304,7 +320,14 @@ fn a_tile_chamfer_passing_over_its_end_face_is_refused_as_a_round_is() {
             "chamfer {size}: {named} {limit}"
         );
     }
-    for size in [0.6, 1.0] {
+    // a ball of radius r on the wall y = 3 and the top stands at z = 5 + sqrt(21 + 6 r), which is
+    // `F`'s 5 + sqrt(24) at the corner's end where r = 0.5. The size named is the pin's fit margin
+    // (a thousand of the edge's tolerances, 0.04) under it, and the rounds between build too
+    for size in [0.46, 0.499] {
+        let built = blended(&o, &chain, "round", size).expect("a round at the fit");
+        assert!(solid(&built), "round {size}");
+    }
+    for size in [0.501, 0.6, 1.0] {
         let e = blended(&o, &chain, "round", size).expect_err("a round over the fit");
         let (cause, named) =
             end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
@@ -369,7 +392,7 @@ fn the_leaning_boss_s_root_is_chamfered_past_its_chord_s_ends() {
         let misses = [1e-5, 5e-6, 1e-6, 2e-7].map(|acc| {
             let doc = Document::with_resolution(Resolution::new(Length::from_mm(acc)).unwrap());
             let body = o.body.edit().finish(&doc).unwrap().0;
-            let b = blended_at(&doc, &body, &o, &[5, 6], "chamfer", d)
+            let b = blended_at(&Settings::new(), &doc, &body, &o, &[5, 6], "chamfer", d)
                 .unwrap_or_else(|e| panic!("{d} to {acc}: {e:?}"));
             assert!(solid(&b), "{d} to {acc}");
             assert_eq!(b.faces().count(), 10, "{d} to {acc}");
@@ -431,48 +454,95 @@ fn a_held_chamfer_builds_at_the_limit_it_is_named() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// Two chamfers that hold their distances all along (row PF1992) and are not built yet: each is
-/// refused by name, with no size, where the bodies built before were wrong. A later slice builds
-/// them and turns this test round, each against its truth.
-///
-/// - The two edges of a bore tangent to a revolved cut (#14283), equal 1: the held chamfer
-///   removes 47.42434 (within 5e-6), by two integrals that share no code; both narrow it into
-///   its tangent ends as D75 rules. The body built before removed 17.47.
-/// - The S-shaped chain of a round cut across a wall (#7073), equal 3: between 492 and 556
-///   removed. That is the case's own bound from 400 sections, not the exact volume. The body
-///   built before removed 442.6.
-#[test]
-fn held_chamfers_whose_rails_find_no_end_are_refused_without_a_size() {
-    for (what, path, key, picks, d, removed) in [
-        (
-            "tangent bore",
-            "kernel_cases/fillets/14283-chamfer-tangent-bore-edges.bodies.json.gz",
-            "b12",
-            &[18_u64, 17][..],
-            1.0,
-            [47.424_335, 47.424_345],
-        ),
-        (
-            "S-shaped wall",
-            "kernel_cases/fillets/t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall.bodies.json.gz",
-            "b73",
-            &[23, 24, 25, 26, 27],
-            3.0,
-            [492.0, 556.0],
-        ),
-    ] {
-        let o = opened(path, key);
-        match blended(&o, picks, "chamfer", d) {
-            Err(InsertError::Geom {
-                cause: GeomError::RunOut { .. },
-                ..
-            }) => {}
-            Err(e) => panic!("{what}: refused otherwise: {e:?}"),
-            Ok(b) => panic!(
-                "{what} builds (solid: {}) and removes {}, the truth in {removed:?}: assert that",
-                solid(&b),
-                volume(&o.body) - volume(&b),
-            ),
+/// Asks a chamfer of `d` on the edges `picks` of a case's body, under Prove and under Sample, and
+/// checks the volume it removes, that the full check finds nothing and that the body still says
+/// each proof it `owes` in that mode.
+fn removes(
+    path: &str,
+    key: &str,
+    picks: &[u64],
+    d: f64,
+    truth: [f64; 2],
+    owes: [(Proofs, &[Owed]); 2],
+) {
+    let o = opened(path, key);
+    let doc = Document::default();
+    for (proofs, owes) in owes {
+        let set = Settings::new().with_proofs(proofs);
+        let b = blended_at(&set, &doc, &o.body, &o, picks, "chamfer", d).unwrap();
+        assert!(solid(&b), "{key} {proofs:?}: not a solid");
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&b, &mut cx, Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{key} {proofs:?}: {:?}", found.list);
+        let took = volume(&o.body) - volume(&b);
+        let owed: std::collections::BTreeSet<Owed> = scx_brep::op::sampled_warnings(&b)
+            .into_iter()
+            .filter_map(|w| match w.kind {
+                scx_brep::op::WarningKind::Sampled { owed } => Some(owed),
+                _ => None,
+            })
+            .collect();
+        println!("{key} {proofs:?} removes {took:.6}, owes {owed:?}");
+        assert!(
+            (truth[0]..=truth[1]).contains(&took),
+            "{key} {proofs:?} removes {took}, the truth in {truth:?}"
+        );
+        for w in owes {
+            assert!(
+                owed.contains(w),
+                "{key} {proofs:?} owes {owed:?}, not {w:?}"
+            );
         }
+    }
+}
+
+/// The two edges of a bore tangent to a revolved cut (#14283), chamfered 1 at their distances all
+/// along (rows PF1992, PF8076): 47.42434 removed, within 5e-6, by two integrals that share no
+/// code. Both take the narrowing into the tangent ends as ruled (D75), so they check the
+/// arithmetic and not that rule. The body built before the held law removed 17.47.
+///
+/// The chamfer's net is owed to the accuracy asked, 1e-5, times its area: the chord between the
+/// feet times the edge's speed, 269.42 by the same sections. It is read at
+/// that one accuracy: the file's edge stands 9.6e-6 beside the two faces' own meeting at one end, so
+/// finer than that the chamfer is refused there. Its construction is sampled in both modes
+/// (`ChamferAlong`), and Sample's own retry is said beside that, not in its place (t2 1285P).
+#[test]
+fn a_held_chamfer_narrows_into_both_ends_of_a_bore_tangent_to_a_revolved_cut() {
+    removes(
+        "kernel_cases/fillets/14283-chamfer-tangent-bore-edges.bodies.json.gz",
+        "b12",
+        &[18, 17],
+        1.0,
+        [47.424_34 - 2.694e-3, 47.424_34 + 2.694e-3],
+        [
+            (Proofs::Prove, &[Owed::ChamferAlong]),
+            (Proofs::Sample, &[Owed::ChamferAlong, Owed::PinRetry]),
+        ],
+    );
+}
+
+/// Row PF8797. The S-shaped chain of a round cut across a wall (#7073), chamfered 3 at its distances all along
+/// (row PF1992), is not built yet (row PF8076): refused by name, with no size, where the body
+/// built before removed 442.6. The held chamfer removes between 492 and 556, the case's own bound
+/// from 400 sections; a later slice builds it and asserts its volume here.
+#[test]
+fn a_held_chamfer_along_an_s_wall_is_refused_without_a_size() {
+    let o = opened(
+        "kernel_cases/fillets/t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall.bodies.json.gz",
+        "b73",
+    );
+    match blended(&o, &[23, 24, 25, 26, 27], "chamfer", 3.0) {
+        Err(InsertError::Geom {
+            cause: GeomError::RunOut { .. },
+            ..
+        }) => {}
+        Err(e) => panic!("refused otherwise: {e:?}"),
+        Ok(b) => panic!(
+            "it builds (solid: {}) and removes {}: assert that",
+            solid(&b),
+            volume(&o.body) - volume(&b),
+        ),
     }
 }

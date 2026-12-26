@@ -379,7 +379,7 @@ fn a_prism_under_the_flat_top_beside_a_curvature_round_of_radius_2_is_refused() 
     });
     let e = made.expect_err("it builds now: hold its volume, the plate's");
     let e = e.to_string();
-    assert!(e.contains("could not be certified"), "{e}");
+    assert!(e.contains("could not be traced"), "{e}");
 }
 
 /// The same with every face of both solids a net: neither the top nor the tool's bottom is a

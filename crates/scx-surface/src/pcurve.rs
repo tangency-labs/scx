@@ -883,7 +883,7 @@ pub fn pcurve_standing(
     // A copy of the revolution's own generator, turned to a fixed angle (its seam at the
     // period's end among them): `u` fixed, `v` the generator's parameter (row PF1135).
     if let Surface::Procedural(s) = surface
-        && let Some((pc, fit)) = meridians(curve, s, over)
+        && let Some((pc, fit)) = meridians(curve, s, over, false)
             .into_iter()
             .flatten()
             .find_map(|pc| {
@@ -1907,6 +1907,11 @@ pub fn ruling_past_apex(curve: &Curve, surface: &Surface, over: Extent1d) -> Opt
 /// wrapping face's seam and the uses along it, 75 §13.81b). `None` for other curves and
 /// surfaces, and where no such circle is near; a meridian past a pole by at most `near`
 /// (radians of latitude) is moved back to end on it, as [`sphere_meridian`] says.
+///
+/// On a procedural revolution (row PF8463), a copy of its generator, of any kind, that stands
+/// within `within` of the generator turned to one angle, read at nine points: the line at that
+/// angle, as [`meridians`] gives a copy on the surface (a spindle's seam beside its twin's, slid
+/// along the axis by less than the zone). How near it is between them the caller certifies too.
 #[must_use]
 pub fn near_form(
     curve: &Curve,
@@ -1914,6 +1919,17 @@ pub fn near_form(
     over: Extent1d,
     within: Length,
 ) -> Option<Curve2> {
+    if let Surface::Procedural(s) = surface {
+        if over.min() >= over.max() {
+            return None;
+        }
+        let ts = samples(over);
+        let points = ts.map(|t| curve.point(t));
+        return meridians(curve, s, over, true)
+            .into_iter()
+            .flatten()
+            .find(|pc| by_samples(pc, curve, surface, &ts, &points, within.mm()).is_ok());
+    }
     let Curve::Circle(c) = curve else {
         return None;
     };
@@ -3203,7 +3219,12 @@ fn on_revolution(
 ///   taken for one inside it.
 /// - A hyperbola on its revolved spline of rational quadratic pieces ([`Boosts`]): `v` the
 ///   spline's parameter of the hyperbola's own `t` (a [`BoostLine2`]), either sense.
-fn meridians(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 3] {
+///
+/// `own` reads a circle's or an ellipse's angle about its own centre, the generator's turned onto
+/// its plane: the same line for a copy on the surface, and for one moved off it by a hair (a copy
+/// slid along the axis, PF8463) the row at one angle with it, no point farther from it than the
+/// centres are apart. About the generator's centre such a copy's angle is out by up to the move.
+fn meridians(curve: &Curve, s: &Procedural, over: Extent1d, own: bool) -> [Option<Curve2>; 3] {
     let mut out = [None, None, None];
     let Definition::Revolution(r) = s.definition() else {
         return out;
@@ -3333,8 +3354,8 @@ fn meridians(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 
             if det.abs() <= f64::EPSILON * aa * bb {
                 return out;
             }
-            let angle = |q: Point3| {
-                let w = q - origin;
+            let angle = |q: Point3, about: Point3| {
+                let w = q - about;
                 let (wa, wb) = (w.dot(a), w.dot(b));
                 fmath::atan2((aa * wb - ab * wa) / det, (bb * wa - ab * wb) / det)
             };
@@ -3350,7 +3371,8 @@ fn meridians(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 
                     let rw = radial(w);
                     o + w + rw * (c - 1.0) - z.cross(rw) * sn
                 };
-                let (th0, thq) = (angle(back(edge(t0))), angle(back(edge(tq))));
+                let about = if own { back(oe) } else { origin };
+                let [th0, thq] = [t0, tq].map(|t| angle(back(edge(t)), about));
                 let d = (thq - th0 + PI).rem_euclid(TAU) - PI;
                 let sense = if d >= 0.0 {
                     Sense::Forward
@@ -6168,6 +6190,46 @@ mod tests {
         .unwrap();
         let s = Surface::Procedural(Procedural::new(r).unwrap().into());
         assert!(pcurve_of(&c, &s, span(-0.5, 1.0), res(1e-9)).is_err());
+    }
+
+    /// Row PF8463: a spindle's seam, turned and slid 5e-6 and 9e-6 along the axis, beside the
+    /// spindle's own (its arc as a circle and as its spline): the generator's line at the seam's
+    /// angle, the slide off at every point, and none within less than the slide.
+    #[test]
+    fn a_generator_slid_along_its_axis_takes_the_line_beside_it() {
+        let seam = |angle: f64, by: f64| {
+            let (sn, cs) = fmath::sin_cos(angle);
+            let (at, out) = (
+                Point3::new(-0.5 * cs, -0.5 * sn, by),
+                Vec3::new(cs, sn, 0.0),
+            );
+            let f = Frame::new(at, Vec3::new(sn, -cs, 0.0), out).unwrap();
+            Curve::Circle(Circle::new(f, mm(2.0), Sense::Forward).unwrap())
+        };
+        // from one pole to the other
+        let half = fmath::acos(0.25);
+        let over = span(-half, half);
+        let c = seam(0.0, 0.0);
+        let form = Curve::Nurbs(c.nurbs_form(over).unwrap().curve);
+        let domain = match &form {
+            Curve::Nurbs(n) => n.domain(),
+            _ => unreachable!(),
+        };
+        for (g, range) in [(&c, over), (&form, domain)] {
+            let r = Revolution::new(g, range, Point3::ORIGIN, Vec3::Z).unwrap();
+            let s = Surface::Procedural(Procedural::new(r).unwrap().into());
+            for (angle, by) in [(0.7, 5e-6), (2.0, -9e-6), (4.0, 9e-6)] {
+                let q = seam(angle, by);
+                let pc = near_form(&q, &s, over, mm(1e-5)).unwrap();
+                for t in samples(over) {
+                    let (uv, p) = (pc.point(t), q.point(t));
+                    assert!((uv.x - TURN.parameter(angle)).abs() < 1e-12, "{pc:?}");
+                    let off = (s.point(uv) - p).length();
+                    assert!((off - f64::abs(by)).abs() < 1e-12, "{angle} {by}: {off}");
+                }
+                assert_eq!(near_form(&q, &s, over, mm(0.9 * f64::abs(by))), None);
+            }
+        }
     }
 
     /// Row PF6835: a conic on the revolution of its own spline, as the spline stands or turned a third

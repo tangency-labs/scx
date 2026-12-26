@@ -73,17 +73,25 @@ pub(super) fn slit_path(es: &[(EdgeId, Sense)]) -> Option<Vec<(EdgeId, Sense)>> 
 
 /// A circle as its centre, unit normal and radius.
 #[derive(Clone, Copy)]
-struct Ring {
+pub(super) struct Ring {
     centre: Point3,
     normal: Vec3,
     radius: f64,
 }
 
 impl Ring {
+    pub(super) fn of(k: &Circle) -> Self {
+        Self {
+            centre: k.frame().origin(),
+            normal: k.frame().z().as_vec(),
+            radius: k.radius().mm(),
+        }
+    }
+
     /// Whether `curve` lies on this circle within `reach` (its centre, plane and radius, in
     /// closed form): every point of a circle of centre `c'`, normal `n'` and radius `r'` is
     /// within `|c' - c| + r' |n' x n|` of the plane and `|c' - c| + |r' - r|` of the radius.
-    fn holds(&self, curve: &Curve, reach: f64) -> bool {
+    pub(super) fn holds(&self, curve: &Curve, reach: f64) -> bool {
         let Curve::Circle(k) = curve else {
             return false;
         };

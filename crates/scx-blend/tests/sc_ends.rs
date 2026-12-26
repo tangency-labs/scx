@@ -20,8 +20,8 @@ use crate::sc::b3::{
     full_clean, has_vertex, mm, p2, p3, plane_xy, polygon, round_or_chamfer, shells, union, vol,
     with_cx,
 };
-use scx_blend::MadeFace;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_blend::{BlendOptions, MadeFace, blend_with};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope, Undecided};
 use scx_num::budget::Stop;
@@ -110,6 +110,53 @@ fn a_blend_runs_into_a_cylinder_at_its_end() {
     }
 }
 
+/// The same edge under each choice (row PF9502): `Tangent` ends square on the plane across the edge,
+/// `r² (1 - π/4)` along the 8 mm; so does `FollowUnlessLevel`, the end every round had before the
+/// choice; `Follow` runs on to the boss's cylinder under the wall, `y = 20 - √(144 - u²)` at `u`
+/// behind the side, over the corner's section.
+#[test]
+fn a_round_into_a_cylinder_ends_as_picked() {
+    use scx_blend::SurfaceExtension::{Follow, FollowUnlessLevel, Tangent};
+    let body = box_and_boss();
+    let edges = edges_at(&body, &[p3(40.0, 4.0, 0.0)]);
+    let v0 = vol(&body);
+    for r in [0.5_f64, 2.0, 4.0] {
+        let flat = r * r * (1.0 - FRAC_PI_4) * 8.0;
+        let n = 4000;
+        // over the section's angle `a`: `u = r (1 - cos a)`, `r (1 - sin a)` high
+        let followed: f64 = (0..n)
+            .map(|i| {
+                let h = FRAC_PI_2 / f64::from(n);
+                let (s, c) = fmath::sin_cos(h * (f64::from(i) + 0.5));
+                let u = r * (1.0 - c);
+                r * (1.0 - s) * (20.0 - (144.0 - u * u).sqrt()) * r * s * h
+            })
+            .sum();
+        for (law, want) in [
+            (Tangent, flat),
+            (FollowUnlessLevel, flat),
+            (Follow, followed),
+        ] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let opts = BlendOptions {
+                    surface_extension: law,
+                    ..BlendOptions::default()
+                };
+                let doc = Document::default();
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let ask = crate::sc::b3::round_ask(edges.clone(), r);
+                let out = blend_with(&body, &[ask], &opts, &mut cx).unwrap().done.body;
+                let what = format!("r {r} {law:?} {proofs:?}");
+                full_clean(&out, &what);
+                let took = v0 - vol(&out);
+                assert!((took - want).abs() < 1e-6, "{what}: {took}, not {want}");
+            }
+        }
+    }
+}
+
 /// [`with_cx`] with geometry promotion on (the default) or, `promotes` false, disabled.
 fn with_cx_on<T>(promotes: bool, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -163,7 +210,7 @@ fn a_blend_ends_on_a_boss_of_any_seam_and_radius() {
                 crate::sc::b3::chamfer_ask(edges, 0.5)
             };
             let out = with_cx_on(promotes, |cx| {
-                scx_blend::blend_with(body, &[ask], &scx_blend::BlendOptions::default(), cx)
+                blend_with(body, &[ask], &BlendOptions::default(), cx)
             })
             .unwrap_or_else(|e| panic!("{what}: {e:?}"))
             .done
