@@ -185,7 +185,8 @@ mod tests {
                 near += 1;
                 left += u64::from(is_left(x, 0));
             }
-            if i % 16 < 4 && x != 0.0 {
+            // `ulps` of zero can be a NaN.
+            if i % 16 < 4 && x != 0.0 && x.is_finite() {
                 check_last(x);
             }
         }
