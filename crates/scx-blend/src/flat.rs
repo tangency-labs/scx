@@ -741,7 +741,7 @@ fn enclosed_point(s: &Surface, u: f64, v: f64) -> Option<[Ivl; 3]> {
 }
 
 /// `a - b` enclosed.
-pub(crate) fn minus(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
+fn minus(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 

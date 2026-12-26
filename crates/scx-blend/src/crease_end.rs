@@ -56,7 +56,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::{Cylinder, Surface};
 
 use crate::crease::unit;
-use crate::flat::{cross, dot, minus};
+use crate::flat::{cross, dot};
 
 mod band;
 pub(crate) use band::Band;
@@ -142,80 +142,6 @@ impl EndSolid {
                 })
             }
             _ => None,
-        }
-    }
-
-    /// Whether the line through `at`, a point of the surface, along the unit `d` is shown to go
-    /// nowhere deeper than `tol` into the solid: the whole line misses the solid inset by `tol`.
-    /// Which side the line runs on past `at` is then not to be read from [`EndSolid::chord`],
-    /// whose two roots are one but for rounding.
-    ///
-    /// Everything is read from `at` less the solid's own point, in intervals, so rounding
-    /// (that of a far placement too) can only turn the answer to `false`: deeper, or not shown.
-    /// So is a line within rounding of a cylinder's axis direction or of a cone's rulings.
-    /// - Cylinder and ball: the line's distance from the axis or the centre.
-    /// - Cone: inset, the same cone with its apex moved up the axis; the line misses its nappe.
-    /// - Torus, by its hull ([`EndSolid::Torus`]), whose inset is the hull with a tube `tol`
-    ///   thinner: a plane holding the line, square to the surface's normal at `at` but for the
-    ///   line's lean, has that hull on one side. Exact where the line leans within a plane
-    ///   through the axis; leaning along the core circle a touch may go unshown.
-    pub(crate) fn touched(&self, at: Point3, d: Vec3, tol: f64) -> bool {
-        let sq = |v: [Ivl; 3]| dot(v, v);
-        let from = |o: Point3| {
-            [
-                Ivl::difference(at.x, o.x),
-                Ivl::difference(at.y, o.y),
-                Ivl::difference(at.z, o.z),
-            ]
-        };
-        let along = ivls(d);
-        match *self {
-            Self::Cylinder { foot, axis, radius } => {
-                let r = Ivl::difference(radius, tol);
-                let across = cross(ivls(axis), along);
-                let off = dot(from(foot), across);
-                r.is_positive() && (off.square() - r.square() * sq(across)).is_positive()
-            }
-            Self::Sphere { centre, radius } => {
-                let r = Ivl::difference(radius, tol);
-                let off = cross(from(centre), along);
-                r.is_positive() && (sq(off) - r.square() * sq(along)).is_positive()
-            }
-            Self::Cone { apex, axis, slope } => {
-                let (z, s) = (ivls(axis), Ivl::from(slope));
-                let up = Ivl::from(tol) * (Ivl::from(1.0) + s.square()).sqrt() / s;
-                let w = minus(from(apex), z.map(|c| c * up));
-                // at `t`: `|p + t q|^2 - s^2 (h + t v)^2`, negative inside either nappe
-                let (p, q) = (cross(w, z), cross(along, z));
-                let (h, v) = (dot(w, z), dot(along, z));
-                let a = sq(q) - s.square() * v.square();
-                let b = dot(p, q) - s.square() * h * v;
-                let c = sq(p) - s.square() * h.square();
-                // flatter than the rulings, a line meets one nappe at the most, about `t = -b / a`
-                a.is_positive()
-                    && ((a * c - b.square()).is_positive() || (b * v - a * h).is_positive())
-            }
-            Self::Torus {
-                centre,
-                axis,
-                major,
-                minor,
-            } => {
-                let tube = Ivl::difference(minor, tol);
-                let e = at - centre;
-                let flat = e - axis * e.dot(axis);
-                // the normal at `at`, from the nearest point of the core circle's disc
-                let normal = e - flat * (major / flat.length().max(major));
-                let n = ivls(normal - d * normal.dot(d));
-                let w = from(centre);
-                let ring = (sq(cross(n, ivls(axis))) / sq(ivls(axis))).sqrt();
-                // `n` is square to `d` but for rounding, over all of the line near the hull
-                let reach = 2.0 * (e.length() + major + minor);
-                let slip = Ivl::from(dot(n, along).mag()) * Ivl::from(reach);
-                let hull = Ivl::from(major) * ring + tube * sq(n).sqrt();
-                tube.is_positive() && (dot(n, w) - slip - hull).is_positive()
-            }
-            Self::Slab { .. } | Self::Band(_) => false,
         }
     }
 
@@ -618,6 +544,85 @@ fn torus_chord(e: Vec3, d: Vec3, axis: Vec3, major: f64, minor: f64) -> Option<[
     let t = 0.5 * (lo + hi);
     let z = ez + t * dz;
     (z.abs() < minor && rho(t) < major + (minor * minor - z * z).sqrt()).then_some([lo, hi])
+}
+
+/// Whether the line through `at`, a point of `s`, along the unit `d` is shown to go nowhere
+/// deeper than `tol` into the solid `s` bounds ([`EndSolid::of`]): the whole line misses the
+/// solid inset by `tol`. Which side the line runs on past `at` is then not to be read from
+/// [`EndSolid::chord`], whose two roots are one but for rounding.
+///
+/// Everything is read from `at` less the origin of the surface's own frame, in intervals: no
+/// other point of the surface is worked out in the world, where far out it would be rounded (a
+/// cone's apex). So rounding can only turn the answer to `false`: deeper, or not shown. So is
+/// a line within rounding of a cylinder's axis direction or of a cone's rulings.
+/// - Cylinder and ball: the line's distance from the axis or the centre.
+/// - Cone: inset, the same cone with its circle less by `tol sqrt(1 + k^2)`, `k` its slope;
+///   the line misses its nappe.
+/// - Torus, by its hull ([`EndSolid::Torus`]), whose inset is the hull with a tube `tol`
+///   thinner: a plane holding the line, square to the surface's normal at `at` but for the
+///   line's lean, has that hull on one side. Exact where the line leans within a plane
+///   through the axis; leaning along the core circle a touch may go unshown.
+pub(crate) fn touched(s: &Surface, at: Point3, d: Vec3, tol: f64) -> bool {
+    let sq = |v: [Ivl; 3]| dot(v, v);
+    let along = ivls(d);
+    let from = |f: &Frame| {
+        let o = f.origin();
+        [
+            Ivl::difference(at.x, o.x),
+            Ivl::difference(at.y, o.y),
+            Ivl::difference(at.z, o.z),
+        ]
+    };
+    match s {
+        Surface::Cylinder(c) => {
+            let r = Ivl::difference(c.radius().mm(), tol);
+            let across = cross(ivls(c.frame().z().into()), along);
+            let off = dot(from(c.frame()), across);
+            r.is_positive() && (off.square() - r.square() * sq(across)).is_positive()
+        }
+        Surface::Sphere(b) => {
+            let r = Ivl::difference(b.radius().mm(), tol);
+            let off = cross(from(b.frame()), along);
+            r.is_positive() && (sq(off) - r.square() * sq(along)).is_positive()
+        }
+        Surface::Cone(c) => {
+            let (w, z) = (from(c.frame()), ivls(c.frame().z().into()));
+            let k = Ivl::from(c.slope());
+            // the inset cone's radius at the height of `at + t d` is `rho + t m`, positive on
+            // the face's nappe; all lengths times the axis's own, which is 1 but for rounding
+            let thin = Ivl::from(tol) * (Ivl::from(1.0) + k.square()).sqrt();
+            let rho = (Ivl::from(c.radius().mm()) - thin) * sq(z).sqrt() + k * dot(w, z);
+            let m = k * dot(along, z);
+            // `|(w + t d) x z|^2 - (rho + t m)^2 = a t^2 + 2 b t + c`, negative inside either
+            // nappe
+            let (p, q) = (cross(w, z), cross(along, z));
+            let a = sq(q) - m.square();
+            let b = dot(p, q) - rho * m;
+            let c = sq(p) - rho.square();
+            // flatter than the rulings, a line meets one nappe at the most, about `t = -b / a`
+            a.is_positive()
+                && ((a * c - b.square()).is_positive() || (b * m - a * rho).is_positive())
+        }
+        Surface::Torus(t) => {
+            let (major, minor) = (t.major().mm(), t.minor().mm());
+            let axis: Vec3 = t.frame().z().into();
+            let tube = Ivl::difference(minor, tol);
+            let e = at - t.frame().origin();
+            let flat = e - axis * e.dot(axis);
+            // the normal at `at`, from the nearest point of the core circle's disc
+            let normal = e - flat * (major / flat.length().max(major));
+            let n = ivls(normal - d * normal.dot(d));
+            let ring = (sq(cross(n, ivls(axis))) / sq(ivls(axis))).sqrt();
+            // `n` is square to `d` but for rounding, over all of the line near the hull
+            let reach = 2.0 * (e.length() + major + minor);
+            let slip = Ivl::from(dot(n, along).mag()) * Ivl::from(reach);
+            let hull = Ivl::from(major) * ring + tube * sq(n).sqrt();
+            minor < major
+                && tube.is_positive()
+                && (dot(n, from(t.frame())) - slip - hull).is_positive()
+        }
+        _ => false,
+    }
 }
 
 /// The vector `v` as point intervals.
@@ -1358,6 +1363,8 @@ fn angles(pts: impl Iterator<Item = [f64; 2]>) -> Vec<f64> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+    use scx_surface::{Cone, Sphere, Torus};
+
     use super::*;
 
     fn near(a: f64, b: f64) -> bool {
@@ -1402,6 +1409,30 @@ mod tests {
         assert!(cone.chord(Point3::new(-10.0, 0.0, -4.0), x).is_none());
     }
 
+    fn mm(x: f64) -> Length {
+        Length::from_mm(x)
+    }
+
+    fn upright(o: Point3) -> Frame {
+        Frame::new(o, Vec3::Z, Vec3::X).unwrap()
+    }
+
+    fn cylinder(foot: Point3, r: f64) -> Surface {
+        Surface::Cylinder(Cylinder::new(upright(foot), mm(r), Sense::Forward).unwrap())
+    }
+
+    fn ball(centre: Point3, r: f64) -> Surface {
+        Surface::Sphere(Sphere::new(upright(centre), mm(r), Sense::Forward).unwrap())
+    }
+
+    fn cone(f: Frame, r: f64, half_angle: f64) -> Surface {
+        Surface::Cone(Cone::new(f, mm(r), half_angle, Sense::Forward).unwrap())
+    }
+
+    fn torus(major: f64, minor: f64) -> Surface {
+        Surface::Torus(Torus::new(Frame::WORLD, mm(major), mm(minor), Sense::Forward).unwrap())
+    }
+
     /// A line leaning by `t` from the tangent at a point of a circle of radius `r` goes
     /// `r (1 - cos t)` deep into it, on a cone's circle less by the cosine of the cone's half
     /// angle. It touches the solid up to that depth, leaning in or out.
@@ -1410,25 +1441,10 @@ mod tests {
         let o = Point3::new(0.0, 0.0, 0.0);
         let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z];
         let radius = 3.0;
-        let (cylinder, sphere) = (
-            EndSolid::Cylinder {
-                foot: o,
-                axis: z,
-                radius,
-            },
-            EndSolid::Sphere { centre: o, radius },
-        );
-        let cone = EndSolid::Cone {
-            apex: o,
-            axis: z,
-            slope: 0.75,
-        };
-        let torus = EndSolid::Torus {
-            centre: o,
-            axis: z,
-            major: 7.0,
-            minor: radius,
-        };
+        let cylinder = cylinder(o, radius);
+        let sphere = ball(o, radius);
+        let cone = cone(Frame::WORLD, 0.0, fmath::atan(0.75));
+        let torus = torus(7.0, radius);
         for (solid, at, along, share) in [
             (cylinder, o + x * radius, y, 1.0),
             (sphere, o + x * radius, y, 1.0),
@@ -1440,9 +1456,12 @@ mod tests {
                 let deep = share * radius * 2.0 * half * half;
                 for t in [t, -t] {
                     let d = along * fmath::cos(t) + x * fmath::sin(t);
-                    assert!(solid.touched(at, d, 1.001 * deep + 1e-12), "{solid:?} {t}");
                     assert!(
-                        deep < 1e-9 || !solid.touched(at, d, 0.999 * deep),
+                        touched(&solid, at, d, 1.001 * deep + 1e-12),
+                        "{solid:?} {t}"
+                    );
+                    assert!(
+                        deep < 1e-9 || !touched(&solid, at, d, 0.999 * deep),
                         "{solid:?} {t}"
                     );
                 }
@@ -1458,50 +1477,92 @@ mod tests {
         let tol = 5e-6;
         let o = Point3::new(0.0, 0.0, 0.0);
         let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z];
-        let torus = EndSolid::Torus {
-            centre: o,
-            axis: z,
-            major: 7.0,
-            minor: 3.0,
-        };
+        let torus = torus(7.0, 3.0);
         // through the tube on both sides of the axis: 3 deep at t = -3
-        assert!(!torus.touched(o + x * 10.0, x, tol));
+        assert!(!touched(&torus, o + x * 10.0, x, tol));
         // its flat top, along the core circle and out from the axis
-        assert!(torus.touched(o + x * 7.0 + z * 3.0, y, tol));
-        assert!(torus.touched(o + x * 7.0 + z * 3.0, x, tol));
-        assert!(!torus.touched(o + x * 7.0 + z * 3.0, unit(x - z * 1e-2).unwrap(), tol));
+        assert!(touched(&torus, o + x * 7.0 + z * 3.0, y, tol));
+        assert!(touched(&torus, o + x * 7.0 + z * 3.0, x, tol));
+        assert!(!touched(
+            &torus,
+            o + x * 7.0 + z * 3.0,
+            unit(x - z * 1e-2).unwrap(),
+            tol
+        ));
 
-        let cone = EndSolid::Cone {
+        let slope_one = cone(Frame::WORLD, 0.0, 0.25 * PI);
+        for r in [4e-5, 8e-5] {
+            let lean = x * 0.8 + z * 0.6;
+            assert!(
+                !touched(&slope_one, Point3::new(r, 0.0, r), lean, tol),
+                "{r}"
+            );
+        }
+        // up from a ruling, along the one across the axis from it: inside from there on, no chord
+        let ruling = unit(x + z).unwrap();
+        let solid = EndSolid::Cone {
             apex: o,
             axis: z,
             slope: 1.0,
         };
-        for r in [4e-5, 8e-5] {
-            let lean = x * 0.8 + z * 0.6;
-            assert!(!cone.touched(Point3::new(r, 0.0, r), lean, tol), "{r}");
-        }
-        // up from a ruling, along the one across the axis from it: inside from there on, no chord
-        let ruling = unit(x + z).unwrap();
-        assert!(cone.chord(Point3::new(-3.0, 0.0, 3.0), ruling).is_none());
-        assert!(!cone.touched(Point3::new(-3.0, 0.0, 3.0), ruling, tol));
+        assert!(solid.chord(Point3::new(-3.0, 0.0, 3.0), ruling).is_none());
+        assert!(!touched(
+            &slope_one,
+            Point3::new(-3.0, 0.0, 3.0),
+            ruling,
+            tol
+        ));
 
         for (a, tol) in [(0.00184_f64, 5e-6), (0.0026, 1e-5)] {
             let d = x * a + y * (1.0 - a * a).sqrt();
             for h in [0.0, 1e5, fmath::powi(2.0, 33), fmath::powi(2.0, 34)] {
                 let (c, at) = (Point3::new(h, 0.0, 0.0), Point3::new(h + 3.0, 0.0, 0.0));
                 let radius = 3.0;
-                for solid in [
-                    EndSolid::Cylinder {
-                        foot: c,
-                        axis: z,
-                        radius,
-                    },
-                    EndSolid::Sphere { centre: c, radius },
-                ] {
-                    assert!(!solid.touched(at, d, tol), "{h} {a}");
+                for solid in [cylinder(c, radius), ball(c, radius)] {
+                    assert!(!touched(&solid, at, d, tol), "{h} {a}");
                     // the deepest point is 3 (1 - sqrt(1 - a^2)) in
-                    assert!(solid.touched(at, d, 1.02 * tol), "{h} {a}");
+                    assert!(touched(&solid, at, d, 1.02 * tol), "{h} {a}");
                 }
+            }
+        }
+    }
+
+    /// A cone is read from its own frame: its apex, worked out in the world, is rounded far
+    /// out, and a line `r (1 - sqrt(1 - a^2)) / sqrt(1 + k^2)` deep, 5.1336e-6 here, passed as
+    /// a touch at 2^33 (review of row `PF9554`). The offsets are whole on the grid there, so
+    /// each line is the same one at every placement.
+    #[test]
+    fn a_cones_touch_is_the_same_far_out() {
+        let far = [0.0, fmath::powi(2.0, 33), fmath::powi(2.0, 34)];
+        let (r, a) = (3.000_000_4, 0.0022_f64);
+        let b = (1.0 - a * a).sqrt();
+        for h in far {
+            let s = cone(upright(Point3::new(0.0, 0.0, h)), r, 0.25 * PI);
+            let at = Point3::new(r, 0.0, h);
+            assert!(!touched(&s, at, Vec3::X * a + Vec3::Y * b, 5e-6), "{h}");
+            assert!(touched(&s, at, Vec3::X * a + Vec3::Y * b, 5.2e-6), "{h}");
+            assert!(touched(&s, at, Vec3::Y, 5e-6), "{h}");
+        }
+        // turned, opening along its axis and against it, the point off the frame's plane
+        for half_angle in [0.5_f64, -0.5] {
+            for h in far {
+                let origin = Point3::new(h, -h, h);
+                let f = Frame::new(origin, Vec3::new(1.0, 2.0, 3.0), Vec3::X).unwrap();
+                let (w, z) = (Vec3::new(3.0, -1.5, 0.25), f.z().as_vec());
+                let out = w - z * w.dot(z);
+                let (k, rho) = (fmath::tan(half_angle), out.length());
+                let s = cone(f, rho - k * w.dot(z), half_angle);
+                let u = unit(out).unwrap();
+                let d = u * a + z.cross(u) * b;
+                let deep = rho * (1.0 - b) / (1.0 + k * k).sqrt();
+                for d in [d, -d] {
+                    assert!(!touched(&s, origin + w, d, 0.98 * deep), "{half_angle} {h}");
+                    assert!(touched(&s, origin + w, d, 1.02 * deep), "{half_angle} {h}");
+                }
+                assert!(
+                    touched(&s, origin + w, z.cross(u), 1e-9),
+                    "{half_angle} {h}"
+                );
             }
         }
     }
@@ -1511,7 +1572,7 @@ mod tests {
     #[test]
     fn the_end_plane_lies_where_the_surface_ends_every_line() {
         let s = Surface::Sphere(
-            scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap(),
+            Sphere::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap(),
         );
         let at = Point3::new(10.0, 0.0, 0.0);
         let hull = [

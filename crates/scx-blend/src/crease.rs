@@ -6853,15 +6853,14 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
 
 /// Whether the edge of the straight round `r` only touches at its end `v` (at `at`) the solid
 /// that `g`'s surface bounds: its line is shown to go no deeper into it than `tol`, a length
-/// ([`EndSolid::touched`]). So a flat top runs on smoothly into the round of its front edge,
+/// ([`crate::crease_end::touched`]). So a flat top runs on smoothly into the round of its front edge,
 /// and the top's side edge ends along the round's ruling (row `PF9554`). The line's two
 /// crossings with the surface are then one point but for rounding, which does not say on
 /// which side of the solid the edge runs.
 fn touches_wall(body: &Brep, r: &Round, (v, at): (VertexId, Point3), g: FaceId, tol: f64) -> bool {
     let (d, _, _) = at_end(r, v);
     body.face(g)
-        .and_then(|f| EndSolid::of(f.surface()))
-        .is_some_and(|s| s.touched(at, d, tol))
+        .is_some_and(|f| crate::crease_end::touched(f.surface(), at, d, tol))
 }
 
 /// The curved end face `g` (no plane to cap on) of the straight round `r` at `v`: the region
