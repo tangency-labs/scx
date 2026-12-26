@@ -29,7 +29,8 @@
 //!   width where the bands just meet, `2 r tan(α/2)` at a symmetric flat, `0.83 r` at a 45
 //!   degree flat on a square corner), so the corner round runs up to the width where the two
 //!   rounds meet as one round, and the result goes on smoothly into two rounds past it, with
-//!   no refused width between. The round's feet, `r cot(θ/2)` from `K` (`θ` the angle between
+//!   no refused width between. At that width, read to the rounding of the part's numbers, the
+//!   picks are two rounds. The round's feet, `r cot(θ/2)` from `K` (`θ` the angle between
 //!   `A` and `B`), lie on `A` and `B` themselves: the strip of each between its picked edge
 //!   and the foot line holds no other edge of the face (each a line), so the round runs on the
 //!   two side faces and nowhere else. A rib whose top is the flat and whose drafted walls meet
@@ -593,7 +594,17 @@ fn flat_at(
             // r inside the flat's plane: both hold, or neither, where the bands just meet),
             // so it takes the flat whole, up to the width where the two rounds meet as one
             // (rows PF3962, PF4029)
-            if w >= r1 * half_turn_tan(n_a, n_f) + r2 * half_turn_tan(n_b, n_f) {
+            let bands = r1 * half_turn_tan(n_a, n_f) + r2 * half_turn_tan(n_b, n_f);
+            if w >= bands {
+                return None;
+            }
+            // where they just meet, to the rounding of the part's numbers, they are two rounds
+            // too, as [`crate::swallowed`] reads them: at that width (a full round between
+            // leaning walls, [`crate::blend_full`]) both sides are one number, and the last bit
+            // of the part's place is not to choose between one round and two
+            // perf: the body's box, only where a flat's bands overlap
+            let (_, rounding) = crate::carried::size_and_tolerance(body)?;
+            if w >= bands - rounding {
                 return None;
             }
             let r = r1.max(r2);

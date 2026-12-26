@@ -423,7 +423,7 @@ fn end_trace(
 
 /// The body's size (its box's diagonal) and its tolerance as the pin reads it: the size times
 /// 1e-9, at least 1e-9. `None` for a body with no box or one of no size.
-fn size_and_tolerance(body: &Brep) -> Option<(f64, f64)> {
+pub(crate) fn size_and_tolerance(body: &Brep) -> Option<(f64, f64)> {
     let size = body
         .bounding_box()
         .map(|b| (b.max() - b.min()).length())

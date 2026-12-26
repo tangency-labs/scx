@@ -1,0 +1,287 @@
+// Written for solidcorex. Apache-2.0.
+//! Why [`crate::blend_full`] gives no body.
+
+use core::fmt;
+
+use scx_brep::{FaceId, Locus};
+use scx_curve::CurveError;
+use scx_num::budget::{Exhausted, Stopped};
+use scx_num::error::ErrorKind;
+use scx_num::units::Length;
+
+use crate::insert::InsertError;
+
+/// Why [`crate::blend_full`] gives no body. A face is the asked body's.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum FullError {
+    /// The body was finished under another resolution than the context's document.
+    OtherDocument,
+    /// Nothing is asked.
+    NoAsks,
+    /// A side or the middle names no face.
+    NoFaces,
+    /// A face id is not in the body.
+    NoFace {
+        /// The face.
+        face: FaceId,
+    },
+    /// One face is named for two of the three places of an ask.
+    Twice {
+        /// The face.
+        face: FaceId,
+    },
+    /// Two asks name one face, and one of them replaces it.
+    AskedTwice {
+        /// The face.
+        face: FaceId,
+        /// The two asks, by their place in the call.
+        asks: [usize; 2],
+    },
+    /// A face that does not have the body's material on exactly one side.
+    NotSolid {
+        /// The face.
+        face: FaceId,
+    },
+    /// The three faces bound two solids that do not touch: the round joins faces of one.
+    TwoSolids,
+    /// The middle face ends, along the round, on another face than the wall named there: a
+    /// chamfer or a round between the two, the side of a notch, a second piece of the wall.
+    Between {
+        /// The face.
+        face: FaceId,
+    },
+    /// A wall does not border the middle face, and no one face lies between the two.
+    Apart {
+        /// The wall.
+        face: FaceId,
+    },
+    /// A wall runs on from the middle face without an edge the round could take: the two turn
+    /// by less than half a degree.
+    Smooth {
+        /// The wall.
+        face: FaceId,
+    },
+    /// The middle face does not lie between the two walls: it reaches past the edge of one, or
+    /// both border it along one line.
+    NotBetween {
+        /// The middle face.
+        face: FaceId,
+    },
+    /// One wall falls away from the middle face and the other rises from it: no ball touches
+    /// all three.
+    Step,
+    /// The middle face is too narrow: the ball is below the smallest a round builds, eight of
+    /// the body's zones.
+    TooNarrow {
+        /// The radius of the ball.
+        radius: Length,
+    },
+    /// The ball leaves a wall before it touches the middle face: the wall ends too near it.
+    TooShort {
+        /// The wall.
+        face: FaceId,
+        /// How far the wall goes on from the middle face, along the wall, at its shortest.
+        reaches: Length,
+        /// How far from the middle face the ball touches it.
+        needed: Length,
+        /// The radius of the ball.
+        radius: Length,
+    },
+    /// A part of the middle face is left beside the round: it runs on past the walls' edges.
+    MiddleStays {
+        /// The middle face.
+        face: FaceId,
+    },
+    /// The walls run together along the round, so the ball shrinks as it rolls: not built yet.
+    Wedge {
+        /// The angle between the middle face's edges with the two walls, radians.
+        angle: f64,
+    },
+    /// The walls are the inner and the outer wall of a ring with a flat top: not built yet.
+    Ring,
+    /// A face that is not flat: not built yet.
+    NotFlat {
+        /// The face.
+        face: FaceId,
+    },
+    /// A side or the middle names more than one face: not built yet.
+    SeveralFaces {
+        /// The first face past the one read.
+        face: FaceId,
+    },
+    /// A curve's extent was not read.
+    Curve(CurveError),
+    /// The rounds along the middle face's edges were not built.
+    Blend(Box<InsertError>),
+    /// A face the blend made is of none of the edges asked.
+    NotPlaced,
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The operation was stopped.
+    Stopped,
+}
+
+impl FullError {
+    /// What kind of failure.
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::OtherDocument
+            | Self::NoAsks
+            | Self::NoFaces
+            | Self::NoFace { .. }
+            | Self::Twice { .. }
+            | Self::AskedTwice { .. }
+            | Self::NotSolid { .. }
+            | Self::TwoSolids
+            | Self::Between { .. }
+            | Self::Apart { .. }
+            | Self::Smooth { .. }
+            | Self::NotBetween { .. }
+            | Self::Step
+            | Self::TooNarrow { .. }
+            | Self::TooShort { .. }
+            | Self::MiddleStays { .. } => ErrorKind::Refused,
+            Self::Wedge { .. } | Self::Ring | Self::NotFlat { .. } | Self::SeveralFaces { .. } => {
+                ErrorKind::Unsupported
+            }
+            Self::Curve(e) => e.kind(),
+            Self::Blend(e) => e.kind(),
+            Self::NotPlaced => ErrorKind::Defect,
+            Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// `e` as the refusal it is here: a spent budget and a stop are the operation's own.
+    pub(super) const fn curve(e: CurveError) -> Self {
+        match e {
+            CurveError::Exhausted(x) => Self::Exhausted(x),
+            CurveError::Stopped => Self::Stopped,
+            e => Self::Curve(e),
+        }
+    }
+
+    /// As [`Self::curve`], of the rounds along the edges.
+    pub(super) fn blend(e: InsertError) -> Self {
+        match e {
+            InsertError::Exhausted(x) => Self::Exhausted(x),
+            e if e.kind() == ErrorKind::Cancelled => Self::Stopped,
+            e => Self::Blend(Box::new(e)),
+        }
+    }
+}
+
+impl From<Stopped> for FullError {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}
+
+impl fmt::Display for FullError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OtherDocument => write!(f, "the body is under another document's resolution"),
+            Self::NoAsks => write!(f, "no round is asked"),
+            Self::NoFaces => write!(f, "a wall or the middle of the round names no face"),
+            Self::NoFace { .. } => write!(f, "a face of the round is not in the body"),
+            Self::Twice { .. } => {
+                write!(f, "one face is named for two of the round's three places")
+            }
+            Self::AskedTwice { asks: [a, b], .. } => write!(
+                f,
+                "asks {a} and {b} name one face, and one of them replaces it"
+            ),
+            Self::NotSolid { .. } => write!(f, "a face of the round does not bound one solid"),
+            Self::TwoSolids => write!(f, "the three faces are on solids that do not touch"),
+            Self::Between { .. } => {
+                write!(f, "another face lies between the middle face and a wall")
+            }
+            Self::Apart { .. } => write!(f, "a wall does not border the middle face"),
+            Self::Smooth { .. } => write!(f, "a wall runs on smoothly from the middle face"),
+            Self::NotBetween { .. } => {
+                write!(f, "the middle face does not lie between the two walls")
+            }
+            Self::Step => write!(
+                f,
+                "one wall falls away from the middle face and the other rises from it: no ball \
+                 touches all three"
+            ),
+            Self::TooNarrow { radius } => write!(
+                f,
+                "the middle face is too narrow: its round has a radius of {} mm",
+                radius.mm()
+            ),
+            Self::TooShort {
+                reaches,
+                needed,
+                radius,
+                ..
+            } => write!(
+                f,
+                "a wall is too short for the ball of radius {} mm: it goes on {} mm from the \
+                 middle face and the ball touches it at {} mm",
+                radius.mm(),
+                reaches.mm(),
+                needed.mm()
+            ),
+            Self::MiddleStays { .. } => {
+                write!(f, "a part of the middle face is left beside the round")
+            }
+            Self::Wedge { angle } => write!(
+                f,
+                "the walls run together along the round, by {} degrees: a round of changing \
+                 size is not built",
+                angle.to_degrees()
+            ),
+            Self::Ring => write!(f, "the round between the walls of a ring is not built"),
+            Self::NotFlat { .. } => {
+                write!(f, "a round between three faces is built where all are flat")
+            }
+            Self::SeveralFaces { .. } => write!(
+                f,
+                "a round between three faces is built with one face to a side and in the middle"
+            ),
+            Self::Curve(e) => write!(f, "an edge's extent is not read: {e}"),
+            Self::Blend(e) => write!(f, "the middle face's edges are not rounded: {e}"),
+            Self::NotPlaced => write!(f, "a face made is of none of the edges asked"),
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Stopped => write!(f, "stopped"),
+        }
+    }
+}
+
+impl std::error::Error for FullError {}
+
+impl scx_brep::Located for FullError {
+    fn loci(&self) -> Vec<Locus> {
+        match self {
+            Self::NoFace { face }
+            | Self::Twice { face }
+            | Self::AskedTwice { face, .. }
+            | Self::NotSolid { face }
+            | Self::Between { face }
+            | Self::Apart { face }
+            | Self::Smooth { face }
+            | Self::NotBetween { face }
+            | Self::TooShort { face, .. }
+            | Self::MiddleStays { face }
+            | Self::NotFlat { face }
+            | Self::SeveralFaces { face } => face.loci(),
+            Self::Blend(e) => e.loci(),
+            Self::OtherDocument
+            | Self::NoAsks
+            | Self::NoFaces
+            | Self::TwoSolids
+            | Self::Step
+            | Self::TooNarrow { .. }
+            | Self::Wedge { .. }
+            | Self::Ring
+            | Self::Curve(_)
+            | Self::NotPlaced
+            | Self::Exhausted(_)
+            | Self::Stopped => Vec::new(),
+        }
+    }
+}
