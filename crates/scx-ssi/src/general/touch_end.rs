@@ -62,19 +62,34 @@ use scx_surface::SurfaceError;
 use crate::error::SsiError;
 
 use super::cover::{Chart, chart_box};
-use super::loops::Judged;
+use super::loops::{Held, Judged};
+use super::march::PIN_ON_CURVE;
 use super::sampled::{Turn, turn};
 
 mod corner;
+mod parting;
 mod sides;
 mod strip;
 
 pub(crate) use corner::{Arm, Clear, Corner, Hairpin};
+pub(crate) use parting::{both_part, parting};
 pub(crate) use strip::Strip;
 
 /// The most Newton steps the finder takes: it stops earlier once a step moves the feet no
 /// less than the one before (it has reached the rounding).
 const STEPS: usize = 8;
+
+/// The pin's `BOUNDED_CURVE_TOL_DIVISOR`: a curve may turn on a radius down to its size over this.
+const PIN_BEND: f64 = 1e4;
+
+/// How a curve of a crossing goes by a contact the surfaces do not quite touch at ([`bend`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Bend {
+    /// How far off it passes.
+    pub(crate) off: f64,
+    /// The radius it turns on there.
+    pub(crate) radius: f64,
+}
 
 /// A proved common tangency of the two surfaces, a crossing node the march's branches
 /// arrive at.
@@ -104,9 +119,31 @@ pub(crate) struct TouchEnd {
     /// Whether a square was: the march then finds each of the end's arms, or refuses
     /// ([`SsiError::NodeArms`]).
     pub(crate) owes: bool,
+    /// How a curve of the crossing goes by the point; `None` where the gap there is within the
+    /// rounding of the points (the curves meet at it) and at a corner pair of both nets.
+    pub(crate) bend: Option<Bend>,
+    /// The one line the curves leave along, into the extents, at a [`parting`]; `None` elsewhere.
+    pub(crate) along: Option<Vec3>,
 }
 
 impl TouchEnd {
+    /// Whether a curve of the crossing goes by the point, over the extents `e` of `s`, and so no
+    /// branch ends there: it passes further off than the pin's widest on-curve reach at the
+    /// coincidence `tol` (the march's test of a survey node, `Owed::NodeNotCrossing`), and its bend
+    /// there is one a curve may have. The pin refuses a curve that turns on a radius under a
+    /// ten-thousandth of its size (`bounded_radius_tol`); the curve lies on both patches, so its size is
+    /// read as the smaller one's. A tighter bend is a corner, and the branches end at the point.
+    pub(crate) fn is_passed_by(&self, s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> bool {
+        self.bend.is_some_and(|by| {
+            by.off > PIN_ON_CURVE * tol && {
+                let [x, y] = [(s[0], e[0]), (s[1], e[1])]
+                    .map(|(s, e)| s.box_over(*e).map(|b| b.size().length()));
+                x.zip(y)
+                    .is_some_and(|(x, y)| by.radius > x.min(y) / PIN_BEND)
+            }
+        })
+    }
+
     /// The same end for the surfaces the other way round.
     pub(crate) const fn swapped(self) -> Self {
         Self {
@@ -117,6 +154,13 @@ impl TouchEnd {
             },
             ..self
         }
+    }
+
+    /// Whether `p`, the point of both surfaces at `uv`, lies in this end's proved disc on the sheets
+    /// the disc is proved on.
+    pub(crate) fn holds(&self, surfaces: [&Surface; 2], uv: [Point2; 2], p: Point3) -> bool {
+        (p - self.point).length() <= self.held
+            && (self.chart.as_ref()).is_some_and(|c| in_charts(surfaces, c, uv))
     }
 
     /// Whether this end answers for the undecided square of middle `at` and size `size` in the pair
@@ -150,11 +194,16 @@ impl TouchEnd {
         };
         let near = |x: &Extent3d| x.max_distance_to_point(self.point) <= self.held;
         if over(a, &ca, &ua) && over(b, &cb, &ub) && space.iter().all(near) {
-            Judged::Node
+            Judged::Node(Held::Whole)
         } else {
             Judged::Halve
         }
     }
+}
+
+/// Whether the point at `uv` lies in both of `charts`, on each surface as it is or whole periods on.
+fn in_charts([a, b]: [&Surface; 2], [ca, cb]: &[Extent2d; 2], [ua, ub]: [Point2; 2]) -> bool {
+    in_extent(a, ca, ua).is_some() && in_extent(b, cb, ub).is_some()
 }
 
 /// The refusal `e` of a pair whose stated ends `ends` still owe their arms: [`SsiError::NodeArms`] at the
@@ -342,6 +391,8 @@ pub(crate) fn stated_node(
         }
         TouchEnd { point: at, uv, ..t }
     };
+    // How the curves pass it is proved here, and the caller's edges end at it: no curve goes by.
+    let end = TouchEnd { bend: None, ..end };
     Ok(passes(s, &t, end.point, res).map(|over| {
         let end = TouchEnd {
             by: end.err.max(over.by),
@@ -665,6 +716,8 @@ fn contact_at(
     if turn * reach > res {
         return None;
     }
+    let form = relative_form([a, b], [ua, ub]);
+    let gap = (pa - pb).length() - rounding;
     let end = TouchEnd {
         point: p,
         uv: [ua, ub],
@@ -674,8 +727,32 @@ fn contact_at(
         chart: None,
         crossed: 0,
         owes: false,
+        bend: form.filter(|_| gap > 0.0).map(|(m, n)| {
+            let height = gap.copysign((pa - pb).dot(n));
+            bend(height, m)
+        }),
+        along: None,
     };
-    Some((end, contact([a, b], [ua, ub])))
+    Some((end, form.map_or(Contact::Undecided, |(m, _)| judged(m))))
+}
+
+/// How the curves of a crossing go by a contact where the first surface stands `height` over the
+/// second: the surfaces part as `height + D(x) |x|^2 / 2` about it, `D` the relative form `m`. With
+/// `across` the eigenvalue of the other sign than `height` and `along` the other one, the curves are
+/// the hyperbola `|across| x^2 - |along| y^2 = 2 |height|`, which turns nearest the point.
+fn bend(height: f64, m: [Ivl; 3]) -> Bend {
+    let [a, b, c] = m.map(Ivl::mid);
+    let (half, r) = (0.5 * (a + c), (0.25 * (a - c) * (a - c) + b * b).sqrt());
+    let (across, along) = if height > 0.0 {
+        (half - r, half + r)
+    } else {
+        (half + r, half - r)
+    };
+    let off = (2.0 * height.abs() / across.abs()).sqrt();
+    Bend {
+        off,
+        radius: off * (across / along).abs(),
+    }
 }
 
 /// [`touch_end`] at the corner pair `c` of both nets ([`corner`]): the node covers the
@@ -705,6 +782,8 @@ fn corner_at(
         chart: None,
         crossed: 0,
         owes: false,
+        bend: None,
+        along: None,
     };
     Some((end, k.contact(reach)))
 }
@@ -851,24 +930,18 @@ pub(crate) enum Contact {
 /// unresolved square, which may lie far along a quadratic parting from the tangency, and
 /// over a box that wide the enclosure of a surface near its focal distance (an offset
 /// within its radius of curvature, #21215 at 6) is not proved a chart.
-fn contact([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Contact {
-    let Some(ta) = turn(a, uv[0]) else {
-        return Contact::Undecided;
-    };
-    let Some(e1) = ta.su.normalized().map(Vec3::from) else {
-        return Contact::Undecided;
-    };
+fn relative_form([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<([Ivl; 3], Vec3)> {
+    let ta = turn(a, uv[0])?;
+    let e1 = ta.su.normalized().map(Vec3::from)?;
     let (n, e2) = (ta.n, ta.n.cross(e1));
-    let Some([ba, bb]) = proved_tangency([a, b], uv) else {
-        return Contact::Undecided;
-    };
-    let (Some(ha), Some(hb)) = (
-        height_hessian_over(a, ba, [e1, e2, n]),
-        height_hessian_over(b, bb, [e1, e2, n]),
-    ) else {
-        return Contact::Undecided;
-    };
-    let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
+    let [ba, bb] = proved_tangency([a, b], uv)?;
+    let ha = height_hessian_over(a, ba, [e1, e2, n])?;
+    let hb = height_hessian_over(b, bb, [e1, e2, n])?;
+    Some(([ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]], n))
+}
+
+/// The contact of a relative form ([`relative_form`]), by its determinant's sign.
+fn judged(m: [Ivl; 3]) -> Contact {
     let det = m[0] * m[2] - m[1] * m[1];
     if det.lo > 0.0 {
         Contact::Point
@@ -1558,6 +1631,8 @@ mod tests {
             chart: None,
             crossed: 0,
             owes: false,
+            bend: None,
+            along: None,
         };
         let arm = |x: f64, y: f64| {
             let at = |t: f64| {
@@ -1637,6 +1712,8 @@ mod tests {
             chart: None,
             crossed: 0,
             owes: false,
+            bend: None,
+            along: None,
         };
         let judged = |speed: f64, then: f64| {
             let s = two_speeds(speed, -0.007_875, then);

@@ -53,7 +53,6 @@ use scx_surface::{Cylinder, Surface};
 use super::still::{Turned, on_rim};
 use super::{Ask, Rail3, Shape, foot_on, rounding, up};
 use crate::TraceError;
-use crate::chain::curve_of;
 
 /// The points the bound is read at along the run, ends included.
 const READS: usize = 9;
@@ -87,7 +86,7 @@ pub(super) fn seam(
         return Ok(None);
     }
     // the run is the edge's own interval (the asked limits reach past an unjoined end)
-    let (_, lims) = curve_of(ask.body, ask.edge)?;
+    let (_, lims) = ask.edge.curve(ask.body)?;
     let tm = 0.5 * (lims[0] + lims[1]);
     let supports = ask.blend.supports();
     let cylinders = supports.each_ref().map(|s| match s.surface() {
@@ -135,10 +134,9 @@ pub(super) fn seam(
     let [rail0, rail1] = &rails;
 
     // the tip: the edge's end where the rails meet; the other end joined
-    let Some(edge) = ask.body.edge(ask.edge) else {
+    let Some(vs) = ask.edge.vertices(ask.body) else {
         return Ok(None);
     };
-    let vs = [edge.start(), edge.end()];
     let meets = |end: usize| {
         let (Some(&t), Some(v)) = (lims.get(end), vs.get(end)) else {
             return false;
@@ -203,6 +201,7 @@ pub(super) fn seam(
             tm,
             shape,
             sampled: None,
+            fit: 0.0,
         },
         tip,
     )))
@@ -324,7 +323,7 @@ pub(super) fn close(
     if !(room > 0.0) {
         return Ok(None);
     }
-    let edge = ask.edge;
+    let edge = ask.edge.named();
     let run = (tip - far).abs();
     // the closing piece's knot lies within half the run of the tip
     let near = if tip > far {

@@ -129,7 +129,7 @@
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#12 refused - pin=refused trace_too_tight (the face curves tighter than the offset 2.0009999999999994 off it at the edge: an offset below 2 fits)
 20515-fillet-bore-edge-under-a-square-pocket-r2#7 built sampled pin=built owed=PinRetry
 20515-fillet-plate-end-four-edges-at-half-thickness-r5#3 built - pin=built -
-20515-fillet-step-riser-concave-and-convex-edges-r1#5 refused - pin=refused blend_too_large
+20515-fillet-step-riser-concave-and-convex-edges-r1#5 refused - pin=built blend_too_large
 20515-fillet-wall-back-round-r4-5-then-front-round-r6#3 built - pin=built -
 20515-fillet-wall-back-round-r4-5-then-front-round-r6#6 refused - pin=refused blend_too_large
 20516-chamfer-bar-edge-where-it-joins-a-ball-d1#5 built truth pin=built -
@@ -154,7 +154,7 @@
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#3 built - pin=built -
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#8 built sampled pin=built owed=SideFaceTurn
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#3 built - pin=built -
-20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#8 built sampled pin=refused owed=SideFaceTurn
+20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#8 built sampled pin=built owed=SideFaceTurn
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1-5#5 built truth pin=built -
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1#5 built truth pin=built -
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r2-5#5 built truth pin=built -

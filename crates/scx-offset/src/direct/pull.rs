@@ -7,10 +7,11 @@
 //! only the material there and leaves a pocket or a step. The face it met,
 //! which nobody picked, stays, and so does the stock behind a hole
 //! through the post that ends where the post does. Past the end of any
-//! other hole in the end the stock under it would stand as a post: a
-//! body of planes takes the hole's floor along ([`crate::planar::past_ends`],
-//! before this rule), and any other is refused for now (row PF8500), read
-//! from the sides of the cut that still stand ([`advance_over`]). A pull that ends flush leaves one joined face.
+//! other hole in the end the stock under it would stand as a post: the
+//! hole's floor is taken along before this rule ([`crate::planar::past_ends`]
+//! on a body of planes, [`super::along`] on any other). An end that is no
+//! such floor is refused, read from the sides of the cut that still stand
+//! ([`advance_over`]). A pull that ends flush leaves one joined face.
 //!
 //! The rule is chosen from the input: every wall beside an end is square
 //! to it, and one end at least reaches a parallel face across a wall: one
@@ -43,7 +44,6 @@ use super::shoulder::{
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
-use scx_brep::{Face, Origin};
 use scx_local::blend::Recognised;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
@@ -59,7 +59,7 @@ struct Round {
 }
 
 /// The rounds at the foot of one end that its pull reaches.
-struct Foot {
+pub(super) struct Foot {
     rounds: Vec<Round>,
     /// Their outline on the face they stand on, where it is closed.
     outline: Option<Vec<Piece>>,
@@ -80,7 +80,12 @@ impl Foot {
 
 /// The foot of `end`, `None` where a pull by `travel` reaches no round of
 /// it, or stops within the rounds of an open one.
-fn foot(b: &Brep, end: FaceId, travel: f64, cx: &mut Cx<'_>) -> Result<Option<Foot>, OffsetError> {
+pub(super) fn foot(
+    b: &Brep,
+    end: FaceId,
+    travel: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Foot>, OffsetError> {
     let zone = b.resolution().zone().mm();
     let Some((face, (p, out))) = b.face(end).and_then(|f| Some((f, outward_plane(f)?))) else {
         return Ok(None);
@@ -157,7 +162,7 @@ fn foot(b: &Brep, end: FaceId, travel: f64, cx: &mut Cx<'_>) -> Result<Option<Fo
 /// `body` with its NURBS faces read as the analytic surfaces they are,
 /// where one of them is an end or two faces from it; `None` where none is
 /// or none may be.
-fn read(
+pub(super) fn read(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
@@ -247,13 +252,16 @@ pub(crate) fn past_flush(
             return Ok(None);
         };
         // An end whose walls lead to another end ahead of it moves with
-        // it. Two that part, a slot's, each cut their own way.
+        // it. Two that part, a slot's, each cut their own way, and so do
+        // the pieces of one wall that an opening left (row PF8425).
         let Some((p, out)) = outward_plane(end) else {
             return Ok(None);
         };
         let parts = |g: FaceId| {
             b.face(g).and_then(outward_plane).is_some_and(|(q, n)| {
-                n.cross(out).length() <= 64. * f64::EPSILON && (q - p).dot(out) > zone
+                let ahead = (q - p).dot(out);
+                n.cross(out).length() <= 64. * f64::EPSILON
+                    && (ahead > zone || (ahead.abs() <= zone && n.dot(out) > 0.))
             })
         };
         let across = neighbours(end).into_iter().filter_map(|w| b.face(w));
@@ -316,7 +324,7 @@ pub(crate) fn past_flush(
                 continue;
             }
             step(b, made, (id, &stock), |b, end| {
-                advance_over(b, end, &outline, from - travel, cx, &mut budget)
+                advance_over(b, end, (&outline, &[]), from - travel, cx, &mut budget)
             })?
         } else {
             let Some(before) = made else {
@@ -343,163 +351,53 @@ pub(crate) fn past_flush(
     Ok(Some(made))
 }
 
-/// The one end of `asks`, moved in past the floors of holes in it and past nothing at its outline: the
-/// end comes to each floor in turn, the two are one face there, and that face goes on. So no post is
-/// left under a hole. `None` where the ask is not such a one.
-///
-/// Each stage is a cut of the footprint there ([`advance`]), so an end of a hole that is no parallel
-/// face, and would leave a post, is refused as in any other pull.
-///
-/// perf: a prism and a Boolean for each level passed.
-///
-/// # Errors
-///
-/// The Booleans, the crossing check, and [`scx_local::MoveRefusal::PassesEnd`].
-pub(super) fn through_holes(
-    b: &Brep,
-    asks: &[(FaceId, Length)],
-    cx: &mut Cx<'_>,
-) -> Result<Option<Done<Moved>>, OffsetError> {
-    let &[(id, d)] = asks else {
-        return Ok(None);
-    };
-    let Some(end) = b.face(id).filter(|_| only_in_holes(b, asks)) else {
-        return Ok(None);
-    };
-    let zone = b.resolution().zone().mm();
-    let stock = own_faces(b, end);
-    let mut budget = cx.budget();
-    let mut made: Option<Done<Moved>> = None;
-    let mut left = -d.mm();
-    for _ in 0..=b.faces().len() {
-        if left <= zone {
-            break;
-        }
-        let kept = made.as_ref().map(|m| m.changes.faces.kept(id));
-        let at = match kept.as_deref() {
-            None => id,
-            Some(&[at]) => at,
-            Some(_) => return Err(super::topology(&[id])),
-        };
-        let own = made
-            .as_ref()
-            .map_or_else(|| stock.clone(), |m| carried(m, &stock));
-        let on = made.as_ref().map_or(b, |m| &m.body);
-        let next = on.face(at).and_then(|f| level(f, on, -1.));
-        let Some(Levels { next, .. }) = next else {
-            return Err(super::topology(&[id]));
-        };
-        let go = if left + zone < next { left } else { next };
-        let after = advance(on, (at, &own), -go, cx, &mut budget)?;
-        // Compared before it is taken off: the difference can round to above the zone.
-        left = if left <= go + zone { 0. } else { left - go };
-        made = Some(match made {
-            None => after,
-            Some(m) => join_steps(m, at, after),
-        });
-    }
-    let Some(mut made) = made.filter(|_| left <= zone) else {
-        return Err(super::topology(&[id]));
-    };
-    made.report.closed = passed(b, &[(id, d.mm())], &made);
-    cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
-    Ok(Some(made))
-}
-
-/// `first`, which left the end as `cap`, and then `step`. Where a step takes the cap into a floor, the
-/// composition alone would name what the cap came from as material of the floor. The faces that
-/// travelled whole as the cap are the floor from there on, so a selection follows it.
-fn join_steps(first: Done<Moved>, cap: FaceId, step: Done<Moved>) -> Done<Moved> {
-    let before = &first.changes.faces;
-    let onto = step.changes.faces.merged.iter();
-    let onto = onto
-        .filter(|m| m.absorbed.contains(&cap))
-        .map(|m| m.survivor);
-    let transfer = onto.zip(before.origins(cap)).next().map(|(on, origins)| {
-        let whole = origins.iter().filter_map(|&o| match o {
-            Origin::Face(f) if before.kept(f) == [cap] => Some(f),
-            _ => None,
-        });
-        (on, whole.collect::<BTreeSet<_>>())
-    });
-    let mut result = first.then(step);
-    let faces = &mut result.changes.faces;
-    if let Some((on, whole)) = transfer
-        && let Some(m) = faces.merged.iter_mut().find(|m| m.survivor == on)
-    {
-        m.taken
-            .retain(|o| !matches!(o, Origin::Face(f) if whole.contains(f)));
-        faces.removed.retain(|f| !whole.contains(f));
-        m.absorbed.extend(whole);
-        m.absorbed.sort_unstable();
-        m.absorbed.dedup();
-    }
-    result
-}
-
-/// Whether the ends of `asks`, all moved in, pass a parallel face only across the walls of holes in
-/// them, one at least well past it, and reach nothing at their outlines.
-fn only_in_holes(b: &Brep, asks: &[(FaceId, Length)]) -> bool {
-    let zone = b.resolution().zone().mm();
-    let mut any = false;
-    for &(id, d) in asks {
-        let travel = -d.mm();
-        let Some((end, (p, out))) = b.face(id).and_then(|f| Some((f, outward_plane(f)?))) else {
-            return false;
-        };
-        // How far behind the end a face parallel to it lies.
-        let behind = |f: Face<'_>| {
-            let (q, n) = outward_plane(f)?;
-            let z = (p - q).dot(out);
-            (n.cross(out).length() <= 64. * f64::EPSILON && z > zone).then_some(z)
-        };
-        for l in end.loops() {
-            let hole = l.record().is_outer(end.surface()) == Some(false);
-            let walls: BTreeSet<FaceId> = l
-                .uses()
-                .flat_map(|u| u.edge().fins().map(|f| f.face).collect::<Vec<_>>())
-                .filter(|&w| w != id)
-                .collect();
-            let across = walls.iter().filter_map(|&w| b.face(w)).flat_map(neighbours);
-            for f in across.filter(|&g| g != id).filter_map(|g| b.face(g)) {
-                if hole {
-                    any |= behind(f).is_some_and(|z| z < travel - zone);
-                    continue;
-                }
-                // A round at the foot counts as the face it runs to.
-                let round = !matches!(f.surface(), Surface::Plane(_));
-                let foot = || neighbours(f).into_iter().filter_map(|g| b.face(g));
-                if behind(f).is_some_and(|z| z <= travel + zone)
-                    || (round && foot().filter_map(behind).any(|z| z <= travel + zone))
-                {
-                    return false;
-                }
-            }
-        }
-    }
-    any
-}
-
 /// The ends of `asks` whose pull in `made` left their lump of `b` in more
 /// than one piece and came past no face that faces as the end does: a
 /// slot's floor through the underside, a lid through the roof of a channel
 /// under it. One that passes such a face, a shelf beside the lid, is a
 /// post's, and gives the pieces.
-pub(super) fn parted(b: &Brep, asks: &[(FaceId, Length)], made: &Done<Moved>) -> Vec<FaceId> {
-    let zone = b.resolution().zone().mm();
-    let parts = |&(id, d): &(FaceId, Length)| {
-        let end = b.face(id)?;
-        let passes =
-            level(end, b, -1.).is_some_and(|l| l.treads.iter().any(|z| *z <= zone - d.mm()));
-        // An end stands on one lump, and each piece keeps a face of it.
-        let left = lumps(&made.body, &carried(made, &own_faces(b, end)));
-        (!passes && left.len() > 1).then_some(id)
+///
+/// perf: a net near an end is read again as its plane, only where the lump
+/// came apart.
+///
+/// # Errors
+///
+/// That reading's.
+pub(super) fn parted(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    made: &Done<Moved>,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    // An end stands on one lump, and each piece keeps a face of it.
+    let apart: Vec<_> = asks
+        .iter()
+        .filter(|(id, _)| {
+            body.face(*id).is_some_and(|end| {
+                lumps(&made.body, &carried(made, &own_faces(body, end))).len() > 1
+            })
+        })
+        .collect();
+    if apart.is_empty() {
+        return Ok(Vec::new());
+    }
+    let analytic = read(body, asks, cx)?;
+    let b = analytic.as_ref().unwrap_or(body);
+    let passes = |&&(id, d): &&(FaceId, Length)| {
+        b.face(id)
+            .and_then(|end| level(end, b, -1.))
+            .is_some_and(|l| l.treads.iter().any(|z| *z <= zone - d.mm()))
     };
-    asks.iter().filter_map(parts).collect()
+    Ok(apart
+        .into_iter()
+        .filter(|ask| !passes(ask))
+        .map(|&(id, _)| id)
+        .collect())
 }
 
 /// The faces that `made` leaves of `stock`.
-fn carried(made: &Done<Moved>, stock: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
+pub(super) fn carried(made: &Done<Moved>, stock: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
     let kept = |&f: &FaceId| made.changes.faces.kept(f);
     stock.iter().flat_map(kept).collect()
 }
@@ -595,7 +493,7 @@ pub(super) fn leans(b: &Brep, asks: &[(FaceId, Length)]) -> bool {
 
 /// `travel`, or the level within the zone of it that the end lands on: a
 /// face it becomes flush with, or the far end of its walls.
-fn landed(b: &Brep, id: FaceId, travel: f64, foot: Option<&Foot>) -> f64 {
+pub(super) fn landed(b: &Brep, id: FaceId, travel: f64, foot: Option<&Foot>) -> f64 {
     let zone = b.resolution().zone().mm();
     let Some((end, (p, out))) = b.face(id).and_then(|f| Some((f, outward_plane(f)?))) else {
         return travel;

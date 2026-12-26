@@ -58,15 +58,18 @@
 //! welds whose bands meet ([`apart`]: each band is marked alone, never chained through
 //! another).
 
-use scx_brep::{Face, FaceId, FaceSide};
+use scx_brep::{Edge, EdgeId, Face, FaceId, FaceSide, UvSide};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{Contact, Intersection, IntersectionCurve};
 use scx_surface::{Closed, Surface, UvMap};
 
+use crate::contact::On;
 use crate::error::{BooleanError, BooleanRefusal};
-use crate::geom::Operands;
+use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
+use crate::points::Point;
 
 /// Whether a union welds two solids whose surfaces stand apart at the touch by less than the
 /// resolution (the gap side of the 12-10 sub-resolution ruling (a)). The moved surfaces cross
@@ -108,6 +111,8 @@ pub(crate) struct Beside {
     pub(crate) faces: [FaceId; 2],
     /// The arc.
     pub(crate) curve: IntersectionCurve,
+    /// The edge between the two, where it only parts the plane (PF8416, [`seams_crossed`]).
+    pub(crate) seam: Option<EdgeId>,
 }
 
 impl Weld {
@@ -197,24 +202,25 @@ fn torus_ball(k: &scx_surface::Torus, at: Point3) -> Option<f64> {
     (across > 0.0).then(|| small + big / across)
 }
 
-/// PF3553: whether a rim edge of `face` (one its loops use once: a seam, used twice, is not a
-/// rim) may come within `reach` of `p`: closed form for a line (the segment's distance) and a
+/// PF3553: whether a rim edge of `faces` (one their loops use once: a seam, used twice, by one
+/// face or by the two it parts, is not a rim) may come within `reach` of `p`: closed form for a line (the segment's distance) and a
 /// circle (the whole circle's, no farther than its arc's); `true` for any other curve, which
-/// is not read. `body` is the face's operand. With `tube` (a segment and a reach), a line
+/// is not read. `body` is the faces' operand. With `tube` (a segment and a reach), a line
 /// must also come within that reach of the segment ([`neck_tube`]).
 fn rim_within(
     body: &scx_brep::Brep,
-    face: Face<'_>,
+    faces: &[Face<'_>],
     p: Point3,
     reach: f64,
     tube: Option<([Point3; 2], f64)>,
 ) -> bool {
-    let mut uses: Vec<scx_brep::EdgeId> = face
-        .loops()
+    let mut uses: Vec<EdgeId> = faces
+        .iter()
+        .flat_map(|f| f.loops())
         .flat_map(|l| l.uses().map(|u| u.record().edge))
         .collect();
     uses.sort_unstable();
-    let seams: Vec<scx_brep::EdgeId> = uses
+    let seams: Vec<EdgeId> = uses
         .array_windows::<2>()
         .filter(|[x, y]| x == y)
         .map(|[e, _]| *e)
@@ -285,11 +291,31 @@ impl Neck {
 
     /// Whether a rim of `face` (of the operand `body`) may come within the neck about `at`:
     /// within the ball's bound, and a plane face's line rim within the tube's too.
-    fn reaches_rim(&self, body: &scx_brep::Brep, face: Face<'_>, at: Point3) -> bool {
+    /// The rims are those of the stretch of the surface the face is a piece of
+    /// ([`crate::mouth::sheet`]): over a seam that only parts it the solid goes on as it would
+    /// unparted (PF8416).
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::mouth::sheet`].
+    // perf: a walk over the uses of the faces of each face's stretch.
+    fn reaches_rim(
+        &self,
+        body: &scx_brep::Brep,
+        face: Face<'_>,
+        at: Point3,
+    ) -> Result<bool, BooleanError> {
         let tube = self
             .tube
             .filter(|_| matches!(face.surface(), Surface::Plane(_)));
-        rim_within(body, face, at, self.radius + self.rounding, tube)
+        let sheet = crate::mouth::sheet(body, face)?;
+        Ok(rim_within(
+            body,
+            &sheet,
+            at,
+            self.radius + self.rounding,
+            tube,
+        ))
     }
 }
 
@@ -313,10 +339,7 @@ fn torus_neck(
     let Some(neck) = Neck::of([fa, fb], k, at, deep) else {
         return Ok(None);
     };
-    if [(ops.a, fa), (ops.b, fb)]
-        .into_iter()
-        .any(|(body, f)| neck.reaches_rim(body, f, at))
-    {
+    if neck.reaches_rim(ops.a, fa, at)? || neck.reaches_rim(ops.b, fb, at)? {
         return Err(BooleanError::Refused(
             BooleanRefusal::ThinnerThanResolution {
                 faces: [fa.id(), fb.id()],
@@ -491,15 +514,19 @@ pub(crate) fn clipped_torus_lens(
     ops: Operands<'_>,
     faces: [Face<'_>; 2],
     acc: [Option<Accuracy>; 2],
-) -> Option<Point3> {
-    let (k, flat, at, depth, rounding, flat_a) = clipped_dip(ops, faces)?;
+) -> Result<Option<Point3>, BooleanError> {
+    let Some((k, flat, at, depth, rounding, flat_a)) = clipped_dip(ops, faces) else {
+        return Ok(None);
+    };
     let own: f64 = acc.iter().flatten().map(|a| a.length().mm()).sum();
     if depth <= rounding + own {
-        return None;
+        return Ok(None);
     }
-    let neck = Neck::of(faces, &k, at, depth + rounding + own)?;
+    let Some(neck) = Neck::of(faces, &k, at, depth + rounding + own) else {
+        return Ok(None);
+    };
     let body = if flat_a { ops.a } else { ops.b };
-    neck.reaches_rim(body, flat, at).then_some(at)
+    Ok(neck.reaches_rim(body, flat, at)?.then_some(at))
 }
 
 /// PF4146: the touch of a plane face and a ball face answered empty because the plane face's
@@ -540,7 +567,11 @@ fn clipped_ball_touch(ops: Operands<'_>, faces: [Face<'_>; 2]) -> Option<Point3>
         return None;
     }
     let lens = (depth * (2.0 * big - depth)).sqrt();
-    edge_beside(body, flat, at, lens + rounding).map(|_| at)
+    // Past a seam that only parts the plane the touch is on the piece there, whose own pair
+    // welds it (PF8416).
+    edge_beside(body, flat, at, lens + rounding)
+        .filter(|b| !b.seam)
+        .map(|_| at)
 }
 
 /// What [`weld`] makes of a union's touch.
@@ -579,6 +610,7 @@ pub(crate) fn weld(
     [ua, ub]: [&Extent2d; 2],
     acc: [Option<Accuracy>; 2],
     answer: Intersection,
+    (budget, stop): (&mut Budget, &Stop),
 ) -> Result<(Intersection, Welded), BooleanError> {
     let at = match &answer {
         Intersection::Pieces { curves, points } => {
@@ -736,20 +768,84 @@ pub(crate) fn weld(
     // the moved ball crosses the two moved planes in two arcs meeting at the moved edge, one
     // loop, the weld across the edge. Any other clip is refused by name (PF3939): a convex
     // edge at another angle (the arcs' ends miss each other by more than `gap`, PF4147), a
-    // curved or concave neighbour, a band past the edge's ends, two edges.
+    // curved or concave neighbour, a band past the edge's ends, two edges. A
+    // seam that only parts the plane is no such edge (PF8416, below).
     let mut beside = None;
-    if c.span.length() < FULL_TURN {
-        let plane_first = match (sa, sb) {
-            (Surface::Plane(_), Surface::Sphere(_)) => true,
-            (Surface::Sphere(_), Surface::Plane(_)) => false,
-            _ => return Err(refused()),
-        };
-        let (pf, pu, body) = if plane_first {
+    let mut over_seam = None;
+    // The plane's face and box where the pair is a plane and a ball.
+    let plane_first = matches!(sa, Surface::Plane(_));
+    let flat = matches!(
+        (sa, sb),
+        (Surface::Plane(_), Surface::Sphere(_)) | (Surface::Sphere(_), Surface::Plane(_))
+    )
+    .then(|| {
+        if plane_first {
             (fa, ua, ops.a)
         } else {
             (fb, ub, ops.b)
+        }
+    });
+    let across = flat.and_then(|(pf, _, body)| edge_beside(body, pf, at, radius));
+    // The closed form reads the face's box: a touch in the box and off the face, its circle clear
+    // of every edge, is none of this pair's (the far triangle of a side parted by a diagonal).
+    if across.is_none()
+        && let Some((pf, _, _)) = flat
+    {
+        let side = if plane_first { Side::A } else { Side::B };
+        if off_face(pf, side, at, radius, budget, stop)? {
+            return Ok((answer, Welded::No));
+        }
+    }
+    if let (Some((pf, pu, _)), Some(past)) = (flat, across.filter(|x| x.seam)) {
+        // A seam that only parts the plane (PF8416): the plane runs on over it and so does the
+        // circle, cut where it crosses the seam's line at any angle. The piece that holds the
+        // touch welds, with the arc on the other for its half ([`Beside`]); on the seam itself
+        // the first piece does.
+        // perf: the neighbour pair's closed form, only where the neighbour holds the touch.
+        let nb = past.face;
+        let stands = (at - past.line.origin()).dot(past.into);
+        if stands < 0.0 || (stands == 0.0 && nb.id() < pf.id()) {
+            let nu = nb.uv_box().ok_or_else(refused)?;
+            let (s, e) = if plane_first {
+                ([nb.surface(), sb], [&nu, ub])
+            } else {
+                ([sa, nb.surface()], [ua, &nu])
+            };
+            let rims = scx_ssi::analytic::Rims::default();
+            let theirs = ops.closed_form(s, e, acc[0], acc[1], rims)?;
+            if matches!(&theirs, Closed::Solved(Intersection::Pieces { points, .. })
+                if points.iter().any(|p| p.contact == Contact::Tangent))
+            {
+                return Ok((answer, Welded::No));
+            }
+        }
+        let Some((mp, ep)) = moved(pf, pf.surface(), pu, 2.0 * radius)? else {
+            return Err(refused());
         };
-        let (nb, line, span) = edge_beside(body, pf, at, radius).ok_or_else(refused)?;
+        let whole = if plane_first {
+            cross([&mp, &mb], [&ep, &eb])?
+        } else {
+            cross([&ma, &mp], [&ea, &ep])?
+        };
+        let whole = whole
+            .filter(|k| k.span.length() >= FULL_TURN)
+            .ok_or_else(refused)?;
+        match halves(&whole, &past).ok_or_else(refused)? {
+            Halves::Mine => c = whole,
+            Halves::Theirs => return Ok((answer, Welded::No)),
+            Halves::Both(arcs) => {
+                let [mine, theirs] = *arcs;
+                beside = Some((nb.id(), theirs));
+                over_seam = Some(past.edge);
+                c = mine;
+            }
+        }
+        (radius, size, _) = reach_of(&c).ok_or_else(refused)?;
+    } else if c.span.length() < FULL_TURN {
+        let (Some((pf, pu, _)), Some(past)) = (flat, across) else {
+            return Err(refused());
+        };
+        let (nb, line, span) = (past.face, past.line, past.span);
         let nu = nb.uv_box().ok_or_else(refused)?;
         let (Some((mp, ep)), Some((mn, en))) = (
             moved(pf, pf.surface(), pu, gap)?,
@@ -806,7 +902,7 @@ pub(crate) fn weld(
     // sqrt 2 off the face itself.
     let inf = at.x.abs().max(at.y.abs()).max(at.z.abs()) + radius;
     let rounding = crate::guard::feet_rounding(faces, Point3::new(inf, inf, inf));
-    let stand = if beside.is_some() {
+    let stand = if beside.is_some() && over_seam.is_none() {
         gap * core::f64::consts::SQRT_2
     } else {
         gap
@@ -873,7 +969,11 @@ pub(crate) fn weld(
         } else {
             [fa.id(), nb]
         };
-        weld.beside = Some(Beside { faces, curve: side });
+        weld.beside = Some(Beside {
+            faces,
+            curve: side,
+            seam: over_seam,
+        });
     }
     Ok((
         Intersection::Pieces {
@@ -909,17 +1009,108 @@ fn arc_reach(k: &IntersectionCurve, at: Point3) -> Option<f64> {
     Some((most + rounding).max(0.0).sqrt())
 }
 
+/// What lies across the edge a weld's circle crosses ([`edge_beside`]).
+#[derive(Clone, Copy)]
+struct Across<'b> {
+    /// The face there, a plane's.
+    face: Face<'b>,
+    /// The edge.
+    edge: EdgeId,
+    /// The edge's line, and its parameter span.
+    line: scx_curve::Line,
+    span: scx_num::extent1d::Extent1d,
+    /// The edge only parts the plane: `face` is its other piece.
+    seam: bool,
+    /// The unit direction in the plane, square to the line, into the face asked about.
+    into: Vec3,
+}
+
+/// Whether `at` lies outside `face` with every edge farther than `radius` from it.
+// perf: one point query per weld of a plane and a ball no edge crosses; the edges' feet only
+// where that says outside.
+fn off_face(
+    face: Face<'_>,
+    side: Side,
+    at: Point3,
+    radius: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    if face_foot(face, side, at, budget, stop)?.side != Some(UvSide::Outside) {
+        return Ok(false);
+    }
+    for u in face.uses() {
+        if edge_foot(u.edge(), side, at, radius, budget, stop)?
+            .is_some_and(|f| f.distance <= radius)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Where a weld's whole circle lies about a seam of its plane ([`halves`]).
+enum Halves {
+    /// On the face asked about alone.
+    Mine,
+    /// On the piece past the seam alone.
+    Theirs,
+    /// On both: the arc on the face, then the arc past the seam.
+    Both(Box<[IntersectionCurve; 2]>),
+}
+
+/// The circle `k` cut where it crosses the line of the seam `past`, in closed form: with the
+/// circle `o + r (x cos t + y sin t)` and `w` the direction into the face, its height over the
+/// line is `d + h cos(t - f)`. `None` where a crossing lies off the seam's span (the circle runs
+/// on past the seam's end, over another edge), or `k` is no circle.
+fn halves(k: &IntersectionCurve, past: &Across<'_>) -> Option<Halves> {
+    use scx_num::fmath;
+    let scx_curve::Curve::Circle(c) = &k.curve else {
+        return None;
+    };
+    let (frame, r) = (c.frame(), c.radius().mm());
+    let (x, y) = (frame.x().as_vec(), frame.y().as_vec() * c.sense().sign());
+    let d = (frame.origin() - past.line.origin()).dot(past.into);
+    let (a, b) = (r * x.dot(past.into), r * y.dot(past.into));
+    let h = fmath::hypot(a, b);
+    if d >= h {
+        return Some(Halves::Mine);
+    }
+    if d <= -h {
+        return Some(Halves::Theirs);
+    }
+    let (f, half) = (
+        fmath::atan2(b, a),
+        fmath::atan2(((h - d) * (h + d)).sqrt(), -d),
+    );
+    let turn = core::f64::consts::TAU;
+    let arc = |from: f64, to: f64| {
+        let back = (from / turn).floor() * turn;
+        Some(IntersectionCurve {
+            span: scx_num::extent1d::Extent1d::new(from - back, to - back)?,
+            ..k.clone()
+        })
+    };
+    let (mine, theirs) = (arc(f - half, f + half)?, arc(f + half, f - half + turn)?);
+    let dir = past.line.direction();
+    let on_seam = [mine.span.min(), mine.span.max()].into_iter().all(|t| {
+        let t = (c.point(t) - past.line.origin()).dot(dir) / dir.length_squared();
+        t > past.span.min() && t < past.span.max()
+    });
+    on_seam.then(|| Halves::Both(Box::new([mine, theirs])))
+}
+
 /// The face across the one straight edge of the plane face `pf` that a weld's circle about
 /// `at`, reaching `radius` from it, crosses (PF4075): a plane's face, the edge convex (the
-/// neighbour's outward normal turned away from `pf`'s inside), with the edge's line and its
-/// parameter span. `None` where no such edge or more than one lies within `radius` of `at`,
+/// neighbour's outward normal turned away from `pf`'s inside) or a seam that only parts the
+/// plane ([`crate::mouth::split_of`], PF8416). `None` where no such edge or more than one lies within `radius` of `at`,
 /// or the neighbour is not a plane's or meets `pf` concave.
 fn edge_beside<'b>(
     body: &'b scx_brep::Brep,
     pf: Face<'b>,
     at: Point3,
     radius: f64,
-) -> Option<(Face<'b>, scx_curve::Line, scx_num::extent1d::Extent1d)> {
+) -> Option<Across<'b>> {
     let mut found = None;
     for u in pf.uses() {
         let e = u.edge();
@@ -949,9 +1140,9 @@ fn edge_beside<'b>(
         if other.next().is_some() || e.fins().len() != 2 {
             return None;
         }
-        found = Some((nb, *line, *interval));
+        found = Some((nb, *line, *interval, e, u.sense()));
     }
-    let (nb, line, span) = found?;
+    let (nb, line, span, edge, sense) = found?;
     let nb = body.face(nb)?;
     let Surface::Plane(np) = nb.surface() else {
         return None;
@@ -959,6 +1150,22 @@ fn edge_beside<'b>(
     let Surface::Plane(pp) = pf.surface() else {
         return None;
     };
+    // A face lies left of its loops' uses, seen from its plane's normal.
+    let into = (pp.frame().z().as_vec())
+        .cross(line.direction() * sense.sign())
+        .normalized()?
+        .as_vec();
+    let across = |seam| Across {
+        face: nb,
+        edge: edge.id(),
+        line,
+        span,
+        seam,
+        into,
+    };
+    if crate::mouth::split_of(body, edge, pf).ok()? {
+        return Some(across(true));
+    }
     // Outward normals: a plane's normal points out of the material where its front is void.
     let out = |f: Face<'_>| {
         if f.shell(FaceSide::Front).region().is_solid() {
@@ -975,7 +1182,155 @@ fn edge_beside<'b>(
     let dir = line.direction();
     let t = (inside - line.origin()).dot(dir) / dir.length_squared();
     let into = inside - (line.origin() + dir * t);
-    (n_out.dot(into) < 0.0).then_some((nb, line, span))
+    (n_out.dot(into) < 0.0).then(|| across(false))
+}
+
+/// The points a weld over a seam of its plane ([`Beside::seam`]) makes on that seam.
+///
+/// The circle's two crossings of it, where its arcs end: given, not found again from the arcs' open
+/// ends, which a touch on the seam itself would take for its own dip's (a diagonal through the
+/// touch on a ball's meridian: an edge of four fins).
+///
+/// Its crossing of a seam of the ball (a meridian) inside the weld's band. Both edges run within the coincidence of the
+/// other's face there, neither crossing it at that place, so stage 2, which places edges on faces,
+/// makes no point: the plane's seam lay on the ball across its seam uncut (`pcurve_loop_winds`).
+/// Closed form: the line against the meridian's half-plane, proved on the meridian by its foot. A
+/// place one of `points` holds already is left to it.
+// perf: only where a weld runs over a seam: per seam of the ball one foot, a scan of the points.
+pub(crate) fn seams_crossed(
+    ops: Operands<'_>,
+    points: &[Point],
+    welds: &[Weld],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point>, BooleanError> {
+    let mut out = Vec::new();
+    for w in welds {
+        let Some((beside, seam)) = w.beside.as_ref().and_then(|b| Some((b, b.seam?))) else {
+            continue;
+        };
+        // The plane's side: the one whose face differs between the two pairs.
+        let plane = if beside.faces[0] == w.faces[0] {
+            Side::B
+        } else {
+            Side::A
+        };
+        let (ball, ball_face) = match plane {
+            Side::A => (Side::B, w.faces[1]),
+            Side::B => (Side::A, w.faces[0]),
+        };
+        let (Some(edge), Some(face)) = (ops.of(plane).edge(seam), ops.of(ball).face(ball_face))
+        else {
+            continue;
+        };
+        let (Surface::Sphere(sphere), scx_brep::EdgeShape::Curve { curve, interval }) =
+            (face.surface(), edge.shape())
+        else {
+            continue;
+        };
+        let scx_curve::Curve::Line(line) = curve else {
+            continue;
+        };
+        let point = |at, gap, t, theirs| {
+            let mine = vec![On::Edge { edge: seam, t }];
+            let theirs = vec![theirs];
+            Point {
+                at,
+                anchor: None,
+                gap,
+                on: match plane {
+                    Side::A => [mine, theirs],
+                    Side::B => [theirs, mine],
+                },
+                tangent: false,
+                banded: false,
+                crossed: 0.0,
+            }
+        };
+        let held = |at: Point3, reach: f64| {
+            points
+                .iter()
+                .any(|p| !p.tangent && p.at.distance(at) <= reach + p.gap)
+        };
+        let mut uses: Vec<EdgeId> = face.uses().map(|u| u.edge().id()).collect();
+        uses.sort_unstable();
+        let meridians: Vec<Edge<'_>> = uses
+            .array_windows::<2>()
+            .filter(|[a, b]| a == b)
+            .filter_map(|[a, _]| ops.of(ball).edge(*a))
+            .collect();
+        let dir = line.direction();
+        let ends = beside.curve.span;
+        for end in [ends.min(), ends.max()] {
+            let at = beside.curve.curve.point(end);
+            let t = (at - line.origin()).dot(dir) / dir.length_squared();
+            let off = at.distance(line.origin() + dir * t);
+            let theirs = face_foot(face, ball, at, budget, stop)?;
+            let reach = ops.coincidence(recorded(edge.accuracy()), face.accuracy());
+            if held(at, reach) || off.max(theirs.distance) > reach {
+                continue;
+            }
+            let mut on = On::Face {
+                face: face.id(),
+                uv: theirs.uv,
+            };
+            let mut gap = off.max(theirs.distance);
+            // Two seams along each other: the end is on both.
+            for &meridian in &meridians {
+                if let Some(foot) = edge_foot(meridian, ball, at, reach, budget, stop)?
+                    && foot.distance <= reach
+                {
+                    let foot = foot.certified(meridian.id(), ball)?;
+                    on = On::Edge {
+                        edge: meridian.id(),
+                        t: foot.t,
+                    };
+                    gap = gap.max(foot.distance);
+                    break;
+                }
+            }
+            out.push(point(at, gap, t, on));
+        }
+        let (o, z) = (sphere.frame().origin(), sphere.frame().z().as_vec());
+        for &meridian in &meridians {
+            let scx_brep::EdgeShape::Curve {
+                curve: c,
+                interval: span,
+            } = meridian.shape()
+            else {
+                continue;
+            };
+            let q = c.point(span.mid()) - o;
+            let Some(n) = z.cross(q - z * q.dot(z)).normalized() else {
+                continue;
+            };
+            // A line along the half-plane gives no finite `t`, or one off the span.
+            let t = n.as_vec().dot(o - line.origin()) / n.as_vec().dot(line.direction());
+            if !(t > interval.min() && t < interval.max()) {
+                continue;
+            }
+            let at = line.origin() + line.direction() * t;
+            if at.distance(w.at) > w.radius {
+                continue;
+            }
+            let reach = ops.coincidence(recorded(edge.accuracy()), recorded(meridian.accuracy()));
+            if points.iter().any(|p| p.at.distance(at) <= reach + p.gap) {
+                continue;
+            }
+            let Some(foot) =
+                edge_foot(meridian, ball, at, reach, budget, stop)?.filter(|f| f.distance <= reach)
+            else {
+                continue;
+            };
+            let foot = foot.certified(meridian.id(), ball)?;
+            let on = On::Edge {
+                edge: meridian.id(),
+                t: foot.t,
+            };
+            out.push(point(at, foot.distance, t, on));
+        }
+    }
+    Ok(out)
 }
 
 /// Whether the weld's `circle` runs across a seam of `face` (a ball's) and back within
@@ -1319,7 +1674,7 @@ pub(crate) fn reaches_pole_along_seam(
 /// The middle of each seam of `face` (an edge both of whose uses are the face's), for the
 /// closed forms that read a seam's half-plane from it.
 fn seam_mids(body: &scx_brep::Brep, face: Face<'_>) -> Vec<Point3> {
-    let mut uses: Vec<scx_brep::EdgeId> = face
+    let mut uses: Vec<EdgeId> = face
         .loops()
         .flat_map(|l| l.uses().map(|u| u.record().edge))
         .collect();

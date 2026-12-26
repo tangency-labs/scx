@@ -107,6 +107,11 @@ pub(super) fn restated(
     for b in &mut t.branches {
         let by = match b.certificate.curve {
             CurveBound::ToIntersection(d) => reached(b, d.mm(), &moved, budget, stop)?,
+            // A side the surfaces cross along claims no distance from the crossing, here or
+            // before: the proof says only that the stored ones cross along it too.
+            CurveBound::ToSurfaces(d) if b.certificate.stretch.is_some() => {
+                reached(b, d.mm(), &moved, budget, stop)?
+            }
             CurveBound::ToSurfaces(_) => None,
         };
         let dom = b.curve.domain();
@@ -171,6 +176,7 @@ fn carried(c: &Certificate, off: [f64; 2], along: [f64; 2], to: Option<f64>) -> 
         // The surfaces cross along the branch though its distance from the crossing is not
         // claimed: no span is named.
         displaced: to.is_none() && (crossing || c.walls.is_some()),
+        stretch: c.stretch,
         walls: walls.or_else(|| (crossing && to.is_none()).then(|| WallSpans::from(Vec::new()))),
         read: c.read.map(|r| {
             let [ra, rb] = r.on_surface;
@@ -884,6 +890,7 @@ mod tests {
                         walls: None,
                         read: None,
                         displaced: false,
+                        stretch: None,
                     },
                 }],
                 ..Traced::default()
@@ -950,6 +957,7 @@ mod tests {
                     walls,
                     read: None,
                     displaced: false,
+                    stretch: None,
                 },
             };
             let contact = b.contact();

@@ -274,6 +274,34 @@ fn a_rim_chamfer_under_a_ridge_traces_on_the_side_itself() {
     );
 }
 
+/// The same under Sample (row PF7705): the chamfer beside the cut is one face past it, 6 for the
+/// proved body's 7, and the solid is the same.
+#[test]
+fn a_sampled_rim_chamfer_goes_on_past_the_sides_cut() {
+    let body = roof();
+    let ask = BlendAsk {
+        edges: roof_rim(&body),
+        size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        section: Section::Chord,
+    };
+    let doc = Document::default();
+    let mut settings = scx_brep::op::Settings::new();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut of = |proofs| {
+        settings.proofs = proofs;
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        blend(&body, std::slice::from_ref(&ask), &mut cx)
+            .unwrap()
+            .done
+            .body
+    };
+    let proved = of(scx_num::cert::Proofs::Prove);
+    let sampled = of(scx_num::cert::Proofs::Sample);
+    assert_eq!((proved.faces().count(), sampled.faces().count()), (7, 6));
+    assert!(full_clean(&sampled));
+    assert!((vol(&proved) - vol(&sampled)).abs() < 5e-5);
+}
+
 /// A cylinder of radius 5 to z 12 under a ridge roof over y = `y0`, z 8, falling `s1` for
 /// y > y0 and `s2` below; its side's cut at `seam_deg` about z, the side a NURBS face where
 /// `nurbs`.

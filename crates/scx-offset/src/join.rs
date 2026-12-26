@@ -109,8 +109,9 @@ impl scx_brep::op::NoSkips for Offset {
 /// grows a solid there), joined by `join` (module docs).
 ///
 /// The work in the report is the replacement's intersections plus the reach's units. A face
-/// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`); the shells
-/// and thickens made of the same steps say nothing of it. An offset that leaves nothing is
+/// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`), and so is a
+/// face a flat one went past and left where it was (`LeftStanding`, row `PF8520`); the shells
+/// and thickens made of the same steps say nothing of either. An offset that leaves nothing is
 /// refused, read off the body it made whatever route made it (row `PF8394`).
 ///
 /// # Errors
@@ -137,7 +138,10 @@ pub fn offset_faces(
 ) -> Result<Done<Offset>, OffsetError> {
     let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
     let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
-    Ok(done.say_used_up(body, &picked))
+    let done = done.say_used_up(body, &picked);
+    let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
+    let goes: Vec<_> = asks.iter().map(goes).collect();
+    Ok(scx_local::say_left_standing(done, body, &goes, cx))
 }
 
 /// [`offset_faces`], the faces used up on the way stated in the report and not yet said.
@@ -555,6 +559,21 @@ fn joined(
             .collect();
         return Ok(joined(&cut.body, &rest, offsetting, join, cx)?.after(|done| cut.then(done)));
     }
+    // A flat face alone pushed to where its walls close it, or past, with another part of the
+    // body in the tip they make: the tip is joined to the body, or cut from it (`crate::tip`).
+    if join == Join::Extend
+        && let Some(done) = crate::tip::joined(body, asks, cx)?
+    {
+        return Ok(Gated::unpassed(done));
+    }
+    // A hole through a round that follows the move is filled, the move made without it, and the
+    // hole drilled again (the pin's #37621, `crate::bend_holes`).
+    if join == Join::Extend
+        && let Some(hole) = crate::bend_holes::filled(body, asks, offsetting, cx)?
+    {
+        let moved = joined(&hole.cut.body, &hole.asks, offsetting, join, cx)?;
+        return hole.drilled(moved.done, cx).map(Gated::unpassed);
+    }
     // A lens whose offset is empty is deleted, its neighbours meeting across it, and the
     // rest offset; the offset must keep inside the lens's moved plane (the pin's
     // `empty_lens`, `crate::lens`).
@@ -697,9 +716,21 @@ fn extend_resolved_gated(
                 faces: asks.iter().map(|a| a.0).collect(),
                 cause: None,
             });
-            return resolve(body, &with, changes, &mut budget, cx).map(Gated::unpassed);
+            let done = resolve(body, &with, changes, &mut budget, cx)?;
+            let sent: Vec<(FaceId, f64)> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+            if crate::direct::along::loose(body, &sent, &done.body) {
+                let faces = asks.iter().map(|a| a.0).collect();
+                return Err(OffsetError::Local(
+                    LocalRefusal::Move(MoveRefusal::PassesEnd { faces }).into(),
+                ));
+            }
+            return Ok(Gated::unpassed(done));
         }
         cx.scratch.note_unreported(budget.used());
+        // The same on a body with rounds, by the direct move's rule (row PF8500).
+        if let Some(done) = crate::direct::along::along(body, asks, cx)? {
+            return Ok(Gated::passed(done.kind()));
+        }
     }
     // Planar ends pushed in past a face they become flush with cut their own footprints, by the
     // direct move's rule (row `PF7643`, `crate::direct::pull`), chosen by geometry before

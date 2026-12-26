@@ -133,7 +133,7 @@ pub(crate) fn one_crossing(
 }
 
 /// The curve of `body`'s edge `e`; `None` for a collapsed edge.
-fn curve_of(body: &Brep, e: EdgeId) -> Option<&Curve> {
+pub(crate) fn curve_of(body: &Brep, e: EdgeId) -> Option<&Curve> {
     match body.edge(e)?.shape() {
         EdgeShape::Curve { curve, .. } => Some(curve),
         EdgeShape::Collapsed => None,

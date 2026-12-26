@@ -788,21 +788,169 @@ impl<'a> Part<'a> {
     }
 }
 
+/// Where a surface of a pair goes on over the seams of its face ([`super::Pieces`]): its pieces
+/// that are regions of space, each with its place among them all.
+#[derive(Clone, Debug)]
+pub(super) struct Over<'a> {
+    on: &'a dyn super::Pieces,
+    parts: Vec<(usize, Part<'a>)>,
+}
+
+impl<'a> Over<'a> {
+    pub(super) fn of(on: &'a dyn super::Pieces) -> Self {
+        let parts = on.pieces().into_iter().enumerate();
+        Self {
+            on,
+            parts: parts
+                .filter_map(|(i, (s, e))| Some((i, Part::of(s, &e)?)))
+                .collect(),
+        }
+    }
+
+    /// The pieces, each with its place.
+    pub(super) fn parts(&self) -> impl Iterator<Item = (usize, Part<'a>)> + '_ {
+        self.parts.iter().copied()
+    }
+
+    /// The surface's own part, then the others.
+    fn with(&self, own: Part<'a>) -> impl Iterator<Item = (Option<usize>, Part<'a>)> + '_ {
+        core::iter::once((None, own)).chain(self.parts.iter().map(|&(i, part)| (Some(i), part)))
+    }
+}
+
 /// Both extents and the tolerance; the curves are oriented along `n_a x n_b`.
 pub(super) struct Clip<'a> {
     a: Part<'a>,
     b: Part<'a>,
     tol: f64,
+    /// Where each surface goes on over a seam of its face ([`super::Beyond`]).
+    beyond: [Over<'a>; 2],
 }
 
 impl<'a> Clip<'a> {
     pub(super) fn new(a: Part<'a>, b: Part<'a>, tol: f64) -> Self {
-        Self { a, b, tol }
+        Self {
+            a,
+            b,
+            tol,
+            beyond: [Over::of(&()), Over::of(&())],
+        }
+    }
+
+    /// The same pair, each surface going on over `beyond` past the seams of its own extent: read
+    /// by [`Self::loses`] and [`Self::runs_over`] alone, never by what is clipped.
+    pub(super) fn over_seams(self, beyond: [Over<'a>; 2]) -> Self {
+        Self { beyond, ..self }
+    }
+
+    /// The runs of the line `o + s d`, `d` a unit, on both surfaces' faces, over their seams too
+    /// ([`Self::held_over`]), and those where one of the pair's own faces holds nothing within `by`
+    /// of the line, by which a crossing it stands for may stray from it ([`Self::clear_of`]), and what
+    /// one rim across that strip parts the two by ([`Self::rims_past`]).
+    pub(super) fn runs_over(&self, o: Point3, d: Vec3, by: f64) -> Vec<[f64; 2]> {
+        let held = self.held_over(o, d);
+        let mut runs = self.clear_of(o, d, by);
+        // Over a seam the line may leave the pair's own extents.
+        let whole = (held.iter().copied())
+            .reduce(|x, y| [x[0].min(y[0]), x[1].max(y[1])])
+            .filter(|_| self.beyond.iter().any(|over| !over.parts.is_empty()));
+        if let Some(run) = whole {
+            runs.extend(self.clear_along(o, d, run, by));
+        }
+        for run in self.runs(o, d).into_iter().chain(whole) {
+            runs.extend(self.rims_past((o, d), run, &held, by));
+        }
+        runs.extend(held);
+        runs
+    }
+
+    /// The runs of the line inside the pair's own extents where one of its own faces is proved to
+    /// hold nothing within `by` of it: there no crossing is lost.
+    pub(super) fn clear_of(&self, o: Point3, d: Vec3, by: f64) -> Vec<[f64; 2]> {
+        let mut runs = Vec::new();
+        for run in self.runs(o, d) {
+            for over in &self.beyond {
+                runs.extend(over.on.clear((o, d), run, by));
+            }
+        }
+        runs
+    }
+
+    /// The parts of `run` of the line, which may leave the pair's own extents, where one of its own
+    /// faces is proved to hold nothing within `by` of it: past its extent a face holds nothing, but
+    /// near the line's end there it may beside the line.
+    pub(super) fn clear_along(&self, o: Point3, d: Vec3, run: [f64; 2], by: f64) -> Vec<[f64; 2]> {
+        let own = self.beyond.iter();
+        own.flat_map(|over| over.on.clear((o, d), run, by))
+            .collect()
+    }
+
+    /// How far past the ends of each run of `held`, what the faces hold of the line, the crossing may run on
+    /// beside it: from each end to the end of the stretch about it where one rim of one of the
+    /// pair's own faces crosses the strip `by` to either side of the line, alone
+    /// ([`super::Pieces::rims`]). Both faces only end there, going away from what is held
+    /// ([`super::Pieces::only_ends`]), so what both hold of the crossing there runs on from beside
+    /// the line's own end. A rim apart from that end says nothing of what is beside it.
+    pub(super) fn rims_past(
+        &self,
+        (o, d): (Point3, Vec3),
+        run: [f64; 2],
+        held: &[[f64; 2]],
+        by: f64,
+    ) -> Vec<[f64; 2]> {
+        let own = &self.beyond;
+        let rims = own.iter().flat_map(|over| over.on.rims((o, d), run, by));
+        let past = rims.flat_map(|[from, to]| {
+            let about = move |end: f64| from <= end && end <= to;
+            held.iter().flat_map(move |&[lo, hi]| {
+                [
+                    about(lo).then_some([lo, from]),
+                    about(hi).then_some([hi, to]),
+                ]
+            })
+        });
+        past.flatten()
+            .filter(|&part| own.iter().all(|x| x.on.only_ends((o, d), part, by)))
+            .map(|[a, b]| [a.min(b), a.max(b)])
+            .collect()
+    }
+
+    /// The runs of the line that the faces hold, inside the pair's own extents and inside every other
+    /// pairing of the surfaces' pieces. An extent alone holds none: a face may have a hole there.
+    pub(super) fn held_over(&self, o: Point3, d: Vec3) -> Vec<[f64; 2]> {
+        let mut runs = Vec::new();
+        let [over_a, over_b] = &self.beyond;
+        for (i, a) in over_a.with(self.a) {
+            for (j, b) in over_b.with(self.b) {
+                for run in Self::new(a, b, self.tol).runs(o, d) {
+                    for on_a in over_a.on.held(i, (o, d), run) {
+                        runs.extend(over_b.on.held(j, (o, d), on_a));
+                    }
+                }
+            }
+        }
+        runs
+    }
+
+    /// The runs of the line `o + s d`, `d` a unit, on the pair's own two faces, as their trims hold
+    /// them.
+    pub(super) fn runs_held(&self, o: Point3, d: Vec3) -> Vec<[f64; 2]> {
+        let [a, b] = &self.beyond;
+        self.runs(o, d)
+            .into_iter()
+            .flat_map(|run| a.on.held(None, (o, d), run))
+            .flat_map(|run| b.on.held(None, (o, d), run))
+            .collect()
     }
 
     /// A torus extent's tube angle, when it is not a whole turn (the section's one torus).
     pub(super) fn tube(&self) -> Option<[f64; 2]> {
         self.a.region.tube().or_else(|| self.b.region.tube())
+    }
+
+    /// Whether the pair's faces are not told of ([`super::Beyond::untold`]).
+    pub(super) fn untold(&self) -> bool {
+        self.beyond.iter().any(|over| over.on.untold())
     }
 
     pub(super) const fn tolerance(&self) -> f64 {
@@ -846,7 +994,11 @@ impl<'a> Clip<'a> {
     /// The runs of the line `o + s d`, `d` a unit, inside both extents, as [`Self::clip`] keeps
     /// them: one that has no length is a point.
     pub(super) fn runs(&self, o: Point3, d: Vec3) -> Vec<[f64; 2]> {
-        let shape = Shape::Line { o, d };
+        self.runs_of(&Shape::Line { o, d })
+    }
+
+    /// The runs of `shape`'s parameter inside both extents, as [`Self::clip`] keeps them.
+    fn runs_of(&self, shape: &Shape) -> Vec<[f64; 2]> {
         let mut sides = Vec::new();
         self.a.region.sides(&mut sides);
         self.b.region.sides(&mut sides);
@@ -854,7 +1006,81 @@ impl<'a> Clip<'a> {
         for side in &sides {
             shape.crossings(side, &mut cuts);
         }
-        self.spans(&shape, cuts)
+        self.spans(shape, cuts)
+    }
+
+    /// Whether the lines `kept` in place of the crossing `exact` lose some of it (row PF8112): a
+    /// place of a run of `exact` inside both extents, farther than the tolerance along the plane of
+    /// normal `n` from the line nearest it, where no face holds that line within the tolerance of
+    /// the place's foot on it ([`Self::runs_over`]). Beside a run of its line a crossing is what
+    /// the line stands for, on whichever side of a seam the line runs: there the pair on that side
+    /// reads the touch. `kept` is one line, or lines through one point; any others stand for nothing.
+    ///
+    /// Read over the whole run, not at its ends: it is cut where the place's foot passes an end of
+    /// a run of a line, where the place passes the tolerance from one, and where another line gets
+    /// nearest, all by planes; between two cuts nothing changes. `reach` bounds how far the crossing
+    /// lies from any of the lines.
+    pub(super) fn loses(&self, n: Vec3, kept: &[Raw], exact: &[Raw], reach: f64) -> bool {
+        let by = reach + self.tol;
+        let lines: Vec<(Point3, Vec3, Vec<[f64; 2]>)> = kept
+            .iter()
+            .filter_map(|raw| match raw.shape {
+                Shape::Line { o, d } => Some((o, d, self.runs_over(o, d, by))),
+                _ => None,
+            })
+            .collect();
+        let across = |d: Vec3| d.cross(n).normalized().map(|e| *e);
+        let mut sides = Vec::new();
+        for (i, &(o, d, ref runs)) in lines.iter().enumerate() {
+            for &[t0, t1] in runs {
+                sides.extend([t0 - self.tol, t1 + self.tol].map(|t| Side::of(d, o, t)));
+            }
+            if let Some(e) = across(d) {
+                sides.extend([-self.tol, self.tol].map(|t| Side::of(e, o, t)));
+            }
+            // Lines through one point are equally far where the feet are equally far from it.
+            for &(_, other, _) in lines.iter().skip(i + 1) {
+                sides.extend([d - other, d + other].map(|w| Side::of(w, o, 0.0)));
+            }
+        }
+        let one_point = lines.windows(2).all(|w| match w {
+            [a, b] => a.0.distance(b.0) == 0.0,
+            _ => true,
+        });
+        let lost = |q: Point3| {
+            let foot = |&(o, d, _): &(Point3, Vec3, _)| (q - o).dot(d);
+            let off = |line: &(Point3, Vec3, _)| q.distance(line.0 + line.1 * foot(line));
+            let near = lines.iter().min_by(|a, b| off(a).total_cmp(&off(b)));
+            near.is_none_or(|line| {
+                across(line.1).is_none_or(|e| (q - line.0).dot(e).abs() > self.tol)
+                    && !line.2.iter().any(|&run| within(foot(line), run, self.tol))
+            })
+        };
+        exact.iter().any(|raw| {
+            let mut at = Vec::new();
+            for side in &sides {
+                raw.shape.crossings(side, &mut at);
+            }
+            self.runs_of(&raw.shape).iter().any(|&[t0, t1]| {
+                // A conic's cuts are given in one turn; its runs may pass the turn's end.
+                let turns: &[f64] = match raw.shape {
+                    Shape::Conic { .. } => &[-TAU, 0.0, TAU],
+                    _ => &[0.0],
+                };
+                let mut cuts: Vec<f64> = turns
+                    .iter()
+                    .flat_map(|turn| at.iter().map(move |t| t + turn))
+                    .filter(|&t| t0 < t && t < t1)
+                    .chain([t0, t1])
+                    .collect();
+                cuts.sort_by(f64::total_cmp);
+                !one_point
+                    || cuts.windows(2).any(|w| match *w {
+                        [a, b] => lost(raw.shape.at(0.5 * (a + b))),
+                        _ => false,
+                    })
+            })
+        })
     }
 
     /// The pieces of `raws` inside both extents, onto `curves` and `points`. `None` when a

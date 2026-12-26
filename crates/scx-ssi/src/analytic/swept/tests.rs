@@ -18,7 +18,7 @@ use scx_nurbs_surface::NurbsSurface;
 use scx_surface::{Cylinder, Plane, Surface};
 
 use super::super::section::Order;
-use super::super::{Contact, Intersection, IntersectionCurve};
+use super::super::{Beyond, Contact, Intersection, IntersectionCurve};
 use super::{Other, cylinder, find, plane, revolution};
 
 const TOL: f64 = 1e-5;
@@ -93,7 +93,16 @@ fn a_profile_across_a_cylinder_meets_it_along_two_rulings() {
         None,
     );
     let (s, c, ce) = unit_cylinder(1.0);
-    let x = cylinder(&n, &rect(0.0, 0.0, 1.0, 1.0), (&s, &c), &ce, TOL, RES, true).unwrap();
+    let x = cylinder(
+        &n,
+        &rect(0.0, 0.0, 1.0, 1.0),
+        (&s, &c),
+        (&ce, Beyond::default()),
+        TOL,
+        RES,
+        true,
+    )
+    .unwrap();
     let mut got: Vec<_> = curves(x)
         .iter()
         .map(|c| {
@@ -125,7 +134,9 @@ fn a_touch_is_placed_where_the_profile_is_deepest() {
             let n = swept(&[[-1.9, y, 0.0], [2.3, y, 0.0]], None);
             let (s, c, ce) = unit_cylinder(r);
             let e = rect(0.0, 0.0, 1.0, 1.0);
-            let got = curves(cylinder(&n, &e, (&s, &c), &ce, TOL, RES, true).unwrap());
+            let got = curves(
+                cylinder(&n, &e, (&s, &c), (&ce, Beyond::default()), TOL, RES, true).unwrap(),
+            );
             assert_eq!(got.len(), 1, "{r} {under}");
             let one = got.first().unwrap();
             assert_eq!(one.contact, Contact::Tangent, "{r} {under}");
@@ -352,7 +363,16 @@ fn a_profile_touching_a_cylinder_meets_it_along_one_tangent_ruling() {
         None,
     );
     let (s, c, ce) = unit_cylinder(1.0);
-    let x = cylinder(&n, &rect(0.0, 0.0, 1.0, 1.0), (&s, &c), &ce, TOL, RES, true).unwrap();
+    let x = cylinder(
+        &n,
+        &rect(0.0, 0.0, 1.0, 1.0),
+        (&s, &c),
+        (&ce, Beyond::default()),
+        TOL,
+        RES,
+        true,
+    )
+    .unwrap();
     let got = curves(x);
     assert_eq!(got.len(), 1);
     let one = got.first().unwrap();
@@ -370,7 +390,16 @@ fn a_profile_ending_where_it_touches_a_cylinder_meets_it_along_its_end_ruling() 
         Some(&[1.0, FRAC_1_SQRT_2, 1.0]),
     );
     let (s, c, ce) = unit_cylinder(1.0);
-    let x = cylinder(&n, &rect(0.0, 0.0, 1.0, 1.0), (&s, &c), &ce, TOL, RES, true).unwrap();
+    let x = cylinder(
+        &n,
+        &rect(0.0, 0.0, 1.0, 1.0),
+        (&s, &c),
+        (&ce, Beyond::default()),
+        TOL,
+        RES,
+        true,
+    )
+    .unwrap();
     let got = curves(x);
     assert_eq!(got.len(), 1, "{got:?}");
     let one = got.first().unwrap();
@@ -393,7 +422,16 @@ fn a_profile_clear_of_a_cylinder_misses_it() {
         None,
     );
     let (s, c, ce) = unit_cylinder(1.0);
-    let x = cylinder(&n, &rect(0.0, 0.0, 1.0, 1.0), (&s, &c), &ce, TOL, RES, true).unwrap();
+    let x = cylinder(
+        &n,
+        &rect(0.0, 0.0, 1.0, 1.0),
+        (&s, &c),
+        (&ce, Beyond::default()),
+        TOL,
+        RES,
+        true,
+    )
+    .unwrap();
     assert_eq!(x, Intersection::Empty);
 }
 
@@ -497,7 +535,18 @@ fn a_net_whose_rows_are_not_translates_falls_through() {
     )
     .unwrap();
     let (s, c, ce) = unit_cylinder(1.0);
-    assert!(cylinder(&n, &rect(0.0, 0.0, 1.0, 1.0), (&s, &c), &ce, TOL, RES, true).is_none());
+    assert!(
+        cylinder(
+            &n,
+            &rect(0.0, 0.0, 1.0, 1.0),
+            (&s, &c),
+            (&ce, Beyond::default()),
+            TOL,
+            RES,
+            true
+        )
+        .is_none()
+    );
 }
 
 /// A quarter turn about `z` (one rational quadratic piece in the turn) of the outer half of

@@ -28,19 +28,23 @@
 //!
 //! Nothing here is retried: an end with no proof keeps the edge's plane.
 
-use scx_algo::krawczyk::{krawczyk, newton};
-use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_algo::krawczyk::{inverse3, krawczyk, newton};
+use scx_brep::{Brep, EdgeId, FaceId, UseGeom, VertexId};
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_surface::Surface;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::Support;
+use scx_surface::{Definition, Generator, Surface, SurfaceError};
 
 use super::ABOVE;
 use crate::TraceError;
 use crate::chain::curve_of;
+use crate::leave::iso::iso_of;
+use crate::link_edge::LinkEdge;
 
 /// The most plane boxes [`plane_misses`] judges before it gives up undecided: a bound on the
 /// work of a decision, not a tolerance (an undecided plane keeps the edge's route).
@@ -401,7 +405,7 @@ pub(super) struct SeamBall {
 /// Where a run that ends at a seam ball (row `PF2076`) crosses its support's smooth seam:
 /// the rail whose face the seam bounds reaches the seam at the ball, tangent to the face
 /// across, which the ball rolls on onto (the pin's trace leaves its support's domain there).
-/// Proved by [`seam_ball`]'s Krawczyk test on the seam's parameter, so it is the plan's
+/// Proved by the Krawczyk test of [`seam_ball`] or [`proved_ball`], so it is the plan's
 /// smooth crossing of that rail at that end ([`crate::Leave`]) without a crossing read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SeamCross {
@@ -568,6 +572,9 @@ fn root_on(
     }))
 }
 
+/// A support's foot of a point: its uv, the point there and the unit normal toward the ball.
+type Foot = (Point2, Point3, Vec3);
+
 /// A seam-ball end: the centre, the spine's tangent there, and the rail's crossing.
 pub(super) type SeamBallEnd = (Point3, Vec3, SeamCross);
 
@@ -588,31 +595,53 @@ pub(super) type SeamBallEnd = (Point3, Vec3, SeamCross);
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ends(
     body: &Brep,
-    e: EdgeId,
+    e: &LinkEdge<'_>,
     curve: &Curve,
     [ta, tb]: [f64; 2],
     supports: &[Support; 2],
     faces: [FaceId; 2],
     o: [f64; 2],
+    joined: [bool; 2],
     scale: f64,
     sampled: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Option<SeamBallEnd>; 2], TraceError> {
     let [Some(a), Some(b)] = [0, 1].map(|k| Offset::of(supports.get(k)?, *o.get(k)?)) else {
-        return Ok([None, None]);
+        return net_ends(
+            body,
+            e,
+            curve,
+            [ta, tb],
+            supports,
+            faces,
+            o,
+            joined,
+            scale,
+            budget,
+            stop,
+        );
     };
-    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
-    let vertices = [edge.start().id(), edge.end().id()];
+    let vertices = e.ends(body)?;
     let jets = [
         curve.jet::<1>(ta, scx_nurbs::Approach::Above),
         curve.jet::<1>(tb, scx_nurbs::Approach::Below),
     ];
     let mut balls = [None, None];
-    for ((jet, v), slot) in jets.iter().zip(vertices).zip(&mut balls) {
+    for (((jet, v), slot), end) in jets.iter().zip(vertices).zip(&mut balls).zip([0, 1]) {
         let [d] = jet.d;
         if plane_misses([a, b], jet.point, d, sampled, budget)? {
-            *slot = seam_ball(body, e, v, supports, faces, o, scale, budget, stop)?;
+            *slot = seam_ball(
+                body,
+                e.at_end(end),
+                v,
+                supports,
+                faces,
+                o,
+                scale,
+                budget,
+                stop,
+            )?;
         }
     }
     let [s, t] = balls;
@@ -630,10 +659,542 @@ pub(super) fn ends(
     Ok([s.map(forward), t.map(forward)])
 }
 
+/// [`ends`] where a support is a net nearly as tight as the ball (row `PF7913`: a ball of
+/// 1.9 inside an earlier round of 2 along a curved side, against the plate's end wall), at the
+/// joined ends of the link. The centres run round a tube of their difference about the net's
+/// focal curve, which leans to the edge, from the ball on one of the net's long seams to the
+/// ball on the other.
+///
+/// An end's plane is passed over where both those balls stand off it to one side by more than
+/// they are apart: a quarter turn of the tube stays that near either. Two balls no further
+/// apart than an intersection's tolerance give the centres no direction, and the edge's planes
+/// stay. A route choice, no claim: the run is certified by its own march on either spine.
+#[allow(clippy::too_many_arguments)]
+fn net_ends(
+    body: &Brep,
+    e: &LinkEdge<'_>,
+    curve: &Curve,
+    [ta, tb]: [f64; 2],
+    supports: &[Support; 2],
+    faces: [FaceId; 2],
+    o: [f64; 2],
+    joined: [bool; 2],
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Option<SeamBallEnd>; 2], TraceError> {
+    // each end's vertex and the link's own edge there
+    let [from, to] = e.ends(body)?;
+    let ends = [(from, e.at_end(0)), (to, e.at_end(1))];
+    // the net whose long seams both hold a ball
+    let mut found = None;
+    for (k, s) in supports.iter().enumerate() {
+        if found.is_some() || joined == [false; 2] || !matches!(s.surface(), Surface::Nurbs(_)) {
+            continue;
+        }
+        let mut balls = [None, None];
+        for ((v, e), slot) in ends.into_iter().zip(&mut balls) {
+            *slot = net_seam_ball(body, e, v, supports, faces, o, k, scale, budget, stop)?;
+        }
+        if let [Some(a), Some(b)] = balls {
+            found = Some([a, b]);
+        }
+    }
+    let Some([(c0, t0, x0), (c1, t1, x1)]) = found else {
+        return Ok([None, None]);
+    };
+    let run = c1 - c0;
+    if run.length() <= body.resolution().xsect().mm() {
+        return Ok([None, None]);
+    }
+    let forward = |t: Vec3| if t.dot(run) < 0.0 { -t } else { t };
+    let jets = [
+        curve.jet::<1>(ta, scx_nurbs::Approach::Above),
+        curve.jet::<1>(tb, scx_nurbs::Approach::Below),
+    ];
+    let misses = jets.map(|j| {
+        let [d] = j.d;
+        let off = |c: Point3| (c - j.point).dot(d) / d.length();
+        let (a, b) = (off(c0), off(c1));
+        a * b > 0.0 && a.abs().min(b.abs()) > run.length()
+    });
+    let [m0, m1] = misses;
+    let [j0, j1] = joined;
+    Ok([
+        (m0 && j0).then(|| (c0, forward(t0), x0)),
+        (m1 && j1).then(|| (c1, forward(t1), x1)),
+    ])
+}
+
+/// The ball on a smooth seam of the net support `k`'s face at the vertex `v` of `e`, touching
+/// the other support: its centre, the centre curve's unit tangent there, and the rail's
+/// crossing of the seam. The centre `q(s) + o m(q(s))` from the seam's point is put near the
+/// other support's offset by secant steps on the seam's parameter from `v`; [`proved_ball`]
+/// then proves the ball there and encloses its foot on the net. `None` where no such edge,
+/// near root or proof is found, or the seam's edge stands off the net by more than an
+/// intersection may ([`scx_num::units::Resolution::xsect`]).
+#[allow(clippy::too_many_arguments)]
+fn net_seam_ball(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    supports: &[Support; 2],
+    faces: [FaceId; 2],
+    o: [f64; 2],
+    k: usize,
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<SeamBallEnd>, TraceError> {
+    let (Some(vertex), Some(net), Some(wall), Some(&face), Some(&ok), Some(&oj)) = (
+        body.vertex(v),
+        supports.get(k),
+        supports.get(1 - k),
+        faces.get(k),
+        o.get(k),
+        o.get(1 - k),
+    ) else {
+        return Ok(None);
+    };
+    for x in vertex.edges() {
+        let xid = x.id();
+        let fins: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+        let onto = match fins[..] {
+            [a, b] if a == face => b,
+            [a, b] if b == face => a,
+            _ => continue,
+        };
+        if xid == e || onto == face || Some(&onto) == faces.get(1 - k) {
+            continue;
+        }
+        match crate::sides(body, xid, scale, budget, stop) {
+            Err(TraceError::Smooth { .. }) => {}
+            Err(err @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(err),
+            _ => continue,
+        }
+        let (curve, [t0, t1]) = curve_of(body, xid)?;
+        let (from, to) = if x.start().id() == v {
+            (t0, t1)
+        } else {
+            (t1, t0)
+        };
+        // the seam on the net's own uv, on the edge's parameter
+        let Some(seam) = x.uses().find_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } if u.face().id() == face => Some(curve),
+            _ => None,
+        }) else {
+            continue;
+        };
+        // a support's foot of a point, and the unit normal toward the ball there
+        let mut near = |s: &Support, p: Point3| -> Result<Option<Foot>, TraceError> {
+            budget.charge(1)?;
+            let foot = match s.surface().invert(p, None, None, budget, stop) {
+                Ok(f) => *f.foot(),
+                Err(SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
+                Err(_) => return Ok(None),
+            };
+            let n = s.surface().normal(foot.at, ABOVE);
+            Ok(n.map(|n| {
+                (
+                    foot.at,
+                    s.surface().point(foot.at),
+                    n.as_vec() * s.side().sign(),
+                )
+            }))
+        };
+        // how far the seam's ball stands off the other support's offset, its centre and its
+        // foot there
+        let mut read = |s: f64| -> Result<Option<(f64, Point3, Point2)>, TraceError> {
+            let Some((_, _, m)) = near(net, curve.point(s))? else {
+                return Ok(None);
+            };
+            let c = curve.point(s) + m * ok;
+            Ok(near(wall, c)?.map(|(uv, p, n)| ((c - p).dot(n) - oj, c, uv)))
+        };
+        let mut s = [from, from + (to - from) / 1024.0];
+        let (Some(a), Some(b)) = (read(s[0])?, read(s[1])?) else {
+            continue;
+        };
+        let mut g = [a.0, b.0];
+        let mut last = b;
+        let settled = |x: &(f64, Point3, Point2)| {
+            x.0.abs() <= 8.0 * f64::EPSILON * (1.0 + x.1.to_vec().length())
+        };
+        for _ in 0..SECANT_STEPS {
+            if settled(&last) {
+                break;
+            }
+            let slope = (g[1] - g[0]) / (s[1] - s[0]);
+            let next = s[1] - g[1] / slope;
+            if !(t0 <= next && next <= t1) || next == s[1] {
+                break;
+            }
+            let Some(at) = read(next)? else {
+                break;
+            };
+            s = [s[1], next];
+            g = [g[1], at.0];
+            last = at;
+        }
+        let ([_, at], (_, _, uv)) = (s, last);
+        budget.charge(1)?;
+        let Some(ball) = proved_ball([net, wall], seam, [ok, oj], [at, uv.x, uv.y]) else {
+            continue;
+        };
+        if !(t0 <= ball.at.lo && ball.at.hi <= t1) {
+            continue;
+        }
+        let at = ball.at.mid();
+        let foot = curve.point(at);
+        let off = sub(ball.foot, iv([foot.x, foot.y, foot.z])).map(|d| Ivl::from(d.mag()));
+        let bound = dot(off, off).sqrt().hi;
+        if !(bound <= body.resolution().xsect().mm()) {
+            continue;
+        }
+        let cross = SeamCross {
+            rail: k,
+            seam: xid,
+            onto,
+            foot,
+            at,
+            bound,
+            vertex: v,
+        };
+        return Ok(Some((ball.centre, ball.tangent, cross)));
+    }
+    Ok(None)
+}
+
+/// A ball proved to touch a net on a seam of it and another surface ([`proved_ball`]).
+struct SeamTouch {
+    /// Encloses the seam's parameter.
+    at: Ivl,
+    /// Encloses the foot on the net.
+    foot: V3,
+    centre: Point3,
+    /// The centre curve's unit tangent, unoriented.
+    tangent: Vec3,
+}
+
+/// A support's point, unit normal toward the ball, and both their partials over a uv box.
+struct Touch {
+    p: V3,
+    n: V3,
+    by: [(V3, V3); 2],
+}
+
+/// Whether a direction's parameters `x` lie in its knots' domain and meet no inner knot there of
+/// full multiplicity, where the partials, and with them the normal, may jump.
+fn on_one_smooth_run(knots: &scx_nurbs::KnotVector, x: Ivl) -> bool {
+    let (p, d) = (knots.degree(), knots.domain());
+    let all = knots.knots();
+    let met = all.partition_point(|&k| k < x.lo)..all.partition_point(|&k| k <= x.hi);
+    d.min() <= x.lo
+        && x.hi <= d.max()
+        && all.get(met).is_some_and(|met| {
+            met.iter()
+                .all(|&k| k == d.min() || k == d.max() || knots.multiplicity(k) < p)
+        })
+}
+
+/// Whether the box `uv` lies in the surface's own domain and its unit normal is continuous over
+/// it, so that a jet's hull over the box holds for every step between two of its points. A box
+/// past an end is not cut back to it: the jet at the end says nothing of the rest (t2 1274L).
+fn whole(s: &Surface, uv: [Ivl; 2]) -> bool {
+    let of = |g: &Generator| match g {
+        Generator::Nurbs(n) => Some(Some(n.knot_vector().clone())),
+        Generator::Line { .. } | Generator::Conic { .. } => Some(None),
+        // a screw's section, which neither an extrusion nor a revolution has
+        _ => None,
+    };
+    let knots = match s {
+        Surface::Nurbs(n) => {
+            [ParamAxis::U, ParamAxis::V].map(|axis| Some(n.knot_vector(axis).clone()))
+        }
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Extrusion(e) => match of(&e.generator()) {
+                Some(k) => [k, None],
+                None => return false,
+            },
+            Definition::Revolution(r) => match of(&r.generator()) {
+                Some(k) => [None, k],
+                None => return false,
+            },
+            _ => return false,
+        },
+        _ => [None, None],
+    };
+    let d = s.domain();
+    uv.iter().zip([d.u, d.v]).zip(knots).all(|((&x, d), k)| {
+        d.holds(x.lo) && d.holds(x.hi) && k.is_none_or(|k| on_one_smooth_run(&k, x))
+    })
+}
+
+/// [`Touch`] of `s` over the box `[u, v]`; `None` where the box is not [`whole`] on it, where it
+/// has no enclosure or where its normal may vanish.
+fn touch(s: &Support, [u, v]: [Ivl; 2]) -> Option<Touch> {
+    if !whole(s.surface(), [u, v]) {
+        return None;
+    }
+    let b = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
+    let j = s.surface().swept_jet_over(b)?;
+    let [su, sv, suu, suv, svv] = [j.su, j.sv, j.suu, j.suv, j.svv].map(|d| [d.x, d.y, d.z]);
+    let up = cross(su, sv);
+    let long = dot(up, up).sqrt();
+    if !(long.lo > 0.0) {
+        return None;
+    }
+    let one = up.map(|x| x / long);
+    let sign = Ivl::from(s.side().sign());
+    // the unit normal's partial: the partial of `su x sv` across it, over its length
+    let turn = |d: V3| across(d, one).map(|x| x / long * sign);
+    let nu = turn(add(cross(suu, sv), cross(su, suv)));
+    let nv = turn(add(cross(suv, sv), cross(su, svv)));
+    Some(Touch {
+        p: [j.p.x, j.p.y, j.p.z],
+        n: scale(one, sign),
+        by: [(su, nu), (sv, nv)],
+    })
+}
+
+/// The ball touching the net `net` on its seam `seam` (a pcurve) at offset `on` and `wall` at
+/// `ow`, near `start` (the seam's parameter and the foot on `wall`), proved by Krawczyk's test on
+///
+/// `F(s, u, v) = N(seam(s)) + on m(seam(s)) - W(u, v) - ow n(u, v)`
+///
+/// with every term and partial enclosed from the surfaces' own jets: one root in the box, both
+/// feet moving on their surfaces with it, so there is no choice of foot along the way. `None`
+/// where that is not shown, as where the box leaves the seam's range or a support's domain, meets
+/// a knot the normal may turn at ([`whole`]), or a rational seam's stored products are rounded.
+fn proved_ball(
+    [net, wall]: [&Support; 2],
+    seam: &Curve2,
+    [on, ow]: [f64; 2],
+    start: [f64; 3],
+) -> Option<SeamTouch> {
+    // the ball's centre from the net and its derivative along the seam, with the net's point
+    // and normal
+    let held = iso_of(seam);
+    let from_net = |s: Ivl| {
+        let run = seam.domain();
+        if !(run.holds(s.lo) && run.holds(s.hi)) {
+            return None;
+        }
+        // the jet reads a rational curve from its control points, the seam is the stored
+        // products, which may be rounded: one coordinate in every point is then none in the
+        // curve (t2 1281L)
+        if let Curve2::Nurbs(n) = seam
+            && n.numerators_off(s.lo, s.hi) != 0.0
+        {
+            return None;
+        }
+        let j = seam.jet_over::<Ivl, 1>(s, scx_nurbs::Approach::Above);
+        let ([mut d], mut at) = (j.d, j.point);
+        // a seam along the net's own rim holds that parameter exactly, with no rounding past it
+        match held {
+            Some((0, u)) => (at.x, d.x) = (Ivl::from(u), Ivl::from(0.0)),
+            Some((_, v)) => (at.y, d.y) = (Ivl::from(v), Ivl::from(0.0)),
+            None => {}
+        }
+        let t = touch(net, [at.x, at.y])?;
+        let [(pu, nu), (pv, nv)] = t.by;
+        let along = |a: V3, b: V3| add(scale(a, d.x), scale(b, d.y));
+        let c = add(t.p, scale(t.n, Ivl::from(on)));
+        let dc = add(along(pu, pv), scale(along(nu, nv), Ivl::from(on)));
+        Some((c, dc, t.p, t.n))
+    };
+    let from_wall = |u: Ivl, v: Ivl| {
+        let t = touch(wall, [u, v])?;
+        let by = t.by.map(|(p, n)| add(p, scale(n, Ivl::from(ow))));
+        Some((add(t.p, scale(t.n, Ivl::from(ow))), by, t.n))
+    };
+    let value = |[s, u, v]: [Ivl; 3]| Some(sub(from_net(s)?.0, from_wall(u, v)?.0));
+    let columns = |[s, u, v]: [Ivl; 3]| {
+        let [wu, wv] = from_wall(u, v)?.1;
+        Some([from_net(s)?.1, wu.map(|x| -x), wv.map(|x| -x)])
+    };
+    let mid = columns(start.map(Ivl::from))?.map(|c| {
+        let [x, y, z] = c.map(Ivl::mid);
+        Vec3::new(x, y, z)
+    });
+    let proved = krawczyk::<core::convert::Infallible, _, _, 3>(
+        start,
+        inverse3(mid)?,
+        |x| Ok(value(x)),
+        |x| Ok(columns(x)),
+    );
+    let Ok(Some([at, u, v])) = proved else {
+        return None;
+    };
+    let (c, _, foot, m) = from_net(at)?;
+    let n = from_wall(u, v)?.2;
+    let [centre, m, n] = [c, m, n].map(|x| {
+        let [x, y, z] = x.map(Ivl::mid);
+        Vec3::new(x, y, z)
+    });
+    Some(SeamTouch {
+        at,
+        foot,
+        centre: Point3::ORIGIN + centre,
+        tangent: m.cross(n).normalized()?.as_vec(),
+    })
+}
+
+/// The secant steps at most of [`net_seam_ball`].
+const SECANT_STEPS: usize = 32;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_curve::Line;
+    use std::sync::Arc;
+
+    use scx_curve::{Line, Line2};
+
+    /// Row PF7913: a ball of 1 on a net's own edge, the plane `z = 0`'s along x, touches a wall `x = 5`
+    /// that is a net too: its foot is proved at 4, enclosed to rounding, whichever foot on the wall
+    /// it is begun at. Beside a wall the edge runs along, no one ball touches both, and none is
+    /// proved.
+    #[test]
+    fn a_ball_on_a_net_s_seam_is_proved_only_where_there_is_one() {
+        use scx_surface::blend::Side;
+        let net = |p: [[f64; 3]; 4]| {
+            let points = scx_nurbs_surface::Net::new(2, 2, p.to_vec()).unwrap();
+            let kv = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let n = scx_nurbs_surface::NurbsSurface::new(kv(), kv(), points, None).unwrap();
+            let on = Line2::through(Point2::ORIGIN, Point2::new(1.0, 0.0)).unwrap();
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(n))),
+                Side::Front,
+                Curve2::Line(on),
+            )
+        };
+        let floor = net([
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+        ]);
+        let seam = Curve2::Line(Line2::through(Point2::ORIGIN, Point2::new(1.0, 0.0)).unwrap());
+        // its normal is -x
+        let wall = net([
+            [5.0, -5.0, -5.0],
+            [5.0, -5.0, 5.0],
+            [5.0, 5.0, -5.0],
+            [5.0, 5.0, 5.0],
+        ]);
+        let n = wall
+            .surface()
+            .normal(Point2::new(0.5, 0.5), ABOVE)
+            .unwrap()
+            .as_vec();
+        let ow = if n.x < 0.0 { 1.0 } else { -1.0 };
+        for uv in [[0.5, 0.6], [0.45, 0.65]] {
+            let ball =
+                proved_ball([&floor, &wall], &seam, [1.0, ow], [0.41, uv[0], uv[1]]).unwrap();
+            assert!(ball.at.lo <= 0.4 && 0.4 <= ball.at.hi, "{:?}", ball.at);
+            let [x, y, z] = ball.foot;
+            assert!(x.lo <= 4.0 && 4.0 <= x.hi && x.hi - x.lo < 1e-9, "{x:?}");
+            assert!(y.mag().max(z.mag()) < 1e-9);
+            assert!((ball.centre - Point3::new(4.0, 0.0, 1.0)).length() < 1e-9);
+            assert!(ball.tangent.x.abs().max(ball.tangent.z.abs()) < 1e-9);
+        }
+        // the same plane from y = 0.01 up (t2 1274L): the ball's foot would stand just off it
+        let short = net([
+            [5.0, 0.01, -5.0],
+            [5.0, 0.01, 5.0],
+            [5.0, 10.01, -5.0],
+            [5.0, 10.01, 5.0],
+        ]);
+        assert!(proved_ball([&floor, &short], &seam, [1.0, ow], [0.4, 0.0, 0.6]).is_none());
+        let beside = net([
+            [0.0, 1.0, -5.0],
+            [0.0, 1.0, 5.0],
+            [10.0, 1.0, -5.0],
+            [10.0, 1.0, 5.0],
+        ]);
+        for ow in [1.0, -1.0] {
+            assert!(proved_ball([&floor, &beside], &seam, [1.0, ow], [0.4, 0.4, 0.6]).is_none());
+        }
+    }
+
+    /// A rational seam along the rim `v = b` of a floor, both its control points at `b`: at 0.125
+    /// the stored products are exact and the ball is proved; at 0.1 the second is rounded up, the
+    /// seam leaves the floor's domain by up to 2^-57 / 1.75, and none is (t2 1281L).
+    #[test]
+    fn a_ball_on_a_rational_seam_is_proved_only_where_its_products_are_exact() {
+        use scx_surface::blend::Side;
+        let net = |b: f64, p: [[f64; 3]; 4]| {
+            let points = scx_nurbs_surface::Net::new(2, 2, p.to_vec()).unwrap();
+            let kv = |b| scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, b, b]).unwrap();
+            let n = scx_nurbs_surface::NurbsSurface::new(kv(1.0), kv(b), points, None).unwrap();
+            let on = Line2::through(Point2::ORIGIN, Point2::new(1.0, 0.0)).unwrap();
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(n))),
+                Side::Front,
+                Curve2::Line(on),
+            )
+        };
+        let wall = net(
+            1.0,
+            [
+                [5.0, -5.0, -5.0],
+                [5.0, -5.0, 5.0],
+                [5.0, 5.0, -5.0],
+                [5.0, 5.0, 5.0],
+            ],
+        );
+        let n = wall
+            .surface()
+            .normal(Point2::new(0.5, 0.5), ABOVE)
+            .unwrap()
+            .as_vec();
+        let ow = if n.x < 0.0 { 1.0 } else { -1.0 };
+        for (b, exact) in [(0.125, true), (0.1, false)] {
+            let floor = net(
+                b,
+                [
+                    [0.0, -10.0, 0.0],
+                    [0.0, 0.0, 0.0],
+                    [10.0, -10.0, 0.0],
+                    [10.0, 0.0, 0.0],
+                ],
+            );
+            let kv = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let seam =
+                scx_nurbs::NurbsCurve::new(kv, vec![[0.0, b], [1.0, b]], Some(vec![1.0, 1.75]))
+                    .unwrap();
+            assert_eq!(seam.numerators_off(0.0, 1.0) == 0.0, exact, "{b}");
+            let seam = Curve2::Nurbs(Arc::new(seam));
+            assert_eq!(iso_of(&seam), Some((1, b)));
+            // the ball touches the floor at x = 4, where 1.75 t / (1 + 0.75 t) = 0.4
+            let ball = proved_ball([&floor, &wall], &seam, [1.0, ow], [8.0 / 29.0, 0.5, 0.6]);
+            assert_eq!(ball.is_some(), exact, "{b}");
+            if let Some(ball) = ball {
+                assert!((ball.centre - Point3::new(4.0, 0.0, 1.0)).length() < 1e-9);
+            }
+        }
+    }
+
+    /// A box is read past no end and over no knot the partials may jump at, and over a smooth one
+    /// it is.
+    #[test]
+    fn a_box_is_whole_inside_the_knots_and_over_smooth_ones() {
+        let kv = |p, k: &[f64]| scx_nurbs::KnotVector::new(p, k.to_vec()).unwrap();
+        let smooth = kv(2, &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]);
+        let creased = kv(2, &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]);
+        for (k, lo, hi, want) in [
+            (&smooth, 0.4, 0.6, true),
+            (&smooth, 0.0, 1.0, true),
+            (&smooth, -1e-12, 0.1, false),
+            (&smooth, 0.9, 1.0 + 1e-12, false),
+            (&creased, 0.4, 0.6, false),
+            (&creased, 0.5, 0.6, false),
+            (&creased, 0.51, 1.0, true),
+        ] {
+            assert_eq!(on_one_smooth_run(k, Ivl::new(lo, hi)), want, "[{lo}, {hi}]");
+        }
+    }
 
     /// Fuzz body b27's edge 28 (row PF2076): the r 3 round's cylinder about the axis through
     /// (3, y, 4.5) along -y, holding a ball of 2.99 inside it (offset tube of radius 0.01),

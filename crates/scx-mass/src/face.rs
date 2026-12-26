@@ -17,6 +17,9 @@
 //!   domain and thickness conditions do not arise.
 //! - Where `du/dt` is exactly zero (a seam, a meridian) the integrand is zero and the inner
 //!   integral is not taken.
+//! - The integrand carries `du/dt`, which beside a sphere's pole or a cone's apex may do all its
+//!   turning between two nodes. `u`'s run over a piece is known from the piece's ends, so off a
+//!   plane each piece's own sum of `du/dt` is held to it ([`Travel`], PF8596).
 //! - The outer loop runs counter-clockwise in uv seen from the front and the inner loops
 //!   clockwise (`scx_brep::record`), so the sum is the integral over the face, its
 //!   orientation the natural normal's `S_u x S_v`.
@@ -61,7 +64,9 @@ use crate::breaks::{
 use crate::closure::{self, EdgeRail, FaceRail, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
-use crate::kronrod::{self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Rule, Tol};
+use crate::kronrod::{
+    self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Nodes, Rule, Tol, Travel,
+};
 use crate::rounding::{gamma, larger};
 use crate::turn::{self, End, One, Watch};
 
@@ -217,6 +222,24 @@ impl Piece<'_> {
         let reversed = matches!(self.path, Path::Curve { sign, .. } if sign < 0.0);
         let (from, to) = if reversed { (to, from) } else { (from, to) };
         bands.pass(from, to, q.x, off);
+    }
+
+    /// A bound of how far the rounding of the path's `u` at `lo` and `hi`, and of its
+    /// derivative at the `nodes` between them, can part `u`'s run from the derivative's sum.
+    fn run_rounding(&self, build: f64, (lo, hi): (f64, f64), nodes: Nodes<'_>) -> f64 {
+        let plain = |t: f64| point_rounding(self.point(t), build);
+        let own = plain(lo) + plain(hi);
+        match self.path {
+            Path::Curve {
+                curve: Curve2::OnChart(c),
+                ..
+            } => own + ChartNoise::run(c, (lo, hi), nodes),
+            Path::Curve {
+                curve: Curve2::Nurbs(c),
+                ..
+            } => own + derivative_rounding(c, lo, hi) * (hi - lo),
+            _ => own,
+        }
     }
 
     /// Its own breaks inside `(lo, hi)`.
@@ -435,9 +458,19 @@ fn strip_error(
     let length = whole_length(strip.edge, ends);
     let noise = CONTRADICTS * strip.terms.noise(strip.edge.point(p.lo));
     let clash = found > strip.tol + noise;
+    let points = spared_work(p, strip.edge);
     let mut wide = strip.tol.max(found);
     let mut proved = strip.proved && !clash;
-    if clash && let Some(gap) = proved_gap(surface, p, strip.edge, found / CONTRADICTED, meter)? {
+    if clash
+        && let Some(gap) = proved_gap(
+            surface,
+            p,
+            strip.edge,
+            Aim::Width(found / CONTRADICTED),
+            points,
+            meter,
+        )?
+    {
         (wide, proved) = (gap.most.max(found), true);
     }
     let Some(asked) = asked else {
@@ -449,6 +482,24 @@ fn strip_error(
             covered: true,
         });
     };
+    // perf: at most RECORD_POINTS points for a strip whose record nobody proved (row PF8739): 1.03 of
+    // the STEP write's time at the median of 154 lab bodies, 1.01 of the total, 1.56 at most. Not on
+    // a net, which costs more and proves little (1.08 at the median for 4 more bodies), and not for a
+    // volume alone, which the operations read and whose record's proof none of them asks
+    let analytic = !matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
+    if !proved && !clash && analytic {
+        let aim = Aim::Against(wide);
+        if let Some(gap) = proved_gap(surface, p, strip.edge, aim, RECORD_POINTS, meter)? {
+            if gap.most <= wide {
+                proved = true;
+            } else if gap.least > wide || gap.most * length <= asked {
+                // a proved bound past the record: the gap is wider than that, or the bound is so
+                // narrow that the whole strip is within what is asked (a record of zero, whose gap
+                // is its points' rounding)
+                (wide, proved) = (gap.most, true);
+            }
+        }
+    }
     let bend = |wide: f64| strip_bend(surface, (p, ends), strip.edge, (wide, length), asked);
     let search = !clash && wide > NARROWS * found;
     // the recorded width can't reach what is asked wherever its curvature is enclosed: the gap is
@@ -468,13 +519,13 @@ fn strip_error(
             None => 0.5 * wide * (asked / least).sqrt(),
         };
         let least = found.max(wide / FINEST).max(enough);
-        if let Some(gap) = proved_gap(surface, p, strip.edge, least, meter)? {
+        if let Some(gap) = proved_gap(surface, p, strip.edge, Aim::Width(least), points, meter)? {
             // a record no proof stood behind is proved by one, or gives way to it; but a search that
             // ran out of points on both sides of the record says nothing of it, and it stays
-            let gives_way = !strip.proved && (gap.ended || gap.least > wide);
+            let gives_way = !proved && (gap.ended || gap.least > wide);
             if gap.most < wide || gives_way {
                 read = Some(bend(gap.most));
-                if !strip.proved {
+                if !proved {
                     (wide, proved) = (gap.most, true);
                 }
             }
@@ -520,6 +571,11 @@ const FINEST: f64 = 64.0;
 /// whose record is read many times. One that ends short still gives a bound.
 const GAP_POINTS_SPARED: u64 = 3584;
 
+/// The points a search is given to prove a record nobody has ([`strip_error`]): a closed form (an
+/// exact curve on its own surface) needs one a span, and a gap well within its record few more. Of 154
+/// lab bodies 4 prove none more, 8 prove 32, 16 one more than that and 64 no other.
+const RECORD_POINTS: u64 = 8;
+
 /// Whether `surface` is read through a fitted net whose distance from its definition is a sampled
 /// estimate ([`NetProof::Deferred`]), which [`pcurve_edge_gap`] takes for a bound.
 fn on_an_estimate(surface: &Surface) -> bool {
@@ -544,13 +600,22 @@ struct GapFound {
     ended: bool,
 }
 
-/// Proved bounds of the gap between `p`'s pcurve and `edge`, within about `width` of it where the
-/// search gets so far; `None` where it bounds nothing, or would rest on an estimate.
+/// The points a search for a strip's gap to a width is given.
+fn spared_work(p: &Piece<'_>, edge: &Curve) -> u64 {
+    match p.path {
+        Path::Curve { curve, .. } => gap_work(curve, edge).saturating_sub(GAP_POINTS_SPARED),
+        Path::Segment { .. } => 0,
+    }
+}
+
+/// Proved bounds of the gap between `p`'s pcurve and `edge`, to `aim` where the search gets so far
+/// on `points` points; `None` where it bounds nothing, or would rest on an estimate.
 fn proved_gap(
     surface: &Surface,
     p: &Piece<'_>,
     edge: &Curve,
-    width: f64,
+    aim: Aim,
+    points: u64,
     meter: &mut Meter<'_>,
 ) -> Result<Option<GapFound>, Fail> {
     let (Path::Curve { curve, .. }, Some(over)) = (p.path, Extent1d::new(p.lo, p.hi)) else {
@@ -559,17 +624,8 @@ fn proved_gap(
     if on_an_estimate(surface) {
         return Ok(None);
     }
-    let points = gap_work(curve, edge).saturating_sub(GAP_POINTS_SPARED);
     let mut budget = Budget::new(points);
-    let gap = pcurve_edge_gap(
-        surface,
-        curve,
-        edge,
-        &over,
-        Aim::Width(width),
-        &mut budget,
-        meter.stop(),
-    );
+    let gap = pcurve_edge_gap(surface, curve, edge, &over, aim, &mut budget, meter.stop());
     meter.charge_aside(budget.used())?;
     let (gap, ended) = match gap {
         Ok(gap) => (gap, true),
@@ -1675,6 +1731,33 @@ impl<'c> ChartNoise<'c> {
         })
     }
 
+    /// A bound of how far an exact pcurve's roundings can part its `u`'s run over `[lo, hi]` from
+    /// the sum of `u'` at the `nodes`: the point's at the two ends, and the derivative's at each
+    /// node by its weight. Beside a pole the derivative's is far larger at an end than at any
+    /// node, and could excuse a run that is missing. The 3-D curve's point is taken to round
+    /// at its size about the world's origin and the chart's, whatever its kind.
+    fn run(curve: &'c OnChart, (lo, hi): (f64, f64), nodes: Nodes<'_>) -> f64 {
+        let own = Self::of(curve, lo, hi, true);
+        let o = curve.chart().frame().origin();
+        let g = gamma(PCURVE_ROUNDINGS);
+        let read = |t: f64| {
+            let c = curve
+                .curve()
+                .jet_over::<f64, 1>(curve.shift().unapply(t), Approach::Above);
+            let [d] = c.d;
+            let size = max_abs(c.point - o) + max_abs(o - Point3::new(0.0, 0.0, 0.0));
+            let (rounding, point) = own.as_ref().map_or((0.0, 0.0), |n| (n.rounding, n.point));
+            let noise = Self {
+                curve,
+                rounding: larger(g * max_abs(d), rounding),
+                point: larger(g * size, point),
+            };
+            let (_, _, along, moved) = noise.at(t);
+            (along, moved)
+        };
+        read(lo).1 + read(hi).1 + nodes.map(|(t, w)| w * read(t).0).sum::<f64>()
+    }
+
     /// The pcurve's point and derivative at `t`, the same bits as its own jet, and the bound
     /// of `u'`'s rounding there: the 3-D curve's jet is evaluated once, then taken through
     /// the chart with its derivative and with each axis's unit vector. The bound is `0`
@@ -2410,6 +2493,7 @@ impl Inner<'_> {
                 accuracy: self.accuracy,
                 floor: floor.get(..n).unwrap_or_default(),
                 within_rounding: self.counted,
+                travel: None,
             };
             // A trim that runs along the base or a break leaves a span of a few roundings.
             // A plane's integrand along `v` is a polynomial of degree 3 at most (its point
@@ -2596,6 +2680,15 @@ pub(crate) fn integrate(
     }
 }
 
+/// The debt a measure names of two: a missed run's before a retry's, since its stated error is an
+/// estimate there; else the first.
+pub(crate) fn debt(a: Option<Owed>, b: Option<Owed>) -> Option<Owed> {
+    match (a, b) {
+        (_, Some(Owed::MissedRun)) => b,
+        _ => a.or(b),
+    }
+}
+
 /// An integral made by [`integrate`]'s second or third attempt, owing [`Owed::ScxRetry`]
 /// (PF1222): scx's own retry chain, which the pin does not have (it holds each piece to the
 /// face's scale up front). The first attempt, each piece held to `accuracy / 10` (with a bound
@@ -2605,7 +2698,7 @@ pub(crate) fn integrate(
 /// loosens the stated error of faces the first attempt meets (retry-fix1). The caller that
 /// holds the operation's scratch owes it on the result.
 fn retried(mut integral: FaceIntegral) -> FaceIntegral {
-    integral.owed = Some(Owed::ScxRetry);
+    integral.owed = debt(Some(Owed::ScxRetry), integral.owed);
     integral
 }
 
@@ -2704,6 +2797,8 @@ fn attempt(
     meter: &mut Meter<'_>,
 ) -> Result<FaceIntegral, MassError> {
     let local = near.net.as_ref();
+    // (an attempt that gave up may have left its own)
+    meter.take_missed();
     let id: FaceId = face.id();
     let at = Entity::from(id);
     let bbox = face
@@ -2847,6 +2942,11 @@ fn attempt(
             surface_breaks(surface, Dir::V, v_lo, v_hi)
         },
     };
+    // An angle rounds at the size of what it is summed from, a turn or a lift by turns, however
+    // near zero it comes out: at each end of a piece.
+    let turning = 2.0
+        * gamma(PCURVE_ROUNDINGS)
+        * larger(periods.0.unwrap_or(0.0), larger(u_lo.abs(), u_hi.abs()));
     // The inner integrals hold `u` and share their nodes in `v` between the surface's
     // breaks: a NURBS surface's bases are computed once per parameter.
     let mut jets = evaluated.jets::<1>();
@@ -2920,6 +3020,7 @@ fn attempt(
                 accuracy: held,
                 floor: floor.get(..n).unwrap_or_default(),
                 within_rounding: true,
+                travel: None,
             };
             let noise = match p.path {
                 Path::Curve {
@@ -2934,6 +3035,38 @@ fn attempt(
                     ..
                 } => ChartNoise::of(c, a, b, inner_error == InnerError::Noise),
                 _ => None,
+            };
+            // How far `u` runs over a piece is known from its ends, where a chart can make it
+            // run fast enough for the rule to miss (a pole, an apex: PF8596). A plane's cannot.
+            // perf: two points a piece, and its roundings where the two differ by more than the
+            // piece's estimate.
+            let along = |t: f64| {
+                let q = p.point(t);
+                (q.x * p.sign(), q.y - base)
+            };
+            let rounding = |a: f64, b: f64, nodes: Nodes<'_>| p.run_rounding(build, (a, b), nodes);
+            let there = |x: f64, reach: f64, out: &mut [f64], meter: &mut Meter<'_>| {
+                let mut peak = Peaks::ZERO;
+                inner.at(
+                    (x * p.sign(), Approach::Above),
+                    (base, base + reach),
+                    &mut evaluated.jets::<1>(),
+                    out,
+                    &mut [0.0; MAX_COMPONENTS],
+                    &mut peak,
+                    None,
+                    meter,
+                )
+            };
+            let tol = Tol {
+                travel: (inner.plane.is_none() && !p.straight()).then_some(Travel {
+                    at: &along,
+                    least: turning,
+                    noise: &rounding,
+                    size: density.get(..n).unwrap_or_default(),
+                    g: &there,
+                }),
+                ..tol
             };
             let (from, to) = (p.point(a), p.point(b));
             let cell = Cell::within(&cell_lines, p.point(0.5 * (a + b)).x, (u_lo, u_hi));
@@ -2976,6 +3109,8 @@ fn attempt(
                             (q, d, 0.0, 0.0)
                         }
                     };
+                    *out.speed = d.x;
+                    *out.reach = q.y - base;
                     if d.x == 0.0 {
                         return Ok(());
                     }
@@ -3080,6 +3215,7 @@ fn attempt(
                     accuracy: held,
                     floor: floor.get(..n).unwrap_or_default(),
                     within_rounding: true,
+                    travel: None,
                 };
                 kronrod::integrate(
                     outer(b - a <= SMALL * width),
@@ -3147,6 +3283,7 @@ fn attempt(
                 accuracy: held * CELL,
                 floor: floor.get(..n).unwrap_or_default(),
                 within_rounding: true,
+                travel: None,
             };
             // Two trims that meet on a floor leave a cell of a few roundings between them.
             let rule = if b - a <= SHORT * (u_hi - u_lo) {
@@ -3238,6 +3375,7 @@ fn attempt(
             *e += reported * s;
         }
     }
+    let missed = meter.take_missed();
     Ok(FaceIntegral {
         reference,
         value,
@@ -3245,7 +3383,7 @@ fn attempt(
         edges,
         gaps_proved,
         area_owed,
-        owed: None,
+        owed: missed.then_some(Owed::MissedRun),
     })
 }
 
@@ -3881,7 +4019,15 @@ mod tests {
             };
             let mut budget = Budget::unlimited();
             let mut meter = Meter::new(&mut budget, &stop);
-            proved_gap(&on, &piece, &edge, 1e-6, &mut meter).unwrap()
+            proved_gap(
+                &on,
+                &piece,
+                &edge,
+                Aim::Width(1e-6),
+                spared_work(&piece, &edge),
+                &mut meter,
+            )
+            .unwrap()
         });
         assert!(bounded[0].is_some_and(|gap| gap.most < 1e-4), "{bounded:?}");
         assert!(bounded[1].is_none(), "{bounded:?}");
@@ -3928,7 +4074,15 @@ mod tests {
         };
         let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
         let mut meter = Meter::new(&mut budget, &stop);
-        let gap = proved_gap(&ball, &piece, &edge, 1e-10, &mut meter).unwrap();
+        let gap = proved_gap(
+            &ball,
+            &piece,
+            &edge,
+            Aim::Width(1e-10),
+            spared_work(&piece, &edge),
+            &mut meter,
+        )
+        .unwrap();
         assert!(
             gap.is_some_and(|gap| !gap.ended && gap.least <= tol && gap.most > tol),
             "{gap:?}: no such case"
@@ -3950,6 +4104,18 @@ mod tests {
             assert_eq!(part_end((-1.0, hi), n, n), hi);
             assert_eq!(part_end((-1.0, hi), 0, n), -1.0);
         }
+    }
+
+    /// A missed run is named before a retry, whichever face or attempt it comes from.
+    #[test]
+    fn a_missed_run_is_named_before_a_retry() {
+        let (run, retry) = (Some(Owed::MissedRun), Some(Owed::ScxRetry));
+        assert_eq!(
+            [debt(run, retry), debt(retry, run), debt(None, run)],
+            [run; 3]
+        );
+        assert_eq!([debt(retry, None), debt(None, retry)], [retry; 2]);
+        assert_eq!(debt(None, None), None);
     }
 
     /// Row PF7143 (t2 1260K): a retry's debt is beside the area's, not in its place.

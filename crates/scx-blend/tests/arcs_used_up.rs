@@ -57,7 +57,7 @@ fn vol(b: &Brep) -> f64 {
 }
 
 /// The cube of half side 10 about the origin and the ball of radius `r` about `c` in common.
-fn capped(r: f64, c: [f64; 3]) -> Brep {
+pub(crate) fn capped(r: f64, c: [f64; 3]) -> Brep {
     capped_under(Proofs::Prove, r, c)
 }
 
@@ -75,7 +75,7 @@ fn capped_under(proofs: Proofs, r: f64, c: [f64; 3]) -> Brep {
 
 /// The rim arcs, each with the direction of its circle's face from the cube's centre and its
 /// middle point. The ball's own seam is a circle too, between two sides of the ball: no rim.
-fn arcs(b: &Brep) -> Vec<(EdgeId, [i32; 3], Point3)> {
+pub(crate) fn arcs(b: &Brep) -> Vec<(EdgeId, [i32; 3], Point3)> {
     let flat = |f: FaceId| {
         matches!(
             b.face(f).map(scx_brep::Face::surface),
@@ -103,7 +103,7 @@ fn arcs(b: &Brep) -> Vec<(EdgeId, [i32; 3], Point3)> {
         .collect()
 }
 
-fn round(edges: Vec<EdgeId>, s: f64) -> BlendAsk {
+pub(crate) fn round(edges: Vec<EdgeId>, s: f64) -> BlendAsk {
     BlendAsk {
         edges,
         size: Size::Radius(mm(s)),
@@ -111,7 +111,7 @@ fn round(edges: Vec<EdgeId>, s: f64) -> BlendAsk {
     }
 }
 
-fn chamfer(edges: Vec<EdgeId>, s: f64) -> BlendAsk {
+pub(crate) fn chamfer(edges: Vec<EdgeId>, s: f64) -> BlendAsk {
     BlendAsk {
         edges,
         size: Size::Chamfer(Chamfer::Equal(mm(s))),

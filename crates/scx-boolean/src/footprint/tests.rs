@@ -200,9 +200,13 @@ fn film(a: &Brep, b: &Brep, heights: [f64; 2], area: f64) -> f64 {
     let shared = Shared {
         area,
         corners: Vec::new(),
+        on_b: false,
     };
     let faces = [level(a, heights[0]), level(b, heights[1])];
-    film_volume(Operands { a, b }, faces, &shared, None)
+    let got = film_volume(Operands { a, b }, faces, &shared, None);
+    // Two planes part by their tilt.
+    assert_eq!(got.owed, None);
+    got.mm3
 }
 
 /// t2's flat wall (1238D): it flares by 10000 toward the plane from 9e-6 over it, trimmed 1e-8 high
@@ -283,12 +287,13 @@ fn a_film_that_tilts_is_no_thicker_than_the_bodies_are_across() {
     let shared = Shared {
         area: near * deep * 1.01,
         corners: Vec::new(),
+        on_b: false,
     };
     let ops = Operands {
         a: &plate,
         b: &post,
     };
-    let got = film_volume(ops, [level(&plate, 0.0), foot], &shared, None);
+    let got = film_volume(ops, [level(&plate, 0.0), foot], &shared, None).mm3;
     let gone = deep * (0.5 * (g + zone) * near + 0.5 * lean * g * g);
     assert!(
         shared.area * zone < 0.5 * gone,
@@ -324,7 +329,17 @@ fn a_lump_beside_a_flaring_wall_holds_the_wedge_past_it() {
             a: &plate,
             b: &post,
         };
-        let got = lump_volume(ops, [level(&plate, 0.0), level(&post, g)], foot, deep);
+        let faces = [level(&plate, 0.0), level(&post, g)];
+        let got = lump_volume(ops, faces, [foot, 0.0], deep).mm3;
+        // The foot's area is the post's: read there it is what the post first gives.
+        let on_post = lump_volume(ops, faces, [0.0, foot], deep);
+        let turned = Operands {
+            a: &post,
+            b: &plate,
+        };
+        let [a, b] = faces;
+        assert_eq!(on_post, lump_volume(turned, [b, a], [foot, 0.0], deep));
+        assert!(on_post.mm3 >= gone, "{g}: {on_post:?} {gone}");
         // No more than twice all of the plate, that thick.
         assert!(got >= gone && got <= 4.0 * deep, "{g}: {got} {gone}");
     }
@@ -369,4 +384,84 @@ fn a_rod_is_read_over_all_the_film_can_reach() {
     // Each side of the rod's cap `band` high, over the length of 100.
     let half = (2.0 * band - band * band).sqrt();
     assert!(run_on(&on, &wall, &all, band) >= 2.0 * half * 100.0);
+}
+
+/// t2's tilted rectangle (1261S): a post's foot, a net, leans by 1e-3 over a plate, 0.004 wide and 5e-6
+/// off it at its middle. Along the foot's normals the film covers `1 / cos` more of the plate than
+/// the foot's area. Whichever is asked first, the bound is no less than that.
+#[test]
+fn a_film_under_a_tilted_net_is_bounded_in_both_orders() {
+    let (tilt, wide, g, zone) = (1e-3_f64, 4e-3, 5e-6, 1e-5);
+    let (half, high) = (0.5 * wide, 1.0);
+    let post = prism(
+        &[
+            [-half, g - tilt * half],
+            [half, g + tilt * half],
+            [half, high],
+            [-half, high],
+        ],
+        wide,
+    );
+    let foot = |b: &Brep| {
+        let low = |f: &Face<'_>| f.bounding_box().unwrap().max().z < 1e-3;
+        Brep::faces(b).find(low).unwrap().id()
+    };
+    let post = scx_bodyq::nurbs_twin_of(&post, &[foot(&post)])
+        .unwrap()
+        .body;
+    let plate = prism(&[[-1.0, -1.0], [1.0, -1.0], [1.0, 0.0], [-1.0, 0.0]], 1.0);
+    let sec = (1.0 + tilt * tilt).sqrt();
+    let area = wide * wide * sec;
+    let shared = Shared {
+        area,
+        corners: Vec::new(),
+        on_b: false,
+    };
+    let (f, top) = (foot(&post), level(&plate, 0.0));
+    // The post's sides, upright, show the plate nothing. Net first there is no footprint: what is
+    // stated is the film's on the plate, by an area that is the net's, so an estimate.
+    let own = area * zone;
+    for (what, a, b, faces, owed) in [
+        ("net", &post, &plate, [f, top], Some(Owed::FilmLocal)),
+        ("plate", &plate, &post, [top, f], None),
+    ] {
+        let got = film_volume(Operands { a, b }, faces, &shared, None);
+        assert_eq!(got.owed, owed, "{what}");
+        let got = got.mm3;
+        assert!(got >= own && got <= 1.01 * own, "{what}: {got} {own}");
+    }
+}
+
+/// How far two round surfaces part beside a box: a rod 1e-6 aside and turned by 1e-6 in another 2e-6
+/// wider, balls and rings the same, and cones whose slopes differ, counted at points of the first.
+#[test]
+fn round_pairs_part_by_no_more_than_is_read() {
+    let mm = Length::from_mm;
+    let all = over([-3.0, -3.0, -5.0], [3.0, 3.0, 5.0]);
+    let turn: f64 = 1e-6;
+    let z = Vec3::new(turn, 0.0, (1.0 - turn * turn).sqrt());
+    let a = Surface::Cylinder(rod(Point3::ORIGIN, Vec3::Z, 2.0, 0.0));
+    let b = Surface::Cylinder(rod(Point3::new(1e-6, 0.0, 0.0), z, 2.000_002, 0.0));
+    let got = parting(&a, &b, &all).unwrap();
+    // At z = -5 the second's axis is 4e-6 behind the first's, at 5 it is 6e-6 past it.
+    assert!((7.9e-6..1.0e-5).contains(&got), "{got}");
+    let ball = |x: f64, r: f64| {
+        let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        Surface::Sphere(scx_surface::Sphere::new(f, mm(r), Sense::Forward).unwrap())
+    };
+    let got = parting(&ball(0.0, 2.0), &ball(1e-6, 2.000_002), &all).unwrap();
+    assert!((3e-6 * (1.0 - 1e-6)..3.1e-6).contains(&got), "{got}");
+    let cone = |r: f64, half: f64| {
+        Surface::Cone(scx_surface::Cone::new(Frame::WORLD, mm(r), half, Sense::Forward).unwrap())
+    };
+    let got = parting(&cone(3.0, 0.4), &cone(3.000_001, 0.4 + 1e-7), &all).unwrap();
+    let grows = 1e-7 / (scx_num::fmath::cos(0.4) * scx_num::fmath::cos(0.4));
+    let want = 1e-6 + 5.0 * grows;
+    assert!(
+        got >= want * (1.0 - 1e-6) && got <= 1.1 * want,
+        "{got} {want}"
+    );
+    let net = a.to_nurbs(&Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap());
+    let net = Surface::Nurbs(std::sync::Arc::new(net.unwrap()));
+    assert!(parting(&a, &net, &all).is_none() && parting(&a, &ball(0.0, 2.0), &all).is_none());
 }

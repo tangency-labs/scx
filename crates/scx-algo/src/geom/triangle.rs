@@ -48,6 +48,14 @@ pub enum Crossing {
 /// contributes no winding. Callers requiring a surface must reject it separately.
 #[must_use]
 pub fn crossing_x(p: Point3, face: [Point3; 3]) -> Crossing {
+    // perf: a face whose closed box the ray does not meet is missed without a determinant.
+    let clear = |axis: fn(Point3) -> f64, ahead_counts: bool| {
+        let (q, ends) = (axis(p), face.map(axis));
+        ends.iter().all(|&e| e < q) || (!ahead_counts && ends.iter().all(|&e| e > q))
+    };
+    if clear(|q| q.x, true) || clear(|q| q.y, false) || clear(|q| q.z, false) {
+        return Crossing::Miss;
+    }
     let [a, b, c] = face;
     let side = orient3d(a, b, c, p);
     if side == Equal {
@@ -184,6 +192,49 @@ mod tests {
             ),
             Crossing::Boundary
         );
+    }
+
+    /// Tetrahedra on a small grid against its points: on, in or out by the four exact sides,
+    /// with rays through corners, along sides and in the plane of a face among them.
+    #[test]
+    fn a_tetrahedrons_winding_is_its_exact_sides() {
+        let grid = |n: u32, k: u32| [k % n, k / n % n, k / n / n].map(f64::from);
+        let mut seen = [0; 3];
+        for code in (0..27_u32.pow(4)).step_by(997) {
+            let corner = |k: u32| Point3::from_array(grid(3, code / 27_u32.pow(k) % 27));
+            let [a, b, c, d] = [corner(0), corner(1), corner(2), corner(3)];
+            // `a b c` seen from `d` clockwise: the four faces out.
+            let [b, c] = match orient3d(a, b, c, d) {
+                Equal => continue,
+                Ordering::Greater => [b, c],
+                Ordering::Less => [c, b],
+            };
+            let faces = [[a, b, c], [a, d, b], [b, d, c], [c, d, a]];
+            for k in 0..64 {
+                let [x, y, z] = grid(4, k);
+                let q = P(x, y, z);
+                let sides = faces.map(|[u, v, w]| orient3d(u, v, w, q));
+                let hits = faces.map(|t| crossing_x(q, t));
+                let on = hits.contains(&Crossing::Boundary);
+                let turns = hits.iter().map(|h| match h {
+                    Crossing::Hit(Ordering::Greater) => 1,
+                    Crossing::Hit(_) => -1,
+                    _ => 0,
+                });
+                let at = format!("{q:?} of {faces:?}");
+                if sides.contains(&Ordering::Less) {
+                    assert!(!on && turns.sum::<i32>() == 0, "out: {at}");
+                    seen[0] += 1;
+                } else if sides.contains(&Equal) {
+                    assert!(on, "on: {at}");
+                    seen[1] += 1;
+                } else {
+                    assert!(!on && turns.sum::<i32>() == 1, "in: {at}");
+                    seen[2] += 1;
+                }
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
     }
 
     #[test]

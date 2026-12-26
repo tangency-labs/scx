@@ -263,6 +263,19 @@ impl ParamDomain {
         }
     }
 
+    /// `t` moved back by `turns` whole periods, to a rounding of its exact place: the one value
+    /// of [`ParamDomain::turned_back`] of `t`, which holds it, as [`ParamDomain::wrapped`] does. A
+    /// point read there lies in what is enclosed over them, however many periods away `t` is
+    /// (`t - turns * period` in `f64` is off by the product's rounding). `t` itself for no turn
+    /// and in a direction that is not periodic.
+    #[must_use]
+    pub fn turned_to(&self, t: f64, turns: f64) -> f64 {
+        match *self {
+            Self::Periodic { period, .. } if turns != 0.0 => shift(t, turns, period, |x| x),
+            _ => t,
+        }
+    }
+
     /// The range `[lo, hi]` of a periodic direction moved by whole periods into the one
     /// from its `base`: the whole period when the range spans one, else the range shifted,
     /// split in two where it runs over the period's end, each end rounded outward and kept
@@ -394,6 +407,23 @@ impl UvDomain {
 mod tests {
     use super::*;
     use crate::hash::Rng;
+
+    /// A parameter moved back lies in the range [`ParamDomain::wrapped`] moves about it, at a
+    /// period with no exact double and up to `2^36 + 1` turns away.
+    #[test]
+    fn a_parameter_turned_back_lies_in_its_wrapped_range() {
+        let d = ParamDomain::periodic(1.1, 0.0).unwrap();
+        for turns in [1.0, 41.0, 4097.0, 68_719_476_737.0] {
+            for u in [turns * 1.1 + 0.125, 0.7 - turns * 1.1] {
+                let at = d.turned_to(u, d.turns(u).unwrap());
+                let parts = d.wrapped(u, u.next_up()).unwrap();
+                assert!(parts.iter().any(|&(a, b)| a <= at && at <= b), "{u}: {at}");
+                let held = d.turned_back(Ivl::from(u), d.turns(u).unwrap());
+                assert!(held.lo <= at && at <= held.hi && held.hi - held.lo < 1e-15);
+            }
+        }
+        assert_eq!(d.turned_to(0.5, 0.0), 0.5);
+    }
 
     #[test]
     fn holds_reads_each_kind_of_direction() {

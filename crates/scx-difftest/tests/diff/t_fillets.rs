@@ -151,13 +151,10 @@ const KNOWN: [(&str, &str); 0] = [];
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
 const DIFFERS: [(&str, &str); 58] = [
+    // 5e-6 past the rim, less than the resolution: scx keeps the rim, 7139.876979156 (closed form)
     (
-        "15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3",
-        "bug:equal-chamfer-distance-held-at-one-station",
-    ),
-    (
-        "15505-chamfer-end-cap-on-one-cylinder-face#3",
-        "bug:equal-chamfer-distance-held-at-one-station",
+        "5158-fillet-round-just-past-a-10mm-face#3",
+        "bug:pin-keep-edges-hair-past-rolls-past",
     ),
     (
         "18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3",
@@ -268,6 +265,10 @@ const DIFFERS: [(&str, &str); 58] = [
     ),
     (
         "11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0",
+        "bug:chamfer-section-chord-setback",
+    ),
+    (
+        "36165-chamfer-an-upright-edge-beside-a-cylinder-seam#4",
         "bug:chamfer-section-chord-setback",
     ),
     (
@@ -403,8 +404,9 @@ const DIFFERS: [(&str, &str); 58] = [
 /// `pt-a02defbcc61e60d8#0` (the pin's
 /// `a_seam_piece_joined_beside_an_overflowing_corner_drops_the_asked_edges`, row `PF2798`,
 /// `bug:overflowed-round-drops-an-asked-edge`): the 20 mm cube's corner R21 on x with R5 on
-/// the y and z uprights, beside a notched boss rounded 0.3. The pin drops both uprights; the
-/// truth carries them, the intersection of the single rounds: the R21's 6107.529369550 less
+/// the y and z uprights, beside a notched boss rounded 0.3. The pin dropped both uprights
+/// until e5dbdcde30, which builds the truth. It carries them, the intersection of the single
+/// rounds: the R21's 6107.529369550 less
 /// twice `int xb(z) (sqrt(441 - (21 - z)^2) - 1) dz` (scx-blend's `consumed.rs` `carried`,
 /// Simpson at 4e5 steps), 6053.122711734, plus what the boss adds with its rounds on the
 /// plain cube by the pin's own build, 149.545854747 (the two blends are disjoint, as the pin
@@ -468,8 +470,7 @@ const DIFFERS: [(&str, &str); 58] = [
 ///
 /// `20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4` #8 (row
 /// `PF5486`): derived without a kernel, [`DIMPLE_R4_VOLUME`] within [`DIMPLE_R4_BOUND`] (the
-/// case gives no volume; the pin refuses the call, docs/12
-/// `side-cut-end-off-its-side-surface-refused`).
+/// case gives no volume; the pin builds the call since 0b976da3bc, at the same volume).
 ///
 /// `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7, #22, #25, #28, #31 (rows `PF5564`,
 /// `PF5612`: by default a chamfer stops on the walls beside its edge carried on down through the
@@ -599,7 +600,7 @@ const DIFFERS: [(&str, &str); 58] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 134] = [
+const TRUTHS: [(&str, usize, f64, f64); 135] = [
     ("pt-68829d71fe5d5c98", 0, 52.707112691, 1e-7),
     ("pt-e2e8f591029a1450", 0, 48.745648277, 1e-7),
     ("pt-6d530d9364573fab", 0, 1281.094537061, ACCURACY),
@@ -1024,6 +1025,15 @@ const TRUTHS: [(&str, usize, f64, f64); 134] = [
         22_030.825_631_292,
         2e-8,
     ),
+    // The case's own figure with the wall's foot the arc 1 round the shaft (D59): V0 less 12
+    // times the triangle of the edge (8, 6), (7, 6) and the foot 0.1 rad on, and the segment
+    // 50 (0.1 - sin 0.1).
+    (
+        "36165-chamfer-an-upright-edge-beside-a-cylinder-seam",
+        4,
+        8_882.951_895_107,
+        1e-8,
+    ),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
 /// step and its one blend (blend-track's stand-ins; each entry read from the case's `what`,
@@ -1371,6 +1381,14 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
         "17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6",
         5,
         29_812.247_815,
+    ),
+    // the pin refuses it, as its edge runs on into one not asked. Not compared with Prove: an
+    // integral without a kernel (docs/research/88, "PF8645 as built"), 49713.28247 and
+    // 49713.28248 at its two step counts. Both modes owe the touch beside the net (PF8734)
+    (
+        "1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain",
+        3,
+        49_713.282_476,
     ),
 ];
 
@@ -4044,7 +4062,7 @@ fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
                 found.list,
                 found.undecided
             );
-            // the four corners' ribs, met by the march: their proof is still owed (row `PF8080`)
+            // the four corners' ribs, met by the march, are proved on both nets (row `PF8080`)
             let ribs = sampled_warnings(&body)
                 .iter()
                 .filter(|w| {
@@ -4056,11 +4074,7 @@ fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
                     )
                 })
                 .count();
-            assert_eq!(
-                ribs,
-                if proofs == Proofs::Sample { 0 } else { 4 },
-                "{proofs:?}"
-            );
+            assert_eq!(ribs, 0, "{proofs:?}");
             let shape = [
                 body.vertices().count(),
                 body.edges().count(),
@@ -4672,9 +4686,8 @@ fn bt_wrong_bodies_the_pin_refuses_are_refused() {
 /// (`h = 4 * 59 / L`) to A's rail (`hypot(x - 38, y) = sqrt(476)`) runs from the crease
 /// point `low` to `x`, 0.55535426 long, and A and B meet from x up to X.
 ///
-/// The pin refuses this call (docs/12 `side-cut-end-off-its-side-surface-refused`): it asks
-/// the side cut for a curve on the cone from the -y corner's start to the +y corner's x,
-/// which lies 0.0341 off the cone. scx builds both corners in both modes. Each corner is
+/// The pin refused this call up to d917cbe37f: it asked the side cut for a curve on the cone
+/// from the -y corner's start to the +y corner's x, which lies 0.0341 off the cone. scx builds both corners in both modes. Each corner is
 /// checked for the faces owning its edges (the side cut on the flat and B, not on A; the
 /// mitre on A and B), its edges' ends at the derived points, and the two corners for
 /// mirror symmetry; a check of the +y corner alone would pass a body joining the wrong pair.
@@ -5002,6 +5015,37 @@ fn hold_on_the_nurbs_twin(keys: &[&str]) {
         let l =
             crate::form_twin::judge(&c.case, std::slice::from_ref(&o.body), run, &watch).unwrap();
         assert!(l.text.starts_with("held"), "{}: {}", c.case, l.text);
+    }
+}
+
+/// Row PF7576: the chamfer of `18823`'s slot wall running on into a round, and of its chain beside a
+/// window, on the NURBS twins. Until PF1992's held chamfer both were 0.13 mm3 over these volumes and
+/// two edges short, and the bodies as recorded 0.17 mm3 under them. The volumes are integrated apart
+/// from any kernel (the truths of the bodies as recorded, above); 1e-6 is their own standing.
+#[test]
+fn chamfers_running_on_into_a_round_hold_their_volumes_on_the_nurbs_twin() {
+    let stop = Stop::new();
+    for (case, volume) in [
+        (
+            "18823-chamfer-slot-wall-edge-running-on-into-a-round",
+            4_961.739_517_436,
+        ),
+        (
+            "18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+            4_961.623_517_436,
+        ),
+    ] {
+        let c = calls_of(|n| n == case)
+            .into_iter()
+            .find(|c| c.index == 3)
+            .unwrap();
+        let o = open(&c.record).unwrap();
+        let (twin, rewritten, _) = crate::form_twin::twins(std::slice::from_ref(&o.body)).unwrap();
+        assert!(rewritten > 0, "{case}");
+        let b = blend_on(&c, &twin[0], &o.index, &stop).unwrap();
+        crate::form_twin::full(&b, &stop).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let v = relations::measure(&b).unwrap().volume;
+        assert!((v - volume).abs() < 1e-6, "{case}: {v}");
     }
 }
 

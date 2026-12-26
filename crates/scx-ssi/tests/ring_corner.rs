@@ -130,6 +130,7 @@ fn asked([a, b]: &[Side; 2], proofs: Proofs) -> Result<(Traced, Option<Owed>), S
         res.approx(),
         proofs != Proofs::Prove,
         proofs,
+        general::SideReach::Half,
         &mut Budget::new(20_000_000),
         &Stop::new(),
     )
@@ -327,8 +328,7 @@ fn a_window_that_ends_just_past_the_nodes_keeps_its_branches_apart() {
 }
 
 /// Both nodes well inside both windows: at each, at the truth, four branch ends meet, and the
-/// branches hold every point of the closed form. At 14 / 0.6 the march is refused and the tangent
-/// pass answers: owed, with a bound of 2.19e-3, true and loose, on curves within 1e-6 of both tori.
+/// branches hold every point of the closed form.
 #[test]
 fn both_nodes_inside_the_windows_are_crossings() {
     for (r, s) in SIZES {
@@ -336,15 +336,8 @@ fn both_nodes_inside_the_windows_are_crossings() {
         let from = [pair.node_angle() - 0.1; 2];
         let name = format!("R {r} s {s} inside");
         let (t, owed) = trace(&name, &pair.sides(from), Proofs::Sample);
-        let loose = (r, s) == (14.0, 0.6);
-        assert_eq!(owed, loose.then_some(Owed::TangentTrace), "{name}");
-        check_to(
-            &name,
-            &pair,
-            from,
-            &t,
-            if loose { 2.2e-3 } else { 4.0 * TOL },
-        );
+        assert_eq!(owed, None, "{name}");
+        check(&name, &pair, from, &t);
         assert_eq!(t.nodes.len(), 2, "{name}: {:?}", t.nodes);
         for (k, n) in t.nodes.iter().enumerate() {
             assert_eq!(n.kind, NodeKind::Crossing, "{name}");
@@ -360,6 +353,35 @@ fn both_nodes_inside_the_windows_are_crossings() {
                 .filter(|e| *e == End::Node(k))
                 .count();
             assert_eq!(ends, 4, "{name}: node {k}");
+        }
+    }
+}
+
+/// One window starts at the nodes and the other before them (row PF7767): at each node one branch
+/// runs up from it and one along the first window's start, down to the other's. An answer without
+/// the second one was certified, owing nothing. The shortest here is 0.005 mm long, all of it in the
+/// ball the survey leaves to the node.
+#[test]
+fn a_window_that_starts_at_the_nodes_keeps_both_branches_of_each() {
+    for (r, s) in [(14.2, 0.5), (14.2, 1.5), (14.2, 6.0), (14.0, 1.0)] {
+        let pair = Pair::new(r, s);
+        let node = pair.node_angle();
+        for before in [0.01, 0.04, 0.1] {
+            for from in [[node - before, node], [node, node - before]] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let name = format!("R {r} s {s} from {from:?} {proofs:?}");
+                    let (t, owed) = trace(&name, &pair.sides(from), proofs);
+                    // Under Prove a span at a node claims no more than the node's reach, the square
+                    // root of the resolution times the size, for a curve on the truth (PF8099).
+                    let size = pair.nodes()[0].max_dimension();
+                    check_to(&name, &pair, from, &t, (TOL * size).sqrt());
+                    assert_eq!((t.branches.len(), t.nodes.len()), (3, 2), "{name}");
+                    assert_eq!(owed, None, "{name}");
+                    if proofs == Proofs::Prove {
+                        assert_eq!(t.debts().count(), 0, "{name}");
+                    }
+                }
+            }
         }
     }
 }

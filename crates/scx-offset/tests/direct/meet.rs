@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A round on a cap meets one along the straight side of a flat.
+use super::notch::{on_nets, put, shared};
 use super::*;
 
 fn rounded(x: f64, z: f64, sign: f64, cx: &mut Cx<'_>) -> Brep {
@@ -119,8 +120,13 @@ fn post([r, h, d]: [f64; 3], turn: f64, cx: &mut Cx<'_>) -> Brep {
 }
 
 /// The rim at `z = h` and the edge of the flat at `y > 0`.
-fn rim_and_side(b: &Brep, [r, h, d]: [f64; 3]) -> Vec<EdgeId> {
-    let y = (r * r - d * d).sqrt();
+fn rim_and_side(b: &Brep, at: [f64; 3]) -> Vec<EdgeId> {
+    rim_and_side_on(b, at, 1.)
+}
+
+/// The rim at `z = h` and the edge of the flat on the side of `y` that `sign` tells.
+fn rim_and_side_on(b: &Brep, [r, h, d]: [f64; 3], sign: f64) -> Vec<EdgeId> {
+    let y = sign * (r * r - d * d).sqrt();
     let corner = |p: Point3| (p.x + d).abs() < 1e-7 && (p.y - y).abs() < 1e-7;
     let rim =
         |p: Point3| (p.z - h).abs() < 1e-7 && (scx_num::fmath::hypot(p.x, p.y) - r).abs() < 1e-7;
@@ -416,5 +422,340 @@ fn a_flat_through_the_axis_lets_the_cap_take_both_rounds_and_is_not_moved_itself
         let done = direct::replace_faces(&b, &with, cx).unwrap();
         let v = valid(&done.body, cx);
         assert!((v - 3_257.689_601_141).abs() < 1e-6, "onto the axis: {v}");
+    });
+}
+
+/// A named chamfer along the foot of the flat ends on the upright round, so it comes off first
+/// and the two meeting rounds after it, one by one (PRs #393 and #395 with row PF7933). All
+/// three go back in the reverse order. The volumes are worked out as above, less the wedge under
+/// the chamfer. The flat that is refused without the chamfer is refused with it. One body of
+/// each kind: the rim round runs on over the upright's end, or ends on it.
+#[test]
+fn a_chamfer_on_the_foot_of_the_flat_follows_with_both_meeting_rounds() {
+    let made = |d: f64, cx: &mut Cx<'_>| {
+        let at = [11., 17., d];
+        let sharp = post(at, 0., cx);
+        let b = round(&sharp, rim_and_side(&sharp, at), 1., cx);
+        let ids = [(Vec3::X, -d), (Vec3::Z, 17.), (Vec3::Z, 0.)].map(|(n, x)| flat(&b, n, x));
+        let size = Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.4)));
+        let edge = shared(&b, ids[0], ids[2]);
+        put(&b, edge, (size, Section::Chord), ids, cx)
+    };
+    let moved = |b: &Brep, faces: [FaceId; 2], chamfer, by: f64, volume: f64, cx: &mut Cx<'_>| {
+        let done = direct::prepare_with_chamfers(b, &faces, &[chamfer], cx)
+            .and_then(|p| p.apply(Motion::Offset(mm(by)), cx))
+            .unwrap_or_else(|e| panic!("{by}: {e:?}"));
+        let v = valid(&done.body, cx);
+        assert!((v - volume).abs() < 1e-6, "{by}: {v} {volume}");
+        for f in b.faces() {
+            assert_eq!(done.changes.faces.kept(f.id()).len(), 1);
+        }
+        no_tool(&done.changes);
+        done
+    };
+    modes(|cx| {
+        let (b, chamfer, [side, cap, _]) = made(9., cx);
+        moved(&b, [side, cap], chamfer, 0.2, 6_271.839_447_496, cx);
+
+        let (b, chamfer, [side, cap, foot]) = made(0., cx);
+        let there = moved(&b, [foot, cap], chamfer, 0.2, 3_293.940_559_197, cx);
+        let [foot, cap, bevel] = [foot, cap, chamfer].map(|f| there.changes.faces.kept(f)[0]);
+        moved(&there.body, [foot, cap], bevel, -0.2, 3_218.013_900_949, cx);
+        let e = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+            .and_then(|p| p.apply(Motion::Offset(mm(0.2)), cx))
+            .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
+                    why: scx_offset::BlendWhy::Chain,
+                    ..
+                })
+            ),
+            "{e:?}"
+        );
+    });
+}
+
+/// The post of radius 11, 17 high, its flat `d` off the axis, with rounds of 1 on its rim and on
+/// the flat's edge at `sign y > 0`, a chamfer of 0.4 along the flat's foot, and a round of 0.1 on
+/// the chamfer's end at `sign y < 0`. Gives the flat and the chamfer.
+fn four_blends(d: f64, sign: f64, cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
+    let at = [11., 17., d];
+    let sharp = post(at, 0., cx);
+    let b = round(&sharp, rim_and_side_on(&sharp, at, sign), 1., cx);
+    let ids = [flat(&b, Vec3::X, -d), flat(&b, Vec3::Z, 0.)];
+    let size = Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.4)));
+    let edge = shared(&b, ids[0], ids[1]);
+    let (b, chamfer, [side, foot]) = put(&b, edge, (size, Section::Chord), ids, cx);
+    let end = b
+        .edges()
+        .find(|e| {
+            let on: Vec<_> = e.fins().map(|n| n.face).collect();
+            on.contains(&chamfer)
+                && !on.contains(&side)
+                && !on.contains(&foot)
+                && sign * e.start().point().y < 0.
+        })
+        .unwrap()
+        .id();
+    let size = (Size::Radius(mm(0.1)), Section::Circle);
+    let (b, _, ids) = put(&b, end, size, [side, chamfer], cx);
+    (b, ids)
+}
+
+/// A small round on the far end of that chamfer puts the two meeting rounds on the third
+/// layer (PR #398 with row PF7933). All four keep their sizes, there and back, as on a post cut
+/// at the new flat; the flat that is refused without the chamfer is refused by name here too.
+#[test]
+fn two_meeting_rounds_follow_as_the_third_layer() {
+    modes(|cx| {
+        let (b, [side, chamfer]) = four_blends(3., 1., cx);
+        let (start, want) = (valid(&b, cx), valid(&four_blends(3.2, 1., cx).0, cx));
+        let (mut body, mut on) = (b, [side, chamfer]);
+        for (by, volume) in [(0.2, want), (-0.2, start)] {
+            let done = direct::prepare_with_chamfers(&body, &on[..1], &on[1..], cx)
+                .and_then(|p| p.apply(Motion::Offset(mm(by)), cx))
+                .unwrap_or_else(|e| panic!("{by}: {e:?}"));
+            let v = valid(&done.body, cx);
+            assert!((v - volume).abs() < 1e-6, "{by}: {v} {volume}");
+            for f in body.faces() {
+                assert_eq!(done.changes.faces.kept(f.id()).len(), 1, "{by}");
+            }
+            no_tool(&done.changes);
+            on = on.map(|f| done.changes.faces.kept(f)[0]);
+            body = done.body;
+        }
+        let (b, [side, chamfer]) = four_blends(0., 1., cx);
+        let e = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+            .and_then(|p| p.apply(Motion::Offset(mm(0.2)), cx))
+            .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
+                    why: scx_offset::BlendWhy::Chain,
+                    ..
+                })
+            ),
+            "{e:?}"
+        );
+    });
+}
+
+/// A chamfer along the foot of the post's flat runs out on the round wall at both ends. Its
+/// flat moved, each end's edge is still that end's, found by the side of the flat it is on.
+#[test]
+fn a_chamfer_with_both_ends_on_one_wall_keeps_them_apart() {
+    let at = [11., 17., 9.];
+    let ends = |b: &Brep, chamfer: FaceId| -> Vec<(bool, EdgeId)> {
+        let wall = |f: FaceId| matches!(b.face(f).unwrap().surface(), Surface::Cylinder(_));
+        b.face(chamfer)
+            .unwrap()
+            .uses()
+            .map(scx_brep::Use::edge)
+            .filter(|e| e.fins().any(|n| wall(n.face)))
+            .map(|e| (e.start().point().y > 0., e.id()))
+            .collect()
+    };
+    modes(|cx| {
+        let b = post(at, 0., cx);
+        let sides = [flat(&b, Vec3::X, -9.), flat(&b, Vec3::Z, 0.)];
+        let foot = b
+            .edges()
+            .find(|e| sides.iter().all(|&f| e.fins().any(|n| n.face == f)))
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![foot],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.4))),
+            section: Section::Chord,
+        };
+        let made = scx_blend::blend(&b, &[ask], cx).unwrap();
+        let chamfer = made.made.first().unwrap().face();
+        let b = made.done.body;
+        let side = flat(&b, Vec3::X, -9.);
+        let old = ends(&b, chamfer);
+        assert_eq!(old.len(), 2);
+        for by in [0.2, -0.2] {
+            let done = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+                .unwrap()
+                .apply(Motion::Offset(mm(by)), cx)
+                .unwrap();
+            valid(&done.body, cx);
+            let new = ends(&done.body, done.changes.faces.kept(chamfer)[0]);
+            for &(up, e) in &old {
+                let want: Vec<_> = new.iter().filter(|n| n.0 == up).map(|n| n.1).collect();
+                assert_eq!(want.len(), 1);
+                assert_eq!(done.changes.edges.kept(e), want, "{by} {up}");
+            }
+        }
+    });
+}
+
+/// With the flat 7 off the axis the chamfer's end on the upright round just touches the wall;
+/// from there out it runs onto the wall as well. The small round is on the chamfer's other end
+/// and stays there alone: both ends are between the same two faces, the wall and the chamfer.
+/// Every move gives the volume of the post made at the new flat, on either side of the post.
+#[test]
+fn a_round_on_one_end_of_a_chamfer_is_not_made_on_the_other_as_well() {
+    for sign in [1., -1.] {
+        modes(|cx| {
+            // the other side of the post is the same body mirrored: the three that were wrong
+            let moves = [
+                (7., 0.2),
+                (6.95, 0.25),
+                (7., 0.1),
+                (7.05, 0.15),
+                (7.3, -0.1),
+                (9., 0.2),
+                (9., -0.2),
+                (8., 0.2),
+                (8., -0.2),
+            ];
+            let count = if sign > 0. { moves.len() } else { 3 };
+            for &(d, by) in moves.iter().take(count) {
+                let (b, [side, chamfer]) = four_blends(d, sign, cx);
+                let want = valid(&four_blends(d + by, sign, cx).0, cx);
+                let done = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+                    .and_then(|p| p.apply(Motion::Offset(mm(by)), cx))
+                    .unwrap_or_else(|e| panic!("{sign} {d} {by}: {e:?}"));
+                let v = valid(&done.body, cx);
+                assert!((v - want).abs() < 1e-6, "{sign} {d} {by}: {v} {want}");
+                for f in b.faces() {
+                    assert_eq!(done.changes.faces.kept(f.id()).len(), 1, "{sign} {d} {by}");
+                }
+            }
+        });
+    }
+}
+
+/// The same with the wall and the rounds on nets: rounds that meet are not read there, and the
+/// move is refused by name.
+#[test]
+fn a_round_on_one_end_of_a_chamfer_on_nets_is_refused() {
+    modes(|cx| {
+        let (b, [side, chamfer]) = four_blends(7., 1., cx);
+        let b = on_nets(&b, 0., cx);
+        let e = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+            .and_then(|p| p.apply(Motion::Offset(mm(0.2)), cx))
+            .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
+                    why: scx_offset::BlendWhy::Chain,
+                    ..
+                })
+            ),
+            "{e:?}"
+        );
+    });
+}
+
+/// Half of a ball behind the plane `x = 0`, or behind a wide cylinder that touches it, its axis
+/// `lean` radians from upright, cut off at `z = 0`, with a bore of radius 1 along x from `from`,
+/// its axis `deep` under the top. Gives the body, its top, and the wall.
+fn bored_ball(lean: Option<f64>, [from, deep]: [f64; 2], cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
+    let ball = scx_make::sphere(&Frame::WORLD, mm(10.), cx).unwrap().body;
+    // the block ends at x = 0 where it is the wall itself
+    let wide = if lean.is_some() { 150. } else { 90. };
+    let size = [mm(wide), mm(80.), mm(20.)];
+    let under = scx_make::block(&frame(-90., -40., -20.), size, cx)
+        .unwrap()
+        .body;
+    let rod = lean.map(|t| {
+        let (s, c) = (scx_num::fmath::sin(t), scx_num::fmath::cos(t));
+        // its seam away from the ball
+        let (up, back) = (Vec3::new(s, 0., c), Vec3::new(-c, 0., s));
+        let foot = Point3::new(-30. - 40. * s, 0., -40. * c);
+        let at = Frame::new(foot, up, back).unwrap();
+        scx_make::cylinder(&at, mm(30.), mm(80.), cx).unwrap().body
+    });
+    let along = Frame::new(Point3::new(from, 0., -deep), Vec3::X, Vec3::Y).unwrap();
+    let bore = scx_make::cylinder(&along, mm(1.), mm(40.), cx)
+        .unwrap()
+        .body;
+    let mut cut = |a: &Brep, b: &Brep, op| scx_boolean::boolean(a, b, op, cx).unwrap().body;
+    let half = match &rod {
+        Some(rod) => cut(&ball, rod, scx_boolean::BooleanOp::Intersect),
+        None => ball,
+    };
+    let b = cut(&half, &under, scx_boolean::BooleanOp::Intersect);
+    let b = cut(&b, &bore, scx_boolean::BooleanOp::Subtract);
+    let top = flat(&b, Vec3::Z, 0.);
+    let wall = if lean.is_some() {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 20.))
+            .unwrap()
+            .id()
+    } else {
+        flat(&b, Vec3::X, 0.)
+    };
+    (b, [top, wall])
+}
+
+/// The ball's edge between top and wall rounded by 1. Each of the two has the ball alone beside
+/// the round, so their loops do not tell where it stood. The top moved down into the bore meets
+/// the wall in two pieces of that edge, a line, an arc or an ellipse's, and both are rounded. The
+/// volumes of the first two are integrals of the section, worked out without the kernel to 1e-5;
+/// the leaning wall's is that of the body cut at the new height and rounded there.
+#[test]
+fn a_round_cut_in_two_by_a_bore_goes_back_on_both_pieces() {
+    // (the wall's lean, the top's move, faces, volume)
+    let check = |lean: Option<f64>, by: f64, faces: usize, want: f64, cx: &mut Cx<'_>| {
+        let (b, ids) = bored_ball(lean, [-20., 4.5], cx);
+        let edge = shared(&b, ids[0], ids[1]);
+        let round = (Size::Radius(mm(1.)), Section::Circle);
+        let (b, _, [top, _]) = put(&b, edge, round, ids, cx);
+        let done = direct::move_faces(&b, &[top], Motion::Offset(mm(by)), cx)
+            .unwrap_or_else(|e| panic!("{lean:?} {by}: {e:?}"));
+        let v = valid(&done.body, cx);
+        assert!((v - want).abs() < 1e-5, "{lean:?} {by}: {v} {want}");
+        assert_eq!(done.body.faces().len(), faces);
+    };
+    modes(|cx| {
+        check(None, -1., 5, 858.428_474, cx);
+        check(None, -4., 7, 426.626_485, cx);
+    });
+    // once: checking and measuring these bodies takes long
+    let doc = Document::default();
+    check(Some(0.), -1., 5, 803.921_742, &mut PlainCx::new().cx(&doc));
+    check(Some(0.), -4., 7, 402.120_057, &mut PlainCx::new().cx(&doc));
+    check(Some(0.1), -4., 7, 362.976_532, &mut PlainCx::new().cx(&doc));
+}
+
+/// A blind bore through the edge from the start, a round of 1 on one piece and of 0.5 on the other.
+/// Both pieces lie between the ball and the bore, so which was whose is not told from what they
+/// end on. Refused by name, never the two sizes swapped or one of them on both.
+#[test]
+fn two_sizes_on_two_pieces_that_are_not_told_apart_are_refused() {
+    modes(|cx| {
+        let (b, mut ids) = bored_ball(None, [-3., 0.5], cx);
+        let mut b = b;
+        for size in [1., 0.5] {
+            let edge = b
+                .edges()
+                .find(|e| ids.iter().all(|&f| e.fins().any(|n| n.face == f)))
+                .unwrap()
+                .id();
+            let round = (Size::Radius(mm(size)), Section::Circle);
+            (b, _, ids) = put(&b, edge, round, ids, cx);
+        }
+        for by in [-0.1, 0.1] {
+            let e = direct::move_faces(&b, &ids[..1], Motion::Offset(mm(by)), cx)
+                .map(|m| valid(&m.body, cx))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
+                        why: scx_offset::BlendWhy::NoEdge,
+                        ..
+                    })
+                ),
+                "{by}: {e:?}"
+            );
+        }
     });
 }

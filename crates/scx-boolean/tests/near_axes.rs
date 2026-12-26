@@ -242,11 +242,11 @@ fn rods_on_nearly_one_axis_join_as_nets() {
 }
 
 /// `rod`, its seam turned `spin` from its lean.
-fn seamed([lean, turn, r, x, spin]: [f64; 5], doc: Document) -> Brep {
+fn seamed(long: f64, [lean, turn, r, x, spin]: [f64; 5], doc: Document) -> Brep {
     let z = Vec3::new(lean.sin() * turn.cos(), lean.sin() * turn.sin(), lean.cos());
     let ex = Vec3::new((turn + spin).cos(), (turn + spin).sin(), 0.0);
-    let f = Frame::new(Point3::new(x, 0.0, 0.0) - z * 10.0, z, ex).unwrap();
-    cylinder(&f, Length::from_mm(r), Length::from_mm(20.0), &doc)
+    let f = Frame::new(Point3::new(x, 0.0, 0.0) - z * (long / 2.0), z, ex).unwrap();
+    cylinder(&f, Length::from_mm(r), Length::from_mm(long), &doc)
         .unwrap()
         .body
 }
@@ -261,14 +261,25 @@ const SPINS: [f64; 6] = [0.0, 0.393, 0.6, 1.1781, 1.6, 2.4];
 /// `op` on the rods of `[lean, dr]` at `x` with their seams turned by `spin`, `b` first where
 /// `swap`: its faces and volume, held to the Full check. An error is a line saying what is wrong.
 fn built(
+    rods: [f64; 4],
+    op: BooleanOp,
+    proofs: Proofs,
+    swap: bool,
+) -> Result<(usize, f64, usize), String> {
+    built_of([20.0; 2], rods, op, proofs, swap)
+}
+
+/// [`built`], the rods `long` long.
+fn built_of(
+    long: [f64; 2],
     [lean, dr, x, spin]: [f64; 4],
     op: BooleanOp,
     proofs: Proofs,
     swap: bool,
 ) -> Result<(usize, f64, usize), String> {
     let doc = Document::default();
-    let mut a = seamed([lean, 0.0, 3.0, x, spin], doc);
-    let mut b = seamed([lean, FRAC_PI_4, 3.0 + dr, x, spin], doc);
+    let mut a = seamed(long[0], [lean, 0.0, 3.0, x, spin], doc);
+    let mut b = seamed(long[1], [lean, FRAC_PI_4, 3.0 + dr, x, spin], doc);
     if swap {
         core::mem::swap(&mut a, &mut b);
     }
@@ -485,6 +496,183 @@ fn a_seam_too_near_a_node_gives_no_faulted_body() {
             && e.contains(FAULTED)
         {
             wrong.push(e);
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Equal rods with the first's seam 1e-5 to 5e-5 from the section's node (PF8411). The seam crosses the
+/// other wall twice: beside the node, and farther on where it crosses the long branch, or past the rim.
+/// With one of the two missed the loops crossed (`LoopsCross`) or a face was left a slit. The volumes are the
+/// integral's; end planes parting by less than the resolution are one, a wedge of `36 angle`.
+#[test]
+fn a_seam_beside_a_node_crosses_the_section_twice() {
+    let mut wrong = Vec::new();
+    for ([lean, x, spin], union, common) in [
+        // the second crossing inside the rod, 4e-5 and 1.6e-5 from the node
+        (
+            [1.6965e-5, 0.0, 0.392_685_01],
+            565.494_935_708,
+            565.478_419_584,
+        ),
+        (
+            [5.0891e-5, 0.0, 0.392_704_463],
+            565.511_449_599,
+            565.461_905_694,
+        ),
+        // at the rim, within the resolution of the seam's own end, from inside and outside
+        (
+            [3.3331e-6, 0.0, 0.392_695_614],
+            565.488_300_109,
+            565.485_055_184,
+        ),
+        (
+            [3.3447e-6, 0.0, 0.392_704_371],
+            565.488_305_755,
+            565.485_049_537,
+        ),
+        // past the rod's end
+        (
+            [2.2403e-6, 0.0, 0.392_709_037],
+            565.487_768_164,
+            565.485_587_129,
+        ),
+        (
+            [1.63e-6, 0.0, 0.392_694_024],
+            565.487_471_086,
+            565.485_884_206,
+        ),
+        // far out the branches part by the coordinates' rounding, and the seam passes the bend
+        (
+            [9.3629e-4, 2000.0, 0.392_702_672],
+            565.942_293_469,
+            565.031_061_824,
+        ),
+        (
+            [4.41e-4, 2000.0, 0.392_691_127],
+            565.701_312_477,
+            565.272_042_815,
+        ),
+    ] {
+        let angle = 2.0 * lean * FRAC_PI_8.sin();
+        let wedge = if 3.0 * angle < 1e-5 {
+            36.0 * angle
+        } else {
+            0.0
+        };
+        for (op, want) in [(BooleanOp::Union, union), (BooleanOp::Intersect, common)] {
+            for swap in [false, true] {
+                match built([lean, 0.0, x, spin], op, Proofs::Sample, swap) {
+                    Err(e) => wrong.push(e),
+                    Ok((_, v, _)) if (v - want).abs() > wedge + 1e-8 + 1e-11 * x => {
+                        wrong.push(format!(
+                            "lean {lean:e} x {x} spin {spin} {op:?} swap {swap}: off {:e}",
+                            v - want
+                        ));
+                    }
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Whether `f` is a node of the section of equal rods, on their axes' common normal: the crescents
+/// above and below it, both left by a subtraction, meet in that one point.
+fn node(body: &Brep, f: &Finding, lean: f64, x: f64) -> bool {
+    let Finding::VertexNotManifold { vertex, .. } = f else {
+        return false;
+    };
+    let p = body.vertex(*vertex).unwrap().point();
+    let [z, w] = [0.0, FRAC_PI_4]
+        .map(|turn: f64| Vec3::new(lean.sin() * turn.cos(), lean.sin() * turn.sin(), lean.cos()));
+    let n = z.cross(w) / z.cross(w).length();
+    let v = p - Point3::new(x, 0.0, 0.0);
+    [3.0, -3.0].iter().any(|r| (v - n * *r).length() <= 1e-5)
+}
+
+/// The second of two equal rods less the first, the seams 2e-5 to 1e-3 from the section's node (PF8612).
+/// The section turns by the node on a radius near 1e-5, and far out the traced curve's turn beside the
+/// bend is not the walls' own: the Full check, sampling, faulted it (`CurveShape`), and proving did not
+/// ask there. In either mode the body has no fault but the crescents' tips at one point, at a rim or a node, in either
+/// mode of the check, and the integral's volume; or it is refused by name. At the origin all build.
+#[test]
+fn a_turn_beside_a_node_is_the_walls_own_or_refused() {
+    let mut wrong = Vec::new();
+    let mut built_at_origin = 0;
+    let stop = Stop::new();
+    let doc = Document::default();
+    for (lean, spin, common) in [
+        (8.7693e-4, 0.392_498_74, 565.059_938_861_0),
+        (8.7693e-4, 0.392_496, 565.059_938_861_0),
+        (8.7693e-4, 0.392_502, 565.059_938_861_0),
+    ] {
+        for x in [0.0, 2000.0] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let tag = format!("lean {lean:e} spin {spin} x {x} {proofs:?}");
+                let first = seamed(20.0, [lean, 0.0, 3.0, x, spin], doc);
+                let second = seamed(20.0, [lean, FRAC_PI_4, 3.0, x, spin], doc);
+                let settings = Settings::new().with_budget(1 << 22).with_proofs(proofs);
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let body = match boolean(&second, &first, BooleanOp::Subtract, &mut cx) {
+                    Ok(done) => done.body,
+                    Err(e) => {
+                        let e = format!("{e:?}");
+                        if x == 0.0 || !e.contains("ThinnerThanResolution") {
+                            wrong.push(format!("{tag}: {e}"));
+                        }
+                        continue;
+                    }
+                };
+                built_at_origin += usize::from(x == 0.0);
+                for asked in [Proofs::Sample, Proofs::Prove] {
+                    let settings = Settings::new().with_budget(1 << 22).with_proofs(asked);
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                    for f in &found.list {
+                        if !pinch(&body, f, [lean, 0.0], x) && !node(&body, f, lean, x) {
+                            wrong.push(format!("{tag}, checked {asked:?}: {f:?}"));
+                        }
+                    }
+                }
+                let v = scx_mass::volume(
+                    &body,
+                    scx_mass::RelAccuracy::new(1e-10).unwrap(),
+                    &mut scratch,
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+                .unwrap();
+                let off = v.value - (PI * 180.0 - common);
+                if off.abs() > 1e-8 + 1e-11 * x {
+                    wrong.push(format!("{tag}: volume off {off:e}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(built_at_origin, 6);
+}
+
+/// Rods of two lengths, the seam of one running on past the other's end (PF8411): turning the rods'
+/// seams changes nothing of the solid, so its volume is the one with the seams far from the node.
+#[test]
+fn a_seam_beside_a_node_of_rods_of_two_lengths_changes_no_volume() {
+    let mut wrong = Vec::new();
+    for (long, lean, spin) in [
+        ([20.0, 24.0], 1.8236e-6, 0.392_802_906),
+        ([14.0, 20.0], 2.4537e-6, 0.392_711_205),
+        ([24.0, 20.0], 1.6965e-5, 0.392_685_01),
+        ([20.0, 24.0], 5.0891e-5, 0.392_704_463),
+    ] {
+        for op in [BooleanOp::Union, BooleanOp::Intersect] {
+            let at = |spin: f64| built_of(long, [lean, 0.0, 0.0, spin], op, Proofs::Sample, false);
+            match (at(spin), at(0.7)) {
+                (Ok((_, v, _)), Ok((_, want, _))) if (v - want).abs() <= 1e-9 => {}
+                (got, want) => wrong.push(format!("{long:?} {lean:e} {op:?}: {got:?}, {want:?}")),
+            }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

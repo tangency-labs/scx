@@ -81,7 +81,7 @@ use scx_surface::{Surface, SurfaceKind};
 use crate::boolean::{Interference, NoItems, interfere_pairs, same_document};
 use crate::contact::{On, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
-use crate::faceface::{FaceFace, Section, Stated, face_face};
+use crate::faceface::{FaceFace, Section, Stated, face_face_sampled};
 use crate::geom::{Operands, Side, face_foot};
 use crate::given::Given;
 use crate::imprint::{Dangling, draft_defect, imprint as stage5};
@@ -147,6 +147,8 @@ pub(crate) struct Cut {
     pub(crate) stated: Option<Stated>,
     pub(crate) sampled: Option<Arc<Recorded>>,
     near: Length,
+    /// [`Section::near_faces`].
+    near_faces: bool,
     /// The tool's own open boundary edge lying in the face (a wall standing on a floor,
     /// PF5167): it has no other side, so it is a cut wherever it is ([`crate::grazing`]).
     pub(crate) open: bool,
@@ -196,7 +198,10 @@ pub fn split_faces(
     tools: &[Tool<'_>],
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    cx.own_budget(|budget, cx| split_faces_on(body, faces, tools, budget, cx))
+    let mark = cx.scratch.owed_mark();
+    let mut done = cx.own_budget(|budget, cx| split_faces_on(body, faces, tools, budget, cx))?;
+    done.settle(cx.scratch, mark);
+    Ok(done)
 }
 
 /// [`split_faces`] on `budget`.
@@ -491,7 +496,17 @@ pub(crate) fn cuts_of<'a>(
             cx.stop,
         )
         .map_err(at)?;
-        let ff = face_face(ops, &mut found, budget, cx.stop).map_err(at)?;
+        let proofs = cx.settings.proofs;
+        let ff = face_face_sampled(ops, &mut found, proofs, budget, cx.stop).map_err(at)?;
+        // What a pair's answer owes, the split does, also where the faces turn out not to cross.
+        // A sliver such an answer leaves beside a side ([`FaceFace::strips`]) is not taken out
+        // here: a split keeps both its sides.
+        for owed in (ff.sampled.iter().map(|&(_, owed)| owed))
+            .chain(ff.decided.iter().filter_map(|&(_, basis)| basis.decided()))
+            .collect::<BTreeSet<_>>()
+        {
+            cx.scratch.rest_on(owed);
+        }
         own.extend(own_joins(ops, &ff, &asked, i)?);
         let mut mapped: BTreeMap<usize, usize> = BTreeMap::new();
         for s in ff.sections {
@@ -532,6 +547,7 @@ pub(crate) fn cuts_of<'a>(
                 stated: s.stated,
                 sampled: s.sampled,
                 near: s.near,
+                near_faces: s.near_faces,
                 open: false,
             });
         }
@@ -590,6 +606,7 @@ pub(crate) fn cuts_of<'a>(
                 stated: None,
                 sampled: None,
                 near: Length::ZERO,
+                near_faces: false,
                 open,
             });
         }
@@ -677,6 +694,7 @@ fn own_joins(
                 stated: None,
                 sampled: None,
                 near: Length::ZERO,
+                near_faces: false,
                 open,
             },
         });
@@ -746,6 +764,7 @@ pub(crate) fn imprinted(
                 stated: c.stated,
                 gaps: [c.gap, None],
                 near: c.near,
+                near_faces: c.near_faces,
             })
             .collect(),
         ..FaceFace::default()

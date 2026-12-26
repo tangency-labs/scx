@@ -46,7 +46,7 @@ use std::collections::BTreeSet;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Outcome};
 use scx_make::Span;
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -702,20 +702,8 @@ fn evaluate(
                 Join::Remove => BooleanOp::Subtract,
             };
             poll(cx.stop)?;
-            let settings = cx.settings.with_budget(budget.remaining());
-            let done = {
-                let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
-                boolean(&a, &b, op, &mut step)
-            };
-            match done {
-                Ok(d) => {
-                    charge(budget, usize::try_from(d.report.work).unwrap_or(usize::MAX))?;
-                    Ok(Ok(d.body))
-                }
-                Err(BooleanError::Exhausted { .. }) => Err(MeshError::Exhausted(Exhausted {
-                    limit: budget.limit(),
-                })),
-                Err(BooleanError::Cancelled) => Err(MeshError::Stopped),
+            match crate::parts::join_on(cx, budget, |step| boolean(&a, &b, op, step))? {
+                Ok(d) => Ok(Ok(d.body)),
                 Err(e) => Ok(Err(NotMixed::Join(e))),
             }
         }

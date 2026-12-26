@@ -26,6 +26,8 @@
 //! the offset points' middle stands
 //! within `gap / 2` of tangent to both supports at every station of the piece: the piece is
 //! a round within `gap / 2`, whichever branch the exact system would take through the gap.
+//! A chamfer held from the edge has no such bound ([`Blend::held_close`]): its piece is read at
+//! samples, and its `gap` is the largest distance found there.
 
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
@@ -145,9 +147,10 @@ impl TangentClose {
         })
     }
 
-    /// A certified upper bound, at every point of the piece, on the distance between the two
+    /// For a round, a certified upper bound, at every point of the piece, on the distance between the two
     /// offset points `f_k + r_k m_k` of its feet: the ball about their middle stands within
-    /// half of it of tangent to each support.
+    /// half of it of tangent to each support. For a chamfer held from the edge no bound but
+    /// the largest distance read at samples.
     #[must_use]
     pub const fn gap(&self) -> f64 {
         self.gap
@@ -193,9 +196,7 @@ impl Blend {
         let b = [e0.x, e0.y, e1.x, e1.y];
         let span = [t0.min(t_end), t0.max(t_end)];
         // the tangents' meeting point: half the run along the knot's derivative
-        let dt = t_end - t0;
-        let v = from.velocity();
-        let m: [f64; 4] = core::array::from_fn(|i| at(a, i) + 0.5 * dt * at(v, i));
+        let m = from.closing_control(t_end);
         if !(t_end.is_finite() && b.iter().chain(&m).all(|x| x.is_finite()) && t_end != t0) {
             return Err(RailError::Order { t: span });
         }
@@ -421,7 +422,7 @@ impl Blend {
                     .jet::<0>(uv, [scx_nurbs::Approach::Above; 2])
                     .get(0, 0)
                     .ok_or(open)?;
-                worst = worst.max((foot - (Point3::ORIGIN + on)).length());
+                worst = farther(worst, (foot - (Point3::ORIGIN + on)).length()).ok_or(open)?;
             }
         }
         if worst > tol {
@@ -438,6 +439,12 @@ impl Blend {
             tol,
         })
     }
+}
+
+/// The larger of `most` and the distance `d`; `None` where `d` is no finite number, which a
+/// maximum would pass over.
+fn farther(most: f64, d: f64) -> Option<f64> {
+    d.is_finite().then(|| most.max(d))
 }
 
 fn at(v: [f64; 4], i: usize) -> f64 {

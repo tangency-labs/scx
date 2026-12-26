@@ -538,6 +538,48 @@ fn outward_agrees_with_scx_mass_on_every_case() {
     assert!(3 * refused >= cases.len(), "{refused} of {}", cases.len());
 }
 
+/// PF9299: the Full check names the shell the contract refuses on every case turned inside out, and says nothing of a right one: solids, voids facing
+/// inwards as they should, shells 1e-3 and 1e-6 thick.
+#[test]
+fn the_full_check_finds_every_shell_turned_inside_out() {
+    for (what, b) in outward_cases() {
+        let doc = Document::with_resolution(b.resolution());
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&b, &mut cx, scx_check::Scope::Full).unwrap();
+        let turned: Vec<_> = found
+            .list
+            .iter()
+            .filter_map(|f| match f {
+                scx_check::Finding::InsideOut { shell } => Some(*shell),
+                scx_check::Finding::ShellMisplaced { .. } => panic!("{what}: {f:?}"),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !found.undecided.iter().any(|u| matches!(
+                u,
+                scx_check::Undecided::InsideOut { .. }
+                    | scx_check::Undecided::ShellMisplaced { .. }
+            )),
+            "{what}: {:?}",
+            found.undecided
+        );
+        assert!(
+            !(found.unchecked.iter()).any(|(_, o)| *o == scx_num::cert::Owed::ShellFacing),
+            "{what}: {:?}",
+            found.unchecked
+        );
+        match check(&b) {
+            Ok(_) => assert!(turned.is_empty(), "{what}: {turned:?}"),
+            Err(ContractError::Broken(Breach::NotOutward { shell })) => {
+                assert!(turned.contains(&shell), "{what}: {turned:?}");
+            }
+            Err(e) => panic!("{what}: {e:?}"),
+        }
+    }
+}
+
 /// RB4: shell signs kept in the scratch change speed only. On one scratch kept over every
 /// outward case, run twice each, the contract's verdict is the cold one, and
 /// `scx_mass::outward` charges the cold work to the unit and runs out of a smaller budget

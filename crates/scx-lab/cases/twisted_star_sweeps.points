@@ -1953,8 +1953,6 @@ point arc30_all_nurbs
   param w 2.0
   pin {"area":3752.9271984842135,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":5677.852245197811}
   expect match
-  twin scx PF8418 patches right=both
-  equivalence required the bodies are one solid, area and volume alike to 3e-6: eight of the cap rounds at the roots are cut into one patch more on the images
 
 point segment_hole_chord
   note A block with a circle segment's hole swept round an axis 2 from the circle's centre, the hole's flat wall rounded 0.2 where it meets the end cap (PF7530): the round ends on the long wall, 110 degrees of one arc, carried on. 2496.612038 by an integral without a kernel; both kernels build it.

@@ -214,8 +214,8 @@ fn a_block_open_at_a_round_whole_or_split_cuts_its_walls_square() {
                 &shelled(&b, &rounds(&b), t),
                 want,
                 // Six sides outside, six in the cavity, where the two walls end square two, and
-                // what is left of the round over each end wall, in one piece however it was split.
-                Some(16),
+                // what is left of the round over each end wall, in the pieces it was split into.
+                Some(if at.is_some() { 18 } else { 16 }),
             );
         }
     }
@@ -719,42 +719,82 @@ fn conic_corner(delta: f64, t: f64) -> (f64, f64) {
     (x * y + 2.0 * sector(lo, 0.5), whole)
 }
 
-/// The round a hair off a circle's: a face held as a cylinder with edges up to 1e-6 off it, or a net
-/// farther off. Built right a millionth off, and right or refused farther off: the cylinder a
-/// millionth off gave one wall its square end and ran the other on, 3307.91 for 3162.54 at wall 2,
-/// as the other wall's frame stood farther from the round.
+/// The areas of the corner square of 5 inside a round of radius `r` about `(c, c)` from its inner
+/// corner: the whole, and, inside one wall of `t` and inside both, what the cavity reaches. The walls
+/// that pass each other before the round end square where it begins, so the cavity reaches it all.
+fn held_corner(c: f64, r: f64, t: f64) -> [f64; 3] {
+    let run = |u: f64| c * u + 0.5 * (u * (r * r - u * u).sqrt() + r * r * asin(u / r));
+    let one = |x: f64| 5.0 * c + run(x - c);
+    let (d, whole) = (5.0 - t, one(5.0));
+    let square = d <= c + r / 2.0_f64.sqrt();
+    let both = if square { whole } else { 2.0 * one(d) - whole };
+    [whole, one(d), both]
+}
+
+/// The block of [`conic_block`] shelled by `t` with its round open: alone, with the cap and with the
+/// flat it runs into, from the areas of [`held_corner`].
+fn open_volumes([whole, one, both]: [f64; 3], t: f64) -> [f64; 3] {
+    let (d, w, h) = (5.0 - t, 16.0 - 2.0 * t, 14.0 - 2.0 * t);
+    let block = 30.0 * (16.0 * 14.0 - 25.0 + whole);
+    let inside = w * h - d * d + both;
+    let to_side = w * (14.0 - t) - 5.0 * d + one;
+    [
+        block - (30.0 - 2.0 * t) * inside,
+        block - (30.0 - t) * inside,
+        block - (30.0 - 2.0 * t) * to_side,
+    ]
+}
+
+/// `b` open at its round alone, with its cap and with the flat the round runs into, against `want`:
+/// a sound solid of that volume each, or, where `may_refuse`, none.
+fn opened_three_ways(
+    table: &mut Table,
+    (b, what): (&Brep, &str),
+    t: f64,
+    want: [f64; 3],
+    may_refuse: bool,
+) {
+    let round = on(b, |s| !matches!(s, Surface::Plane(_)));
+    let cap = flat(b, [0.0, 0.0, 30.0], [0.0, 0.0, 1.0]);
+    let side = flat(b, [0.0, 14.0, 0.0], [0.0, 1.0, 0.0]);
+    assert_eq!([round.len(), cap.len(), side.len()], [1, 1, 1]);
+    let sets = [
+        ("alone", round.clone()),
+        ("and the cap", [round.clone(), cap].concat()),
+        ("and the flat", [round, side].concat()),
+    ];
+    for ((with, open), want) in sets.into_iter().zip(want) {
+        match shelled(b, &open, t) {
+            Ok(made) => {
+                let (v, c) = (vol(&made), class(&made, Scope::Full));
+                if c != Class::Solid || (v - want).abs() > 1e-5 {
+                    let line = format!("{what}, wall {t}, {with}: {c:?} {v} for {want}");
+                    table.0.push(line);
+                }
+            }
+            Err(_) if may_refuse => {}
+            Err(e) => table.0.push(format!("{what}, wall {t}, {with}: {e:?}")),
+        }
+    }
+}
+
+/// The round far enough off a circle's to be a net: right or refused.
 #[test]
-fn a_round_a_hair_off_its_cylinder_opens_right_or_not_at_all() {
+fn a_round_off_its_cylinder_opens_right_or_not_at_all() {
     let mut table = Table::default();
-    for delta in [
-        -1e-6, 1e-6, 1.2e-6, 1.5e-6, 2e-6, 3e-6, 5e-6, 1e-4, -1e-3, 1e-3,
-    ] {
+    for delta in [1e-4, -1e-3, 1e-3] {
         let b = conic_block(delta);
         let open = on(&b, |s| !matches!(s, Surface::Plane(_)));
         assert_eq!(open.len(), 1);
         for t in [1.0, 1.46, 1.47, 1.5, 2.0, 3.0, 4.0, 4.5] {
             let (part, whole) = conic_corner(delta, t);
-            let d = 5.0 - t;
-            let inside = (16.0 - 2.0 * t) * (14.0 - 2.0 * t) - d * d + part;
-            let want = 30.0 * (16.0 * 14.0 - 25.0 + whole) - (30.0 - 2.0 * t) * inside;
-            let made = shelled(&b, &open, t);
-            println!(
-                "off {delta}, wall {t}: {:?} for {want}",
-                made.as_ref().map(vol)
-            );
-            // A millionth off, the shell is built at every wall.
-            if delta.abs() < 1.1e-6 && made.is_err() {
-                table
-                    .0
-                    .push(format!("off {delta}, wall {t}: {:?}", made.as_ref().err()));
-            }
-            if let Ok(made) = made {
+            let [want, ..] = open_volumes([whole, 0.0, part], t);
+            if let Ok(made) = shelled(&b, &open, t) {
                 let v = vol(&made);
-                // the face stands up to 1e-6 off its edges, and the sums over 20000 chords
+                // the sums over 20000 chords
                 if class(&made, Scope::Full) != Class::Solid || (v - want).abs() > 1e-4 {
-                    table
-                        .0
-                        .push(format!("off {delta}, wall {t}: {v} for {want}"));
+                    let line = format!("off {delta}, wall {t}: {v} for {want}");
+                    table.0.push(line);
                 }
             }
         }
@@ -762,55 +802,78 @@ fn a_round_a_hair_off_its_cylinder_opens_right_or_not_at_all() {
     table.done();
 }
 
-/// That round opened alone, with the cap beside it, and with the flat it runs into (row PF8490). The
-/// cylinder stands off its edges, so a wall moved in meets it on both sides of the old edge. The
-/// near crossing is the one off the round: the cavity ran on past the edge to it, up to the wall's
-/// outside, a sound solid of 1463.10 for 1700.17 at wall 1 with the cap open, 1.2e-5 off.
+/// Rows PF8490 and PF8594: the round nearer a circle's, held as a cylinder that touches both sides
+/// `delta / (root 2 - 1)` past the round's ends. A wall moved in meets it on both sides of the old
+/// edge, and the nearer crossing is the one off the round: the cavity ran on past the edge to it, a
+/// sound solid of 1463.10 for 1700.17 at wall 1 with the cap open, 1.2e-5 off. Past 1.4645 the walls
+/// meet before the round and end square. Every shell is that of the cylinder, in closed form.
 #[test]
-fn no_wall_runs_past_a_round_a_hair_off_its_cylinder() {
+fn a_round_a_hair_off_its_ends_opens_as_its_cylinder() {
     let mut table = Table::default();
-    let mut built = 0;
-    for delta in [3e-6, 5e-6, 1e-5, 1.2e-5, 2e-5, 3e-5] {
+    for delta in [-2e-5, -5e-6, -1e-6, 1e-6, 3e-6, 5e-6, 1e-5, 1.2e-5, 3e-5] {
         let b = conic_block(delta);
-        let round = on(&b, |s| !matches!(s, Surface::Plane(_)));
-        let cap = flat(&b, [0.0, 0.0, 30.0], [0.0, 0.0, 1.0]);
-        let side = flat(&b, [0.0, 14.0, 0.0], [0.0, 1.0, 0.0]);
-        assert_eq!([round.len(), cap.len(), side.len()], [1, 1, 1]);
-        // Each wall reaches the round before the other.
-        for t in [0.5, 1.0, 1.4] {
-            let (part, whole) = conic_corner(delta, t);
-            let (d, w, h) = (5.0 - t, 16.0 - 2.0 * t, 14.0 - 2.0 * t);
-            let inside = w * h - d * d + part;
-            // With the flat open one wall alone cuts the corner: half of what both cut.
-            let to_side = w * (14.0 - t) - 5.0 * d + 0.5 * (whole + part);
-            let block = 30.0 * (16.0 * 14.0 - 25.0 + whole);
-            for (with, open, cavity) in [
-                ("alone", round.clone(), (30.0 - 2.0 * t) * inside),
-                (
-                    "and the cap",
-                    [round.clone(), cap.clone()].concat(),
-                    (30.0 - t) * inside,
-                ),
-                (
-                    "and the flat",
-                    [round.clone(), side.clone()].concat(),
-                    (30.0 - 2.0 * t) * to_side,
-                ),
-            ] {
-                let Ok(made) = shelled(&b, &open, t) else {
-                    continue;
-                };
-                built += 1;
-                let (v, want) = (vol(&made), block - cavity);
-                if class(&made, Scope::Full) != Class::Solid || (v - want).abs() > 1e-3 {
-                    table
-                        .0
-                        .push(format!("off {delta}, wall {t}, {with}: {v} for {want}"));
-                }
-            }
+        let c = delta / (2.0_f64.sqrt() - 1.0);
+        for t in [0.5, 1.0, 1.4, 1.46, 1.47, 2.0, 4.5] {
+            let want = open_volumes(held_corner(c, 5.0 - c, t), t);
+            opened_three_ways(&mut table, (&b, &format!("off {delta}")), t, want, false);
         }
     }
-    assert!(built > 0);
+    table.done();
+}
+
+/// The walls of that block about where they meet on the round, `5 - (c + r / root 2)`: whether they
+/// pass is told by the lines they touch the cylinder along, not by the round's edges.
+#[test]
+fn walls_that_just_pass_or_just_miss_on_such_a_round_are_never_wrong() {
+    let mut table = Table::default();
+    for delta in [-2e-5, 3e-5] {
+        let b = conic_block(delta);
+        let c = delta / (2.0_f64.sqrt() - 1.0);
+        let meet = 5.0 - (c + (5.0 - c) / 2.0_f64.sqrt());
+        for by in [-1e-3, -4e-5, -1e-5, 1e-5, 4e-5, 1e-3] {
+            let t = meet + by;
+            let want = open_volumes(held_corner(c, 5.0 - c, t), t);
+            let what = format!("off {delta}, {by} past the meeting");
+            opened_three_ways(&mut table, (&b, &what), t, want, true);
+        }
+    }
+    table.done();
+}
+
+/// A corner rounded by a circle of 5 that crosses its sides 5e-7 deep, from the first crossing or
+/// from the second, 0.0045 on: tangent by the tolerance, and the face stands on one side of each
+/// edge whichever crossing it is.
+#[test]
+fn a_round_that_crosses_its_sides_under_the_tolerance_opens_as_its_circle() {
+    let mut table = Table::default();
+    let deep = 5e-7_f64;
+    let half = (10.0 * deep).sqrt();
+    for on in [-half, half] {
+        let at = |x: f64, y: f64| Point2::new(x, y);
+        let b = prism(vec![
+            Segment::line(at(0.0, 0.0), at(16.0, 0.0)),
+            Segment::line(at(16.0, 0.0), at(16.0, 9.0 + deep + on)),
+            Segment::arc(
+                at(11.0 + deep, 9.0 + deep),
+                at(16.0, 9.0 + deep + on),
+                at(11.0 + deep + on, 14.0),
+                Sense::Forward,
+            ),
+            Segment::line(at(11.0 + deep + on, 14.0), at(0.0, 14.0)),
+            Segment::line(at(0.0, 14.0), at(0.0, 0.0)),
+        ]);
+        for t in [0.5, 1.0, 1.4, 2.0, 4.0] {
+            let [whole, one, both] = held_corner(deep, 5.0, t);
+            // The square ends stand where the round's edges do.
+            let ends = if t > 1.4645 {
+                2.0 * (deep + on) * t
+            } else {
+                0.0
+            };
+            let want = open_volumes([whole, one, both - ends], t);
+            opened_three_ways(&mut table, (&b, &format!("from {on}")), t, want, false);
+        }
+    }
     table.done();
 }
 

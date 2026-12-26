@@ -43,6 +43,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::math::{Affine, EFF_ZERO};
 use scx_num::trig::Trig;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -54,7 +55,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::OnSurface;
-use scx_surface::blend::{Blend, ExactRound, NetError, Section, Size};
+use scx_surface::blend::{Blend, ExactRound, FeetNear, NetError, Section, SectionMemo, Size};
 use scx_surface::{
     Aim, BlendSurface, Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, GapError,
     PcurveAim, PcurveError, PcurveFit, PcurveFitError, Plane, Procedural, Short, Surface,
@@ -62,6 +63,7 @@ use scx_surface::{
 };
 
 use crate::corner::{At, CornerError};
+use crate::geom::GeomError;
 use crate::pole_fault::over_pole;
 use crate::retried::Retried;
 use crate::rib_march::Miss;
@@ -531,7 +533,8 @@ pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> boo
 }
 
 /// The surface the general intersector reads for a net face (its net, which the face
-/// evaluates as) and its domain.
+/// evaluates as) and its domain, of a net shared with the next faces ([`own_part`]) the
+/// face's own part.
 pub(crate) fn net_of(f: &BlendFace) -> Result<(Surface, Extent2d), CornerError> {
     let bad = CornerError::NotNet { edge: f.lead() };
     let Surface::Procedural(p) = &f.surface else {
@@ -541,7 +544,39 @@ pub(crate) fn net_of(f: &BlendFace) -> Result<(Surface, Extent2d), CornerError> 
         return Err(bad);
     };
     let net = p.net();
-    Ok((Surface::Nurbs(Arc::new(net.clone())), net.domain()))
+    Ok((
+        Surface::Nurbs(Arc::new(net.clone())),
+        own_part(f, net.domain()),
+    ))
+}
+
+/// Box `d` of face `f`'s net cut back to the face where it joins the next on the same net (row
+/// `PF7705`), as an end face's cut is (`own_part` in [`crate::geom`]): a group's net round a closed
+/// profile runs on past both its corners, so its two ends lie over each other there and the mitre
+/// at one corner was met on the other's part. A net of the face's own ends at its joins, so is
+/// left whole.
+fn own_part(f: &BlendFace, d: Extent2d) -> Extent2d {
+    let [r, _] = &f.rails;
+    let us = [r.over.min(), r.over.max()].map(|t| r.on_blend.point(t).x);
+    let (mut lo, mut hi) = (d.x_min(), d.x_max());
+    for (k, end) in f.ends.iter().enumerate() {
+        if !matches!(end, FaceEnd::Join { .. }) {
+            continue;
+        }
+        let (u, other) = if k == 0 {
+            (us[0], us[1])
+        } else {
+            (us[1], us[0])
+        };
+        if u < other {
+            lo = lo.max(u);
+        } else {
+            hi = hi.min(u);
+        }
+    }
+    Extent1d::new(lo, hi)
+        .filter(|x| x.length() > 0.0)
+        .map_or(d, |x| d.with_x_interval(x))
 }
 
 /// Net `s` continued over box `d`, each line past its end as its end piece's polynomial.
@@ -1458,14 +1493,14 @@ pub(crate) fn net_mitre(
             // the pin's route, the pin's march between the side point and its X (the one ball
             // both hold, [`rail_x`]), as the kept round of a stepped mitre reads its crossing off
             // the rails (row PF3781). Chosen from the faces up front.
-            traced_or_marched(
-                &nets,
-                pin && (leaning || split || nets.touching),
-                reach,
-                res,
-                budget,
-                stop,
-            )?
+            let route = if one_rail(&nets) {
+                MitreRoute::March
+            } else if pin && (leaning || split || nets.touching) {
+                MitreRoute::Pin
+            } else {
+                MitreRoute::Certified
+            };
+            traced_or_marched(&nets, route, reach, res, budget, stop)?
         }
     };
     let first = |f: &BlendFace, g: &BlendFace| {
@@ -2032,7 +2067,7 @@ pub(crate) fn net_side_turn(
                 stands,
             },
         retried,
-    } = traced_or_marched(&nets, false, reach, res, budget, stop)?;
+    } = traced_or_marched(&nets, MitreRoute::Certified, reach, res, budget, stop)?;
     // the large round's cut by the small one's side face, from the mitre's end to the large
     // side rail's end on the sharp edge
     let (large_face, large_side) = if a_large { (fa, a1) } else { (fb, b1) };
@@ -2197,9 +2232,7 @@ pub(crate) fn net_side_turn(
         // never run on past its trace ([`nets_past_crossing`]; the trace reaches past the
         // crossing up front, `trace::search_reach`)
         if f.exact.is_none() && !shared.over.contains_value(ts[0], 0.0) {
-            return Err(CornerError::Trace(SsiError::Untraced {
-                at: shared.curve.point(ts[0]),
-            }));
+            return Err(rail_short(shared, at.2, shared.curve.point(ts[0]), edge));
         }
         // the large round's side rail ends at the cut's far end, on the sharp edge or where it
         // crosses the side face's surface
@@ -2287,7 +2320,7 @@ pub(crate) fn net_side_turn(
 ///
 /// # Errors
 ///
-/// [`CornerError::Trace`] ([`SsiError::Untraced`]) where the crossing lies past a net's box;
+/// [`CornerError::RailShort`] where the crossing lies past a net's box;
 /// those of [`run_on_side`], [`crossing`] and [`rail_foot`].
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn nets_past_crossing(
@@ -2319,7 +2352,6 @@ fn nets_past_crossing(
         let runs: [FaceRail; 2] = runs.try_into().map_err(|_| CornerError::Faces)?;
         (crossing(&runs[0], &runs[1], x, budget, stop)?.0, runs)
     };
-    let untraced = || CornerError::Trace(SsiError::Untraced { at: c });
     let mut out_s = Vec::with_capacity(2);
     let mut out_d = Vec::with_capacity(2);
     let mut out_r = Vec::with_capacity(2);
@@ -2345,7 +2377,7 @@ fn nets_past_crossing(
         // [`widen`]), past its trace by that search margin already: a crossing past it is not
         // traced, and is refused rather than met on a net or rail run on past its trace
         if past {
-            return Err(untraced());
+            return Err(rail_short(r, at.2, c, f.sole()));
         }
         out_s.push(s.clone());
         out_d.push(d);
@@ -2355,6 +2387,19 @@ fn nets_past_crossing(
     let [da, db]: [Extent2d; 2] = out_d.try_into().map_err(|_| CornerError::Faces)?;
     let [ra, rb]: [FaceRail; 2] = out_r.try_into().map_err(|_| CornerError::Faces)?;
     Ok(([sa, sb], [da, db], [ra, rb]))
+}
+
+/// The refusal of a corner whose shared rail `r`, of the blend on `edge`, ends at its end
+/// `end` (0 its start) before the crossing `c` it was to run to (row `PF9477`). Nothing was
+/// looked for between the nets there, so it is no contact an intersector left untraced.
+fn rail_short(r: &FaceRail, end: usize, c: Point3, edge: EdgeId) -> CornerError {
+    let t = if end == 0 { r.over.min() } else { r.over.max() };
+    let end = r.curve.point(t);
+    CornerError::RailShort {
+        edge,
+        end,
+        short: (c - end).length(),
+    }
 }
 
 /// Whether a turn mitre takes the pin's route, chosen up front at the decision site
@@ -2376,7 +2421,37 @@ fn pin_route(proofs: Proofs) -> bool {
         .settle_with(|_| ())
 }
 
-/// The rib of a turn mitre where no section mitre takes it. With `pin` (a pair the pin's
+/// How a turn mitre's rib is found, chosen from the faces before any method is tried
+/// ([`traced_or_marched`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MitreRoute {
+    /// The certified intersector, and where it declines, the march.
+    Certified,
+    /// The pin's order: its two-point trace, and where that finds no rib, the intersector.
+    Pin,
+    /// The march alone ([`one_rail`]).
+    March,
+}
+
+/// Whether the two shared rails of a mitre of chamfers are taken to run on into each other along
+/// one curve (row `PF8080`): the two edges leave the turn's vertex opposite each other, beside one
+/// support, and the blends do not both touch it. It chooses the route and proves nothing: opposed
+/// tangents do not make one curve, and the rib marched is proved, or owed, as any other. A cylinder's flat top over walls that meet in a crease has such a
+/// corner: both chamfers' feet on the top lie on one circle. Run on past the corner, the two nets
+/// then share that circle beside the rib, at a vanishing angle toward the rib's end, so the
+/// intersector has a second branch there that it can't decide within the tolerance. The march
+/// goes from the side point to the crossing and reads neither net past it.
+fn one_rail(n: &Nets<'_>) -> bool {
+    let [[a, _], [b, _]] = n.rails;
+    if n.touching || a.face != b.face {
+        return false;
+    }
+    let [ea, eb] = n.edges.map(|e| crate::runout::leaving(n.body, e, n.v));
+    matches!((ea, eb), (Some(a), Some(b))
+        if a.dot(b) < 0.0 && a.cross(b).length() <= crate::crease::SMOOTH * a.length() * b.length())
+}
+
+/// The rib of a turn mitre where no section mitre takes it. With [`MitreRoute::Pin`] (a pair the pin's
 /// upright gate turned from its section mitre under [`Proofs::Sample`], the route chosen up
 /// front at the decision site [`DecisionSite::TwoPointDirect`], row PF4656, [`net_mitre`])
 /// the pin's order: the two-point trace first ([`two_point_or_marched`], the rib's basis
@@ -2386,22 +2461,26 @@ fn pin_route(proofs: Proofs) -> bool {
 /// the march ([`certified_first`]): every other turn keeps it, as the pin's two-point trace
 /// as ported leaves a kinked rib where two nets meet nearly tangent at their rails' crossing
 /// (blend-track 18653's tilted crease, which the intersector's branch re-traced by the pin's
-/// spans builds clean, row PF4442).
+/// spans builds clean, row PF4442). With [`MitreRoute::March`] the march alone: where it finds no
+/// rib the turn is refused, nothing else tried.
 fn traced_or_marched(
     n: &Nets<'_>,
-    pin: bool,
+    route: MitreRoute,
     reach: f64,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Mitre, Vec<Owed>>, CornerError> {
-    let found = if pin {
-        match two_point_or_marched(n, reach, res, budget, stop)? {
+    let found = match route {
+        MitreRoute::March => Retried::owing_none(
+            two_point_or_marched(n, reach, res, budget, stop)?
+                .ok_or(CornerError::Trace(SsiError::Untraced { at: n.x }))?,
+        ),
+        MitreRoute::Pin => match two_point_or_marched(n, reach, res, budget, stop)? {
             Some(rib) => Retried::owing_none(rib),
             None => traced_mitre(n, reach, res, budget, stop)?,
-        }
-    } else {
-        certified_first(n, reach, res, budget, stop)?
+        },
+        MitreRoute::Certified => certified_first(n, reach, res, budget, stop)?,
     };
     match off_its_turn(n, &found.value, res) {
         Some(edge) => Err(CornerError::OffItsTurn { edge }),
@@ -2917,8 +2996,9 @@ type MitreEnds = [(Point3, [Point2; 2]); 2];
 /// [`net_mitre`]'s rib where the intersector declines: the pin's march of the two surfaces
 /// (`srf_srf_intersection`, [`crate::rib_march`]) from the side point to the shared rails'
 /// crossing, sampled and owed its certificate ([`Owed::RibTrace`], the pin's
-/// `fillet_geom`; [`Owed::RibTangentEnd`] where the crossing is a tangent end, as
-/// [`crate::rib_march`] closes on it). `None` where the rails do not cross within `reach` or the march finds
+/// `fillet_geom`); where the crossing is a tangent end, as [`crate::rib_march`] closes on it,
+/// proved on both nets ([`crate::geom::rib_on_both`]), and [`Owed::RibTangentEnd`] where that
+/// falls short. `None` where the rails do not cross within `reach` or the march finds
 /// no rib between the two.
 fn marched_mitre(
     n: &Nets<'_>,
@@ -2952,14 +3032,29 @@ fn marched_mitre(
     let (tb, _) = rail_foot(b0, c, budget, stop)?;
     let (sa, _) = rail_foot(a1, n.x, budget, stop)?;
     let (sb, _) = rail_foot(b1, n.x, budget, stop)?;
-    let acc = Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?;
-    Ok(Some(Mitre {
-        curve: m.curve,
-        over: m.over,
-        on: m.on,
-        ts: [[ta, sa], [tb, sb]],
-        sampled: Some(Arc::new(Recorded {
-            acc,
+    // a tangent end's rib is proved on both nets as an end face's is (row PF1001)
+    let proved = if m.tangent_end && m.owed.is_none() {
+        let [on_a, on_b] = &m.on;
+        crate::geom::rib_on_both(
+            n.proofs,
+            &[(n.s[0], on_a), (n.s[1], on_b)],
+            (&m.curve, m.over, m.gap),
+            tol,
+            budget,
+            stop,
+        )
+        .map_err(|e| match e {
+            GeomError::Exhausted(x) => CornerError::Exhausted(x),
+            GeomError::Stopped => CornerError::Stopped,
+            _ => CornerError::Shape,
+        })?
+    } else {
+        None
+    };
+    let record = match proved {
+        Some(rec) => rec,
+        None => Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?,
             basis: Basis::Sampled {
                 owed: m.owed.unwrap_or(if m.tangent_end {
                     Owed::RibTangentEnd
@@ -2967,7 +3062,14 @@ fn marched_mitre(
                     Owed::RibTrace
                 }),
             },
-        })),
+        }),
+    };
+    Ok(Some(Mitre {
+        curve: m.curve,
+        over: m.over,
+        on: m.on,
+        ts: [[ta, sa], [tb, sb]],
+        sampled: Some(record),
         stands: None,
     }))
 }
@@ -3001,12 +3103,35 @@ pub enum SectionMiss {
     NotProved,
 }
 
-/// Two constant-radius circle-section rounds on one plane support (the pin's
-/// `upright_round` and `section_pair`): their radius, the plane's unit normal toward the
-/// balls, and each one's rail on the plane with the side (`±1`) its section turns to, off
-/// the rail across `n × T`.
+/// The section two rounds of one radius on one plane share, by how far each of its points
+/// stands off the rail across the plane and how high over it.
+enum Profile {
+    /// The ball's circle, at the angle `θ` from the plane: `r sin θ` off, `r (1 - cos θ)` high.
+    Circle,
+    /// A smooth section (row `PF8641`), read once on one of the rounds: on a plane and a wall
+    /// whose sections square to the rail are straight and lean by one angle, it is one curve
+    /// at every station of both.
+    Smooth(Box<SmoothProfile>),
+}
+
+/// The smooth section of a [`Profile`].
+struct SmoothProfile {
+    /// The section, from foot 0 to foot 1.
+    curve: NurbsCurve<3>,
+    /// Whether its foot on the plane is foot 1.
+    turned: bool,
+    /// That foot, and the unit direction across the section in the plane from it.
+    foot: Point3,
+    across: Vec3,
+}
+
+/// Two constant-radius rounds of one section, a circle's or a smooth one, on one plane
+/// support (the pin's `round_on_plane` and `section_pair`): their radius, their section's
+/// profile, the plane's unit normal toward the balls, and each one's rail on the plane with
+/// the side (`±1`) its section turns to, off the rail across `n × T`.
 struct Sections<'a> {
     r: f64,
+    profile: Profile,
     n: Vec3,
     rails: [&'a FaceRail; 2],
     side: [f64; 2],
@@ -3035,6 +3160,22 @@ fn upright(body: &Brep, f: FaceId, up: Vec3) -> bool {
         },
         Some(Surface::Nurbs(n)) => net_extrusion(n).is_some_and(along),
         _ => false,
+    }
+}
+
+/// How far face `f` leans off square to the plane of unit normal `up`, one angle all along:
+/// the sine of that angle, without its sense (the pin's `round_on_plane` for a smooth
+/// section, 7c231e143b): 0 where it stands [`upright`], a plane's own, or that of a cone
+/// about `up`. `None` for any other face.
+fn lean(body: &Brep, f: FaceId, up: Vec3) -> Option<f64> {
+    if upright(body, f, up) {
+        return Some(0.0);
+    }
+    match body.face(f)?.surface() {
+        Surface::Plane(p) => Some(p.frame().z().as_vec().dot(up).abs()),
+        Surface::Cone(c) => (c.frame().z().as_vec().cross(up).length() <= UPRIGHT_AGREE)
+            .then(|| fmath::sin(c.half_angle()).abs()),
+        _ => None,
     }
 }
 
@@ -3142,8 +3283,23 @@ pub(crate) fn circle_of(blend: &Blend) -> Option<f64> {
     }
 }
 
-/// The pin's `section_pair`: the turn of two net rounds `fa`, `fb` of one radius and a
-/// circle section whose shared support is a plane, read as [`Sections`] about the side
+/// The radius of round `f` where it is constant and its section a circle or a smooth one,
+/// with the smooth one; `None` otherwise.
+fn one_section(f: &BlendFace) -> Option<(f64, Option<Section>)> {
+    if let Some(r) = circle_radius(f) {
+        return Some((r, None));
+    }
+    let blend = blend_of(f)?;
+    match (blend.size(), blend.section()) {
+        (Size::Constant(r), s @ Section::Smooth { .. }) => Some((r.mm(), Some(s))),
+        _ => None,
+    }
+}
+
+/// The pin's `section_pair`: the turn of two net rounds `fa`, `fb` of one radius and one
+/// section, a circle or a smooth one (row `PF8641`: only between walls that lean on the plane
+/// by one angle, [`lean`]; any other smooth pair takes the intersector, as in the pin), whose
+/// shared support is a plane, read as [`Sections`] about the side
 /// point `x` (where the side rails leave). The pin also asks each round's other face to
 /// stand upright; the stations here are the balls' sections over the plane whatever the
 /// other face, so only the side point's height enters (`SectionMiss`-free gate: `None`
@@ -3171,17 +3327,24 @@ fn section_pair<'a>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Pair<'a>, CornerError> {
-    let (Some(r), Some(rb)) = (circle_radius(fa), circle_radius(fb)) else {
+    let (Some((r, smooth)), Some((rb, smooth_b))) = (one_section(fa), one_section(fb)) else {
         return Ok(Pair::Not);
     };
     let Some(Surface::Plane(plane)) = body.face(a0.face).map(scx_brep::Face::surface) else {
         return Ok(Pair::Not);
     };
-    if r != rb || a0.face != b0.face {
+    if r != rb || smooth != smooth_b || a0.face != b0.face {
         return Ok(Pair::Not);
     }
     let up = plane.frame().z().as_vec();
-    if gated && ![a1, b1].iter().all(|s| upright(body, s.face, up)) {
+    // the pin's gate for a smooth section, in every mode: it is one profile on both rounds
+    // only where their walls lean by one angle all along
+    let leans = [a1, b1].map(|s| lean(body, s.face, up));
+    if smooth.is_some() {
+        if leans.contains(&None) {
+            return Ok(Pair::Not);
+        }
+    } else if gated && ![a1, b1].iter().all(|s| upright(body, s.face, up)) {
         return Ok(Pair::Leaning);
     }
     let (ta, _) = rail_foot(a0, x, budget, stop)?;
@@ -3210,19 +3373,40 @@ fn section_pair<'a>(
     let (Some(da), Some(db)) = (def(fa, a0), def(fb, b0)) else {
         return Ok(Pair::Not);
     };
-    let sections = Sections {
+    let mut sections = Sections {
         r,
+        profile: Profile::Circle,
         n,
         rails: [a0, b0],
         side: [side(a0, ta), side(b0, tb)],
         defs: [Some(da), Some(db)],
     };
+    if smooth.is_some() {
+        let at = [(0, ta, leans[0]), (1, tb, leans[1])].map(|(k, t, by)| {
+            let (_, _, out) = sections.feet(k, t)?;
+            Some(by?.copysign(out.dot(n)))
+        });
+        let [Some(la), Some(lb)] = at else {
+            return Ok(Pair::Not);
+        };
+        // where the walls lean over the plane the section turns back along them, so the rib
+        // passes the side point's stations and leaves the nets, which end there: the
+        // intersector meets such a pair on the nets run on
+        if !((la - lb).abs() <= UPRIGHT_AGREE) || la > UPRIGHT_AGREE {
+            return Ok(Pair::Not);
+        }
+        let Some(profile) = sections.smooth_profile(ta) else {
+            return Ok(Pair::Not);
+        };
+        sections.profile = profile;
+    }
     Ok(Pair::Taken(sections, [ta, tb]))
 }
 
 /// What [`section_pair`] makes of a turn.
 enum Pair<'a> {
-    /// Not two circle-section rounds of one radius on one plane support.
+    /// Not two rounds of one radius and one section, a circle's or a smooth one's between
+    /// walls that lean alike, on one plane support.
     Not,
     /// Such a pair whose other faces lean on the plane where the caller gates it: the pin's
     /// `upright_round` turns it from its section mitre.
@@ -3269,16 +3453,38 @@ impl Sections<'_> {
     /// centre curve has a corner and `n × T` jumps, while the feet and so the section stay
     /// continuous, as the pin's rounds evaluate as their definitions.
     fn foot(&self, k: usize, t: f64) -> Option<(Point3, Vec3)> {
+        let (f, slot, far) = self.feet(k, t)?;
+        let foot = *f.feet.get(slot)?;
+        let w = far - self.n * far.dot(self.n);
+        let len = w.length();
+        (len > 0.0).then(|| (foot, w * (1.0 / len)))
+    }
+
+    /// Round `k`'s feet at spine parameter `t`, solved on its definition from its rails'
+    /// there; the slot of the foot on the plane; and the other foot from the ball's centre.
+    fn feet(&self, k: usize, t: f64) -> Option<(FeetNear, usize, Vec3)> {
         let (blend, slot, other) = (*self.defs.get(k)?)?;
         let rail = self.rails.get(k)?;
         let (p, q) = (rail.on_support.point(t), other.on_support.point(t));
         let seed = if slot == 0 { [p, q] } else { [q, p] };
         let f = blend.feet_from(t, seed).ok()?;
-        let foot = *f.feet.get(slot)?;
         let far = *f.feet.get(slot ^ 1)? - f.centre;
-        let w = far - self.n * far.dot(self.n);
-        let len = w.length();
-        (len > 0.0).then(|| (foot, w * (1.0 / len)))
+        Some((f, slot, far))
+    }
+
+    /// The smooth section of the first round at `t`, as the [`Profile`] of both; `None` where
+    /// the round has none there.
+    fn smooth_profile(&self, t: f64) -> Option<Profile> {
+        let (blend, ..) = (*self.defs.first()?)?;
+        let (near, slot, _) = self.feet(0, t)?;
+        let (foot, across) = self.foot(0, t)?;
+        let section = blend.section_near(&near, &mut SectionMemo::new()).ok()?;
+        Some(Profile::Smooth(Box::new(SmoothProfile {
+            curve: section.curve().clone(),
+            turned: slot == 1,
+            foot,
+            across,
+        })))
     }
 
     /// The pin's `meet`: the spine parameters where both rounds' sections at `rho` reach
@@ -3309,11 +3515,30 @@ impl Sections<'_> {
         None
     }
 
-    /// The station at angle `a`: its spine parameters and its point, from `t`.
+    /// How far the profile stands off the rail and over the plane at `a`: a circle's angle
+    /// from the plane, a smooth section's parameter from its foot there.
+    fn profile(&self, a: f64) -> Option<(f64, f64)> {
+        match &self.profile {
+            Profile::Circle => Some((self.r * fmath::sin(a), self.r * (1.0 - fmath::cos(a)))),
+            Profile::Smooth(p) => {
+                let (s, side) = if p.turned {
+                    (1.0 - a, Approach::Below)
+                } else {
+                    (a, Approach::Above)
+                };
+                let [x, y, z] = p.curve.point(s, side).ok()?;
+                let d = Point3::new(x, y, z) - p.foot;
+                Some((d.dot(p.across), d.dot(self.n)))
+            }
+        }
+    }
+
+    /// The station at `a` ([`Sections::profile`]): its spine parameters and its point, from
+    /// `t`.
     fn station(&self, a: f64, t: [f64; 2]) -> Option<([f64; 2], Point3)> {
-        let (sin, cos) = (fmath::sin(a), fmath::cos(a));
-        let (t, p) = self.meet(self.r * sin, t)?;
-        Some((t, p + self.n * (self.r * (1.0 - cos))))
+        let (rho, h) = self.profile(a)?;
+        let (t, p) = self.meet(rho, t)?;
+        Some((t, p + self.n * h))
     }
 }
 
@@ -3322,6 +3547,8 @@ impl Sections<'_> {
 /// balls' circles at one angle `θ` from the plane stands `r (1 - cos θ)` over it, so the
 /// two circles meet at the same `θ`, where both sections' feet `rail + r sin θ (n × T)`
 /// agree ([`Sections::meet`]): from the shared rails' crossing (`θ = 0`) to the side point.
+/// Two smooth sections of one profile meet the same way at one parameter across (row
+/// `PF8641`, the pin's 703413f6a4), from 0 at the crossing to 1 at the side point.
 /// The stations, 8 doubling to 256, are interpolated by a cubic in `θ`; once the stations
 /// between agree with it within a quarter of the tolerance, its pcurves on both nets are
 /// fitted and certified within the tolerance ([`fit_pcurve`], the pin's `lifted_trim` and
@@ -3341,8 +3568,14 @@ fn section_mitre(
     let Some((t0, crossing)) = sections.meet(0.0, from) else {
         return Ok(Err(SectionMiss::Grazes));
     };
-    let h = (n.x - crossing).dot(sections.n);
-    let end = fmath::acos((1.0 - h / r).clamp(-1.0, 1.0));
+    // a smooth section runs whole, to its foot on the wall
+    let end = match sections.profile {
+        Profile::Circle => {
+            let h = (n.x - crossing).dot(sections.n);
+            fmath::acos((1.0 - h / r).clamp(-1.0, 1.0))
+        }
+        Profile::Smooth(_) => 1.0,
+    };
     if !(end > 0.0) {
         return Ok(Err(SectionMiss::NoEnds));
     }
@@ -3357,6 +3590,7 @@ fn section_mitre(
     let mut m = SECTION_FIRST;
     while m <= SECTION_MOST {
         // the stations at `2m` angles: the even ones interpolated, the odd ones checked
+        let mut feet = Vec::with_capacity(2 * m + 1);
         let mut pts = Vec::with_capacity(m + 1);
         let mut mid = Vec::with_capacity(m);
         let mut t = t0;
@@ -3366,6 +3600,7 @@ fn section_mitre(
                 return Ok(Err(SectionMiss::NoStation));
             };
             t = tk;
+            feet.push((tk, p, a));
             if k % 2 == 0 {
                 pts.push(([p.x, p.y, p.z], a));
             } else {
@@ -3377,6 +3612,23 @@ fn section_mitre(
         };
         if !((Point3::new(last[0], last[1], last[2]) - n.x).length() <= reach) {
             return Ok(Err(SectionMiss::NoEnds));
+        }
+        if matches!(sections.profile, Profile::Smooth(_)) {
+            if let Some((curve, on)) = smooth_rib(n, &feet, res, budget, stop)? {
+                let side = curve.point(end);
+                let (sa, _) = rail_foot(a1, side, budget, stop)?;
+                let (sb, _) = rail_foot(b1, side, budget, stop)?;
+                return Ok(Ok(Mitre {
+                    curve,
+                    over,
+                    on,
+                    ts: [[t0[0], sa], [t0[1], sb]],
+                    sampled: None,
+                    stands: None,
+                }));
+            }
+            m *= 2;
+            continue;
         }
         let (data, at): (Vec<[f64; 3]>, Vec<f64>) = pts.into_iter().unzip();
         let Some(cubic) = crate::rib_march::cubic(&data, &at) else {
@@ -3425,6 +3677,90 @@ fn section_mitre(
     Ok(Err(SectionMiss::NotProved))
 }
 
+/// The rib of two smooth rounds through its `stations` (each one's spine parameters, point and
+/// parameter across the section), and its pcurves on both nets through the same stations: a
+/// station is where each net has it, its row across the section's own parameter from the plane's
+/// rail to the wall's (the pin fits the edge and its two trims through the stations alike).
+/// Quintics, as a smooth section turns fastest near its middle and a cubic took four times the
+/// stations. `None` where the rib through every other station stands off the ones between by
+/// more than a quarter of the approximation tolerance, or a pcurve is not certified within it of
+/// the rib on its net.
+///
+/// perf: PF8641: a slow-down on the sizes the intersector settled. Both rounds of a D-shaped
+/// bar's end cost 3.2 (r 0.2) to 4.8 (r 0.9) times the instructions under Sample, 2.1 to 2.6
+/// under Prove: most of it is enclosing the two nets for the pcurves' gaps. Half the stations
+/// cost 2.0 to 3.1 times, but the mitre of a block's corner is then not right to 1e-8.
+fn smooth_rib(
+    n: &Nets<'_>,
+    stations: &[([f64; 2], Point3, f64)],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Curve, [Curve2; 2])>, CornerError> {
+    let tol = res.approx().mm();
+    let rib = |every: usize| {
+        let (data, at): (Vec<_>, Vec<_>) = stations
+            .iter()
+            .step_by(every)
+            .map(|&(_, p, a)| ([p.x, p.y, p.z], a))
+            .unzip();
+        quintic(&data, &at).map(|c| Curve::Nurbs(Arc::new(c)))
+    };
+    let (Some(half), Some(curve)) = (rib(2), rib(1)) else {
+        return Ok(None);
+    };
+    let settled = stations
+        .iter()
+        .all(|(_, p, a)| (half.point(*a) - *p).length() <= 0.25 * tol);
+    if !settled {
+        return Ok(None);
+    }
+    let (Some(first), Some(last)) = (stations.first(), stations.last()) else {
+        return Ok(None);
+    };
+    let over = Extent1d::new(first.2, last.2).ok_or(CornerError::Shape)?;
+    let mut on = Vec::with_capacity(2);
+    for (k, (s, [plane, wall])) in n.s.into_iter().zip(n.rails).enumerate() {
+        let (Some(v0), Some(v1)) = (row(plane), row(wall)) else {
+            return Ok(None);
+        };
+        let (data, at): (Vec<_>, Vec<_>) = stations
+            .iter()
+            .filter_map(|(t, _, a)| {
+                let u = plane.on_blend.point(*t.get(k)?).x;
+                Some(([u, v0 + (v1 - v0) * a], *a))
+            })
+            .unzip();
+        let Some(pc) = quintic(&data, &at) else {
+            return Ok(None);
+        };
+        let pc = Curve2::Nurbs(Arc::new(pc));
+        match pcurve_edge_gap(s, &pc, &curve, &over, Aim::near(tol), budget, stop) {
+            Ok(b) if b.exceeds(tol) == Some(false) => {}
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(CornerError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(CornerError::Stopped),
+            _ => return Ok(None),
+        }
+        on.push(pc);
+    }
+    Ok(<[Curve2; 2]>::try_from(on).ok().map(|on| (curve, on)))
+}
+
+/// The quintic through `data` at the parameters `at`.
+fn quintic<const N: usize>(data: &[[f64; N]], at: &[f64]) -> Option<NurbsCurve<N>> {
+    let end = scx_nurbs::fit::End::Point;
+    scx_nurbs::fit::interpolate(data, at, 5, &end, &end)
+        .ok()?
+        .into_curve()
+        .ok()
+}
+
 /// The plane both spines of a cylinder and a torus round lie in, where they share a plane
 /// support at the radius `r` of both (row `BL54d`), as [`Lift`] reads it: everything but the
 /// branch and its end.
@@ -3443,6 +3779,11 @@ struct Spines {
     /// The torus's spine: its centre in `(x, y)` and its radius.
     centre: (f64, f64),
     major: f64,
+    /// How far the cylinder and the torus each stand from the round this reads of it, at most,
+    /// over all a [`Lift`] reaches ([`Nominal`]).
+    off: [f64; 2],
+    /// The tolerance both were read within.
+    tol: f64,
 }
 
 impl Spines {
@@ -3473,14 +3814,23 @@ impl Spines {
         let x = y.cross(n);
         let w = if hc > 0.0 { -n } else { n };
         let c = to - co;
+        let centre = (c.dot(x), c.dot(y));
+        let read = Nominal {
+            origin: co,
+            axes: [x, y, w],
+            r,
+            reach: sum(&[centre.0.abs(), centre.1.abs(), major, major, r, r]).hi,
+        };
         Some(Self {
             origin: co,
             x,
             y,
             w,
             r,
-            centre: (c.dot(x), c.dot(y)),
+            centre,
             major,
+            off: [read.line_off(d), read.ring_off(tor, centre)],
+            tol,
         })
     }
 
@@ -3504,7 +3854,12 @@ impl Spines {
     /// The mitre from the spines' crossing `xc` to the side point `p` (where both side rails
     /// leave), as a [`Lift`]; `None` where `p` is not on both rounds within `reach` or
     /// stands at the crossing.
-    fn lift(&self, xc: f64, p: Point3, reach: f64) -> Option<Lift> {
+    ///
+    /// Where the edges touch, the vertex is as near to one crossing as to the other, and `xc` is
+    /// either by the last bit: there the mitre is on the side both edges run to (`touch`), where
+    /// the face between them lies. Only there: the gap is read first, and edges that cross,
+    /// however shallowly, keep `xc`'s side.
+    fn lift(&self, xc: f64, touch: Option<&Touch>, p: Point3, reach: f64) -> Option<Lift> {
         let q = p - self.origin;
         let (px, py, h) = (q.dot(self.x), q.dot(self.y), q.dot(self.w));
         let (cx, cy) = self.centre;
@@ -3533,12 +3888,315 @@ impl Spines {
         if sides.1 < 0.0 && !(self.major - most > 0.0) {
             return None;
         }
+        // the two edges' gap at their touch: the feet's circle and line touch where the balls
+        // stand a quarter turn on
+        let toward = sides.1 + cy.signum() * sides.0;
+        let gap = Ivl::difference(self.major, cy.abs()) - Ivl::difference(self.r, -self.r);
+        let [on_line, on_ring] = self.off;
+        let touching = on_line.max(sum(&[on_ring, gap.mag()]).hi);
+        let near = toward < -1.0 && touching <= 0.25 * self.tol;
+        let at_end = gap.mid() + 2.0 * self.r * (1.0 - fmath::sin(end));
+        let short = if !near && toward < -1.0 {
+            (-at_end).max(0.0)
+        } else {
+            0.0
+        };
+        let branch = touch
+            .filter(|_| near)
+            .and_then(|t| t.along(self.x))
+            .unwrap_or_else(|| (xc - cx).signum());
         Some(Lift {
             spines: *self,
             sides,
-            branch: (xc - cx).signum(),
+            branch,
+            touch: near,
+            off: if near { touching } else { on_line.max(on_ring) },
+            short,
             domain: Extent1d::new(0.0, end)?,
         })
+    }
+}
+
+/// An enclosure of the sum of `xs`.
+fn sum(xs: &[f64]) -> Ivl {
+    xs.iter().fold(Ivl::from(0.0), |s, &x| s + Ivl::from(x))
+}
+
+/// The frame a mitre in closed form is written in, and how far the rounds of the body stand from
+/// the ones it reads there. A round is read in it within the tolerance only: its axis tilted, its
+/// centre out of the plane, its radius another, and the axes are square and of length one only to
+/// their rounding. A point's distance to a circle or a line changes by no more than the circle or
+/// the line is moved, so each difference counts once, at the largest it moves any point of it.
+#[derive(Debug, Clone, Copy)]
+struct Nominal {
+    origin: Point3,
+    /// Two axes in the spines' plane, and out of it.
+    axes: [Vec3; 3],
+    /// The balls' radius.
+    r: f64,
+    /// No point of the mitre or of a spine it meets is further than this from `origin`.
+    reach: f64,
+}
+
+impl Nominal {
+    /// What the axes' rounding moves a point, a line and a circle within `reach` together: with
+    /// `M` the axes and `g` at least `|M'M - 1|`, `M` is a rotation but for at most `g`. Beside
+    /// it the few roundings of a constant of the closed form (a half of pi, an axis' length).
+    fn skew(&self) -> Ivl {
+        let mut g = Ivl::from(4.0 * f64::EPSILON);
+        for (i, a) in self.axes.iter().enumerate() {
+            for (j, b) in self.axes.iter().enumerate() {
+                let one = Ivl::from(if i == j { 1.0 } else { 0.0 });
+                let dot = Ivl::from(a.x) * Ivl::from(b.x)
+                    + Ivl::from(a.y) * Ivl::from(b.y)
+                    + Ivl::from(a.z) * Ivl::from(b.z);
+                g = g + Ivl::from((dot - one).mag());
+            }
+        }
+        Ivl::from(8.0) * g * Ivl::from(self.reach)
+    }
+
+    /// How far a cylinder of the radius `r` through `origin` along `d` stands from the one along
+    /// the first axis.
+    fn line_off(&self, d: Vec3) -> f64 {
+        let [x, ..] = self.axes;
+        (Ivl::from(moved(d, x)) * Ivl::from(self.reach) + self.skew()).hi
+    }
+
+    /// How far `ring` stands from the torus of the balls' radius about the centre `(x, y)` in
+    /// the spines' plane, of its own major radius.
+    fn ring_off(&self, ring: &Ring, (x, y): (f64, f64)) -> f64 {
+        let ([ex, ey, w], o, c) = (self.axes, self.origin, ring.frame.origin());
+        let along = |c: f64, o: f64, ex: f64, ey: f64| {
+            (Ivl::difference(c, o) - Ivl::from(x) * Ivl::from(ex) - Ivl::from(y) * Ivl::from(ey))
+                .mag()
+        };
+        let centre = norm3_upper([
+            along(c.x, o.x, ex.x, ey.x),
+            along(c.y, o.y, ex.y, ey.y),
+            along(c.z, o.z, ex.z, ey.z),
+        ]);
+        let axis = ring.frame.z().as_vec();
+        let tilt = moved(axis, w).min(moved(axis, -w));
+        (Ivl::from(centre)
+            + Ivl::from(tilt) * Ivl::from(ring.major)
+            + Ivl::from(Ivl::difference(ring.minor, self.r).mag())
+            + self.skew())
+        .hi
+    }
+}
+
+/// `|a - b|` at most.
+fn moved(a: Vec3, b: Vec3) -> f64 {
+    norm3_upper([
+        Ivl::difference(a.x, b.x).mag(),
+        Ivl::difference(a.y, b.y).mag(),
+        Ivl::difference(a.z, b.z).mag(),
+    ])
+}
+
+/// Two edges that touch where they meet (row `PF9558`): they leave their vertex one way, and
+/// the face between them narrows to a point there. A line running out on an arc, or two arcs.
+#[derive(Debug, Clone, Copy)]
+struct Touch {
+    /// The unit direction each leaves the vertex in.
+    runs: [Vec3; 2],
+}
+
+impl Touch {
+    /// Whether `edges` touch at `v`. Where one bends more than the other by `bend` they are
+    /// `bend s^2 / 2` apart at `s` along them, so the place where they touch is held along them
+    /// only to `sqrt(2 tol / bend)`, `tol` across: they leave it along one direction to the sine
+    /// `sqrt(2 tol bend)`, and closer than that they are not told from two that touch.
+    fn at(body: &Brep, v: VertexId, edges: [EdgeId; 2], tol: f64) -> Option<Self> {
+        let [a, b] = edges.map(|e| {
+            let run = crate::runout::leaving(body, e, v)?;
+            let edge = body.edge(e)?;
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return None;
+            };
+            let (t, side) = if edge.start().id() == v {
+                (interval.min(), Approach::Above)
+            } else {
+                (interval.max(), Approach::Below)
+            };
+            let [d1, d2] = curve.jet::<2>(t, side).d;
+            let speed = d1.dot(d1);
+            (speed > 0.0).then(|| (run, (d2 - run * d2.dot(run)) / speed))
+        });
+        let ((run, ka), (other, kb)) = (a?, b?);
+        let bend = (ka - kb).length();
+        let sine = run.cross(other).length();
+        (run.dot(other) > 0.0 && sine * sine <= 2.0 * tol * bend)
+            .then_some(Self { runs: [run, other] })
+    }
+
+    /// The way along the unit vector `x` that both edges run: `1` or `-1`, `None` where they do
+    /// not both run mostly along it, one way.
+    fn along(&self, x: Vec3) -> Option<f64> {
+        let [a, b] = self.runs.map(|run| run.dot(x));
+        (a.abs().min(b.abs()) > 0.5 && a * b > 0.0).then_some(a.signum())
+    }
+}
+
+/// The turn mitre of two torus rounds of one radius on one plane support whose edges, two
+/// arcs, touch at the vertex (row `PF9558`), by the angle `t` of the balls about their spines
+/// from the shared support, as [`Lift`] is a cylinder's and a torus's: its foot is where the
+/// two circles `r sin t` off the spines cross. They touch at a quarter turn, where the pin's
+/// march has no tangent to leave the side point along; the height off the line of centres is
+/// read as [`Lift`]'s, `2 sqrt(r) sin((pi/2 - t) / 2)` times a smooth factor.
+#[derive(Debug, Clone, Copy)]
+struct TwoRings {
+    /// The first spine's centre, the direction to the second's and across it to the side the
+    /// edges run to, and out of their plane toward the support.
+    frame: [Vec3; 4],
+    /// The distance between the centres.
+    apart: f64,
+    /// Both rounds' radius.
+    r: f64,
+    /// The spines' radii, and the side of each its foot is on.
+    major: [f64; 2],
+    sides: [f64; 2],
+    /// Which of `R1 + R2 - d`, `R1 - R2 + d` and `R2 - R1 + d` is none at the touch.
+    none: usize,
+    /// How far a point may stand off either round: the edges' gap at the touch is taken as none,
+    /// and the rounds are read in one frame ([`Nominal`]).
+    off: f64,
+    domain: Extent1d,
+}
+
+impl TwoRings {
+    /// The mitre of rounds `[a, b]` on `plane` whose edges touch as `touch`, their side rails
+    /// leaving at `p`; `None` where they are not such a pair within `tol`.
+    fn of([a, b]: [&Ring; 2], plane: &Plane, touch: &Touch, p: Point3, tol: f64) -> Option<Self> {
+        let r = a.minor;
+        let n = plane.frame().z().as_vec();
+        let angle = tol / r.max(a.major).max(b.major).max(1.0);
+        let heights = [a, b].map(|k| (k.frame.origin() - plane.frame().origin()).dot(n));
+        let fits = (b.minor - r).abs() <= tol
+            && [a, b]
+                .iter()
+                .all(|k| k.frame.z().as_vec().cross(n).length() <= angle)
+            && (heights[0] - heights[1]).abs() <= tol
+            && (heights[0].abs() - r).abs() <= tol
+            // the side point a quarter turn on, as beside sides square to the support
+            && ((p - a.frame.origin()).dot(n)).abs() <= tol;
+        let between = b.frame.origin() - a.frame.origin();
+        let between = between - n * between.dot(n);
+        let apart = between.length();
+        if !fits || !(apart > tol) {
+            return None;
+        }
+        let x = between / apart;
+        let [run, _] = touch.runs;
+        let across = run - x * run.dot(x) - n * run.dot(n);
+        let y = across.normalized()?.as_vec();
+        // the edges run out across the line of centres, both one way
+        touch.along(y)?;
+        let w = if heights[0] > 0.0 { -n } else { n };
+        let sides = [a, b].map(|k| {
+            let q = p - k.frame.origin();
+            ((q - n * q.dot(n)).length() - k.major).signum()
+        });
+        // a foot inside its spine's circle stays off the axis
+        if [a, b]
+            .iter()
+            .zip(sides)
+            .any(|(k, s)| s < 0.0 && !(k.major - r > 0.0))
+        {
+            return None;
+        }
+        // the factor that is none at a quarter turn, `2 r (1 - sin t)`, in enclosures: the
+        // radii's sum can round a gap away
+        let (ma, mb) = (a.major, b.major);
+        let [ia, ib, id, ir] = [ma, mb, apart, r].map(Ivl::from);
+        let [sa, sb] = sides;
+        let factors = [
+            (ia + ib - id, sa + sb),
+            (ia - ib + id, sa - sb),
+            (ib - ia + id, sb - sa),
+        ];
+        let none = factors.iter().position(|(_, s)| *s < -1.0)?;
+        // the foot's height squared is the four factors over `4 d^2`: the gap moves it by the
+        // other three's share, and the foot's distance to a centre by that over its radius
+        let mut gap = Ivl::from(0.0);
+        let mut most = ia + ib + ir + ir + id;
+        for (i, (g, s)) in factors.into_iter().enumerate() {
+            if i == none {
+                gap = Ivl::from((g - ir - ir).mag());
+            } else if (g + Ivl::from(s.min(0.0)) * ir).lo > 0.0 {
+                most = most * (g + Ivl::from(s.max(0.0)) * ir);
+            } else {
+                return None;
+            }
+        }
+        let least =
+            (ia + Ivl::from(sa.min(0.0)) * ir).pointwise_min(ib + Ivl::from(sb.min(0.0)) * ir);
+        if !(least.lo > 0.0) {
+            return None;
+        }
+        let read = Nominal {
+            origin: a.frame.origin(),
+            axes: [x, y, w],
+            r,
+            reach: sum(&[ma, mb, apart, r, r]).hi,
+        };
+        let stands = read
+            .ring_off(a, (0.0, 0.0))
+            .max(read.ring_off(b, (apart, 0.0)));
+        let off = (gap * most / (Ivl::from(4.0) * id * id * least) + Ivl::from(stands)).hi;
+        if !(off <= 0.25 * tol) {
+            return None;
+        }
+        Some(Self {
+            frame: [a.frame.origin() - Point3::new(0.0, 0.0, 0.0), x, y, w],
+            apart,
+            r,
+            major: [ma, mb],
+            sides,
+            none,
+            off,
+            domain: Extent1d::new(0.0, core::f64::consts::FRAC_PI_2)?,
+        })
+    }
+}
+
+impl CurveFn<3> for TwoRings {
+    fn domain(&self) -> Extent1d {
+        self.domain
+    }
+
+    fn breaks(&self) -> &[f64] {
+        &[]
+    }
+
+    fn eval<T: Trig>(&self, t: T) -> [T; 3] {
+        let (sin, cos) = t.sin_cos();
+        let delta = T::lift(self.r) * sin;
+        let ([ma, mb], [sa, sb]) = (self.major, self.sides);
+        let [ra, rb] = [(ma, sa), (mb, sb)].map(|(m, s)| T::lift(m) + T::lift(s) * delta);
+        let d = T::lift(self.apart);
+        let factors = [ra + rb - d, ra - rb + d, rb - ra + d];
+        let mut rest = ra + rb + d;
+        for (i, f) in factors.into_iter().enumerate() {
+            if i != self.none {
+                rest = rest * f;
+            }
+        }
+        let (half, _) = ((T::lift(core::f64::consts::FRAC_PI_2) - t) * T::lift(0.5)).sin_cos();
+        let over = T::lift(0.5) / d;
+        let y = T::lift(2.0) * T::lift(self.r).sqrt() * half * rest.sqrt() * over;
+        let x = ((ra - rb) * (ra + rb) + d * d) * over;
+        let h = T::lift(self.r) * cos;
+        let [o, ex, ey, ew] = self.frame;
+        let at = |o: f64, ex: f64, ey: f64, ew: f64| {
+            T::lift(o) + x * T::lift(ex) + y * T::lift(ey) + h * T::lift(ew)
+        };
+        [
+            at(o.x, ex.x, ey.x, ew.x),
+            at(o.y, ex.y, ey.y, ew.y),
+            at(o.z, ex.z, ey.z, ew.z),
+        ]
     }
 }
 
@@ -3548,12 +4206,39 @@ impl Spines {
 /// cylinder's offset line met by the torus's offset circle on the branch `branch` (the
 /// crossing's side of the circle's centre), and it stands `r cos t` out toward the support.
 /// Every point is at `r` from both spines: on both rounds.
+///
+/// Where the two edges touch (row `PF9558`: a block's bottom edge and the edge of a cylinder
+/// cut tangent to the bottom), the offset line touches the offset circle at `t` a quarter
+/// turn: `x` there is the root of a double zero, `sqrt(2 r (1 - sin t))` times a smooth
+/// factor. It is read as `2 sqrt(r) sin((pi/2 - t) / 2)`, the same number, smooth through the
+/// touch. The root itself has no bounded derivative there and no fit of it is certified.
 #[derive(Debug, Clone, Copy)]
 struct Lift {
     spines: Spines,
     sides: (f64, f64),
     branch: f64,
+    /// Whether the edges touch, the gap left between them taken as none; not where they cross at
+    /// an angle, or are further apart or deeper across each other than that.
+    touch: bool,
+    /// How far a point may stand off either round. The rounds are read in one frame
+    /// ([`Nominal`]). The gap `touch` takes as none moves the foot along the cylinder's offset
+    /// line, and its distance `rho'` to the torus's axis by the gap times
+    /// `(rho + |dy|) / (rho + rho')`, at most the gap, as `rho' >= |dy|`.
+    off: f64,
+    /// How far the edges stop short of each other where they should touch, where that is too
+    /// far to take as none: no curve on both rounds ends there. Zero otherwise.
+    short: f64,
     domain: Extent1d,
+}
+
+impl Lift {
+    /// Where the mitre leaves the shared support, over the spines' crossing: the function that is
+    /// fitted, at its own start. On a touch that is not the stored spines' crossing: the gap taken
+    /// as none moves the two apart along the band by many times itself.
+    fn from(&self) -> Point3 {
+        let [x, y, z] = self.eval(self.domain.min());
+        Point3::new(x, y, z)
+    }
 }
 
 impl CurveFn<3> for Lift {
@@ -3572,7 +4257,15 @@ impl CurveFn<3> for Lift {
         let y = T::lift(self.sides.0) * delta;
         let rho = T::lift(s.major) + T::lift(self.sides.1) * delta;
         let dy = y - T::lift(s.centre.1);
-        let x = T::lift(s.centre.0) + T::lift(self.branch) * (rho * rho - dy * dy).sqrt();
+        let along = if self.touch {
+            // `rho^2 - dy^2` as `(rho - |dy|) (rho + |dy|)`, the first `4 r sin^2(u / 2)`
+            let (half, _) = ((T::lift(core::f64::consts::FRAC_PI_2) - t) * T::lift(0.5)).sin_cos();
+            let far = if s.centre.1 > 0.0 { rho - dy } else { rho + dy };
+            T::lift(2.0) * T::lift(s.r).sqrt() * half * far.sqrt()
+        } else {
+            (rho * rho - dy * dy).sqrt()
+        };
+        let x = T::lift(s.centre.0) + T::lift(self.branch) * along;
         let h = T::lift(s.r) * cos;
         let at = |o: f64, ex: f64, ey: f64, ew: f64| {
             T::lift(o) + x * T::lift(ex) + y * T::lift(ey) + h * T::lift(ew)
@@ -3780,13 +4473,13 @@ fn plane_crossing(body: &Brep, plan: &Plan, corner: &Corner) -> Option<PlaneCros
     if !((*pa - *pb).length() <= reach) {
         return None;
     }
-    let xc = spines.crossing(at)?;
-    spines.lift(xc, p, reach)?;
+    let touch = Touch::at(body, v, [*a, *b], tol);
+    let lift = spines.lift(spines.crossing(at)?, touch.as_ref(), p, reach)?;
     Some(PlaneCrossing {
         vertex: v,
         edge: if i == 0 { *b } else { *a },
         ring,
-        point: spines.origin + spines.x * xc,
+        point: lift.from(),
     })
 }
 
@@ -3795,8 +4488,8 @@ fn plane_crossing(body: &Brep, plan: &Plan, corner: &Corner) -> Option<PlaneCros
 /// the two crossings of the spines, where the band's rail ends at either turn, leave it no
 /// more than the tolerance between them (an arc shorter than the rounds allow: each side's
 /// round takes the whole band). Read about the torus's axis, in the edge's own sense from
-/// `here`'s end. Exact in the form read: the crossings are the spines' closed-form ones, as
-/// [`plane_mitre`] builds them. `false` where the other end is no such turn: a band that
+/// `here`'s end. Exact in the form read: each end is where its mitre function starts on the shared
+/// support, including the touch adjustment, as [`plane_mitre`] builds it. `false` where the other end is no such turn: a band that
 /// runs on (tangent into the next round, or ended otherwise) is not judged here.
 fn band_vanishes(body: &Brep, plan: &Plan, here: &PlaneCrossing) -> bool {
     let Some(edge) = body.edge(here.edge) else {
@@ -3820,25 +4513,36 @@ fn band_vanishes(body: &Brep, plan: &Plan, here: &PlaneCrossing) -> bool {
     ) else {
         return false;
     };
+    let left = band_left(
+        &here.ring,
+        [(near, here.point), (away, there.point)],
+        curve.point(interval.mid()),
+    );
+    !(left > body.resolution().approx().mm())
+}
+
+/// The length along `ring`'s spine that two turns leave of its band: each end of its edge with
+/// the place its mitre leaves the shared support ([`Lift::from`]), and the edge's middle, all read
+/// about the torus's axis. None or less where the two mitres meet or pass each other.
+fn band_left(ring: &Ring, [(near, from), (away, to)]: [(Point3, Point3); 2], mid: Point3) -> f64 {
     let (o, x, y) = (
-        here.ring.frame.origin(),
-        here.ring.frame.x().as_vec(),
-        here.ring.frame.y().as_vec(),
+        ring.frame.origin(),
+        ring.frame.x().as_vec(),
+        ring.frame.y().as_vec(),
     );
     let angle = |p: Point3| fmath::atan2((p - o).dot(y), (p - o).dot(x));
     let turn = |d: f64| d.rem_euclid(TAU);
     let wrap = |d: f64| (d + core::f64::consts::PI).rem_euclid(TAU) - core::f64::consts::PI;
     let (a0, a1) = (angle(near), angle(away));
-    let mid = angle(curve.point(interval.mid()));
-    // the edge's sense about the axis from `here`'s end, and its sweep
-    let (sense, sweep) = if turn(mid - a0) < turn(a1 - a0) {
+    // the edge's sense about the axis from `near`, and its sweep
+    let (sense, sweep) = if turn(angle(mid) - a0) < turn(a1 - a0) {
         (1.0, turn(a1 - a0))
     } else {
         (-1.0, turn(a0 - a1))
     };
-    let from = wrap(sense * (angle(here.point) - a0));
-    let to = sweep + wrap(sense * (angle(there.point) - a1));
-    !((to - from) * here.ring.major > body.resolution().approx().mm())
+    let from = wrap(sense * (angle(from) - a0));
+    let to = sweep + wrap(sense * (angle(to) - a1));
+    (to - from) * ring.major
 }
 
 /// Solves the turn mitre at `v` of a cylinder and a torus round on one plane support, `[a,
@@ -3847,8 +4551,10 @@ fn band_vanishes(body: &Brep, plan: &Plan, here: &PlaneCrossing) -> bool {
 /// the sharp edge, ends both faces as their one rib; each rail is trimmed to its end of it.
 ///
 /// The mitre is exact in closed form ([`Lift`]) but not rational: the rib is its cubic fit
-/// ([`fit_within`]) with a certified same-parameter bound within half the resolution's
-/// approximation tolerance, so the rib lies on both rounds within that bound.
+/// ([`fit_within`]) with a certified same-parameter bound that counts how far the closed form
+/// stands off either round ([`Lift::off`]): the two within half the resolution's approximation
+/// tolerance, or where the rounds are read in one frame more loosely than a quarter of it,
+/// within the tolerance ([`fitted_mitre`]).
 ///
 /// # Errors
 ///
@@ -3888,30 +4594,15 @@ pub(crate) fn plane_mitre(
         return Err(CornerError::Apart { gap });
     }
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let touch = Touch::at(body, v, [fa.sole(), fb.sole()], tol);
     let lift = spines
         .crossing(vertex)
-        .and_then(|xc| spines.lift(xc, xa + (xb - xa) * 0.5, reach))
+        .and_then(|xc| spines.lift(xc, touch.as_ref(), xa + (xb - xa) * 0.5, reach))
         .ok_or(CornerError::Shape)?;
-    let aim = FitAim {
-        within: 0.5 * tol,
-        degree: 3,
-        start: None,
-        end: None,
-    };
-    let fitted = fit_within(&lift, &aim, budget, stop).map_err(|e| match e {
-        FitError::Exhausted(x) => CornerError::Exhausted(x),
-        FitError::Stopped(_) => CornerError::Stopped,
-        _ => CornerError::Fit {
-            bound: f64::INFINITY,
-        },
-    })?;
-    if fitted.ended != Ended::Within || !(fitted.bound <= aim.within) {
-        return Err(CornerError::Fit {
-            bound: fitted.bound,
-        });
+    if lift.short > 0.0 {
+        return Err(CornerError::Fit { bound: lift.short });
     }
-    let over = lift.domain;
-    let curve = Curve::Nurbs(Arc::new(fitted.curve));
+    let (curve, over) = fitted_mitre(&lift, lift.off, tol, budget, stop)?;
     end_exact(
         body,
         all,
@@ -3926,6 +4617,37 @@ pub(crate) fn plane_mitre(
         budget,
         stop,
     )
+}
+
+/// The cubic fit of a mitre in closed form that stands at most `off` off either round; with its
+/// run. The fit's certified bound and `off` together are within half `tol` where `off` is within a
+/// quarter. Past that (edges that cross at an angle, their rounds read within `tol` only) they are
+/// within `tol`, or the mitre is refused by the two together.
+fn fitted_mitre(
+    mitre: &impl CurveFn<3>,
+    off: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Curve, Extent1d), CornerError> {
+    let aim = FitAim {
+        within: (0.5 * tol - off).max(0.25 * tol),
+        degree: 3,
+        start: None,
+        end: None,
+    };
+    let fitted = fit_within(mitre, &aim, budget, stop).map_err(|e| match e {
+        FitError::Exhausted(x) => CornerError::Exhausted(x),
+        FitError::Stopped(_) => CornerError::Stopped,
+        _ => CornerError::Fit {
+            bound: f64::INFINITY,
+        },
+    })?;
+    let bound = sum(&[fitted.bound, off]).hi;
+    if fitted.ended != Ended::Within || !(fitted.bound <= aim.within) || !(bound <= tol) {
+        return Err(CornerError::Fit { bound });
+    }
+    Ok((Curve::Nurbs(Arc::new(fitted.curve)), mitre.domain()))
 }
 
 /// Ends both analytic faces `[a, b]` of a turn at `v` on the mitre `curve` over `over`
@@ -4297,6 +5019,9 @@ fn climbing_on(
 /// faces stay analytic; the rib is sampled, owed its certificate ([`Owed::RibTangentEnd`],
 /// or [`Owed::RibTrace`] where the march ends on no tangent end), as [`marched_mitre`]'s.
 ///
+/// Two rounds of one radius on two arcs that touch at `v` ([`TwoRings`], row `PF9558`) meet in
+/// closed form, fitted and certified as [`plane_mitre`]'s.
+///
 /// # Errors
 ///
 /// [`CornerError::Apart`] where the side rails end apart, the shared rails do not cross,
@@ -4329,6 +5054,34 @@ pub(crate) fn exact_mitre(
         return exact_side_turn(body, all, v, [a, b], [xa, xb], reach, res, budget, stop);
     }
     let x = xa + (xb - xa) * 0.5;
+    let tol = res.approx().mm();
+    let touch = Touch::at(body, v, [fa.sole(), fb.sole()], tol);
+    // two rounds of one radius whose edges, two arcs, touch: their mitre in closed form (row
+    // `PF9558`)
+    if let Some(touch) = &touch
+        && let (Some(ra), Some(rb)) = (round_of(fa), round_of(fb))
+        && let (Some(ra), Some(rb)) = (Ring::of(&ra), Ring::of(&rb))
+        && a0.face == b0.face
+        && let Some(Surface::Plane(plane)) = body.face(a0.face).map(scx_brep::Face::surface)
+        && let Some(mitre) = TwoRings::of([&ra, &rb], plane, touch, x, tol)
+    {
+        let (curve, over) = fitted_mitre(&mitre, mitre.off, tol, budget, stop)?;
+        return end_exact(
+            body,
+            all,
+            v,
+            [a, b],
+            &curve,
+            over,
+            None,
+            None,
+            reach,
+            res,
+            budget,
+            stop,
+        )
+        .map(|()| None);
+    }
     let (c, gap) = crossing(a0, b0, x, budget, stop)?;
     if !(gap <= reach) {
         return Err(CornerError::Apart { gap });
@@ -4703,19 +5456,38 @@ pub(crate) fn march_rounds(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(crate::rib_march::Marched, Arc<Recorded>), CornerError> {
-    let mut on = Vec::with_capacity(2);
-    for f in f {
-        on.push(queried(f)?);
-    }
-    let [(sa, da), (sb, db)] = on.as_slice() else {
-        return Err(CornerError::Faces);
-    };
-    march_on([(sa, *da), (sb, *db)], ends, reach, res, budget, stop)
+    let [(sa, da), (sb, db)] = [queried(f[0])?, queried(f[1])?];
+    let [fa, fb] = [own_net(f[0], &sa, da)?, own_net(f[1], &sb, db)?];
+    march_on(
+        [(&sa, da), (&sb, db)],
+        [&fa, &fb],
+        ends,
+        reach,
+        res,
+        budget,
+        stop,
+    )
 }
 
-/// [`march_rounds`] on two surfaces, each over its box of parameters where it has one.
+/// `on`, face `f`'s surface, a net cut to its own part `d` ([`own_part`]) on the same parameters:
+/// to look for a foot on, and for nothing else (row `PF9453`). A joined round that runs past a whole
+/// turn of its rim lies over itself at the corner, and the nearest point of the whole net was found
+/// on the copy a turn away, outside the box the march keeps to, so the march declined. The cut can
+/// round the control points it makes, so no distance is measured on it. An analytic face's surface,
+/// and a net that is the face's own throughout, come back as they are.
+fn own_net(f: &BlendFace, on: &Surface, d: Option<Extent2d>) -> Result<Surface, CornerError> {
+    match d.filter(|_| f.exact.is_none()) {
+        Some(d) => on.restrict(d).map_err(|_| CornerError::Shape),
+        None => Ok(on.clone()),
+    }
+}
+
+/// [`march_rounds`] on two surfaces, each over its box of parameters where it has one. The ends'
+/// feet are looked for on `feet`, each the surface itself or a part of it on the same parameters:
+/// the march starts from their parameters, and corrects and measures on the surfaces.
 fn march_on(
     on: [(&Surface, Option<Extent2d>); 2],
+    feet: [&Surface; 2],
     ends: [Point3; 2],
     reach: f64,
     res: Resolution,
@@ -4727,7 +5499,7 @@ fn march_on(
     let origin = Point2::new(0.0, 0.0);
     let mut at = ends.map(|p| (p, [origin; 2]));
     for (q, uv) in &mut at {
-        for (slot, (surface, d)) in uv.iter_mut().zip(s.into_iter().zip(&dom)) {
+        for (slot, (surface, d)) in uv.iter_mut().zip(feet.into_iter().zip(&dom)) {
             *slot = match surface.invert(*q, None, d.as_ref(), budget, stop) {
                 Ok(i) => i.into_foot().at,
                 Err(SurfaceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
@@ -5440,10 +6212,11 @@ fn runs_on(
 /// only the shallower surface's continuation past its rail. Ends no further apart along the
 /// edge than `reach` are neither order, and refused.
 ///
-/// The other order is taken only where the right one has no cut, or a torus's marched cut
-/// where the deeper round takes no more than `reach` of the shallower side rail (a sliver
-/// under the zone), and is as right there: [`between_rails`] lets it pass only where what it
-/// leaves out is within `reach`.
+/// The other order is taken only where the right one has no cut: [`between_rails`] lets it pass
+/// only where what it leaves out is within `reach`. It is never taken for a cut that is merely
+/// thin (row `PF8620`): the shallower round run on past its own rail turns back over the
+/// material, and its cut runs back along the sharp edge, a spike as long as the two ends are
+/// apart (6e-3 mm for a depth of 7e-6).
 ///
 /// **The cut** is the deeper round's section by the shallower one's side plane: in closed
 /// form where there is one ([`side_cut`]); a torus cut off its axis has none, and is the pin's
@@ -5490,24 +6263,9 @@ fn exact_side_turn(
         let (fd, fs) = (face(all, deep)?, face(all, shallow)?);
         runs_on(body, fd, fs, shallow.2, vertex, reach, res, budget, stop)
     };
-    // where the deeper round takes no more than the reach of the shallower side rail (its
-    // end on the deeper round within the reach of its own end), the marched cut bounds a
-    // sliver under the zone: there the other order, the shallower round run on, is the true
-    // part within it, as where the right order has no cut at all
-    let first = ordered(deep, shallow)?;
-    let thin = match &first {
-        Some(turn) if matches!(turn.cut, Cut::Marched) => {
-            side_ends(body, v, &[], all, [deep, shallow])
-                .is_ok_and(|[_, end]| !((turn.fv - end).length() > reach))
-        }
-        _ => false,
-    };
-    let (deep, shallow, turn) = match first {
-        Some(turn) if !thin => (deep, shallow, turn),
-        first => match ordered(shallow, deep)? {
-            Some(other) => (shallow, deep, other),
-            None => (deep, shallow, first.ok_or(apart)?),
-        },
+    let (deep, shallow, turn) = match ordered(deep, shallow)? {
+        Some(turn) => (deep, shallow, turn),
+        None => (shallow, deep, ordered(shallow, deep)?.ok_or(apart)?),
     };
     let (fd, fs) = (face(all, deep)?, face(all, shallow)?);
     let (Some((d0, d1)), Some((s0, s1))) = (pair(fd, fs), pair(fs, fd)) else {
@@ -6173,6 +6931,7 @@ pub(crate) fn stepped_mitre(
         // pin's op
         let (m, rec) = march_on(
             [(chamfer.0, Some(chamfer.1)), (&side, Some(uv))],
+            [chamfer.0, &side],
             [q, own],
             reach,
             res,
@@ -6974,7 +7733,7 @@ mod tests {
         let xc = spines.crossing(Point3::new(4.0, 0.0, 10.0)).unwrap();
         assert!((xc - 14.0_f64.sqrt()).abs() < 1e-12);
         let side = Point3::new(4.0, 0.0, 10.0 - R);
-        let lift = spines.lift(xc, side, 1e-9).unwrap();
+        let lift = spines.lift(xc, None, side, 1e-9).unwrap();
         let dom = lift.domain;
         let at = |t: f64| {
             let [x, y, z] = lift.eval(t);
@@ -7092,11 +7851,275 @@ mod tests {
         // the foot 0.1 off the cylinder's spine and 0.1 inside the circle
         let up = (R * R - 0.01_f64).sqrt();
         let above = Point3::new(0.1, 0.6, 10.0 - R + up);
-        let lift = spines.lift(xc, above, 1e-9).unwrap();
+        let lift = spines.lift(xc, None, above, 1e-9).unwrap();
         let [px, py, pz] = lift.eval(lift.domain.max());
         assert!((Point3::new(px, py, pz) - above).length() < 1e-12);
         let below = Point3::new(0.1, 0.6, 10.0 - R - up);
-        assert!(spines.lift(xc, below, 1e-9).is_none());
+        assert!(spines.lift(xc, None, below, 1e-9).is_none());
+    }
+
+    /// The approximation tolerance the touching rounds below are read within.
+    const TOL: f64 = 5e-6;
+
+    /// A round of 2 on an arc: its spine of `major` about `(x, y, z)`, square to `axis`.
+    fn arc_round([x, y, z]: [f64; 3], axis: Vec3, major: f64) -> super::Ring {
+        let across = Vec3::new(1.0, 0.0, 0.0);
+        super::Ring {
+            frame: Frame::new(Point3::new(x, y, z), axis, across).unwrap(),
+            major,
+            minor: 2.0,
+        }
+    }
+
+    /// The plane `z = 0`.
+    fn floor() -> Plane {
+        Plane::new(Frame::WORLD)
+    }
+
+    fn up() -> Vec3 {
+        Vec3::new(0.0, 0.0, 1.0)
+    }
+
+    /// The largest distance of `mitre` from the balls' rounds `off`, at 257 places.
+    fn furthest(mitre: &impl CurveFn<3>, off: impl Fn(Point3) -> f64) -> f64 {
+        let dom = mitre.domain();
+        (0..=256)
+            .map(|k| {
+                let [x, y, z] = mitre.eval(dom.min() + dom.length() * f64::from(k) / 256.0);
+                off(Point3::new(x, y, z)).abs()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// How far `p` stands off the round `k`.
+    fn off_ring(k: &super::Ring, p: Point3) -> f64 {
+        let q = p - k.frame.origin();
+        let h = q.dot(k.frame.z().as_vec());
+        let rho = (q.dot(q) - h * h).sqrt();
+        fmath::hypot(rho - k.major, h) - k.minor
+    }
+
+    /// Row `PF9558`: two arcs that touch at `(10, 0)` along y, rounded by 2. Whatever sets the
+    /// two rounds apart from a pair in one plane that touches is counted once in `off`, and a
+    /// pair further off than a quarter of the tolerance is no such pair, in either order.
+    #[test]
+    fn two_rings_count_every_difference_between_their_rounds() {
+        let run = Vec3::new(0.0, 1.0, 0.0);
+        let touch = super::Touch { runs: [run, run] };
+        let read = |a: &super::Ring, b: &super::Ring, p: Point3| {
+            [[a, b], [b, a]].map(|pair| super::TwoRings::of(pair, &floor(), &touch, p, TOL))
+        };
+        let a = arc_round([0.0, 0.0, 2.0], up(), 12.0);
+        let tilted = Vec3::new(1e-7, 0.0, 1.0);
+        let held = [
+            ("none", 0.0, arc_round([20.0, 0.0, 2.0], up(), 12.0)),
+            (
+                "height",
+                1e-6,
+                arc_round([20.0, 0.0, 2.000_001], up(), 12.0),
+            ),
+            ("tilt", 1e-6, arc_round([20.0, 0.0, 2.0], tilted, 12.0)),
+            (
+                "apart",
+                5e-7,
+                arc_round([20.0, 0.0, 2.0], up(), 12.0 - 5e-7),
+            ),
+            (
+                "across",
+                5e-7,
+                arc_round([20.0, 0.0, 2.0], up(), 12.0 + 5e-7),
+            ),
+        ];
+        for (what, by, b) in held {
+            for mitre in read(&a, &b, Point3::new(10.0, 0.0, 2.0)) {
+                let mitre = mitre.unwrap_or_else(|| panic!("{what}"));
+                let off = furthest(&mitre, |p| off_ring(&a, p).abs().max(off_ring(&b, p).abs()));
+                assert!(off <= mitre.off + 1e-13, "{what}: {off} past {}", mitre.off);
+                assert!(mitre.off >= 0.9 * by, "{what}: {}", mitre.off);
+                assert!(by > 0.0 || mitre.off < 1e-11, "{what}: {}", mitre.off);
+            }
+        }
+        // each difference within the tolerance, and the mitre 4e-6 off the second round
+        let high = arc_round([20.0, 0.0, 2.000_004], up(), 12.0);
+        let mut wide = arc_round([20.0, 0.0, 2.0], up(), 12.0);
+        wide.minor += 2e-6;
+        for b in [&high, &wide] {
+            let p = Point3::new(10.0, 0.0, 2.000_002);
+            assert!(read(&a, b, p).iter().all(Option::is_none));
+        }
+        // a gap of 2^-17 that the sum of the radii rounds away
+        let h = 34_359_738_368.0;
+        let a = arc_round([0.0, 0.0, 2.0], up(), h + 2.0);
+        let b = arc_round([2.0 * h, 0.0, 2.0], up(), h + 2.0 + 1.0 / 131_072.0);
+        let p = Point3::new(h, 0.0, 2.0);
+        assert!(read(&a, &b, p).iter().all(Option::is_none));
+    }
+
+    /// The spines of rounds of 2 on the edge `y = 0` and on an arc of radius 20 whose lowest
+    /// point is `low` under it, both edges in `z = 0`; the cylinder's axis tilted out of the
+    /// plane by `tilt`.
+    fn line_and_arc(low: f64, tilt: f64) -> (Cylinder, super::Ring, Spines) {
+        let along = Vec3::new(1.0, 0.0, tilt);
+        let axis = Frame::new(Point3::new(0.0, 2.0, 2.0), along, Vec3::new(0.0, 1.0, 0.0));
+        let cyl = Cylinder::new(axis.unwrap(), Length::from_mm(2.0), Sense::Forward).unwrap();
+        let tor = arc_round([0.0, 20.0 - low, 2.0], up(), 22.0);
+        let spines = Spines::of(&cyl, &tor, &floor(), TOL).unwrap();
+        (cyl, tor, spines)
+    }
+
+    /// Row `PF9558`: a line and an arc that touch at the origin. The closed form stands off
+    /// either round by no more than it says: the gap, and the drift of a cylinder's axis that
+    /// leaves the plane over the length of the mitre.
+    #[test]
+    fn a_lift_counts_the_gap_and_the_drift_of_its_axis() {
+        let side = Point3::new(0.0, 0.0, 2.0);
+        for (low, tilt) in [
+            (0.0, 0.0),
+            (1e-6, 0.0),
+            (-1e-6, 0.0),
+            (0.0, 1e-8),
+            (1e-6, 2e-9),
+        ] {
+            let (cyl, tor, spines) = line_and_arc(low, tilt);
+            let xc = spines.crossing(Point3::new(-1.0, 0.0, 0.0)).unwrap();
+            let lift = spines.lift(xc, None, side, TOL).unwrap();
+            assert!(lift.touch, "{low} {tilt}");
+            let (o, d) = (cyl.frame().origin(), cyl.frame().z().as_vec());
+            let off = furthest(&lift, |p| {
+                let on_line = (p - o).cross(d).length() - 2.0;
+                on_line.abs().max(off_ring(&tor, p).abs())
+            });
+            assert!(
+                off <= lift.off + 1e-13,
+                "{low} {tilt}: {off} past {}",
+                lift.off
+            );
+            assert!(lift.off >= low.abs(), "{low} {tilt}: {}", lift.off);
+            assert!(
+                low != 0.0 || tilt != 0.0 || lift.off < 1e-11,
+                "{}",
+                lift.off
+            );
+        }
+        // the axis is read within the tolerance, and drifts by more than a quarter of it
+        let (.., spines) = line_and_arc(0.0, 2e-7);
+        let xc = spines.crossing(Point3::new(-1.0, 0.0, 0.0)).unwrap();
+        let lift = spines.lift(xc, None, side, TOL).unwrap();
+        assert!(!lift.touch && lift.off > 0.25 * TOL, "{}", lift.off);
+    }
+
+    /// Row `PF9558`: only edges that touch take the side they run to, and only where both run
+    /// one way. A shallow crossing keeps the one its vertex is at, on either side of the
+    /// quarter of the tolerance and of the angle [`super::Touch::at`] reads as a touch.
+    #[test]
+    fn a_shallow_crossing_keeps_the_side_its_vertex_is_on() {
+        let side = Point3::new(0.0, 0.0, 2.0);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let near = Vec3::new(1.0, 1e-4, 0.0);
+        for (low, touches) in [
+            (0.0, true),
+            (0.24 * TOL, true),
+            (0.26 * TOL, false),
+            (0.99 * TOL, false),
+            (1.01 * TOL, false),
+        ] {
+            let (.., spines) = line_and_arc(low, 0.0);
+            for at in [-1.0, 1.0] {
+                let vertex = Point3::new(at * (40.0 * low).sqrt(), 0.0, 0.0);
+                let stored = at * (22.0_f64 * 22.0 - 18.0 * 18.0).sqrt();
+                let branch = |runs: [Vec3; 2]| {
+                    let xc = spines.crossing(vertex).unwrap();
+                    assert!(low == 0.0 || (xc - stored).abs() < 1e-3, "{low} {at}: {xc}");
+                    let touch = super::Touch { runs };
+                    // the reach of a turn whose rails are exact
+                    let lift = spines.lift(stored, Some(&touch), side, 4.0 * TOL).unwrap();
+                    assert_eq!(lift.touch, touches, "{low}");
+                    let to = lift.from();
+                    // on a touch `2 sqrt(r M')`, `2 M'` the major radius and the centre's height
+                    let start = if touches {
+                        (2.0 * 2.0 * (22.0 + 18.0 - low)).sqrt()
+                    } else {
+                        (22.0_f64 * 22.0 - (18.0 - low) * (18.0 - low)).sqrt()
+                    };
+                    assert!((to.x - lift.branch * start).abs() < 1e-12, "{low}: {to:?}");
+                    lift.branch
+                };
+                for way in [-1.0, 1.0] {
+                    let to = if touches { way } else { at };
+                    assert_eq!(branch([x * way, near * way]), to, "{low} {at} {way}");
+                    assert_eq!(branch([near * way, x * way]), to, "{low} {at} {way}");
+                }
+                assert_eq!(branch([x, -near]), at, "{low}");
+                assert_eq!(branch([-near, x]), at, "{low}");
+            }
+        }
+    }
+
+    /// Row `PF9558`: the route reads what is left of the arc's band from the place the fitted
+    /// mitre starts, on either side of a true touch. A round of 0.01 on an arc of radius 100: a
+    /// gap of 1e-6 moves the stored spines' crossing 5e-5 along the band, ten tolerances, and a
+    /// second end a tolerance from the start is told on its right side of it.
+    #[test]
+    fn the_band_is_read_from_where_the_fitted_mitre_starts() {
+        let (r, major) = (0.01, 100.0);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let axis = Frame::new(Point3::new(0.0, r, r), x, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        let cyl = Cylinder::new(axis, Length::from_mm(r), Sense::Forward).unwrap();
+        for low in [-1e-6, 0.0, 1e-6] {
+            let centre = Point3::new(0.0, major - r - low, r);
+            let tor = super::Ring {
+                frame: Frame::new(centre, up(), x).unwrap(),
+                major,
+                minor: r,
+            };
+            let spines = Spines::of(&cyl, &tor, &floor(), TOL).unwrap();
+            for way in [1.0, -1.0] {
+                let touch = super::Touch { runs: [x * way; 2] };
+                let xc = spines.crossing(Point3::new(way, 0.0, 0.0)).unwrap();
+                let side = Point3::new(0.0, 0.0, r);
+                let lift = spines.lift(xc, Some(&touch), side, 4.0 * TOL).unwrap();
+                assert!(lift.touch && lift.branch == way, "{low}");
+                let aim = FitAim {
+                    within: 0.5 * TOL - lift.off,
+                    degree: 3,
+                    start: None,
+                    end: None,
+                };
+                let fit = fit_within(&lift, &aim, &mut Budget::unlimited(), &Stop::new()).unwrap();
+                assert_eq!(fit.ended, Ended::Within);
+                let start = scx_curve::Curve::Nurbs(std::sync::Arc::new(fit.curve)).point(0.0);
+                let angle = |p: Point3| {
+                    let q = p - centre;
+                    fmath::atan2(q.x, -q.y)
+                };
+                let along = |p: Point3| angle(p) * major;
+                let apart = along(lift.from()) - along(start);
+                assert!(apart.abs() < 1e-9, "{low} {way}: {apart}");
+                let stored = along(Point3::new(xc, r, r)) - along(start);
+                assert!(
+                    (stored - way * low * 50.0).abs() < 1e-6,
+                    "{low} {way}: {stored}"
+                );
+                // the arc's edge runs from the touch to 1 past the start, where a second mitre
+                // starts `left` along the band from the first, or as far before it
+                let on = |s: f64| {
+                    let (sin, cos) = fmath::sin_cos(s / major);
+                    centre + Vec3::new(major * sin, -major * cos, 0.0)
+                };
+                let touching = on(0.0);
+                let far = on(along(start) + way);
+                let mid = on(0.5 * (along(start) + way));
+                for left in [1.1 * TOL, 0.9 * TOL, 0.0, -1.1 * TOL] {
+                    let second = on(along(start) + way * left);
+                    let ends = [(touching, lift.from()), (far, second)];
+                    for ends in [ends, [ends[1], ends[0]]] {
+                        let got = super::band_left(&tor, ends, mid);
+                        assert!((got - left).abs() < 1e-9, "{low} {way}: {got}, not {left}");
+                        assert_eq!(got > TOL, left > TOL, "{low} {way} {left}");
+                    }
+                }
+            }
+        }
     }
 
     fn ring(t: &Torus) -> super::Ring {
@@ -7115,6 +8138,7 @@ mod held_tests {
     use scx_curve::{Circle, Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
@@ -7281,6 +8305,48 @@ mod held_tests {
         }
     }
 
+    /// Row `PF9453`: a net cut to a part keeps its parameters and not its points, which are rounded
+    /// where they are stored. Here a flat net at `2^30` cut at 0.02, and a line inside the part: the
+    /// cut's own bound for the line is under the distance on the net the face holds. So a rib's
+    /// distance is taken on that net, and there it holds.
+    #[test]
+    fn a_line_s_distance_is_that_from_the_whole_net_not_from_a_cut_of_it() {
+        let h = 1_073_741_824.0;
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [
+            [h, 0.0, 0.0],
+            [h, 1.0, 0.0],
+            [h + 1.0, 0.0, 0.0],
+            [h + 1.0, 1.0, 0.0],
+        ];
+        let net = NurbsSurface::new(
+            line(),
+            line(),
+            Net::new(2, 2, points.to_vec()).unwrap(),
+            None,
+        );
+        let whole = Surface::Nurbs(Arc::new(net.unwrap()));
+        let part = Extent2d::from_bounds(0.02, 0.0, 1.0, 1.0).unwrap();
+        let cut = whole.restrict(part).unwrap();
+        let from = Point3::new(h + 0.04, 0.0, 0.0);
+        let curve = Curve::Line(Line::new(from, Vec3::new(0.0, 1.0, 0.0)).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        // the net is x = h + u, so the miss is exact: h + 0.04 as stored, less h, is no rounding
+        let miss = |pc: &Curve2| {
+            (0..=64)
+                .map(|k| ((from.x - h) - pc.point(f64::from(k) / 64.0).x).abs())
+                .fold(0.0, f64::max)
+        };
+        let (on_cut, said) = held(&cut, &curve, over);
+        assert!(
+            said < miss(&on_cut),
+            "the cut's bound {said} holds on the net: {}",
+            miss(&on_cut)
+        );
+        let (on_whole, said) = held(&whole, &curve, over);
+        assert!(miss(&on_whole) <= said, "{said} under {}", miss(&on_whole));
+    }
+
     /// The edge two such faces share records the larger of their distances whichever comes
     /// first, though their feet are the same and both pcurves are closed forms, and wherever
     /// they lie.
@@ -7327,7 +8393,7 @@ mod section_tests {
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::{Cylinder, FaceRail, Sections, rail_on_cylinder};
+    use super::{Cylinder, FaceRail, Profile, Sections, rail_on_cylinder};
 
     fn rail(dir: Vec3) -> FaceRail {
         let line2 = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
@@ -7356,6 +8422,7 @@ mod section_tests {
             let rails = pair(beta);
             let s = Sections {
                 r,
+                profile: Profile::Circle,
                 n: Vec3::new(0.0, 0.0, 1.0),
                 rails: [&rails[0], &rails[1]],
                 side: [1.0, -1.0],
@@ -7403,6 +8470,7 @@ mod section_tests {
         let rails = pair(0.0);
         let s = Sections {
             r,
+            profile: Profile::Circle,
             n: Vec3::new(0.0, 0.0, 1.0),
             rails: [&rails[0], &rails[1]],
             side: [1.0, -1.0],
@@ -7482,6 +8550,7 @@ mod tee_tests {
             moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
+            later: Vec::new(),
         }
     }
 
@@ -8327,6 +9396,7 @@ mod generator_tests {
             moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
+            later: Vec::new(),
         }
     }
 

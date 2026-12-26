@@ -31,6 +31,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -802,6 +803,16 @@ pub(super) fn close(
         return Ok(Closed::Other);
     }
 
+    // The seam touches the circle where the two pass each other by no more than the coincidence, as
+    // where the flat alone cuts the ball (PF8530); farther it crosses it twice or not at all.
+    let far = ball_on
+        .o
+        .x
+        .abs()
+        .max(ball_on.o.y.abs())
+        .max(ball_on.o.z.abs())
+        + ball_on.radius.mm();
+    let reach = body.resolution().contact().mm() + rounding_of_copies(far).mm();
     // The seam's meridian, and the poles in the gap.
     let poles = ball_on.poles;
     let in_gap = poles.map(|p| past.off(p, &ball_on) > tol && short.off(p, &ball_on) > -tol);
@@ -864,7 +875,7 @@ pub(super) fn close(
                 marks.push((*t, n));
             }
         }
-        for t in crossings(&short, m, Some((&ball_on, tol))) {
+        for t in crossings(&short, m, Some((&ball_on, reach))) {
             let p = m.curve.point(t);
             let near = marks
                 .iter()
@@ -956,7 +967,7 @@ pub(super) fn close(
     };
     let mut touched: Option<Touch> = None;
     if let Some(m) = &meridian
-        && let Some(t) = touch(&short, m, &ball_on, tol)
+        && let Some(t) = touch(&short, m, &ball_on, reach)
         && let Some(k) = stretches
             .iter()
             .position(|s| s.0.min() < t && t < s.0.max())

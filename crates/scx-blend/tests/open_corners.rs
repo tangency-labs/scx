@@ -121,8 +121,9 @@ fn a_filled_corner_opened_leaves_a_sheet_with_its_hole() {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let filled = blend_with(&body, &asks, &BlendOptions::default(), &mut cx).unwrap();
-    let [fill] = filled.fills.as_slice() else {
-        panic!("{:?}", filled.fills);
+    let fills = filled.fills();
+    let [fill] = fills.as_slice() else {
+        panic!("{:?}", filled.fills());
     };
     let got = open(&body, &asks).unwrap();
     let out = &got.done.body;

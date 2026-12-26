@@ -77,15 +77,20 @@ fn only_the_picked_area_is_cut_at_every_push() {
                     let want = left(up, post == "beside", hole == "above", ends == "two");
                     let r = run(&case, &[Mode::Prove, Mode::Sample]);
                     assert_eq!(r.modes.len(), 2);
+                    let said: &[&str] = match up {
+                        u if u < 7.0 => &[],
+                        7.0 => &["FaceUsedUp"],
+                        _ => &["FaceUsedUp", "LeftStanding"],
+                    };
                     for m in &r.modes {
                         // From flush on, the posts' walls under the block are used up, and that
-                        // is said (row PF7500). Nothing else is, and short of it nothing at all.
+                        // is said (row PF7500). Past it the block's bottom is left standing over the
+                        // end (row PF8520). Nothing else is, and short of flush nothing at all.
                         assert!(
                             m.not_made.is_none()
                                 && m.unmet.is_empty()
                                 && m.outcome.rank == if up < 7.0 { 4 } else { 3 }
-                                && m.warnings.is_empty() == (up < 7.0)
-                                && m.warnings.iter().all(|w| w == "FaceUsedUp")
+                                && m.warnings.iter().eq(said)
                                 && m.volume.is_some_and(|(v, _)| (v - want).abs() < 1e-6),
                             "{up} {post} {hole} {ends} {how}: want {want}, {m:?}"
                         );

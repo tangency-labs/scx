@@ -16,18 +16,29 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
-
-use scx_curve::INNER_POLE_ZONE;
-use scx_num::vector3d::{Point3, Vec3};
-
-use super::{
-    Chain, Claim, Near, Open, Out, Placed, SsiError, Touch, along_convex, clear_by,
-    collapse_pole_spans, face_gap, face_hull, feet_on, floor_answered, left_by_valleys,
-    nearest_cross, off_traced_poles, placed_skipping, runs, runs_from, standing, touches,
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_surface::{
+    Cylinder, Definition, Plane, Sphere, SpindlePart, SpindleTorus, Surface, Torus, TorusPart,
 };
+
+use scx_curve::{Curve2, INNER_POLE_ZONE};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+
+use super::super::difference::{Difference, SpindlePair};
+use super::super::zeros::Join;
+
+use scx_algo::bernstein::Bernstein2;
+
+use super::super::zeros::{Rules as _, column, crossing_past};
+use super::{
+    Chain, Claim, Near, Open, Out, Placed, Touch, along_convex, clear_by, collapse_pole_spans,
+    edge_bend, face_gap, face_hull, feet_on, floor_answered, left_by_valleys, nearest_cross,
+    node_arms, off_traced_poles, onto_nodes, placed_skipping, point_of_run, runs, runs_from,
+    stand_again, standing, touches,
+};
+use crate::error::SsiError;
 
 /// A cylinder of radius 10 about z as a NURBS net, over most of a turn (`u` is its arc
 /// length) and heights -2 to 2; the plane z = 0, its `u` and `v` along x and y, which meets
@@ -59,6 +70,8 @@ fn out<'a>(ns: &'a Surface, ne: &'a Extent2d, fs: &'a Surface, fe: &'a Extent2d)
         rule: super::Rule::CERTIFIED,
         margined: std::sync::OnceLock::new(),
         unsettled: std::sync::OnceLock::new(),
+        nodes: &[],
+        beside: false,
     }
 }
 
@@ -421,7 +434,6 @@ fn a_crossing_along_a_floor_from_its_zone_is_the_floor() {
 /// one ending elsewhere, answers nothing.
 #[test]
 fn a_crossing_is_answered_by_the_floor_s_span_as_emitted() {
-    use scx_nurbs::{KnotVector, NurbsCurve};
     let ns = Surface::Plane(Plane::new(Frame::WORLD));
     let mut c = chain(611, 6e-6, 0.8, 1.0, Some([Open::Loose, Open::Rim]));
     c.sag = 1e-7;
@@ -704,6 +716,8 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
                 chart: None,
                 crossed: 0,
                 owes: false,
+                bend: None,
+                along: None,
             });
         }
         let end = vs[4].p;
@@ -1554,4 +1568,691 @@ fn a_corner_is_zero_only_where_every_square_there_reads_it_so() {
     assert_eq!(agreed(1, 1, Some((2, false))), (false, vec![(2, false)]));
     assert_eq!(agreed(0, 0, None), (true, vec![(3, true)]));
     assert_eq!(agreed(3, 1, Some((0, false))), (false, vec![(0, false)]));
+}
+
+/// The spindle of arc radius 109/6 about a circle of radius 91/6, its axis through the origin
+/// along `z`: its net, extent and torus. It is 3 mm from its axis at its widest.
+fn lemon(z: Vec3) -> (Surface, Extent2d, SpindleTorus) {
+    let mm = Length::from_mm;
+    let f = Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let p = SpindlePart::new(&f, mm(91.0 / 6.0), mm(109.0 / 6.0), TorusPart::Lemon).unwrap();
+    let over = p.over();
+    let Definition::Revolution(r) = p.surface().definition() else {
+        panic!("a revolution");
+    };
+    let t = r.spindle_torus(&over).unwrap();
+    (Surface::Nurbs(Arc::new(p.to_nurbs().unwrap())), over, t)
+}
+
+/// [`node_arms`] on two spindles 60 degrees apart. They cross in the planes square to the sum and
+/// to the difference of their axes, `a` and `b`, so at the node `3 a x b / |a x b|` the four arms
+/// run along `+-(a + b)` and `+-(a - b)`: that is where the chains are laid here, not read from the
+/// saddle.
+#[test]
+fn a_node_has_just_the_arms_its_saddle_gives_it() {
+    const TOL: f64 = 1e-5;
+    let a = Vec3::new(0.0, 0.0, 1.0);
+    let b = Vec3::new(0.75_f64.sqrt(), 0.0, 0.5);
+    let ((ns, all, ta), (_, _, tb)) = (lemon(a), lemon(b));
+    let d = Difference::of(&SpindlePair::new([ta, tb], [0.0; 2]).unwrap()).unwrap();
+    let p = Point3::new(0.0, 3.0, 0.0);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let node = ns
+        .invert(p, None, Some(&all), &mut budget, &stop)
+        .unwrap()
+        .into_foot()
+        .at;
+    assert!(all.x_min() < node.x && node.x < all.x_max());
+    let jet = ns.jet::<1>(node, [Approach::Above; 2]);
+    let (u, v) = (jet.get(1, 0).unwrap(), jet.get(0, 1).unwrap());
+    // `u` runs round the axis and `v` along it, square to each other.
+    let arm = |way: Vec3, end: Open| Chain {
+        verts: [0.0, 1e-3, 0.2]
+            .map(|s| {
+                let to = way * (s / way.length());
+                let uv = Point2::new(to.dot(u) / u.dot(u), to.dot(v) / v.dot(v));
+                (Point2::new(node.x + uv.x, node.y + uv.y), 1e-9)
+            })
+            .to_vec(),
+        ends: Some([end, Open::Loose]),
+        sag: 0.0,
+        net: 0.0,
+        d2: 0.0,
+    };
+    let ways = [a + b, a - b, (a + b) * -1.0, (a - b) * -1.0];
+    let beside =
+        Extent2d::from_bounds(node.x - 1e-7, node.y - 1e-7, node.x + 1e-7, node.y + 1e-7).unwrap();
+    let beside = Join {
+        uv: beside,
+        bbox: Extent3d::from_point(p).unwrap(),
+        more: 1e-6,
+    };
+    let ask = |e: &Extent2d, chains: &mut [Chain]| {
+        node_arms(
+            &d,
+            [0.0; 3],
+            (&ns, e),
+            &BTreeMap::new(),
+            std::slice::from_ref(&beside),
+            chains,
+            TOL,
+        )
+    };
+    let refused = |e: &Extent2d, mut chains: Vec<Chain>| {
+        let got = ask(e, &mut chains).map(|n| n.len());
+        assert!(matches!(got, Err(SsiError::Unresolved { .. })), "{got:?}");
+    };
+
+    // Inside the extent: all four, each once, one of them read to leave by a rim in the ball.
+    let four = || -> Vec<Chain> {
+        ways.iter()
+            .enumerate()
+            .map(|(k, w)| arm(*w, if k == 3 { Open::Rim } else { Open::Node(k) }))
+            .collect()
+    };
+    let mut chains = four();
+    let nodes = ask(&all, &mut chains).unwrap();
+    assert_eq!(nodes.len(), 1);
+    // The two branches meet: what is read of the neck is `sqrt(2 |g| / k)` of the rounding of `D`,
+    // a few 1e-16 over a curvature of a few hundredths, 1.7e-7 mm here.
+    let (f, _) = nodes[0];
+    assert!((f.p - p).length() <= 1e-9, "{:?}", f.p);
+    assert!(f.neck <= 0.1 * TOL, "{}", f.neck);
+    // One node, by one name.
+    for c in &chains {
+        assert!(matches!(c.ends, Some([Open::Node(0), Open::Loose])));
+    }
+    onto_nodes(&mut chains, &nodes, &ns, TOL);
+    for c in &chains {
+        assert_eq!((c.verts.len(), c.verts[0].0), (3, nodes[0].0.uv));
+    }
+    for lost in 0..4 {
+        let mut chains = four();
+        chains.remove(lost);
+        refused(&all, chains);
+    }
+    let mut twice = four();
+    twice.push(arm(ways[0], Open::Node(0)));
+    refused(&all, twice);
+
+    // On the extent's rim, a meridian or the widest circle: the two arms on its side of it.
+    let cut = |x: f64, y: f64| Extent2d::from_bounds(x, y, all.x_max(), all.y_max()).unwrap();
+    for e in [cut(node.x, all.y_min()), cut(all.x_min(), node.y)] {
+        let stays = |c: &Chain| {
+            let at = c.verts[2].0;
+            at.x > e.x_min() && at.y > e.y_min()
+        };
+        let two = || -> Vec<Chain> { four().into_iter().filter(|c| stays(c)).collect() };
+        assert_eq!(two().len(), 2);
+        assert_eq!(ask(&e, &mut two()).unwrap().len(), 1);
+        for lost in 0..2 {
+            let mut chains = two();
+            chains.remove(lost);
+            refused(&e, chains);
+        }
+        refused(&e, four());
+    }
+}
+
+/// A side is read as a rim by its rounding only on the piece's field as made (row PF8460): the
+/// flat patch `x = 1 + e - 1.2 s t`, `y = 0`, `z = s` against the unit cylinder about z, `e` one
+/// rounding. Its side `s = 0` is one point beside the cylinder. Divided by `s`, the field drops
+/// that row and is zero on `t = 0`, crossing it steeply; the field itself is `2 e` there for
+/// every `t`, and never zero at `s = 0`.
+#[test]
+fn a_field_divided_off_a_pole_is_no_rim() {
+    let e = f64::EPSILON;
+    let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [1.0 + e, 0.0, 0.0],
+        [1.0 + e, 0.0, 0.0],
+        [1.0 + e, 0.0, 1.0],
+        [-0.2, 0.0, 1.0],
+    ];
+    let net = NurbsSurface::new(kv(), kv(), Net::new(2, 2, pts).unwrap(), None).unwrap();
+    let ns = Surface::Nurbs(Arc::new(net));
+    let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let c = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let fs = Surface::Cylinder(c);
+    let fe = Extent2d::from_bounds(0.0, -1.0, 6.0, 2.0).unwrap();
+    let form = super::Implicit::of(&fs).unwrap();
+    let net = super::Net::of(&ns, &ne).unwrap();
+    let bbox = Extent3d::from_bounds(-0.2, 0.0, 0.0, 1.0 + e, 0.0, 1.0).unwrap();
+    let tol = 1e-5;
+    let rules = |plain: bool| super::FieldRules {
+        ns: &ns,
+        fs: &fs,
+        ne: &ne,
+        fe: &fe,
+        sector: None,
+        partners: Vec::new(),
+        tol,
+        floor: 1e-9,
+        b: super::bounds(&form, &bbox, &net, tol).unwrap(),
+        field_slack: 0.0,
+        form: &form,
+        net: &net,
+        plain,
+    };
+    let g = form.field(&net).unwrap();
+    let wk = net.weight_power(form.degree()).unwrap();
+    let c = g.f.coefficients();
+    assert!(
+        c[0] != 0.0 && c[1] != 0.0,
+        "the row the quotient drops: {c:?}"
+    );
+    let (h, runs) = super::off_pole(&g, 0).unwrap();
+    assert!(runs, "a curve runs to the pole");
+    // The side `t = 0`, one variable along `s`.
+    let side = |b: &super::Bounded| super::Bounded {
+        f: Bernstein2::new(b.f.degrees().0, 0, column(&b.f, 0)).unwrap(),
+        err: b.err,
+    };
+    let exact = rules(true).exact();
+    // The quotient alone passes every test of the side; the field as made is what refuses it.
+    assert!(rules(true).rim_zero(&side(&h), Some(&side(&wk))));
+    assert!(crossing_past(&h, Some(&wk), 2, exact).is_some());
+    assert!(!rules(false).rim_zero(&side(&h), Some(&side(&wk))));
+    assert_eq!(crossing_past(&g, Some(&wk), 2, exact), None);
+}
+
+/// A net of degree 1 in `u` with the knots `ks`, its rows `rows` at them, each lifted along z over
+/// `v` in `[0, 1]`: its rim `v = 0` is the polyline of the rows, on the plane z = 0.
+fn bent_wall(ks: &[f64], rows: &[[f64; 2]]) -> Surface {
+    let mut knots = vec![ks[0]];
+    knots.extend(ks);
+    knots.push(ks[ks.len() - 1]);
+    let pts = (rows.iter())
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(rows.len(), 2, pts).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ))
+}
+
+/// The rim run along `v = 0` over the knots `ks`, a span each with the second partial `d2`.
+fn run_over(ns: &Surface, ks: &[f64], strips: &[f64], d2: &[f64]) -> Vec<Chain> {
+    let ne = Extent2d::from_bounds(ks[0], 0.0, ks[ks.len() - 1], 1.0).unwrap();
+    let spans: Vec<_> = (ks.windows(2).zip(strips).zip(d2))
+        .map(|((w, &strip), &d2)| {
+            let uv = Extent2d::from_bounds(w[0], 0.0, w[1], 1.0).unwrap();
+            let r = super::RimSpan {
+                edge: 2,
+                along: [0.0, 1.0],
+                strip,
+                sign: 1,
+            };
+            (uv, r, [d2; 2])
+        })
+        .collect();
+    super::rim_runs(ns, &ne, &spans, 1e-5, 1e-6)
+}
+
+/// The joint of two spans of a rim run is a vertex of it (t2 1273C, 1273F): each half of the rim
+/// `(u, |u - 0.3|)` is straight, so no second partial says that the chord from end to end misses
+/// the corner by 0.42; and t2's bevel, whose second span turns by a half and is run 5e-6 past the
+/// knot. Every chord's middle lies within the run's sag of the rim. The joint keeps the wider of
+/// the two strips, and a span with a bend of its own is spaced by it, the other not.
+#[test]
+fn a_rim_run_keeps_the_joints_of_its_spans() {
+    let far = 1.0 + 5e-6;
+    for (ks, rows) in [
+        ([0.0, 0.3, 1.0], [[0.0, 0.3], [0.3, 0.0], [1.0, 0.7]]),
+        ([0.0, 1.0, far], [[0.0, 0.0], [1.0, 0.0], [far, 2.5e-6]]),
+    ] {
+        let ns = bent_wall(&ks, &rows);
+        let runs = run_over(&ns, &ks, &[1e-9, 3e-9], &[0.0, 0.0]);
+        assert_eq!(runs.len(), 1);
+        let c = &runs[0];
+        let got: Vec<_> = c.verts.iter().map(|v| (v.0.x, v.1)).collect();
+        assert_eq!(got, [(ks[0], 1e-9), (ks[1], 3e-9), (ks[2], 3e-9)]);
+        for w in c.verts.windows(2) {
+            let (a, b) = (w[0].0, w[1].0);
+            let mid = ns.point(a + (b - a) * 0.5);
+            let chord = ns.point(a) + (ns.point(b) - ns.point(a)) * 0.5;
+            assert!((mid - chord).length() <= c.sag + 1e-15, "{a:?} {b:?}");
+        }
+        let c = &run_over(&ns, &ks, &[0.0; 2], &[8.0, 0.0])[0];
+        assert!(c.verts.len() > 100, "{}", c.verts.len());
+        assert_eq!(c.verts[c.verts.len() - 2].0.x, ks[1]);
+        assert!(c.sag <= 0.5e-6 * (1.0 + 1e-12) && c.net == c.sag && c.d2 == 8.0);
+    }
+}
+
+/// A span with no room for the vertices its bend asks for says so in its sag (t2 1275K): over
+/// `[1, next_up(1)]` a bow of 1 mm has a second partial of 8 over the width squared, and every
+/// vertex is one of the two ends.
+#[test]
+fn a_rim_run_s_sag_is_that_of_the_steps_it_takes() {
+    let ks = [1.0, 1.0_f64.next_up()];
+    let ns = bent_wall(&ks, &[[0.0, 0.0], [1.0, 0.0]]);
+    let c = &run_over(
+        &ns,
+        &ks,
+        &[0.0],
+        &[8.0 / ((ks[1] - ks[0]) * (ks[1] - ks[0]))],
+    )[0];
+    assert_eq!(c.verts.len(), 2);
+    assert!(c.sag >= 1.0 && c.net == c.sag, "{}", c.sag);
+}
+
+/// A run whose vertices are all at one place is a pole's only if nothing between them strays
+/// (t2 1276S): the rim `(0, 0), (0, 2), (1e-6, 0)` over `[1, next_up(1)]` rises 1 mm between two
+/// vertices 1e-6 apart, and is kept with that in its sag. A rim that is one point is dropped.
+#[test]
+fn a_rim_run_that_rises_between_two_near_vertices_is_no_pole() {
+    let (a, b) = (1.0, 1.0_f64.next_up());
+    for (rim, runs) in [
+        ([[0.0, 0.0], [0.0, 2.0], [1e-6, 0.0]], 1),
+        ([[0.0, 0.0]; 3], 0),
+    ] {
+        let pts = (rim.iter())
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        let n = NurbsSurface::new(
+            KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, pts).unwrap(),
+            None,
+        );
+        let ns = Surface::Nurbs(Arc::new(n.unwrap()));
+        // The rim's second derivative: twice its second difference, over the width squared.
+        let turn = rim[2][0] + 2.0 * rim[1][1];
+        let got = run_over(&ns, &[a, b], &[0.0], &[2.0 * turn / ((b - a) * (b - a))]);
+        assert_eq!(got.len(), runs);
+        assert!(got.iter().all(|c| c.sag >= 1.0 && c.net == c.sag));
+    }
+}
+
+/// A chord that has lost the vertex at a knot line is held to what it misses there: end to end
+/// over the corner of `(u, |u - 0.3|)` the chord is 0.42 off it, with the corner kept nothing.
+#[test]
+fn a_chord_over_a_lost_joint_is_told() {
+    let ns = bent_wall(&[0.0, 0.3, 1.0], &[[0.0, 0.3], [0.3, 0.0], [1.0, 0.7]]);
+    let on = |ns: &Surface, u: f64| {
+        let uv = Point2::new(u, 0.0);
+        Placed {
+            uv,
+            p: ns.point(uv),
+            q: uv,
+            inside: true,
+            past: 0,
+            err: 0.0,
+            residual: 0.0,
+            apart: 0.0,
+        }
+    };
+    let missed = |ns: &Surface, us: &[f64]| {
+        let vs: Vec<_> = us.iter().map(|&u| on(ns, u)).collect();
+        super::knots_missed(ns, &vs)
+    };
+    let off = missed(&ns, &[0.0, 1.0]).unwrap();
+    assert!((off - 0.42).abs() < 1e-12, "{off}");
+    assert_eq!(missed(&ns, &[0.0, 0.3, 1.0]), Some(0.0));
+    // A knot nearer the chord's end than its parameter there can say (t2 1275K): the corner is
+    // 1 mm off, either way round.
+    let k = 0.25 * f64::EPSILON;
+    let ns = bent_wall(&[0.0, k, 1.0], &[[0.0, 0.0], [k, 1.0], [1.0, 0.0]]);
+    for ends in [[1.0, 0.0], [0.0, 1.0]] {
+        let off = missed(&ns, &ends).unwrap();
+        assert!((off - 1.0).abs() < 1e-12, "{ends:?}: {off}");
+    }
+}
+
+/// A run in two spans joined to a traced chain that ends where it starts keeps its joint and its
+/// chords' bounds: the chain's are the larger of the two, never less than a part's own.
+#[test]
+fn a_rim_run_keeps_its_joints_where_a_chain_runs_on_from_it() {
+    let ks = [0.1, 0.3, 1.0];
+    let ns = bent_wall(&ks, &[[0.1, 0.2], [0.3, 0.0], [1.0, 0.7]]);
+    let mut runs = run_over(&ns, &ks, &[1e-9, 3e-9], &[8.0, 0.0]);
+    runs[0].ends = Some([Open::Loose, Open::Rim]);
+    let (sag, net) = (runs[0].sag, runs[0].net);
+    let traced = Chain {
+        verts: vec![
+            (Point2::new(0.0, 0.5), 1e-10),
+            (Point2::new(0.1, 0.0), 1e-10),
+        ],
+        ends: Some([Open::Rim; 2]),
+        sag: 1e-8,
+        net: 1e-8,
+        d2: 1.0,
+    };
+    let mut chains = vec![traced];
+    super::join_rim_runs(&mut chains, runs);
+    assert_eq!(chains.len(), 1);
+    let c = &chains[0];
+    assert!(c.verts.iter().any(|v| v.0 == Point2::new(0.3, 0.0)));
+    assert_eq!(c.verts.last().unwrap().0, Point2::new(1.0, 0.0));
+    assert!(c.sag >= sag && c.net >= net && c.d2 == 8.0);
+}
+
+/// The plane z = 0 and a wall that stands on it, bent at a knot of its rim: the answer is the bent
+/// rim, its corner a point of it, not the chord from end to end.
+#[test]
+fn a_bent_wall_s_rim_on_a_plane_keeps_its_corner() {
+    let ns = bent_wall(&[0.0, 0.3, 1.0], &[[0.0, 0.3], [0.3, 0.0], [1.0, 0.7]]);
+    let square = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let res = scx_num::units::Resolution::new(Length::from_mm(1e-6)).unwrap();
+    let t = crate::general::intersect(
+        &ns,
+        &square,
+        &Surface::Plane(Plane::new(Frame::WORLD)),
+        &Extent2d::from_bounds(-5.0, -5.0, 5.0, 5.0).unwrap(),
+        [scx_num::units::Accuracy::ZERO; 2],
+        res,
+        res.approx(),
+        &mut Budget::new(1 << 26),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(!t.branches.is_empty(), "{t:?}");
+    // How near the answer comes to the rim's corner, by the chords of each branch's points.
+    let corner = Point3::new(0.3, 0.0, 0.0);
+    let near = (t.branches.iter())
+        .flat_map(|b| b.curve.points().windows(2))
+        .map(|w| {
+            let [a, b] = [w[0], w[1]].map(|[x, y, z]| Point3::new(x, y, z));
+            let d = b - a;
+            let t = ((corner - a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
+            (a + d * t - corner).length()
+        })
+        .fold(f64::INFINITY, f64::min);
+    assert!(near < 1e-6, "{near}: {t:?}");
+}
+
+/// On a cell a few roundings wide the largest second partial is rounding over the width squared,
+/// while the edge's own stays the curve's (row PF8496): the bump `(u, v, u v (1 - v))` cut at
+/// u = 1/4 + 7e-16, whose edge there bends by `2 u = 1/2` everywhere, and whose edge v = 0 is
+/// straight.
+#[test]
+fn an_edge_s_bend_is_its_own_on_a_cell_a_rounding_wide() {
+    let mut pts = Vec::new();
+    for u in [0.0, 0.5, 1.0] {
+        for (v, b) in [(0.0, 0.0), (0.5, 0.5), (1.0, 0.0)] {
+            pts.push([u, v, u * b]);
+        }
+    }
+    let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(kv(), kv(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+    let uv = Extent2d::from_bounds(0.25, 0.0, 0.250_000_000_000_000_67, 1.0).unwrap();
+    let (cell, _, d2) = super::cell_bounds(&Surface::Nurbs(Arc::new(n)), &uv).unwrap();
+    assert!(d2 > 1e6, "{d2}");
+    for k in [0, 1] {
+        let b = edge_bend(&cell, &uv, k).unwrap();
+        assert!((0.5 - 1e-9..0.5 + 1e-9).contains(&b), "edge {k}: {b}");
+    }
+}
+
+/// Two rims of one net are one curve only where they lie together all along (t2 1273F): the net
+/// `(u, 4 u (1 - u)(1 - v) + v (1 - v)(1 - 2v), v (1 - v))` lies on z = 0 along v = 0, a bow, and
+/// along v = 1, straight, and the two meet at both ends, a millimetre apart half way. Neither run
+/// is the other's copy. The straight one has no more than its ends for vertices. A net whose two
+/// rims are the bow and its copy keeps one.
+#[test]
+fn a_straight_rim_is_not_the_copy_of_a_bow_it_shares_its_ends_with() {
+    let square = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let net = |bow: [f64; 4]| {
+        let third = 1.0 / 3.0;
+        let (c, z) = ([0.0, third, -third, 0.0], [0.0, third, third, 0.0]);
+        let mut pts = Vec::new();
+        for (x, a) in [(0.0, 0.0), (0.5, 2.0), (1.0, 0.0)] {
+            for j in 0..4 {
+                pts.push([x, a * bow[j] + c[j], z[j]]);
+            }
+        }
+        let kv =
+            |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+        let n = NurbsSurface::new(kv(2), kv(3), Net::new(3, 4, pts).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    };
+    let third = 1.0 / 3.0;
+    for (bow, runs) in [([1.0, 2.0 * third, third, 0.0], 2), ([1.0; 4], 1)] {
+        let ns = net(bow);
+        let (cell, _, d2) = super::cell_bounds(&ns, &square).unwrap();
+        let spans = [2, 3].map(|edge| {
+            let r = super::RimSpan {
+                edge,
+                along: [0.0, 1.0],
+                strip: 0.0,
+                sign: 1,
+            };
+            (square, r, [d2, edge_bend(&cell, &square, edge).unwrap()])
+        });
+        let got = super::rim_runs(&ns, &square, &spans, 1e-5, 1e-6);
+        assert_eq!(got.len(), runs);
+        if runs == 2 {
+            assert_eq!(got.iter().map(|c| c.verts.len()).min(), Some(2));
+        }
+    }
+}
+
+/// Two runs are one curve only where the steps really taken prove it (t2 1275K): 1 mm apart midway
+/// over the two parameters `[1, next_up(1)]` nothing between them can be read; and 1.2e-6 apart at
+/// both ends but 1.6e-6 midway is past the 1.25e-6 asked, however little that bends. A copy is
+/// still one, bent or not, and so is one that strays by less than is asked.
+#[test]
+fn two_runs_are_one_curve_only_by_the_steps_taken() {
+    let one = |[a, b]: [f64; 2], bend: f64, off: &dyn Fn(f64) -> f64| {
+        let span = [[a, b, bend]];
+        let at = |x: f64| [Point3::new(x, 0.0, 0.0), Point3::new(x, off(x), 0.0)];
+        super::one_curve(&at, [&span, &span], 1.25e-6)
+    };
+    let (a, b) = (1.0, 1.0_f64.next_up());
+    let bow = |x: f64| {
+        let u = (x - a) / (b - a);
+        4.0 * u * (1.0 - u)
+    };
+    assert!(!one([a, b], 4.0 / ((b - a) * (b - a)), &bow));
+    assert!(!one([0.0, 1.0], 1.6e-6, &|u| 1.2e-6 + 1.6e-6 * u * (1.0 - u)));
+    assert!(one([0.0, 1.0], 1.6e-6, &|u| 0.8e-6 + 1.6e-6 * u * (1.0 - u)));
+    assert!(one([0.0, 1.0], 8.0, &|_| 0.0));
+}
+
+/// A branch stands for a strip beside a line only over the spans its control points hold to the line
+/// (t2 1276S): on the plane `(u, v, 0)`, a strip 1e-7 wide at u = 0, the bow `(4 v (1 - v), v)` has
+/// both its ends on the line and its middle 1 mm off. One straight on the line does, one a hair off
+/// it by what that is on the surface, and none with a bound past what is left.
+#[test]
+fn a_branch_is_on_a_line_only_where_its_control_points_are() {
+    let line = |speed: f64| {
+        let pts = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [speed, 0.0, 0.0],
+            [speed, 1.0, 0.0],
+        ];
+        let flat = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let n = NurbsSurface::new(flat(), flat(), Net::new(2, 2, pts).unwrap(), None);
+        Surface::Nurbs(Arc::new(n.unwrap()))
+    };
+    let on = |speed: f64, us: [f64; 3], err: f64| {
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[us[0], 0.0], [us[1], 0.5], [us[2], 1.0]];
+        let p = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, pts, None).unwrap()));
+        let strip = (ParamAxis::U, 0.0, [0.0, 1e-7 / speed]);
+        super::along_line(&line(speed), &p, err, strip, 1e-5)
+    };
+    assert!(on(1.0, [0.0, 2.0, 0.0], 0.0).is_empty());
+    assert_eq!(on(1.0, [0.0; 3], 0.0), [[0.0, 1.0]]);
+    assert_eq!(on(1.0, [0.0, 1e-9, 0.0], 0.0), [[0.0, 1.0]]);
+    assert!(on(1e6, [0.0, 1e-9, 0.0], 0.0).is_empty());
+    assert!(on(1.0, [0.0; 3], 0.995e-5).is_empty());
+}
+
+/// A crossing run that is left no length is a touch only where one point stands for all of it
+/// (t2 1278M). At x = 2^30 two vertices 1.2e-5 apart are within the rounding a run is thinned by,
+/// and past the coincidence of 1e-5: refused, not answered by one of them. So is a run between two
+/// neighbouring parameters whose bend may take it 1 mm away. A short straight one is a touch, and
+/// one cut at a seam is left to the seam.
+#[test]
+fn a_run_of_no_length_is_a_touch_only_where_one_point_stands_for_it() {
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let e = Extent2d::from_bounds(-2e9, -1.0, 2e9, 1.0).unwrap();
+    let o = out(&ns, &e, &ns, &e);
+    let at = |x: f64, y: f64| Placed {
+        uv: Point2::new(x, y),
+        p: Point3::new(x, y, 0.0),
+        q: Point2::new(x, y),
+        inside: true,
+        past: 0,
+        err: 0.0,
+        residual: 0.0,
+        apart: 0.0,
+    };
+    let rims = [super::Cut::RimNet; 2];
+    let ask = |run: &[Placed], cuts: [super::Cut; 2], d2: f64| {
+        assert!(super::prepared(&o, run.to_vec(), cuts, false).is_none());
+        super::no_length(&o, run, cuts, false, d2, o.tol)
+    };
+    let refused = |r: Result<Option<Touch>, SsiError>, least: f64| match r {
+        Err(SsiError::Unresolved { size, .. }) => size.mm() >= least,
+        _ => false,
+    };
+    let far = f64::from(1_u32 << 30);
+    let apart = [at(far, 0.0), at(far, 1.2e-5)];
+    assert!(refused(ask(&apart, rims, 0.0), 1.2e-5));
+    let (a, b) = (1.0, 1.0_f64.next_up());
+    let short = [at(a, 0.0), at(b, 0.0)];
+    assert!(refused(ask(&short, rims, 8.0 / ((b - a) * (b - a))), 1.0));
+    let t = ask(&short, rims, 0.0).unwrap().unwrap();
+    assert!((t.point - short[0].p).length() < 1e-15);
+    assert!(
+        ask(&short, [super::Cut::Seam(0); 2], 0.0)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A chain on a rim run whose ends are a few ulps apart, a tent of height `2^-23` far out along
+/// the rim, and the field side starting half way up it (row PF7189, review 1279L): the rim and
+/// both the tent's ends are outside, its top is inside. It is no point of the run, so it is
+/// clipped as any chain is, and the part inside is left.
+#[test]
+fn a_short_chain_on_a_run_keeps_the_part_the_window_holds() {
+    let u = f64::from(1_u32 << 20);
+    let h = 1.0 / f64::from(1_u32 << 23);
+    let mut points = Vec::new();
+    for v in [0.0, 1.0] {
+        for (x, g) in [(-1.0, 0.0), (0.0, 0.0), (h, h), (2.0 * h, 0.0), (1.0, 0.0)] {
+            points.push((v, [x, v, v - g]));
+        }
+    }
+    // the rows of a net run along v first
+    let points = (0..5)
+        .flat_map(|k| [points[k].1, points[k + 5].1])
+        .collect::<Vec<_>>();
+    let ns = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(
+                1,
+                vec![u - 1.0, u - 1.0, u, u + h, u + 2.0 * h, u + 1.0, u + 1.0],
+            )
+            .unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let ne = Extent2d::from_bounds(u - 1.0, 0.0, u + 1.0, 1.0).unwrap();
+    let straight = |verts: &[(f64, f64)], ends| Chain {
+        verts: verts
+            .iter()
+            .map(|&(x, y)| (Point2::new(x, y), 0.0))
+            .collect(),
+        ends: Some(ends),
+        sag: 0.0,
+        net: 0.0,
+        d2: 0.0,
+    };
+    let run = straight(&[(u - 1.0, 0.0), (u + 1.0, 0.0)], [Open::Loose; 2]);
+    let tent = straight(&[(u, 0.0), (u + h, h), (u + 2.0 * h, 0.0)], [Open::Rim; 2]);
+    assert!(!point_of_run(&tent, &run, 1e-5));
+    let fs = Surface::Plane(Plane::new(Frame::WORLD));
+    let fe = Extent2d::from_bounds(-2.0, 0.5 * h, 2.0, 2.0).unwrap();
+    for nside in [0, 1] {
+        let o = Out {
+            nside,
+            ..out(&ns, &ne, &fs, &fe)
+        };
+        let kept = runs(
+            &o,
+            &tent,
+            None,
+            &mut Vec::new(),
+            &mut BTreeMap::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let [part] = &kept[..] else {
+            panic!("{nside}: {} runs", kept.len());
+        };
+        assert!(
+            part.0.iter().any(|v| v.p.y.to_bits() == h.to_bits()),
+            "{nside}"
+        );
+    }
+    // Its first end alone, the same bits over, is a point of the run.
+    let point = straight(&[(u, 0.0), (u, 0.0)], [Open::Rim; 2]);
+    assert!(point_of_run(&point, &run, 1e-5));
+}
+
+/// A point chain left to a rim run that no branch holds (row PF7189): a touch where the field
+/// side holds its place, or its edge is within the chain's reach of it; nothing where the chain
+/// is proved past the edge; refused where the place is on the face and off the surface.
+#[test]
+fn a_point_no_branch_holds_stands_or_is_proved_off_the_face() {
+    // the plane y = 0, its uv along x and z
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let ns = Surface::Plane(Plane::new(up.unwrap()));
+    let ne = Extent2d::from_bounds(-2.0, 0.0, 2.0, 2.0).unwrap();
+    let fs = Surface::Plane(Plane::new(Frame::WORLD));
+    let at = |from: f64, z: f64, reach: f64, nside: usize| {
+        let fe = Extent2d::from_bounds(-2.0, from, 2.0, 2.0).unwrap();
+        let o = Out {
+            nside,
+            ..out(&ns, &ne, &fs, &fe)
+        };
+        let mut traced = super::Traced::default();
+        stand_again(
+            &o,
+            &mut traced,
+            &[],
+            &[(Point2::new(1.0, z), reach)],
+            &[],
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .map(|()| traced.touches)
+    };
+    for nside in [0, 1] {
+        for (from, reach) in [(-1.0, 0.0), (0.0, 0.0), (5e-7, 1e-6)] {
+            let found = at(from, 0.0, reach, nside).unwrap();
+            let [t] = &found[..] else {
+                panic!("{from:e} {nside}: {found:?}");
+            };
+            assert!((t.point - Point3::new(1.0, 0.0, 0.0)).length() <= 1e-12);
+            assert_eq!(t.uv[nside], Point2::new(1.0, 0.0), "{from:e} {nside}");
+        }
+        for (from, reach) in [(5e-7, 1e-9), (2e-5, 1e-6)] {
+            let found = at(from, 0.0, reach, nside).unwrap();
+            assert!(found.is_empty(), "{from:e} {nside}: {found:?}");
+        }
+        assert!(matches!(
+            at(-1.0, 2e-5, 1e-6, nside),
+            Err(SsiError::Unresolved { .. })
+        ));
+    }
 }

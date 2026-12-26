@@ -45,7 +45,7 @@ struct Held {
 const AXES: usize = 7;
 
 /// Whether face `f`, on `sphere`, looks away from its centre.
-fn outwards(f: &FaceIn, sphere: &Sphere) -> bool {
+pub(super) fn outwards(f: &FaceIn, sphere: &Sphere) -> bool {
     f.natural == (sphere.sense() == Sense::Forward)
 }
 

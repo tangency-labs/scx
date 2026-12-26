@@ -4,7 +4,11 @@
 //! #35252: `patch_beside` and `kin_agree`, `assembly/seams.rs`; its tests are
 //! `kernel-solidcore/src/step_in/tests.rs::a_tube_bent_through_two_torus_faces_imports_whole_
 //! whichever_loop_disagrees` and `a_rod_bent_through_three_to_five_torus_faces_imports_whole_
-//! whichever_loops_disagree`). Every file is written here.
+//! whichever_loops_disagree`). Every file is written here, and so are the bars of [`bars`], turned
+//! from cylinders, cones and spheres with their loops written so.
+//!
+//! Each face whose loop disagrees with its `same_sense` is named by a [`Note::TurnedFace`], and no
+//! other face is; and each solid is the same written to STEP again and read back.
 #![allow(
     clippy::pedantic,
     clippy::unwrap_used,
@@ -13,17 +17,22 @@
     clippy::indexing_slicing
 )]
 
+mod bars;
+mod tips;
+
+use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
 use scx_p21::parse;
-use scx_step::{ReadOptions, SolidOrSheet, import};
+use scx_step::write::{Body, WriteOptions, write_bodies};
+use scx_step::{Built, Note, ReadOptions, SolidOrSheet, import};
 
 type V = [f64; 3];
 
@@ -40,11 +49,17 @@ struct Tube<'a> {
     /// How many faces go round each wall of each bend, side by side: one, with a seam edge along
     /// the bend, or more, each a patch of its torus with no seam.
     cuts: usize,
+    /// Whether the seam edges are left out, each face, one round each bend, then bounded by its two
+    /// circles alone: the bend, or all the rest of its torus.
+    rims: bool,
     /// The tube angle of the first line along the walls: 0 on the outer equator, rising to +z.
     seam: f64,
     /// Which faces of the innermost wall, bend by bend and round the tube in each, have their
     /// loop the way round that disagrees with their `same_sense`.
     against: u32,
+    /// Whether the first flat end faces into the rod, its loop turned with it: right in itself, and
+    /// wrong beside every other face.
+    end_in: bool,
     /// Whether the last bend ends where the first starts: a ring, with no flat ends.
     ring: bool,
 }
@@ -52,6 +67,16 @@ struct Tube<'a> {
 /// One face of the file: its bounds, each its kind and its edges with the way each is run, its
 /// surface and its `same_sense`.
 type Face = (Vec<(&'static str, Vec<(usize, bool)>)>, usize, bool);
+
+/// A file and what it is to come to.
+struct File {
+    text: String,
+    /// The faces whose loops disagree with their `same_sense`, by entity number.
+    wrong: BTreeSet<u64>,
+    faces: usize,
+    volume: f64,
+    area: f64,
+}
 
 #[derive(Default)]
 struct Lines(Vec<String>);
@@ -105,6 +130,58 @@ impl Lines {
             tf(*sense)
         ))
     }
+
+    /// The file of the closed solid of `faces`, made and listed in the order of `order`; the
+    /// loops of the faces `wrongs` are the wrong way round.
+    fn solid(
+        mut self,
+        faces: &[Face],
+        order: &[usize],
+        wrongs: &BTreeSet<usize>,
+        volume: f64,
+        area: f64,
+    ) -> File {
+        let mut named = BTreeSet::new();
+        let list: Vec<String> = order
+            .iter()
+            .map(|&i| {
+                let id = self.face(&faces[i]);
+                if wrongs.contains(&i) {
+                    named.insert(id as u64);
+                }
+                format!("#{id}")
+            })
+            .collect();
+        let shell = self.add(format!("CLOSED_SHELL('',({}))", list.join(",")));
+        let solid = self.add(format!("MANIFOLD_SOLID_BREP('tube',#{shell})"));
+        let units = [
+            "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))",
+            "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))",
+            "(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())",
+        ]
+        .map(|u| self.add(u.into()));
+        let [mm, rad, sr] = units;
+        let near = self.add(format!(
+            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-06),#{mm},'','')"
+        ));
+        let context = self.add(format!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{near}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr}))REPRESENTATION_CONTEXT('',''))"
+        ));
+        self.add(format!(
+            "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{solid}),#{context})"
+        ));
+        let text = format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('t','',(''),(''),'','hand','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
+            self.0.concat()
+        );
+        File {
+            text,
+            wrong: named,
+            faces: faces.len(),
+            volume,
+            area,
+        }
+    }
 }
 
 fn off(p: V, d: V, s: f64) -> V {
@@ -142,7 +219,7 @@ impl Tube<'_> {
     /// The file, its faces made and listed in the order of `order`. The outer wall's faces look
     /// out of the tube, the way their tori's normals point; the inner wall's look into it
     /// (`same_sense` false).
-    fn step(&self, order: &[usize]) -> String {
+    fn step(&self, order: &[usize]) -> File {
         let mut w = Lines::default();
         let (centre, z) = ([0.0, -BEND, 0.0], [0.0, 0.0, 1.0]);
         let (bends, cuts) = (self.bends.len(), self.cuts);
@@ -177,7 +254,7 @@ impl Tube<'_> {
                 }
                 corners.push(at);
             }
-            for j in 0..bends {
+            for j in (0..bends).filter(|_| !self.rims) {
                 for i in 0..cuts {
                     let a = angle(i);
                     let f = w.frame(off(centre, z, r * fmath::sin(a)), z, [1.0, 0.0, 0.0]);
@@ -187,7 +264,7 @@ impl Tube<'_> {
                 }
             }
         }
-        let mut faces: Vec<Face> = Vec::new();
+        let (mut faces, mut wrongs): (Vec<Face>, _) = (Vec::new(), BTreeSet::new());
         for (wi, &r) in self.walls.iter().enumerate() {
             let outer = wi == 0;
             for j in 0..bends {
@@ -196,14 +273,22 @@ impl Tube<'_> {
                     let torus = w.add(format!("TOROIDAL_SURFACE('',#{f},{BEND:.1},{r:.1})"));
                     // Counter-clockwise about the torus's normal, out of the tube.
                     let (near, far) = (arcs[wi][j][i], arcs[wi][(j + 1) % sections][i]);
-                    let (low, high) = (along[wi][j][i], along[wi][j][(i + 1) % cuts]);
-                    let mut uses = vec![(low, true), (near, true), (high, false), (far, false)];
+                    let mut bounds = if self.rims {
+                        vec![vec![(near, true)], vec![(far, false)]]
+                    } else {
+                        let (low, high) = (along[wi][j][i], along[wi][j][(i + 1) % cuts]);
+                        vec![vec![(low, true), (near, true), (high, false), (far, false)]]
+                    };
                     let wrong =
                         wi + 1 == self.walls.len() && self.against >> (j * cuts + i) & 1 == 1;
                     if outer == wrong {
-                        turned(&mut uses);
+                        bounds.iter_mut().for_each(|b| turned(b));
                     }
-                    faces.push((vec![("FACE_BOUND", uses)], torus, outer));
+                    if wrong {
+                        wrongs.insert(faces.len());
+                    }
+                    let bounds = bounds.into_iter().map(|b| ("FACE_BOUND", b)).collect();
+                    faces.push((bounds, torus, outer));
                 }
             }
         }
@@ -211,13 +296,15 @@ impl Tube<'_> {
         // first end's normal, which points the other way, and counter-clockwise about the last's.
         for k in if self.ring { vec![] } else { vec![0, bends] } {
             let u = longitudes[k];
-            let normal = off([0.0; 3], back(u), if k == 0 { -1.0 } else { 1.0 });
+            let first_in = k == 0 && self.end_in;
+            let way = if (k == 0) == first_in { 1.0 } else { -1.0 };
+            let normal = off([0.0; 3], back(u), way);
             let f = w.frame(off(centre, radial(u), BEND), normal, z);
             let plane = w.add(format!("PLANE('',#{f})"));
             let bounds = (0..self.walls.len())
                 .map(|wi| {
                     let mut uses: Vec<_> = arcs[wi][k].iter().map(|&e| (e, true)).collect();
-                    if (wi == 0) == (k == 0) {
+                    if ((wi == 0) == (k == 0)) != first_in {
                         turned(&mut uses);
                     }
                     let kind = ["FACE_OUTER_BOUND", "FACE_BOUND"][wi.min(1)];
@@ -227,70 +314,63 @@ impl Tube<'_> {
             faces.push((bounds, plane, true));
         }
         assert_eq!(faces.len(), self.faces());
-        let list: Vec<String> = order
-            .iter()
-            .map(|&i| format!("#{}", w.face(&faces[i])))
-            .collect();
-        let shell = w.add(format!("CLOSED_SHELL('',({}))", list.join(",")));
-        let solid = w.add(format!("MANIFOLD_SOLID_BREP('tube',#{shell})"));
-        let units = [
-            "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))",
-            "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))",
-            "(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())",
-        ]
-        .map(|u| w.add(u.into()));
-        let [mm, rad, sr] = units;
-        let near = w.add(format!(
-            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-06),#{mm},'','')"
-        ));
-        let context = w.add(format!(
-            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{near}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr}))REPRESENTATION_CONTEXT('',''))"
-        ));
-        w.add(format!(
-            "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{solid}),#{context})"
-        ));
-        format!(
-            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('t','',(''),(''),'','hand','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
-            w.0.concat()
-        )
+        let [volume, area] = self.volume_and_area();
+        w.solid(&faces, order, &wrongs, volume, area)
     }
 }
 
-/// What the file `text` comes to where it is not `tube` whole: one solid with its faces, volume
-/// and area and nothing found, and with `full` nothing a full check finds.
-fn fault(tube: &Tube<'_>, text: &str, full: bool) -> Option<String> {
+/// The one closed solid `text` reads as, nothing found in it, with the faces it names as turned;
+/// or what else it comes to.
+fn read(text: &str, cx: &mut Cx<'_>) -> Result<(Built, BTreeSet<u64>), String> {
+    let exchange = parse(text).unwrap().exchange;
+    let mut read = import(&exchange, &ReadOptions::default(), cx).map_err(|e| format!("{e:?}"))?;
+    if read.built.len() != 1 || !read.unbuilt.is_empty() {
+        return Err(format!("{} built, {:?}", read.built.len(), read.unbuilt));
+    }
+    let b = read.built.remove(0);
+    if b.kind != SolidOrSheet::Solid || !b.findings.list.is_empty() {
+        return Err(format!("{:?} {:?}", b.kind, b.findings.list));
+    }
+    let turned = b.notes.iter().filter_map(|n| match n {
+        Note::TurnedFace { face } => Some(*face),
+        _ => None,
+    });
+    let turned = turned.collect();
+    Ok((b, turned))
+}
+
+/// How `body` differs from what `file` holds.
+fn differs(body: &Brep, file: &File) -> Option<String> {
+    let spec =
+        MassSpec::new(RelAccuracy::new(1e-10).unwrap()).with_about(Point3::new(0.0, 0.0, 0.0));
+    let (mut scratch, mut budget) = (Scratch::default(), Budget::unlimited());
+    let m = mass(body, &spec, &mut scratch, &mut budget, &Stop::new()).unwrap();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-8 * b;
+    let faces = body.faces().count();
+    (faces != file.faces || !near(m.volume, file.volume) || !near(m.area, file.area)).then(|| {
+        format!(
+            "{faces} faces not {}, volume {} not {}, area {} not {}",
+            file.faces, m.volume, file.volume, m.area, file.area
+        )
+    })
+}
+
+/// What `file` comes to where it is not the solid it holds with exactly its wrong faces named, or
+/// with `again` where that is not the same solid written and read again, with no face to turn; and with `full`
+/// what a full check finds.
+fn fault(file: &File, full: bool, again: bool) -> Option<String> {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let exchange = parse(text).unwrap().exchange;
-    let read = match import(&exchange, &ReadOptions::default(), &mut cx) {
+    let (b, turned) = match read(&file.text, &mut cx) {
         Ok(read) => read,
-        Err(e) => return Some(format!("{e:?}")),
+        Err(e) => return Some(e),
     };
-    let ([b], []) = (read.built.as_slice(), read.unbuilt.as_slice()) else {
-        return Some(format!("{} built, {:?}", read.built.len(), read.unbuilt));
-    };
-    if b.kind != SolidOrSheet::Solid || !b.findings.list.is_empty() {
-        return Some(format!("{:?} {:?}", b.kind, b.findings.list));
+    if let Some(why) = differs(&b.body, file) {
+        return Some(format!("{why}, {:?}", b.notes));
     }
-    let spec =
-        MassSpec::new(RelAccuracy::new(1e-10).unwrap()).with_about(Point3::new(0.0, 0.0, 0.0));
-    let m = mass(
-        &b.body,
-        &spec,
-        &mut Scratch::default(),
-        &mut Budget::unlimited(),
-        &stop,
-    )
-    .unwrap();
-    let [volume, area] = tube.volume_and_area();
-    let near = |a: f64, b: f64| (a - b).abs() < 1e-8 * b;
-    let faces = b.body.faces().count();
-    if faces != tube.faces() || !near(m.volume, volume) || !near(m.area, area) {
-        return Some(format!(
-            "{faces} faces, volume {} not {volume}, area {} not {area}, {:?}",
-            m.volume, m.area, b.notes
-        ));
+    if turned != file.wrong {
+        return Some(format!("turned {turned:?} not {:?}", file.wrong));
     }
     if full {
         let r = scx_check::check(&b.body, &mut cx, Scope::Full).unwrap();
@@ -298,12 +378,23 @@ fn fault(tube: &Tube<'_>, text: &str, full: bool) -> Option<String> {
             return Some(format!("{r:?}"));
         }
     }
-    None
+    if !again {
+        return None;
+    }
+    let bodies = [Body::new("rod", &b.body)];
+    let (again, _) = write_bodies("again", &bodies, &WriteOptions::default(), &mut cx)
+        .unwrap()
+        .into_parts();
+    match read(&again.text, &mut cx) {
+        Err(e) => Some(format!("read again: {e}")),
+        Ok((b, turned)) => differs(&b.body, file)
+            .or_else(|| (!turned.is_empty()).then(|| format!("turned {turned:?}")))
+            .map(|why| format!("read again: {why}")),
+    }
 }
 
-/// The faces of `tube` as written, the other way, and with every third one after another.
-fn orders(tube: &Tube<'_>) -> [Vec<usize>; 3] {
-    let n = tube.faces();
+/// `n` faces as written, the other way, and with every third one after another.
+fn orders(n: usize) -> [Vec<usize>; 3] {
     let mixed = (0..3).flat_map(|k| (k..n).step_by(3)).collect();
     [(0..n).collect(), (0..n).rev().collect(), mixed]
 }
@@ -317,8 +408,8 @@ fn all(tube: Tube<'_>, seams: &[f64], failed: &mut Vec<String>) {
                 seam,
                 ..tube
             };
-            for (k, order) in orders(&tube).iter().enumerate() {
-                if let Some(why) = fault(&tube, &tube.step(order), against == 0 && k == 0) {
+            for (k, order) in orders(tube.faces()).iter().enumerate() {
+                if let Some(why) = fault(&tube.step(order), against == 0 && k == 0, k == 0) {
                     let (n, cuts) = (tube.bends.len(), tube.cuts);
                     failed.push(format!(
                         "{n} bends, {cuts} faces round, against {against:b}, seam {seam:.3}, order {k}: {why}"
@@ -333,10 +424,86 @@ const ROD: Tube<'_> = Tube {
     walls: &[8.0],
     bends: &[FRAC_PI_2, FRAC_PI_2],
     cuts: 1,
+    rims: false,
     seam: 0.0,
     against: 0,
+    end_in: false,
     ring: false,
 };
+
+/// A rod of radius 8 and a tube of radii 8 and 5 bent once, a quarter turn or 30 or 270 degrees,
+/// the torus face's only neighbours its flat ends; and the rod bent twice.
+#[test]
+fn a_rod_bent_once_or_twice_imports_whole_whichever_loops_disagree() {
+    let mut failed = Vec::new();
+    for degrees in [30.0_f64, 90.0, 270.0] {
+        for walls in [&[8.0][..], &[8.0, 5.0]] {
+            for cuts in [1, 2] {
+                let bent = Tube {
+                    walls,
+                    bends: &[degrees.to_radians()],
+                    cuts,
+                    ..ROD
+                };
+                all(bent, &[0.0, FRAC_PI_2, PI], &mut failed);
+            }
+        }
+    }
+    all(ROD, &[0.0, FRAC_PI_2, PI], &mut failed);
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The same rods and tubes with no seam edges: each torus face lies between two circles, and is the
+/// bend or all the rest of its torus by the way they run alone.
+#[test]
+fn a_rod_bent_between_circles_alone_imports_whole_whichever_loops_disagree() {
+    let mut failed = Vec::new();
+    for degrees in [
+        &[90.0_f64][..],
+        &[270.0],
+        &[90.0, 90.0],
+        &[30.0, 90.0, 30.0],
+    ] {
+        let bends: Vec<f64> = degrees.iter().map(|d| d.to_radians()).collect();
+        for walls in [&[8.0][..], &[8.0, 5.0]] {
+            let bent = Tube {
+                walls,
+                bends: &bends,
+                rims: true,
+                ..ROD
+            };
+            all(bent, &[0.0, 0.5], &mut failed);
+        }
+    }
+    let ring = Tube {
+        bends: &[FRAC_PI_2; 4],
+        rims: true,
+        ring: true,
+        ..ROD
+    };
+    all(ring, &[0.5], &mut failed);
+    assert!(failed.is_empty(), "{} {failed:#?}", failed.len());
+}
+
+/// A rod bent once between circles alone, its two flat ends each right in itself, one saying that
+/// the bend's loops are right and the other that they are not: nothing tells which it is, and it is
+/// refused by name, whichever way they run.
+#[test]
+fn a_bend_whose_ends_disagree_about_it_is_refused() {
+    for against in [0, 1] {
+        let bent = Tube {
+            bends: &[FRAC_PI_2],
+            rims: true,
+            end_in: true,
+            against,
+            ..ROD
+        };
+        for order in orders(bent.faces()) {
+            let why = fault(&bent.step(&order), false, false).unwrap();
+            assert!(why.contains("waits: Contradicted"), "{against}: {why}");
+        }
+    }
+}
 
 /// The pin's tube of radii 8 and 5 bent through two quarter circles, each wall of each bend one
 /// face with its seam, whichever loops of the inner wall are the wrong way round. It read one

@@ -6,6 +6,7 @@ use scx_hybrid::{NativeSolid, Registry, Solid, triangle::TriangleSolid};
 use scx_mesh::{TriMesh, Weld, stl::Facets, weld};
 use scx_num::{
     budget::{Budget, Stop},
+    interval::Ivl,
     units::{Length, Resolution},
     vector3d::Point3,
 };
@@ -423,5 +424,75 @@ fn queries_share_one_budget_and_refuse_ambiguous_answers() -> Result<(), Error> 
         Err(Error::Cancelled)
     );
     assert_eq!(budget.used(), start);
+    Ok(())
+}
+
+/// The index against the scan at grid points, whose rays run through corners and edges and
+/// which are equally near to several faces, close to the origin and far from it.
+#[test]
+fn the_index_answers_as_the_scan_far_out_and_at_ties() -> Result<(), Error> {
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let (mut inside, mut on, mut normals) = (0, 0, 0);
+    for at in [0., 1e5, 1_099_511_627_776.] {
+        let moved: Vec<_> = soup(0.5)
+            .into_iter()
+            .map(|t| t.map(|p| Point3::new(p.x + at, p.y - at, p.z + at)))
+            .collect();
+        let cube = subdivided(moved, 2)?;
+        let index = scx_mesh::ShellIndex::new(cube.clone()).map_err(|_| Error::Defect)?;
+        for code in 0..11 * 11 * 11 {
+            let [x, y, z] =
+                [code % 11, code / 11 % 11, code / 121].map(|k| f64::from(k) / 8. - 0.125);
+            let p = Point3::new(x + at, y - at, z + at);
+            let mut ask = |indexed: bool| {
+                if indexed {
+                    index.sample_shell(p, &mut work, &stop)
+                } else {
+                    cube.sample_shell(p, &mut work, &stop)
+                }
+                .map_err(|_| Error::Defect)?
+                .ok_or(Error::Unknown)
+            };
+            let (fast, all) = (ask(true)?, ask(false)?);
+            let ends = |s: Ivl| (s.mig(), s.mag());
+            let ((lo, hi), (all_lo, all_hi)) = (ends(fast.signed), ends(all.signed));
+            assert_eq!(hi, all_hi, "{p:?}");
+            assert!(all_lo <= lo, "{p:?}");
+            assert_eq!(fast.signed.lo < 0., all.signed.lo < 0., "{p:?}");
+            assert_eq!(fast.signed.hi > 0., all.signed.hi > 0., "{p:?}");
+            if all.normal.is_some() {
+                assert_eq!(fast.normal, all.normal, "{p:?}");
+                normals += 1;
+            }
+            inside += i32::from(all.signed.hi < 0.);
+            on += i32::from(hi == 0.);
+        }
+    }
+    assert!(inside > 0 && on > 0 && normals > 0);
+    Ok(())
+}
+
+/// Where a face's distance overflows the scan refuses, and so must the index.
+#[test]
+fn the_index_refuses_an_overflow_as_the_scan_does() -> Result<(), Error> {
+    let big: Vec<_> = soup(1.)
+        .into_iter()
+        .map(|t| t.map(|p| Point3::new(p.x * 1e160, p.y * 1e160, p.z * 1e160)))
+        .collect();
+    let huge = subdivided(big, 2)?;
+    let small = subdivided(soup(1.), 2)?;
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    for (mesh, p) in [
+        (&huge, Point3::new(-1., 0.3e160, 0.3e160)),
+        (&small, Point3::new(-1e160, 0.3, 0.3)),
+    ] {
+        let index = scx_mesh::ShellIndex::new(mesh.clone()).map_err(|_| Error::Defect)?;
+        let all = mesh.sample_shell(p, &mut work, &stop);
+        assert!(matches!(all, Ok(None)), "{p:?}");
+        let fast = index.sample_shell(p, &mut work, &stop);
+        assert!(matches!(fast, Ok(None)), "{p:?}");
+    }
     Ok(())
 }

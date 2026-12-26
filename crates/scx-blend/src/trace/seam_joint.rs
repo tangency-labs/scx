@@ -13,12 +13,22 @@
 //!   them runs backwards;
 //! - past 6.712 the plane holds no ball at all.
 //!
-//! Both are read here from the balls themselves before any link is traced ([`cut_seams`]): a
-//! link whose end balls do not follow each other as its edge's ends do, by one step of the
-//! march at least (from 6.19 there; at 6.26 to 6.275 the long link folded at its end, the short
-//! one's balls 0.1 apart and less), or a seam joint whose plane has no ball. Such a joint is cut in the plane through its vertex square to the
-//! centres' path instead ([`square_to_the_path`]), which both links take, so they end on one
-//! ball. Every such plane holds a ball, and the balls follow the vertices along the path.
+//! And a link whose edge's planes fold along it does not run in them at all, but on the path of
+//! the balls' centres ([`super::planes_may_fold`]): on the loop above each link that runs over a
+//! knife tip, where the wedge is thin and the ball stands past the edge's centre of curvature.
+//! An end cut in the edge's plane then turns such a run off its path at its last step, by the
+//! angle between the two. Rounds of that loop built or folded there by where that step fell (row
+//! `PF8471`: with the sphere's seam at 125 to 173 degrees at 5.75; at 150 at 3 to 4.5), and beside
+//! the tip no end ball grows from the edge (the seam at 135 at 7).
+//!
+//! All of this is read here from the balls themselves before any link is traced ([`cut_seams`]).
+//! A joint keeps the edge's plane where both its links hold in their edges' planes ([`folds`]),
+//! the plane holds a ball, and each link's end balls follow each other as its edge's ends do, by
+//! one step of the march at least (from 6.19 there; at 6.26 to 6.275 the long link folded at its
+//! end, the short one's balls 0.1 apart and less). Any other is cut in the plane through its
+//! vertex square to the centres' path instead ([`square_to_the_path`]), which both links take, so
+//! they end on one ball. Every such plane holds a ball, and the balls follow the vertices along the
+//! path.
 //!
 //! The pin asks in closed form whether a cylinder's seam lies inside the round's band
 //! (`seam_inside_band`, solidcore-blend `blend/seam_pieces.rs`) and then turns the seam
@@ -28,6 +38,7 @@
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -39,13 +50,21 @@ use scx_surface::blend::{Section, Support};
 use super::end_ball::{FINEST, GROWN};
 use super::radial::{EndPlane, supports_of};
 use crate::TraceError;
-use crate::chain::{Chain, Measured, curve_of, seam_continuation};
+use crate::chain::{Chain, Measured, seam_continuation};
 use crate::closed;
+use crate::link_edge::LinkEdge;
 use crate::size::Size;
 use crate::unroll;
 
 /// The most steps along the path one size takes to come square to the vertex.
 const STEPS: usize = 32;
+
+/// The least share of the size the ball of a cut is followed by at once
+/// ([`square_to_the_path`]): a choice of method. Near the largest ball that fits, the centres' path
+/// shrinks as the root of what is left to it, so a step has to be short against that and not
+/// against the size: 0.01 short of it (row `PF8747`, 10.04 of 10.05) [`FINEST`] of the size was a
+/// quarter of what was left, and the ball was lost.
+const FINEST_CUT: f64 = FINEST / 1024.0;
 
 /// A link end at a seam's vertex.
 struct Joint {
@@ -80,6 +99,8 @@ struct Read {
     ends: [(Point3, Vec3); 2],
     /// The ball in the edge's plane at each end, where one is found.
     balls: [Option<Point3>; 2],
+    /// Whether its edge's planes fold along it ([`folds`]).
+    folds: bool,
     /// One step of the centre march along its edge ([`super::CENTRE_STEPS`]).
     step: f64,
     scale: f64,
@@ -125,12 +146,12 @@ pub(super) fn cut_seams(
             reads.push(None);
             continue;
         };
-        let e = link.sole();
+        let e = link.along(body)?;
         reads.push(read(
             body,
-            e,
+            &e,
             m,
-            &size_of(e),
+            &size_of(link.lead()),
             section,
             rims,
             aim,
@@ -164,7 +185,8 @@ pub(super) fn cut_seams(
             };
             let held = |r: &Read, end: usize| r.balls.get(end).is_some_and(Option::is_some);
             let step = r.step.max(rx.step);
-            if held(r, end) && held(rx, xend) && !crowded(r, step) && !crowded(rx, step) {
+            let holds = |r: &Read, end: usize| held(r, end) && !r.folds && !crowded(r, step);
+            if holds(r, end) && holds(rx, xend) {
                 kept.push(j);
                 continue;
             }
@@ -262,25 +284,24 @@ fn seam_joints(
     let links = chain.links();
     let mut joints: Vec<Joint> = Vec::new();
     for (k, link) in links.iter().enumerate() {
-        let e = link.sole();
+        let own = link.along(body)?;
         let (joins, beside) = super::link_context(body, chain, k, link)?;
         for (end, (v, x)) in joins.into_iter().zip(beside).enumerate() {
             let (Some(v), Some(x)) = (v, x) else {
                 continue;
             };
-            if x == e || joints.iter().any(|j| j.vertex == v) {
+            let e = own.at_end(end);
+            if link.covers(x) || joints.iter().any(|j| j.vertex == v) {
                 continue;
             }
             if seam_continuation(body, e, v)? != Some(x) || size_of(e) != size_of(x) {
                 continue;
             }
-            let Some(kx) = links.iter().position(|l| l.covers(x)) else {
+            let Some((kx, next)) = links.iter().enumerate().find(|(_, l)| l.covers(x)) else {
                 continue;
             };
-            let Some(edge) = body.edge(x) else {
-                continue;
-            };
-            let xend = usize::from(edge.start().id() != v);
+            let [start, _] = next.along(body)?.ends(body)?;
+            let xend = usize::from(start != v);
             joints.push(Joint {
                 vertex: v,
                 at: [(k, end), (kx, xend)],
@@ -295,7 +316,7 @@ fn seam_joints(
 #[allow(clippy::too_many_arguments)]
 fn read(
     body: &Brep,
-    e: EdgeId,
+    link: &LinkEdge<'_>,
     m: &Measured,
     size: &Size,
     section: Section,
@@ -304,13 +325,14 @@ fn read(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Read>, TraceError> {
+    let (e, _) = link.middle(body)?;
     let Some((reading, supports, offsets)) = supports_of(body, e, m, size, section, Some(rims))
     else {
         return Ok(None);
     };
     let own = supports;
     let mut supports = across_seams(&own);
-    let (curve, [ta, tb]) = curve_of(body, e)?;
+    let (curve, [ta, tb]) = link.curve(body)?;
     let ends = [(ta, Approach::Above), (tb, Approach::Below)].map(|(t, side)| {
         let jet = curve.jet::<1>(t, side);
         let [d] = jet.d;
@@ -360,6 +382,21 @@ fn read(
             break;
         }
     }
+    // the ball of the plane at the tightest bend, on the supports the ends settled on
+    let folds = folds(curve, [ta, tb], balls, |(p, d)| {
+        let Some(mut uv) = feet(&own, p, budget, stop)? else {
+            return Ok(None);
+        };
+        let ball = super::centre_on(
+            &supports, &mut uv, offsets, p, p, d, scale, aim, budget, stop,
+        );
+        spent(budget, stop)?;
+        let Some((c, _)) = ball else {
+            return Ok(None);
+        };
+        let touches = touching_feet(&own, offsets, c, aim, budget, stop)?.is_some();
+        Ok(touches.then_some(c))
+    })?;
     Ok(Some(Read {
         edge: e,
         faces: reading.faces,
@@ -368,6 +405,7 @@ fn read(
         offsets,
         ends,
         balls,
+        folds,
         step: length / super::CENTRE_STEPS,
         scale,
     }))
@@ -415,6 +453,65 @@ fn over_a_pole(surface: &Surface, a: Point2, b: Point2) -> bool {
     let apart = apart.abs();
     apart.min(round - apart) > 0.25 * round
         && sides.into_iter().any(|side| surface.collapsed_side(side))
+}
+
+/// Whether the planes square to `curve` fold on the balls' path over `[ta, tb]`, read at its ends,
+/// whose balls are `balls`, and where it bends the tightest, whose ball `ball` finds: at one of
+/// them the ball runs back ([`runs_back`]). Where the tightest bend's plane holds no ball, one as far
+/// off as the farther end's stands for it, on the side the edge bends to: a link's outer end, where
+/// its faces stop, often holds none, and a gentle bend there does not fold (row `PF5929`'s edges
+/// cut in two, whose rounds must stay one face). A line's
+/// planes are parallel and a circle's all pass through its axis, on one side of which the path
+/// stays: neither folds. The same question [`super::planes_may_fold`] decides a link's route
+/// by, asked before any station is solved; like that one a choice of method, not a claim: a fold
+/// at a place not read is not seen.
+///
+/// perf: PF8471: [`super::BEND_READS`] curvatures and one centre solve for a link that
+/// ends at a seam's vertex, none on a line or a circle.
+fn folds(
+    curve: &Curve,
+    [ta, tb]: [f64; 2],
+    balls: [Option<Point3>; 2],
+    ball: impl FnOnce((Point3, Vec3)) -> Result<Option<Point3>, TraceError>,
+) -> Result<bool, TraceError> {
+    if matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+        return Ok(false);
+    }
+    let back = |(t, side): (f64, Approach), c: Point3| {
+        runs_back(curve.point(t), super::bend(curve, t, side), c)
+    };
+    // each end read on the link's own side of it: a piece beyond a knot there is not the link's
+    let at_end = [(ta, Approach::Above), (tb, Approach::Below)]
+        .into_iter()
+        .zip(balls);
+    if at_end
+        .into_iter()
+        .any(|(at, c)| c.is_some_and(|c| back(at, c)))
+    {
+        return Ok(true);
+    }
+    let Some((t, side)) = super::tightest_bend(curve, [ta, tb]) else {
+        return Ok(false);
+    };
+    let jet = curve.jet::<1>(t, side);
+    let [d] = jet.d;
+    if let Some(c) = ball((jet.point, d))? {
+        return Ok(back((t, side), c));
+    }
+    let far = [ta, tb]
+        .into_iter()
+        .zip(balls)
+        .filter_map(|(t, c)| Some((c? - curve.point(t)).length()))
+        .fold(0.0, f64::max);
+    Ok(super::bend(curve, t, side).length() * far >= 1.0)
+}
+
+/// Whether the ball centred at `c`, in the plane square to an edge at its point `p`, runs back
+/// along its path as that plane goes on along the edge. `bend` is the edge's curvature vector at
+/// `p`: the centre's projected velocity, along the edge's tangent, is `1 - bend . (c - p)` times
+/// the edge's speed, which turns over where `c` passes the edge's axis of curvature.
+fn runs_back(p: Point3, bend: Vec3, c: Point3) -> bool {
+    bend.dot(c - p) >= 1.0
 }
 
 /// A spent budget or a stop that a solve answered as "none found".
@@ -469,7 +566,7 @@ fn touching_feet(
 /// The ball whose centre `c` has `p` in the plane through it square to the centres' path: `c`
 /// and the path's unit tangent there, facing as `d` does at `p`. It is followed from the
 /// vertex, where it has no size, up to the asked size ([`squared`] at each); a step to a size
-/// whose ball is not found from the last one is halved, down to [`FINEST`] of the size, and
+/// whose ball is not found from the last one is halved, down to [`FINEST_CUT`] of the size, and
 /// grows again after (step control of the one continuation: near the largest ball that fits,
 /// the centres' path shrinks to a point ever faster). `None` where it cannot be followed.
 fn square_to_the_path(
@@ -501,7 +598,7 @@ fn square_to_the_path(
                 share = next;
                 step = f64::min(2.0 * step, GROWN);
             }
-            None if step > FINEST => step *= 0.5,
+            None if step > FINEST_CUT => step *= 0.5,
             None => return Ok(None),
         }
     }
@@ -584,4 +681,85 @@ fn squared(
         on = c + t * step;
     }
     Ok(None)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The planes square to a circle of radius 10 all pass through its axis: a ball short of the
+    /// axis runs on with them, one past it runs back, however far to the side it stands.
+    #[test]
+    fn a_ball_past_the_edge_s_axis_of_curvature_runs_back() {
+        let (p, bend) = (Point3::new(10.0, 0.0, 0.0), Vec3::new(-0.1, 0.0, 0.0));
+        for z in [0.0, 25.0] {
+            assert!(!runs_back(p, bend, Point3::new(30.0, 0.0, z)));
+            assert!(!runs_back(p, bend, Point3::new(0.5, 0.0, z)));
+            assert!(runs_back(p, bend, Point3::new(-0.5, 0.0, z)));
+        }
+    }
+
+    /// An ellipse's quarter bends the tightest at its long axis' end (radius 4 there, 32 at the
+    /// other): balls 3 inside the edge run on with its planes, balls 5 inside run back there alone.
+    #[test]
+    fn planes_fold_where_the_edge_bends_the_tightest() {
+        let mm = scx_num::units::Length::from_mm;
+        let frame = scx_num::frame::Frame::WORLD;
+        let ellipse =
+            scx_curve::Ellipse::new(frame, mm(16.0), mm(8.0), scx_num::frame::Sense::Forward)
+                .unwrap();
+        let (curve, over) = (Curve::Ellipse(ellipse), [-0.5, 1.5]);
+        let inside = |by: f64| {
+            let at = |p: Point3, d: Vec3| {
+                let square = Vec3::new(-d.y, d.x, 0.0);
+                p + square * (by / square.length())
+            };
+            let ends = over.map(|t| {
+                let jet = curve.jet::<1>(t, Approach::Above);
+                Some(at(jet.point, jet.d[0]))
+            });
+            folds(&curve, over, ends, |(p, d)| Ok(Some(at(p, d)))).unwrap()
+        };
+        assert!(!inside(3.0));
+        assert!(inside(5.0));
+        // no ball at the tightest bend: the farther end's stands for it
+        let none_there = |by: f64| {
+            let ends = over.map(|t| Some(curve.point(t) + Vec3::new(0.0, 0.0, by)));
+            folds(&curve, over, ends, |_| Ok(None)).unwrap()
+        };
+        assert!(!none_there(3.0));
+        assert!(none_there(5.0));
+    }
+
+    /// A link that ends at a knot past which its curve bends twenty times as tight (0.02 and 0.4
+    /// a mm) is read on its own side of it: as a stretch of the whole curve, split off from it and
+    /// with its parameter three times as fast. The whole curve folds.
+    #[test]
+    fn a_bend_past_the_link_s_end_is_not_the_link_s() {
+        let points = vec![
+            [-15.0, 1.0, 0.0],
+            [-5.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [15.0, 20.0, 0.0],
+        ];
+        let over = |by: f64| {
+            let knots = [0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0].map(|k| k * by);
+            let knots = scx_nurbs::KnotVector::new(2, knots.to_vec()).unwrap();
+            scx_nurbs::NurbsCurve::new(knots, points.clone(), None).unwrap()
+        };
+        let folds_on = |n: scx_nurbs::NurbsCurve<3>, [a, b]: [f64; 2]| {
+            let curve = Curve::Nurbs(n.into());
+            let at = |p: Point3, d: Vec3| p + Vec3::new(-d.y, d.x, 0.0) * (10.0 / d.length());
+            let ends = [(a, Approach::Above), (b, Approach::Below)].map(|(t, side)| {
+                let jet = curve.jet::<1>(t, side);
+                Some(at(jet.point, jet.d[0]))
+            });
+            folds(&curve, [a, b], ends, |(p, d)| Ok(Some(at(p, d)))).unwrap()
+        };
+        assert!(!folds_on(over(1.0), [0.0, 1.0]));
+        assert!(!folds_on(over(3.0), [0.0, 3.0]));
+        assert!(!folds_on(over(1.0).split(1.0).unwrap().0, [0.0, 1.0]));
+        assert!(folds_on(over(1.0), [0.0, 2.0]));
+    }
 }

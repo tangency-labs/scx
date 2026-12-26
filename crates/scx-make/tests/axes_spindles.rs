@@ -29,10 +29,16 @@ fn volume(b: &Brep) -> f64 {
 
 /// The spindle about `axis`, its seam `turn` degrees round from `from`.
 fn spindle(axis: Vec3, from: Vec3, turn: f64, doc: Document) -> Brep {
+    sized(axis, from, turn, [5.0, 20.0], doc)
+}
+
+/// [`spindle`], `ring` in radius at its middle and `half` from there to each tip.
+fn sized(axis: Vec3, from: Vec3, turn: f64, [ring, half]: [f64; 2], doc: Document) -> Brep {
     let (s, c) = fmath::sin_cos(turn.to_radians());
     let out = from * c + axis.cross(from) * s;
-    let (lo, hi) = (Point2::new(0.0, -20.0), Point2::new(0.0, 20.0));
-    let arc = Segment::arc(Point2::new(-37.5, 0.0), lo, hi, Sense::Forward);
+    let (lo, hi) = (Point2::new(0.0, -half), Point2::new(0.0, half));
+    let major = (half * half - ring * ring) / (2.0 * ring);
+    let arc = Segment::arc(Point2::new(-major, 0.0), lo, hi, Sense::Forward);
     let region = Region::new(vec![arc, Segment::line(hi, lo)], vec![], doc.resolution()).unwrap();
     let frame = Frame::new(Point3::ORIGIN, out.cross(axis), out).unwrap();
     scx_make::revolve(&region, &frame, Turn::Full, &mut PlainCx::new().cx(&doc))
@@ -52,6 +58,10 @@ fn union(a: &Brep, b: &Brep, proofs: Proofs, doc: Document) -> Result<Brep, Bool
 /// first two spindles touch: the third union's faces end there, past the point by no more
 /// than their trim curves' fit.
 fn joined_at(seams: [f64; 3]) {
+    joined_in(seams, &[Proofs::Sample, Proofs::Prove]);
+}
+
+fn joined_in(seams: [f64; 3], modes: &[Proofs]) {
     let doc = Document::default();
     let [x, y, z] = [
         Vec3::new(1.0, 0.0, 0.0),
@@ -61,7 +71,7 @@ fn joined_at(seams: [f64; 3]) {
     let sx = spindle(x, y, seams[0], doc);
     let sy = spindle(y, z, seams[1], doc);
     let sz = spindle(z, x, seams[2], doc);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
+    for &proofs in modes {
         let two = union(&sz, &sx, proofs, doc)
             .unwrap_or_else(|e| panic!("{proofs:?} {seams:?}, z and x: {e:?}"));
         let all = union(&two, &sy, proofs, doc)
@@ -117,4 +127,72 @@ fn a_seam_touching_beside_another_seam_joins() {
             assert!((v - TWO).abs() <= 1e-9 * TWO, "{proofs:?} {turn}: {v}");
         }
     }
+}
+
+/// The x spindle's seam a hair beside a point where the first two touch, from 9e-5 to 9e-3 mm: it
+/// dips into the z spindle by less than the resolution, between two crossings up to 0.017 mm apart
+/// where the pair's curves cross it (row PF8449: read as one touch, the curves went over the seam
+/// uncut and the union was refused, `pcurve_loop_winds`). The pair is Full
+/// clean, either way round.
+#[test]
+fn spindles_join_with_a_seam_a_hair_beside_a_touch() {
+    let doc = Document::default();
+    for turn in [0.001, 0.01, 0.1] {
+        joined_at([turn, 0.0, 0.0]);
+    }
+    let (sz, sx) = (
+        spindle(Vec3::Z, Vec3::X, 0.0, doc),
+        spindle(Vec3::X, Vec3::Y, 0.01, doc),
+    );
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (a, b) in [(&sz, &sx), (&sx, &sz)] {
+            let two = union(a, b, proofs, doc).unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let full = scx_check::check(&two, &mut cx, scx_check::Scope::Full).unwrap();
+            // Under Prove some checks of two crossing revolutions stay undecided.
+            let open = matches!(proofs, Proofs::Prove) || full.undecided.is_empty();
+            assert!(full.list.is_empty() && open, "{proofs:?}: {full:?}");
+        }
+    }
+}
+
+/// Two spindles 20 long about one middle, 45 degrees apart, the second wider than the first's 3 mm
+/// by a hundredth of a micrometre, the first's seam through the point where they all but touch. The
+/// seam lies on the wider wall, within the resolution, across the neck between the two caps of the
+/// first: imprinted there it cuts the wider face from its outside, which runs through the tips, to
+/// the hole about the far side, and is taken out again (row PF8449: left in, it was a slit). The
+/// volume is `r^3 / 3` over the directions nearest each axis (Gauss).
+#[test]
+fn a_spindle_wider_by_a_hair_keeps_no_slit_across_its_neck() {
+    let doc = Document::default();
+    let (sin, cos) = fmath::sin_cos(45.0_f64.to_radians());
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let a = sized(Vec3::Z, y, 0.0, [3.0, 10.0], doc);
+    let b = sized(Vec3::new(sin, 0.0, cos), y, 60.0, [3.0 + 1e-8, 10.0], doc);
+    for (p, q) in [(&a, &b), (&b, &a)] {
+        let body = union(p, q, Proofs::Sample, doc).unwrap_or_else(|e| panic!("{e:?}"));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let full = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(
+            full.list.is_empty() && full.undecided.is_empty(),
+            "{full:?}"
+        );
+        assert_eq!(body.faces().len(), 3);
+        let v = volume(&body);
+        assert!((v - 450.108_02).abs() <= 1e-7 * v, "{v}");
+    }
+}
+
+/// A seam within a step of a point where two of the spindles touch: the walk from where the
+/// seam meets the pair's curve crosses the seam before it ends at that point (row PF7507).
+#[test]
+fn spindles_join_with_a_seam_beside_a_crossing() {
+    joined_at([359.0, 1.0, 0.0]);
+    joined_at([3.0, 2.0, 1.0]);
+    // Sampled, the first union is refused at these seams (`pcurve_loop_winds`).
+    joined_in([1.0, 2.0, 3.0], &[Proofs::Prove]);
 }

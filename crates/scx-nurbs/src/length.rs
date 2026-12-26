@@ -878,8 +878,9 @@ fn spans_of(
         if hi <= lo {
             continue;
         }
-        let mid = 0.5 * (lo + hi);
-        let span = Span::of(c, mid).ok_or(LengthError::Span { at: mid })?;
+        // read at its lower end: the middle of a part one rounding long rounds onto its upper
+        // end, which is the next span's where that end is a knot (PF8637)
+        let span = Span::of(c, lo).ok_or(LengthError::Span { at: lo })?;
         let span = span.for_part(lo, hi);
         parts.push((if narrow { span.narrowed() } else { span }, lo, hi));
     }

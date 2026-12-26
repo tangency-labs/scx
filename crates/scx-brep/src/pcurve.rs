@@ -85,7 +85,7 @@ use crate::document::Document;
 use crate::draft::Draft;
 use crate::error::Absent;
 use crate::id::{EdgeId, FaceId};
-use crate::op::Raise;
+use crate::op::{Raise, afresh, of_pcurve_gap};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::use_proof::{OnSurface, UseProof};
 
@@ -358,7 +358,7 @@ impl fmt::Display for PcurveWriteError {
             ),
             Self::Gap { edge, cause } => write!(
                 f,
-                "edge {edge}: the gap of its projected pcurve has no certified bound: {cause}"
+                "edge {edge}: how far its projected pcurve stands off it is not found: {cause}"
             ),
             Self::PastReach { edge, gap } => write!(
                 f,
@@ -912,7 +912,7 @@ impl Draft {
             for (l, w) in rec.loops.iter_mut().zip(written) {
                 for (u, w) in l.uses.iter_mut().zip(w.uses) {
                     u.geom = w.geom;
-                    u.bound = w.bound;
+                    u.bound = afresh(u.bound.as_deref(), w.bound, of_pcurve_gap);
                 }
             }
         })
@@ -1081,7 +1081,7 @@ impl Draft {
             for ((l, w), b) in rec.loops.iter_mut().zip(written).zip(bounds) {
                 for ((u, w), b) in l.uses.iter_mut().zip(w.uses).zip(b) {
                     u.geom = w.geom;
-                    u.bound = b;
+                    u.bound = afresh(u.bound.as_deref(), b, of_pcurve_gap);
                 }
             }
         })
@@ -1174,11 +1174,9 @@ impl Draft {
                 .cloned(),
             _ => None,
         };
-        // A given use that states no length and only owes a proof still owes it where its exact
-        // form is written afresh with nothing to record (row PF8087).
-        let debt = (given.as_ref())
-            .and_then(|g| g.bound.clone())
-            .filter(|r| r.stated().is_none());
+        // What a given use owes beside its pcurve's own gap it owes in any form (rows PF8087,
+        // PF8524).
+        let had = given.as_ref().and_then(|g| g.bound.clone());
         // The face's own tolerance, the pin's tau_f of Edge test 13: a given trim is held to
         // the edge's reach plus it ([`given_bound`]); the zone where the caller states none.
         let face = match &*mode {
@@ -1393,7 +1391,8 @@ impl Draft {
                                 // surface's near circle (a sphere's meridian off it by more
                                 // than `NEAR` and less than the tolerance; PF2899: a ball's
                                 // seam on a ball 5.6e-6 beside it, whose fit runs into the
-                                // pole).
+                                // pole). So too a copy of a revolution's generator beside it
+                                // (PF8463: a spindle's seam on its twin slid 5e-6).
                                 // Any other curve has no form the exact writer did not
                                 // try. Either form is taken only on its certified gap.
                                 let exact = match cause {
@@ -1408,7 +1407,8 @@ impl Draft {
                                         flat_projection,
                                     ),
                                     PcurveError::NoClosedForm { .. }
-                                        if matches!(curve, Curve::Circle(_)) =>
+                                        if matches!(curve, Curve::Circle(_))
+                                            || matches!(surface, Surface::Procedural(_)) =>
                                     {
                                         let vertex = [view.start(), view.end()].map(|v| {
                                             v.map(|v| (v.point(), reach(v.accuracy(), zone)))
@@ -1446,7 +1446,7 @@ impl Draft {
                         (Err(cause), _) => return Err(refusal(edge, cause, re)),
                     }
                 };
-                let bound = bound.or(debt);
+                let bound = afresh(had.as_deref(), bound, of_pcurve_gap);
                 Kind::Curve {
                     pc,
                     interval,
@@ -1477,6 +1477,7 @@ impl Draft {
                             (Surface::Nurbs(n), Some((p, rv))) => net_pole(n, p, zone + re + rv),
                             _ => None,
                         }),
+                        bound: afresh(had.as_deref(), None, of_pcurve_gap),
                     },
                 }
             }
@@ -1617,7 +1618,7 @@ fn place_items(
                     ends,
                 )
             }
-            Kind::Collapsed { pole } => {
+            Kind::Collapsed { pole, .. } => {
                 let Some((start, _)) = at else {
                     return Err(PcurveWriteError::NoCurveUse { lp });
                 };
@@ -1766,9 +1767,8 @@ fn place_items(
             _ => false,
         };
         let mut u = EdgeUse::new(item.edge, item.sense, geom);
-        if let Kind::Curve { bound, .. } = &item.kind {
-            u.bound.clone_from(bound);
-        }
+        let (Kind::Curve { bound, .. } | Kind::Collapsed { bound, .. }) = &item.kind;
+        u.bound.clone_from(bound);
         // One moved across a seam inferred from the net's closure (no period of the surface's
         // own) is proved against its edge over its whole interval ([`seam_moved_bound`]). The
         // use is kept, so its new record is written over the old one keeping any mark the old
@@ -2564,8 +2564,11 @@ enum Kind {
         proof: Option<Length>,
     },
     /// A collapsed edge; `pole` is the axis the pole's line runs along in uv, when its
-    /// vertex is a pole of the surface.
-    Collapsed { pole: Option<ParamAxis> },
+    /// vertex is a pole of the surface, and `bound` what a given use there still owes.
+    Collapsed {
+        pole: Option<ParamAxis>,
+        bound: Option<Arc<Recorded>>,
+    },
 }
 
 /// The writer's refusal for a pcurve cause on `edge`, whose reach is `re`: a curve near
@@ -4559,7 +4562,7 @@ fn unturned(
     let turn = order.clone().position(|k| {
         matches!(
             items.get(k).map(|i| &i.kind),
-            Some(Kind::Collapsed { pole: Some(_) })
+            Some(Kind::Collapsed { pole: Some(_), .. })
         ) && matches!(placed.get(k), Some(Some((_, [s, e]))) if whole(*e - *s, periods) == w)
     })?;
     let mut end = None;
@@ -4908,7 +4911,7 @@ impl Fitter<'_> {
 
     /// `curve`'s pcurve on `surface` over `interval` as the surface's near circle
     /// (`scx_surface::near_form`: a parallel, a sphere's meridian or a torus's tube circle
-    /// within D10's sum of the circle), its gap certified within that sum as
+    /// within D10's sum of the circle, or a procedural revolution's generator turned), its gap certified within that sum as
     /// [`projected`](Self::projected)'s: for a circle the exact writer read within the
     /// tolerance at every sample but with no form on the surface, off its nearest exact
     /// form by more than `NEAR` (PF2899: a ball's seam on a ball 5.623e-6 beside it, the
@@ -5261,7 +5264,7 @@ pub enum FitCause {
     NotFinite,
     /// The fit's own cause.
     Fit(FitError),
-    /// The budget ran out with no certified span.
+    /// The budget ran out while spans were fitted or checked.
     Exhausted(Exhausted),
     /// The caller stopped it.
     Stopped,
@@ -5376,7 +5379,9 @@ impl fmt::Display for FitCause {
             Self::PoleTangent { at } => write!(f, "curve ends on the surface's axis at {at}"),
             Self::NotFinite => f.write_str("curve, uv or bound is not finite"),
             Self::Fit(e) => write!(f, "{e}"),
-            Self::Exhausted(_) => f.write_str("budget ran out with no certified span"),
+            Self::Exhausted(_) => {
+                f.write_str("the work limit was reached while fitting the edge's curve on the face")
+            }
             Self::Stopped => f.write_str("stopped"),
             Self::Missed { ended, points } => write!(
                 f,
@@ -5672,7 +5677,7 @@ impl Draft {
             for (l, w) in rec.loops.iter_mut().zip(written) {
                 for (u, w) in l.uses.iter_mut().zip(w.uses) {
                     u.geom = w.geom;
-                    u.bound = w.bound;
+                    u.bound = afresh(u.bound.as_deref(), w.bound, of_pcurve_gap);
                 }
             }
         })
@@ -5783,6 +5788,7 @@ mod pole_turns {
         let at = Point2::new;
         let pole = Kind::Collapsed {
             pole: Some(ParamAxis::U),
+            bound: None,
         };
         let items = [
             line(0, at(0.0, 0.5), at(wide, 0.5)),

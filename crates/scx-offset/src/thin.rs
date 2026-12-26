@@ -90,7 +90,7 @@ use scx_surface::{Surface, SurfaceError};
 
 use crate::error::OffsetError;
 use crate::join::{Join, offset_body_by};
-use crate::shell::{Shelled, by_boolean, operands_as, solid_boolean};
+use crate::shell::{Outer, Shelled, by_boolean, operands_as, solid_boolean};
 
 /// How close two directions are to parallel (the sine of their angle).
 const PARALLEL: f64 = 1.0e-9;
@@ -237,15 +237,15 @@ fn thin_feature(
                 let positive = s
                     .weights()
                     .is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
-                let uv = face.uv_box()?.intersect(s.domain())?;
                 if !positive {
                     return None;
                 }
+                let (uv, pad) = net_cover(face, s)?;
                 nets.push(NetFace {
                     face: f,
                     net: s,
                     uv,
-                    pad: 0.0,
+                    pad,
                 });
             }
             // A procedural face (a thread's flank and root, a screw sweep) lies within its
@@ -586,7 +586,22 @@ fn curve_hull(
     Some(out)
 }
 
-/// The control points of `s` over the box `uv` cut into `pieces` by `pieces` boxes, or
+/// The part of its net `s` a face is on, and how far from the net over it the face goes where it
+/// runs on past an open end: [`Face::net_cover_past`] in millimetres, by the control points' box. Every
+/// hull of the net over the part, whole or in pieces, holds the face with that much round it.
+pub(crate) fn net_cover(
+    face: Face<'_>,
+    s: &scx_nurbs_surface::NurbsSurface<3>,
+) -> Option<(scx_num::extent2d::Extent2d, f64)> {
+    let (uv, past) = face.net_cover_past()?;
+    if past == 0.0 {
+        return Some((uv, 0.0));
+    }
+    let hull = scx_num::extent3d::Extent3d::hull(net_hull(s, uv, 1)?)?;
+    Some((uv, past * (hull.max() - hull.min()).length()))
+}
+
+/// The control points of `s` over the box `uv`, all of it, cut into `pieces` by `pieces` boxes, or
 /// `None` when a piece cannot be cut out.
 pub(crate) fn net_hull(
     s: &scx_nurbs_surface::NurbsSurface<3>,
@@ -594,7 +609,13 @@ pub(crate) fn net_hull(
     pieces: u32,
 ) -> Option<Vec<Point3>> {
     let k = f64::from(pieces);
-    let at = |a: f64, b: f64, i: u32| a + (b - a) * f64::from(i) / k;
+    // The box's own two sides at the ends: `a + (b - a)` can fall short of `b`, and over a short
+    // last span that is a good part of the zone.
+    let at = |a: f64, b: f64, i: u32| match i {
+        0 => a,
+        i if i == pieces => b,
+        i => a + (b - a) * f64::from(i) / k,
+    };
     let (u0, u1, v0, v1) = (uv.x_min(), uv.x_max(), uv.y_min(), uv.y_max());
     let mut out = Vec::new();
     for i in 0..pieces {
@@ -629,6 +650,7 @@ pub(crate) fn net_hull(
 pub(crate) fn shell_without_pins(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
@@ -684,7 +706,7 @@ pub(crate) fn shell_without_pins(
         crate::apex::capped(&base.body, &asks, Join::Extend, other, cx)
             .map_err(|e| crate::shell::wall(e, thickness, body))?
     };
-    let mut done = match by_boolean(body, &other, opened, thickness.mm(), base.report.kind(), cx) {
+    let mut done = match by_boolean(outer, &other, thickness.mm(), base.report.kind(), cx) {
         Ok(done) => done,
         Err(e) => return kept(e),
     };

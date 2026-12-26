@@ -56,9 +56,11 @@
 //     inside x < r and already below the limit above (r 5, ramp 60: 0.033 more removed).
 //   r 6, 8 at gap 0, and r 5 at crease 10: past the limit. Build checks only; no shape or volume
 //     is claimed.
-//   gap 0 today (scx and the pin, identical to 1e-6), wrong: the cylinder round united with the material
+//   gap 0 before PF9065 (12-22: scx and the pin, identical to 1e-6), wrong: the cylinder round united with the material
 //     under the continued ramp plane: removes r 1: 8.209620, r 2: 31.340669, r 3: 67.146429,
 //     r 4: 113.380182, r 5: 167.795209 (PF6357).
+//     Since PF9065 scx stops the plane at the block's front face (y W - S): at r 5 it removes 168.666024,
+//     the 0.870815 kept in front of the block gone, and is still wrong behind it.
 //   r 6, 8 (gap 0): scx refuses (blend_end_faces: "the end faces' shared edge does not cross the
 //     round along the edge at one point", PF6358); the pin builds the same continued-ramp kind
 //     (r 8 removes 383.79). gap 6 with r 8 (< r again) refuses on scx in the peer's scripts.

@@ -74,17 +74,16 @@ point fold_16_25_r_1
   wrong pin
 
 point fold_16_25_r_1_25
-  note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7208.8791 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is +0.8984 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx refuses (row PF7108); before row PF7081 it built 7216.8908..
-  row PF7108
+  note Past the size where the ball folds a creased ring is the round. TRUTH 7208.8791 mm3, the opening by the ball, within 0.0003, and an integral over the cut round, 7208.87910. The pin is +0.8984 off, its corner rounds folded (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF8731); before that row it refused.
+  row PF8731
   mode sample
   param edges corner
   param half 16.25
   param nurbs off
   param r 1.25
   pin {"area":3729.2138332616355,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7209.777491735621}
-  pin_wrong pin-torus-box-corner-folded-round truth 7208.8791
-  expect known
-  scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":5,"outcome":"trace_ball_folds","rank":0,"volume":null}
+  expect truth 7208.8791 tol 0.0001 bug pin-torus-box-corner-folded-round
+  wrong pin
 
 point fold_16_5_r_0_75
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6993.9837 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is 0.0000 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 6995.2082 (check failed).

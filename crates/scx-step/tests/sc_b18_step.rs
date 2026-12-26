@@ -1794,7 +1794,13 @@ fn stated_issues(text: &str) -> Vec<String> {
             Measured {
                 volume: m.volume,
                 area: m.area,
-                shells: b.body.shells().count(),
+                // The outside region has a shell for each of the material's.
+                shells: b
+                    .body
+                    .regions()
+                    .filter(|r| r.is_solid())
+                    .map(|r| r.shells().count())
+                    .sum(),
                 centroid: c,
                 closed: b.kind == SolidOrSheet::Solid && b.surfaces.is_none(),
             },
@@ -1810,7 +1816,7 @@ fn stated_issues(text: &str) -> Vec<String> {
 
 /// `a_part_that_measures_other_than_its_file_says_is_named` (`washer.step`): the washer as its
 /// file states it has no mismatch; a volume 10 % over is 9.091 % off, a centre 5 mm away is
-/// named so, and its area in cm² is read as such.
+/// named so, and its area in cm² is read as such, that of its outer shell too.
 #[test]
 fn a_part_that_measures_other_than_its_file_says_is_named() {
     let (v, c) = (1125.0 * PI, [0.0, 0.0, 1.5]);
@@ -1834,25 +1840,30 @@ fn a_part_that_measures_other_than_its_file_says_is_named() {
             && centre[0].contains("5.0000 mm away"),
         "{centre:?}"
     );
-    let area = |cm2: f64| {
+    let area = |name: &str, cm2: f64| {
         format!(
             "#300=PROPERTY_DEFINITION('geometric validation property','surface area',#13);\n\
              #301=REPRESENTATION('',(#302),#5);\n\
-             #302=MEASURE_REPRESENTATION_ITEM('surface area measure',AREA_MEASURE({cm2:?}),#304);\n\
+             #302=MEASURE_REPRESENTATION_ITEM('{name}',AREA_MEASURE({cm2:?}),#304);\n\
              #304=DERIVED_UNIT((#305));\n#305=DERIVED_UNIT_ELEMENT(#307,2.);\n\
              #306=PROPERTY_DEFINITION_REPRESENTATION(#300,#301);\n\
              #307=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.) );\n"
         )
     };
-    assert_eq!(
-        stated_issues(&stating(WASHER, &area(9.0 * PI))),
-        Vec::<String>::new()
-    );
-    let off = stated_issues(&stating(WASHER, &area(9.9 * PI)));
-    assert!(
-        off.len() == 1 && off[0].contains("surface area") && off[0].contains("9.091% off"),
-        "{off:?}"
-    );
+    for (name, called) in [
+        ("surface area measure", "its surface area"),
+        ("wetted area measure", "its outer surface area"),
+    ] {
+        assert_eq!(
+            stated_issues(&stating(WASHER, &area(name, 9.0 * PI))),
+            Vec::<String>::new()
+        );
+        let off = stated_issues(&stating(WASHER, &area(name, 9.9 * PI)));
+        assert!(
+            off.len() == 1 && off[0].contains(called) && off[0].contains("9.091% off"),
+            "{off:?}"
+        );
+    }
 }
 
 /// `a_part_whose_solid_came_in_open_is_said_not_checked`: the washer's bottom plane moved 5 mm

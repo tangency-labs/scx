@@ -121,7 +121,8 @@ fn told(
 ///
 /// The budget's and the stop flag's, and those of the feet read.
 // perf: a few operations for a plane and a cylinder's wall; for a net's, its control points once,
-// and its generator's turns only where those are not all farther than the coincidence.
+// and its generator's turns only where those are not all farther than the coincidence and the plane
+// is not square to the rulings, where the control points show there is no stretch (PF8793).
 pub(crate) fn find(
     ops: Operands<'_>,
     found: &mut Interference,

@@ -3638,6 +3638,7 @@ fn horn_sliver(
             how: Removal::Collapsed,
             area,
             bound: theta * (cr + r + d) * 2.0 * TAU * r * d,
+            owed: None,
         },
         gap,
     ))
@@ -3733,6 +3734,7 @@ fn collapsed(
             how: Removal::Collapsed,
             area,
             bound: area * spread,
+            owed: None,
         },
         thickest,
     ))

@@ -1,0 +1,73 @@
+# Written for solidcorex.
+[package]
+name = "scx-fuzz"
+description = "Fuzz targets for scx's file readers: changed copies of the repository's own test files, read under a size, time and memory limit"
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+rust-version = "1.100"
+# Never published (layers.txt [fuzz]).
+publish = false
+
+[[bin]]
+name = "scx-fuzz"
+path = "src/main.rs"
+
+# Libraries of the repository only: the harness is its own code on the standard library.
+[dependencies]
+scx-num = { path = "../scx-num" }
+scx-p21 = { path = "../scx-p21" }
+scx-brep = { path = "../scx-brep" }
+# The body of the PMI seed (src/seeds.rs).
+scx-make = { path = "../scx-make" }
+scx-step = { path = "../scx-step" }
+
+# Its own workspace (root Cargo.toml `exclude`): no build or test of the kernel compiles it.
+[workspace]
+
+# The repository workspace's lints, copied (`[workspace.lints]` in the root `Cargo.toml`).
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "allow"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+or_fun_call = "warn"
+# Research 62 D14: an error stays off the success path's size. Clippy's default threshold
+# (128 bytes); a cause field holding a lower error boxes it.
+result_large_err = "warn"
+float_cmp = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+unreadable_literal = "allow"
+excessive_precision = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+too_many_lines = "allow"
+too_many_arguments = "allow"
+manual_midpoint = "allow"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+assert_is_empty = "allow"
+
+# Release code with the checks a release build leaves out: an overflow or a broken assertion is
+# a finding too.
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev]
+opt-level = 2
+debug = 0

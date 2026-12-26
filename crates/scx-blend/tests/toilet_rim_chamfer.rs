@@ -1075,14 +1075,20 @@ fn holed_beside_round(big: f64, hx: f64) -> (Brep, Vec<EdgeId>) {
 /// rim's arcs there and names the first face it reads, here the hole's wall, as no plane. Under
 /// Sample, as the case lab runs its twins (`hole_rim_over_round`, where the crease names
 /// another face of the rim). The block met from three boxes in this file is still refused at 9.8
-/// by the trim itself, and is not tested. Truths as above. The pin refuses both.
+/// by the trim itself, and is not tested. At 9.9 the round's last section stands on the seam it
+/// rolls over next to a rounding, on either side of it (row `PF6126`). Truths as above. The pin
+/// refuses all three.
 #[test]
 fn the_toilet_rim_chamfer_builds_on_nurbs_faces() {
     let doc = Document::default();
     let (b, rim) = toilet_holed_first();
     assert_eq!(rim.len(), 3);
     let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
-    for (d, truth) in [(9.8, 20_852.627_392), (10.5, 20_488.739_840)] {
+    for (d, truth) in [
+        (9.8, 20_852.627_392),
+        (9.9, TRUTH_9_9),
+        (10.5, 20_488.739_840),
+    ] {
         let settings = Settings::new()
             .with_proofs(Proofs::Sample)
             .with_geometry_promotion_disabled(true);
@@ -2064,29 +2070,55 @@ fn asked(
     Ok((made, report))
 }
 
-/// Where the chamfer leaves the wall 5e-6 to 2e-5 tall round the top's half (row `PF5548`): the
-/// wall is neither gone within the tolerance nor tall enough to be told from the zone. Whichever
-/// way the body lies the answer is the whole chamfer, clean and at its volume (519 mm3 a
-/// millimetre from 10's truth), or a refusal: never a body whose chamfer folds.
+/// Where the chamfer leaves the wall 5e-6 to 2e-5 tall round the top's half (rows `PF5548` and
+/// `PF7665`). A wall taller than the resolution stands, in two pieces beside the round's (11
+/// faces); one no taller is none, and the chamfer ends on the bottom (9). Whichever way the body
+/// lies, the whole chamfer, clean and at its volume (519 mm3 a millimetre from 10's truth):
+/// 9.999985, 9.99999 and 9.99998 turned were refused, and before that 9.999985 came out with a
+/// chamfer that folds.
 #[test]
-fn the_toilet_rim_chamfer_a_sliver_short_of_the_wall_is_clean_or_refused() {
+fn the_toilet_rim_chamfer_a_sliver_short_of_the_wall_is_built_hole_first() {
+    a_sliver_short(&toilet_holed_first());
+}
+
+/// As [`the_toilet_rim_chamfer_a_sliver_short_of_the_wall_is_built_hole_first`], the round cut
+/// first.
+#[test]
+fn the_toilet_rim_chamfer_a_sliver_short_of_the_wall_is_built_round_first() {
+    a_sliver_short(&toilet());
+}
+
+fn a_sliver_short((b, rim): &(Brep, Vec<EdgeId>)) {
     let turn = Affine::rotation(
         Point3::ORIGIN,
         Vec3::new(1.0, 2.0, 3.0),
         37_f64.to_radians(),
     )
     .unwrap();
-    for (b, rim) in [toilet_holed_first(), toilet()] {
-        for by in [vec![], vec![turn]] {
-            let at = (moved(&b, &by), rim.clone());
-            for d in [9.99998, 9.99999, 9.999_995] {
-                let got = asked(&at, d, Proofs::Sample);
-                assert!(got.is_ok() || d < 9.999_995, "{d}: {got:?}");
-                let Ok((made, report)) = got else { continue };
-                assert!(report.is_clean(), "{d}: {report:?}");
-                let (v, truth) = (vol(&made), 20_749.438_749 + 518.93 * (10.0 - d));
-                assert!((v - truth).abs() < 1e-3, "{d}: {v} {truth}");
+    for by in [vec![], vec![turn]] {
+        let at = (moved(b, &by), rim.clone());
+        for (d, faces) in [
+            (9.99998, 11),
+            (9.999_985, 11),
+            (9.999_991, 9),
+            (9.999_995, 9),
+        ] {
+            let (made, report) = chamfered(&at, d, Proofs::Sample);
+            assert!(report.is_clean(), "{d}: {report:?}");
+            assert_eq!(made.faces().count(), faces, "{d}");
+            let (v, truth) = (vol(&made), 20_749.438_749 + 518.93 * (10.0 - d));
+            assert!((v - truth).abs() < 1e-3, "{d}: {v} {truth}");
+        }
+        // the wall as tall as the resolution: either answer, or the refusal by its name
+        match asked(&at, 9.99999, Proofs::Sample) {
+            Ok((made, report)) => {
+                assert!(report.is_clean(), "{report:?}");
+                assert!((vol(&made) - 20_749.443_938).abs() < 1e-3);
             }
+            Err(e) => assert!(
+                matches!(e, scx_blend::InsertError::Unrolled { .. }),
+                "{e:?}"
+            ),
         }
     }
 }

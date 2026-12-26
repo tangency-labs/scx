@@ -21,6 +21,7 @@
 )]
 
 use scx_num::cert::{Basis, Owed};
+use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::closure::join_lines;
@@ -1478,4 +1479,30 @@ fn a_raised_degree_keeps_the_surface_when_two_knots_are_ulps_apart() {
             }
         }
     }
+}
+
+/// Row `PF6337` (t2 1256F): the bound of a net against its mirror image holds at every parameter.
+/// Knots a rounding off each other's mirror, `-a` and `a + d` with `d` lost beside 1: read
+/// backward, the poles agree with their images while the points at `u = 0` are `20 d / (2 a + d)`
+/// apart, 1.9e-5. With `d = 0` the knots are exact mirrors and the image is the net itself.
+#[test]
+fn a_mirror_image_s_bound_holds_where_the_knots_only_round_to_a_mirror() {
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::X).unwrap();
+    let a = 2.0_f64.powi(-37);
+    let sheet = |d: f64| {
+        let rows = [-20.0, -10.0, 10.0, 20.0].map(|x| vec![[x, 0.0, 0.0], [x, 5.0, 0.0]]);
+        let u = kv(1, &[-1.0, -1.0, -a, a + d, 1.0, 1.0]);
+        surface(u, kv(1, &[0.0, 0.0, 1.0, 1.0]), &rows, None)
+    };
+    let d = 2.0_f64.powi(-56);
+    assert!(
+        a + d > a && 1.0 - (a + d) == 1.0 - a,
+        "the rounding under test"
+    );
+    let apart = 20.0 * d / (2.0 * a + d);
+    assert!(apart > 1.9e-5);
+    let gap = sheet(d).image_gap(&mirror);
+    assert!(gap.is_none_or(|g| g >= apart), "{gap:?} under {apart}");
+    let even = sheet(0.0).image_gap(&mirror).unwrap();
+    assert!(even < 1e-12, "{even}");
 }

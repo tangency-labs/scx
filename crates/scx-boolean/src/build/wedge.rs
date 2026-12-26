@@ -227,6 +227,7 @@ pub(super) fn find(ops: Operands<'_>, m: &Imprint, cls: &Classes, zone: f64) -> 
             how: Removal::Collapsed,
             area,
             bound: area * width,
+            owed: None,
         });
     }
     out

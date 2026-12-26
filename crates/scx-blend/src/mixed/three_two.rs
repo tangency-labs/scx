@@ -61,6 +61,8 @@
 //!
 //! **Exactness.** On a straight `Eu` and a plane `T` the vertices are closed-form crossings
 //! of lines and circles (`fv0`, `fv2` with `Eu`'s line, `fv1` in `T`).
+//! A side rail that is neither (the round about a post that leans, row `PF8440`) meets `Eu`'s
+//! line where it crosses the other side face ([`on_side_line`]).
 //!
 //! **A curved `Eu` or `T` (`PF1683`).** `Eu` may be a conic between two analytic faces: their
 //! meeting continued past `V` is the conic itself, the pin's `calc_edge_on_extended_edge`
@@ -127,7 +129,7 @@ use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, ends_at, fa
 use crate::plan::{Bend, Character};
 use crate::pole_fault::over_pole;
 use crate::rib_march::Miss;
-use crate::{FaceEnd, Plan, Rib};
+use crate::{FaceEnd, MixedPatch, Plan, Rib};
 
 /// One of the 3x2 corner's vertices, as the module docs name them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,6 +367,7 @@ pub(crate) fn corner(
     res: Resolution,
     owed: &mut Vec<Owed>,
     budget: &mut Budget,
+    patch: MixedPatch,
     stop: &Stop,
 ) -> Result<Solved, CornerError> {
     let tol = tolerance.mm();
@@ -461,8 +464,10 @@ pub(crate) fn corner(
     };
     let hits: [(Point3, f64, bool); 2] = if let Some((d, length)) = un.line() {
         {
-            let hit = |r: &Round| -> Result<(Point3, f64, bool), CornerError> {
-                let hits = on_line(&r.rails[0].0, vp, d, tol);
+            let mut hit = |r: &Round, other: FaceId| -> Result<(Point3, f64, bool), CornerError> {
+                let hits = on_side_line(
+                    body, plan, asks, r, other, vp, d, tol, res, owed, budget, stop,
+                )?;
                 let best = hits
                     .into_iter()
                     .map(|p| (p, (p - vp).dot(d)))
@@ -470,7 +475,7 @@ pub(crate) fn corner(
                 best.map(|(p, s)| (p, s, s > tol && s < length - tol))
                     .ok_or_else(missed)
             };
-            [hit(&rounds[0])?, hit(&rounds[1])?]
+            [hit(&rounds[0], s1)?, hit(&rounds[1], s0)?]
         }
     } else {
         {
@@ -574,10 +579,30 @@ pub(crate) fn corner(
     // the ribs, each from fv1: the cross round's to fv0, the extended one's to fv2; the pin's
     // on a cylinder or torus round, else the round's section by the pin's plane through the
     // rib's ends (module docs)
-    let (side_c, rec_c, on_c) =
-        rib_from(plan, RibOf::Cross, &rc, fv0, fv1, tol, res, budget, stop)?;
-    let (side_e, rec_e, on_e) =
-        rib_from(plan, RibOf::Extended, &re, fv2, fv1, tol, res, budget, stop)?;
+    let (side_c, rec_c, on_c) = rib_from(
+        plan,
+        RibOf::Cross,
+        patch,
+        &rc,
+        fv0,
+        fv1,
+        tol,
+        res,
+        budget,
+        stop,
+    )?;
+    let (side_e, rec_e, on_e) = rib_from(
+        plan,
+        RibOf::Extended,
+        patch,
+        &re,
+        fv2,
+        fv1,
+        tol,
+        res,
+        budget,
+        stop,
+    )?;
 
     // the face: the pin's three-sided patch with its point side at fv0 (module docs), its
     // sides rib e fv1 to fv2 (v = 0), the point fv0 (v = 1), rib c fv1 to fv0 (u = 0) and
@@ -646,7 +671,7 @@ pub(crate) fn corner(
     .map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes, as the pin's
     // WR-547 (`PF1119`)
-    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(fill)?));
+    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on, patch).map_err(fill)?));
     // perf: the new route over a curved Eu or T bounds the patch's normal against each side's
     // support on each of its pieces, where a straight Eu on a plane T keeps its old work
     if frame.is_none() || un.line().is_none() {
@@ -726,6 +751,7 @@ pub(crate) fn corner(
         over: unit,
     };
     Ok(Solved {
+        shape: crate::made_corner::CornerShape::MixedPatch,
         faces: vec![CornerFace {
             vertex: v,
             surface: face,
@@ -1247,6 +1273,59 @@ fn across_side(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point3>, CornerError> {
+    let hits = side_hits(body, r, other, s, res, budget, stop)?;
+    Ok(hits
+        .into_iter()
+        .min_by(|a, b| (*a - vp).length().total_cmp(&(*b - vp).length())))
+}
+
+/// Where round `r`'s side rail meets the line of a straight `Eu` (through `o` along unit
+/// `d`): a line or circle rail in closed form ([`on_line`]); any other (the fitted rail of a
+/// round about a post that leans, row `PF8440`) where it crosses face `other`'s surface, as on
+/// a curved `Eu` and as the pin does for every rail (`calc_rail_int_edgeuse`,
+/// `calc_rail_int_extended_edgeuse`). `Eu`'s line is where the two side faces meet, so of those
+/// crossings the ones within `tol` of it are kept, each by its foot on the line. The rail's
+/// kind decides, before either is tried.
+#[allow(clippy::too_many_arguments)]
+fn on_side_line(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[crate::BlendAsk],
+    r: &Round,
+    other: FaceId,
+    o: Point3,
+    d: Vec3,
+    tol: f64,
+    res: Resolution,
+    owed: &mut Vec<Owed>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, CornerError> {
+    let rail = &r.rails[0].0;
+    if matches!(rail, Curve::Line(_) | Curve::Circle(_)) {
+        return Ok(on_line(rail, o, d, tol));
+    }
+    let s = side_extended(body, plan, asks, other, r, owed)?;
+    let hits = side_hits(body, r, other, &s, res, budget, stop)?;
+    Ok(hits
+        .into_iter()
+        .map(|p| (p, o + d * (p - o).dot(d)))
+        .filter(|(p, foot)| (*p - *foot).length() <= tol)
+        .map(|(_, foot)| foot)
+        .collect())
+}
+
+/// The crossings found of round `r`'s side rail with face `other`'s surface `s` within the search
+/// window ([`across_side`]): the window is no proof that a fitted rail has no other beyond it.
+fn side_hits(
+    body: &Brep,
+    r: &Round,
+    other: FaceId,
+    s: &Surface,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, CornerError> {
     let (c, over) = (&r.rails[0].0, r.rails[0].1);
     let surf = |e: SurfaceError| match e {
         SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
@@ -1280,7 +1359,7 @@ fn across_side(
             CurveSurfaceHit::Point { point, .. } => Some(point),
             CurveSurfaceHit::Overlap { .. } => None,
         })
-        .min_by(|a, b| (*a - vp).length().total_cmp(&(*b - vp).length())))
+        .collect())
 }
 
 /// `c` over `over` on the round surface `s`: the marched section's pcurve `on` where there is
@@ -2212,6 +2291,7 @@ pub(crate) fn after(
     res: Resolution,
     owed: &mut Vec<Owed>,
     budget: &mut Budget,
+    patch: MixedPatch,
     stop: &Stop,
 ) -> Result<Solved, CornerError> {
     let tol = tolerance.mm();
@@ -2404,11 +2484,13 @@ pub(crate) fn after(
         })
     };
     let fv2 = if let Some((d, _)) = un.line() {
-        on_line(&re.rails[0].0, fv0, d, tol)
-            .into_iter()
-            .filter(|p| (*p - fv0).dot(d) < -tol)
-            .min_by(|a, b| (*a - fv0).length().total_cmp(&(*b - fv0).length()))
-            .ok_or_else(no_fv2)?
+        on_side_line(
+            body, plan, asks, &re, floor, fv0, d, tol, res, owed, budget, stop,
+        )?
+        .into_iter()
+        .filter(|p| (*p - fv0).dot(d) < -tol)
+        .min_by(|a, b| (*a - fv0).length().total_cmp(&(*b - fv0).length()))
+        .ok_or_else(no_fv2)?
     } else {
         let grown = side_extended(body, plan, asks, floor, &re, owed)?;
         let p =
@@ -2430,8 +2512,18 @@ pub(crate) fn after(
     // the ribs from fv1: on the convex round to fv2 (the pin's on a cylinder or torus, else
     // its section by the pin's plane), on the finished round to fv0
     let section = |e: EdgeId| refuse(ThreeTwoStep::Section { edge: e });
-    let (side_e, rec_e, on_e) =
-        rib_from(plan, RibOf::Extended, &re, fv2, fv1, tol, res, budget, stop)?;
+    let (side_e, rec_e, on_e) = rib_from(
+        plan,
+        RibOf::Extended,
+        patch,
+        &re,
+        fv2,
+        fv1,
+        tol,
+        res,
+        budget,
+        stop,
+    )?;
     let side_c = oriented(
         Some(pin_rib_on(&round_surface, edge, [fv0, fv1], &round_rim)?),
         fv1,
@@ -2494,7 +2586,7 @@ pub(crate) fn after(
     )
     .map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes (WR-547, PF1119)
-    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(fill)?));
+    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on, patch).map_err(fill)?));
     // perf: as [`corner`]'s, a curved Eu or a traced convex round bounds the patch's normal
     // against each side's support on each of its pieces; the plane wall keeps its old work
     let straight = un.line().is_some() && !matches!(re.rails[1].0, Curve::Nurbs(_));
@@ -2570,6 +2662,7 @@ pub(crate) fn after(
         over: unit,
     };
     Ok(Solved {
+        shape: crate::made_corner::CornerShape::MixedPatch,
         faces: vec![CornerFace {
             vertex: w,
             surface: face,
@@ -2605,13 +2698,15 @@ enum RibOf {
 /// the cross round's is its section by the pin's plane through the rib's ends ([`rib`]), and
 /// so is a cone's; the extended round's is the straight line in the round's parameters
 /// ([`line_image`], row `PF7352`): the pin's plane there needs the spine's tangent stored at
-/// the rail's end, and `calc_rail_int_extended_edgeuse` stores the point alone. A sampled
+/// the rail's end, and `calc_rail_int_extended_edgeuse` stores the point alone. The older
+/// construction `patch` can name cut both ribs by a plane (row `PF8439`). A sampled
 /// rib comes with its record and its pcurve on the round moved onto the rib's `[0, 1]` from
 /// `fv1`.
 #[allow(clippy::too_many_arguments)]
 fn rib_from(
     plan: &Plan,
     of: RibOf,
+    patch: MixedPatch,
     r: &Round,
     end: Point3,
     fv1: Point3,
@@ -2625,7 +2720,10 @@ fn rib_from(
         (Some(c), None, None)
     } else {
         let ends = [end, fv1];
-        let m = if of == RibOf::Cross || matches!(r.surface, Surface::Cone(_)) {
+        let m = if of == RibOf::Cross
+            || patch == MixedPatch::PlaneRib
+            || matches!(r.surface, Surface::Cone(_))
+        {
             rib(r, ends, tol, res, budget, stop)?
         } else {
             let uv = rib_feet(r, ends, tol, budget, stop)?;

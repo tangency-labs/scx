@@ -645,9 +645,20 @@ impl Tree {
 
     /// The sign of the chains' signed area, refined until it shows; each loop `seed` kept
     /// taking its parts from it (`seed` about this tree's centre).
+    ///
+    /// Two uses of a loop that undo each other ([`LoopRecord::undone`]: a slit's) hold no area
+    /// together and are left out of it, the steps over the gaps at their ends kept.
+    /// perf: a slit alone holds exactly none, whose sign no refinement of its two runs shows (the
+    /// helix two walls touch along, row PF7888).
     fn area_sign(&mut self, rec: &FaceRecord, seed: Option<&Seed>) -> Option<Ordering> {
+        let undone: Vec<(u32, u32)> = self
+            .runs
+            .iter()
+            .filter_map(|run| Some((run.lp, rec.loops.get(run.lp as usize)?.undone())))
+            .flat_map(|(lp, uses)| uses.into_iter().map(move |us| (lp, us as u32)))
+            .collect();
         for (at, (k, taylor)) in AREA_REFINE.into_iter().enumerate() {
-            let a = self.area(rec, at, k, taylor, seed);
+            let a = self.area(rec, &undone, at, k, taylor, seed);
             let Some(a) = a else {
                 // Only whole refinements are kept.
                 self.areas.truncate(at * self.runs.len());
@@ -660,21 +671,21 @@ impl Tree {
                 return Some(Ordering::Less);
             }
         }
-        self.adapt_sign(rec)
+        self.adapt_sign(rec, &undone)
     }
 
     /// The sign of the last cut's area with its widest curved parts halved in rounds:
     /// each round halves every curved part at least half as wide as the widest, until the
     /// sign shows, [`ADAPT_ROUNDS`] pass or the parts added would pass [`ADAPT_PARTS`]. Where the
     /// uniform cuts leave a few parts wide (beside a pole), this reaches them alone.
-    fn adapt_sign(&self, rec: &FaceRecord) -> Option<Ordering> {
+    fn adapt_sign(&self, rec: &FaceRecord, undone: &[(u32, u32)]) -> Option<Ordering> {
         let c = Ivl::from(self.hull?.mid().x);
         let (k, taylor) = *AREA_REFINE.last()?;
         let mut fixed = Ivl::from(0.0);
         let mut curved: Vec<(&Curve2, f64, f64, bool, Ivl)> = Vec::new();
         for run in &self.runs {
             for i in run.first..run.end {
-                match self.piece_area(rec, run, i, c)? {
+                match self.piece_area(rec, undone, run, i, c)? {
                     Contrib::Fixed(a) => fixed = fixed + a,
                     Contrib::Curved(curve, lo, hi, rev) => {
                         for (a, b) in parts(lo, hi, k) {
@@ -730,6 +741,7 @@ impl Tree {
     fn area(
         &mut self,
         rec: &FaceRecord,
+        undone: &[(u32, u32)],
         at: usize,
         k: usize,
         taylor: bool,
@@ -749,7 +761,7 @@ impl Tree {
             });
             let part = match kept {
                 Some(a) => a,
-                None => self.run_area(rec, run, c, k, taylor)?,
+                None => self.run_area(rec, undone, run, c, (k, taylor))?,
             };
             self.areas.push(part);
             total = total + part;
@@ -759,11 +771,18 @@ impl Tree {
 
     /// Run `run`'s part of [`Tree::area`]: a straight piece's integral exactly, a circular
     /// part's in closed form, any other curved part's by [`part_area`].
-    fn run_area(&self, rec: &FaceRecord, run: &Run, c: Ivl, k: usize, taylor: bool) -> Option<Ivl> {
+    fn run_area(
+        &self,
+        rec: &FaceRecord,
+        undone: &[(u32, u32)],
+        run: &Run,
+        c: Ivl,
+        (k, taylor): (usize, bool),
+    ) -> Option<Ivl> {
         let mut total = Ivl::from(0.0);
         for i in run.first..run.end {
             total = total
-                + match self.piece_area(rec, run, i, c)? {
+                + match self.piece_area(rec, undone, run, i, c)? {
                     Contrib::Fixed(a) => a,
                     Contrib::Curved(curve, lo, hi, rev) => {
                         let mut sum = Ivl::from(0.0);
@@ -778,10 +797,12 @@ impl Tree {
     }
 
     /// Piece `i` of `run`'s part of the area: a straight piece's integral exactly and a
-    /// circular part's in closed form, or the curved part to cut.
+    /// circular part's in closed form, or the curved part to cut; none for a part of a use
+    /// in `undone` (loop, use; in order).
     fn piece_area<'r>(
         &self,
         rec: &'r FaceRecord,
+        undone: &[(u32, u32)],
         run: &Run,
         i: u32,
         c: Ivl,
@@ -791,6 +812,9 @@ impl Tree {
         let straight = |a: P, b: P| ((a.x + b.x) * Ivl::from(0.5) - c) * (b.y - a.y);
         Some(match piece.src {
             Src::Gap => Contrib::Fixed(straight(piece.start, end)),
+            Src::Part { lp, us, .. } if undone.binary_search(&(lp, us)).is_ok() => {
+                Contrib::Fixed(Ivl::from(0.0))
+            }
             Src::Part {
                 lp,
                 us,

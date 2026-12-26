@@ -3389,6 +3389,7 @@ impl<const W: usize> Line<W> {
 
 impl WallLine {
     fn of<const D: usize>(wall: &DraftWall, u: f64, side: Approach) -> Self {
+        let (u, side) = wall.home_at(u, side);
         let order = D.min(series::MAX);
         match order {
             0 | 1 => {
@@ -3536,13 +3537,7 @@ impl Procedural {
             Definition::Blend(b) => b.domain(),
             Definition::Offset(o) => o.domain(),
             Definition::DraftWall(w) => {
-                let r = w.profile.range;
-                let u = if w.closes() {
-                    ParamDomain::periodic(r.max() - r.min(), r.min())
-                        .unwrap_or(ParamDomain::Bounded(r))
-                } else {
-                    w.profile.domain()
-                };
+                let u = w.turn().unwrap_or_else(|| w.profile.domain());
                 UvDomain::new(u, ParamDomain::Bounded(w.heights()))
             }
         }

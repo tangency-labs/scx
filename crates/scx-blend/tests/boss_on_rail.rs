@@ -10,8 +10,8 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_blend::{BlendAsk, BlendOptions, Size, SurfaceExtension, blend_with};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
@@ -29,6 +29,13 @@ const TALL: f64 = 20.0;
 const BOSS: f64 = 5.5;
 const DEEP: f64 = 12.0;
 const ROUND: f64 = 0.5;
+
+const MODES: [(Proofs, SurfaceExtension); 4] = [
+    (Proofs::Sample, SurfaceExtension::Tangent),
+    (Proofs::Sample, SurfaceExtension::Follow),
+    (Proofs::Prove, SurfaceExtension::Tangent),
+    (Proofs::Prove, SurfaceExtension::Follow),
+];
 
 /// A post about `c`, from `z0` to `z1`, its wall in two halves as the case's is stored.
 fn halved(c: [f64; 2], r: f64, [z0, z1]: [f64; 2]) -> Brep {
@@ -101,6 +108,9 @@ fn tops_of(b: &Brep) -> usize {
         .count()
 }
 
+/// Row `PF6136`: the boss's wall stops at the drum's, so by default the round would end on that
+/// wall's tangent plane, which leans to the rim. No cap of a curved edge leans yet: the round ends on
+/// the boss's wall carried on under either choice, and under the default the result says so.
 #[test]
 fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
     let mut missed = Vec::new();
@@ -128,32 +138,53 @@ fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
             size: Size::Radius(mm(r)),
             section: Section::Circle,
         };
-        for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (proofs, picked) in MODES {
             let doc = Document::default();
             let settings = Settings::new().with_proofs(proofs);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let asks = [ask.clone()];
-            match blend_with(&b, &asks, &BlendOptions::default(), &mut cx) {
+            let options = BlendOptions {
+                surface_extension: picked,
+                ..BlendOptions::default()
+            };
+            match blend_with(&b, &asks, &options, &mut cx) {
                 Ok(m) => {
+                    let follows = |k: &WarningKind| {
+                        matches!(
+                            k,
+                            WarningKind::PickNotHonoured {
+                                why: NotHonoured::EndFollowsFace { .. }
+                            }
+                        )
+                    };
+                    let said = m.done.report.warnings.iter().filter(|w| follows(&w.kind));
+                    let (said, want_said) = (said.count(), picked == SurfaceExtension::Tangent);
+                    if (said > 0) != want_said {
+                        missed.push(format!(
+                            "{turn} {r} {proofs:?} {picked:?}: said {said} times"
+                        ));
+                    }
                     let out = m.done.body;
                     let v = vol(&out);
                     if (v - want).abs() > 1e-4 {
-                        missed.push(format!("{turn} {r} {proofs:?}: {v:.9} vs {want:.9}"));
+                        missed.push(format!(
+                            "{turn} {r} {proofs:?} {picked:?}: {v:.9} vs {want:.9}"
+                        ));
                     }
                     let n = tops_of(&out);
                     if n != tops {
                         missed.push(format!(
-                            "{turn} {r} {proofs:?}: {n} faces on top, not {tops}"
+                            "{turn} {r} {proofs:?} {picked:?}: {n} faces on top, not {tops}"
                         ));
                     }
                     let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
                     if !(report.is_clean() && report.class == Class::Solid) {
                         let said = format!("{report:?}").chars().take(600).collect::<String>();
-                        missed.push(format!("{turn} {r} {proofs:?}: {said}"));
+                        missed.push(format!("{turn} {r} {proofs:?} {picked:?}: {said}"));
                     }
                 }
-                Err(e) => missed.push(format!("{turn} {r} {proofs:?}: {e:?}")),
+                Err(e) => missed.push(format!("{turn} {r} {proofs:?} {picked:?}: {e:?}")),
             }
         }
     }

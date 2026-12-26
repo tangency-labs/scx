@@ -3943,3 +3943,137 @@ fn a_restated_surface_widens_its_uses_by_its_bound() {
         }
     }
 }
+
+/// The debts [`owed_uses`] writes: how the use's face was made, and its pcurve's own gap.
+const MADE: Basis = Basis::Decided {
+    owed: Owed::SampledTrace,
+};
+const GAP: Basis = Basis::Deferred {
+    owed: Owed::PcurveEdgeGap,
+};
+
+/// [`cap`] at half its ball's height, every use of the ball's face owing [`MADE`] and [`GAP`] on a
+/// stated `mm`, with the face and what each use is given back to the writer.
+fn owed_uses(mm: f64) -> (Draft, FaceId, Vec<Given>) {
+    let mut d = cap(Frame::WORLD, 1.0, 0.3);
+    let f = d.faces().next().unwrap().id();
+    d.write_pcurves(f, &doc()).unwrap();
+    let mut given = Vec::new();
+    for u in d
+        .face_mut(f)
+        .unwrap()
+        .loops
+        .iter_mut()
+        .flat_map(|l| &mut l.uses)
+    {
+        u.bound = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: MADE.join(GAP),
+        }));
+        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+            panic!("a pcurve")
+        };
+        given.push(Given {
+            edge: u.edge,
+            sense: u.sense,
+            pcurve: curve.clone(),
+            interval: *interval,
+            bound: u.bound.clone(),
+        });
+    }
+    assert_eq!(given.len(), 4, "the rim, the seam twice and the pole");
+    (d, f, given)
+}
+
+/// Row PF8524: a use whose exact form is written afresh owes on what its record owed, but for its
+/// old pcurve's own gap, whether that record states a length or none, whichever writer it is and
+/// whether the record is the face's or given beside it; the old pcurve's length goes.
+#[test]
+fn a_debt_that_states_a_length_outlives_a_fresh_pcurve() {
+    use scx_brep::op::Proofs;
+    let written = |what: &str, bounds: Vec<Option<Arc<Recorded>>>| {
+        assert_eq!(bounds.len(), 4, "{what}");
+        for (k, b) in bounds.iter().enumerate() {
+            let r = b
+                .as_deref()
+                .unwrap_or_else(|| panic!("{what}: use {k} owes nothing"));
+            assert_eq!(r.basis, MADE, "{what}: use {k}");
+            assert_eq!(r.stated(), None, "{what}: use {k} is exact");
+        }
+    };
+    let of = |d: &Draft, f: FaceId| -> Vec<_> {
+        let face = d.face(f).unwrap();
+        let uses = face.record().loops.iter().flat_map(|l| &l.uses);
+        uses.map(|u| u.bound.clone()).collect()
+    };
+    let stop = Stop::new();
+    for states in [2.0e-6, 0.0] {
+        let (mut d, f, _) = owed_uses(states);
+        d.write_pcurves(f, &doc()).unwrap();
+        written("exact", of(&d, f));
+
+        let (mut d, f, _) = owed_uses(states);
+        let mut budget = Budget::unlimited();
+        d.write_pcurves_fitting(f, &doc(), Proofs::Prove, &mut budget, &stop)
+            .unwrap();
+        written("fitting", of(&d, f));
+
+        let (mut d, f, _) = owed_uses(states);
+        d.write_pcurves_projecting(f, &doc(), mm(1e-5), &mut budget, &stop)
+            .unwrap();
+        written("projecting", of(&d, f));
+
+        let (d, f, given) = owed_uses(states);
+        let face = d.face(f).unwrap();
+        let loops: Vec<Vec<_>> = (face.record().loops.iter())
+            .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+            .collect();
+        let (recs, _) = d
+            .fitted_loops(
+                face.surface(),
+                &loops,
+                &given,
+                &doc(),
+                Proofs::Prove,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+        let uses = recs.iter().flat_map(|l| &l.uses);
+        written("given", uses.map(|u| u.bound.clone()).collect());
+    }
+}
+
+/// Row PF8524: a fresh form's own record is joined to what is still owed, and settles only the
+/// kinds its caller names.
+#[test]
+fn a_fresh_record_settles_what_its_caller_names() {
+    use scx_brep::op::{afresh, of_pcurve_gap};
+    let rec = |mm: f64, basis: Basis| {
+        let acc = Accuracy::new(Length::from_mm(mm)).unwrap();
+        Some(Arc::new(Recorded { acc, basis }))
+    };
+    let told =
+        |old: &Option<Arc<Recorded>>, new: Option<Arc<Recorded>>, settled: fn(Owed) -> bool| {
+            afresh(old.as_deref(), new, settled).map(|r| (r.acc.length().mm(), r.basis))
+        };
+    let both = rec(2e-6, MADE.join(GAP));
+    let fresh = || rec(3e-7, Basis::Measured);
+    assert_eq!(told(&both, fresh(), of_pcurve_gap), Some((3e-7, MADE)));
+    assert_eq!(told(&both, None, of_pcurve_gap), Some((0.0, MADE)));
+    assert_eq!(told(&both, None, |_| false), Some((0.0, MADE.join(GAP))));
+    // the fresh form owes its own gap where it only saw it
+    let seen = rec(3e-7, GAP);
+    assert_eq!(
+        told(&both, seen, of_pcurve_gap),
+        Some((3e-7, MADE.join(GAP)))
+    );
+    // nothing owed, or nothing left owed: the fresh record as it is
+    for old in [None, rec(2e-6, Basis::Measured), rec(2e-6, GAP)] {
+        assert_eq!(
+            told(&old, fresh(), of_pcurve_gap),
+            Some((3e-7, Basis::Measured))
+        );
+        assert_eq!(told(&old, None, of_pcurve_gap), None);
+    }
+}

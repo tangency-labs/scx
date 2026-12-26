@@ -674,13 +674,14 @@ fn recorded(case: &str) -> PointFile {
 fn a_body_with_evidence_against_it_is_in_neither_list() {
     for (case, names, want) in [
         // solidcore's corner rounds are folded at all nine, whatever the volume (row PF7108); scx
-        // cuts eight of them along the crease
+        // cuts them along the crease
         (
             "torus_box_corner",
             &[
                 "fold_15_75_r_1_5",
                 "fold_16_r_1_25",
                 "fold_16_25_r_1",
+                "fold_16_25_r_1_25",
                 "fold_16_5_r_0_75",
                 "fold_16_75_r_0_5",
                 "fold_17_r_0_25",
@@ -689,21 +690,17 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
             ][..],
             Passing::Scx,
         ),
-        ("torus_box_corner", &["fold_16_25_r_1_25"], Passing::Neither),
-        // the pin's body misses a truth derived from neither kernel (`pin_wrong`)
+        // the pin's body misses a truth derived from neither kernel, and scx's is at it (PF1992,
+        // PF7393, PF6375)
         (
             "groove_tip_in_sphere",
             &[
+                "narrow_chamfer_nurbs",
+                "shallow_chamfer_nurbs",
                 "torus_tilt_wrap_nurbs",
                 "torus_tilt_between_nurbs",
                 "cyl_tilt_chamfer_nurbs",
             ],
-            Passing::Neither,
-        ),
-        // the same where scx's body is at the truth (PF1992)
-        (
-            "groove_tip_in_sphere",
-            &["narrow_chamfer_nurbs", "shallow_chamfer_nurbs"],
             Passing::Scx,
         ),
         // the pin's seam rounds lie up to 3.7e-5 inside the rolling ball, past its body's
@@ -721,8 +718,8 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
                 "seams_from_y_cw_nurbs",
                 "seams_from_mx",
                 "seams_from_mx_nurbs",
-                "seams_base",
                 "seams_base_nurbs",
+                "design_base_nurbs",
                 "leave_first",
                 "leave_first_nurbs",
                 "design",
@@ -750,11 +747,11 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
             &["r6", "r6_nurbs"],
             Passing::Undecided,
         ),
-        // their loft, and their analytic twins, are not judged
+        // the pin rounds a loft off the asked angles; scx's body is on the rolling ball's integral
         (
             "concave_square_loft",
-            &["design_base", "design_base_nurbs"],
-            Passing::Undecided,
+            &["seams_base", "design_base"],
+            Passing::Scx,
         ),
         (
             "six_edge_vertex",

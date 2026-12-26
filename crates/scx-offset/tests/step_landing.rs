@@ -124,10 +124,20 @@ fn a_step_left_under_the_zone_is_gone_with_a_warning() {
         }
         if k.abs() >= 1.0 {
             assert_eq!(made.body.faces().len(), 8, "k {k}");
+            // Past the top by more than the zone, the top is left standing below (row PF8520).
+            let left: Vec<f64> = made
+                .report
+                .warnings
+                .iter()
+                .map(|w| match w.kind {
+                    WarningKind::LeftStanding { above, .. } => above.mm(),
+                    _ => panic!("k {k}: {w:?}"),
+                })
+                .collect();
+            assert_eq!(left.len(), usize::from(k < 0.0), "k {k}: {left:?}");
             assert!(
-                made.report.warnings.is_empty(),
-                "k {k}: {:?}",
-                made.report.warnings
+                left.iter().all(|a| (a - k * zone).abs() < 1e-9),
+                "k {k}: {left:?}"
             );
             assert!(made.body.removed().is_empty(), "k {k}");
             assert!((v - truth).abs() <= 1e-12 * truth, "k {k}: {v} {truth}");

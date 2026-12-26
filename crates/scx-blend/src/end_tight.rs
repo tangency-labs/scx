@@ -427,13 +427,15 @@ fn before_plane(
 }
 
 /// Whether `e` and `o` are shown not to run on into each other at `v`: they do not leave it
-/// opposite ways within the angle whose sine is `sin` ([`crate::plan`]'s `continues_at`).
+/// opposite ways within the angle whose sine is `sin` or its rounding ([`crate::plan`]'s
+/// `continues_at`, which counts an edge at that angle as running on: the cosine falls by less
+/// than the angle's margin [`crate::chain::ROUNDING`]).
 pub(crate) fn turns_at(body: &Brep, e: EdgeId, o: EdgeId, v: VertexId, sin: f64) -> bool {
     let (Some(a), Some(b)) = (into_run(body, e, v), into_run(body, o, v)) else {
         return false;
     };
     let square = |t: Vec3<Ivl>| t.x.square() + t.y.square() + t.z.square();
-    let cos = (Ivl::from(1.0) - Ivl::from(sin).square()).sqrt();
+    let cos = (Ivl::from(1.0) - Ivl::from(sin).square()).sqrt() - Ivl::from(crate::chain::ROUNDING);
     (a.dot(b) + cos * (square(a) * square(b)).sqrt()).lo > 0.0
 }
 

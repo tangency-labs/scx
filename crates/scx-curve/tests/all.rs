@@ -10,6 +10,7 @@ mod close_gap;
 mod closest_tp;
 mod conic_length;
 mod cubic_standing;
+mod datum_beside;
 mod foot_tp;
 mod interval_foot;
 mod kinds_tp;

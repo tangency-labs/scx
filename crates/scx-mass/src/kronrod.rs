@@ -61,6 +61,15 @@ impl Rule {
         1.0 - self.nodes.last().copied().unwrap_or(0.0)
     }
 
+    /// The nodes on the piece about `mid`, each with its Kronrod weight there.
+    fn on(&self, mid: f64, half: f64) -> impl Iterator<Item = (f64, f64)> {
+        let sides = |x: f64| [Some(-x), (x > 0.0).then_some(x)].into_iter().flatten();
+        self.nodes
+            .iter()
+            .zip(self.kronrod)
+            .flat_map(move |(&x, &w)| sides(x).map(move |x| (mid + x * half, w * half)))
+    }
+
     /// The node nearest the centre, as a fraction of the half width.
     fn nearest(&self) -> f64 {
         self.nodes.get(1).copied().unwrap_or(1.0)
@@ -195,6 +204,8 @@ pub(crate) struct Meter<'a> {
     /// The evaluations a first attempt may take before it gives up, and what it has taken.
     allowance: Option<u64>,
     spent: u64,
+    /// Whether a run was still missing where an integral stopped looking for it ([`Travel`]).
+    missed: bool,
 }
 
 impl<'a> Meter<'a> {
@@ -204,6 +215,7 @@ impl<'a> Meter<'a> {
             stop,
             allowance: None,
             spent: 0,
+            missed: false,
         }
     }
 
@@ -217,6 +229,12 @@ impl<'a> Meter<'a> {
     /// The budget's use so far: what a memo entry records as its fill's work.
     pub(crate) const fn used(&self) -> u64 {
         self.budget.used()
+    }
+
+    /// Whether an integral since the last call stated a missed run by its estimate alone
+    /// ([`Owed::MissedRun`](scx_num::cert::Owed::MissedRun)).
+    pub(crate) fn take_missed(&mut self) -> bool {
+        std::mem::take(&mut self.missed)
     }
 
     /// The stop flag, for a search with a budget of its own.
@@ -259,7 +277,43 @@ pub(crate) struct Sample<'s> {
     pub(crate) error: &'s mut [f64],
     pub(crate) rounding: &'s mut [f64],
     pub(crate) rounds: bool,
+    /// How fast the integrand's own coordinate runs here, where [`Tol::travel`] asks.
+    pub(crate) speed: &'s mut f64,
+    /// How far the point stands from where `G` is integrated from, with its sign, where
+    /// [`Tol::travel`] asks.
+    pub(crate) reach: &'s mut f64,
 }
+
+/// What is known without a rule of an integrand `G(x(t)) x'(t)`: how far `x` runs over a
+/// piece, `x(hi) - x(lo)` from its ends.
+///
+/// The rules see `x'` at their nodes alone. A trim that passes a sphere's pole at a distance
+/// `e` turns half a round within about `e` of it, and where the turn falls between a piece's end
+/// and its outermost node both rules read only its tail: they agree, and the turn is left out
+/// (PF8596). The Kronrod sum of `x'` then falls short of the known run by what was left out,
+/// so a piece's is compared with it.
+#[derive(Clone, Copy)]
+pub(crate) struct Travel<'f> {
+    /// `x(t)`, and how far the point there stands from where `G` is integrated from, signed.
+    pub(crate) at: &'f dyn Fn(f64) -> (f64, f64),
+    /// The part of `noise`'s bound that is the same on every piece, apart from it.
+    pub(crate) least: f64,
+    /// A bound of how far the rounding of `x` at the ends of a piece, and of `x'` at the nodes
+    /// read, each given with its weight, can part the two, beside `least`.
+    pub(crate) noise: &'f dyn Fn(f64, f64, Nodes<'_>) -> f64,
+    /// A size of each component of `G` over its reach, far above it for a thin or cancelling body:
+    /// where what is missed is nothing by this either, `g` is not read.
+    pub(crate) size: &'f [f64],
+    /// `G(x, reach)`'s components, for what is missed: at some `x` of the run, as far out as the
+    /// piece's nodes and ends stand.
+    pub(crate) g: &'f ReadG<'f>,
+}
+
+/// Reads `G`'s components at an `x` and a reach ([`Travel::g`]).
+pub(crate) type ReadG<'f> = dyn Fn(f64, f64, &mut [f64], &mut Meter<'_>) -> Result<(), Fail> + 'f;
+
+/// The nodes of a rule on a piece, each with its Kronrod weight there.
+pub(crate) type Nodes<'n> = &'n mut dyn Iterator<Item = (f64, f64)>;
 
 /// Where a piece is accepted: `accuracy` relative to the piece's value or to its width's
 /// share of `floor` (per component, the size the component is held to over the whole range);
@@ -273,6 +327,8 @@ pub(crate) struct Tol<'f> {
     /// resolve: a pcurve's polygon rounding (research 75 §13.77). An inner integrand's is a
     /// smooth size held by its largest, far above the noise of its values, and is not.
     pub(crate) within_rounding: bool,
+    /// The run a piece's rule must account for, where it is known.
+    pub(crate) travel: Option<Travel<'f>>,
 }
 
 /// Adds `∫_a^b f` to `value` and its error estimate to `error`, per component (the first
@@ -326,6 +382,8 @@ where
     };
     let mut stack = vec![(a, b, 0_u32)];
     let mut pieces = 0_u32;
+    let mut reached: Option<(f64, (f64, f64))> = None;
+    let mut sought = 0_u32;
     let mut sums = Sums::<N>::ZERO;
     let mut rounded = [0.0; N];
     let mut centre = [0.0; N];
@@ -349,8 +407,12 @@ where
         let mut spread = [0.0; N];
         let mut jump = [0.0; N];
         let mut read = (&mut centre, &mut centre_err, &mut at_round);
-        sample(&mut f, mid, n, &mut read, true, meter)?;
+        let moves = sample(&mut f, mid, n, &mut read, true, meter)?;
         let mut most = at_round;
+        let mut run = Run::<N>::default();
+        if tol.travel.is_some() {
+            run.add(w0, moves, &centre);
+        }
         for ((s, i), (v, e)) in size
             .iter_mut()
             .zip(inner.iter_mut())
@@ -365,7 +427,10 @@ where
             let rounds = rule.rounds_at(i);
             for side in [-1.0, 1.0] {
                 let mut read = (&mut at, &mut at_err, &mut at_round);
-                sample(&mut f, mid + side * x * half, n, &mut read, rounds, meter)?;
+                let moves = sample(&mut f, mid + side * x * half, n, &mut read, rounds, meter)?;
+                if tol.travel.is_some() {
+                    run.add(wk, moves, &at);
+                }
                 if rounds {
                     for (m, r) in most.iter_mut().zip(&at_round) {
                         *m = larger(*r, *m);
@@ -439,6 +504,60 @@ where
                 accepted = false;
             }
         }
+        if let (true, Some(travel)) = (accepted, tol.travel) {
+            // The pieces come in order, each from where the last one accepted ended.
+            let from = match reached {
+                Some((t, x)) if t == lo => x,
+                _ => (travel.at)(lo),
+            };
+            let to = (travel.at)(hi);
+            reached = Some((hi, to));
+            run.stand(from.1);
+            run.stand(to.1);
+            let missed = to.0 - from.0 - half * run.sum;
+            let least = travel.least + gamma(RUN_ROUNDINGS) * half * run.abs;
+            // perf: most pieces differ by no more than `least`, or by nothing at `G`'s size; the
+            // rest of the noise is read off the chart at every node, and `G` at three more points.
+            let rough = |i: usize| {
+                let size = travel.size.get(i).copied().unwrap_or(0.0) * run.reach.abs();
+                missed.abs() * larger(size, run.most.get(i).copied().unwrap_or(0.0))
+            };
+            let matters = missed.abs() > least
+                && gauss.iter().take(n).enumerate().any(|(i, g)| rough(i) > *g)
+                && missed.abs() > least + (travel.noise)(lo, hi, &mut rule.on(mid, half));
+            if matters {
+                // Where the run is missing the nodes stand away from the turn, and `G` may all but
+                // vanish at every one of them: it is read along the run too.
+                for part in ALONG_RUN {
+                    let mut there = [0.0; N];
+                    let x = from.0 + part * (to.0 - from.0);
+                    let g = there.get_mut(..n).unwrap_or(&mut []);
+                    (travel.g)(x, run.reach, g, meter)?;
+                    for (m, v) in run.most.iter_mut().zip(&there) {
+                        *m = larger(v.abs(), *m);
+                    }
+                }
+                let parts = gauss.iter_mut().zip(&kron).zip(&size).zip(&floor);
+                for ((((g, k), s), fl), m) in parts.zip(&run.most).take(n) {
+                    let lost = missed.abs() * m;
+                    if lost.partial_cmp(g) != Some(std::cmp::Ordering::Greater) {
+                        continue;
+                    }
+                    // What the nodes did not see is in the error, and is looked for where it is
+                    // more than the piece may be off by. At the last halving it is stated as it is.
+                    *g = lost;
+                    let held = tol.accuracy * k.abs().max(fl * share);
+                    if lost > held && lost > ROUNDING_PASS * half * s {
+                        if !narrow && depth < MAX_DEPTH && sought < MOST_SOUGHT {
+                            accepted = false;
+                        } else {
+                            meter.missed = true;
+                        }
+                    }
+                }
+            }
+            sought += u32::from(!accepted);
+        }
         if accepted {
             // The piece's rounding (72 §14.31): the samples' own, the centre's doubling, the
             // sum and the half width's product (`gamma(3)` of the value), the rule's sum of
@@ -486,10 +605,65 @@ where
     Ok(())
 }
 
+/// The halvings one integral makes for a missed run alone ([`Travel`]): a turn is found in at most
+/// [`MAX_DEPTH`] of them, and a trim has few. Past them what is missed is stated, so that the
+/// comparison never makes an integral give up.
+const MOST_SOUGHT: u32 = 4 * MAX_DEPTH;
+
+/// Where along a missing run `G` is read: off the middle and the ends, where a component that turns
+/// with `x` may vanish.
+const ALONG_RUN: [f64; 3] = [0.15, 0.45, 0.8];
+
+/// The roundings of a piece's sum of speeds: each weighed, and the sum's.
+const RUN_ROUNDINGS: u32 = 16;
+
+/// A piece's Kronrod sum of the speeds [`Tol::travel`] is held to.
+struct Run<const N: usize> {
+    sum: f64,
+    abs: f64,
+    /// The largest of each component of `G` read.
+    most: [f64; N],
+    /// The farthest a node or an end stands from where `G` is integrated from, signed.
+    reach: f64,
+}
+
+impl<const N: usize> Default for Run<N> {
+    fn default() -> Self {
+        Self {
+            sum: 0.0,
+            abs: 0.0,
+            most: [0.0; N],
+            reach: 0.0,
+        }
+    }
+}
+
+impl<const N: usize> Run<N> {
+    fn add(&mut self, weight: f64, (speed, reach): (f64, f64), value: &[f64; N]) {
+        self.sum += weight * speed;
+        self.abs += weight * speed.abs();
+        self.stand(reach);
+        if speed == 0.0 {
+            return;
+        }
+        for (m, v) in self.most.iter_mut().zip(value) {
+            *m = larger((v / speed).abs(), *m);
+        }
+    }
+
+    /// A node or an end that stands `reach` from where `G` is integrated from.
+    fn stand(&mut self, reach: f64) {
+        if reach.abs() > self.reach.abs() {
+            self.reach = reach;
+        }
+    }
+}
+
 /// The value, error and rounding one sample is read into.
 type Read<'r, const N: usize> = (&'r mut [f64; N], &'r mut [f64; N], &'r mut [f64; N]);
 
 /// `f` at `x` into `read`, cleared first and checked finite; its rounding only if `rounds`.
+/// Its speed and reach are returned.
 fn sample<const N: usize, F>(
     f: &mut F,
     x: f64,
@@ -497,7 +671,7 @@ fn sample<const N: usize, F>(
     (value, error, rounding): &mut Read<'_, N>,
     rounds: bool,
     meter: &mut Meter<'_>,
-) -> Result<(), Fail>
+) -> Result<(f64, f64), Fail>
 where
     F: FnMut(f64, Sample<'_>, &mut Meter<'_>) -> Result<(), Fail>,
 {
@@ -507,17 +681,20 @@ where
     if rounds {
         rounding.fill(0.0);
     }
+    let (mut speed, mut reach) = (0.0, 0.0);
     let out = Sample {
         value: value.get_mut(..n).unwrap_or(&mut []),
         error: error.get_mut(..n).unwrap_or(&mut []),
         rounding: rounding.get_mut(..n).unwrap_or(&mut []),
         rounds,
+        speed: &mut speed,
+        reach: &mut reach,
     };
     f(x, out, meter)?;
     // The values and errors are checked by the piece's sums of their sizes (see
     // [`integrate`]); a rounding is read only where it is reported.
     if !rounds || rounding.iter().all(|v| v.is_finite()) {
-        Ok(())
+        Ok((speed, reach))
     } else {
         Err(Fail::NotFinite)
     }
@@ -537,6 +714,7 @@ mod tests {
             accuracy: acc,
             floor: &[0.0],
             within_rounding: false,
+            travel: None,
         };
         integrate(
             &[rule],
@@ -648,6 +826,7 @@ mod tests {
                 accuracy: 1e-14,
                 floor: &[1.0],
                 within_rounding,
+                travel: None,
             };
             let r = integrate(
                 &[&K7],
@@ -683,6 +862,7 @@ mod tests {
             accuracy: 1e-6,
             floor: &[0.0],
             within_rounding: false,
+            travel: None,
         };
         let r = integrate(
             &[&K7],
@@ -714,6 +894,7 @@ mod tests {
             accuracy: 1e-12,
             floor: &[0.0],
             within_rounding: false,
+            travel: None,
         };
         let (a, b) = (16.0, 16.0_f64.next_up());
         let r = integrate(
@@ -746,6 +927,7 @@ mod tests {
             accuracy: 1e-6,
             floor: &[0.0],
             within_rounding: false,
+            travel: None,
         };
         let stop = Stop::new();
         stop.set();
@@ -790,6 +972,7 @@ mod tests {
                 accuracy: 1e-9,
                 floor: &[0.0],
                 within_rounding: false,
+                travel: None,
             };
             let range = (0.0, 2.0);
             integrate(rules, range, tol, &mut v, &mut e, &mut meter, |x, s, _| {
@@ -808,5 +991,161 @@ mod tests {
         let (v, e, work) = of(&[&K5, &K7], &fmath::exp);
         let (v7, e7, work7) = of(&[&K7], &fmath::exp);
         assert_eq!((v, e, work), (v7, e7, work7 + 5));
+    }
+
+    /// `G(x) x'` along a path that turns by a quarter round within `e` of its end (a trim beside
+    /// a sphere's pole, PF8596): `x = atan(t / e)`, `G` a multiple of `cos x`, which falls to nothing
+    /// where the nodes lie, so both rules read next to nothing and agree. Held to the path's known run, the piece is
+    /// halved until the turn is read.
+    #[test]
+    fn a_turn_between_the_nodes_and_the_end_is_not_left_out() {
+        let e = 1e-5;
+        let at = |t: f64| fmath::atan2(t, e);
+        // Small beside what the piece is held to away from the turn, as the tail is.
+        let g = |x: f64| 1e-3 * fmath::cos(x);
+        let want = 1e-3 * fmath::sin(at(1.0));
+        let run = |held: bool| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut meter = Meter::new(&mut budget, &stop);
+            let (mut value, mut error) = ([0.0], [0.0]);
+            let noise = |_: f64, _: f64, _: Nodes<'_>| 1e-15;
+            integrate(
+                &[&K7],
+                (0.0, 1.0),
+                Tol {
+                    accuracy: 1e-9,
+                    floor: &[100.0],
+                    within_rounding: true,
+                    travel: held.then_some(Travel {
+                        at: &|t| (at(t), 1.0),
+                        least: 0.0,
+                        noise: &noise,
+                        size: &[1e-3],
+                        g: &|x, _, out, _| {
+                            out.fill(g(x));
+                            Ok(())
+                        },
+                    }),
+                },
+                &mut value,
+                &mut error,
+                &mut meter,
+                |t, out, _| {
+                    let speed = e / (e * e + t * t);
+                    *out.speed = speed;
+                    if let Some(v) = out.value.first_mut() {
+                        *v = g(at(t)) * speed;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(!meter.take_missed());
+            ((value[0] - want).abs(), error[0])
+        };
+        let (off, stated) = run(false);
+        assert!(off > 9e-4 && stated < 1e-7, "{off:e}, {stated:e}");
+        let (off, stated) = run(true);
+        assert!(off <= 1e-7 && off <= stated, "{off:e}, {stated:e}");
+    }
+
+    /// A path that jumps, which no halving resolves: the run left out is in the stated error,
+    /// and nothing is refused. `G` all but vanishes wherever it is read (PF8596: 0.06 read, 56 in
+    /// the turn), so it is weighed by its size over the path's reach; and along the line `G` is
+    /// integrated from, where it is zero, nothing is stated.
+    #[test]
+    fn a_jump_no_halving_resolves_is_stated() {
+        for reach in [1.0, 0.0] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut meter = Meter::new(&mut budget, &stop);
+            let (mut value, mut error) = ([0.0], [0.0]);
+            let (at, noise) = (
+                |t: f64| (f64::from(t > 0.3), reach),
+                |_: f64, _: f64, _: Nodes<'_>| 1e-15,
+            );
+            integrate(
+                &[&K7],
+                (0.0, 1.0),
+                Tol {
+                    accuracy: 1e-9,
+                    floor: &[1.0],
+                    within_rounding: true,
+                    travel: Some(Travel {
+                        at: &at,
+                        least: 0.0,
+                        noise: &noise,
+                        size: &[2.0],
+                        g: &|_, reach, out, _| {
+                            out.fill(2.0 * reach);
+                            Ok(())
+                        },
+                    }),
+                },
+                &mut value,
+                &mut error,
+                &mut meter,
+                |_, out, _| {
+                    (*out.speed, *out.reach) = (1e-12, reach);
+                    if let Some(v) = out.value.first_mut() {
+                        *v = 1e-15 * reach;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!((value[0] - 1e-15 * reach).abs() < 1e-20, "{value:?}");
+            let stated = 2.0 * reach..=2.1 * reach;
+            assert!(stated.contains(&error[0]), "{reach}: {error:?}");
+            assert_eq!(meter.take_missed(), reach > 0.0);
+        }
+    }
+
+    /// A run that falls short on every piece, however small (its ends rounded far above the
+    /// noise given for them), is not halved without end: the integral is taken, right, and
+    /// what the ends showed is stated.
+    #[test]
+    fn a_run_short_everywhere_is_stated_and_not_refused() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut meter = Meter::new(&mut budget, &stop);
+        let (mut value, mut error) = ([0.0], [0.0]);
+        // `x = t` in steps of 1e-6.
+        let (at, noise) = (
+            |t: f64| ((t * 1e6).floor() * 1e-6, 1.0),
+            |_: f64, _: f64, _: Nodes<'_>| 0.0,
+        );
+        integrate(
+            &[&K7],
+            (0.0, 1.0 / 3.0),
+            Tol {
+                accuracy: 1e-12,
+                floor: &[1.0],
+                within_rounding: true,
+                travel: Some(Travel {
+                    at: &at,
+                    least: 0.0,
+                    noise: &noise,
+                    size: &[1.0],
+                    g: &|_, _, out, _| {
+                        out.fill(1.0);
+                        Ok(())
+                    },
+                }),
+            },
+            &mut value,
+            &mut error,
+            &mut meter,
+            |_, out, _| {
+                *out.speed = 1.0;
+                if let Some(v) = out.value.first_mut() {
+                    *v = 1.0;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!((value[0] - 1.0 / 3.0).abs() < 1e-14, "{value:?}");
+        assert!(error[0] > 1e-8 && error[0] < 1e-3, "{error:?}");
+        assert!(meter.take_missed() && !meter.take_missed());
+        assert!(budget.used() < 20_000, "{}", budget.used());
     }
 }

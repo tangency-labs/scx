@@ -18,8 +18,17 @@
 //!   crease trim take it ([`crate::overflow`], [`crate::outline`], [`crate::crease`]);
 //! - a contact of the blend, its own rail's (a chamfer's as a round's), stands past a flat
 //!   face beside a wall by more than its certified bound and the part's tolerance
-//!   ([`highest`]), and no end of the edge is on that face. Where the highest contact found is
-//!   within them of the face the blend is refused, naming the face ([`RollWhy::Level`]);
+//!   ([`rail`]), and no end of the edge is on that face. Where a contact found is within them of
+//!   the face the blend is refused, naming the face ([`RollWhy::Level`]). Where the plan read no
+//!   overflow the face is asked about too, by the contact's bound alone, between exact walls
+//!   under exact planes ([`level_unread`]). Each rail is read by itself ([`stand`]): one past a
+//!   face does not hide the other level with it;
+//! - the contacts past that face, or level with it, do not go on from the highest station read to
+//!   a free end of the link (row `PF8623`, [`runs_out`]): there the end's own routes take the
+//!   blend. Each link is read alone, at its own ends that no other link of the chain joins. A
+//!   contact is told against the face's plane, not its outline, so an end past that plane beyond
+//!   a dip below it does not count: it may be under a higher part of the solid. A station or an
+//!   end that does not solve is left out ([`contacts_along`]);
 //! - no edge of the part but those between the face and the walls comes into the column's box
 //!   ([`clear`], by enclosures), the columns stand apart ([`Pass::apart`]), and no fill has
 //!   material in common with the part;
@@ -67,7 +76,9 @@ use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, RegionId};
+use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
@@ -79,13 +90,13 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use super::{
-    Block, Columns, FIND, Made, Meter, PastOpening, Quadric, Step, Support, built, columns,
-    edge_middle, faces_at, faces_of, neighbours_of, one_size, support,
+    Block, Columns, FIND, Made, Meter, PastOpening, Quadric, ROUNDING, Step, Support, built,
+    columns, edge_middle, faces_at, faces_of, neighbours_of, one_size, support,
 };
 use crate::insert::{Blended, InsertError};
 use crate::plan::{Overflow, Plan};
-use crate::trace::At;
-use crate::{Bend, BlendAsk, BlendOptions, RollWhy};
+use crate::trace::{At, Run, Trace};
+use crate::{Bend, BlendAsk, BlendOptions, RollWhy, TraceError};
 
 /// The intervals an edge is read over for the column's extent.
 const STATIONS: u32 = 64;
@@ -93,15 +104,75 @@ const STATIONS: u32 = 64;
 /// How far the column reaches past the contacts read, in sizes of the blend.
 const PAST: f64 = 0.5;
 
-/// How often a stretch of an edge is halved to show it clear of a column.
+/// How often a stretch of an edge is halved to show it clear of a column, or of a rail to show
+/// it short of a face.
 const HALVINGS: u32 = 12;
 
-/// The blend's contacts at a parameter of the edge, and their certified bound.
+/// The blend's contacts at a parameter of the edge, the faces they were solved on in the same
+/// order, and their certified bound.
 #[derive(Clone, Copy)]
 struct Contacts {
     t: f64,
+    faces: [FaceId; 2],
     feet: [Point3; 2],
     bound: f64,
+}
+
+/// One rail's contact: its face, its place and its certified bound.
+#[derive(Clone, Copy)]
+struct Foot {
+    face: FaceId,
+    at: Point3,
+    bound: f64,
+}
+
+/// A flat face beside the walls of an edge that no end of the edge is on, the edge starting on
+/// the material's side of it.
+struct Beside {
+    face: FaceId,
+    /// A point of its plane, and its unit normal out of the part; of a net, its [`Level`].
+    origin: Point3,
+    out: Vec3,
+    /// How far below that plane the face may lie ([`Level::sag`]).
+    sag: f64,
+    /// The walls whose rail is enclosed short of it ([`shown_short`]).
+    settled: Vec<FaceId>,
+}
+
+impl Beside {
+    /// How far `p` stands over the face's plane ([`Level`] for a net), out of the part.
+    fn height(&self, p: Point3) -> f64 {
+        (p - self.origin).dot(self.out)
+    }
+}
+
+/// Where one rail's contacts stand against a flat face ([`stand`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stand {
+    /// One is shown past it.
+    Past,
+    /// None found is shown past it, and one is not shown short of it. It is no claim that none
+    /// stands higher.
+    Level,
+    /// Every one found is shown short of it. One may still be past, between two stations.
+    Short,
+}
+
+/// Where the contacts of one rail stand to a face that spans `sag` along its normal, each
+/// `(height, bound)`, over its highest, read by its own bound and `least`: the highest can be
+/// level by a wide bound where a lower one is past by a narrow one.
+fn stand(contacts: impl IntoIterator<Item = (f64, f64)>, sag: f64, least: f64) -> Stand {
+    let mut out = Stand::Short;
+    for (height, bound) in contacts {
+        if height > bound + least {
+            return Stand::Past;
+        }
+        // a height that is no number is not shown short
+        if height >= -(bound + least + sag) || (height + bound).is_nan() {
+            out = Stand::Level;
+        }
+    }
+    out
 }
 
 /// Where the blend passes one flat face.
@@ -121,6 +192,18 @@ struct Pass {
     edge: EdgeId,
     walls: [FaceId; 2],
     on: Point3,
+}
+
+/// What the contacts of one edge's blend say of the flat faces asked about ([`passes_along`]).
+struct Along {
+    /// The faces it is shown past.
+    past: Vec<Pass>,
+    /// The faces a rail of it is level with.
+    level: Vec<FaceId>,
+    /// Whether some rail was read short of a face, which is by samples alone.
+    sampled: bool,
+    /// The faces the blend's own end stands past or level with ([`runs_out`]).
+    ends: Vec<FaceId>,
 }
 
 impl Pass {
@@ -213,6 +296,10 @@ pub(crate) fn carried(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
+    // a chain with an overflow does not speak for the others
+    if let Some(refused) = level_unread(body, plan, asks, cx, budget)? {
+        return Err(refused);
+    }
     let Some(first) = plan.overflows().first() else {
         return Ok(None);
     };
@@ -287,6 +374,7 @@ pub(crate) fn carried(
             plans: &plans,
             columns,
             retry: false,
+            parted: false,
             clear: true,
             mark,
         };
@@ -339,6 +427,7 @@ fn passes(
     cx: &Cx<'_>,
     budget: &mut Budget,
 ) -> Step<Vec<Pass>> {
+    let least = cx.doc.resolution().approx().mm();
     let mut chains: Vec<usize> = Vec::new();
     for o in plan.overflows() {
         let (Overflow::Leaves { chain, .. } | Overflow::Off { chain, .. }) = o else {
@@ -368,12 +457,26 @@ fn passes(
             .flat_map(|l| l.pieces().iter())
             .collect();
         for &e in &edges {
-            let Some((found, at)) = passes_along(body, e, &edges, chain.ask(), ask, cx, budget)?
-            else {
+            let Some(beside) = beside(body, e, Some(least), budget)? else {
                 return Ok(None);
             };
-            out.extend(found);
-            level = level.or(at);
+            let found = passes_along(
+                body,
+                e,
+                &edges,
+                &beside,
+                chain.ask(),
+                (ask, least),
+                cx,
+                budget,
+            )?;
+            let Some(found) = found else {
+                return Ok(None);
+            };
+            // a face its own end is cut by is an end face, not one it passes (row PF8623)
+            let passed = |f: &FaceId| !found.ends.contains(f);
+            level = level.or_else(|| found.level.iter().copied().find(passed));
+            out.extend(found.past.into_iter().filter(|p| passed(&p.face)));
         }
         if let (Some(face), Some(o)) = (level, plan.overflows().first()) {
             return Err(InsertError::Unrolled {
@@ -386,6 +489,265 @@ fn passes(
         }
     }
     Ok(Some(joined(out, reach * PAST)))
+}
+
+/// The refusal of a plan one of whose chains without an overflow has a contact within its
+/// certified bound of a flat face its walls end at (row `PF6126`): the plan read no rail past the
+/// face, and that contact does not say which side it is on, so its body would be one or the other
+/// by rounding. Only the bound decides here, not the part's tolerance: a contact shown short of
+/// the face, however near, is built as planned.
+///
+/// A rail whose traced curve is enclosed short of the face by more than its distance from the
+/// true contacts ([`shown_short`]) is short everywhere. Where none shows it, the contacts are
+/// read at samples, and a rail read short by them alone owes [`Owed::ContactHeightSampled`]: a
+/// contact that comes level between two samples, or at one not solved, is not seen.
+///
+/// Between walls that are each exactly a cylinder or cone, and of faces that are exactly planes: a
+/// wall or face written as a NURBS surface is not asked about here.
+///
+/// perf: the walls' kinds on every plan; between two curved walls, the traced rails enclosed
+/// against the flat faces beside them; the contacts along the edge only where that leaves a rail
+/// near a face.
+fn level_unread(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<InsertError>, InsertError> {
+    for (c, chain) in plan.chains().iter().enumerate() {
+        if plan
+            .overflows()
+            .iter()
+            .any(|o| crate::crease::overflow_chain(o) == c)
+        {
+            continue;
+        }
+        let (Bend::Convex, Some(ask), Some(trace)) =
+            (chain.bend(), asks.get(chain.ask()), chain.trace())
+        else {
+            continue;
+        };
+        let links = chain.chain().links();
+        let edges: Vec<EdgeId> = links.iter().flat_map(|l| l.pieces().iter()).collect();
+        for &e in &edges {
+            let mut near = Vec::new();
+            for mut f in beside(body, e, None, budget)?.unwrap_or_default() {
+                f.settled = shown_short(trace, e, &f, budget)?;
+                if f.settled.len() < 2 {
+                    near.push(f);
+                }
+            }
+            let [a, _] = faces_of(body, e)[..] else {
+                continue;
+            };
+            if near.is_empty() {
+                continue;
+            }
+            let Some(found) =
+                passes_along(body, e, &edges, &near, chain.ask(), (ask, 0.0), cx, budget)?
+            else {
+                continue;
+            };
+            if let Some(&face) = found.level.first() {
+                return Ok(Some(InsertError::Unrolled {
+                    overflow: Box::new(Overflow::Off {
+                        chain: c,
+                        edge: e,
+                        face: a,
+                    }),
+                    why: RollWhy::Level { face },
+                }));
+            }
+            if found.sampled {
+                cx.scratch.owe(Owed::ContactHeightSampled, None);
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// What a plan built past [`carried`] owes for its chains with an overflow: where a contact of one
+/// stands within its own certified bound of a flat face its walls end at, the overflow says the
+/// rail is off its face, and which side it is on is not proved in either mode (a rail level with
+/// the rims along the whole edge is read off its face by a tie, `TraceError::StartsOutside`).
+/// It owes [`Owed::ContactHeightSampled`], as a rail read short by its samples does.
+///
+/// [`carried`] refuses such a level where it applies, on a part of one solid; here another route
+/// builds the plan (two bores that cut a wedge free of the part: the ball that touches both at the
+/// height of the wedge's top takes the wedge whole, whichever side of it the contacts are).
+///
+/// perf: on plans with an overflow only, their walls' kinds; between two curved walls, the
+/// contacts along the edge, a second time where [`carried`] read them.
+pub(crate) fn owe_level(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<(), InsertError> {
+    for (c, chain) in plan.chains().iter().enumerate() {
+        let off = |o| crate::crease::overflow_chain(o) == c;
+        let (true, Bend::Convex, Some(ask)) = (
+            plan.overflows().iter().any(off),
+            chain.bend(),
+            asks.get(chain.ask()),
+        ) else {
+            continue;
+        };
+        let links = chain.chain().links();
+        let edges: Vec<EdgeId> = links.iter().flat_map(|l| l.pieces().iter()).collect();
+        for &e in &edges {
+            let near = beside(body, e, None, budget)?.unwrap_or_default();
+            if near.is_empty() {
+                continue;
+            }
+            let ask = (ask, 0.0);
+            let found = passes_along(body, e, &edges, &near, chain.ask(), ask, cx, budget)?;
+            if found.is_some_and(|f| !f.level.is_empty()) {
+                cx.scratch.owe(Owed::ContactHeightSampled, None);
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The walls of `e` whose rail in `trace` is enclosed short of the face by more than the traced
+/// rail may stand from the true contacts: its spans' own bounds, or, where its curve is
+/// closed-form and has no spans, the tolerance it was traced to.
+fn shown_short(
+    trace: &Trace,
+    e: EdgeId,
+    face: &Beside,
+    budget: &mut Budget,
+) -> Result<Vec<FaceId>, InsertError> {
+    let mut out: Vec<FaceId> = Vec::new();
+    let mut open: Vec<FaceId> = Vec::new();
+    for run in trace.runs().iter().filter(|r| r.covers(e)) {
+        for (k, wall) in run.faces().into_iter().enumerate() {
+            if !rail_short(run, k, face, budget)? {
+                open.push(wall);
+            } else if !out.contains(&wall) {
+                out.push(wall);
+            }
+        }
+    }
+    out.retain(|w| !open.contains(w));
+    Ok(out)
+}
+
+/// [`shown_short`] of rail `k` of one run.
+fn rail_short(
+    run: &Run,
+    k: usize,
+    face: &Beside,
+    budget: &mut Budget,
+) -> Result<bool, InsertError> {
+    let (Some(s), Some(&[t0, t1])) = (run.blend().supports().get(k), run.rails().get(k)) else {
+        return Ok(false);
+    };
+    let level = face.out.dot(face.origin - Point3::ORIGIN);
+    let off = run
+        .spans()
+        .iter()
+        .filter_map(|p| p.bound().get(k).copied())
+        .reduce(f64::max)
+        .unwrap_or_else(|| run.tolerance());
+    // the height's own rounding, over the plane's distance from the origin
+    let room = off + ROUNDING * (1.0 + level.abs());
+    let short = |a: f64, b: f64| {
+        let q = if a < b {
+            s.rail().enclose_over(a, b)
+        } else {
+            s.rail().point_over(Ivl::from(a))
+        };
+        Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi)
+            .and_then(|uv| s.surface().range_along(face.out, uv))
+            .is_some_and(|h| h.hi - level < -room)
+    };
+    let mut left = vec![(t0.min(t1), t0.max(t1), 0)];
+    while let Some((a, b, depth)) = left.pop() {
+        budget.charge(1)?;
+        if short(a, b) {
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        let at = s.surface().point(s.rail().point(m));
+        if depth == HALVINGS || face.height(at) >= -room {
+            return Ok(false);
+        }
+        left.extend([(a, m, depth + 1), (m, b, depth + 1)]);
+    }
+    Ok(true)
+}
+
+/// Whether the wall `feet`, one rail's contacts, stand on is shown never to pass the flat `face`,
+/// and each of them not shown short of it (`least` besides its bound) stands on a finite edge the
+/// two share, where they run into each other smoothly: such a contact is where the rail rolls
+/// over onto the face, and on neither side of it by nothing but rounding
+/// (`angled_corner_block`'s bore, chamfered where the round between its two cut planes meets each).
+///
+/// The wall is the one the solver found the contacts on, not the nearest surface to them. It
+/// never passes the face where the face's plane supports it over the heights the contacts take
+/// along its axis ([`Quadric::crown`]), to the rounding of the coordinates; a plane that touches
+/// it at one place and leans past it elsewhere does not. A contact off the shared edge's ends, on
+/// the wall continued, is not excused, nor is one on any other wall.
+fn rolls_over(
+    body: &Brep,
+    feet: &[Foot],
+    face: &Beside,
+    least: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(wall) = feet.first().map(|f| f.face) else {
+        return Ok(false);
+    };
+    let Some(quadric) = Quadric::of(body, wall).filter(|_| feet.iter().all(|f| f.face == wall))
+    else {
+        return Ok(false);
+    };
+    let places: Vec<Point3> = feet.iter().map(|f| f.at).collect();
+    if !quadric.under(face.origin, face.out, &places) {
+        return Ok(false);
+    }
+    let mut joins = Vec::new();
+    for edge in body.edges() {
+        let of = faces_of(body, edge.id());
+        if of.contains(&wall)
+            && of.contains(&face.face)
+            && let EdgeShape::Curve {
+                curve: Curve::Line(line),
+                interval,
+            } = edge.shape()
+        {
+            joins.push((edge.id(), line, [interval.min(), interval.max()]));
+        }
+    }
+    for foot in feet {
+        if face.height(foot.at) < -(foot.bound + least) {
+            continue;
+        }
+        let mut on = false;
+        for (edge, line, [a, b]) in &joins {
+            let (p, q) = (line.point(*a), line.point(*b));
+            let s = (foot.at - p).dot(q - p) / (q - p).dot(q - p);
+            if !(0.0..=1.0).contains(&s) {
+                continue;
+            }
+            match crate::chain::smooth_at(body, *edge, a + s * (b - a), budget, cx.stop) {
+                Ok(smooth) => on |= smooth,
+                Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(TraceError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => {}
+            }
+        }
+        if !on {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `found` with those whose columns, `past` wider than the contacts, meet taken as one.
@@ -412,25 +774,21 @@ fn joined(found: Vec<Pass>, past: f64) -> Vec<Pass> {
     out
 }
 
-/// Where the blend along `e`, a link of the chain `chain` of ask `index`, passes flat faces beside the edge's walls that no end of the
-/// edge is on, and the first face the highest contact found is level with ([`Stand::Level`]); `None` where a wall is not a cylinder or cone.
-fn passes_along(
-    body: &Brep,
-    e: EdgeId,
-    chain: &[EdgeId],
-    index: usize,
-    ask: &BlendAsk,
-    cx: &Cx<'_>,
-    budget: &mut Budget,
-) -> Step<(Vec<Pass>, Option<FaceId>)> {
+/// The flat faces beside the walls of `e` that no end of the edge is on and whose material's side
+/// it starts on. `None` where a wall is not a cylinder or cone, or a face's side is not read. With
+/// `nets`, the part's tolerance, a wall or face may be a NURBS surface too: a wall that is not flat
+/// to it, and a face by its [`level`].
+fn beside(body: &Brep, e: EdgeId, nets: Option<f64>, budget: &mut Budget) -> Step<Vec<Beside>> {
     let [a, b] = faces_of(body, e)[..] else {
         return Ok(None);
     };
-    let least = cx.doc.resolution().approx().mm();
     for f in [a, b] {
         let curved = matches!(Quadric::of(body, f), Some(Quadric::Cone { .. }))
             // a net is flat where its control points, which hold it between them, are
-            || level(body, f, budget)?.is_some_and(|l| l.sag > least);
+            || match nets {
+                Some(least) => level(body, f, budget)?.is_some_and(|l| l.sag > least),
+                None => false,
+            };
         if !curved {
             return Ok(None);
         }
@@ -443,57 +801,139 @@ fn passes_along(
         .into_iter()
         .flat_map(|v| faces_at(body, v))
         .collect();
-    let mut beside = Vec::new();
+    let mut out = Vec::new();
     for face in neighbours_of(body, &[a, b]) {
-        if !touched.contains(&face)
-            && let Some(l) = level(body, face, budget)?
-        {
-            beside.push((face, l));
+        let plane = matches!(Quadric::of(body, face), Some(Quadric::Plane { .. }));
+        if touched.contains(&face) || !(plane || nets.is_some()) {
+            continue;
+        }
+        let Some(Level { origin, n, sag }) = level(body, face, budget)? else {
+            // a plane whose side is not read
+            if plane {
+                return Ok(None);
+            }
+            continue;
+        };
+        let f = Beside {
+            face,
+            origin,
+            out: n,
+            sag,
+            settled: Vec::new(),
+        };
+        // the edge starts on the material's side of the face
+        if f.height(on) < -sag {
+            out.push(f);
         }
     }
+    Ok(Some(out))
+}
+
+/// What the contacts of the blend along `e`, a link of the chain `chain` of ask `index`, say of
+/// the flat faces `beside` its walls: those shown past, and those a rail is level with, neither
+/// shown past them nor short of them by more than a contact's bound and `least`, and not rolling
+/// over onto them ([`rolls_over`]). A face that itself spans more than the part's tolerance along
+/// its normal says nothing of level.
+#[allow(clippy::too_many_arguments)] // the edge as the trace reads it, and the faces
+fn passes_along(
+    body: &Brep,
+    e: EdgeId,
+    chain: &[EdgeId],
+    beside: &[Beside],
+    index: usize,
+    (ask, least): (&BlendAsk, f64),
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Step<Along> {
+    let (Some(on), Some(edge)) = (edge_middle(body, e), body.edge(e)) else {
+        return Ok(None);
+    };
+    let [a, b] = faces_of(body, e)[..] else {
+        return Ok(None);
+    };
+    let walls = [a, b];
     let refused = |cause| InsertError::Plan(crate::PlanError::Trace { ask: index, cause });
     let (_, [t0, t1]) = crate::chain::curve_of(body, e).map_err(refused)?;
     let step = (t1 - t0) / f64::from(STATIONS);
     let at: Vec<f64> = (1..STATIONS).map(|i| t0 + step * f64::from(i)).collect();
     let rims = crate::closed::Rims::new(body);
-    let mut read =
-        |at: &[f64]| contacts_along(body, e, chain, ask, at, &rims, cx, budget).map_err(refused);
-    let stations = read(&at)?;
-    let mut out = Vec::new();
-    let mut even = None;
-    for (face, Level { origin, n, sag }) in beside {
-        // the edge starts on the material's side of the face
-        if (on - origin).dot(n) >= -sag {
-            continue;
-        }
-        let Some(frame) = crate::fill_past_rim::frame_square_to(origin, n) else {
+    let stations = contacts_along(body, e, chain, ask, &at, &rims, cx, budget).map_err(refused)?;
+    // the contacts at an end of the edge no other link of the chain is at
+    let [from, to] = edge.ends();
+    let ends: Vec<f64> = [(from, t0), (to, t1)]
+        .into_iter()
+        .filter(|(v, _)| {
+            from != to
+                && !chain
+                    .iter()
+                    .any(|&o| o != e && body.edge(o).is_some_and(|o| o.ends().contains(v)))
+        })
+        .map(|(_, t)| t)
+        .collect();
+    let at_ends = contacts_along(body, e, chain, ask, &ends, &rims, cx, budget).map_err(refused)?;
+    let tolerance = cx.doc.resolution().approx().mm();
+    let mut found = Along {
+        past: Vec::new(),
+        level: Vec::new(),
+        sampled: false,
+        ends: beside
+            .iter()
+            .filter(|face| runs_out(&stations, &at_ends, face, least))
+            .map(|face| face.face)
+            .collect(),
+    };
+    for face in beside {
+        let Some(frame) = crate::fill_past_rim::frame_square_to(face.origin, face.out) else {
             return Ok(None);
         };
-        let height = |p: Point3| (p - origin).dot(n);
-        let top = match stand(&stations, step, height, sag, least, &mut read)? {
-            Stand::Past(top) => top,
-            Stand::Level => {
-                even = even.or(Some(face));
-                continue;
+        let height = |p: Point3| face.height(p);
+        let mut top: Option<Foot> = None;
+        for k in 0..2 {
+            let mut read = |at: &[f64]| {
+                contacts_along(body, e, chain, ask, at, &rims, cx, budget).map_err(refused)
+            };
+            let feet = rail(&stations, step, k, height, &mut read)?;
+            let told = stand(
+                feet.iter().map(|f| (height(f.at), f.bound)),
+                face.sag,
+                least,
+            );
+            match told {
+                Stand::Past => {
+                    top = feet
+                        .into_iter()
+                        .chain(top)
+                        .reduce(|p, q| if height(q.at) > height(p.at) { q } else { p });
+                }
+                Stand::Level => {
+                    if face.sag <= tolerance && !rolls_over(body, &feet, face, least, budget, cx)? {
+                        found.level.push(face.face);
+                    }
+                }
+                Stand::Short => {
+                    found.sampled |= !feet.iter().all(|f| face.settled.contains(&f.face));
+                }
             }
-            Stand::Unseen => continue,
+        }
+        let Some(top) = top else {
+            continue;
         };
         // the contacts past the face, and the next either side of them
         let above: Vec<bool> = stations
             .iter()
-            .map(|s| s.feet.iter().any(|&p| height(p) > -sag))
+            .map(|s| s.feet.iter().any(|&p| height(p) > -face.sag))
             .collect();
         let is = |k: Option<usize>| k.and_then(|k| above.get(k)).copied() == Some(true);
-        let q = super::seen(&frame, top);
+        let q = super::seen(&frame, top.at);
         let mut pass = Pass {
-            face,
+            face: face.face,
             frame,
-            sag,
+            sag: face.sag,
             lo: [q.x, q.y],
             hi: [q.x, q.y],
-            top: (top, height(top)),
+            top: (top.at, height(top.at)),
             edge: e,
-            walls: [a, b],
+            walls,
             on,
         };
         for (i, s) in stations.iter().enumerate() {
@@ -506,94 +946,77 @@ fn passes_along(
                 pass.hi = [pass.hi[0].max(q.x), pass.hi[1].max(q.y)];
             }
         }
-        out.push(pass);
+        found.past.push(pass);
     }
-    Ok(Some((out, even)))
+    Ok(Some(found))
 }
 
-/// How the contacts found along an edge stand to a face.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Stand {
-    /// This one is past it, whatever its own error: proved.
-    Past(Point3),
-    /// The highest found is within its bound and the tolerance of the face: level and past are not
-    /// told apart. It is no claim that none stands higher.
-    Level,
-    /// None was found past it or level with it. One may still be, between two stations.
-    Unseen,
-}
-
-/// The [`Stand`] of the contacts [`highest`] finds to a face that spans `sag` along its normal,
-/// `height` over its highest, `least` the part's tolerance.
-fn stand(
-    stations: &[Contacts],
-    step: f64,
-    height: impl Fn(Point3) -> f64,
-    sag: f64,
-    least: f64,
-    read: &mut impl FnMut(&[f64]) -> Result<Vec<Contacts>, InsertError>,
-) -> Result<Stand, InsertError> {
-    let Some((top, bound)) = highest(stations, step, &height, read)? else {
-        return Ok(Stand::Unseen);
+/// Whether the rise the highest of `stations` is on goes on to one of the free ends `at_ends` of
+/// the link and stands past the face, or level with it, there: the end faces cut the blend, and
+/// no neck goes (row `PF8623`). An end past the face's plane beyond a dip below it is another
+/// place, where the part may stand higher than the face: the neck goes as with no such end.
+fn runs_out(stations: &[Contacts], at_ends: &[Contacts], face: &Beside, least: f64) -> bool {
+    let reaches = |s: &Contacts| {
+        let short = -(s.bound + least + face.sag);
+        s.feet.iter().any(|&p| face.height(p) >= short)
     };
-    let h = height(top);
-    Ok(if h > bound + least {
-        Stand::Past(top)
-    } else if sag <= least && h >= -(bound + least + sag) {
-        // a face that itself spans more than the tolerance along its normal says nothing of level
-        Stand::Level
-    } else {
-        Stand::Unseen
-    })
+    let highest = |s: &Contacts| {
+        let heights = s.feet.iter().map(|&p| face.height(p));
+        heights.fold(f64::NEG_INFINITY, f64::max)
+    };
+    let peak = stations
+        .iter()
+        .max_by(|a, b| highest(a).total_cmp(&highest(b)))
+        .map(|s| s.t);
+    let between = |end: &Contacts, s: &Contacts| {
+        peak.is_some_and(|p| s.t > p.min(end.t) && s.t < p.max(end.t))
+    };
+    at_ends
+        .iter()
+        .any(|end| reaches(end) && stations.iter().filter(|s| between(end, s)).all(reaches))
 }
 
-/// The highest contact found by `height`, with its bound: the highest of `stations`,
-/// `step` apart, sought on between its neighbours by golden sections, so that a rail that
-/// passes a face between two stations is met there. A peak between two other stations is not
-/// looked for, so this is no bound of the greatest height.
-fn highest(
+/// The contacts read of rail `k`: at `stations`, `step` apart, and about the highest of them by
+/// `height`, sought on between its neighbours by golden sections, so that a rail that passes a
+/// face between two stations is met there. A peak between two other stations is not looked for, so
+/// this is no bound of the greatest height.
+fn rail(
     stations: &[Contacts],
     step: f64,
+    k: usize,
     height: impl Fn(Point3) -> f64,
     read: &mut impl FnMut(&[f64]) -> Result<Vec<Contacts>, InsertError>,
-) -> Result<Option<(Point3, f64)>, InsertError> {
+) -> Result<Vec<Foot>, InsertError> {
     const GOLDEN: f64 = 0.618_033_988_749_894_9;
-    let of = |s: &Contacts, k: usize| s.feet.get(k).map_or(f64::NEG_INFINITY, |&p| height(p));
-    let mut best: Option<(Point3, f64)> = None;
-    for k in 0..2 {
-        let Some(mut top) = stations
-            .iter()
-            .copied()
-            .max_by(|x, y| of(x, k).total_cmp(&of(y, k)))
-        else {
-            return Ok(None);
+    let foot = |s: &Contacts| {
+        let (&face, &at) = s.faces.get(k).zip(s.feet.get(k))?;
+        Some(Foot {
+            face,
+            at,
+            bound: s.bound,
+        })
+    };
+    let of = |s: &Contacts| foot(s).map_or(f64::NEG_INFINITY, |f| height(f.at));
+    let mut out: Vec<Foot> = stations.iter().filter_map(foot).collect();
+    let Some(top) = stations.iter().max_by(|x, y| of(x).total_cmp(&of(y))) else {
+        return Ok(out);
+    };
+    let (mut a, mut b) = (top.t - step, top.t + step);
+    // 40 sections shrink two steps to 1e-8 of them, below which a height near its
+    // greatest does not change
+    for _ in 0..40 {
+        let (x, y) = (b - (b - a) * GOLDEN, a + (b - a) * GOLDEN);
+        let [sx, sy] = read(&[x, y])?[..] else {
+            break;
         };
-        let (mut a, mut b) = (top.t - step, top.t + step);
-        // 40 sections shrink two steps to 1e-8 of them, below which a height near its
-        // greatest does not change
-        for _ in 0..40 {
-            let (x, y) = (b - (b - a) * GOLDEN, a + (b - a) * GOLDEN);
-            let [sx, sy] = read(&[x, y])?[..] else {
-                break;
-            };
-            if of(&sx, k) > of(&sy, k) {
-                b = y;
-            } else {
-                a = x;
-            }
-            for s in [sx, sy] {
-                if of(&s, k) > of(&top, k) {
-                    top = s;
-                }
-            }
+        if of(&sx) > of(&sy) {
+            b = y;
+        } else {
+            a = x;
         }
-        if let Some(&p) = top.feet.get(k)
-            && best.is_none_or(|(q, _)| height(p) > height(q))
-        {
-            best = Some((p, top.bound));
-        }
+        out.extend([sx, sy].iter().filter_map(foot));
     }
-    Ok(best)
+    Ok(out)
 }
 
 /// The blend's contacts at the parameters `at` of `e`, its size measured along `chain` as the
@@ -609,7 +1032,7 @@ fn contacts_along(
     rims: &crate::closed::Rims<'_>,
     cx: &Cx<'_>,
     budget: &mut Budget,
-) -> Result<Vec<Contacts>, crate::TraceError> {
+) -> Result<Vec<Contacts>, TraceError> {
     let mut out = Vec::with_capacity(at.len());
     let mut asked = at.iter();
     let stations: Vec<Option<f64>> = at.iter().map(|&t| Some(t)).collect();
@@ -628,6 +1051,7 @@ fn contacts_along(
             if let (Some(&t), At::Contact(c)) = (asked.next(), s) {
                 out.push(Contacts {
                     t,
+                    faces: c.faces,
                     feet: c.station.feet(),
                     bound: c.station.bound(),
                 });
@@ -942,7 +1366,7 @@ fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Optio
         // on a wall continued, inside the column's sides and top
         beyond: p.top.0,
         tolerance: near,
-        wall: p.face,
+        walls: vec![p.face],
         both: true,
     })
 }
@@ -984,37 +1408,189 @@ mod tests {
     }
 
     /// A narrow peak past a face, 0.2 of a step wide and 0.5 high. Beside the highest station it
-    /// is met. Between two others it is not seen: the answer is level or unseen by the highest
+    /// is met. Between two others it is not seen: the answer is level or short by the
     /// contact found, and never past the face by it. A contact at the peak's top would prove it.
     #[test]
     fn a_narrow_peak_between_stations_is_met_or_left_unproved() {
         let least = 1e-6;
+        let b = block();
+        let faces = [0, 1].map(|k| b.faces().nth(k).unwrap().id());
         let contacts = |peak: f64, floor: f64| {
             move |t: f64| {
                 let hill = floor - 1e-3 * (t - 8.0) * (t - 8.0);
                 let z = hill.max(0.5 * (1.0 - (t - peak).abs() / 0.1));
                 Contacts {
                     t,
+                    faces,
                     feet: [Point3::new(t, 0.0, z), Point3::new(t, 0.0, -1.0)],
                     bound: 1e-9,
                 }
             }
         };
+        // where the rail stands, and the highest contact found
+        let told = |feet: &[Foot]| {
+            let top = feet.iter().map(|f| f.at.z).fold(f64::MIN, f64::max);
+            let at = stand(feet.iter().map(|f| (f.at.z, f.bound)), 0.0, least);
+            (at, top)
+        };
         let ask = |peak: f64, floor: f64| {
             let at = contacts(peak, floor);
             let stations: Vec<Contacts> = (1..16).map(|i| at(f64::from(i))).collect();
             let mut read = |ts: &[f64]| Ok(ts.iter().map(|&t| at(t)).collect());
-            stand(&stations, 1.0, |p| p.z, 0.0, least, &mut read).unwrap()
+            told(&rail(&stations, 1.0, 0, |p| p.z, &mut read).unwrap())
         };
         // the sections' first look is 0.236 of a step to either side of the station
-        assert!(matches!(ask(8.236, -0.5 * least), Stand::Past(p) if p.z > 0.4));
-        for (floor, seen) in [(-0.5 * least, Stand::Level), (-0.1, Stand::Unseen)] {
-            assert_eq!(ask(3.5, floor), seen, "{floor}");
+        assert!(matches!(ask(8.236, -0.5 * least), (Stand::Past, z) if z > 0.4));
+        for (floor, seen) in [(-0.5 * least, Stand::Level), (-0.1, Stand::Short)] {
+            assert_eq!(ask(3.5, floor).0, seen, "{floor}");
         }
         let there = [contacts(3.5, -0.1)(3.5)];
         let mut none = |_: &[f64]| Ok(Vec::new());
-        let past = stand(&there, 1.0, |p| p.z, 0.0, least, &mut none).unwrap();
-        assert_eq!(past, Stand::Past(Point3::new(3.5, 0.0, 0.5)));
+        let past = told(&rail(&there, 1.0, 0, |p| p.z, &mut none).unwrap());
+        assert_eq!(past, (Stand::Past, 0.5));
+    }
+
+    /// Row PF6126 (t2 1231F): each rail is read by its own bounds, whichever is the higher. In
+    /// units of 1e-13: at heights 3 and 0, both bounded by 1, one rail is past and the other level;
+    /// at 3 bounded by 4 and 2 bounded by 1, the higher is level and the lower past. On one rail
+    /// the lower contact's narrow bound shows it past.
+    #[test]
+    fn each_rail_stands_by_its_own_bound() {
+        let u = |x: f64, y: f64| (x * 1e-13, y * 1e-13);
+        let told = |rails: [(f64, f64); 2]| rails.map(|c| stand([c], 0.0, 0.0));
+        assert_eq!(
+            told([u(3.0, 1.0), u(0.0, 1.0)]),
+            [Stand::Past, Stand::Level]
+        );
+        assert_eq!(
+            told([u(0.0, 1.0), u(3.0, 1.0)]),
+            [Stand::Level, Stand::Past]
+        );
+        assert_eq!(
+            told([u(3.0, 4.0), u(2.0, 1.0)]),
+            [Stand::Level, Stand::Past]
+        );
+        assert_eq!(
+            told([u(2.0, 1.0), u(3.0, 4.0)]),
+            [Stand::Past, Stand::Level]
+        );
+        assert_eq!(stand([u(3.0, 4.0), u(2.0, 1.0)], 0.0, 0.0), Stand::Past);
+        assert_eq!(stand([u(-1.0, 1.0), u(-3.0, 1.0)], 0.0, 0.0), Stand::Level);
+        assert_eq!(stand([u(-3.0, 1.0)], 0.0, 0.0), Stand::Short);
+        assert_eq!(stand([u(-3.0, 1.0)], 0.0, 5e-13), Stand::Level);
+        assert_eq!(stand([(f64::NAN, 1.0)], 0.0, 0.0), Stand::Level);
+    }
+
+    /// Row PF6126 (t2 1231F): `x^2 + z^2 = 100` under `z = 10 + 5e-10 y` turns by 5e-10 at the
+    /// middle, which reads as smooth, and stands 5e-8 over the plane 100 along: the plane does not
+    /// support it, and `z = 10` does. So with a cone of half angle 45 degrees under its tangent
+    /// plane `z = x`, on the nappe it opens up on and not on the other.
+    #[test]
+    fn a_plane_supports_a_wall_only_where_the_wall_never_passes_it() {
+        let round = Quadric::Cone {
+            origin: Point3::ORIGIN,
+            axis: Vec3::new(0.0, 1.0, 0.0),
+            radius: 10.0,
+            tan: 0.0,
+        };
+        let top = Point3::new(0.0, 0.0, 10.0);
+        let along = [-100.0, 0.0, 100.0].map(|y| Point3::new(0.0, y, 10.0));
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        assert!(round.under(top, up, &along));
+        assert!(!round.under(top, up * -1.0, &along), "the wall is over it");
+        let leaning = Vec3::new(0.0, -5e-10, 1.0);
+        assert!(round.under(top, leaning, &along[1..2]), "at the middle");
+        assert!(!round.under(top, leaning, &along));
+
+        // radius `h` at the height `h`: the plane's normal points out of the cone, down and out
+        let cone = Quadric::Cone {
+            origin: Point3::ORIGIN,
+            axis: up,
+            radius: 0.0,
+            tan: 1.0,
+        };
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let out = Vec3::new(h, 0.0, -h);
+        let at = |z: f64| [Point3::new(z, 0.0, z), Point3::new(2.0 * z, 0.0, 2.0 * z)];
+        assert!(cone.under(Point3::ORIGIN, out, &at(1.0)));
+        assert!(
+            !cone.under(Point3::ORIGIN, out, &at(-1.0)),
+            "the other nappe"
+        );
+    }
+
+    /// Row PF6126 (t2 1231F): a contact level with a flat is excused only on the wall it was
+    /// solved on, and only on the finite edge that wall shares with the flat. A block's edge
+    /// rounded: the round's crown is its seam with the top.
+    #[test]
+    fn a_level_contact_is_excused_on_its_own_walls_finite_seam_alone() {
+        let b = block();
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let ask = BlendAsk {
+            edges: vec![b.edges().next().unwrap().id()],
+            size: crate::Size::Radius(scx_num::units::Length::from_mm(1.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let opts = BlendOptions::default();
+        let b = crate::blend_with(&b, &[ask], &opts, &mut plain.cx(&doc))
+            .unwrap()
+            .done
+            .body;
+        let (seam, wall, flat) = b
+            .edges()
+            .find_map(|e| {
+                let of = faces_of(&b, e.id());
+                let is = |plane| {
+                    of.iter().copied().find(|&f| {
+                        matches!(
+                            (Quadric::of(&b, f), plane),
+                            (Some(Quadric::Plane { .. }), true)
+                                | (Some(Quadric::Cone { .. }), false)
+                        )
+                    })
+                };
+                let line = matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                );
+                line.then_some((e.id(), is(false)?, is(true)?))
+            })
+            .unwrap();
+        let [p, q] = b.edge(seam).unwrap().ends()[..] else {
+            panic!("a seam has two ends")
+        };
+        let [p, q] = [p, q].map(|v| b.vertex(v).unwrap().point());
+        let out = crate::cliff::outward_at(&b, flat, p).unwrap();
+        let face = Beside {
+            face: flat,
+            origin: p,
+            out,
+            sag: 0.0,
+            settled: Vec::new(),
+        };
+        let other = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .find(|f| ![wall, flat].contains(f))
+            .unwrap();
+        let mut excused = |on: FaceId, s: f64| {
+            let feet = [Foot {
+                face: on,
+                at: p + (q - p) * s,
+                bound: 3e-13,
+            }];
+            let mut budget = Budget::unlimited();
+            rolls_over(&b, &feet, &face, 0.0, &mut budget, &plain.cx(&doc)).unwrap()
+        };
+        assert!(excused(wall, 0.5));
+        assert!(excused(wall, 0.1));
+        assert!(!excused(wall, 1.5), "past the seam's end");
+        assert!(!excused(wall, -0.5), "before its start");
+        assert!(!excused(other, 0.5), "on another wall");
     }
 
     /// Two columns on one face over unlike walls are not joined, and stand apart only with
@@ -1239,7 +1815,7 @@ mod tests {
             tolerance,
             &mut budget,
             &stop,
-            proofs,
+            proofs.into(),
             cx.promotes(),
         )
         .unwrap();

@@ -17,7 +17,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, ChamfersMeet, InsertError, RollWhy, Size, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean_with};
 use scx_brep::op::{Cx, MergeFaces, Mm, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -94,6 +96,18 @@ fn run(body: &Brep, asks: &[BlendAsk]) -> Result<scx_blend::Blended, InsertError
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     blend(body, asks, &mut cx)
+}
+
+/// [`run`] with one plane asked for where two chamfers overlap on the flat between them.
+fn run_one_plane(body: &Brep, asks: &[BlendAsk]) -> Result<scx_blend::Blended, InsertError> {
+    let opts = BlendOptions {
+        chamfers_meet: ChamfersMeet::OnePlane,
+        ..BlendOptions::default()
+    };
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(body, asks, &opts, &mut cx)
 }
 
 fn sound(b: &Brep) {
@@ -387,8 +401,8 @@ fn unequal_radii_on_a_narrow_flat_round_the_corner_at_the_larger() {
 
 #[test]
 fn equal_chamfers_on_a_narrow_flat_set_back_from_its_edges() {
-    // row PF4028 (the owner's 12-14 Q2, reading A): chamfers d on both edges of a flat
-    // narrower than 2d cut one chamfer across the corner, d back from the flat's own edges
+    // row PF4028, asked for since PF8849 (Brett D159): chamfers d on both edges of a flat
+    // narrower than 2d cut, under `ChamfersMeet::OnePlane`, one chamfer across the corner, d back from the flat's own edges
     // along each side: the block less the triangle with legs c1 + d and c2 + d
     for (c1, c2, d) in [
         (1e-4, 1e-4, 1.0),
@@ -397,7 +411,7 @@ fn equal_chamfers_on_a_narrow_flat_set_back_from_its_edges() {
         (0.02, 0.2, 1.0),
     ] {
         let (body, [e1, e2]) = cut_block(c1, c2);
-        let got = run(
+        let got = run_one_plane(
             &body,
             &[BlendAsk {
                 edges: vec![e1, e2],
@@ -414,7 +428,7 @@ fn equal_chamfers_on_a_narrow_flat_set_back_from_its_edges() {
     // a flat 2.12 wide (cut back 1.5) fits chamfers 1 side by side: two chamfers, as asked
     let c: f64 = 1.5;
     let (body, [e1, e2]) = cut_block(c, c);
-    let got = run(
+    let got = run_one_plane(
         &body,
         &[BlendAsk {
             edges: vec![e1, e2],
@@ -690,8 +704,8 @@ fn a_corner_whose_top_rises_away_from_the_flat_is_rounded_as_its_pointed_twin() 
     // a plane rising away from the flat along both sides (and, once, its bottom too). Deleting
     // the flat, the two sides meet at the sharp corner and the top and the bottom only far
     // past it, beyond the sides' meet: both pairs close, and the one the spokes meet first
-    // is the corner (main refused `Ambiguous`). Rounds and equal chamfers build the pointed
-    // twin's body, Full clean
+    // is the corner (main refused `Ambiguous`). Rounds, and equal chamfers asked as one plane,
+    // build the pointed twin's body, Full clean
     let top = (Point3::new(10.0, 10.0, 4.0), Vec3::new(0.15, 0.1, 1.0));
     let bottom = (Point3::new(10.0, 10.0, 1.0), Vec3::new(-0.1, 0.2, -1.0));
     let z_top = |x: f64, y: f64| 4.0 - 0.15 * (x - 10.0) - 0.1 * (y - 10.0);
@@ -738,7 +752,7 @@ fn a_corner_whose_top_rises_away_from_the_flat_is_rounded_as_its_pointed_twin() 
             ),
             _ => unreachable!(),
         };
-        let got = run(&body, &asks).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        let got = run_one_plane(&body, &asks).unwrap_or_else(|e| panic!("{label}: {e:?}"));
         sound(&got.done.body);
         assert!(!got.done.body.removed().is_empty(), "{label}");
         let twin = cut(prism(

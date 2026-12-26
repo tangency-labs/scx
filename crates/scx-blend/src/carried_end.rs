@@ -44,7 +44,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Face, FaceId};
+use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Face, FaceId, Stage};
 use scx_curve::Curve;
 use scx_num::cert::{Basis, Cert, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -279,7 +279,8 @@ fn fine(o: Extent1d) -> impl Iterator<Item = (f64, f64)> {
     pieces(o).flat_map(|(a, b)| (0..PIECES).map(move |k| (step(a, b, k), step(a, b, k + 1))))
 }
 
-fn cells(d: Extent2d) -> Option<Vec<Extent2d>> {
+/// `d` in [`PIECES`] by as many.
+pub(crate) fn cells(d: Extent2d) -> Option<Vec<Extent2d>> {
     let mut out = Vec::with_capacity(64);
     for (u0, u1) in pieces(d.x_interval()) {
         for (v0, v1) in pieces(d.y_interval()) {
@@ -498,17 +499,17 @@ fn first(n: &NurbsSurface<3>, uv: [Ivl; 2], axes: &[Vec3; 3]) -> Option<[[Ivl; 3
 }
 
 /// How far the net of `face` is, at most, from the plane through `p` square to the unit `n`, over
-/// all of the face ([`crate::flat::cover`], the box [`crate::own_plane::of_net`] reads, on both sides
-/// of a closed net's cut): `0` for a surface that is no net, `None` where the net is not enclosed.
+/// all of the face ([`crate::flat::whole`], the box [`crate::own_plane::of_net`] reads, on both sides
+/// of a closed net's cut and past an open end): `0` for a surface that is no net, `None` where the net is not enclosed.
 // perf: 64 enclosures of a net along `n`
-pub(crate) fn departs(face: Face<'_>, p: Point3, n: Vec3) -> Option<f64> {
+pub(crate) fn departs<S: Stage>(face: Face<'_, S>, p: Point3, n: Vec3) -> Option<f64> {
     let s = face.surface();
     if !matches!(s, Surface::Nurbs(_)) {
         return Some(0.0);
     }
     let at = dot([p.x, p.y, p.z].map(Ivl::from), n);
     let mut most: f64 = 0.0;
-    for c in cells(crate::flat::cover(face)?)? {
+    for c in cells(crate::flat::whole(face)?)? {
         most = most.max((s.range_along(n, c)? - at).mag());
     }
     most.is_finite().then_some(most * (1.0 + ROOM))

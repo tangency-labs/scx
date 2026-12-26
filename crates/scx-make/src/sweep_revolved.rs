@@ -49,8 +49,8 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, section};
-use scx_brep::op::{Cx, Mm, Warning, WarningKind};
-use scx_brep::{Brep, Entity, FaceId, FaceSide, PcurveWriteError};
+use scx_brep::op::Cx;
+use scx_brep::{Brep, FaceId, FaceSide, PcurveWriteError};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -404,14 +404,18 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
         .map(|(i, _)| i)
         .ok_or_else(unsupported)?;
     let mut chain: Vec<Segment> = Vec::new();
+    let mut highest = f64::NEG_INFINITY;
     for &seg in pieces.iter().cycle().skip(first).take(pieces.len()) {
         if seg.start().y >= hi - zone {
             break;
         }
-        // Each piece must rise: the chain is then a function of height, every height
-        // meeting it once, and (the loop running counter-clockwise) the section's farthest
-        // point there.
-        if seg.end().y < seg.start().y - zone || seg.start().x < -zone || seg.end().x < -zone {
+        // The chain must rise: it is then a function of height, every height meeting it once,
+        // and (the loop running counter-clockwise) the section's farthest point there. It is
+        // held to the highest point before it, not piece by piece: many short falls, each under
+        // the zone, make a lip, and the slide of what is under it is not this route's (PF8290).
+        // The zone is an allowance: the slot under a lip less deep than that is left open.
+        highest = highest.max(seg.start().y);
+        if seg.end().y < highest - zone || seg.start().x < -zone || seg.end().x < -zone {
             return Err(unsupported());
         }
         chain.push(seg);
@@ -1102,25 +1106,12 @@ fn square(
         return Ok(filled);
     }
     let missed: Vec<&Brep> = missed.iter().collect();
-    let done = boolean_all(&filled.body, &missed, BooleanOp::Subtract, cx)?;
-    let mut warnings = done.report.warnings;
     // Two pits left either side of the narrowest height of a ring's hole touch where the slide
     // is as long as the hole is wide there: the solid is so, and said to be.
-    for touch in scx_check::pinched(&done.body) {
-        let Some(vertex) = done.body.vertex(touch.vertex) else {
-            continue;
-        };
-        let at = vertex.point();
-        warnings.push(Warning {
-            entity: Entity::Vertex(touch.vertex),
-            kind: WarningKind::Pinched {
-                at: [at.x, at.y, at.z].map(Mm::new),
-            },
-        });
-    }
+    let done = boolean_all(&filled.body, &missed, BooleanOp::Subtract, cx)?.say_pinched(&[]);
     Ok(Swept {
         body: done.body,
-        warnings,
+        warnings: done.report.warnings,
         ..filled
     })
 }

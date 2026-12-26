@@ -193,6 +193,9 @@ enum Role {
     /// The case lab's solidcore comparison (PF5730): what a lab crate may depend on and the
     /// pinned solidcore; nothing depends on it; never published.
     LabPin,
+    /// The fuzz targets of the file readers: may depend on any library, and on a test kit for
+    /// its tests, on no crate outside the workspace; nothing depends on it; never published.
+    Fuzz,
     Tool,
 }
 
@@ -315,6 +318,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
             "bench" => Role::Bench,
             "lab" => Role::Lab,
             "lab-pin" => Role::LabPin,
+            "fuzz" => Role::Fuzz,
             "tool" => Role::Tool,
             "external-locked" => {
                 locked.push(external::parse_locked(line)?);
@@ -621,7 +625,8 @@ fn layers(root: &Path) -> Result<String, String> {
 /// `[difftest-external]` crates; a bench crate on the
 /// libraries, the pinned solidcore and (as dev-dependencies) `[bench-external]` crates; a
 /// test kit on the libraries and on crates `[external]` approves for it; a tool on no workspace
-/// crate and only on `[tool-external]` crates, as normal dependencies.
+/// crate and only on `[tool-external]` crates, as normal dependencies; a fuzz crate on the
+/// libraries, and on a test kit for its tests, alone (`[external]` approves nothing for it).
 /// A test kit is a dev-dependency only (of a library, difftest or bench crate); nothing
 /// depends on a bench crate. Neither is ever published. A `[family]` crate is a library and
 /// depends (in any table) on no other `[family]` crate: a user takes one feature family
@@ -640,12 +645,15 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
             let _ = writeln!(errors, "{name} is not listed in layers.txt");
             continue;
         };
-        if matches!(role, Role::Testkit | Role::Bench | Role::Lab | Role::LabPin)
-            && manifest.publish.as_deref() != Some("false")
+        if matches!(
+            role,
+            Role::Testkit | Role::Bench | Role::Lab | Role::LabPin | Role::Fuzz
+        ) && manifest.publish.as_deref() != Some("false")
         {
             let what = match role {
                 Role::Testkit => "a test kit",
                 Role::Lab | Role::LabPin => "a lab crate",
+                Role::Fuzz => "a fuzz crate",
                 _ => "a bench crate",
             };
             let _ = writeln!(
@@ -681,14 +689,24 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                     (Role::Library(me), Some(Role::Library(it))) => it < me,
                     // The lab's viewer is built on the lab's library (PF5698).
                     (
-                        Role::Difftest | Role::Testkit | Role::Bench | Role::Lab | Role::LabPin,
+                        Role::Difftest
+                        | Role::Testkit
+                        | Role::Bench
+                        | Role::Lab
+                        | Role::LabPin
+                        | Role::Fuzz,
                         Some(Role::Library(_)),
                     )
                     | (Role::Lab | Role::LabPin, Some(Role::Lab)) => true,
                     // The lab's viewer computes the comparison in-process (PF5889).
                     (Role::LabPin, Some(Role::LabPin)) => name == "scx-lab-view",
                     (
-                        Role::Library(_) | Role::Difftest | Role::Bench | Role::Lab | Role::LabPin,
+                        Role::Library(_)
+                        | Role::Difftest
+                        | Role::Bench
+                        | Role::Lab
+                        | Role::LabPin
+                        | Role::Fuzz,
                         Some(Role::Testkit),
                     ) => *kind == Kind::Dev,
                     _ => false,
@@ -2311,6 +2329,51 @@ mod tests {
         bad.extend([("scx-lab-view", &[][..]), ("w", &["z"][..])]);
         let e = check_layers(&l, &crates(&bad));
         assert!(e.contains("w may not depend on z\n"), "{e}");
+    }
+
+    #[test]
+    fn a_fuzz_crate_uses_the_libraries_and_no_crate_outside() {
+        let l = parse_layers(&format!(
+            "{LAYERS}[fuzz]\nf\n[external]\nproptest: version 1; dev; default features; no features; \
+             used by a\n[lab-external]\nrhai\n"
+        ))
+        .unwrap();
+        let base = [
+            ("a", &["dev:proptest"][..]),
+            ("b", &["a"][..]),
+            ("d", &[][..]),
+            ("k", &[][..]),
+            ("m", &[][..]),
+            ("t", &[][..]),
+        ];
+        // Allowed: a library, and the test kit for its tests.
+        let mut good = base.to_vec();
+        good.push(("f", &["a", "b", "dev:k"][..]));
+        assert_eq!(check_layers(&l, &crates(&good)), "");
+        // The breaking cases: the kit in its own code, the pin, any crate outside the repository
+        // (a library's dev-dependency too), a library on it, and a manifest that lets it be
+        // published.
+        let mut bad = crates(&[
+            ("a", &["dev:f"]),
+            ("b", &[]),
+            ("d", &[]),
+            ("k", &[]),
+            ("m", &[]),
+            ("t", &[]),
+            ("f", &["k", "solidcore", "dev:proptest", "rhai"]),
+        ]);
+        if let Some(m) = bad.iter_mut().find(|m| m.name.as_deref() == Some("f")) {
+            m.publish = None;
+        }
+        let e = check_layers(&l, &bad);
+        assert!(e.contains("a may not depend on f\n"), "{e}");
+        for dep in ["k", "solidcore", "proptest", "rhai"] {
+            assert!(e.contains(&format!("f may not depend on {dep}")), "{e}");
+        }
+        assert!(
+            e.contains("f is a fuzz crate: its manifest must say"),
+            "{e}"
+        );
     }
 
     #[test]

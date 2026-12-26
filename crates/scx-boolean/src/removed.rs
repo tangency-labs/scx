@@ -31,7 +31,7 @@ use crate::cells::{Labels, Membership, Rule, pick};
 use crate::classify::{Class, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::{Coincidence, FaceFace, Section};
-use crate::footprint::{Shared, film_volume};
+use crate::footprint::{Amount, Shared, film_volume};
 use crate::geom::{Operands, Side, surface_foot};
 use crate::guard::{Seat, feet_rounding, slab};
 
@@ -42,8 +42,8 @@ pub(crate) struct Film {
     pub(crate) faces: [FaceId; 2],
     /// How the result leaves it out.
     pub(crate) how: Removal,
-    /// An upper bound on the volume it holds ([`crate::footprint::film_volume`]).
-    pub(crate) volume: f64,
+    /// The volume it holds ([`crate::footprint::film_volume`]).
+    pub(crate) volume: Amount,
     /// An upper bound on its area, in mm²: of the pair's shared region on `a`'s surface.
     pub(crate) area: f64,
     /// Where `a`'s face is planar and the film is left out this way on one side of the
@@ -64,8 +64,8 @@ pub(crate) struct Film {
 pub(crate) struct Dent {
     /// `a`'s face, then `b`'s.
     pub(crate) faces: [FaceId; 2],
-    /// An upper bound on the volume of its lumps ([`crate::footprint::film_volume`]).
-    pub(crate) volume: f64,
+    /// The volume of its lumps ([`crate::footprint::film_volume`]).
+    pub(crate) volume: Amount,
     /// An upper bound on the pair's area, in mm².
     pub(crate) area: f64,
     /// For `b`'s surface at or past `a`'s along `a`'s normal (`s >= 0`), then behind it: the
@@ -298,6 +298,8 @@ fn lone_asks<'f>(lone: &[Lone], paired: &[[FaceId; 2]]) -> Vec<Ask<'f>> {
             ask.area = Area::Bound(Shared {
                 area: a.area.max(b.area),
                 corners: Vec::new(),
+                // Each side's area is of its own face.
+                on_b: b.area > a.area,
             });
             ask
         })
@@ -386,15 +388,18 @@ fn offset(
 /// polygon whose area element cannot be enclosed, counts the whole of `a`'s face over its uv
 /// box the same way; failing that the result is infinite (no bound is claimed).
 ///
+/// perf: on a cone, a ball, a torus or a net [`CELLS`]`^2` normal enclosures for each polygon, and for
+/// each whole face counted that is no plane.
+///
 /// With it the pieces' corners, for what the walls beside it add across the
 /// film's thickness ([`film_volume`]).
 fn shared_by(c: &Coincidence, face_a: Face<'_>) -> Shared {
     let surface = face_a.surface();
     let whole = || {
-        let b = face_a.uv_box();
+        let b = face_a.uv_cover();
         Shared {
-            area: b.map_or(f64::INFINITY, |b| area_over(surface, b)),
-            corners: Vec::new(),
+            area: b.map_or(f64::INFINITY, |b| area_over_cells(surface, b)),
+            ..Shared::default()
         }
     };
     let mut total = Shared::default();
@@ -402,11 +407,18 @@ fn shared_by(c: &Coincidence, face_a: Face<'_>) -> Shared {
         let SharedRegion::Polygon(o) = r else {
             return whole();
         };
-        let Some(e) = Extent2d::hull(o.on_a.iter().copied()).and_then(|b| element(surface, b))
+        let Some((b, e)) =
+            Extent2d::hull(o.on_a.iter().copied()).and_then(|b| Some((b, element(surface, b)?)))
         else {
             return whole();
         };
-        total.area += e * shoelace(&o.on_a);
+        let area = e * shoelace(&o.on_a);
+        // Where the area element varies its largest over a whole turn says far too much (PF7597): the
+        // cells of the box round the polygon, where they say less.
+        total.area += match surface {
+            Surface::Plane(_) | Surface::Cylinder(_) => area,
+            _ => area.min(area_over_cells(surface, b)),
+        };
         total.corners.extend(o.on_a.iter().copied());
     }
     total.area *= 1.0 + gamma(4);
@@ -511,9 +523,9 @@ pub(crate) struct StripCopy {
     /// filled where void ([`Removal::Closed`]); `None` where the standing copy bounds it as
     /// it is, so nothing goes.
     pub(crate) how: Option<Removal>,
-    /// An upper bound on the lump's area, in mm² (the smaller piece's over its uv box,
-    /// [`area_over`]).
-    pub(crate) area: f64,
+    /// An upper bound on the lump's area, in mm², on `a`'s face or on `b`'s, the other 0 (the
+    /// smaller piece's over its uv box, [`area_over`]).
+    pub(crate) areas: [f64; 2],
     /// The most its sides stand apart, in mm ([`crate::classify::Classes::strip_gaps`]).
     pub(crate) gap: f64,
 }
@@ -630,20 +642,17 @@ pub(crate) fn strip_copies(
             (true, true) => Some(Removal::Opened),
             (true, false) => Some(Removal::Closed),
         };
-        let area = [piece_a, piece_b]
-            .into_iter()
-            .map(|f| {
-                f.uv_box()
-                    .map_or(f64::INFINITY, |b| area_over(f.surface(), b))
-            })
-            .fold(f64::INFINITY, f64::min);
+        let areas = crate::footprint::smaller([piece_a, piece_b].map(|f| {
+            f.uv_cover()
+                .map_or(f64::INFINITY, |b| area_over(f.surface(), b))
+        }));
         out.push(StripCopy {
             pieces: [pa, pb],
             faces: [fa, fb],
             b_stands: !a_stands,
             with: toward,
             how,
-            area,
+            areas,
             gap: *gaps.get(&[pa, pb]).ok_or_else(defect)?,
         });
     }

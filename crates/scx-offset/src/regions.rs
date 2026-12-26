@@ -69,7 +69,7 @@ use scx_surface::{Plane, Surface};
 
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::{Join, Offset, plane_loops_reading};
-use crate::shell::{Shelled, solid_boolean as boolean};
+use crate::shell::{Outer, Shelled, solid_boolean as boolean};
 
 /// How close two directions are to parallel (the sine of their angle).
 const PARALLEL: f64 = 1.0e-9;
@@ -217,6 +217,7 @@ pub(crate) enum Route {
 pub(crate) fn by_regions(
     body: &Brep,
     opened: &std::collections::BTreeSet<FaceId>,
+    outer: Outer<'_>,
     t: f64,
     route: Route,
     cx: &mut Cx<'_>,
@@ -334,7 +335,7 @@ pub(crate) fn by_regions(
     let Some(cut) = cut else {
         return Ok(None);
     };
-    let done = boolean(body, &cut, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;
+    let done = boolean(outer.body, &cut, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;
     Ok(Some(Done::new(
         done.body,
         done.changes,

@@ -9,6 +9,10 @@
 //! valley square the net side passes the field side by no more than the tolerance; and no
 //! exact zero lies outside the band about the floor given below. Two crossings may lie inside
 //! that band: they are a contact here, the surfaces between them being within the tolerance.
+//! That is the depth rule (docs/04 11-27, SS4; confirmed for row PF8689) and nothing is owed for
+//! it: two lines 0.01 apart with 4e-7 between the surfaces are one tangency, as in the closed
+//! forms. A debt there was tried: every answer of the corpora it marked was a fitted wall
+//! tangent to a cylinder or plane, 1e-13 to 2e-5 into it, and none a pair of lines.
 //!
 //! In a *valley square* one second partial of `sigma g` (say `g_dd`, `d` the square's
 //! second parameter after orienting it) is proved at least `lambda > 0`, and
@@ -41,7 +45,8 @@
 //!   `m >= -coincident W^k`: no pair of crossings deeper than the coincidence hides under
 //!   the floor. A vertex past it (`g_i < -coincident W^k`) is a crossing, not a tangency:
 //!   outside the field side's face the square is split (PF815), inside it the square is a
-//!   *crossing square* (below).
+//!   *crossing square* (below). So is a column outside the span whose least value, on the edge
+//!   the floor leaves by, is past it; one not proved within it splits the square (row PF7767).
 //!
 //! A *crossing square* (row PF1829: a tangent line beside a crossing line in one net piece)
 //! is one with a deep floor vertex inside the face, or a graph square (`g_s` or `g_t`
@@ -136,8 +141,8 @@ use super::implicit::Implicit;
 use super::net::{Net, up};
 use super::pieces::boxes_apart;
 use super::zeros::{
-    Chain, Open, at_first, casteljau_err, column, eval1, lerp, path_bend, range, strict_sign,
-    transpose,
+    Chain, Open, at_first, casteljau_err, column, eval1, lerp, path_bend, range, restrict1,
+    strict_sign, transpose,
 };
 use crate::error::SsiError;
 
@@ -1013,6 +1018,41 @@ fn test(
             None
         };
         return Ok(Test::Shoulder(zone));
+    }
+    // A column outside the span has `h` of one sign, so its least value on one edge: `d = 0`
+    // where that edge's root cut the span, else `d = 1`. Past the coincidence there the column
+    // is crossed, not touched, and the floor beside it says nothing of it (row PF7767: a floor
+    // 1.3 um long about a crossing node answered a piece 800 mm wide, both branches lost).
+    // perf: two restrictions of an edge's row, only for a floor that leaves by an edge `d = 0`
+    // or `d = 1`.
+    let mut unproved = false;
+    for (cut, low, high, on_low) in [
+        (ua > 0.0, 0.0, ua, ua == s0[0]),
+        (ub < 1.0, ub, 1.0, ub == s0[1]),
+    ] {
+        if !cut {
+            continue;
+        }
+        let d = if on_low { 0.0 } else { 1.0 };
+        let c = restrict1(&edge_d(&g, !on_low), low, high);
+        // The polynomial takes its end coefficients there.
+        let deep: Vec<f64> = [(c.first(), low), (c.last(), high)]
+            .into_iter()
+            .filter(|(x, _)| x.is_some_and(|x| (Ivl::from(*x) + Ivl::from(eg)).hi < -cw))
+            .map(|(_, u)| u)
+            .collect();
+        if !deep.is_empty() {
+            let (su, sv) = square_uv(uv, q);
+            let (along, across) = if across_t { (su, sv) } else { (sv, su) };
+            let at = deep
+                .into_iter()
+                .map(|u| oriented_uv(along, across, across_t, u, d));
+            return Ok(Test::Deep(at.collect()));
+        }
+        unproved |= c.iter().any(|x| (Ivl::from(*x) - Ivl::from(eg)).lo <= -cw);
+    }
+    if unproved {
+        return Ok(Test::Split);
     }
     let (hu, hv) = h.f.degrees();
     let eh = casteljau_err(&h, hu + hv);

@@ -22,6 +22,14 @@
 //! normal along it, so `l` and `m` vanish there identically: their coefficients on that side
 //! are set to 0 rather than read from rounding ([`sides_on_planes`]).
 //!
+//! **At a sharp edge's end (row `PF8521`).** A setback patch whose section is one point `C*`
+//! and whose second row lies on the edge's line through it is `S = C* + f(u, v) c + u^2 Q(u, v)`,
+//! `f` of order `u`, `c` the edge's direction. So `S_u x S_v` is of order `u^2` and `l`, `m`, `n`
+//! and `o` are of order [`POINT_ORDERS`] in `u` whatever `Q` is: each is that power of `u` times
+//! a polynomial, and the form is semidefinite for `u > 0` just where the one of the quotients
+//! is (its second direction stretched by `u`). The quotients are what is decided there
+//! ([`off_point`]): undivided, `m^2` and `l n` fall off alike and no fixed direction bounds the form.
+//!
 //! The algebra is the pin's, operation for operation ([`Bernstein2::det4_minors`],
 //! [`Bernstein2::det4_along`], [`Bernstein2::mul`]); the one difference is that the binomials
 //! of a product past `2^53` are Pascal's sums (scx-algo's one table) where the pin multiplies
@@ -42,12 +50,16 @@ const PLANE_SIDE_ROUNDING: f64 = 1.0e-14;
 
 /// The certificate's axis (module docs): the faces' outward normals summed, negated at a
 /// corner whose every round's section middle lies inside its first face; unnegated where every
-/// one lies outside; `None` for a corner of both, or a sum of no direction.
+/// one lies outside; `None` for a corner of both, or a sum of no direction. A sharp edge's
+/// point ([`FillSide::section`]) has no middle and says nothing.
 pub(crate) fn axis(sides: &[FillSide]) -> Option<Vec3> {
     let mut sum = Vec3::ZERO;
     let mut convex = None;
     for side in sides {
         sum += side.face.normal;
+        if side.section.len() == 1 {
+            continue;
+        }
         let q = side.section.len().checked_sub(1)?;
         // 2^-q, exact
         let half = (0..q).fold(1.0, |h, _| h * 0.5);
@@ -67,6 +79,46 @@ pub(crate) fn axis(sides: &[FillSide]) -> Option<Vec3> {
     }
     let sum = if convex? { -sum } else { sum };
     sum.normalized().map(scx_num::math::UnitVec3::as_vec)
+}
+
+/// The powers of `u` that `l`, `m`, `n` and `o` have as factors on a setback patch that ends in
+/// a sharp edge's point (module docs).
+pub(crate) const POINT_ORDERS: [usize; 4] = [2, 3, 4, 2];
+
+/// `f` over `u^k`, where `f` has that factor (module docs), and the largest coefficient left
+/// out: those of its first `k` rows, 0 but for the rounding `f` was made with.
+pub(crate) fn off_point(f: &Bernstein2, k: usize) -> Result<(Bernstein2, f64), FillError> {
+    let (p, q) = f.degrees();
+    if p < k {
+        // no such factor but in 0
+        return Ok((Bernstein2::constant(0.0), f.max_abs_coefficient()));
+    }
+    let (zero, rest) = f
+        .coefficients()
+        .split_at_checked(k * (q + 1))
+        .ok_or(crate::fill::defect("a net's factor"))?;
+    let left = zero.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    // B_i^p = u^k B_(i-k)^(p-k) C(p, i) / C(p - k, i - k)
+    let c = rest
+        .chunks(q + 1)
+        .enumerate()
+        .flat_map(|(i, row)| {
+            let s = binomial(p, i + k) / binomial(p - k, i);
+            row.iter().map(move |x| x * s)
+        })
+        .collect();
+    let f = Bernstein2::new(p - k, q, c).map_err(algebra)?;
+    Ok((f, left))
+}
+
+/// [`off_point`] with its bound; `None` where the rows left out are more than rounding.
+fn bounded_off_point(f: &Bounded, k: usize) -> Result<Option<Bounded>, FillError> {
+    let (p, _) = f.f.degrees();
+    let (g, left) = off_point(&f.f, k)?;
+    let within = left <= (1.0e-12 * f.f.max_abs_coefficient()).max(f.err);
+    // the largest factor is the first row's, C(p, k); its products round once
+    let err = f.err * binomial(p, k.min(p)) + 4.0 * f64::EPSILON * g.max_abs_coefficient();
+    Ok(within.then_some(Bounded { f: g, err }))
 }
 
 /// For each net of the fill of `sides` (the setback patches, then the interior parts), whether
@@ -136,9 +188,21 @@ pub(crate) fn certified_convex(
     e: Vec3,
     work: &mut Work<'_>,
 ) -> Result<bool, FillError> {
+    certified_convex_ending(nets, plane_sides, &[], e, work)
+}
+
+/// [`certified_convex`] of a fill some of whose setback patches (`points`, by net) end in a
+/// sharp edge's point (module docs).
+pub(crate) fn certified_convex_ending(
+    nets: &[HomNet],
+    plane_sides: &[bool],
+    points: &[bool],
+    e: Vec3,
+    work: &mut Work<'_>,
+) -> Result<bool, FillError> {
     for (p, net) in nets.iter().enumerate() {
         work.unit()?;
-        let [mut l, mut m, n, o] = fundamentals(net, e)?;
+        let [mut l, mut m, mut n, mut o] = fundamentals(net, e)?;
         for side in 0..2 {
             if !plane_sides.get(2 * p + side).copied().unwrap_or(false) {
                 continue;
@@ -146,6 +210,17 @@ pub(crate) fn certified_convex(
             // a side on its plane: the normal is the plane's along it, so l = m = 0 there
             for t in [&mut l, &mut m] {
                 *t = zero_column(t, side == 1)?;
+            }
+        }
+        if points.get(p).copied().unwrap_or(false) {
+            for (t, k) in [&mut l, &mut m, &mut n, &mut o]
+                .into_iter()
+                .zip(POINT_ORDERS)
+            {
+                let Some(off) = bounded_off_point(t, k)? else {
+                    return Ok(false);
+                };
+                *t = off;
             }
         }
         let scale = o.f.max_abs_coefficient();

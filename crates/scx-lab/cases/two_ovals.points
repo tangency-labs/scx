@@ -5,6 +5,7 @@ point tapered
   note Both ovals tapered 5 degrees. The Full check decides the order of the faces round every edge.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -20,6 +21,7 @@ point tapered_nurbs
   note NURBS twin of tapered: Both ovals tapered 5 degrees. The Full check decides the order of the faces round every edge.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -37,6 +39,7 @@ point tapered_a
   note The tall oval alone, tapered.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -52,6 +55,7 @@ point tapered_a_nurbs
   note NURBS twin of tapered_a: The tall oval alone, tapered.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -67,6 +71,7 @@ point tapered_b
   note The wide oval alone, tapered.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -82,6 +87,7 @@ point tapered_b_nurbs
   note NURBS twin of tapered_b: The wide oval alone, tapered.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -97,6 +103,7 @@ point tapered_two
   note Tapered, a sketch each: no seam on the crossing.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -112,6 +119,7 @@ point tapered_two_nurbs
   note NURBS twin of tapered_two: Tapered, a sketch each: no seam on the crossing.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -129,6 +137,7 @@ point leaned_out
   note Leaning out 5 degrees.
   mode sample
   param cap whole
+  param corner extend
   param draft -5.0
   param ha 10.0
   param hb 20.0
@@ -144,6 +153,7 @@ point leaned_out_nurbs
   note NURBS twin of leaned_out: Leaning out 5 degrees.
   mode sample
   param cap whole
+  param corner extend
   param draft -5.0
   param ha 10.0
   param hb 20.0
@@ -161,6 +171,7 @@ point leaned_out_level
   note Leaning out 5 degrees, level tops. Integrated: 16293.975584.
   mode sample
   param cap whole
+  param corner extend
   param draft -5.0
   param ha 20.0
   param hb 20.0
@@ -176,6 +187,7 @@ point leaned_out_level_nurbs
   note NURBS twin of leaned_out_level: Leaning out 5 degrees, level tops. Integrated: 16293.975584.
   mode sample
   param cap whole
+  param corner extend
   param draft -5.0
   param ha 20.0
   param hb 20.0
@@ -193,6 +205,7 @@ point straight
   note No taper, a wall per drawn piece. Integrated: 11845.9059.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -208,6 +221,7 @@ point straight_nurbs
   note NURBS twin of straight: No taper, a wall per drawn piece. Integrated: 11845.9059.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -225,6 +239,7 @@ point one_wall
   note No taper, one wall an oval, both seams on the crossing. Integrated: 11845.9059.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -240,6 +255,7 @@ point one_wall_nurbs
   note NURBS twin of one_wall: No taper, one wall an oval, both seams on the crossing. Integrated: 11845.9059.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -257,6 +273,7 @@ point one_wall_level
   note One wall an oval, level tops. Integrated: 14267.0339.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 20.0
   param hb 20.0
@@ -272,6 +289,7 @@ point one_wall_level_nurbs
   note NURBS twin of one_wall_level: One wall an oval, level tops. Integrated: 14267.0339.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 20.0
   param hb 20.0
@@ -289,6 +307,7 @@ point one_wall_above
   note One wall an oval, the tall one standing out above.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 25.0
   param hb 20.0
@@ -304,6 +323,7 @@ point one_wall_above_nurbs
   note NURBS twin of one_wall_above: One wall an oval, the tall one standing out above.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 25.0
   param hb 20.0
@@ -322,6 +342,7 @@ point one_wall_two
   note One wall an oval, the seams off the crossing.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -337,6 +358,7 @@ point one_wall_two_nurbs
   note NURBS twin of one_wall_two: One wall an oval, the seams off the crossing.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -355,6 +377,7 @@ point corner_cut
   row PF7703
   mode sample
   param cap cut
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -372,6 +395,7 @@ point corner_cut_nurbs
   row PF7703
   mode sample
   param cap cut
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -383,3 +407,71 @@ point corner_cut_nurbs
   pin {"area":null,"kind":"pin","name":"DraftCornerRefused","node":1,"outcome":"DraftCornerRefused","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"Seam","node":1,"outcome":"Seam","rank":0,"volume":null}
+
+point corner_tangent_a
+  note The tall oval alone, cut along the wide one's top, its corner closed by SolidCraft's rule: walls ruled to where the offsets cross.
+  mode sample
+  param cap cut
+  param corner tangent
+  param draft 5.0
+  param ha 10.0
+  param hb 20.0
+  param lower 1.0
+  param nurbs off
+  param show a
+  param sketch one
+  param walls each
+  pin {"area":1629.8869972195,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":4323.8635120379195}
+  expect match
+
+point corner_tangent_a_nurbs
+  note NURBS twin of corner_tangent_a: The tall oval alone, cut along the wide one's top, its corner closed by SolidCraft's rule: walls ruled to where the offsets cross.
+  mode sample
+  param cap cut
+  param corner tangent
+  param draft 5.0
+  param ha 10.0
+  param hb 20.0
+  param lower 1.0
+  param nurbs on
+  param show a
+  param sketch one
+  param walls each
+  pin {"area":1629.8869972195,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":4323.8635120379195}
+  expect match
+
+point corner_tangent
+  note The user's join, built in Sample and refused under Prove: the cut oval's ruled top wall lies within 0.00012 mm of the wide oval's drafted one.
+  row PF7703
+  mode sample
+  param cap cut
+  param corner tangent
+  param draft 5.0
+  param ha 10.0
+  param hb 20.0
+  param lower 1.0
+  param nurbs off
+  param show both
+  param sketch one
+  param walls each
+  pin {"area":3133.3473015052414,"edges":52,"faces":21,"outcome":"valid","rank":4,"vertices":33,"volume":10033.204238952008}
+  expect match
+
+point corner_tangent_nurbs
+  note NURBS twin of corner_tangent: The user's join, built in Sample and refused under Prove: the cut oval's ruled top wall lies within 0.00012 mm of the wide oval's drafted one.
+  row PF7703
+  mode sample
+  param cap cut
+  param corner tangent
+  param draft 5.0
+  param ha 10.0
+  param hb 20.0
+  param lower 1.0
+  param nurbs on
+  param show both
+  param sketch one
+  param walls each
+  pin {"area":3133.347301483276,"edges":52,"faces":21,"outcome":"valid","rank":4,"vertices":33,"volume":10033.204238952005}
+  expect match
+  twin scx PF4787 patches right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the merged patch counts differ (17 and 18), and where the split lies has not been localized

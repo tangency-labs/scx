@@ -12,7 +12,7 @@
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::Document;
 use scx_brep::op::{Done, PlainCx, WarningKind};
 use scx_check::{Scope, check};
@@ -156,7 +156,8 @@ fn a_block_less_a_cylinder_leaning_a_hair_along_its_side() {
 
 /// 1000 mm out the strip's distance from the wall is under the zone by less than the
 /// coordinates' rounding: read from the axis, it is still proved under it. The record is the
-/// strip's: its area on the side, and that times the resolution, which bounds its thickness.
+/// strip's: its area on the side, and that times the resolution, with the coordinates' rounding
+/// the pair is read as one place within (PF7598): 7e-7 of it here.
 #[test]
 fn a_block_less_a_cylinder_leaning_a_hair_away_from_the_origin() {
     let wrong: Vec<String> = [1e-10_f64, 1e-8, 1e-7, 5e-7]
@@ -180,7 +181,7 @@ fn a_block_less_a_cylinder_leaning_a_hair_away_from_the_origin() {
             strip(t)
         );
         assert!(
-            (gone.bound - gone.area * ZONE).abs() <= 1e-12 * gone.bound,
+            gone.bound >= gone.area * ZONE && gone.bound <= gone.area * ZONE * (1.0 + 1e-6),
             "{t:e}: bound {:e} on {}",
             gone.bound,
             gone.area
@@ -189,8 +190,7 @@ fn a_block_less_a_cylinder_leaning_a_hair_away_from_the_origin() {
 }
 
 /// A wall over the resolution stays, by a hair too: one solid, nothing removed or named, Full
-/// clean, the closed form's volume. One exactly as thick as the resolution is not removed
-/// either: refused by name (at the origin, where the gap is the one written).
+/// clean, the closed form's volume.
 #[test]
 fn a_wall_just_over_the_resolution_stays() {
     let doc = Document::default();
@@ -231,14 +231,48 @@ fn a_wall_just_over_the_resolution_stays() {
             );
         }
     }
-    let at_it = cut(0.0, ZONE, Point3::ORIGIN).map(|m| m.body.removed().len());
+}
+
+/// A wall exactly as thick as the resolution (at the origin, where the gap is the one written) is
+/// one place with the side, as a thinner one is: it is gone, named and recorded, and the block is
+/// in two, Full clean, at the closed form's volume.
+///
+/// Changed on purpose (row PF8251): this was refused by name; the pin builds such a wall away
+/// (#37044).
+#[test]
+fn a_wall_exactly_as_thick_as_the_resolution_is_gone() {
+    let made = cut(0.0, ZONE, Point3::ORIGIN).unwrap();
+    let doc = Document::default();
+    let report = check(&made.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(report.is_clean(), "{:?}", report.list);
+    assert_eq!(made.body.regions().filter(|r| r.is_solid()).count(), 2);
     assert!(
-        matches!(
-            at_it,
-            Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { .. }
-            ))
-        ),
-        "{at_it:?}"
+        made.report
+            .warnings
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. })),
+        "{:?}",
+        made.report.warnings
     );
+    let [gone] = made.body.removed() else {
+        panic!("{:?}", made.body.removed());
+    };
+    // no thinner than the wall where it is thinnest, and no more than a rounding past it
+    let thick = gone.bound / gone.area;
+    assert!(
+        gone.area > 0.0 && (thick / ZONE - 1.0).abs() < 1e-6,
+        "{thick:e} on {}",
+        gone.area
+    );
+    let volume = scx_mass::volume(
+        &made.body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let want = left(0.0, ZONE);
+    assert!((volume - want).abs() <= 1e-3, "{volume} for {want}");
 }

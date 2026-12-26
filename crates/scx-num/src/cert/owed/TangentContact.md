@@ -20,3 +20,6 @@ A round stated to touch its cone along its rail (row `PF6586`, `scx_boolean`'s
 rail alone, proved, and the net is read as near that definition as its own sampled distance
 says. The pin traces such a pair. Owed for it: the net's certified distance from its
 definition.
+A round whose march reads its own rollover onto a net just before it ends square at a smooth
+vertex (row `PF8645`, `scx_blend`'s `Plan::touch_owed`) touches that net along its rail up to the
+end's plane. Owed for it: a proof that the two faces meet nowhere beside the rail.

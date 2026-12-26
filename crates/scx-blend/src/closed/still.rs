@@ -34,7 +34,7 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
+use scx_brep::{Brep, FaceId, UvSide, VertexId};
 use scx_curve::{Circle, Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -52,12 +52,15 @@ use scx_surface::{Recognized, Surface, recognize};
 
 use super::{
     Ask, ON_RADIUS, Pole, ROUNDING, Rail3, SHARE, Shape, constant2, foot_on, held_on, mirrored,
-    pole_sphere, rounding, surface_err, up,
+    most_bound, pole_sphere, rounding, surface_err, up,
 };
 use crate::chain::curve_of;
+use crate::pieces::EdgePieces;
 use crate::{Run, TraceError};
 
 mod focal;
+#[cfg(test)]
+mod net_reach;
 #[cfg(test)]
 mod shared;
 
@@ -72,6 +75,9 @@ pub(super) struct Turned {
     pub(super) shape: Shape,
     /// The proof owed where the ball was read by the face's curvature ([`focal`]).
     pub(super) sampled: Option<Owed>,
+    /// What of the shape's bound is how far the net read by its curvature stands off the ball:
+    /// geometry, not rounding ([`super::Closed::fit`]).
+    pub(super) fit: f64,
 }
 
 /// The still ball's run (module docs), or `None` where the edge has none.
@@ -106,7 +112,7 @@ pub(super) fn turned(
     }
 
     // the great circle, from the edge's start to its end, its middle at half a turn
-    let Some(edge) = ask.body.edge(ask.edge) else {
+    let Some(vs) = ask.edge.vertices(ask.body) else {
         return Ok(None);
     };
     let mid = still.towards(ask.blend.spine().point(ask.tm));
@@ -115,9 +121,9 @@ pub(super) fn turned(
     // run square to the circle's plane: the circle ends where each such rim edge crosses
     // that plane ([`rim_crossing`]), not at the vertex turned square to the axis. Where no
     // rim edge crosses it on the ball, the vertex as before (and [`on_rim`] decides).
-    let mut at = [edge.start(), edge.end()].map(scx_brep::Vertex::point);
+    let mut at = vs.map(scx_brep::Vertex::point);
     if focal {
-        for (slot, v) in at.iter_mut().zip([edge.start().id(), edge.end().id()]) {
+        for (slot, v) in at.iter_mut().zip(vs.map(scx_brep::Vertex::id)) {
             if let Some(x) = rim_crossing(ask, k, v, (c, axis, r), budget)? {
                 *slot = x;
             }
@@ -157,6 +163,7 @@ pub(super) fn turned(
 
     // the rail on the collapsed face is the circle, met at both ends by the face's own edges
     let mut bound = short;
+    let mut apart = off;
     let mut scale = c.to_vec().length() + r;
     for (i, t) in [lims[0], half, lims[1]].into_iter().enumerate() {
         let p = spine.point(t);
@@ -167,10 +174,15 @@ pub(super) fn turned(
         if i == 1 && side(k, foot.0)? != UvSide::Inside {
             return Ok(None);
         }
-        bound = bound.max((p - foot.1).length());
+        apart = apart.max((p - foot.1).length());
         scale = scale.max(p.to_vec().length());
     }
-    for (v, t) in [edge.start(), edge.end()].into_iter().zip(lims) {
+    // the pole's own error is rounding, whatever the net's distance: `fit` does not hide it
+    if !(up(2.0 * short + rounding(scale)) <= most_bound(ask.tol, scale)) {
+        return Ok(None);
+    }
+    bound = up(2.0 * bound.max(apart) + rounding(scale));
+    for (v, t) in vs.into_iter().zip(lims) {
         if !on_rim(ask, k, v.id(), spine.point(t), budget, stop)? {
             return Ok(None);
         }
@@ -193,7 +205,7 @@ pub(super) fn turned(
         tm: half,
         shape: Shape {
             rails,
-            bound: up(2.0 * bound.max(off) + rounding(scale)),
+            bound,
             scale,
             round: Some(round),
             pole: Some(Pole {
@@ -204,6 +216,7 @@ pub(super) fn turned(
             rim: Vec::new(),
         },
         sampled: focal.then_some(focal::OWED),
+        fit: if focal { (2.0 * apart).min(bound) } else { 0.0 },
     }))
 }
 
@@ -255,10 +268,9 @@ pub(super) fn lune(
     if !(off_axis(o0, d0) <= ask.tol && off_axis(o1, d1) <= ask.tol) {
         return Ok(None);
     }
-    let Some(edge) = ask.body.edge(ask.edge) else {
+    let Some(vs) = ask.edge.vertices(ask.body) else {
         return Ok(None);
     };
-    let vs = [edge.start(), edge.end()];
     let mid_pt = ask.blend.spine().point(ask.tm);
     // the bisecting plane that holds the edge
     let on_plane = |m: Vec3| {
@@ -389,6 +401,7 @@ pub(super) fn lune(
                 rim: Vec::new(),
             },
             sampled: None,
+            fit: 0.0,
         },
         tip,
     )))
@@ -589,14 +602,14 @@ fn zone(
         return Ok(None);
     };
     let r = r.mm();
-    let Some(edge) = ask.body.edge(ask.edge) else {
+    let (Some(ends), Some(accuracy)) = (ask.edge.vertices(ask.body), ask.edge.accuracy(ask.body))
+    else {
         return Ok(None);
     };
-    let ends = [edge.start(), edge.end()];
     if ends[0].id() == ends[1].id() {
         return Ok(None);
     }
-    let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(ask.body, edge);
+    let margin = crate::plan::FIT_MARGIN * accuracy;
     let (c, k, named, focal) = match read(ask, true, contacts, budget, stop)? {
         Some(Reading::Partial { k, least }) => {
             let Some(&face) = ask.faces.get(k) else {
@@ -631,11 +644,11 @@ fn zone(
         return Ok(None);
     };
     let spine = ask.blend.spine();
-    let (_, over) = curve_of(ask.body, ask.edge)?;
+    let (_, over) = ask.edge.curve(ask.body)?;
     let mut open = false;
     for (end, (vertex, join)) in ends.iter().zip(ask.joins).enumerate() {
         let v = vertex.point();
-        if join.is_some() || ask.rims.runs_on(vertex.id(), ask.edge) {
+        if join.is_some() || ask.rims.runs_on(vertex.id(), &ask.edge) {
             continue;
         }
         // the edge's unit tangent at this end
@@ -773,6 +786,7 @@ fn read(
         }
         (true, false) if quadric(s1) => 0,
         (false, true) if quadric(s0) => 1,
+        (true, true) => return between_nets(ask, held, contacts, budget, stop),
         _ => return Ok(None),
     };
     // the pole's face must carry the chain on at both ends, or the round is not built; a face
@@ -821,6 +835,30 @@ fn read(
         .still(Length::from_mm(SHARE * ask.tol))
         .filter(|s| s.collapsed() == k)
         .map(|s| Reading::of(s, deviation + s.gap(), ask)))
+}
+
+/// [`read`] between two NURBS faces (row `PF7913`: a side's round and an end wall both stored as
+/// nets): the still ball where one of them is as wide as the ball all along the edge. A face as
+/// wide along part of it only is the trace's to judge, as before.
+///
+/// perf: one reading of each face's bending at the edge's middle, for every such pair.
+fn between_nets(
+    ask: &Ask<'_, '_>,
+    held: bool,
+    contacts: &[Option<[Point2; 2]>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Reading>, TraceError> {
+    for k in 0..2 {
+        if (held && !held_on(ask, 1 - k)) || !focal::wide_at_middle(ask, k, budget, stop)? {
+            continue;
+        }
+        let read = by_curvature(ask, k, contacts, budget, stop)?;
+        if let Some(Reading::Still { .. }) = read {
+            return Ok(read);
+        }
+    }
+    Ok(None)
 }
 
 /// Whether the asked blend's ball stands still ([`read`]), the chain's links beside it not
@@ -901,7 +939,7 @@ fn by_curvature(
     let r = r.mm();
     // a reading at the ball's contacts (solidcraft #23594) is the station's own: not kept
     let key = Key::of(ask, k).filter(|_| contacts.is_empty());
-    let kept = ask.rims.still_read(ask.edge);
+    let kept = ask.rims.still_read(ask.edge.at_end(0));
     if let (Some(key), Some(kept)) = (&key, kept)
         && kept.key == *key
         && focal::walks_alike(ask, k, &kept.walk, r, budget, stop)?
@@ -922,7 +960,7 @@ fn by_curvature(
             };
             if let Some(key) = key {
                 ask.rims.keep_still(
-                    ask.edge,
+                    ask.edge.at_end(0),
                     Shared {
                         key,
                         reading: reading.clone(),
@@ -938,12 +976,12 @@ fn by_curvature(
 }
 
 /// The question a still ball read by its face's curvature answers, all but the asking
-/// station (row `PF2412`): the edge, the face read and which support it is, both supports'
+/// station (row `PF2412`): the edge or the pair, the face read and which support it is, both supports'
 /// surfaces and sides, the size, the section and the tolerance. Not the seeds or the rails,
 /// which are the station's: they only start the walk's crossings ([`focal::Step`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Key {
-    edge: EdgeId,
+    edges: EdgePieces,
     face: FaceId,
     k: usize,
     supports: [(Surface, Side); 2],
@@ -956,7 +994,7 @@ impl Key {
     /// `ask`'s question of support `k`'s face.
     fn of(ask: &Ask<'_, '_>, k: usize) -> Option<Self> {
         Some(Self {
-            edge: ask.edge,
+            edges: ask.edge.into(),
             face: *ask.faces.get(k)?,
             k,
             supports: ask
@@ -1050,7 +1088,7 @@ fn rim_crossing(
     };
     let vp = vertex.point();
     for e in vertex.edges() {
-        let own = e.id() == ask.edge || !e.fins().any(|f| Some(&f.face) == ask.faces.get(k));
+        let own = ask.edge.covers(e.id()) || !e.fins().any(|f| Some(&f.face) == ask.faces.get(k));
         let (false, Ok((curve, [a, b]))) = (own, curve_of(ask.body, e.id())) else {
             continue;
         };
@@ -1110,7 +1148,7 @@ pub(super) fn on_rim(
         return Ok(false);
     };
     for e in vertex.edges() {
-        let own = e.id() == ask.edge || !e.fins().any(|f| Some(&f.face) == ask.faces.get(k));
+        let own = ask.edge.covers(e.id()) || !e.fins().any(|f| Some(&f.face) == ask.faces.get(k));
         let (false, Ok((curve, [a, b]))) = (own, curve_of(ask.body, e.id())) else {
             continue;
         };

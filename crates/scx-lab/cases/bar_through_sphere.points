@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin d917cbe37f
 
 point r_2
   note Round 2: 36554.028660, the solid's opening (Steiner's formula on the balls' centres).
@@ -33,7 +33,7 @@ point r_6
   param nurbs off
   param r 6.0
   param seam 0.0
-  pin {"area":5608.555366213901,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":29812.247814785736}
+  pin {"area":5608.555366213904,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":29812.247814785725}
   expect match
 
 point r_6_nurbs
@@ -58,7 +58,7 @@ point r_6_5
   param nurbs off
   param r 6.5
   param seam 0.0
-  pin {"area":5337.7538562702675,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":28411.181048496706}
+  pin {"area":5337.753856270267,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":28411.181048496703}
   expect match
 
 point r_6_5_nurbs
@@ -83,7 +83,7 @@ point r_8
   param nurbs off
   param r 8.0
   param seam 0.0
-  pin {"area":4377.1175159214745,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":22902.95911398024}
+  pin {"area":4377.117515921492,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":22902.959113980236}
   expect match
 
 point r_8_nurbs
@@ -108,7 +108,7 @@ point r_10
   param nurbs off
   param r 10.0
   param seam 0.0
-  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
 
 point r_10_nurbs
@@ -144,3 +144,124 @@ point r_10_1_nurbs
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect match
+
+point r_6_seam_135
+  note Round 6 with the sphere's seam at 135 degrees: 29812.247815, as with every seam.
+  row PF8471
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 6.0
+  param seam 135.0
+  pin {"area":5608.555371096721,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":29812.24781478567}
+  expect match
+
+point r_6_seam_135_nurbs
+  note NURBS twin of r_6_seam_135: Round 6 with the sphere's seam at 135 degrees: 29812.247815, as with every seam.
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 6.0
+  param seam 135.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+  twin pin round-refused-on-a-seam verdict right=analytic
+  equivalence required both are the same solid, so the net owes the same round
+
+point r_7_seam_135
+  note Round 7 with the sphere's seam at 135 degrees: 26822.169710, as with every seam.
+  row PF8471
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 7.0
+  param seam 135.0
+  pin {"area":5047.077282146328,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":26822.169709974805}
+  expect match
+
+point r_7_seam_135_nurbs
+  note NURBS twin of r_7_seam_135: Round 7 with the sphere's seam at 135 degrees: 26822.169710, as with every seam.
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 7.0
+  param seam 135.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+  twin pin round-refused-on-a-seam verdict right=analytic
+  equivalence required both are the same solid, so the net owes the same round
+
+point r_5_seam_120
+  note Round 5 with the sphere's seam at 120 degrees: 32157.708487, as with every seam.
+  row PF8471
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 5.0
+  param seam 120.0
+  pin {"area":6108.750896788598,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":32157.708486728465}
+  expect match
+
+point r_5_seam_120_nurbs
+  note NURBS twin of r_5_seam_120: Round 5 with the sphere's seam at 120 degrees: 32157.708487, as with every seam.
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 5.0
+  param seam 120.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+  twin pin round-refused-on-a-seam verdict right=analytic
+  equivalence required both are the same solid, so the net owes the same round
+
+point r_10_04_seam_45
+  note Round 10.04 with the sphere's seam at 45 degrees: 5301.495240, as with every seam. The pin refuses it (docs/12 round-refused-short-of-the-largest-ball).
+  row PF8747
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 10.04
+  param seam 45.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point r_10_04_seam_45_nurbs
+  note NURBS twin of r_10_04_seam_45: Round 10.04 with the sphere's seam at 45 degrees: 5301.495240, as with every seam. The pin refuses it (docs/12 round-refused-short-of-the-largest-ball).
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 10.04
+  param seam 45.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point r_9_95_seam_90
+  note Round 9.95 with the sphere's seam at 90 degrees: 7832.655806, as with every seam. The pin refuses it (docs/12 round-refused-short-of-the-largest-ball).
+  row PF8747
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 9.95
+  param seam 90.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point r_9_95_seam_90_nurbs
+  note NURBS twin of r_9_95_seam_90: Round 9.95 with the sphere's seam at 90 degrees: 7832.655806, as with every seam. The pin refuses it (docs/12 round-refused-short-of-the-largest-ball).
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 9.95
+  param seam 90.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead

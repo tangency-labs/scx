@@ -1,0 +1,868 @@
+// Written for solidcorex. Apache-2.0.
+//! Flats of a round bar that meet in an edge, moved until they part (PF7700, PF8021).
+use super::bar::{flat, in_both};
+use super::*;
+
+/// A bar of radius 11 about Z from -8.5 to `top`, with flats at (degrees from X, distance).
+fn stock(flats: &[(f64, f64)], top: f64, cx: &mut Cx<'_>) -> Brep {
+    let mut b = scx_make::cylinder(&frame(0., 0., -8.5), mm(11.), mm(top + 8.5), cx)
+        .unwrap()
+        .body;
+    for &(degrees, h) in flats {
+        b = flat(&b, degrees, Vec3::Y, h, cx);
+    }
+    b
+}
+
+/// What a flat `h` from the middle of the disk of radius 11 takes of its area.
+fn segment(h: f64) -> f64 {
+    let half = ((11. - h) * (11. + h)).sqrt();
+    121. * scx_num::fmath::atan2(half, h) - h * half
+}
+
+/// The face with outward normal `n`.
+fn facing(b: &Brep, n: Vec3) -> FaceId {
+    all_facing(b, n).next().unwrap()
+}
+
+fn at(degrees: f64) -> Vec3 {
+    let a = degrees.to_radians();
+    Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.)
+}
+
+/// The area of a square corner past the disk of radius 11, of two flats 60 degrees apart at
+/// `d`: the kite to the corner less the 60 degrees of the disk it covers.
+fn past_the_wall(d: f64) -> f64 {
+    let half = ((11. - d) * (11. + d)).sqrt();
+    let sixth = std::f64::consts::PI / 6.;
+    let bar = d * half + 121. * (sixth - scx_num::fmath::atan2(half, d));
+    d * d / 3_f64.sqrt() - bar
+}
+
+/// The volume of the disk less segments that do not overlap, `long` high.
+fn apart(long: f64, flats: &[f64]) -> f64 {
+    let cut: f64 = flats.iter().map(|&h| segment(h)).sum();
+    long * (121. * std::f64::consts::PI - cut)
+}
+
+/// Two flats 40 degrees apart at 10 meet 10.64 from the axis. With one of them, or both, further
+/// out they do not meet inside the bar, and the wall stands between them again.
+#[test]
+fn two_flats_that_part_leave_the_wall_between_them() {
+    in_both(|cx| {
+        let b = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let [x, y] = [0., 40.].map(|a| facing(&b, at(a)));
+        let top = facing(&b, Vec3::Z);
+        for d in [0.7, 0.8, 0.95] {
+            let made = direct::move_faces(&b, &[x], Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&made.changes);
+            let want = apart(17., &[10. + d, 10.]);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+            assert_eq!(made.body.faces().count(), 6);
+            for id in [x, y] {
+                assert_eq!(made.changes.faces.kept(id).len(), 1);
+            }
+            // The same with the other flat, and with the top moved in the same edit.
+            let both = direct::move_faces(&b, &[y, top], Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&both.changes);
+            let want = apart(17. + d, &[10. + d, 10.]);
+            assert!((valid(&both.body, cx) - want).abs() < 1e-6, "{d}");
+            let both = direct::move_faces(&b, &[x, y], Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&both.changes);
+            let want = apart(17., &[10. + d, 10. + d]);
+            assert!((valid(&both.body, cx) - want).abs() < 1e-6, "{d}");
+        }
+        // At the wall and past it that flat is gone.
+        for d in [1., 1.4, 5.] {
+            let made = direct::move_faces(&b, &[x], Motion::Offset(mm(d)), cx).unwrap();
+            assert!(
+                (valid(&made.body, cx) - apart(17., &[10.])).abs() < 1e-6,
+                "{d}"
+            );
+            assert!(made.changes.faces.kept(x).is_empty());
+            assert!(made.report.warnings.is_empty());
+        }
+    });
+}
+
+/// PF7977. Flats 25 degrees apart, 10.5 and 10.4 from the axis, meet inside the bar until both go
+/// 0.29 further out. Moved together with the top, in any order of the picks, or one by one, they
+/// leave the wall between them.
+#[test]
+fn two_flats_and_the_end_moved_together_leave_the_wall_between_them() {
+    in_both(|cx| {
+        let b = stock(&[(0., 10.5), (25., 10.4)], 8.5, cx);
+        let faces = [at(0.), at(25.), Vec3::Z].map(|n| facing(&b, n));
+        for (d, e) in [(0.3, 0.3), (0.4, 0.4), (0.4, 2.), (0.4, -2.), (0.45, 0.)] {
+            let want = apart(17. + e, &[10.5 + d, 10.4 + d]);
+            let to = |b: &Brep, i: usize, id: FaceId| {
+                let (n, by) = [(at(0.), d), (at(25.), d), (Vec3::Z, e)][i];
+                let s = b.face(id).unwrap().surface();
+                (id, s.transformed(&Affine::translation(n * by)).unwrap().0)
+            };
+            for order in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let with = order.map(|i| to(&b, i, faces[i]));
+                let made = direct::replace_faces(&b, &with, cx).unwrap();
+                no_tool(&made.changes);
+                assert!(
+                    (valid(&made.body, cx) - want).abs() < 1e-6,
+                    "{d} {e} {order:?}"
+                );
+                assert_eq!(made.body.faces().count(), 6);
+                for id in faces {
+                    assert_eq!(made.changes.faces.kept(id).len(), 1);
+                }
+                let mut step = b.clone();
+                for i in order {
+                    let id = facing(&step, [at(0.), at(25.), Vec3::Z][i]);
+                    let with = [to(&step, i, id)];
+                    step = direct::replace_faces(&step, &with, cx).unwrap().body;
+                }
+                assert!((valid(&step, cx) - want).abs() < 1e-6, "{d} {e} {order:?}");
+            }
+        }
+    });
+}
+
+/// Short of the wall the corner stays, and it can come back from outside: from the parted flats
+/// the way in gives the corner again.
+#[test]
+fn flats_that_part_can_meet_again() {
+    in_both(|cx| {
+        let b = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let first = valid(&b, cx);
+        let x = facing(&b, at(0.));
+        let near = direct::move_faces(&b, &[x], Motion::Offset(mm(0.1)), cx).unwrap();
+        assert_eq!(near.body.faces().count(), 5);
+        let far = direct::move_faces(&b, &[x], Motion::Offset(mm(0.8)), cx).unwrap();
+        let x = far.changes.faces.kept(x)[0];
+        let back = direct::move_faces(&far.body, &[x], Motion::Offset(mm(-0.8)), cx).unwrap();
+        assert!((valid(&back.body, cx) - first).abs() < 1e-6);
+        assert_eq!(back.body.faces().count(), 5);
+    });
+}
+
+/// The flat between two others is used up only outside the bar: the wall stands on both sides of
+/// it first, and all the way between the other two once it is gone.
+#[test]
+fn the_middle_of_three_flats_leaves_the_wall_on_both_sides() {
+    in_both(|cx| {
+        let b = stock(&[(0., 10.), (40., 10.), (80., 10.)], 8.5, cx);
+        let mid = facing(&b, at(40.));
+        for (d, faces) in [(0.7, 8), (0.95, 8), (1.2, 6), (5., 6)] {
+            let made = direct::move_faces(&b, &[mid], Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&made.changes);
+            let want = apart(17., &[10., (10. + d).min(11.), 10.]);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+            assert_eq!(made.body.faces().count(), faces, "{d}");
+        }
+    });
+}
+
+/// A plate with a bulged end is not read as a bar: its square corners stay square wherever they go, inside
+/// the circle of the bulge or outside it.
+#[test]
+fn the_corners_of_a_plate_with_a_bulged_end_stay_square() {
+    in_both(|cx| {
+        // The disk's part with x over -6, less the segments past y = 8 and y = -8.
+        let block = scx_make::block(&frame(-6., -8., -8.5), [mm(30.), mm(16.), mm(17.)], cx)
+            .unwrap()
+            .body;
+        let disk = stock(&[], 8.5, cx);
+        let b = scx_boolean::boolean(&disk, &block, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let first = valid(&b, cx);
+        let back = facing(&b, -Vec3::X);
+        for d in [1., 3., 6., 20.] {
+            let made = direct::move_faces(&b, &[back], Motion::Offset(mm(d)), cx).unwrap();
+            assert!(
+                (valid(&made.body, cx) - first - 16. * 17. * d).abs() < 1e-6,
+                "{d}"
+            );
+            assert_eq!(made.body.faces().count(), 6);
+            // An end alone slides. With the top it is read as flats that may part.
+            let picks = [back, facing(&b, Vec3::Z)];
+            let made = direct::move_faces(&b, &picks, Motion::Offset(mm(d)), cx).unwrap();
+            let want = (first / 17. + 16. * d) * (17. + d);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+            assert_eq!(made.body.faces().count(), 6);
+        }
+    });
+}
+
+/// The same corner on a bar with a chamfer round its top, where the edge ends on the cone.
+#[test]
+fn flats_part_below_a_chamfered_rim() {
+    in_both(|cx| {
+        // The cylinder with a chamfer of 1 by 1 round its top.
+        let cut = |flats: &[(f64, f64)], cx: &mut Cx<'_>| {
+            let post = stock(&[], 8.5, cx);
+            let rim = post
+                .edges()
+                .find(|e| (e.start().point().z - 8.5).abs() < 1e-9 && e.fins().count() == 2)
+                .unwrap()
+                .id();
+            let mut b = scx_blend::blend(
+                &post,
+                &[BlendAsk {
+                    edges: vec![rim],
+                    size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
+                    section: Section::Chord,
+                }],
+                cx,
+            )
+            .unwrap()
+            .done
+            .body;
+            for &(a, h) in flats {
+                b = flat(&b, a, Vec3::Y, h, cx);
+            }
+            b
+        };
+        let b = cut(&[(0., 10.), (40., 10.)], cx);
+        let x = facing(&b, at(0.));
+        for d in [0.7, 0.95] {
+            let want = cut(&[(0., 10. + d), (40., 10.)], cx);
+            // Built right, or refused by name: never with the corner outside the bar.
+            // Refused, by name: the flat does not come off the cone. Not built with the corner
+            // outside the bar.
+            if let Ok(made) = direct::move_faces(&b, &[x], Motion::Offset(mm(d)), cx) {
+                assert!(
+                    (valid(&made.body, cx) - valid(&want, cx)).abs() < 1e-6,
+                    "{d}"
+                );
+            }
+        }
+    });
+}
+
+/// On a bar leaning by 0.04 the common edge leaves the wall part of the way along. That end
+/// slides along the wall: the edge is there as far as it is inside, and no further.
+#[test]
+fn an_edge_that_leaves_a_leaning_bar_part_way_ends_on_the_wall() {
+    in_both(|cx| {
+        let s = 0.04_f64;
+        let axis = Vec3::new(-s, 0., (1. - s * s).sqrt());
+        let at_end = Frame::new(Point3::ORIGIN - axis * 8.5, axis, Vec3::Y).unwrap();
+        let mut b = scx_make::cylinder(&at_end, mm(11.), mm(17.), cx)
+            .unwrap()
+            .body;
+        for a in [0., 34.] {
+            b = flat(&b, a, Vec3::Y, 10.5, cx);
+        }
+        let x = facing(&b, at(0.));
+        // Integrals over the disk's sections, no kernel in them.
+        for (d, want) in [(-0.3, 6_351.265_696_0), (0.1, 6_396.329_351_3)] {
+            let made = direct::move_faces(&b, &[x], Motion::Offset(mm(d)), cx).unwrap();
+            let got = valid(&made.body, cx);
+            assert!((got - want).abs() < 1e-6, "{d}: {got}");
+            no_tool(&made.changes);
+        }
+    });
+}
+
+/// Two flats 60 degrees apart, both moved out by 5. Cut at 5.5, half the radius, the wall goes
+/// exactly half a turn and the corner stays square whichever way the bar is turned. Cut a tenth
+/// shallower the wall comes back, a tenth deeper the corner is square again.
+#[test]
+fn half_a_turn_of_wall_reads_the_same_whichever_way_it_faces() {
+    in_both(|cx| {
+        for k in [0., 249., 300.] {
+            for (h, faces) in [(5.4, 5), (5.5, 5), (5.6, 6)] {
+                let b = stock(&[(k, h), (k + 60., h)], 8.5, cx);
+                let pick = [k, k + 60.].map(|a| facing(&b, at(a)));
+                let made = direct::move_faces(&b, &pick, Motion::Offset(mm(5.)), cx).unwrap();
+                let d = h + 5.;
+                let round = apart(17., &[d, d]);
+                let want = if faces == 5 {
+                    round + 17. * past_the_wall(d)
+                } else {
+                    round
+                };
+                assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{k} {h}");
+                assert_eq!(made.body.faces().count(), faces, "{k} {h}");
+            }
+        }
+    });
+}
+
+/// A vertex that only parts a straight edge in two changes nothing, at the height the wall is
+/// read and beside it, on an edge of the wall and on the one the flats share.
+#[test]
+fn a_vertex_on_a_straight_edge_does_not_change_the_wall() {
+    in_both(|cx| {
+        let whole = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let upright: Vec<_> = whole
+            .edges()
+            .filter(|e| {
+                (e.start().point() - e.end().point())
+                    .cross(Vec3::Z)
+                    .length()
+                    < 1e-9
+            })
+            .filter(|e| {
+                let [i, j] = e.fins().map(|f| f.face).collect::<Vec<_>>()[..] else {
+                    return false;
+                };
+                i != j
+            })
+            .collect();
+        assert_eq!(upright.len(), 3);
+        let mut stocks = vec![whole.clone()];
+        for e in &upright {
+            let scx_brep::EdgeShape::Curve { interval, .. } = e.shape() else {
+                panic!("a straight edge");
+            };
+            for past in [0., 0.001] {
+                let t = interval.mid() + past;
+                let split = scx_local::split_edge(&whole, e.id(), t, cx).unwrap();
+                assert_eq!(split.done.body.edges().count(), whole.edges().count() + 1);
+                stocks.push(split.done.body);
+            }
+        }
+        for (k, b) in stocks.iter().enumerate() {
+            let [x, y] = [0., 40.].map(|a| facing(b, at(a)));
+            for (picks, flats) in [
+                (&[x, y][..], [10.8, 10.8]),
+                (&[x], [10.8, 10.]),
+                (&[y], [10., 10.8]),
+            ] {
+                let made = direct::move_faces(b, picks, Motion::Offset(mm(0.8)), cx).unwrap();
+                let v = valid(&made.body, cx);
+                assert!((v - apart(17., &flats)).abs() < 1e-6, "{k} {flats:?} {v}");
+                assert_eq!(made.body.faces().count(), 6, "{k} {flats:?}");
+            }
+        }
+    });
+}
+
+/// `b` with its face `id` cut along `z = 0`, in two or, where its seam stays an edge, in three.
+fn cut_level(b: &Brep, id: FaceId, curve: scx_curve::Curve, cx: &mut Cx<'_>) -> Brep {
+    let cut = scx_boolean::Cut::whole(curve);
+    let made = scx_boolean::imprint_curves(b, id, &[cut], cx).unwrap();
+    let made = made.done.body;
+    assert!([1, 2].contains(&(made.faces().count() - b.faces().count())));
+    made
+}
+
+/// A wall cut in two level with the middle of the flats' edge is not read there. The edit is
+/// refused by name and no corner is left outside the bar.
+#[test]
+fn a_wall_that_cannot_be_read_is_refused() {
+    in_both(|cx| {
+        let b = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let wall = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let round =
+            scx_curve::Circle::new(frame(0., 0., 0.), mm(11.), scx_num::frame::Sense::Forward)
+                .unwrap();
+        let b = cut_level(&b, wall, scx_curve::Curve::Circle(round), cx);
+        let [x, y] = [0., 40.].map(|a| facing(&b, at(a)));
+        let refused = direct::move_faces(&b, &[x], Motion::Offset(mm(0.8)), cx).unwrap_err();
+        let said = format!("{refused:?}");
+        assert!(said.contains("TopologyChanges"), "{said}");
+        for id in [x, y] {
+            assert!(said.contains(&format!("{id:?}")), "{said}");
+        }
+        // Short of the wall there is nothing to read.
+        let near = direct::move_faces(&b, &[x], Motion::Offset(mm(0.1)), cx).unwrap();
+        assert_eq!(near.body.faces().count(), 6);
+    });
+}
+
+/// The bulge of a plate goes less than half way round whatever its contour is cut into: its
+/// corners stay square where the contour is not read.
+#[test]
+fn a_plate_whose_side_is_cut_level_keeps_its_square_corners() {
+    in_both(|cx| {
+        let block = scx_make::block(&frame(-6., -8., -8.5), [mm(30.), mm(16.), mm(17.)], cx)
+            .unwrap()
+            .body;
+        let disk = stock(&[], 8.5, cx);
+        let b = scx_boolean::boolean(&disk, &block, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let first = valid(&b, cx);
+        let side = facing(&b, -Vec3::Y);
+        let line = scx_curve::Line::new(Point3::new(0., -8., 0.), Vec3::X).unwrap();
+        let b = cut_level(&b, side, scx_curve::Curve::Line(line), cx);
+        let picks = [facing(&b, -Vec3::X), facing(&b, Vec3::Z)];
+        for d in [1., 3., 6.] {
+            let made = direct::move_faces(&b, &picks, Motion::Offset(mm(d)), cx).unwrap();
+            let v = valid(&made.body, cx);
+            let want = (first / 17. + 16. * d) * (17. + d);
+            assert!((v - want).abs() < 1e-6, "{d} {v} {want}");
+        }
+    });
+}
+
+/// A bar of radius 0.55 and height 0.85 times `size` about the origin, its seam on X, with flats
+/// `h` from its axis at the angles.
+fn small(size: f64, h: f64, flats: &[f64], cx: &mut Cx<'_>) -> Brep {
+    let at = frame(0., 0., -0.425 * size);
+    let mut b = scx_make::cylinder(&at, mm(0.55 * size), mm(0.85 * size), cx)
+        .unwrap()
+        .body;
+    for &degrees in flats {
+        b = flat(&b, degrees, Vec3::Y, h * size, cx);
+    }
+    b
+}
+
+/// The wall of `b` cut in two level with the origin.
+fn wall_cut(b: &Brep, r: f64, cx: &mut Cx<'_>) -> Brep {
+    let mut walls = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+    let wall = walls.next().unwrap().id();
+    assert!(walls.next().is_none());
+    let sense = scx_num::frame::Sense::Forward;
+    let round = scx_curve::Circle::new(frame(0., 0., 0.), mm(r), sense).unwrap();
+    cut_level(b, wall, scx_curve::Curve::Circle(round), cx)
+}
+
+/// How far a wall goes is an angle at every size: a small bar whose wall cannot be read is
+/// refused as a large one is, with the wall's seam on a flat and inside the wall.
+#[test]
+fn a_wall_that_cannot_be_read_is_refused_at_every_size() {
+    in_both(|cx| {
+        for size in [1., 2., 20.] {
+            for first in [0., 180.] {
+                let angles = [first, first + 40.];
+                let whole = small(size, 0.5, &angles, cx);
+                let cut = wall_cut(&whole, 0.55 * size, cx);
+                for (picks, hs) in [
+                    (&[0_usize][..], [0.54, 0.5]),
+                    (&[1], [0.5, 0.54]),
+                    (&[0, 1], [0.54, 0.54]),
+                ] {
+                    let by = Motion::Offset(mm(0.04 * size));
+                    let ids = |b: &Brep| -> Vec<FaceId> {
+                        picks.iter().map(|&i| facing(b, at(angles[i]))).collect()
+                    };
+                    let made = direct::move_faces(&whole, &ids(&whole), by, cx).unwrap();
+                    // The segments scale from the disk of radius 11.
+                    let to = size / 20.;
+                    let cube = to * to * to;
+                    let want = apart(17., &hs.map(|h| h * 20.)) * cube;
+                    let v = valid(&made.body, cx);
+                    assert!(
+                        (v - want).abs() < 1e-7 * cube.max(1e-3),
+                        "{size} {v} {want}"
+                    );
+                    let refused = direct::move_faces(&cut, &ids(&cut), by, cx);
+                    let said =
+                        format!("{:?}", refused.map(|m| m.body.faces().count()).unwrap_err());
+                    assert!(said.contains("TopologyChanges"), "{size} {said}");
+                    for a in angles {
+                        let id = facing(&cut, at(a));
+                        assert!(said.contains(&format!("{id:?}")), "{size} {said}");
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// A wall that goes less than half way round and cannot be read keeps the square corner at every
+/// size, with the seam inside the wall and on a flat.
+#[test]
+fn a_short_wall_that_cannot_be_read_keeps_its_square_corner_at_every_size() {
+    in_both(|cx| {
+        for size in [1., 2., 20.] {
+            // From the disk of radius 11: flats 60 degrees apart at 4.6 leave 170 degrees.
+            let to = size / 20.;
+            let cube = to * to * to;
+            for first in [0., 180.] {
+                let angles = [first, first + 60.];
+                let whole = small(size, 0.23, &angles, cx);
+                let cut = wall_cut(&whole, 0.55 * size, cx);
+                for (b, faces) in [(&whole, 5), (&cut, 6)] {
+                    let ids = angles.map(|a| facing(b, at(a)));
+                    let by = Motion::Offset(mm(5.4 * to));
+                    let made = direct::move_faces(b, &ids, by, cx).unwrap();
+                    let want = (apart(17., &[10., 10.]) + 17. * past_the_wall(10.)) * cube;
+                    let v = valid(&made.body, cx);
+                    assert!(
+                        (v - want).abs() < 1e-6 * cube.max(1e-3),
+                        "{size} {v} {want}"
+                    );
+                    assert_eq!(made.body.faces().count(), faces);
+                }
+            }
+        }
+    });
+}
+
+/// A plate with a bulged end over a round foot of the bulge's radius, a neck between them. The
+/// foot goes all the way round, at another height: the corners stay square where the bulge
+/// cannot be read.
+#[test]
+fn a_foot_below_a_bulge_that_cannot_be_read_does_not_count() {
+    in_both(|cx| {
+        for (half, d) in [(8., 5.), (10., 1.), (10., 3.)] {
+            let at = frame(-4., -half, -8.5);
+            let block = scx_make::block(&at, [mm(30.), mm(2. * half), mm(17.)], cx)
+                .unwrap()
+                .body;
+            let disk = stock(&[], 8.5, cx);
+            let plate = scx_boolean::boolean(&disk, &block, scx_boolean::BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+            let plate = wall_cut(&plate, 11., cx);
+            let mut b = plate;
+            for (z, r) in [(-12.5, 3.), (-16.5, 11.)] {
+                let under = scx_make::cylinder(&frame(0., 0., z), mm(r), mm(4.), cx)
+                    .unwrap()
+                    .body;
+                b = scx_boolean::boolean(&b, &under, scx_boolean::BooleanOp::Union, cx)
+                    .unwrap()
+                    .body;
+            }
+            let first = valid(&b, cx);
+            let back = facing(&b, -Vec3::X);
+            let made = direct::move_faces(&b, &[back], Motion::Offset(mm(d)), cx).unwrap();
+            let v = valid(&made.body, cx);
+            assert!(
+                (v - first - 2. * half * 17. * d).abs() < 1e-6,
+                "{half} {d} {v}"
+            );
+        }
+    });
+}
+
+/// A plate with a bulged end right on a round foot of the bulge's radius: the wall and the foot are
+/// one face, which goes all the way round. The bulge goes less than half way at the height of the
+/// corners, so they stay square where its contour cannot be read, a side or the wall being cut
+/// level with it. By hand: under the bulge `w (121 - w^2)^(1/2) + 121 asin (w/11) + 8 w` over
+/// 17, and the foot.
+#[test]
+fn a_foot_right_under_a_bulge_that_cannot_be_read_does_not_count() {
+    in_both(|cx| {
+        for size in [1., 0.05] {
+            for (half, d) in [(5., 1.), (8., 5.), (10., 1.), (10., 3.)] {
+                let at = frame(-4. * size, -half * size, -8.5 * size);
+                let sides = [30., 2. * half, 17.].map(|x| mm(x * size));
+                let block = scx_make::block(&at, sides, cx).unwrap().body;
+                let mut disk = |z: f64, long: f64| {
+                    let at = frame(0., 0., z * size);
+                    scx_make::cylinder(&at, mm(11. * size), mm(long * size), cx)
+                        .unwrap()
+                        .body
+                };
+                let (bar, under) = (disk(-8.5, 17.), disk(-12.5, 4.));
+                let op = scx_boolean::BooleanOp::Intersect;
+                let plate = scx_boolean::boolean(&bar, &block, op, cx).unwrap().body;
+                let op = scx_boolean::BooleanOp::Union;
+                let b = scx_boolean::boolean(&plate, &under, op, cx).unwrap().body;
+                let side = facing(&b, -Vec3::Y);
+                let line = Point3::new(0., -half * size, 0.);
+                let line = scx_curve::Line::new(line, Vec3::X).unwrap();
+                let side = cut_level(&b, side, scx_curve::Curve::Line(line), cx);
+                let out = (121. - half * half).sqrt();
+                let area = half * out + 121. * scx_num::fmath::atan2(half, out) + 8. * half;
+                for (what, b) in [("side", side), ("wall", wall_cut(&b, 11. * size, cx))] {
+                    let back = facing(&b, -Vec3::X);
+                    let made =
+                        direct::move_faces(&b, &[back], Motion::Offset(mm(d * size)), cx).unwrap();
+                    let v = valid(&made.body, cx) / (size * size * size);
+                    let want = (area + 2. * half * d) * 17. + 484. * std::f64::consts::PI;
+                    assert!(
+                        (v - want).abs() < 2e-6,
+                        "{size} {half} {d} {what} {v} {want}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// A bar of more than half a turn right on such a foot. Neither flat can come off, as the foot
+/// stands out past both, so the edit is refused by their names, whether its wall is read or is cut
+/// level with the middle of their edge. Its square corner would be outside the bar.
+#[test]
+fn a_bar_right_on_a_foot_is_refused_read_or_not() {
+    in_both(|cx| {
+        let bar = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let under = scx_make::cylinder(&frame(0., 0., -12.5), mm(11.), mm(4.), cx)
+            .unwrap()
+            .body;
+        let op = scx_boolean::BooleanOp::Union;
+        let whole = scx_boolean::boolean(&bar, &under, op, cx).unwrap().body;
+        let cut = wall_cut(&whole, 11., cx);
+        for b in [&whole, &cut] {
+            let ids = [0., 40.].map(|a| facing(b, at(a)));
+            for picks in [&ids[..1], &ids[1..], &ids[..]] {
+                let made = direct::move_faces(b, picks, Motion::Offset(mm(0.8)), cx);
+                let said = format!("{:?}", made.map(|m| m.body.faces().count()).unwrap_err());
+                assert!(said.contains("TopologyChanges"), "{said}");
+                for id in ids {
+                    assert!(said.contains(&format!("{id:?}")), "{said}");
+                }
+            }
+        }
+    });
+}
+
+/// `a` and `b`, apart from each other, as one body.
+fn beside(a: &Brep, b: &Brep, cx: &Cx<'_>) -> Brep {
+    scx_brep::compound(&[a, b], cx.doc).unwrap().0
+}
+
+fn block(x: f64, y: f64, z: f64, sides: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+    scx_make::block(&frame(x, y, z), sides.map(mm), cx)
+        .unwrap()
+        .body
+}
+
+/// PF9306, PF9167. The wall comes back whatever else is in the body: a loose cube before the bar
+/// or after it, one with a side in the plane the flat goes to, a second bar edited with it, and a
+/// box around the bar.
+#[test]
+fn flats_part_on_a_bar_beside_other_lumps() {
+    in_both(|cx| {
+        let bar = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        for d in [0.7, 0.8] {
+            let want = apart(17., &[10. + d, 10.]);
+            // The cube's side at 10 + d lies in the plane asked for.
+            for x in [30., 10. + d] {
+                let cube = block(x, 20., 0., [5.; 3], cx);
+                for b in [beside(&bar, &cube, cx), beside(&cube, &bar, cx)] {
+                    let made =
+                        direct::move_faces(&b, &[facing_at(&b, 10.)], Motion::Offset(mm(d)), cx)
+                            .unwrap();
+                    no_tool(&made.changes);
+                    assert!(
+                        (valid(&made.body, cx) - want - 125.).abs() < 1e-6,
+                        "{d} {x}"
+                    );
+                    assert_eq!(made.body.lumps().count(), 2);
+                    assert_eq!(made.body.faces().count(), 12);
+                }
+            }
+            // Both bars, the second 50 along Y.
+            let far = Affine::translation(Vec3::Y * 50.);
+            let mut other = bar.edit();
+            other.transform(&far, cx.doc).unwrap();
+            let other = other.finish(cx.doc).unwrap().0;
+            let b = beside(&bar, &other, cx);
+            let picks: Vec<FaceId> = all_facing(&b, Vec3::X).collect();
+            assert_eq!(picks.len(), 2);
+            let made = direct::move_faces(&b, &picks, Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&made.changes);
+            assert!((valid(&made.body, cx) - 2. * want).abs() < 1e-6, "{d}");
+            assert_eq!(made.body.lumps().count(), 2);
+            // In the cavity of a box.
+            let shell = scx_boolean::boolean(
+                &block(-20., -20., -20., [40.; 3], cx),
+                &block(-15., -15., -15., [30.; 3], cx),
+                scx_boolean::BooleanOp::Subtract,
+                cx,
+            )
+            .unwrap()
+            .body;
+            let b = scx_boolean::boolean(&shell, &bar, scx_boolean::BooleanOp::Union, cx)
+                .unwrap()
+                .body;
+            assert_eq!(b.lumps().count(), 2);
+            let made =
+                direct::move_faces(&b, &[facing_at(&b, 10.)], Motion::Offset(mm(d)), cx).unwrap();
+            assert!((valid(&made.body, cx) - want - 37000.).abs() < 1e-6, "{d}");
+        }
+    });
+}
+
+/// The plane faces with outward normal `n`.
+fn all_facing(b: &Brep, n: Vec3) -> impl Iterator<Item = FaceId> {
+    b.faces()
+        .filter(move |f| {
+            let Surface::Plane(p) = f.surface() else {
+                return false;
+            };
+            let z = p.frame().z().as_vec();
+            let out = f.shell(scx_brep::FaceSide::Back).region().is_solid();
+            ((if out { z } else { -z }) - n).length() < 1e-9
+        })
+        .map(scx_brep::Face::id)
+}
+
+/// The face with outward normal X at `x`.
+fn facing_at(b: &Brep, x: f64) -> FaceId {
+    all_facing(b, Vec3::X)
+        .find(|&f| {
+            b.face(f)
+                .unwrap()
+                .uses()
+                .all(|u| (u.edge().start().point().x - x).abs() < 1e-9)
+        })
+        .unwrap()
+}
+
+/// A lump that stands where the wall would be back, in front of the flat, is not run into: the
+/// move is refused, or right.
+#[test]
+fn a_lump_in_front_of_the_flat_is_not_swallowed() {
+    in_both(|cx| {
+        let bar = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        for (x, side) in [(10.2, 0.1), (10.75, 0.1), (10.2, 3.)] {
+            let cube = block(x, -0.05, 0., [side; 3], cx);
+            let b = beside(&bar, &cube, cx);
+            let made = direct::move_faces(&b, &[facing_at(&b, 10.)], Motion::Offset(mm(0.7)), cx);
+            if let Ok(made) = made {
+                let want = apart(17., &[10.7, 10.]) + side * side * side;
+                assert!(x > 10.7, "{x} {side}");
+                assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{x} {side}");
+            }
+        }
+    });
+}
+
+/// `b` with its round walls written as nets, and with `rims` their edges too.
+fn as_nets(b: &Brep, rims: bool, doc: Document) -> Brep {
+    let mut draft = b.edit();
+    let mut beside = std::collections::BTreeSet::new();
+    for f in b.faces() {
+        if matches!(f.surface(), Surface::Cylinder(_)) {
+            for u in f.uses().filter(|_| rims) {
+                let e = u.edge();
+                let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                    panic!()
+                };
+                let net = curve.nurbs_over(*interval).unwrap();
+                draft.edge_mut(e.id()).unwrap().shape = scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Nurbs(std::sync::Arc::new(net)),
+                    interval: *interval,
+                };
+                beside.extend(e.fins().map(|f| f.face));
+            }
+            let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+            draft.face_mut(f.id()).unwrap().surface =
+                Surface::Nurbs(std::sync::Arc::new(net).with_smooth_periods());
+            beside.insert(f.id());
+        }
+    }
+    for id in beside {
+        draft
+            .write_pcurves_fitting(
+                id,
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// PF9147, and PF9375 with the edges of the wall nets too. A wall written as nets gives the analytic wall's answer where it is proved to be the
+/// cylinder of its rims. With geometry promotion off it stays a net: the flats that part are
+/// refused by name, and those that still meet, and a plate's square corners, stay as they are.
+#[test]
+fn flats_that_part_on_a_wall_of_nets_are_right_or_refused_by_name() {
+    use scx_brep::op::{NoTrace, Proofs, Settings};
+    for (proofs, off, rims) in [
+        (Proofs::Prove, false, false),
+        (Proofs::Sample, false, false),
+        (Proofs::Prove, true, false),
+        (Proofs::Sample, true, false),
+        (Proofs::Prove, false, true),
+        (Proofs::Sample, false, true),
+        (Proofs::Prove, true, true),
+        (Proofs::Sample, true, true),
+    ] {
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(off);
+        let (doc, stop) = (Document::default(), Stop::new());
+        let mut scratch = Scratch::new();
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let b = as_nets(&stock(&[(0., 10.), (40., 10.)], 8.5, cx), rims, doc);
+        let [x, y] = [0., 40.].map(|a| facing(&b, at(a)));
+        let top = facing(&b, Vec3::Z);
+        for d in [0.7, 0.8] {
+            for (picks, long, flats) in [
+                (vec![x], 17., [10. + d, 10.]),
+                (vec![x, y], 17., [10. + d, 10. + d]),
+                (vec![y, top], 17. + d, [10., 10. + d]),
+            ] {
+                let made = direct::move_faces(&b, &picks, Motion::Offset(mm(d)), cx);
+                if off {
+                    let e = format!("{:?}", made.unwrap_err());
+                    assert!(
+                        e.contains(&format!("{x:?}")) && e.contains(&format!("{y:?}")),
+                        "{e}"
+                    );
+                } else {
+                    let made = made.unwrap();
+                    no_tool(&made.changes);
+                    let want = apart(long, &flats);
+                    assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+                }
+            }
+        }
+        let near = direct::move_faces(&b, &[x], Motion::Offset(mm(0.1)), cx).unwrap();
+        assert_eq!(near.body.faces().count(), 5);
+        // Turned, no rim is level in the axes of space.
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.7);
+        let mut draft = stock(&[(0., 10.), (40., 10.)], 8.5, cx).edit();
+        draft.transform(&turn.unwrap(), &doc).unwrap();
+        let turned = as_nets(&draft.finish(&doc).unwrap().0, rims, doc);
+        let made = direct::move_faces(&turned, &[x], Motion::Offset(mm(0.7)), cx);
+        assert_eq!(made.is_err(), off);
+        if let Ok(made) = made {
+            let want = apart(17., &[10.7, 10.]);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6);
+        }
+        // A plate with a bulged end: 16 wide, its back moved out with the top.
+        let half = block(-6., -8., -8.5, [30., 16., 17.], cx);
+        let disk = stock(&[], 8.5, cx);
+        let plate = scx_boolean::boolean(&disk, &half, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let first = valid(&plate, cx);
+        let plate = as_nets(&plate, rims, doc);
+        let picks = [facing(&plate, -Vec3::X), facing(&plate, Vec3::Z)];
+        for d in [1., 3., 6.] {
+            let made = direct::move_faces(&plate, &picks, Motion::Offset(mm(d)), cx).unwrap();
+            let want = (first / 17. + 16. * d) * (17. + d);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+        }
+    }
+}
+
+/// PF9376. Flats square to each other at 8 and 7 that still meet in the bar: the 7 one and the top
+/// moved out run the net of the wall on. Its two sides stay apart, so the body is clean.
+#[test]
+fn a_net_wall_that_runs_on_does_not_meet_itself() {
+    in_both(|cx| {
+        let doc = *cx.doc;
+        let b = as_nets(&stock(&[(0., 8.), (90., 7.)], 8.5, cx), false, doc);
+        let picks = [facing(&b, at(90.)), facing(&b, Vec3::Z)];
+        for d in [0.1, 0.4] {
+            let made = direct::move_faces(&b, &picks, Motion::Offset(mm(d)), cx).unwrap();
+            // Both flats' segments hold the corner past them: the area under the circle from the
+            // one flat to where the other leaves it, less the other's height.
+            let h = 7. + d;
+            let under = |x: f64| {
+                let y = ((11. - x) * (11. + x)).sqrt();
+                0.5 * (x * y + 121. * scx_num::fmath::atan2(x, y))
+            };
+            let far = ((11. - h) * (11. + h)).sqrt();
+            let both = under(far) - under(8.) - h * (far - 8.);
+            let want = apart(17. + d, &[8., h]) + (17. + d) * both;
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+        }
+    });
+}

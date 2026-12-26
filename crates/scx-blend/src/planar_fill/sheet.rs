@@ -48,7 +48,8 @@ struct Corner {
 }
 
 /// The sheet of the fill's surfaces, the setback patches then the interior parts. Where the
-/// fill owes a proof (`owed`), its spokes, the edges inside it, record it.
+/// fill owes a proof (`owed`), its spokes, the edges inside it, record it. A patch whose
+/// section is one point (a sharp edge's end, row `PF8521`) has a collapsed edge there.
 pub(crate) fn sheet(
     surfaces: &[NurbsSurface<3>],
     doc: Document,
@@ -72,9 +73,15 @@ pub(crate) fn sheet(
     let centre = vertex(&mut draft, first, 0, 0.0)?;
     let mut points = Vec::with_capacity(n);
     for s in patches {
+        let start = vertex(&mut draft, s, 0, 0.0)?;
+        let end = if s.one_point_exactly(ParamAxis::V, 0.0) {
+            start
+        } else {
+            vertex(&mut draft, s, 0, 1.0)?
+        };
         points.push([
-            vertex(&mut draft, s, 0, 0.0)?,
-            vertex(&mut draft, s, 0, 1.0)?,
+            start,
+            end,
             vertex(&mut draft, s, 1, 0.0)?,
             vertex(&mut draft, s, 1, 0.5)?,
         ]);
@@ -86,14 +93,24 @@ pub(crate) fn sheet(
         let &[_, _, next, _] = points
             .get((m + 1) % n)
             .ok_or(defect("a fill's base point"))?;
+        let point = if start == end {
+            let at = EdgeGeom::new(EdgeShape::Collapsed, [start, end]);
+            Some(draft.add_edge(at).map_err(make)?)
+        } else {
+            None
+        };
         let mut edge = |curve: Curve, over: [f64; 2], ends: [VertexId; 2]| {
             let interval = Extent1d::new(over[0], over[1]).ok_or(defect("an edge's interval"))?;
             let shape = EdgeShape::Curve { curve, interval };
             draft.add_edge(EdgeGeom::new(shape, ends)).map_err(make)
         };
         let inner = iso(s, ParamAxis::U, 1.0)?;
+        let section = match point {
+            Some(e) => e,
+            None => edge(iso(s, ParamAxis::U, 0.0)?, [0.0, 1.0], [start, end])?,
+        };
         corners.push(Corner {
-            section: edge(iso(s, ParamAxis::U, 0.0)?, [0.0, 1.0], [start, end])?,
+            section,
             low: edge(iso(s, ParamAxis::V, 0.0)?, [0.0, 1.0], [start, base])?,
             high: edge(iso(s, ParamAxis::V, 1.0)?, [0.0, 1.0], [end, next])?,
             inner: [

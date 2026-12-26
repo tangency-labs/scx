@@ -19,6 +19,7 @@ use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
 use crate::imprint::{Dangling, Imprint, imprint};
+use crate::one_touch::without_twin_touches;
 use crate::pairs::face_pairs;
 use crate::points::{Point, coincident_corners, merge};
 use crate::rim_touch;
@@ -246,21 +247,21 @@ fn check_empty(
     cx: &mut Cx<'_>,
 ) -> Result<(), BooleanError> {
     if done.body.faces().next().is_none() {
-        let spent = cx
-            .own_budget(|budget, cx| {
-                refute_empty(
-                    a,
-                    b,
-                    op,
-                    opened_whole(done),
-                    cx.settings.proofs,
-                    budget,
-                    cx.stop,
-                )?;
-                Ok::<_, BooleanError>(budget.used())
-            })
-            .inspect_err(|_| cx.scratch.note_unreported(done.report.work))?;
-        done.report.work = done.report.work.saturating_add(spent);
+        done.report.work = cx.own_budget(|budget, cx| {
+            // Combine and its witness check share one allowance.
+            // On failure own_budget records the whole debit once.
+            budget.charge(done.report.work)?;
+            refute_empty(
+                a,
+                b,
+                op,
+                opened_whole(done),
+                cx.settings.proofs,
+                budget,
+                cx.stop,
+            )?;
+            Ok::<_, BooleanError>(budget.used())
+        })?;
     }
     Ok(())
 }
@@ -424,7 +425,7 @@ pub(crate) fn run(
     facts: &Incidences,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    staged(a, b, rule, facts, cx).map(|(done, _)| done)
+    staged(a, b, rule, facts, cx).map(|(done, _)| done.say_pinched(&[a, b]))
 }
 
 /// [`run`] with what stages 1 to 4 found, for a caller that reads the meet as well as the
@@ -441,6 +442,8 @@ pub(crate) fn staged(
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
+    let drawn = crate::clearance::drawn_in(ops, *cx.doc, cx.promotes(), &mut budget, cx.stop)?;
+    let ops = drawn.ops(ops);
     let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
     let (met, found) = meet_sampling(
         ops,
@@ -479,10 +482,11 @@ pub(crate) fn staged(
     let (mut body, mut warnings) = (built.body, built.warnings);
     let taken: Vec<_> = sampled.iter().map(|t| (t, true)).collect();
     record_sampled(&mut body, &mut warnings, &taken, &built.origins, cx);
+    let changes = drawn.since(built.changes, &body);
     Ok((
         Done::new(
             body,
-            built.changes,
+            changes,
             Report::new(warnings, Vec::new(), built.raised, budget.used()),
         ),
         (found, ff),
@@ -656,6 +660,8 @@ pub(crate) fn meet_sampling(
                 |walls: &[FaceId; 2]| ff.held_crevices.contains(walls) && !links.contains(walls);
             rim_touch::shut(&mut found, opens, ops.a.resolution().zone().mm());
             found.links = Some(links);
+            // The points a held touch left over stand on the mouth's closing arcs (PF8231).
+            found.points.append(&mut ff.left_over);
             (ff, imprinted, classes) =
                 stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
         }
@@ -664,6 +670,17 @@ pub(crate) fn meet_sampling(
         }
     }
     ff.near = crate::near_touch::find(ops, &mut found, &ff, budget, stop)?;
+    let promotes = sampling.promotes;
+    crate::clearance::hold_classes(
+        ops,
+        &found.pairs,
+        &imprinted,
+        &classes,
+        proofs,
+        promotes,
+        budget,
+        stop,
+    )?;
     let met = Meet {
         imprinted,
         classes,
@@ -882,6 +899,8 @@ pub(crate) fn interfere_pairs(
     contacts.extend(corners);
     // A crossing of two edges beside a corner that can only be that corner (PF7886).
     let contacts = without_corner_crossings(ops, contacts);
+    // One touch of two edges, met from both sides at two places (PF8742).
+    let contacts = without_twin_touches(ops, contacts, sampling)?;
     let merged = merge(ops, &found.touched, &contacts, budget, stop)?;
     let points = merged.points;
     let mut spans = found.spans;

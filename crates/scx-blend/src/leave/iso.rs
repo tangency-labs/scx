@@ -82,6 +82,12 @@ pub(crate) fn edge_iso(
     edge_iso_read(body, face, (support, false), edge, iso_of)
 }
 
+/// [`edge_iso`] in the face's own parameters, where the pcurve may also be a still angle line
+/// ([`iso_or_still_of`]): the cut of a turned net is one (row `PF8771`).
+pub(crate) fn edge_iso_or_still(body: &Brep, face: FaceId, edge: EdgeId) -> Option<(usize, f64)> {
+    edge_pcurve_iso(body, face, edge, iso_or_still_of)
+}
+
 /// [`edge_iso`], where `continued` says whether a procedural support is the face's sweep
 /// carried past its domain ([`crate::Run::continued`]).
 pub(crate) fn edge_iso_on(

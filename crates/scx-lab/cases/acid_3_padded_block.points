@@ -13,7 +13,7 @@ point drilled
   expect match
 
 point drilled_shell
-  note Measured failure: scx refuses the closed shell with the bores (stage 6). The volume is not derived.
+  note The closed shell with the bores (stage 6): two bores grown by the wall take the middle pads' columns of the void. Derived volume 22311.894; the pin refuses.
   row PF7693
   mode sample
   param drilled yes
@@ -22,8 +22,19 @@ point drilled_shell
   param rounds no
   param wall 1.2
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":31,"outcome":"OffsetRefused","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":31,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  expect ahead
+
+point drilled_shell_part
+  note The closed shell with the bores at a thinner wall, 0.5: the two grown bores take the thin horns of the middle pads' columns of the void and leave the rest of each. Derived volume 9438.413; the pin refuses.
+  row PF8975
+  mode prove
+  param drilled yes
+  param notch 0.0
+  param nurbs off
+  param rounds no
+  param wall 0.5
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":31,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect ahead
 
 point pads_shell_rounds
   note Stages 6 and 7 without the bores: shelled closed, then the top outline rounded 0.5. Derived volume 20723.330.
@@ -37,7 +48,7 @@ point pads_shell_rounds
   expect match
 
 point notch_1e_5
-  note The acid test's stage 5: the notch would leave a wall 1e-5 thick, thinner than the resolution, so scx refuses it by rule. Derived volume 143316.440.
+  note The acid test's stage 5: the notch leaves a wall as thick as the resolution, 1e-5, along a line; scx closes it there, with a warning (PF8251). Derived volume 143316.440.
   mode sample
   param drilled yes
   param notch 1e-5
@@ -45,4 +56,17 @@ point notch_1e_5
   param rounds no
   param wall 0.0
   pin {"area":19090.539692860693,"edges":128,"faces":58,"outcome":"valid","rank":4,"vertices":85,"volume":143316.4398581077}
-  expect refused refused thinner_than_resolution at 32 bug sub-resolution-wall-pinched-to-four-fins
+  expect match
+
+point slot_shell
+  note One slot with round ends in place of the bores, shelled closed by 1.2: the slot grown takes a middle pad's column of the void. Measured failure, the pin refuses too: the slot's material has a step where the pad ends, and moved out its edge would pass the tangent edge from the slot's round end onto its flat wall. Derived volume 21020.034.
+  row PF9004
+  mode sample
+  param drilled slot
+  param notch 0.0
+  param nurbs off
+  param rounds no
+  param wall 1.2
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":19,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":19,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}

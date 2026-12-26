@@ -6,9 +6,9 @@
 //!
 //! In the section, `a` along the kept face and `b` down the short one, `h` high, `b > h`: at `u`
 //! from the wall the chamfer is `b (1 - u / a)` deep. Rolled past the far side
-//! ([`EdgeOverflow::RollPast`]) it takes that down to the floor; under the default a rim's is
-//! refused until it can keep the far side (row `PF7858`); keeping the far side it is the line to it, `h (1 - u / a)` deep. Turned about the axis
-//! at radius `R -+ u`, integrated in closed form.
+//! ([`EdgeOverflow::RollPast`]) it takes that down to the floor; by default it keeps the far side
+//! and is the line to it, `h (1 - u / a)` deep (row `PF7858`). Turned about the axis at radius
+//! `R -+ u`, integrated in closed form.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -158,7 +158,7 @@ fn a_chamfer_wider_than_the_short_face_beside_it_stops_at_the_floor() {
             let whole = turned([a * b / 2.0, a * a * b / 6.0]);
             let [kept, rolled] = [true, false].map(|k| turned(section(h, a, b, k)));
             for (over, foot, takes) in [
-                (EdgeOverflow::KeepEdges, WallFoot::Stop, rolled),
+                (EdgeOverflow::KeepEdges, WallFoot::Stop, kept),
                 (EdgeOverflow::RollPast, WallFoot::Stop, rolled),
                 (EdgeOverflow::KeepEdges, WallFoot::CutUnder, whole),
                 (EdgeOverflow::RollPast, WallFoot::CutUnder, whole),
@@ -173,19 +173,13 @@ fn a_chamfer_wider_than_the_short_face_beside_it_stops_at_the_floor() {
                     }
                 };
                 let case = format!("{what} h {h} chamfer {a} x {b} {over:?} {foot:?}");
-                // the blend that keeps a rim's far edge is row PF7858's: refused till then, the size
-                // that fits named
-                let refused =
-                    what != "step" && (over, foot) == (EdgeOverflow::KeepEdges, WallFoot::Stop);
                 match chamfered(&body, e, size, over, foot) {
-                    Err(e) if refused && e.contains("too large; it builds up to") => {}
-                    Ok(_) if refused => wrong.push(format!("{case}: built")),
                     Err(e) => wrong.push(format!("{case}: {e}")),
                     Ok(o) => {
                         let took = vol(&body) - vol(&o);
                         let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
                         let clean = report.is_clean() && report.class == Class::Solid;
-                        println!("{case}: took {took}, not kept {kept}, clean {clean}");
+                        println!("{case}: took {took}, clean {clean}");
                         if !clean || (took - takes).abs() > 1e-8 {
                             wrong.push(format!("{case}: took {took}, not {takes}"));
                         }
@@ -213,7 +207,7 @@ fn a_chamfer_past_a_short_net_face_stops_at_the_floor_or_is_refused() {
         let rolled = turned(section(0.2, 1.0, 1.0, false));
         let size = Chamfer::Equal(mm(1.0));
         match chamfered(&net, e, size, EdgeOverflow::RollPast, WallFoot::Stop) {
-            Err(e) if what != "step" && e.contains("too large; it builds up to 0.1") => {}
+            Err(e) if what != "step" && e.contains("too large; 0.1") => {}
             Err(e) => wrong.push(format!("net {what}: {e}")),
             Ok(o) => {
                 let took = vol(&net) - vol(&o);

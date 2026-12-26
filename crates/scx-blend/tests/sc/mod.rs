@@ -15,7 +15,9 @@
     clippy::cast_precision_loss
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, WallFoot, blend, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, WallFoot, blend, blend_with,
+};
 use scx_bodyq::{ChainAngles, tangent_edge_chain};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -295,6 +297,26 @@ pub fn blended_cut_under(
     with_cx(|cx| blend_with(b, &[ask], &opts, cx).map(|d| d.done.body))
 }
 
+/// A blend of `edges` by `size` with `section`, rolled past the far edge of a face narrower than it
+/// ([`EdgeOverflow::RollPast`]): where that edge is a wall's foot, it stops on the wall carried down.
+pub fn blended_past(
+    b: &Brep,
+    edges: &[EdgeId],
+    size: Size,
+    section: Section,
+) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size,
+        section,
+    };
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(b, &[ask], &opts, cx).map(|d| d.done.body))
+}
+
 /// [`round`] cut under a wall's foot ([`WallFoot::CutUnder`]).
 pub fn round_cut_under(b: &Brep, edges: &[EdgeId], r: f64) -> Result<Brep, InsertError> {
     blended_cut_under(b, edges, Size::Radius(mm(r)), Section::Circle)
@@ -315,14 +337,30 @@ pub fn round(b: &Brep, edges: &[EdgeId], r: f64) -> Result<Brep, InsertError> {
     blended(b, edges, Size::Radius(mm(r)), Section::Circle)
 }
 
-/// SolidCraft's `solid.chamfer` of `edges` (no tangent chain), equal distance `d`.
+/// `edges` blended, their far edges kept where they can be, asked for by name.
+pub fn blended_keeping(
+    b: &Brep,
+    edges: &[EdgeId],
+    size: Size,
+    section: Section,
+) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size,
+        section,
+    };
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::KeepEdges,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(b, &[ask], &opts, cx).map(|d| d.done.body))
+}
+
+/// SolidCraft's `solid.chamfer` of `edges` (no tangent chain), equal distance `d`, as
+/// [`blended_keeping`].
 pub fn chamfer(b: &Brep, edges: &[EdgeId], d: f64) -> Result<Brep, InsertError> {
-    blended(
-        b,
-        edges,
-        Size::Chamfer(Chamfer::Equal(mm(d))),
-        Section::Chord,
-    )
+    let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+    blended_keeping(b, edges, size, Section::Chord)
 }
 
 /// The fillet SolidCraft's default makes: the picks at `ps` with their tangent chain.

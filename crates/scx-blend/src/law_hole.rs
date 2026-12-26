@@ -451,6 +451,7 @@ pub(crate) fn hole_fill(
     }
     Ok((
         CornerFill {
+            retried: None,
             hole,
             sheet: made.body,
             faces: t.fill.faces,

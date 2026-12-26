@@ -14,6 +14,7 @@ use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -22,6 +23,7 @@ use scx_surface::{Closed, Extrusion, Plane, Procedural, Surface};
 
 use super::super::super::section::Order;
 use super::super::super::{Contact, Intersection, IntersectionCurve, Overlap, intersect};
+use super::stands_alone;
 
 const TOL: f64 = 1e-9;
 
@@ -577,6 +579,180 @@ fn a_tangential_departure_from_a_span_beside_the_plane_keeps_its_crossing() {
             for (a, x) in at.iter().zip(xs) {
                 assert!((a - x).abs() <= 1e-9, "{near:e}, {end:e}: {a} for {x}");
             }
+        }
+    }
+}
+
+/// SolidCraft #36862: a side of degree 5 that starts on the plane, rises 9.8e-6 off it as the cube of the way, dips
+/// through it at `t = 0.2008` and lies in it from the knot at 5 on. Both of the first are inside the tolerance, and
+/// turned in space the start is at the plane to the rounding of its coordinates for longer than that: its height is read
+/// more closely there, beside the strip as on a side without one. Upright and turned: the start's ruling, the
+/// crossing's and the strip's end.
+#[test]
+fn a_rise_and_a_dip_beside_a_strip_keep_their_lines_when_turned() {
+    let turned = Frame::new(
+        Point3::new(
+            -14.739_209_906_460_555,
+            13.310_551_970_676_826,
+            -16.787_552_928_783_71,
+        ),
+        Vec3::new(0.0, 0.885_555_617_277_934_9, 0.464_533_366_624_504_2).cross(Vec3::new(
+            -0.840_803_754_411_6,
+            0.251_470_514_556_500_77,
+            -0.479_386_719_544_927_06,
+        )),
+        Vec3::new(0.0, 0.885_555_617_277_934_9, 0.464_533_366_624_504_2),
+    )
+    .unwrap();
+    for (what, f) in [("upright", Frame::WORLD), ("turned", turned)] {
+        let at = |x: f64, y: f64, z: f64| f.origin() + *f.x() * x + *f.y() * y + *f.z() * z;
+        let points = (0..12)
+            .map(|i| {
+                let y = match i {
+                    3 => 0.007_432_072_195_712_461_5,
+                    4 => -0.261_707_758_106_173_86,
+                    _ => 0.0,
+                };
+                let p = at(0.2 * f64::from(i), y, 0.0);
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        let mut knots = vec![0.0; 5];
+        knots.extend((0..=7).map(f64::from));
+        knots.extend([7.0; 5]);
+        let c = NurbsCurve::new(KnotVector::new(5, knots).unwrap(), points, None).unwrap();
+        let start = c.point(0.200_8, scx_nurbs::Approach::Above).unwrap();
+        let crossing = Point3::new(start[0], start[1], start[2]);
+        let (s, se) = swept(c, *f.z(), [0.0, 0.4]);
+        let top = plane(at(0.0, 0.0, 0.0), *f.y(), *f.x());
+        let over = rect(-5.0, -5.0, 5.0, 5.0);
+        let tol = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let got = intersect(
+            &s,
+            &se,
+            &top,
+            &over,
+            [Accuracy::new(Length::from_mm(1e-5)).unwrap(); 2],
+            tol,
+        );
+        let Closed::Solved(Intersection::Mixed { curves, .. }) = got else {
+            panic!("{what}: {got:?}");
+        };
+        let along = |p: Point3| (p - f.origin()).dot(*f.x());
+        let mut xs: Vec<f64> = curves.iter().map(|c| along(ends(c)[0])).collect();
+        xs.sort_by(f64::total_cmp);
+        let [a, b, c] = xs[..] else {
+            panic!("{what}: {xs:?}");
+        };
+        // turned, the coordinates' rounding moves where the cube leaves the plane by some 1e-5
+        assert!(a.abs() < 1e-4, "{what}: {xs:?}");
+        assert!((b - along(crossing)).abs() < 1e-4, "{what}: {xs:?}");
+        assert!(c > 1.0 && c < 2.2, "{what}: {xs:?}");
+    }
+}
+
+/// The same side upright, the plane turned by 1e-15 about its x, so that along the rulings its height
+/// changes by 4e-16 mm: the true section leaves the side's end along a curve, and is as far from it as
+/// where the side is 4e-16 up, over 1e-5 mm on. The end's line answers for it and says so, and
+/// where the plane keeps too little of it for a line, no point is given in its place.
+#[test]
+fn a_side_s_end_answers_for_the_rounding_beside_it_with_its_true_bound() {
+    let points = (0..12)
+        .map(|i| {
+            let y = match i {
+                3 => 0.007_432_072_195_712_461_5,
+                4 => -0.261_707_758_106_173_86,
+                _ => 0.0,
+            };
+            [0.2 * f64::from(i), y, 0.0]
+        })
+        .collect();
+    let mut knots = vec![0.0; 5];
+    knots.extend((0..=7).map(f64::from));
+    knots.extend([7.0; 5]);
+    let c = NurbsCurve::new(KnotVector::new(5, knots).unwrap(), points, None).unwrap();
+    let at = |t: f64| c.point(t, scx_nurbs::Approach::Above).unwrap();
+    let (mut lo, mut hi) = (0.0, 0.1);
+    for _ in 0..60 {
+        let m = 0.5 * (lo + hi);
+        if at(m)[1] < 4e-16 { lo = m } else { hi = m }
+    }
+    let far = at(lo)[0];
+    assert!(far > 1e-5 && far < 1e-4, "{far:e}");
+    let (s, se) = swept(c, Vec3::Z, [0.0, 0.4]);
+    let top = plane(Point3::ORIGIN, Vec3::new(0.0, 1.0, -1e-15), Vec3::X);
+    let mm = |x: f64| Length::from_mm(x);
+    let ask = |over: Extent2d, flip: bool| {
+        let acc = [Accuracy::new(mm(1e-5)).unwrap(); 2];
+        let res = Resolution::new(mm(1e-5)).unwrap();
+        if flip {
+            intersect(&top, &over, &s, &se, acc, res)
+        } else {
+            intersect(&s, &se, &top, &over, acc, res)
+        }
+    };
+    for flip in [false, true] {
+        let got = ask(rect(-5.0, -5.0, 5.0, 5.0), flip);
+        let Closed::Solved(Intersection::Mixed { curves, .. }) = got else {
+            panic!("{flip}: {got:?}");
+        };
+        let end = curves.iter().find(|c| ends(c)[0].x.abs() < 1e-12);
+        let near = end.map(|c| c.near.mm());
+        assert!(
+            near.is_some_and(|n| n >= far && n <= 2.0 * far),
+            "{flip}: {far:e} {near:?}"
+        );
+        // The plane's second axis is -z: it keeps the last 5e-6 mm of the rulings, where the section
+        // is `far` from the end's. A point there could not say so (t2's control).
+        let got = ask(rect(-5.0, -5.0, 5.0, -0.399_995), flip);
+        assert!(matches!(got, Closed::General), "{flip}: {got:?}");
+    }
+}
+
+/// A ruling kept over 3e-6 mm, from 11e-6 to 14e-6 along z: its middle stands for it at the origin,
+/// and not at z = 2^37, where a double's spacing is 3e-5 and the point stored is 11e-6 short of the
+/// nearer end though both ends round to it (t2's control, PF8063).
+#[test]
+fn a_point_stands_for_a_short_ruling_only_as_it_is_stored() {
+    let (along, kept) = (Vec3::Z, [11e-6, 14e-6]);
+    for (z, want) in [(0.0, true), (137_438_953_472.0, false)] {
+        let q = Point3::new(0.0, 0.0, z);
+        let [a, b] = kept.map(|v| q + along * v);
+        let point = a + (b - a) * 0.5;
+        assert!((b - a).length() <= 1e-5);
+        let line = (q.map(Ivl::from), along);
+        let alone = |near: f64| stands_alone(point, line, kept, Ivl::from(near), 1e-5);
+        assert_eq!(alone(0.0), want, "{z}");
+        // half the ruling is 1.5e-6: what is left of the tolerance is 8.5e-6
+        assert_eq!(alone(8.4e-6), want, "{z}");
+        assert!(!alone(8.6e-6), "{z}");
+    }
+    // the same as a wall that leaves the plane at a crease, on the ruling the plane cuts to 3e-6
+    for (z, flip) in [(0.0, false), (0.0, true)]
+        .into_iter()
+        .chain([(137_438_953_472.0, false), (137_438_953_472.0, true)])
+    {
+        let pts = [[-1.0, 0.0, z], [0.0, 0.0, z], [1.0, 1.0, z]];
+        let (s, se) = polyline(&pts, along, [11e-6, 1.0]);
+        let p = plane(Point3::new(0.0, 0.0, z), Vec3::Y, Vec3::X);
+        let pe = rect(-5.0, -14e-6, 5.0, 5.0);
+        let mm = |x: f64| Length::from_mm(x);
+        let acc = [Accuracy::new(mm(1e-5)).unwrap(); 2];
+        let res = Resolution::new(mm(1e-5)).unwrap();
+        let got = if flip {
+            intersect(&p, &pe, &s, &se, acc, res)
+        } else {
+            intersect(&s, &se, &p, &pe, acc, res)
+        };
+        let points = match &got {
+            Closed::Solved(Intersection::Mixed { points, .. }) => &points[..],
+            _ => &[],
+        };
+        if z == 0.0 {
+            let [at] = points else { panic!("{got:?}") };
+            assert!(near(at.point, [0.0, 0.0, 12.5e-6]), "{at:?}");
+        } else {
+            assert!(points.is_empty(), "{flip}: {got:?}");
         }
     }
 }
@@ -1148,6 +1324,8 @@ fn two_crossings_are_one_through_a_seam_only_where_they_are_within_the_tolerance
         v_at: 0.0,
         swapped: false,
         off: 0.0,
+        held: 0.0,
+        read: 0.0,
         net: None,
     };
     let at = super::Heights {
@@ -1160,7 +1338,7 @@ fn two_crossings_are_one_through_a_seam_only_where_they_are_within_the_tolerance
         drift: 0.0,
         loose: 0.0,
         lean: 0.0,
-        climb: scx_num::interval::Ivl::from(0.0),
+        climb: Ivl::from(0.0),
         fine: None,
     };
     for (part, n) in [(0.4, 2), (0.6, 3), (0.8, 3)] {
@@ -1451,6 +1629,8 @@ fn a_spent_search_is_not_asked_again() {
         v_at: 0.0,
         swapped: false,
         off: 0.0,
+        held: 0.0,
+        read: 0.0,
         net: None,
     };
     let at = super::Heights {
@@ -1463,28 +1643,22 @@ fn a_spent_search_is_not_asked_again() {
         drift: 0.0,
         loose: 0.0,
         lean: 0.0,
-        climb: scx_num::interval::Ivl::from(0.0),
+        climb: Ivl::from(0.0),
         fine: None,
     };
-    let (over, normal) = (
-        Extent1d::new(0.0, 1.0).unwrap(),
-        Vec3::Y.normalized().unwrap(),
-    );
+    let over = Extent1d::new(0.0, 1.0).unwrap();
     let mut spent = Budget::new(0);
+    assert_eq!(at.turns(over, &mut spent).err(), Some(super::Left::Unread));
     assert_eq!(
-        at.turns(over, normal, &mut spent).err(),
-        Some(super::Left::Unread)
-    );
-    assert_eq!(
-        at.closer(over, normal, &mut spent).err(),
+        at.closer([0.0, 1.0], &[], &mut spent).err(),
         Some(super::Left::Unread)
     );
     let mut budget = Budget::new(super::PIECE_BUDGET);
-    let turns = at.turns(over, normal, &mut budget).unwrap();
+    let turns = at.turns(over, &mut budget).unwrap();
     let used = budget.used();
     // the touch at 10 from the origin is under a double's rounding for longer than 1e-9
     assert_eq!(at.met(&turns).err(), Some(super::Left::Sign));
-    assert_eq!(at.closer(over, normal, &mut budget).unwrap().len(), 1);
+    assert_eq!(at.closer([0.0, 1.0], &[], &mut budget).unwrap().len(), 1);
     assert!(used > 0 && budget.used() > used);
 }
 
@@ -1685,6 +1859,8 @@ fn crossings_at_the_next_float_are_one_only_between_opposite_sides() {
             v_at: 0.0,
             swapped: false,
             off: 0.0,
+            held: 0.0,
+            read: 0.0,
             net: None,
         };
         let at = super::Heights {
@@ -1697,7 +1873,7 @@ fn crossings_at_the_next_float_are_one_only_between_opposite_sides() {
             drift: 0.0,
             loose: 0.0,
             lean: 0.0,
-            climb: scx_num::interval::Ivl::from(0.0),
+            climb: Ivl::from(0.0),
             fine: None,
         };
         let roots = [1.0_f64, 1.0_f64.next_up()].map(super::Found::at);
@@ -2280,6 +2456,60 @@ fn a_strips_end_takes_nothing_of_a_span_no_double_parts() {
                 &[(&line, &image)],
             );
             assert!(got.is_some(), "{back} {side}");
+        }
+    }
+}
+
+/// Row PF9176: a flat net wall a hair to one side of the plane all the way, a tenth of the tolerance
+/// off it and a little nearer at one end, is in it as one that crosses it by a hair is. The nearest
+/// ruling was read as all there is, and where the plane's extent ends before it, as nothing. The
+/// strip the two share is the plane's extent, `3 x 4`, whichever end is nearer and on either side;
+/// a plane that ends before the wall shares nothing with it, and past the tolerance neither does any.
+#[test]
+fn a_flat_wall_a_hair_beside_the_plane_all_the_way_is_in_it() {
+    let g = ground();
+    for side in [1.0, -1.0] {
+        for (h, meets) in [
+            ([1e-10, 1.1e-10], true),
+            ([1.1e-10, 1e-10], true),
+            ([2e-8, 2.1e-8], false),
+        ] {
+            let at = |x: f64, y: f64, h: f64| [x, y, side * h];
+            let rows = [
+                at(0.0, 0.0, h[0]),
+                at(0.0, 10.0, h[0]),
+                at(6.0, 0.0, h[1]),
+                at(6.0, 10.0, h[1]),
+            ];
+            let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = scx_nurbs_surface::NurbsSurface::new(
+                knots(),
+                knots(),
+                scx_nurbs_surface::Net::new(2, 2, rows.to_vec()).unwrap(),
+                None,
+            )
+            .unwrap();
+            let s = Surface::Nurbs(Arc::new(net));
+            let se = rect(0.0, 0.0, 1.0, 1.0);
+            let over = |pe: &Extent2d| intersect(&s, &se, &g, pe, acc(), res());
+            let got = over(&rect(1.0, 2.0, 4.0, 6.0));
+            if !meets {
+                assert!(
+                    matches!(got, Closed::Solved(Intersection::Empty)),
+                    "{got:?}"
+                );
+                continue;
+            }
+            let Closed::Solved(Intersection::Coincident(o)) = got else {
+                panic!("{side} {h:?}: {got:?}");
+            };
+            let shared: f64 = o.iter().map(|x| area(&x.on_b).abs()).sum();
+            assert!((shared - 12.0).abs() <= 1e-9, "{side} {h:?}: {shared}");
+            let miss = over(&rect(7.0, 2.0, 9.0, 6.0));
+            assert!(
+                matches!(miss, Closed::Solved(Intersection::Empty)),
+                "{miss:?}"
+            );
         }
     }
 }

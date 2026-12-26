@@ -171,10 +171,12 @@ impl Pair<'_> {
                 hi = mid;
             }
         }
+        // the end found short of `G`: this radius is named as one that fits, so it is not to lie
+        // past the reach by half the last step, as the middle may
         Ok(Some(Ball {
             on_g,
             within,
-            rho: 0.5 * (lo + hi),
+            rho: lo,
         }))
     }
 }

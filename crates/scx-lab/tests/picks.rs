@@ -685,3 +685,55 @@ fn torus_groove_rim_sphere_junctions_meet_the_closed_forms() {
     assert!(up.iter().chain(&down).all(|e| all.contains(e)));
     assert_eq!(up.len() + down.len(), all.len());
 }
+
+/// `disc_rim_overflow` with bites 23 degrees apart (Brett's report 47f0895c, row PF8550): the
+/// sliver between the bites is a second body, and `between(cyl, top)` takes the top rim of both,
+/// every circle of radius 50 at the top and nothing else. These are the edges the viewer marks.
+#[test]
+fn the_disc_s_top_rim_is_taken_on_the_sliver_between_its_bites_too() {
+    let path = format!(
+        "{}/cases/disc_rim_overflow.rhai",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let source = std::fs::read_to_string(path).unwrap_or_default();
+    let values = at(&[
+        ("at", Value::Num(-85.0)),
+        ("turn2", Value::Num(23.0)),
+        ("r", Value::Num(10.0)),
+    ]);
+    let case = load(&source, &values).unwrap_or_else(|e| panic!("{e}"));
+    let node = case
+        .nodes
+        .iter()
+        .position(|n| matches!(n, scx_lab::case::Node::Blend { .. }))
+        .unwrap_or_else(|| panic!("no blend"));
+    let (body, mut took) =
+        blend_targets(&case, node, Mode::Sample).unwrap_or_else(|x| panic!("{x:?}"));
+    assert_eq!(body.lumps().count(), 2);
+    let mut rims: Vec<scx_brep::EdgeId> = body
+        .edges()
+        .filter(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => {
+                (c.radius().mm() - 50.0).abs() < 1e-9
+                    && [e.start(), e.end()]
+                        .iter()
+                        .all(|v| (v.point().z - 20.0).abs() < 1e-9)
+            }
+            _ => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    rims.sort_unstable();
+    took.sort_unstable();
+    assert_eq!(took, rims);
+    // the sliver's arc is the one 0.04 long
+    let short = rims
+        .iter()
+        .filter_map(|e| body.edge(*e))
+        .filter(|e| e.start().point().distance(e.end().point()) < 0.1)
+        .count();
+    assert_eq!(short, 1);
+}

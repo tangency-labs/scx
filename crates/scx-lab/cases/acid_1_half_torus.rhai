@@ -23,7 +23,7 @@
 //   + boss + notch + rounds       4355.072 +- 0.3   (the acid test's own stage 5)
 // The boss's place plays no part: at 45 degrees the volume is the same.
 
-describe("acid_1_half_torus", "Acid test 1: a half torus with a notch in its rim, the rims rounded, a boss under it, shelled. Fails today: nurbs on (PF7833, PF7835)");
+describe("acid_1_half_torus", "Acid test 1: a half torus with a notch in its rim, the rims rounded, a boss under it, shelled. Fails today: notch and rounds with nurbs on (PF7835)");
 
 let notch  = choice("notch", "no", ["yes", "no"]);
 let rounds = choice("rounds", "yes", ["yes", "no"]);
@@ -73,7 +73,6 @@ if rounds == "yes" {
 
 if wall > 0.0 {
     // The notch and the rounds together build since PF7686.
-    // PF7833: with nurbs on it refuses every body here that it answers, even the bare half torus.
     // PF7835: with nurbs on, notch and rounds, it has no answer in 15 minutes, so those twins are not points.
     out = shell(out, open, wall);
     expect(out, #{ check: "clean" });

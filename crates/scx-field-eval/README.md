@@ -1,15 +1,52 @@
-# SCX CPU field evaluator
+# scx-field-eval
+
+Evaluates field graphs from [scx-field](../scx-field/README.md) on the CPU: values, gradients, and
+bounds that are safe to rely on.
+
+## What it handles
+
+- Single points, and batches evaluated eight points at a time.
+- Gradients in space, and derivatives with respect to chosen constants.
+- Bounds over a box, and a filter for the cells a surface might cross.
+- An enclosure of a field's volume, and whether two fields overlap in a domain.
+- Smaller plans for one region, and direct previews of a field without a mesh.
+- Shared work budgets and cancellation.
+
+## Main entry points
+
+- `Evaluator::new`: compiles a `Graph` once. The evaluator is itself a `Field`.
+- `Evaluator::value_at` and `Evaluator::gradient_at`: return `Answer`, which may be
+  `Answer::Undecided`.
+- `Evaluator::batch_with_budget`, `Evaluator::batch_cancellable`.
+- `Evaluator::candidate_cells`, `Evaluator::volume_enclosure`, `Evaluator::interference`.
+- `Study`: changes constants without compiling again.
+- `Regional`, `render::render`, `isolate_axis_edge`.
+
+## How it fits
+
+- Builds on [scx-num](../scx-num/README.md) and [scx-field](../scx-field/README.md).
+- Used by [scx-hybrid](../scx-hybrid/README.md).
+
+## More
+
+- [Parameter derivatives](PARAMETER.md), [regional evaluation](REGIONAL.md) and
+  [direct previews](RENDER.md).
+- [Queries from another process](PROTOCOL.md), with a Python client and a parameter sweep.
+- [What the solver checks prove](proofs/README.md) and what they assume.
+- [Batch measurements](PERFORMANCE.md) and a [comparison with Fidget](COMPARISON.md).
+- [A panel solver for load screening](examples/wing/WING.md) of the wing example.
+
+## Using an evaluator
 
 Compile a validated graph once with `Evaluator::new`. The plan shares each
 reachable node within its coordinate frame. Keep the provider alive while
-using the plan. References are resolved afresh for each sample. Gradients
-are spatial derivatives in the parent frame, with `Unknown` at ambiguous
-Boolean ties and primitive singularities. For derivatives with respect to selected constants, use the separate
-[study API](PARAMETER.md).
+using the plan. References are resolved afresh for each scalar query or
+typed batch. Gradients are spatial derivatives in the parent frame, with
+`Unknown` at ambiguous Boolean ties and primitive singularities.
 
 Use `batch_with_budget(&points, &mut budget, &stop)` for self-contained
 fields with SCX `Point3` inputs. A single point runs scalar. Full eight-point
-packets use the same vectorizable loops as the unmetered path. Both reserve
+packets use the same vectorisable loops as the unmetered path. Both reserve
 the entire batch before sampling, charging each reachable instruction once
 per point and coordinate frame. Unused nodes and padding are free. A short
 budget charges through the first point that would exceed the limit and
@@ -32,7 +69,7 @@ expression can have a dimensionless value, so its scalar result remains f64.
 
 `batch_cancellable` accepts up to 1,048,576 points, preserves input order,
 and discards partial results on cancellation. Primitive, Boolean and scalar expression graphs process eight
-points per packet with independent binary64 arithmetic. LLVM may vectorize
+points per packet with independent binary64 arithmetic. LLVM may vectorise
 this code without unsafe intrinsics. External providers and short tails run
 in scalar order. Failed packets retry in scalar order to report the earliest
 error. The cancellation callback should observe a flag, since poll counts
@@ -47,35 +84,36 @@ operations on the supplied matrix coefficients. Bounds refer to the
 mathematical field, without allowance for manufacturing tolerance or
 measurement error. Point samples alone do not certify clearance.
 
-## Reproduce
+## Batches with undecided points
 
-Run from the repository root.
+Use `values_at(&points, &mut budget, &stop)` to keep sampling after a
+numerical uncertainty. An `Answer::Undecided { node }` occupies that point's
+place in the result. Use `samples_at` for both value and gradient. A known
+scalar survives an ambiguous gradient in `Sample { value, gradient }`. A
+selected derivative that the provider does not support fails the request.
+These are numerical samples, with the same interpretation as `value_at` and
+`gradient_at`. For pruning, use cell bounds.
 
-```sh
-cargo test -p scx-field-eval
-cargo xtask layers
-cargo run --release -p scx-field-eval --example bench
-cargo rustc -p scx-field-eval --release --lib -- --emit=asm
-```
+Both APIs accept up to 1,048,576 kernel points. They reuse scalar scratch and
+charge each point one tape plus the provider queries reached in input order.
+The first admitted point resolves every reachable external instruction before
+any frame transform or arithmetic. These lookups can make the first point
+slower, but add no units to its budget charge. A binding failure retains
+that first tape charge. An empty batch with externals charges one tape to
+check revisions. An empty self-contained batch costs zero units.
+Providers must keep each borrowed snapshot immutable during the call.
+The following batch resolves afresh. Any binding failure, cancellation,
+exhaustion or hard point error discards the entire batch. `BatchQueryError`
+includes a zero-based point index for point failures and a `QueryError`
+with the cause and source node when known.
 
-On an Intel Xeon Platinum 8573C with Rust 1.100.0, the default x86-64
-release build emitted packed double division and square root instructions
-(`divpd`, `sqrtpd`). One shared VM run on box minus sphere measured the
-following wall times in nanoseconds per point. Other builds were running
-concurrently. These figures illustrate the workload and are unsuitable as
-performance gates.
+In the six-point test with an external field shared across two placements,
+`samples_at` charges 79 units for six tapes, 11 provider samples and nine
+gradients. Separate `value_at` and `gradient_at` calls charge 131 units.
+The batch resolves the two external instructions once each, compared with
+22 lookups across those individual calls. Provider work remains scalar.
 
-| Points | Original batch | Current scalar calls | Current batch |
-| ---: | ---: | ---: | ---: |
-| 1 | 330.9 | 487.1 | 605.4 |
-| 256 | 151.7 | 400.6 | 44.6 |
-| 65,536 | 216.2 | 382.1 | 139.4 |
-
-The original batch used a scalar tape with reusable scratch. Current scalar
-calls allocate scratch per point. The benchmark includes output allocation
-for batches and omits input generation and graph compilation for both.
-
-## Clipped delta wing design sweep
+## Example: a delta wing design sweep
 
 Run the CPU example with a fresh output path. Omit the path to screen only.
 
@@ -102,36 +140,22 @@ Integrating the parabolic section yields area equal to two thirds of the
 thickness ratio times chord squared. Integrating again along the span gives
 an independent volume check. At fixed taper the exact volume is unchanged
 by sweep or twist, so differences in their sampled volumes reflect grid
-error. One run selected 65 mm setback, 20 mm tip chord and zero tip
-twist, estimating 52,800 mm³ against 52,906.67 mm³ analytically.
+error.
 
-Use Study::new with the IDs of reachable constant nodes for parameter
-sweeps. Study::set updates every compiled instance across coordinate
+Use `Study::new` with the IDs of reachable constant nodes for parameter
+sweeps. `Study::set` updates every compiled instance across coordinate
 frames and the source graph. Store the winning graph before the next
-iteration. The optimizer and any aerodynamic solver can live in a separate
+iteration. The optimiser and any aerodynamic solver can live in a separate
 application. See [PROTOCOL.md](PROTOCOL.md) for a binary point query worker.
 
-See the [machine-checked obligations](proofs/README.md) and the
-[wing batch measurements](PERFORMANCE.md) for assumptions and scope.
-
 ![Saved SCXF delta wing, a 40 mm span station and its equivalent zero-twist formula](../../docs/assets/field-wing.png)
-
-For preliminary load screening, see [the panel solver and convergence gates](examples/wing/WING.md).
-For repeated edits from other languages see [the Python sweep](PROTOCOL.md).
 
 ## Conservative evidence
 
 Use `volume_enclosure` to bound negative material within a finite box.
 Unknown cells and unvisited regions contribute their full possible volume
-to the upper endpoint. This can be much wider than the difference between
-a sampled estimate and the analytic value. Reproduce the following with
-`cargo run --release -p scx-field-eval --example volume -- target/param-wing.scxf`.
-
-| Wing bounds queries | Lower mm³, rounded down | Upper mm³, rounded up |
-| ---: | ---: | ---: |
-| 10,000 | 21,392 | 94,706 |
-| 100,000 | 42,527 | 64,649 |
-| 1,000,000 | 48,715 | 57,221 |
+to the upper endpoint. More queries narrow the range. Try it on the exported wing with
+`cargo run --release -p scx-field-eval --example volume -- target/best-wing.scxf`.
 
 Use `interference` to check whether two fields overlap in a given domain.
 The result is Separated only when every cell lies strictly outside at least
@@ -141,26 +165,59 @@ and cell tolerance control work, without weakening the sign criteria.
 A global conclusion requires a domain covering all possible interference,
 stable providers and conservative enclosures for the mathematical inputs.
 
-### Budgeted CPU sampling
+### Distance to the zero set
 
-The release bench above also times admission, stop polling and evaluation
-on the same box-minus-sphere fixture. Medians across 11 runs on a shared
-Xeon Platinum 8573C with rustc 1.100.0, in ns per point, include output
-allocation and exclude graph compilation and input preparation.
+`Evaluator::distance_to_zero` bounds the unsigned Euclidean distance in mm
+from a point to the field's zeros **inside a closed query box**. The point
+can be outside. A closer zero outside the box is invisible to this query.
+A zero with no change of sign still counts, including one left by a Boolean
+cancellation. This measures the zero set as defined by the expression.
 
-| Points | Scalar calls | Packed batch | Budgeted batch |
+The search visits cells in increasing order of their lower distance bounds.
+It projects the query onto each box, encloses the distance with outward
+rounding and excludes cells whose field range misses zero. Unvisited or
+undecidable cells still constrain the lower endpoint. A finite upper endpoint
+comes with a `DistanceWitness`. `At(p)` certifies an exact zero at p.
+`Between(a, b)` certifies a zero on the closed segment from a to b. Its
+endpoints have opposite weak signs and all operations are continuous on the
+box enclosing the segment. A sign flip across a pole cannot qualify.
+External providers carry no continuity promise, so only an exact zero
+enclosure supplies a witness for graphs with external leaves.
+
+Consider two boxes centered at the origin with half lengths (1, 6, 6)
+and (6, 2, 6) mm. Their union has scalar −2 at the origin. The nearest
+exit moves 1 mm along X and 2 mm along Y, so its distance is √5 mm.
+The [crossing bars test](src/distance/tests.rs) uses [−8, 8]³ mm and a
+requested width of 0.01 mm. Bounds below are rounded outward.
+
+| Cells visited | Lower mm | Upper mm | Work units |
 | ---: | ---: | ---: | ---: |
-| 1 | 92.5 | 117.5 | 131.1 |
-| 256 | 97.4 | 25.5 | 24.8 |
-| 65,536 | 97.7 | 30.0 | 26.7 |
+| 64 | 0 | 3.000521 | 283 |
+| 512 | 1.972466 | 2.250452 | 2,084 |
+| 4,096 | 2.222597 | 2.236545 | 16,432 |
+| 5,111 | 2.226507 | 2.236503 | 20,495 |
 
-The one-point batch takes the scalar path. Both batch variants share the
-packet function, which emitted packed double division and square root
-instructions in this build. Timings vary with host load and test order.
-The small differences between batch variants do not establish a speedup
-from accounting.
+Each `ZeroDistance` includes the number of cells visited. `Within`
+certifies the requested interval width and includes a witness. `Empty`
+proves there are no zeros in the box. `Unresolved` retains the available
+bounds, with an infinite upper endpoint if no finite witness was found.
 
-## Spatial specialization and rendering
+Tangencies and many equally near zeros can leave a search unresolved.
+At the centre of a sphere of radius 2 mm, every surface point is equally
+near. With the same box and requested width as above, the search reaches
+the cap of 10,000 cells (20,020 work units) with a bracket and distance
+bounds of [1.856155, 2.001416] mm, rounded outward.
+
+The cell cap limits queue growth. Shared budget exhaustion, cancellation
+and hard provider errors abort the query. Each cell costs one unit plus
+all graph enclosures and provider work, including probes. The compiler
+checks continuity where defined as it emits each instruction. This check
+is independent of packed evaluation and adds no per-query tape scan.
+
+Run `cargo test -p scx-field-eval distance::` for the analytic cases, work
+checks and failure paths.
+
+## Regions and rendering
 
 [Regional tapes](REGIONAL.md) reduce a plan over a closed box.
 The [direct preview](RENDER.md) uses them to sample a field without

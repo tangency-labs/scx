@@ -59,14 +59,15 @@
 //! holds the sphere's centre (mirror geometry: there the two cones meet on the bisector). NURBS
 //! images of these faces are not taken (until PF6194 settles their reading).
 //!
-//! The same groove on an analytic torus (a torus's tube) has no cone for a rim's chamfer:
-//! there the law is built from each wall's whole-rim chamfer by the blend ([`host`], rows
-//! `PF6268`, `PF6270`), chosen up front from the host's kind. A rod's joins it with row
-//! `PF1992` (its whole rim's chamfer holding its setbacks). Any other chamfer (one rim, a rod,
-//! NURBS images of a torus, a coil's helicoidal walls) is the blend's.
+//! The same groove on a torus (a torus's tube) or a rod has no cone for a rim's chamfer: there the
+//! law is built from each wall's whole-rim chamfer by the blend ([`host`], rows `PF6268`,
+//! `PF6270`, `PF7999`), chosen up front from the host's kind: a torus, a cylinder, or a net that
+//! closes both ways or runs straight, as their images do, read as the net it is (rows `PF6337`,
+//! `PF6375`). Any other chamfer (one rim, a coil's helicoidal walls) is the blend's.
 
 mod host;
 mod host_seam;
+pub(crate) use host::carried;
 
 use std::sync::Arc;
 
@@ -88,7 +89,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_ssi::SsiError;
 use scx_surface::blend::{Blend, Section, Side, Support};
-use scx_surface::{Surface, pcurve_of};
+use scx_surface::{Surface, SurfaceError, pcurve_of};
 
 use crate::carry_on::{own, stopped, stops};
 use crate::insert::{Blended, InsertError, MadeFace};
@@ -120,9 +121,18 @@ pub enum GrooveTipError {
     /// On the host cut by one wall alone, not exactly one loop of the wall runs through the
     /// groove's rim, or (with its cause) whether one does was not decided.
     RimLoop(Option<CurveError>),
+    /// The host's point nearest the wall's whole rim was not found on its net (row `PF7393`).
+    HostFoot(SurfaceError),
     /// The part runs out through the sides of the slab one wall is cut by: the host comes back
     /// beside the wall's whole rim (row `PF7095`).
     SlabSide,
+    /// A wall's net is not carried on over the slab the wall is cut by (row `PF7393`).
+    WallNet,
+    /// Other material stands on the rod where a bevel runs out on it, and the cut would go in under
+    /// it (row `PF7999`).
+    RunsUnder,
+    /// The picked solid does not come apart from the body's others (row `PF7999`).
+    OtherSolid,
     /// A wall's whole-rim chamfer keeps one offset where its faces' angle changes along the
     /// rim, so its distance is not held (row `PF1992`).
     NotHeld,
@@ -154,9 +164,13 @@ impl GrooveTipError {
             Self::Boolean(e) => e.kind(),
             Self::Check(e) => e.kind(),
             Self::RimLoop(Some(e)) => e.kind(),
+            Self::HostFoot(e) => e.kind(),
             Self::LeavesNone | Self::NoConeFace | Self::Definition => ErrorKind::Defect,
             Self::RimLoop(None)
             | Self::SlabSide
+            | Self::WallNet
+            | Self::RunsUnder
+            | Self::OtherSolid
             | Self::NotHeld
             | Self::Seam
             | Self::Broken { .. }
@@ -180,7 +194,14 @@ impl core::fmt::Display for GrooveTipError {
                 )
             }
             Self::RimLoop(Some(e)) => write!(f, "the rim's loop is not found: {e}"),
+            Self::HostFoot(e) => write!(f, "the host is not read along the rim: {e}"),
             Self::SlabSide => write!(f, "the part runs out beside one wall's whole rim"),
+            Self::WallNet => write!(f, "a wall's net does not run on as far as its cut"),
+            Self::RunsUnder => write!(f, "a bevel would cut in under what stands on the rod"),
+            Self::OtherSolid => write!(
+                f,
+                "the picked solid does not come apart from the others of the body"
+            ),
             Self::NotHeld => write!(f, "a wall's whole rim is not chamfered at one distance"),
             Self::Seam => write!(f, "the host's own seam is not put back"),
             Self::Broken { .. } => write!(f, "the cut is not sound where its strip is thin"),
@@ -201,7 +222,11 @@ impl Located for GrooveTipError {
             Self::Unresolved { at } => at.map_or_else(Vec::new, |p| p.loci()),
             Self::Check(_)
             | Self::RimLoop(_)
+            | Self::HostFoot(_)
             | Self::SlabSide
+            | Self::WallNet
+            | Self::RunsUnder
+            | Self::OtherSolid
             | Self::NotHeld
             | Self::Seam
             | Self::LeavesNone
@@ -521,18 +546,15 @@ pub(crate) fn chamfer_closing_groove(
     let Some(g) = groove(body, &edges) else {
         return Ok(None);
     };
-    // a torus's groove: the same law from the blend's own chamfers of each wall's whole rim
-    // ([`host`], rows PF6268, PF6270). A rod's waits for its whole rim's chamfer to hold its
-    // setbacks (row PF1992: one offset there leaves option F 0.449 short at s 0.3, Prove and
-    // Sample apart) and stays the blend's.
+    // a torus's or a rod's groove: the same law from the blend's own chamfers of each wall's whole
+    // rim ([`host`], rows PF6268, PF6270, PF7999)
     // perf: PF6268, where it applies: two whole-rim chamfers, and eight Booleans on a slit that
     // mirrors the torus, five on a turned one; measured (release, build wall s, Sample / Prove, the
     // groove's own cut in it): untilted s 0.3 6.14 / 4.41 against the pin's 0.17 / 0.40, s 1.2
     // 1.49 / 2.28 against 1.01 / 1.79; turned 20 degrees, s 1.5, 1.52 / 2.19, which the pin refuses
-    if body
-        .face(g.ball)
-        .is_some_and(|f| matches!(f.surface(), Surface::Torus(_)))
-    {
+    let zone = body.resolution().zone().mm();
+    let host = body.face(g.ball);
+    if host.is_some_and(|f| host::takes(f.surface(), zone)) {
         return host::option_f(body, asks, &g, opts, cx);
     }
     // an isolated grooved ball: the ball and the two walls and no other face, so a bevel run
@@ -769,6 +791,7 @@ fn refused(cause: GrooveTipError, vertex: VertexId, cx: &Cx<'_>) -> InsertError 
         GrooveTipError::Boolean(e) => Some(e.kind()),
         GrooveTipError::Check(e) => Some(e.kind()),
         GrooveTipError::RimLoop(Some(e)) => Some(e.kind()),
+        GrooveTipError::HostFoot(e) => Some(e.kind()),
         _ => None,
     };
     if let Some(k) = kind

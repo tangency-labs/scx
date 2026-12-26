@@ -710,7 +710,7 @@ fn join(t: u32, g: u32, of: &mut [u32], list: &mut Vec<u32>) {
 }
 
 /// A shell: a component of the mesh through shared sides.
-struct Shell {
+pub(crate) struct Shell {
     /// Whether it faces out (positive volume).
     out: bool,
     /// The shell it lies directly inside.
@@ -816,19 +816,32 @@ fn shells(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Shells, MeshError> {
+    let parts = components(mesh, near, budget, stop)?;
+    let list = nested(mesh, &parts, zone, budget, stop)?;
+    Ok(Shells { of: parts.of, list })
+}
+
+/// The shells `parts` of `mesh`, each facing out or in as it is nested.
+pub(crate) fn nested(
+    mesh: &TriMesh,
+    parts: &Components,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Shell>, MeshError> {
     let Components {
-        of,
         members,
         facing,
         boxes,
-    } = components(mesh, near, budget, stop)?;
-    if let Some((_, list)) = facing.iter().zip(&members).find(|(f, _)| f.is_eq()) {
+        ..
+    } = parts;
+    if let Some((_, list)) = facing.iter().zip(members).find(|(f, _)| f.is_eq()) {
         return Err(MeshError::Refused(MeshRefusal::NoVolume {
             triangle: TriangleId(list.first().copied().unwrap_or(0)),
         }));
     }
     let slack = Slack::of(mesh, zone).deep;
-    let holders = holders(mesh, &members, &boxes, slack, budget, stop)?;
+    let holders = holders(mesh, members, boxes, slack, budget, stop)?;
     let count = members.len();
     let mut list = Vec::with_capacity(count);
     for (j, held) in holders.iter().enumerate() {
@@ -849,7 +862,7 @@ fn shells(
         }
         list.push(Shell { out, parent });
     }
-    Ok(Shells { of, list })
+    Ok(list)
 }
 
 /// The shells that hold each shell. No cavity touches another shell here ([`crate::joined`] makes

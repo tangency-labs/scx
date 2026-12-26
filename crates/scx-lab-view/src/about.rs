@@ -377,10 +377,14 @@ pub fn node_label(case: &Case, i: usize) -> String {
         }
         Some(Node::Tapered(t)) => {
             format!(
-                "tapered {}, h {}, draft {}",
+                "tapered {}, h {}, draft {}{}",
                 profile_about(&t.profile),
                 num(t.height),
-                num(t.draft)
+                num(t.draft),
+                match t.corner {
+                    scx_lab::taper::CornerRule::Extend => "",
+                    scx_lab::taper::CornerRule::Tangent => ", tangent corners",
+                }
             )
         }
         Some(Node::Extruded(x)) => {

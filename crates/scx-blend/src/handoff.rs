@@ -60,7 +60,10 @@ fn across_edge<'b>(
 
 /// Runs rail `j` of `run` on to the join at each end where it left its face across a
 /// same-surface edge at a plain join, once its cells prove the stretch past the trace's
-/// bracket lies in the face across (or on the edge, away from its ends).
+/// bracket lies in the face across (or on the edge, away from its ends). An end the plan rolls
+/// on over a seam (`rolled_on`) is left as it is: its rails stop at the crossing, and the piece
+/// past it is traced on the face across in that face's own parameters. A net without a period
+/// has no others there: past its start its first span runs on, not its last (row `PF8771`).
 ///
 /// # Errors
 ///
@@ -72,12 +75,16 @@ pub(crate) fn extend(
     run: &Run,
     verts: [VertexId; 2],
     runs: &mut [[f64; 2]; 2],
+    rolled_on: [bool; 2],
     reach: f64,
     budget: &mut Budget,
 ) -> Result<(), GeomError> {
     let faces = run.faces();
     let ends = run.ends();
-    for (end, &v) in verts.iter().enumerate() {
+    for (end, (&v, seamed)) in verts.iter().zip(rolled_on).enumerate() {
+        if seamed {
+            continue;
+        }
         for j in 0..2 {
             let (Some(TraceEnd::Boundary { bracket }), Some(TraceEnd::Join { .. })) = (
                 ends.get(j).and_then(|e| e.get(end)),

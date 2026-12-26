@@ -39,7 +39,7 @@
 
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_brep::Brep;
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -51,6 +51,7 @@ use scx_surface::Surface;
 use scx_surface::blend::{Blend, Size as DefSize};
 
 use crate::TraceError;
+use crate::link_edge::LinkEdge;
 
 /// How square an axis must be to the spine's to count as it (a sine).
 const ON_AXIS: f64 = 1e-9;
@@ -242,20 +243,20 @@ pub(crate) struct RailBelow {
 /// The inversions' budget and stop.
 pub(crate) fn rail_below_resolution(
     body: &Brep,
-    edge: EdgeId,
+    edge: &LinkEdge<'_>,
     blend: &Blend,
     t: f64,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RailBelow>, TraceError> {
-    let Some(e) = body.edge(edge) else {
+    let Ok([start, end]) = edge.ends(body) else {
         return Ok(None);
     };
-    if e.start().id() == e.end().id() {
+    if start == end {
         return Ok(None);
     }
-    let EdgeShape::Curve { curve, interval } = e.shape() else {
+    let Ok((curve, [lo, hi])) = edge.curve(body) else {
         return Ok(None);
     };
     let Some(Curve::Circle(circle)) = blend.spine().single() else {
@@ -271,8 +272,8 @@ pub(crate) fn rail_below_resolution(
     let f = circle.frame();
     let (o, z) = (f.origin(), f.z().as_vec());
     let across = |v: Vec3| v - z * v.dot(z);
-    let edge_radius = across(curve.point(interval.mid()) - o).length();
-    let edge_chord = across(curve.point(interval.max()) - curve.point(interval.min())).length();
+    let edge_radius = across(curve.point(0.5 * (lo + hi)) - o).length();
+    let edge_chord = across(curve.point(hi) - curve.point(lo)).length();
     if !(edge_radius > tol && edge_chord > tol) {
         return Ok(None);
     }
@@ -324,7 +325,7 @@ mod tests {
 
     use super::*;
     use core::f64::consts::SQRT_2;
-    use scx_brep::{Document, op::PlainCx};
+    use scx_brep::{Document, EdgeId, EdgeShape, op::PlainCx};
     use scx_curve::Line2;
     use scx_make::{Turn, revolve};
     use scx_num::fmath;
@@ -404,26 +405,63 @@ mod tests {
     /// cone, at the edge's middle.
     fn check(turn: Turn, a: f64, b: f64) -> Option<RailBelow> {
         let (body, edge) = flare(turn);
-        let blend = Blend::new(
-            [
-                support_of(&body, edge, true),
-                support_of(&body, edge, false),
-            ],
+        below(&body, &edge.into(), &chamfer(&body, edge, a, b))
+    }
+
+    /// The chamfer of [`flare`]'s `edge` by `a` along the plane and `b` along the cone.
+    fn chamfer(body: &Brep, edge: EdgeId, a: f64, b: f64) -> Blend {
+        Blend::new(
+            [support_of(body, edge, true), support_of(body, edge, false)],
             Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(R), Sense::Forward).unwrap()),
             DefSize::Offsets([Length::from_mm(a), Length::from_mm(b)]),
             Section::Chord,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn below(body: &Brep, edge: &LinkEdge<'_>, blend: &Blend) -> Option<RailBelow> {
         rail_below_resolution(
-            &body,
+            body,
             edge,
-            &blend,
+            blend,
             0.75,
             1e-4,
             &mut Budget::unlimited(),
             &Stop::new(),
         )
         .unwrap()
+    }
+
+    /// Row `PF7118`: a pair a seam parts is read from its outer ends, and from the middle
+    /// between them, not as its first edge. The reader takes the edge and the blend apart, so
+    /// the pair of another body stands under the chamfer here.
+    #[test]
+    fn a_pair_a_seam_parts_is_read_over_both_its_edges() {
+        let (flared, edge) = flare(Turn::Partial {
+            from: 0.0,
+            to: TURN,
+        });
+        let (a, b) = (1.0, 5.0);
+        let blend = chamfer(&flared, edge, a, b);
+        let body = crate::link_edge::tests::rods(90.0);
+        let pair = crate::link_edge::tests::a_pair(&body);
+        let flat = |p: Point3| Vec3::new(p.x, p.y, 0.0);
+        let want = |curve: &Curve, [lo, hi]: [f64; 2]| {
+            let chord = (flat(curve.point(hi)) - flat(curve.point(lo))).length();
+            chord * plane_rho(a, b).abs() / flat(curve.point(0.5 * (lo + hi))).length()
+        };
+        let [first, last] = pair.edges();
+        let mut chords = Vec::new();
+        for link in [pair, first.into(), last.into()] {
+            let (curve, over) = link.curve(&body).unwrap();
+            let rail = below(&body, &link, &blend).unwrap();
+            assert!((rail.chord - want(curve, over)).abs() < 1e-9, "{rail:?}");
+            chords.push(rail.chord);
+        }
+        assert!(
+            chords.iter().skip(1).all(|c| (c - chords[0]).abs() > 1e-3),
+            "{chords:?}"
+        );
     }
 
     /// The plane rail's radius: the centre stands `a` above the plane and `b` off the

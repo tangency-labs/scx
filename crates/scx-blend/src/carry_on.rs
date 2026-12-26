@@ -166,6 +166,18 @@ pub(crate) struct RunOut {
     pub(crate) cut_together: bool,
     /// The strip this run-out takes for its two picks ([`crate::swallowed`]).
     pub(crate) strip: Option<Strip>,
+    /// Where the definition of a blend that takes no strip for two picks is read.
+    pub(crate) definition: Definition,
+}
+
+/// Where a blend's definition is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Definition {
+    /// Traced along its edge.
+    Traced,
+    /// Off its edge's line and its contact lines ([`RunOut::blend`]): a chamfer beside a flat it may
+    /// be wider than, where a trace's rail runs off the flat ([`crate::swallowed`], row `PF8849`).
+    Lines,
 }
 
 /// A strip whose two picks are one run-out on the corner of the faces past it.
@@ -200,7 +212,7 @@ struct Protected {
 /// `x × y` from the run-out's origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PickEnd {
-    end: f64,
+    pub(crate) end: f64,
     range: [f64; 2],
 }
 
@@ -634,6 +646,7 @@ fn laid(w: &Wedge, kind: Kind, sizes: [f64; 2]) -> Option<RunOut> {
         tolerance: 0.0,
         cut_together: false,
         strip: None,
+        definition: Definition::Traced,
     })
 }
 
@@ -810,9 +823,9 @@ impl RunOut {
         on.find(|(f, _)| **f == face).map(|(_, p)| p)
     }
 
-    /// The definition of the blend across a strip: between the two faces past it, along the line
-    /// where their planes meet, over the picks. It is the blend built, where the trace of either
-    /// pick would roll on the strip.
+    /// The definition of the blend on its own two faces' planes, along the line where they meet,
+    /// over the picks: across a strip, the faces past it, where the trace of either pick would
+    /// roll on the strip.
     fn blend(&self, body: &Brep, cx: &Cx<'_>) -> Option<Blend> {
         let along = self.x.cross(self.y);
         let line = |p: Point3| {
@@ -1708,6 +1721,9 @@ pub(crate) fn piece(within: &Brep, held: RegionId, cx: &mut Cx<'_>) -> Step {
 /// piece reaches an unpicked edge on the line beyond, the prism ends square at its pick's end on
 /// that side (the pin's `blend_running_out`, #34776). `None` where a step gives nothing, the
 /// prism so ended does not cover its pick, or an edge past a stop would not be left as it was.
+///
+/// The cut's tool is the prism where the piece is all the material in it ([`cutter`]), the piece
+/// where the prism holds others that stay.
 fn carried(
     out: &Brep,
     source: &Brep,
@@ -1715,15 +1731,16 @@ fn carried(
     p: &RunOut,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<scx_boolean::NoItems>>, InsertError> {
-    let within = if p.concave {
-        backed(source, p, cx)?
+    let (within, mut prism) = if p.concave {
+        (backed(source, p, cx)?, None)
     } else {
         let Some(prism) = p.prism(cx)? else {
             return Ok(None);
         };
-        op(source, &prism, BooleanOp::Intersect, p.edge, cx)?.map(|d| d.body)
+        let met = op(source, &prism, BooleanOp::Intersect, p.edge, cx)?;
+        (met.map(|d| d.body), Some(prism))
     };
-    let Some(within) = within else {
+    let Some(mut within) = within else {
         return Ok(None);
     };
     let Some(mut piece) = piece_holding(&within, p.inside, p.edge, cx)? else {
@@ -1735,7 +1752,8 @@ fn carried(
         BooleanOp::Subtract
     };
     if !p.has_stops() {
-        return op(out, &piece, how, p.edge, cx);
+        let tool = cutter(prism.as_ref(), &within, &piece);
+        return op(out, tool, how, p.edge, cx);
     }
     let past = p.protected(body);
     let Some(span) = p.extent(&piece, &past, cx)? else {
@@ -1745,21 +1763,34 @@ fn carried(
         if !p.covers_pick(span) {
             return Ok(None);
         }
-        let Some(prism) = RunOut { span, ..*p }.prism(cx)? else {
+        let Some(short) = RunOut { span, ..*p }.prism(cx)? else {
             return Ok(None);
         };
-        let Some(limited) = op(&within, &prism, BooleanOp::Intersect, p.edge, cx)? else {
+        let Some(limited) = op(&within, &short, BooleanOp::Intersect, p.edge, cx)? else {
             return Ok(None);
         };
         let Some(held) = piece_holding(&limited.body, p.inside, p.edge, cx)? else {
             return Ok(None);
         };
         piece = held;
+        within = limited.body;
+        prism = prism.map(|_| short);
     }
-    let Some(done) = op(out, &piece, how, p.edge, cx)? else {
+    let tool = cutter(prism.as_ref(), &within, &piece);
+    let Some(done) = op(out, tool, how, p.edge, cx)? else {
         return Ok(None);
     };
     Ok(p.preserves(out, &done.body, &past).then_some(done))
+}
+
+/// What a cut takes away `piece` with, the piece of the material `within` the `prism`: the prism
+/// itself where that is its one solid, else the piece. The two take the same away, as every cut
+/// before this one only took material from the part the piece was read on. The piece lies flush on
+/// the part's own faces, though, and its rail a hair from another cut's on the same face is a
+/// section no Boolean can tell from that face's boundary (row `PF9472`: two chamfers whose planes
+/// cross a resolution under the flat they share); the prism passes clear through them.
+fn cutter<'a>(prism: Option<&'a Brep>, within: &Brep, piece: &'a Brep) -> &'a Brep {
+    prism.filter(|_| solids(within) == 1).unwrap_or(piece)
 }
 
 /// Whether `out` already holds the blend of `p`: an earlier pick's prism ran on across its edge
@@ -1891,7 +1922,8 @@ fn backing_slab(
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Slab, Brep)>, InsertError> {
     for (k, s) in p.slabs().into_iter().enumerate() {
-        if !which.takes(k) {
+        // an opening in the face too shallow for the slab to show (#38102)
+        if !which.takes(k) || !shows_ends(out, p, &s, cx)? {
             continue;
         }
         let [lo, hi] = s.levels;
@@ -1907,6 +1939,54 @@ fn backing_slab(
         }
     }
     Ok(None)
+}
+
+/// Whether the slab `s` of `out` shows all that the faces at the edge's ends do behind the slab's
+/// face (the pin's `RunOut::slab_shows_ends`, #38102). The slab starts a thousandth of the reach
+/// behind that face, so an opening let into the face less deep than that is not in it: a hole
+/// beside a wall that only nicks the wall. The part within the slab is then a uniform prism, and
+/// moved past the face it would fill the opening. `false` where a face at an end of the edge
+/// reaches behind the slab's face by more than the zone, and into the slab by no more than that.
+/// It chooses the route and proves nothing: the depth is of a point reached on the face, so an
+/// opening whose depth is not resolved about the zone is not shown to be absent.
+fn shows_ends(out: &Brep, p: &RunOut, s: &Slab, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
+    let Some(edge) = out.edge(p.edge) else {
+        return Ok(false);
+    };
+    let gap = (p.origin - s.origin).dot(s.x.cross(s.y));
+    let zone = cx.doc.resolution().zone().mm();
+    let mut at_ends: Vec<FaceId> = [edge.start(), edge.end()]
+        .into_iter()
+        .flat_map(|v| crate::past_opening::faces_at(out, v.id()))
+        .collect();
+    at_ends.sort_unstable();
+    at_ends.dedup();
+    // the part turned so that the slab's normal is z, where a tight box reads the depth
+    let Ok(turn) = Affine::into_plane_frame(p.origin, s.x, s.y) else {
+        return Ok(false);
+    };
+    let mut draft = out.edit();
+    if let Err(e) = draft.transform(&turn, cx.doc) {
+        failed(e, p.edge, cx)?;
+        return Ok(false);
+    }
+    let (turned, _) = draft
+        .finish(cx.doc)
+        .map_err(unfinished(cx.doc.resolution()))?;
+    for f in at_ends {
+        // the values reached, not the box grown by the zone: a flush face has no depth
+        let depth = match scx_bodyq::tight_boxes(&turned, Entity::Face(f), cx) {
+            Ok(b) => -b.inner.min().z,
+            Err(e) => {
+                failed(e, p.edge, cx)?;
+                return Ok(false);
+            }
+        };
+        if depth > zone && depth <= gap + zone {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The air within the prism backed by `behind` moved past the face by the slab's depth (the
@@ -1980,15 +2060,19 @@ pub(crate) fn carry_on(
     route: Route,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    let Some((kind, _)) = asked(asks, opts) else {
+    let Some((kind, each)) = asked(asks, opts) else {
         return Ok(None);
     };
+    // no run-out has an edge that is not straight ([`wedge`]): asked before any face is put on
+    // its plane, which such a blend needs nothing of (row PF8667, a bore's rim open at the side)
+    let tol = cx.doc.resolution().approx().mm();
+    if each.iter().any(|&(e, _)| straight(body, e, tol).is_none()) {
+        return Ok(None);
+    }
     if route == Route::NarrowEnd && (kind != Kind::Chamfer || !beside_a_curve(body, asks)) {
         return Ok(None);
     }
-    if route == Route::Swallowed
-        && !crate::swallowed::may(body, asks, cx.doc.resolution().approx().mm())
-    {
+    if route == Route::Swallowed && !crate::swallowed::may(body, asks, tol) {
         return Ok(None);
     }
     // row PF1926: the pin reads each face of the edges, and each at their ends, as a plane
@@ -2012,7 +2096,6 @@ pub(crate) fn carry_on(
     else {
         return Ok(None);
     };
-    let tol = cx.doc.resolution().approx().mm();
     let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
         Ok(flat) => flat,
         // a vertex would move past the tolerance, or an edge that is no line would be met again
@@ -2025,12 +2108,17 @@ pub(crate) fn carry_on(
     let Some(made) = run_on(&flat, asks, opts, route, cx)? else {
         return Ok(None);
     };
-    let Blended { done, made, fills } = made;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = made;
+    let corners = crate::made_corner::traced(corners, &first);
     let changes = first.then(done.changes, &done.body, |o| o);
     Ok(Some(Blended::new(
         Done::new(done.body, changes, done.report),
         made,
-        fills,
+        corners,
     )))
 }
 
@@ -2073,7 +2161,7 @@ fn run_on(
     };
     let mut budget = cx.budget();
     let planned = if route == Route::Swallowed {
-        crate::swallowed::plan(body, kind, &each, &mut budget, cx)?
+        crate::swallowed::plan(body, kind, &each, opts.chamfers_meet, &mut budget, cx)?
     } else {
         plan(body, kind, &each, route, &mut budget, cx)?
     };
@@ -2110,7 +2198,7 @@ fn build(
                 // answered by the blend of the strip's other pick
                 continue;
             };
-            if p.strip.is_some() {
+            if p.strip.is_some() || p.definition == Definition::Lines {
                 let Some(blend) = p.blend(body, cx) else {
                     return Ok(None);
                 };

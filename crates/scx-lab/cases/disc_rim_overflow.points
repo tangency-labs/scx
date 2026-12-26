@@ -253,6 +253,38 @@ point two_bites_chamfer
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
 
+point overlapping_bites_passed_over
+  note Two bites that overlap out past the rim, rounded wider than they are deep: the rounded disc less both, 142999.855109 mm3 by quadrature. scx capped the round square at each bite and left the ridge between them (143025.345764, 8 faces). The pin refuses.
+  row PF8692
+  mode sample
+  param R 50.0
+  param at -85.0
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 12.0
+  param turn2 22.9
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point sliver_passed_over
+  note The bites cross just inside the rim and leave a sliver of the disc: one round over both bodies, 142997.729258 mm3 by quadrature. The pin refuses.
+  row PF8693
+  mode sample
+  param R 50.0
+  param at -85.0
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 12.0
+  param turn2 23.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
 point rim_bite_across_the_seam
   note The bite at 180 degrees, across the disc from the wall's seam: the rim is one edge with the seam's end at its middle. One round face as at any other angle, 145444.300370 mm3 by quadrature. The pin refuses TooLarge.
   row PF7104
@@ -267,6 +299,38 @@ point rim_bite_across_the_seam
   param r 12.0
   param turn2 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point sliver_between_bites
+  note Brett's report 47f0895c: the bites' circles cross 0.21 inside the rim and leave a sliver of the disc, a second body. Both rims are rounded; the ball's rail lies off the sliver's top, which goes whole. 145436.638334 mm3 by quadrature: 145436.596217 and the sliver's 0.042117; the neck behind the bites stays sharp, as at turn2 22.9. The pin refuses.
+  row PF8550
+  mode sample
+  param R 50.0
+  param at -85.0
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 10.0
+  param turn2 23.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point sliver_between_bites_small
+  note The same two bodies rounded 0.5: the sliver, 0.21 deep, still loses its top. 151050.050709 mm3 by quadrature, 0.075023 of it the sliver's. The pin refuses.
+  row PF8550
+  mode sample
+  param R 50.0
+  param at -85.0
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 0.5
+  param turn2 23.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
 
 point rim_bite_one_round_face_nurbs
@@ -304,3 +368,35 @@ point rim_bite_one_chamfer_face_nurbs
   expect match
   twin scx PF7107 verdict right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid: scx builds it from the analytic faces and refuses the images' (geom_run_out); the pin refuses both ways
+
+point rim_bite_of_the_rounds_radius
+  note A round of the bite's own radius, 2: its rail on the top touches the bite's circle in one point. 78213.511487502 mm3 by quadrature over the radius (blend tests round_over_opening.rs). scx refused it blend_trim: it read the touch 1e-3 mm to either side and the rail ran past itself.
+  row PF8629
+  mode sample
+  param R 50.0
+  param at -8.34
+  param b 2.0
+  param blend round
+  param h 10.0
+  param nurbs off
+  param overflow keep_edges
+  param r 2.0
+  param turn2 0.0
+  pin {"area":18589.405362736838,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":78213.51148750217}
+  expect match
+
+point round_a_hair_past_the_wall
+  note r 20.007812 on a wall of 20: the ball rolled past would pass the bottom's rim by 1.5e-6, less than the resolution. The rim is kept as at any larger radius, 132469.768875883 mm3 by quadrature. scx refused it blend_unrolled; the pin refuses BlendFailed.
+  row PF8630
+  mode sample
+  param R 50.0
+  param at 90.0
+  param b 2.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 20.007812
+  param turn2 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead

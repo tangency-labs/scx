@@ -35,6 +35,10 @@
 //!
 //! **Not a lens.** A NURBS or procedural neighbour: `None`, for the extended-surface rebuild.
 //!
+//! **Two planes** (PF9090). They meet in one line and both junctions lie on it, so that line
+//! from the one to the other closes the gap, whether they grow or shrink ([`mated`]): a post
+//! on the edge of the face it stands on, or hanging over it, its underside deleted with it.
+//!
 //! **Mated across** (row PF7686). Spokes on two curves, or on a curve with no period (a bore
 //! breaking out of a torus: their section is traced, each spoke on its own piece of it), where
 //! the lens is concave to the one neighbour and convex to the other ([`half_hollow`]): the one
@@ -167,8 +171,9 @@ pub(super) fn close(
             None => return Ok(None),
         };
         if period.is_none() || !one {
-            // Neighbours that both grow over the gap are the extended rebuild's, as before.
-            if !half_hollow(work, runs)? {
+            // Two planes have one line in common, both junctions on it, so nothing else can close
+            // the gap. Other neighbours that both grow over it are the extended rebuild's.
+            if !two_planes(work, runs) && !half_hollow(work, runs)? {
                 return Ok(None);
             }
             return mated(work, faces, runs, [sa, sb], given.0, plan);
@@ -371,6 +376,16 @@ fn whole_turn(
             ]);
     }
     Ok(Some(patch))
+}
+
+/// Whether both neighbours are planes (a post on the edge of the face it stands on, the wall
+/// below it the other neighbour).
+fn two_planes(work: &Work<'_, '_>, runs: &[Run]) -> bool {
+    runs.iter().all(|r| {
+        work.body
+            .face(r.face)
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    })
 }
 
 /// Whether one of the two runs is proved concave and the other convex, each edge along its whole

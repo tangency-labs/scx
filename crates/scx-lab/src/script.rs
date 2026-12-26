@@ -73,12 +73,16 @@
 //!   corner by `at_corner(edges, [x, y])` ([`crate::swept`], PF6366);
 //! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`,
 //!   `in_plane`, `meeting`, `convex`, `concave`, `loft_seams` or `sweep_edges`, or an array of them (one blend
-//!   of all their edges), and an optional
+//!   of all their edges, for which `round` also takes an array of radii, one a selection), and an optional
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
 //!   `keep_edges` on both, when not given) or `#{ wall_foot: "stop" | "cut_under" }` (what it does
 //!   where a wall stands on its face inside its band: scx's option, `stop` when not given; the
-//!   pin's rounds stop and its chamfers cut under, whatever is asked); a round's options may also
+//!   pin's rounds stop and its chamfers cut under, whatever is asked) or `#{ surface: "tangent" | "follow" }` (how a
+//!   round ends where the curved face its edge ends on stops at the wall: scx's option, `tangent`
+//!   when not given; the pin always follows); a chamfer's may give
+//!   `one_plane: true` (both edges of a flat chamfered wider than it: one plane in the flat's place,
+//!   scx's option, where both kernels leave a ridge when not given); a round's options may also
 //!   give it a radius law, `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
 //!   each: bool | [#{ radius, law, start }, ..] }`, `radius` then its
 //!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
@@ -86,7 +90,9 @@
 //!   start, all in one blend; as a list, one law per selection of `edges`, any key left out
 //!   as the round gives it ([`crate::law`], PF6354, PF8126); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
-//!   (each kernel's own default when not given);
+//!   (each kernel's own default when not given), and `corner: "setback"` sets back and fills the
+//!   corners where two of them meet beside an edge that stays sharp too (each kernel's default
+//!   when not given: a mitre);
 //! - `expect(shape, #{check: "clean", faces, edges, vertices, solids, volume, seams, rails, smooth, reduced})`, `show(shape)`,
 //!   `solids` how many solids the body is, `volume: [v, tol]` its volume and how closely that is known (mm³), derived outside both kernels,
 //!   `seams` how many curve edges are proved G2 with no crease above 1e-9 rad witnessed, every other one a crease ([`crate::case::Expect::seams`]),
@@ -101,7 +107,6 @@
 //!
 //! Every case also has the standard parameter `nurbs` ([`crate::case::NURBS`]), declared by
 //! the lab after the script runs: a script never declares or reads it.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
@@ -114,8 +119,8 @@ use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position
 use scx_num::fmath;
 
 use crate::case::{
-    Bend, BlendKind, Case, Edges, Expect, FaceName, Foot, NURBS, Node, Op, Overflow, Param, Pick,
-    Place, Point, Range, SmoothNear, Sweep, Value,
+    Bend, BlendKind, Case, Edges, Expect, Extension, FaceName, Foot, NURBS, Node, Op, Overflow,
+    Param, Pick, Place, Point, Range, SmoothNear, Sweep, Value,
 };
 use crate::law::{Law, Piece, Rails};
 
@@ -649,8 +654,11 @@ fn stations_of(name: &str, d: &Dynamic) -> Fallible<Vec<[f64; 2]>> {
 struct Options {
     overflow: Option<Overflow>,
     wall_foot: Option<Foot>,
+    extension: Option<Extension>,
+    one_plane: bool,
     law: Option<Law>,
     setback: Option<f64>,
+    turns_set_back: bool,
 }
 
 /// One selection's own law in a round's `each` list: a map of `radius`, `law` and `start`, any
@@ -682,7 +690,9 @@ fn own_law(name: &str, own: &Dynamic, size: f64, law: &Law) -> Fallible<Law> {
 
 /// The [`Options`] of the map `m`, given to the blend `name` of size `size`.
 fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Options> {
-    let (mut overflow, mut wall_foot, mut setback) = (None, None, None);
+    let (mut overflow, mut wall_foot, mut extension, mut setback) = (None, None, None, None);
+    let mut turns_set_back = false;
+    let mut one_plane = false;
     let (mut stations, mut smooth, mut start) = (None, None, None);
     let (mut along, mut each, mut laws) = (None, None, None);
     for (k, v) in m {
@@ -699,6 +709,20 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                     format!("{name} wall_foot: {foot} is not \"stop\" or \"cut_under\"")
                 })?);
             }
+            "surface" => {
+                let law = v.to_string();
+                extension = Some(Extension::named(&law).ok_or_else(|| {
+                    format!("{name} surface: {law} is not \"tangent\" or \"follow\"")
+                })?);
+            }
+            "one_plane" => {
+                one_plane = v
+                    .as_bool()
+                    .map_err(|_| format!("{name} one_plane: not true or false"))?;
+                if one_plane && kind != BlendKind::Chamfer {
+                    return fail(format!("{name}: one_plane is a chamfer's"));
+                }
+            }
             "law" => stations = Some(stations_of(name, v)?),
             "setback" => {
                 let d = finite(num(v, "setback")?, "setback")?;
@@ -706,6 +730,13 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                     return fail(format!("{name} setback: {d} is not above 0"));
                 }
                 setback = Some(d);
+            }
+            "corner" => {
+                let corner = v.to_string();
+                if corner != "setback" {
+                    return fail(format!("{name} corner: {corner} is not \"setback\""));
+                }
+                turns_set_back = true;
             }
             "smooth" => {
                 smooth = Some(
@@ -773,8 +804,11 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
     Ok(Options {
         overflow,
         wall_foot,
+        extension,
+        one_plane,
         law,
         setback,
+        turns_set_back,
     })
 }
 
@@ -800,12 +834,37 @@ fn blend(
     opts: Option<&Map>,
 ) -> Fallible<Shape> {
     let joints = joints_of(name, joints)?;
-    let size = finite(num(size, "blend size")?, "blend size")?;
+    let sizes: Vec<f64> = match size.read_lock::<Array>() {
+        Some(own) => own
+            .iter()
+            .map(|r| finite(num(r, "blend size")?, "blend size"))
+            .collect::<Fallible<_>>()?,
+        None => Vec::new(),
+    };
+    let size = match sizes.first() {
+        Some(&first) => first,
+        None => finite(num(size, "blend size")?, "blend size")?,
+    };
+    if !sizes.is_empty() && (kind != BlendKind::Round || opts.is_some()) {
+        return fail(format!(
+            "{name}: a size for each selection is a plain round's"
+        ));
+    }
+    if !sizes.is_empty() && sizes.len() != joints.len() {
+        return fail(format!(
+            "{name}: {} sizes for {} selections",
+            sizes.len(),
+            joints.len()
+        ));
+    }
     let Options {
         overflow,
         wall_foot,
+        extension,
+        one_plane,
         law,
         setback,
+        turns_set_back,
     } = match opts {
         Some(m) => options_of(name, kind, m, size)?,
         None => Options::default(),
@@ -832,10 +891,14 @@ fn blend(
         from: joints,
         kind,
         size,
+        sizes,
         overflow,
         wall_foot,
+        extension,
+        one_plane,
         law,
         setback,
+        turns_set_back,
     }))
 }
 
@@ -1017,20 +1080,48 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         },
     );
     let s = Rc::clone(state);
+    let make = move |at: Place,
+                     profile: crate::taper::Profile,
+                     height: &Dynamic,
+                     draft: &Dynamic,
+                     corner: crate::taper::CornerRule|
+          -> Fallible<Shape> {
+        let node = Node::Tapered(crate::taper::Tapered {
+            at,
+            profile,
+            height: finite(num(height, "height")?, "height")?,
+            draft: finite(num(draft, "draft")?, "draft")?,
+            corner,
+        });
+        Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+    };
+    let plain = make.clone();
+    e.register_fn(
+        "tapered",
+        move |at: Place, profile: crate::taper::Profile, height: Dynamic, draft: Dynamic| {
+            plain(
+                at,
+                profile,
+                &height,
+                &draft,
+                crate::taper::CornerRule::Extend,
+            )
+        },
+    );
     e.register_fn(
         "tapered",
         move |at: Place,
               profile: crate::taper::Profile,
               height: Dynamic,
-              draft: Dynamic|
+              draft: Dynamic,
+              corner: ImmutableString|
               -> Fallible<Shape> {
-            let node = Node::Tapered(crate::taper::Tapered {
-                at,
-                profile,
-                height: finite(num(&height, "height")?, "height")?,
-                draft: finite(num(&draft, "draft")?, "draft")?,
-            });
-            Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+            let corner = match corner.as_str() {
+                "extend" => crate::taper::CornerRule::Extend,
+                "tangent" => crate::taper::CornerRule::Tangent,
+                other => return fail(format!("corner: {other} is neither extend nor tangent")),
+            };
+            make(at, profile, &height, &draft, corner)
         },
     );
     for with_ends in [false, true] {

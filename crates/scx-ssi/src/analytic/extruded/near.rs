@@ -20,14 +20,19 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::{Cylinder, Definition, Generator, Plane, Surface};
 
 use super::super::clip::{Axes, step_bounds};
-use super::{Sweep, parallel, ruled_by};
+use super::{REL_SLACK, Sweep, parallel, ruled_by};
 use crate::analytic::{NearRuling, TANGENT_SINE};
 
 /// The pieces the search for the turns of one generator may look at.
 const PIECE_BUDGET: u64 = 4000;
+
+/// What part of its length a ruling climbs at least where [`only_spots`] may answer: over the half
+/// its argument needs, by far more than the climb rounds.
+const CLIMB: f64 = 0.6;
 
 /// The halvings that place a parameter to its own precision.
 const HALVINGS: usize = 60;
@@ -45,9 +50,10 @@ pub(in crate::analytic) fn near_rulings(
     let (n, p0) = (*f.z(), f.origin());
     match wall {
         Surface::Cylinder(k) => on_cylinder(k, se, (n, p0), tol),
-        Surface::Nurbs(net) => {
-            ruled_by(net, se, |sweep| on_sweep(sweep, (n, p0), tol)).unwrap_or_default()
-        }
+        Surface::Nurbs(net) => ruled_by(net, se, |sweep| {
+            on_sweep(sweep, (n, p0), tol, &mut Budget::new(PIECE_BUDGET))
+        })
+        .unwrap_or_default(),
         Surface::Procedural(p) => {
             let Definition::Extrusion(e) = p.definition() else {
                 return Vec::new();
@@ -65,10 +71,12 @@ pub(in crate::analytic) fn near_rulings(
                     v: [se.min().y, se.max().y],
                     v_at: 0.0,
                     off: 0.0,
+                    held: 0.0,
+                    read: 0.0,
                     swapped: false,
                     net: None,
                 };
-                on_sweep(&sweep, (n, p0), tol)
+                on_sweep(&sweep, (n, p0), tol, &mut Budget::new(PIECE_BUDGET))
             })
             .unwrap_or_default()
         }
@@ -141,34 +149,88 @@ fn on_cylinder(k: &Cylinder, se: &Extent2d, (n, p0): (Vec3, Point3), tol: f64) -
     out
 }
 
+/// Whether no ruling of a sweep, `curve` its generator, is within `tol` of the plane for longer
+/// than the wall is wide there, seen before any turn is looked for (PF8793): the end of a leaning
+/// or a square wall. `k` is what a ruling climbs by unit parameter and `lo`, `hi` hold the
+/// generator's heights.
+///
+/// A ruling that climbs at least half its length is within the tolerance over at most `4 tol` of
+/// it. Where the generator's heights differ by no more than the tolerance, a ruling that reaches
+/// the plane has the whole generator within the tolerance beside it: the wall there is at least
+/// half as wide as two points of the generator are apart, so `4 tol` between two will do. One that
+/// ends before the plane, `m` within the tolerance, goes on for `2 m` at most, and is `m` wide or
+/// as wide as the generator. What is asked leaves room for rounding: [`CLIMB`] of the length, and
+/// `8 tol` between two points besides what their places round by.
+///
+/// The turns of such a generator are the ones that cost: flat but for rounding, as a wall's end
+/// is once its body is turned, its height turns nowhere the search can show, and it runs through
+/// [`PIECE_BUDGET`].
+fn only_spots(curve: &Curve, sweep: &Sweep<'_>, k: f64, [lo, hi]: [f64; 2], tol: f64) -> bool {
+    let [u0, u1] = sweep.u;
+    let (climb, length) = (k.abs(), sweep.along.length());
+    // each asked so that a value that is no number declines
+    let flat = climb.is_finite() && climb >= CLIMB * length && hi - lo <= tol;
+    if !flat {
+        return false;
+    }
+    // Only points of the generator over the range asked: past it a trimmed one may go on far. So
+    // the last is read at `u1` itself, and each from the side of the range it is on.
+    let first = curve.jet::<0>(u0, Approach::Above).point;
+    // a closed generator's ends are one point
+    [0.25, 0.5, 0.75]
+        .map(|x| (u0 * (1.0 - x) + u1 * x).clamp(u0, u1))
+        .into_iter()
+        .chain([u1])
+        .filter(|t| *t > u0)
+        .any(|t| {
+            let q = curve.jet::<0>(t, Approach::Below).point;
+            let apart = (q - first).length();
+            let room = REL_SLACK * (q.to_vec().length() + first.to_vec().length());
+            apart.is_finite() && apart >= 8.0 * tol + room
+        })
+}
+
 /// [`near_rulings`] of a sweep: the rulings where its generator's height turns, and its ends where
 /// it is tangent to the plane. Turns next to each other within the tolerance are one place, since
 /// the height between them is between theirs.
 ///
 /// `None` where the turns are not found.
-fn on_sweep(sweep: &Sweep<'_>, (n, p0): (Vec3, Point3), tol: f64) -> Option<Vec<NearRuling>> {
+fn on_sweep(
+    sweep: &Sweep<'_>,
+    (n, p0): (Vec3, Point3),
+    tol: f64,
+    budget: &mut Budget,
+) -> Option<Vec<NearRuling>> {
     let [u0, u1] = sweep.u;
     let [v0, v1] = sweep.v;
     let c = sweep.generator;
     let dom = c.domain();
     let k = n.dot(sweep.along);
     let climb = v0.abs().max(v1.abs()) * k.abs();
-    // The wall stands up to `off` from the sweep read: a net that is none (a cone's) is not asked.
-    let tol = tol - sweep.off;
+    // The wall stands up to `held` from the sweep read: a net that is none (a cone's) is not asked.
+    let tol = tol - sweep.held;
     let asked =
         tol > 0.0 && dom.min() <= u0 && u1 <= dom.max() && u0 < u1 && v0 < v1 && climb.is_finite();
-    if !asked || parallel::apart(sweep, n, p0, tol + climb + 2.0 * sweep.off) {
+    if !asked {
+        return None;
+    }
+    let heights = parallel::heights_over(sweep, n, p0);
+    let gap = tol + climb + 2.0 * sweep.held;
+    if heights.is_some_and(|[lo, hi]| lo > gap || hi < -gap) {
         return None;
     }
     let normal = n.normalized()?;
     let curve = Curve::Nurbs(Arc::new(c.clone()));
     let height = |t: f64| n.dot(curve.point(t) - p0);
+    if heights.is_some_and(|h| only_spots(&curve, sweep, k, h, tol)) {
+        return None;
+    }
     let turns = curve
         .property_zeros(
             Extent1d::new(u0, u1)?,
             Property::Across(normal),
             EFF_ZERO,
-            &mut Budget::new(PIECE_BUDGET),
+            budget,
             &Stop::new(),
         )
         .ok()?;
@@ -177,12 +239,12 @@ fn on_sweep(sweep: &Sweep<'_>, (n, p0): (Vec3, Point3), tol: f64) -> Option<Vec<
         d.dot(n).abs() <= TANGENT_SINE * d.length()
     };
     // every place the height turns or ends, in order, and whether it may be a touch
-    let mut places: Vec<(f64, bool)> = vec![(u0, flat(u0, scx_nurbs::Approach::Above))];
+    let mut places: Vec<(f64, bool)> = vec![(u0, flat(u0, Approach::Above))];
     places.extend(turns.iter().map(|z| match z {
         Zero::At(t) | Zero::Near(t) => (*t, true),
         Zero::Along(e) => (0.5 * (e.min() + e.max()), true),
     }));
-    places.push((u1, flat(u1, scx_nurbs::Approach::Below)));
+    places.push((u1, flat(u1, Approach::Below)));
     let near: Vec<Option<([f64; 2], f64)>> = places
         .iter()
         .map(|&(t, may)| stretch(height(t), k, sweep.v, tol).filter(|_| may))

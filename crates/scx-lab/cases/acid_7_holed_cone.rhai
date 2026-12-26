@@ -22,9 +22,9 @@
 //   holes + draft + pocket        288349.172 +- 0.1   (the lining 85476.453 of it)
 //   holes + draft + rounds        202861.602 +- 0.5   (the smallest body refused before PF7688)
 //   the same + pocket             288338.055 +- 0.55  (the acid test's own stage 6)
-// Not derived: holes, no draft (both kernels 212722.801).
+//   holes, no draft               212722.801 +- 0.01   (the grown holes just break the void's rim)
 
-describe("acid_7_holed_cone", "Acid test 7: a cone with six holes, drafted until the holes break its top rim, the outline rounded, shelled 2 from below. Fails today: wall with nurbs on (PF7834)");
+describe("acid_7_holed_cone", "Acid test 7: a cone with six holes, drafted until the holes break its top rim, the outline rounded, shelled 2 from below.");
 
 let lean   = choice("lean", "18_deg", ["18_deg", "none"]);
 let rounds = choice("rounds", "no", ["yes", "no"]);     // on the drafted body only
@@ -78,7 +78,7 @@ if pocket == "yes" {
     show(out);
 }
 if wall > 0.0 {
-    // The rounds build since PF7688. PF7834: with nurbs on scx refuses here, with the rounds or without.
+    // The rounds build since PF7688, with nurbs on since PF8819.
     out = shell(out, [[80.0, 0.0, 0.0]], wall);
     let solids = if pocket == "yes" { 2 } else { 1 };
     if wall == 2.0 && lean == "18_deg" {
@@ -86,6 +86,8 @@ if wall > 0.0 {
         let tol = if rounds == "yes" { 0.5 } else { 0.05 };
         if pocket == "yes" { truth += 85476.453; tol += 0.05; }
         expect(out, #{ check: "clean", solids: solids, volume: [truth, tol] });
+    } else if wall == 2.0 && pocket == "no" {
+        expect(out, #{ check: "clean", solids: solids, volume: [212722.801, 0.01] });
     } else {
         expect(out, #{ check: "clean", solids: solids });
     }

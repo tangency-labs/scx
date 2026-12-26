@@ -16,11 +16,17 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, SQRT_2};
 
-use scx_brep::Brep;
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
 use scx_make::loft::{Loft, Section, loft};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
 use scx_planar::{Segment, Sense};
+use scx_surface::blend::Section::Chord;
 
 use crate::sc::{
     Where, arc, block, chain, chamfer, chamfer_chain, classify, cut, cylinder, edges_at,
@@ -93,9 +99,9 @@ fn loft_vol(b: &Brep) -> f64 {
     scx_mass::volume(
         b,
         scx_mass::RelAccuracy::new(1e-10).unwrap(),
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut scx_num::budget::Budget::unlimited(),
-        &scx_num::budget::Stop::new(),
+        &Stop::new(),
     )
     .unwrap()
     .value
@@ -174,6 +180,80 @@ fn chamfer_square_to_circle_loft() {
             v < loft_volume,
             "{point:?} at {d}: {v} is not below {loft_volume}"
         );
+    }
+}
+
+/// Row `PF8829`: the whole rim of a loft whose walls meet in creases, chamfered. At a crease the
+/// two chamfers end on one section, where the general intersector had to prove every crossing
+/// beside it: 2.5 and 0.7 million steps of work, for 0.011 and 0.028 marched. The work is held
+/// under a limit between the two. Volumes by quadrature outside the kernel: the distance along
+/// the wall and the cap in every plane square to the rim, the walls ruled between their two curves
+/// at equal parameters.
+#[test]
+fn a_loft_s_whole_rim_is_chamfered_at_its_integral_and_within_its_work() {
+    let hexagon: Vec<[f64; 2]> = (0..6)
+        .map(|i| {
+            let a = f64::from(i) * PI / 3.0;
+            [10.0 * fmath::cos(a), 10.0 * fmath::sin(a)]
+        })
+        .collect();
+    let sides = (0..6).map(|i| line(hexagon[i], hexagon[(i + 1) % 6]));
+    let round_to_hexagon = lofted(vec![
+        (
+            0.0,
+            vec![Segment::circle(p2(0.0, 0.0), 20.0, Sense::Forward)],
+        ),
+        (30.0, sides.collect()),
+    ]);
+    // a rim: its radius, its height, how many arcs, the first arc's middle
+    let (top, foot) = ((10.0, 40.0, 4, 0.0), (20.0, 0.0, 6, PI / 6.0));
+    let square = square_to_circle();
+    for (body, whole, (r, z, arcs, first), left, most) in [
+        (&square, 35_080.725_116, top, 35_073.340_607, 50_000),
+        (
+            &round_to_hexagon,
+            20_889.030_226,
+            foot,
+            20_874.430_588,
+            100_000,
+        ),
+    ] {
+        assert!((loft_vol(body) - whole).abs() < 1e-5, "{}", loft_vol(body));
+        let step = 2.0 * PI / f64::from(arcs);
+        let picks: Vec<[f64; 3]> = (0..arcs)
+            .map(|i| first + step * f64::from(i))
+            .map(|a| [r * fmath::cos(a), r * fmath::sin(a), z])
+            .collect();
+        let edges = edges_at(body, &picks);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let ask = BlendAsk {
+                edges: edges.clone(),
+                size: Size::Chamfer(Chamfer::Equal(Length::from_mm(0.5))),
+                section: Chord,
+            };
+            let (doc, stop) = (Document::default(), Stop::new());
+            let (settings, mut scratch) = (Settings::new().with_proofs(proofs), Scratch::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend(body, &[ask], &mut cx)
+                .unwrap_or_else(|e| panic!("{arcs} arcs, {proofs:?}: {e:?}"))
+                .done;
+            let case = format!("{arcs} arcs, {proofs:?}");
+            let v = loft_vol(&made.body);
+            assert!(
+                (v - left).abs() <= stated(body, &made.body) + 2e-10 * whole,
+                "{case}: {v}, off {:e}, stated {:e}",
+                v - left,
+                stated(body, &made.body)
+            );
+            assert!(
+                made.report.work <= most,
+                "{case}: work {}",
+                made.report.work
+            );
+            if proofs == Proofs::Prove {
+                sound(&case, &made.body);
+            }
+        }
     }
 }
 
