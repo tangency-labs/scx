@@ -3127,20 +3127,6 @@ fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
     })
 }
 
-/// Whether the merge holds `q` at a vertex `side`'s edge `e` ends at.
-fn at_its_vertex(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
-    let [a, b] = &q.on;
-    let on = match side {
-        Side::A => a,
-        Side::B => b,
-    };
-    let Some(ed) = ops.of(side).edge(e) else {
-        return false;
-    };
-    on.iter()
-        .any(|o| matches!(*o, On::Vertex(v) if ed.ends().contains(&v)))
-}
-
 /// Whether a piece on `faces` (a section, or a stretch of the edge `from` names) lies on a wall
 /// of the other side than `side`'s that crosses a wall `side`'s edge `e` bounds in two lines
 /// (PF6253, [`OwnCrossings`]): the piece and `e` are then slices of the two walls, which meet on those
@@ -4057,7 +4043,7 @@ fn across(
     // as owed only where the rule takes the piece; else the piece goes to the uv test as if
     // the rule had not looked.
     // Where the middle is inside another of the faces, the piece is a rim only if the whole of it lies
-    // on that rim's curve ([`lies_on`]) and the other body's edges end where it does
+    // on that rim's curve ([`lies_on`]) and neither body's edges run on past its ends
     // ([`edges_end_there`]): a wall's edge that runs over the other body's face (PF9751).
     // Two drilled parts lapped by 9e-6: their partitions are one plane within the coincidence, while
     // their edges in the bore stand 1.7e-5 apart, for the bore meets them at a slant. One end of an edge's
@@ -4111,7 +4097,7 @@ fn across(
         && d <= rounding
         && (!inside
             || lies_on(ops, side, e, curve, t, rounding)
-                && edges_end_there(ops, faces, ends, (side, e)))
+                && edges_end_there(ops, faces, (curve, t), ends, (side, e), budget)?)
     {
         ix.feet
             .lock()
@@ -4132,39 +4118,157 @@ fn across(
     on.map_or(Ok(Verdict::Keep), |of| Err(undecided(of)))
 }
 
-/// Whether the edge `e` of `side` and the other body's edges end together at the piece's `ends`: `e` is
-/// no closed edge, and at each end the merge holds the piece on `e`, or at a vertex where edges of
-/// the other body's face end, none of them closed.
+/// Whether the edge `e` of `side` and the other body's edges end together at both `ends` of the piece
+/// `curve` over `t`: the merge holds the end on `e`, or at a vertex of the other body's face, and
+/// there no edge of that face, or of the faces `e` bounds, runs on the way the piece came
+/// ([`runs_on_past`]). Where the merge holds the end on no edge of `side`'s, `e` is read at its own
+/// vertex, which stands level with the piece's end within the coincidence, else `e` goes on.
 ///
-/// Where the other body's rim goes on past `e`'s end (a closed rim beside one cut by a slot), the two
-/// leave a lens under the resolution between them at that end, in no face; the piece stays undecided.
+/// Where one body's rim goes on past the other's end (a whole rim beside one cut by a slot), the two
+/// leave a lens under the resolution between them there, in no face; the piece stays undecided. A
+/// vertex alone is no end: a whole rim may be stored as two arcs, or start at a seam.
 fn edges_end_there(
     ops: Operands<'_>,
     faces: &[Of<'_>],
+    (curve, t): (&Curve, Extent1d),
     ends: [Option<&Point>; 2],
     (side, e): (Side, EdgeId),
-) -> bool {
-    let open = |s: Side, e: EdgeId| {
-        ops.of(s).edge(e).is_some_and(|ed| {
-            let [v, w] = ed.ends();
-            v != w
-        })
+    budget: &mut Budget,
+) -> Result<bool, BooleanError> {
+    let Some(rim) = ops.of(side).edge(e) else {
+        return Ok(false);
     };
-    let met = |q: &Point| {
-        faces.iter().filter(|o| o.side != side).any(|o| {
-            let mut there = o
-                .face
-                .loops()
-                .flat_map(|l| l.uses().map(|u| u.record().edge))
-                .filter(|&x| at_its_vertex(ops, q, o.side, x))
-                .peekable();
-            there.peek().is_some() && there.all(|x| open(o.side, x))
-        })
-    };
-    open(side, e)
-        && ends
+    let reach = ops.coincidence(None, None);
+    let own_faces: Vec<FaceId> = rim.fins().map(|u| u.face).collect();
+    let other_faces: Vec<FaceId> = faces
+        .iter()
+        .filter(|f| f.side != side)
+        .map(|f| f.face.id())
+        .collect();
+    for (q, at_min) in ends.into_iter().zip([true, false]) {
+        let Some(q) = q else {
+            return Ok(false);
+        };
+        let Some(out) = leaving(curve, t, at_min).map(|d| -d) else {
+            return Ok(false);
+        };
+        let [a, b] = &q.on;
+        let (own, others) = match side {
+            Side::A => (a, b),
+            Side::B => (b, a),
+        };
+        let mut met = held_on(ops, q, side, e);
+        for o in others {
+            match runs_on_past(ops.of(side.other()), &other_faces, o, out, budget)? {
+                Some(true) => return Ok(false),
+                Some(false) => met |= matches!(o, On::Vertex(_)),
+                None => {}
+            }
+        }
+        if !met {
+            return Ok(false);
+        }
+        let mut held = false;
+        for o in own {
+            match runs_on_past(ops.of(side), &own_faces, o, out, budget)? {
+                Some(true) => return Ok(false),
+                Some(false) => held = true,
+                None => {}
+            }
+        }
+        if held {
+            continue;
+        }
+        let level = |v: &scx_brep::Vertex<'_>| (v.point() - q.at).dot(out).abs();
+        let Some(v) = rim
+            .ends()
             .into_iter()
-            .all(|q| q.is_some_and(|q| held_on(ops, q, side, e) || met(q)))
+            .filter_map(|v| ops.of(side).vertex(v))
+            .min_by(|v, w| {
+                v.point()
+                    .distance(q.at)
+                    .total_cmp(&w.point().distance(q.at))
+            })
+        else {
+            return Ok(false);
+        };
+        if level(&v) > reach
+            || runs_on_past(ops.of(side), &own_faces, &On::Vertex(v.id()), out, budget)?
+                != Some(false)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether an edge of one of `faces`, faces of `body`, runs on in the direction `out` from the place
+/// `on`: the edge the place is inside of, or one that starts at its vertex, within the angle of
+/// parallel directions ([`PARALLEL_ANGLE_RAD`]). An edge that does not tell counts as one that does: a
+/// closed one, one with no curve of its own or no direction there. `None` where no edge of theirs
+/// is there. Reads the edges at the vertex alone, each charged.
+fn runs_on_past(
+    body: &scx_brep::Brep,
+    faces: &[FaceId],
+    on: &On,
+    out: Vec3,
+    budget: &mut Budget,
+) -> Result<Option<bool>, BooleanError> {
+    let along = |d: Vec3| are_parallel(d, out, PARALLEL_ANGLE_RAD);
+    let theirs = |x: &Edge<'_>| x.fins().any(|u| faces.contains(&u.face));
+    match *on {
+        On::Face { .. } => Ok(None),
+        On::Edge { edge, t } => {
+            budget.charge(1)?;
+            let Some(x) = body.edge(edge).filter(|x| theirs(x)) else {
+                return Ok(None);
+            };
+            let EdgeShape::Curve { curve, .. } = x.shape() else {
+                return Ok(Some(true));
+            };
+            let [d] = curve.jet_over::<f64, 1>(t, Approach::Above).d;
+            Ok(Some(
+                d.normalized()
+                    .is_none_or(|d| along(scx_num::math::UnitVec3::as_vec(d))),
+            ))
+        }
+        On::Vertex(v) => {
+            let Some(vertex) = body.vertex(v) else {
+                return Ok(None);
+            };
+            let mut found = None;
+            for x in vertex.edges() {
+                budget.charge(1)?;
+                if !theirs(&x) {
+                    continue;
+                }
+                let [first, last] = x.ends();
+                let on = match x.shape() {
+                    EdgeShape::Curve { curve, interval } if first != last => {
+                        leaving(curve, *interval, first == v)
+                            .is_none_or(|d| d.dot(out) > 0.0 && along(d))
+                    }
+                    _ => true,
+                };
+                if on {
+                    return Ok(Some(true));
+                }
+                found = Some(false);
+            }
+            Ok(found)
+        }
+    }
+}
+
+/// The unit direction in which `curve` over `t` leaves its lower end, or its upper one.
+fn leaving(curve: &Curve, t: Extent1d, at_min: bool) -> Option<Vec3> {
+    let (t, sign, from) = if at_min {
+        (t.min(), 1.0, Approach::Above)
+    } else {
+        (t.max(), -1.0, Approach::Below)
+    };
+    let [d] = curve.jet_over::<f64, 1>(t, from).d;
+    (d * sign).normalized().map(scx_num::math::UnitVec3::as_vec)
 }
 
 /// Whether every point of `curve` over `t` lies within `reach` of the curve of the edge `e`, carried

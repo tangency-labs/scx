@@ -7,9 +7,8 @@
 //! latitude.
 
 use scx_bodyq::nurbs_twin;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
-use scx_num::budget::Stop;
+use scx_brep::{Brep, Document, EdgeShape};
+use scx_curve::Curve;
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -168,10 +167,13 @@ fn lapped_layers_of_a_leaning_hole_with_a_slot_are_right_or_refused() {
 
 /// Row PF9751, the lens itself: the lower layer keeps the leaning hole's whole rim, the upper one's is
 /// cut by a slot. Read as the cut rim's edge, the piece between them left both rims in the union as
-/// slits closer than the resolution. The union is refused, or passes its Full check.
+/// slits closer than the resolution. The union is refused, whichever comes first, proved or sampled;
+/// and so it is where the whole rim is stored as two arcs, or the cut one is: the vertex between two
+/// arcs of one circle is no end of the rim, wherever it stands.
 #[test]
 fn a_whole_rim_beside_a_slotted_one_is_never_kept_twice() {
-    use super::whole::{SUBTRACT, UNION, op};
+    use super::whole::{SUBTRACT, UNION, op_under};
+    use scx_num::cert::Proofs;
     let doc = Document::default();
     let mm = Length::from_mm;
     let frame = |p| Frame::new(p, Vec3::Z, Vec3::X).unwrap();
@@ -187,22 +189,46 @@ fn a_whole_rim_beside_a_slotted_one_is_never_kept_twice() {
         let block = cuboid([0.0, 0.0, from], [10.0, 10.0, to], doc);
         checked(&block, &hole.body, SUBTRACT, doc).body
     };
+    // the body with each circle at the height z cut in two at the fraction f of its run
+    let split = |body: &Brep, z: f64, f: f64| {
+        let rims: Vec<_> = body
+            .edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    interval,
+                } if (c.frame().origin().z - z).abs() < 1e-7 => {
+                    Some((e.id(), interval.min() + f * interval.length()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!rims.is_empty());
+        let mut draft = body.edit();
+        for (e, t) in rims {
+            draft.split_edge(e, t).unwrap();
+        }
+        draft.finish(&doc).unwrap().0
+    };
     let up = checked(&drilled(2.1444, 4.0), &slot, SUBTRACT, doc).body;
-    let mut found = Vec::new();
+    let mut ups = vec![up.clone()];
+    ups.extend([0.08, 0.5].map(|f| split(&up, 2.1444, f)));
+    let mut built = Vec::new();
     for lap in [8.2e-6, 8.46e-6, 8.7e-6, 9e-6, 9.3e-6] {
         let low = drilled(0.0, 2.1444 + lap);
-        for (order, (a, b)) in [(&low, &up), (&up, &low)].into_iter().enumerate() {
-            let Ok(done) = op(a, b, UNION, doc) else {
-                continue;
-            };
-            let settings = Settings::new();
-            let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let full = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
-            if !full.is_clean() {
-                found.push((lap, order, full.list.len()));
+        let mut lows = vec![low.clone()];
+        lows.extend([0.08, 0.25, 0.5, 0.75, 0.98].map(|f| split(&low, 2.1444 + lap, f)));
+        for (i, low) in lows.iter().enumerate() {
+            for (j, up) in ups.iter().enumerate() {
+                for (order, (a, b)) in [(low, up), (up, low)].into_iter().enumerate() {
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        if op_under(a, b, UNION, doc, proofs).is_ok() {
+                            built.push((lap, i, j, order, proofs));
+                        }
+                    }
+                }
             }
         }
     }
-    assert_eq!(found, []);
+    assert_eq!(built, []);
 }
