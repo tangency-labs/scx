@@ -129,8 +129,8 @@ pub(super) struct Split {
 
 /// What [`Work::ridge_curve`] found.
 pub(super) struct Ridge {
-    curve: (Curve, Extent1d),
-    taken: Option<Taken>,
+    pub(super) curve: (Curve, Extent1d),
+    pub(super) taken: Option<Taken>,
     /// An arc of a closed section ([`Work::loop_arc`]).
     looped: bool,
 }

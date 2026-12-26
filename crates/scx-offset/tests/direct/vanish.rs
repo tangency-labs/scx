@@ -3432,3 +3432,183 @@ fn a_bevel_closes_in_two_steps_on_a_turned_block() {
         assert!((valid(&out.body, cx) - whole).abs() < near);
     }
 }
+
+/// The move at which the bevel's cone, at the height of the top, cuts the circle where the round
+/// meets the top.
+const TOUCH: f64 = 0.07411318140480175;
+
+/// A block with a spherical notch, open on one side: its edge on the top rounded by 0.15, its
+/// edge on the wall `x = 11` bevelled by 0.15.
+fn rounded_and_bevelled_notch(cx: &mut Cx<'_>) -> Brep {
+    let b = scx_make::block(&frame(-11., -11.5, -9.5), [mm(22.), mm(23.), mm(19.)], cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&frame(6., 5., 8.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&b, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let mut blend = |b: &Brep, top: bool, size, section| {
+        let e = b
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()].iter().all(|v| {
+                    let p = v.point();
+                    if top {
+                        (p.z - 9.5).abs() < 1e-8
+                    } else {
+                        (p.x - 11.).abs() < 1e-8
+                    }
+                }) && e
+                    .fins()
+                    .any(|fin| matches!(b.face(fin.face).unwrap().surface(), Surface::Sphere(_)))
+            })
+            .unwrap();
+        let ask = BlendAsk {
+            edges: vec![e.id()],
+            size,
+            section,
+        };
+        scx_blend::blend(b, &[ask], cx)
+            .unwrap()
+            .done
+            .body
+            .compact()
+            .0
+    };
+    let round = blend(&stock, true, Size::Radius(mm(0.15)), Section::Circle);
+    blend(
+        &round,
+        false,
+        Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.15))),
+        Section::Chord,
+    )
+}
+
+/// The round on a spherical notch meets the bevel on the wall. Only
+/// one end reaches the top here. The section on the wall is a closed
+/// oval, but only the piece ending at the tangency belongs to the part.
+#[test]
+fn a_wall_passes_the_end_of_a_round_against_a_bevel() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let cut = rounded_and_bevelled_notch(cx);
+    let touch = TOUCH;
+    let mut shift = |b: &Brep, by: f64| {
+        let f = b
+            .faces()
+            .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().z().x>0.99))
+            .unwrap();
+        let out = direct::move_faces(b, &[f.id()], Motion::Offset(mm(by)), cx).unwrap();
+        no_tool(&out.changes);
+        let b = out.body.compact().0;
+        let volume = valid(&b, cx);
+        (b, volume)
+    };
+    let (at, meet) = shift(&cut, touch);
+    assert_eq!(at.edges().len() + 1, cut.edges().len());
+    let (after, high) = shift(&at, 0.03);
+    let (before, low) = shift(&at, -touch);
+    let (past, through) = shift(&cut, touch + 0.03);
+    let (back, original) = shift(&after, -touch - 0.03);
+    let (again, second) = shift(&past, -0.03);
+    let volume = valid(&cut, cx);
+    // Integrate slices normal to X. From 23 by 19 subtract the cone
+    // disk below the lid and the additional strip cut by the inner
+    // quarter of the torus on the rounded side.
+    assert!((meet - volume - 28.29231958).abs() < 1e-5);
+    assert!((high - volume - 39.73237735).abs() < 1e-5);
+    for (expected, got, want, v) in [
+        (&cut, &before, volume, low),
+        (&cut, &back, volume, original),
+        (&after, &past, high, through),
+        (&at, &again, meet, second),
+    ] {
+        assert_eq!(expected.edges().len(), got.edges().len());
+        assert_eq!(expected.faces().len(), got.faces().len());
+        assert!((want - v).abs() < 1e-5, "{want} {v}");
+        for p in expected.vertices() {
+            assert!(got.vertices().any(|q| q.point().distance(p.point()) < 2e-5));
+        }
+    }
+}
+
+/// Just short of the junction the arc of the round on the wall is still longer than the
+/// resolution (16 and 13 nm at 11 and 9 nm): it stays an edge, and the move goes through. A stop
+/// takes the arc away and the way back brings one again; every face can be followed.
+#[test]
+fn a_wall_short_of_the_end_of_a_round_keeps_its_arc() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let cut = rounded_and_bevelled_notch(cx);
+    let volume = valid(&cut, cx);
+    let wall = |b: &Brep| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().x.abs() > 0.99 && p.frame().origin().x > 0.))
+            .unwrap()
+            .id()
+    };
+    let mut shift = |b: &Brep, by: f64| {
+        let f = wall(b);
+        let out = direct::move_faces(b, &[f], Motion::Offset(mm(by)), cx).unwrap();
+        no_tool(&out.changes);
+        // Each face goes to one face, and no two to the same.
+        let mut heirs: Vec<_> = b
+            .faces()
+            .flat_map(|x| out.changes.faces.kept(x.id()))
+            .collect();
+        assert_eq!(out.changes.faces.kept(f), [wall(&out.body)]);
+        assert_eq!(heirs.len(), b.faces().len());
+        heirs.sort_unstable();
+        heirs.dedup();
+        assert_eq!(heirs.len(), out.body.faces().len());
+        let v = valid(&out.body, cx);
+        (out.body, v)
+    };
+    // The slices normal to X again, integrated to these places.
+    for (short, gain) in [(1.1e-5, 28.288_123_59), (9e-6, 28.288_886_50)] {
+        let (near, v) = shift(&cut, TOUCH - short);
+        assert_eq!(near.edges().len(), cut.edges().len());
+        assert!((v - volume - gain).abs() < 1e-6, "{short}: {}", v - volume);
+    }
+    let (at, _) = shift(&cut, TOUCH);
+    assert_eq!(at.edges().len() + 1, cut.edges().len());
+    let (back, v) = shift(&at, -TOUCH);
+    assert_eq!(back.edges().len(), cut.edges().len());
+    assert!((v - volume).abs() < 1e-6, "{}", v - volume);
+}
+
+/// The same wall past the junction, its new plane given by an origin 1 km off along the wall,
+/// facing out and facing in: the body of the plane given from nearby. An origin 1,000 km off
+/// leaves the corner undecided, and the move is refused.
+#[test]
+fn a_wall_given_from_far_off_passes_the_end_of_a_round() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let cut = rounded_and_bevelled_notch(cx);
+    let volume = valid(&cut, cx);
+    let wall = cut
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().x > 0.99))
+        .unwrap()
+        .id();
+    let mut to = |off: f64, z: Vec3| {
+        let at = Point3::new(11. + TOUCH + 0.03, off, 0.);
+        let plane = scx_surface::Plane::new(Frame::new(at, z, Vec3::Y).unwrap());
+        direct::replace_faces(&cut, &[(wall, Surface::Plane(plane))], cx).map(|x| {
+            let b = x.body.compact().0;
+            let v = valid(&b, cx);
+            (b.edges().len(), v)
+        })
+    };
+    for (off, z) in [(0., Vec3::X), (-1e6, Vec3::X), (1e6, -Vec3::X)] {
+        let (edges, v) = to(off, z).unwrap();
+        assert_eq!(edges, cut.edges().len());
+        assert!((v - volume - 39.732_377_35).abs() < 1e-6, "{off}: {v}");
+    }
+    assert!(to(-1e9, Vec3::X).is_err());
+}
