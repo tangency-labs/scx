@@ -118,7 +118,7 @@ def timed(fn, repeats):
     return reply, median(times)
 
 
-def compare(session, count, flange, repeats):
+def compare(session, count, flange, repeats, block):
     gpu = session._gpu
     if gpu is None:
         raise ValueError("geometry exceeds fixed-point range")
@@ -169,6 +169,10 @@ def compare(session, count, flange, repeats):
           f"mixed {mixed_ms:.3f} ms / {both.cpu_work} units, "
           f"all native {cpu_ms:.3f} ms / {cpu.cpu_work} units")
 
+    if session.planes is not None:
+        from check_planes import compare_planes
+        compare_planes(session, values, cpu, repeats, timed, block)
+
     # One partial group with a pre-cancelled job, then cancellation after dispatch.
     for replies in [(True,), (False, False, True)]:
         poll = iter(replies)
@@ -199,6 +203,8 @@ def main():
     parser.add_argument("worker", type=Path)
     parser.add_argument("step", type=Path)
     parser.add_argument("--flange", action="store_true", help="only for the field_flange fixture")
+    parser.add_argument("--planes", action="store_true", help="also check signed plane projections")
+    parser.add_argument("--block", action="store_true", help="check the AP203 block.stp fixture")
     parser.add_argument("--count", type=int, default=1025, help="native comparison size")
     parser.add_argument("--repeats", type=int, default=3, help="warm mixed and native repetitions")
     args = parser.parse_args()
@@ -208,8 +214,8 @@ def main():
     print(device.adapter.info)
     check_edge_cases(device)
     print("edge cases and randomized hierarchy passed")
-    with open_step(device, args.worker.resolve(), args.step) as session:
-        compare(session, args.count, args.flange, args.repeats)
+    with open_step(device, args.worker.resolve(), args.step, planes=args.planes or args.block) as session:
+        compare(session, args.count, args.flange, args.repeats, args.block)
 
 
 if __name__ == "__main__":

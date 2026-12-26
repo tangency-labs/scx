@@ -1,6 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Export the face boxes of one registered STEP body and replay unresolved
-//! points on that same revision. See step_filter/README.md for the protocol.
+//! points on that same revision. See `step_filter/README.md` for the protocol.
+#[path = "step_filter/planes.rs"]
+mod planes;
+
 use scx_brep::{Document, Face, op::PlainCx};
 use scx_field::{Error, Field};
 use scx_hybrid::{Registry, native::BrepSolid};
@@ -14,7 +17,7 @@ fn problem(e: impl std::fmt::Debug) -> io::Error {
 fn read_body() -> io::Result<BrepSolid> {
     let path = std::env::args_os()
         .nth(1)
-        .ok_or_else(|| io::Error::other("usage: step_filter PART.step"))?;
+        .ok_or_else(|| io::Error::other("usage: step_filter PART.step [--planes]"))?;
     let file = std::fs::read_to_string(path)?;
     let exchange = scx_p21::parse(&file).map_err(problem)?.exchange;
     let doc = Document::default();
@@ -36,7 +39,14 @@ fn read_body() -> io::Result<BrepSolid> {
     if !part.findings.is_clean() {
         return Err(problem(part.findings));
     }
-    BrepSolid::metered_only(part.body).map_err(problem)
+    let solid = BrepSolid::metered_only(part.body).map_err(problem)?;
+    scx_check::contract(
+        solid.body(),
+        &mut plain.cx(&doc),
+        scx_check::Contacts::Manifold,
+    )
+    .map_err(problem)?;
+    Ok(solid)
 }
 
 fn replay(field: &impl Field, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
@@ -88,7 +98,10 @@ fn main() -> io::Result<()> {
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| io::Error::other("missing face bounds"))?;
     let mut out = io::BufWriter::new(io::stdout().lock());
-    out.write_all(b"SBF1")?;
+    let planes = std::env::args_os()
+        .nth(2)
+        .is_some_and(|arg| arg == "--planes");
+    out.write_all(if planes { b"SFP1" } else { b"SBF1" })?;
     out.write_all(&u32::try_from(boxes.len()).map_err(problem)?.to_le_bytes())?;
     for b in boxes {
         for p in [b.min(), b.max()] {
@@ -96,6 +109,9 @@ fn main() -> io::Result<()> {
                 out.write_all(&x.to_le_bytes())?;
             }
         }
+    }
+    if planes {
+        planes::write(source.body(), &mut out)?;
     }
     out.flush()?;
     replay(&field, io::stdin().lock(), out)

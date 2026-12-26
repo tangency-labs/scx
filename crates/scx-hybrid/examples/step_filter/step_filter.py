@@ -1,5 +1,5 @@
 # Written for solidcorex. Apache-2.0.
-"""Threshold filter for a single raw STEP body. No tool or motion model."""
+"""Device filters for a single raw STEP body. No tool or motion model."""
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -15,7 +15,7 @@ import wgpu
 SCALE = 1024
 LIMIT = 2**28
 BATCH = 65_536
-ESTIMATE, UNDECIDED, UNSUPPORTED, SEPARATED = range(4)
+ESTIMATE, UNDECIDED, UNSUPPORTED, SEPARATED, PLANAR = range(5)
 
 
 @dataclass
@@ -25,6 +25,19 @@ class Reply:
     status: np.ndarray
     distance: np.ndarray
     rays: np.ndarray
+    cpu_work: int
+
+
+@dataclass
+class DistanceReply:
+    """Only PLANAR rows have a bounded distance, projection and outward normal."""
+
+    status: np.ndarray
+    distance: np.ndarray
+    bounds: np.ndarray
+    slot: np.ndarray
+    projection: np.ndarray
+    normal: np.ndarray
     cpu_work: int
 
 
@@ -47,7 +60,7 @@ def _tree(boxes):
     def build(i, ids):
         a, b = low[ids].min(axis=0), high[ids].max(axis=0)
         end = i + 2 * len(ids) - 1
-        rows[i] = (*a, end, *b, len(ids) == 1)
+        rows[i] = (*a, end, *b, ids[0] + 1 if len(ids) == 1 else 0)
         if len(ids) > 1:
             axis = (b - a).argmax()
             ids = ids[np.argsort(low[ids, axis] + high[ids, axis], kind="stable")]
@@ -71,13 +84,23 @@ def _pack(values):
 
 
 class _Screen:
-    def __init__(self, device, tree):
+    def __init__(self, device, tree, tiles=None):
         self.device = device
         source = Path(__file__).with_name("filter.wgsl").read_text(encoding="utf-8")
-        self.pipeline = device.create_compute_pipeline(
-            layout="auto", compute={"module": device.create_shader_module(code=source),
-                                    "entry_point": "main"})
+        if tiles is not None:
+            source += Path(__file__).with_name("planes.wgsl").read_text(encoding="utf-8")
+        module = device.create_shader_module(code=source)
+
+        def compile_entry(entry):
+            return device.create_compute_pipeline(
+                layout="auto", compute={"module": module, "entry_point": entry})
+
+        self.pipeline = compile_entry("main")
         usage = wgpu.BufferUsage
+        if tiles is not None:
+            self.projection = compile_entry("distance_slots")
+            self.tiles = device.create_buffer_with_data(
+                data=np.ascontiguousarray(tiles), usage=usage.STORAGE)
         # Bound node visits per dispatch even if no subtree can be skipped.
         self.capacity = min(BATCH, 2**24 // len(tree))
         self.nodes = device.create_buffer_with_data(data=tree, usage=usage.STORAGE)
@@ -88,19 +111,22 @@ class _Screen:
         self.staging = device.create_buffer(
             size=4*self.capacity, usage=usage.MAP_READ | usage.COPY_DST)
 
-    def dispatch(self, cells):
+    def dispatch(self, cells, *, planes=False):
         n = len(cells)
         if not 0 < n <= self.capacity:
             raise ValueError("invalid dispatch size")
+        entries = [{"binding": 0, "resource": {"buffer": self.nodes}},
+                   {"binding": 1, "resource": {"buffer": self.points, "size": 16*n}},
+                   {"binding": 2, "resource": {"buffer": self.masks}}]
+        if planes:
+            entries.append({"binding": 3, "resource": {"buffer": self.tiles}})
+        pipeline = self.projection if planes else self.pipeline
         group = self.device.create_bind_group(
-            layout=self.pipeline.get_bind_group_layout(0),
-            entries=[{"binding": 0, "resource": {"buffer": self.nodes}},
-                     {"binding": 1, "resource": {"buffer": self.points, "size": 16*n}},
-                     {"binding": 2, "resource": {"buffer": self.masks}}])
+            layout=pipeline.get_bind_group_layout(0), entries=entries)
         self.device.queue.write_buffer(self.points, 0, cells)
         encoder = self.device.create_command_encoder()
         compute = encoder.begin_compute_pass()
-        compute.set_pipeline(self.pipeline)
+        compute.set_pipeline(pipeline)
         compute.set_bind_group(0, group)
         compute.dispatch_workgroups((n + 63) // 64)
         compute.end()
@@ -129,14 +155,20 @@ def _poll(cancelled):
 class Session:
     """One worker owns the source throughout. Use open_step to construct."""
 
-    def __init__(self, device, worker):
+    def __init__(self, device, worker, planes):
         self._worker = worker
         magic, n = unpack("<4sI", _read(worker.stdout, 8))
-        if magic != b"SBF1" or not 1 <= n <= BATCH:
+        if magic != (b"SFP1" if planes else b"SBF1") or not 1 <= n <= BATCH:
             raise ValueError("invalid STEP face header")
         self.boxes = np.frombuffer(_read(worker.stdout, 48*n), dtype="<f8").reshape(n, 2, 3)
         tree = _tree(self.boxes)
-        self._gpu = None if tree is None else _Screen(device, tree)
+        self.planes = None
+        tiles = None
+        if planes:
+            self.planes = np.frombuffer(_read(worker.stdout, 64*n),
+                                        dtype=[("tiles", "<i4", 14), ("offset", "<f8")])
+            tiles = self.planes["tiles"]
+        self._gpu = None if tree is None else _Screen(device, tree, tiles)
 
     def replay(self, xyz, *, budget):
         """Query only the native field at the original binary64 positions."""
@@ -152,45 +184,82 @@ class Session:
         return Reply(data["tag"], np.where(data["tag"] == ESTIMATE, data["d"], np.nan),
                      np.zeros(n, dtype="<u4"), work)
 
-    def batch(self, xyzr, *, budget, cancelled=None):
-        """Rows are original x, y, z and nonnegative threshold in local mm."""
-        _poll(cancelled)
+    def _run(self, values, budget, cancelled, planes):
         if self._worker.stdin.closed:
             raise RuntimeError("STEP session closed")
-        values = np.array(xyzr, dtype="<f8", order="C", copy=True)
         _check(values, 4)
         if (values[:, 3] < 0).any() or type(budget) is not int or not 0 <= budget < 2**64:
             raise ValueError("invalid threshold or CPU work budget")
         n = len(values)
-        rays = np.zeros(n, dtype="<u4")
+        hits = np.zeros(n, dtype="<u4")
         if self._gpu is not None:
             cells = _pack(values)
             step = self._gpu.capacity
             for start in range(0, n, step):
                 _poll(cancelled)
-                rays[start:start+step] = self._gpu.dispatch(cells[start:start+step])
+                hits[start:start+step] = self._gpu.dispatch(cells[start:start+step], planes=planes)
         _poll(cancelled)
-        if np.any(rays > 63):
-            raise RuntimeError("invalid GPU direction mask")
-        status = np.full(n, SEPARATED, dtype="u1")
+        if np.any(hits > (len(self.boxes) if planes else 63)):
+            raise RuntimeError("invalid GPU result")
+        status = np.full(n, PLANAR if planes else SEPARATED, dtype="u1")
         distances = np.full(n, np.nan)
         work = 0
-        pending = rays == 0
+        pending = hits == 0
         if pending.any():
             reply = self.replay(values[pending, :3], budget=budget)
             status[pending] = reply.status
             distances[pending] = reply.distance
             work = reply.cpu_work
         _poll(cancelled)
-        return Reply(status, distances, rays, work)
+        return status, distances, hits, work
+
+    def batch(self, xyzr, *, budget, cancelled=None):
+        """Rows are original x, y, z and nonnegative threshold in local mm."""
+        _poll(cancelled)
+        values = np.array(xyzr, dtype="<f8", order="C", copy=True)
+        return Reply(*self._run(values, budget, cancelled, False))
+
+    def distance(self, xyz, *, budget, cancelled=None):
+        """Try unique plane projections, then replay every other row."""
+        _poll(cancelled)
+        if self.planes is None:
+            raise ValueError("open_step requires planes=True for distance batches")
+        points = np.asarray(xyz, dtype="<f8")
+        _check(points, 3)
+        n = len(points)
+        values = np.column_stack((points, np.zeros(n)))
+        status, distance, slot, work = self._run(values, budget, cancelled, True)
+        bounds = np.full((n, 2), np.nan)
+        projection = np.full((n, 3), np.nan)
+        normal = np.full((n, 3), np.nan)
+        rows = np.flatnonzero(slot)
+        faces = self.planes[slot[rows] - 1]
+        direction = faces["tiles"][:, 0]
+        axis = abs(direction) - 1
+        if np.any((axis < 0) | (axis > 2)):
+            raise RuntimeError("invalid GPU plane slot")
+        # Each accepted row needs one f64 subtraction and an exact sign.
+        d = (values[rows, axis] - faces["offset"]) * np.sign(direction)
+        distance[rows] = d
+        bounds[rows, 0] = np.nextafter(d, -np.inf)
+        bounds[rows, 1] = np.nextafter(d, np.inf)
+        projection[rows] = values[rows, :3]
+        projection[rows, axis] = faces["offset"]
+        normal[rows] = 0.
+        normal[rows, axis] = np.sign(direction)
+        _poll(cancelled)
+        return DistanceReply(status, distance, bounds, slot, projection, normal, work)
 
 
 @contextmanager
-def open_step(device, executable, path):
+def open_step(device, executable, path, *, planes=False):
     """Tie the GPU upload and the fallback worker to one immutable snapshot."""
-    with Popen([executable, path], stdin=PIPE, stdout=PIPE) as worker:
+    command = [executable, path]
+    if planes:
+        command.append("--planes")
+    with Popen(command, stdin=PIPE, stdout=PIPE) as worker:
         try:
-            yield Session(device, worker)
+            yield Session(device, worker, planes)
         finally:
             worker.stdin.close()
         if worker.wait():
