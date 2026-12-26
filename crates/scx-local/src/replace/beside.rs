@@ -70,16 +70,55 @@ enum Way {
     Flat(Vec3),
     /// Along any other wall: `axis` crossed with the wall's normal, read at each point.
     Bent { axis: Vec3, wall: Surface },
+    /// Of a round that stands as a net and has no axis on record: `axis` runs along the ruling,
+    /// signed so that the round's own normal turns about it from the wall's the way its face lies,
+    /// `bend` its radius at the ruling.
+    Net {
+        axis: Vec3,
+        round: Surface,
+        wall: Front,
+        bend: f64,
+    },
+}
+
+/// A wall's normal on the side of the round's at the ruling.
+#[derive(Debug, Clone)]
+enum Front {
+    /// A plane's.
+    Flat(Vec3),
+    /// Any other wall's, its own normal times the sign.
+    Of(Surface, f64),
+}
+
+/// The normal of `wall` nearest `p`; `None` where the wall has none there, or `p` lies further than
+/// twice the zone `tol` off the tangent plane there.
+///
+/// # Errors
+///
+/// Those of [`Surface::invert`]: a set `stop`, a spent `budget`, a defect.
+fn normal_at(
+    wall: &Surface,
+    p: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, LocalError> {
+    let inv = wall.invert(p, None, None, budget, stop)?;
+    let foot = inv.foot();
+    // Past a net's end the foot stops at its border. The wall runs on from there in its tangent
+    // plane: its normal holds as far as the point lies in that plane.
+    let normal = wall.normal(foot.at, SIDES).map(|n| *n);
+    Ok(normal.filter(|&n| (p - foot.point).dot(n).abs() <= 2.0 * tol))
 }
 
 impl Side {
-    /// How far `p`, a point of the wall and the round, lies on this side; `None` where the wall has
-    /// no normal nearest it, or `p` lies further than twice the zone `tol` off the tangent plane
-    /// there.
+    /// How far `p`, a point of the wall and the round, lies on this side; `None` where the wall
+    /// tells no normal there ([`normal_at`]) or, where the round is read too, `p` lies further than
+    /// twice the zone `tol` off it or it has no normal.
     ///
     /// # Errors
     ///
-    /// Those of [`Surface::invert`] on the wall: a set `stop`, a spent `budget`, a defect.
+    /// Those of [`Surface::invert`]: a set `stop`, a spent `budget`, a defect.
     fn past(
         &self,
         p: Point3,
@@ -90,20 +129,33 @@ impl Side {
         let way = match &self.way {
             Way::Flat(way) => *way,
             Way::Bent { axis, wall } => {
-                let inv = wall.invert(p, None, None, budget, stop)?;
-                let foot = inv.foot();
-                let Some(normal) = wall.normal(foot.at, SIDES) else {
-                    return Ok(None);
-                };
-                // Past a net's end the foot stops at its border. The wall runs on from there in
-                // its tangent plane: its normal holds as far as the point lies in that plane.
-                if (p - foot.point).dot(*normal).abs() > 2.0 * tol {
-                    return Ok(None);
-                }
-                let Some(way) = axis.cross(*normal).normalized() else {
+                let normal = normal_at(wall, p, tol, budget, stop)?;
+                let Some(way) = normal.and_then(|n| axis.cross(n).normalized()) else {
                     return Ok(None);
                 };
                 *way
+            }
+            // The round's normal turns from the wall's one way toward its face and the other way
+            // off it, whatever curve its section is. On a circle this is the distance above.
+            Way::Net {
+                axis,
+                round,
+                wall,
+                bend,
+            } => {
+                let inv = round.invert(p, None, None, budget, stop)?;
+                let foot = inv.foot();
+                if foot.distance > 2.0 * tol {
+                    return Ok(None);
+                }
+                let front = match wall {
+                    Front::Flat(n) => Some(*n),
+                    Front::Of(s, sign) => normal_at(s, p, tol, budget, stop)?.map(|n| n * *sign),
+                };
+                let own = round.normal(foot.at, SIDES);
+                return Ok(front
+                    .zip(own)
+                    .map(|(front, own)| bend * front.cross(*own).dot(*axis)));
             }
         };
         Ok(Some((p - self.at).dot(way)))
@@ -135,10 +187,14 @@ pub(super) fn keep(
         let mut every = true;
         for s in sides {
             let least = match s.way {
-                Way::Flat(_) => tol,
+                Way::Flat(_)
+                | Way::Net {
+                    wall: Front::Flat(_),
+                    ..
+                } => tol,
                 // The round and a wall that bends moved together still touch, on neither side:
                 // that crossing stands beside one further on, and the nearer is taken.
-                Way::Bent { .. } => -tol,
+                Way::Bent { .. } | Way::Net { .. } => -tol,
             };
             if s.past(p, tol, budget, stop)?.is_none_or(|d| d <= least) {
                 every = false;
@@ -244,6 +300,10 @@ impl Work<'_, '_> {
                 let bend = off[0].max(off[1]) / fmath::cos(was.half_angle());
                 (bend, *c.frame())
             }
+            (_, Surface::Nurbs(_)) if !new.contains_key(&round) && new.contains_key(&wall) => {
+                let flat = flat.map(|n| *n);
+                return self.net_side((vertex, round, wall), (edge, ends), flat);
+            }
             _ => return None,
         };
         // Both read at the ruling, whatever kind of surface the faces had (a net is as tangent).
@@ -295,6 +355,67 @@ impl Work<'_, '_> {
             way: Way::Bent {
                 axis: axis * side.signum(),
                 wall: after,
+            },
+        }))
+    }
+
+    /// [`Self::round_side`] for a round that stands and is held as a net: read from the net's own
+    /// normal and curvature at the ruling. `flat` is the wall's new normal where it is a plane.
+    fn net_side(
+        &mut self,
+        (vertex, round, wall): (VertexId, FaceId, FaceId),
+        (edge, ends): (EdgeId, [Point3; 2]),
+        flat: Option<Vec3>,
+    ) -> Option<Result<Side, LocalError>> {
+        let (face, wall_was) = (self.body.face(round)?, self.body.face(wall)?);
+        let run = *(ends[1] - ends[0]).normalized()?;
+        let (uv, along) = beside(face, edge)?;
+        let own = *face.surface().normal(uv, SIDES)?;
+        let j = face.surface().jet::<2>(uv, SIDES);
+        let (du, dv) = (j.get(1, 0)?, j.get(0, 1)?);
+        let into = du * -along.y + dv * along.x;
+        let into = *(into - run * into.dot(run)).normalized()?;
+        // The step in the parameters that goes a unit into the face, square to the ruling.
+        let (e, f, g) = (du.dot(du), du.dot(dv), dv.dot(dv));
+        let (p, q) = (into.dot(du), into.dot(dv));
+        let det = e * g - f * f;
+        let (a, b) = ((p * g - q * f) / det, (q * e - p * f) / det);
+        let turned = j.get(2, 0)? * (a * a) + j.get(1, 1)? * (2.0 * a * b) + j.get(0, 2)? * (b * b);
+        let curved = turned.dot(own);
+        // A wall as flat as the resolution over its whole face is no round.
+        let size = face.bounding_box()?;
+        let size = (size.max() - size.min()).length();
+        let bulge = curved.abs() * size * size;
+        if bulge.is_nan() || bulge <= 2.0 * self.tol {
+            return None;
+        }
+        let bend = 1.0 / curved.abs();
+        let (uv, _) = beside(wall_was, edge)?;
+        let before = wall_was.surface().normal(uv, SIDES)?;
+        if !touches(bend, into.dot(*before), self.tol) {
+            return None;
+        }
+        // Going into the face the normal turns by `-curved into`.
+        let axis = run * (own.cross(into).dot(run) * -curved).signum();
+        let after = self.surface(wall)?.clone();
+        let wall = if let Some(n) = flat {
+            Front::Flat(n * n.dot(own).signum())
+        } else {
+            let (at, _) = match self.foot(&after, ends[0] + (ends[1] - ends[0]) * 0.5) {
+                Ok(foot) => foot,
+                Err(e) => return Some(Err(e)),
+            };
+            let sign = after.normal(at, SIDES)?.dot(own).signum();
+            Front::Of(after, sign)
+        };
+        Some(Ok(Side {
+            vertex,
+            at: ends[0],
+            way: Way::Net {
+                axis,
+                round: self.surface(round)?.clone(),
+                wall,
+                bend,
             },
         }))
     }
@@ -437,5 +558,50 @@ mod tests {
             let got = kept(rise, [near, far]);
             assert!(got.is_err(), "{rise}: {got:?}");
         }
+    }
+
+    /// Row PF9517: a round that stands as a net tells its two crossings with a plane apart by its
+    /// own normal, on a section that is no circle: a cubic with its top at x = 0, falling faster
+    /// on the side of its face. Two crossings off that side are not told apart, and are refused.
+    #[test]
+    fn a_nets_own_normal_tells_its_crossings_apart() {
+        // z = -x^2 (3 + x) / 30 over x from -1 to 1, as a Bezier net.
+        let z = |x: f64| -x * x * (3. + x) / 30.;
+        let along = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let across = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        // The ends, and the thirds from the slopes there: 0.1 at -1 and -0.3 at 1.
+        let points = [
+            (-1., z(-1.)),
+            (-1. / 3., z(-1.) + 0.1 * 2. / 3.),
+            (1. / 3., z(1.) + 0.3 * 2. / 3.),
+            (1., z(1.)),
+        ];
+        let points = points
+            .into_iter()
+            .flat_map(|(x, z)| [[x, 0., z], [x, 20., z]])
+            .collect();
+        let net = Net::new(4, 2, points).unwrap();
+        let round = NurbsSurface::new(across, along, net, None).unwrap();
+        let round = Surface::Nurbs(Arc::new(round));
+        let up = *round.normal(Point2::new(0.5, 0.5), SIDES).unwrap();
+        let axis = Vec3::Y * up.cross(Vec3::X).y.signum();
+        let side = Side {
+            vertex: VertexId::from_raw(0),
+            at: Point3::ORIGIN,
+            way: Way::Net {
+                axis,
+                round,
+                wall: Front::Flat(up),
+                bend: 5.,
+            },
+        };
+        let on = |x: f64| Point3::new(x, 10., z(x));
+        let told = |ps: [Point3; 2]| {
+            let mut budget = Budget::unlimited();
+            keep(&ps, &[&side], ZONE, &mut budget, &Stop::new())
+        };
+        assert_eq!(told([on(-0.5), on(0.4)]).unwrap(), [false, true]);
+        assert_eq!(told([on(0.01), on(-0.01)]).unwrap(), [true, false]);
+        assert!(told([on(-0.5), on(-0.2)]).is_err());
     }
 }
