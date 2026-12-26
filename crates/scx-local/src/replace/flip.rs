@@ -36,11 +36,10 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Surface, Torus};
+use scx_surface::{Plane, Surface, Torus};
 
 use super::{Work, absent};
 use crate::error::{LocalDefect, LocalError};
-use crate::swept::height;
 
 /// An edge whose new ends cross, flipped (module docs).
 pub(super) struct Flip {
@@ -201,13 +200,61 @@ fn advances(c: &Curve, span: Extent1d, axis: Vec3, zone: f64) -> bool {
         > 0.
 }
 
-/// A plane as stored: its origin and its normal.
-type Stored = (Point3, Vec3);
+/// A plane by both readings of its frame: the normal it stores (Z), and that of the sheet its
+/// points follow (`O + u X + v Y`, normal X x Y). `Frame::from_axes` keeps an X a hair off square
+/// to Z, and far from the origin the two part by the distance times that lean. What a plane
+/// permits here, it has to permit by both.
+#[derive(Clone, Copy, Debug)]
+struct Sheet {
+    at: Point3,
+    /// Z as stored, or turned round: for the orientation and the test for parallel planes.
+    z: Vec3,
+    /// Z and X x Y, enclosed, the same way.
+    normals: [Vec3<Ivl>; 2],
+}
 
-/// The signed distance of `x` from the plane as stored, along the plane's own normal, enclosed:
-/// an origin far out in the plane widens it, and never moves it.
-fn stands(x: Point3, (at, n): Stored) -> Ivl {
-    height(x, at, n) / n.map(Ivl::from).norm()
+impl Sheet {
+    fn of(plane: &Plane) -> Self {
+        let f = plane.frame();
+        let [x, y, z] = [f.x(), f.y(), f.z()].map(|a| a.map(Ivl::from));
+        Self {
+            at: f.origin(),
+            z: f.z().as_vec(),
+            normals: [z, x.cross(y)],
+        }
+    }
+
+    /// The same plane seen from its other side.
+    fn turned(self) -> Self {
+        let back = |n: Vec3<Ivl>| n.map(|c| Ivl::new(-c.hi, -c.lo));
+        Self {
+            at: self.at,
+            z: -self.z,
+            normals: self.normals.map(back),
+        }
+    }
+
+    /// The signed distance of `x` along each normal, enclosed: an origin far out in the plane
+    /// widens it, and never moves it.
+    fn stands(&self, x: Point3) -> [Ivl; 2] {
+        let d = apart(x, self.at);
+        self.normals.map(|n| d.dot(n) / n.norm())
+    }
+
+    /// The most `x` stands off by either reading.
+    fn off(&self, x: Point3) -> f64 {
+        let [z, sheet] = self.stands(x);
+        z.mag().max(sheet.mag())
+    }
+}
+
+/// `x - o`, enclosed.
+fn apart(x: Point3, o: Point3) -> Vec3<Ivl> {
+    Vec3::new(
+        Ivl::difference(x.x, o.x),
+        Ivl::difference(x.y, o.y),
+        Ivl::difference(x.z, o.z),
+    )
 }
 
 /// The ring's axes as its points are evaluated (`O + w (cos u X + sin u Y) + s Z`): X and Z as
@@ -224,15 +271,17 @@ fn axes(ring: &Torus) -> [Vec3<Ivl>; 3] {
 /// wall's unit normal the circle at the tube's centre reaches `R |(X . n, Y . n)|` along it, and
 /// the minor angle moves either extreme by at most `r |(X . n, Y . n, Z . n)|`. An enclosure that
 /// leaves this open says no.
-fn two_ovals(ring: &Torus, wall: Stored, tol: f64) -> bool {
-    let Some(n) = wall.1.map(Ivl::from).unit() else {
-        return false;
-    };
-    let [a, b, c] = axes(ring).map(|x| x.dot(n));
-    let off = Ivl::from(stands(ring.frame().origin(), wall).mag());
-    let tube = Ivl::from(ring.minor().mm()) * Vec3::new(a, b, c).norm();
-    let reach = Ivl::from(ring.major().mm()) * Vec3::new(a, b, Ivl::from(0.0)).norm();
-    (off + tube + Ivl::from(tol)).hi < reach.lo
+fn two_ovals(ring: &Torus, wall: &Sheet, tol: f64) -> bool {
+    let off = wall.stands(ring.frame().origin());
+    wall.normals.iter().zip(off).all(|(n, off)| {
+        let Some(n) = n.unit() else {
+            return false;
+        };
+        let [a, b, c] = axes(ring).map(|x| x.dot(n));
+        let tube = Ivl::from(ring.minor().mm()) * Vec3::new(a, b, c).norm();
+        let reach = Ivl::from(ring.major().mm()) * Vec3::new(a, b, Ivl::from(0.0)).norm();
+        (Ivl::from(off.mag()) + tube + Ivl::from(tol)).hi < reach.lo
+    })
 }
 
 /// The lid, square to the ring's axis, touches the ring along a circle: the whole upper or the
@@ -242,17 +291,20 @@ fn two_ovals(ring: &Torus, wall: Stored, tol: f64) -> bool {
 /// own distance and `R (cos u (X . m) + sin u (Y . m))`, which over the turn reaches
 /// `R |(X . m, Y . m)|`: a lean too small to see at the centre counts by the ring's radius, the
 /// lid's or that of the ring's own X.
-fn rests(ring: &Torus, lid: Stored, tol: f64) -> bool {
-    let Some(m) = lid.1.map(Ivl::from).unit() else {
-        return false;
-    };
-    let [a, b, c] = axes(ring).map(|x| x.dot(m));
-    let h = stands(ring.frame().origin(), lid);
-    let lean = Ivl::from(ring.major().mm()) * Vec3::new(a, b, Ivl::from(0.0)).norm();
-    let rise = Ivl::from(ring.minor().mm()) * c;
-    [h + rise, h - rise]
-        .iter()
-        .any(|centre| (Ivl::from(centre.mag()) + lean).hi <= tol)
+fn rests(ring: &Torus, lid: &Sheet, tol: f64) -> bool {
+    let centre = lid.stands(ring.frame().origin());
+    // One circle by both readings: the upper, or the lower.
+    [1.0, -1.0].iter().any(|&side| {
+        lid.normals.iter().zip(centre).all(|(m, h)| {
+            let Some(m) = m.unit() else {
+                return false;
+            };
+            let [a, b, c] = axes(ring).map(|x| x.dot(m));
+            let lean = Ivl::from(ring.major().mm()) * Vec3::new(a, b, Ivl::from(0.0)).norm();
+            let rise = Ivl::from(side * ring.minor().mm()) * c;
+            (Ivl::from((h + rise).mag()) + lean).hi <= tol
+        })
+    })
 }
 
 /// How far `x` lies to one side of the plane that parts the two ovals of [`two_ovals`].
@@ -260,40 +312,63 @@ fn rests(ring: &Torus, lid: Stored, tol: f64) -> bool {
 /// With `(a, b) = (X . n, Y . n)` the wall meets a parallel circle of radius `w` at two angles
 /// alike on either side of `(a, b)`'s own. The measure is `w` times the sine of the angle from
 /// there: `w (a sin u - b cos u) / |(a, b)|`, the parts of `x` along X and Y read with the axes'
-/// dual, as they need not be square.
-fn beside(x: Point3, ring: &Torus, wall: Stored) -> Ivl {
-    let n = wall.1.map(Ivl::from);
+/// dual, as they need not be square. It holds what either reading of the wall gives.
+fn beside(x: Point3, ring: &Torus, wall: &Sheet) -> Ivl {
     let [ex, ey, ez] = axes(ring);
-    let (a, b) = (ex.dot(n), ey.dot(n));
-    let (x, o) = (x.to_vec(), ring.frame().origin().to_vec());
-    let d = Vec3::new(
-        Ivl::difference(x.x, o.x),
-        Ivl::difference(x.y, o.y),
-        Ivl::difference(x.z, o.z),
-    );
     let (yz, zx) = (ey.cross(ez), ez.cross(ex));
-    let reach = Vec3::new(a, b, Ivl::from(0.0)).norm();
-    (d.dot(zx) * a - d.dot(yz) * b) / (reach * ex.dot(yz))
+    let d = apart(x, ring.frame().origin());
+    let [z, sheet] = wall.normals.map(|n| {
+        let (a, b) = (ex.dot(n), ey.dot(n));
+        let reach = Vec3::new(a, b, Ivl::from(0.0)).norm();
+        (d.dot(zx) * a - d.dot(yz) * b) / (reach * ex.dot(yz))
+    });
+    z.hull(sheet)
 }
 
 /// The wall went from one side of `x` to the other, by more than `off` on either: `old` and
 /// `new` its planes, their normals the same way.
-fn swept(x: Point3, [old, new]: [Stored; 2], off: f64) -> bool {
-    let (before, after) = (stands(x, old), stands(x, new));
-    (before.lo > off && after.hi < -off) || (before.hi < -off && after.lo > off)
+fn swept(x: Point3, [old, new]: &[Sheet; 2], off: f64) -> bool {
+    let (before, after) = (old.stands(x), new.stands(x));
+    let over = |h: &[Ivl; 2]| h.iter().all(|h| h.lo > off);
+    let under = |h: &[Ivl; 2]| h.iter().all(|h| h.hi < -off);
+    (over(&before) && under(&after)) || (under(&before) && over(&after))
+}
+
+/// A direction an arc at a stop runs one way along, for one place of the wall.
+#[derive(Clone, Copy)]
+struct Way {
+    dir: Vec3,
+    /// By either reading of the wall.
+    read: [Vec3<Ivl>; 2],
+}
+
+impl Way {
+    /// How far `b` lies along it from `a`, holding what either reading gives.
+    fn run(&self, a: Point3, b: Point3) -> Ivl {
+        let [z, sheet] = self.read.map(|w| apart(b, a).dot(w));
+        z.hull(sheet)
+    }
 }
 
 impl Work<'_, '_> {
     /// The one moved wall, a plane moved along itself: its planes before and after, each with
     /// its own normal, the new one turned to the old one's side where its chart is reversed.
-    fn moved_wall(&self) -> Option<(FaceId, [Stored; 2])> {
+    fn moved_wall(&self) -> Option<(FaceId, [Sheet; 2])> {
         if self.new.len() != 1 {
             return None;
         }
         let (&wall, now) = self.new.iter().next()?;
-        let (old, (at, n)) = (plane(self.body.face(wall)?.surface())?, plane(now)?);
-        let new = (at, if n.dot(old.1) < 0. { -n } else { n });
-        (old.1.cross(n).length() <= 128. * f64::EPSILON).then_some((wall, [old, new]))
+        let (Surface::Plane(old), Surface::Plane(now)) = (self.body.face(wall)?.surface(), now)
+        else {
+            return None;
+        };
+        let (old, now) = (Sheet::of(old), Sheet::of(now));
+        let new = if now.z.dot(old.z) < 0. {
+            now.turned()
+        } else {
+            now
+        };
+        (old.z.cross(new.z).length() <= 128. * f64::EPSILON).then_some((wall, [old, new]))
     }
 
     /// Whether the edge between `pair`, its ends at `ends`, is such a stop: the direction it can
@@ -303,7 +378,7 @@ impl Work<'_, '_> {
     // ring along a circle. From that contact to the bevel, only the
     // arc on one side of the tube can run monotonically along the
     // cap/wall line. The rest of the oval goes past a turning point.
-    fn round_stop(&self, pair: [FaceId; 2], ends: [FaceId; 2]) -> Option<[Vec3; 2]> {
+    fn round_stop(&self, pair: [FaceId; 2], ends: [FaceId; 2]) -> Option<[Way; 2]> {
         let (wall, walls) = self.moved_wall()?;
         let (across, along, along_wall) = if pair.contains(&wall) {
             (pair, ends, true)
@@ -320,17 +395,30 @@ impl Work<'_, '_> {
             return None;
         };
         let z = ring.frame().z().as_vec();
-        let lid = (cap.frame().origin(), cap.frame().z().as_vec());
+        let lid = Sheet::of(cap);
         let eps = 128. * f64::EPSILON;
         if !across.contains(&wall)
-            || walls[0].1.cross(c.frame().z().as_vec()).length() > eps
-            || z.cross(lid.1).length() > eps
-            || !rests(ring, lid, self.tol)
-            || !walls.iter().all(|&w| two_ovals(ring, w, self.tol))
+            || walls[0].z.cross(c.frame().z().as_vec()).length() > eps
+            || z.cross(lid.z).length() > eps
+            || !rests(ring, &lid, self.tol)
+            || !walls.iter().all(|w| two_ovals(ring, w, self.tol))
         {
             return None;
         }
-        Some(walls.map(|(_, n)| if along_wall { z.cross(n) } else { n }))
+        let axis = z.map(Ivl::from);
+        Some(walls.map(|w| {
+            if along_wall {
+                Way {
+                    dir: z.cross(w.z),
+                    read: w.normals.map(|n| axis.cross(n)),
+                }
+            } else {
+                Way {
+                    dir: w.z,
+                    read: w.normals,
+                }
+            }
+        }))
     }
 
     /// The squeezes and flips of the touched edges, or of the changed ones alone
@@ -395,7 +483,7 @@ impl Work<'_, '_> {
                     && let Some((wall, _, _)) = corner(body, e, moving.id(), sides)?
                     && self.new.contains_key(&wall)
                     && let Some([dir, _]) = self.round_stop(sides, [round, wall])
-                    && advances(curve, *interval, dir, zone)
+                    && advances(curve, *interval, dir.dir, zone)
                 {
                     out.squeezed.push((e, held.id(), moving.id()));
                     continue;
@@ -491,7 +579,7 @@ impl Work<'_, '_> {
                 && let Some((end0, _, _)) = corner(body, e, v0, [w, a])?
                 && let Some((end1, _, _)) = corner(body, e, v1, [w, a])?
                 && let Some([dir, _]) = self.round_stop([w, a], [end0, end1])
-                && advances(curve, *interval, dir, zone)
+                && advances(curve, *interval, dir.dir, zone)
             {
                 out.squeezed.push((e, v0, v1));
                 continue;
@@ -709,9 +797,10 @@ impl Work<'_, '_> {
         let zone = self.res.zone().mm();
         let from = edge.start().point();
         let to = edge.end().point();
-        if (places[1] - places[0]).dot(new_axis) * (to - from).dot(axis).signum() >= -zone
-            || !advances(curve, *interval, axis, zone)
-        {
+        // The new ends stand the other way round than the old ones did.
+        let (was, now) = (axis.run(from, to), new_axis.run(places[0], places[1]));
+        let crossed = (was.lo > 0. && now.hi < -zone) || (was.hi < 0. && now.lo > zone);
+        if !crossed || !advances(curve, *interval, axis.dir, zone) {
             return Ok(None);
         }
         let Some(bounds) = bounds else {
@@ -744,12 +833,12 @@ impl Work<'_, '_> {
         let mut off = 0.0_f64;
         for f in [w, a, s0, s1].into_iter().filter(|&f| f != wall) {
             let s = self.surface_of(f)?.clone();
-            off = off.max(match plane(&s) {
-                Some(flat) => stands(fixed, flat).mag(),
-                None => self.foot(&s, fixed)?.1,
+            off = off.max(match &s {
+                Surface::Plane(p) => Sheet::of(p).off(fixed),
+                _ => self.foot(&s, fixed)?.1,
             });
         }
-        if !swept(fixed, walls, off) {
+        if !swept(fixed, &walls, off) {
             return Ok(None);
         }
         let support = if faces.contains(&wall) { faces } else { sides };
@@ -769,7 +858,7 @@ impl Work<'_, '_> {
             (places[0], new),
             (places[1], new),
         ]
-        .map(|(x, wall)| beside(x, ring, wall));
+        .map(|(x, wall)| beside(x, ring, &wall));
         if !(at.iter().all(|s| s.lo > self.tol) || at.iter().all(|s| s.hi < -self.tol)) {
             return Ok(None);
         }
@@ -777,7 +866,7 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let (link, span) = &section.curve;
-        if !advances(link, *span, link_axis, zone) {
+        if !advances(link, *span, link_axis.dir, zone) {
             return Ok(None);
         }
         Ok(Some(Flip {
@@ -995,6 +1084,17 @@ mod tests {
 
     use super::*;
 
+    /// A plane whose two readings are one.
+    fn flat(at: Point3, z: Vec3) -> Sheet {
+        let normals = [z.map(Ivl::from); 2];
+        Sheet { at, z, normals }
+    }
+
+    /// A plane by its axes just as given.
+    fn given(at: Point3, x: Vec3, z: Vec3) -> Sheet {
+        Sheet::of(&Plane::new(Frame::from_axes(at, x, z).unwrap()))
+    }
+
     /// 2^-13 and 2^34.
     const SMALL: f64 = 1.0 / 8192.0;
     const FAR: f64 = 17_179_869_184.0;
@@ -1005,15 +1105,15 @@ mod tests {
     fn a_wall_with_a_far_origin_is_read_along_its_own_normal() {
         let tilt = Vec3::new(1.0, 1.0 / 70_368_744_177_664.0, 0.0);
         let o = Point3::new(0.0, 0.0, 0.0);
-        let old = (Point3::new(-0.1, 0.0, 0.0), Vec3::X);
+        let old = flat(Point3::new(-0.1, 0.0, 0.0), Vec3::X);
         // Short of the point, and past it: the same two planes by a far origin and by a near one.
         for (x, passed) in [(-SMALL, false), (SMALL, true)] {
-            let far = (Point3::new(x + 2.0 * SMALL, -FAR, 0.0), tilt);
-            let near = (Point3::new(x, 0.0, 0.0), tilt);
+            let far = flat(Point3::new(x + 2.0 * SMALL, -FAR, 0.0), tilt);
+            let near = flat(Point3::new(x, 0.0, 0.0), tilt);
             for new in [far, near] {
-                assert_eq!(swept(o, [old, new], 0.0), passed, "{new:?}");
+                assert_eq!(swept(o, &[old, new], 0.0), passed, "{new:?}");
             }
-            assert!((stands(o, far).mid() + x).abs() < 1e-15);
+            assert!((far.stands(o)[0].mid() + x).abs() < 1e-15);
         }
     }
 
@@ -1032,22 +1132,22 @@ mod tests {
             .unwrap()
         };
         let n = Vec3::new(0.6, 0.8, 0.0);
-        let far = (
+        let far = flat(
             Point3::new(4_398_046_511_104.0, -3_298_534_883_316.751_5, 0.0),
             n,
         );
         let c = ring(-0.002_44);
-        let off = stands(c.frame().origin(), far);
+        let [off, _] = far.stands(c.frame().origin());
         assert!(
             off.lo <= -9.000_047_984_375 && -9.000_047_984_375 <= off.hi,
             "{off:?}"
         );
-        let near = (c.frame().origin() + n * 9.000_047_984_375, n);
-        assert!(!two_ovals(&c, far, 2e-5) && !two_ovals(&c, near, 2e-5));
+        let near = flat(c.frame().origin() + n * 9.000_047_984_375, n);
+        assert!(!two_ovals(&c, &far, 2e-5) && !two_ovals(&c, &near, 2e-5));
         // The ring 0.1 mm nearer to the wall: cut twice, by either origin.
         let c = ring(0.164_226_666);
-        let near = (c.frame().origin() + n * 8.900_047_984, n);
-        assert!(two_ovals(&c, far, 2e-5) && two_ovals(&c, near, 2e-5));
+        let near = flat(c.frame().origin() + n * 8.900_047_984, n);
+        assert!(two_ovals(&c, &far, 2e-5) && two_ovals(&c, &near, 2e-5));
     }
 
     /// A lid turned by 2^-46 with its origin 2^34 out lies 2^-12 from where its height along the
@@ -1062,14 +1162,14 @@ mod tests {
         )
         .unwrap();
         let tilt = Vec3::new(0.0, 1.0 / 70_368_744_177_664.0, 1.0);
-        let lid = |z: f64, y: f64| (Point3::new(0.0, y, z), tilt);
-        assert!(rests(&ring, lid(1.0 + 2.0 * SMALL, -FAR), 2e-5));
-        assert!(rests(&ring, lid(1.0, 0.0), 2e-5));
-        assert!(!rests(&ring, lid(1.0, -FAR), 2e-5));
-        assert!(!rests(&ring, lid(1.0 + 2.0 * SMALL, 0.0), 2e-5));
+        let lid = |z: f64, y: f64| flat(Point3::new(0.0, y, z), tilt);
+        assert!(rests(&ring, &lid(1.0 + 2.0 * SMALL, -FAR), 2e-5));
+        assert!(rests(&ring, &lid(1.0, 0.0), 2e-5));
+        assert!(!rests(&ring, &lid(1.0, -FAR), 2e-5));
+        assert!(!rests(&ring, &lid(1.0 + 2.0 * SMALL, 0.0), 2e-5));
         let n = Vec3::new(0.0, 0.6, 0.8);
-        let far = (Point3::new(0.0, -4e15, 3e15), n);
-        assert!(!rests(&ring, far, 2e-5));
+        let far = flat(Point3::new(0.0, -4e15, 3e15), n);
+        assert!(!rests(&ring, &far, 2e-5));
     }
 
     /// A lid through the top of a ring of 2^31 that leans by 2^-46 stands 3.05e-5 off the circle
@@ -1086,21 +1186,21 @@ mod tests {
         for top in [1.0, -1.0] {
             let at = Point3::new(0.0, 0.0, top);
             for y in [lean, -lean] {
-                let lid = (at, Vec3::new(0.0, y, 1.0));
-                let off = stands(Point3::new(0.0, major, top), lid);
+                let lid = flat(at, Vec3::new(0.0, y, 1.0));
+                let [off, _] = lid.stands(Point3::new(0.0, major, top));
                 assert!(off.mig() > 3.0e-5 && off.mag() < 3.1e-5, "{off:?}");
-                assert!(!rests(&ring(major), lid, 2e-5));
+                assert!(!rests(&ring(major), &lid, 2e-5));
                 // The same lean across a ring of 10 is nothing.
-                assert!(rests(&ring(10.0), lid, 2e-5));
+                assert!(rests(&ring(10.0), &lid, 2e-5));
             }
             for z in [Vec3::Z, -Vec3::Z] {
-                assert!(rests(&ring(major), (at, z), 2e-5));
+                assert!(rests(&ring(major), &flat(at, z), 2e-5));
             }
         }
         // Through the ring's centre plane it rests on neither.
         assert!(!rests(
             &ring(10.0),
-            (Point3::new(0.0, 0.0, 0.0), Vec3::Z),
+            &flat(Point3::new(0.0, 0.0, 0.0), Vec3::Z),
             2e-5
         ));
     }
@@ -1121,7 +1221,7 @@ mod tests {
         let lid = |lean: f64| {
             let n = Vec3::new(lean * unit, 0.0, 1.0);
             let f = Frame::new(Point3::new(0.0, 0.0, 1.0), n, Vec3::Y).unwrap();
-            (f.origin(), f.z().as_vec())
+            Sheet::of(&Plane::new(f))
         };
         for side in [1.0, -1.0] {
             for (x, z, off, holds) in [
@@ -1131,10 +1231,10 @@ mod tests {
             ] {
                 let (ring, lid) = (ring(side * x), lid(side * z));
                 // The ring's own points, on opposite sides of the lid.
-                let at = |u: f64| stands(ring.point(Point2::new(u, 0.25)), lid).mid();
+                let at = |u: f64| lid.stands(ring.point(Point2::new(u, 0.25)))[0].mid();
                 assert!((at(0.0).abs() - off).abs() < 1e-9, "{}", at(0.0));
                 assert!((at(0.0) + at(0.5)).abs() < 1e-9);
-                assert_eq!(rests(&ring, lid, 2e-5), holds, "{side} {x} {z}");
+                assert_eq!(rests(&ring, &lid, 2e-5), holds, "{side} {x} {z}");
             }
         }
     }
@@ -1152,7 +1252,7 @@ mod tests {
             let ring = Torus::new(f, r, t, Sense::Forward).unwrap();
             let at = (1_073_741_824.0 - 1.0 - inside) * 1024.0;
             let n = Vec3::new(1.0 / 1024.0, 0.0, -1.0);
-            two_ovals(&ring, (Point3::new(at, 0.0, 0.0), n), 2e-5)
+            two_ovals(&ring, &flat(Point3::new(at, 0.0, 0.0), n), 2e-5)
         };
         assert!(two_ovals_at(0.0, 1e-3));
         assert!(two_ovals_at(-1.0, 1e-3));
@@ -1169,12 +1269,121 @@ mod tests {
         let f = Frame::from_axes(o, x, Vec3::Z).unwrap();
         let (r, t) = (Length::from_mm(10.0), Length::from_mm(1.0));
         let ring = Torus::new(f, r, t, Sense::Forward).unwrap();
-        let wall = (o, Vec3::new(0.6, 0.0, 0.8));
+        let wall = flat(o, Vec3::new(0.6, 0.0, 0.8));
         for (u, side) in [(0.0, 0.0), (0.25, 10.0), (0.5, 0.0), (0.75, -10.0)] {
-            let s = beside(ring.point(Point2::new(u, 0.25)), &ring, wall);
+            let s = beside(ring.point(Point2::new(u, 0.25)), &ring, &wall);
             assert!(
                 (s.mid() - side).abs() < 1e-12 && s.hi - s.lo < 1e-12,
                 "{u}: {s:?}"
+            );
+        }
+    }
+
+    /// 2^-50, and 2^-49, all that `Frame::from_axes` allows of X . Z.
+    const UNIT: f64 = 1.0 / 1_125_899_906_842_624.0;
+    const LEAN: f64 = 2.0 * UNIT;
+
+    fn ring(major: f64) -> Torus {
+        let (r, t) = (Length::from_mm(major), Length::from_mm(1.0));
+        Torus::new(Frame::WORLD, r, t, Sense::Forward).unwrap()
+    }
+
+    /// The points of a lid follow its X and Y. On a ring of 2^31 a lid whose Z leans by 9 * 2^-50
+    /// and whose X by 11 * 2^-50 lies 2.098e-5 off the circle where its Z alone says 1.717e-5.
+    /// With X square to Z it is that by both.
+    #[test]
+    fn a_lid_whose_x_leans_is_read_by_its_points_too() {
+        let ring = ring(2_147_483_648.0);
+        for side in [1.0, -1.0] {
+            for (x, off, holds) in [(11.0, 2.098_083e-5, false), (9.0, 1.716_614e-5, true)] {
+                let f = Frame::from_axes(
+                    Point3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, -side * x * UNIT),
+                    Vec3::new(side * 9.0 * UNIT, 0.0, 1.0),
+                )
+                .unwrap();
+                let plane = Plane::new(f);
+                let lid = Sheet::of(&plane);
+                let at = Point3::new(ring.major().mm(), 0.0, 1.0);
+                // The plane's own point over there.
+                let under = plane.point(Point2::new(at.x, 0.0));
+                assert!(((under.z - at.z).abs() - off).abs() < 1e-9, "{under:?}");
+                let [by_z, by_points] = lid.stands(at).map(Ivl::mag);
+                assert!((by_z - 1.716_614e-5).abs() < 1e-10, "{by_z}");
+                assert!((by_points - off).abs() < 1e-10, "{by_points}");
+                assert_eq!(rests(&ring, &lid, 2e-5), holds, "{side} {x}");
+                assert_eq!(rests(&ring, &lid.turned(), 2e-5), holds);
+            }
+        }
+    }
+
+    /// A wall whose origin lies 2^34 down in it and whose X leans by 2^-49 stands 3.05e-5 to one
+    /// side of where its Z puts it. It passed a point only if it did by both.
+    #[test]
+    fn a_wall_whose_x_leans_passes_a_point_by_both_readings() {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let old = flat(Point3::new(-0.1, 0.0, 0.0), Vec3::X);
+        for (lean, by, passed) in [
+            (LEAN, 1e-5, true),
+            (-LEAN, 1e-5, false),
+            (0.0, 1e-5, true),
+            (-LEAN, 1e-4, true),
+            (LEAN, -1e-5, false),
+            (0.0, -1e-5, false),
+        ] {
+            let new = given(
+                Point3::new(by, -FAR, 0.0),
+                Vec3::new(lean, 1.0, 0.0),
+                Vec3::X,
+            );
+            assert_eq!(swept(o, &[old, new], 0.0), passed, "{lean} {by}");
+        }
+    }
+
+    /// The same wall 1e-5 inside the reach of a ring of 10 misses it by its points if it leans
+    /// away, and cuts it twice if it is square, leans the other way or lies further in.
+    #[test]
+    fn a_wall_whose_x_leans_cuts_a_ring_twice_by_both_readings() {
+        let ring = ring(10.0);
+        let wall = |lean: f64, inside: f64| {
+            let at = Point3::new(9.0 - 2e-5 - inside, -FAR, 0.0);
+            given(at, Vec3::new(lean, 1.0, 0.0), Vec3::X)
+        };
+        assert!(two_ovals(&ring, &wall(0.0, 1e-5), 2e-5));
+        assert!(two_ovals(&ring, &wall(-LEAN, 1e-5), 2e-5));
+        assert!(!two_ovals(&ring, &wall(LEAN, 1e-5), 2e-5));
+        assert!(two_ovals(&ring, &wall(LEAN, 1e-4), 2e-5));
+    }
+
+    /// On a ring of 2^40 the plane between the ovals turns with the wall's X by 2^-9 mm: the side
+    /// of a point holds both readings, and so does the way an arc runs along the wall.
+    #[test]
+    fn the_side_of_a_point_holds_both_readings_of_the_wall() {
+        let major = 1_099_511_627_776.0;
+        let ring = ring(major);
+        let x = Point3::new(major, 0.0, 1.0);
+        let turn: f64 = 1.0 / 512.0;
+        for lean in [LEAN, -LEAN] {
+            let wall = given(
+                Point3::new(0.0, 0.0, 0.0),
+                Vec3::new(lean, 1.0, 0.0),
+                Vec3::X,
+            );
+            let s = beside(x, &ring, &wall);
+            let by_points = turn.copysign(lean);
+            let (lo, hi) = (by_points.min(0.0), by_points.max(0.0));
+            assert!(
+                (s.lo - lo).abs() < 1e-9 && (s.hi - hi).abs() < 1e-9,
+                "{s:?}"
+            );
+            let way = Way {
+                dir: Vec3::Y,
+                read: wall.normals.map(|n| Vec3::Z.map(Ivl::from).cross(n)),
+            };
+            let run = way.run(Point3::new(0.0, 0.0, 1.0), x);
+            assert!(
+                (run.lo - lo).abs() < 1e-9 && (run.hi - hi).abs() < 1e-9,
+                "{run:?}"
             );
         }
     }
