@@ -281,3 +281,89 @@ cost. Input preparation, compilation and correctness checks are outside
 the timed loop. CPU times include output allocation. A first faster sample
 size indicates one observed win, with no interpolation or claim that all
 larger sizes win. A null means no measured win.
+
+## Sampled flat-end cutter preview
+
+[roughing.py](examples/roughing.py) uses the same trusted WGSL as the
+point host. It appends two compute entries. One dispatch samples all
+layers on the device. A second dispatch reduces a disk of columns for
+each cutter centre. The host submits both passes and a staging copy
+together. It uploads a 48-byte grid description and reads one status
+word and one u32 per displayed centre. There are no per-layer transfers.
+
+Use `Roughing(device, shader, grid).run(radius)` with the nonnegative
+integer disk radius in grid pitches. Keep the instance for subsequent
+radius changes. The fixed grid includes a halo at least as wide as the
+largest radius, even at a display edge. Call `run(radius, refresh=True)`
+to resample the same field, or create a new instance to change the grid
+or shader. The optional `Budget` charges new field samples including the
+halo. The grid separately caps sample count at 2²² and the sum of bounding
+square areas at 2²⁸ grid sites. Cancellation before submission or after
+mapping discards the job. A submitted batch runs to completion. A domain
+failure anywhere in the sampled grid rejects the whole map.
+
+### Reading a depth pair
+
+Sample k descends from the top by k times the Z step. For a field band b,
+count the first index with f ≤ b as a possible hit and the first with
+f < −b as an inside sample. Each column stores the maximum of N − k
+for each predicate, where N is the layer count. Zero denotes no hit.
+Integer atomic maxima make the order of updates irrelevant. The earliest
+index anywhere in a disk is the minimum of the first indices of all
+columns in that disk. This lets a radius edit reuse the stored columns.
+
+The returned words are in row order, X increasing fastest. For each word,
+`word & 65535` gives the possible index and `word >> 16` the inside index.
+N means the predicate never matched. At any selected layer k, indices
+through k count as reached. When only the first predicate has matched,
+keep the result ambiguous. The indices summarize descent from above, so
+a hit persists even if a lower layer is empty.
+
+This is a sampled preview. Between-site features can disappear. Rounding
+can merge coordinates and change signs. Choose local, well-scaled grids.
+The fixture band of 2⁻¹⁶ is in field units and has no geometric guarantee.
+No clearance, continuous contact, stock state or motion follows from a map.
+
+### Reproduce on the STEP layer
+
+Use wgpu-py 0.33.0 and fresh output paths. The first command recovers a
+field from the reopened STEP supports of the [two-cap example](../../docs/research/114-graph-quilt.md).
+The example assumes full caps and prescribed side walls. General trimmed
+STEP models need a separate representation.
+
+```sh
+cargo run --locked -p scx-hybrid --example quilt_solid -- --scfg target/layer.scfg target/layer.step z --layer
+cargo build --locked --release -p scx-field-eval --example query -p scx-field-gpu --example preview
+python3 -B crates/scx-field-gpu/examples/check_roughing.py target/release/examples target/layer.scfg --html target/cutter.html
+```
+
+Open the optional offline HTML to replay the checked maps. It includes
+the packed GPU results. Add `--compare edited.scfg` to check a second
+graph on the same grid and highlight centres where either depth changed.
+The overlay compares the full descent regardless of the selected layer.
+
+The checker also tests an uneven grid, halo-only
+hits, exact boundaries, cancellation, budget exhaustion and a hidden
+domain error. It prints the selected adapter. Verify that before reporting
+a hardware measurement.
+
+On an RTX 4090, Vulkan, driver 621.01, the 1,943-node layer gave 230,400
+matching depth pairs against the Rust f64 query worker and a CPU disk
+reduction. The 160 × 160 display uses XY pitch 1/128 mm starting at
+(0.875, 0.875) mm with an eight-site halo on each edge. All 129 Z layers
+from 4.125 mm down to 0.125 mm at 1/32 mm spacing share exactly
+representable sample coordinates. Radii 0 through 8 shared 3,995,904
+field samples, charging 7,764,041,472 field work units. At radius 6,
+19,825 centres had possible hits and 1,902 had different first indices.
+
+| Warm operation | Input + output payload (bytes) | Median ms |
+| --- | ---: | ---: |
+| Direct prepacked point batch, raw f32 results | 79,918,080 | 11.634 |
+| Full field and radius-6 map | 102,452 | 4.093 |
+| Radius-6 map from resident columns | 102,452 | 0.313 |
+
+Eleven warm wall-clock runs per row include upload, submission, staging
+and synchronous readback. Adapter and pipeline creation, input packing,
+CPU checks and HTML generation are outside the timed loops. The direct
+path returns every sample and omits CPU footprint reduction. Payload
+counts describe application data. They do not measure physical bus traffic.

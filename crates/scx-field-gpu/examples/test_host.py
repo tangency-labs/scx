@@ -2,10 +2,12 @@
 """Test admission without a device. Device tests are in check.py."""
 from array import array
 from concurrent.futures import CancelledError
+from dataclasses import replace
 import unittest
 from unittest.mock import Mock
 
 from host import Budget, Exhausted, Preview, Unsupported
+from roughing import Grid, Roughing
 
 
 class Admission(unittest.TestCase):
@@ -70,6 +72,31 @@ class Admission(unittest.TestCase):
         for header in ["", "0", "-1", "2049", "3x"]:
             with self.assertRaises(Unsupported):
                 Preview(None, "// scx-work-per-point: " + header)
+
+
+class CutterGrid(unittest.TestCase):
+    def setUp(self):
+        self.grid = Grid(2, 3, 4, 1, 0, 0, 1, 0.25, 0.5, 0)
+
+    def test_halo_and_packed_layout(self):
+        self.assertEqual(self.grid.shape, (4, 5))
+        self.assertEqual(self.grid.count, 80)
+        self.assertEqual(len(self.grid.uniform(1)), 48)
+        for invalid in [-1, 0.5, 2]:
+            with self.assertRaises(ValueError):
+                self.grid.uniform(invalid)
+
+    def test_reject_unrepresentable_inputs(self):
+        for args in [dict(width=0), dict(layers=65536), dict(halo=-1), dict(pitch=0),
+                     dict(band=-1), dict(x=float("nan")), dict(step_down=1e-40)]:
+            with self.assertRaises(ValueError):
+                replace(self.grid, **args)
+        with self.assertRaises(Unsupported):
+            replace(self.grid, width=2048, height=2048, layers=1)
+        with self.assertRaises(Unsupported):
+            replace(self.grid, width=256, height=256, layers=1, halo=32)
+        with self.assertRaises(Unsupported):
+            Roughing(None, "// scx-work-per-point: 0", self.grid)
 
 
 if __name__ == "__main__":
