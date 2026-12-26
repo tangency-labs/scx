@@ -78,9 +78,10 @@ The grid loader builds 13,338 min/max entries including the zero halo,
 
 - The host binds an ID and revision to a rectangular grid and supplies the
   dimensions. Missing or stale references fail with `Missing`. The example
-  assumes a trusted association between the key and the bytes. Arbitrary
-  replacement of a file with another of the same length is not detected by
-  the key. The provider accepts 1 to 512 samples per axis, finite f64
+  uses `Grid::from_asset` to recompute the revision from the format tag,
+  dimensions and sample bytes. A host using `Grid::decode` supplies its
+  own revision and must update it when the asset changes.
+  The provider accepts 1 to 512 samples per axis, finite f64
   magnitudes up to 10⁶, 1 mm spacing and the same half-cell offset as the
   density study. These limits belong to this experiment.
 - Evaluate four hats in row order. A ring of zero samples extends the grid
