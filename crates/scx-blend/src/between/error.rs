@@ -3,6 +3,7 @@
 
 use core::fmt;
 
+use scx_bodyq::{BodyqDefect, BodyqError, ContactError};
 use scx_boolean::BooleanError;
 use scx_brep::{EdgeId, FaceId, Locus};
 use scx_curve::CurveError;
@@ -11,6 +12,7 @@ use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+use scx_surface::Short;
 
 /// Why [`crate::blend_between`] gives no body. A face or edge is the asked body's.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +180,8 @@ pub enum BetweenError {
     Make(MakeError),
     /// The filling was not united with the body.
     Union(Box<BooleanError>),
+    /// Where the walls touch, how near another face lies behind one of them is not read.
+    Clearance(BodyqError),
     /// A round's definition was not made.
     Definition,
     /// The union did not leave each round as one face, or left a wall of the filling.
@@ -226,6 +230,7 @@ impl BetweenError {
             Self::Curve(e) => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Union(e) => e.kind(),
+            Self::Clearance(e) => e.kind(),
             Self::Definition | Self::NotPlaced => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -248,6 +253,19 @@ impl BetweenError {
             Self::Stopped
         } else {
             Self::Make(e)
+        }
+    }
+
+    /// Why the search from the wall `face` is of to what lies behind it told no distance.
+    pub(super) fn clearance(e: ContactError, face: FaceId) -> Self {
+        match e {
+            ContactError::Short { why, .. } => match why {
+                Short::Exhausted(x) => Self::Exhausted(x),
+                Short::Stopped => Self::Stopped,
+                _ => Self::Clearance(BodyqError::Defect(BodyqDefect::Surface { face })),
+            },
+            ContactError::Query(e) if e.kind() == ErrorKind::Cancelled => Self::Stopped,
+            ContactError::Query(e) => Self::Clearance(e),
         }
     }
 
@@ -366,6 +384,10 @@ impl fmt::Display for BetweenError {
             Self::Curve(e) => write!(f, "an edge's extent is not read: {e}"),
             Self::Make(e) => write!(f, "the filling is not made: {e}"),
             Self::Union(e) => write!(f, "the filling is not united with the body: {e}"),
+            Self::Clearance(e) => write!(
+                f,
+                "how thick a side is where the two touch is not read: {e}"
+            ),
             Self::Definition => write!(f, "a round's definition is not made"),
             Self::NotPlaced => write!(f, "the union does not leave each round as one face"),
             Self::Exhausted(e) => write!(f, "{e}"),
@@ -393,6 +415,7 @@ impl scx_brep::Located for BetweenError {
             Self::NearBoth { at } => at.loci(),
             Self::Make(e) => e.loci(),
             Self::Union(e) => e.loci(),
+            Self::Clearance(e) => e.loci(),
             Self::OtherDocument
             | Self::NoAsks
             | Self::NoFaces

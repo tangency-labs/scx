@@ -34,10 +34,10 @@
 //! chance: one that four faces share, two a hair either side of the line, or none. So the
 //! filling leaves each wall before the line and runs straight through the material behind it
 //! ([`wall::through_touch`]). The line and its edges lie inside the filling and go, two solids
-//! that met only there become one, and what is added is still the section alone. A tube's wall may
-//! be thinner than the filling runs deep: it is brought nearer to the line then, until it stays out
-//! of the bore. Walls within [`LEAST_ZONES`] of touching, apart or crossing, are filled this way,
-//! so nothing jumps at the line. Walls that cross by more share an edge, which
+//! that met only there become one, and what is added is still the section alone. The filling runs
+//! no deeper than half the way to the nearest other face behind the wall, so it stays out of a
+//! tube's bore ([`Place::kept_clear`]). Walls within [`LEAST_ZONES`] of touching, apart or
+//! crossing, are filled this way, so nothing jumps at the line. Walls that cross by more share an edge, which
 //! [`blend`](crate::blend) rounds.
 //!
 //! **Where it ends.** Along the axes the filling runs as far as both walls stand across the
@@ -62,11 +62,12 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_bodyq::{ContactError, faces_contact};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Outcome, Warning};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, Origin};
 use scx_curve::{Curve, Line};
-use scx_make::{ExtrudeFaces, Span, extrude};
+use scx_make::{ExtrudeFaces, Made, Span, extrude};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -76,7 +77,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{Blend, Section, Side, Support};
-use scx_surface::{Cylinder, Surface, pcurve_of};
+use scx_surface::{Aim, Cylinder, Short, Surface, pcurve_of};
 
 use crate::insert::{NoItems, reported};
 use crate::keep_features::operand_origins;
@@ -208,9 +209,9 @@ struct Gap {
 /// A [`BetweenError`], `body` as it was:
 ///
 /// - refused, for the caller to change the ask: a face or size that is none, sides that share
-///   an edge they do not merely touch in, one round alone, a ball that does not reach or rolls through (naming a radius
-///   that fills the gap, where one was found), walls no ball touches or that stand over no
-///   common height, another face in the way, no floor under the filling;
+///   an edge they do not merely touch in, one round alone, a ball that does not reach or rolls
+///   through (naming a radius that fills the gap, where one was found), walls no ball touches
+///   or that stand over no common height, another face in the way, no floor under the filling;
 /// - unsupported: a side that is no straight boss wall, axes that lean, an end that is not a
 ///   flat face square to them, another size or section, an edge that parts a wall in the gap,
 ///   such as a groove's, which leaves two stretches of height to choose from;
@@ -545,32 +546,12 @@ fn fill_as_asked(
         balls,
         asked,
     };
-    if !touch {
-        return place.filled(body, &whole, budget, cx);
-    }
-    // Behind a thin wall the filling comes out again, into the bore of a tube: it is brought
-    // nearer to the touch while another face is in its way.
-    let mut refusal = None;
-    for halvings in 0..=u8::MAX {
-        let share = (pair.gap(), &shared[..]);
-        let through = wall::through_touch(body, &place.seat, whole, share, halvings, zone);
-        let (strips, nearer) = match through {
-            Ok(through) => through,
-            Err(e) => return Err(refusal.unwrap_or(e)),
-        };
-        match place.filled(body, &strips, budget, cx) {
-            Err(e @ BetweenError::InTheWay { .. }) => {
-                let first = refusal.get_or_insert(e);
-                if !nearer {
-                    return Err(first.clone());
-                }
-            }
-            Err(e @ (BetweenError::Stopped | BetweenError::Exhausted(_))) => return Err(e),
-            Err(e) => return Err(refusal.unwrap_or(e)),
-            filled => return filled,
-        }
-    }
-    Err(refusal.unwrap_or(BetweenError::NotPlaced))
+    let strips = if touch {
+        wall::through_touch(body, &place.seat, whole, (pair.gap(), &shared), zone)?
+    } else {
+        whole
+    };
+    place.filled(body, strips, budget, cx)
 }
 
 /// Two walls with the balls between them, read and ready to be filled.
@@ -588,7 +569,7 @@ impl Place<'_> {
     fn filled(
         &self,
         body: &Brep,
-        strips: &[Strip; 2],
+        strips: [Strip; 2],
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Filled, BetweenError> {
@@ -600,15 +581,16 @@ impl Place<'_> {
             balls,
             asked,
         } = self;
-        let [strip_a, strip_b] = strips;
+        let [strip_a, strip_b] = &strips;
         let before = budget.used();
-        let read_a = wall_a.over(body, seat, strip_a, budget, cx.stop)?;
-        let read_b = wall_b.over(body, seat, strip_b, budget, cx.stop)?;
+        let read_a = wall_a.over(body, seat, (strip_a, wall_b.faces), budget, cx.stop)?;
+        let read_b = wall_b.over(body, seat, (strip_b, wall_a.faces), budget, cx.stop)?;
         cx.scratch
             .note_charged(budget.used().saturating_sub(before));
         let reach = wall::reach(body, seat, [&read_a, &read_b], zone)?;
         let heights = [reach.lower.height, reach.upper.height];
-        let filling = filling(seat, strips, balls, heights, budget, cx)?;
+        let clear = self.kept_clear(body, strips, heights, budget, cx)?;
+        let filling = filling(seat, &clear, balls, heights, budget, cx)?;
         let united = united(body, &filling.body, budget, cx)?;
         let faces = placed(
             [body, &united.body],
@@ -641,6 +623,70 @@ impl Place<'_> {
             made,
             warnings: united.report.warnings,
         })
+    }
+    /// `strips` with the filling, behind a touch, no deeper than half the way from the wall to
+    /// the nearest other face of the body: so it stays within the material of a tube's wall,
+    /// whatever is on the wall's other side. The way is a proved lower bound, read once over the
+    /// deepest the filling may run. Where it is too short for the least depth the filling keeps
+    /// that, and what the union did says whether a face is in its way.
+    fn kept_clear(
+        &self,
+        body: &Brep,
+        strips: [Strip; 2],
+        heights: [f64; 2],
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<[Strip; 2], BetweenError> {
+        let [Some(behind_a), Some(behind_b)] = strips.each_ref().map(Strip::behind) else {
+            return Ok(strips);
+        };
+        let zone = body.resolution().zone().mm();
+        // the filling ends on a level plane at or past its ends, it never runs into one
+        let past = |f: scx_brep::Face<'_>| {
+            let start = f.uses().next().map(|u| u.edge().start().point());
+            start.is_some_and(|p| {
+                let h = self.seat.height(p);
+                (h <= heights[0] + zone || h >= heights[1] - zone)
+                    && wall::level_face(body, f.id(), &self.seat).is_some()
+            })
+        };
+        let others: Vec<FaceId> = body
+            .faces()
+            .filter(|f| self.sides.iter().all(|s| s.binary_search(&f.id()).is_err()) && !past(*f))
+            .map(scx_brep::Face::id)
+            .collect();
+        if others.is_empty() {
+            return Ok(strips);
+        }
+        let [strip_a, strip_b] = strips;
+        let mut kept = |strip: Strip, behind: wall::Behind, face: FaceId| {
+            let made = prism(&self.seat, behind.outline, heights, budget, cx)?;
+            let of_wall = made.faces.walls.first().and_then(|w| w.first());
+            let of_wall = *of_wall.ok_or(BetweenError::Definition)?;
+            let aim = Aim::Bound {
+                allowance: 2.0 * behind.depth,
+                width: LEAST_ZONES * zone,
+            };
+            let before = budget.used();
+            let near = faces_contact(&made.body, &[of_wall], body, &others, aim, budget, cx.stop);
+            cx.scratch
+                .note_charged(budget.used().saturating_sub(before));
+            let gap = match near {
+                Ok(near) => near.gap,
+                // as near as the numbers tell: the bracket stands
+                Err(ContactError::Short {
+                    reached,
+                    why: Short::Precision,
+                }) => reached.gap,
+                Err(e) => return Err(BetweenError::clearance(e, face)),
+            };
+            Ok(strip.no_deeper(gap.lower() / 2.0))
+        };
+        let [face_a, face_b] = self.walls.each_ref().map(Wall::first);
+        Ok([
+            kept(strip_a, behind_a, face_a)?,
+            kept(strip_b, behind_b, face_b)?,
+        ])
     }
 }
 
@@ -781,6 +827,22 @@ struct Filling {
 /// The place of the round behind in the order of a filling's outline.
 const BEHIND: usize = 0;
 
+/// The region `outline` closes in the seat's plane, extruded over `heights`.
+fn prism(
+    seat: &Seat,
+    outline: Vec<Segment>,
+    heights: [f64; 2],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Made<ExtrudeFaces>, BetweenError> {
+    let region = Region::new(outline, Vec::new(), cx.doc.resolution())
+        .map_err(|e| BetweenError::make(e.into()))?;
+    let frame = Frame::new(seat.origin, seat.z, seat.x).ok_or(BetweenError::Definition)?;
+    let span = Span::new(Length::from_mm(heights[0]), Length::from_mm(heights[1]));
+    cx.metered(budget, |cx| extrude(&region, &frame, span, cx))
+        .map_err(BetweenError::make)
+}
+
 /// The filling: its section between the two rounds and the two walls' circles, extruded over
 /// `heights`.
 fn filling(
@@ -802,13 +864,7 @@ fn filling(
     let in_front = outline.len();
     outline.push(arc(front.centre, fb, fa));
     outline.extend(strip_a.outline());
-    let region = Region::new(outline, Vec::new(), cx.doc.resolution())
-        .map_err(|e| BetweenError::make(e.into()))?;
-    let frame = Frame::new(seat.origin, seat.z, seat.x).ok_or(BetweenError::Definition)?;
-    let span = Span::new(Length::from_mm(heights[0]), Length::from_mm(heights[1]));
-    let made = cx
-        .metered(budget, |cx| extrude(&region, &frame, span, cx))
-        .map_err(BetweenError::make)?;
+    let made = prism(seat, outline, heights, budget, cx)?;
     // an arc's radius is read back from its ends: each round takes the ball's own
     let mut draft = made.body.into_draft();
     let walls = made.faces.walls.first();
