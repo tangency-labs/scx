@@ -167207,3 +167207,34 @@ loop that closes across from the rim's vertex, and the edge was refused `ClosedT
 - Found beside it, on main and not cured here: the pocket's wall on its net, the pole in the mouth, promotion off, moved 0.002 to 0.02 along X or 0.01 along -Y, comes back as the ball's other part: 7837.545885 for 7589.364512 at 0.01, Full clean.
 - Tests: `direct::round::a_ball_moves_across_the_seam_of_its_chamfer` (the author's) and `a_ball_with_a_chamfered_mouth_moves_whichever_way_its_seams_lie`; `replace/closure_tests.rs`: a pinched loop, a short way out and back and one with no double on it (zones 1e-9 and 1e-5, knots from 0 and from 2^52), ends that evaluate the same but stand either side of the distance, a single pass on the same knots, a rational loop, and the search's bounds.
 - sampled: none new. retries: none. slow-downs: none on a case that built.
+
+### PF9549 as built (12-26)
+
+**A wall held as a net stays the part of its surface it was when it is moved.** A 20 mm cube less a ball of 5 at (0, 8, 0), its poles along Y, the mouth chamfered 0.1, the curved faces on nets, promotion off: the ball moved 0.01 along X gave 7837.545885 for
+7589.364512, Full clean. The wall had become the 0.05 mm wide patch round the ball's far pole, and the bevel a cone down to it.
+
+- **Why.** A net made over a face's own box ends at its mouth. Moved, its mouth's crossing with the bevel runs off that end, so no closed section was found there. The bevel's net is a kept one and was continued, 7 mm down, where the cone meets the ball again beside
+  the far pole. That was the only crossing left, and `vertex` takes the nearest of those it is given. Nothing asked whether it was the same one. No net was read as a ball for it, and it does not depend on promotion.
+- **The cure is the pin's**: its executive continues every face (`get_create_extended_surface`), scx only the kept ones, since a surface given by a caller holds only where the caller says. A net the rigid map carries is the old one, so it is now continued too:
+  `Work::widen`, sized by `local_reach` with the map undone on the faces beside it (`moved_beside`). Only where those faces now cut it past its ends (`runs_off_its_net`, at the stations its reach is read at); a net still cut within them is met as it is.
+  Continued always, a ball boss pushed in 0.4 was lost (`ClosedTraced`, its section in pieces on the longer net).
+- **A wall that ran smoothly into a face that stays is not continued** (a round on a net that nothing reads as a round). The two part when it moves; continued, the ball lifted off its fill met the fill's continuation up its side and lost 0.24 mm3 of its top at the origin and 2.0 mm3 9100 mm away. It stays refused, as before.
+- **The guard** (`on_own_branch`, new cause `GapCause::OtherCrossing`), for a net given by `replace_faces`, which is not continued: two surfaces that cross twice cross the other way round the second time. So beside a net a closed edge must run round `nA x nB` as it did, and a seam's end must meet
+  each face across it from the side it did, against the old normals and against the new ones at the old place. Alone, without the continuation, on the 192 moves of the chamfered pocket with its poles along Y, it refused all 13 wrong bodies and no right one.
+- **Table** (both off and on, one build; Sample; against an own integral in layers, or the part made anew): ball with its poles along Z, along Y and slanted, cylinder, cone, ring torus; pocket and boss; mouth sharp, chamfered 0.1, rounded 0.3; moved 0.002 to 1 six ways along the axes and two slanted; as made, turned, and 9100 mm from the
+  origin; promotion off, and on for the first.
+
+| mouth | compared | wrong, now right | refused, now right | right in both | refused in both | right, now lost |
+|---|---|---|---|---|---|---|
+| sharp | 1908 | 0 | 440 | 1452 | 16 | 0 |
+| chamfered | 1561 | 13 | 397 | 279 | 872 | 0 |
+| rounded | 303 | 0 | 12 | 3 | 287 | 0 |
+
+  Every right body is Full clean and within 4.6e-9 mm3 (sharp, chamfered). Not finished: the slanted ball's boss and rounded mouths; no chamfered torus was asked. The one row left over is a cone boss lifted 0.01 off its fill, 9100 mm out: the wall and the fill now cross 0.035 mm either side of the line they touched on, and the farther is taken
+  (0.002 mm3 less, Full clean), before and after alike.
+- Six moves refused by a gap before are now refused as a pcurve or finish defect (four of the torus boss, two of the pocket at 0.09 far from the origin), eleven the other way.
+- Still refused with a chamfer: mostly `ClosedTraced` where the seams of both faces cut the section in two (PF9550), and moves past the bevel's own width.
+- pin (0b976da3bc, every fix on, run on the pocket's nets, `turn_to_nurbs`): with the ball's poles along Y it builds +X, +Y, -Y, +Z and the slant in XZ, each within 7.7e-10, and refuses -X, -Z and the other slant; no wrong body.
+- Under Prove the pocket moved 0.01 along -X, refused before, is built with the right volume, and the Full check leaves one pair undecided (the ball and the bevel, unresolved beside the seam); no finding (measured before `runs_off_its_net` was added).
+- Tests: scx-offset `direct::net_ball`, four.
+- sampled: none new (the stations decide only whether a net is continued). retries: none new. slow-downs: a carried net's stations and feet, and up to eight feet beside a net for the guard (`perf:`): the pocket's move with its volume and Full check, 27.12 to 27.16 G instructions, taken before the stations were added.
