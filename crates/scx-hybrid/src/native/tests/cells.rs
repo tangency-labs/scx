@@ -424,3 +424,34 @@ fn a_clipped_procedural_cap_is_refused_before_cell_queries() -> Result<(), Strin
     ));
     Ok(())
 }
+
+#[test]
+fn an_unproved_meridian_keeps_only_the_whole_sphere_enclosure() -> Result<(), Error> {
+    let solid = clipped_sphere(true)?;
+    let stop = Stop::new();
+    // The meridian starts one representable step beyond a pole. The
+    // broad box covers the whole sphere, including its missing top.
+    assert!(solid.spatial_bounds().max[2] >= 9.);
+    for (z, distance) in [(4., -1.), (6., 1.), (9., 2.)] {
+        let cell = cube([4., 4., z], 0.125);
+        let mut budget = Budget::new(1);
+        let answer = solid.cell_report(cell, &mut budget, &stop)?;
+        assert_eq!(budget.used(), 1);
+        assert_eq!(answer.padding, None);
+        assert_eq!(
+            answer.range,
+            solid.distance_range_with(cell, &mut Budget::new(1), &stop)?
+        );
+        assert!(answer.range.lo <= distance && distance <= answer.range.hi);
+        assert_eq!(
+            solid.cell_report(cell, &mut budget, &stop),
+            Err(Error::Limit)
+        );
+    }
+    stop.set();
+    assert_eq!(
+        solid.cell_report(cube([4.; 3], 0.), &mut Budget::new(1), &stop),
+        Err(Error::Cancelled)
+    );
+    Ok(())
+}

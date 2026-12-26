@@ -51,7 +51,7 @@ pub struct BrepSolid {
     boxes: Option<Vec<Extent3d>>,
     index: Option<index::FaceIndex>,
     legacy_limit: Option<u64>,
-    // Point and cell reports rely on the domain enclosing each trimmed face.
+    // Point queries rely on the domain used to enclose each trimmed face.
     report_domains: bool,
     bounds: Aabb,
     primitive: Option<Primitive>,
@@ -76,6 +76,8 @@ impl BrepSolid {
     /// or procedural trims that cannot be proved inside the kernel's box domain. Recheck
     /// orientation if it was skipped on import. The caller is still responsible
     /// for geometric validity, including absence of self-intersections.
+    /// An unproved sphere trim keeps only the broad bounds, grown to
+    /// cover the whole sphere. Point queries then remain undecided.
     ///
     /// Require caller-owned work and cancellation for all distance, normal,
     /// enclosure and closest-point queries. Their unmetered equivalents
@@ -116,31 +118,56 @@ impl BrepSolid {
         // and region classification, even with no shortlist. Bounds
         // are exposed infallibly, so decline this snapshot up front.
         let mut report_domains = true;
+        let mut bx = body.bounding_box().ok_or(Error::Unsupported)?;
         for face in body.faces() {
             if !report::covers_trim(face) {
                 if matches!(face.surface(), scx_surface::Surface::Procedural(_)) {
                     return Err(Error::Unsupported);
                 }
+                // A spherical continuation stays on its support. Use
+                // the complete sphere for broad bounds only. Neither
+                // classification nor a nearest witness can rely on
+                // the original clipped face box in this snapshot.
+                let uv = scx_num::extent2d::Extent2d::from_bounds(0., 0., 1., 1.)
+                    .ok_or(Error::Defect)?;
+                let whole = face.surface().box_over(uv).ok_or(Error::Unsupported)?;
+                let margin = (face.rim_accuracy().map_or(0., |a| a.length().mm())
+                    + body.resolution().zone().mm())
+                .next_up();
+                let lo = whole.min().map(|x| (x - margin).next_down());
+                let hi = whole.max().map(|x| (x + margin).next_up());
+                bx = bx.union(Extent3d::from_corners(lo, hi).ok_or(Error::Unsupported)?);
                 report_domains = false;
             }
         }
-        let bx = body.bounding_box().ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
-        let boxes = body
-            .faces()
-            .map(Face::bounding_box)
-            .collect::<Option<Vec<_>>>();
+        let boxes = if report_domains {
+            body.faces()
+                .map(Face::bounding_box)
+                .collect::<Option<Vec<_>>>()
+        } else {
+            None
+        };
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
             boxes,
-            primitive: Primitive::recognize(&body),
+            primitive: if report_domains {
+                Primitive::recognize(&body)
+            } else {
+                None
+            },
             report_domains,
             body,
             faces,
             legacy_limit: None,
             bounds,
         })
+    }
+
+    /// Whether point queries may use the snapshot's original face boxes.
+    pub(crate) fn point_domains_proved(&self) -> bool {
+        self.report_domains
     }
 
     /// Access the unchanged native geometry for topology and display.
@@ -171,6 +198,7 @@ impl BrepSolid {
     }
 
     /// Find a boundary witness even if the global minimum is uncertain.
+    /// An unproved spherical trim costs one unit and returns [`Error::Unknown`].
     pub fn closest_with(
         &self,
         p: Point3,
@@ -189,6 +217,10 @@ impl BrepSolid {
         stop: &Stop,
     ) -> Result<(Witness, Option<FaceId>), Error> {
         point(p.to_array())?;
+        if !self.point_domains_proved() {
+            scx_field::charge(budget, stop, 1)?;
+            return Err(Error::Unknown);
+        }
         let search = self.nearest(p, budget, stop)?;
         let hit = search.hit;
         let distance = finite(hit.distance.mm())?;
@@ -360,7 +392,8 @@ impl BrepSolid {
     }
 
     /// Signed distance in the body's local frame. An uncertain nearest
-    /// point or ambiguous classification returns an undecided answer.
+    /// point, unproved sphere trim or ambiguous classification returns an
+    /// undecided answer. An unproved trim costs one unit.
     pub fn distance_at(
         &self,
         p: Point3,
@@ -386,7 +419,9 @@ impl BrepSolid {
     fn estimate(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Estimate, Error> {
         // Skip global inversion only when native supports give an analytic
         // distance and the entire point interval clears the coincidence band.
-        if let Some(shape) = &self.primitive {
+        if self.point_domains_proved()
+            && let Some(shape) = &self.primitive
+        {
             point(p)?;
             scx_field::charge(budget, stop, 1)?;
             let range = shape.bounds(Aabb { min: p, max: p })?;
@@ -505,4 +540,4 @@ impl BrepSolid {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

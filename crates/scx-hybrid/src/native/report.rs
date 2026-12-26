@@ -6,13 +6,46 @@ use super::{
 };
 
 use scx_brep::{Face, UseGeom};
-use scx_curve::{AngleAxis, Curve2};
+use scx_curve::{AngleAxis, Curve2, arcs::Arcs};
 use scx_num::{
     domain::{ParamDomain, UvDomain},
-    interval::Ivl,
+    eft::two_sum,
+    math::HALF_PI,
 };
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
+
+// The sphere's half-turn parameter increases from 0 to 1 as latitude
+// runs from -pi/2 to pi/2. A linear angle takes its extrema at the
+// two ends. Keep the residual when rounding lands exactly on a pole.
+fn latitude(start: f64, travel: f64) -> bool {
+    let (angle, residual) = two_sum(start, travel);
+    residual.is_finite()
+        && (angle > -HALF_PI || (angle == -HALF_PI && residual >= 0.))
+        && (angle < HALF_PI || (angle == HALF_PI && residual <= 0.))
+}
+
+fn meridian(trim: &UseGeom) -> Option<bool> {
+    let UseGeom::Pcurve {
+        curve: Curve2::AngleLine(line),
+        interval,
+    } = trim
+    else {
+        return None;
+    };
+    if line.axis() != AngleAxis::V
+        || line.arcs() != Arcs::half()
+        || line.offset() != 0.
+        || line.rate() != 0.
+    {
+        return None;
+    }
+    Some(
+        [interval.min(), interval.max()]
+            .into_iter()
+            .all(|t| latitude(line.start(), line.sense().sign() * t)),
+    )
+}
 
 fn contained(trim: &UseGeom, domain: UvDomain) -> bool {
     [(ParamAxis::U, domain.u), (ParamAxis::V, domain.v)]
@@ -51,19 +84,15 @@ pub(super) fn covers_trim(face: Face<'_>) -> bool {
     if !matches!(support, Surface::Procedural(_) | Surface::Sphere(_)) {
         return true;
     }
-    // Even a meridian past a pole stays on the sphere. A box over
-    // one full turn and both poles already covers the whole support.
-    if matches!(support, Surface::Sphere(_))
-        && face.uv_box().is_some_and(|b| {
-            b.y_min() <= 0.
-                && b.y_max() >= 1.
-                && Ivl::from(b.x_max()).sub_ulp(Ivl::from(b.x_min())).lo >= 1.
-        })
-    {
-        return true;
-    }
     let domain = support.domain();
-    face.uses().all(|u| contained(u.geom(), domain))
+    face.uses().all(|u| {
+        if matches!(support, Surface::Sphere(_))
+            && let Some(inside) = meridian(u.geom())
+        {
+            return inside;
+        }
+        contained(u.geom(), domain)
+    })
 }
 
 /// What prevented a numerical signed distance in this snapshot.
@@ -115,7 +144,7 @@ impl BrepSolid {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), Error> {
-        if !self.report_domains {
+        if !self.point_domains_proved() {
             super::point(p.to_array())?;
             scx_field::charge(budget, stop, 1)?;
             return Err(Error::Unsupported);
@@ -272,5 +301,22 @@ impl BrepSolid {
         }
         stop.check().map_err(|_| Error::Cancelled)?;
         Ok(range)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn angular_rounding_must_not_hide_pole_overrun() {
+        let step = f64::EPSILON / 4.;
+        for sign in [-1., 1.] {
+            let pole = sign * HALF_PI;
+            assert_eq!(pole + sign * step, pole);
+            assert!(!latitude(pole, sign * step));
+            assert!(latitude(pole, -sign * step));
+            assert!(latitude(pole, 0.));
+        }
     }
 }

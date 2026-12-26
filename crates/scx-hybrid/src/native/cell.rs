@@ -111,7 +111,9 @@ fn blocked([x, y, z]: [Ivl; 3]) -> [bool; 6] {
 impl BrepSolid {
     /// Refine the default signed range for a local box on the stored
     /// body. Import, recognition and placement errors are excluded. No
-    /// numerical distance is taken as a certificate.
+    /// numerical distance is taken as a certificate. A spherical trim
+    /// with unproved reach keeps only the one-unit broad enclosure over
+    /// the entire sphere.
     ///
     /// General solids with face boxes add one unit per face box and
     /// vertex. Up to four candidates cost one each plus one per rim use,
@@ -122,21 +124,12 @@ impl BrepSolid {
     ///
     /// # Errors
     /// Invalid input, cancellation, exhausted work or kernel failure.
-    /// An unproved spherical trim domain costs one unit and
-    /// returns [`Error::Unsupported`].
     pub fn cell_report(
         &self,
         cell: Aabb,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<CellReport, Error> {
-        // Registration rejects unsafe procedural trims. An unproved
-        // spherical trim can still prevent use of a local face box.
-        if !self.report_domains {
-            cell.validate()?;
-            charge(budget, stop, 1)?;
-            return Err(Error::Unsupported);
-        }
         let mut report = CellReport {
             range: self.distance_range_with(cell, budget, stop)?,
             padding: self

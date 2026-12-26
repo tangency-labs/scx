@@ -122,39 +122,22 @@ fn imported_spherical_walls_resolve_the_retained_meridian() -> Result<(), Error>
 }
 
 #[test]
-fn a_spherical_pocket_with_an_unproved_pole_cannot_certify_a_cell() -> Result<(), Error> {
+fn a_proved_meridian_keeps_cell_refinement_after_step_import() -> Result<(), Error> {
     use scx_field::Aabb;
 
-    // This STEP pocket is valid, but its meridian enclosure crosses
-    // a pole. Even a cell next to a different face needs a proof for
-    // every box before it can exclude rivals or infer the sign.
+    // The distant pocket's meridian ends on a pole. Its exact endpoint
+    // proof permits refinement near three equally close planar faces.
     let solid = round_trip(7., 2.5, 8.)?;
     let cell = Aabb {
-        min: [0.9; 3],
-        max: [1.1; 3],
+        min: [0.875; 3],
+        max: [1.125; 3],
     };
-    let stop = Stop::new();
-    let mut work = Budget::new(1);
-    assert_eq!(
-        solid.cell_report(cell, &mut work, &stop),
-        Err(Error::Unsupported)
+    let range = solid
+        .cell_report(cell, &mut Budget::unlimited(), &Stop::new())?
+        .range;
+    assert!(
+        range.lo <= -1.125 && range.hi >= -0.875 && range.hi < -0.87,
+        "{range:?}"
     );
-    assert_eq!(work.used(), 1);
-    assert_eq!(solid.cell_report(cell, &mut work, &stop), Err(Error::Limit));
-    let invalid = Aabb {
-        min: cell.max,
-        max: cell.min,
-    };
-    let mut work = Budget::new(1);
-    assert_eq!(
-        solid.cell_report(invalid, &mut work, &stop),
-        Err(Error::Invalid)
-    );
-    stop.set();
-    assert_eq!(
-        solid.cell_report(cell, &mut work, &stop),
-        Err(Error::Cancelled)
-    );
-    assert_eq!(work.used(), 0);
     Ok(())
 }

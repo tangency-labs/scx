@@ -56,10 +56,11 @@ work on a local `Aabb`. The closed signed `range` is in mm, negative inside.
 A zero crossing alone does not establish contact. The field graph and
 `distance_range_with` keep their usual one-unit native enclosure.
 
-Registration rejects unproved procedural trims. For a spherical trim the
-cell report requires the same [domain proof](#undecided-distances) as
-the point reports. If that proof is missing, a valid cell costs one unit
-and returns `Error::Unsupported` before the query uses any face boxes.
+Registration rejects unproved procedural trims. A spherical trim without
+the [point query's domain proof](#undecided-distances) disables local
+refinement. The cell report then uses only the broad body box, expanded
+to include the entire sphere. This costs one unit and gives no separable
+padding.
 
 `padding` is the largest one-sided margin used by an analytic bound that
 tightened the range. This is the resolution for recognized primitives or
@@ -113,12 +114,19 @@ checks 27 locations per cube against the dimensions of a plate with
 
 ## Undecided distances
 
-After registration, both point reports also require spherical trims
-to stay inside the domain used for their face boxes. A sphere box covering
-both poles and a full turn suffices independently. The snapshot checks
-this once. An unproved sphere trim costs one query unit and returns
-`Error::Unsupported`. A clipped domain can otherwise hide a closer face
-and reverse the reported sign, even after the sampled finish checks pass.
+The snapshot checks all spherical trims once for point queries.
+For a meridian in the sphere's half-turn parameter, latitude varies
+linearly with the curve parameter. Test both endpoint angles against
+the poles, keeping the exact addition residual when the rounded sum
+lands on a pole. This admits trims that end exactly at the pole.
+
+When the check is inconclusive, registration keeps the snapshot
+with spatial and cell bounds grown to cover the complete sphere,
+including rim accuracy and resolution. These broad bounds cannot
+justify a particular witness or sign. A point query then charges
+one unit. `distance_at` returns `Answer::Undecided`, `closest_with`
+and `query` return `Error::Unknown`, and the two report methods
+return `Error::Unsupported`. Exhaustion and cancellation remain errors.
 
 Use `BrepSolid::distance_report_at(point, &mut budget, &stop)` for a point in
 the stored body's local frame. `DistanceReport::Value` is the same numerical
