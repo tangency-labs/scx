@@ -214,7 +214,7 @@ impl BrepSolid {
                 // when inversion lands inside the trim coincidence band.
                 if let scx_surface::Surface::Nurbs(n) = face.surface()
                     && face
-                        .uv_cover()
+                        .net_reach()
                         .is_some_and(|uv| uv.is_contained_by(&n.domain(), 0.))
                 {
                     // Both accessors borrow the same optional rational net.

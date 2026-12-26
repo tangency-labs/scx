@@ -37,6 +37,45 @@ fn saddle() -> NurbsSurface<3> {
 }
 
 #[test]
+fn a_trim_past_an_open_end_needs_more_than_the_natural_spans() {
+    let flat = |end| {
+        let u = KnotVector::new(1, vec![0., 0., end, end]).unwrap();
+        let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let points = vec![[0., 0., 0.], [0., 1., 0.], [end, 0., 0.], [end, 1., 0.]];
+        NurbsSurface::new(u, v, Net::new(2, 2, points).unwrap(), None).unwrap()
+    };
+    let body = sheet(&flat(1.), None);
+    let id = body.faces().next().unwrap().id();
+    let mut draft = body.edit();
+    // The same plane x=u, y=v. Leave the outer loop at x=1.
+    let end = 1. - 1e-6;
+    draft.face_mut(id).unwrap().surface = Surface::from(flat(end));
+    let body = draft
+        .finish(&Document::default())
+        .map_err(|e| e.cause)
+        .unwrap()
+        .0;
+    let face = body.face(id).unwrap();
+    assert!(face.uv_cover().unwrap().x_max() <= end);
+    assert!(face.net_reach().unwrap().x_max() >= 1.);
+    // The squared distance decreases across the entire natural domain,
+    // then has an interior zero on the continuation of the last span.
+    let uv = scx_num::vector2d::Point2::new(end.midpoint(1.), 0.5);
+    assert_eq!(face.contains_uv(uv), Some(UvSide::Inside));
+    let p = face.surface().point(uv);
+    assert!(
+        !excludes_interior_minimum(
+            face,
+            p,
+            Length::from_mm(1e-5),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    );
+}
+
+#[test]
 fn removal_of_the_stationary_point_changes_the_proof() {
     let stop = Stop::new();
     let p = Point3::new(0.5, 0.5, 0.25);
