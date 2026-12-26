@@ -171107,3 +171107,26 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF10001 as built (12-26, outside PR #716 by voki6)
+
+A block with a cylinder standing out past its side, the arc and the chord of the cylinder's lower end rounded together with a mitre: the full check left the torus against each corner patch undecided (`SsiRefused`). The patch collapses to a point where their shared edge ends. No band holds the end of the edge there, the corner's ball is not proved, and the supports meet again past the trims.
+
+- **Now** (`cross::parted::Joint`): where one edge is shared, a band drops a run at a collapsed end of a net and the corner is open, each ask left is first settled on pairs of trimmed cells. A pair of cells is done with where a cell is outside its face, the two images' boxes miss, or all of their overlap lies within the allowance of a point of the shared edge. One pair left open, and the ask goes to the intersector as before.
+- **What it claims:** that every common point of the two faces lies within the allowance of their shared edge. It says nothing of faces that come near each other without meeting, as the plane's crease proof (`band::crease`, "Apart") does not; near contact is asked only of pairs that share no edge.
+- **Size table**, both rounds in one ask, cylinders of radius 5, 7 and 9, upright and leaning 0.2, at the origin, 1 m and 100 m out: 72 asked, 42 build (the rest are refused by the blend, on both). No body has more findings or fewer, and none has more undecided pairs.
+
+  | radius, place | bodies | wholly clean, main | now | undecided pairs, main | now | check time, main | now |
+  |---|---|---|---|---|---|---|---|
+  | 0.05, to 1 m | 8 | 0 | 8 | 16 | 0 | 395 s | 311 s |
+  | 0.15, to 1 m | 8 | 1 | 8 | 14 | 0 | 269 s | 147 s |
+  | 0.4, to 1 m | 8 | 0 | 0 | 16 | 15 | 76 s | 700 s |
+  | 0.8, to 1 m | 4 | 0 | 0 | 8 | 6 | 115 s | 260 s |
+  | all, 100 m | 14 | 0 | 0 | 69 | 43 | 560 s | 910 s |
+
+  Times are of a test build on a loaded machine. At 100 m the bodies have findings of their own, as many on both.
+- **Bent patches:** the author's body with the patch pushed into the torus or off it, 60 bodies. Main leaves all 60 undecided. Now 16 are found crossing, 16 are clean and 28 stay undecided. Crossings sampled apart from the check: every one found is there, and none of the clean ones has any.
+- **Hovers:** nets folded back over their partner or through it, by 2e-6 to 1e-2, collapsed or not, plane and curved partners, 309 bodies, of which the new cells are asked on 21: one verdict differs from main's, a body with a gap of 1e-2, undecided before and clean now. A curved net within the allowance of a curved partner is undecided on both.
+- slow-downs: a pair not settled pays for its cells, up to 131072 pairs of them, and is asked as before. The segment at radius 0.4 takes 9 times as long to check in all, 17 at worst, and all but one pair stays undecided; the bent bodies took 1.5 times the units. sampled: none. retries: none.
+- Tests: scx-blend `segment_rim`, `parted::tests::a_shared_edge_does_not_excuse_the_interior_of_a_face` (the author's); `faces_cross_shared::a_flap_folded_back_through_its_partner_past_a_collapsed_end_is_found`.
+- Left: radii of 0.4 and more, where the cells run out.
