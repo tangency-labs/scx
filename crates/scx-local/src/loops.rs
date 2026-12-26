@@ -2002,28 +2002,42 @@ fn waves_join(
         (Ivl::from(w.mean()) + c * x + s * y, slope)
     };
     let mut runs = vec![(ts[0], ts[1])];
+    // Visit the end at ts[1] first. Until the two heights have
+    // separated, allow one strictly departing run from the joint.
+    // Once clear they must stay clear, even without another root.
+    let direction = Ivl::from((ts[0] - ts[1]).signum() * a.sense().sign());
     let mut rising = None;
+    let mut clear = false;
     // Limit the work of this sufficient test. An inconclusive pair
     // goes back to the general loop check.
     for _ in 0..128 {
         let Some((l, r)) = runs.pop() else {
-            return true;
+            return clear;
         };
         let t = Ivl::new(l.min(r), l.max(r));
         let angle = Ivl::from(a.start()) + Ivl::from(a.sense().sign()) * t;
         let other = (angle - Ivl::from(b.start())) * Ivl::from(b.sense().sign());
         let (v, dv) = height(a, t);
         let (w, dw) = height(b, other);
-        if v.hi < w.lo || v.lo > w.hi {
+        let gap = v - w;
+        if gap.lo > zone || gap.hi < -zone {
+            clear = true;
             continue;
         }
-        if (dv.lo > dw.hi || dv.hi < dw.lo)
-            && (v.hi - joint.y).abs().max((v.lo - joint.y).abs()) <= zone
-            && [l, r]
-                .into_iter()
-                .all(|u| (a.point(u).x - joint.x).abs() * scale <= zone)
+        let slope = (dv - dw) * direction;
+        let away = (gap.lo > 0. && slope.lo > 0.) || (gap.hi < 0. && slope.hi < 0.);
+        // The last interval reaches the far end. Subdivide it until
+        // it proves clearance, even when the whole run is advancing.
+        if !clear
+            && !runs.is_empty()
+            && (slope.lo > 0. || slope.hi < 0.)
+            && (away
+                || ((v.hi - joint.y).abs().max((v.lo - joint.y).abs()) <= zone
+                    && [l, r]
+                        .into_iter()
+                        .all(|u| (a.point(u).x - joint.x).abs() * scale <= zone)))
         {
-            let up = dv.lo > dw.hi;
+            let up = slope.lo > 0.;
             if rising.is_some_and(|was| was != up) {
                 return false;
             }
@@ -2510,6 +2524,28 @@ mod tests {
     use super::*;
     use crate::extend::ExtendRefusal;
     use crate::replace::{ReplaceRefusal, Verdict};
+
+    #[test]
+    fn returning_oblique_cuts_must_separate_away_from_the_joint() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let arcs = Arcs::turn(TAU);
+        let zone = Resolution::DEFAULT.zone().mm();
+        let a = AngleWave2::new(arcs, 0., Sense::Forward, 0., 0., 0.002).unwrap();
+        // Their separation is 0.001 sin t. It increases from the
+        // joint, then comes back within a zone just before pi.
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let b = AngleWave2::new(arcs, 0., sense, 0., 0., 0.001 * sense.sign()).unwrap();
+            for sign in [-1., 1.] {
+                let goes = |t| waves_join(&a, [sign * t, 0.], &b, a.point(0.), 1., zone);
+                assert!(goes(1.));
+                assert!(goes(PI - 0.025));
+                assert!(!goes(PI - 0.001));
+                assert!(!goes(0.001));
+                assert!(goes(0.011));
+            }
+        }
+    }
 
     #[test]
     fn two_oblique_cuts_must_not_cross_again_after_the_joint() {
