@@ -300,3 +300,65 @@ fn an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued() {
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// The hole reaches into the chamfer and forces a crease trim. At
+/// the front the top runs tangentially into a quarter cylinder. No
+/// material may remain in front of the chamfer plane, even where a
+/// line tangent to the round appears to have two roots in f64.
+#[test]
+fn a_chamfer_runs_out_over_a_tangent_round_beside_a_bore() {
+    for x in [Vec3::X, Vec3::new(3.0, 4.0, 0.0)] {
+        let axes = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, x).unwrap();
+        let point = |x, y, z| axes.to_world(Point3::new(x, y, z));
+        let coord = |x, y, z| {
+            let p = point(x, y, z);
+            [p.x, p.y, p.z]
+        };
+        let drill = |body: &Brep| {
+            with_cx(|cx| {
+                let hole = Frame::new(point(8.8, 5.0, -1.0), Vec3::Z, x).unwrap();
+                let tool = scx_make::cylinder(&hole, mm(1.0), mm(6.0), cx).unwrap();
+                boolean(body, &tool.body, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            })
+        };
+        let block = with_cx(|cx| scx_make::block(&axes, [mm(10.0), mm(10.0), mm(4.0)], cx))
+            .unwrap()
+            .body;
+        let round = |body: &Brep| {
+            let front = BlendAsk {
+                edges: vec![edge_at(body, coord(5.0, 0.0, 4.0))],
+                size: Size::Radius(mm(0.8)),
+                section: Section::Circle,
+            };
+            with_cx(|cx| blend(body, &[front], cx)).unwrap().done.body
+        };
+        let rounded = round(&block);
+        let drilled = round(&drill(&block));
+        for width in [0.25, 0.75] {
+            let bevel = |body: &Brep| {
+                let ask = BlendAsk {
+                    edges: vec![edge_at(body, coord(10.0, 5.0, 4.0))],
+                    size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+                    section: Section::Chord,
+                };
+                with_cx(|cx| blend(body, &[ask], cx)).unwrap().done.body
+            };
+            let cut = bevel(&drilled);
+            let report = with_cx(|cx| scx_check::check(&cut, cx, Scope::Full)).unwrap();
+            assert!(report.is_clean(), "{report:?}");
+            for v in cut.vertices() {
+                let p = axes.to_local(v.point());
+                assert!(p.x + p.z <= 14.0 - width + 1e-10, "{width}: {p:?}");
+            }
+            // Cutting the same hole last avoids the crease trim.
+            let want = vol(&drill(&bevel(&rounded)));
+            let got = vol(&cut);
+            assert!(
+                (got - want).abs() <= 1e-10 * want,
+                "{width}: {got} vs {want}"
+            );
+        }
+    }
+}
