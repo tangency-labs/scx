@@ -170544,10 +170544,12 @@ loop that closes across from the rim's vertex, and the edge was refused `ClosedT
 |---|---|---|---|---|---|---|---|
 | sharp | 0 | 0 | 396 | 1508 | 16 | 0 | 0 |
 | chamfered | 15 | 3 | 464 | 398 | 1040 | 0 | 0 |
-| rounded | 0 | 0 | 72 | 328 | 1498 | 22 | 0 |
+| rounded | 0 | 0 | 71 | 328 | 1499 | 22 | 0 |
 | sharp, longer net | 0 | 0 | 252 | 1028 | 0 | 0 | 0 |
 | chamfered, longer net | 0 | 0 | 263 | 238 | 779 | 0 | 0 |
 
+  Run again whole on the finished code against the main it is merged with. Three rounded cylinder bosses, promotion on, answer otherwise than before that merge (+Y 0.09 and -Y 0.002 refused, `Reblend(LoopSense)`, built before; the slant 0.09 the other way round); the merge alone, without this
+  row's last changes, gives the same three, and main refuses all three.
   All 3500 bodies that are right on main are right here. Every right body is Full clean; sharp ones are within 1.2e-5 mm3 of the reference but for one, 6e-5 off, and chamfered ones within 3e-7. A rounded one counts as right within 2e-4 of the part made anew, or within 1e-3 of
   the wall moved past the round left standing. The one sharp exception (the Z ball's boss, slanted 0.05, 9100 mm out; refused on main) is Full clean, but its volume is refused (`StepControl`) at relative 1e-10 and 1e-8, and had at 1e-9 and 1e-6: a fault of the volume's integration, not of the move.
   No move that main refuses or builds ends in a defect that was not one on main (163 before, 150 now).
@@ -170567,8 +170569,9 @@ loop that closes across from the rim's vertex, and the edge was refused `ClosedT
 - pin (0b976da3bc, every fix on, run on the pocket's nets, `turn_to_nurbs`): with the ball's poles along Y it builds +X, +Y, -Y, +Z and the slant in XZ, each within 7.7e-10, and refuses -X, -Z and the other slant; no wrong body.
 - Under Prove the pocket moved 0.01 along -X, refused before, is built with the right volume, and the Full check leaves one pair undecided (the ball and the bevel, unresolved beside the seam); no finding (measured before `runs_off_its_net` was added).
 - Tests: scx-offset `direct::net_ball`, six; scx-surface `extend`, four (a torus's net round its tube, its face a period off too; a net beside the part its face leaves; a cone's net short of its apex, its face short of that side too; a repeating net's box); scx-local `replace/held_line.rs`, seven, and `replace/grown.rs`, one.
-- sampled: none new (the stations, the legs of the end rows and the ring's meridian decide only whether and how far a net is continued). retries: none new. slow-downs (`perf:`), release, Sample, the move with its volume and Full check, main against this in G instructions: right in both, ball
-  pocket +Y 0.05 7.686 to 7.672, cylinder pocket +X 0.4 0.480 on both, slanted ball pocket +X 0.4 48.684 to 48.697 (+0.03 %); refused in both, cone boss +X 0.4 0.679 to 0.692 (+2.0 %, over the 0.5 % allowed a refusal: the stations asked and the net gone on before it is refused).
+- sampled: none new (the stations, the legs of the end rows and the ring's meridian decide only whether and how far a net is continued). retries: none new. slow-downs (`perf:`), release, Sample, the move with its volume and Full check, main against this in G instructions, measured again on the finished code: right in both, ball
+  pocket +Y 0.05 6.548 to 6.570 (+0.3 %), cylinder pocket +X 0.4 0.414 to 0.415, slanted ball pocket +X 0.4 46.555 to 46.559; refused in both, cone boss +X 0.4 0.583 to 0.597 (+2.4 %, over the 0.5 % allowed a refusal: a recorded exception). The refusal costs the 13.7 M more it did against the
+  main before (0.679 to 0.692, +2.0 %); main itself has become cheaper. They are the stations asked and the net gone on before it is refused.
 
 ### PF9545 as built, the ends with no speed (12-26)
 
