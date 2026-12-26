@@ -19,28 +19,40 @@
 //! itself, by no more than `tan e` for each unit along the edge; where it is not past square, not at all. So
 //! up to the end of the sweep the outline of the part moves out by no more than those, each times the
 //! reach along the edge it holds over, added up over all the faces the sweep meets at that end. That
-//! sum is to be within the approximation tolerance. It bounds how thick, across the edge, the
-//! material is that the blend takes from a second stretch of a line; not how long that stretch is, which
-//! may be as long as the face. The part's faces stand off what they should be by that thickness and
-//! no more, however long it is.
+//! sum is to be within the approximation tolerance. Where the outline runs on smoothly it bounds how thick,
+//! across the edge, the material is that the blend takes from a second stretch of a line; not how
+//! long that stretch is, which may be as long as the face.
+//!
+//! **At a sharp corner** of the outline the corner itself moves farther than its sides do. With the outward
+//! normals of the two sides `phi` apart and sides that move out by `a` and `b`, nothing of the part comes to
+//! lie farther than `a + b` from where it was while `phi` is up to a quarter turn, and `(a + b) / sin phi`
+//! past that. So a piece that lets lines back counts that many times over where it meets another that
+//! stands as near square to the edge ([`Past::sharpest`]); as `phi` nears a half turn there is no bound, and
+//! the other routes take the blend. A side that faces out along the edge by more than the first leans past
+//! square draws the corner back by more than that one takes it out, and counts for nothing.
+//!
+//! **All of a face is read** ([`Cover`]): what its uv box takes off at the cut of a closed net or past a net's
+//! open end, and what the records of its edges and vertices allow them. The step a closed net may
+//! take at its cut is no lean, and is added to the sum where the face reaches the cut.
 
-use core::f64::consts::FRAC_PI_2;
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_brep::{Brep, EdgeId, Face, FaceId, FaceSide, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::trig::Trig;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Surface, SurfaceError};
 
 use super::{DIR_TOL, Hull};
 use crate::InsertError;
-use crate::on_edge::{face_edges, faces_of, span_along};
+use crate::on_edge::{face_edges, faces_of, span_over};
 
 /// How far past the last face in its way the region is swept, of the section's width: its caps
 /// stand clear in the air.
@@ -77,6 +89,67 @@ struct Leaning<'a> {
     uv: Extent2d,
     /// The direction out along the edge, in the sense of the surface's own normal.
     way: Vec3,
+    /// Whether the surface's own normal points out of the part.
+    outward: bool,
+    /// What the face may step at the cut of a closed net and past a net's open end ([`Cover::step`]).
+    step: f64,
+    /// The outward normals of the plane faces beside it that meet it along an edge of some length along the
+    /// sweep. (An edge square to the sweep is met whole at one place: no corner runs along it.)
+    flats: Vec<Vec3>,
+}
+
+/// All of a face, with nothing of it left out.
+struct Cover {
+    uv: Extent2d,
+    /// How far the face, its edges and its vertices may stand off the surface over `uv`.
+    off: f64,
+    /// The part of `off` that is a step of the face itself: at the cut of a closed net it reaches, and past
+    /// a net's open end.
+    step: f64,
+    /// Whether the uv box and the stored box hold all of it too.
+    boxed: bool,
+}
+
+impl Cover {
+    /// `None` where it is not bounded.
+    fn of(face: Face<'_>) -> Option<Self> {
+        let (boxed, uv) = (face.uv_box()?, crate::flat::cover(face)?);
+        let step = match face.surface() {
+            Surface::Nurbs(net) => {
+                let (_, past) = face.net_cover_past()?;
+                let all = Extent3d::hull(net.points().points().iter().map(|p| (*p).into()))?;
+                let across = (all.max() - all.min()).length() * (1.0 + 8.0 * f64::EPSILON);
+                Ivl::from(cut_step(net, ParamAxis::U, [uv.x_min(), uv.x_max()])?)
+                    + Ivl::from(cut_step(net, ParamAxis::V, [uv.y_min(), uv.y_max()])?)
+                    + Ivl::from(past) * Ivl::from(across)
+            }
+            _ => Ivl::from(0.0),
+        };
+        let records = face.rim_accuracy().map_or(0.0, |a| a.length().mm());
+        Some(Self {
+            uv,
+            off: (step + Ivl::from(records)).hi,
+            step: step.hi,
+            boxed: uv == boxed && step.hi == 0.0,
+        })
+    }
+
+    /// The span along unit `n` from `at` that holds the face.
+    fn along(&self, s: &Surface, n: Vec3, at: Point3) -> Option<[f64; 2]> {
+        let [lo, hi] = span_over(s, self.uv, n, at)?;
+        Some([-round_up(self.off - lo), round_up(hi + self.off)])
+    }
+}
+
+/// The most `net` steps at its cut along `axis` where `lo..hi` reaches it: nothing where it does not, or
+/// where the net does not close; `None` where that has no bound.
+fn cut_step(net: &NurbsSurface<3>, axis: ParamAxis, [lo, hi]: [f64; 2]) -> Option<f64> {
+    let d = net.knot_vector(axis).domain();
+    match net.period(axis) {
+        // (far from zero the last knot and the first one's image are a rounding apart)
+        Some(p) if !(d.min() < lo && hi < d.max().min(d.min() + p)) => net.cut_gap(axis),
+        _ => Some(0.0),
+    }
 }
 
 /// The rounding of an angle read from a cone's axis, added to its half angle; and that of the edge's
@@ -111,21 +184,25 @@ struct Past<'a> {
 }
 
 impl Past<'_> {
-    /// How far, square to itself and to the edge, the outline of `face` moves out over the piece `r`
-    /// (module docs), at most.
-    fn moved(
+    /// The piece `r` of the face `of`, with how far, square to itself and to the edge, its outline moves
+    /// out over it (module docs), at most.
+    fn piece(
         &self,
-        face: &Leaning<'_>,
+        of: usize,
         r: Extent2d,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<f64, InsertError> {
+    ) -> Result<Piece, InsertError> {
+        let piece = |past: f64, moved: f64| Piece { of, r, past, moved };
+        let Some(face) = self.faces.get(of) else {
+            return Ok(piece(f64::INFINITY, f64::INFINITY));
+        };
         let (s, way) = (face.s, face.way);
         if face
             .trim
             .is_some_and(|f| f.side_of_cell(r) == Some(UvSide::Outside))
         {
-            return Ok(0.0);
+            return Ok(piece(f64::NEG_INFINITY, 0.0));
         }
         let up = if matches!(s, Surface::Nurbs(_)) {
             budget.charge(1)?;
@@ -141,18 +218,91 @@ impl Past<'_> {
         };
         let past = up.map_or(f64::INFINITY, |up| up + ROUNDING - FRAC_PI_2);
         if past <= 0.0 {
-            return Ok(0.0);
+            return Ok(piece(past, 0.0));
         }
         // (a quarter turn past it and more has no bound)
         let (true, Some(reach)) = (past < 1.0, reach_over(s, r, self.du)) else {
-            return Ok(f64::INFINITY);
+            return Ok(piece(past, f64::INFINITY));
         };
         let (sin, cos) = Ivl::from(past).sin_cos();
-        Ok((Ivl::from(reach) * (sin / cos)).hi)
+        Ok(piece(past, (Ivl::from(reach) * (sin / cos)).hi))
+    }
+
+    /// Whether pieces of these two may meet at a corner: of one net where they touch (its other copies'
+    /// too), and of two faces that share an edge. One face of any other kind has no crease.
+    fn meet(&self, a: &Piece, b: &Piece) -> bool {
+        let (Some(f), Some(g)) = (self.faces.get(a.of), self.faces.get(b.of)) else {
+            return true;
+        };
+        if a.of != b.of {
+            return match (f.trim, g.trim) {
+                (Some(f), Some(g)) => f
+                    .uses()
+                    .any(|x| g.uses().any(|y| x.edge().id() == y.edge().id())),
+                _ => true,
+            };
+        }
+        let Surface::Nurbs(net) = f.s else {
+            return false;
+        };
+        let near = |axis: ParamAxis, a: [f64; 2], b: [f64; 2]| {
+            let slack = net.period(axis).map_or(0.0, |p| 1e-9 * p);
+            let shifts = net.period(axis).map_or([0.0; 3], |p| [-p, 0.0, p]);
+            (shifts.iter()).any(|k| a[0] <= b[1] + k + slack && b[0] + k <= a[1] + slack)
+        };
+        let (r, q) = (a.r, b.r);
+        near(ParamAxis::U, [r.x_min(), r.x_max()], [q.x_min(), q.x_max()])
+            && near(ParamAxis::V, [r.y_min(), r.y_max()], [q.y_min(), q.y_max()])
+    }
+
+    /// The outward normals over `p`: an axis, and the angle about it that holds them.
+    fn normals(&self, p: &Piece) -> Option<(Vec3, f64)> {
+        let face = self.faces.get(p.of)?;
+        let (axis, half) = face.s.normal_cone_over(p.r)?;
+        Some((if face.outward { axis } else { -axis }, half))
+    }
+
+    /// How many times what piece `i` moves out by a corner it is at may move, at most (module docs), and
+    /// of it and the other piece there the one whose normals are the less known. `None` for no piece.
+    fn sharpest(&self, pieces: &[Piece], i: usize) -> Option<(f64, usize)> {
+        let p = pieces.get(i)?;
+        let own = self.normals(p);
+        let (mut most, mut wide) = (1.0, i);
+        for (j, q) in pieces.iter().enumerate() {
+            if j == i || !(q.past + p.past > 0.0) || !self.meet(p, q) {
+                continue;
+            }
+            let other = self.normals(q);
+            let tilt = p.past + p.past.max(q.past);
+            let times = match (own, other) {
+                (Some((a, x)), Some((b, y))) => corner(a, b, x + y + tilt),
+                _ => f64::INFINITY,
+            };
+            if times > most {
+                let half = |n: Option<(Vec3, f64)>| n.map_or(f64::INFINITY, |n| n.1);
+                (most, wide) = (times, if half(other) > half(own) { j } else { i });
+            }
+        }
+        let face = self.faces.get(p.of)?;
+        let out = if face.outward { face.way } else { -face.way };
+        for n in &face.flats {
+            let past = fmath::atan2(n.cross(out).length(), n.dot(out)) + ROUNDING - FRAC_PI_2;
+            if past + p.past > 0.0 {
+                let times = own.map_or(f64::INFINITY, |(a, x)| {
+                    corner(a, *n, x + p.past + p.past.max(past))
+                });
+                if times > most {
+                    (most, wide) = (times, i);
+                }
+            }
+        }
+        Some((most, wide))
     }
 
     /// Whether the outline is proved to move out by no more than `held` over all the faces together. The
-    /// piece with the most is cut until it is, up to [`PIECES`] pieces in all.
+    /// piece with the most is cut until it is, up to [`PIECES`] pieces in all; then the one that leaves a
+    /// corner's travel least known ([`Past::sharpest`]).
+    // perf: PF9129: where a piece lets lines back only, each such piece against every other, a round of cuts
     fn within(&self, held: f64, budget: &mut Budget, stop: &Stop) -> Result<bool, InsertError> {
         let mut grids = Vec::new();
         let mut count = 0_usize;
@@ -170,39 +320,68 @@ impl Past<'_> {
                 return Ok(false);
             };
             count = count.saturating_add((us.len() - 1).saturating_mul(vs.len() - 1));
-            grids.push((face, us, vs));
+            grids.push((us, vs));
         }
         if count > PIECES {
             return Ok(false);
         }
-        let mut pieces: Vec<(f64, &Leaning<'_>, Extent2d)> = Vec::with_capacity(count);
-        for (face, us, vs) in grids {
+        let mut pieces: Vec<Piece> = Vec::with_capacity(count);
+        for (of, (us, vs)) in grids.into_iter().enumerate() {
             for (a, b) in us.iter().zip(us.iter().skip(1)) {
                 for (c, d) in vs.iter().zip(vs.iter().skip(1)) {
                     let Some(r) = Extent2d::from_bounds(*a, *c, *b, *d) else {
                         return Ok(false);
                     };
-                    pieces.push((self.moved(face, r, budget, stop)?, face, r));
+                    pieces.push(self.piece(of, r, budget, stop)?);
                 }
             }
         }
         let plus = |a: f64, b: f64| round_up(a + b);
-        while !(pieces.iter().fold(0.0, |sum, p| plus(sum, p.0)) <= held) {
+        // what no cut of a piece takes away
+        let steps = (self.faces.iter()).fold(0.0, |sum, f| plus(sum, f.step));
+        loop {
             stop.check().map_err(|_| InsertError::Stopped)?;
             let by = |a: &(usize, f64), b: &(usize, f64)| a.1.total_cmp(&b.1);
-            let most = pieces.iter().map(|p| p.0).enumerate().max_by(by);
-            let (Some((most, _)), true) = (most, pieces.len() < PIECES) else {
+            let sides = pieces.iter().fold(steps, |sum, p| plus(sum, p.moved));
+            let next = if sides <= held {
+                let (mut sum, mut worst) = (steps, (f64::NEG_INFINITY, 0));
+                for (i, p) in pieces.iter().enumerate().filter(|(_, p)| p.moved > 0.0) {
+                    let Some((times, wide)) = self.sharpest(&pieces, i) else {
+                        return Ok(false);
+                    };
+                    let travel = round_up(p.moved * times);
+                    sum = plus(sum, travel);
+                    if travel > worst.0 {
+                        worst = (travel, wide);
+                    }
+                }
+                if sum <= held {
+                    return Ok(true);
+                }
+                Some(worst.1)
+            } else {
+                let most = pieces.iter().map(|p| p.moved).enumerate().max_by(by);
+                most.map(|(i, _)| i)
+            };
+            let (Some(next), true) = (next, pieces.len() < PIECES) else {
                 return Ok(false);
             };
-            let (_, face, r) = pieces.swap_remove(most);
+            if next >= pieces.len() {
+                return Ok(false);
+            }
+            let Piece { of, r, .. } = pieces.swap_remove(next);
             // cut across the axis that leaves the less: along a ruling a cut gains nothing
-            let mut best: Option<[(f64, Extent2d); 2]> = None;
+            let mut best: Option<[Piece; 2]> = None;
             for [a, b] in halved(r).into_iter().flatten() {
                 let now = [
-                    (self.moved(face, a, budget, stop)?, a),
-                    (self.moved(face, b, budget, stop)?, b),
+                    self.piece(of, a, budget, stop)?,
+                    self.piece(of, b, budget, stop)?,
                 ];
-                let sum = |x: &[(f64, Extent2d); 2]| (plus(x[0].0, x[1].0), x[0].0.min(x[1].0));
+                let spread = |p: &Piece| self.normals(p).map_or(f64::INFINITY, |n| n.1);
+                let sum = |[a, b]: &[Piece; 2]| {
+                    let least = a.moved.min(b.moved);
+                    (plus(a.moved, b.moved), least, spread(a) + spread(b))
+                };
                 if best.as_ref().is_none_or(|b| sum(&now) < sum(b)) {
                     best = Some(now);
                 }
@@ -210,10 +389,33 @@ impl Past<'_> {
             let Some(best) = best else {
                 return Ok(false);
             };
-            pieces.extend(best.map(|(t, r)| (t, face, r)));
+            pieces.extend(best);
         }
-        Ok(true)
     }
+}
+
+/// How many times what two sides of a corner move out by the corner may move, their outward normals about `a`
+/// and `b` and apart by up to `more` than those.
+fn corner(a: Vec3, b: Vec3, more: f64) -> f64 {
+    let apart = fmath::atan2(a.cross(b).length(), a.dot(b)) + more + ROUNDING;
+    if apart <= FRAC_PI_2 {
+        1.0
+    } else if apart < PI {
+        round_up(1.0 / Ivl::from(apart).sin_cos().0.lo.max(0.0))
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// A piece of a face at an end.
+struct Piece {
+    /// Its face's place in [`Past::faces`].
+    of: usize,
+    r: Extent2d,
+    /// How far its outward normals lean past square to the edge at most, below zero where they do not.
+    past: f64,
+    /// How far its outline moves out over it, at most.
+    moved: f64,
 }
 
 /// `r` cut in two across each of its axes, where it is wide enough to be.
@@ -262,13 +464,21 @@ impl Strip {
     /// Whether `h` is not proved farther than `off` from the strip over `run`, along the edge or across
     /// it (below zero: how deep it may stand in it).
     fn reaches(&self, h: Face<'_>, run: [f64; 2], off: f64) -> bool {
-        let boxed = h.bounding_box().map(|b| Hull::of_box(b.min(), b.max()));
+        // (a face whose range is not known is kept: it is then not read to stand anywhere, and the route
+        // declines at it)
+        let Some(cover) = Cover::of(h) else {
+            return true;
+        };
+        let boxed =
+            (h.bounding_box().filter(|_| cover.boxed)).map(|b| Hull::of_box(b.min(), b.max()));
         if boxed.is_some_and(|b| Hull::prism(&self.corners, self.du, &[run; 3]).apart(&b) >= off) {
             return false;
         }
         let [p, f, q] = self.corners;
         let apart = |n: Vec3, own: [f64; 2]| {
-            span_along(h, n, p).is_some_and(|[lo, hi]| lo >= own[1] + off || hi <= own[0] - off)
+            cover
+                .along(h.surface(), n, p)
+                .is_some_and(|[lo, hi]| lo >= own[1] + off || hi <= own[0] - off)
         };
         let across = |d: Vec3| {
             self.du.cross(d).normalized().is_some_and(|n| {
@@ -320,8 +530,9 @@ impl Strip {
             return None;
         }
         // (the lesser of two bounds: a uv box over a seam holds more than the face)
-        let [mut lo, mut hi] = span_along(face, self.du, self.corners[0])?;
-        if let Some(b) = face.bounding_box() {
+        let cover = Cover::of(face)?;
+        let [mut lo, mut hi] = cover.along(s, self.du, self.corners[0])?;
+        if let Some(b) = face.bounding_box().filter(|_| cover.boxed) {
             let [a, b] = b.span_along(self.corners[0], self.du);
             (lo, hi) = (lo.max(a), hi.min(b));
         }
@@ -332,7 +543,9 @@ impl Strip {
         if front == back {
             return None;
         }
-        let uv = face.uv_enclosure().or_else(|| face.uv_cover())?;
+        // (the enclosure is as tight as the face, and lies within the uv box)
+        let tight = face.uv_enclosure().filter(|_| cover.boxed);
+        let uv = tight.unwrap_or(cover.uv);
         let mid = Point2::new(
             0.5 * (uv.min().x + uv.max().x),
             0.5 * (uv.min().y + uv.max().y),
@@ -356,8 +569,32 @@ impl Strip {
                 trim: Some(face),
                 uv,
                 way,
+                outward: !front,
+                step: cover.step,
+                flats: self.flats(body, face, tol)?,
             }),
         })
+    }
+
+    /// [`Leaning::flats`] of `h`; `None` where a normal is not read.
+    fn flats(&self, body: &Brep, h: Face<'_>, tol: f64) -> Option<Vec<Vec3>> {
+        let mut out = Vec::new();
+        for u in h.uses() {
+            let e = u.edge();
+            let at = [e.start(), e.end()].map(|v| (v.point() - self.corners[0]).dot(self.du));
+            let straight = crate::on_edge::is_straight(body, e.id(), tol);
+            if straight && (at[0] - at[1]).abs() <= tol {
+                continue;
+            }
+            for g in faces_of(body, e.id()) {
+                let plane = |g: Face<'_>| matches!(g.surface(), Surface::Plane(_));
+                if g != h.id() && body.face(g).is_some_and(plane) {
+                    let v = e.start();
+                    out.push(super::outward_at(body, g, (v.id(), v.point()))?);
+                }
+            }
+        }
+        Some(out)
     }
 
     /// The run along the edge, from its start, that the region is swept over (module docs): past

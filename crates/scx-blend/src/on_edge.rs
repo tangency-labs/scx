@@ -664,8 +664,11 @@ pub(crate) fn plane_cut(at: Point3, n: Vec3) -> Option<EndCut> {
 /// 18 degrees about z, read too far and the notch round refused `Unrolled`/`Concave`). `None`
 /// for a face with no bounded uv box or a surface that cannot be ranged or moved.
 pub(crate) fn span_along(face: scx_brep::Face<'_>, du: Vec3, at: Point3) -> Option<[f64; 2]> {
-    let s = face.surface();
-    let uv = face.uv_box()?;
+    span_over(face.surface(), face.uv_box()?, du, at)
+}
+
+/// [`span_along`] of the surface `s` over `uv`.
+pub(crate) fn span_over(s: &Surface, uv: Extent2d, du: Vec3, at: Point3) -> Option<[f64; 2]> {
     let frame = match s {
         Surface::Cylinder(c) => Some(*c.frame()),
         Surface::Cone(c) => Some(*c.frame()),
@@ -695,6 +698,11 @@ fn radial(c: &Cylinder, line: &Line, du: Vec3, tol: f64) -> bool {
     let d = line.origin() - o;
     let off = d - a * d.dot(a) - du * (d - a * d.dot(a)).dot(du);
     a.dot(du).abs() <= 1e-9 && off.length() <= tol
+}
+
+/// Whether edge `e` is a line ([`straight`]).
+pub(crate) fn is_straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
+    straight(body, e, tol).is_some()
 }
 
 /// Edge `e` as a line: its own line, or a curve proved to lie within `tol` of one

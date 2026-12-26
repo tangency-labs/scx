@@ -167901,9 +167901,12 @@ nothing where the edge's ends are curved (row PF9129) or where a side goes on pa
   promotion switch does not enter. Each piece of a face has its normals within a quarter turn of the way along the edge, or is `e` past that. Then the part's outline in
   the section square to the edge moves out there, square to itself, by no more than the piece's reach along the edge times `tan e`. The sum, over all
   the pieces of all the faces the strip meets at one end (256 at most, counted before one is read), rounded outward, is to be within the approximation tolerance.
-  What is bounded is how thick, across the edge, the material is that the blend takes from a second stretch of a line; that stretch may be as long as the face. The
-  part's faces stand off by that thickness and no more. An upright bite of 10 whose wall turns back 5e-8 beside the edge keeps it, one that turns back 5e-4 does not.
+  What is bounded is how thick, across the edge, the material is that the blend takes from a second stretch of a line; that stretch may be as long as the face.
+  At a sharp corner of the outline the corner moves farther than its sides: a piece that lets lines back counts `1 / sin phi` times over where it meets one as near
+  square to the edge, their outward normals `phi` apart and more than a quarter turn. An upright bite of 10 whose wall turns back 5e-8 beside the edge keeps it, one that turns back 5e-4 does not.
 - A piece's reach is its certified range along the edge as the surface is written, so far from the origin it is never read as less than it is. Where a place along the edge is not read to half the zone (some 7e8 mm out) the route declines.
+- All of a face is read (`Cover`), both to find the faces in the strip's way and to tell where they stand: what its uv box takes off at the cut of a closed net or past
+  an open end, and what its edges' and vertices' records allow. The step a net may take at its cut is added to the sum. A face with no such range declines the route.
 - Whether an end bulges is read in the middle of its uv box. That proves nothing about the face; it only leaves an end to the other routes.
 - A slab 30 by 40 by 10, bites of radius 10 along the side's normal at both ends, round of 12: 614.188, the ball's section integrated over the slab's
   width at each height. Rolled past, as before, it took 649.212.
