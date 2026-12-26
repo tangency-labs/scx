@@ -71,7 +71,7 @@ impl BrepSolid {
 
     /// Accept a validated closed solid, including one read by `scx-step`.
     /// Reject unbounded solids, sheets, wires, standalone points and spline
-    /// trims that cannot be proved inside the kernel's box domain. Recheck
+    /// or procedural trims that cannot be proved inside the kernel's box domain. Recheck
     /// orientation if it was skipped on import. The caller is still responsible
     /// for geometric validity, including absence of self-intersections.
     ///
@@ -110,7 +110,18 @@ impl BrepSolid {
         }) {
             return Err(Error::Unsupported);
         }
-        let report_domains = body.faces().all(report::covers_trim);
+        // A clipped procedural cap can corrupt both the closest face
+        // and region classification, even with no shortlist. Bounds
+        // are exposed infallibly, so decline this snapshot up front.
+        let mut report_domains = true;
+        for face in body.faces() {
+            if !report::covers_trim(face) {
+                if matches!(face.surface(), scx_surface::Surface::Procedural(_)) {
+                    return Err(Error::Unsupported);
+                }
+                report_domains = false;
+            }
+        }
         let bx = body.bounding_box().ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
