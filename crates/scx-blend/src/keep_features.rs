@@ -4670,7 +4670,8 @@ fn opened_void(
 /// strips, and with them the run, lie outside it.
 ///
 /// A ball's run has no rulings: it is what of the ball lies past the mouth's surface, no farther
-/// off it than `h`, the lesser of `out` and the ball's end ([`ball_past`]). The solid under the
+/// off it than `h`: the ball's own end ([`ball_past`]) up to twice `out`, where the ball is taken
+/// whole, and `out` above that, where the mouth is moved. The solid under the
 /// surface is convex, and the ball's centre lies in it or `d` outside it, a zone at most. Move a
 /// point of the run by `d` towards the centre. If that crosses the surface, it does so in the ball,
 /// so in the mouth. If not, the point is now `r - d` from the centre at most, and so its nearest
@@ -6216,7 +6217,7 @@ mod tests {
             // the stored axis is a rounded one, so its line passes the origin by up to k * 32 * 2^-53
             let off = k * 32.0 * f64::EPSILON;
             assert!(h.lo <= home.hi + off && h.hi >= home.lo - off, "{k}: {h:?}");
-            assert!(h.hi >= 0.00128, "{k}: {h:?}");
+            assert!(h.hi > 0.00128, "{k}: {h:?}");
         }
     }
 
