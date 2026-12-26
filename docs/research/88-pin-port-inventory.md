@@ -171455,5 +171455,23 @@ stood there, up to 4e-3 mm off either ruling at radius 4, clean at Full, without
 - **Every other group reads as before:** starts within the zone of each other, three or more near one point, chains. The point is the first start the loop comes to, so it depends on that order. `Region::drawn` reads at the zone and has no such pairs, so nothing changes there.
 - **pin-shape:** the pin's `simple_loops_with_data` keeps the first start. It never opens such a line, so its two starts are one vertex.
 - PF8542's opened body and the planar Boolean are not touched. The Boolean still answers `Defect` to two operands whose shallow sides lie within the zone and cross a third line farther apart.
-- Tests: scx-planar `an_opened_corner_is_pinched_where_it_was_whichever_sides_were_moved`, `a_loose_outline_pinches_at_the_middle_of_two_corners_past_the_zone`, `a_group_of_starts_that_is_no_pair_is_read_from_the_first_of_them` (three groups, as main reads each from every start and both ways round); scx-boolean `corner_on_side`, 315 cuts (triangles of four widths with the corner 0 to 0.1 mm either side of the plate's side, a lopsided one, two arcs, the rim of a disc; five places, turned and up to 3.6 m off), each read from both faces and crossed by two lines.
+- Tests: scx-planar `an_opened_corner_is_pinched_where_it_was_whichever_sides_were_moved`, `a_loose_outline_pinches_at_the_middle_of_two_corners_past_the_zone`, `a_group_of_starts_that_is_no_pair_is_read_from_the_first_of_them` (three groups, as main reads each from every start and both ways round); scx-boolean `corner_on_side`, 315 cuts (triangles of four widths with the corner 0 to 0.1 mm either side of the plate's side, a lopsided one, two arcs, the rim of a disc; five places, turned and up to 3.6 m off), each read from both faces and crossed by two lines. The grid has 5.5e-5 mm among its offsets and not 6e-5: there the mouth is exactly as wide as the reader's reach, and two placements still fail, with the corner as with the middle.
 - sampled, retries, slow-downs, forgone: none.
+
+## PF10000 as built (12-26): halves that share only a line are two solids
+
+SolidCraft #38620: a cradle (a block less a trough that touches its floor along a line, its sides joined by an end
+plate) intersected with a box that leaves the plate out gives two halves that share the line and no material. scx gave
+one solid touching itself, by PF4675, which ported the pin's shell traversal of the time (`imprint::own_contacts`:
+the pieces of one operand face stayed one shell across an operand's edge of four fins). The pin gives two bodies since
+#38620, each half the volume, and so does our own rule (D5, PF3057 B): solids that meet along an edge are solids of
+their own.
+
+`own_contacts` is gone. `build::shells` joins faces across edges of two fins only, so the shape of the result decides,
+not the history of the line: a cradle whose plate stays is one solid, the same cradle with the plate cut off is two,
+as the block less the trough always was. PF3057's sole-link rule (which touch lines stay an edge of four fins) is not
+touched.
+
+- Test: scx-boolean `trough_touch`: both orders of the intersect, the cut, the plate cut off, two cuts in one
+  step, and the halves joined again; volumes and extents of each solid from the closed form, Full clean.
+- pin d3f0f86edc, asked of the same bodies: block less trough 2 solids, cradle 1, cradle and box 2 in either order, cradle less box 3 (109172.0615 and 96237.6492 mm3), cradle less plate 2. The same as here.

@@ -632,8 +632,10 @@ fn isolated_pairs(segs: &[(Segment, SegmentRef)], near: f64, zone: f64) -> Vec<P
 /// that kept their feet run on, past their ends, to meet at the corner; the two that were moved do
 /// not. So the point is where the two arriving sides meet or the two leaving ones, whichever do so
 /// beyond both their ends (by more than a hundredth of the zone, and within `near`). `None` where
-/// neither pair does or both do. A side that bends is read by its tangent there, off by less than the
-/// square of `near` over its radius.
+/// neither pair does or both do. A side that bends is read by its tangent there. The side departs from
+/// that by less than the square of `near` over its radius, which is the local deviation of one side and
+/// no bound on the point: where the two sides cross at a small angle, the point's error can grow by the
+/// reciprocal of the angle's sine.
 ///
 /// Each end was taken back as far off its two sides as the other, so how far a side ran back and
 /// the angle at its end say how far the other's did. Where that is off by more than the zone the four

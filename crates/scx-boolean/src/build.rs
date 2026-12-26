@@ -6223,7 +6223,9 @@ fn apply_join(
     Ok(true)
 }
 
-/// Gives each connected set of kept faces its region and shells.
+/// Gives each connected set of kept faces its region and shells. Faces are connected across an edge
+/// of two fins only: parts of the result that share no more than a line or a point are solids of
+/// their own, whichever operand's line it is (a trough that touches the floor, row `PF10000`).
 fn shells(
     ops: Operands<'_>,
     m: &mut Imprint,
@@ -6243,19 +6245,6 @@ fn shells(
         let fins: Vec<_> = e.fins().collect();
         if let [f, g] = fins.as_slice() {
             set.join(f.face, g.face);
-        }
-    }
-    // An operand face crossing an edge it meets on two fins keeps its pieces one shell across
-    // the edge's pieces, as in the pin (PF4675, [`crate::imprint::own_contacts`]).
-    for &e in &m.own_contacts {
-        let Some(view) = m.draft.edge(e) else {
-            continue;
-        };
-        let mut faces = view.fins().map(|fin| fin.face).filter(|f| live.contains(f));
-        if let Some(first) = faces.next() {
-            for f in faces {
-                set.join(first, f);
-            }
         }
     }
     let mut comps: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
