@@ -168105,6 +168105,11 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - The display (scx-tess `curved.rs` `Near`): the lower of two cylinders with tangent walls, its wall a net, has a loop that passes one vertex twice, read 3.4e-16 apart by its two pcurves, so the loop crossed itself and the face was missing from the mesh.
   Two readings of one vertex are now one point on a net too, where the surface over the box between them is proved within the resolution. PF6325 did this for a cylinder, by its turn.
 - Case lab, on nets: four crossed bores and four cross-cut posts take their truth; four shells of the half torus, one of the drum and two cuts of the cone, where only the pin passed, match it.
+- `scx-ssi` `march/certify.rs` `nurbs`: where an extent runs past the cut of a net that repeats, the march's enclosures read the net's copies laid out over the extent (`NurbsSurface::repeated`), not its end piece continued,
+  which is not the next copy. No span past the cut could be proved before, so a section there was `Uncertified`: the check left the round and the log of a block and log joined as nets undecided (row PF9712), and a wide round
+  that ran on over the cut was refused. What the copies are off the surface by, their rows' gap and their knots' rounding, is added to each span's distance. Where that is not nothing the partials are not the surface's, and the
+  node arcs (`net_over`) read nothing past the cut, as they do past a seam. A net within its own domain is read as before.
+- `scx-blend` `rib_march.rs` `ends_along`: the cut of a net that repeats is no side of its domain, so a rib marched between two points either side of it goes the short way across it.
 - Owed: the round of 1 on two leaning walls written as nets (bore 5.5, turned 45), under Prove, leaves one pair of the check undecided where main leaves none: the crossing of the two walls themselves, under the round and past both trims, is not certified (row PF8686). The body and its volume are right.
 - Refused again: a torus with a slit turned 2 degrees, on nets, both rims chamfered 1.4125, under Sample: `Unresolved`, 8.4e-6, the ring's net against the second bevel.
   PF7393's change alone built it, with the ring's net cut at its seam into two faces. The ring is one face 0.992 of a turn round now, and the bevel's rail lies at both ends of its window:
