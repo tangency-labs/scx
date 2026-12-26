@@ -3397,8 +3397,9 @@ fn a_section_has_one_length_from_either_end_beside_a_far_control() {
 /// Two cones of radius 10 at `z = 0`, axes 40 apart, that lose 0.1 and 0.5 per height, and a ball
 /// of 50 that touches both with its centre at `z = 0` (issue 718). The rails start at the feet's
 /// own heights, their angles as `turned` gives them from the feet's direction about each axis.
-/// The feet and the station there.
-fn between_cones(turned: impl Fn(f64, f64) -> f64) -> ([Point3; 2], crate::blend::Station) {
+/// The first cone's `u` starts so that its foot lies `past` a quarter turn (radians), or on the
+/// `x` axis. The feet and the blend.
+fn between_cones(turned: impl Fn(f64, f64) -> f64, past: Option<f64>) -> ([Point3; 2], Blend) {
     let (apart, ball, fall) = (40.0_f64, 50.0_f64, [0.1_f64, 0.5]);
     let secant = fall.map(|t| (1.0 + t * t).sqrt());
     // the centre's distances from the axes, and the way it goes
@@ -3413,12 +3414,22 @@ fn between_cones(turned: impl Fn(f64, f64) -> f64) -> ([Point3; 2], crate::blend
         let k = ball / secant[i] / reach;
         Point3::new(x + k * (axis - x), y - k * y, -ball * fall[i] / secant[i])
     });
-    let supports = sides.map(|(axis, _, i)| {
+    let supports = sides.map(|(axis, reach, i)| {
         let up = Vec3::new(0.0, 0.0, 1.0);
-        let frame = Frame::new(Point3::new(axis, 0.0, 0.0), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let (dx, dy) = ((x - axis) / reach, y / reach);
+        let ahead = match past.filter(|_| i == 0) {
+            Some(past) => Vec3::new(dy - past * dx, -dx - past * dy, 0.0),
+            None => Vec3::new(1.0, 0.0, 0.0),
+        };
+        let frame = Frame::new(Point3::new(axis, 0.0, 0.0), up, ahead).unwrap();
+        let ex = *frame.x();
+        let ey = up.cross(ex);
         let half = -scx_num::fmath::atan(fall[i]);
         let cone = crate::Cone::new(frame, Length::from_mm(10.0), half, Sense::Forward).unwrap();
-        let start = Point2::new(turned(x - axis, y), feet[i].z);
+        let start = Point2::new(
+            turned(dx * ex.x + dy * ex.y, dx * ey.x + dy * ey.y),
+            feet[i].z,
+        );
         let rail = Line2::new(start, Vec2::new(0.0, 1.0)).unwrap();
         Support::new(
             Arc::new(Surface::Cone(cone)),
@@ -3428,8 +3439,7 @@ fn between_cones(turned: impl Fn(f64, f64) -> f64) -> ([Point3; 2], crate::blend
     });
     let size = Size::Constant(Length::from_mm(ball));
     let blend = Blend::new(supports, Curve::Line(spine), size, Section::Circle).unwrap();
-    let station = super::solve(&blend, 0.0).unwrap();
-    (feet, station)
+    (feet, blend)
 }
 
 /// From rails 2e-3 of a turn off, Newton's second step moves the heights back as far as its first
@@ -3438,10 +3448,11 @@ fn between_cones(turned: impl Fn(f64, f64) -> f64) -> ([Point3; 2], crate::blend
 fn a_station_runs_on_to_the_feet_it_proves() {
     let exact = |x: f64, y: f64| crate::Cone::arcs().of_direction(x, y);
     let turn = |x: f64, y: f64| scx_num::fmath::atan2(y, x) / core::f64::consts::TAU;
-    for (what, (feet, station)) in [
-        ("on the feet", between_cones(exact)),
-        ("beside them", between_cones(turn)),
+    for (what, (feet, blend)) in [
+        ("on the feet", between_cones(exact, None)),
+        ("beside them", between_cones(turn, None)),
     ] {
+        let station = super::solve(&blend, 0.0).unwrap();
         for (got, want) in station.feet().into_iter().zip(feet) {
             let off = (got - want).length();
             assert!(off < 1e-9, "{what}: {off:e}");
@@ -3454,5 +3465,93 @@ fn a_station_runs_on_to_the_feet_it_proves() {
             station.uv(),
             station.proved()
         );
+    }
+}
+
+/// A plate of degree one, flat for `x < 0.52` and rising by `slope` beyond, its knots at
+/// `u = x = 1/2` and `0.52`, with the wall `y = 0`; the ball rolls along `(t, R, R)`.
+fn rising_plate(slope: f64) -> Blend {
+    let mut pts = Vec::new();
+    for (x, z) in [(-4.5, 0.0), (0.5, 0.0), (0.52, 0.0), (1.0, 0.48 * slope)] {
+        for y in [-1.0, 2.0] {
+            pts.push([x, y, z]);
+        }
+    }
+    let u = KnotVector::new(1, vec![0.0, 0.0, 0.5, 0.52, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(4, 2, pts).unwrap(), None).unwrap();
+    let spine = Curve::Line(Line::new(Point3::new(0.0, R, R), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let supports = [
+        Support::new(Arc::new(Surface::Nurbs(Arc::new(n))), Side::Front, rail()),
+        Support::new(Arc::new(wall()), Side::Front, rail()),
+    ];
+    let size = Size::Constant(Length::from_mm(R));
+    Blend::new(supports, spine, size, Section::Circle).unwrap()
+}
+
+/// Newton stops at `u = 0.505`, where the plate is flat; its proof carries the flat piece on past
+/// `0.52`, to a foot at `0.55`. The rising piece's own foot is `R sin(atan slope)` further on, in
+/// the first proof's region too, and a root of other equations: their boxes are apart.
+#[test]
+fn a_station_is_not_read_again_by_another_piece() {
+    let start = [0.49, (1.0 + R) / 3.0, 0.55, -R];
+    for slope in [1e-11, -1e-11] {
+        let b = rising_plate(slope);
+        let first = super::proved_at_newtons(&b, 0.55, start, false).unwrap();
+        let foot = 0.55 + R * slope;
+        let beyond = [foot, (1.0 + R) / 3.0, 0.55, -R];
+        let again = super::proved_at_newtons(&b, 0.55, beyond, false).unwrap();
+        let ([a, ..], [c, ..]) = (first.station.proved, again.station.proved);
+        assert!(a.hi < c.lo || c.hi < a.lo, "{slope:e}: {a:?} {c:?}");
+        assert!(again.station.bound < first.station.bound);
+        assert!(super::within(&again.station.proved, &first.region));
+        assert!(!super::same_root(&b, &first, &again), "{slope:e}");
+        let got = super::solve_from(&b, 0.55, start).unwrap();
+        assert_eq!(got.uv(), first.station.uv, "{slope:e}");
+        assert_eq!(got.proved(), first.station.proved, "{slope:e}");
+    }
+}
+
+/// A cone's `u` is read by another formula on each quarter turn. Newton stops past the quarter,
+/// 2.6e-3 mm off. Where the foot lies past it too, the station runs on to it; where the foot
+/// lies before it, the two proofs would be of two formulas, and the first station stays.
+#[test]
+fn a_station_is_not_read_again_on_another_arc() {
+    let beside = |x: f64, y: f64| crate::Cone::arcs().of_direction(x, y) - 2.1e-3;
+    for past in [1e-7, -1e-7] {
+        let (feet, b) = between_cones(beside, Some(past));
+        let [p, q] = b.supports().each_ref().map(|s| s.rail().point(0.0));
+        let start = [p.x, p.y, q.x, q.y];
+        let first = super::proved_at_newtons(&b, 0.0, start, false).unwrap();
+        assert!(first.station.uv[0].x > 0.25, "{:?}", first.station.uv);
+        let got = super::solve(&b, 0.0).unwrap();
+        let off = (got.feet()[0] - feet[0]).length();
+        if past > 0.0 {
+            assert!(off < 1e-9, "{off:e}");
+        } else {
+            assert_eq!(got.uv(), first.station.uv);
+            assert!(
+                off > 1e-3 && off <= got.bound(),
+                "{off:e} {:e}",
+                got.bound()
+            );
+        }
+    }
+}
+
+/// A box that leaves another in one unknown alone, at either end, does not lie in it.
+#[test]
+fn a_box_past_a_region_in_one_unknown_is_not_within_it() {
+    let region = [Ivl::new(-1.0, 1.0); 4];
+    assert!(super::within(&region, &region));
+    for i in 0..4 {
+        for past in [
+            Ivl::new(0.0, 1.0_f64.next_up()),
+            Ivl::new((-1.0_f64).next_down(), 0.0),
+        ] {
+            let mut root = [Ivl::new(-0.5, 0.5); 4];
+            root[i] = past;
+            assert!(!super::within(&root, &region), "{i}: {past:?}");
+        }
     }
 }

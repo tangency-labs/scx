@@ -22,6 +22,7 @@
 use core::ops::{Add, Div, Mul, Sub};
 
 use crate::approximate::BoxJet;
+use crate::gap::arcs_of;
 use crate::procedural::dual::D1;
 use crate::{Generator, Procedural, Surface};
 use scx_num::budget::{Budget, Exhausted};
@@ -626,6 +627,29 @@ impl<'s> Patch<'s> {
             _ => Home::Arc(m),
         };
         Some(Self { surface, home })
+    }
+
+    /// Whether `other`, a patch of the same surface, is read by the same formula: the same knot
+    /// spans on the same copy of a net, the same arcs of an analytic kind or a definition. Two
+    /// formulas may agree nearly everywhere and still be two.
+    pub(crate) fn same_formula(&self, other: &Self) -> bool {
+        match (self.home, other.home) {
+            (Home::Span(a), Home::Span(b)) => a == b,
+            (Home::Arc(a), Home::Arc(b)) => {
+                let [u, v] = match self.surface {
+                    Surface::Procedural(p) => p.near_arcs(),
+                    s => arcs_of(s).into(),
+                };
+                [(u, a.x, b.x), (v, a.y, b.y)]
+                    .into_iter()
+                    .all(|(arcs, a, b)| {
+                        arcs.is_none_or(|k| {
+                            k.piece(a, Approach::Above) == k.piece(b, Approach::Above)
+                        })
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// The box `uv` in the parameters the home formula takes ([`OnCopy::own`]).

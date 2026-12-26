@@ -23,7 +23,7 @@ use super::breaks;
 use super::corrected::Wall;
 use super::rail::{KnotCrossing, KnotLine};
 use super::{Blend, ChordError, FeetNear, Measure, Size, Station, StationError, Support};
-use crate::patch::Jet;
+use crate::patch::{Jet, Patch};
 use crate::procedural::Definition;
 use crate::procedural::dual::D1;
 use crate::{Surface, SurfaceError};
@@ -2730,9 +2730,8 @@ const SETTLED: f64 = 1e-12;
 /// step moves the heights by as much as the second moves them back, and the feet were 3e-3 mm off
 /// a root the next two steps meet to its rounding. The box proved about such feet does not hold
 /// them. So Newton runs on from there, and the station is read and proved again where that ends in
-/// the box. It is the same root: the box proved second lies in the region the first proof has only
-/// one root in ([`scx_algo::krawczyk::ProvedRoot::region`]); where it does not, the first station
-/// stays. A station whose feet lie in its box is the same to the bit.
+/// the box, if both proofs are of one root ([`same_root`]). Else the first station stays, as where
+/// its feet lie in its box, to the bit.
 // perf: a station whose feet lie outside its box runs Newton on and is proved twice; any other
 // pays the comparison alone
 fn proved_from(
@@ -2757,10 +2756,7 @@ fn proved_from(
         return Ok(first.answer());
     }
     match proved_at_newtons(blend, t, on, read_over) {
-        Ok(again)
-            if again.station.bound < station.bound
-                && within(&again.station.proved, &first.region) =>
-        {
+        Ok(again) if again.station.bound < station.bound && same_root(blend, &first, &again) => {
             Ok(again.answer())
         }
         _ => Ok(first.answer()),
@@ -2780,6 +2776,21 @@ impl Solved {
     fn answer(self) -> (Station, Option<Result<Over, Miss>>) {
         (self.station, self.over)
     }
+}
+
+/// Whether the stations `a` and `b` of `blend` at one parameter are proved to be one root: both
+/// proofs read each support by the same formula, so they are of the same equations, and `b`'s box
+/// lies in the region where `a`'s root is their only one
+/// ([`scx_algo::krawczyk::ProvedRoot::region`]). A proof carries the piece its foot lies on past the
+/// piece's end, so from two sides of a knot line the equations are two, however near.
+fn same_root(blend: &Blend, a: &Solved, b: &Solved) -> bool {
+    let same = |s: &Support, x: Point2, y: Point2| {
+        let at = |uv| Patch::at_from(s.surface(), uv, ABOVE);
+        matches!((at(x), at(y)), (Some(p), Some(q)) if p.same_formula(&q))
+    };
+    let [s1, s2] = blend.supports();
+    let ([a1, a2], [b1, b2]) = (a.station.uv, b.station.uv);
+    same(s1, a1, b1) && same(s2, a2, b2) && within(&b.station.proved, &a.region)
 }
 
 /// Whether the box `a` lies in `b`.

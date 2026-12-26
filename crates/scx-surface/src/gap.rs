@@ -2751,7 +2751,7 @@ fn widened(r: Result<Bracket, GapError>, pad: f64) -> Result<Bracket, GapError> 
 // A pcurve against its edge's curve.
 
 /// The arcs of a kind's `u` and `v`, where its formula changes.
-fn arcs_of(s: &Surface) -> (Option<Arcs>, Option<Arcs>) {
+pub(crate) fn arcs_of(s: &Surface) -> (Option<Arcs>, Option<Arcs>) {
     match s {
         Surface::Cylinder(c) => (Some(c.arcs()), None),
         Surface::Cone(_) => (Some(cone::U), None),
