@@ -249,7 +249,7 @@ fn made(
         }
         Plan::Revolved(area, angle, written) => {
             let region = area.region(ex, context, cx, work)?;
-            let reach = Area::reach(&region);
+            let reach = Area::reach(&region, cx.stop, work)?;
             let off = area.off_plane(reach);
             if off.is_nan() || off > near(context) {
                 let why = EntityCause::Invalid(InvalidValue::SolidAxis);

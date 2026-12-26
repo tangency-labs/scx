@@ -279,7 +279,7 @@ fn near(got: f64, want: f64, size: f64, what: &str) {
 }
 
 /// Writes `body`, one that was read and has `faces` faces, as an exact body, red and with a face
-/// named, and reads it again: the same solid in the same place.
+/// named, and reads it again: the same solid in the same place, as sound as the first.
 fn comes_back(body: &Brep, faces: usize, what: &str) {
     let red = Colour::opaque([1.0, 0.0, 0.0]).unwrap();
     let opts = WriteOptions::default().naming_faces(body.faces().take(1).map(|f| FaceName {
@@ -311,7 +311,9 @@ fn comes_back(body: &Brep, faces: usize, what: &str) {
     assert_eq!(named.count(), 1, "{what}");
     assert_eq!(b.body.faces().count(), faces, "{what}");
     let full = run(|cx| check(&b.body, cx, Scope::Full)).unwrap();
+    assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings);
     assert!(full.list.is_empty(), "{what}: {full:?}");
+    assert!(full.undecided.is_empty(), "{what}: {full:?}");
     let (was, is) = (measure(body), measure(&b.body));
     near(
         is.volume,

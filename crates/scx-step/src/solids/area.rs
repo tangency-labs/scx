@@ -8,7 +8,7 @@
 
 use scx_brep::op::Cx;
 use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::hypot;
@@ -223,21 +223,30 @@ impl Area {
         Some(Self { frame, off, ..self })
     }
 
-    /// How far `region`, the area's, reaches from the axis it is turned about: past any where that
-    /// is not known.
-    pub(super) fn reach(region: &CurveRegion) -> Reach {
-        let none = Reach {
+    /// How far `region`, the area's, reaches from the axis it is turned about, on what is left of
+    /// `work`: past any where that is not known.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] past the budget, and [`BuildError::Cancelled`] once `stop` is set.
+    pub(super) fn reach(
+        region: &CurveRegion,
+        stop: &Stop,
+        work: &mut Budget,
+    ) -> Result<Reach, BuildError> {
+        let mut most = Reach {
             radius: 0.0,
             far: 0.0,
         };
-        let segments = region.region.outer().segments().iter();
-        segments.fold(none, |most, s| Reach {
-            radius: most.radius.max(s.bounds().map_or(f64::INFINITY, |of| {
+        for s in region.region.outer().segments() {
+            let radius = s.bounds().map_or(f64::INFINITY, |of| {
                 let (a, b) = (of.min(), of.max());
                 a.x.abs().max(b.x.abs())
-            })),
-            far: most.far.max(farthest(s)),
-        })
+            });
+            most.radius = most.radius.max(radius);
+            most.far = most.far.max(farthest(s, stop, work)?);
+        }
+        Ok(most)
     }
 
     /// How far (mm) the axis was from the area's plane, at most, as far out as the area reaches. No
@@ -301,16 +310,22 @@ impl Area {
 ///
 /// A point is no farther than the box of the part of the segment that it is on, nor than the middle
 /// of that part by more than the distance can change along half of it. The parts are halved until
-/// one of the two is close to a point that is known.
-fn farthest(segment: &Segment) -> f64 {
+/// one of the two is close to a point that is known. Each part, a line whole, is a unit of `work`.
+fn farthest(segment: &Segment, stop: &Stop, work: &mut Budget) -> Result<f64, BuildError> {
+    let mut part = || {
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        work.charge(1).map_err(BuildError::Exhausted)
+    };
+    part()?;
     let from_origin = |p: Point2| hypot(p.x, p.y);
     // The ends of a line, whatever is between them.
     let mut known = from_origin(segment.start()).max(from_origin(segment.end()));
     if matches!(segment, Segment::Line { .. }) {
-        return known;
+        return Ok(known);
     }
     let (mut most, mut parts) = (known, vec![(0.0, 1.0, 0)]);
     while let Some((from, to, halved)) = parts.pop() {
+        part()?;
         let (p, along) = segment.enclose_over(from, to);
         let middle = 0.5 * (from + to);
         let at = from_origin(segment.point_at(middle));
@@ -320,7 +335,7 @@ fn farthest(segment: &Segment) -> f64 {
         let by_middle = (at * at + (to - from) * change).sqrt();
         let bound = by_middle.min(hypot(p.x.mag(), p.y.mag()));
         if bound.is_nan() {
-            return f64::INFINITY;
+            return Ok(f64::INFINITY);
         }
         if halved == HALVINGS || bound <= known * (1.0 + CLOSE) {
             most = most.max(bound);
@@ -328,5 +343,50 @@ fn farthest(segment: &Segment) -> f64 {
             parts.extend([(from, middle, halved + 1), (middle, to, halved + 1)]);
         }
     }
-    most
+    Ok(most)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::UnitVec2;
+
+    use super::*;
+
+    /// What is asked of a curve is work of the build: it ends where the budget does, and once the
+    /// caller stops it.
+    #[test]
+    fn how_far_a_curve_reaches_is_work() {
+        let circle = Segment::Circle {
+            centre: Point2::new(3.0, 4.0),
+            radius: 2.0,
+            seam: UnitVec2::X,
+            sense: Sense::Forward,
+        };
+        let line = Segment::Line {
+            start: Point2::new(0.0, 1.0),
+            end: Point2::new(3.0, 4.0),
+        };
+        let asked = |of: &Segment, limit| {
+            let mut work = Budget::new(limit);
+            let far = farthest(of, &Stop::new(), &mut work);
+            (far, work.used())
+        };
+        assert_eq!(asked(&line, u64::MAX), (Ok(5.0), 1));
+        let (far, all) = asked(&circle, u64::MAX);
+        let far = far.unwrap();
+        assert!((7.0..=7.0 * (1.0 + CLOSE)).contains(&far), "{far}");
+        assert!(all > 2, "{all}");
+        assert_eq!(asked(&circle, all).0, Ok(far));
+        for limit in [0, 1, all - 1] {
+            let why = asked(&circle, limit).0.unwrap_err();
+            assert_eq!(why.kind(), ErrorKind::Exhausted, "{limit}: {why}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        for of in [&line, &circle] {
+            let far = farthest(of, &stop, &mut Budget::unlimited());
+            assert_eq!(far, Err(BuildError::Cancelled));
+        }
+    }
 }
