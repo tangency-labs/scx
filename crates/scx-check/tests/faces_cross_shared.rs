@@ -1344,3 +1344,105 @@ fn walls_that_cross_just_past_a_smooth_joints_end_are_not_passed() {
     }
     assert!(seen >= 20, "{seen}");
 }
+
+/// Two faces that share a curved edge: a plane, and a net collapsed to a point at the edge's
+/// start whose rows all leave along the edge. Across the edge the net rises, folds back over the
+/// plane and ends in a flap at height `h` over it, growing with the square of the distance from the
+/// point.
+fn flap(h: f64) -> Brep {
+    const T: f64 = 1.0 / 3.0;
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let cubic = || KnotVector::new(3, [vec![0.0; 4], vec![1.0; 4]].concat()).unwrap();
+    let across = || {
+        KnotVector::new(
+            3,
+            [vec![0.0; 4], vec![0.25, 0.5, 0.75], vec![1.0; 4]].concat(),
+        )
+        .unwrap()
+    };
+    // Off the edge along `y`, and up: the last span lies level at `h`.
+    let section = [
+        [0.0, 0.0],
+        [0.1, 0.1],
+        [0.15, 0.3],
+        [-0.1, h],
+        [-0.2, h],
+        [-0.3, h],
+        [-0.4, h],
+    ];
+    // Along the edge: `x` runs evenly, all else as the square of it (nearly: `u^2 (1 + ..)`).
+    let grow = [0.0, 0.0, T, 1.0];
+    let along = |j: usize| -> Vec<[f64; 3]> {
+        let [y, z] = section[j];
+        (0..4)
+            .map(|k| [T * k as f64, (0.3 + y) * grow[k], z * grow[k]])
+            .collect()
+    };
+    let curve = |points: Vec<[f64; 3]>, knots: KnotVector| {
+        Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+    };
+    let v0 = s.v(Point3::new(0.0, 0.0, 0.0));
+    let v1 = s.v(Point3::new(1.0, 0.3, 0.0));
+    let shared = s.edge(curve(along(0), cubic()), 0.0, 1.0, [v0, v1]);
+
+    let far = [[1.4, 0.3], [1.4, -1.0], [-0.4, -1.0], [-0.4, 0.0]]
+        .map(|[x, y]| s.v(Point3::new(x, y, 0.0)));
+    let ring = [v1, far[0], far[1], far[2], far[3], v0];
+    let mut flat = vec![shared];
+    flat.extend(ring.windows(2).map(|w| s.line(w[0], w[1])));
+    let flat = flat
+        .iter()
+        .rev()
+        .map(|&(e, _)| (e, Sense::Reversed))
+        .collect();
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+    ));
+
+    let columns: Vec<_> = (0..7).map(along).collect();
+    let rows: Vec<Vec<[f64; 3]>> = (0..4)
+        .map(|k| columns.iter().map(|c| c[k]).collect())
+        .collect();
+    let end = s.v(Point3::new(1.0, -0.1, h));
+    let outer = s.edge(curve(rows[3].clone(), across()), 0.0, 1.0, [v1, end]);
+    let last = s.edge(curve(along(6), cubic()), 0.0, 1.0, [v0, end]);
+    let tip = EdgeGeom::new(EdgeShape::Collapsed, [v0; 2]);
+    let tip = (s.d.add_edge(tip).unwrap(), Sense::Forward);
+    let net = Net::new(4, 7, rows.concat()).unwrap();
+    let wing = NurbsSurface::new(cubic(), across(), net, None).unwrap();
+    let wing = Surface::Nurbs(Arc::new(wing));
+    for (surface, uses) in [
+        (plane, flat),
+        (wing, vec![shared, outer, (last.0, Sense::Reversed), tip]),
+    ] {
+        let loops = s.d.exact_loops(&surface, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
+            .unwrap();
+    }
+    s.d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// Row `PF10001`: the cells beside a net's collapsed end (`parted::Joint`) never clear a crossing
+/// further along: a flap that dips under the plane is found, by any depth, and one that stays
+/// over it is clean.
+#[test]
+fn a_flap_folded_back_through_its_partner_past_a_collapsed_end_is_found() {
+    for h in [1e-2, 3e-5] {
+        let f = found(&flap(h));
+        assert!(
+            f.is_clean() && f.undecided.is_empty(),
+            "{h}: {:?} {:?}",
+            f.list,
+            f.undecided
+        );
+    }
+    for h in [-3e-5, -1e-2] {
+        let f = found(&flap(h));
+        let [Finding::FacesCross { witness: w, .. }] = &f.list[..] else {
+            panic!("{h}: {:?} {:?}", f.list, f.undecided);
+        };
+        assert!(w.z.abs() < 1e-5 && w.y < 0.3 * w.x * w.x, "{h}: {w:?}");
+    }
+}
