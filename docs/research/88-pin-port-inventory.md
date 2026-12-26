@@ -171800,7 +171800,7 @@ or two asked in different sizes, stop at the slot (D161, D166, the coordinator's
   within it, at the end's corner; that stood 6e-15 past the net's range, read as outside, and refused `blend_consumed`, with the seam clear of
   the opening too. The point is held in the surface's range now where that is
   proved to move it by no more than the zone in space (`room::held`, `Surface::displacement`); further past, it is on the continuation and stays. The displacement counts the step at a
-  closed net's cut for each cut the segment meets.
+  closed net's cut for each cut the segment meets. On another copy it is no less than between the two parameters the net reads, which rounding moves.
 - **Measured**, against the integral over the section and the Full check: the 508 blends of PF9039's table left refused, wrong or faulted at the
   bore are all right; 600 more with the seam's feet at 2 % to 102 % of the size, on either side, all right. On nets, of 300 blends 64 were refused
   `blend_consumed` and are right now, 167 were right, and 69 gave no answer in 200 s.
