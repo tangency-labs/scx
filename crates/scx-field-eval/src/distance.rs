@@ -25,7 +25,7 @@ pub enum DistanceWitness {
 /// Cell counts exclude the additional probes used to construct a witness.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub enum DistanceReport {
+pub enum ZeroDistance {
     /// Every cell excludes zero.
     Empty {
         /// Number of cells examined.
@@ -290,7 +290,7 @@ impl Evaluator<'_> {
     ///
     /// ```
     /// # use scx_field::{Aabb, Error, Graph, Node};
-    /// # use scx_field_eval::{DistanceReport, Evaluator};
+    /// # use scx_field_eval::{ZeroDistance, Evaluator};
     /// # use scx_num::{budget::{Budget, Stop}, units::Length, vector3d::Point3};
     /// # fn main() -> Result<(), Error> {
     /// let graph = Graph {
@@ -306,7 +306,7 @@ impl Evaluator<'_> {
     ///     &mut Budget::new(10_000),
     ///     &Stop::new(),
     /// )?;
-    /// let DistanceReport::Within { distance, .. } = report else {
+    /// let ZeroDistance::Within { distance, .. } = report else {
     ///     return Err(Error::Defect);
     /// };
     /// assert!(distance.lo <= 5. && 5. <= distance.hi);
@@ -321,7 +321,7 @@ impl Evaluator<'_> {
         max_cells: usize,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<DistanceReport, Error> {
+    ) -> Result<ZeroDistance, Error> {
         domain.validate()?;
         let p = point.to_array();
         let tol = tolerance.mm();
@@ -350,13 +350,13 @@ impl Evaluator<'_> {
             let lo = pending.min(retained).min(hi);
             let distance = Interval { lo, hi };
             if lo == f64::INFINITY {
-                return completed(Ok(DistanceReport::Empty { cells }), stop);
+                return completed(Ok(ZeroDistance::Empty { cells }), stop);
             }
             if let Some((_, witness)) = search.best
                 && Ivl::from(hi).sub_ulp(Ivl::from(lo)).hi <= tol
             {
                 return completed(
-                    Ok(DistanceReport::Within {
+                    Ok(ZeroDistance::Within {
                         distance,
                         witness,
                         cells,
@@ -366,7 +366,7 @@ impl Evaluator<'_> {
             }
             if cells == max_cells || pending >= hi {
                 return completed(
-                    Ok(DistanceReport::Unresolved {
+                    Ok(ZeroDistance::Unresolved {
                         distance,
                         witness: search.best.map(|(_, witness)| witness),
                         cells,

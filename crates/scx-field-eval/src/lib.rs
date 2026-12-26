@@ -16,7 +16,7 @@ pub use regional::Regional;
 #[cfg(test)]
 mod conformance;
 mod distance;
-pub use distance::{DistanceReport, DistanceWitness};
+pub use distance::{DistanceWitness, ZeroDistance};
 mod enclosure;
 mod interference;
 mod lanes;

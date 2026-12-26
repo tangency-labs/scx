@@ -39,7 +39,7 @@ fn search(
     cell: Aabb,
     tol: f64,
     cap: usize,
-) -> Result<DistanceReport, Error> {
+) -> Result<ZeroDistance, Error> {
     eval.distance_to_zero(
         point.into(),
         cell,
@@ -51,11 +51,11 @@ fn search(
 }
 
 fn check(
-    report: DistanceReport,
+    report: ZeroDistance,
     truth: f64,
     tol: f64,
 ) -> Result<(Interval, DistanceWitness, usize), Error> {
-    let DistanceReport::Within {
+    let ZeroDistance::Within {
         distance: d,
         witness,
         cells,
@@ -68,8 +68,8 @@ fn check(
     Ok((d, witness, cells))
 }
 
-fn unresolved(report: DistanceReport) -> Result<(Interval, Option<DistanceWitness>, usize), Error> {
-    let DistanceReport::Unresolved {
+fn unresolved(report: ZeroDistance) -> Result<(Interval, Option<DistanceWitness>, usize), Error> {
+    let ZeroDistance::Unresolved {
         distance,
         witness,
         cells,
@@ -187,7 +187,7 @@ fn line(lo: f64, hi: f64) -> Aabb {
 fn clipped_empty_exact_and_extreme_distances() -> Result<(), Error> {
     let e = plan(vec![Node::X])?;
     let clear = search(&e, [0.; 3], line(1., 2.), 0.01, 1)?;
-    assert_eq!(clear, DistanceReport::Empty { cells: 1 });
+    assert_eq!(clear, ZeroDistance::Empty { cells: 1 });
     for s in [1e-250, 1., 1e250] {
         let d = search(&e, [3. * s, 4. * s, 0.], line(0., 0.), 1e-10 * s, 1)?;
         let (_, witness, _) = check(d, 5. * s, 1e-10 * s)?;

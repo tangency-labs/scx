@@ -173,7 +173,7 @@ requested width of 0.01 mm. Bounds below are rounded outward.
 | 4,096 | 2.222597 | 2.236545 | 16,432 |
 | 5,111 | 2.226507 | 2.236503 | 20,495 |
 
-Each `DistanceReport` includes the number of cells visited. `Within`
+Each `ZeroDistance` includes the number of cells visited. `Within`
 certifies the requested interval width and includes a witness. `Empty`
 proves there are no zeros in the box. `Unresolved` retains the available
 bounds, with an infinite upper endpoint if no finite witness was found.
