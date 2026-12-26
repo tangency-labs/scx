@@ -52,6 +52,11 @@ fn part(boss: bool, cx: &mut Cx<'_>) -> (Brep, FaceId) {
         .find(|f| matches!(f.surface(), Surface::Sphere(_)))
         .unwrap()
         .id();
+    (on_nets(&body, cx), wall)
+}
+
+/// `body` with every curved face on its net over its own box.
+fn on_nets(body: &Brep, cx: &Cx<'_>) -> Brep {
     let mut d = body.edit();
     for f in body.faces() {
         if !matches!(f.surface(), Surface::Plane(_)) {
@@ -59,10 +64,11 @@ fn part(boss: bool, cx: &mut Cx<'_>) -> (Brep, FaceId) {
             d.face_mut(f.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
         }
     }
-    (d.finish(cx.doc).unwrap().0, wall)
+    d.finish(cx.doc).unwrap().0
 }
 
-/// The cube less the disks of the ball moved `by` and of the standing bevel, layer by layer.
+/// The cube less the disks of the ball moved `by` and of the standing bevel, layer by layer. The
+/// ball's net ends at the bevel and goes on along its meridians' tangents there, a cone.
 fn left(by: Vec3) -> f64 {
     let [low, top] = bevel();
     let c = 8. + by.y;
@@ -76,7 +82,12 @@ fn left(by: Vec3) -> f64 {
             } else {
                 0.
             };
-            let ball = (25. - (y - c) * (y - c)).max(0.).sqrt();
+            let past = y - by.y - low.0;
+            let ball = if past > 0. {
+                low.1 - past * (low.0 - 8.) / low.1
+            } else {
+                (25. - (y - c) * (y - c)).max(0.).sqrt()
+            };
             two_disks(ball, cone, scx_num::fmath::hypot(by.x, by.z))
         })
         .sum();
@@ -121,6 +132,52 @@ fn a_ball_on_its_net_stays_the_part_it_was() {
             assert!(across, "{by:?}");
         }
     });
+}
+
+/// Sunk 1 into the cube, the ball's net ends 1 short of the side. Read as a ball it goes on as the
+/// ball, to a mouth of 4; with promotion off it is no ball, and goes on along its meridians'
+/// tangents to a mouth of 21^0.5 - 2 / 21^0.5, 1.25 mm3 more. No edge is blended.
+#[test]
+fn a_ball_goes_on_as_a_ball_only_where_it_may_be_read_as_one() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at = Frame::new(Point3::new(0., 8., 0.), Vec3::Y, Vec3::X).unwrap();
+    let ball = scx_make::sphere(&at, mm(5.), cx).unwrap().body;
+    let cut = boolean(&cube(cx), &ball, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let wall = cut
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    let body = on_nets(&cut, cx);
+    let root = 21_f64.sqrt();
+    // the ball to its old mouth, 7 deep, then the squared radius summed over the 1 to the side:
+    // 21 - 4 t - t^2 on the ball, (21^0.5 - 2 t / 21^0.5)^2 on the cone
+    let old = PI * 49. * (15. - 7.) / 3.;
+    let as_ball = (4., old + PI * (21. - 2. - 1. / 3.));
+    let as_cone = (root - 2. / root, old + PI * (21. - 2. + 4. / 63.));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (disabled, (mouth, gone)) in [(false, as_ball), (true, as_cone)] {
+            let settings = cx
+                .settings
+                .with_geometry_promotion_disabled(disabled)
+                .with_proofs(proofs);
+            let cx = &mut Cx::new(&doc, &settings, cx.scratch, cx.stop, cx.trace);
+            let by = Motion::Translate(Vec3::Y * -1.);
+            let done = direct::move_faces(&body, &[wall], by, cx).unwrap();
+            let off = (valid(&done.body, cx) - 8000. + gone).abs();
+            assert!(off < 1e-6, "{proofs:?} {disabled}: {off}");
+            let rim = done.body.face(wall).unwrap().uses().find_map(|u| {
+                let p = u.start().point();
+                ((p.y - 10.).abs() < 1e-9).then(|| scx_num::fmath::hypot(p.x, p.z))
+            });
+            let off = (rim.unwrap() - mouth).abs();
+            assert!(off < 1e-7, "{proofs:?} {disabled}: {off}");
+        }
+    }
 }
 
 /// Given the moved net as it is, which ends short of the mouth, there is only the far crossing to

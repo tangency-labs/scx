@@ -782,6 +782,8 @@ fn translated_seam(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Carry> {
     Some(Carry {
         map: Affine::translation(delta),
         faces: BTreeSet::from([*id]),
+        // no net
+        promotes: false,
     })
 }
 
@@ -815,6 +817,8 @@ fn lone_sheet_carry(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Carry> {
     Some(Carry {
         map: Affine::translation(z * t),
         faces: BTreeSet::from([*g]),
+        // no face beside it to continue it for
+        promotes: false,
     })
 }
 
@@ -981,6 +985,9 @@ pub(crate) struct Carry {
     pub(crate) map: Affine,
     /// The faces it moves.
     pub(crate) faces: BTreeSet<FaceId>,
+    /// Whether a net among them may be read as another surface to be continued as that
+    /// ([`Cx::promotes`]).
+    pub(crate) promotes: bool,
 }
 
 /// [`replace_faces`], with the faces of `carry` moved by its map, and each touched plane
@@ -3835,9 +3842,10 @@ impl Work<'_, '_> {
     /// Continues the kept NURBS surface of `f` past its face's box by its local extension
     /// margin (row `PT80c`, [`reach`]), into [`Work::wide`]; a new surface is not widened
     /// (research 80 `OF3n`), but for one the rigid map carries, which is the old one moved: the
-    /// old one is widened and the map takes it along (row PF9549). An extension refused, a face with no neighbour, or one that
-    /// nothing moved beside (no margin, [`reach::LocalReach::margin`]) leaves the surface as
-    /// it is: the sections are then cut over its own domain.
+    /// old one is widened and the map takes it along (row PF9549). An extension refused, a face
+    /// with no neighbour, or one that nothing moved beside (no margin,
+    /// [`reach::LocalReach::margin`]) leaves the surface as it is: the sections are then cut
+    /// over its own domain.
     ///
     /// **Ruled, as the pin (row PF2416).** The pin's local operation runs through its offset
     /// executive, which continues every face's surface by one construction
@@ -3848,7 +3856,9 @@ impl Work<'_, '_> {
     /// [`scx_surface::recognize`] proves a plane, cylinder, cone, sphere or torus over its
     /// box continues as itself (row PF1512, the rule of [`scx_surface::continuation_for`], the pin's
     /// `analytic_extended_sides`), round its axis no farther than it leaves open
-    /// ([`scx_surface::extend_short_of_itself`]), decided before anything is extended. What the Ruled growth
+    /// ([`scx_surface::extend_short_of_itself`]), decided before anything is extended. A carried net
+    /// is not read with geometry promotion disabled ([`Carry::promotes`]): it goes on Ruled,
+    /// whatever it is near. A kept one is read either way. What the Ruled growth
     /// owes (the closure test, `Owed::SurfaceClosure`) is noted on the operation
     /// ([`Work::owed`]). How it is continued that cannot be decided (the recognition's budget
     /// or stop) is the error.
@@ -3873,8 +3883,12 @@ impl Work<'_, '_> {
         // its own cut it closes no more, and the face's loop stands open (row PF8697)
         // perf: the closure test of each kept net beside the change
         let s = &Surface::Nurbs(Arc::clone(net).with_smooth_periods());
-        let known =
-            scx_surface::recognize(s, &fb, self.res.zone_accuracy(), self.budget, self.stop)?;
+        let carried = self.carry.as_ref().filter(|_| self.new.contains_key(&f));
+        let known = if carried.is_some_and(|c| !c.promotes) {
+            None
+        } else {
+            scx_surface::recognize(s, &fb, self.res.zone_accuracy(), self.budget, self.stop)?
+        };
         let (x, to) = if let Some(known) = known {
             scx_surface::extend_short_of_itself(
                 s,
@@ -3892,9 +3906,9 @@ impl Work<'_, '_> {
             (x, to)
         };
         if to != fb {
-            let x = match self.carry.as_ref() {
-                Some(c) if self.new.contains_key(&f) => x.transformed(&c.map)?.0,
-                _ => x,
+            let x = match carried {
+                Some(c) => x.transformed(&c.map)?.0,
+                None => x,
             };
             self.wide.insert(f, x);
         }
