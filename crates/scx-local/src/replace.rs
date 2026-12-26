@@ -3547,7 +3547,7 @@ impl Work<'_, '_> {
                 c.clone()
             } else {
                 match self.edge_section(e, a, b, &boxed(&corners)?)? {
-                    NewCurve::Coincident => self.ruling(e, a, b)?,
+                    NewCurve::Coincident => self.ruling(e, a, b, &boxed(&corners)?)?,
                     c => c,
                 }
             };
@@ -4253,11 +4253,63 @@ impl Work<'_, '_> {
         }
     }
 
+    /// The straight generator at a split pinned by one stationary seam.
+    /// A cone is linear in v at fixed u. Keep the old direction along
+    /// the split and let the other end be cut by its adjoining support.
+    fn seam_ruling(
+        &mut self,
+        e: EdgeId,
+        cone: &Surface,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Line>, LocalError> {
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let mut anchor = None;
+        for at in [edge.start(), edge.end()] {
+            for seam in at.edges().filter(|other| other.id() != e) {
+                let fins = self.around(seam.id())?;
+                let &[a, b] = fins.as_slice() else { continue };
+                if a != b || self.new.contains_key(&a) {
+                    continue;
+                }
+                let EdgeShape::Curve { curve, .. } = seam.shape() else {
+                    continue;
+                };
+                if anchor.is_some() {
+                    return Ok(None);
+                }
+                anchor = Some((curve, at.point()));
+            }
+        }
+        let Some((seam, old)) = anchor else {
+            return Ok(None);
+        };
+        let Some(p) = self.hit(seam, cone, old, corners)? else {
+            return Ok(None);
+        };
+        let (uv, miss) = self.foot(cone, p)?;
+        if miss > self.tol || cone.normal(uv, SIDES).is_none() {
+            return Ok(None);
+        }
+        let Some(mut dir) = cone.jet::<1>(uv, SIDES).get(0, 1) else {
+            return Ok(None);
+        };
+        if (edge.end().point() - edge.start().point()).dot(dir) < 0. {
+            dir = -dir;
+        }
+        Ok(Some(Line::new(cone.point(uv), dir)?))
+    }
+
     /// The new curve of `e` between two faces of one surface that still are after the
     /// replacement (a wall in pieces, as between two others that touch it): a straight edge's
     /// line through the feet of its ends, where the old middle's foot is on it too. Any other
     /// is [`NewCurve::Coincident`], which closes no gap.
-    fn ruling(&mut self, e: EdgeId, a: FaceId, b: FaceId) -> Result<NewCurve, LocalError> {
+    fn ruling(
+        &mut self,
+        e: EdgeId,
+        a: FaceId,
+        b: FaceId,
+        corners: &[Point3; 8],
+    ) -> Result<NewCurve, LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve {
             curve: curve @ Curve::Line(_),
@@ -4269,6 +4321,15 @@ impl Work<'_, '_> {
         let s = self.surface_of(a)?.clone();
         if s != *self.surface_of(b)? || matches!(s, Surface::Plane(_)) || !is_analytic(&s) {
             return Ok(NewCurve::Coincident);
+        }
+        // A seam on a fixed neighbour determines where the divider meets
+        // that neighbour. The feet of the old ends can have different
+        // longitudes on a moved cone. Their chord is then not a ruling,
+        // even when its middle is close to the surface.
+        if matches!(s, Surface::Cone(_))
+            && let Some(line) = self.seam_ruling(e, &s, corners)?
+        {
+            return Ok(NewCurve::Given(Curve::Line(line)));
         }
         let mut feet = [Point3::ORIGIN; 3];
         for (foot, t) in feet
