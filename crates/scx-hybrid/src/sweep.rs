@@ -1,7 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! Evidence for a closed ball translated along a segment or a polyline.
+//! For a ball cover moving under a general rigid trajectory, see [`motion`].
 //! All inputs must use the same local millimetre frame. Include any
 //! required allowance in the radius. No holder or machine model is implied.
+
+pub mod motion;
 
 use crate::native::BrepSolid;
 use scx_algo::geom::triangle::segment_distance;

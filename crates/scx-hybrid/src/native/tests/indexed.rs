@@ -509,3 +509,112 @@ fn unverified_report_domain_still_charges_and_observes_cancel() -> Result<(), Er
     assert_eq!(run(1), Err(Error::Cancelled));
     Ok(())
 }
+
+mod motion_domains {
+    use super::*;
+    use crate::sweep::motion::{BallPath, Motion, Outcome, Pose, Rates, Reason, ToolBall};
+    use scx_num::extent1d::Extent1d;
+
+    struct Still(Frame);
+    impl Motion for Still {
+        fn pose(&self, _: f64, _: &mut Budget, _: &Stop) -> Result<Pose, Error> {
+            Ok(Pose {
+                frame: self.0,
+                origin_error: Length::ZERO,
+                basis_error: 0.,
+            })
+        }
+        fn rates(&self, _: Extent1d, _: &mut Budget, _: &Stop) -> Result<Rates, Error> {
+            Err(Error::Defect)
+        }
+    }
+
+    #[test]
+    fn motion_requires_the_procedural_cap_to_pass_registration() -> Result<(), String> {
+        // At the same interior point a 0.0004 mm radius reaches the cap
+        // without reaching the farther cylindrical wall.
+        let p = Point3::new(0., 4.9995, 7.9997);
+        let pose = Still(Frame::from_axes(p, Axis::X, Axis::Z).map_err(|e| format!("{e:?}"))?);
+        let tool =
+            [ToolBall::new(Axis::ZERO, Length::from_mm(0.0004)).map_err(|e| format!("{e:?}"))?];
+        let path = BallPath::new(&tool, &pose, Extent1d::point(0.).ok_or("parameter")?, 1)
+            .map_err(|e| format!("{e:?}"))?;
+        let stop = Stop::new();
+        let full = BrepSolid::metered_only(procedural_cap(10.)?).map_err(|e| format!("{e:?}"))?;
+        let mut work = Budget::unlimited();
+        let hit = path
+            .against_brep(&full, &mut work, &stop)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(hit.outcome, Outcome::Overlap { .. }), "{hit:?}");
+        let run = |n| path.against_brep(&full, &mut Budget::new(n), &stop);
+        assert_eq!(run(work.used()), Ok(hit));
+        assert_eq!(run(work.used() - 1), Err(Error::Limit));
+        stop.set();
+        assert_eq!(run(work.used()), Err(Error::Cancelled));
+
+        // The same trim on a cap ending before the foot cannot register.
+        assert!(matches!(
+            BrepSolid::metered_only(procedural_cap(4.999)?),
+            Err(Error::Unsupported)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn an_unproved_meridian_blocks_refinement_even_at_an_earlier_face() -> Result<(), Error> {
+        let solid = clipped_sphere(true)?;
+        let sphere = solid
+            .body()
+            .faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+            .ok_or(Error::Defect)?;
+        // The centre is inside at a corner of the block. A different,
+        // earlier face already blocks exclusion. An unproved meridian
+        // later in the snapshot must still prevent a point refinement.
+        let p = Point3::new(1., 1., 1.);
+        let pose = Still(Frame::from_axes(p, Axis::X, Axis::Z).map_err(|_| Error::Invalid)?);
+        let tool = [ToolBall::new(Axis::ZERO, Length::from_mm(1.125))?];
+        let path = BallPath::new(&tool, &pose, Extent1d::point(0.).ok_or(Error::Invalid)?, 1)?;
+        let stop = Stop::new();
+        let mut work = Budget::unlimited();
+        let report = path.against_brep(&solid, &mut work, &stop)?;
+        assert!(
+            matches!(
+                report.outcome, Outcome::Unresolved {
+                    reason: Reason::Boundary(face), ..
+                } if face != sphere.id()
+            ),
+            "{report:?}"
+        );
+        let run = |n| path.against_brep(&solid, &mut Budget::new(n), &stop);
+        assert_eq!(run(work.used()), Ok(report));
+        assert_eq!(run(work.used() - 1), Err(Error::Limit));
+        stop.set();
+        assert_eq!(run(work.used()), Err(Error::Cancelled));
+        Ok(())
+    }
+
+    #[test]
+    fn a_motion_ball_cannot_clear_a_corner_outside_the_face_box() -> Result<(), Error> {
+        let solid = pruned::loose_corner(28e-6, 26e-6, None)?;
+        let tool = [ToolBall::new(Axis::ZERO, Length::from_mm(1.))?];
+        let at = Extent1d::point(0.).ok_or(Error::Invalid)?;
+        let check = |gap| {
+            let p = Point3::new(1. + gap, 2., 2.);
+            let pose = Still(Frame::from_axes(p, Axis::X, Axis::Z).map_err(|_| Error::Invalid)?);
+            let path = BallPath::new(&tool, &pose, at, 1)?;
+            path.against_brep(&solid, &mut Budget::unlimited(), &Stop::new())
+        };
+        // The nearer ball misses every wall and edge but contains the
+        // vertex 28 nm past its wall. A wider gap clears the whole rim.
+        assert!(matches!(
+            check(27e-6)?.outcome,
+            Outcome::Unresolved {
+                reason: Reason::Boundary(_),
+                ..
+            }
+        ));
+        assert_eq!(check(50e-6)?.outcome, Outcome::Separated);
+        Ok(())
+    }
+}

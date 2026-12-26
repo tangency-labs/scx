@@ -57,7 +57,11 @@ fn a_far_query_answers_as_the_full_scan() -> Result<(), Error> {
 /// Three cubes of side 2. A corner of the first, (0, 2, 2), stands `corner` out along x, past
 /// that cube's face boxes. Its edges' lines are moved 9e-6 along x. The second cube's near side
 /// is at `second`, between the box's end and the corner.
-fn loose_corner(corner: f64, second: f64, record: Option<f64>) -> Result<BrepSolid, Error> {
+pub(super) fn loose_corner(
+    corner: f64,
+    second: f64,
+    record: Option<f64>,
+) -> Result<BrepSolid, Error> {
     let doc = Document::default();
     let cube = |x: f64, y: f64| {
         let frame = Frame::from_axes(Point3::new(x, y, 0.), Axis::X, Axis::Z)

@@ -327,6 +327,92 @@ These checks address one spherical volume, straight segments and a fixed
 target. Tool shanks, holders, fixtures, positioning errors and machine
 motion require separate models.
 
+## A ball cover under a continuous rigid motion
+
+`sweep::motion::BallPath` checks a nonempty list of `ToolBall`s fixed in
+the tool frame against one field or validated B-rep in the part frame.
+The caller supplies a stable `Motion`. Its origin and rotation may vary
+independently. A point domain checks a single pose. Over every requested
+closed interval, `rates` must bound displacement of the origin in mm and
+relative rotation in radians per parameter unit, including roll. Endpoint
+differences can miss reversals. The caller also owns tool coverage, units,
+allowances and the error bounds on each returned pose.
+
+At each split, the two new midpoint poses must agree with the parent's
+rates. The search checks the change in origin and each rotation column
+over the actual difference in parameter, allowing for both poses' errors.
+A strict contradiction returns `Error::Invalid`. This check can catch
+wrong units at visited poses. It cannot verify the rates between them.
+
+Let R be the distance from the tool origin to a ball's centre, r its radius,
+and h the farther endpoint's distance in parameter from the computed
+midpoint. With rates v and w, the centre moves by at most
+`v h + R min(2, w h)` from its true midpoint location. The first term
+bounds translation. A unit vector's chord is at most both the angle and
+two. Rotation about the ball's own centre does not change it.
+
+The computed centre can differ from that location by at most e, the sum
+of the origin error, R times the basis operator error and the transform's
+rounding error. `Pose::enclosing` derives the first two bounds from supplied
+intervals for the true origin and all three true rotation columns. The
+calculation rounds the enclosing radius `r + e + v h + R min(2, w h)`
+outward. The ball of radius `r − e`, rounded down when positive, lies
+inside the true ball at the midpoint.
+
+- `against_field` tests the enclosing ball for separation and the smaller
+  ball for strict overlap. It never interprets a field level as distance.
+- `against_brep` excludes faces and their rims from the enclosing ball.
+  It checks edges and vertices against their own accuracy records. Each
+  ball needs one exterior point on its path. A ball reaching beyond the
+  body box can supply it. A signed distance lower bound at the nominal
+  centre can also establish an exterior point or exclude the whole ball
+  when it exceeds the enclosing radius.
+- When a face resists exclusion, `distance_bounds_at` can still prove
+  overlap. The same check runs once at the end for each boundary-free
+  ball lacking an anchor. Registration checks the trim domains once.
+  It rejects unproved procedural trims. An unproved spherical trim
+  disables the point fallback, preserving the original reason for an
+  unresolved span. The shared budget pays for point bounds and any
+  classification, alongside the sweep's own face exclusions.
+- A signed distance upper bound strictly below the contracted radius
+  `r − e > 0` at the nominal centre proves the true ball at the midpoint
+  contains material. This includes some cases with the centre outside.
+  Equality stays unresolved. `Overlap.witness` holds a common interior
+  box or point when one is known. An upper bound of zero proves overlap
+  here but gives no strict interior point, so the witness can be `None`.
+- The search bisects unresolved time intervals in breadth-first order.
+  Caps on spans and spatial work can leave `Unresolved`. The shared budget
+  pays one unit per pose and rate call, child pose comparison, ball
+  placement and final anchor check, plus callback and target work.
+  Exhaustion or cancellation aborts the query. An overlap identifies
+  one witness pose. Contact may be earlier.
+  The cover may overlap in space the physical tool does not occupy.
+  A machine check requires the rest of the assembly and its errors too.
+
+The example moves a curved tool-origin path with changing yaw and tilt.
+Three balls of radius 1.25 mm at local z = 0, 2 and 4 mm cover a cylinder
+of radius 0.75 mm between the end centres. Run it against the field alone
+by omitting the STEP argument, or compare the same flange dimensions
+with the body written by `field_flange` at a fresh file path.
+
+```sh
+cargo run -p scx-hybrid --example field_flange -- target/flange.step
+cargo run -p scx-hybrid --example tool_motion -- target/flange.step
+```
+
+| Target | Lateral shift | Evidence | Spans | Work units |
+| --- | ---: | --- | ---: | ---: |
+| Field | 0 mm | Separated through the 16 mm bore | 7 | 241,185 |
+| STEP | 0 mm | Separated | 7 | 20,045 |
+| Field | 10 mm | Overlap of ball 0 at t = 0.5 | 1 | 24,341 |
+| STEP | 10 mm | Overlap of ball 0 at t = 0.5, no common point located | 1 | 11,147 |
+
+The motion tests also include a rolling offset ball. Both endpoints and
+the midpoint are clear, but at t = 0.25 a strict overlap is found. The
+STEP saddle regression checks two balls independently. The first is
+outside the body box. The second lies wholly in material between two
+rational caps and proves overlap even though no boundary crosses it.
+
 ## From a field back to a body
 
 Use `solid.native_body(&registry, &doc, &mut budget, &stop)` to replay material

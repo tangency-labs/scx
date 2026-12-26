@@ -146,3 +146,66 @@ fn an_enclosed_void_is_not_an_exterior_anchor() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[test]
+fn a_proved_pole_allows_distant_exclusion_and_interior_refinement() -> Result<(), Error> {
+    use scx_hybrid::sweep::{
+        BallSweep, Separation,
+        motion::{BallPath, Motion, Outcome, Pose, Rates, ToolBall},
+    };
+    use scx_num::extent1d::Extent1d;
+
+    struct Still(Frame);
+    impl Motion for Still {
+        fn pose(&self, _: f64, _: &mut Budget, _: &Stop) -> Result<Pose, Error> {
+            Ok(Pose {
+                frame: self.0,
+                origin_error: Length::ZERO,
+                basis_error: 0.,
+            })
+        }
+        fn rates(&self, _: Extent1d, _: &mut Budget, _: &Stop) -> Result<Rates, Error> {
+            Err(Error::Defect)
+        }
+    }
+
+    let body = round_trip(7., 2.5, 8.)?;
+    let mut work = Budget::unlimited();
+    let stop = Stop::new();
+    // The meridian terminates exactly on a pole. The kernel proves
+    // its latitude stays in range, so a distant capsule clears it.
+    let far = Point3::new(6., 6., 20.);
+    let radius = Length::from_mm(1.125);
+    assert_eq!(
+        BallSweep::new(far, far, radius)?.against_brep(&body, &mut work, &stop)?,
+        Separation::Separated
+    );
+    let p = Point3::new(1., 1., 1.);
+    let frame = Frame::from_axes(p, Vec3::X, Vec3::Z).map_err(|_| Error::Defect)?;
+    // In the block corner the enclosing ball meets the walls. The
+    // same meridian proof permits point refinement for overlap.
+    assert!(body.distance_bounds_at(p, &mut work, &stop)?.hi < 0.);
+    let tool = [ToolBall::new(Vec3::ZERO, radius)?];
+    let pose = Extent1d::point(0.).ok_or(Error::Invalid)?;
+    let still = Still(frame);
+    let path = BallPath::new(&tool, &still, pose, 1)?;
+    let mut motion_work = Budget::unlimited();
+    let report = path.against_brep(&body, &mut motion_work, &stop)?;
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Overlap {
+                ball: 0,
+                at: 0.,
+                witness: Some(_)
+            }
+        ),
+        "{report:?}"
+    );
+    let run = |n| path.against_brep(&body, &mut Budget::new(n), &stop);
+    assert_eq!(run(motion_work.used()), Ok(report));
+    assert_eq!(run(motion_work.used() - 1), Err(Error::Limit));
+    stop.set();
+    assert_eq!(run(motion_work.used()), Err(Error::Cancelled));
+    Ok(())
+}
