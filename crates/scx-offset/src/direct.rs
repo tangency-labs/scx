@@ -1068,6 +1068,8 @@ fn bare(
     // Only some of the selected faces may have reached their ridges.
     // Delete those first, then offset the survivors by the full request.
     // Both steps must succeed, with one history and one shared budget.
+    // The rest is read on the healed body as a move of its own: a lid among them can pass the
+    // band of a countersink. perf: every offset of several planes reads each on its own here.
     if closes.is_none()
         && let Some((gone, keep)) = vanish::separate(body, faces, request, cx, &mut budget)?
         && let Some(events) = vanish::all(body, &gone, request, cx, &mut budget)?
@@ -1078,9 +1080,7 @@ fn bare(
         })?;
         healed.report = healed.report.plus_work(prior);
         validate(&healed.body, &keep, cx)?;
-        let moved = cx.metered(&mut budget, |cx| {
-            construct(&healed.body, &keep, request, None, cx)
-        })?;
+        let moved = cx.metered(&mut budget, |cx| bare(&healed.body, &keep, request, cx))?;
         return Ok(healed.then(moved));
     }
     if closes.is_none()

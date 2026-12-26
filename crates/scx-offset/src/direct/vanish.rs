@@ -473,10 +473,11 @@ fn isolated(
 /// The selected patches that close and the ones that keep moving.
 type OffsetGroups = (Vec<FaceId>, Vec<FaceId>);
 
-/// A mixed offset of isolated planar patches. The supports meeting
-/// each selected vertex must be stationary apart from its own face.
-/// Leave coupled junctions to the simultaneous edit. The closing
-/// subset is checked together again for any shared spokes.
+/// The planes of a uniform offset that close, each on its own, apart from those that go on. A
+/// patch that closes shares no vertex with another selected one: the faces it closes between stand
+/// still beside it. Leave a coupled junction to the simultaneous edit. Those that go on may meet
+/// one another, as they move together afterwards. The closing subset is checked together again
+/// for any shared spokes.
 pub(super) fn separate(
     body: &Brep,
     faces: &[FaceId],
@@ -487,9 +488,8 @@ pub(super) fn separate(
     if faces.len() < 2 || !matches!(request, Request::Motion(Motion::Offset(_))) {
         return Ok(None);
     }
-    let mut vertices = BTreeSet::new();
-    let mut gone = Vec::new();
-    let mut keep = Vec::new();
+    // How many of the selected faces have a corner at each vertex.
+    let mut met = BTreeMap::new();
     for &id in faces {
         let Some(face) = body.face(id) else {
             return Ok(None);
@@ -497,22 +497,33 @@ pub(super) fn separate(
         if !matches!(face.surface(), Surface::Plane(_)) {
             return Ok(None);
         }
+        let mut own = BTreeSet::new();
         for u in face.uses() {
-            cx.stop.check().map_err(|_| OffsetError::Stopped)?;
-            cx.scratch.note_charged(1);
-            budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-            if !vertices.insert(u.start().id()) {
-                return Ok(None);
-            }
+            super::tick(cx, budget)?;
+            own.insert(u.start().id());
         }
-        if let Some(closed) = all(body, &[id], request, cx, budget)? {
-            if closed.len() != 1 || closed.iter().any(|event| event.faces.len() != 1) {
-                return Ok(None);
-            }
-            gone.push(id);
-        } else {
+        for v in own {
+            *met.entry(v).or_insert(0_usize) += 1;
+        }
+    }
+    let mut gone = Vec::new();
+    let mut keep = Vec::new();
+    for &id in faces {
+        let Some(closed) = all(body, &[id], request, cx, budget)? else {
             keep.push(id);
+            continue;
+        };
+        if closed.len() != 1 || closed.iter().any(|event| event.faces.len() != 1) {
+            return Ok(None);
         }
+        let coupled = |face: scx_brep::Face<'_>| {
+            let mut corners = face.uses();
+            corners.any(|u| met.get(&u.start().id()).is_none_or(|&n| n > 1))
+        };
+        if body.face(id).is_none_or(coupled) {
+            return Ok(None);
+        }
+        gone.push(id);
     }
     Ok((!gone.is_empty() && !keep.is_empty()).then_some((gone, keep)))
 }
