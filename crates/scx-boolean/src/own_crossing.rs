@@ -1399,6 +1399,33 @@ impl<'a> Walls<'a> {
 /// in a step, and is read as any line that crosses a wall.
 const NEARLY_ALONG: f64 = 1e-2;
 
+/// Whether the cylinder carrying a seam passes through the other wall (#698).
+/// On the axes' common normal the smaller wall projects within `r + d` of the
+/// larger axis, for radii `r < R` and axis distance `d`. Each generator thus cuts
+/// a chord of half-length at least `sqrt(R² - (r + d)²)` in a normal section of
+/// the larger cylinder. Keep both branches only if they clear the mid-plane by
+/// more than the reach. Nearly parallel walls keep [`Leaning`]'s reading.
+// perf: one interval projection for a shallow dip of a smaller cylinder's seam.
+pub(crate) fn through_wall(body: &Brep, ed: Edge<'_>, other: &Cylinder, reach: f64) -> bool {
+    let Some(Surface::Cylinder(own)) = crate::ball_ring::seam_surface(body, ed) else {
+        return false;
+    };
+    if own.radius().mm() >= other.radius().mm() {
+        return false;
+    }
+    let (a, b) = (own.frame(), other.frame());
+    let [u, v] = [a, b].map(|f| f.z().as_vec().map(Ivl::from));
+    let n = u.cross(v);
+    let sine = n.norm();
+    if sine.lo <= NEARLY_ALONG {
+        return false;
+    }
+    let delta = a.origin().map(Ivl::from) - b.origin().map(Ivl::from);
+    let d = Ivl::from(delta.dot(n).mag()) / sine;
+    let far = Ivl::from(own.radius().mm()) + d;
+    (Ivl::from(other.radius().mm()).square() - far.square()).lo > Ivl::from(reach).square().hi
+}
+
 /// Whether `x` and `y` are cylinders on nearly one axis: the axes lean to each other by no more than
 /// [`NEARLY_ALONG`], each wall's origin inside the other. Two that lie side by side, or that graze from
 /// outside, are none.
