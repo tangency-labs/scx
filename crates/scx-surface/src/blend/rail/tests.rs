@@ -16,7 +16,8 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, Law, LawRound, Measure, Rho, Section, Side, Size, Support};
 use super::{
-    KnotLine, RailError, RailJoint, RailKnot, RailSpan, SURFACE_EXTENSION, secant, station,
+    Allowance, KnotLine, RailError, RailJoint, RailKnot, RailSpan, SURFACE_EXTENSION, secant,
+    station,
 };
 use crate::{Cone, Cylinder, Plane, Surface};
 
@@ -3215,8 +3216,12 @@ fn a_foot_at_its_domains_end_has_the_end_spans_rate() {
         let d = 1e-5;
         let (lo, hi) = (feet(t1 - d, end), feet(t1 + d, end));
         let want = (hi[0] - lo[0]) / (2.0 * d);
-        let below = b.sampled_rate(t1, x, Approach::Below).unwrap();
-        let above = b.sampled_rate(t1, x, Approach::Above).unwrap();
+        let below = b
+            .sampled_rate(Allowance::Evaluated, t1, x, Approach::Below)
+            .unwrap();
+        let above = b
+            .sampled_rate(Allowance::Evaluated, t1, x, Approach::Above)
+            .unwrap();
         assert_eq!(below, above, "{end}");
         assert!((below[0] - want).abs() < 1e-6, "{end}: {below:?} {want}");
         assert!(!b.on_crease(t1, x), "{end}");
