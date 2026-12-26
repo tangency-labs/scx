@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The check that keeps each Ziv fast path (`cos`, `acos`, `cbrt`) from changing a result:
+//! The check that keeps each Ziv fast path from changing a result:
 //! the function against its double-double path alone, bit for bit, on seeded random
 //! inputs dense at the hard places, and on published hard cases when given.
 //!
@@ -70,7 +70,7 @@ pub(super) fn hard_cases(name: &str) -> Vec<f64> {
 
 /// A C99 hex float (`-0x1.8p-3`, `0x.fp-1022`), a small integer (`+0`, `-2`), `inf`,
 /// `nan` or `snan`, each with an optional sign.
-fn parse_hex(s: &str) -> Option<f64> {
+pub(super) fn parse_hex(s: &str) -> Option<f64> {
     let (neg, s) = match s.as_bytes().first()? {
         b'-' => (true, &s[1..]),
         b'+' => (false, &s[1..]),
