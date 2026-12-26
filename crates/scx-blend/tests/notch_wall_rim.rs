@@ -379,16 +379,16 @@ fn cut_at_knot(i: usize) -> (Brep, Vec<EdgeId>) {
 
 /// Rows `PF5929`, `PF5928`: the chain's top link (the wall's edge with the cylinder) cut in
 /// two at its middle knot rounds the same. Its two halves are one round on the same two
-/// supports, which is one face (row PF5929), but the crossing piece of the link before
-/// (wall|r 3 round) lies on the same pair and joins the halves' group, which does not hold yet
-/// (row PF5928): each half keeps its own face, 19, one more than the uncut chain's 18.
+/// supports, which is one face (row PF5929), though the crossing piece of the link before
+/// (wall|r 3 round) lies on the same pair and is traced on past its join: the group is marched
+/// from it (row PF7073). 18 faces, as the uncut chain's.
 #[test]
 fn the_twisted_notch_wall_rim_chain_with_a_link_cut_at_a_knot_rounds_the_same() {
     let (cut, edges) = cut_at_knot(0);
     let out = round_edges(&cut, edges, 1.0).unwrap().done.body;
     let (v, faces) = sound(&out);
     assert!((v - CHAIN_VOLUME).abs() < 1e-5, "{v}");
-    assert_eq!(faces, 19);
+    assert_eq!(faces, 18);
 }
 
 /// Row `PF5929`: a link cut at its middle knot, both halves asked, is one round face on the

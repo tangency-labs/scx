@@ -188,7 +188,7 @@ impl FaceCells {
 /// from the loops, so an edit that changes any loop refills it, and the cell reads the record
 /// alone like the others.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct UvExtent(pub(crate) Option<Extent2d>);
+pub(crate) struct UvExtent(pub(crate) Option<Extent2d>, pub(crate) u64);
 
 impl FaceCell for UvExtent {
     fn slot(cells: &FaceCells) -> &OnceLock<Box<Self>> {
@@ -196,7 +196,12 @@ impl FaceCell for UvExtent {
     }
 
     fn fill(rec: &FaceRecord) -> Self {
-        Self(rec.find_uv_extent())
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let extent = rec
+            .find_uv_extent(&mut budget, &scx_num::budget::Stop::new())
+            .ok()
+            .flatten();
+        Self(extent, budget.used())
     }
 }
 

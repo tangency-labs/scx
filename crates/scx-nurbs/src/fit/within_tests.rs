@@ -3,7 +3,7 @@
 //! analytic source, or from a B-spline source's own exact evaluation), never against the pin's
 //! output. The pin's `within.rs` tests are ported; the analytic sources are new.
 
-use super::within::{Memo, Plug, Source, Unplugged, Work, search, search_by, weighed};
+use super::within::{Cap, Memo, Plug, Source, Unplugged, Work, search, search_by, weighed};
 use super::*;
 use crate::{Approach, KnotVector, NurbsCurve};
 use scx_num::budget::{Budget, Stop};
@@ -362,7 +362,15 @@ fn the_verdicts_search_is_every_spans_to_the_bit() {
             let run = |work| {
                 let mut budget = Budget::unlimited();
                 let none = Plug::<Unplugged>::None;
-                let f = search_by(source, &aim, most, work, none, &mut budget, &Stop::new());
+                let f = search_by(
+                    source,
+                    &aim,
+                    Cap::All(most),
+                    work,
+                    none,
+                    &mut budget,
+                    &Stop::new(),
+                );
                 let f = f.unwrap();
                 (format!("{f:?}"), budget.used())
             };
@@ -903,6 +911,59 @@ impl SpanCertificate<3> for LooseHull<'_> {
     }
 }
 
+/// FT1's hull bound, but a round with a span past the aim left unproved, no span known to reach
+/// anything, and the hull bounds given as priorities.
+struct Ranked<'a>(Hull<'a>, Option<Vec<f64>>);
+
+impl SpanCertificate<3> for Ranked<'_> {
+    type Error = FitError;
+
+    fn certify(
+        &mut self,
+        fit: &NurbsCurve<3>,
+        spans: &[Extent1d],
+        within: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Certified>, FitError> {
+        let mut out = self.0.certify(fit, spans, within, budget, stop)?;
+        self.1 = None;
+        if out.iter().any(|c| c.bound > within) {
+            self.1 = Some(out.iter().map(|c| c.bound).collect());
+            for c in &mut out {
+                (c.lower, c.bound) = (0.0, f64::INFINITY);
+            }
+        }
+        Ok(out)
+    }
+
+    fn priorities(&mut self) -> Option<Vec<f64>> {
+        self.1.take()
+    }
+}
+
+/// Row PF7719: a round turned down with priorities and no known distance is halved where the
+/// priority is largest: the same fits as the proved search, the same last fit.
+#[test]
+fn a_round_turned_down_ranks_by_its_priorities() {
+    let source = through(&analytic(Circle, 0.0, 2.0), 30);
+    let aim = FitAim {
+        within: 1e-5,
+        degree: 3,
+        start: None,
+        end: None,
+    };
+    let stop = Stop::new();
+    let own = fit_within(&source, &aim, &mut Budget::unlimited(), &stop).unwrap();
+    let mut ranked = Ranked(Hull(&source), None);
+    let plugged =
+        fit_within_by(&source, &aim, &mut ranked, &mut Budget::unlimited(), &stop).unwrap();
+    assert!(own.fits > 1);
+    assert_eq!(plugged.curve, own.curve);
+    assert_eq!((plugged.fits, plugged.ended), (own.fits, Ended::Within));
+    assert_eq!(plugged.spans, own.spans);
+}
+
 /// A round left unproved once a span is known past the aim ranks by what each span is known
 /// to reach: the same fits as the proved search, the same last fit.
 #[test]
@@ -1366,7 +1427,7 @@ fn each_sample_is_taken_once_across_rounds() {
     let f = search_by(
         &counted,
         &aim,
-        MAX_CONTROL_POINTS,
+        Cap::All(MAX_CONTROL_POINTS),
         Work::Verdict,
         none,
         &mut budget,
@@ -1456,4 +1517,263 @@ fn the_halvings_by_weight_are_paid_for() {
         cut(limit).unwrap_err(),
         FitError::Exhausted(scx_num::budget::Exhausted { limit })
     );
+}
+
+/// A curve that says its knots are joints ([`CurveFn::joints`]).
+struct Jointed {
+    curve: NurbsCurve<2>,
+    joints: Vec<Joint>,
+}
+
+impl CurveFn<2> for Jointed {
+    fn domain(&self) -> Extent1d {
+        self.curve.domain()
+    }
+
+    fn breaks(&self) -> &[f64] {
+        self.curve.breaks()
+    }
+
+    fn eval<T: Trig>(&self, t: T) -> [T; 2] {
+        CurveFn::eval(&self.curve, t)
+    }
+
+    fn joints(&self) -> &[Joint] {
+        &self.joints
+    }
+}
+
+/// The certificate of a fit of [`Jointed`]: the largest distance at 17 parameters of a span.
+struct Seen17<'a>(&'a NurbsCurve<2>);
+
+impl SpanCertificate<2> for Seen17<'_> {
+    type Error = FitError;
+
+    fn certify(
+        &mut self,
+        fit: &NurbsCurve<2>,
+        spans: &[Extent1d],
+        _within: f64,
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<Vec<Certified>, FitError> {
+        let seen = |s: &Extent1d| {
+            (0..17).fold(0.0, |most: f64, i| {
+                let t = s.min() + (s.max() - s.min()) * f64::from(i) / 16.0;
+                let [p, q] = [fit, self.0].map(|c| CurveFn::eval(c, t));
+                most.max((p[0] - q[0]).abs().max((p[1] - q[1]).abs()))
+            })
+        };
+        let of = |d: f64| Certified {
+            bound: d,
+            lower: d,
+            method: scx_num::cert::Method::Interval,
+            floor: false,
+        };
+        Ok(spans.iter().map(|s| of(seen(s))).collect())
+    }
+}
+
+/// Row PF8096: a fit that ends within 64 rounds is bit for bit the one of a source with no
+/// joints; one that needs more knots than that is cut at the joints from there on, and takes few
+/// more rounds where halving alone takes one a cut. Joints a rounding below where halvings cut
+/// leave no room for samples beside them: with those alone the long fit is met all the same.
+#[test]
+fn a_fit_of_up_to_64_rounds_is_the_same_with_joints_and_without() {
+    let mut rng = scx_num::hash::Rng::new(8_096);
+    let mut share = move || rng.next_f64();
+    for (spans, long) in [(1, false), (4, false), (9, false), (400, true)] {
+        // Gaps within a factor 4 of each other.
+        let mut inner = vec![0.0];
+        let mut total = 0.0;
+        for _ in 0..spans {
+            total += 1.0 + 3.0 * share();
+            inner.push(total);
+        }
+        for t in &mut inner {
+            *t /= total;
+        }
+        let mut knots = vec![0.0; 3];
+        knots.extend(&inner);
+        knots.extend([1.0; 3]);
+        let points = (0..spans + 3)
+            .map(|i| [i as f64 / (spans + 2) as f64, 1e-3 * share()])
+            .collect();
+        let curve = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+        let joints: Vec<Joint> = inner[1..spans]
+            .iter()
+            .map(|&at| Joint { at, times: 1 })
+            .collect();
+        let aim = FitAim {
+            within: 5e-5,
+            degree: 3,
+            start: None,
+            end: None,
+        };
+        let fit = |joints: &[Joint]| {
+            let source = Jointed {
+                curve: curve.clone(),
+                joints: joints.to_vec(),
+            };
+            let (mut seen, mut budget) = (Seen17(&curve), Budget::unlimited());
+            fit_within_by(&source, &aim, &mut seen, &mut budget, &Stop::new()).unwrap()
+        };
+        let (own, plain) = (fit(&joints), fit(&[]));
+        assert_eq!(own.ended, Ended::Within, "{spans}");
+        assert!(own.bound <= aim.within, "{spans}: {}", own.bound);
+        if long {
+            assert!(own.fits > 64 && own.fits <= 64 + 40, "{} rounds", own.fits);
+            assert!(plain.fits > 2 * own.fits, "{} rounds", plain.fits);
+            let beside: Vec<Joint> = (1..64)
+                .map(|i| (f64::from(i) / 64.0).next_down())
+                .map(|at| Joint { at, times: 1 })
+                .collect();
+            let halved = fit(&beside);
+            assert_eq!(halved.ended, Ended::Within);
+            assert!(halved.bound <= aim.within, "{}", halved.bound);
+        } else {
+            assert!(own.fits <= 64, "{spans}: {} rounds", own.fits);
+            assert_eq!(own.fits, plain.fits, "{spans}");
+            assert_eq!(own.bound.to_bits(), plain.bound.to_bits(), "{spans}");
+            let bits = |c: &NurbsCurve<2>| -> Vec<u64> {
+                let points = c.points().iter().flatten();
+                points.chain(c.knots()).map(|x| x.to_bits()).collect()
+            };
+            assert_eq!(bits(&own.curve), bits(&plain.curve), "{spans}");
+        }
+    }
+}
+
+/// The certificate that keeps a search at work for 64 fits, each time failing the widest span (the
+/// first of equals), so that the 64th has 64 even spans; then fails the one span that holds `at`,
+/// and then none.
+struct Failing {
+    fits: usize,
+    at: f64,
+}
+
+impl SpanCertificate<2> for Failing {
+    type Error = FitError;
+
+    fn certify(
+        &mut self,
+        _fit: &NurbsCurve<2>,
+        spans: &[Extent1d],
+        _within: f64,
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<Vec<Certified>, FitError> {
+        self.fits += 1;
+        let width = |s: &Extent1d| s.max() - s.min();
+        let failed = match self.fits {
+            ..64 => (1..spans.len()).fold(0, |w, j| {
+                if width(&spans[j]) > width(&spans[w]) {
+                    j
+                } else {
+                    w
+                }
+            }),
+            64 => spans
+                .iter()
+                .position(|s| s.min() < self.at && self.at < s.max())
+                .unwrap(),
+            _ => spans.len(),
+        };
+        let of = |j: usize| Certified {
+            bound: if j == failed { 1.0 } else { 0.0 },
+            lower: if j == failed { 1.0 } else { 0.0 },
+            method: scx_num::cert::Method::Interval,
+            floor: false,
+        };
+        Ok((0..spans.len()).map(of).collect())
+    }
+}
+
+/// Row PF8096: a search's cap leaves out only the knots its fit has at joints, each as many times
+/// as it is there. After 64 fits a cubic has 67 control points: a failing span with no joint is
+/// not halved past a cap of 67 however many joints the source names elsewhere, one with a double
+/// knot is cut at it, and a cap that counts every point ends there either way.
+#[test]
+fn only_the_joints_a_fit_has_are_left_out_of_its_cap() {
+    let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let curve = NurbsCurve::new(line, vec![[0.0, 0.0], [1.0, 0.0]], None).unwrap();
+    let aim = FitAim {
+        within: 0.5,
+        degree: 3,
+        start: None,
+        end: None,
+    };
+    let third = 1.0 / 3.0;
+    let run = |joints: &[Joint], at: f64, cap: Cap| {
+        let source = Jointed {
+            curve: curve.clone(),
+            joints: joints.to_vec(),
+        };
+        let mut failing = Failing { fits: 0, at };
+        let plug = Plug::Caller(&mut failing);
+        let mut budget = Budget::unlimited();
+        search_by(
+            &source,
+            &aim,
+            cap,
+            Work::Verdict,
+            plug,
+            &mut budget,
+            &Stop::new(),
+        )
+    };
+    let ended = |joints: &[Joint], at: f64, cap: Cap| {
+        let fit = run(joints, at, cap).unwrap();
+        let double = fit.curve.knots().iter().filter(|&&k| k == third).count();
+        (fit.ended, fit.fits, fit.curve.points().len(), double)
+    };
+    let one = [Joint {
+        at: third,
+        times: 2,
+    }];
+    // Joints in every span but the first, which fails.
+    let many: Vec<Joint> = (1..64)
+        .flat_map(|i| [0.3, 0.6].map(|x| (f64::from(i) + x) / 64.0))
+        .map(|at| Joint { at, times: 2 })
+        .collect();
+    let (besides, all) = (Cap::BesidesJoints, Cap::All);
+    for joints in [&one[..], &many] {
+        let first = 0.5 / 64.0;
+        assert_eq!(ended(joints, first, besides(67)), (Ended::Cap, 64, 67, 0));
+        assert_eq!(
+            ended(joints, first, besides(68)),
+            (Ended::Within, 65, 68, 0)
+        );
+        assert_eq!(ended(joints, first, all(67)), (Ended::Cap, 64, 67, 0));
+    }
+    assert_eq!(ended(&one, third, besides(67)), (Ended::Within, 65, 69, 2));
+    for (most, want) in [
+        (67, (Ended::Cap, 64, 67, 0)),
+        (68, (Ended::Cap, 64, 67, 0)),
+        (69, (Ended::Within, 65, 69, 2)),
+    ] {
+        assert_eq!(ended(&one, third, all(most)), want, "{most}");
+        let source = Jointed {
+            curve: curve.clone(),
+            joints: one.to_vec(),
+        };
+        let mut failing = Failing { fits: 0, at: third };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let fit =
+            fit_within_most_by(&source, &aim, most, &mut failing, &mut budget, &stop).unwrap();
+        assert_eq!((fit.ended, fit.curve.points().len()), (want.0, want.2));
+    }
+    // A joint a fit cannot be cut at is refused before a knot is made of it.
+    let at = |at: f64, times: usize| Joint { at, times };
+    for (joints, index) in [
+        (vec![at(third, 0)], 0),
+        (vec![at(0.2, 1), at(third, 3)], 1),
+        (vec![at(third, usize::MAX)], 0),
+        (vec![at(third, 1), at(third, 1)], 1),
+        (vec![at(0.5, 1), at(third, 1)], 1),
+        (vec![at(f64::NAN, 1)], 0),
+    ] {
+        let refused = run(&joints, third, besides(4_096)).unwrap_err();
+        assert_eq!(refused, FitError::Joint { index });
+    }
 }

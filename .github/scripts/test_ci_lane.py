@@ -108,11 +108,16 @@ class Lanes(unittest.TestCase):
         self.assertEqual(self.lane([K], "refs/heads/ci/area-gate-1"), ("full", False, False, False))
         self.assertEqual(self.lane([V], ""), ("lab-view", False, True, False))
 
-    def test_a_full_request_keeps_the_path_rules(self):
+    def test_a_full_request_keeps_the_path_rules_and_always_runs_the_lab(self):
         ref = "refs/heads/ci/area-x-1-full"
-        self.assertEqual(self.lane([V], ref), ("full", False, True, False))
+        self.assertEqual(self.lane([V], ref), ("full", True, True, False))
         self.assertEqual(self.lane([LT], ref), ("full", True, False, False))
-        self.assertEqual(self.lane([K], ref), ("full", False, False, False))
+        # a kernel-only change under a name without `lab`: every point is promised, so its job runs
+        self.assertEqual(self.lane([K], ref), ("full", True, False, False))
+        self.assertEqual(ci_lane.points([K], ref), "all")
+        # the suffix is a push request's: a pull request's branch name does not ask for it
+        self.assertEqual(ci_lane.decide([K], "refs/pull/7/merge", "fix-full"), ("full", False, False, False))
+        self.assertEqual(ci_lane.points([K], "refs/pull/7/merge"), "regular")
 
     def test_a_name_only_adds_lab_jobs(self):
         every = ("full", True, True, True)
@@ -124,20 +129,47 @@ class Lanes(unittest.TestCase):
         self.assertEqual(self.lane([K], "refs/heads/ci/area-LAB-x-1"), every)
         self.assertEqual(ci_lane.decide([K], "refs/pull/7/merge", "Lab-fix"), every)
         self.assertEqual(self.lane([V], "refs/heads/ci/Gate-7"), every)
-        self.assertEqual(self.lane([V], "refs/heads/ci/area-x-1-FULL"), ("full", False, True, False))
+        self.assertEqual(self.lane([V], "refs/heads/ci/area-x-1-FULL"), ("full", True, True, False))
         self.assertEqual(self.lane([K], "refs/heads/Main"), ("full", False, False, False))
         # a light lane stays as its paths say
         self.assertEqual(self.lane([LT], "refs/heads/ci/area-lab-x-1"), ("lab", True, False, False))
 
+    def test_which_points_a_run_builds(self):
+        case = "crates/scx-lab/cases/"
+        ref = "refs/heads/ci/area-lab-x-1"
+        for paths, want in [
+            ([K], "regular"),
+            ([LT], "regular"),
+            ([L, V], "regular"),
+            # a case it changed runs whole, the old and the new name of a renamed one
+            ([K, case + "ring.rhai"], "regular:ring"),
+            ([case + "b.points", case + "a.rhai", case + "b.rhai"], "regular:a,b"),
+            # doubt
+            ([], "all"),
+            ([""], "all"),
+            ([K, "/etc/x"], "all"),
+            ([K, "crates/x/../y"], "all"),
+            ([case + "published.txt", case + "a.rhai"], "all"),
+            ([case + "a,b.rhai"], "all"),
+            ([case + "sub/a.rhai"], "all"),
+            ([case + "a.points\n"], "all"),
+        ]:
+            self.assertEqual(ci_lane.points(paths, ref), want, paths)
+        self.assertEqual(ci_lane.points([K], "refs/pull/7/merge"), "regular")
+        for full in ["refs/heads/main", "refs/heads/ci/gate-1105", "refs/heads/ci/Gate-7", ref + "-full", ref + "-FULL", "refs/tags/v1", ""]:
+            self.assertEqual(ci_lane.points([K], full), "all", full)
+        # a branch only named like a gate
+        self.assertEqual(ci_lane.points([K], "refs/heads/ci/area-gate-1"), "regular")
+
     def test_output_and_cli(self):
-        self.assertEqual(ci_lane.output("lab", True, False, False), "lane=lab\nlight=true\nlab=true\nview=false\npin=false\n")
-        self.assertEqual(ci_lane.output("full", True, True, True), "lane=full\nlight=false\nlab=true\nview=true\npin=true\n")
+        self.assertEqual(ci_lane.output("lab", True, False, False, "regular"), "lane=lab\nlight=true\nlab=true\nview=false\npin=false\npoints=regular\n")
+        self.assertEqual(ci_lane.output("full", True, True, True), "lane=full\nlight=false\nlab=true\nview=true\npin=true\npoints=all\n")
         for args, data, want in [
-            (["-z", "--ref", "refs/heads/ci/x"], f"{V}\0{LT}\0", "lane=lab\nlight=true\nlab=true\nview=true\npin=false\n"),
-            ([], f"{V}\n", "lane=lab-view\nlight=true\nlab=false\nview=true\npin=false\n"),
-            (["--ref", "refs/heads/ci/gate-7"], f"{V}\n", "lane=full\nlight=false\nlab=true\nview=true\npin=true\n"),
-            (["--ref", "refs/pull/7/merge", "--head", "lab-x"], f"{K}\n", "lane=full\nlight=false\nlab=true\nview=true\npin=true\n"),
-            ([], "", "lane=full\nlight=false\nlab=true\nview=true\npin=true\n"),
+            (["-z", "--ref", "refs/heads/ci/x"], f"{V}\0{LT}\0", "lane=lab\nlight=true\nlab=true\nview=true\npin=false\npoints=regular\n"),
+            ([], f"{V}\n", "lane=lab-view\nlight=true\nlab=false\nview=true\npin=false\npoints=all\n"),
+            (["--ref", "refs/heads/ci/gate-7"], f"{V}\n", "lane=full\nlight=false\nlab=true\nview=true\npin=true\npoints=all\n"),
+            (["--ref", "refs/pull/7/merge", "--head", "lab-x"], f"{K}\n", "lane=full\nlight=false\nlab=true\nview=true\npin=true\npoints=regular\n"),
+            ([], "", "lane=full\nlight=false\nlab=true\nview=true\npin=true\npoints=all\n"),
         ]:
             stdin, stdout = sys.stdin, sys.stdout
             sys.stdin = io.TextIOWrapper(io.BytesIO(data.encode()))

@@ -15,7 +15,7 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Closed, Surface};
 
-use super::{Intersection, Rims, ThinLens, intersect_lens_under};
+use super::{Beyond, Intersection, Rims, ThinLens, intersect_lens_under};
 
 const SPANS: u32 = 75;
 
@@ -93,6 +93,7 @@ fn under(proofs: Proofs) -> (bool, bool) {
         res,
         Rims::default(),
         ThinLens::Touch,
+        Beyond::default(),
     )
     .settle_with(|_| marked = true);
     let one = matches!(closed, Closed::Solved(Intersection::Coincident(_)));

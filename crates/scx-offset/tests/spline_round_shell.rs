@@ -148,7 +148,18 @@ fn outside(outline: &[Bezier], p: [f64; 2]) -> f64 {
         ([x - p[0], y - p[1]], [dx, dy])
     };
     let mut best = (f64::INFINITY, 0.0);
+    let mut foot = |b: &Bezier, t: f64| {
+        let (q, d) = at(b, t);
+        let far = hypot(q[0], q[1]);
+        if far < best.0 {
+            // the outline runs counter-clockwise: outside is on its right
+            let right = -(q[0] * d[1] - q[1] * d[0]);
+            best = (far, far.copysign(right));
+        }
+    };
     for b in outline {
+        // the foot may be a joint of two cubics, where neither's slope need change sign
+        foot(b, 0.0);
         // the slope of the squared distance changes sign once between two places
         let slope = |t: f64| {
             let (q, d) = at(b, t);
@@ -163,23 +174,30 @@ fn outside(outline: &[Bezier], p: [f64; 2]) -> f64 {
                 let m = 0.5 * (lo + hi);
                 if slope(m) < 0.0 { lo = m } else { hi = m }
             }
-            let (q, d) = at(b, lo);
-            let far = hypot(q[0], q[1]);
-            if far < best.0 {
-                // the outline runs counter-clockwise: outside is on its right
-                let right = -(q[0] * d[1] - q[1] * d[0]);
-                best = (far, far.copysign(right));
-            }
+            foot(b, lo);
         }
     }
     best.1
 }
 
+/// A point whose foot is the joint of the outline's last cubic and its first is as far from the
+/// outline as from the joint, and moves with its point.
+#[test]
+fn the_distance_to_the_outline_is_read_at_its_joints() {
+    let (p, far) = (
+        [57.214_826_478_653_97, 0.072_033_797_698_783_35],
+        2.786_104_881_733_271,
+    );
+    let outline = outline();
+    assert!((outside(&outline, p) + far).abs() < 1e-9);
+    assert!((outside(&outline, [p[0] + 1e-4, p[1]]) + far - 1e-4).abs() < 1e-6);
+}
+
 /// The cavity's round in the shell `s` of the block drafted `deg`, `t` thick: how far its points
 /// lie from the ball of radius `3 - t` that touches the true offset wall and top, and how far
 /// the points of its two rails lie from that wall and that top. All read here, the kernel
-/// giving the points alone.
-fn round_off(s: &Brep, deg: f64, t: f64) -> [f64; 3] {
+/// giving the points alone, those of the round's surface raised by `up`.
+fn round_off(s: &Brep, deg: f64, t: f64, up: f64) -> [f64; 3] {
     let lean = -deg.to_radians();
     let (r, top) = (3.0 - t, 25.0 - t);
     // the wall stands `off(z)` outside the outline at the height `z`
@@ -201,6 +219,7 @@ fn round_off(s: &Brep, deg: f64, t: f64) -> [f64; 3] {
     for (i, j) in (0..=160).flat_map(|i| (0..=8).map(move |j| (i, j))) {
         let at = uv.evaluate(f64::from(i) / 160.0, f64::from(j) / 8.0);
         let [d, z] = flat(round.surface().point(at));
+        let z = z + up;
         let gap = (hypot(d - centre[0], z - centre[1]) - r).abs();
         worst[0] = worst[0].max(gap);
     }
@@ -233,13 +252,16 @@ fn moved(deg: f64, proofs: Proofs, walls: &[(f64, f64)]) {
         let case = format!("{deg} degrees, wall {t}, {proofs:?}");
         let s = hollowed(&d, &open, t, proofs).unwrap_or_else(|e| panic!("{case}: {e:?}"));
         let got = vol(&s);
-        let off = round_off(&s, deg, t);
+        let off = round_off(&s, deg, t, 0.0);
         eprintln!("{case}: {got:.6} for {want:.6}, round, wall rail, top rail off {off:?}");
         assert!((got - want).abs() < 1e-3, "{case}: {got} for {want}");
         assert!(owes(&s).contains(&Owed::MovedRound), "{case}");
         assert_eq!(s.faces().count(), 7, "{case}");
         // the body's zone, 1e-5
         assert!(off.iter().all(|&x| x < 1e-5), "{case}: {off:?}");
+        // and a surface 1e-4 out of its place is read as that
+        let [out, ..] = round_off(&s, deg, t, 1e-4);
+        assert!((out - 1e-4).abs() < 1e-5, "{case}: {out}");
         sound(&case, &s);
     }
 }

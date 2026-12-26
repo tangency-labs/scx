@@ -634,8 +634,9 @@ fn a_quadratic_profile_crossing_at_its_break_meets_the_cylinder_along_one_helix(
 
 /// Two patches of one NURBS net (equal nets, not one object) are one surface over the
 /// rectangle of uv both extents reach, alike in both uv (row PF935, the pin's first test in
-/// `base_coincidence_check`). Patches that only touch, and patches of two nets, are left to
-/// the general method.
+/// `base_coincidence_check`). Patches that only touch, and patches of two nets that are not
+/// extrusions along one line, are left to the general method; two round walls about one axis, 1
+/// apart, are such extrusions and proved apart (row PF7702).
 #[test]
 fn patches_of_one_net_are_coincident_over_the_rectangle_both_reach() {
     let (c, _) = cylinder();
@@ -667,16 +668,19 @@ fn patches_of_one_net_are_coincident_over_the_rectangle_both_reach() {
         intersect(&a, &ae, &b, &beside, acc(), res()),
         Closed::General
     ));
-    let wider = Cylinder::new(
-        frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
-        Length::from_mm(2.0),
-        Sense::Forward,
-    )
-    .unwrap();
-    let other = net(&Surface::Cylinder(wider));
+    let wider = |f| {
+        let c = Cylinder::new(f, Length::from_mm(2.0), Sense::Forward).unwrap();
+        net(&Surface::Cylinder(c))
+    };
+    let leaning = wider(frame([0.0; 3], [0.3, 0.0, 1.0], [1.0, 0.0, -0.3]));
     assert!(matches!(
-        intersect(&a, &ae, &other, &be, acc(), res()),
+        intersect(&a, &ae, &leaning, &be, acc(), res()),
         Closed::General
+    ));
+    let around = wider(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    assert!(matches!(
+        intersect(&a, &ae, &around, &be, acc(), res()),
+        Closed::Solved(Intersection::Empty)
     ));
 }
 

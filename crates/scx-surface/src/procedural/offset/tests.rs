@@ -876,7 +876,7 @@ fn bend_then_straight() -> Surface {
 fn a_joint_where_the_base_is_once_differentiable_is_a_kink_of_the_net() {
     let base = bend_then_straight();
     let over = boxed(0.0, 0.0, 2.0, 1.0);
-    let (joints_u, kinks_u) = joints(&base, ParamAxis::U, over.x_interval());
+    let (joints_u, kinks_u) = joints(&base, ParamAxis::U, over.x_interval()).unwrap();
     assert_eq!(joints_u, vec![1.0]);
     assert_eq!(kinks_u, vec![1.0]);
     let o = try_offset(&base, 0.2, over, 1e-5).unwrap();
@@ -928,7 +928,8 @@ fn a_ruled_continuation_is_a_kink_of_the_offset() {
     )
     .unwrap();
     let over = ruled.to;
-    let (joints_u, kinks_u) = joints(&ruled.extended.surface, ParamAxis::U, over.x_interval());
+    let (joints_u, kinks_u) =
+        joints(&ruled.extended.surface, ParamAxis::U, over.x_interval()).unwrap();
     assert_eq!(joints_u, vec![1.0]);
     assert_eq!(kinks_u, vec![1.0]);
 }
@@ -941,7 +942,10 @@ fn a_joint_at_an_end_of_the_box_is_not_cut_at() {
     let past = [3.0_f64.next_down().next_down(), 5.0_f64.next_up().next_up()];
     for [from, to] in [[3.0, 5.0], past] {
         let over = boxed(from, 0.0, to, 1.0);
-        assert_eq!(joints(&base, ParamAxis::U, over.x_interval()).0, vec![4.0]);
+        assert_eq!(
+            joints(&base, ParamAxis::U, over.x_interval()).unwrap().0,
+            vec![4.0]
+        );
         let o = try_offset(&base, 1.0, over, 1e-5).unwrap();
         assert!(o.proof().is_certified(), "{:?}", o.proof());
         assert!(o.bound() <= 1e-5);
@@ -960,11 +964,11 @@ fn a_box_on_another_copy_of_a_closed_base_is_cut_at_its_joints() {
     for turn in [-8.0, 16.0] {
         let over = boxed(3.0 + turn, 0.0, 5.0 + turn, 1.0);
         assert_eq!(
-            joints(&base, ParamAxis::U, over.x_interval()).0,
+            joints(&base, ParamAxis::U, over.x_interval()).unwrap().0,
             vec![4.0 + turn]
         );
         assert_eq!(
-            breaks(&base, ParamAxis::U, over.x_interval()),
+            breaks(&base, ParamAxis::U, over.x_interval()).unwrap(),
             vec![4.0 + turn]
         );
         let o = try_offset(&base, 1.0, over, 1e-5).unwrap();
@@ -973,11 +977,11 @@ fn a_box_on_another_copy_of_a_closed_base_is_cut_at_its_joints() {
     }
     let across = boxed(6.5, 0.0, 9.5, 1.0);
     assert_eq!(
-        joints(&base, ParamAxis::U, across.x_interval()).0,
+        joints(&base, ParamAxis::U, across.x_interval()).unwrap().0,
         vec![7.0, 9.0]
     );
     assert_eq!(
-        breaks(&base, ParamAxis::U, across.x_interval()),
+        breaks(&base, ParamAxis::U, across.x_interval()).unwrap(),
         vec![7.0, 8.0, 9.0]
     );
 }
@@ -1017,9 +1021,12 @@ fn a_continued_end_of_the_base_is_no_joint() {
     };
     assert_eq!(n.knot_vector(ParamAxis::V).multiplicity(2.0), 1);
     assert_eq!(n.knot_vector(ParamAxis::U).multiplicity(2.0), 2);
-    assert_eq!(joints(&wide, ParamAxis::U, over.x_interval()).0, vec![1.0]);
     assert_eq!(
-        joints(&wide, ParamAxis::V, over.y_interval()).0,
+        joints(&wide, ParamAxis::U, over.x_interval()).unwrap().0,
+        vec![1.0]
+    );
+    assert_eq!(
+        joints(&wide, ParamAxis::V, over.y_interval()).unwrap().0,
         Vec::<f64>::new()
     );
 }
@@ -2411,7 +2418,7 @@ fn a_deferred_offset_states_twice_what_it_measures_and_proves_close_to_it() {
                 "d {d} aim {aim}: stated {}",
                 fast.bound()
             );
-            let src = Source::new(fast.def(), whole);
+            let src = Source::new(fast.def(), whole).unwrap();
             let truth = net_bound(
                 &src,
                 fast.net(),
@@ -2582,7 +2589,7 @@ fn a_nets_offset_reads_its_points_on_the_patches() {
                 flip,
                 poles: &[],
             };
-            let source = Source::new(def, whole);
+            let source = Source::new(def, whole).unwrap();
             for p in grid(whole, 9) {
                 let (u, v) = if flip[0] { (-p.x, p.y) } else { (p.x, p.y) };
                 let (fast, slow) = (source.eval_f64(u, v), source.eval(u, v));
@@ -2605,7 +2612,7 @@ fn a_nets_offset_reads_its_points_on_the_patches() {
         flip: [false, false],
         poles: &[],
     };
-    let source = Source::new(def, whole);
+    let source = Source::new(def, whole).unwrap();
     for p in grid(whole, 7) {
         let want = closed_form(p.x, p.y, 0.125).get(0, 0).unwrap();
         let got = source.eval_f64(p.x, p.y);
@@ -3050,6 +3057,159 @@ fn a_deferred_nets_gap_is_proved_once_and_charged_every_time() {
         assert_eq!(first, read(&unasked, Proofs::Prove));
         // what was asked is no part of the value
         assert_eq!(s, sampled_blind(&bump_sheet(high), 1.0, whole));
+    }
+}
+
+/// Row PF7877: a pcurve's gap from its edge is proved on a net that states an estimate. The sheet
+/// with the bump its samples missed, moved 1 up, and lines of the flat net as edges at `z = 1`:
+/// the one across the bump lies 0.37 off the face, and the net with its estimate said a rounding.
+/// The lines that pass the bump by are within the zone, whatever the samples missed beside them.
+/// The work is the same at every ask, and a budget short of it, or a set stop, ends the search.
+#[test]
+fn a_pcurves_gap_on_a_deferred_net_is_proved_where_it_runs() {
+    use crate::{Aim, GapError, Short, pcurve_edge_gap, pcurve_net_proof};
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::vector2d::Vec2;
+    let s = sampled_blind(&bump_sheet(1.0), 1.0, boxed(0.0, 0.0, 1.0, 1.0));
+    let Surface::Procedural(p) = &s else {
+        unreachable!()
+    };
+    let zone = 1e-5;
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    // the line `v` of the face over `u` in 0..1, and the flat net's own line there
+    let ask = |v: f64, budget: &mut Budget, stop: &Stop| {
+        let flat = Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).unwrap();
+        let edge = Line::through(
+            Point3::new(0.0, 100.0 * v, 1.0),
+            Point3::new(100.0, 100.0 * v, 1.0),
+        )
+        .unwrap();
+        let (pc, c) = (Curve2::Line(flat), Curve::Line(edge));
+        let gap = pcurve_edge_gap(&s, &pc, &c, &over, Aim::Width(zone / 64.0), budget, stop);
+        (gap, pcurve_net_proof(&s, &pc, &over))
+    };
+    let truth = |v: f64| {
+        (0..=1000)
+            .map(|i| f64::from(i) / 1000.0)
+            .map(|u| {
+                s.point(Point2::new(u, v))
+                    .distance(Point3::new(100.0 * u, 100.0 * v, 1.0))
+            })
+            .fold(0.0, f64::max)
+    };
+    for (v, missed) in [(0.275, true), (0.0, false), (0.6, false), (1.0, false)] {
+        let mut budget = Budget::unlimited();
+        let (gap, proof) = ask(v, &mut budget, &Stop::new());
+        let (gap, (pad, work)) = (gap.unwrap(), proof.unwrap());
+        let off = truth(v);
+        assert_eq!(off > 0.3, missed, "{v}: {off}");
+        assert!(
+            gap.lower() <= off && off <= gap.upper(),
+            "{v}: {off} {gap:?}"
+        );
+        // the estimate says a rounding everywhere
+        assert!(p.net_pad() < zone / 10.0, "{}", p.net_pad());
+        assert_eq!(pad > zone, missed, "{v}: {pad}");
+        assert_eq!(gap.upper() > zone, missed, "{v}: {gap:?}");
+        assert!(work > 0 && work <= budget.used(), "{v}: {work}");
+        let mut again = Budget::unlimited();
+        assert_eq!(ask(v, &mut again, &Stop::new()).0.unwrap(), gap);
+        assert_eq!(again.used(), budget.used());
+        let short = ask(v, &mut Budget::new(work - 1), &Stop::new()).0;
+        assert!(
+            matches!(
+                short,
+                Err(GapError::Undecided {
+                    why: Short::Exhausted(_),
+                    ..
+                })
+            ),
+            "{v}: {short:?}"
+        );
+        let stop = Stop::new();
+        stop.set();
+        let stopped = ask(v, &mut Budget::unlimited(), &stop).0;
+        assert!(
+            matches!(
+                stopped,
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                })
+            ),
+            "{v}: {stopped:?}"
+        );
+    }
+}
+
+/// Row PF7877 (review 1243G): one parameter of a pcurve is a range too, and has no piece between
+/// two cuts. The gap there is the point's own, on the sampled sheet and on the bump sheet read as
+/// its own net: nothing looked at was once said to be nothing off. The same on a surface that has
+/// proved nothing yet and on one that has proved every piece.
+#[test]
+fn a_pcurves_gap_at_one_parameter_is_the_points_own() {
+    use crate::{Aim, pcurve_edge_gap, pcurve_net_proof};
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::vector2d::Vec2;
+    let (fresh, base) = (
+        || sampled_blind(&bump_sheet(1.0), 1.0, boxed(0.0, 0.0, 1.0, 1.0)),
+        bump_sheet(1.0),
+    );
+    let aim = Aim::Width(1e-7);
+    let line = |v: f64, z: f64| {
+        let flat = Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).unwrap();
+        let edge = Line::through(
+            Point3::new(0.0, 100.0 * v, z),
+            Point3::new(100.0, 100.0 * v, z),
+        )
+        .unwrap();
+        (Curve2::Line(flat), Curve::Line(edge))
+    };
+    let warm = fresh();
+    let every = Extent1d::new(0.0, 1.0).unwrap();
+    for v in [0.1, 0.24, 0.255, 0.275, 0.29, 0.31, 0.6] {
+        assert!(pcurve_net_proof(&warm, &line(v, 1.0).0, &every).is_some());
+    }
+    for (u, v, high) in [
+        (0.275, 0.275, true),
+        (0.6, 0.275, false),
+        (0.0, 0.275, false),
+        (0.275, 1.0, false),
+    ] {
+        let here = Extent1d::point(u).unwrap();
+        let cold = fresh();
+        let mut before = None;
+        for s in [&cold, &warm] {
+            let (pc, c) = line(v, 1.0);
+            let off = s
+                .point(Point2::new(u, v))
+                .distance(Point3::new(100.0 * u, 100.0 * v, 1.0));
+            assert_eq!(off > 0.3, high, "{u} {v}: {off}");
+            let mut budget = Budget::unlimited();
+            let gap = pcurve_edge_gap(s, &pc, &c, &here, aim, &mut budget, &Stop::new()).unwrap();
+            assert!(
+                gap.lower() <= off && off <= gap.upper(),
+                "{u} {v}: {off} {gap:?}"
+            );
+            let (pad, work) = pcurve_net_proof(s, &pc, &here).unwrap();
+            assert!(pad >= off - 1e-9 && work > 0, "{u} {v}: {off} {pad} {work}");
+            assert_eq!(pad > 0.3, high, "{u} {v}: {pad}");
+            assert!(work <= budget.used());
+            let got = (gap, pad, work, budget.used());
+            assert_eq!(*before.get_or_insert(got), got, "{u} {v}");
+        }
+        let (pc, c) = line(v, 0.0);
+        let off = base
+            .point(Point2::new(u, v))
+            .distance(Point3::new(100.0 * u, 100.0 * v, 0.0));
+        let mut budget = Budget::unlimited();
+        let gap = pcurve_edge_gap(&base, &pc, &c, &here, aim, &mut budget, &Stop::new()).unwrap();
+        assert!(
+            gap.lower() <= off && off <= gap.upper(),
+            "{u} {v}: {off} {gap:?}"
+        );
+        assert!(gap.width() <= 1e-7, "{u} {v}: {gap:?}");
+        assert_eq!(gap.lower() > 0.3, high, "{u} {v}: {gap:?}");
     }
 }
 

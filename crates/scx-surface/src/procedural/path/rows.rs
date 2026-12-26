@@ -20,19 +20,32 @@
 //! most 5 (the fit's along, [`NET_ALONG`](super::NET_ALONG) or
 //! [`WINDOW_ALONG`](super::WINDOW_ALONG)), that is a polynomial of degree 5 whose coefficients
 //! are enclosed for every `u` of the box, written in the Bernstein basis over `[a, b]`, its
-//! value in the hull of its coefficients. So the bound is the largest upper norm of the
+//! value in the hull of its coefficients. The series are taken of the motion's frames (`b` and
+//! the columns of `A`), once for a stretch of `u` ([`Framed`]), and each row's is their
+//! combination by `g_k`'s coordinates. So the bound is the largest upper norm of the
 //! coefficients of a tensor Bernstein form, degree 5 along and the profile's across: no branch
 //! and bound, one series at the middle and one over the box per row.
 //!
 //! Everything is in [`Ivl`]: the profile's and the fit's Bernstein points carry their own
 //! enclosures ([`NurbsCurve::bezier_points`], [`bezier::patch_on`]), the change of basis and
-//! the raising of degrees are outward. A profile that is not polynomial (a conic, a weighted
-//! NURBS curve, a screw's meridian) or a screw's motion is not bounded so ([`applies`], decided
-//! before any fit): it keeps the interval certificate.
+//! the raising of degrees are outward.
+//!
+//! **A conic profile** (a circle's or an ellipse's arc, row PF8132) is not a polynomial, but on
+//! one of its quarter arcs it is one and a remainder: `G(v) = P(v) + r(v) (v - m)^5`, `P` its
+//! Taylor polynomial about the box's middle `m` with the middle of the fifth coefficient's
+//! enclosure over the box on top, and `r(v)` in that enclosure less its middle. The rows bound
+//! `A(u) P(v) + b(u) - S(u, v)` as above, and `A(u) r(v) (v - m)^5`, enclosed over the whole
+//! box, is added to every coefficient (the `B` sum to 1): it falls as the fifth power of the
+//! box's width where the cubic fit's error falls as the fourth.
+//!
+//! A weighted NURBS profile, a screw's meridian or a screw's motion is not bounded so
+//! ([`applies`], decided before any fit): it keeps the interval certificate.
 //!
 //! [`NurbsCurve::bezier_points`]: scx_nurbs::NurbsCurve::bezier_points
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_up};
@@ -63,15 +76,15 @@ fn by_coordinate<A: Copy, B: Copy, R>(a: &[A; 3], b: &[B; 3], f: impl Fn(A, B) -
 }
 
 /// Whether `profile` carried by `motion`, fitted to degree `along` along it, is bounded by its
-/// control rows (module docs): a path's motion, a polynomial profile, and a fit no more than
-/// [`ALONG`] along.
+/// control rows (module docs): a path's motion, a polynomial profile or a conic, and a fit no
+/// more than [`ALONG`] along.
 pub(super) fn applies(profile: &Profile, motion: &Motion, along: usize) -> bool {
     matches!(motion, Motion::Path(_))
         && along <= ALONG
         && match &profile.shape {
-            Shape::Closed(Closed::Line { .. }) => true,
+            Shape::Closed(Closed::Line { .. } | Closed::Conic { .. }) => true,
             Shape::Nurbs(n) => !n.is_rational() && n.degree() <= ACROSS,
-            Shape::Closed(Closed::Conic { .. }) | Shape::Meridian(_) => false,
+            Shape::Meridian(_) => false,
         }
 }
 
@@ -85,6 +98,9 @@ pub(crate) struct Rows {
     /// The share of the bound that is rounding (every computed number's), not the
     /// remainder's spread over the box.
     rounding: f64,
+    /// The size of a conic's remainder in the bound (module docs): it bends across, and only
+    /// a knot across takes it off (31 of its 32 parts).
+    left: f64,
 }
 
 impl Rows {
@@ -95,11 +111,14 @@ impl Rows {
             e: Vec::new(),
             q: 0,
             rounding: f64::INFINITY,
+            left: 0.0,
         }
     }
 
+    /// The coefficient `(j, k)`; none past the row's end (`k` over `q`), which in the flat list
+    /// is the next row's start.
     fn at(&self, j: usize, k: usize) -> Option<&V3> {
-        self.e.get(j * (self.q + 1) + k)
+        (k <= self.q).then(|| self.e.get(j * (self.q + 1) + k))?
     }
 
     /// The largest upper norm of the coefficients: the bound.
@@ -141,7 +160,10 @@ impl Rows {
         }
         #[allow(clippy::cast_precision_loss)] // degrees of at most MAX_DEGREE
         let (n, q) = (ALONG as f64, q as f64);
-        (n * (n - 1.0) / 8.0 * bu, q * (q - 1.0) / 8.0 * bv)
+        (
+            n * (n - 1.0) / 8.0 * bu,
+            q * (q - 1.0) / 8.0 * bv + self.left,
+        )
     }
 
     /// The four quarters, `(u, v)` halves `(low, low)`, `(low, high)`, `(high, low)`,
@@ -182,8 +204,13 @@ impl Rows {
             (l, h)
         };
         let ((a, b), (c, d)) = (across(&lo_u), across(&hi_u));
-        let r = self.rounding;
-        [a, b, c, d].map(|e| Self { e, q, rounding: r })
+        let (rounding, left) = (self.rounding, self.left);
+        [a, b, c, d].map(|e| Self {
+            e,
+            q,
+            rounding,
+            left,
+        })
     }
 }
 
@@ -299,8 +326,67 @@ fn bernstein(a: &[V3; ALONG + 1], h: Ivl, r: Ivl) -> [V3; ALONG + 1] {
     })
 }
 
-/// The profile's Bernstein points over `[c, d]`, inside one of its pieces.
-fn profile_points(profile: &Profile, c: f64, d: f64) -> Option<Vec<V3>> {
+/// The profile over a box as a polynomial's Bernstein points and, for a conic, what the
+/// polynomial leaves (module docs).
+struct Pieced {
+    points: Vec<V3>,
+    left: Option<Left>,
+}
+
+/// `r(v) (v - m)^5`: `r` in `by`, `(v - m)^5` in `power`, for every `v` of the box.
+struct Left {
+    by: V3,
+    power: Ivl,
+}
+
+/// The middle of `[a, b]`, `None` where it is not strictly inside: between two neighbouring
+/// floats it rounds to an end, and an end may be a break (a path's joint, a conic's quarter
+/// arc), where the series there would be the next piece's. The boxes answer for such a cell.
+fn inner_middle(a: f64, b: f64) -> Option<f64> {
+    let mid = a + 0.5 * (b - a);
+    (a < mid && mid < b).then_some(mid)
+}
+
+/// The conic arc `shape` over `[c, d]`, inside one quarter arc: its Taylor polynomial about
+/// the middle in Bernstein form, and the remainder (module docs); `None` where the series is
+/// not finite or there is no [`inner_middle`].
+fn conic_points(shape: Closed, c: f64, d: f64) -> Option<Pieced> {
+    let mid = inner_middle(c, d)?;
+    let (z, one) = (Ivl::from(0.0), Ivl::from(1.0));
+    let at = |t: Ivl| shape.point(Ser::of([t, one, z, z, z, z]), mid);
+    let (point, over) = (at(Ivl::from(mid)), at(Ivl::new(c, d)));
+    let coord = |p: &Point3<Ser>, i: usize| [p.x.at(i), p.y.at(i), p.z.at(i)];
+    let last = coord(&over, ALONG);
+    let taylor: [V3; ALONG + 1] = core::array::from_fn(|i| {
+        if i < ALONG {
+            coord(&point, i)
+        } else {
+            last.map(|x| Ivl::from(x.mid()))
+        }
+    });
+    if !taylor
+        .iter()
+        .chain([&last])
+        .flatten()
+        .all(|x| x.is_finite())
+    {
+        return None;
+    }
+    let h = Ivl::from(d) - Ivl::from(c);
+    let from = Ivl::new(c, d) - Ivl::from(mid);
+    let power = (1..ALONG).fold(from, |p, _| p * from);
+    Some(Pieced {
+        points: bernstein(&taylor, h, (Ivl::from(mid) - Ivl::from(c)) / h).to_vec(),
+        left: Some(Left {
+            by: last.map(|x| x - Ivl::from(x.mid())),
+            power,
+        }),
+    })
+}
+
+/// The profile over `[c, d]`, inside one of its pieces.
+fn profile_points(profile: &Profile, c: f64, d: f64) -> Option<Pieced> {
+    let polynomial = |points| Pieced { points, left: None };
     match &profile.shape {
         Shape::Closed(Closed::Line { o, d: dir }) => {
             let at = |t: f64| -> V3 {
@@ -311,10 +397,11 @@ fn profile_points(profile: &Profile, c: f64, d: f64) -> Option<Vec<V3>> {
                     Ivl::from(o.z) + Ivl::from(dir.z) * t,
                 ]
             };
-            Some(vec![at(c), at(d)])
+            Some(polynomial(vec![at(c), at(d)]))
         }
-        Shape::Nurbs(n) => n.bezier_points(c, d),
-        Shape::Closed(Closed::Conic { .. }) | Shape::Meridian(_) => None,
+        Shape::Closed(shape @ Closed::Conic { .. }) => conic_points(*shape, c, d),
+        Shape::Nurbs(n) => n.bezier_points(c, d).map(polynomial),
+        Shape::Meridian(_) => None,
     }
 }
 
@@ -346,15 +433,55 @@ impl<'a> Forward<'a> {
     }
 }
 
-/// `c_k`'s Taylor coefficients about `m` to `(u - m)^4` and the fifth over `[a, b]`, the rail
-/// of the point `g` (module docs); `None` where a series is not finite. `forward` is the
-/// motion run forward ([`Forward`]).
-fn rail(forward: &Forward<'_>, g: &V3, (a, b): (f64, f64), mid: f64) -> Option<[V3; ALONG + 1]> {
-    let g = Point3::new(
-        Ser::constant(g[0]),
-        Ser::constant(g[1]),
-        Ser::constant(g[2]),
-    );
+/// A vector's or a point's Bernstein coefficients along `u` over a stretch ([`bernstein`]).
+type Along = [V3; ALONG + 1];
+
+/// The motion over a stretch of `u`, as every row there reads it: it is affine in the profile
+/// point, `F = p(u) + A(u) (g - start)`, so the series of `p` and of `A`'s three columns, taken
+/// once, give each point's path as a combination of them.
+#[derive(Debug)]
+pub(super) struct Framed {
+    /// The start point and `A`'s columns: their Taylor forms in Bernstein form.
+    whole: [Along; 4],
+    /// The same with each remainder's enclosure taken at its middle (the rounding alone).
+    narrow: [Along; 4],
+    /// `A`'s columns enclosed over the whole stretch.
+    over: [V3; 3],
+}
+
+/// The most stretches [`Kept`] holds: a bound on memory (about 10 MB), not a tolerance.
+const KEPT_CAP: usize = 1 << 12;
+
+/// The frames built so far, by the bits of the stretch's ends: the cells beside each other
+/// across, and the rounds of a search, ask for the same stretches of `u`. A kept value is the
+/// one asked, bit for bit, so what is decided with it is unchanged. Emptied past [`KEPT_CAP`].
+/// The map sits behind an uncontended lock so the source stays `Sync`; a held lock builds
+/// afresh and keeps nothing (as the memo of `nurbs_hits`).
+#[derive(Debug, Default)]
+pub(super) struct Kept(Mutex<BTreeMap<[u64; 2], Option<Arc<Framed>>>>);
+
+impl Kept {
+    fn over(&self, m: &PathMotion, (a, b): (f64, f64)) -> Option<Arc<Framed>> {
+        let key = [a.to_bits(), b.to_bits()];
+        if let Some(f) = self.0.try_lock().ok().and_then(|k| k.get(&key).cloned()) {
+            return f;
+        }
+        let f = framed(m, (a, b)).map(Arc::new);
+        if let Ok(mut kept) = self.0.try_lock() {
+            if kept.len() >= KEPT_CAP {
+                kept.clear();
+            }
+            kept.insert(key, f.clone());
+        }
+        f
+    }
+}
+
+/// [`Framed`] over `[a, b]`: the Taylor coefficients about the middle to the fourth, and the
+/// fifth over the stretch; `None` where a series is not finite, the stretch spans a joint or
+/// it has no [`inner_middle`].
+fn framed(m: &PathMotion, (a, b): (f64, f64)) -> Option<Framed> {
+    let forward = Forward::new(m);
     let z = Ivl::from(0.0);
     let var = |u: Ivl| {
         let (x, dx) = if forward.flipped {
@@ -364,24 +491,72 @@ fn rail(forward: &Forward<'_>, g: &V3, (a, b): (f64, f64), mid: f64) -> Option<[
         };
         Ser::of([x, dx, z, z, z, z])
     };
-    let m = &forward.motion;
-    let at = m.eval(var(Ivl::from(mid)), g, forward.side);
-    let over = m.eval(var(Ivl::new(a, b)), g, forward.side);
-    let coord = |p: &Point3<Ser>, i: usize| [p.x.at(i), p.y.at(i), p.z.at(i)];
-    let out: [V3; ALONG + 1] = core::array::from_fn(|i| {
-        if i < ALONG {
-            coord(&at, i)
-        } else {
-            coord(&over, i)
-        }
-    });
-    out.iter().flatten().all(|x| x.is_finite()).then_some(out)
+    let at = |u: Ivl| {
+        let (p, [x, y, w]) = forward.motion.frame_at(var(u), forward.side)?;
+        Some([[p.x, p.y, p.z], x.to_array(), y.to_array(), w.to_array()])
+    };
+    let mid = inner_middle(a, b)?;
+    let (point, over) = (at(Ivl::from(mid))?, at(Ivl::new(a, b))?);
+    let taylor = |narrow: bool| -> [Along; 4] {
+        core::array::from_fn(|c| {
+            core::array::from_fn(|i| {
+                let from = if i < ALONG { &point } else { &over };
+                let x = from.get(c).map_or([Ivl::whole(); 3], |s| {
+                    let [x, y, w] = s;
+                    [x.at(i), y.at(i), w.at(i)]
+                });
+                if narrow && i == ALONG {
+                    x.map(|x| Ivl::from(x.mid()))
+                } else {
+                    x
+                }
+            })
+        })
+    };
+    let whole = taylor(false);
+    if !whole.iter().flatten().flatten().all(|x| x.is_finite()) {
+        return None;
+    }
+    let h = Ivl::from(b) - Ivl::from(a);
+    let r = (Ivl::from(mid) - Ivl::from(a)) / h;
+    let form = |t: [Along; 4]| t.map(|c| bernstein(&c, h, r));
+    let [_, x, y, w] = &over;
+    Some(Framed {
+        whole: form(whole),
+        narrow: form(taylor(true)),
+        over: [x, y, w].map(|s| {
+            let [x, y, w] = s;
+            [x.at(0), y.at(0), w.at(0)]
+        }),
+    })
+}
+
+/// `p + A w`, or `A w` with no `p`: the columns `cols` by the coordinates of `w`.
+fn combined(p: Option<&V3>, cols: [&V3; 3], w: &V3) -> V3 {
+    let ([a, b, c], [x, y, z]) = (cols, *w);
+    let carried = |i: usize| {
+        let of = |v: &V3| v.get(i).copied().unwrap_or_else(Ivl::whole);
+        let s = of(a) * x + of(b) * y + of(c) * z;
+        p.map_or(s, |p| of(p) + s)
+    };
+    core::array::from_fn(carried)
+}
+
+/// The path of the profile point `g` over a stretch, `f` its frames from `start`.
+fn rail(f: &[Along; 4], start: Point3, g: &V3) -> Along {
+    let [p, x, y, z] = f;
+    let w = by_coordinate(g, &start.to_array(), |g, s| g - Ivl::from(s));
+    core::array::from_fn(|j| {
+        let of = |c: &Along| c.get(j).copied().unwrap_or([Ivl::whole(); 3]);
+        combined(Some(&of(p)), [&of(x), &of(y), &of(z)], &w)
+    })
 }
 
 /// [`Rows`] of the fit `fit` against the sweep over the box `uv` (module docs).
 fn rows(
     profile: &Profile,
     m: &PathMotion,
+    kept: &Kept,
     fit: &NurbsSurface<3>,
     uv: Extent2d,
 ) -> Result<Rows, ApproximateError> {
@@ -406,7 +581,7 @@ fn rows(
     ) else {
         return Ok(Rows::none());
     };
-    let Some(g) = profile_points(profile, lo.y, hi.y) else {
+    let Some(Pieced { points: g, left }) = profile_points(profile, lo.y, hi.y) else {
         return Ok(Rows::none());
     };
     let (p, qs) = patch.degrees;
@@ -434,21 +609,19 @@ fn rows(
             raised(&col, ALONG)
         })
         .collect();
-    let mid = lo.x + 0.5 * (hi.x - lo.x);
-    let h = Ivl::from(hi.x) - Ivl::from(lo.x);
-    let r = (Ivl::from(mid) - Ivl::from(lo.x)) / h;
+    let Some(frames) = kept.over(m, (lo.x, hi.x)) else {
+        return Ok(Rows::none());
+    };
     let mut e = vec![[Ivl::from(0.0); 3]; (ALONG + 1) * (q + 1)];
     let mut rounding = 0.0_f64;
-    let forward = Forward::new(m);
+    let left = left.map(|l| {
+        let [x, y, z] = &frames.over;
+        combined(None, [x, y, z], &l.by).map(|w| w * l.power)
+    });
     for (k, gk) in g.iter().enumerate() {
-        let Some(c) = rail(&forward, gk, (lo.x, hi.x), mid) else {
-            return Ok(Rows::none());
-        };
-        let beta = bernstein(&c, h, r);
+        let beta = rail(&frames.whole, m.start, gk);
         // The rounding: the same with the remainder's enclosure taken at its middle.
-        let mut point = c;
-        point[ALONG] = c[ALONG].map(|x| Ivl::from(x.mid()));
-        let beta_point = bernstein(&point, h, r);
+        let beta_point = rail(&frames.narrow, m.start, gk);
         let sk = s.get(k).ok_or(ApproximateError::Defect {
             why: "the fit's rows are raised to the profile's degree",
         })?;
@@ -460,21 +633,33 @@ fn rows(
             let diff_point = by_coordinate(bp, sj, |x, y| x - y);
             rounding = rounding.max(norm_rad(&diff_point));
             if let Some(slot) = e.get_mut(j * (q + 1) + k) {
-                *slot = diff;
+                *slot = match &left {
+                    None => diff,
+                    Some(w) => by_coordinate(&diff, w, |x, y| x + y),
+                };
             }
         }
     }
-    Ok(Rows { e, q, rounding })
+    Ok(Rows {
+        e,
+        q,
+        rounding,
+        left: left.as_ref().map_or(0.0, norm_hi),
+    })
 }
 
 impl PieceBound for Source<'_> {
     type Forms = Rows;
 
+    /// A piece's rows cost a few combinations of frames kept per stretch of `u`; the first
+    /// boxes, interval jets of the whole definition.
+    const FORMS_FIRST: bool = true;
+
     /// The rows' form over `uv` ([`rows`]); none for a source [`applies`] refuses (the search
     /// asks only for one it accepts).
     fn forms(&self, fit: &NurbsSurface<3>, uv: Extent2d) -> Result<Rows, ApproximateError> {
         match self.motion {
-            Motion::Path(m) => rows(self.profile, m, fit, uv),
+            Motion::Path(m) => rows(self.profile, m, &self.framed, fit, uv),
             Motion::Screw(_) => Ok(Rows::none()),
         }
     }

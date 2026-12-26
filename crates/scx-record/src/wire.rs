@@ -131,15 +131,40 @@ use crate::tag::{SlotKind, Tag};
 /// - 31: a path sweep's net form (`path_net`) may run on past its path's ends (row PF7718: a
 ///   wall a round or a chamfer along a side edge carried on, kept as its support): the range of `u` is its net's
 ///   domain. Earlier versions wrote only the path's own range, so their layout and meaning are
-///   the same. Versions 29 and 30 are reserved for formats this reader does not know
+///   the same. Versions 29 and 30 were never written
 ///   ([`UNKNOWN_VERSIONS`]).
-pub const FORMAT_VERSION: u16 = 31;
+/// - 33: adds the basis tag 7, `several` (row PF7569: an edge, vertex or use that owes more than
+///   one proof, `Basis::Several`), with the list of its proofs, each how it is owed and its
+///   `owed` kind. Earlier versions wrote the leading one alone, so their layout is the same and
+///   their records read as they were written. Version 32 is reserved as 29 and 30 are.
+/// - 34: records more of each lead, behind the side tags 10 and 11 (`front_leads_sided`,
+///   `back_leads_sided`) and, on a support standing for a surface, 12 and 13
+///   (`front_leads_sided_standing`, `back_leads_sided_standing`), whose list holds a chain per lead: its length, then each lead of it
+///   outermost first (row PF1992: `RolledOff::before`, a roll-on piece that rolls on again).
+///   Each lead of a chain has the side of its seam its face lies on after the seam's interval
+///   (row PF5695: `RolledOff::fin`, a sense), and after the lead whether its seam ends at a
+///   vertex a station passes through (row PF5629: `RolledOff::vertex`) and, if so, the
+///   station's spine parameter and whether the vertex is the seam span's end. The stretch of
+///   the spine a lead holds on is a bound below and one above, each there or not (row PF1992:
+///   `RolledOff::on`); versions 24 to 33 wrote one bound and which side of it. Versions
+///   21 to 33 wrote no side: they defined it as away from the spine's point, so it is read from
+///   the blend (`Blend::with_lead_sides`), and only a support read with no spine is refused
+///   (`ReadCause::UnsidedLead`). A
+///   chamfer held from the edge on a link whose faces turn tangent at an end has the size tag 8,
+///   `chords_narrowing`, its two distances followed by which ends those are (row PF5703:
+///   `Blend::narrows`); no earlier version's chamfer narrowed, so its tag 7 names none.
+/// - 35: a removed feature names the proof its volume lacks (`Removed::owed`, row PF7597): after
+///   its figures, whether there is one and its `owed` kind. The fifth version whose body layout
+///   differs. An earlier body does not say, and an amount in it may be short or its area sampled:
+///   its features read with their figures and `legacy_removed`, but one taken whole by a round, which
+///   is exact.
+pub const FORMAT_VERSION: u16 = 35;
 
-/// Versions below [`FORMAT_VERSION`] this reader does not know: 29 (row PF1992) and 30 (row
-/// PF5361), reserved for formats not in this code yet. A record of either is
-/// [`ReadCause::BadVersion`], kind `Unsupported`. The row that adds its format takes its number
-/// off this list.
-pub(crate) const UNKNOWN_VERSIONS: [u16; 2] = [29, 30];
+/// Versions below [`FORMAT_VERSION`] this reader does not know, none of them ever written: 29 (set
+/// aside for row PF1992, whose format is 34) and 32 (row PF7730) stay unused, and 30 is reserved for
+/// row PF5361. A record of one is [`ReadCause::BadVersion`], kind `Unsupported`. A row that writes one
+/// of them takes its number off this list.
+pub(crate) const UNKNOWN_VERSIONS: [u16; 3] = [29, 30, 32];
 
 /// Who wrote a record, where the caller knows it. A record names its format version, not the
 /// code that wrote it, and under format version 23 the two decide different things: a support

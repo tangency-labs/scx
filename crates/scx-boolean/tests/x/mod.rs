@@ -34,3 +34,18 @@ pub(crate) fn removal_recorded<I>(d: &Done<I>, exact: f64, what: &str) {
     let bound = removed_bound(d);
     assert!(bound >= exact, "{what}: bound {bound} < {exact}");
 }
+
+/// `d` says it touches itself at one point ([`WarningKind::Pinched`], `PF8581`) and nothing else.
+pub(crate) fn touch_named_alone<I>(d: &Done<I>, what: &str) {
+    let list = &d.report.warnings;
+    assert!(
+        matches!(
+            list[..],
+            [scx_brep::op::Warning {
+                kind: WarningKind::Pinched { .. },
+                ..
+            }]
+        ),
+        "{what}: {list:?}"
+    );
+}

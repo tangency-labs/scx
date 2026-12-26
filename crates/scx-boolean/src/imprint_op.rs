@@ -107,6 +107,8 @@ fn imprinted_on(
         }
     }
     let ops = Operands { a: target, b: tool };
+    let drawn = crate::clearance::drawn_in(ops, *cx.doc, cx.promotes(), budget, cx.stop)?;
+    let ops = drawn.ops(ops);
     let mut found = interfere(ops, budget, cx.stop)?;
     let mut ff = face_face(ops, &mut found, budget, cx.stop)?;
     if what == Imprint::Edges {
@@ -125,7 +127,9 @@ fn imprinted_on(
         budget,
         cx.stop,
     )?;
-    finish_target(m, cx, budget)
+    let mut done = finish_target(m, cx, budget)?;
+    done.changes = drawn.since(done.changes, &done.body);
+    Ok(done)
 }
 
 /// Leaves the target's part of the stage-5 draft: the tool's faces go, then what only they

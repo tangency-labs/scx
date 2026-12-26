@@ -3033,6 +3033,12 @@ fn a_fin_past_a_lone_quarter_bends_axis_under_the_zone_by_its_ball_is_gone() {
                             && sides.len() <= 2,
                         "{what}: {fins:?} {sides:?}"
                     );
+                    // the fin's own record holds the fin, whatever the sides' say; and in the far
+                    // frame both sides have one
+                    assert!(theta * 3.0 * e * e <= fins[0].bound, "{what}: {fins:?}");
+                    if frame.origin() != Point3::ORIGIN && rho == 2.0 && e == 1.1e-5 {
+                        assert_eq!(sides.len(), 2, "{what}: {sides:?}");
+                    }
                     assert_warned_per_record(&m.body, &m.faces.warnings, &what);
                     let off = (mass.volume - truth).abs();
                     // the fin's own record holds it, the sides' only their rounding

@@ -715,3 +715,49 @@ fn one_point_exactly_reads_the_row_the_surface_is_drawn_from() {
     assert!(read(&[near, point, far], vec![0.0, 0.0, 0.5, 1.0, 1.0]));
     assert!(!read(&[near, long, far], vec![0.0, 0.0, 0.5, 1.0, 1.0]));
 }
+
+/// Row `PF7505`: a row whose stored products are one point's, rounded, is found from the stored numbers
+/// however the net was made; what comes off is each product's exact error, on that row alone. A row no
+/// one point makes is not: two controls of weight 1 that differ by one unit leave none.
+#[test]
+fn rows_rounding_is_read_off_the_stored_products() {
+    let made = |p: [f64; 3]| {
+        let far = |x: f64| [x, 1.0, 0.1];
+        let rows = [[p, far(0.0)], [p, far(1.0)], [p, far(2.0)]];
+        let rows: Vec<Vec<([f64; 3], f64)>> = rows
+            .iter()
+            .zip([1.0, MID, 1.0])
+            .map(|(r, w)| r.iter().map(|&p| (p, w)).collect())
+            .collect();
+        spline([2, 1], &rows)
+    };
+    let s = made([0.1, 0.3, 0.7]);
+    assert!(!s.one_point_exactly(ParamAxis::U, 0.0));
+    let (w, h) = (s.weights().unwrap(), s.weighted_points().unwrap());
+    let again = |h: Net<[f64; 3]>| {
+        let knots = |axis| s.knot_vector(axis).clone();
+        let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
+        NurbsSurface::from_homogeneous(u, v, h, w.clone()).unwrap()
+    };
+    for s in [s.clone(), again(h.clone())] {
+        let r = s.rows_rounding(ParamAxis::U, &[0.0]).unwrap();
+        assert_eq!(r.points, [[0.1, 0.3, 0.7]]);
+        let off = r.net.weighted_points().unwrap();
+        let e = [0.1, 0.3, 0.7].map(|x| -two_prod(x, MID).1);
+        assert!(e.iter().any(|&e| e != 0.0));
+        for i in 0..3 {
+            assert_eq!(off.get(i, 0), Some(&if i == 1 { e } else { [0.0; 3] }));
+            assert_eq!(off.get(i, 1), Some(&[0.0; 3]));
+        }
+        let far = e.iter().map(|e| (e / MID) * (e / MID)).sum::<f64>().sqrt();
+        assert!(r.by >= far * (1.0 - 1e-15) && r.by <= far * (1.0 + 1e-14));
+    }
+    // the other row is no point, and between the rows there is no row
+    assert!(s.rows_rounding(ParamAxis::U, &[0.0, 1.0]).is_none());
+    assert!(s.rows_rounding(ParamAxis::U, &[0.5]).is_none());
+    // both ends' controls have weight 1: each allows its own number alone
+    let mut one_off = h.points().to_vec();
+    one_off[0][0] = one_off[0][0].next_up();
+    let one_off = again(Net::new(3, 2, one_off).unwrap());
+    assert!(one_off.rows_rounding(ParamAxis::U, &[0.0]).is_none());
+}

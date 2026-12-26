@@ -289,7 +289,7 @@ fn rounds_to_truth(c: f64, end: End, r: f64, rel: f64) {
 /// or marched owing [`Owed::RibTrace`]) and lies on the round and on the cylinder within it,
 /// and the body holds the truth within 1e-12, the pin's bar. Built under `proofs`; under
 /// [`Proofs::Sample`] the rib may also be the march's sampled arm's, recorded
-/// `Decided { MarchCert }` (row PF3784). Returns the rib's basis.
+/// `Decided { MarchCert }` (row PF3784). Returns the rib's basis, the leading debt of several.
 fn rounds_to_truth_on_its_rib(c: f64, end: End, r: f64, proofs: Proofs) -> Basis {
     let b = body(c, end);
     let asks = [BlendAsk {
@@ -341,13 +341,16 @@ fn rounds_to_truth_on_its_rib(c: f64, end: End, r: f64, proofs: Proofs) -> Basis
                     }
                 )
                 || (proofs.samples()
-                    && rec.basis
+                    && rec.basis.lead()
                         == Basis::Decided {
                             owed: Owed::MarchCert
-                        }),
+                        }
+                    // beside the march, its margin alone (row PF7569)
+                    && rec.basis.debts().sampled().all(|o| o == Owed::TraceMargin)
+                    && rec.basis.debts().deferred().next().is_none()),
             "{end:?} c {c} r {r}: {rec:?}"
         );
-        ribs.push(rec.basis);
+        ribs.push(rec.basis.lead());
         let delta = rec.acc.length().mm();
         assert!(
             on_round <= delta && on_wall <= delta,

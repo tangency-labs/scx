@@ -5,7 +5,8 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use scx_lab::case::Value;
+use scx_brep::{Brep, EdgeId};
+use scx_lab::case::{Edges, Node, Value};
 use scx_lab::json::Json;
 use scx_lab::pin::{Allowance, compare_within};
 use scx_lab::run::Scope;
@@ -483,4 +484,63 @@ fn the_edge_between_two_rounds_is_off_on_solidcores_side() {
     // counted as a diagnostic, never as agreement
     assert_eq!(s.pin_edges_off(), [x.edge]);
     assert_ne!(s.standing, Standing::Agree);
+}
+
+/// `acid_7_holed_cone`'s round asks for the top's whole outline on both kernels, wherever the
+/// holes have their seams (PF7688): every edge of the top face and no other. On the pin those are
+/// six arcs of the rim and six of the holes, one of these in two halves where that hole's seam
+/// faces the axis (`one_inside`); scx's draft parts more of the holes' arcs by itself.
+#[test]
+fn the_holed_cones_picks_cover_its_whole_top_outline_on_both_kernels() {
+    let path = format!(
+        "{}/../scx-lab/cases/acid_7_holed_cone.rhai",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let source = std::fs::read_to_string(path).unwrap();
+    let outline = |body: &Brep| -> Vec<EdgeId> {
+        let top = scx_lab::hollow::faces_at(body, &[[0.0, 0.0, 200.0]]).unwrap();
+        let face = body.face(top[0]).unwrap();
+        let mut ids: Vec<_> = face.uses().map(|u| u.edge().id()).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let halved = |body: &Brep| {
+        body.vertices().any(|v| {
+            let p = v.point();
+            (p.x + 27.0).abs() < 1e-6 && p.y.abs() < 1e-6 && (p.z - 200.0).abs() < 1e-6
+        })
+    };
+    for (seams, want) in [("outside", 12), ("one_inside", 13)] {
+        for nurbs in ["off", "on"] {
+            let point: Point = [("rounds", "yes"), ("seams", seams), ("nurbs", nurbs)]
+                .map(|(k, v)| (k.to_string(), text(v)))
+                .into();
+            let case = scx_lab::load(&source, &point).unwrap();
+            let node = case.shown().unwrap();
+            let (body, picked) = scx_lab::run::blend_targets(&case, node, Mode::Sample)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            assert_eq!(picked, outline(&body), "scx, {seams}, nurbs {nurbs}");
+            assert!(picked.len() >= want, "scx, {seams}, nurbs {nurbs}");
+            assert!(seams == "outside" || halved(&body), "scx, nurbs {nurbs}");
+            if nurbs == "on" {
+                continue; // the pin's input is converted face by face, its edges the same
+            }
+            let Some(Node::Blend { body, from, .. }) = case.nodes.get(node) else {
+                panic!("the last step is the round");
+            };
+            let [Edges::At { points }] = from.as_slice() else {
+                panic!("the round takes the edges at points");
+            };
+            let mut before = case.clone();
+            before.expects.clear();
+            before.show = Some(*body);
+            let Some(Read::Opened(body)) = scx_lab_pin::side::run(&before, &|| 0.0).read else {
+                panic!("the pin's body before the round is not read, {seams}");
+            };
+            let picked = scx_lab::hollow::edges_at(&body, points).unwrap();
+            assert_eq!(picked, outline(&body), "the pin, {seams}");
+            assert_eq!(picked.len(), want, "the pin, {seams}");
+            assert_eq!(halved(&body), seams == "one_inside", "the pin, {seams}");
+        }
+    }
 }

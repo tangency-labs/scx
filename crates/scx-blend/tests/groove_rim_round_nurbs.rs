@@ -261,13 +261,14 @@ fn rounded(b: Brep, edges: Vec<EdgeId>, rims: &[f64], nurbs: bool, proofs: Proof
     out
 }
 
-/// The groove's flat arcs rounded: 29 faces, the pin's, and the volume.
+/// The groove's flat arcs rounded: 27 faces and the volume. The pin has 29: it splits the two
+/// rounds the torus's seam crosses (docs/12 `seam-split-blend-face`; row PF7705).
 fn groove(nurbs: bool, proofs: Proofs) -> f64 {
     let b = body(10.0, &[0.0]);
     let edges = flat_rim_edges(&b);
     let rim = 24.0_f64.sqrt();
     let out = rounded(b, edges, &[rim, -rim], nurbs, proofs);
-    assert_eq!(out.faces().count(), 29, "{nurbs} {proofs:?}");
+    assert_eq!(out.faces().count(), 27, "{nurbs} {proofs:?}");
     vol(&out)
 }
 

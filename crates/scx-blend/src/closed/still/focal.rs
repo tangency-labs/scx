@@ -30,12 +30,11 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, Still, Support};
-use scx_surface::{Cylinder, Surface};
+use scx_surface::blend::{Blend, Size, Still, Support};
+use scx_surface::{Cylinder, Plane, Surface};
 
 use super::{Ask, EFF_ZERO_SQRT, SHARE, constant2, foot_on};
 use crate::TraceError;
-use crate::chain::curve_of;
 
 /// The pin's stations along the edge (`edge_match`'s `STATIONS`, 16 spans).
 const STATIONS: u32 = 16;
@@ -165,7 +164,7 @@ pub(super) fn along(
         return Ok(Match::None);
     };
     let (s, toward) = (support.surface(), support.side().sign());
-    let (curve, [a, b]) = curve_of(ask.body, ask.edge)?;
+    let (curve, [a, b]) = ask.edge.curve(ask.body)?;
     let (mut all, mut some, mut crosses) = (true, false, false);
     let mut side = 0.0_f64;
     let mut least = f64::INFINITY;
@@ -236,6 +235,31 @@ pub(super) fn along(
     } else {
         Match::None
     })
+}
+
+/// Whether support `k`'s face is as wide as the asked ball at the edge's middle: where it is not,
+/// [`along`] reads no [`Match::Full`].
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(super) fn wide_at_middle(
+    ask: &Ask<'_, '_>,
+    k: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (Some(s), Size::Constant(r)) = (ask.blend.supports().get(k), ask.blend.size()) else {
+        return Ok(false);
+    };
+    let (curve, [a, b]) = ask.edge.curve(ask.body)?;
+    let p = curve.point(0.5 * (a + b));
+    let seed = ask.seeds.get(k).copied();
+    let Some((uv, _)) = foot_on(s.surface(), p, seed, budget, stop)? else {
+        return Ok(false);
+    };
+    let rho = radius_at(s.surface(), None, uv, s.side().sign());
+    Ok((rho - r.mm()).abs() <= ask.tol)
 }
 
 /// The face's larger radius of curvature toward the ball (infinite where it bends away or
@@ -373,7 +397,7 @@ pub(super) fn contacts(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Contacts, TraceError> {
-    let (_, [a, b]) = curve_of(ask.body, ask.edge)?;
+    let (_, [a, b]) = ask.edge.curve(ask.body)?;
     let mut near = ask.seeds;
     let mut out = Vec::new();
     for i in 0..=STATIONS {
@@ -413,8 +437,10 @@ pub(super) struct Read {
 
 /// The still ball on the cylinder of the ball's radius `r` about the line through `centre`
 /// along `along`, read as support `k`'s face: the ball touching the other face whose centre
-/// is on that line, reached from `ask`'s rails ([`Blend::still`]). `None` where the line
-/// gives no cylinder or no such ball.
+/// is on that line, reached from `ask`'s rails ([`Blend::still`]). Another NURBS face is read as
+/// its tangent plane at `centre`'s foot on it (row `PF7913`), Newton's step to the ball that
+/// touches it: [`still`]'s walk takes the plane again until the ball stands on the face. `None`
+/// where the line gives no cylinder or no such ball.
 ///
 /// # Errors
 ///
@@ -453,10 +479,30 @@ fn on_line(
         return Ok(None);
     };
     let as_read = Support::new(Arc::new(cylinder), own.side(), rail);
-    let pair = if k == 0 {
-        [as_read, s1.clone()]
+    let other = if k == 0 { s1 } else { s0 };
+    let other = if matches!(other.surface(), Surface::Nurbs(_)) {
+        let near = ask.seeds.get(1 - k).copied();
+        let Some((uv, foot)) = foot_on(other.surface(), centre, near, budget, stop)? else {
+            return Ok(None);
+        };
+        let normal = other.surface().normal(uv, [Approach::Above; 2]);
+        let plane = normal
+            .map(scx_num::vector3d::UnitVec3::as_vec)
+            .and_then(|n| {
+                let x = any_square(n);
+                Some(Plane::new(Frame::new(foot, n, x)?))
+            });
+        let (Some(plane), Some(rail)) = (plane, constant2(Point2::ORIGIN)) else {
+            return Ok(None);
+        };
+        Support::new(Arc::new(Surface::Plane(plane)), other.side(), rail)
     } else {
-        [s0.clone(), as_read]
+        other.clone()
+    };
+    let pair = if k == 0 {
+        [as_read, other]
+    } else {
+        [other, as_read]
     };
     let Ok(blend) = Blend::new(
         pair,
@@ -517,7 +563,7 @@ pub(super) fn still(
     stop: &Stop,
 ) -> Result<Option<Read>, TraceError> {
     let [s0, s1] = ask.blend.supports();
-    let own = if k == 0 { s0 } else { s1 };
+    let (own, other) = if k == 0 { (s0, s1) } else { (s1, s0) };
     let toward = own.side().sign();
     let Some(&seed) = ask.seeds.get(k) else {
         return Ok(None);
@@ -557,7 +603,9 @@ pub(super) fn still(
             return Ok(None);
         };
         let moved = (at - c).length();
-        if moved <= SHARE * ask.tol || (moved <= ask.tol && moved > 0.5 * last) {
+        let still_moves = !(moved <= SHARE * ask.tol || (moved <= ask.tol && moved > 0.5 * last));
+        // on another net's tangent plane the ball must touch the net itself
+        if !still_moves && touches(other, c, r, ask, budget, stop)? {
             settled = true;
             break;
         }
@@ -576,13 +624,10 @@ pub(super) fn still(
         return Ok(None);
     }
     // the great circle between the edge's ends, on the face at every step
-    let Some(edge) = ask.body.edge(ask.edge) else {
+    let Some([start, end]) = ask.edge.vertices(ask.body) else {
         return Ok(None);
     };
-    let (Some(e0), Some(e1)) = (
-        still.towards(edge.start().point()),
-        still.towards(edge.end().point()),
-    ) else {
+    let (Some(e0), Some(e1)) = (still.towards(start.point()), still.towards(end.point())) else {
         return Ok(None);
     };
     let c = still.centre();
@@ -618,6 +663,23 @@ pub(super) fn still(
         off: gap + (radius - r).abs() + still.gap(),
         walk,
     }))
+}
+
+/// Whether the ball of radius `r` about `c` touches `s`, to the share of the tolerance, where `s`
+/// is a NURBS face, which [`on_line`] read as a tangent plane; any other it solved as it is.
+fn touches(
+    s: &Support,
+    c: Point3,
+    r: f64,
+    ask: &Ask<'_, '_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    if !matches!(s.surface(), Surface::Nurbs(_)) {
+        return Ok(true);
+    }
+    let foot = foot_on(s.surface(), c, None, budget, stop)?;
+    Ok(foot.is_some_and(|(_, q)| ((q - c).length() - r).abs() <= SHARE * ask.tol))
 }
 
 /// The ball's centre and the focal curve's unit tangent where the edge's `end` (0 or 1) `v`

@@ -202,11 +202,24 @@ fn a_rim_whose_top_falls_away_and_rises_is_chamfered_at_its_sections_volume() {
         (8.0, 819.689_900),
         (8.2, 865.008_752),
     ] {
-        let (made, report) = chamfered(&body, &rim, d, Proofs::Sample).unwrap();
-        assert_eq!(report.class, Class::Solid, "{d} {report:?}");
-        assert!(report.is_clean(), "{d} {report:?}");
-        let v = vol(&made);
-        assert!((v - (bare - wedge)).abs() < 1e-3, "{d}: {v} {bare} {wedge}");
+        // 8.2 is the last size short of the limit (8.266): under both proofs (row PF5703)
+        let proofs: &[Proofs] = if d > 8.1 {
+            &[Proofs::Sample, Proofs::Prove]
+        } else {
+            &[Proofs::Sample]
+        };
+        for &proofs in proofs {
+            let (made, report) = chamfered(&body, &rim, d, proofs).unwrap();
+            assert_eq!(report.class, Class::Solid, "{d} {proofs:?} {report:?}");
+            if proofs == Proofs::Sample {
+                assert!(report.is_clean(), "{d} {report:?}");
+            }
+            let v = vol(&made);
+            assert!(
+                (v - (bare - wedge)).abs() < 1e-3,
+                "{d} {proofs:?}: {v} {bare} {wedge}"
+            );
+        }
     }
 }
 
@@ -389,9 +402,10 @@ fn moved_poles(net: &NurbsSurface<3>, axis: usize, way: f64) -> NurbsSurface<3> 
 /// way. At a pole the rim runs along `x`, so a row moved along `y` or `z` stays in the section's plane,
 /// and one moved along `x` leaves it. Where a chamfer is made it is the ball's to the fit.
 ///
-/// Six of the twelve are refused before a section is read: the edge's own reading takes the net's
-/// normal at the pole, which the moved row turns, and finds no wedge there or a tangent end. That is
-/// a gap of that reading, and is held here as it is: no other refusal, and no wrong body.
+/// Two of the twelve are refused before a section is read: the trace's seed takes the net's normal at
+/// the pole, which the moved row turns, and finds no wedge there. That is a gap of that reading, and is
+/// held here as it is: no other refusal, and no wrong body. Four more were refused as tangent ends
+/// until an end was read by the limit its edge comes in to (row `PF7170`).
 #[test]
 fn a_rim_through_a_pole_moved_by_a_rounding_is_chamfered_at_its_sections_volume_or_refused() {
     for op in [BooleanOp::Subtract, BooleanOp::Union] {
@@ -418,19 +432,12 @@ fn a_rim_through_a_pole_moved_by_a_rounding_is_chamfered_at_its_sections_volume_
                     .with_proofs(proofs)
                     .with_geometry_promotion_disabled(true);
                 let got = chamfered_under(&body, &ball_rim(&body), 1.0, &settings);
-                let unread = match op {
-                    BooleanOp::Subtract => axis == 2 || (axis == 1 && way < 0.0),
-                    _ => axis == 2 || (axis == 0 && way > 0.0),
-                };
-                if unread {
-                    let cause = match got {
-                        Err(InsertError::Plan(PlanError::Trace { cause, .. })) => cause,
-                        got => panic!("{what}: {:?}", got.map(|(_, report)| report)),
+                let unread = op == BooleanOp::Subtract && axis != 0 && way < 0.0;
+                if unread && let Err(got) = &got {
+                    let InsertError::Plan(PlanError::Trace { cause, .. }) = got else {
+                        panic!("{what}: {got:?}");
                     };
-                    let early = matches!(
-                        cause,
-                        TraceError::KnifeEdge { .. } | TraceError::TangentEnd { .. }
-                    );
+                    let early = matches!(cause, TraceError::KnifeEdge { .. });
                     assert!(early, "{what}: {cause:?}");
                     continue;
                 }

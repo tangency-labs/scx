@@ -197,6 +197,10 @@ fn left_of(
 ) -> Result<Left, BooleanError> {
     let (r, up) = (n.record, 1.0 + gamma(8));
     let zone = body.resolution().zone().mm();
+    // An estimate gives no width to look within ([`Removed::owed`]).
+    if r.owed.is_some() {
+        return Ok(Left::Whole);
+    }
     let lens = Lens::of(&r, &n.piece, zone);
     let Some(open) = lens.open(body, budget, stop)? else {
         return Ok(Left::Whole);
@@ -215,6 +219,7 @@ fn left_of(
             how: r.how,
             area,
             bound,
+            owed: r.owed,
         })
     } else {
         Left::Whole
@@ -572,6 +577,7 @@ fn steps(
             let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
             combine_with(left, tool, &rule, across, &mut step)
         }
+        .inspect_err(|_| cx.scratch.note_unreported(report.work))
         .map_err(whole_limit)?;
         let Done {
             body: made,
@@ -597,7 +603,13 @@ fn steps(
     let changes = settled(changes, &body);
     let held: Vec<Neck<'_>> = held_a.into_iter().chain(held_b).collect();
     let mut budget = Budget::new(limit.saturating_sub(report.work));
-    let body = settle_necks(body, &held, &mut budget, cx).map_err(whole_limit)?;
+    let body = settle_necks(body, &held, &mut budget, cx)
+        .inspect_err(|_| {
+            cx.scratch
+                .note_unreported(report.work.saturating_add(budget.used()));
+        })
+        .map_err(whole_limit)?;
     report.work = report.work.saturating_add(budget.used());
-    Ok(Done::new(body, changes, report))
+    // Two parts of one operand may meet at a vertex alone: that touch is the operand's own.
+    Ok(Done::new(body, changes, report).say_pinched(&[a, b]))
 }

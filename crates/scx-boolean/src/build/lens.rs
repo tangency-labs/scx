@@ -51,6 +51,7 @@ use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::Side;
 use crate::imprint::Imprint;
 use crate::own_crossing::OwnCrossings;
+use crate::standing::farther;
 
 /// A face of the draft that collapses, as [`lens`] or [`crevice`] reads it: `face` is left
 /// out, and `across` runs along `kept` where it ran along `gone` (one edge for a lens, the
@@ -81,7 +82,8 @@ struct Collapse {
 /// only once the lens above it is collapsed). The edge kept lies off the surface of the
 /// face it newly bounds by up to its certified gap there (and its new use's fitted
 /// pcurve's): where that passes its reach, its accuracy is raised to it (`Measured`), with
-/// a [`Raise`] and a [`WarningKind::AccuracyRaised`] warning.
+/// a [`Raise`] and a [`WarningKind::AccuracyRaised`] warning; inside its reach, a record of
+/// the walls it had becomes one of those it has ([`farther`], PF8506).
 ///
 /// A strip that passes its spread test but whose `across` does not cover its footprint
 /// refuses the op, [`BooleanRefusal::ThinnerThanResolution`] naming the strip's and
@@ -937,6 +939,11 @@ fn collapse(
                 basis: Basis::Measured,
             })),
         );
+    } else if let Some(r) = before.as_deref().and_then(|r| farther(r, c.far)) {
+        // Inside its reach too the record is of the walls the edge had: a crossing of two proved to
+        // 2e-12 stands 5e-6 off a third (PF8506).
+        let slot = &mut m.draft.edge_mut(c.kept).ok_or_else(defect)?.accuracy;
+        scx_brep::op::rewrite(slot, Some(Arc::new(r)));
     }
     let written = m
         .draft
@@ -1047,6 +1054,7 @@ fn collapse(
         how: Removal::Collapsed,
         area: c.area,
         bound: c.area * c.width.max(zone),
+        owed: None,
     });
     Ok(true)
 }

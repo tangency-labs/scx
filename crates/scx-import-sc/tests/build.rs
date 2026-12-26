@@ -87,6 +87,36 @@ fn a_tetrahedron_has_its_closed_form_volume_and_area() {
     near(a, 1.5 + 3f64.sqrt() / 2.0, 1e-12, "area");
 }
 
+/// SolidCraft's `a_stored_body_with_a_tolerance_over_the_limit_is_still_a_body`
+/// (`crates/kernel-solidcore/src/native.rs`, #37498) and
+/// `a_loose_step_part_saved_by_an_older_version_can_be_measured`: 0.70.0 stored loose parts with
+/// edge and vertex tolerances past the 1 mm a body of the pin may have, so that nothing could
+/// measure them. Here a tolerance is what the entity states of itself, with no most: a
+/// tetrahedron of legs 10 with one edge and its ends stating 1.04 opens, keeps that
+/// statement (half of it, a radius) and measures its closed form.
+#[test]
+fn a_stored_body_with_a_tolerance_past_a_millimetre_opens_and_measures() {
+    let small = tetra();
+    let mut b = faceted(
+        &TETRA.map(|p| p.map(|x| 10.0 * x)),
+        &[&TETRA_FACES],
+        small.regions,
+    );
+    b.edges[0].tolerance = 1.04;
+    for v in b.edges[0].vertices {
+        b.vertices[v as usize].tolerance = 1.04;
+    }
+    let body = finished(&b);
+    let (v, a) = measures(&body);
+    near(v, 1000.0 / 6.0, 1e-9, "volume");
+    near(a, 100.0 * (1.5 + 3f64.sqrt() / 2.0), 1e-9, "area");
+    let stating: Vec<f64> = body
+        .edges()
+        .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()))
+        .collect();
+    assert_eq!(stating, [0.52]);
+}
+
 #[test]
 fn a_void_is_taken_out_of_the_volume() {
     let b = finished(&hollow());

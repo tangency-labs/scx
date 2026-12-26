@@ -133,10 +133,12 @@ pub(super) fn plan<'a>(
             return None;
         }
     }
+    // a length inside the resolution says no more than none (row PF8011)
+    let resolved = body.resolution().zone();
     let mut rim_edges = 0;
     for e in body.edges() {
         cx.stop.check().ok()?;
-        if e.fins().len() != 2 || e.accuracy().is_some() {
+        if e.fins().len() != 2 || e.accuracy().is_some_and(|r| r.beyond(resolved)) {
             return None;
         }
         let EdgeShape::Curve { curve, .. } = e.shape() else {

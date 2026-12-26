@@ -45,7 +45,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
-use scx_surface::{Aim, GapError, Short, seam_angle};
+use scx_surface::{GapError, Short, seam_proved_within};
 use scx_surface::{Surface, SurfaceError};
 
 use crate::error::LocalError;
@@ -566,7 +566,7 @@ fn hermite(a: &[[f64; 3]; 4], b: &[[f64; 3]; 4], degree: u8) -> Result<NurbsCurv
 
 /// Whether the faces across `e` are proved tangent along it within the pin's 5 degrees
 /// ([`RAIL_TANGENCY`]), by the certified largest angle of their normals
-/// (`scx_surface::seam_angle`) over their exact NURBS images. An analytic face's image is
+/// (`scx_surface::seam_proved_within`) over their exact NURBS images. An analytic face's image is
 /// taken over its box; where the kind is closed (a turned face), the edge is read in two
 /// halves, each over an image a turn wide centred on the half, so no image's own seam lies
 /// on the piece it is read along. A NURBS face closed across a direction (a round all the
@@ -643,21 +643,14 @@ pub(super) fn tangent(
         let [sa, sb] = &images[..] else {
             return Ok(false);
         };
-        match seam_angle(
-            curve,
-            &piece,
-            [sa, sb],
-            Aim::Against(RAIL_TANGENCY),
-            budget,
-            stop,
-        ) {
-            Ok(angle) if angle.exceeds(RAIL_TANGENCY) == Some(false) => {}
+        match seam_proved_within(curve, &piece, [sa, sb], RAIL_TANGENCY, budget, stop) {
+            Ok(true) => {}
             Err(_) if stop.check().is_err() => return Err(LocalError::Stopped),
             Err(GapError::Undecided {
                 why: Short::Exhausted(_),
                 ..
             }) => return Err(LocalError::SeamProofExhausted(e)),
-            Ok(_) | Err(_) => return Ok(false),
+            Ok(false) | Err(_) => return Ok(false),
         }
     }
     Ok(true)

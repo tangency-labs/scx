@@ -30,7 +30,7 @@ use crate::sc::{
 fn near(case: &str, got: f64, want: f64) {
     assert!(
         (got - want).abs() <= 1e-8 * want.abs(),
-        "{case}: {got} against the pin's {want}"
+        "{case}: {got} against {want}"
     );
 }
 
@@ -104,13 +104,18 @@ fn wr698() -> (Brep, EdgeId) {
 }
 
 /// The pin's volumes of `wr698` as joined and with its root blended 2 (its `blend` at
-/// 22d4cd3e4c: `Round`, `Curvature` and `Chamfer`). `CURVATURE` is the truth too: the
+/// 22d4cd3e4c: `Round` and `Curvature`). `CURVATURE` is the truth too: the
 /// equal-area section of order 2 integrated outside the kernel gives 38083.0255878854, and
 /// with the ball shrinking in the edge's normal plane instead 38083.0206922 (row `PF5084`).
 const PLAIN: f64 = 37_987.928_307_357_281;
 const ROUNDED: f64 = 38_077.744_237_816_536;
 const CURVATURE: f64 = 38_083.025_587_885_095;
-const CHAMFERED: f64 = 38_074.009_263_905_391;
+/// What the root's chamfer 2 adds, held 2 along the plate and 2 of arc along the pipe at every
+/// station (row `PF1992`, rulings D59, D70 = B), apart from both kernels: the moving-plane
+/// integral `|P'| A - M . N'` of the sections from the plain cylinder and plane, clipped by the
+/// plate's side `x = 0` and the pipe's end (two orders agree to 1e-9). The pin's fixed offsets
+/// add 86.080957.
+const CHAMFER_ADDS: f64 = 108.991_532_40;
 
 /// The pipe's root rounded to `order` of radius 2.
 fn smooth(order: SmoothOrder) -> Brep {
@@ -232,15 +237,15 @@ fn a_steep_pipes_root_rounded_to_curvature_is_sound() {
 /// `blend_fillet_section_definition_box.rs::a_chamfers_chord_is_enclosed_by_its_own_constructor_only`
 /// and `::a_chamfer_held_to_its_setback_at_every_station_is_not_enclosed_as_a_chord`
 /// (tangency-labs/solidcraft#20432, #31252): the body they read, `wr698`'s root chamfered 2
-/// (a chord on the pipe and the plate), builds sound with one face more and holds the pin's
-/// volume.
+/// (a chord on the pipe and the plate), builds sound with one face more and holds the volume of
+/// the chamfer held along both faces, not the pin's.
 #[test]
-fn wr698_root_chamfered_2_is_the_pins_body() {
+fn wr698_root_chamfered_2_holds_its_distances_volume() {
     let (b, root) = wr698();
     let c = chamfer(&b, &[root], 2.0).unwrap();
     sound("chamfer 2", &c);
     assert_eq!(c.faces().count(), b.faces().count() + 1);
-    near("chamfer 2", vol(&c), CHAMFERED);
+    near("chamfer 2", vol(&c), PLAIN + CHAMFER_ADDS);
 }
 
 /// `mass_enclosure.rs::a_g2_rounds_enclosure_holds_the_volume_its_definition_bounds_whatever_its_net`:

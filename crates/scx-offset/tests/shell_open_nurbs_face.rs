@@ -136,12 +136,20 @@ fn an_inset_wall_extends_an_open_nurbs_face_past_its_patch() {
         .id();
     assert!((vol(&b) - 2000.0).abs() <= 1e-9 * 2000.0);
     assert_eq!(class(&b), Class::Solid);
-    let s = with_cx(|cx| shell(&b, &[open], Length::from_mm(-1.0), Join::Extend, cx))
-        .unwrap()
-        .body;
-    assert_eq!(class(&s), Class::Solid);
-    let got = vol(&s);
-    assert!((got - 848.0).abs() <= 1e-9 * 848.0, "{got}");
+    // read as the plane it is, the open face needs no extending; kept a net, it is extended
+    let [read, s] = [false, true].map(|promotion_off| {
+        let d = Document::default();
+        let settings = Settings::new().with_geometry_promotion_disabled(promotion_off);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let made = shell(&b, &[open], Length::from_mm(-1.0), Join::Extend, &mut cx);
+        made.unwrap().body
+    });
+    for s in [&read, &s] {
+        assert_eq!(class(s), Class::Solid);
+        let got = vol(s);
+        assert!((got - 848.0).abs() <= 1e-9 * 848.0, "{got}");
+    }
     // The cavity's ceiling under the tall leg's moved wall, x from 9 to 10 at z = 5, lies on
     // the open face's NURBS extended past its patch (x from 10).
     let at = |p: Point3| {

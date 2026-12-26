@@ -18,7 +18,9 @@
 //! counter-clockwise about the natural normal (an outer loop) the counter-clockwise run stays
 //! the loop and the clockwise one becomes a hole; on a clockwise loop (a hole) two clockwise
 //! runs are two holes. Where a sign does not show, or the signs say anything else (a cut between
-//! two outer loops), the slit is left and the check names it.
+//! two outer loops), the slit is left and the check names it. On a surface that closes on
+//! itself, a run that closes clear of the poles, clockwise, is a hole whatever the other run
+//! passes (`kept_by_area`).
 
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +38,7 @@ use crate::draft::Draft;
 use crate::id::{EdgeId, FaceId};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::tables::Tables;
+use crate::view::{Edge, Stage};
 
 /// Whether face `f` uses edge `e` twice, in opposite senses, with pcurves at one place of
 /// its surface at the edge's middle: under half the surface's wrap apart along both
@@ -182,6 +185,12 @@ fn split_out(
 /// outer loop from a hole. There all three must close in uv, clear of the poles
 /// ([`closes_in_uv`]): the loop closing puts its runs and the slit in one unrolled copy of the
 /// surface, a plane, and the plane's reading holds.
+///
+/// Where one run alone closes, clockwise, it is a hole and the other run stays the loop, whatever
+/// that one passes: the closed run bounds a disc of the unrolled surface on its right, clear of
+/// the poles, and the face lies on its left, so outside the disc, as do the slit, which runs in
+/// the face, and the other run at the slit's far end. A closed run counter-clockwise beside one
+/// that does not close says nothing.
 fn kept_by_area(
     rec: &FaceRecord,
     whole: &[EdgeUse],
@@ -191,12 +200,15 @@ fn kept_by_area(
 ) -> Option<bool> {
     let dom = rec.surface.domain();
     let wraps = [period(dom.u), period(dom.v)];
-    if wraps.iter().any(Option::is_some)
-        && ![whole, inner, outer]
-            .iter()
-            .all(|run| closes_in_uv(&rec.surface, run, wraps, held))
-    {
-        return None;
+    if wraps.iter().any(Option::is_some) {
+        let closes = |run| closes_in_uv(&rec.surface, run, wraps, held);
+        let hole = |run| loop_signs(rec, &[run]) == [Some(Ordering::Less)];
+        match (closes(inner), closes(outer)) {
+            (true, true) if closes(whole) => {}
+            (true, false) => return hole(inner).then_some(false),
+            (false, true) => return hole(outer).then_some(true),
+            _ => return None,
+        }
     }
     let signs = loop_signs(rec, &[whole, inner, outer]);
     match signs.as_slice() {
@@ -351,6 +363,19 @@ fn out_and_back(rec: &FaceRecord, run: &[EdgeUse]) -> bool {
     by_edge
         .values()
         .all(|l| matches!(l.as_slice(), [a, b] if a.sense != b.sense && one_place(rec, a, b)))
+}
+
+impl<S: Stage> Edge<'_, S> {
+    /// Whether one face alone uses this edge, twice, as a slit (module docs): the edges
+    /// [`Draft::take_out_slits`] takes out where the face's loops allow it.
+    #[must_use]
+    pub fn is_bare_slit(self) -> bool {
+        let mut fins = self.fins();
+        let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
+            return false;
+        };
+        a.face == b.face && slit_in(self.at.t, a.face, self.id())
+    }
 }
 
 impl Draft {
@@ -628,16 +653,21 @@ mod tests {
     }
 
     /// A sphere's cap cut from its rim to a hole, written up the seam, through the pole and
-    /// down the seam a period on: the cut stays, whether the pole's use is there (its point
-    /// closes no run) or the loop jumps the period at it.
+    /// down the seam a period on, whether the pole's use is there (its point closes no run) or the
+    /// loop jumps the period at it: the run round the hole closes clear of the pole, clockwise, and
+    /// becomes the hole (PF8449). Written the other way round it is no hole, and the cut stays.
     #[test]
-    fn a_cut_in_a_cap_round_a_pole_is_left() {
+    fn a_cut_in_a_cap_round_a_pole_parts_the_hole_that_closes() {
         let r = Length::from_mm(2.0);
         let ball = scx_surface::Sphere::new(Frame::WORLD, r, Sense::Forward).unwrap();
         // a sphere's `u` runs 0 to 1 round it, its `v` 0 to 1 from pole to pole
         let (t, top) = (1.0, 1.0);
-        let hole = [(0.4, 0.7), (0.3, 0.7), (0.3, 0.8), (0.4, 0.8)];
-        for pole in [true, false] {
+        let clockwise = [(0.4, 0.7), (0.3, 0.7), (0.3, 0.8), (0.4, 0.8)];
+        let counter = [(0.4, 0.7), (0.4, 0.8), (0.3, 0.8), (0.3, 0.7)];
+        for (pole, hole) in [true, false]
+            .map(|p| [(p, clockwise), (p, counter)])
+            .concat()
+        {
             let mut uses = vec![seg(1, (0.0, 0.5), (0.4, 0.5), true)];
             uses.push(seg(9, (0.4, 0.5), (0.4, 0.7), true));
             uses.extend((0..4).map(|i| seg(11 + i as u32, hole[i], hole[(i + 1) % 4], true)));
@@ -652,7 +682,10 @@ mod tests {
             let s = ShellId::from_raw(0);
             let loops = vec![LoopRecord::new(uses)];
             let f = FaceRecord::new(Surface::Sphere(ball), [s, s], loops);
-            assert!(taken(&f, &slits(&[9])).is_none(), "pole {pole}");
+            let got = taken(&f, &slits(&[9]));
+            let edges = got.map(|l| ids(&l).into_iter().map(|l| l.len()).collect::<Vec<_>>());
+            let parted = (hole == clockwise).then(|| vec![4 + usize::from(pole), 4]);
+            assert_eq!(edges, parted, "pole {pole}");
         }
     }
 
@@ -676,6 +709,24 @@ mod tests {
         FaceRecord::new(surface, [s, s], vec![LoopRecord::new(uses)])
     }
 
+    /// Whether the wedge's outside run, as `rec` holds it, closes in uv clear of the pole
+    /// ([`closes_in_uv`]), by the records of `d`.
+    fn outside_closes(d: &Draft, rec: &FaceRecord) -> bool {
+        let uses = rec.loops.iter().flat_map(|l| &l.uses);
+        let outside: Vec<EdgeUse> = uses.filter(|u| u.edge.raw() < 9).cloned().collect();
+        let dom = rec.surface.domain();
+        let held = Held {
+            t: d.tables(),
+            zone: Length::from_mm(ZONE),
+        };
+        closes_in_uv(
+            &rec.surface,
+            &outside,
+            [period(dom.u), period(dom.v)],
+            &held,
+        )
+    }
+
     /// The sphere of radius 2 about the origin: near a pole `v` runs at `4 * sqrt(2)` mm, the
     /// end speed of a rational quarter circle over half a unit.
     fn ball() -> Surface {
@@ -684,14 +735,14 @@ mod tests {
     }
 
     /// The same cut in a wedge of a cap, between two meridians 0.3 of a turn apart that meet at the
-    /// pole with no use of it: under half a period, so no jump tells, and the cut stays all the
-    /// same (PF6930 review), also where the ends stand off the pole by less than their joint's
-    /// budget, six zones with no record. Cut off below that the wedge closes in uv, and its hole is
-    /// parted.
+    /// pole with no use of it: under half a period, so no jump tells, and its outside does not
+    /// close all the same (PF6930 review), also where the ends stand off the pole by less than their
+    /// joint's budget, six zones with no record. Cut off below that it closes. The hole closes clear
+    /// of the pole each time, clockwise, and is parted (PF8449).
     #[test]
-    fn a_cut_in_a_wedge_of_a_cap_up_to_the_pole_is_left() {
+    fn a_wedge_of_a_cap_closes_only_clear_of_the_pole_and_its_hole_is_parted() {
         // off the pole by 0; 5.7e-9; 1.41e-5, past the zone; 5.66e-5; 1.13e-4; and far
-        for (v, parted) in [
+        for (v, closes) in [
             (1.0, false),
             (1.0 - 1e-9, false),
             (0.999_997_5, false),
@@ -699,21 +750,24 @@ mod tests {
             (0.999_98, true),
             (0.9, true),
         ] {
-            let got = taken(&cut_wedge(ball(), [0.0, 0.3], v, parted), &slits(&[9]));
-            assert_eq!(got.map(|l| l.len()), parted.then_some(2), "up to {v}");
+            let f = cut_wedge(ball(), [0.0, 0.3], v, closes);
+            assert_eq!(outside_closes(&Draft::new(), &f), closes, "up to {v}");
+            let got = taken(&f, &slits(&[9]));
+            assert_eq!(got.map(|l| l.len()), Some(2), "up to {v}");
         }
     }
 
-    /// The wedge cut off 9.6e-4 mm below the pole: parted with no record; left where one use
-    /// that ends there, its edge or its vertex records 1e-3, for its end may then be the pole.
+    /// The wedge cut off 9.6e-4 mm below the pole: its outside closes with no record, and does not
+    /// where one use that ends there, its edge or its vertex records 1e-3, for its end may then be
+    /// the pole. The hole is parted each time.
     #[test]
-    fn a_cut_in_a_wedge_ending_within_its_records_of_the_pole_is_left() {
+    fn a_wedge_ending_within_its_records_of_the_pole_does_not_close() {
         let wide = || {
             let acc = scx_num::units::Accuracy::new(Length::from_mm(1e-3)).unwrap();
             let basis = scx_num::cert::Basis::Measured;
             Some(Arc::new(scx_num::cert::Recorded { acc, basis }))
         };
-        for (what, parted) in [
+        for (what, closes) in [
             ("none", true),
             ("use", false),
             ("edge", false),
@@ -738,16 +792,18 @@ mod tests {
                 "vertex" => d.vertex_mut(v).unwrap().accuracy = wide(),
                 _ => {}
             }
+            assert_eq!(outside_closes(&d, &rec), closes, "{what}");
             let got = taken_in(&d, &rec, &slits(&[9]));
-            assert_eq!(got.map(|l| l.len()), parted.then_some(2), "{what}");
+            assert_eq!(got.map(|l| l.len()), Some(2), "{what}");
         }
     }
 
     /// The wedge on a flat cone's net, 20 by 2 at its rim and 1 high, about its narrow side: 6e-6
     /// short of the apex in `v` its ends lift within 4e-5 of it, while the line round the apex there
-    /// is 2.4e-4 across. The cut stays; well below the apex it is parted.
+    /// is 2.4e-4 across. Its outside does not close; well below the apex it does. The hole is parted
+    /// each time.
     #[test]
-    fn a_cut_in_a_wedge_of_a_flat_cone_net_up_to_the_apex_is_left() {
+    fn a_wedge_of_a_flat_cone_net_closes_only_clear_of_the_apex() {
         let h = core::f64::consts::FRAC_1_SQRT_2;
         let round = [
             (1., 0.),
@@ -775,10 +831,11 @@ mod tests {
         .with_periods();
         let cone = Surface::Nurbs(Arc::new(net));
         assert_eq!(cone.domain().u.period(), Some(1.0));
-        for (v, parted) in [(1.0, false), (1.0 - 6e-6, false), (0.9, true)] {
-            let f = cut_wedge(cone.clone(), [0.2, 0.3], v, parted);
+        for (v, closes) in [(1.0, false), (1.0 - 6e-6, false), (0.9, true)] {
+            let f = cut_wedge(cone.clone(), [0.2, 0.3], v, closes);
+            assert_eq!(outside_closes(&Draft::new(), &f), closes, "up to {v}");
             let got = taken(&f, &slits(&[9]));
-            assert_eq!(got.map(|l| l.len()), parted.then_some(2), "up to {v}");
+            assert_eq!(got.map(|l| l.len()), Some(2), "up to {v}");
         }
     }
 

@@ -20,6 +20,7 @@
 use core::f64::consts::TAU;
 
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -146,10 +147,11 @@ fn a_cylinders_net_closes_in_u_along_its_two_circles() {
 #[test]
 fn a_cones_apex_column_is_one_point_and_its_base_closes() {
     let r = 5.0;
-    let half = 0.5_f64.atan();
+    // `fmath`, as the cone has it: the platform's own may differ in the last bit (macOS does)
+    let half = fmath::atan(0.5);
     let c = Cone::new(world(), mm(r), half, Sense::Forward).unwrap();
     // The cone's radius is `r` at v = 0 and falls to zero at the apex, v = -r / tan(half).
-    let apex = -r / half.tan();
+    let apex = -r / fmath::tan(half);
     let n = c.to_nurbs(&whole(1.0, apex, 0.0)).unwrap();
     rational(&n);
     let (nu, nv) = counts(&n);

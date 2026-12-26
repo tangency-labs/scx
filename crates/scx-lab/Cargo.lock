@@ -392,14 +392,18 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-local",
  "scx-make",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
+ "scx-offset",
+ "scx-p21",
  "scx-paths",
  "scx-planar",
  "scx-record",
  "scx-ssi",
+ "scx-step",
  "scx-surface",
  "scx-taper",
 ]
@@ -432,6 +436,7 @@ dependencies = [
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
+ "scx-check",
  "scx-curve",
  "scx-forms",
  "scx-hlr",
@@ -490,6 +495,36 @@ dependencies = [
  "scx-algo",
  "scx-num",
  "scx-nurbs",
+]
+
+[[package]]
+name = "scx-offset"
+version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-blend",
+ "scx-bodyq",
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-local",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-planar",
+ "scx-ssi",
+ "scx-stitch",
+ "scx-surface",
+]
+
+[[package]]
+name = "scx-p21"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
 ]
 
 [[package]]
@@ -573,12 +608,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-step"
+version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-bodyq",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-mass",
+ "scx-mesh",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-p21",
+ "scx-repair",
+ "scx-ssi",
+ "scx-stitch",
+ "scx-surface",
+]
+
+[[package]]
 name = "scx-stitch"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
  "scx-bodyq",
  "scx-brep",
+ "scx-check",
  "scx-curve",
  "scx-mass",
  "scx-num",

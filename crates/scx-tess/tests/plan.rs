@@ -16,7 +16,8 @@
 
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
+use scx_num::fmath::{atan2, cos};
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
@@ -26,8 +27,8 @@ use scx_planar::{Region, Segment};
 use scx_record::{Limits, read_text};
 use scx_surface::Surface;
 use scx_tess::{
-    DISPLAY_ANGLE, MIN_DISPLAY_ANGLE, Mesh, MeshTolerance, PreviewBudget, TessDefect, TessError,
-    TessRefusal, TessSpec, display_plan, extent, plan, spec_for, tessellate,
+    DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, MIN_DISPLAY_ANGLE, Mesh, MeshTolerance, PreviewBudget,
+    TessDefect, TessError, TessRefusal, TessSpec, display_plan, extent, plan, spec_for, tessellate,
 };
 use scx_testkit::bodies::made::{Span, block, cone, cylinder, extrude, sphere, torus};
 use scx_testkit::mesh as oracle;
@@ -210,6 +211,60 @@ fn the_angle_floor_drops_only_facets_that_sag_below_it() {
     }
 }
 
+/// Under the radius where a turn of the angle sags the floor, a facet of a thin pin may turn
+/// more than the angle only while it sags no more than the floor (solidcore's rule for a facet,
+/// `Turn::exceeds`), read here off the corners on the circle. And the mesh does not jump there: just
+/// under that radius it is no finer than just over it.
+#[test]
+fn a_thin_pin_turns_past_the_angle_only_where_it_sags_under_the_floor() {
+    let d = Document::default();
+    let (chord, angle) = (0.03, 0.045);
+    let floor = chord * DISPLAY_ANGLE_FLOOR;
+    let limit = floor / (1.0 - cos(0.5 * angle));
+    let ask = MeshTolerance {
+        chord,
+        angle: Some(angle),
+    };
+    let frame = at();
+    let mut counts = Vec::new();
+    for share in [0.03, 0.15, 0.6, 0.99, 1.01] {
+        let r = share * limit;
+        let body = cylinder(&frame, mm(r), mm(1.0), &d).unwrap().body;
+        let s = spec_for(&ask, &body).unwrap();
+        for proofs in [Proofs::Defer, Proofs::Sample, Proofs::Prove] {
+            let mut budget = Budget::new(1 << 24);
+            let (plan, _) = display_plan(&body, &s, proofs, &mut budget, &Stop::new()).unwrap();
+            assert!(plan.unmeshed.is_empty(), "{share} {proofs:?}");
+            let mesh = plan.mesh();
+            for (t, normals) in mesh.triangles.iter().zip(&mesh.normals) {
+                // a cap's facets are flat
+                if normals[0].dot(frame.z().as_vec()).abs() > 0.5 {
+                    continue;
+                }
+                let out = t.map(|i| {
+                    let p = mesh.positions[i as usize] - frame.origin();
+                    p - frame.z().as_vec() * p.dot(frame.z().as_vec())
+                });
+                for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                    let turn = atan2(out[i].cross(out[j]).length(), out[i].dot(out[j]));
+                    let sag = r * (1.0 - cos(0.5 * turn));
+                    assert!(
+                        turn <= angle * (1.0 + 1e-9) || sag <= floor * (1.0 + 1e-9),
+                        "{share} {proofs:?}: turns {turn}, sags {sag} over {floor}"
+                    );
+                }
+            }
+            counts.push((share, mesh.triangles.len()));
+        }
+    }
+    let [.., a, b, c, x, y, z] = counts[..] else {
+        panic!("fifteen counts")
+    };
+    for ((_, under), (_, over)) in [(a, x), (b, y), (c, z)] {
+        assert!(under <= over, "{counts:?}");
+    }
+}
+
 #[test]
 fn a_plan_of_a_whole_body_is_its_mesh() {
     for c in [0.2, 0.01] {
@@ -334,7 +389,7 @@ fn captured(name: &str, body: &Brep, s: &TessSpec, mesh: &Mesh) {
     let (p, _) = display_plan(
         body,
         s,
-        scx_num::cert::Proofs::Prove,
+        Proofs::Prove,
         &mut Budget::unlimited(),
         &Stop::new(),
     )

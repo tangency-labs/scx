@@ -381,7 +381,12 @@ fn a_touch_too_flat_to_prove_is_owed_by_the_finished_body() {
 /// finished body owes their meetings at the first vertex of each, which is in the result.
 #[test]
 fn a_touch_the_search_misses_is_owed_by_the_finished_body() {
-    let (owed, warnings) = flat_touch(10.0);
+    let (all, warnings) = flat_touch(10.0);
+    // one warning for each thing owed
+    assert_eq!(warnings, all.len());
+    // the band test's samples, owed at the same vertices (rows PF1970, PF7569), are not this
+    // test's
+    let owed: Vec<_> = all.into_iter().filter(|o| o.0 != Owed::RailBand).collect();
     assert_eq!(owed.len(), 2, "{owed:?}");
     for (o, p) in &owed {
         let p = p.unwrap();
@@ -391,7 +396,6 @@ fn a_touch_the_search_misses_is_owed_by_the_finished_body() {
             "{p:?}"
         );
     }
-    assert_eq!(warnings, 2);
 }
 
 /// A blend that replaces a vertex passes on what it owed, so a mixed corner's second pass

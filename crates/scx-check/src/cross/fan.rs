@@ -1005,7 +1005,7 @@ mod tests {
             kept: super::super::kept(&corners(body, a, b), ALLOWED),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: super::super::band::Trims::default(),
             claim: 0.0,
             locals: core::cell::OnceCell::new(),
             flat: [None, None],

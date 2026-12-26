@@ -1,0 +1,65 @@
+points 1
+pin bce254529d
+
+point top_at_node
+  note The block's top through the node: the side's face holds two of its four arms.
+  row PF7767
+  mode sample
+  param nurbs off
+  param op intersect
+  param top 0.0
+  param x0 -0.4
+  pin {"area":5.410787264044565,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":0.6368715466896268}
+  expect match
+
+point top_at_node_nurbs
+  note NURBS twin of top_at_node: The block's top through the node: the side's face holds two of its four arms.
+  mode sample
+  param nurbs on
+  param op intersect
+  param top 0.0
+  param x0 -0.4
+  pin {"area":5.410787599272475,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":0.636871546689627}
+  expect match
+
+point corner_at_node
+  note The side's corner at the node: one arm of the four is left.
+  row PF7767
+  mode sample
+  param nurbs off
+  param op subtract
+  param top 0.0
+  param x0 0.0
+  pin {"area":0.24113840576635476,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":0.0015642266551866661}
+  expect match
+
+point corner_at_node_nurbs
+  note NURBS twin of corner_at_node: The side's corner at the node: one arm of the four is left.
+  mode sample
+  param nurbs on
+  param op subtract
+  param top 0.0
+  param x0 0.0
+  pin {"area":0.24113844329930137,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":0.0015642266551866135}
+  expect match
+
+point edge_at_node
+  note The block's left side through the node.
+  row PF7767
+  mode sample
+  param nurbs off
+  param op intersect
+  param top 0.2
+  param x0 0.0
+  pin {"area":3.5146094488495567,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":0.31978855338893303}
+  expect match
+
+point edge_at_node_nurbs
+  note NURBS twin of edge_at_node: The block's left side through the node.
+  mode sample
+  param nurbs on
+  param op intersect
+  param top 0.2
+  param x0 0.0
+  pin {"area":3.514609236230882,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":0.31978855338893314}
+  expect match

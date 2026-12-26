@@ -15,10 +15,10 @@
 //! poles, each collapsed onto a vertex the body already has. No edge with a curve is short.
 //!
 //! **Volume.** The seams lie far apart, so the four rounds take away four times what one
-//! takes (both kernels to `1e-6`). The design's 4974.191033 is 7.8e-6 above the pin's
-//! 4974.152090: 0.0334 of the 0.039 lies in the loft alone (5105.401227 against 5105.367867,
-//! before any round), and the four rounds take 131.210194 against the pin's 131.215777. The
-//! loft's walls have no closed form, so the volume is held to the pin's within that gap.
+//! takes (to `1e-6`). The loft holds its angles all along both ends and is 5158.620948095, and the
+//! ball takes 30.392442119 at a seam, both integrated apart from the kernel, so the design is
+//! 5037.051179619 (PF8131). The pin's loft does not hold them, and its design is 5033.215147. The
+//! rule of before gave 4974.191033 (`LeaveRule::ControlPoints`).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)] // test
 
@@ -188,8 +188,8 @@ fn each_seam_round_closes_at_one_pole_edge() {
     assert_eq!(met, [1; 4]);
 }
 
-/// The four rounds take away four times what one takes, and the design's volume is the pin's
-/// within the gap its loft alone carries.
+/// The four rounds take away four times what one takes, and the design's volume is the
+/// loft's less what the ball takes at each seam.
 #[test]
 fn seam_rounds_add_up() {
     let loft = lofted();
@@ -198,7 +198,9 @@ fn seam_rounds_add_up() {
     let four = whole - vol(&rounded(&loft, s.clone()));
     let one = whole - vol(&rounded(&loft, vec![s[0]]));
     assert!((four - 4.0 * one).abs() < 1e-6 * four, "{four} {one}");
-    // the pin: 4974.152090 (loft 5105.367867)
+    // The loft holds its angles all along both ends, 5158.620948095, and the ball takes
+    // 30.392442119 at a seam, the area between the wall and its path integrated over the height
+    // from the wall's net alone. The pin's loft does not hold them: 5033.215147.
     let design = whole - four;
-    assert!((design - 4974.152090).abs() < 1e-5 * design, "{design}");
+    assert!((design - 5037.051179619).abs() < 1e-4, "{design}");
 }

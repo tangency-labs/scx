@@ -233,6 +233,34 @@ fn work_is_the_steps_summed_in_the_folds_order() {
 }
 
 #[test]
+fn the_right_fold_receives_the_remaining_balance() {
+    let doc = Document::default();
+    let v = chain(4, 0.4, doc);
+    let r = refs(&v);
+    let left = all(r[0], &[r[1]], UNION, doc, &Settings::new()).unwrap();
+    let right = all(r[2], &[r[3]], UNION, doc, &Settings::new()).unwrap();
+    let failed = |bodies: &[&Brep], limit| {
+        let mut plain = scx_brep::op::PlainCx::with_budget(limit);
+        let mut cx = plain.cx(&doc);
+        let e = boolean_all(bodies[0], &bodies[1..], UNION, &mut cx).unwrap_err();
+        assert_eq!(e, BooleanError::Exhausted { limit });
+        cx.scratch.unreported()
+    };
+    let partial = failed(&r[2..], 1);
+    assert!(partial > 1 && partial < right.report.work);
+    assert_eq!(failed(&r, left.report.work + 1), left.report.work + partial);
+    let both = left.report.work + right.report.work;
+    assert_eq!(
+        failed(&r, both + 1),
+        both + failed(&[&left.body, &right.body], 1)
+    );
+
+    // The disjoint route composes the two tools before the final join.
+    let apart = chain(3, 2., doc);
+    assert_eq!(failed(&refs(&apart), 1), 6);
+}
+
+#[test]
 fn the_budget_is_the_whole_folds() {
     let doc = Document::default();
     let v = chain(4, 0.4, doc);

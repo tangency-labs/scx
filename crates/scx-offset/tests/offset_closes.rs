@@ -8,8 +8,8 @@
 use core::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -159,6 +159,25 @@ fn a_ring_beside_a_countersinks_cone_that_the_move_closes_is_left_out() {
         );
         assert_eq!(class(&made.body), Class::Solid, "{delta}, {turn} deg");
         assert_eq!(made.body.faces().count(), faces - 1, "{delta}, {turn} deg");
+        // the ring is said to be used up after 0.01 cos θ, shown on the rim the well and the
+        // moved cone share, r 4 at `z_m`, that far off the ring's plane
+        let [w] = &made.report.warnings[..] else {
+            panic!("{delta}, {turn} deg: {:?}", made.report.warnings)
+        };
+        assert_eq!(w.entity, Entity::Face(plane_at(&b, 1.5)));
+        let WarningKind::FaceUsedUp {
+            at: [x, y, z],
+            after: Some(after),
+            clear: Some(clear),
+            others: 0,
+        } = w.kind
+        else {
+            panic!("{delta}, {turn} deg: {w:?}")
+        };
+        assert!((hypot(x.mm(), y.mm()) - 4.0).abs() < 1e-6, "{w:?}");
+        assert!((z.mm() - z_m).abs() < 1e-6, "{w:?} {z_m}");
+        assert!((after.mm() - 0.01 * cos).abs() < 1e-9, "{w:?}");
+        assert!((clear.mm() - (z_m - 1.5)).abs() < 1e-6, "{w:?}");
     }
 }
 

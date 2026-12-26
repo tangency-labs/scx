@@ -205,18 +205,20 @@ fn pieces<T: Ranged>(t: T, arcs: Option<Arcs>, side: Approach) -> Option<Vec<(T,
 
 /// The parameters of `axis` inside `over` where the base may fail to be twice
 /// differentiable: its arcs' breaks, a NURBS base's knots, a procedural base's net knots
-/// (each on the copy of a closed net the box lies on).
-pub(crate) fn breaks(base: &Surface, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
+/// (each on the copy of a closed net the box lies on). `None` where a net's lines there cannot be
+/// told ([`NurbsSurface::knot_lines`]).
+pub(crate) fn breaks(base: &Surface, axis: ParamAxis, over: Extent1d) -> Option<Vec<f64>> {
     let (lo, hi) = (over.min(), over.max());
     // On whichever copy of a closed net the box lies, with the places one copy meets the
     // next (PF826).
-    let knots =
-        |n: &NurbsSurface<3>| -> Vec<f64> { n.knot_lines(axis, lo, hi).map(|k| k.at).collect() };
+    let knots = |n: &NurbsSurface<3>| -> Option<Vec<f64>> {
+        Some(n.knot_lines(axis, lo, hi)?.map(|k| k.at).collect())
+    };
     let mut out = match base {
-        Surface::Nurbs(n) => knots(n),
+        Surface::Nurbs(n) => knots(n)?,
         Surface::Procedural(p) => {
-            let mut k = knots(p.net());
-            k.extend(inner_breaks(p, axis, over));
+            let mut k = knots(p.net())?;
+            k.extend(inner_breaks(p, axis, over)?);
             k
         }
         _ => Vec::new(),
@@ -226,16 +228,16 @@ pub(crate) fn breaks(base: &Surface, axis: ParamAxis, over: Extent1d) -> Vec<f64
     }
     out.sort_by(f64::total_cmp);
     out.dedup();
-    out
+    Some(out)
 }
 
 /// A fitted kind's definition breaks where its base's does, not only at its net's knots: the
 /// base's breaks over the box, mapped through the kind's flip.
-fn inner_breaks(p: &Procedural, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
+fn inner_breaks(p: &Procedural, axis: ParamAxis, over: Extent1d) -> Option<Vec<f64>> {
     let (base, flip) = match p.definition() {
         Definition::InVolume(iv) => (iv.base(), iv.flip()),
         Definition::Offset(o) => (o.base(), o.flip()),
-        _ => return Vec::new(),
+        _ => return Some(Vec::new()),
     };
     let [fu, fv] = flip;
     let flipped = if axis == ParamAxis::V { fv } else { fu };
@@ -248,14 +250,14 @@ fn inner_breaks(p: &Procedural, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
 pub(crate) fn through_flip(
     over: Extent1d,
     flip: bool,
-    of: impl FnOnce(Extent1d) -> Vec<f64>,
-) -> Vec<f64> {
+    of: impl FnOnce(Extent1d) -> Option<Vec<f64>>,
+) -> Option<Vec<f64>> {
     if !flip {
         return of(over);
     }
-    let mut out: Vec<f64> = of(over.negated()).into_iter().map(|t| -t).collect();
+    let mut out: Vec<f64> = of(over.negated())?.into_iter().map(|t| -t).collect();
     out.sort_by(f64::total_cmp);
-    out
+    Some(out)
 }
 
 /// `d` run the other way: `t` in it exactly when `-t` is in the result.

@@ -186,6 +186,7 @@ pub(crate) fn flat_along(
     .map_err(|e| match e {
         PcurveFitError::Exhausted(x) => FlatMiss::Exhausted(x),
         PcurveFitError::Stopped => FlatMiss::Stopped,
+        PcurveFitError::AtAim { .. } => FlatMiss::Unproved,
         _ => FlatMiss::OffFace,
     })?;
     let (turn, normal) = held_normal(

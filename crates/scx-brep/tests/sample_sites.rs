@@ -22,10 +22,12 @@ use scx_brep::op::{
 };
 use scx_brep::{Brep, Document, Entity, RegionId};
 use scx_num::budget::Stop;
-use scx_num::cert::{Basis, DecisionSite, MarkSampled, Owed, Site};
+use scx_num::cert::{Basis, DecisionSite, MarkSampled, Owed, Recorded, Site};
 use scx_num::math::Affine;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::{Kind, generate};
+use std::sync::Arc;
 
 const SITE: DecisionSite = DecisionSite::MarchCert;
 const DECIDED: Basis = Basis::Decided {
@@ -427,8 +429,9 @@ fn decide(cx: &mut Cx<'_>, at: Entity) {
 
 /// Row PF4462 (t2's settlement probes on this cylinder): a sampled decision goes on its entity
 /// whatever that owes, and a deferred proof it is joined over is placed again (on a free end
-/// of the edge, or on an edge meeting the vertex); where every slot is taken the decision
-/// stays and the deferral is warned of on the outside by its own name, never erased. A
+/// of the edge, or on an edge meeting the vertex), never erased. The decided entity itself owes
+/// the skipped proof too (row PF7569), so it is stated there and again where it was placed,
+/// until row PF7749 takes the second out; where every slot is taken it is stated there alone. A
 /// deferral settled on a vertex that owes a retry goes on an edge meeting it, or is warned of.
 #[test]
 fn a_decision_never_erases_a_deferred_proof() {
@@ -463,9 +466,10 @@ fn a_decision_never_erases_a_deferred_proof() {
         decide(cx, Entity::Edge(e));
     });
     assert_eq!(decided(&out), decision(Entity::Edge(e)));
-    assert_eq!(deferred(&out), sweep(Entity::Vertex(v)));
+    let twice = [sweep(Entity::Edge(e)), sweep(Entity::Vertex(v))].concat();
+    assert_eq!(deferred(&out), twice);
     assert!(!warned.contains(&lost), "{warned:?}");
-    // both ends owe a retry: the decision stays, the proof is warned of by name
+    // both ends owe a retry: the decision stays, and so does the proof beside it
     let (out, warned) = run_warned(&b, Proofs::Sample, |cx| {
         cx.scratch.owe(Owed::PinRetry, Some(Entity::Vertex(v)));
         cx.scratch.owe(Owed::PinRetry, Some(Entity::Vertex(w)));
@@ -473,36 +477,30 @@ fn a_decision_never_erases_a_deferred_proof() {
         decide(cx, Entity::Edge(e));
     });
     assert_eq!(decided(&out), decision(Entity::Edge(e)));
-    assert!(deferred(&out).is_empty());
-    assert_eq!(
-        warned.iter().filter(|&&x| x == lost).count(),
-        1,
-        "{warned:?}"
-    );
+    assert_eq!(deferred(&out), sweep(Entity::Edge(e)));
+    assert!(!warned.contains(&lost), "{warned:?}");
     // the deferral and the decision both on a vertex: the proof goes on an edge meeting it
     let (out, warned) = run_warned(&b, Proofs::Sample, |cx| {
         let _ = cx.defer_at(Owed::ThickenSweep, Some(Entity::Vertex(v)));
         decide(cx, Entity::Vertex(v));
     });
     assert_eq!(decided(&out), decision(Entity::Vertex(v)));
-    let moved = deferred(&out);
+    let (kept, moved): (Vec<_>, Vec<_>) =
+        (deferred(&out).into_iter()).partition(|x| x.0 == Entity::Vertex(v));
+    assert_eq!(kept, sweep(Entity::Vertex(v)));
     assert_eq!(moved.len(), 1, "{moved:?}");
     assert!(meeting.contains(&moved[0].0), "{moved:?}");
     assert_eq!(moved[0].1, Owed::ThickenSweep);
     assert!(!warned.contains(&lost), "{warned:?}");
-    // ... and with every other slot taken, it is warned of
+    // ... and with every other slot taken, it stays on the vertex alone
     let (out, warned) = run_warned(&b, Proofs::Sample, |cx| {
         fill(cx);
         let _ = cx.defer_at(Owed::ThickenSweep, Some(Entity::Vertex(v)));
         decide(cx, Entity::Vertex(v));
     });
     assert_eq!(decided(&out), decision(Entity::Vertex(v)));
-    assert!(deferred(&out).is_empty());
-    assert_eq!(
-        warned.iter().filter(|&&x| x == lost).count(),
-        1,
-        "{warned:?}"
-    );
+    assert_eq!(deferred(&out), sweep(Entity::Vertex(v)));
+    assert!(!warned.contains(&lost), "{warned:?}");
     // a retry on a vertex, then a deferral there: the proof goes on an edge meeting it
     let (out, warned) = run_warned(&b, Proofs::Sample, |cx| {
         cx.scratch.owe(Owed::PinRetry, Some(Entity::Vertex(v)));
@@ -525,4 +523,73 @@ fn a_decision_never_erases_a_deferred_proof() {
         1,
         "{warned:?}"
     );
+}
+
+/// Row PF7569: a decision joined over a vertex's deferrals loses only one of its own kind, which
+/// the join raises to the decision. With every other slot taken, the two kinds the vertex still
+/// states are warned of there and nowhere else, never as a Sampled proof (the body has none of
+/// that kind); its own kind is warned of on the outside, by its name. With a slot free all are
+/// placed again, and the outside is told of none.
+#[test]
+fn a_decision_over_several_deferrals_warns_of_the_lost_one_alone() {
+    let b = built();
+    let edge = b.edges().find(|e| e.start().id() != e.end().id()).unwrap();
+    let v = edge.start().id();
+    let skipped = |owed| Basis::Deferred { owed };
+    let two = skipped(Owed::ThickenSweep).join(skipped(Owed::BlendNet));
+    let own = skipped(Owed::MarchCert);
+    for (held, loses) in [(two, false), (two.join(own), true), (own, true)] {
+        let mut d = b.edit();
+        d.vertex_mut(v).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-6)).unwrap(),
+            basis: held,
+        }));
+        let body = d.finish(&Document::default()).unwrap().0;
+        let kept: Vec<_> = (held.debts().deferred())
+            .filter(|&o| o != Owed::MarchCert)
+            .map(|o| (Entity::Vertex(v), o))
+            .collect();
+        for full in [true, false] {
+            let (out, warned) = run_warned(&body, Proofs::Sample, |cx| {
+                if full {
+                    for x in body.edges() {
+                        cx.scratch.owe(Owed::PinRetry, Some(Entity::Edge(x.id())));
+                    }
+                    for x in body.vertices().filter(|x| x.id() != v) {
+                        cx.scratch.owe(Owed::PinRetry, Some(Entity::Vertex(x.id())));
+                    }
+                }
+                decide(cx, Entity::Vertex(v));
+            });
+            let at = format!("{held:?}, full {full}: {warned:?}");
+            assert_eq!(
+                decided(&out),
+                [(Entity::Vertex(v), Owed::MarchCert)],
+                "{at}"
+            );
+            let (here, moved): (Vec<_>, Vec<_>) =
+                (deferred(&out).into_iter()).partition(|x| x.0 == Entity::Vertex(v));
+            assert_eq!(here, kept, "{at}");
+            let again = if full {
+                0
+            } else {
+                held.debts().deferred().count()
+            };
+            assert_eq!(moved.len(), again, "{at}");
+            let sampled = WarningKind::Sampled {
+                owed: Owed::MarchCert,
+            };
+            assert!(warned.iter().all(|w| w.kind != sampled), "{at}");
+            let outside: Vec<_> = (warned.iter())
+                .filter(|w| w.entity == Entity::Region(RegionId::OUTSIDE))
+                .filter(|w| matches!(w.kind, WarningKind::Deferred { .. }))
+                .map(|w| w.kind)
+                .collect();
+            let lost = WarningKind::Deferred {
+                owed: Owed::MarchCert,
+            };
+            let want: &[WarningKind] = if full && loses { &[lost] } else { &[] };
+            assert_eq!(outside, want, "{at}");
+        }
+    }
 }

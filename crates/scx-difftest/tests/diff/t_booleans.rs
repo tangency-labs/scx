@@ -192,9 +192,10 @@ const ACCURACY: f64 = 1e-8;
 /// The relative difference of scx's volume and area from the pin's that still counts as the
 /// same result.
 const SAME: f64 = 1e-6;
-/// The work one scx Boolean may spend: deterministic, and far above what the built calls
-/// spend.
-const BUDGET: u64 = 5_000_000;
+/// The work one scx Boolean may spend: deterministic, and a limit of these tests alone (a caller
+/// who names none has none). The dearest built calls known are the form twins of
+/// `pt-fcddb8b0e515c6c7` and `pt-f2061158ed5e4ea8`: 8.98e6 and 8.54e6 under Prove.
+const BUDGET: u64 = 10_000_000;
 /// The areas of the corpus replayed (every area holds `boolean` steps; the rig's `booleans`
 /// area is the operation's own).
 const AREAS: [&str; 19] = [
@@ -1402,6 +1403,138 @@ fn a_flange_flush_on_a_loft_end_is_one_face_with_its_walls() {
     }
 }
 
+/// A pin record whose body is wrong (docs/12 `rod-sunk-just-under-the-zone-two-lumps`), held so that
+/// nobody cures the net form towards it (row PF9175): a rod of radius 9, 30 long, lying on a box
+/// 40 x 40 x 10, sunk `d = 9.999999999621423e-6` into its top, united. That is under the resolution by
+/// 3.786e-16, less than the depth rule allows for rounding, so it is a crossing (PF6232), not a touch, as
+/// 5e-6 would be: one solid, less the lens the two share. With `h = sqrt(d (2 r - d))` and `phi = 2 asin(h / r)` (50 digits), the segment is
+/// `r^2 phi / 2 - (r - d) h = 1.788854e-7`, the volume `16000 + pi r^2 30` less 30 of them, and the
+/// area both solids' less the top's strip `2 h 30`, the rod's `r phi 30` and a segment at each end.
+/// The pin's body is two solids that cross, the lens counted twice: 1.61 too much area. scx's analytic form
+/// gives the same two until PF6252; the net form is asked here.
+#[test]
+fn a_rod_sunk_just_under_the_zone_is_one_solid_on_nets() {
+    const PIN: [f64; 2] = [23_634.070_148_223_196, 7_005.398_042_820_036];
+    const TRUE: [f64; 2] = [23_634.070_142_856_635, 7_003.788_073_667_566];
+    let mut paths = Vec::new();
+    walk(&crate::pin_cases::pin_tests().join("booleans"), &mut paths);
+    let cs = calls_in(paths, |n| n == "pt-3b8bf0258c7598a8");
+    let [c] = &cs[..] else {
+        panic!("the case is missing");
+    };
+    let doc = Document::default();
+    let srcs = c.operands.as_ref().unwrap();
+    let bodies: Vec<Brep> = srcs
+        .iter()
+        .map(|s| scx_build(s, &doc).unwrap_or_else(|l| panic!("{}", l.why())))
+        .collect();
+    let (nets, rewritten, _) = crate::form_twin::twins(&bodies).unwrap();
+    assert!(rewritten > 0);
+    let settings = crate::proofs::settings(BUDGET);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = match rig(&c.op, &kind_params(c.kind), &nets, &mut cx) {
+        Ok(d) => d.body,
+        Err(l) => panic!("{} {}", l.category(), l.why()),
+    };
+    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1);
+    crate::form_twin::full(&body, &stop).unwrap();
+    let got = [scx_volume(&body).unwrap(), scx_area(&body).unwrap()];
+    eprintln!("sunk rod on nets: volume {:?}, area {:?}", got[0], got[1]);
+    // a tenth of the lens; the area, the two end segments, which are thinner than the resolution
+    for (k, room) in [(0, 5.4e-7), (1, 4e-7)] {
+        assert!((got[k] - TRUE[k]).abs() <= room, "{got:?}, true {TRUE:?}");
+        assert!(
+            (got[k] - PIN[k]).abs() > room,
+            "{got:?} is the pin's {PIN:?}"
+        );
+    }
+}
+
+/// Unions of the corpus with a touch between two faces that the union makes one face (`PF7500`):
+/// nothing touches there in the result. Read as a touch of the merged face, it put lone points into
+/// that face, and the build broke off or refused. Each builds, by the pin's volume and past the
+/// check, under both proof modes.
+#[test]
+fn unions_that_make_one_face_of_two_touching_ones_build() {
+    let names = [
+        "18828-slanted-foot-flush-with-joined-rounded-plate",
+        "4092-loft-ribs-rounded-pad-union-panics",
+        "012-loft-ribs-joined-to-a-rounded-pad",
+        "pt-2acc3b65b8a9a9fc",
+    ];
+    let wanted = |n: &str| names.contains(&n);
+    let (mut pt, mut corpus) = (Vec::new(), calls_of(wanted));
+    walk(&crate::pin_cases::pin_tests().join("booleans"), &mut pt);
+    let pt = calls_in(pt, wanted);
+    corpus.retain(|c| c.key.ends_with("#6"));
+    assert_eq!((corpus.len(), pt.len()), (3, 1), "a named case is missing");
+    let pins = [
+        ("booleans", PIN_RECORD, &corpus),
+        ("booleans_pin_tests", PT_PIN_RECORD, &pt),
+    ];
+    let look = |proofs: Proofs| -> Vec<String> {
+        let mut fails = Vec::new();
+        for (name, file, calls) in pins {
+            let pins = Pins::open(name, file, &PIN_DRIVERS);
+            for c in calls {
+                let Land::Built(Shape {
+                    volume: Ok(want), ..
+                }) = pins.answer(&c.key, pin_inputs(c), dec_land)
+                else {
+                    panic!("{}: no pin volume", c.key);
+                };
+                let src = Src::Op(
+                    c.key.clone(),
+                    c.op.clone(),
+                    c.kind,
+                    c.operands.clone().unwrap(),
+                );
+                let body = match scx_build(&src, &Document::default()) {
+                    Ok(b) => b,
+                    Err(l) => {
+                        fails.push(format!(
+                            "{} {proofs:?}: {} {}",
+                            c.key,
+                            l.category(),
+                            l.why()
+                        ));
+                        continue;
+                    }
+                };
+                let got = scx_volume(&body);
+                if !got.as_ref().is_ok_and(|v| rel(*v, want) <= SAME) {
+                    fails.push(format!(
+                        "{} {proofs:?}: volume {got:?}, the pin's {want}",
+                        c.key
+                    ));
+                }
+                if let scx_rig::check::Verdict::Fails(kinds) =
+                    super::checks::checked(&body, &Document::default())
+                {
+                    fails.push(format!("{} {proofs:?}: fails the check {kinds:?}", c.key));
+                }
+            }
+        }
+        fails
+    };
+    let fails: Vec<String> = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn_scoped(s, || {
+                let modes = [Proofs::Prove, Proofs::Sample];
+                modes
+                    .into_iter()
+                    .flat_map(|p| crate::proofs::under(p, || look(p)))
+                    .collect()
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    });
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
 /// A box cut by a swept G2 corner-removal tool along a projected edge chain (PF1516): the
 /// tool face meets the wall plane x = 0 and the rear plane y = 20 only at the vertices where
 /// its rim leaves them, a small corner patch of it touching each plane within the
@@ -1821,12 +1954,31 @@ const TWIN_COUNT_FILE: &str = concat!(
 /// NURBS twins of its operands, however each operand was made (module `form_twin`).
 #[test]
 fn form_twin_booleans() {
+    let cs = crate::form_twin::in_shard(twin_calls());
+    let rows = twin_rows(&cs.items);
+    let report = crate::form_twin::gate("booleans", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
+    eprintln!("{report}");
+}
+
+/// The Boolean twins `form_twin_kept.txt` lists, in every run (row PF8248).
+#[test]
+fn kept_form_twins_of_booleans() {
+    let cs = crate::form_twin::kept_share("booleans", twin_calls());
+    crate::form_twin::kept("booleans", &twin_rows(&cs.items));
+}
+
+/// Every call of the form-twin pass, by key.
+fn twin_calls() -> Vec<(String, Call)> {
     let mut cs: Vec<(String, Call)> = Vec::new();
     for (tag, set) in [("", calls()), ("pt/", pt_calls())] {
         cs.extend(set.into_iter().map(|c| (format!("{tag}{}", c.key), c)));
     }
-    let cs = crate::form_twin::in_shard(cs);
-    let rows = crate::form_twin::pass(&cs.items, |key, c, watch| {
+    cs
+}
+
+/// The twin run of each of `calls`.
+fn twin_rows(calls: &[(String, Call)]) -> crate::form_twin::Rows {
+    crate::form_twin::pass(calls, |key, c, watch| {
         if c.bad.is_some() || HANGS.iter().any(|(k, _)| *k == c.key) {
             return Err("left out of the pass".to_owned());
         }
@@ -1848,9 +2000,7 @@ fn form_twin_booleans() {
                 .map_err(|l| l.why())
         };
         crate::form_twin::judge(key, &bodies, run, watch)
-    });
-    let report = crate::form_twin::gate("booleans", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
-    eprintln!("{report}");
+    })
 }
 
 /// The pin's Boolean tests whose twins' round walls are read as one place by the proof of

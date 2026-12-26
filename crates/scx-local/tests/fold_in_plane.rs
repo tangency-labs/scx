@@ -95,3 +95,78 @@ fn a_box_top_moved_until_it_folds_in_its_plane_is_refused() {
         );
     }
 }
+
+/// The face of a round whose net is `(2u - s B, v, 1 + 1e-4 B)`, `B = 3u(1 - u)^2 2v(1 - v)`, cubic along
+/// and quadratic across as a round's is. Along `v = 1/2` its first partial at `u = 0` is
+/// `2 - 3s/2`: it turns back over itself from `s = 4/3` on, the whole within 2.3e-5 of a
+/// plane and, beside the turn, within the zone of the rest.
+///
+/// The net claims no proof of the round it stands for, and is not one: the check is asked of the
+/// points the face has.
+#[allow(clippy::unwrap_used, clippy::panic)] // a test's body
+fn round_on(s: f64) -> scx_brep::Brep {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::NurbsSurface;
+    use scx_surface::blend::{BlendNet, NetParts, SpanClaim, Undecided};
+    use scx_surface::{BlendSurface, Definition, Procedural, Surface};
+    use std::sync::Arc;
+    let (surface, _) = crate::common::round_blend(1.0, 1.0);
+    let Surface::Procedural(p) = &surface else {
+        panic!("not procedural")
+    };
+    let Definition::Blend(round) = p.definition() else {
+        panic!("not a blend")
+    };
+    let base = round.base();
+    let points = (0..4_u32).flat_map(|i| (0..3_u32).map(move |j| (i, j)));
+    let points = points.map(|(i, j)| {
+        let b = if (i, j) == (1, 1) { 1.0 } else { 0.0 };
+        let (u, v) = (f64::from(i) / 3.0, f64::from(j) / 2.0);
+        [2.0 * u - s * b, v, 1.0 + 1e-4 * b]
+    });
+    let net = NurbsSurface::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        Net::new(4, 3, points.collect()).unwrap(),
+        Some(Net::new(4, 3, vec![1.0; 12]).unwrap()),
+    )
+    .unwrap();
+    let net = BlendNet::from_parts(NetParts {
+        blend: base.blend().clone(),
+        tolerance: 1e-6,
+        fit: base.fit(),
+        joints: Vec::new(),
+        claims: vec![SpanClaim::Unproven {
+            sampled: 0.0,
+            why: Undecided::Sampled,
+        }],
+        net,
+        revolved: None,
+        reserve: None,
+    })
+    .unwrap();
+    let over = net.net().domain();
+    let face = Procedural::new(BlendSurface::from(net)).unwrap();
+    crate::common::procedural_sheet(&Surface::Procedural(Arc::new(face)), over)
+}
+
+/// Row `PF7199`: the full check asks a round's face, a procedural surface, by its net.
+#[test]
+fn a_round_s_face_that_folds_is_found_by_the_full_check() {
+    let doc = Document::default();
+    for (s, folded) in [(1.0, false), (2.0, true)] {
+        let sheet = round_on(s);
+        let on = sheet.faces().next().unwrap().id();
+        for scope in [Scope::Full, Scope::Feature] {
+            let got = scx_check::check(&sheet, &mut PlainCx::new().cx(&doc), scope).unwrap();
+            let found = got
+                .list
+                .iter()
+                .any(|f| matches!(f, Finding::FaceFolds { face, .. } if *face == on));
+            assert_eq!(found, folded, "s {s} {scope:?}: {:?}", got.list);
+            let open = got.undecided.iter();
+            let open = open.filter(|f| matches!(f, scx_check::Undecided::FaceFolds { .. }));
+            assert_eq!(open.count(), 0, "s {s} {scope:?}");
+        }
+    }
+}

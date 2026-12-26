@@ -21,6 +21,7 @@
 )]
 
 use scx_num::cert::{Basis, Owed};
+use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::closure::join_lines;
@@ -622,6 +623,27 @@ fn the_copies_bounds_hold_where_the_ends_are_apart() {
         let s = s.with_stated_period(ParamAxis::U).unwrap();
         for (s, axis) in [(s.clone(), ParamAxis::U), (s.swapped(), ParamAxis::V)] {
             let r = s.repeated(axis, 0..=1).unwrap();
+            // the copy kept whole is the surface itself, up to its own two cuts (row PF7502)
+            for whole in -1..=1 {
+                let long = s.copies_about(axis, -1..=1, whole).unwrap();
+                for k in 0..=50 {
+                    let side = if k == 50 {
+                        scx_nurbs::Approach::Below
+                    } else {
+                        Above
+                    };
+                    let t = 4.0 * (f64::from(whole) + f64::from(k) / 50.0);
+                    for c in [0.0, 0.3, 0.6, 1.0] {
+                        let (uv, sides) = match axis {
+                            ParamAxis::U => ([t, c], [side, Above]),
+                            ParamAxis::V => ([c, t], [Above, side]),
+                        };
+                        let (p, q) = (long.point(uv, sides).unwrap(), s.point(uv, sides).unwrap());
+                        let off = (Vec3::from_array(p) - Vec3::from_array(q)).length();
+                        assert!(off < 1e-13, "{whole} at {t}, {c}: {off:e}");
+                    }
+                }
+            }
             let mut most = [0.0_f64; 4];
             for i in 0..=200 {
                 // Most of them in the first span past the cut.
@@ -654,6 +676,232 @@ fn the_copies_bounds_hold_where_the_ends_are_apart() {
             }
         }
     }
+}
+
+/// The most the copies `from..=to` of `s` along `axis` are from it, over what
+/// [`NurbsSurface::repeated`] states: the points, the partials along and across, and the mixed
+/// one. The net is read at the parameter's own place in the domain, the copy at that place moved by
+/// whole periods, both exactly: `at` are parameters of the domain with exact moves. Beside a
+/// full knot (`jump`: its place and what the partial along jumps by there) the
+/// jump is allowed as [`Repeated::shift`] says, and no farther off than that.
+fn worst_part(
+    s: &NurbsSurface<3>,
+    axis: ParamAxis,
+    (from, to): (i32, i32),
+    at: &[f64],
+    jump: Option<(f64, f64)>,
+) -> [f64; 4] {
+    use scx_nurbs::Approach::Above;
+    let r = s.repeated(axis, from..=to).unwrap();
+    let period = s.period(axis).unwrap();
+    let [su, sv] = r.slopes;
+    let (along, across) = match axis {
+        ParamAxis::U => (su, sv),
+        ParamAxis::V => (sv, su),
+    };
+    let stated = [r.gap, along, across, r.twist];
+    let mut worst = [0.0_f64; 4];
+    for k in from..=to {
+        for &t in at {
+            let moved = t + f64::from(k) * period;
+            assert_eq!(moved - f64::from(k) * period, t, "an exact move");
+            for c in [0.0, 0.3, 1.0] {
+                let read = |s: &NurbsSurface<3>, t: f64| {
+                    let uv = match axis {
+                        ParamAxis::U => [t, c],
+                        ParamAxis::V => [c, t],
+                    };
+                    let j = s.jet::<2>(uv, [Above; 2]).unwrap();
+                    let d = |x: usize, y: usize| match axis {
+                        ParamAxis::U => Vec3::from_array(j.get(x, y).unwrap()),
+                        ParamAxis::V => Vec3::from_array(j.get(y, x).unwrap()),
+                    };
+                    [d(0, 0), d(1, 0), d(0, 1), d(1, 1)]
+                };
+                let (a, b) = (read(&r.surface, moved), read(s, t));
+                for (i, m) in worst.iter_mut().enumerate() {
+                    let d = (a[i] - b[i]).length();
+                    let beside = jump.filter(|(at, _)| i == 1 && (t - at).abs() <= r.shift);
+                    let most = stated[i] + beside.map_or(0.0, |(_, by)| by);
+                    if d > 0.0 {
+                        *m = m.max(d / most);
+                    }
+                }
+            }
+        }
+    }
+    worst
+}
+
+/// Row `PF7983` (review 1244C): a knot moved by a whole period rounds, and the copy there is not
+/// the net moved. The closed triangle (0, 0), (100, 0), (0, 100), its first knot at `h = 2^-32 +
+/// 2^-53`: moved by the period 1, exact, it is stored at `1 + 2^-32`. At `2^-33` past the cut the
+/// copy is half way along its first side, at x = 50, and the net at `50 / (1 + 2^-21)`, 2.38e-5
+/// less, their slopes `100 / 2^-32` and `100 / h`. Both were stated 0, for the copy beside the
+/// domain and for the one alone. Between the two places of the corner the net is still on the
+/// first side and the copy on the second.
+#[test]
+fn a_copy_s_knots_that_round_are_counted() {
+    let two = |n: i32| 2.0_f64.powi(n);
+    let h = two(-32) + two(-53);
+    let s = surface(
+        kv(1, &[0.0, 0.0, h, 0.5, 1.0, 1.0]),
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        &[[0.0, 0.0], [100.0, 0.0], [0.0, 100.0], [0.0, 0.0]]
+            .map(|[x, y]| vec![[x, y, 0.0], [x, y, 7.0]]),
+        None,
+    )
+    .with_period(ParamAxis::U)
+    .unwrap();
+    // half way along the first side of the copy, its corner, and the middles of the other sides
+    let at = [two(-33), two(-32), 0.25, 0.75];
+    for (s, axis, other) in [
+        (s.clone(), ParamAxis::U, ParamAxis::V),
+        (s.swapped(), ParamAxis::V, ParamAxis::U),
+    ] {
+        for copies in [(0, 1), (1, 1)] {
+            let r = s.repeated(axis, copies.0..=copies.1).unwrap();
+            assert_eq!(r.surface.knot_vector(axis).domain().max(), 2.0);
+            assert!(r.shift >= two(-53) && r.shift <= two(-53) * (1.0 + 1e-12));
+            let index = |a: ParamAxis| usize::from(a == ParamAxis::V);
+            let truth = 50.0 - 50.0 / (1.0 + two(-21));
+            assert!(truth > 2.38e-5 && r.gap >= truth && r.gap <= 64.0 * truth);
+            let truth = 100.0 / two(-32) - 100.0 / h;
+            let along = r.slopes[index(axis)];
+            assert!(along >= truth && along <= 128.0 * truth, "{along} {truth}");
+            assert!(r.slopes[index(other)] < 1.0);
+            // the corner's jump: from 100 a first span to (-100, 100) a second one
+            let corner = Some((two(-32), 100.0 / two(-32) + 400.0));
+            let worst = worst_part(&s, axis, copies, &at, corner);
+            assert!(worst.iter().all(|&w| w <= 1.0), "{worst:?}");
+            assert!(worst[0] > 0.0 && worst[1] > 0.0, "{worst:?}");
+        }
+        // the domain itself moves nothing
+        let r = s.repeated(axis, 0..=0).unwrap();
+        assert_eq!(
+            (r.gap, r.slopes, r.twist, r.shift),
+            (0.0, [0.0; 2], 0.0, 0.0)
+        );
+    }
+}
+
+/// Row `PF7983` (review 1248T): the slopes and the twist are stated side by side. The corner of a
+/// closed triangle that opens out along its height is at `2^-32 + 2^-53`, and in copy 1 at `1 +
+/// 2^-32`. Each side of the copy's corner is within what is stated of the same side of the net's.
+/// At one parameter between the two places the copy is past the corner and the net before it: the
+/// partial along and the mixed one are farther apart than stated, by no more than the copy's jump;
+/// the points and the partial across are within it there too.
+#[test]
+fn a_corner_that_straddles_a_moved_knot_is_bounded_side_by_side() {
+    use scx_nurbs::Approach::{Above, Below};
+    let two = |n: i32| 2.0_f64.powi(n);
+    let h = two(-32) + two(-53);
+    let s = surface(
+        kv(1, &[0.0, 0.0, h, 0.5, 1.0, 1.0]),
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        &[[0.0, 0.0], [100.0, 0.0], [0.0, 100.0], [0.0, 0.0]]
+            .map(|[x, y]| vec![[x, y, 0.0], [1.5 * x, 1.5 * y, 7.0]]),
+        None,
+    )
+    .with_period(ParamAxis::U)
+    .unwrap();
+    for (s, axis) in [(s.clone(), ParamAxis::U), (s.swapped(), ParamAxis::V)] {
+        let r = s.repeated(axis, 0..=1).unwrap();
+        // the point, the partials along and across, and the mixed one
+        let read = |s: &NurbsSurface<3>, t: f64, side: scx_nurbs::Approach| {
+            let (uv, sides) = match axis {
+                ParamAxis::U => ([t, 0.25], [side, Above]),
+                ParamAxis::V => ([0.25, t], [Above, side]),
+            };
+            let j = s.jet::<2>(uv, sides).unwrap();
+            [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| {
+                Vec3::from_array(match axis {
+                    ParamAxis::U => j.get(x, y).unwrap(),
+                    ParamAxis::V => j.get(y, x).unwrap(),
+                })
+            })
+        };
+        let apart = |a: [Vec3; 4], b: [Vec3; 4]| [0, 1, 2, 3].map(|i| (a[i] - b[i]).length());
+        let [su, sv] = r.slopes;
+        let stated = match axis {
+            ParamAxis::U => [r.gap, su, sv, r.twist],
+            ParamAxis::V => [r.gap, sv, su, r.twist],
+        };
+        let corner = 1.0 + two(-32);
+        assert!(r.surface.knot_vector(axis).knots().contains(&corner));
+        assert!(h - two(-32) <= r.shift);
+        let [before, after] = [Below, Above].map(|side| read(&r.surface, corner, side));
+        for (copy, side) in [(before, Below), (after, Above)] {
+            let off = apart(copy, read(&s, h, side));
+            assert!((0..4).all(|i| off[i] <= stated[i]), "{off:?} {stated:?}");
+        }
+        let jump = apart(after, before);
+        let off = apart(after, read(&s, two(-32), Above));
+        for i in [1, 3] {
+            assert!(off[i] > 100.0 * stated[i], "{off:?} {stated:?}");
+            assert!(off[i] <= stated[i] + jump[i], "{off:?} {stated:?} {jump:?}");
+        }
+        assert!(
+            off[0] <= stated[0] && off[2] <= stated[2],
+            "{off:?} {stated:?}"
+        );
+    }
+}
+
+/// The same bounds on nets that bend, with weights and without: a cubic loop on two
+/// knots close to its cut whose moves round, in the copies a face reaches; 0 on knots that move
+/// exactly; and none where a span is no longer than the rounding.
+#[test]
+fn the_bounds_hold_on_curved_copies_whose_knots_round() {
+    let near = 2.0_f64.powi(-20);
+    // knots that take every bit there is below 1/4: a move by 1 rounds them
+    let (a, b) = (near + 2.0_f64.powi(-53), near * 1.5 + 2.0_f64.powi(-54));
+    let ring = [
+        [3.0, 0.0],
+        [3.0, 1.0],
+        [2.0, 3.0],
+        [-3.0, 2.0],
+        [-2.0, -3.0],
+        [1.0, -4.0],
+        [3.0, -1.0],
+        [3.0, 0.0],
+    ];
+    let rows = ring.map(|[x, y]| vec![[x, y, 0.0], [1.5 * x, y, 2.0], [x, 1.2 * y, 5.0]]);
+    let weights: Vec<Vec<f64>> = [1.0, 0.8, 1.3, 0.7, 1.1, 0.9, 1.2, 1.0]
+        .map(|w| vec![w, 1.4 * w, 0.8 * w])
+        .to_vec();
+    let v = kv(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    let cubic =
+        |a: f64, b: f64, c: f64| kv(3, &[0.0, 0.0, 0.0, 0.0, a, b, 0.25, c, 1.0, 1.0, 1.0, 1.0]);
+    for w in [None, Some(weights.as_slice())] {
+        let of = |u: KnotVector| {
+            let s = surface(u, v.clone(), &rows, w);
+            s.with_period(ParamAxis::U).unwrap()
+        };
+        let s = of(cubic(a, b, 0.5));
+        let at: Vec<f64> = (0..=32)
+            .map(|i| near * f64::from(i) / 16.0)
+            .chain((1..32).map(|i| f64::from(i) / 32.0))
+            .collect();
+        for (s, axis) in [(s.clone(), ParamAxis::U), (s.swapped(), ParamAxis::V)] {
+            for copies in [(0, 1), (1, 1), (-1, 0), (2, 3)] {
+                let worst = worst_part(&s, axis, copies, &at, None);
+                assert!(worst.iter().all(|&w| w <= 1.0), "{copies:?} {worst:?}");
+                assert!(worst[0] > 0.0 && worst[1] > 0.0, "{copies:?} {worst:?}");
+            }
+        }
+        let r = of(cubic(0.125, 0.1875, 0.5)).repeated(ParamAxis::U, -1..=1);
+        let r = r.unwrap();
+        assert_eq!(
+            (r.gap, r.slopes, r.twist, r.shift),
+            (0.0, [0.0; 2], 0.0, 0.0)
+        );
+    }
+    // a first span of a float and a half of 1, moved there
+    let ulp = 2.0_f64.powi(-52);
+    let s = surface(cubic(1.5 * ulp, 0.125, 0.5), v, &rows, None);
+    let s = s.with_period(ParamAxis::U).unwrap();
+    assert!(s.repeated(ParamAxis::U, 0..=1).is_none());
 }
 
 /// Where a net is cut into faces: at a knot it is only C0 across, where the partials of the two
@@ -1231,4 +1479,30 @@ fn a_raised_degree_keeps_the_surface_when_two_knots_are_ulps_apart() {
             }
         }
     }
+}
+
+/// Row `PF6337` (t2 1256F): the bound of a net against its mirror image holds at every parameter.
+/// Knots a rounding off each other's mirror, `-a` and `a + d` with `d` lost beside 1: read
+/// backward, the poles agree with their images while the points at `u = 0` are `20 d / (2 a + d)`
+/// apart, 1.9e-5. With `d = 0` the knots are exact mirrors and the image is the net itself.
+#[test]
+fn a_mirror_image_s_bound_holds_where_the_knots_only_round_to_a_mirror() {
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::X).unwrap();
+    let a = 2.0_f64.powi(-37);
+    let sheet = |d: f64| {
+        let rows = [-20.0, -10.0, 10.0, 20.0].map(|x| vec![[x, 0.0, 0.0], [x, 5.0, 0.0]]);
+        let u = kv(1, &[-1.0, -1.0, -a, a + d, 1.0, 1.0]);
+        surface(u, kv(1, &[0.0, 0.0, 1.0, 1.0]), &rows, None)
+    };
+    let d = 2.0_f64.powi(-56);
+    assert!(
+        a + d > a && 1.0 - (a + d) == 1.0 - a,
+        "the rounding under test"
+    );
+    let apart = 20.0 * d / (2.0 * a + d);
+    assert!(apart > 1.9e-5);
+    let gap = sheet(d).image_gap(&mirror);
+    assert!(gap.is_none_or(|g| g >= apart), "{gap:?} under {apart}");
+    let even = sheet(0.0).image_gap(&mirror).unwrap();
+    assert!(even < 1e-12, "{even}");
 }

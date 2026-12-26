@@ -92,6 +92,10 @@ fn ln_join(e: f64, (lh, ll): (f64, f64)) -> (f64, f64) {
     fast_two_sum(s, se + ll + e * LN2_LO42)
 }
 
+/// Twice [`split`]'s relative bound for `c = 1`, and the double-double part of [`round_log`].
+const NEAR: f64 = 1.9166167708542177e-20; // 2^-65.5
+const REL: f64 = 3.1554436208840472e-30; // 2^-98
+
 /// The rounded logarithm `h + l` (`e` from [`split`]), else `accurate()`, the test's radius
 /// twice [`split`]'s bound carried through (`abs`: its `2^-73.5`, twice, in the
 /// function's units), plus `2^-98 |h|` for the double-double products and sums.
@@ -109,18 +113,27 @@ fn ln_join(e: f64, (lh, ll): (f64, f64)) -> (f64, f64) {
 #[inline]
 fn round_log(h: f64, l: f64, e: f64, abs: f64, accurate: impl FnOnce() -> f64) -> f64 {
     const FAR: f64 = 5.036488037582692e-22; // 2^-70.75
-    const NEAR: f64 = 1.9166167708542177e-20; // 2^-65.5
-    const REL: f64 = 3.1554436208840472e-30; // 2^-98
     if e != 0.0 {
         return dd::round_or(h, l, FAR, accurate);
     }
+    dd::round_ball_or(h, l, radius(h, abs), accurate)
+}
+
+/// The absolute error radius of [`round_log`] for `e = 0`, and for [`ln_dd`]'s logarithm `h`
+/// whatever its `e` (then `|h| >= 0.149`, where `abs` holds): twice the bound.
+#[inline]
+fn radius(h: f64, abs: f64) -> f64 {
     let a = h.abs();
-    let err = if a < 0.001953125 {
+    if a < 0.001953125 {
         NEAR * a
     } else {
         abs + REL * a
-    };
-    dd::round_ball_or(h, l, err, accurate)
+    }
+}
+
+/// [`radius`] for [`ln_dd`]'s logarithm `h`, for a sum it is a part of.
+pub(super) fn ln_radius(h: f64) -> f64 {
+    radius(h, LN_ABS)
 }
 
 /// `ln(x)`.

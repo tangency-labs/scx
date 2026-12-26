@@ -15,7 +15,7 @@
 // Expected: volumes of one edge rounded, by quadrature of the piece between the walls and the
 // balls' envelope, no kernel in it (two orders agree to 1e-9), pole then corner radius, with
 // the radius read along the edge's length (the truth), then in the edge's own parameter (the
-// angle round its cylinders; scx today, PF5833):
+// angle round its cylinders, as scx did before PF5833):
 //   2, 1:       585.649919689   585.646879187   (solidcore 585.64955, by length)
 //   1, 2:       585.435313239   585.440830051
 //   0.2, 0.1:   585.785396925   585.785376603
@@ -25,7 +25,12 @@
 // 12 faces. One round adds one face. A radius that changes is no reason to refuse: a small change
 // (0.1 to 0.2) removes less than a constant radius that builds.
 //
-// Known: PF7169 (a radius that changes toward a pole is refused as folded balls, or runs long).
+// All 24, pole then corner radius, the same way with a sphere at each corner, by length and by
+// parameter: 2, 1: 582.787836410 and 582.712464606; 1, 2: 580.140849082 and 580.242809781;
+// constant 1: 583.954561084; constant 2: 577.803301517.
+//
+// Known: under Prove a
+// radius that changes toward a pole is refused as undecided, its last piece there not proved.
 
 describe("three_cylinders", "The common part of three equal cylinders along x, y and z: one edge or all 24 rounded, by one radius or one that changes from the pole, where the two walls are tangent, to the corner");
 

@@ -28,9 +28,20 @@
 use core::f64::consts::PI;
 use scx_num::fmath;
 
+use scx_blend::{InsertError, Size};
+use scx_brep::{Brep, EdgeId};
+use scx_surface::blend::Section;
+
 use crate::sc::{
-    block, edge_at, frame, polygon, rel, revolve_in, round, round_cut_under, sound, union, vol,
+    blended_past, block, edge_at, frame, mm, polygon, rel, revolve_in, round, round_cut_under,
+    sound, union, vol,
 };
+
+/// A round of `r` rolled past a foot, so stopped on the wall: a foot that runs along the whole
+/// edge is kept unasked (row `PF7858`).
+fn round_past(b: &Brep, e: EdgeId, r: f64) -> Result<Brep, InsertError> {
+    blended_past(b, &[e], Size::Radius(mm(r)), Section::Circle)
+}
 
 /// The stepped profile turned about z (WR-631's bar's).
 const STEP: [[f64; 2]; 6] = [
@@ -105,10 +116,17 @@ fn a_rim_round_past_its_annulus_stops_on_the_boss_carried_down() {
             rel(rim_taken(d, true), closed(d)) < 1e-9,
             "d {d}: quadrature"
         );
-        let got = round(&cyl, &[e], d).unwrap_or_else(|err| panic!("d {d}: {err:?}"));
+        let got = round_past(&cyl, e, d).unwrap_or_else(|err| panic!("d {d}: {err:?}"));
         sound(&format!("rim round {d}"), &got);
         let (v, want) = (vol(&got), whole - rim_taken(d, false));
         assert!(rel(v, want) < 1e-9, "d {d}: volume {v} against {want}");
+        // unasked the boss's foot is kept (row PF7858): the ball, tangent to the disc's side,
+        // passes through it, so its arc stands higher by what it had fallen below the foot
+        let got = round(&cyl, &[e], d).unwrap_or_else(|err| panic!("d {d} kept: {err:?}"));
+        sound(&format!("rim round {d} kept"), &got);
+        let fallen = d - (d * d - (d - 3.0) * (d - 3.0)).sqrt();
+        let (v, want) = (vol(&got), want + PI * (100.0 - 49.0) * fallen);
+        assert!(rel(v, want) < 1e-9, "d {d} kept: volume {v} against {want}");
     }
 }
 
@@ -147,7 +165,7 @@ fn an_off_axis_boss_on_a_rounded_rim_keeps_its_foot() {
         );
         let body = union(&base, &boss);
         let e = edge_at(&body, [10.0, 0.0, 5.0]);
-        let got = round(&body, &[e], 4.0).unwrap_or_else(|err| panic!("d {d}: {err:?}"));
+        let got = round_past(&body, e, 4.0).unwrap_or_else(|err| panic!("d {d}: {err:?}"));
         sound(&format!("off-axis boss d {d}"), &got);
         let v = vol(&got);
         assert!((v - want).abs() < 1e-8, "d {d}: volume {v} against {want}");

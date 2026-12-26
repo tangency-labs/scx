@@ -1,0 +1,114 @@
+points 1
+pin d917cbe37f
+
+point round_draft
+  note The smallest body scx refused before PF7687: the top round and the 3 degree draft. Derived volume 22263.864, allowance 0.05.
+  mode sample
+  param bosses no
+  param lean 3.0
+  param nurbs off
+  param rounded yes
+  param vented no
+  param wall 1.5
+  pin {"area":30157.3980571734,"edges":10,"faces":7,"outcome":"valid","rank":4,"vertices":6,"volume":22263.864217432416}
+  expect match
+
+point round_draft_nurbs
+  note NURBS twin of round_draft. With nurbs on: Both kernels build it. Of the body with nurbs off: The smallest body scx refused before PF7687: the top round and the 3 degree draft. Derived volume 22263.864, allowance 0.05.
+  mode sample
+  param bosses no
+  param lean 3.0
+  param nurbs on
+  param rounded yes
+  param vented no
+  param wall 1.5
+  pin {"area":30157.398051892767,"edges":10,"faces":7,"outcome":"valid","rank":4,"vertices":6,"volume":22263.86407528398}
+  expect match
+  twin pin PF7836 readback,undecided-patches,undecided-shape right=both
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point round_bosses_draft
+  note The acid test's stage 5: round, four bosses and the draft. Derived volume 23112.094, allowance 0.05.
+  mode sample
+  param bosses yes
+  param lean 3.0
+  param nurbs off
+  param rounded yes
+  param vented no
+  param wall 1.5
+  pin {"area":31288.371412465716,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":23112.09423390158}
+  expect match
+
+point round_bosses_draft_nurbs
+  note NURBS twin of round_bosses_draft. With nurbs on: Both kernels build it. Of the body with nurbs off: The acid test's stage 5: round, four bosses and the draft. Derived volume 23112.094, allowance 0.05.
+  mode sample
+  param bosses yes
+  param lean 3.0
+  param nurbs on
+  param rounded yes
+  param vented no
+  param wall 1.5
+  pin {"area":31288.371407185088,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":23112.09409175339}
+  expect match
+  twin pin PF7836 readback,undecided-patches,undecided-shape right=both
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point draft
+  note Control: the draft and no round. Derived volume 22790.346.
+  mode sample
+  param bosses no
+  param lean 3.0
+  param nurbs off
+  param rounded no
+  param vented no
+  param wall 1.5
+  pin {"area":30862.127448382467,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":22790.34554761685}
+  expect match
+
+point round
+  note Control: the round and no draft. Derived volume 21573.809.
+  mode sample
+  param bosses no
+  param lean 0.0
+  param nurbs off
+  param rounded yes
+  param vented no
+  param wall 1.5
+  pin {"area":29236.693607327583,"edges":10,"faces":7,"outcome":"valid","rank":4,"vertices":6,"volume":21573.810105089276}
+  expect match
+
+point round_bosses
+  note Control: the round and the bosses, no draft. Derived volume 22422.039.
+  mode sample
+  param bosses yes
+  param lean 0.0
+  param nurbs off
+  param rounded yes
+  param vented no
+  param wall 1.5
+  pin {"area":30367.6669626199,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":22422.040121558417}
+  expect match
+
+point bare
+  note Control: the extrusion alone. Derived volume 22028.963.
+  mode sample
+  param bosses no
+  param lean 0.0
+  param nurbs off
+  param rounded no
+  param vented no
+  param wall 1.5
+  pin {"area":29845.9223089245,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":22028.96396239755}
+  expect match
+
+point round_bosses_draft_vented
+  note The acid test's stage 6: round_bosses_draft with a bore through each hollow boss. Derived volume 22816.784.
+  mode sample
+  param bosses yes
+  param lean 3.0
+  param nurbs off
+  param rounded yes
+  param vented yes
+  param wall 1.5
+  pin {"area":31388.9023773806,"edges":34,"faces":19,"outcome":"valid","rank":4,"vertices":22,"volume":22816.78452446414}
+  expect match

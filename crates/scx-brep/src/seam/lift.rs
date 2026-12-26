@@ -614,7 +614,11 @@ impl Joint {
     /// [`Joint::join`] where the arc's two pieces are one pcurve running on in every face
     /// (a closed B-spline's rim, restored to its pieces), whose other pcurves the exact
     /// writer may not write: joined as they are (`Draft::join_edges_at`).
-    pub(super) fn join_running_on(self, draft: &mut Draft) -> Result<EdgeJoin, Refusal> {
-        draft.join_edges_at(self.landed, &std::collections::BTreeSet::new())
+    pub(super) fn join_running_on(
+        self,
+        draft: &mut Draft,
+        doc: Document,
+    ) -> Result<EdgeJoin, Refusal> {
+        draft.join_edges_at(self.landed, &std::collections::BTreeSet::new(), &doc)
     }
 }

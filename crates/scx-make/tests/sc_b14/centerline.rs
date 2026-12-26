@@ -132,8 +132,7 @@ fn a_straight_centerline_leaves_the_plain_loft() {
 
 /// `loft_centerline_tests.rs::a_centerline_the_loft_cannot_follow_is_refused`: refused, by
 /// name: a centerline that stops short of the last section's plane, and one with a corner.
-/// (SolidCraft's third case, a spline in the centerline, has no form here: a `Path` is lines,
-/// arcs and helices, so it cannot be given.)
+/// (A spline in the centerline is followed: `loft_centerline_spline.rs`.)
 #[test]
 fn a_centerline_the_loft_cannot_follow_is_refused() {
     let s = [

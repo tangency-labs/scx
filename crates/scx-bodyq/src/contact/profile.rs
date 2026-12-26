@@ -36,7 +36,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{Part, Piece, ROUND, off_line, peaks, proved_gap};
+use super::{Part, Piece, ROUND, axis_spread, off_line, peaks, proved_gap};
 
 /// A torus's `v` round its tube, from the outer equator, and a sphere's from pole to pole.
 const TUBE: Arcs = Arcs::turn(1.0);
@@ -339,7 +339,7 @@ fn turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
 /// centre whole and about its own axis the band between its circles.
 fn cell_turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
     match part {
-        Part::Node(_) | Part::Piece(_) => [None, None],
+        Part::Node(_) | Part::Piece(_) | Part::Rim(_) | Part::Trim(_) => [None, None],
         Part::Cell(c) => {
             let s = c.face.surface();
             let (lo, hi) = (c.uv.min(), c.uv.max());
@@ -537,21 +537,8 @@ fn pair_gap(x: Turn<'_>, bx: &Extent3d, y: Turn<'_>, by: &Extent3d) -> Option<f6
             let mag = o.to_vec().max_dimension() + m;
             Some(g - 16.0 * ROUND * mag)
         }
-        (
-            Turn::Line {
-                p0: a0,
-                p1: a1,
-                mag: ma,
-            },
-            Turn::Line {
-                p0: b0,
-                p1: b1,
-                mag: mb,
-            },
-        ) => {
-            let mag = ma + mb;
-            Some(seg3_gap(a0, a1, b0, b1) - 16.0 * ROUND * mag)
-        }
+        // (two lines are their own tubes: [`tubes_gap`])
+        (Turn::Line { .. }, Turn::Line { .. }) => None,
     }
 }
 
@@ -617,7 +604,8 @@ fn tube(part: &Part<'_>) -> Option<Tube> {
                 _ => None,
             }
         }
-        Part::Node(_) | Part::Piece(_) => None,
+        // (a trim, or an edge with its trims, is bounded by its edge's tube less the gap: `lower`)
+        Part::Node(_) | Part::Piece(_) | Part::Rim(_) | Part::Trim(_) => None,
     }
 }
 
@@ -701,7 +689,9 @@ fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
 /// distance less both radii. For any `n`, `n . (q - p)` over `p` on one segment and `q` on the
 /// other is least at two of their ends, and `|q - p|` is at least that over `|n|`: worked out
 /// in intervals, so it is proved whichever `n` is taken. It is taken across each segment in
-/// turn, between the segments seen along that one ([`across`]), and the larger bound kept.
+/// turn, between the segments seen along that one ([`across`]), and between their [`nearest`]
+/// points, which for two segments past each other's ends is across neither; the largest bound
+/// is kept.
 ///
 /// Exact to the rounding of the ends' differences for two parallel cylinders whose nearest
 /// points lie across both axes, where a part's box and range close only in second order as cells
@@ -723,7 +713,10 @@ fn tube_gap(a: &Tube, b: &Tube) -> f64 {
         let g = (Ivl::from(least) / dot(m, m).sqrt()).lo;
         if g.is_finite() { g } else { 0.0 }
     };
-    let g = apart(across(a0, a1, b0, b1)).max(apart(across(b0, b1, a0, a1) * -1.0));
+    let (p, q) = nearest([a0, a1], [b0, b1]);
+    let g = apart(across(a0, a1, b0, b1))
+        .max(apart(across(b0, b1, a0, a1) * -1.0))
+        .max(apart(q - p));
     (Ivl::from(g) - Ivl::from(a.r) - Ivl::from(b.r)).lo
 }
 
@@ -807,13 +800,13 @@ fn axial_gap(axial: Turn<'_>, other: Turn<'_>, bx: &Extent3d) -> Option<f64> {
             // across: the distance from a point to one axis differs from that to the other
             // by at most the distance from its foot on either axis to the other axis, which
             // is convex along the axis, so greatest at an end of the box's span
-            let spread = |p: Point3, e: Vec3, q: Point3, f: Vec3| {
-                let [t0, t1] = bx.span_along(p, e);
-                off_line(p + e * t0, q, f).max(off_line(p + e * t1, q, f))
-            };
-            let across = spread(o2, d2, o, d).max(spread(o, d, o2, d2));
+            let across = axis_spread(bx, o, d, o2, d2);
             // along: `d . (q - o)` less `sigma d2 . (q - o2) + off` is `(d - sigma d2) . (q - o2)`
-            let along = tilt * bx.max_distance_to_point(o2);
+            let far = bx.max_distance_to_point(o2);
+            let along = tilt * far;
+            // the other's heights and the way between the origins, which may be far larger than
+            // the parts themselves
+            mag += (o2 - o).length() + far + other.mag();
             prof.gap(other.moved(sigma, off)) - across - along
         }
         Turn::Ball { c, r, arc } => {
@@ -869,7 +862,10 @@ fn axial_gap(axial: Turn<'_>, other: Turn<'_>, bx: &Extent3d) -> Option<f64> {
                 // from the axis; `s` is linear along the line, so the profile is within `h`
                 // of the chord while `s` keeps its sign
                 let nv = w * (1.0 / wl);
-                let h = nv.dot(q0).abs();
+                // off a line nearly along the axis `w` is mostly rounding: square it again, and
+                // take the farther end's `h`
+                let nv = (nv - d * nv.dot(d)).normalized()?.as_vec();
+                let h = nv.dot(q0).abs().max(nv.dot(q1).abs());
                 let e = d.cross(nv);
                 let (s0, s1) = (e.dot(q0), e.dot(q1));
                 if s0 * s1 < 0.0 {
@@ -1053,31 +1049,26 @@ fn closest_on(p0: Point3, p1: Point3, q: Point3) -> Point3 {
     p0 + v * t
 }
 
-/// The distance between the segments `a0 a1` and `b0 b1`: the least over the pair of
-/// nearest points of the lines when both fall inside, and each end against the other
-/// segment.
-fn seg3_gap(a0: Point3, a1: Point3, b0: Point3, b1: Point3) -> f64 {
-    let ends = [
-        (a0 - closest_on(b0, b1, a0)).length(),
-        (a1 - closest_on(b0, b1, a1)).length(),
-        (b0 - closest_on(a0, a1, b0)).length(),
-        (b1 - closest_on(a0, a1, b1)).length(),
-    ]
-    .into_iter()
-    .fold(f64::INFINITY, f64::min);
+/// A point of each of two segments, the nearest to rounding: where the lines come nearest when
+/// that falls inside both, else an end and the point of the other segment nearest it.
+fn nearest([a0, a1]: [Point3; 2], [b0, b1]: [Point3; 2]) -> (Point3, Point3) {
     let (u, v, w) = (a1 - a0, b1 - b0, a0 - b0);
     let (aa, bb, ab) = (u.dot(u), v.dot(v), u.dot(v));
     let den = aa * bb - ab * ab;
-    if den <= 1e-12 * aa * bb {
-        return ends;
-    }
     let s = (ab * v.dot(w) - bb * u.dot(w)) / den;
     let t = (aa * v.dot(w) - ab * u.dot(w)) / den;
-    if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
-        ends.min(((a0 + u * s) - (b0 + v * t)).length())
-    } else {
-        ends
-    }
+    let inside = (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t);
+    let (s, t) = if inside { (s, t) } else { (0.0, 0.0) };
+    [
+        (a0 + u * s, b0 + v * t),
+        (a0, closest_on(b0, b1, a0)),
+        (a1, closest_on(b0, b1, a1)),
+        (closest_on(a0, a1, b0), b0),
+        (closest_on(a0, a1, b1), b1),
+    ]
+    .into_iter()
+    .min_by(|x, y| x.0.distance(x.1).total_cmp(&y.0.distance(y.1)))
+    .unwrap_or((a0, b0))
 }
 
 /// `sqrt(a^2 + b^2)`.
@@ -1138,6 +1129,7 @@ fn circle_gap(s: [Rz; 2], c: Rz, r: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::exact;
     use scx_brep::Document;
     use scx_brep::iso_face::{box_loops, iso_sheet};
     use scx_curve::Line;
@@ -1186,30 +1178,58 @@ mod tests {
         }
     }
 
+    /// A line a hair off the axis's direction is no farther from a part about the axis than its
+    /// own points, at every lean about the one below which it is taken as parallel.
+    #[test]
+    fn a_line_nearly_along_the_axis_is_no_farther_than_its_ends() {
+        // the line runs inside the tube, 0.1 off its axis: the end farther out is the nearer.
+        // Its heights are on both sides of the axis's origin, then on one
+        for k in 0..200_u32 {
+            let t = 0.1 + 0.15 * f64::from(k);
+            let d = Vec3::new(fmath::cos(t), fmath::sin(t), 0.3 * t);
+            let d = d * (1.0 / d.length());
+            let x = Vec3::Z.cross(d);
+            let x = x * (1.0 / x.length());
+            let axial = Turn::Axial {
+                o: Point3::new(0.0, 0.0, 0.0),
+                d,
+                prof: Prof::Seg([(10.0, -50.0), (10.0, 130.0)]),
+            };
+            for (lean, z) in [1.2e-9, 2e-9, 1e-8, 1e-7]
+                .iter()
+                .flat_map(|&l| [(l, -40.0), (l, 40.0)])
+            {
+                let p0 = (x * 0.1 + d * z).to_point();
+                let p1 = p0 + d * 80.0 + d.cross(x) * (80.0 * lean);
+                let least = [p0, p1].map(|p| 10.0 - p.to_vec().cross(d).length() / d.length());
+                let mag = p0.max_dimension().max(p1.max_dimension());
+                let line = Turn::Line { p0, p1, mag };
+                let bx = Extent3d::spanning(p0, p1).unwrap();
+                if let Some(g) = axial_gap(axial, line, &bx) {
+                    let least = least[0].min(least[1]);
+                    assert!(g <= least + 1e-12, "{k} {lean} {z}: {g} {least}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn skew_and_parallel_segments() {
         let p = |x, y, z| Point3::new(x, y, z);
-        let g = seg3_gap(
-            p(0.0, 0.0, 0.0),
-            p(2.0, 0.0, 0.0),
-            p(1.0, -1.0, 1.0),
-            p(1.0, 1.0, 1.0),
-        );
-        assert!((g - 1.0).abs() < 1e-15);
-        let g = seg3_gap(
-            p(0.0, 0.0, 0.0),
-            p(2.0, 0.0, 0.0),
-            p(1.0, 1.0, 0.0),
-            p(3.0, 1.0, 0.0),
-        );
-        assert!((g - 1.0).abs() < 1e-15);
-        let g = seg3_gap(
-            p(0.0, 0.0, 0.0),
-            p(1.0, 0.0, 0.0),
-            p(2.0, 0.0, 1.0),
-            p(2.0, 0.0, 3.0),
-        );
-        assert!((g - 2.0_f64.sqrt()).abs() < 1e-15);
+        let gap = |a0: Point3, a1: Point3, b0: Point3, b1: Point3| {
+            let line = |q: Point3, r: Point3| about(q, r - q, [0.0, 1.0], 0.0);
+            tube_gap(&line(a0, a1), &line(b0, b1))
+        };
+        let near = |g: f64, exact: f64| assert!(g <= exact && exact - g < 1e-14, "{g} {exact}");
+        // crossing 1 apart, side by side, and past each other's ends
+        let a = [p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0)];
+        near(gap(a[0], a[1], p(1.0, -1.0, 1.0), p(1.0, 1.0, 1.0)), 1.0);
+        near(gap(a[0], a[1], p(1.0, 1.0, 0.0), p(3.0, 1.0, 0.0)), 1.0);
+        let past = gap(a[0], a[1], p(3.0, 0.0, 1.0), p(3.0, 0.0, 3.0));
+        near(past, 2.0_f64.sqrt().next_up());
+        // crossing at 1e-7 rad, 1e-3 apart: no more than that, however the crossing is placed
+        let b = [p(0.0, -1e-7, 1e-3), p(2.0, 1e-7, 1e-3)];
+        assert!(gap(a[0], a[1], b[0], b[1]) <= 1e-3);
     }
 
     /// The tube of radius `r` about the segment from `o` along `d` over `t`.
@@ -1595,5 +1615,36 @@ mod tests {
         assert!((circle_gap(s, (0.0, 0.0), 1.0) - 2.0).abs() < 1e-15);
         assert!((circle_gap([(0.1, 0.0), (0.2, 0.0)], (0.0, 0.0), 1.0) - 0.8).abs() < 1e-15);
         assert_eq!(circle_gap([(0.0, 0.0), (3.0, 0.0)], (0.0, 0.0), 1.0), 0.0);
+    }
+
+    #[test]
+    fn a_profile_far_from_its_origin_is_bounded_under_its_gap() {
+        // a circle about the axis by the origin, and a cylinder of its radius about the same
+        // axis whose origin is far down it, either way round: the way along the axis
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        for k in 0..400 {
+            let [a, b] = [0.37, 0.61].map(|s| f64::from(k) * s);
+            let d = Vec3::new(fmath::cos(a), fmath::sin(a), fmath::cos(b));
+            let d = d.normalized().unwrap().as_vec();
+            for (far, sigma) in [(1e3, 1.0), (1e6, 1.0), (1e6, -1.0), (3.3e6, -1.0)] {
+                let (r, z) = (2.5, [far + 20.0, far + 25.0]);
+                let (o, up) = ((d * -far).to_point(), d * sigma);
+                let near = Turn::Axial {
+                    o: origin,
+                    d,
+                    prof: Prof::Seg([(r, 0.0); 2]),
+                };
+                let other = Turn::Axial {
+                    o,
+                    d: up,
+                    prof: Prof::Seg(z.map(|z| (r, z * sigma))),
+                };
+                let gap = (exact(o.to_vec()) + exact(d) * Ivl::from(z[0])).norm();
+                let bx = Extent3d::spanning((d * 15.0).to_point(), (d * 30.0).to_point()).unwrap();
+                let g = axial_gap(near, other, &bx).unwrap();
+                assert!(g <= gap.hi, "{k} {far} {sigma}: {g} {gap:?}");
+                assert!(gap.lo - g <= 128.0 * ROUND * (far + 40.0), "{k} {far}: {g}");
+            }
+        }
     }
 }

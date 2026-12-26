@@ -1111,14 +1111,17 @@ named_rows! {
 /// Row `PF2381`: the boss's foot at 9 reaches past the plate's top onto the R 8 round beside
 /// the foot edge's own vertex. The rails roll on over the smooth seam between the top and the
 /// round, round the closed edge to its vertex from both ends (as over a slight crease, row
-/// `PF2075`): 12 faces, as the pin's, and the pin's volume (ba1011fe0d, the same recipe, a
-/// pin-recorded answer) to 1e-8, round and chamfer.
+/// `PF2075`): 12 faces, as the pin's, the round at the pin's volume (ba1011fe0d, the same
+/// recipe, a pin-recorded answer) and the chamfer at the held distances' (row `PF1992`).
 #[test]
-fn foot_at_9_rolls_onto_the_plate_round_as_the_pin() {
+fn foot_at_9_rolls_onto_the_plate_round() {
     let body = plate_and_boss();
-    for (kind, pin) in [
-        (Kind::Round, 29_419.175_362_798),
-        (Kind::Chamfer, 31_258.037_693_782),
+    for (kind, want, within) in [
+        // the pin's
+        (Kind::Round, 29_419.175_362_798, 3e-4),
+        // held 9 up the boss and 9 along the plate and on round its edge (D59), integrated apart
+        // from both kernels over the radial sections; the pin's fixed offsets give 31258.037694
+        (Kind::Chamfer, 31_401.435_918_010, 1e-4),
     ] {
         let edges = picked_sized(&body, &[[38.0, 30.0, 10.0]], &[], 9.0);
         let made = blended(&body, &edges, kind, [0.0; 3]).unwrap();
@@ -1127,8 +1130,8 @@ fn foot_at_9_rolls_onto_the_plate_round_as_the_pin() {
             unreachable!()
         };
         assert!(
-            (volume - pin).abs() <= 1e-8 * pin,
-            "volume {volume}, the pin's {pin}"
+            (volume - want).abs() <= within,
+            "volume {volume} against {want}"
         );
     }
 }

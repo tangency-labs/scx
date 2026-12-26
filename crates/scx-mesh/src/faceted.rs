@@ -53,8 +53,12 @@
 //!
 //! **Shells and cavities.** The mesh's components (through shared sides) are the shells.
 //! Each one's exact signed volume (`det` sums, [`TripleProducts`]) says which way it faces:
-//! positive bounds a solid, negative a cavity, zero is refused. Nesting is by exact
-//! winding: a ray along `+x` from one vertex of each shell, crossings counted with exact
+//! positive bounds a solid, negative a cavity, zero is refused. A mesh with a cavity that touches
+//! another shell is first taken apart ([`crate::joined`]): the solids and that cavity are made on
+//! their own, and the Boolean takes it out, so that what the two shells have in common is gone and
+//! their rims are one. One that crosses a solid and lies whole in no other is refused there. Else
+//! nesting is by exact winding: a ray along `+x` from one
+//! vertex of the shell clear of the other, crossings counted with exact
 //! `orient2d` across the ray (simulation of simplicity for a ray through a side or corner)
 //! and exact `orient3d` for which side of the start a crossing lies. A shell's parent is the
 //! container nested deepest; depth even must face out and depth odd in. A solid's faces
@@ -68,8 +72,9 @@
 //!
 //! **Cost.** Each triangle is tested against a plane at most once per side added to a
 //! face (three closed forms and an `orient2d` each); loops are a sort of the boundary
-//! sides; nesting is one ray per shell against the triangles of each shell whose box holds
-//! it. One unit of budget per triangle tested or counted, the stop flag polled per face
+//! sides; nesting is, for each shell whose box holds another, one ray against its triangles and
+//! one distance pass over them per vertex of the other up to the first clear of it, the first
+//! but for solids that touch; and for cavities the pairs of triangles whose boxes meet. One unit of budget per triangle tested or counted, the stop flag polled per face
 //! and per shell; then the proof's own.
 
 use core::cmp::Ordering;
@@ -95,10 +100,13 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
 use crate::closed::to_plane;
-use crate::distance::{Fit, Proof, prove_fit};
+use crate::distance::{Fit, Proof, Short, prove_fit};
 use crate::error::{MeshCause, MeshDefect, MeshError, MeshRefusal};
+use crate::joined::{apart, put_together};
 use crate::mesh::{TriMesh, TriangleId, VertexId};
 use crate::needles::threaded;
+use crate::nesting::{Slack, speaker};
+use crate::sources::sources;
 
 /// The rounding of a vertex's `(u, v)` and its lift back onto the plane, as a share of the
 /// mesh's largest coordinate: `2^-48`, sixteen units of the last place, where the two
@@ -114,7 +122,8 @@ pub struct Faceted {
     /// The body and the triangles behind each face.
     pub made: Made<FacetedFaces>,
     /// The two-sided proof against the mesh: [`Proof::Proven`] within the fit, or
-    /// [`Proof::Unproven`], stating no deviation.
+    /// [`Proof::Unproven`], stating no deviation: always so ([`Short::Joined`]) for a body made
+    /// from more than one part (see the module).
     pub proof: Proof,
 }
 
@@ -135,7 +144,7 @@ pub struct FaceSource {
     pub face: FaceId,
     /// Its triangles, in mesh order. From [`faceted`] the first is the seed whose plane the
     /// face takes, the rest in mesh order, a fold cancelled into the face among them; from
-    /// [`crate::reconstruct`]'s other forms they are the triangles whose nearest face, by normal
+    /// [`crate::reconstruct`]'s other forms, and a body made from more than one part, they are the triangles whose nearest face, by normal
     /// and distance, this is.
     ///
     /// The numbers are the input mesh's, and a number names the input's triangle unless a needle
@@ -159,8 +168,10 @@ pub struct FaceSource {
 ///   [`MeshRefusal::Empty`] for no triangles.
 /// - [`MeshRefusal::ShortEdge`] for a side between two faces no longer than its recorded
 ///   accuracy or the resolution.
-/// - [`MeshRefusal::NoVolume`], [`MeshRefusal::ShellsMeet`] and [`MeshRefusal::InsideOut`]
-///   for shells that bound no volume, touch, or face the wrong way for their nesting.
+/// - [`MeshRefusal::NoVolume`], [`MeshRefusal::ShellsMeet`], [`MeshRefusal::ShellsCross`] and
+///   [`MeshRefusal::InsideOut`] for shells that bound no volume, lie on another so that no point
+///   tells the side, cross a solid's outside, or face the wrong way for their nesting.
+/// - [`MeshError::Boolean`] for a cavity that touches another shell and cannot be taken out.
 /// - [`MeshRefusal::OnlyNeedles`] for a mesh of needles no thicker than the resolution.
 /// - [`MeshError::Unsupported`]: [`MeshCause::FlatTriangle`] for a triangle with no area in
 ///   its own plane, [`MeshCause::FoldedFace`] for a face whose loops do not enclose it once.
@@ -179,9 +190,9 @@ pub fn faceted(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Faceted, Mes
     }
     let mut budget = cx.budget();
     let Some(clean) = threaded(mesh, zone, &mut budget, cx.stop)? else {
-        return faceted_on(mesh, &[], fit, cx, &mut budget);
+        return whole(mesh, &[], fit, cx, &mut budget);
     };
-    let mut made = faceted_on(
+    let mut made = whole(
         &clean.mesh,
         &clean.turned,
         clean.fit(fit, zone),
@@ -193,7 +204,34 @@ pub fn faceted(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Faceted, Mes
     Ok(made)
 }
 
-/// [`faceted`] of a closed, non-empty mesh and a checked fit, charged to `budget`
+/// [`faceted`] of a closed, non-empty mesh and a checked fit, charged to `budget`, taken apart
+/// where a cavity touches another shell ([`crate::joined`]).
+fn whole(
+    mesh: &TriMesh,
+    turned: &[u32],
+    fit: Fit,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Faceted, MeshError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let Some(solids) = apart(mesh, turned, zone, budget, cx.stop)? else {
+        return faceted_on(mesh, turned, fit, cx, budget);
+    };
+    let joined = put_together(&solids, cx, budget, |mesh, turned, cx, budget| {
+        let f = faceted_on(mesh, turned, fit, cx, budget)?;
+        Ok((f.made.body, ()))
+    })?;
+    let faces = sources(mesh, &joined.body, fit.deviation.mm(), budget, cx.stop)?;
+    Ok(Faceted {
+        made: Made {
+            body: joined.body,
+            faces: FacetedFaces { faces },
+        },
+        proof: Proof::Unproven { why: Short::Joined },
+    })
+}
+
+/// [`faceted`] of one part, no cavity of it touching another shell, charged to `budget`
 /// ([`crate::reconstruct`] shares one budget over every form). The triangles `turned` for a
 /// needle ([`crate::needles`]) are seeds last, in their order.
 pub(crate) fn faceted_on(
@@ -207,7 +245,7 @@ pub(crate) fn faceted_on(
     let near = neighbours(mesh);
     let grown = grow(mesh, &near, turned, zone, budget, cx.stop)?;
     let (faces, folds) = cancel_folds(mesh, &near, zone, grown)?;
-    let shells = shells(mesh, &near, budget, cx.stop)?;
+    let shells = shells(mesh, &near, zone, budget, cx.stop)?;
     let made = build(mesh, &near, &faces, &shells, zone, cx)?;
     // A cancelled fold and the part of its host it covers are no part of the body: the
     // proof reads the mesh with the host cut round the fold and the fold left out.
@@ -246,21 +284,21 @@ pub(crate) const fn sides(t: &[VertexId; 3]) -> [(VertexId, VertexId); 3] {
     [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
 }
 
-fn point(mesh: &TriMesh, v: VertexId) -> Point3 {
+pub(crate) fn point(mesh: &TriMesh, v: VertexId) -> Point3 {
     mesh.positions()
         .get(v.index())
         .copied()
         .unwrap_or(Point3::ORIGIN)
 }
 
-fn triangle(mesh: &TriMesh, t: u32) -> [VertexId; 3] {
+pub(crate) fn triangle(mesh: &TriMesh, t: u32) -> [VertexId; 3] {
     mesh.triangles()
         .get(t as usize)
         .copied()
         .unwrap_or([VertexId(0); 3])
 }
 
-fn corners(mesh: &TriMesh, t: u32) -> [Point3; 3] {
+pub(crate) fn corners(mesh: &TriMesh, t: u32) -> [Point3; 3] {
     triangle(mesh, t).map(|v| point(mesh, v))
 }
 
@@ -672,7 +710,7 @@ fn join(t: u32, g: u32, of: &mut [u32], list: &mut Vec<u32>) {
 }
 
 /// A shell: a component of the mesh through shared sides.
-struct Shell {
+pub(crate) struct Shell {
     /// Whether it faces out (positive volume).
     out: bool,
     /// The shell it lies directly inside.
@@ -685,13 +723,25 @@ struct Shells {
     list: Vec<Shell>,
 }
 
-/// Finds the shells, their facing and nesting (see the module).
-fn shells(
+/// The mesh's components through shared sides.
+pub(crate) struct Components {
+    /// Each triangle's component.
+    of: Vec<u32>,
+    /// Each component's triangles, ascending; the components by their least triangle.
+    pub(crate) members: Vec<Vec<u32>>,
+    /// The exact sign of each one's volume: `Greater` faces out, `Less` in.
+    pub(crate) facing: Vec<Ordering>,
+    /// Each one's box, `[min, max]`.
+    pub(crate) boxes: Vec<[f64; 6]>,
+}
+
+/// Finds the mesh's [`Components`].
+pub(crate) fn components(
     mesh: &TriMesh,
     near: &[[u32; 3]],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Shells, MeshError> {
+) -> Result<Components, MeshError> {
     let n = mesh.triangles().len();
     let mut of = vec![NONE; n];
     let mut members: Vec<Vec<u32>> = Vec::new();
@@ -747,52 +797,52 @@ fn shells(
                 ];
             }
         }
-        let first = list.first().copied().unwrap_or(0);
-        match sum.sign() {
-            0 => {
-                return Err(MeshError::Refused(MeshRefusal::NoVolume {
-                    triangle: TriangleId(first),
-                }));
-            }
-            s => facing.push(s > 0),
-        }
+        facing.push(sum.sign().cmp(&0));
         boxes.push(b);
     }
-    // Nesting: which shells hold each shell's first vertex.
-    let count = members.len();
-    let mut holders: Vec<Vec<usize>> = vec![Vec::new(); count];
-    for (j, inner) in members.iter().enumerate() {
-        let (Some(bj), Some(&t)) = (boxes.get(j), inner.first()) else {
-            continue;
-        };
-        let v = triangle(mesh, t)[0];
-        let q = point(mesh, v);
-        for (i, outer) in members.iter().enumerate() {
-            let Some(bi) = boxes.get(i) else { continue };
-            let inside_box = bi[0] <= bj[0]
-                && bi[1] <= bj[1]
-                && bi[2] <= bj[2]
-                && bj[3] <= bi[3]
-                && bj[4] <= bi[4]
-                && bj[5] <= bi[5];
-            if i == j || !inside_box {
-                continue;
-            }
-            poll(stop)?;
-            charge(budget, outer.len())?;
-            match winding(mesh, outer, q) {
-                None => {
-                    return Err(MeshError::Refused(MeshRefusal::ShellsMeet { vertex: v }));
-                }
-                Some(0) => {}
-                Some(_) => {
-                    if let Some(h) = holders.get_mut(j) {
-                        h.push(i);
-                    }
-                }
-            }
-        }
+    Ok(Components {
+        of,
+        members,
+        facing,
+        boxes,
+    })
+}
+
+/// Finds the shells, their facing and nesting (see the module).
+fn shells(
+    mesh: &TriMesh,
+    near: &[[u32; 3]],
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Shells, MeshError> {
+    let parts = components(mesh, near, budget, stop)?;
+    let list = nested(mesh, &parts, zone, budget, stop)?;
+    Ok(Shells { of: parts.of, list })
+}
+
+/// The shells `parts` of `mesh`, each facing out or in as it is nested.
+pub(crate) fn nested(
+    mesh: &TriMesh,
+    parts: &Components,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Shell>, MeshError> {
+    let Components {
+        members,
+        facing,
+        boxes,
+        ..
+    } = parts;
+    if let Some((_, list)) = facing.iter().zip(members).find(|(f, _)| f.is_eq()) {
+        return Err(MeshError::Refused(MeshRefusal::NoVolume {
+            triangle: TriangleId(list.first().copied().unwrap_or(0)),
+        }));
     }
+    let slack = Slack::of(mesh, zone).deep;
+    let holders = holders(mesh, members, boxes, slack, budget, stop)?;
+    let count = members.len();
     let mut list = Vec::with_capacity(count);
     for (j, held) in holders.iter().enumerate() {
         let depth = held.len();
@@ -803,7 +853,7 @@ fn shells(
                 .copied()
                 .find(|&i| holders.get(i).map(Vec::len) == Some(up)),
         };
-        let out = facing.get(j).copied().unwrap_or(true);
+        let out = facing.get(j).is_none_or(|f| f.is_gt());
         let first = members.get(j).and_then(|m| m.first()).copied().unwrap_or(0);
         if out != (depth % 2 == 0) || (depth > 0 && parent.is_none()) {
             return Err(MeshError::Refused(MeshRefusal::InsideOut {
@@ -812,48 +862,69 @@ fn shells(
         }
         list.push(Shell { out, parent });
     }
-    Ok(Shells { of, list })
+    Ok(list)
+}
+
+/// The shells that hold each shell. No cavity touches another shell here ([`crate::joined`] makes
+/// those apart), and solids may touch: a shell lies whole on one side of another, and one vertex
+/// clear of it tells which.
+fn holders(
+    mesh: &TriMesh,
+    members: &[Vec<u32>],
+    boxes: &[[f64; 6]],
+    slack: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Vec<usize>>, MeshError> {
+    let mut holders = Vec::with_capacity(members.len());
+    for (j, (inner, bj)) in members.iter().zip(boxes).enumerate() {
+        let mut held = Vec::new();
+        for (i, (outer, bi)) in members.iter().zip(boxes).enumerate() {
+            if i == j || !box_holds(bi, bj, slack) {
+                continue;
+            }
+            poll(stop)?;
+            let v = speaker(mesh, inner, outer, slack, budget, stop)?
+                .map_err(|vertex| MeshError::Refused(MeshRefusal::ShellsMeet { vertex }))?;
+            charge(budget, outer.len())?;
+            match winding(mesh, outer, point(mesh, v)) {
+                None => {
+                    return Err(MeshError::Refused(MeshRefusal::ShellsMeet { vertex: v }));
+                }
+                Some(0) => {}
+                Some(_) => held.push(i),
+            }
+        }
+        holders.push(held);
+    }
+    Ok(holders)
+}
+
+/// Whether the box `outer` holds `inner` (`[min, max]`), which may pass it by `slack`.
+pub(crate) fn box_holds(outer: &[f64; 6], inner: &[f64; 6], slack: f64) -> bool {
+    let [a, b, c, d, e, f] = *outer;
+    let [x, y, z, u, v, w] = *inner;
+    a - slack <= x
+        && b - slack <= y
+        && c - slack <= z
+        && u <= d + slack
+        && v <= e + slack
+        && w <= f + slack
 }
 
 /// The winding number about `q` of the triangles `list`, by a ray along `+x`; `None` when
 /// `q` lies on one of them.
-fn winding(mesh: &TriMesh, list: &[u32], q: Point3) -> Option<i32> {
-    let yz = |p: Point3| Point2::new(p.y, p.z);
-    let q2 = yz(q);
+pub(crate) fn winding(mesh: &TriMesh, list: &[u32], q: Point3) -> Option<i32> {
+    use scx_algo::geom::triangle::{Crossing, crossing_x};
     let mut w = 0;
     for &t in list {
-        let c = corners(mesh, t);
-        let [a, b, k] = c.map(yz);
-        let s = orient2d(a, b, k);
-        if s == Ordering::Equal {
-            // Seen along the ray the triangle is a segment: the perturbed ray misses it.
-            continue;
-        }
-        if side(a, b, q2) != s || side(b, k, q2) != s || side(k, a, q2) != s {
-            continue;
-        }
-        match orient3d(c[0], c[1], c[2], q) {
-            Ordering::Equal => return None,
-            o if o == s => w += if s == Ordering::Greater { 1 } else { -1 },
-            _ => {}
+        match crossing_x(q, corners(mesh, t)) {
+            Crossing::Boundary => return None,
+            Crossing::Hit(turn) => w += if turn == Ordering::Greater { 1 } else { -1 },
+            Crossing::Miss => (),
         }
     }
     Some(w)
-}
-
-/// Which side of the line `p r` the point `q` lies, with `q` moved to `q + (ε, ε²)` for an
-/// infinitesimal `ε` (simulation of simplicity): never `Equal` unless `p` and `r` coincide.
-fn side(p: Point2, r: Point2, q: Point2) -> Ordering {
-    match orient2d(p, r, q) {
-        Ordering::Equal => {
-            // d/dε of (r - p) × (q - p): -(r.y - p.y), then d/dε²: r.x - p.x.
-            match p.y.partial_cmp(&r.y) {
-                Some(Ordering::Equal) | None => r.x.partial_cmp(&p.x).unwrap_or(Ordering::Equal),
-                Some(o) => o,
-            }
-        }
-        o => o,
-    }
 }
 
 /// A face's loops by mesh vertex, the outer first.

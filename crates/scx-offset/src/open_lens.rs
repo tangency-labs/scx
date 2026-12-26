@@ -412,7 +412,7 @@ fn misses_step(
         let meets = match answer {
             Answer::Closed(Intersection::Empty) => false,
             Answer::Closed(_) => true,
-            Answer::Traced(t) if t.owed.is_none() => {
+            Answer::Traced(t) if t.debts().next().is_none() => {
                 !(t.branches.is_empty() && t.touches.is_empty() && t.coincident.is_empty())
             }
             Answer::Traced(_) => return None,

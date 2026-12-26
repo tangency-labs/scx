@@ -91,6 +91,8 @@ pub enum RepairCause {
     Hold(HoldCause),
     /// A cusp item: an edge whose curve fails the radius test, not mended (PF2083).
     Cusps(CuspCause),
+    /// A loops item: a face whose loops are not put right (solidcore #34376).
+    Loops(LoopCause),
 }
 
 /// Why a hole is not patched. Edges are the input body's, in the hole's loop order.
@@ -113,6 +115,14 @@ pub enum PatchCause {
         edges: Vec<EdgeId>,
         /// The constructor's cause.
         cause: PatchError,
+    },
+    /// Flat loops lie one in another's plane, and which of them is a hole of which is not
+    /// settled there: two come nearer each other than twice the resolution (they cross, touch
+    /// or overlap as the plane shows them), no point tried places one, or they nest one way in
+    /// one loop's plane and another way in another's. None of them is filled.
+    Nesting {
+        /// The loops' edges, loop by loop.
+        edges: Vec<EdgeId>,
     },
     /// The patch's pcurves of the hole's edges could not be written.
     Pcurve {
@@ -221,9 +231,10 @@ impl PatchCause {
         match self {
             Self::Patch { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
-            Self::NotALoop { .. } | Self::Neighbour { .. } | Self::CrownAtG0 { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::NotALoop { .. }
+            | Self::Nesting { .. }
+            | Self::Neighbour { .. }
+            | Self::CrownAtG0 { .. } => ErrorKind::Unsupported,
             // picks that make more than one loop ask one patch of several holes: the caller
             // picks one loop (row `PF3739`)
             Self::NotOneLoop { .. }
@@ -244,6 +255,7 @@ impl PatchCause {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::NotALoop { .. } => "not_a_loop",
+            Self::Nesting { .. } => "nesting",
             Self::Patch { .. } => "patch",
             Self::Pcurve { .. } => "pcurve",
             Self::NoEdges => "no_edges",
@@ -269,6 +281,7 @@ impl PatchCause {
             | Self::Patch { edges, .. }
             | Self::Pcurve { edges, .. }
             | Self::NotOneLoop { edges }
+            | Self::Nesting { edges }
             | Self::Neighbour { edges, .. }
             | Self::OffSupport { edges, .. }
             | Self::OffFill { edges, .. }
@@ -396,6 +409,46 @@ pub enum CuspCause {
         /// The finish's cause.
         cause: Box<FinishCause>,
     },
+}
+
+/// Why a face's loops are not put right by [`heal_loops`](crate::heal_loops).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LoopCause {
+    /// Taking the slits out would leave the face's loops undecided: a cut between two loops
+    /// whose turns do not say which bounds the face.
+    SlitKept {
+        /// The face.
+        face: FaceId,
+        /// The slits.
+        edges: Vec<EdgeId>,
+    },
+}
+
+impl LoopCause {
+    /// The kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Refused
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::SlitKept { .. } => "loop_slit_kept",
+        }
+    }
+}
+
+impl fmt::Display for LoopCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SlitKept { face, edges } => {
+                write!(f, "{face}: its {} slits cannot be taken out", edges.len())
+            }
+        }
+    }
 }
 
 impl CuspCause {
@@ -1134,6 +1187,7 @@ impl RepairCause {
             Self::Centre(c) => c.kind(),
             Self::Hold(c) => c.kind(),
             Self::Cusps(c) => c.kind(),
+            Self::Loops(c) => c.kind(),
         }
     }
 
@@ -1151,6 +1205,7 @@ impl RepairCause {
             Self::Centre(c) => c.name(),
             Self::Hold(c) => c.name(),
             Self::Cusps(c) => c.name(),
+            Self::Loops(c) => c.name(),
             Self::NothingToRepair => "nothing_to_repair",
         }
     }
@@ -1303,6 +1358,7 @@ impl fmt::Display for RepairCause {
             Self::Centre(c) => c.fmt(f),
             Self::Hold(c) => c.fmt(f),
             Self::Cusps(c) => c.fmt(f),
+            Self::Loops(c) => c.fmt(f),
             Self::Gap { gap, limit, zone } => {
                 write!(
                     f,
@@ -1330,6 +1386,10 @@ impl fmt::Display for PatchCause {
             Self::NotALoop { vertex, .. } => write!(
                 f,
                 "{vertex}: its {n} open edges do not run on as one loop to patch"
+            ),
+            Self::Nesting { .. } => write!(
+                f,
+                "flat loops of {n} edges: which is a hole of which is not settled in their plane"
             ),
             Self::Patch { cause, .. } => write!(f, "a hole of {n} edges: {cause}"),
             Self::Pcurve { cause, .. } => {
@@ -1458,6 +1518,18 @@ impl scx_brep::Located for CentreCause {
     }
 }
 
+impl scx_brep::Located for LoopCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::SlitKept { face, edges } => {
+                let mut out = face.loci();
+                out.extend(edges.iter().flat_map(scx_brep::Located::loci));
+                out
+            }
+        }
+    }
+}
+
 impl scx_brep::Located for CuspCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
@@ -1526,6 +1598,7 @@ impl scx_brep::Located for PatchCause {
             Self::Pcurve { edges, cause } => [edges.loci(), cause.loci()].concat(),
             Self::NotOpen { edge } => edge.loci(),
             Self::NotOneLoop { edges }
+            | Self::Nesting { edges }
             | Self::EnclosesNoVolume { edges }
             | Self::FlatCorner { edges, .. } => edges.loci(),
             Self::Neighbour { edges, face } => [edges.loci(), face.loci()].concat(),
@@ -1560,6 +1633,7 @@ impl scx_brep::Located for RepairCause {
             Self::Centre(c0) => c0.loci(),
             Self::Hold(c0) => c0.loci(),
             Self::Cusps(c0) => c0.loci(),
+            Self::Loops(c0) => c0.loci(),
             Self::OtherDocument | Self::Gap { .. } | Self::Stitch(..) | Self::NothingToRepair => {
                 Vec::new()
             }

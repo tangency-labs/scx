@@ -18,6 +18,10 @@
 //   section   star / lens: the lens along x alone (no roots or hole; R19d, PF6369). On the spline
 //             its sections turn back at the bend; the body is what its walls enclose, about 0.2 of
 //             538.9 less than all the sections sweep (PF6675)
+//             / segment: a block, x from -1.2 t to 0.1 t and y to 1.1 t either side, with a hole: the
+//             circle of radius t cut by the chord x = -t/2, one more corner on the arc 10 deg from the
+//             chord's lower end. Its long wall is 110 deg of one arc, whose circle reaches past a
+//             bend's axis at rp < t (PF7530)
 //   hole      on / off: the curved-square hole (a second loop with concave corners)
 //   path      line (L along z) / arc (rp, ang: bending toward +x) / helix (rh, pitch, turns:
 //             exact, leaving the origin along z) / helix_fit (the same helix as the drawn 3D
@@ -27,9 +31,10 @@
 //   twist     degrees over the path (the pin's limit, four turns either way); scale the end scale
 //   edges     none / tips / roots / holes / along (all 16 along the path) / caps (the 32 cap
 //             edges) / cap1 (the 16 end-cap edges) / root_vertex / hole_vertex (the 3 at one
-//             end-cap corner) / all (the design: 48); r the round's radius
+//             end-cap corner) / all (the design: 48) / chord (the segment's: its flat wall's edge
+//             on the end cap); r the round's radius
 // It opens untwisted, all 48 edges rounded: both kernels build that, and it checks clean when
-// proved. The design is the same at twist = 90 (point `design`): scx refuses it (PF6367).
+// proved. The design is the same at twist = 90 (point `design`), 1196.454102 by level slices.
 //
 // Truth (re-derived for PF6366, not taken from the drop):
 //   A = pi rc^2 + 4 spike - middle = 120.677966735 (t 10 w 2 rc 6): spike = the lens' tip beyond
@@ -55,11 +60,11 @@ describe("twisted_star_sweeps", "Star section with a hole swept along a line, ar
 let t     = param("t", 10.0, #{ min: 6.5, max: 20.0, unit: "mm" });
 let w     = param("w", 2.0, #{ min: 0.5, max: 4.0, unit: "mm" });
 let rc    = param("rc", 6.0, #{ min: 3.0, max: 9.5, unit: "mm" });
-let shape = choice("section", "star", ["star", "lens"]);
+let shape = choice("section", "star", ["star", "lens", "segment"]);
 let hole  = choice("hole", "on", ["on", "off"]);
 let path  = choice("path", "line", ["line", "arc", "helix", "helix_fit", "spline"]);
 let len   = param("L", 10.0, #{ min: 2.0, max: 100.0, unit: "mm" });
-let rp    = param("rp", 30.0, #{ min: 5.0, max: 200.0, unit: "mm" });
+let rp    = param("rp", 30.0, #{ min: 1.5, max: 200.0, unit: "mm" });
 let ang   = param("ang", 90.0, #{ min: 10.0, max: 359.0, unit: "deg" });
 let rh    = param("rh", 20.0, #{ min: 5.0, max: 100.0, unit: "mm" });
 let pitch = param("pitch", 40.0, #{ min: 5.0, max: 200.0, unit: "mm" });
@@ -67,7 +72,7 @@ let turns = param("turns", 0.5, #{ min: 0.1, max: 4.0 });
 let bend  = param("bend", 1.0, #{ min: 0.0, max: 12.0, unit: "mm" });
 let twist = param("twist", 0.0, #{ min: -1440.0, max: 1440.0, unit: "deg" });
 let scale = param("scale", 1.0, #{ min: 0.25, max: 4.0 });
-let edges = choice("edges", "all", ["none", "tips", "roots", "holes", "along", "caps", "cap1", "root_vertex", "hole_vertex", "all"]);
+let edges = choice("edges", "all", ["none", "tips", "roots", "holes", "along", "caps", "cap1", "root_vertex", "hole_vertex", "all", "chord"]);
 let r     = param("r", 0.2, #{ min: 0.01, max: 2.0, unit: "mm" });
 
 // the sag of the minor arc of radius `rad` over the chord a-b, negative: it bulges out
@@ -102,6 +107,10 @@ let section = if shape == "lens" {
     let q = [[-t, 0.0], [0.0, -w], [t, 0.0], [0.0, w]];
     let g = bulge(R, q[0], q[1]);
     holed(arcs(q, [g, g, g, g]), [])
+} else if shape == "segment" {
+    let y = t * sin_deg(60.0);
+    let block = arcs([[-1.2 * t, -1.1 * t], [0.1 * t, -1.1 * t], [0.1 * t, 1.1 * t], [-1.2 * t, 1.1 * t]], [0.0, 0.0, 0.0, 0.0]);
+    holed(block, [arcs([[-0.5 * t, -y], [-0.5 * t, y], [t * cos_deg(130.0), -t * sin_deg(130.0)]], [0.0, -(t - t * cos_deg(55.0)), 0.0])])
 } else if hole == "on" {
     holed(star, [arcs(h, [bulge(R, h[0], h[1]), bulge(R, h[1], h[2]), bulge(R, h[2], h[3]), bulge(R, h[3], h[0])])])
 } else {
@@ -130,7 +139,10 @@ let pth = if path == "line" {
     spline_path([[0.0, 0.0, 0.0], [bend, 0.0, len / 2.0], [0.0, 0.0, len]])
 };
 let body = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), section, pth, #{ twist: twist, scale: scale });
-let sides = if shape == "lens" { 4 } else if hole == "on" { 16 } else { 12 };
+// the lens' two arcs are each drawn in two pieces: one wall an arc where a law or a free-form path
+// carries the section (PF7381, as the pin), else a wall a piece
+let joined = path == "spline" || path == "helix_fit" || twist != 0.0 || scale != 1.0;
+let sides = if shape == "lens" { if joined { 2 } else { 4 } } else if shape == "segment" { 7 } else if hole == "on" { 16 } else { 12 };
 if path == "arc" && rp <= t {
     // the section reaches the bend's axis: what passes it sweeps out a piece of its own
     expect(body, #{ check: "clean" });
@@ -161,6 +173,10 @@ if edges != "none" {
         // the three edges that end at one corner of the end cap
         let p = if edges == "root_vertex" { [yi, -xi] } else { [sg, sg] };
         [at_corner(along, p), at_corner(sweep_edges(body, "end"), p)]
+    } else if edges == "chord" {
+        // a quarter bend's end cap stands in the plane x = rp, the section's x at the height rp - x
+        let z = rp + 0.5 * t;
+        on_side(on_side(sweep_edges(body, "end"), [0.0, 0.0, z + 0.01], [0.0, 0.0, -1.0]), [0.0, 0.0, z - 0.01], [0.0, 0.0, 1.0])
     } else {
         [along, sweep_edges(body, "start"), sweep_edges(body, "end")]
     };

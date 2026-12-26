@@ -153,6 +153,59 @@ impl NurbsCurve<3> {
         }
         out
     }
+
+    /// The Bernstein coefficients, enclosed, of `w^2 (d^2 - r^2)` and of the weight `w` over
+    /// `[lo, hi]`, a piece of one knot span: `d` the distance from the axis through `o` across
+    /// which `x` and `y` are a unit basis (taken as given), so the first has the sign of `d - r`
+    /// everywhere. `None` where `[lo, hi]` is not such a piece or a weight is not provably
+    /// positive.
+    #[must_use]
+    pub fn radial_gap(
+        &self,
+        lo: f64,
+        hi: f64,
+        o: Point3,
+        x: Vec3,
+        y: Vec3,
+        r: f64,
+    ) -> Option<(Vec<Ivl>, Vec<Ivl>)> {
+        let ([cx, cy, cz, weight], origin) = self.piece_coefficients(lo, hi)?;
+        if !weight.iter().all(|w| w.is_positive()) {
+            return None;
+        }
+        let from = o.to_array();
+        let across = |d: Vec3| -> Vec<Ivl> {
+            let d = d.to_array().map(Ivl::from);
+            let off = (0..3)
+                .filter_map(|i| {
+                    let (a, b, d) = (*from.get(i)?, *origin.get(i)?, *d.get(i)?);
+                    Some((Ivl::from(a) - Ivl::from(b)) * d)
+                })
+                .fold(Ivl::from(0.0), |s, t| s + t);
+            let parts = cx.iter().zip(&cy).zip(&cz).zip(&weight);
+            parts
+                .map(|(((&a, &b), &c), &w)| a * d[0] + b * d[1] + c * d[2] - w * off)
+                .collect()
+        };
+        let (a, b, r) = (across(x), across(y), Ivl::from(r));
+        let p = self.degree();
+        let zero = Ivl::from(0.0);
+        let mut gap = vec![zero; 2 * p + 1];
+        for i in 0..=p {
+            for j in i..=p {
+                let c = Ivl::from(binomial(p, i)?) * Ivl::from(binomial(p, j)?)
+                    / Ivl::from(binomial(2 * p, i + j)?);
+                let of = |v: &[Ivl]| Some(*v.get(i)? * *v.get(j)?);
+                let rw = |k: usize| Some(*weight.get(k)? * r);
+                let term = of(&a)? + of(&b)? - rw(i)? * rw(j)?;
+                // the pairs (i, j) and (j, i) land on one coefficient: counted twice
+                let twice = if i == j { 1.0 } else { 2.0 };
+                let k = gap.get_mut(i + j)?;
+                *k = *k + c * term * Ivl::from(twice);
+            }
+        }
+        Some((gap, weight))
+    }
 }
 
 #[cfg(test)]
@@ -230,5 +283,30 @@ mod tests {
             .unwrap_or_else(|| panic!("range"));
         assert!(r.hi.sqrt() >= off, "{off} outside {r:?}");
         assert!(r.hi.sqrt() < 1e-7, "{r:?}");
+    }
+
+    /// The line `x = 3` over `y` in `[-4, 4]` stands `y^2` past the square of the radius 3, whose
+    /// Bernstein coefficients are `16, -16, 16`; with the weight 2 at both ends, four times that.
+    #[test]
+    fn the_gap_from_a_radius_is_its_bernstein_form() {
+        let knots =
+            crate::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap_or_else(|e| panic!("{e}"));
+        let c = NurbsCurve::<3>::from_homogeneous(
+            knots,
+            vec![[6.0, -8.0, 2.0], [6.0, 8.0, -4.0]],
+            vec![2.0, 2.0],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let (gap, weight) = c
+            .radial_gap(0.0, 1.0, Point3::ORIGIN, Vec3::X, Vec3::Y, 3.0)
+            .unwrap_or_else(|| panic!("a gap"));
+        // Rounded outward at every step, from terms of up to 100: some 3e-12 wide, against the 2e-5
+        // and more a caller asks of it (twice the radius by its tolerance).
+        let near = |x: Ivl, want: f64| x.lo <= want && want <= x.hi && x.hi - x.lo < 1e-11;
+        assert_eq!((gap.len(), weight.len()), (3, 2));
+        for (g, want) in gap.iter().zip([64.0, -64.0, 64.0]) {
+            assert!(near(*g, want), "{gap:?}");
+        }
+        assert!(weight.iter().all(|w| near(*w, 2.0)), "{weight:?}");
     }
 }

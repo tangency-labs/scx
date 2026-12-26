@@ -233,7 +233,7 @@ impl Drawn {
 }
 
 /// The open `sections` as the rows of a skin, with as many columns as each other.
-fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>, MakeError> {
+pub(super) fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>, MakeError> {
     let count = sections.len();
     if count < 2 {
         return Err(LoftError::Refused(LoftRefusal::TooFewSections { count }).into());

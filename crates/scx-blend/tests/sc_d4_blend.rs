@@ -28,11 +28,13 @@ use scx_local::blend::{FilletChain, Recognised, identify, remove};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_planar::Segment;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_testkit::relations::{self, Map};
 
 use crate::sc::{
     Chamfer, block, chamfer, cut, edge_at, edges_at, frame, mm, rel, revolve_in, round, sound,
@@ -435,6 +437,40 @@ fn an_equal_top_loop_round_over_round_corners_builds_far_from_the_origin() {
         rel(at_far, at0) <= 1e-8,
         "{at_far} at 229 m, {at0} at the origin"
     );
+}
+
+/// Row `PF7605`: that chamfer of 5.5 round uprights of 5 is decided whole by the full check away
+/// from the origin too, built there and built at the origin and placed there: the corner patches'
+/// poles stay poles in the frame a pair is asked in. Turned as well it is asked only to 2.3 m:
+/// from 11 m out a turned one leaves pairs beside the poles undecided, for another cause (row `PF7698`).
+#[test]
+fn a_chamfer_past_its_round_corners_is_checked_whole_away_from_the_origin() {
+    let built = |o: [f64; 3]| {
+        let size = Size::Chamfer(Chamfer::Equal(mm(5.5)));
+        crown(o, 5.0, size, Section::Chord).unwrap_or_else(|e| panic!("{o:?}: {e:?}"))
+    };
+    let at0 = built([0.0; 3]);
+    let want = vol(&at0);
+    let placed = |affine| {
+        let map = Map {
+            name: "placed",
+            affine,
+            scale: 1.0,
+        };
+        relations::moved(&at0, &map).unwrap()
+    };
+    for k in [0.0, 1.0, 5.0, 10.0, 20.0] {
+        let to = [1000.0 * k, -2000.0 * k, 500.0 * k];
+        let shift = Affine::translation(Vec3::new(to[0], to[1], to[2]));
+        let mut bodies = vec![("built", built(to)), ("placed", placed(shift))];
+        if k <= 1.0 {
+            bodies.push(("turned", placed(shift * relations::turned().affine)));
+        }
+        for (how, b) in bodies {
+            sound(&format!("{how} at {to:?}"), &b);
+            assert!(rel(vol(&b), want) <= 1e-8, "{how} at {to:?}: {}", vol(&b));
+        }
+    }
 }
 
 /// The volume of an `a` x `b` x `c` box whose uprights and top loop are rounded `r` (the pin's

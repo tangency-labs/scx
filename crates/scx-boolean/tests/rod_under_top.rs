@@ -201,10 +201,14 @@ fn a_rod_rising_through_a_blocks_top_from_the_zone_under_it_or_more_is_cut_exact
 }
 
 /// `d` names only removals `how`, and records them, besides the splice's retry
-/// (`Sampled { owed: ScxRetry }`) where `retry`.
+/// (`Sampled { owed: ScxRetry }`) where `retry`, and what a record's amount owes
+/// (`FilmLocal`, PF7597) exactly where one owes it.
 fn removed_as(d: &Done<NoItems>, how: Removal, retry: bool, tag: &str) {
     let sampled = WarningKind::Sampled {
         owed: Owed::ScxRetry,
+    };
+    let film = WarningKind::Sampled {
+        owed: Owed::FilmLocal,
     };
     assert_eq!(
         d.report.warnings.iter().any(|w| w.kind == sampled),
@@ -216,7 +220,19 @@ fn removed_as(d: &Done<NoItems>, how: Removal, retry: bool, tag: &str) {
         d.report
             .warnings
             .iter()
-            .all(|w| w.kind == WarningKind::FeatureRemoved { how } || w.kind == sampled),
+            .all(|w| [WarningKind::FeatureRemoved { how }, sampled, film].contains(&w.kind)),
+        "{tag}: {:?}",
+        d.report.warnings
+    );
+    let owes = d.body.removed().iter();
+    let owes: Vec<_> = owes.filter_map(|r| r.owed).collect();
+    assert!(
+        owes.iter().all(|&o| o == Owed::FilmLocal),
+        "{tag}: {owes:?}"
+    );
+    assert_eq!(
+        d.report.warnings.iter().any(|w| w.kind == film),
+        !owes.is_empty(),
         "{tag}: {:?}",
         d.report.warnings
     );

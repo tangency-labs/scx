@@ -646,6 +646,73 @@ fn crossing_nodes_are_traced_through() {
     }
 }
 
+/// A ball of radius 2 on its exact net, without its poles, and a post of radius 1 that
+/// touches it inside at (2, 0, 0), a corner of four of the net's pieces: two branches cross
+/// there, and the answer holds one node with four arms, beside the origin and 1000 mm out
+/// (row PF7503).
+#[test]
+fn a_node_at_a_corner_of_a_net_s_pieces_is_one_node() {
+    let (zero, tol) = (Accuracy::ZERO, Resolution::DEFAULT);
+    for far in [0.0, 1000.0] {
+        let at = |x: f64, y: f64, z: f64| p(x + far, y + far, z + far);
+        let ball = sphere(
+            frame(at(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(0.0, 1.0, 0.0)),
+            2.0,
+            Sense::Forward,
+            [0.0, TAU],
+            [-1.2, 1.2],
+        );
+        let post = cylinder(
+            frame(at(1.0, 0.0, -3.0), v(0.0, 0.0, 1.0), v(0.6, 0.8, 0.0)),
+            1.0,
+            Sense::Forward,
+            [0.0, TAU],
+            [0.0, 6.0],
+        );
+        let (net, e) = nurbs(&ball);
+        let r = intersect(
+            &net,
+            &e,
+            &post.surface,
+            &post.extent,
+            [zero; 2],
+            tol,
+            scx_num::units::coincident(tol, zero, zero),
+            &mut Budget::new(2_000_000),
+            &Stop::new(),
+        );
+        let Ok(Answer::Traced(t)) = r else {
+            panic!("at {far}: {r:?}")
+        };
+        let crossings: Vec<Point3> = (t.nodes.iter())
+            .filter(|n| n.kind == NodeKind::Crossing)
+            .map(|n| n.point)
+            .collect();
+        let [node] = crossings.as_slice() else {
+            panic!("at {far}: crossing nodes {crossings:?}")
+        };
+        let bar = tol.zone().mm();
+        assert!((*node - at(2.0, 0.0, 0.0)).length() <= bar, "{node:?}");
+        // Four arms end at the node, and every point is on both surfaces.
+        let mut arms = 0;
+        for br in &t.branches {
+            let d = br.curve.domain();
+            for i in 0..=64 {
+                let s = d.min() + d.length() * f64::from(i) / 64.0;
+                let [x, y, z] = br.curve.point(s, Approach::Above).unwrap();
+                let q = p(x, y, z) - at(0.0, 0.0, 0.0);
+                let off = (q.length() - 2.0)
+                    .abs()
+                    .max((hypot(q.x - 1.0, q.y) - 1.0).abs());
+                assert!(off <= bar, "at {far}: {q:?} is {off} off");
+                let end = i == 0 || i == 64;
+                arms += usize::from(end && (q - v(2.0, 0.0, 0.0)).length() <= 2.0 * bar);
+            }
+        }
+        assert_eq!(arms, 4, "at {far}");
+    }
+}
+
 /// A wall tangent to the cylinder r 10 about z along the line x = 10, y = 0 inside its
 /// patch, moved along x by `dx`: the parabola `x = 10 + bend y^2` extruded along z, over
 /// `y = -3 + width u - 1.3 v` and `z = 20 v`, so the line is slanted in uv and on no square's
@@ -935,6 +1002,11 @@ fn a_sheet_meeting_a_plane_to_the_third_order_along_its_rim_is_one_tangent_curve
                 panic!("{name}: {t:?}")
             };
             on_truth(&name, b, off);
+            // The rim's far end is stored a rounding under the plane. The sheet that rises from it
+            // comes up through the plane once more, some tolerances in from the rim: the answer
+            // says that it may. The one that falls is under it from there on.
+            let want = (c > 0.0).then_some(Owed::BesideTangent);
+            assert_eq!(t.owed, want, "{name}");
             assert!((length(b) - 10.0).abs() <= 1e-6, "{name}: {}", length(b));
         }
     }
@@ -1076,6 +1148,8 @@ fn a_rim_contact_and_an_interior_contact_are_two_tangent_curves() {
                 }
                 Ok(Answer::Traced(t)) => {
                     assert!(t.touches.is_empty() && t.nodes.is_empty(), "{name}: {t:?}");
+                    // third order on the rim: under its rounding for five tolerances beside it
+                    assert_eq!(t.owed, Some(Owed::BesideTangent), "{name}");
                     t.branches
                         .iter()
                         .map(|b| {

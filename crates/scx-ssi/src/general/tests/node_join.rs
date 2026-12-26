@@ -259,8 +259,9 @@ fn crossings_at_a_tangent_node_are_bounded_tightly_away_from_it() {
     .unwrap_or_else(|e| panic!("refused: {e:?}"));
     // Remade fields within their exact band are met on the way (row PF2450), but only in
     // traces that halt, whose pieces are answered otherwise (their floors): no kept cell
-    // read one, so nothing is owed.
-    assert_eq!(t.owed, None);
+    // read one, so nothing is owed for them. The node lies on the wall's side and an arm of it
+    // leaves there by its tangent alone: that is owed by name (rows PF7767, PF8099).
+    assert_eq!(t.debts().collect::<Vec<_>>(), [Owed::NodeArmUnread]);
     assert_eq!(t.nodes.len(), 1);
     assert_eq!(t.branches.len(), 2);
     let Some(n) = t.nodes.first() else {

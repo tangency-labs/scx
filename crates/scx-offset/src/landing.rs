@@ -493,7 +493,7 @@ mod tests {
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
-        hollow_choosing(body, &[], mm(-t), Join::Extend, choose, cx).map(|d| {
+        hollow_choosing(body, &[], mm(-t), Join::Extend, choose, None, cx).map(|d| {
             d.body
                 .noted()
                 .iter()

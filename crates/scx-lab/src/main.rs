@@ -13,6 +13,9 @@
 //! scx-lab compare FILE.pin                         rebuild a pin and compare, one JSON line
 //! scx-lab compare-all [DIR]                        every pin under DIR (baselines/)
 //! scx-lab points check CASE.rhai FILE.points       every test point of a case on scx, judged (PF5896)
+//!                                                  (--regular: without the points marked `runs full`,
+//!                                                  as a branch's CI run; --marked: only those,
+//!                                                  each twin with its point, PF8070)
 //! scx-lab points adopt CASE.rhai FILE.points       rewrite the points of known failures that now
 //!                                                  match the pin, so the fix is recorded (a truth
 //!                                                  point's derived volume and allowance are never
@@ -171,23 +174,39 @@ fn compare_one(path: &Path) -> (String, bool) {
     }
 }
 
-/// `points check|adopt CASE.rhai FILE.points`: true when every point holds (after an adopt,
+/// `points check|adopt CASE.rhai FILE.points`, a check with `--regular` or `--marked`: true when every point holds (after an adopt,
 /// when every point holds as it now reads).
 fn points_cmd(rest: &[String]) -> Result<bool, String> {
-    use scx_lab::points::{PointFile, adopt, check, report_line};
-    let usage = "usage: scx-lab points check|adopt CASE.rhai FILE.points";
-    let [sub, case, file] = rest else {
-        return Err(usage.to_string());
+    use scx_lab::points::{PointFile, Runs, adopt, check, report_line};
+    let usage = "usage: scx-lab points check|adopt CASE.rhai FILE.points | points check CASE.rhai FILE.points --regular|--marked";
+    let (sub, case, file, runs) = match rest {
+        [sub, case, file] => (sub, case, file, Runs::All),
+        [sub, case, file, only] if sub == "check" => match only.as_str() {
+            "--regular" => (sub, case, file, Runs::of(Some("regular"))),
+            "--marked" => (sub, case, file, Runs::Marked),
+            _ => return Err(usage.to_string()),
+        },
+        _ => return Err(usage.to_string()),
     };
     let source = std::fs::read_to_string(case).map_err(|e| format!("{case}: {e}"))?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let parsed = PointFile::parse(&text).map_err(|e| format!("{file}: {e}"))?;
-    let checked = check(&source, &parsed);
+    let taken = runs.take("", &parsed);
+    let checked = check(&source, &taken);
     for c in &checked {
         println!("{}", report_line(c));
     }
     match sub.as_str() {
-        "check" => Ok(checked.iter().all(|c| c.status.passes())),
+        "check" => {
+            let skipped = parsed.points.len() - taken.points.len();
+            if skipped > 0 {
+                eprintln!(
+                    "scx-lab: {skipped} of {} points skipped",
+                    parsed.points.len()
+                );
+            }
+            Ok(checked.iter().all(|c| c.status.passes()))
+        }
         "adopt" => {
             let after = adopt(&parsed, &checked);
             std::fs::write(file, after.to_text()).map_err(|e| format!("{file}: {e}"))?;

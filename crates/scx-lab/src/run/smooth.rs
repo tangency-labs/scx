@@ -360,7 +360,7 @@ fn ball(s: &Surface) -> Option<f64> {
         return None;
     };
     match (b.base().blend().size(), b.base().blend().section()) {
-        (Size::Constant(r), Section::Circle) => Some(r.mm()),
+        (Size::Constant(r), Section::Circle) => Some(b.scale()? * r.mm()),
         _ => None,
     }
 }

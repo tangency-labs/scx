@@ -250,6 +250,43 @@ fn a_slot_top_domed_matches_two_thirds_a_h() {
     is_solid(&domed);
 }
 
+/// SolidCraft's rounded lens (#35633, solidcore #35646): two arcs over the chord `2 c` of rise
+/// `s`, their corners rounded with `f`, all tangent. The smooth outline is joined of arcs whose
+/// conics end at unequal weights, and the joined curve must still be each arc.
+#[test]
+fn a_rounded_lens_top_domed_matches_two_thirds_a_h() {
+    let (c, s) = (4.849_323_959_357_473_5_f64, 1.835_618_392_133_565_8_f64);
+    let (f, height, h) = (0.64_f64, 2.0, 4.139);
+    let r = (c * c + s * s) / (2.0 * s);
+    let d = r - s;
+    // The rounds' centres stand `x` either side; each big arc runs `reach` either way of the middle.
+    let x = ((r - f) * (r - f) - d * d).sqrt();
+    let reach = (x / (r - f)).asin();
+    let arc = |centre: [f64; 2], radius: f64, from: f64, to: f64| {
+        let at = |a: f64| p(centre[0] + radius * a.cos(), centre[1] + radius * a.sin());
+        Segment::arc(p(centre[0], centre[1]), at(from), at(to), Sense::Forward)
+    };
+    let lens = vec![
+        arc([0.0, -d], r, FRAC_PI_2 - reach, FRAC_PI_2 + reach),
+        arc([-x, 0.0], f, FRAC_PI_2 + reach, 3.0 * FRAC_PI_2 - reach),
+        arc(
+            [0.0, d],
+            r,
+            3.0 * FRAC_PI_2 - reach,
+            3.0 * FRAC_PI_2 + reach,
+        ),
+        arc([x, 0.0], f, reach - FRAC_PI_2, FRAC_PI_2 - reach),
+    ];
+    let (b, top) = prism(lens, height);
+    // Each half: the big arc's sector less the triangle under it, and the rounds' two sectors.
+    let area = 2.0 * (r * r * reach - x * d + f * f * (FRAC_PI_2 - reach));
+    volume_is(&b, area * height);
+    let domed = run(&b, top, h, outward()).unwrap();
+    volume_is(&domed, area * (height + 2.0 / 3.0 * h));
+    assert!((top_z(&domed) - height - h).abs() <= 1e-9);
+    is_solid(&domed);
+}
+
 #[test]
 fn a_circular_top_elliptical_is_the_half_ellipsoid() {
     let (b, top, _) = the_cylinder();

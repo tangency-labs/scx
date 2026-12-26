@@ -209,21 +209,28 @@ fn point(q: Asked, sketch: &str, walls: &str) -> Point {
     p
 }
 
-/// Every solid of the case that builds has the integral's volume: each oval alone at each lean
-/// and place, cut by the other or not, and the joins.
+/// In Sample mode, B 20 and A 10 high: each oval alone, A also drawn 1 mm apart from B, and the
+/// join as drawn, of one sketch and of two, build with the integral's volume, untapered with a
+/// wall a piece and one wall an oval, and at both leans. Not A cut along B, other heights or
+/// the NURBS twins: those are the points'.
 #[test]
-fn what_builds_has_the_volume_of_its_section() {
-    let mut built = 0;
+fn each_solid_has_the_volume_of_its_section() {
     for (draft, walls) in [(0.0, "each"), (0.0, "one"), (5.0, "each"), (-5.0, "each")] {
-        for (lower, of, sketch) in [
-            (0.0, [true, false], "one"),
-            (0.0, [false, true], "one"),
-            (1.0, [true, false], "two"),
-            (0.0, [true, true], "one"),
-            (0.0, [true, true], "two"),
+        for (lower, of, sketch, ha) in [
+            (0.0, [true, false], "one", 10.0),
+            (0.0, [false, true], "one", 10.0),
+            (1.0, [true, false], "two", 10.0),
+            (0.0, [true, true], "one", 10.0),
+            (0.0, [true, true], "two", 10.0),
+            // A as high as B, and higher (PF7882)
+            (0.0, [true, true], "one", 20.0),
+            (0.0, [true, true], "two", 20.0),
+            (0.0, [true, true], "one", 25.0),
+            (0.0, [true, true], "two", 25.0),
         ] {
             let q = Asked {
                 draft,
+                ha,
                 lower,
                 of,
                 ..DRAWN
@@ -234,17 +241,122 @@ fn what_builds_has_the_volume_of_its_section() {
             let Some(m) = report.modes.first() else {
                 panic!("no mode");
             };
-            // a refusal is the points' to record (`two_ovals.points`)
             let Some((got, _)) = m.volume else {
-                assert_eq!(of, [true, true], "{m:?}");
-                continue;
+                panic!("{draft} {ha} {walls} {lower} {of:?} {sketch}: {m:?}");
             };
-            built += 1;
+            // Leaning in, the walls' two nets also cross beside the line they touch along; that
+            // is left out as the fits' error, and said so beside the pair's other debts (PF7882).
+            // Not asked at A 25: that crossing is on the side of the touch where the search of the
+            // walls' sides loses it, and nothing says so (open row PF8378).
+            if draft > 0.0 && ha == 20.0 {
+                let said = m.owed.iter().any(|o| o == "RimStripWidth");
+                assert!(said, "{ha} {sketch}: {:?}", m.owed);
+            }
             let want = volume(q);
             // a wall's net is within a tenth of the resolution (1e-5 mm) of it, an area of at
             // most 2,500 mm^2
             assert!((got - want).abs() <= 2.5e-3, "{got} for {want}: {m:?}");
         }
     }
-    assert!(built >= 16, "{built}");
+}
+
+/// Tapered, A lower than B, B's wall keeps its seam at the back in one piece (PF8167). A's wall
+/// only touches it there from inside, so A's top leaves no vertex on it.
+///
+/// Faces, edges and vertices are solidcore's: 15, 35, 22 from one sketch and 11, 27, 18 from two.
+/// Each set meets Euler's `V - E + F = 2`; the seam cut once more, or twice, does as well, so
+/// it is the edge count that tells.
+#[test]
+fn a_wall_touched_from_inside_keeps_its_seam_whole() {
+    let q = Asked {
+        draft: 5.0,
+        ..DRAWN
+    };
+    for (sketch, want) in [("one", [15, 35, 22]), ("two", [11, 27, 18])] {
+        let case =
+            load(CASE, &point(q, sketch, "each")).unwrap_or_else(|e| panic!("{}", e.message));
+        let report = run(&case, &[Mode::Sample]);
+        let counts: Vec<_> = report.modes.iter().map(|m| m.counts).collect();
+        assert_eq!(counts, [Some(want)], "{sketch}");
+    }
+}
+
+/// A little under its drawn place B's upper crossings with A are still taken for the touch at
+/// A's top, so there is nothing to cut A at: a parameter error, not a missing index.
+#[test]
+fn a_cut_without_four_crossings_is_refused() {
+    let q = Asked {
+        lower: 1e-8,
+        cut: true,
+        ..DRAWN
+    };
+    let Err(e) = load(CASE, &point(q, "one", "each")) else {
+        panic!("a case");
+    };
+    assert!(e.message.contains("cross at four places"), "{}", e.message);
+}
+
+/// Drawn alone, A does not feel where B stands: one wall, its one seam read.
+#[test]
+fn lowering_the_other_oval_leaves_a_its_seam() {
+    let q = Asked {
+        lower: 1.0,
+        of: [true, false],
+        ..DRAWN
+    };
+    let case = load(CASE, &point(q, "two", "one")).unwrap_or_else(|e| panic!("{}", e.message));
+    assert!(case.expects.iter().any(|e| e.seams == Some(1)));
+    let report = run(&case, &[Mode::Sample]);
+    assert!(
+        report.modes.iter().all(|m| m.unmet.is_empty()),
+        "{:?}",
+        report.modes
+    );
+}
+
+/// A cut along B's top, 1 mm apart, leaning in (PF7703): under the tangent rule its walls are
+/// ruled to where the moved outlines cross, off the constant lean by at most 7.5e-4 mm
+/// (calculated from the two ellipses), and the body says it owes that lean. So the volume is the
+/// integral's of the constant lean within that over the wall, not to the resolution. Leaning
+/// out, the corners are mitred by tangent planes and nothing is owed. Under the extension rule an
+/// oval's wall can't run on as itself: refused.
+#[test]
+fn a_cut_along_the_other_oval_closes_its_corners_by_the_tangent_rule() {
+    let made = |draft: f64, corner: &str| {
+        let q = Asked {
+            draft,
+            lower: 1.0,
+            cut: true,
+            of: [true, false],
+            ..DRAWN
+        };
+        let mut p = point(q, "one", "each");
+        p.insert("corner".to_string(), Value::Text(corner.to_string()));
+        let case = load(CASE, &p).unwrap_or_else(|e| panic!("{}", e.message));
+        let report = run(&case, &[Mode::Sample]);
+        let Some(m) = report.modes.first() else {
+            panic!("no mode");
+        };
+        (volume(q), m.clone())
+    };
+    let (want, m) = made(5.0, "tangent");
+    let Some((got, _)) = m.volume else {
+        panic!("{m:?}");
+    };
+    assert!((want - 4_323.911_432_3).abs() <= 1e-4, "{want}");
+    // the walls, about 75 mm round and 10 high
+    assert!((got - want).abs() <= 7.5e-4 * 750.0, "{got} for {want}");
+    assert!(m.unmet.is_empty(), "{m:?}");
+    assert!(m.owed.iter().any(|o| o == "RuledCorner"), "{:?}", m.owed);
+
+    let (_, m) = made(-5.0, "tangent");
+    // the same integral with the corners mitred, by a separate script
+    let Some((got, _)) = m.volume else {
+        panic!("{m:?}");
+    };
+    assert!((got - 5_014.172_720_2).abs() <= 1e-3, "{got}");
+    assert!(m.unmet.is_empty() && m.owed.is_empty(), "{m:?}");
+
+    let (_, m) = made(5.0, "extend");
+    assert!(m.volume.is_none(), "{m:?}");
 }

@@ -20,7 +20,9 @@ use scx_num::extent2d::Extent2d;
 use scx_num::trig::Trig;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Ended, SurfaceAim, SurfaceFn, approximate};
+use scx_surface::{
+    ApproximateError, Ended, SurfaceAim, SurfaceFn, SurfaceFnF64, approximate, approximate_sampled,
+};
 
 /// `(u, v, z(u, v))` over `[0, 1]^2` with `z` a polynomial of degree at most 3 in each.
 struct Poly(fn(f64, f64) -> f64, fn(f64, f64) -> [f64; 4]);
@@ -99,4 +101,36 @@ fn a_bilinear_patch_is_reproduced_by_one_bicubic_cell() {
 #[test]
 fn a_bicubic_patch_is_reproduced_within_the_aim_and_certified() {
     check(&Poly(bicubic, |_, _| [1.0; 4]), false);
+}
+
+/// A sheet with a step at `u = 0.3`, which it does not state.
+struct Step;
+
+impl SurfaceFnF64<3> for Step {
+    fn domain(&self) -> Extent2d {
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap()
+    }
+    fn eval(&self, u: f64, v: f64) -> [f64; 3] {
+        [u, v, if u > 0.3 { 1.0 } else { 0.0 }]
+    }
+}
+
+/// Row `PF1992`: no fit follows a step, so the halving runs in on it until its breaks are a few
+/// roundings apart. The search ends there by name, not as a defect: refused where the knots' averages
+/// fall together (degree 2), or with its last fit and what it is off by where a span has no middle
+/// before that.
+#[test]
+fn a_search_that_runs_in_on_a_step_ends_by_name() {
+    for degree in [2, 3, 5] {
+        let aim = SurfaceAim {
+            within: 1e-6,
+            degrees: (degree, degree),
+        };
+        let e = approximate_sampled(&Step, &aim, &mut Budget::unlimited(), &Stop::new());
+        let named = match &e {
+            Err(e) => *e == ApproximateError::RunsIn,
+            Ok(a) => degree > 2 && a.ended == Ended::NoRoom && a.bound.value() > 0.1,
+        };
+        assert!(named, "degree {degree}: {e:?}");
+    }
 }

@@ -9,10 +9,11 @@ use scx_num::{
     extent3d::Extent3d,
     interval::Ivl,
     vector2d::Point2,
+    vector3d::Point3,
 };
 use scx_surface::Surface;
 
-use super::{Bound, Halt, boxes_apart, spend};
+use super::{Bound, Halt, box_far, boxes_apart, spend};
 
 /// The most pairs of cells looked at for one pair of faces: a bound on the work, not a
 /// tolerance (a ring's wall 0.55 from the ring round it takes a few hundred). With pairs still
@@ -88,8 +89,13 @@ pub(super) fn fills(rim: &[Bound<'_>], window: Extent2d) -> bool {
     })
 }
 
-/// Whether faces `a` and `b`, in their uv boxes, are proved further apart than `reach`: every
-/// pair of their cells is, each cell with no point of its face dropped. `false` proves
+/// How much smaller than the reach cells are cut where some are `held`: two faces on opposite
+/// sides of a vertex stand twice a ball's radius apart where they leave it, less a cell each.
+const HELD_CUTS: f64 = 8.0;
+
+/// Whether faces `a` and `b`, in their uv boxes, are proved further apart than `reach` but
+/// inside the balls `held` (centre and radius): every pair of their cells is, or has a cell in a
+/// ball, each cell with no point of its face dropped. `false` proves
 /// nothing; it is also the answer where more than `pairs` pairs of cells would be looked at.
 // perf: at most `pairs` pairs of cells ([`PAIRS`]), each cut enclosing two images and two sides, once on a
 // pair of faces of separate shells whose boxes meet and no closed form answers; it takes the
@@ -97,6 +103,7 @@ pub(super) fn fills(rim: &[Bound<'_>], window: Extent2d) -> bool {
 pub(super) fn parted(
     [a, b]: [Face<'_>; 2],
     [ea, eb]: [Extent2d; 2],
+    held: &[(Point3, f64)],
     reach: f64,
     pairs: usize,
     budget: &mut Budget,
@@ -114,6 +121,16 @@ pub(super) fn parted(
     let (Some(first), Some(second)) = (first, second) else {
         return Ok(true);
     };
+    let least = if held.is_empty() {
+        reach
+    } else {
+        reach / HELD_CUTS
+    };
+    let inside = |c: &Cell| {
+        let (lo, hi) = (c.image.min(), c.image.max());
+        let image = [(lo.x, hi.x), (lo.y, hi.y), (lo.z, hi.z)].map(|(lo, hi)| Ivl { lo, hi });
+        held.iter().any(|&(at, r)| box_far(at, &image) <= r)
+    };
     let mut todo = vec![(first, second)];
     let mut read = 0;
     while let Some((x, y)) = todo.pop() {
@@ -123,7 +140,7 @@ pub(super) fn parted(
         }
         spend(budget, stop)?;
         read += 1;
-        if boxes_apart(Some(x.image), Some(y.image), reach) {
+        if boxes_apart(Some(x.image), Some(y.image), reach) || inside(&x) || inside(&y) {
             continue;
         }
         let cut_first = x.size() >= y.size();
@@ -133,7 +150,7 @@ pub(super) fn parted(
             (y, surfaces[1], &mut *sides_b)
         };
         // Two cells within the reach of each other, both no longer than it: near enough.
-        if cut.size() <= reach {
+        if cut.size() <= least {
             return Ok(false);
         }
         let Some(halves) = cut.halves(s) else {
@@ -158,10 +175,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use scx_brep::{Brep, Document, FaceId};
-    use scx_num::{
-        math::Affine,
-        vector3d::{Point3, Vec3},
-    };
+    use scx_num::{math::Affine, vector3d::Vec3};
     use scx_testkit::bodies::{Kind, generate};
 
     use super::*;
@@ -200,7 +214,7 @@ mod tests {
     ) -> (Result<bool, Halt>, u64) {
         let mut budget = Budget::new(limit);
         let boxes = faces.map(|f| f.uv_box().unwrap());
-        let got = parted(faces, boxes, REACH, pairs, &mut budget, stop);
+        let got = parted(faces, boxes, &[], REACH, pairs, &mut budget, stop);
         (got, budget.used())
     }
 
@@ -250,6 +264,35 @@ mod tests {
     }
 
     #[test]
+    fn a_ball_at_a_shared_vertex_holds_the_cells_in_it_and_no_others() {
+        // Two standing squares on the level top, `x` up to 3 and from 3 on, moved apart along
+        // `x` by less than the reach: near each other all along their upright sides. A ball
+        // about the lower end holds that end alone; one about both sides whole holds them.
+        let on = |x: f64| cube(&turned(Vec3::new(x, 1.5, 3.0)));
+        let (left, right) = (on(0.0), on(3.0 + 0.1 * REACH));
+        let wall = side(|b| b.max().y < 0.01);
+        let faces = [left.face(wall).unwrap(), right.face(wall).unwrap()];
+        let boxes = faces.map(|f| f.uv_box().unwrap());
+        let ask = |at: Point3, r: f64| {
+            let mut budget = Budget::unlimited();
+            parted(
+                faces,
+                boxes,
+                &[(at, r)],
+                REACH,
+                PAIRS,
+                &mut budget,
+                &Stop::new(),
+            )
+        };
+        let foot = Point3::new(3.0, 1.5, 3.0);
+        let got = ask(foot, 4.0 * REACH);
+        assert!(matches!(got, Ok(false)), "{got:?}");
+        let got = ask(foot, 10.0);
+        assert!(matches!(got, Ok(true)), "{got:?}");
+    }
+
+    #[test]
     fn a_spent_budget_and_a_stop_end_it_as_themselves() {
         let ([a, b], id) = parallel();
         let faces = [a.face(id).unwrap(), b.face(id).unwrap()];
@@ -277,7 +320,12 @@ mod tests {
         let faces: Vec<_> = body.faces().filter(|f| on(f.surface())).collect();
         let fill = |f: &&Face<'_>| {
             let rim = crate::cross::bounds(**f).unwrap();
-            fills(&rim, crate::cross::asked_box(**f).unwrap())
+            fills(
+                &rim,
+                crate::cross::asked_box(**f, false, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+                    .unwrap(),
+            )
         };
         [faces.iter().filter(fill).count(), faces.len()]
     }

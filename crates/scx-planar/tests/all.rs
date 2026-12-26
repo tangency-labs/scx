@@ -73,6 +73,7 @@ mod sketch_geom;
 mod sketch_projection;
 mod slab_fill;
 mod spline;
+mod surely_one_curve;
 mod tangent_touch;
 mod tp_src_e;
 mod wire3d;

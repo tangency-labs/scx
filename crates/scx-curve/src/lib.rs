@@ -134,6 +134,7 @@ pub use shape_check::{
 };
 pub use sharp_ends::{
     BendPiece, SHARP_END_CUTS, bend_pieces, sharp_end_cut, split_sharp_ends, turn_near_end_cut,
+    turns_sharp,
 };
 pub use span::ExactSpan;
 pub use turns::turns_round;

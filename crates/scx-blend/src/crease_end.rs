@@ -647,6 +647,12 @@ pub(crate) struct Crease {
     pub(crate) at: Point3,
     pub(crate) beyond: Vec3,
     pub(crate) up: Vec3,
+    /// Whether the end face's surface ends the region past the crease too, whichever of the two
+    /// is met first (row PF6974: the plane rises from the other end face's short side edge).
+    pub(crate) both: bool,
+    /// A second crease along the first, where that plane face stops and another goes on: a point
+    /// of it on the second plane and that plane's unit normal, toward the region (row PF6974).
+    pub(crate) then: Option<(Point3, Vec3)>,
 }
 
 /// The foot of what stands on a flat face, carried down through a round's band (row PF4003,
@@ -816,6 +822,29 @@ impl EndWall {
         }
     }
 
+    /// Whether the end is on the cylinder `c`, whole or the slab of it.
+    pub(crate) fn on_cylinder(&self, c: &Cylinder) -> bool {
+        let of = Surface::Cylinder(*c);
+        let (
+            Some(EndSolid::Cylinder { foot, axis, radius }),
+            EndSolid::Cylinder {
+                foot: f,
+                axis: a,
+                radius: r,
+            }
+            | EndSolid::Slab {
+                foot: f,
+                axis: a,
+                radius: r,
+                ..
+            },
+        ) = (EndSolid::of(&of), self.solid)
+        else {
+            return false;
+        };
+        foot == f && axis == a && radius == r
+    }
+
     /// This end kept inside the torus's whole hull (row PF4687): where the region, kept inside
     /// the solid, reaches nearer the axis than the core radius, and the planar face its rails
     /// end on lies on the hull's disc there (checked by the caller), the hull is the body's
@@ -867,17 +896,33 @@ impl EndWall {
     /// plane is placed past where the region's lines meet the plane too. `None` for a solid
     /// other than a cylinder, an end not kept inside, or a plane along the edge.
     pub(crate) fn creased(self, c: Crease) -> Option<(Self, f64)> {
+        if self.crease.is_some() {
+            return None;
+        }
+        // the surface ends every line of the region already
+        if c.both {
+            return Some((
+                Self {
+                    crease: Some(c),
+                    ..self
+                },
+                self.plane,
+            ));
+        }
         if !self.inside || !matches!(self.solid, EndSolid::Cylinder { .. }) {
             return None;
         }
-        let rise = self.d.dot(c.up);
-        if rise.is_nan() || rise <= 0.0 {
-            return None;
-        }
         let w = self.hull.iter().fold(0.0_f64, |m, q| m.max(q.length()));
-        let plane = self.hull.iter().fold(self.plane, |m, q| {
-            m.min((c.at - (self.at + *q)).dot(c.up) / rise - w)
-        });
+        let mut plane = self.plane;
+        for (at, up) in core::iter::once((c.at, c.up)).chain(c.then) {
+            let rise = self.d.dot(up);
+            if rise.is_nan() || rise <= 0.0 {
+                return None;
+            }
+            plane = self.hull.iter().fold(plane, |m, q| {
+                m.min((at - (self.at + *q)).dot(up) / rise - w)
+            });
+        }
         plane.is_finite().then_some((
             Self {
                 crease: Some(c),
@@ -891,6 +936,12 @@ impl EndWall {
     /// This end with the parts past a crease it is left on the cylinder over (row PF7049).
     pub(crate) fn with_tips(self, tips: [Option<crate::crease::Tip>; 2]) -> Self {
         Self { tips, ..self }
+    }
+
+    /// This end with one more such part (row PF6974). `None` where both rails left one already.
+    pub(crate) fn with_tip(mut self, tip: crate::crease::Tip) -> Option<Self> {
+        *self.tips.iter_mut().find(|t| t.is_none())? = Some(tip);
+        Some(self)
     }
 
     /// The parts past a crease left on the cylinder ([`EndWall::with_tips`]).

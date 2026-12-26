@@ -37,7 +37,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
 use scx_brep::{Brep, FaceId};
 use scx_num::Proofs;
 use scx_num::math::EFF_ZERO;
@@ -124,14 +124,14 @@ pub(crate) fn without_band(
         return Ok(None);
     };
     let tol = body.resolution().zone().mm();
-    let Some((face, _, _)) = closing_band(body, &moved, tol) else {
+    let Some((face, beside, after)) = closing_band(body, &moved, tol) else {
         return Ok(None);
     };
     if moved.contains_key(&face) {
         return Ok(None);
     }
     let asked: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
-    let cut = crate::passes::deleted(body, &[face], &asked, cx)?;
+    let mut cut = crate::passes::deleted(body, &[face], &asked, cx)?;
     // A second event, once the band is gone, is refused naming it, as the pin does.
     if let Some(moved) = moved_surfaces(&cut.body, asks, cx)
         && let Some((face, beside, largest)) = closing_band(&cut.body, &moved, tol)
@@ -140,6 +140,24 @@ pub(crate) fn without_band(
             face,
             beside,
             largest: Length::from_mm(largest),
+        });
+    }
+    // Its two sides are one there: shown on the rim they share, or this one.
+    let rim = body.face(face).and_then(|f| {
+        f.uses()
+            .map(scx_brep::Use::edge)
+            .find(|e| e.fins().any(|x| beside.contains(&x.face)))
+            .and_then(scx_brep::Edge::middle)
+    });
+    if let Some(p) = rim {
+        cut.report.closed.push(Closure {
+            faces: vec![UsedUp {
+                face,
+                at: [Mm::new(p.x), Mm::new(p.y), Mm::new(p.z)],
+                met: beside.to_vec(),
+                asked: None,
+            }],
+            after: Some(Mm::new(after)),
         });
     }
     Ok(Some(cut))

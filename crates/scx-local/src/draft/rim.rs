@@ -18,11 +18,19 @@
 //!    flat's old plane, and exactly two planes, the caps, square to the axis and facing apart;
 //! 3. the new plane leaves one cap's whole disc behind it (by more than the tolerance) and
 //!    crosses the other's (the neutral cap: the plane's hinge is on it);
-//! 4. the body is one solid of one shell, every edge between two faces, and every face that
-//!    is not the flat or one of its neighbours is a cylinder whose box lies behind the new
-//!    plane (a bore through the bar, say), so the cut touches none of them;
+//! 4. the body is lumps and nothing else: every face has a solid on one side and space on the
+//!    other, with no sheet, wire or lone vertex; the flat's lump is of one shell, every edge of
+//!    it between two faces, and every face that is not the flat or one of its neighbours is a
+//!    cylinder whose box lies behind the new plane (a bore through the bar, say), so the cut
+//!    touches none of them;
 //! 5. one line edge of the flat on the neutral cap has both ends on the new plane: the chord
 //!    the flat turns about.
+//!
+//! The bar is the lump the flat bounds. The cut goes through all of space, so a bar beside other
+//! lumps is drafted as a body of its own and the others are joined to it after (row `PF8395`).
+//! [`Brep::part`] carries no loose sheet, wire or lone vertex, and the join would melt two lumps
+//! that share a wall into one: hence check 4. The parallel and coaxial checks of 2 are held over
+//! the whole body's box, so a lump far off makes them stricter than for the bar alone.
 //!
 //! The pin makes the bar whole two ways: a lone wall with two plain caps from a cylinder of
 //! the bar's size (`DraftCylinderCompletion`), anything else by its defeature
@@ -41,7 +49,7 @@ use scx_boolean::{BooleanError, BooleanOp};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::seam::{Gap, SeamRoom, or_left, seam_frame, turn_seam};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin};
 use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -53,6 +61,7 @@ use scx_surface::Surface;
 
 use super::{DraftUnsupported, Drafted, out_side};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
+use crate::roof::{own_shell, solid_behind};
 use crate::wedge::operand_as;
 
 /// The route, chosen: the flat, its new plane (a point and the outward normal), the neutral
@@ -207,12 +216,26 @@ pub(super) fn choose(body: &Brep, with: &[(FaceId, Surface)]) -> Result<Option<R
     } else {
         return Ok(None);
     };
-    // 4. One solid of one shell, manifold; any other face a cylinder behind the new plane.
-    let solids = body.regions().filter(|r| r.is_solid()).count();
-    if solids != 1 || body.shells().len() != 2 || body.edges().any(|e| e.fins().len() != 2) {
+    // 4. Lumps and nothing else, so the parts and their join carry the whole body.
+    let solid = |g: scx_brep::Face<'_>, side| g.shell(side).region().is_solid();
+    let loose =
+        |s: scx_brep::Shell<'_>| s.wires().next().is_some() || s.lone_vertices().next().is_some();
+    if body
+        .faces()
+        .any(|g| solid(g, FaceSide::Front) == solid(g, FaceSide::Back))
+        || body.shells().any(loose)
+    {
         return Ok(None);
     }
-    for g in body.faces() {
+    // The flat's lump of one shell, manifold; any other face a cylinder behind the new plane.
+    let Some(own) = own_shell(body, *f) else {
+        return Ok(None);
+    };
+    let faces = || own.iter().filter_map(|&g| body.face(g));
+    if faces().any(|g| g.uses().any(|u| u.edge().fins().len() != 2)) {
+        return Ok(None);
+    }
+    for g in faces() {
         if g.id() == *f || around.contains(&g.id()) {
             continue;
         }
@@ -265,13 +288,54 @@ pub(super) fn choose(body: &Brep, with: &[(FaceId, Surface)]) -> Result<Option<R
     }))
 }
 
-/// The draft along the route `rim` (module docs).
+/// The draft along the route `rim` (module docs), on the flat's lump alone; the others are joined
+/// to it as they are.
+///
+/// # Errors
+///
+/// Those of [`build_alone`] and the join's Boolean.
+// perf: beside other lumps, two parts and one Boolean more than the bar alone.
+pub(super) fn build(body: &Brep, rim: &Rim, cx: &mut Cx<'_>) -> Result<Done<Drafted>, LocalError> {
+    let not_rebuilt = || -> LocalError { DraftUnsupported::RimRebuilt { face: rim.face }.into() };
+    let own = solid_behind(body, rim.face).ok_or_else(not_rebuilt)?;
+    let others: Vec<_> = body.lumps().filter(|&l| l != own).collect();
+    if others.is_empty() {
+        return build_alone(body, rim, cx);
+    }
+    let (bar, apart) = body.part(&[own], cx.doc).map_err(|_| not_rebuilt())?;
+    let (rest, _) = body.part(&others, cx.doc).map_err(|_| not_rebuilt())?;
+    // What the body left out before is on the bar's list: the join adds its operands' lists.
+    let mut rest = rest.edit();
+    rest.retain_removed(|_| false);
+    let (rest, _) = rest.finish(cx.doc).map_err(|_| not_rebuilt())?;
+    let made = build_alone(&bar, rim, cx)?;
+    let joined = match scx_boolean::boolean(&made.body, &rest, BooleanOp::Union, cx) {
+        Ok(done) => done,
+        Err(BooleanError::Cancelled) => return Err(LocalError::Stopped),
+        Err(e) => return Err(LocalError::Boolean(e)),
+    };
+    // The others left with the part and come back from the join, whose operand keeps their ids.
+    let mut done = Done::new(bar, apart, Report::empty(0))
+        .then(made)
+        .then(joined.kind());
+    let operand = scx_brep::Operand::from_raw(1);
+    operand_as(&mut done.changes, |op, x| match x {
+        _ if op != operand => Vec::new(),
+        Entity::Face(g) => vec![Origin::Face(g)],
+        Entity::Edge(e) => vec![Origin::Edge(e)],
+        Entity::Vertex(v) => vec![Origin::Vertex(v)],
+        _ => Vec::new(),
+    });
+    Ok(done)
+}
+
+/// [`build`] of a bar with nothing beside it.
 ///
 /// # Errors
 ///
 /// Those of [`delete_faces`](crate::delete_faces) and the Boolean;
 /// [`DraftUnsupported::RimRebuilt`] where the result fails the route's checks.
-pub(super) fn build(body: &Brep, rim: &Rim, cx: &mut Cx<'_>) -> Result<Done<Drafted>, LocalError> {
+fn build_alone(body: &Brep, rim: &Rim, cx: &mut Cx<'_>) -> Result<Done<Drafted>, LocalError> {
     let tol = body.resolution().xsect().mm();
     let not_rebuilt = || -> LocalError { DraftUnsupported::RimRebuilt { face: rim.face }.into() };
     // The bar made whole, its wall's seam turned to the side the flat was on.

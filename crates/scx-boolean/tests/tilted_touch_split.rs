@@ -25,7 +25,7 @@
 )]
 
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Done, PlainCx, Scratch};
+use scx_brep::op::{Done, PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_mass::RelAccuracy;
@@ -117,8 +117,11 @@ fn a_hole_tilted_a_hair_at_a_blocks_side_parts_it_and_names_the_wall() {
             gone.area
         );
         let thick = gone.bound / gone.area;
+        // Leaning away, the strip is on the hole's wall. The block's top and bottom then lean beside it,
+        // so the block's other sides, which that wall meets elsewhere, are counted in: 3.6 % more.
+        let most = if lean < 0.0 { 1.05e-5 } else { 1e-5 + 1e-11 };
         assert!(
-            (1e-5 * (1.0 - 1e-12)..1e-5 + 1e-11).contains(&thick),
+            (1e-5 * (1.0 - 1e-12)..most).contains(&thick),
             "{tag}: {thick:e} thick"
         );
         let r =
@@ -206,7 +209,8 @@ fn a_hole_tilted_past_the_zone_at_a_blocks_side_builds_the_exact_body() {
 /// line over the whole height, past the tolerance at the top: `Defect(LooseSection)`.
 /// Nothing is opened; the bottom edge's dip into the hole is gone into the touch, past what
 /// the operands cannot tell apart and under the resolution, so it is named and recorded
-/// (PF3316, the 12-12 point-touch ruling): the one record, within the zone's disc.
+/// (PF3316, the 12-12 point-touch ruling): the one record, within the zone's disc. The touch past
+/// that dip is said and not joined (PF7300).
 #[test]
 fn a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall() {
     let plate = block(
@@ -241,10 +245,22 @@ fn a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall() {
             b.removed()
         );
         assert_eq!(
-            crate::x::removed_named(&got),
+            crate::x::removed_named(&got) + 1,
             got.report.warnings.len(),
             "t {t:e}: {:?}",
             got.report.warnings
+        );
+        // PF7300: the side is `|t| z` from the hole, within the resolution 1e-5 up to
+        // `1e-5 / |t|` (5 and 6.7 of its 10): the wall there is thinner than the resolution, said once.
+        let said: Vec<f64> = (got.report.warnings.iter())
+            .filter_map(|w| match w.kind {
+                WarningKind::TouchNotJoined { at, .. } => Some(at[2].mm()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(said[..], [z] if z >= 0.0 && z <= 1e-5 / -t),
+            "t {t:e}: {said:?}"
         );
         assert!(
             crate::x::removed_named(&got) > 0,
@@ -322,11 +338,14 @@ fn a_small_hole_leaning_into_a_blocks_side_from_its_edge_builds_the_vertex_touch
         (-3e-6, 10.0, 10.0, 208.584_074_703_312),
     ] {
         let got = small_cut(t, pivot).unwrap_or_else(|e| panic!("t {t:e} pivot {pivot}: {e:?}"));
+        // besides the dip, the touch the slot leaves is said, once (PF8581)
+        let list = &got.report.warnings;
+        let touch = |w: &&scx_brep::op::Warning| matches!(w.kind, WarningKind::Pinched { .. });
+        let touches = list.iter().filter(touch).count();
         assert_eq!(
-            crate::x::removed_named(&got),
-            got.report.warnings.len(),
-            "t {t:e} pivot {pivot}: {:?}",
-            got.report.warnings
+            (touches, crate::x::removed_named(&got)),
+            (1, list.len() - 1),
+            "t {t:e} pivot {pivot}: {list:?}"
         );
         assert!(
             crate::x::removed_named(&got) > 0,

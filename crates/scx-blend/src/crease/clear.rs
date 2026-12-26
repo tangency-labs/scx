@@ -173,6 +173,7 @@ pub(super) fn window_cuts(x: &Round, at: Point3, reach: f64) -> [Cut; 2] {
         beside: None,
         end_wall: None,
         touches: false,
+        ledge: false,
     };
     // the start cut keeps what is past it along the edge, the end cut what is before it
     [
@@ -642,6 +643,7 @@ mod tests {
             walls: [None; 2],
             taper: None,
             off: [false; 2],
+            floors: [None; 2],
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),

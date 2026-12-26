@@ -513,3 +513,21 @@ fn a_curvature_continuous_round_keeps_the_half_accuracy() {
         assert!(got.fins.is_empty(), "eps {eps}");
     }
 }
+
+/// A curvature-continuous round runs on over the shallowest fins, `5e-10` and `1.25e-8` deep, as
+/// the circle's does: Full-clean, one face more, the fin named
+/// (row PF9032: its net stands `3e-10` off its rail, which moves where its
+/// cut comes back to the rail line by `3e-5` at a kink of `1e-5`).
+#[test]
+fn a_curvature_continuous_round_runs_on_over_the_least_fins() {
+    let g2 = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    for (eps, r) in [(1e-5, 0.1), (1e-5, 1.0), (5e-5, 0.1)] {
+        let got = rounded(&Frame::WORLD, RC, eps, r, g2);
+        assert_eq!(got.faces, 1, "eps {eps} r {r}");
+        let named: Vec<Entity> = got.fins.iter().map(|x| x.0).collect();
+        assert_eq!(named, [wall(&Frame::WORLD, RC, eps)], "eps {eps} r {r}");
+    }
+}

@@ -89,8 +89,8 @@ fn a_boss_s_foot_round_over_two_loft_edges_builds_in_prove_and_sample() {
             before.faces().count() + 2,
             "{proofs:?}"
         );
-        let on_net = decided(&done).iter().any(|(_, o)| *o == Owed::TurnNet);
-        assert_eq!(on_net, proofs == Proofs::Sample, "{proofs:?}");
+        let traced = decided(&done).iter().any(|(_, o)| *o == Owed::SampledTrace);
+        assert_eq!(traced, proofs == Proofs::Sample, "{proofs:?}");
         let v = vol(&done);
         assert!((v - PIN).abs() <= FROM_PIN, "{proofs:?}: volume {v}");
         volumes.push(v);

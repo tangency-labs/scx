@@ -40,7 +40,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_nurbs::arc_length::AtLength;
-use scx_nurbs_surface::{Boundary, NurbsSurfaceError, ParamAxis};
+use scx_nurbs_surface::closure::ends_within;
+use scx_nurbs_surface::{Boundary, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use crate::procedural::{Definition, Offset, Procedural};
 use crate::{Result, Surface, SurfaceError};
@@ -49,11 +50,13 @@ mod hold;
 mod mirror;
 mod offset_across;
 mod sides;
+mod turn;
 mod uniform;
 
 pub use hold::{Held, HoldError, Ray, extend_as_itself, extend_to_hold};
 pub use offset_across::{AcrossOffset, extend_offset_across};
 pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over, extend_sides_over_by};
+pub use turn::extend_short_of_itself;
 pub use uniform::distance_is_uniform;
 
 /// A surface over a wider domain ([`extend`]): the surface and where continued pieces meet
@@ -91,6 +94,23 @@ pub enum Continuity {
     /// Curvature continuous: the homogeneous surface is C2 across the joint (the mirror with
     /// its second row from the C2 condition).
     Curvature,
+}
+
+/// Whether `surface` is a revolution or an extrusion along a NURBS generator, which [`extend`]
+/// continues by the generator's end spans' own polynomial pieces. An angle's quarter arcs state
+/// such a wall's rows on its own domain and not past an end on a break, where the turn takes up the
+/// next arc's formula and the piece runs on by its own.
+#[must_use]
+pub fn swept_along_net(surface: &Surface) -> bool {
+    let generator = match surface {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) => r.generator(),
+            Definition::Extrusion(e) => e.generator(),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    matches!(generator, crate::Generator::Nurbs(_))
 }
 
 /// Whether `e` lies in `d`: inside its ends, and no longer than its period.
@@ -361,7 +381,8 @@ fn grows(m: f64) -> f64 {
 
 /// The face's box `fb` grown on every side by `margin` (in model length) at the face's
 /// least chord speed across the box in each direction, the same `scale` in both. A direction
-/// that repeats is grown to one period at most, and a side that is one point (a pole) is
+/// that repeats is grown to one period at most, a net that closes with no crease and records no
+/// period to its own ends at most (row PF7739), and a side that is one point (a pole) is
 /// not grown: past it the surface turns over itself; nor is a revolved line grown past its
 /// apex ([`crate::Revolution::line_apex`]).
 #[must_use]
@@ -373,6 +394,15 @@ pub fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
 /// surface: [`grown_by`], where it grew past both sides of each direction or the direction is a
 /// whole turn already, or the whole of a sphere. `None` where it could not grow (a pole, an apex,
 /// a side with no speed): the box it gives there falls short, and says nothing of what is past it.
+///
+/// A net whose two ends along a direction are proved one line, or two within `margin` of each other
+/// ([`ends_within`]), and that records no period there: where the margin reaches an end, what is
+/// past it lies at the other end, so the box holds the net's whole range in that direction (row
+/// PF7739). The growth must have gone past both sides of `fb` there all the same: a face the whole way
+/// round has no chord to read a speed from, and is `None`.
+///
+/// The growth is read in each direction by itself, from chords ([`grown_by`]'s sizing), and is no
+/// proved bound where the two run into each other (a skewed net).
 #[must_use]
 pub fn grown_to_hold(s: &Surface, fb: Extent2d, margin: f64) -> Option<Extent2d> {
     if matches!(s, Surface::Sphere(_)) {
@@ -380,21 +410,55 @@ pub fn grown_to_hold(s: &Surface, fb: Extent2d, margin: f64) -> Option<Extent2d>
         let u = fb.x_interval().min();
         return Extent2d::from_bounds(u, 0.0, u + 1.0, 1.0);
     }
-    let to = grown_by(s, fb, margin);
+    // Not stopped at the ends of a net that closes: whether it went past them is what decides.
+    let to = grown_sides(s, fb, SideMargins::all(margin), false);
     let d = s.domain();
-    let holds = |d: ParamDomain, from: Extent1d, to: Extent1d| {
+    let holds = |axis: ParamAxis, d: ParamDomain, from: Extent1d, to: Extent1d| {
         // A turn as whole as its ends' rounding tells.
-        let turn = (d.period()).is_some_and(|p| to.length() >= p * (1.0 - 8.0 * f64::EPSILON));
-        turn || (to.min() < from.min() && to.max() > from.max())
+        if (d.period()).is_some_and(|p| to.length() >= p * (1.0 - 8.0 * f64::EPSILON)) {
+            return Some(to);
+        }
+        if !(to.min() < from.min() && to.max() > from.max()) {
+            return None;
+        }
+        if let Surface::Nurbs(n) = s
+            && n.period(axis).is_none()
+        {
+            let own = own_range(n, axis);
+            if to.min() <= own.min() || to.max() >= own.max() {
+                if n.closes_smoothly(axis) {
+                    return Some(from.union(own));
+                }
+                if ends_within(n, axis, margin) {
+                    return Some(to.union(own));
+                }
+            }
+        }
+        Some(to)
     };
-    (holds(d.u, fb.x_interval(), to.x_interval()) && holds(d.v, fb.y_interval(), to.y_interval()))
-        .then_some(to)
+    let u = holds(ParamAxis::U, d.u, fb.x_interval(), to.x_interval())?;
+    let v = holds(ParamAxis::V, d.v, fb.y_interval(), to.y_interval())?;
+    Some(Extent2d::from_intervals(u, v))
+}
+
+/// The range of `n`'s own parameters along `axis`.
+fn own_range(n: &NurbsSurface<3>, axis: ParamAxis) -> Extent1d {
+    match axis {
+        ParamAxis::U => n.domain().x_interval(),
+        ParamAxis::V => n.domain().y_interval(),
+    }
 }
 
 /// [`grown_by`] with a margin of its own past each side: each side grown by its margin at the
 /// least chord speed across the box in its direction.
 #[must_use]
 pub fn grown_by_sides(s: &Surface, fb: Extent2d, margins: SideMargins) -> Extent2d {
+    grown_sides(s, fb, margins, true)
+}
+
+/// [`grown_by_sides`]; with `capped` false, a net that closes and records no period is grown past
+/// its ends as any other, for [`grown_to_hold`] to see that it was.
+fn grown_sides(s: &Surface, fb: Extent2d, margins: SideMargins, capped: bool) -> Extent2d {
     let (u, v) = (fb.x_interval(), fb.y_interval());
     let mid = |e: Extent1d| 0.5 * (e.min() + e.max());
     // The least chord speed across the box in one direction, at the other's ends and middle.
@@ -424,6 +488,22 @@ pub fn grown_by_sides(s: &Surface, fb: Extent2d, margins: SideMargins) -> Extent
         d.period()
             .map_or(f64::INFINITY, |p| (0.5 * (p - e.length())).max(0.0))
     };
+    // A net that closes with no crease and records no period goes on past either end as its own
+    // other end: it is grown to its ends at most, past which it would lie over itself (the pin
+    // leaves such a side, `SideExtension::Closed`, `surface/extend/analytic.rs`).
+    let ends = |axis: ParamAxis| match s {
+        Surface::Nurbs(n) if capped && n.period(axis).is_none() && n.closes_smoothly(axis) => {
+            Some(own_range(n, axis))
+        }
+        _ => None,
+    };
+    // The sides of `e` moved out by `lo` and `hi`, to those ends themselves and never inside `e`.
+    let moved = |axis: ParamAxis, e: Extent1d, (lo, hi): (f64, f64)| {
+        let (a, b) = (e.min() - lo, e.max() + hi);
+        ends(axis).map_or((a, b), |own| {
+            (a.max(own.min()).min(e.min()), b.min(own.max()).max(e.max()))
+        })
+    };
     let d = s.domain();
     let (su, sv) = (speed(u, v, false), speed(v, u, true));
     let (ru, rv) = (room(d.u, u), room(d.v, v));
@@ -442,13 +522,61 @@ pub fn grown_by_sides(s: &Surface, fb: Extent2d, margins: SideMargins) -> Extent
         Some(t) if t >= v.max() => (f64::INFINITY, t - v.max()),
         _ => (f64::INFINITY, f64::INFINITY),
     };
+    let out =
+        |side: Boundary, margin: f64, speed: f64, r: f64| past(side, by(margin, speed).min(r));
+    let (u0, u1) = moved(
+        ParamAxis::U,
+        u,
+        (
+            out(Boundary::UMin, margins.u_min, su, ru),
+            out(Boundary::UMax, margins.u_max, su, ru),
+        ),
+    );
+    let (v0, v1) = moved(
+        ParamAxis::V,
+        v,
+        (
+            out(Boundary::VMin, margins.v_min, sv, rv).min(below),
+            out(Boundary::VMax, margins.v_max, sv, rv).min(above),
+        ),
+    );
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(fb)
+}
+
+/// `to` kept from running past a side of a NURBS surface that is one point (a pole,
+/// [`Surface::collapsed_side`]), where it is not already inside: past its pole a net turns over
+/// itself, and [`extend`] would leave the point inside it. Any other side, and any other kind,
+/// is as asked.
+///
+/// For a caller that pads a face's box before it continues the surface over it (row PF9540).
+#[must_use]
+pub fn short_of_poles(s: &Surface, to: Extent2d) -> Extent2d {
+    let Surface::Nurbs(n) = s else {
+        return to;
+    };
+    let (d, (u, v)) = (n.domain(), (to.x_interval(), to.y_interval()));
+    let low = |side, own: f64, x: f64| {
+        if x < own && s.collapsed_side(side) {
+            own
+        } else {
+            x
+        }
+    };
+    let high = |side, own: f64, x: f64| {
+        if x > own && s.collapsed_side(side) {
+            own
+        } else {
+            x
+        }
+    };
+    let (x, y) = (d.x_interval(), d.y_interval());
     Extent2d::from_bounds(
-        u.min() - past(Boundary::UMin, by(margins.u_min, su).min(ru)),
-        v.min() - past(Boundary::VMin, by(margins.v_min, sv).min(rv)).min(below),
-        u.max() + past(Boundary::UMax, by(margins.u_max, su).min(ru)),
-        v.max() + past(Boundary::VMax, by(margins.v_max, sv).min(rv)).min(above),
+        low(Boundary::UMin, x.min(), u.min()),
+        low(Boundary::VMin, y.min(), v.min()),
+        high(Boundary::UMax, x.max(), u.max()),
+        high(Boundary::VMax, y.max(), v.max()),
     )
-    .unwrap_or(fb)
+    .unwrap_or(to)
 }
 
 /// `s` continued past a face's box `fb` by `margin` (model length) on every side, and the

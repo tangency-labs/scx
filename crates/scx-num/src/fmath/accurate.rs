@@ -13,7 +13,7 @@
 //! argument. Every step loses at most a few units of `2^(1 - 64p)`, which the error
 //! constant [`C`] (`2^C` such units) covers with room to spare.
 
-use super::big::{Big, LADDER, ziv, ziv_on};
+use super::big::{Big, LADDER, ziv, ziv_abs, ziv_on};
 use super::dd;
 use super::tables::{INV_LN2, LN2_BIG, LN10_BIG, PIO2_BIG, TWO_OVER_PI_BITS};
 
@@ -182,16 +182,22 @@ pub(super) fn ln(x: f64) -> f64 {
 
 /// `ln(1 + t)` for `t > -1`, relative error a few units, also for small `t`.
 ///
-/// Below 1/4, `2 atanh(t / (t + 2))`. Above, `1 + t = 2^k m` with `m` in `[1/2, 1)`, and
-/// `ln m = ln c + 2 atanh((m - c) / (m + c))` for `c` the double next to `m`: the sum
-/// `k ln 2 + ln m` is at least 0.22, so it cancels under three bits.
+/// Below 1/4, `2 atanh(t / (t + 2))`. Above, [`ln_of`]: its sum `k ln 2 + ln m` is at least
+/// 0.22, so it cancels under three bits.
 fn ln1p_big(t: Big, p: usize) -> Big {
     let m = t.add(one(p));
     if t.exponent() <= -2 {
         return twice_atanh(t.div(m.add(one(p))), p);
     }
-    let k = m.exponent();
-    let m = m.mul_pow2(-k);
+    ln_of(m, p)
+}
+
+/// `ln v` for a positive `v = 2^k m`, `m` in `[1/2, 1)`: `k ln 2 + ln c + 2 atanh((m - c) /
+/// (m + c))` for `c` the double next to `m`. Its error is a few units of `max(|k|, 1)`,
+/// absolute.
+fn ln_of(v: Big, p: usize) -> Big {
+    let k = v.exponent();
+    let m = v.mul_pow2(-k);
     let c = m.to_f64();
     let cb = Big::from_f64(c, p);
     let rest = twice_atanh(m.sub(cb).div(m.add(cb)), p);
@@ -695,6 +701,213 @@ pub(super) fn pow(x: f64, y: f64) -> f64 {
     ziv_on(&[3, LADDER[1]], C + 12, |p| pow_big(a, y, p))
 }
 
+/// The precisions of `erfc` and `ln_gamma`: from 192 bits, as 128 would leave a ball no
+/// smaller than the double-double path's once `1 - erf x` or the sum of logarithms cancels.
+const FROM_192: [usize; 2] = [3, LADDER[1]];
+
+/// The error constant of [`erfc`]. Its budget is below `2^13` units; `1 - erf x` turns that
+/// into an absolute error of a value that is at least `erfc 6 > 2^-56`, so below `2^69`
+/// units of the result, 3 bits inside the constant.
+const ERFC_C: i64 = C + 24;
+
+/// Above this, `erfc` takes its continued fraction; below, `1 - erf`.
+const ERFC_TAIL: f64 = 6.0;
+
+/// `erfc x`, correctly rounded, for a finite nonzero `x < 28`.
+#[cold]
+#[inline(never)]
+pub(super) fn erfc(x: f64) -> f64 {
+    ziv_on(&FROM_192, ERFC_C, |p| erfc_big(x, p))
+}
+
+/// `erfc x` at precision `p`, within the error of [`ERFC_C`], for a finite nonzero `x < 28`.
+pub(super) fn erfc_big(x: f64, p: usize) -> Big {
+    let a = x.abs();
+    if x >= ERFC_TAIL {
+        erfc_tail(a, p)
+    } else {
+        one(p).add(erf_series(a, p).with_sign(x > 0.0))
+    }
+}
+
+/// `e^(-a^2) / sqrt(pi)`, for `0 < a < 28`. `a^2` is exact from two limbs.
+fn gauss(a: Big, p: usize) -> Big {
+    let (k, t) = exp_parts(a.mul(a).neg(), p);
+    let root = Big::constant(&PIO2_BIG, p).mul_pow2(1).sqrt();
+    t.add(one(p)).mul_pow2(k).div(root)
+}
+
+/// `erf a = 2a e^(-a^2) / sqrt(pi) (1 + 2a^2/3 + (2a^2)^2/(3 5) + ...)`, for `0 < a <= 28`.
+/// Every term is positive, so nothing cancels: three units a term, below 600 terms up to 6.
+pub(super) fn erf_series(a: f64, p: usize) -> Big {
+    let a = Big::from_f64(a, p);
+    let t2 = a.mul(a).mul_pow2(1);
+    let mut sum = one(p);
+    let mut term = one(p);
+    let mut n = 1u64;
+    loop {
+        term = term.mul(t2).div_small(2 * n + 1);
+        sum = sum.add(term);
+        // Past the largest term, and falling by half or more: the rest is below this term.
+        if negligible(&term, &sum, p) {
+            break;
+        }
+        n += 1;
+    }
+    sum.mul(gauss(a, p)).mul(a).mul_pow2(1)
+}
+
+/// `erfc a` for `6 <= a < 28`, by Laplace's continued fraction
+/// `e^(-a^2) / sqrt(pi) / (a + (1/2)/(a + 1/(a + (3/2)/(a + ...))))`.
+///
+/// Its partial numerators and denominators are positive, so the convergents `A_n / B_n` lie
+/// on alternating sides of the value: `|A_n/B_n - A_(n-1)/B_(n-1)| = n!'/(B_n B_(n-1))`, with
+/// `n!'` the product of the partial numerators, bounds the rest. The loop stops where that is below
+/// `2^-64p` of the fraction, which is above `1/(2a)`: 541 steps at 6, the most, at 512 bits. `A_n`
+/// and `B_n` are sums of positive terms, three units a step.
+fn erfc_tail(a: f64, p: usize) -> Big {
+    let x = Big::from_f64(a, p);
+    let (mut a0, mut a1) = (Big::zero(p), one(p));
+    let (mut b0, mut b1) = (one(p), x);
+    let mut numerators = one(p);
+    let mut n = 1u64;
+    loop {
+        // The next partial numerator is n/2.
+        let a2 = x.mul(a1).add(a0.mul_small(n).mul_pow2(-1));
+        let b2 = x.mul(b1).add(b0.mul_small(n).mul_pow2(-1));
+        numerators = numerators.mul_small(n).mul_pow2(-1);
+        let step = numerators.exponent() - b1.exponent() - b2.exponent() + 2;
+        (a0, a1) = (a1, a2);
+        (b0, b1) = (b1, b2);
+        if step < -x.exponent() - 1 - 64 * p as i64 {
+            break;
+        }
+        n += 1;
+    }
+    gauss(x, p).mul(a1.div(b1))
+}
+
+/// The Stirling series' terms kept, and the least argument it is used from, at up to 3
+/// limbs: the first term left out, which bounds the error, is below `2^-192`.
+const STIRLING_192: (usize, u64) = (20, 64);
+
+/// [`STIRLING_192`] at more limbs: the first term left out is below `2^-512`.
+const STIRLING_512: (usize, u64) = (STIRLING_TERMS, 192);
+
+/// The most terms of the Stirling series.
+const STIRLING_TERMS: usize = 51;
+
+/// `ln |Gamma(x)|`, correctly rounded, for a finite `x` that is neither zero, a negative
+/// integer, 1 nor 2.
+///
+/// The error is stated against `max(|v|, 1)`, as the value has zeros (at 1, at 2 and between
+/// the integers below -2) next to which its terms cancel. For `|x| < 192` every term is below
+/// `2^11` and the budget below `2^17` units, absolute; from there on the value is above a
+/// quarter of its largest term. Both are far inside [`C`].
+///
+/// No value here is below `2^-54` in size, so that error stays far below the spacing of the
+/// doubles at the result, whether or not a rung decides:
+///
+/// - For `x > 0` the function is convex with its zeros at 1 and 2, so the smallest values are at
+///   the doubles next to these.
+/// - For `x = -a`, `|Gamma(-a)| = pi / (|sin(pi a)| Gamma(1 + a))`. Below `a = 2`,
+///   `Gamma(1 + a) <= 2` makes that at least `pi/2`. From `a = 18`, `a` is `2^-48` or more from
+///   an integer, so it is at most `2^47 pi / 18! < 0.07`. The logarithm is above 0.4 in size in both.
+/// - Between two poles from -2 to -18 it is convex again, rises to infinity at both and is
+///   negative halfway, so it has one zero in each half, and its smallest values are at the
+///   doubles beside those. The test `no_logarithm_of_gamma_is_tiny` finds them all; the least is
+///   `5.6e-17`, at `-0x1.3a7fc9600f86cp+1`.
+#[cold]
+#[inline(never)]
+pub(super) fn ln_gamma(x: f64) -> f64 {
+    ziv_abs(&FROM_192, C, |p| ln_gamma_big(x, p))
+}
+
+/// `ln |Gamma(x)|` at precision `p`, within the error [`ln_gamma`] states.
+///
+/// Below zero, by the reflection `|Gamma(-a)| = pi / (a sin(pi f) Gamma(a))` with `f` the
+/// distance from `a` to an integer, exactly: a double's fractional part is one, and so is 1
+/// less it from a half up.
+pub(super) fn ln_gamma_big(x: f64, p: usize) -> Big {
+    if x > 0.0 {
+        return ln_gamma_positive(x, p);
+    }
+    let a = -x;
+    let f = a - a.floor();
+    let f = if f > 0.5 { 1.0 - f } else { f };
+    let pi = Big::constant(&PIO2_BIG, p).mul_pow2(1);
+    let s = if f <= 0.25 {
+        sin_series(pi.mul(Big::from_f64(f, p)), p)
+    } else {
+        cos_series(pi.mul(Big::from_f64(0.5 - f, p)), p)
+    };
+    ln_of(pi.div(s.mul(Big::from_f64(a, p))), p).sub(ln_gamma_positive(a, p))
+}
+
+/// `ln Gamma(x)` for a finite `x > 0`: `Gamma(x) = Gamma(y) / (x (x + 1) ... (y - 1))` with `y`
+/// from where the Stirling series serves, and
+/// `ln Gamma(y) = (y - 1/2) ln y - y + ln(2 pi)/2 + 1/(12 y) - 1/(360 y^3) + ...`.
+fn ln_gamma_positive(x: f64, p: usize) -> Big {
+    let (terms, least) = if p <= 3 { STIRLING_192 } else { STIRLING_512 };
+    let x = Big::from_f64(x, p);
+    let least = Big::from_u64(least, p);
+    let mut y = x;
+    let mut product = one(p);
+    let mut k = 0u64;
+    while y.cmp_mag(&least) == core::cmp::Ordering::Less {
+        product = product.mul(y);
+        k += 1;
+        y = x.add(Big::from_u64(k, p));
+    }
+    let half = one(p).mul_pow2(-1);
+    let two_pi = Big::constant(&PIO2_BIG, p).mul_pow2(2);
+    let mut v = y.sub(half).mul(ln_of(y, p)).sub(y);
+    v = v.add(ln_of(two_pi, p).mul_pow2(-1));
+    v = v.add(stirling_series(y, terms, p));
+    if k == 0 { v } else { v.sub(ln_of(product, p)) }
+}
+
+/// `1/(12 y) - 1/(360 y^3) + ...`, `terms` terms: the `k`-th is `B_2k / (2k (2k - 1) y^(2k - 1))`
+/// `= ±T_k / ((2k - 1) 4^k (4^k - 1) y^(2k - 1))`, with `T_k` the tangent numbers 1, 2, 16, 272.
+///
+/// The tangent numbers come from the recurrence of R. P. Brent and D. Harvey, "Fast
+/// computation of Bernoulli, tangent and secant numbers" (2013), which adds positive terms
+/// only: three units a pass, at most `terms` passes.
+fn stirling_series(y: Big, terms: usize, p: usize) -> Big {
+    let mut tangent = [one(p); STIRLING_TERMS];
+    let mut factorial = one(p);
+    for (k, t) in tangent.iter_mut().enumerate().skip(1) {
+        factorial = factorial.mul_small(k as u64);
+        *t = factorial;
+    }
+    for k in 1..terms {
+        let mut before = Big::zero(p);
+        for (j, t) in tangent.iter_mut().enumerate().take(terms).skip(k) {
+            let d = (j - k) as u64;
+            *t = before.mul_small(d).add(t.mul_small(d + 2));
+            before = *t;
+        }
+    }
+    let y1 = y.recip();
+    let y2 = y1.mul(y1);
+    let mut power = y1;
+    let mut sum = Big::zero(p);
+    for (i, t) in tangent.iter().enumerate().take(terms) {
+        let k = i as i64 + 1;
+        let four_k = one(p).mul_pow2(2 * k);
+        let term = t
+            .mul(power)
+            .div(four_k.sub(one(p)).mul_small(2 * k as u64 - 1))
+            .mul_pow2(-2 * k);
+        if negligible(&term, &y, p) {
+            break;
+        }
+        sum = sum.add(term.with_sign(k % 2 == 0));
+        power = power.mul(y2);
+    }
+    sum
+}
+
 /// `|x|^n`, correctly rounded, for a finite nonzero `x`: the exact check, then squaring
 /// in [`Big`] (at most 62 products and a reciprocal, each one unit).
 #[cold]
@@ -850,6 +1063,20 @@ fn nearest_root(r: f64, past: impl Fn(f64, bool) -> Big) -> f64 {
         return r;
     }
     r
+}
+
+/// `e^z`, for the tests of the tables.
+#[cfg(test)]
+pub(super) fn exp_big(z: Big, p: usize) -> Big {
+    let (k, t) = exp_parts(z, p);
+    t.add(one(p)).mul_pow2(k)
+}
+
+/// `2 / sqrt(pi)`, for the tests of the tables.
+#[cfg(test)]
+pub(super) fn two_over_sqrt_pi(p: usize) -> Big {
+    let pi = Big::constant(&PIO2_BIG, p).mul_pow2(1);
+    pi.sqrt().recip().mul_pow2(1)
 }
 
 #[cfg(test)]
@@ -1105,6 +1332,7 @@ mod tests {
         let f = |x: f64, _| fin(x);
         let small = |x: f64, _| fin(x) && x.abs() < 1000.0;
         let pos = |x: f64, _| fin(x) && x > 0.0;
+        let below_28 = |x: f64, _| fin(x) && x.abs() < 28.0;
         agree("exp", &xs, small, |x, _| exp(x), |x, _| mp::exp(x));
         agree("exp2", &xs, small, |x, _| exp2(x), |x, _| mp::exp2(x));
         agree("sinh", &xs, small, |x, _| sinh(x), |x, _| mp::sinh(x));
@@ -1121,6 +1349,14 @@ mod tests {
         agree("asin", &xs, unit, |x, _| asin(x), |x, _| mp::asin(x));
         agree("acos", &xs, unit, |x, _| acos(x), |x, _| mp::acos(x));
         agree("atan2", &xs, |y, x| fin(x) && fin(y), atan2, mp::atan2);
+        agree("erfc", &xs, below_28, |x, _| erfc(x), |x, _| mp::erfc(x));
+        agree(
+            "ln_gamma",
+            &xs,
+            f,
+            |x, _| ln_gamma(x),
+            |x, _| mp::ln_gamma(x),
+        );
         agree(
             "pow",
             &xs,

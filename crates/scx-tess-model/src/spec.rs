@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use scx_num::fmath::cos;
+use scx_num::fmath::asin;
 use scx_num::units::{Length, Resolution};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, sqrt};
 
 use crate::error::{TessError, TessRefusal};
 
@@ -22,10 +22,10 @@ use crate::error::{TessError, TessRefusal};
 ///   torus, the face's normal turns by no more along it (read for its direction: a parallel
 ///   turns it `|cos psi|` per radian, so the outer equator's segments may be longer than the
 ///   tube's radius allows, PF1697).
-/// - **Angle floor** (a sag). The angle binds only where a curve or surface of radius `r`
-///   sags more than the floor over a turn of the angle, `r (1 - cos(angle / 2)) > floor`;
-///   below, the chord alone does: a tiny radius on a large body is not divided into
-///   facets finer than the chord asks for (the pin's display rule, [`crate::MeshTolerance`]).
+/// - **Angle floor** (a sag). No radius is divided for the angle into facets that sag less
+///   than the floor: where a turn of the angle sags less, `r (1 - cos(angle / 2)) < floor`,
+///   the turn that sags the floor binds instead ([`turn_at`]), so a tiny radius on a large
+///   body takes few facets ([`crate::MeshTolerance`]).
 ///   A NURBS face or edge, with no one radius, keeps the angle everywhere.
 /// - **Edge length.** No segment is longer.
 /// - **Smallest angle** (radians, the pin's `MeshSpec::min_angle`). Each face is shaped
@@ -160,7 +160,7 @@ impl TessSpec {
         }
     }
 
-    /// The same, the turning bound binding only where it sags more than `sag`.
+    /// The same, the turning bound widened where it sags less than `sag` ([`turn_at`]).
     ///
     /// # Errors
     ///
@@ -321,8 +321,8 @@ impl TessSpec {
         self.angle_floor
     }
 
-    /// The turning bound at radius of curvature `rho` (mm): none where a turn of it sags no
-    /// more than the floor.
+    /// The turning bound at radius of curvature `rho` (mm), widened to the turn that sags the
+    /// floor ([`turn_at`]).
     #[must_use]
     pub fn angle_at(&self, rho: f64) -> Option<f64> {
         turn_at(self.angle, self.angle_floor.map_or(0.0, Length::mm), rho)
@@ -388,13 +388,56 @@ impl PartialEq for SizeField {
     }
 }
 
-/// `angle` where radius `rho` sags more than `floor` over a turn of it; with no floor
-/// (`0.0`) always `angle`.
+/// The turning bound at radius `rho`: `angle`, or the wider turn that sags `floor` there; none
+/// where half a circle sags no more. With no floor (`0.0`) always `angle`.
+///
+/// It widens without a jump as `rho` shrinks. A proved NURBS edge has no one radius and keeps the
+/// angle.
 #[must_use]
 pub fn turn_at(angle: Option<f64>, floor: f64, rho: f64) -> Option<f64> {
-    angle.filter(|a| floor <= 0.0 || rho * (1.0 - cos(0.5 * a)) > floor)
+    if floor <= 0.0 {
+        return angle;
+    }
+    // A chord turning by `t` sags `2 rho sin^2(t / 4)`.
+    let share = floor / (2.0 * rho);
+    angle
+        .filter(|_| share < 0.5)
+        .map(|a| a.max(4.0 * asin(sqrt(share))))
 }
 
 fn above(l: Length, res: Resolution) -> bool {
     l.mm().is_finite() && l.mm() > res.zone().mm()
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::fmath::{cos, sin};
+
+    use super::turn_at;
+
+    /// The bound meets the angle at the limit radius, sags the floor below it, and ends where
+    /// half a circle sags no more.
+    #[test]
+    fn the_turn_widens_to_the_floors_sag_under_the_limit_radius() {
+        let (angle, floor) = (0.045, 3e-5);
+        let limit = floor / (1.0 - cos(0.5 * angle));
+        for rho in [limit * (1.0 + 1e-9), 2.0 * limit, 1e3 * limit] {
+            assert_eq!(turn_at(Some(angle), floor, rho), Some(angle));
+        }
+        let at = turn_at(Some(angle), floor, limit).unwrap();
+        assert!((at - angle).abs() < 1e-9 * angle, "{at}");
+        let mut last = angle;
+        for share in [0.99, 0.5, 0.1, 0.01] {
+            let rho = share * limit;
+            let turn = turn_at(Some(angle), floor, rho).unwrap();
+            assert!(turn > last, "{share}: {turn}");
+            let half = sin(0.25 * turn);
+            let sag = 2.0 * rho * half * half;
+            assert!((sag - floor).abs() < 1e-9 * floor, "{share}: {sag}");
+            last = turn;
+        }
+        assert_eq!(turn_at(Some(angle), floor, floor), None);
+        assert_eq!(turn_at(Some(angle), 0.0, floor), Some(angle));
+        assert_eq!(turn_at(None, floor, limit), None);
+    }
 }

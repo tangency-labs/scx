@@ -1,0 +1,188 @@
+points 1
+pin d917cbe37f
+
+point rise_5
+  note The plain dish at rise 5, a section drawn as its four sides: scx 12966.0989, solidcore 12965.8977, the frustums the rails draw 12965.6694.
+  mode sample
+  param bot 0.0
+  param down off
+  param nurbs off
+  param rails 4.0
+  param rise 5.0
+  param top 0.0
+  param wires pieces
+  pin {"area":7752.273812452833,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":12965.897657435331}
+  expect match
+
+point rise_5_nurbs
+  note NURBS twin of rise_5: The plain dish at rise 5, a section drawn as its four sides: scx 12966.0989, solidcore 12965.8977, the frustums the rails draw 12965.6694.
+  mode sample
+  param bot 0.0
+  param down off
+  param nurbs on
+  param rails 4.0
+  param rise 5.0
+  param top 0.0
+  param wires pieces
+  pin {"area":7752.273812452833,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":12965.897657435331}
+  expect match
+
+point rise_5_one_curve
+  note The same dish, each section drawn as one NURBS curve: still 6 faces and 12 edges.
+  mode sample
+  param bot 0.0
+  param down off
+  param nurbs off
+  param rails 4.0
+  param rise 5.0
+  param top 0.0
+  param wires nurbs
+  pin {"area":7752.274084362021,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":12965.897803815307}
+  expect match
+
+point rise_5_one_curve_nurbs
+  note NURBS twin of rise_5_one_curve: The same dish, each section drawn as one NURBS curve: still 6 faces and 12 edges.
+  mode sample
+  param bot 0.0
+  param down off
+  param nurbs on
+  param rails 4.0
+  param rise 5.0
+  param top 0.0
+  param wires nurbs
+  pin {"area":7752.274084362021,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":12965.897803815307}
+  expect match
+
+point top
+  note The top edges (28 degrees) rounded r 0.5: takes 159.241 on scx, 159.138 on solidcore, 159.145 by the integral over plane walls.
+  mode sample
+  param bot 0.0
+  param down off
+  param nurbs off
+  param rails 4.0
+  param rise 5.0
+  param top 0.5
+  param wires pieces
+  pin {"area":7105.603434214886,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12806.75993217817}
+  expect match
+
+point top_nurbs
+  note NURBS twin of top: The top edges (28 degrees) rounded r 0.5: takes 159.241 on scx, 159.138 on solidcore, 159.145 by the integral over plane walls.
+  mode sample
+  param bot 0.0
+  param down off
+  param nurbs on
+  param rails 4.0
+  param rise 5.0
+  param top 0.5
+  param wires pieces
+  pin {"area":7105.603434214866,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12806.759932178176}
+  expect match
+
+point top_knife
+  note The top edges at the design rise, a knife of 2.85 degrees, rounded r 0.1: scx builds 1233.9727, 88.530 off (88.368 by the integral over plane walls); solidcore refuses (docs/12 round-on-a-knife-edge-refused).
+  mode sample
+  param bot 0.0
+  param down off
+  param nurbs off
+  param rails 4.0
+  param rise 0.5
+  param top 0.1
+  param wires pieces
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":1,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect ahead
+
+point top_knife_nurbs
+  note NURBS twin of top_knife: The top edges at the design rise, a knife of 2.85 degrees, rounded r 0.1: scx builds 1233.9727, 88.530 off (88.368 by the integral over plane walls); solidcore refuses (docs/12 round-on-a-knife-edge-refused).
+  mode sample
+  param bot 0.0
+  param down off
+  param nurbs on
+  param rails 4.0
+  param rise 0.5
+  param top 0.1
+  param wires pieces
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":1,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect ahead
+
+point design
+  note Open question: the plain dish as the case opens: scx 1322.502788, solidcore 1322.186728; on the rails exactly it is 1320.001268. Both hold the rails only within the loft's tolerance.
+  row PF8180
+  mode sample
+  param bot 0.0
+  param down off
+  param nurbs off
+  param rails 4.0
+  param rise 0.5
+  param top 0.0
+  param wires pieces
+  pin {"area":7793.7869775112795,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":1322.186727758381}
+  expect known
+  scx {"area":7793.78827599428,"edges":12,"faces":6,"outcome":"clean","rank":4,"vertices":8,"volume":1322.502788338502}
+
+point design_nurbs
+  note NURBS twin of design: Open question: the plain dish as the case opens: scx 1322.502788, solidcore 1322.186728; on the rails exactly it is 1320.001268. Both hold the rails only within the loft's tolerance.
+  row PF8180
+  mode sample
+  param bot 0.0
+  param down off
+  param nurbs on
+  param rails 4.0
+  param rise 0.5
+  param top 0.0
+  param wires pieces
+  pin {"area":7793.7869775112795,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":1322.186727758381}
+  expect known
+  scx {"area":7793.78827599428,"edges":12,"faces":6,"outcome":"clean","rank":4,"vertices":8,"volume":1322.502788338502}
+
+point bot
+  note The bottom edges, all but smooth at 178.5 degrees, rounded r 1: takes off 5.77e-5 on scx, 5.97e-5 on solidcore, 5.99e-5 by the integral over plane walls.
+  mode sample
+  param bot 1.0
+  param down off
+  param nurbs off
+  param rails 4.0
+  param rise 5.0
+  param top 0.0
+  param wires pieces
+  pin {"area":7752.273692992433,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12965.897597742827}
+  expect match
+
+point bot_nurbs
+  note NURBS twin of bot: The bottom edges, all but smooth at 178.5 degrees, rounded r 1: takes off 5.77e-5 on scx, 5.97e-5 on solidcore, 5.99e-5 by the integral over plane walls.
+  mode sample
+  param bot 1.0
+  param down off
+  param nurbs on
+  param rails 4.0
+  param rise 5.0
+  param top 0.0
+  param wires pieces
+  pin {"area":7752.2736929924295,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12965.89759774282}
+  expect match
+
+point both
+  note The top edges rounded r 0.5, then the bottom r 1: scx 12806.857735, solidcore 12806.759872; plane walls 12806.523893.
+  mode sample
+  param bot 1.0
+  param down off
+  param nurbs off
+  param rails 4.0
+  param rise 5.0
+  param top 0.5
+  param wires pieces
+  pin {"area":7105.603314754485,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":12806.75987248566}
+  expect match
+
+point both_nurbs
+  note NURBS twin of both: The top edges rounded r 0.5, then the bottom r 1: scx 12806.857735, solidcore 12806.759872; plane walls 12806.523893.
+  mode sample
+  param bot 1.0
+  param down off
+  param nurbs on
+  param rails 4.0
+  param rise 5.0
+  param top 0.5
+  param wires pieces
+  pin {"area":7105.60330338202,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":12806.759872485649}
+  expect match

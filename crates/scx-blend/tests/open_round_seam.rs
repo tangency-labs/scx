@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Pin #24782, row `PF897`: a single open round beside a cylinder whose seam its End
-//! reaches, built with the seam turned out of the way first.
+//! Pin #24782, rows `PF897`, `PF7082`: a single open round beside a cylinder whose seam its End
+//! or band reaches. The pin turns the seam out of the way first; scx leaves it where it was given.
 //!
 //! A 60 x 60 x 10 plate, top `z = 0`, carries a boss of radius 6 on the axis through the
 //! origin along `a = (sin 40, 0, cos 40)`, from `p.a = -2` to `p.a = 23`; its bottom cap
@@ -9,8 +9,8 @@
 //! frame's `x` (`(cos 40, 0, -sin 40)`), past the root's ends at 113.4 degrees. With the
 //! wall's seam at 125 degrees (between the two), the seam's vertex splits the cap's rim
 //! where the rail ends, and the cut used to refuse (`PastFace`). The pin turns such a seam
-//! into the widest gap the round's edge leaves before the round and puts it back after;
-//! scx turns it the same way and keeps it turned where the End took a piece of its rim.
+//! into the widest gap the round's edge leaves before the round and puts it back after. This one
+//! ends near the root's own end, where scx still turns it (`seam_pieces::off_near_ends`, `PF39`).
 //!
 //! The volume is the corpus case `cov-junction-boss-tilt-40-root-round`'s closed form
 //! (worked out with no kernel output, its method in the case file): 38598.7184688199.
@@ -313,27 +313,26 @@ fn seam_feet(b: &Brep) -> Vec<(char, f64)> {
     out
 }
 
-/// Pin #24782, row `PF897`, the other half: two cylinders of one edge turned together. The
+/// Pin #24782, rows `PF897`, `PF7082`: two cylinders of one edge. The
 /// elbow is two cylinders of radius 3, one along -x ending at x = 0 and one along +z from
 /// z = 0, their union. Their wall's one edge is the mitre's arc, from (0, -3, 0) over (-3, 0,
 /// 3) to (0, 3, 0), concave. With both seams clear of the arc and its ends the round of 0.5
-/// on it turns both seams into the gap the arc leaves on each wall, builds, and puts them
-/// back where it can. The part's volume is two cylinders less the Steinmetz quarter,
+/// on it builds and leaves each seam where it was given (the pin turns both and puts them back).
+/// The part's volume is two cylinders less the Steinmetz quarter,
 /// `180 pi - 36` (the cylinders' common part is `16 r^3 / 3` = 144, a quarter of it lies in
-/// both half-spaces); the round's volume does not depend on where the seams were, which is
-/// the check of the turn: the same part with its seams elsewhere builds the same body to
-/// 1e-9 of its volume. Every placement here keeps one arc (a seam meeting it splits it and
-/// is another case). In the first and fourth both seams end up turned.
+/// both half-spaces); the round's volume does not depend on where the seams are: every
+/// placement builds the same body to 1e-9 of its volume. Every placement here keeps one arc (a
+/// seam meeting it splits it and is another case).
 #[test]
-fn two_cylinders_of_one_edge_are_turned_together_and_build_the_same_round() {
+fn two_cylinders_of_one_edge_keep_their_seams_and_build_the_same_round() {
     let before = 180.0 * core::f64::consts::PI - 36.0;
     let mut volumes = Vec::new();
-    for (sa, sb, turned) in [
-        (200.0, 45.0, true),
-        (250.0, 30.0, false),
-        (270.0, 0.0, false),
-        (300.0, 80.0, true),
-        (230.0, 330.0, true),
+    for (sa, sb) in [
+        (200.0, 45.0),
+        (250.0, 30.0),
+        (270.0, 0.0),
+        (300.0, 80.0),
+        (230.0, 330.0),
     ] {
         let u = elbow(sa, sb);
         let v0 = vol(&u);
@@ -347,15 +346,14 @@ fn two_cylinders_of_one_edge_are_turned_together_and_build_the_same_round() {
         assert_eq!(b.faces().count(), 7, "{sa},{sb}");
         volumes.push((sa, sb, vol(&b)));
         let feet = seam_feet(&b);
-        let moved = |axis: char, was: f64| {
+        let stands = |axis: char, was: f64| {
             feet.iter().any(|&(a, f)| {
                 a == axis
                     && ((f - was).rem_euclid(360.0)).min(360.0 - (f - was).rem_euclid(360.0)) < 1e-6
             })
         };
-        assert_eq!(
-            !moved('x', sa) && !moved('z', sb),
-            turned,
+        assert!(
+            stands('x', sa) && stands('z', sb),
             "{sa},{sb}: seams at {feet:?}"
         );
     }
@@ -448,12 +446,8 @@ fn bore_seams(b: &Brep) -> Vec<f64> {
 /// keyway floor's edge on the bore ([`keyway`]), rounded 0.3, builds where the bore's seam
 /// is, and the pin keeps that result: 0.05816 comes off the part (the pin's volumes before
 /// and after, 38417.162663 and 38417.104504, to 1e-5, from its test) and the bore stays a
-/// bore. scx decides the turn up front (`seam_pieces::off_open_round`), so the turned chart
-/// must give the same body: the pin's volume to 1e-5, a sound solid, and the bore's seam
-/// back where it was. The seam is placed at +x and at three other places round the bore clear
-/// of the keyway: at 0, 45 and 180 degrees the round takes the turn (one face turned into the
-/// gap's middle third, about 270 degrees, then put back); at 300 the seam already lies in the
-/// gap's middle third and is not turned (`SeamRoom::Clear`), the body as it is.
+/// bore. scx turns no seam there: the pin's volume to 1e-5, a sound solid, and the bore's seam
+/// where it was, at `+x` and at three other places round the bore clear of the keyway.
 #[test]
 fn a_bore_rim_round_beside_the_seam_builds_the_pin_s_body() {
     for seam in [0.0, 45.0, 180.0, 300.0] {

@@ -60,52 +60,15 @@ fn abs(x: Ivl) -> Ivl {
     Ivl::new(x.mig(), x.mag())
 }
 
-/// The distance from `p` to the segment `a b`.
+/// Share the interval geometry with direct triangle queries.
 pub(crate) fn to_segment(p: Point3, a: Point3, b: Point3) -> Reach {
-    let d = iv(p - a);
-    let e = iv(b - a);
-    let to_a = d.norm();
-    let to_b = iv(p - b).norm();
-    let ee = e.dot(e);
-    let de = d.dot(e);
-    let past_b = de - ee;
-    if de.hi <= 0.0 {
-        // The foot is at or before `a`.
-        return Reach::new(to_a.lo, to_a.hi);
-    }
-    if past_b.lo >= 0.0 {
-        return Reach::new(to_b.lo, to_b.hi);
-    }
-    let ends = to_a.hi.min(to_b.hi);
-    // The distance to the whole line bounds the segment's from below everywhere.
-    let line = d.cross(e).norm() / ee.sqrt();
-    if de.lo > 0.0 && past_b.hi < 0.0 {
-        Reach::new(line.lo, line.hi.min(ends))
-    } else {
-        Reach::new(line.lo, ends)
-    }
+    let d = scx_algo::geom::triangle::segment_distance(p, a, b);
+    Reach::new(d.lo, d.hi)
 }
 
-/// The distance from `p` to the closed triangle `t`.
 pub(crate) fn to_triangle(p: Point3, t: &[Point3; 3]) -> Reach {
-    let [a, b, c] = *t;
-    let n = iv(b - a).cross(iv(c - a));
-    let w = iv(p - a);
-    let side = |from: Point3, to: Point3| iv(p - from).dot(n.cross(iv(to - from)));
-    let s = [side(a, b), side(b, c), side(c, a)];
-    let edges = to_segment(p, a, b)
-        .min(to_segment(p, b, c))
-        .min(to_segment(p, c, a));
-    if s.iter().any(|s| s.hi < 0.0) {
-        // The foot on the plane lies outside: the nearest point is on the boundary.
-        return edges;
-    }
-    let plane = abs(w.dot(n)) / n.norm();
-    if s.iter().all(|s| s.lo >= 0.0) {
-        Reach::new(plane.lo, plane.hi.min(edges.hi))
-    } else {
-        Reach::new(plane.lo.min(edges.lo), edges.hi)
-    }
+    let d = scx_algo::geom::triangle::distance(p, *t).bounds;
+    Reach::new(d.lo, d.hi)
 }
 
 /// The distance from `p` to the plane through `origin` spanned by `x` and `y`, and the

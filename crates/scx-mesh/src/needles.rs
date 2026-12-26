@@ -120,6 +120,7 @@ impl Threaded {
             how,
             area: self.area,
             bound: self.moved,
+            owed: None,
         });
         let (body, _) = draft
             .finish(&doc)

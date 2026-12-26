@@ -10,8 +10,8 @@
 //! a dense LU of the same system is `size^3` and `size^2`. Without pivoting the decomposition
 //! is sound only for a matrix whose pivots stay away from zero, so every pivot is checked to
 //! be at least `least_pivot` of the largest diagonal number, and positive; a matrix that is
-//! not positive definite to within that share is refused ([`BandedError::NotDefinite`]), and
-//! never solved to a wrong answer.
+//! not positive definite to within that share is refused ([`BandedError::NotDefinite`]).
+//! The test bounds no error: an ill-conditioned matrix can pass it.
 //!
 //! The pin scales the equations first so that the largest diagonal number is
 //! `LU_TOL / least_pivot`, which makes its absolute pivot test `LU_TOL` the relative one. Here
@@ -31,7 +31,7 @@ use crate::error::ErrorKind;
 ///
 /// [`BandedError::Shape`] for no unknowns, `rows` or `right` not of the sizes the matrix
 /// takes, or a `least_pivot` not above zero; [`BandedError::NotFinite`] for a number (a cell
-/// outside the matrix included) or a result that is not finite;
+/// outside the matrix included), a pivot or a result that is not finite;
 /// [`BandedError::NoDiagonal`] where no diagonal number is above zero;
 /// [`BandedError::NotDefinite`] for a pivot below the share, or not positive.
 pub fn solve_banded(
@@ -41,12 +41,33 @@ pub fn solve_banded(
     right: &[f64],
     least_pivot: f64,
 ) -> Result<Vec<f64>, BandedError> {
+    solve_banded_many(size, band, rows, right.as_chunks::<1>().0, least_pivot)
+        .map(Vec::into_flattened)
+}
+
+/// Solve `A X = B` for N right sides with one band decomposition.
+/// The matrix, pivot test and per-column arithmetic follow [`solve_banded`].
+/// Each array holds one row of B or X. The input matrix is copied once.
+/// Substitution costs O(size × (band + 1) × N) in addition to the factorization.
+///
+/// # Errors
+///
+/// As for [`solve_banded`]. Zero columns give [`BandedError::Shape`].
+/// A failure in any column rejects the entire batch.
+pub fn solve_banded_many<const N: usize>(
+    size: usize,
+    band: usize,
+    rows: &[f64],
+    right: &[[f64; N]],
+    least_pivot: f64,
+) -> Result<Vec<[f64; N]>, BandedError> {
     let shape = BandedError::Shape { size, band };
     let width = band
         .checked_mul(2)
         .and_then(|w| w.checked_add(1))
         .ok_or(shape)?;
     if size == 0
+        || N == 0
         || size.checked_mul(width) != Some(rows.len())
         || right.len() != size
         || least_pivot.is_nan()
@@ -54,7 +75,11 @@ pub fn solve_banded(
     {
         return Err(shape);
     }
-    if rows.iter().chain(right).any(|v| !v.is_finite()) {
+    if rows
+        .iter()
+        .chain(right.as_flattened())
+        .any(|v| !v.is_finite())
+    {
         return Err(BandedError::NotFinite);
     }
     let largest = (0..size)
@@ -71,7 +96,12 @@ pub fn solve_banded(
     // the pivot loses its multiple of the pivot row (`j` within the band of both).
     for k in 0..size {
         let pivot = a.get(cell(k, k)).copied().unwrap_or(f64::NAN);
-        if pivot.is_nan() || pivot < floor {
+        // Elimination can overflow even with finite inputs. Dividing by
+        // an infinite pivot can leave a finite zero in every column.
+        if !pivot.is_finite() {
+            return Err(BandedError::NotFinite);
+        }
+        if pivot < floor {
             return Err(BandedError::NotDefinite { row: k, pivot });
         }
         let end = (k + band + 1).min(size);
@@ -81,31 +111,43 @@ pub fn solve_banded(
                 *c = m;
             }
             if m != 0.0 {
-                for j in k + 1..end {
-                    let up = a.get(cell(k, j)).copied().unwrap_or(0.0);
-                    if let Some(c) = a.get_mut(cell(i, j)) {
-                        *c -= m * up;
-                    }
+                // Both slices cover columns k+1..end. Split at the start of
+                // the lower row so the update has no aliasing or inner bounds checks.
+                // Since k < i < end <= min(size, k + band + 1), these columns
+                // fit both bands. After the shape checks above, a failed lookup
+                // here or in substitution would be an indexing bug.
+                let (above, below) = a.split_at_mut_checked(i * width).ok_or(shape)?;
+                let top = above.get(cell(k, k + 1)..cell(k, end)).ok_or(shape)?;
+                let start = band + k + 1 - i;
+                let row = below.get_mut(start..start + top.len()).ok_or(shape)?;
+                for (c, up) in row.iter_mut().zip(top) {
+                    *c -= m * up;
                 }
-                let xk = x.get(k).copied().unwrap_or(0.0);
-                if let Some(r) = x.get_mut(i) {
-                    *r -= m * xk;
+                // A row of X may be wider than the stack: update it in place.
+                let (above, below) = x.split_at_mut_checked(i).ok_or(shape)?;
+                let top = above.get(k).ok_or(shape)?;
+                for (v, y) in below.first_mut().ok_or(shape)?.iter_mut().zip(top) {
+                    *v -= m * y;
                 }
             }
         }
     }
     // `U x = y` from the bottom: the forward substitution above rode along with the rows.
     for i in (0..size).rev() {
-        let mut v = x.get(i).copied().unwrap_or(0.0);
-        for j in i + 1..(i + band + 1).min(size) {
-            v -= a.get(cell(i, j)).copied().unwrap_or(0.0) * x.get(j).copied().unwrap_or(0.0);
+        let (rest, solved) = x.split_at_mut_checked(i + 1).ok_or(shape)?;
+        let row = rest.last_mut().ok_or(shape)?;
+        for (j, below) in (i + 1..(i + band + 1).min(size)).zip(solved.iter()) {
+            let u = *a.get(cell(i, j)).ok_or(shape)?;
+            for (value, y) in row.iter_mut().zip(below) {
+                *value -= u * y;
+            }
         }
         let d = a.get(cell(i, i)).copied().unwrap_or(f64::NAN);
-        if let Some(r) = x.get_mut(i) {
-            *r = v / d;
+        for value in row {
+            *value /= d;
         }
     }
-    if x.iter().any(|v| !v.is_finite()) {
+    if x.as_flattened().iter().any(|v| !v.is_finite()) {
         return Err(BandedError::NotFinite);
     }
     Ok(x)
@@ -123,7 +165,7 @@ pub enum BandedError {
         /// The half-width asked.
         band: usize,
     },
-    /// A number of the matrix or the right side, or a number of the solution, is not finite.
+    /// A matrix entry, right side, pivot or solution entry is not finite.
     NotFinite,
     /// No diagonal number is above zero, so the pivots have no scale.
     NoDiagonal,
@@ -132,7 +174,7 @@ pub enum BandedError {
     NotDefinite {
         /// The row whose pivot failed.
         row: usize,
-        /// The pivot (NaN where the decomposition lost its numbers).
+        /// The finite pivot below the required floor.
         pivot: f64,
     },
 }
@@ -183,6 +225,63 @@ mod tests {
 
     use super::*;
     use crate::matrix::Matrix;
+
+    #[test]
+    fn one_factorization_for_several_right_sides() {
+        let a = [0., 2., -1., -1., 2., -1., -1., 2., 0.];
+        let b = [[1., 0., -2.], [0., 2., 0.], [1., 0., 2.]];
+        let x = solve_banded_many(3, 1, &a, &b, 1e-14).unwrap();
+        let want = [[1., 1., -1.], [1., 2., 0.], [1., 1., 1.]];
+        for j in 0..3 {
+            let y = solve_banded(3, 1, &a, &b.map(|r| r[j]), 1e-14).unwrap();
+            for i in 0..3 {
+                assert_eq!(x[i][j].to_bits(), y[i].to_bits());
+                assert!((x[i][j] - want[i][j]).abs() < 1e-14);
+            }
+        }
+    }
+
+    /// One row of X is 1 MiB here and the stack half of that: no row may be copied to it.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "wasi has no threads")]
+    fn a_row_wider_than_the_stack_is_solved_in_place() {
+        const N: usize = 1 << 17;
+        let wide = || {
+            let one = vec![2.0; N];
+            let x = solve_banded_many::<N>(1, 0, &[2.0], one.as_chunks().0, 1e-14).unwrap();
+            assert!(x.as_flattened().iter().all(|v| *v == 1.0));
+            // [[2, -1], [-1, 2]] X = 1 runs both substitutions
+            let two = vec![1.0; 2 * N];
+            let a = [0., 2., -1., -1., 2., 0.];
+            let x = solve_banded_many::<N>(2, 1, &a, two.as_chunks().0, 1e-14).unwrap();
+            assert_eq!(x.as_flattened().len(), 2 * N);
+            assert!(x.as_flattened().iter().all(|v| *v == 1.0));
+        };
+        let thread = std::thread::Builder::new().stack_size(1 << 19);
+        thread.spawn(wide).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn refuse_the_whole_batch_on_an_empty_or_bad_column() {
+        let a = [2., 4.];
+        let solve = |b: &[[f64; 2]]| solve_banded_many(2, 0, &a, b, 1e-14);
+        assert_eq!(
+            solve(&[[2., -2.], [4., 0.]]).unwrap(),
+            [[1., -1.], [1., 0.]]
+        );
+        assert!(matches!(
+            solve_banded_many(2, 0, &a, &[[]; 2], 1e-14),
+            Err(BandedError::Shape { .. })
+        ));
+        assert_eq!(
+            solve(&[[1., 2.], [3., f64::NAN]]),
+            Err(BandedError::NotFinite)
+        );
+        assert_eq!(
+            solve_banded_many(1, 0, &[0.5], &[[1., f64::MAX]], 1e-14),
+            Err(BandedError::NotFinite)
+        );
+    }
 
     /// The banded rows of the dense row-major `a`.
     fn rows_of(a: &[f64], n: usize, band: usize) -> Vec<f64> {

@@ -112,6 +112,13 @@ pub enum DomeUnsupported {
         /// The subdivisions each span was allowed ([`MAX_SUBDIVISIONS`]).
         limit: usize,
     },
+    /// The outline's pieces need weights in one curve further apart than doubles hold: scaled
+    /// to agree with the piece before, a weight or a weighted coordinate of `edge` is out of
+    /// the normal range.
+    WeightRange {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 /// A stage's own exact postcondition failing, or a part refusing what the dome gave it.
@@ -233,7 +240,9 @@ impl scx_brep::Located for DomeDefect {
 impl scx_brep::Located for DomeUnsupported {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::EdgeCurve { edge } | Self::Unproven { edge, .. } => edge.loci(),
+            Self::EdgeCurve { edge } | Self::Unproven { edge, .. } | Self::WeightRange { edge } => {
+                edge.loci()
+            }
             Self::Inward => Vec::new(),
         }
     }

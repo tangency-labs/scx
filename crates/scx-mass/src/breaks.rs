@@ -2,7 +2,8 @@
 //! Where an integrand stops being smooth: a surface's break lines (an analytic kind's arc
 //! joins, a NURBS surface's knots) and a trim's own knots, and where a trim crosses a break
 //! line. The integrals are split there, as the pin splits them, so no Kronrod piece spans a
-//! kink; a missed split costs only bisections, never accuracy.
+//! kink; a missed split costs only bisections, never accuracy. A trim's own quick turn beside a
+//! pole lies on no line: [`crate::kronrod::Travel`] finds it.
 
 use scx_curve::Curve2;
 use scx_curve::arcs::Arcs;

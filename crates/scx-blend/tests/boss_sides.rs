@@ -415,7 +415,8 @@ fn outline_below(k: f64, y: f64) -> f64 {
 #[test]
 fn end_tangents_that_run_together_carry_a_boss_until_they_meet() {
     let within = |t: f64, y: f64| outline_below(1.0 - 0.15 * t, y);
-    let sizes = [(4.0, false), (5.0, true)];
+    // A chamfer of 5 runs through the outline's joints (row `PF7358`).
+    let sizes = [(4.0, false), (5.0, false), (5.0, true)];
     for moved in [false, true] {
         leaves("fan", |x| fan(x, 0.15, moved), &sizes, 1e-5, within);
     }
@@ -426,10 +427,12 @@ fn end_tangents_that_run_together_carry_a_boss_until_they_meet() {
     );
 }
 
-/// The same outline drawn straight up stands on its own column, wherever the drawing cut it.
+/// The same outline drawn straight up stands on its own column, wherever the drawing cut it. A
+/// chamfer of 5 runs through its joints at the foot, (17, 5) and (23, 5), and dips between them on
+/// the wall's carried part (row `PF7358`).
 #[test]
 fn an_upright_spline_boss_keeps_what_lies_under_it() {
-    let sizes = [(4.0, false), (5.0, true), (9.0, true)];
+    let sizes = [(4.0, false), (5.0, false), (5.0, true), (9.0, true)];
     for moved in [false, true] {
         leaves(
             "upright fan",

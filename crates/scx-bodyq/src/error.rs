@@ -240,6 +240,13 @@ pub enum BodyqUnsupported {
         /// The face or edge.
         at: Entity,
     },
+    /// The nearest point of a parabola's or hyperbola's edge, where the whole curve's is off
+    /// the edge, was not found by the point solver
+    /// ([`edge_closest_point`](crate::edge_closest_point)).
+    EdgeFoot {
+        /// The edge.
+        at: Entity,
+    },
     /// The certified search of a ray against a NURBS or procedural face, or a NURBS edge,
     /// could not prove a box near `at` (a ray through a pole of a degenerate patch, or one
     /// running along a patch's edge within tolerance): no hit is guessed (PT400).
@@ -259,7 +266,7 @@ pub enum BodyqUnsupported {
     Probe,
     /// A probe curve whose nearest point search fails
     /// ([`curve_contact`](crate::curve_contact)): a NURBS curve with a weight that is not
-    /// positive.
+    /// positive, or a parabola or hyperbola whose kept arc the point solver does not resolve.
     ProbeCurve,
     /// No side of `face` could be read where `other` meets it (BQ2): the crossing is too
     /// shallow at every sample, the surfaces agree to second order across the curve or
@@ -439,6 +446,7 @@ impl BodyqError {
             Self::Unsupported(BodyqUnsupported::ExtentUndecided { .. }) => "extent_undecided",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
+            Self::Unsupported(BodyqUnsupported::EdgeFoot { .. }) => "edge_foot",
             Self::Unsupported(BodyqUnsupported::RayUndecided { .. }) => "ray_undecided",
             Self::Unsupported(BodyqUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BodyqUnsupported::NoClearSide { .. }) => "no_clear_side",
@@ -626,6 +634,9 @@ impl fmt::Display for BodyqError {
             Self::Unsupported(BodyqUnsupported::Nurbs { at }) => {
                 write!(f, "{at}: NURBS geometry is not queried yet")
             }
+            Self::Unsupported(BodyqUnsupported::EdgeFoot { at }) => {
+                write!(f, "{at}: the nearest point of its kept arc was not found")
+            }
             Self::Unsupported(BodyqUnsupported::RayUndecided { at }) => {
                 write!(f, "{at}: the ray's meeting with it could not be proved")
             }
@@ -796,7 +807,10 @@ impl scx_brep::Located for BodyqRefusal {
 impl scx_brep::Located for BodyqUnsupported {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::Nurbs { at } | Self::RayUndecided { at } | Self::NonManifold { at } => at.loci(),
+            Self::Nurbs { at }
+            | Self::EdgeFoot { at }
+            | Self::RayUndecided { at }
+            | Self::NonManifold { at } => at.loci(),
             Self::NoClearSide { face, other } => [face.loci(), other.loci()].concat(),
             Self::NeedsFitter { face, .. }
             | Self::Fitter { face, .. }
