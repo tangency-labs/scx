@@ -6280,32 +6280,51 @@ impl Work<'_, '_> {
                 let Some(chain) = chain else {
                     continue;
                 };
-                let nets: Vec<Arc<NurbsCurve<3>>> = chain
-                    .iter()
-                    .filter_map(|&k| pieces.get(k).and_then(whole))
-                    .collect();
-                let Some((first, rest)) = nets.split_first() else {
-                    continue;
-                };
-                let one = rest
-                    .iter()
-                    .try_fold(NurbsCurve::clone(first), |acc, n| acc.joined(n, tol));
-                let Ok(one) = one else { continue };
-                let joint = Curve::Nurbs(Arc::new(one));
-                if !(holds(self, &joint, ends[0]) && holds(self, &joint, ends[1])) {
-                    continue;
-                }
-                let dev = self.sampled.as_ref().and_then(|s| {
-                    nets.iter()
-                        .filter_map(|n| {
-                            s.curves
-                                .iter()
-                                .find(|(c, _)| Arc::ptr_eq(c, n))
-                                .map(|&(_, d)| d)
+                // A seam can put an end on two pieces. The first run
+                // between the ends may then give only the complementary
+                // arc. On a simple cycle keep both arcs and let the face
+                // normals choose the run, as for an unsplit section.
+                // Keep the open run if the rest cannot be joined.
+                let cycle = (i != j && chain.len() < pieces.len())
+                    .then(|| round(i))
+                    .flatten()
+                    .filter(|path| path.len() > chain.len() && path.contains(&j))
+                    .filter(|path| {
+                        path.iter().all(|&k| {
+                            pieces.get(k).is_some_and(|a| {
+                                pieces.iter().filter(|b| runs_into(a, b)).count() == 1
+                                    && pieces.iter().filter(|b| runs_into(b, a)).count() == 1
+                            })
                         })
-                        .reduce(Taken::join)
-                });
-                return Some((joint, dev));
+                    });
+                for chain in cycle.iter().chain([&chain]) {
+                    let nets: Vec<Arc<NurbsCurve<3>>> = chain
+                        .iter()
+                        .filter_map(|&k| pieces.get(k).and_then(whole))
+                        .collect();
+                    let Some((first, rest)) = nets.split_first() else {
+                        continue;
+                    };
+                    let one = rest
+                        .iter()
+                        .try_fold(NurbsCurve::clone(first), |acc, n| acc.joined(n, tol));
+                    let Ok(one) = one else { continue };
+                    let joint = Curve::Nurbs(Arc::new(one));
+                    if !(holds(self, &joint, ends[0]) && holds(self, &joint, ends[1])) {
+                        continue;
+                    }
+                    let dev = self.sampled.as_ref().and_then(|s| {
+                        nets.iter()
+                            .filter_map(|n| {
+                                s.curves
+                                    .iter()
+                                    .find(|(c, _)| Arc::ptr_eq(c, n))
+                                    .map(|&(_, d)| d)
+                            })
+                            .reduce(Taken::join)
+                    });
+                    return Some((joint, dev));
+                }
             }
         }
         None
