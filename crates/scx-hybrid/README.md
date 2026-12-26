@@ -46,49 +46,59 @@ Positive clearance expands the keep-out. `Registry::inside_keepout` uses only co
 ## Bounds over a cell
 
 Use `BrepSolid::cell_report(cell, &mut budget, &stop)` to spend additional
-work on one local `Aabb`. A successful call always returns a closed signed
-`range` in mm, negative inside. `within_diagonal` is true only when an
-upper bound on its width is at most a lower bound on the box diagonal.
-If false, retain the reported range or subdivide. A zero crossing alone
-does not establish contact. The field graph and `distance_range_with`
-keep their usual one-unit native enclosure.
+work on a local `Aabb`. The closed signed `range` is in mm, negative inside.
+A zero crossing alone does not establish contact. The field graph and
+`distance_range_with` keep their usual one-unit native enclosure.
 
-On a general body, the report intersects that enclosure with independent
-bounds on the stored geometry. It never uses a numerical distance at the
-centre as an interval endpoint.
+`padding` is the largest one-sided margin used by an analytic bound that
+tightened the range. This is the resolution for recognized primitives or
+the resolution plus recorded rim accuracy for a retained patch or edge.
+`None` means only already-expanded boxes supplied the bounds. Intersection
+can clip either end, so never subtract the margin from the result.
+
+Choose a stopping rule that accounts for this margin and a minimum cell
+size. For a plane normal to a cube's diagonal the signed support distance
+already spans the diagonal. Padding both ends can keep the range wider
+than the diagonal at **every** subdivision depth.
+
+On a general body, the report intersects the default enclosure with
+independent bounds on the stored geometry. It excludes source-file,
+recognition and placement differences.
 
 - The farthest separation from each face or vertex box bounds the distance
   magnitude above. The least gap over all face boxes bounds it below. If
   every point can reach infinity along a common coordinate direction
   without meeting a face box, the entire cell is outside.
-- For the face with the smallest box gap, the query can prove that every
-  orthogonal foot survives trimming. It uses the actual span
-  vectors of oblique planes. A circular cylinder requires a signed
-  coordinate frame. A full turn of
-  a cylinder requires proof that no trim cuts the open strip of heights
-  in question. A partial turn uses the cylinder's rational arc parameters.
+- For up to four faces with the smallest box gaps below the current upper
+  bound on magnitude, the query tries to prove that every orthogonal foot
+  survives trimming. It uses the actual span vectors of oblique planes.
+  A circular cylinder requires a signed coordinate frame. A full turn
+  requires proof that no trim cuts the open strip of heights in question.
+  A partial turn uses the cylinder's rational arc parameters.
 - A retained patch bounds the magnitude above. If every rival is farther
   from the cell than the centre is from the patch, the centre's normal
   segment is clear. Paths to that segment within the cell can cross only
   the retained surface. Its outward orientation gives the sign on each
   side. A rival can reduce the magnitude elsewhere but cannot take it
   below the least distance to that support on the cell.
-- Otherwise the sign can stay open. For a missing projection, admitted
-  feet on straight and circular edges can still improve the upper bound.
-  Patch and edge bounds include the resolution and the recorded rim
-  accuracy. The report excludes source-file, recognition and placement
-  differences.
+- For a missing projection, admitted feet on straight and circular edges
+  can still improve the upper bound.
+- If the sign remains open and every face box has a positive gap, the
+  entire cell lies in one region. A definite region classification at the
+  centre gives its sign. An inconclusive classification leaves the range
+  open. No numerical distance at the centre serves as an endpoint.
 
 Recognized primitives and snapshots without complete face boxes keep
-the original enclosure. Otherwise the caller pays one unit for each
-face box and vertex and one per rim use on the chosen face. An unproved
-projection adds one more unit per use for the edge search. Cancellation,
-exhaustion and numerical failure discard the report.
+the original enclosure. Otherwise the caller pays one unit per face
+box and vertex, then one per attempted face and per rim use on that face.
+An unproved projection adds one more unit per use for the edge search.
+Classifying the centre costs one unit plus the classifier's metered work.
+Cancellation, exhaustion and numerical failure discard the report.
 
 Run `cargo test --locked -p scx-hybrid --lib native::tests::cells -- --nocapture`
 to reproduce the [drilled plate check](src/native/tests/cells.rs). It
 checks 27 locations per cube against the dimensions of a plate with
-64 through bores and prints how often the width target was proved.
+64 through bores and counts widths no greater than the cube diagonal.
 
 ## Undecided distances
 

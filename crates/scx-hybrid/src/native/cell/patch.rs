@@ -200,8 +200,7 @@ impl BrepSolid {
     // Retain a full-support range only if every nearest foot is
     // represented by the face. The caller charged the rim before entry.
     pub(super) fn retained_patch(&self, cell: Aabb, face: Face<'_>) -> Option<Patch> {
-        let [a, b] = cell.corners();
-        let mid = Point3::new(a.x.midpoint(b.x), a.y.midpoint(b.y), a.z.midpoint(b.z));
+        let mid = super::center(cell);
         let (d, u, v, center) = match face.surface() {
             Surface::Plane(p) => {
                 let (z, x, y, d) = plane(cell, mid, p.frame())?;

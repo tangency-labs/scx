@@ -2,7 +2,8 @@
 //! Signed distance over an entire cell, independent of numerical witnesses.
 mod patch;
 use super::{
-    Aabb, BrepSolid, Budget, Error, Extent3d, Interval, Ivl, NativeSolid, Stop, norm3_upper,
+    Aabb, BrepSolid, Budget, Error, Extent3d, FaceId, Interval, Ivl, Length, NativeSolid, Point3,
+    PointClass, Stop, classify_point, norm3_upper, query_error,
 };
 use patch::{edge_upper, on_wall};
 use scx_field::charge;
@@ -12,9 +13,11 @@ use scx_field::charge;
 pub struct CellReport {
     /// Closed interval of signed distance in mm, negative inside.
     pub range: Interval,
-    /// True proves the width is at most the Euclidean diagonal of the box.
-    /// False leaves that comparison undecided, including rounding ties.
-    pub within_diagonal: bool,
+    /// Largest one-sided margin used to tighten the range. It includes the
+    /// resolution and any recorded rim accuracy. A box-only result has
+    /// no separable margin (`None`). Intersections can clip one or both
+    /// ends, so never subtract the padding from the reported range.
+    pub padding: Option<Length>,
 }
 
 // Nonnegative componentwise lower bounds. Keep any exact single-axis
@@ -25,11 +28,37 @@ fn norm_lower([x, y, z]: [f64; 3]) -> f64 {
     x.max(y).max(z).max(sum.sqrt_ulp().lo)
 }
 
-fn diagonal_lower(cell: Aabb) -> f64 {
-    let [a, b, c] = cell.min;
-    let [x, y, z] = cell.max;
-    let width = |max, min| Ivl::difference(max, min).lo.max(0.);
-    norm_lower([width(x, a), width(y, b), width(z, c)])
+fn center(cell: Aabb) -> Point3 {
+    let [a, b] = cell.corners();
+    Point3::new(a.x.midpoint(b.x), a.y.midpoint(b.y), a.z.midpoint(b.z))
+}
+
+// Keep a short list in increasing gap order. A second face with the
+// same box can have a much closer retained patch than the first one.
+// The rest still contribute to the global gap and the ray tests.
+type Candidates = [Option<(f64, FaceId)>; 4];
+
+fn consider(best: &mut Candidates, delta: [Ivl; 3], id: FaceId) {
+    let cutoff = best
+        .last()
+        .copied()
+        .flatten()
+        .map_or(f64::INFINITY, |(d, _)| d);
+    let gap = nearer(cutoff, delta);
+    if gap >= cutoff {
+        return;
+    }
+    let mut next = (gap, id);
+    for entry in best {
+        match entry {
+            None => {
+                *entry = Some(next);
+                break;
+            }
+            Some(old) if next < *old => core::mem::swap(old, &mut next),
+            _ => {}
+        }
+    }
 }
 
 // Enclose all differences p - q for p in the cell and q in the
@@ -80,138 +109,186 @@ fn blocked([x, y, z]: [Ivl; 3]) -> [bool; 6] {
 }
 
 impl BrepSolid {
-    /// Refine the default range over a local box. The report always
-    /// encloses the stored body's signed distances, even when it cannot
-    /// establish the diagonal target. It excludes import, recognition and
-    /// placement errors. No numerical distance is taken as a certificate.
+    /// Refine the default signed range for a local box on the stored
+    /// body. Import, recognition and placement errors are excluded. No
+    /// numerical distance is taken as a certificate.
     ///
-    /// Charges the usual enclosure. General solids with face boxes add
-    /// one unit per face box and per vertex, and can check the nearest
-    /// box's face for one more unit per rim use, plus one per use for
-    /// a rim search if its projection is unproved. Exhaustion and cancellation
+    /// General solids with face boxes add one unit per face box and
+    /// vertex. Up to four candidates cost one each plus one per rim use,
+    /// with one more per use for an edge search on a missing projection.
+    /// If no box meets the cell and the sign remains open, charge one
+    /// unit plus a point classification. Exhaustion and cancellation
     /// discard the report. The default field query is unchanged.
+    ///
+    /// # Errors
+    /// Invalid input, cancellation, exhausted work or kernel failure.
     pub fn cell_report(
         &self,
         cell: Aabb,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<CellReport, Error> {
-        let mut range = self.distance_range_with(cell, budget, stop)?;
+        let mut report = CellReport {
+            range: self.distance_range_with(cell, budget, stop)?,
+            padding: self
+                .primitive
+                .as_ref()
+                .map(|_| self.body.resolution().zone()),
+        };
         if self.primitive.is_none()
             && let Some(boxes) = &self.boxes
         {
-            self.refine_cell(cell, boxes, &mut range, budget, stop)?;
+            self.refine_cell(cell, boxes, &mut report, budget, stop)?;
         }
-        if range.lo > range.hi {
+        if report.range.lo > report.range.hi {
             return Err(Error::Defect);
         }
-        let width = Ivl::difference(range.hi, range.lo);
-        let within_diagonal = width.is_finite() && width.hi <= diagonal_lower(cell);
         stop.check().map_err(|_| Error::Cancelled)?;
-        Ok(CellReport {
-            range,
-            within_diagonal,
-        })
+        Ok(report)
     }
 
     fn refine_cell(
         &self,
         cell: Aabb,
         boxes: &[Extent3d],
-        range: &mut Interval,
+        report: &mut CellReport,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), Error> {
         // Every face and vertex box contains at least one point of the
         // boundary. Its farthest radius bounds |d| above. Every boundary
-        // point belongs to some face box, so the minimum gap bounds |d|
-        // below. Track the runner-up to exclude all but one entire face.
-        let mut upper = (-range.lo).max(range.hi);
-        let mut lower = f64::INFINITY;
-        let mut other = f64::INFINITY;
-        let mut first = None;
+        // point belongs to some face box, so their least gap bounds |d|
+        // below. The two smallest give a rival for every candidate.
+        let mut upper = (-report.range.lo).max(report.range.hi);
+        let mut best = [None; 4];
         let mut obstacles = [false; 6];
         for (&id, &bounds) in self.faces.iter().zip(boxes) {
             charge(budget, stop, 1)?;
             let delta = differences(cell, bounds);
-            if range.lo < 0. && obstacles.contains(&false) {
+            if report.range.lo < 0. && obstacles.contains(&false) {
                 for (obstacle, hit) in obstacles.iter_mut().zip(blocked(delta)) {
                     *obstacle |= hit;
                 }
             }
             tighten_radius(&mut upper, delta);
-            let gap = nearer(other, delta);
-            if gap < lower {
-                other = lower;
-                lower = gap;
-                first = Some(id);
-            } else {
-                other = other.min(gap);
-            }
+            consider(&mut best, delta, id);
         }
+        let mut vertex_gap = f64::INFINITY;
         for vertex in self.body.vertices() {
             charge(budget, stop, 1)?;
             if let Some(bounds) = vertex.bounding_box() {
                 let delta = differences(cell, bounds);
-                other = nearer(other, delta);
+                vertex_gap = nearer(vertex_gap, delta);
                 tighten_radius(&mut upper, delta);
             } else {
-                other = 0.;
+                vertex_gap = 0.;
             }
         }
-        if let Some(id) = first {
-            let face = self.body.face(id).ok_or(Error::Defect)?;
-            let mut rival = other;
-            for rim in face.uses() {
-                charge(budget, stop, 1)?;
-                let edge = rim.edge();
-                // An actual seam can be used only by this face. Every
-                // other rim is already excluded by another face's box.
-                if (edge.fins().len() != 2 || !edge.fins().any(|f| f.face != id))
-                    && !on_wall(face, edge)
-                {
-                    rival = rival.min(
-                        edge.bounding_box()
-                            .map_or(0., |b| norm_lower(differences(cell, b).map(Ivl::mig))),
-                    );
-                }
+        report.range.lo = report.range.lo.max(-upper);
+        report.range.hi = report.range.hi.min(upper);
+        let [first, second, ..] = best;
+        let (lower, nearest) = first.ok_or(Error::Defect)?;
+        for (gap, id) in best.into_iter().flatten() {
+            if gap >= (-report.range.lo).max(report.range.hi) {
+                break;
             }
-            let zone = self.body.resolution().zone().mm();
-            let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
-            let pad = Ivl::from(zone).add_ulp(Ivl::from(rim));
-            if let Some(patch) = self.retained_patch(cell, face) {
-                let d = patch.distance.add_ulp(Ivl::new(-pad.hi, pad.hi));
-                upper = upper.min(d.mag());
-                // One clear normal segment suffices. From any point,
-                // follow the cell to the centre, then the centre's
-                // normal segment to the face. Every support crossing
-                // on this path is retained and no rival can intervene,
-                // so the sign agrees with the support everywhere.
-                // Rivals can reduce |d| but cannot take it below the
-                // smallest support distance, bounded above at the centre.
-                if Ivl::from(patch.center_upper).add_ulp(pad).hi < rival {
-                    range.lo = range.lo.max(d.lo);
-                    range.hi = range.hi.min(d.hi);
-                }
+            charge(budget, stop, 1)?;
+            let other = if id == nearest {
+                second.map_or(f64::INFINITY, |(d, _)| d)
             } else {
-                for u in face.uses() {
-                    charge(budget, stop, 1)?;
-                    let edge = u.edge();
-                    if let Some(bounds) = edge.bounding_box()
-                        && differences(cell, bounds).iter().all(|d| d.mig() < upper)
-                        && let Some(r) = edge_upper(cell, edge)
-                    {
-                        upper = upper.min(Ivl::from(r).add_ulp(pad).hi);
-                    }
-                }
-            }
+                lower
+            };
+            self.refine_face(cell, id, other.min(vertex_gap), report, budget, stop)?;
         }
-        range.lo = range.lo.max(-upper);
-        range.hi = range.hi.min(upper);
+        let range = &mut report.range;
         // A clear coordinate ray reaches infinity without meeting the
-        // bounded solid. A blocked ray proves nothing about membership.
+        // bounded solid. Otherwise a positive gap excludes all boundary
+        // crossings in the connected cell. One definite region suffices.
         if range.lo >= 0. || obstacles.contains(&false) {
             range.lo = range.lo.max(lower);
+        } else if range.hi <= 0. {
+            range.hi = range.hi.min(-lower);
+        } else if lower > 0. {
+            charge(budget, stop, 1)?;
+            match classify_point(&self.body, center(cell), budget, stop).map_err(query_error) {
+                Ok(PointClass::In(id)) => {
+                    if self.body.region(id).ok_or(Error::Defect)?.is_solid() {
+                        range.hi = -lower;
+                    } else {
+                        range.lo = lower;
+                    }
+                }
+                Ok(_) | Err(Error::Unsupported | Error::Unknown) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn refine_face(
+        &self,
+        cell: Aabb,
+        id: FaceId,
+        mut rival: f64,
+        report: &mut CellReport,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Error> {
+        let mut upper = (-report.range.lo).max(report.range.hi);
+        let mut range = report.range;
+        let face = self.body.face(id).ok_or(Error::Defect)?;
+
+        for rim in face.uses() {
+            charge(budget, stop, 1)?;
+            let edge = rim.edge();
+            // An actual seam can be used only by this face. Every
+            // other rim is already excluded by another face's box.
+            if (edge.fins().len() != 2 || !edge.fins().any(|f| f.face != id))
+                && !on_wall(face, edge)
+            {
+                rival = rival.min(
+                    edge.bounding_box()
+                        .map_or(0., |b| norm_lower(differences(cell, b).map(Ivl::mig))),
+                );
+            }
+        }
+        let zone = self.body.resolution().zone().mm();
+        let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
+        let pad = Ivl::from(zone).add_ulp(Ivl::from(rim));
+        if let Some(patch) = self.retained_patch(cell, face) {
+            let d = patch.distance.add_ulp(Ivl::new(-pad.hi, pad.hi));
+            upper = upper.min(d.mag());
+            // One clear normal segment suffices. From any point,
+            // follow the cell to the centre, then the centre's
+            // normal segment to the face. Every support crossing
+            // on this path is retained and no rival can intervene,
+            // so the sign agrees with the support everywhere.
+            // Rivals can reduce |d| but cannot take it below the
+            // smallest support distance, bounded above at the centre.
+            if Ivl::from(patch.center_upper).add_ulp(pad).hi < rival {
+                range.lo = range.lo.max(d.lo);
+                range.hi = range.hi.min(d.hi);
+            }
+        } else {
+            for u in face.uses() {
+                charge(budget, stop, 1)?;
+                let edge = u.edge();
+                if let Some(bounds) = edge.bounding_box()
+                    && differences(cell, bounds).iter().all(|d| d.mig() < upper)
+                    && let Some(r) = edge_upper(cell, edge)
+                {
+                    upper = upper.min(Ivl::from(r).add_ulp(pad).hi);
+                }
+            }
+        }
+
+        range.lo = range.lo.max(-upper);
+        range.hi = range.hi.min(upper);
+        if range != report.range {
+            report.range = range;
+            report.padding = Some(Length::from_mm(
+                report.padding.map_or(pad.hi, |p| p.mm().max(pad.hi)),
+            ));
         }
         Ok(())
     }
