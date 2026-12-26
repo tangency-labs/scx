@@ -1485,9 +1485,24 @@ pub(super) fn banded(
         out.trims.lay(e, [l.sides[0].acc, l.sides[1].acc]);
         let closed = l.edge.ends()[0] == l.edge.ends()[1];
         let mut finer = Finer::of(share);
-        let band = band_of(
-            body, faces, surfaces, bounds, l, allowed, kept, &mut links, &mut finer, budget, stop,
-        );
+        // One side alone measured under its cap (`fitted`, row PF9421): its band is proved on the
+        // edge's share, so that the pair's asks have theirs where it does not come out in it.
+        // perf: up to that share on a band that was not tried before (a tapered thread's flank,
+        // granted 58,967 units: its link takes 16.6 k, the asks after it 11 k).
+        let mut alone = l.alone.then(|| Finer::of(share));
+        let mut prove = |l: Laid<'_>, finer: &mut Finer, budget: &mut Budget| {
+            let band = |budget: &mut Budget| {
+                band_of(
+                    body, faces, surfaces, bounds, l, allowed, kept, &mut links, finer, budget,
+                    stop,
+                )
+            };
+            match &mut alone {
+                Some(own) => own.prove(budget, band),
+                None => band(budget),
+            }
+        };
+        let band = prove(l, &mut finer, budget);
         out.short |= finer.short;
         if let Some(b) = band {
             out.bands.push((e, b));
@@ -1517,22 +1532,11 @@ pub(super) fn banded(
             )
         {
             let mut finer = Finer::of(share);
-            let band = band_of(
-                body,
-                faces,
-                surfaces,
-                bounds,
-                Laid { defined, ..l },
-                allowed,
-                kept,
-                &mut links,
-                &mut finer,
-                budget,
-                stop,
-            );
+            let band = prove(Laid { defined, ..l }, &mut finer, budget);
             out.short |= finer.short;
             out.bands.extend(band.map(|b| (e, b)));
         }
+        out.short |= alone.is_some_and(|own| own.short);
     }
     out
 }
@@ -1639,6 +1643,8 @@ struct Laid<'a> {
     /// definitions"): its image is linked to the other's directly where that is closer
     /// (row `PF2580`, `band_of`).
     defined: bool,
+    /// One side alone was measured under its cap ([`fitted`], row `PF9421`).
+    alone: bool,
     sides: [Side<'a>; 2],
 }
 
@@ -1755,8 +1761,9 @@ fn laid_along<'a>(
     // perf: PF2931, also where the least bound is a hair under the allowance: scx-check's
     // own tests 1237.7e9 -> 1271.1e9 instructions (+2.7%), scx-offset's 14561e9 -> 14606e9
     // (+0.3%), no verdict moved (docs/research/88 "PF2931 as built").
+    let mut alone = false;
     if hair_under(least_of(ua.2, ub.2), allowed)
-        && let Some([ga, gb]) = fitted(
+        && let Some(([ga, gb], one)) = fitted(
             surfaces,
             [ua.1, ub.1],
             curve,
@@ -1769,6 +1776,7 @@ fn laid_along<'a>(
     {
         ua.2 = ga;
         ub.2 = gb;
+        alone = one;
     }
     for (((((((found, pcurve, acc), face), surface), bx), ends), face_speeds), pad) in [ua, ub]
         .into_iter()
@@ -1941,6 +1949,7 @@ fn laid_along<'a>(
         refused_unbanded,
         floored,
         defined: false,
+        alone,
         sides: [a, b],
     })
 }
@@ -1969,6 +1978,7 @@ fn band_of(
         refused_unbanded,
         floored,
         defined,
+        alone: _,
         sides: [a, b],
     } = laid;
     let closed = edge.ends()[0] == edge.ends()[1];
@@ -2710,6 +2720,7 @@ fn least_of(a: f64, b: f64) -> f64 {
 /// of the allowance, and two bounds under their caps leave the least bound under it. A side
 /// not proved under its cap keeps its accuracy (row PF9421), and is measured no further: the
 /// other's bound is still its own, and leaves it the room beside the images' link ([`Images`]).
+/// With the bounds, whether one side alone was proved under its cap.
 #[allow(clippy::too_many_arguments)]
 fn fitted(
     surfaces: [&Surface; 2],
@@ -2720,7 +2731,7 @@ fn fitted(
     pads: [f64; 2],
     allowed: f64,
     budget: &mut Budget,
-) -> Option<[f64; 2]> {
+) -> Option<([f64; 2], bool)> {
     let sampled = |surface: &Surface, pcurve: &Curve2| {
         (0..=FIRST_PIECES).fold(0.0f64, |g, k| {
             let t = t0 + (t1 - t0) * (k as f64 / FIRST_PIECES as f64);
@@ -2761,7 +2772,8 @@ fn fitted(
     let [aa, ab] = acc;
     match [under(sa, pa, ga, aa, pad_a), under(sb, pb, gb, ab, pad_b)] {
         [None, None] => None,
-        [a, b] => Some([a.unwrap_or(aa), b.unwrap_or(ab)]),
+        [Some(a), Some(b)] => (least_of(a, b) < allowed).then_some(([a, b], false)),
+        [a, b] => Some(([a.unwrap_or(aa), b.unwrap_or(ab)], true)),
     }
 }
 
@@ -4289,6 +4301,10 @@ mod tests {
                 allowed,
                 budget,
             )
+            .map(|(out, alone)| {
+                assert!(!alone);
+                out
+            })
         };
         let fit = |edge: &Curve, budget: &mut Budget| fit_padded(edge, [0.0, 0.0], budget);
         let edge = line(off);
@@ -4313,7 +4329,7 @@ mod tests {
         assert_eq!(fit_padded(&edge, [room, room], &mut budget), None);
         // PF2931: a side already within its cap keeps its record, unmeasured; the other is
         // measured as before.
-        let [ka, kb] = fitted(
+        let ([ka, kb], _) = fitted(
             [&lower, &upper],
             [&pcurve, &pcurve],
             &edge,
@@ -4375,7 +4391,8 @@ mod tests {
                 acc.reverse();
             }
             let budget = &mut Budget::unlimited();
-            let mut out = fitted(s, p, &edge, (0.0, 1.0), acc, [0.0; 2], allowed, budget)?;
+            let (mut out, alone) = fitted(s, p, &edge, (0.0, 1.0), acc, [0.0; 2], allowed, budget)?;
+            assert!(alone);
             if swap {
                 out.reverse();
             }
