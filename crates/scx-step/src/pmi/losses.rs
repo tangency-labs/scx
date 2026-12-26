@@ -99,10 +99,12 @@ pub enum Loss {
         /// The `GPS_FILTRATION_SPECIFICATION`, which [`nets`](crate::nets) keeps with the tolerance
         /// for the next write.
         specification: u64,
+        /// The `GPS_FILTER`; none where the specification names something else or nothing.
+        filter: Option<u64>,
         /// The filter's `filter_type` (`GAUSSIAN`, `SPLINE`); empty where it cannot be read.
         word: String,
         /// The filter's values in their order, a cut-off length say: `None` for one that is no
-        /// length, as a number of undulations.
+        /// length, as a number of undulations, and for one that cannot be read.
         lengths_mm: Vec<Option<f64>>,
     },
     /// A note of a dimension without words, a second one of RP 4.1 Table 7, one past the 64 its
@@ -635,12 +637,13 @@ impl Reader<'_> {
                 return;
             }
             let filter = |filter: Option<&Param>| {
-                let filter = self.find(filter?.as_ref_id()?)?;
-                filter.record("GPS_FILTER")
+                let id = filter?.as_ref_id()?;
+                Some((id, self.find(id)?.record("GPS_FILTER")?))
             };
             // Without one the specification is said all the same.
             for k in 0..given.len().max(1) {
-                let filter = filter(given.get(k)).unwrap_or(&[]);
+                let (id, filter) = filter(given.get(k)).unzip();
+                let filter = filter.unwrap_or(&[]);
                 // Any number of specifications may name one filter.
                 let values = members(filter.get(1));
                 if !lost.visit(values.len()) {
@@ -648,6 +651,7 @@ impl Reader<'_> {
                 }
                 lost.push(Loss::Filter {
                     specification,
+                    filter: id,
                     word: clip(filter.first().and_then(word).unwrap_or("")),
                     lengths_mm: values.iter().map(|v| self.length(Some(v))).collect(),
                 });
