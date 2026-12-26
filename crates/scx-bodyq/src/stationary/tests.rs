@@ -62,6 +62,21 @@ fn a_trim_past_an_open_end_needs_more_than_the_natural_spans() {
     // then has an interior zero on the continuation of the last span.
     let uv = scx_num::vector2d::Point2::new(end.midpoint(1.), 0.5);
     assert_eq!(face.contains_uv(uv), Some(UvSide::Inside));
+    // A foot well beyond both ends of the search cannot win. The
+    // threshold includes the entire face, so only the slope can decide.
+    let mut work = Budget::unlimited();
+    let stop = Stop::new();
+    let excludes = |budget: &mut Budget| {
+        excludes_interior_minimum(
+            face,
+            Point3::new(2., 0.5, 0.),
+            Length::from_mm(4.),
+            budget,
+            &stop,
+        )
+    };
+    assert!(excludes(&mut work).unwrap());
+    assert!(excludes(&mut Budget::new(work.used() - 1)).is_err());
     let p = face.surface().point(uv);
     assert!(
         !excludes_interior_minimum(

@@ -85,7 +85,7 @@ pub fn excludes_interior_minimum(
             Ok(missing_pole(s, p, cover) || visit.check(cover, 0)?)
         }
         Surface::Nurbs(n) => {
-            if !cover.is_contained_by(&n.domain(), 0.) {
+            if !core::ptr::eq(n.formula(), n.as_ref()) {
                 return Ok(false);
             }
             // An internal knot of multiplicity degree can have a minimum
@@ -107,6 +107,18 @@ pub fn excludes_interior_minimum(
                         return Ok(false);
                     }
                     breaks.push(t);
+                }
+                // Give the continuation its own cells. The polynomial
+                // agrees through the end knot, with the same derivative.
+                let (lo, hi) = match axis {
+                    U => (cover.x_min(), cover.x_max()),
+                    V => (cover.y_min(), cover.y_max()),
+                };
+                if lo < kv.domain().min() {
+                    breaks.insert(0, lo);
+                }
+                if hi > kv.domain().max() {
+                    breaks.push(hi);
                 }
             }
             let [u, v] = axes;
@@ -158,6 +170,28 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
+    // Read the end polynomial itself. Clipping the box to the knots
+    // here could discard a stationary point just beyond the last span.
+    fn jet(&self, cell: Extent2d) -> Option<scx_surface::patch::Jet1> {
+        if let Surface::Nurbs(n) = self.surface
+            && !cell.is_contained_by(&n.domain(), 0.)
+        {
+            let uv = [
+                Ivl::new(cell.x_min(), cell.x_max()),
+                Ivl::new(cell.y_min(), cell.y_max()),
+            ];
+            let j = n
+                .partials_over_continued::<1>(uv, 0, scx_nurbs_surface::About::Point([0.; 3]))
+                .ok()?;
+            return Some(scx_surface::patch::Jet1 {
+                p: Vec3::from(j.get(0, 0)?),
+                su: Vec3::from(j.get(1, 0)?),
+                sv: Vec3::from(j.get(0, 1)?),
+            });
+        }
+        self.surface.jet1_over(cell)
+    }
+
     fn check(&mut self, cell: Extent2d, depth: usize) -> Result<bool, BodyqError> {
         self.stop.check()?;
         if self.left == 0 {
@@ -167,7 +201,7 @@ impl Search<'_> {
         self.left -= 1;
         // d |S - p|² / dt = 2 (S - p) . S_t. Both partials must
         // vanish at an interior minimum, even at a singular parameter.
-        if let Some(j) = self.surface.jet1_over(cell) {
+        if let Some(j) = self.jet(cell) {
             let r = j.p - self.p;
             let distance = (r.x.square() + r.y.square() + r.z.square()).sqrt_ulp();
             if (distance.is_finite() && distance.lo > self.limit)
@@ -179,7 +213,9 @@ impl Search<'_> {
             }
         }
         self.budget.charge(self.uses)?;
-        if self.sides.side_of(cell) == Some(UvSide::Outside) {
+        let past =
+            matches!(self.surface, Surface::Nurbs(n) if !cell.is_contained_by(&n.domain(), 0.));
+        if !past && self.sides.side_of(cell) == Some(UvSide::Outside) {
             return Ok(true);
         }
         if depth == MAX_DEPTH {
