@@ -23,6 +23,7 @@ use scx_num::fmath::hypot;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::ParamAxis;
 
 /// Boundary witness in the source's local frame. Ties select one member in
 /// kernel order and do not imply a unique closest point or normal.
@@ -80,7 +81,18 @@ fn continuation(face: Face<'_>) -> Option<f64> {
         return None;
     }
     if past == 0. {
-        return Some(0.);
+        // Nothing to charge only if the net repeats wherever the trim
+        // leaves its knots. Any other end passed has a travel.
+        let (reach, d) = (face.net_reach()?, net.domain());
+        let repeats = |axis, inside| inside || net.period(axis).is_some();
+        return (repeats(
+            ParamAxis::U,
+            d.x_min() <= reach.x_min() && reach.x_max() <= d.x_max(),
+        ) && repeats(
+            ParamAxis::V,
+            d.y_min() <= reach.y_min() && reach.y_max() <= d.y_max(),
+        ))
+        .then_some(0.);
     }
     // A copied span can evaluate its parent's formula. Its own
     // control points need not bound the parent's continuation.

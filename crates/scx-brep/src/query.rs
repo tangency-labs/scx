@@ -315,7 +315,11 @@ fn on_net(net: &NurbsSurface<3>, axis: ParamAxis, [from, to]: [f64; 2]) -> Optio
     if !(first > 0.0 && last > 0.0) {
         return None;
     }
-    let t = ((lo - from).max(0.0) / first).max((to - hi).max(0.0) / last);
+    // It runs past, so this is over 0: a share that rounds to nothing or to a subnormal is
+    // raised to the least normal number, which is over it.
+    let t = ((lo - from).max(0.0) / first)
+        .max((to - hi).max(0.0) / last)
+        .max(f64::MIN_POSITIVE);
     // the mean value of the power's slope, at most its last: no digits lost for a small `t`
     let p = net.degree(axis);
     #[allow(clippy::cast_precision_loss)]
@@ -338,7 +342,8 @@ impl Face<'_> {
 
     /// [`Face::net_cover`], cut to the net's domain where the face runs on past an open end, and
     /// how far the face is then from the net over it at most, as a share of the diameter of the
-    /// control points there: 0 where it does not run past.
+    /// control points there: 0 only where it does not run past, or past the cut of a direction with
+    /// a period.
     ///
     /// The uv box and [`Face::uv_cover`] do not tell: both are cut to the domain's open ends. A
     /// loop written on an end passes it by a rounding, and a finished body may run on past one by
@@ -374,7 +379,9 @@ impl Face<'_> {
                 let w = w.points().iter();
                 let (least, most) =
                     w.fold((f64::INFINITY, 0.0_f64), |(a, b), &w| (a.min(w), b.max(w)));
-                let share = size * most / least;
+                // The ratio first: it is 1 or more, whatever the weights' common scale. `size` times
+                // a small weight can round to nothing.
+                let share = size * ((most / least) * (1.0 + 1e-12));
                 if !(least > 0.0 && share <= 0.5) {
                     return None;
                 }

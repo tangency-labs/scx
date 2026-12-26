@@ -723,7 +723,7 @@ fn a_procedural_cap_is_proved_by_parts_of_its_trims() -> Result<(), String> {
     };
     let body = capped(3.01)?;
     let face = body.face(made.faces.end).ok_or("no cap")?;
-    let v = scx_nurbs_surface::ParamAxis::V;
+    let v = ParamAxis::V;
     let whole = face.uses().all(|u| u.geom().stays(v, 3.01, false));
     assert!(!whole, "the whole curve's enclosure tells already");
     let solid = BrepSolid::metered_only(body).map_err(explain)?;
@@ -736,5 +736,112 @@ fn a_procedural_cap_is_proved_by_parts_of_its_trims() -> Result<(), String> {
         BrepSolid::metered_only(capped(2.999_999_9)?),
         Err(Error::Unsupported)
     ));
+    Ok(())
+}
+
+/// A block 16 by 1 by 1 whose top is a rational net over `start..=16` in x, every weight `2^k`. The
+/// trim starts at x = 0, so the top runs `start` past its net's end.
+fn weighted_top(start: f64, k: i64) -> Result<(Brep, FaceId), Error> {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let doc = Document::default();
+    let size = [16., 1., 1.].map(Length::from_mm);
+    let made = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc))
+        .map_err(|_| Error::Invalid)?;
+    let id = made.faces.top;
+    let points = vec![
+        [start, 0., 1.],
+        [start, 1., 1.],
+        [16., 0., 1.],
+        [16., 1., 1.],
+    ];
+    let weight = scx_num::rational::scale_by_pow2(1., k);
+    let knots = |a, b| KnotVector::new(1, vec![a, a, b, b]).map_err(|_| Error::Invalid);
+    let top = NurbsSurface::new(
+        knots(start, 16.)?,
+        knots(0., 1.)?,
+        Net::new(2, 2, points).map_err(|_| Error::Invalid)?,
+        Some(Net::new(2, 2, vec![weight; 4]).map_err(|_| Error::Invalid)?),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let mut draft = made.body.edit();
+    draft.face_mut(id).ok_or(Error::Defect)?.surface = top.into();
+    let (body, _) = draft.finish(&doc).map_err(|_| Error::Defect)?;
+    Ok((body, id))
+}
+
+/// Scaling all weights together changes nothing of the surface, so nothing of its travel either.
+#[test]
+fn the_weights_common_scale_does_not_change_the_travel() -> Result<(), Error> {
+    let travel = |start: f64, k| -> Result<(Option<f64>, bool), Error> {
+        let (body, id) = weighted_top(start, k)?;
+        let face = body.face(id).ok_or(Error::Defect)?;
+        let (_, past) = face.net_cover_past().ok_or(Error::Defect)?;
+        assert!(past > 0., "start {start:e}, weights 2^{k}");
+        let travel = continuation(face);
+        Ok((travel, BrepSolid::metered_only(body).is_ok()))
+    };
+    let limit = Document::default().resolution().zone().mm() / 1024.;
+    // 2^-24 mm is over the limit, 2^-30 mm under it.
+    for (exp, admitted) in [(-24, false), (-30, true)] {
+        let start = scx_num::rational::scale_by_pow2(1., exp);
+        let (one, accepted) = travel(start, 0)?;
+        let one = one.ok_or(Error::Defect)?;
+        assert!(one >= start && one < 4. * start, "{one:e}");
+        assert_eq!((accepted, one <= limit), (admitted, admitted));
+        for k in [-1050, -1040, -1000, -500, 500, 1000] {
+            // The homogeneous points lose their last places among the subnormals.
+            if admitted && k == -1050 {
+                continue;
+            }
+            let (scaled, accepted) = travel(start, k)?;
+            let scaled = scaled.ok_or(Error::Defect)?;
+            // Equal but for the roundings of the points and the diameter.
+            assert!(
+                (scaled - one).abs() <= 1e-12 * one,
+                "{start:e}, 2^{k}: {scaled:e} for {one:e}"
+            );
+            assert_eq!(accepted, admitted, "{start:e}, 2^{k}");
+        }
+    }
+    Ok(())
+}
+
+/// Every ray of the kernel's table aimed at the middle of the strip past the net's end, from inside
+/// and from outside: the sign is the block's.
+#[test]
+fn a_ray_through_the_strip_past_the_end_keeps_the_sign() -> Result<(), Error> {
+    let strip = 1. / 268_435_456.; // 2^-28 mm
+    let (body, id) = block_with_spline_cap(1. - strip)?;
+    assert!(continuation(body.face(id).ok_or(Error::Defect)?).is_some_and(|t| t >= strip));
+    let solid = BrepSolid::metered_only(body)?;
+    let stop = Stop::new();
+    let aim = Point3::new(1. - 0.5 * strip, 0.5, 1.);
+    let mut seen = [0; 2];
+    for d in scx_bodyq::RAYS {
+        for far in [1e-3, 0.1, 0.4] {
+            let p = aim - d * far;
+            let within = |x: f64| 0. < x && x < 1.;
+            let inside = within(p.x) && within(p.y) && within(p.z);
+            let PointClass::In(region) = solid.classify_at(p, &mut Budget::unlimited(), &stop)?
+            else {
+                return Err(Error::Defect);
+            };
+            let region = solid.body.region(region).ok_or(Error::Defect)?;
+            assert_eq!(region.is_solid(), inside, "{p:?} along {d:?}");
+            let range = solid.distance_bounds_at(p, &mut Budget::unlimited(), &stop)?;
+            assert!(if inside {
+                range.hi <= 0.
+            } else {
+                range.lo >= 0.
+            });
+            if inside {
+                seen[1] += 1;
+            } else {
+                seen[0] += 1;
+            }
+        }
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
     Ok(())
 }
