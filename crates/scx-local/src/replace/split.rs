@@ -316,7 +316,17 @@ impl Work<'_, '_> {
                 Ok(false)
             };
             let (ia, ib) = (inside(self, k + 3, a)?, inside(self, k + 1, b)?);
-            if ia && ib {
+            let holds = match (ia, ib) {
+                (true, true) => true,
+                (false, false) => false,
+                (false, true) => {
+                    self.bevel_stop([at(k)?, at(k + 1)?, at(k + 2)?, at(k + 3)?], old, a, b)
+                }
+                (true, false) => {
+                    self.bevel_stop([at(k + 2)?, at(k + 3)?, at(k)?, at(k + 1)?], old, b, a)
+                }
+            };
+            if holds {
                 if found.is_some() {
                     return Ok(None);
                 }
@@ -343,6 +353,71 @@ impl Work<'_, '_> {
             (split.curve, split.taken) = (Some(c.0), c.1);
         }
         Ok(Some(split))
+    }
+
+    /// A bevel ending at an axial wall. The cylinder and the cone share
+    /// a ring. Their fixed corner A on the wall remains where it was
+    /// when the radial stop moves into the stock. Between A and the
+    /// new stop at B the cone cuts the wall, outside the stop's
+    /// continuation. The stop only bounds the stock on the narrow
+    /// side of that cut. Its infinite plane must not discard A.
+    pub(super) fn bevel_stop(&self, faces: [FaceId; 4], old: Point3, a: Point3, b: Point3) -> bool {
+        let [left, barrel, right, tip] = faces;
+        if self.new.len() != 1 || !self.new.contains_key(&tip) || old.distance(a) > self.tol {
+            return false;
+        }
+        let (Ok(Surface::Cylinder(c)), Ok(Surface::Plane(p))) =
+            (self.surface_of(barrel), self.surface_of(tip))
+        else {
+            return false;
+        };
+        let Some(original) = self.body.face(tip).and_then(|f| Flat::of(f.surface())) else {
+            return false;
+        };
+        let (Ok(x), Ok(y)) = (self.surface_of(left), self.surface_of(right)) else {
+            return false;
+        };
+        let ((Surface::Plane(wall), Surface::Cone(cone))
+        | (Surface::Cone(cone), Surface::Plane(wall))) = (x, y)
+        else {
+            return false;
+        };
+        let tip_normal = p.normal(Point2::new(0., 0.)).as_vec();
+        let wall_normal = wall.normal(Point2::new(0., 0.)).as_vec();
+        let axis = c.frame().z().as_vec();
+        let z = cone.frame().z().as_vec();
+        let eps = 128. * f64::EPSILON;
+        if c.sense() != Sense::Forward
+            || cone.sense() != Sense::Forward
+            || tip_normal.dot(axis).abs() > eps
+            || wall_normal.dot(axis).abs() > eps
+            || axis.cross(z).length() > eps
+            || tip_normal.cross(original.n).length() > eps
+            || tip_normal.dot(original.n) <= 0.
+            || wall_normal.dot(tip_normal) >= -eps
+            || (cone.frame().origin() - c.frame().origin())
+                .cross(axis)
+                .length()
+                > self.tol
+            || (a - b).dot(tip_normal) <= self.tol
+        {
+            return false;
+        }
+        let radial = |p: Point3| {
+            let d = p - c.frame().origin();
+            d - axis * d.dot(axis)
+        };
+        let (ra, rb) = (radial(a), radial(b));
+        let r = c.radius().mm();
+        if tip_normal.dot(ra).abs() > self.tol || wall_normal.dot(ra) <= self.tol {
+            return false;
+        }
+        // The projected ridge is a line on the wall. Its distance
+        // from the axis must increase strictly from B to A.
+        (ra.length() - r).abs() <= self.tol
+            && rb.length() < r - self.tol
+            && rb.dot(ra - rb) > self.tol * r
+            && (a - b).dot(z) * cone.slope() > self.tol
     }
 
     /// The given split of vertex `v` placed at `a` (row `PF2667`): an edge given by the
