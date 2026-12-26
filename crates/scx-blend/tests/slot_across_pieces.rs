@@ -748,3 +748,42 @@ fn a_stepped_slot_of_a_spline_copy_is_refused_with_promotion_off() {
         }
     }
 }
+
+/// A slot a thousandth deep with both its pieces picked, and past it an opening 2000 wide whose far
+/// piece is not: how near is near about the wide one (0.002) is not near about the slot, whose floor
+/// was taken for an unpicked piece of the edge (`RunsIntoUnpicked`). And the piece alone beside an
+/// opening 20000 wide: the flat end's own sides, 0.028 off, were near (`Crowded`).
+///
+/// A chamfer of `r` takes `r^2 / 2` along each length: 30 up to the wall, which leans 10 degrees
+/// under it, less the slot.
+#[test]
+fn a_very_wide_opening_beside_a_shallow_slot_is_near_by_its_own_size() {
+    let (r, h) = (0.014_f64, 0.001_f64);
+    let t = fmath::tan(10.0_f64.to_radians());
+    for w in [2000.0, 20000.0] {
+        let plain = block([0.0; 3], [90.0 + w, 30.0, 20.0]);
+        let f = frame([30.0, 0.0, 20.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let d = 0.5 * r;
+        let wide = [
+            [d * t, -d],
+            [w - d * t, -d],
+            [w + 6.0 * t, 6.0],
+            [-6.0 * t, 6.0],
+        ];
+        let wide = crate::sc::extrude_in(&f, polygon(&wide), vec![], -45.0, 12.0);
+        let slot = block([14.0, -1.0, 20.0 - h], [2.0, 40.0, 5.0]);
+        let body = cut(&cut(&plain, &slot), &wide);
+        let end = t * r * r * r / 6.0;
+        let left = 0.5 * r * r * 28.0 + (r - h) * (r - h) + end;
+        for (picks, truth) in [
+            (&[5.0, 22.0][..], left),
+            (&[22.0][..], 0.5 * r * r * 14.0 + end),
+        ] {
+            let at: Vec<[f64; 3]> = picks.iter().map(|x| [*x, 0.0, 20.0]).collect();
+            for done in built("wide", &body, &at, false, r) {
+                let v = vol(&body) - vol(&done.done.body);
+                assert!((v - truth).abs() < 1e-7, "{w} {picks:?}: {v} vs {truth}");
+            }
+        }
+    }
+}

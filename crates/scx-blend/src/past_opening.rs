@@ -2821,7 +2821,7 @@ fn seam_run(body: &Brep, e: EdgeId) -> Vec<EdgeId> {
 }
 
 /// The first edge of `body` in none of the `picks` ([`seam_run`]s) that lies on one of the edges
-/// `at` of the part `filled`: its middle within `tol` of the edge and its direction the edge's
+/// `at` of the part `filled`: its middle within its own `tol` of the edge and its direction the edge's
 /// ([`curve_along`]). It is read on the filled edge itself, so it does not matter which wall of
 /// the opening the piece ends on. The middle's distance rules an edge out first; one that is
 /// close and whose direction is not read, its own or the filled edge's, is
@@ -2837,7 +2837,7 @@ fn unpicked_on(
     body: &Brep,
     picks: &[Vec<EdgeId>],
     (filled, at): (&Brep, &[EdgeId]),
-    tol: f64,
+    tol: &dyn Fn(EdgeId) -> f64,
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Result<Unpicked, InsertError> {
@@ -2855,7 +2855,7 @@ fn lying_on(
     body: &Brep,
     picks: &[Vec<EdgeId>],
     (filled, at): (&Brep, &[EdgeId]),
-    (tol, over): (f64, Option<FaceId>),
+    (tol, over): (&dyn Fn(EdgeId) -> f64, Option<FaceId>),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Unpicked, InsertError> {
@@ -2867,6 +2867,7 @@ fn lying_on(
         let Some(mid) = edge_middle(body, e) else {
             continue;
         };
+        let tol = tol(e);
         for &f in at {
             let near = closest_to_point(filled, &[], &[f], mid, budget, cx.stop);
             #[cfg(test)]
@@ -3076,6 +3077,34 @@ fn built(
     let mut filled = joined;
     let mut before = then(changes, join_changes, &filled);
     let tolerance = plans.iter().map(|p| p.tolerance).fold(near, f64::max);
+    // how near is near about one edge: by the openings it ends at, not by a far wider one that
+    // another pick of the call ends at; where it ends at none, by the least of them
+    let openings: Vec<(&[FaceId], f64)> = plans
+        .iter()
+        .map(|p| (&p.walls[..], p.tolerance))
+        .chain(
+            notches
+                .iter()
+                .map(|n| (core::slice::from_ref(&n.wall), n.near)),
+        )
+        .collect();
+    let least = openings.iter().map(|x| x.1).reduce(f64::min);
+    let near_by = |e: EdgeId| -> f64 {
+        let Some(least) = least.filter(|l| *l < tolerance) else {
+            return tolerance;
+        };
+        // perf: PF7443: an edge's ends read again, only where the openings are not of one size
+        let at: Vec<FaceId> = seam_run(body, e)
+            .into_iter()
+            .filter_map(|e| body.edge(e))
+            .flat_map(scx_brep::Edge::ends)
+            .flat_map(|v| faces_at(body, v))
+            .collect();
+        let beside = openings
+            .iter()
+            .filter(|(w, _)| w.iter().any(|w| at.contains(w)));
+        beside.map(|x| x.1).reduce(f64::max).unwrap_or(least)
+    };
     // the columns' own sides and tops, before a notch adds its own
     let mut keep_off = if clear {
         on_columns(body, &filled, &before)
@@ -3139,7 +3168,7 @@ fn built(
             .flat_map(|u| before.edges.kept(u.edge().id()))
             .flat_map(|e| cut.changes.edges.kept(e))
             .collect();
-        if !notch.stands_free(&flat, (&sides, &rim), &cut.body, tolerance, m, cx)? {
+        if !notch.stands_free(&flat, (&sides, &rim), &cut.body, m, cx)? {
             return Err(InsertError::BesideOpening {
                 edge: notch.edge,
                 wall: notch.wall,
@@ -3150,7 +3179,7 @@ fn built(
             .into_iter()
             .flat_map(|f| cut.changes.faces.kept(f))
             .collect();
-        keep_off.extend(notch.others(&new, &cut.body, tolerance));
+        keep_off.extend(notch.others(&new, &cut.body));
         before = then(Some(before), cut.changes, &cut.body);
         filled = cut.body;
         taken.push(plug.body);
@@ -3162,6 +3191,7 @@ fn built(
     let mut found_by: Vec<(EdgeId, EdgeId)> = Vec::new();
     let over = m.hard_wall();
     for &(pick, (mid, along)) in &mids {
+        let tolerance = near_by(pick);
         let Some(through) = m.run(
             cx,
             |cx| edges_through(&filled, mid, along, tolerance, over, cx),
@@ -3195,7 +3225,7 @@ fn built(
     // (row PF8589)
     // perf: PF8589: a point of each unpicked edge of the part held against the filled edges
     let runs: Vec<Vec<EdgeId>> = picked.iter().map(|&e| seam_run(body, e)).collect();
-    match unpicked_on(body, &runs, (&filled, &at), tolerance, m, cx)? {
+    match unpicked_on(body, &runs, (&filled, &at), &near_by, m, cx)? {
         Unpicked::None => {}
         // the retry gives nothing, and so does a comparison that is not read
         Unpicked::NotRead => return Ok(None),
@@ -3913,7 +3943,7 @@ mod tests {
                 let at = [piece(&filled, 30.0)];
                 let mut read = |picks: &[EdgeId]| {
                     let runs: Vec<_> = picks.iter().map(|&e| seam_run(&body, e)).collect();
-                    unpicked_on(&body, &runs, (&filled, &at), tol, &mut mt, cx)
+                    unpicked_on(&body, &runs, (&filled, &at), &|_| tol, &mut mt, cx)
                 };
                 assert_eq!(
                     read(&[picked]).unwrap(),
@@ -3962,7 +3992,7 @@ mod tests {
             let (near, on) = line_at(0.0, cx);
             let (far, off) = line_at(3.0, cx);
             let mut read = |b: &Brep, filled: (&Brep, &[EdgeId])| {
-                unpicked_on(b, &[], filled, 1e-6, &mut mt, cx).unwrap()
+                unpicked_on(b, &[], filled, &|_| 1e-6, &mut mt, cx).unwrap()
             };
             assert_eq!(read(&still, (&near, &[on])), Unpicked::NotRead);
             assert_eq!(read(&still, (&far, &[off])), Unpicked::None);

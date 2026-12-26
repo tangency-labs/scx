@@ -170826,8 +170826,9 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   opening's own (`allowance`): the document's and the body's resolution, a millionth of the gap and
   the blend, and the rounding of coordinates that far out. The filling's reach is read off the wall
   and the blend, not off the body's box. So a solid far off that nobody picks changes nothing; with
-  several openings picked at once, the build finds its picks and notches again by the largest of
-  their allowances.
+  several openings picked at once, the build finds each pick again by the allowance of the openings it
+  ends at. By the largest of the call, a slot 0.001 deep beside an opening 2000 wide was refused
+  (`RunsIntoUnpicked`) for its own floor's edge.
 - *The promotion switch.* With geometry promotion off no spline face or curve is read as a plane,
   cylinder, cone or line, nor in the search for the edge's next piece
   (`edges_across_openings_as_stored`). Where a free-form wall is not seen to meet every line of the blend, and is
@@ -170840,6 +170841,8 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   the net on along itself. This reads the net to choose the route; no plane is made of it, and the body
   comes out as on main. Between two stored planes that blend ends square at the wall's foot, and a net that
   bulges inside its border has no such continuation: both stay refused.
+- *Near by the opening's own size.* The flat end's clearance is asked to the resolution (`resolved`), not to a
+  millionth of the gap: beside an opening 20000 wide a chamfer of 0.014 was `Crowded` by the notch's own sides.
 - *Each opening by its own bend.* An opening is filled by the bend of the edges it parts, not the
   last picked end's; edges of one opening that bend both ways are `BesideWhy::MixedBends`.
 - *One balance.* The bend is read once, and the reading of spline faces, their preparation and the

@@ -138,6 +138,8 @@ pub(crate) struct LoneEnd {
     fill: bool,
     /// How near two places about this opening are one ([`allowance`]).
     near: f64,
+    /// What of a distance is seen there ([`resolved`]).
+    fine: f64,
 }
 
 /// How near two places about one opening are taken for one: the document's and the body's
@@ -170,22 +172,25 @@ pub(super) struct Notch {
     /// The opening's wall, and the pick.
     pub(super) wall: FaceId,
     pub(super) edge: EdgeId,
+    /// How near is near about the opening ([`allowance`]), and what is seen there ([`resolved`]).
+    pub(super) near: f64,
+    fine: f64,
 }
 
 impl Notch {
     /// The new faces of `cut`, the filled part less the notch, off the end's plane: a blend
     /// that comes to one is not the undrilled edge's.
-    pub(super) fn others(&self, new: &[FaceId], cut: &Brep, near: f64) -> Vec<FaceId> {
-        let on = |f: &FaceId| self.holds(cut, *f, near);
+    pub(super) fn others(&self, new: &[FaceId], cut: &Brep) -> Vec<FaceId> {
+        let on = |f: &FaceId| self.holds(cut, *f);
         new.iter().copied().filter(|f| !on(f)).collect()
     }
 
     /// Whether the face lies on the end's plane.
-    fn holds(&self, body: &Brep, f: FaceId, near: f64) -> bool {
+    fn holds(&self, body: &Brep, f: FaceId) -> bool {
         let (p, n) = self.end;
         matches!(Quadric::of(body, f), Some(Quadric::Plane { origin, normal })
             if normal.cross(n).length() <= FIND * n.length()
-                && ((origin - p).dot(normal)).abs() <= near)
+                && ((origin - p).dot(normal)).abs() <= self.near)
     }
 
     /// Whether nothing of the filled part `cut`, less the notch, but the opening's own rim and the
@@ -202,13 +207,12 @@ impl Notch {
         flat: &[FaceId],
         (sides, rim): (&[FaceId], &[EdgeId]),
         cut: &Brep,
-        near: f64,
         m: &mut Meter,
         cx: &mut Cx<'_>,
     ) -> Result<bool, InsertError> {
         let before = m.budget.used();
         let mut free = false;
-        'faces: for &f in flat.iter().filter(|f| self.holds(cut, **f, near)) {
+        'faces: for &f in flat.iter().filter(|f| self.holds(cut, **f)) {
             let Some(face) = cut.face(f) else { continue };
             free = true;
             for e in face
@@ -229,7 +233,7 @@ impl Notch {
                     &mut m.budget,
                     cx.stop,
                 ) {
-                    Ok(Some(c)) => c.distance.mm() > self.about.1 + near,
+                    Ok(Some(c)) => c.distance.mm() > self.about.1 + self.fine,
                     Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
                     Ok(None) | Err(_) => false,
                 };
@@ -553,6 +557,7 @@ fn read_ends(
             continue;
         };
         let near = allowance(body, at, length.mm() + reach, cx);
+        let fine = resolved(body, at, length.mm() + reach, cx);
         let bulged = matches!(
             past.past,
             PastEnd::Next {
@@ -695,6 +700,7 @@ fn read_ends(
                     bend,
                     fill: false,
                     near,
+                    fine,
                 });
             }
             continue;
@@ -763,6 +769,7 @@ fn read_ends(
             bend,
             fill: true,
             near,
+            fine,
         });
     }
     Ok(out)
@@ -1058,6 +1065,8 @@ impl LoneEnd {
             about: (middle, within),
             wall: self.wall,
             edge: self.edge,
+            near: self.near,
+            fine: self.fine,
         })
     }
 
