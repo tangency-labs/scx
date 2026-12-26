@@ -341,6 +341,10 @@ sets of boundary curves. Try a layer between two curved faces with
 `cargo run -p scx-hybrid --example quilt_solid -- layer.step z --layer`.
 Check both caps, their height gap and the volume with
 `python crates/scx-hybrid/examples/verify_solid.py layer.step --layer --gmsh`.
+Both commands accept an optional axial gap in mm after `--layer`, for
+example `--layer 0.25`. The default is 0.75. The example's box requires
+0 < gap < 1. The kernel checks separation of the source graphs and the
+fitted splines independently. Thin layers can still require finer sampling.
 
 When the fields need different refinement, use
 `scx_field_mesh::sheet::height_sheet_pair` with both fields and a common

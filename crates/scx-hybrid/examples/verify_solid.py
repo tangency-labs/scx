@@ -45,7 +45,7 @@ def local(point, direction):
     return u, v, 5-h if direction.startswith("-") else h
 
 
-def verify(path, direction="z", layer=False, taper=False):
+def verify(path, direction="z", layer=None, taper=False):
     text = path.read_text(encoding="ascii")
     require("SI_UNIT(.MILLI.,.METRE.)" in text, "Expected mm")
     require(text.count("=MANIFOLD_SOLID_BREP(") == 1, "Expected one solid")
@@ -87,7 +87,7 @@ def verify(path, direction="z", layer=False, taper=False):
             a, b, floor = base[j][i]
             require((a, b) == (x, y) and floor < z, "Bad footprint or cap ordering")
             if layer or taper:
-                gap = x*y/2 if taper else F(3, 4)
+                gap = x*y/2 if taper else layer
                 lower_err = max(lower_err, abs(floor-(x*y-gap)))
                 gap_err = max(gap_err, abs(z-floor-gap))
             else:
@@ -99,19 +99,19 @@ def verify(path, direction="z", layer=False, taper=False):
         require(xp[k] == [base[k][-1], top[-1][k]], "+X seam")
         require(ym[k] == [base[0][k], top[k][0]], "-Y seam")
         require([yp[0][k], yp[1][k]] == [base[-1][k], top[k][-1]], "+Y seam")
-    target = F(9, 8) if taper else F(3, 4) if layer else F(9, 4)
+    target = F(9, 8) if taper else layer or F(9, 4)
     require(err < F(266, 1_000_000) and lower_err < F(3, 10000), "Outside tolerance")
     require(abs(volume - target) <= err + lower_err, "Unexpected graph volume")
     if layer or taper:
         require(abs(volume-target) <= gap_err <= err+lower_err, "Inconsistent gap")
-        reference = "xy/2" if taper else "0.75"
+        reference = "xy/2" if taper else str(layer)
         print(f"Fitted height gap within {gap_err} mm of {reference} mm")
     print(f"6 patches, 12 seams. Whole cap bounds {err}, {lower_err} mm")
     print(f"Exact graph volume {volume} mm^3 ({float(volume):.15g}), target {float(target)}")
     return max(err, lower_err), volume
 
 
-def external(path, bound, volume, direction="z", layer=False, taper=False):
+def external(path, bound, volume, direction="z", layer=None, taper=False):
     import gmsh
     gmsh.initialize()
     try:
@@ -143,7 +143,7 @@ def external(path, bound, volume, direction="z", layer=False, taper=False):
             xyz = model.getValue(*face, uv)
             require(len(xyz) == 30603, "Missing samples")
             samples = zip(xyz[0::3], xyz[1::3], xyz[2::3])
-            residual = max(abs(z-x*y+i*(x*y/2 if taper else 0.75))
+            residual = max(abs(z-x*y+i*(x*y/2 if taper else float(layer or 0)))
                            for x, y, z in (local(p, direction) for p in samples))
             err = max(err, residual)
         require(err <= float(bound), "Import residual exceeded bound")
@@ -164,9 +164,12 @@ if __name__ == "__main__":
     parser.add_argument("--gmsh", action="store_true", help="Also import the solid and mesh its volume")
     parser.add_argument("--direction", choices=("x", "y", "z", "-x", "-y", "-z"), default="z")
     base = parser.add_mutually_exclusive_group()
-    base.add_argument("--layer", action="store_true", help="Expect a 0.75 mm axial gap")
+    base.add_argument("--layer", nargs="?", type=F, const=F(3, 4), metavar="GAP",
+                      help="Expect a constant axial gap in mm (default 0.75)")
     base.add_argument("--taper", action="store_true", help="Expect an xy/2 axial gap")
     args = parser.parse_args()
+    if args.layer is not None and not 0 < args.layer < 1:
+        parser.error("Expected an axial gap strictly between 0 and 1 mm")
     bound, volume = verify(args.path, args.direction, args.layer, args.taper)
     if args.gmsh:
         external(args.path, bound, volume, args.direction, args.layer, args.taper)

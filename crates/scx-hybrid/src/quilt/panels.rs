@@ -54,6 +54,14 @@ impl Quilt {
     /// axial gap, not the shortest Euclidean distance. Either argument order
     /// gives the same enclosure. A nonpositive lower endpoint is inconclusive.
     ///
+    /// For sheets from [`scx_field_mesh::sheet::height_sheet_pair`], the source
+    /// check succeeds if the gap everywhere exceeds the sum of the two
+    /// [`Sheet::bound`](scx_field_mesh::sheet::Sheet::bound) values. Each block
+    /// covers at most two cells each way, all sharing a sample. On each sheet
+    /// the block's heights lie within its bound of the height at that sample.
+    /// Finer sampling can reduce those bounds. The fitted surfaces still need
+    /// positive differences at every pair of corresponding controls.
+    ///
     /// # Errors
     ///
     /// Opposite orientations and a shared height axis are required. Different
@@ -64,28 +72,42 @@ impl Quilt {
         if self.axis != other.axis || self.upward == other.upward {
             return Err(Error::Invalid);
         }
-        let (a, b) = (self.surface.points(), other.surface.points());
+        let (top, bottom) = if self.upward {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let (a, b) = (top.surface.points(), bottom.surface.points());
         // Quilt's private constructor fixes degree, unit weights and knot
         // vectors from the dimensions. Equal transverse control coordinates
         // then give exactly the same projection of every knot rectangle.
         if a.nrows() != b.nrows() || a.ncols() != b.ncols() {
             return Err(Error::Unsupported);
         }
+        // Matching transverse controls make the fitted height difference
+        // a convex combination of corresponding coefficient differences.
+        let mut gap: Option<Ivl> = None;
         for (&p, &q) in a.points().iter().zip(b.points()) {
             charge(budget, stop, 1)?;
-            let [x, y, _] = self.axis.cyclic_to_last(p);
-            let [u, v, _] = self.axis.cyclic_to_last(q);
+            let [x, y, high] = self.axis.cyclic_to_last(p);
+            let [u, v, low] = self.axis.cyclic_to_last(q);
             if x != u || y != v {
                 return Err(Error::Unsupported);
             }
+            let d = Ivl::from(high).sub_ulp(Ivl::from(low));
+            if !d.is_finite() {
+                return Err(Error::Unknown);
+            }
+            gap = Some(gap.map_or(d, |g| g.hull(d)));
         }
-        let (top, bottom) = if self.upward {
-            (self, other)
-        } else {
-            (other, self)
-        };
-        let mut gap: Option<Ivl> = None;
-        for (&high, &low) in top.span_heights.iter().zip(&bottom.span_heights) {
+        // Independently enclose the source gap over every common physical
+        // block. Its raw samples need not be in the same positions inside.
+        for (&high, &low) in top
+            .source_blocks
+            .points()
+            .iter()
+            .zip(bottom.source_blocks.points())
+        {
             charge(budget, stop, 1)?;
             let d = high.sub_ulp(low);
             if !d.is_finite() {
