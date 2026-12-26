@@ -27,3 +27,42 @@ Modifications: code taken from solidcore is rearranged into separate libraries
 and changed as each file's header records. Every file derived from solidcore
 names the solidcore file it derives from, and keeps that file's own record of
 the upstream file it derives from.
+
+ln_table.rs and fast_ln in log.rs, both in crates/scx-num/src/fmath/, are derived
+from Rattle (https://github.com/anthropics/rattle, commit
+3237c1496bb7566637d2bacf51c67d8c984d4e56), licensed under the Apache License,
+Version 2.0. Its NOTICE reads:
+
+  Rattle
+  Copyright 2026 Anthropic PBC
+
+  This product includes software developed at Anthropic PBC.
+
+Rattle's logarithm and its table (log.rt and tables/log.rt in
+rattle/library/core/src/num/elementary/) follow Arm's optimized routines
+(https://github.com/ARM-software/optimized-routines) and CORE-MATH
+(https://core-math.gitlabpages.inria.fr/), both under the MIT license. log.rt
+also names log10 of the LLVM Project (https://llvm.org), licensed under the
+Apache License, Version 2.0, with LLVM Exceptions. The notices of the first two:
+
+  Copyright (c) 2018, Arm Limited.
+  Copyright (c) 2022-2025 CERN and Inria
+  Authors: Tom Hubrecht and Paul Zimmermann
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
