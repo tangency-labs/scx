@@ -65,7 +65,8 @@ impl BrepSolid {
     }
 
     /// Accept a validated closed solid, including one read by `scx-step`.
-    /// Reject unbounded solids, sheets, wires and standalone points. Recheck
+    /// Reject unbounded solids, sheets, wires, standalone points and spline
+    /// trims that cannot be proved inside the kernel's box domain. Recheck
     /// orientation if it was skipped on import. The caller is still responsible
     /// for geometric validity, including absence of self-intersections.
     ///
@@ -91,6 +92,19 @@ impl BrepSolid {
             .into_draft()
             .finish(&doc)
             .map_err(|e| kernel_error(e.kind()))?;
+        // A spline can continue past a cut in the UV box used for
+        // Face::bounding_box. Both the kernel's closest-point logic and
+        // the snapshot's spatial bounds rely on that same enclosure.
+        // Disabling only the tree would still leave those reads exposed.
+        if body.faces().any(|f| {
+            matches!(f.surface(), scx_surface::Surface::Nurbs(_))
+                && !f
+                    .net_reach()
+                    .zip(f.uv_box())
+                    .is_some_and(|(reach, uv)| reach.is_contained_by(&uv, 0.))
+        }) {
+            return Err(Error::Unsupported);
+        }
         let bx = body.bounding_box().ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();

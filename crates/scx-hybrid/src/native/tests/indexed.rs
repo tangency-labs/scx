@@ -35,6 +35,52 @@ fn drilled_plate() -> Result<BrepSolid, Error> {
 }
 
 #[test]
+fn a_spline_continuation_cannot_hide_outside_the_face_box() -> Result<(), Error> {
+    use scx_num::extent2d::Extent2d;
+    let doc = Document::default();
+    let made = scx_make::block(
+        &Frame::WORLD,
+        [Length::from_mm(1.); 3],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let id = made.faces.top;
+    // The same top plane x=u, y=v, z=1. Only the end knot changes.
+    // The outer trim still reaches x=1 on the end piece's continuation.
+    let with_top = |end| {
+        let uv = Extent2d::from_bounds(0., 0., end, 1.).ok_or(Error::Invalid)?;
+        let mut draft = made.body.edit();
+        let top = draft.face_mut(id).ok_or(Error::Defect)?;
+        top.surface = top
+            .surface
+            .to_nurbs(&uv)
+            .map_err(|_| Error::Invalid)?
+            .into();
+        draft
+            .finish(&doc)
+            .map(|(body, _)| body)
+            .map_err(|_| Error::Defect)
+    };
+    let short = with_top(1. - 1e-6)?;
+    let face = short.face(id).ok_or(Error::Defect)?;
+    let uv = face.uv_box().ok_or(Error::Defect)?;
+    assert!(uv.x_max() < 1.);
+    assert!(face.net_reach().ok_or(Error::Defect)?.x_max() >= 1.);
+    // The ungrown box omits the strip. Resolution padding on this
+    // particular unit plane masks the error in the grown box.
+    assert!(face.surface_box().ok_or(Error::Defect)?.x_max() < 1.);
+    assert!(matches!(
+        BrepSolid::metered_only(short),
+        Err(Error::Unsupported)
+    ));
+    let exact = BrepSolid::metered_only(with_top(1.)?)?;
+    assert!(exact.boxes.is_some());
+    let [x, y, z] = exact.spatial_bounds().max;
+    assert!(x >= 1. && y >= 1. && z >= 1.);
+    Ok(())
+}
+
+#[test]
 fn bore_rims_match_full_verification_and_direct_search() -> Result<(), Error> {
     let mut solid = drilled_plate()?;
     assert_eq!(solid.faces.len(), 70);

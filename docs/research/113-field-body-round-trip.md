@@ -154,6 +154,24 @@ outcomes, with 26 signed distances and 24 upper estimates that remained
 undecided. The tests also check the cutoff at equality and one float
 above, cancellation and exhaustion at each verification charge on one rim.
 
+### Scope of spline boxes
+
+The kernel encloses the surface over `Face::uv_box` before adding the
+rim accuracy and resolution. A bounded spline axis can clip that UV
+box even when the face continues onto the extension of its end piece.
+The snapshot checks that `Face::net_reach` is available and contained
+in the UV box used for enclosure. That read keeps a cut where every
+trim proves it stops at the knot. Otherwise it restores the uncut side.
+Failure to prove coverage returns `Unsupported` at registration. Even a
+full scan uses the kernel's face boxes to decide whether its closest
+point is exact, and spatial bounds also depend on them.
+
+The regression replaces the top plane of a unit cube by the same
+bilinear surface ending at u = 0.999999. The trim still reaches u = 1.
+The ungrown surface box misses the last strip. On this unit plane the
+resolution of 0.00001 mm happens to cover that gap. The check requires
+coverage before padding. The same cap ending at u = 1 is admitted.
+
 ## Spherical meridians
 
 **Read.** A numerical inverse on a sphere can land at the periodic seam.
