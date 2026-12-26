@@ -567,6 +567,36 @@ fn unproved_meridian_refuses_both_the_witness_and_the_sign() -> Result<(), Error
 }
 
 #[test]
+fn a_bounds_only_probe_cannot_retry_membership_on_the_original_body() -> Result<(), Error> {
+    use scx_field::Field;
+
+    let mut registry = Registry::new();
+    let solid = registry.insert_brep(1, 1, clipped_sphere(true)?)?;
+    let field = solid.bind(&registry)?;
+    let p = Point3::new(4., 4., 6.);
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    assert_eq!(
+        field.sample_with(p.to_array(), &mut work, &stop),
+        Err(Error::Unknown)
+    );
+    let snapshot = registry.brep(1, 1)?;
+    // The raw classifier has no knowledge of the registration refusal.
+    let raw = classify_point(snapshot.body(), p, &mut work, &stop).map_err(query_error)?;
+    assert!(matches!(raw, PointClass::In(_)));
+    let classify = |n| snapshot.classify_at(p, &mut Budget::new(n), &stop);
+    assert_eq!(classify(0), Err(Error::Limit));
+    assert_eq!(classify(1), Err(Error::Unsupported));
+    assert_eq!(
+        snapshot.classify_at(p, &mut work, &stop),
+        Err(Error::Unsupported)
+    );
+    stop.set();
+    assert_eq!(classify(0), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
 fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> {
     let solid = clipped_sphere(false)?;
     assert!(solid.point_domains_proved());

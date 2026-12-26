@@ -425,7 +425,9 @@ Check both caps, their height gap and the volume with
 
 The `step_field` example binds the original solid as an external field
 node. A probe attempts a numerical signed distance. If inversion is
-undecided, a separate classification can still establish membership.
+undecided, `BrepSolid::classify_at` can still establish membership.
+If a spherical trim has no proved cover, classification returns
+`Error::Unsupported`. Both the probe and the cut readback stop there.
 A cut takes a centre inside material and a positive radius, subtracts a
 sphere node, replays the expression with native Booleans, reimports the
 STEP text and checks that the centre is in a void before creating a file.

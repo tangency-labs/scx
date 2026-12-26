@@ -272,9 +272,7 @@ impl BrepSolid {
             && range.hi > 0.
             && matches!(limit, None | Some(DistanceLimit::Nearest { .. }))
         {
-            scx_field::charge(budget, stop, 1)?;
-            match scx_bodyq::classify_point(&self.body, p, budget, stop).map_err(super::query_error)
-            {
+            match self.classify_at(p, budget, stop) {
                 Ok(scx_bodyq::PointClass::In(id)) => {
                     if self.body.region(id).ok_or(Error::Defect)?.is_solid() {
                         range.hi = 0.;
