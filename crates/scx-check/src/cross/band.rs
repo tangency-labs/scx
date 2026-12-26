@@ -129,12 +129,11 @@
 //! pieces). A side already within its cap keeps its record unmeasured.
 //! Each side is measured on its own (row `PF9421`, a shelled round's rail fitted 4.95e-6 off
 //! the wall and lying on the round to 2e-13): the samples miss the wall's farthest place, so
-//! its cap is under its true gap, and it is bounded under its record, 9.83e-6, instead. The
-//! edge's record, 4.85e-6, is the wall's gap and says nothing of the round, whose own bound is
-//! measured all the same: the round's side then holds the images' link, 5.02e-6, and little of
-//! its own, whatever share of its allowance the rail's fit used. Read off the record it held
-//! 9.86e-6 before any slack, and no count proved the bands. A gap past its record is no
-//! measurement of either side: both keep their records, as before.
+//! its cap is under its true gap, and it keeps its record, 9.83e-6. The edge's record, 4.85e-6, is the
+//! wall's gap and says nothing of the round, whose own bound is measured all the same: the
+//! round's side then holds the images' link, 5.02e-6, and little of its own, whatever share of
+//! its allowance the rail's fit used. Read off the record it held 9.86e-6 before any slack, and
+//! no count proved the bands.
 //!
 //! **Stalled sides** (row `PF3223`: a font glyph's walls at its tip, raised on cubics whose
 //! handle is collapsed on the tip). Where the band's side is a side of the face's domain
@@ -2637,32 +2636,25 @@ pub(super) fn image_gap(
 }
 
 /// [`image_gap`] with each piece halved until its bound is under `cap` (module doc,
-/// "Measured edges"), or, once a piece's middle is measured at `cap` or past it, under `most`:
-/// `None` where the budget runs out, an enclosure fails, or a middle is measured at `most` or
-/// past it.
+/// "Measured edges"): `None` where the budget runs out, an enclosure fails, or a piece's
+/// middle is measured at `cap` or past it.
 fn image_gap_under(
     surface: &Surface,
     pcurve: &Curve2,
     curve: &Curve,
     span: (f64, f64),
-    [cap, most]: [f64; 2],
+    cap: f64,
     budget: &mut Budget,
 ) -> Option<f64> {
     let up = 1.0 + 16.0 * f64::EPSILON;
-    let mut under = cap;
     gap_by(
         surface,
         pcurve,
         curve,
         span,
-        most,
+        cap,
         || budget.charge(1).ok(),
-        |at_m, term| {
-            if at_m * up >= cap {
-                under = most;
-            }
-            (at_m + term) * up < under
-        },
+        |at_m, term| (at_m + term) * up < cap,
     )
 }
 
@@ -2709,15 +2701,15 @@ fn least_of(a: f64, b: f64) -> f64 {
 
 /// The two images measured again where their accuracies `acc` leave no band (module doc,
 /// "Measured edges"), each under a cap from the room the band leaves; `None` where there is no
-/// room, or a side is not proved within its accuracy either.
+/// room, or neither is proved under its cap.
 ///
 /// The images' gaps sampled at the first pieces' ends, `g`, size the caps (sizing only: a
 /// gap missed by the samples leaves a cap unproved, and the side keeps its accuracy). The
 /// band's least bound grows by at most three times a rise of both sides (one term each and
 /// the smaller once more), so each cap is its sample plus a third of what the samples leave
 /// of the allowance, and two bounds under their caps leave the least bound under it. A side
-/// whose true gap passes its cap is bounded under its accuracy (row PF9421): the other's bound
-/// is still its own, and leaves it the room beside the images' link ([`Images`]).
+/// not proved under its cap keeps its accuracy (row PF9421), and is measured no further: the
+/// other's bound is still its own, and leaves it the room beside the images' link ([`Images`]).
 #[allow(clippy::too_many_arguments)]
 fn fitted(
     surfaces: [&Surface; 2],
@@ -2756,21 +2748,21 @@ fn fitted(
         if acc <= cap {
             return Some(acc);
         }
-        let [cap, most] = [cap, acc].map(|x| {
-            if pad == 0.0 {
-                x
-            } else {
-                (Ivl::from(x) - Ivl::from(pad)).lo
-            }
-        });
+        let cap = if pad == 0.0 {
+            cap
+        } else {
+            (Ivl::from(cap) - Ivl::from(pad)).lo
+        };
         if cap <= 0.0 {
             return None;
         }
-        image_gap_under(surface, pcurve, curve, (t0, t1), [cap, most], budget)
-            .map(|g| padded(g, pad))
+        image_gap_under(surface, pcurve, curve, (t0, t1), cap, budget).map(|g| padded(g, pad))
     };
     let [aa, ab] = acc;
-    Some([under(sa, pa, ga, aa, pad_a)?, under(sb, pb, gb, ab, pad_b)?])
+    match [under(sa, pa, ga, aa, pad_a), under(sb, pb, gb, ab, pad_b)] {
+        [None, None] => None,
+        [a, b] => Some([a.unwrap_or(aa), b.unwrap_or(ab)]),
+    }
 }
 
 // Enclose the evaluation itself: translated lines can lose most of
@@ -2813,7 +2805,7 @@ fn gap_by(
     (t0, t1): (f64, f64),
     cap: f64,
     mut tick: impl FnMut() -> Option<()>,
-    mut settled: impl FnMut(f64, f64) -> bool,
+    settled: impl Fn(f64, f64) -> bool,
 ) -> Option<f64> {
     if !t0.is_finite() || !t1.is_finite() || t1 <= t0 || !cap.is_finite() {
         return None;
@@ -4307,7 +4299,7 @@ mod tests {
         assert!(least_of(ga, gb) < allowed);
         // A cap under the true gap is never proved.
         assert_eq!(
-            image_gap_under(&lower, &pcurve, &edge, span, [0.9 * off; 2], &mut budget),
+            image_gap_under(&lower, &pcurve, &edge, span, 0.9 * off, &mut budget),
             None
         );
         assert_eq!(fit(&line(2.0 * off), &mut budget), None);
@@ -4338,9 +4330,8 @@ mod tests {
 
     /// Row PF9421: the samples stand at the span's eighths, where the edge lies on the lower plane,
     /// and it stands 4.95e-6 off it halfway between (`z` up and down in turn), so the lower side's
-    /// cap, a third of the allowance, is under its true gap. The upright plane holds the edge. Each
-    /// side is bounded: the lower within its record and no closer than its gap, the upright one
-    /// under its cap. Where the lower side's record is less than its gap, nothing is measured.
+    /// cap, a third of the allowance, is under its true gap. The upright plane holds the edge. The
+    /// lower side keeps its record, and the upright one is bounded under its cap all the same.
     #[test]
     fn a_side_past_its_cap_leaves_the_other_its_own_bound() {
         use scx_num::frame::Frame;
@@ -4376,8 +4367,8 @@ mod tests {
             scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0))
                 .unwrap_or_else(|_| unreachable!()),
         );
-        let fit = |swap: bool, stated: f64| {
-            let (mut s, mut p, mut acc) = ([&flat, &upright], [&along, &up], [stated, 4.85e-6]);
+        let fit = |swap: bool| {
+            let (mut s, mut p, mut acc) = ([&flat, &upright], [&along, &up], [9.83e-6, 4.85e-6]);
             if swap {
                 s.reverse();
                 p.reverse();
@@ -4391,10 +4382,9 @@ mod tests {
             Some(out)
         };
         for swap in [false, true] {
-            let [lower, on] = fit(swap, 9.83e-6).unwrap_or_else(|| unreachable!());
-            assert!((off..9.83e-6).contains(&lower), "{lower:e}");
+            let [lower, on] = fit(swap).unwrap_or_else(|| unreachable!());
+            assert_eq!(lower.to_bits(), 9.83e-6_f64.to_bits());
             assert!(on < allowed / 3.0, "{on:e}");
-            assert_eq!(fit(swap, 4.9e-6), None);
         }
     }
 
