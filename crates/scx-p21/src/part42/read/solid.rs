@@ -1,0 +1,141 @@
+// Written for solidcorex. Apache-2.0.
+//! The solids a file gives by their construction alone, not by their faces: the primitives of
+//! ISO 10303-42 (`block`, `right_circular_cylinder`, ...), and the areas and faces swept along a
+//! line or round an axis (`extruded_area_solid`, ...), read into [`Solid`].
+//!
+//! What the data alone refuses is refused here: a size that is not above zero, sizes that
+//! contradict one another. A size too small for a body, directions that make no frame, and how a
+//! swept area lies to its axis are the kernel's to refuse.
+
+use std::f64::consts::TAU;
+
+use super::super::geom::{Axis1, Placement, Solid, Swept};
+use super::{Fields, MAX_SEMI_ANGLE, Reader, Result, entity, invalid, positive, unsupported};
+use crate::error::InvalidValue;
+
+/// How far, in radians, an angle may be from a whole turn and be one: 360 degrees times a degree
+/// written to six figures is less from it than this.
+const WHOLE_TURN: f64 = 1e-5;
+
+impl Reader<'_> {
+    /// The solid `#id`, one given by its construction.
+    ///
+    /// # Errors
+    ///
+    /// The solid's fault, or that of what it is placed by; [`Unsupported`] for an entity of
+    /// another kind.
+    ///
+    /// [`Unsupported`]: crate::P21Error::Unsupported
+    pub fn solid(&self, id: u64) -> Result<Solid> {
+        let e = entity(self.ex, id)?;
+        let f = Fields::of(id, e);
+        let size = |i: usize| {
+            let size = self.length(f, i)?;
+            positive(id, size, InvalidValue::SolidSize)
+        };
+        match e.name() {
+            // (name, position, x, y, z)
+            "BLOCK" => Ok(Solid::Block {
+                size: [size(2)?, size(3)?, size(4)?],
+                position: self.placed(f)?,
+            }),
+            // (name, position, height, radius)
+            "RIGHT_CIRCULAR_CYLINDER" => Ok(Solid::Cylinder {
+                height: size(2)?,
+                radius: size(3)?,
+                position: self.about(f)?,
+            }),
+            // (name, position, height, radius, semi_angle)
+            "RIGHT_CIRCULAR_CONE" => {
+                let height = size(2)?;
+                let radius = self.length(f, 3)?;
+                let semi_angle = self.angle(f, 4)?;
+                // Of no semi-angle it is the cylinder the same numbers give, as a
+                // `CONICAL_SURFACE` of none is; without a radius too it is a line.
+                let shape = radius >= 0.0
+                    && (0.0..MAX_SEMI_ANGLE).contains(&semi_angle)
+                    && (radius > 0.0 || semi_angle > 0.0);
+                if !shape {
+                    return invalid(id, InvalidValue::SolidCone);
+                }
+                Ok(Solid::Cone {
+                    height,
+                    radius,
+                    semi_angle,
+                    position: self.about(f)?,
+                })
+            }
+            // (name, radius, centre)
+            "SPHERE" => Ok(Solid::Sphere {
+                radius: size(1)?,
+                centre: self.point(f.reference(2)?).map_err(|e| e.within(id))?,
+            }),
+            // (name, position, major_radius, minor_radius)
+            "TORUS" => {
+                let (major_radius, minor_radius) = (size(2)?, size(3)?);
+                if major_radius <= minor_radius {
+                    return invalid(id, InvalidValue::SolidTorus);
+                }
+                Ok(Solid::Torus {
+                    major_radius,
+                    minor_radius,
+                    position: self.about(f)?,
+                })
+            }
+            // (name, position, x, y, z, ltx)
+            "RIGHT_ANGULAR_WEDGE" => {
+                let size = [size(2)?, size(3)?, size(4)?];
+                let ltx = self.length(f, 5)?;
+                if !(0.0..size[0]).contains(&ltx) {
+                    return invalid(id, InvalidValue::SolidWedge);
+                }
+                Ok(Solid::Wedge {
+                    size,
+                    ltx,
+                    position: self.placed(f)?,
+                })
+            }
+            // (name, swept_area or swept_face, extruded_direction, depth)
+            name @ ("EXTRUDED_AREA_SOLID" | "EXTRUDED_FACE_SOLID") => Ok(Solid::Extruded {
+                depth: size(3)?,
+                direction: self.direction(f.reference(2)?).map_err(|e| e.within(id))?,
+                swept: swept(name, f.reference(1)?),
+            }),
+            // (name, swept_area or swept_face, axis, angle)
+            name @ ("REVOLVED_AREA_SOLID" | "REVOLVED_FACE_SOLID") => {
+                let mut angle = self.angle(f, 3)?;
+                if (angle - TAU).abs() <= WHOLE_TURN {
+                    angle = TAU;
+                }
+                if !(angle > 0.0 && angle <= TAU) {
+                    return invalid(id, InvalidValue::SolidTurn);
+                }
+                Ok(Solid::Revolved {
+                    angle,
+                    axis: self.axis1(f.reference(2)?).map_err(|e| e.within(id))?,
+                    swept: swept(name, f.reference(1)?),
+                })
+            }
+            name => Err(unsupported(id, name)),
+        }
+    }
+
+    /// The `AXIS2_PLACEMENT_3D` that a solid's second attribute is.
+    fn placed(&self, f: Fields<'_>) -> Result<Placement> {
+        self.placement(f.reference(1)?).map_err(|e| e.within(f.id))
+    }
+
+    /// The `AXIS1_PLACEMENT` that a solid's second attribute is.
+    fn about(&self, f: Fields<'_>) -> Result<Axis1> {
+        self.axis1(f.reference(1)?).map_err(|e| e.within(f.id))
+    }
+}
+
+/// What the solid of the entity type `name` is swept from: `#id`.
+fn swept(name: &str, id: u64) -> Swept {
+    if name.contains("_FACE_") {
+        Swept::Face(id)
+    } else {
+        Swept::Area(id)
+    }
+}

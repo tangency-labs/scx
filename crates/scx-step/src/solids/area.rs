@@ -1,0 +1,263 @@
+// Written for solidcorex. Apache-2.0.
+//! The plane area a solid is swept from: a `CURVE_BOUNDED_SURFACE` or a `FACE_SURFACE` on a
+//! `PLANE`, read into the region its curves or edges bound.
+//!
+//! The curves and edges are made into bounded pieces as the free curves of a set are
+//! ([`curves::pieces`]), and `scx-planar` chains the pieces and nests the loops. What a file says
+//! of which boundary is the outer one and of the way each runs is not needed for that.
+
+use scx_brep::op::Cx;
+use scx_curve::Curve;
+use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath::hypot;
+use scx_num::frame::Frame;
+use scx_num::vector3d::Vec3;
+use scx_p21::error::{Counted, EntityCause, InvalidValue, Limit};
+use scx_p21::part42::geom::{Axis1, Surface, Swept};
+use scx_p21::part42::read::Reader;
+use scx_p21::{Exchange, P21Error, Param};
+use scx_planar::{CurveRegion, Segment, regions_in_frame};
+
+use crate::build::MAX_BOUNDS;
+use crate::curves::{self, Bound, MAX_CURVES};
+use crate::geom::{frame, point, vec};
+use crate::import::{AreaFault, BuildError};
+use crate::skeleton::{boolean, fail, get, reference, refs, wrong};
+use crate::units::Resolved;
+
+/// The most loops an area is read with: they are nested two by two.
+pub(crate) const MAX_LOOPS: usize = 2_000;
+
+/// The sine of the least angle between a direction and a plane it leads out of.
+const ALONG: f64 = 1e-9;
+
+/// The sine of the greatest angle between an axis and the plane it lies in: one of the file's
+/// rounded directions. How large the area may be for its angle is [`Area::holds_axis`]'s to say.
+const LEANING: f64 = 1e-6;
+
+/// An area as the file gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Area {
+    /// The `CURVE_BOUNDED_SURFACE` or the face (entity id).
+    pub entity: u64,
+    /// A frame in whose x, y plane it is read: its plane's own, unless it is turned.
+    pub frame: Frame,
+    /// What bounds it, in the file's order.
+    bounds: Vec<Bound>,
+    /// How the axis it is turned about lay to its plane before it was moved there: how far off it
+    /// the axis's point was (mm), and the sine of the angle between the two. Both zero for an area
+    /// that is not turned.
+    off: [f64; 2],
+}
+
+/// The area `swept`, its plane a frame.
+///
+/// # Errors
+///
+/// What the data has wrong, at the entity that has it: a surface that is no `PLANE`, no
+/// boundary, a composite curve made of itself.
+pub(super) fn read(ex: &Exchange, swept: Swept, reader: &mut Reader) -> Result<Area, P21Error> {
+    let (Swept::Area(id) | Swept::Face(id)) = swept;
+    let e = get(ex, id)?;
+    let own = |name: &'static str| e.record(name).filter(|_| !e.is_complex());
+    let (surface, bounds) = if matches!(swept, Swept::Area(_)) {
+        // (name, basis_surface, boundaries, implicit_outer)
+        let p =
+            own("CURVE_BOUNDED_SURFACE").ok_or_else(|| wrong(e, id, "CURVE_BOUNDED_SURFACE"))?;
+        (reference(id, p, 1)?, of_surface(ex, id, p)?)
+    } else {
+        // (name, bounds, face_geometry, same_sense)
+        let p = own("FACE_SURFACE").or_else(|| own("ADVANCED_FACE"));
+        let p = p.ok_or_else(|| wrong(e, id, "a face with a surface"))?;
+        (reference(id, p, 2)?, of_face(ex, id, p)?)
+    };
+    if bounds.is_empty() {
+        return Err(fail(id, EntityCause::Invalid(InvalidValue::SolidBoundary)));
+    }
+    let of = get(ex, surface)?;
+    if of.name() != "PLANE" {
+        return Err(wrong(of, surface, "PLANE").within(id));
+    }
+    let plane = reader.surface(surface).map_err(|e| e.within(id))?;
+    let Surface::Plane { position } = &*plane else {
+        return Err(wrong(of, surface, "PLANE").within(id));
+    };
+    let frame = frame(position).ok_or_else(|| {
+        let why = EntityCause::Invalid(InvalidValue::SolidPlacement);
+        fail(surface, why).within(id)
+    })?;
+    Ok(Area {
+        entity: id,
+        frame,
+        bounds,
+        off: [0.0; 2],
+    })
+}
+
+/// The boundaries of the `CURVE_BOUNDED_SURFACE` `id` of the attributes `p`.
+fn of_surface(ex: &Exchange, id: u64, p: &[Param]) -> Result<Vec<Bound>, P21Error> {
+    let curves = listed(id, p, 2)?;
+    let outer = |id: &&u64| ex.get(**id).is_some_and(|e| e.has("OUTER_BOUNDARY_CURVE"));
+    // A plane has no boundary to be the outer one of what lies on it.
+    if boolean(id, p, 3)? || curves.iter().filter(outer).count() > 1 {
+        return Err(fail(id, EntityCause::Invalid(InvalidValue::SolidBoundary)));
+    }
+    curves::check(ex, &curves).map_err(|e| e.within(id))?;
+    let bound = |entity| Bound { entity, up: true };
+    Ok(curves.into_iter().map(bound).collect())
+}
+
+/// The edges and polygons round the face `id` of the attributes `p`.
+fn of_face(ex: &Exchange, id: u64, p: &[Param]) -> Result<Vec<Bound>, P21Error> {
+    let mut out = Vec::new();
+    for bound in listed(id, p, 1)? {
+        of_loop(ex, bound, &mut out).map_err(|e| e.within(id))?;
+    }
+    Ok(out)
+}
+
+/// Lists in `out` what the loop of the face bound `id` is made of. A loop of one vertex bounds
+/// nothing of a plane.
+///
+/// A face can list one long loop in many bounds, so a loop is counted before it is read: a face of
+/// more than [`MAX_CURVES`] in all, which is not built ([`curves::pieces`]), takes no memory for
+/// them.
+fn of_loop(ex: &Exchange, id: u64, out: &mut Vec<Bound>) -> Result<(), P21Error> {
+    let e = get(ex, id)?;
+    let p = e
+        .record("FACE_BOUND")
+        .or_else(|| e.record("FACE_OUTER_BOUND"));
+    let entity = reference(id, p.ok_or_else(|| wrong(e, id, "a face bound"))?, 1)?;
+    let e = get(ex, entity)?;
+    if e.has("POLY_LOOP") {
+        out.push(Bound { entity, up: true });
+        return Ok(());
+    }
+    if e.has("VERTEX_LOOP") {
+        return Ok(());
+    }
+    let p = e
+        .record("EDGE_LOOP")
+        .ok_or_else(|| wrong(e, entity, "EDGE_LOOP").within(id))?;
+    let own = p.get(1).and_then(Param::as_list).map_or(0, <[_]>::len);
+    let count = out.len().saturating_add(own);
+    if count > MAX_CURVES {
+        return Err(too_many(entity, Counted::Uses, count, MAX_CURVES));
+    }
+    for oriented in refs(entity, p, 1)? {
+        let e = get(ex, oriented)?;
+        // (name, edge_start, edge_end, edge_element, orientation)
+        let p = e
+            .record("ORIENTED_EDGE")
+            .or_else(|| e.record("SEAM_EDGE"))
+            .ok_or_else(|| wrong(e, oriented, "ORIENTED_EDGE").within(entity))?;
+        out.push(Bound {
+            entity: reference(oriented, p, 3)?,
+            up: boolean(oriented, p, 4)?,
+        });
+    }
+    Ok(())
+}
+
+/// The references of the list at `index` of `#id`, of no more than a face may list.
+fn listed(id: u64, p: &[Param], index: usize) -> Result<Vec<u64>, P21Error> {
+    let count = p.get(index).and_then(Param::as_list).map_or(0, <[_]>::len);
+    if count > MAX_BOUNDS {
+        return Err(too_many(id, Counted::Bounds, count, MAX_BOUNDS));
+    }
+    refs(id, p, index)
+}
+
+fn too_many(id: u64, what: Counted, count: usize, limit: usize) -> P21Error {
+    P21Error::Exhausted(Limit::TooManyItems {
+        id,
+        what,
+        count,
+        limit,
+    })
+}
+
+impl Area {
+    /// How far `depth` along `direction` moves the area. `None` where that is along its plane, or
+    /// the direction has no length.
+    pub(super) fn moved(&self, direction: [f64; 3], depth: f64) -> Option<Vec3> {
+        let d = vec(direction).normalized()?;
+        (d.dot(self.frame.z().as_vec()).abs() > ALONG).then(|| d.as_vec() * depth)
+    }
+
+    /// The area in the frame whose y axis is `axis`, moved into the area's plane: its point no
+    /// farther than `near` (mm), and leaning no more than a rounded direction. `None` for one
+    /// farther off. Whether it was moved no farther all along the area is
+    /// [`holds_axis`](Self::holds_axis)'s to say.
+    pub(super) fn about(self, axis: &Axis1, near: f64) -> Option<Self> {
+        let n = self.frame.z().as_vec();
+        let along = axis
+            .direction
+            .map_or(Some(Vec3::Z), |d| Some(vec(d).normalized()?.as_vec()))?;
+        let (at, lean) = (point(axis.origin), along.dot(n));
+        let off = (at - self.frame.origin()).dot(n);
+        // `NaN` is neither.
+        if !(lean.abs() <= LEANING && off.abs() <= near) {
+            return None;
+        }
+        let along = along - n * lean;
+        let frame = Frame::new(at - n * off, n, along.cross(n))?;
+        let off = [off.abs(), lean.abs()];
+        Some(Self { frame, off, ..self })
+    }
+
+    /// Whether the axis the area is turned about was within `near` (mm) of its plane as far from the
+    /// axis's point as `region`, the area's, reaches. No point of the solid is then farther than
+    /// twice `near` from where the axis as the file writes it has it.
+    pub(super) fn holds_axis(&self, region: &CurveRegion, near: f64) -> bool {
+        let [off, lean] = self.off;
+        let reach = |s: &Segment| {
+            let of = s.bounds()?;
+            let (a, b) = (of.min(), of.max());
+            Some(hypot(a.x.abs().max(b.x.abs()), a.y.abs().max(b.y.abs())))
+        };
+        let mut segments = region.region.outer().segments().iter();
+        // A reach that is not known is past any.
+        segments.all(|s| reach(s).is_some_and(|r| off + lean * r <= near))
+    }
+
+    /// The region of the area's plane, on what is left of `work`.
+    ///
+    /// # Errors
+    ///
+    /// The fault of a curve or an edge, or [`BuildError::Area`] where they bound no region or more
+    /// than one: an area is connected.
+    pub(super) fn region(
+        &self,
+        ex: &Exchange,
+        context: &Resolved,
+        cx: &mut Cx<'_>,
+        work: &mut Budget,
+    ) -> Result<CurveRegion, BuildError> {
+        let pieces = curves::pieces(ex, context, &self.bounds, cx)?;
+        let loops = curves::chains(&pieces, curves::near(context));
+        if loops > MAX_LOOPS {
+            return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
+        }
+        let pieces: Vec<(Curve, Extent1d)> =
+            pieces.into_iter().map(|p| (p.curve, p.range)).collect();
+        let fault = |cause| BuildError::Area {
+            entity: self.entity,
+            cause,
+        };
+        let res = cx.doc.resolution();
+        let mut found =
+            regions_in_frame(&pieces, &self.frame, res, work, cx.stop).map_err(|cause| {
+                if cause.kind() == ErrorKind::Cancelled {
+                    return BuildError::Cancelled;
+                }
+                fault(AreaFault::Curves(cause))
+            })?;
+        match (found.pop(), found.len()) {
+            (Some(region), 0) => Ok(region),
+            (_, others) => Err(fault(AreaFault::Parts(others + 1))),
+        }
+    }
+}

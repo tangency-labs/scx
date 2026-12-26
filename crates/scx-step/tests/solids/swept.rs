@@ -1,0 +1,581 @@
+// Written for solidcorex. Apache-2.0.
+//! The solids of ISO 10303-42 that are swept from a plane area or a face, along a line or round an
+//! axis, each against its formulas.
+
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use scx_num::fmath::{asinh, cos, hypot, sin};
+
+use super::*;
+
+/// The records of an area or a face drawn in the x, y plane of a [`Place`], from #100 on.
+struct Draft {
+    place: Place,
+    next: u64,
+    text: String,
+}
+
+impl Draft {
+    /// One with the plane #100 of `place`.
+    fn new(place: Place) -> Self {
+        Self {
+            place,
+            next: 101,
+            text: "#100=PLANE('',#30);\n".to_owned(),
+        }
+    }
+
+    fn add(&mut self, record: &str) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        self.text += &format!("#{id}={record};\n");
+        id
+    }
+
+    fn point(&mut self, [x, y]: [f64; 2]) -> u64 {
+        let p = list(self.place.point([x, y, 0.0]));
+        self.add(&format!("CARTESIAN_POINT('',{p})"))
+    }
+
+    fn direction(&mut self, d: [f64; 3]) -> u64 {
+        let d = list(self.place.direction(d));
+        self.add(&format!("DIRECTION('',{d})"))
+    }
+
+    /// A placement at `at` as the plane's.
+    fn placement(&mut self, at: [f64; 2]) -> u64 {
+        let p = self.point(at);
+        self.add(&format!("AXIS2_PLACEMENT_3D('',#{p},#33,#34)"))
+    }
+
+    fn refs(ids: &[u64]) -> String {
+        let ids: Vec<_> = ids.iter().map(|i| format!("#{i}")).collect();
+        ids.join(",")
+    }
+
+    fn polyline(&mut self, points: &[[f64; 2]]) -> u64 {
+        let ids: Vec<u64> = points.iter().map(|p| self.point(*p)).collect();
+        self.add(&format!("POLYLINE('',({}))", Self::refs(&ids)))
+    }
+
+    fn line(&mut self, from: [f64; 2], to: [f64; 2]) -> u64 {
+        let along = [to[0] - from[0], to[1] - from[1], 0.0];
+        let (p, d) = (self.point(from), self.direction(along));
+        let v = self.add(&format!("VECTOR('',#{d},1.)"));
+        self.add(&format!("LINE('',#{p},#{v})"))
+    }
+
+    /// The side from `from` to `to`, a line trimmed by its ends.
+    fn side(&mut self, from: [f64; 2], to: [f64; 2]) -> u64 {
+        let line = self.line(from, to);
+        let ends = [self.point(from), self.point(to)];
+        self.add(&format!(
+            "TRIMMED_CURVE('',#{line},(#{}),(#{}),.T.,.CARTESIAN.)",
+            ends[0], ends[1]
+        ))
+    }
+
+    fn circle(&mut self, at: [f64; 2], radius: f64) -> u64 {
+        let at = self.placement(at);
+        self.add(&format!("CIRCLE('',#{at},{radius:?})"))
+    }
+
+    /// The arc of `circle` between two angles.
+    fn arc(&mut self, circle: u64, from: f64, to: f64) -> u64 {
+        self.add(&format!(
+            "TRIMMED_CURVE('',#{circle},(PARAMETER_VALUE({from:?})),(PARAMETER_VALUE({to:?})),.T.,\
+             .PARAMETER.)"
+        ))
+    }
+
+    /// A `kind` of the curves `parts`, each with whether it is run as it is drawn.
+    fn boundary(&mut self, kind: &str, parts: &[(u64, bool)]) -> u64 {
+        let mut segments = Vec::new();
+        for (curve, up) in parts {
+            let up = if *up { ".T." } else { ".F." };
+            segments.push(self.add(&format!(
+                "COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,{up},#{curve})"
+            )));
+        }
+        self.add(&format!("{kind}('',({}),.F.)", Self::refs(&segments)))
+    }
+
+    /// The area in `boundaries`.
+    fn area(&mut self, boundaries: &[u64]) -> u64 {
+        let of = Self::refs(boundaries);
+        self.add(&format!("CURVE_BOUNDED_SURFACE('',#100,({of}),.F.)"))
+    }
+
+    /// The area in one closed curve.
+    fn in_curve(&mut self, curve: u64) -> u64 {
+        let outer = self.boundary("OUTER_BOUNDARY_CURVE", &[(curve, true)]);
+        self.area(&[outer])
+    }
+
+    /// The area `w` wide in x from `x` on and `h` high in y from 0 on, in one polyline.
+    fn rectangle(&mut self, x: f64, [w, h]: [f64; 2]) -> u64 {
+        let corners = [[x, 0.0], [x + w, 0.0], [x + w, h], [x, h], [x, 0.0]];
+        let round = self.polyline(&corners);
+        self.in_curve(round)
+    }
+
+    /// The edge of `curve` between two vertices.
+    fn edge(&mut self, curve: u64, [from, to]: [u64; 2], up: bool) -> u64 {
+        let up = if up { ".T." } else { ".F." };
+        self.add(&format!("EDGE_CURVE('',#{from},#{to},#{curve},{up})"))
+    }
+
+    fn vertex(&mut self, at: [f64; 2]) -> u64 {
+        let p = self.point(at);
+        self.add(&format!("VERTEX_POINT('',#{p})"))
+    }
+
+    /// The loop of `edges`, each with whether it is run from its first vertex.
+    fn edge_loop(&mut self, edges: &[(u64, bool)]) -> u64 {
+        let mut oriented = Vec::new();
+        for (edge, up) in edges {
+            let up = if *up { ".T." } else { ".F." };
+            oriented.push(self.add(&format!("ORIENTED_EDGE('',*,*,#{edge},{up})")));
+        }
+        self.add(&format!("EDGE_LOOP('',({}))", Self::refs(&oriented)))
+    }
+
+    /// The `kind` of face in `loops`, the first its outer bound.
+    fn face(&mut self, kind: &str, loops: &[u64]) -> u64 {
+        let mut bounds = Vec::new();
+        for (k, of) in loops.iter().enumerate() {
+            let bound = if k == 0 {
+                "FACE_OUTER_BOUND"
+            } else {
+                "FACE_BOUND"
+            };
+            bounds.push(self.add(&format!("{bound}('',#{of},.T.)")));
+        }
+        self.add(&format!("{kind}('',({}),#100,.T.)", Self::refs(&bounds)))
+    }
+
+    /// Its records with the solid #40 of the `kind` that moves `of` by `depth` along `d`.
+    fn extruded(mut self, kind: &str, of: u64, d: [f64; 3], depth: f64) -> String {
+        let d = self.direction(d);
+        self.text + &format!("#40={kind}('{NAME}',#{of},#{d},{depth:?});")
+    }
+
+    /// Its records with the solid #40 of the `kind` that turns `of` by `angle` about the axis along
+    /// `d` through `at`.
+    fn revolved(
+        mut self,
+        kind: &str,
+        of: u64,
+        (at, d): ([f64; 2], [f64; 2]),
+        angle: f64,
+    ) -> String {
+        let (at, d) = (self.point(at), self.direction([d[0], d[1], 0.0]));
+        let axis = self.add(&format!("AXIS1_PLACEMENT('',#{at},#{d})"));
+        self.text + &format!("#40={kind}('{NAME}',#{of},#{axis},{angle:?});")
+    }
+}
+
+const EXTRUDED: &str = "EXTRUDED_AREA_SOLID";
+const REVOLVED: &str = "REVOLVED_AREA_SOLID";
+const UP: [f64; 3] = [0.0, 0.0, 1.0];
+/// The y axis of the plane.
+const Y: ([f64; 2], [f64; 2]) = ([0.0, 0.0], [0.0, 1.0]);
+
+/// The direction at 60 degrees to the plane, leaning to x.
+fn leaning() -> [f64; 3] {
+    let a = 60.0f64.to_radians();
+    [cos(a), 0.0, sin(a)]
+}
+
+fn row(
+    what: &str,
+    records: impl Fn(Draft) -> String + 'static,
+    faces: usize,
+    [volume, area]: [f64; 2],
+    centroid: [f64; 3],
+) -> Row {
+    Row {
+        what: what.to_owned(),
+        records: Box::new(move |place| records(Draft::new(place))),
+        faces,
+        volume,
+        area,
+        centroid,
+    }
+}
+
+/// The mean of `f` round a turn: exact to the last digits for a smooth `f`.
+fn round(f: impl Fn(f64) -> f64) -> f64 {
+    const N: u32 = 4096;
+    let at = |k: u32| f(TAU * f64::from(k) / f64::from(N));
+    (0..N).map(at).sum::<f64>() / f64::from(N)
+}
+
+/// 10 x 20, 30 deep: the block of those sizes, in one polyline, in four lines drawn round and in
+/// four drawn as they come.
+#[test]
+fn a_rectangle_straight_up() {
+    let want = [6000.0, 2200.0];
+    let at = [5.0, 10.0, 15.0];
+    let polyline = |mut d: Draft| {
+        let of = d.rectangle(0.0, [10.0, 20.0]);
+        d.extruded(EXTRUDED, of, UP, 30.0)
+    };
+    holds(&row("a polyline", polyline, 6, want, at));
+    let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 20.0], [0.0, 20.0]];
+    let lines = move |mut d: Draft| {
+        let mut sides = Vec::new();
+        for k in 0..4 {
+            let (from, to) = (corners[k], corners[(k + 1) % 4]);
+            sides.push((d.side(from, to), true));
+        }
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &sides);
+        let of = d.area(&[outer]);
+        d.extruded(EXTRUDED, of, UP, 30.0)
+    };
+    holds(&row("lines", lines, 6, want, at));
+    let mixed = move |mut d: Draft| {
+        let mut sides = Vec::new();
+        for k in [2, 0, 3, 1] {
+            let up = k % 2 == 0;
+            let (from, to) = (corners[k], corners[(k + 1) % 4]);
+            let side = if up {
+                d.side(from, to)
+            } else {
+                d.side(to, from)
+            };
+            sides.push((side, up));
+        }
+        // Not said to be the outer one.
+        let outer = d.boundary("BOUNDARY_CURVE", &sides);
+        let of = d.area(&[outer]);
+        d.extruded(EXTRUDED, of, UP, 30.0)
+    };
+    holds(&row("lines in any order", mixed, 6, want, at));
+}
+
+/// The same down, against the plane's normal; how long the direction is written says nothing.
+#[test]
+fn a_rectangle_straight_down() {
+    let records = |mut d: Draft| {
+        let of = d.rectangle(0.0, [10.0, 20.0]);
+        d.extruded(EXTRUDED, of, [0.0, 0.0, -7.0], 30.0)
+    };
+    let at = [5.0, 10.0, -15.0];
+    holds(&row("down", records, 6, [6000.0, 2200.0], at));
+}
+
+/// The same at 60 degrees to the plane, either way: the depth is along the direction, so the solid
+/// is 30 sin 60 high.
+#[test]
+fn a_rectangle_at_an_angle() {
+    let sin60 = sin(60.0f64.to_radians());
+    let volume = 6000.0 * sin60;
+    assert!((volume - 5196.152).abs() < 1e-3);
+    // The sides along x lean with the direction; those along y are square to it.
+    let area = 400.0 + 2.0 * 300.0 * sin60 + 2.0 * 600.0;
+    for way in [1.0, -1.0] {
+        let along = leaning().map(|c| c * way);
+        let records = move |mut d: Draft| {
+            let of = d.rectangle(0.0, [10.0, 20.0]);
+            d.extruded(EXTRUDED, of, along, 30.0)
+        };
+        let at = [5.0 + 7.5 * way, 10.0, 15.0 * sin60 * way];
+        holds(&row("at an angle", records, 6, [volume, area], at));
+    }
+}
+
+/// The rectangle with a round hole of radius 3 in its middle, the hole one circle or two arcs,
+/// drawn either way round: one more face.
+#[test]
+fn a_hole() {
+    let plate = 200.0 - 9.0 * PI;
+    let want = [plate * 30.0, 2.0 * plate + 60.0 * 30.0 + 6.0 * PI * 30.0];
+    for halves in [false, true] {
+        for up in [true, false] {
+            let records = move |mut d: Draft| {
+                let round = d.polyline(&[
+                    [0.0, 0.0],
+                    [10.0, 0.0],
+                    [10.0, 20.0],
+                    [0.0, 20.0],
+                    [0.0, 0.0],
+                ]);
+                let outer = d.boundary("OUTER_BOUNDARY_CURVE", &[(round, true)]);
+                let circle = d.circle([5.0, 10.0], 3.0);
+                let parts = if halves {
+                    let first = d.arc(circle, 0.0, PI);
+                    let last = d.arc(circle, PI, TAU);
+                    if up {
+                        vec![(first, true), (last, true)]
+                    } else {
+                        vec![(last, false), (first, false)]
+                    }
+                } else {
+                    vec![(circle, up)]
+                };
+                let hole = d.boundary("BOUNDARY_CURVE", &parts);
+                // The hole first: the order says nothing.
+                let of = d.area(&[hole, outer]);
+                d.extruded(EXTRUDED, of, UP, 30.0)
+            };
+            holds(&row("a hole", records, 7, want, [5.0, 10.0, 15.0]));
+        }
+    }
+}
+
+/// A disc of radius 5 straight up is the cylinder, and at an angle one with leaning walls, whose
+/// area is the length of the ellipse they show along the direction times the depth.
+#[test]
+fn a_disc() {
+    let sin60 = sin(60.0f64.to_radians());
+    let shown = TAU * 5.0 * round(|t| hypot(sin60 * sin(t), cos(t)));
+    for (along, area, volume, at) in [
+        (UP, 300.0 * PI, 750.0 * PI, [0.0, 0.0, 15.0]),
+        (
+            leaning(),
+            shown * 30.0,
+            750.0 * PI * sin60,
+            [7.5, 0.0, 15.0 * sin60],
+        ),
+    ] {
+        let records = move |mut d: Draft| {
+            let circle = d.circle([0.0, 0.0], 5.0);
+            let of = d.in_curve(circle);
+            d.extruded(EXTRUDED, of, along, 30.0)
+        };
+        let want = [volume, 50.0 * PI + area];
+        holds(&row("a disc", records, 3, want, at));
+    }
+}
+
+/// Half a disc: an arc and the line that closes it.
+#[test]
+fn half_a_disc() {
+    let records = |mut d: Draft| {
+        let circle = d.circle([0.0, 0.0], 5.0);
+        let (arc, line) = (d.arc(circle, 0.0, PI), d.side([-5.0, 0.0], [5.0, 0.0]));
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &[(arc, true), (line, true)]);
+        let of = d.area(&[outer]);
+        d.extruded(EXTRUDED, of, UP, 30.0)
+    };
+    let disc = 12.5 * PI;
+    let want = [disc * 30.0, 2.0 * disc + (5.0 * PI + 10.0) * 30.0];
+    let at = [0.0, 20.0 / (3.0 * PI), 15.0];
+    holds(&row("half a disc", records, 4, want, at));
+}
+
+/// An ellipse of semi-axes 6 and 3.
+#[test]
+fn an_ellipse() {
+    let records = |mut d: Draft| {
+        let at = d.placement([0.0, 0.0]);
+        let ellipse = d.add(&format!("ELLIPSE('',#{at},6.,3.)"));
+        let of = d.in_curve(ellipse);
+        d.extruded(EXTRUDED, of, UP, 30.0)
+    };
+    let length = TAU * round(|t| hypot(6.0 * sin(t), 3.0 * cos(t)));
+    let want = [540.0 * PI, 36.0 * PI + length * 30.0];
+    holds(&row("an ellipse", records, 3, want, [0.0, 0.0, 15.0]));
+}
+
+/// The parabola over the points (0, 0), (5, 10) and (10, 0), a B-spline, and its chord: two thirds
+/// of the box 10 x 5.
+#[test]
+fn a_spline() {
+    let records = |mut d: Draft| {
+        let points = [[0.0, 0.0], [5.0, 10.0], [10.0, 0.0]].map(|p| d.point(p));
+        let points = Draft::refs(&points);
+        let spline = d.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({points}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),\
+             .UNSPECIFIED.)"
+        ));
+        let line = d.side([10.0, 0.0], [0.0, 0.0]);
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &[(spline, true), (line, true)]);
+        let of = d.area(&[outer]);
+        d.extruded(EXTRUDED, of, UP, 3.0)
+    };
+    // y = 2x - x²/5, whose slope falls from 2 to -2: an arc is (s √(1+s²) + asinh s) / 2 in the
+    // slope s, and 5/2 long in x for each of it.
+    let length = 2.5 * (2.0 * 5.0f64.sqrt() + asinh(2.0));
+    let flat = 100.0 / 3.0;
+    let want = [flat * 3.0, 2.0 * flat + (10.0 + length) * 3.0];
+    holds(&row("a spline", records, 4, want, [5.0, 2.0, 1.5]));
+}
+
+/// A face: the rectangle with the hole, by its edges, which run and are oriented either way; and
+/// one by a polygon.
+#[test]
+fn a_face() {
+    let plate = 200.0 - 9.0 * PI;
+    let want = [plate * 30.0, 2.0 * plate + 60.0 * 30.0 + 6.0 * PI * 30.0];
+    let at = [5.0, 10.0, 15.0];
+    for kind in ["FACE_SURFACE", "ADVANCED_FACE"] {
+        let records = move |mut d: Draft| {
+            let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 20.0], [0.0, 20.0]];
+            let vertices = corners.map(|c| d.vertex(c));
+            let mut edges = Vec::new();
+            for k in 0..4 {
+                let (from, to) = (k, (k + 1) % 4);
+                let up = k % 2 == 0;
+                let ends = if up { [from, to] } else { [to, from] };
+                // Its line runs round, so against the edge that does not.
+                let line = d.line(corners[from], corners[to]);
+                edges.push((d.edge(line, ends.map(|v| vertices[v]), up), up));
+            }
+            let outer = d.edge_loop(&edges);
+            let circle = d.circle([5.0, 10.0], 3.0);
+            let start = d.vertex([8.0, 10.0]);
+            let rim = d.edge(circle, [start, start], true);
+            let hole = d.edge_loop(&[(rim, false)]);
+            let of = d.face(kind, &[outer, hole]);
+            d.extruded("EXTRUDED_FACE_SOLID", of, UP, 30.0)
+        };
+        holds(&row(kind, records, 7, want, at));
+    }
+    let records = |mut d: Draft| {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 20.0], [0.0, 20.0]].map(|c| d.point(c));
+        let round = d.add(&format!("POLY_LOOP('',({}))", Draft::refs(&corners)));
+        let of = d.face("FACE_SURFACE", &[round]);
+        d.extruded("EXTRUDED_FACE_SOLID", of, UP, 30.0)
+    };
+    holds(&row("a polygon", records, 6, [6000.0, 2200.0], at));
+}
+
+/// The rectangle from 5 to 10 off the axis and 20 along it: a whole turn is a tube.
+#[test]
+fn a_whole_turn() {
+    for kind in [REVOLVED, "REVOLVED_FACE_SOLID"] {
+        let records = move |mut d: Draft| {
+            let of = if kind == REVOLVED {
+                d.rectangle(5.0, [5.0, 20.0])
+            } else {
+                let corners = [[5.0, 0.0], [10.0, 0.0], [10.0, 20.0], [5.0, 20.0]];
+                let corners = corners.map(|c| d.point(c));
+                let round = d.add(&format!("POLY_LOOP('',({}))", Draft::refs(&corners)));
+                d.face("ADVANCED_FACE", &[round])
+            };
+            d.revolved(kind, of, Y, TAU)
+        };
+        let want = [1500.0 * PI, 750.0 * PI];
+        holds(&row(kind, records, 4, want, [0.0, 10.0, 0.0]));
+    }
+}
+
+/// A part of a turn, right-handed about the axis: from x towards -z about y, and the other way
+/// about -y; from the other side of the axis likewise.
+#[test]
+fn a_part_of_a_turn() {
+    for (angle, x, way) in [
+        (FRAC_PI_2, 5.0, 1.0),
+        (FRAC_PI_2, 5.0, -1.0),
+        (FRAC_PI_2, -10.0, 1.0),
+        (3.0 * FRAC_PI_2, 5.0, 1.0),
+        (0.1, 5.0, 1.0),
+    ] {
+        let records = move |mut d: Draft| {
+            let of = d.rectangle(x, [5.0, 20.0]);
+            d.revolved(REVOLVED, of, ([0.0, 0.0], [0.0, way]), angle)
+        };
+        let part = angle / TAU;
+        let want = [1500.0 * PI * part, 750.0 * PI * part + 200.0];
+        // The first moment of the ring's sector, over its area.
+        let moment = (1000.0 - 125.0) / 3.0 / (75.0 / 2.0 * angle) * x.signum();
+        let at = [
+            moment * sin(angle),
+            10.0,
+            -way * moment * (1.0 - cos(angle)),
+        ];
+        holds(&row("a part of a turn", records, 6, want, at));
+    }
+}
+
+/// Areas that touch the axis or stay off it: a half disc is a ball, a triangle a cone, a disc a
+/// ring.
+#[test]
+fn round_bodies() {
+    let ball = |mut d: Draft| {
+        let circle = d.circle([0.0, 0.0], 6.0);
+        let arc = d.arc(circle, -FRAC_PI_2, FRAC_PI_2);
+        let line = d.side([0.0, 6.0], [0.0, -6.0]);
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &[(arc, true), (line, true)]);
+        let of = d.area(&[outer]);
+        d.revolved(REVOLVED, of, Y, TAU)
+    };
+    let want = [288.0 * PI, 144.0 * PI];
+    holds(&row("a ball", ball, 1, want, [0.0; 3]));
+    let cone = |mut d: Draft| {
+        let round = d.polyline(&[[0.0, 0.0], [5.0, 0.0], [0.0, 12.0], [0.0, 0.0]]);
+        let of = d.in_curve(round);
+        d.revolved(REVOLVED, of, Y, TAU)
+    };
+    let want = [100.0 * PI, 90.0 * PI];
+    holds(&row("a cone", cone, 2, want, [0.0, 3.0, 0.0]));
+    let ring = |mut d: Draft| {
+        let circle = d.circle([10.0, 0.0], 2.0);
+        let of = d.in_curve(circle);
+        d.revolved(REVOLVED, of, Y, TAU)
+    };
+    let both = 80.0 * PI * PI;
+    holds(&row("a ring", ring, 1, [both, both], [0.0; 3]));
+}
+
+/// An axis across the plane's own: the square 2 x 2 about (10, 0) round the line x = y, by the
+/// theorems of Pappus.
+#[test]
+fn an_axis_across_the_plane() {
+    let records = |mut d: Draft| {
+        let round = d.polyline(&[
+            [9.0, -1.0],
+            [11.0, -1.0],
+            [11.0, 1.0],
+            [9.0, 1.0],
+            [9.0, -1.0],
+        ]);
+        let of = d.in_curve(round);
+        d.revolved(REVOLVED, of, ([3.0, 3.0], [2.0, 2.0]), TAU)
+    };
+    let way = TAU * 10.0 / 2.0f64.sqrt();
+    let want = [way * 4.0, way * 8.0];
+    holds(&row("across", records, 4, want, [5.0, 5.0, 0.0]));
+}
+
+/// The one body of `records` in a file whose angles are degrees of `degree` radians.
+fn in_degrees(records: &str, degree: &str) -> Brep {
+    let units = format!(
+        "#11=(CONVERSION_BASED_UNIT('DEGREE',#93)NAMED_UNIT(#94)PLANE_ANGLE_UNIT());
+#93=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE({degree}),#95);
+#94=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);
+#95=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));"
+    );
+    let radians = "#11=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));";
+    let text = part(Unit::Mm, "#40", &(PLAIN.records() + records)).replace(radians, &units);
+    let mut got = read(&text);
+    assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
+    assert!(got.read.skipped.is_empty(), "{:?}", got.read.skipped);
+    got.built.remove(0).body
+}
+
+/// The angle is in the file's unit, and 360 of its degrees are a whole turn however the degree is
+/// rounded: no slit and no caps.
+#[test]
+fn a_turn_in_degrees() {
+    let turned = |angle: f64| {
+        let mut d = Draft::new(PLAIN);
+        let of = d.rectangle(5.0, [5.0, 20.0]);
+        d.revolved(REVOLVED, of, Y, angle)
+    };
+    for degree in ["0.017453292519943295", "0.01745329252", "0.0174533"] {
+        let whole = in_degrees(&turned(360.0), degree);
+        assert_eq!(whole.faces().count(), 4, "{degree}");
+        near(measure(&whole).volume, 1500.0 * PI, 1500.0 * PI, degree);
+    }
+    let quarter = in_degrees(&turned(90.0), "0.017453292519943295");
+    assert_eq!(quarter.faces().count(), 6);
+    near(
+        measure(&quarter).volume,
+        375.0 * PI,
+        375.0 * PI,
+        "a quarter",
+    );
+}

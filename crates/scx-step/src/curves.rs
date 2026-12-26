@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_num::vector3d::Point3;
+use scx_p21::error::{Counted, EntityCause, Limit};
 use scx_p21::part42::geom::Curve as FileCurve;
 use scx_p21::part42::read::Reader;
 use scx_p21::product::{ItemKind, ProductStructure};
@@ -47,6 +48,9 @@ pub const MAX_CURVES: usize = 1_000_000;
 
 /// How deep a composite curve's segments are followed into composite curves.
 const MAX_DEPTH: usize = 16;
+
+/// What a composite curve past [`MAX_DEPTH`] is refused as needing.
+const DEEP: &str = "a curve of fewer composite curves in one another";
 
 /// How far (mm) an end of a curve may be from it where the file states no greater uncertainty.
 const NEAR: f64 = 1e-3;
@@ -382,11 +386,7 @@ impl<'a> Work<'a> {
             out.left_out.push((set.entity, BuildError::Cancelled));
             return (out, false);
         }
-        let units = set.context.units;
-        let near = match set.context.uncertainty {
-            Uncertainty::Stated(u) => u.max(NEAR),
-            Uncertainty::Absent => NEAR,
-        };
+        let (units, near) = (set.context.units, near(&set.context));
         let key = ([units.len, units.ang, near].map(f64::to_bits), set.plane);
         let (mut reader, mut pieces) = self.readers.remove(&key).unwrap_or_else(|| {
             let source = Source {
@@ -577,26 +577,14 @@ impl<'a> Work<'a> {
         let e = get(self.ex, id)?;
         if let Some(name) = COMPOSITE.into_iter().find(|n| e.has(n)) {
             if depth >= MAX_DEPTH {
-                let why = wrong(e, id, "a curve of fewer composite curves in one another");
+                let why = wrong(e, id, DEEP);
                 return Err(Fault::Deep(BuildError::Malformed(Box::new(why))));
             }
             let mut out = Vec::new();
             for segment in self.list(id, name, 1)? {
-                let s = get(self.ex, segment)?;
-                let p = SEGMENTS.into_iter().find_map(|n| s.record(n));
-                let p = p.ok_or_else(|| wrong(s, segment, "COMPOSITE_CURVE_SEGMENT"))?;
-                let (same, parent) = (boolean(segment, p, 1)?, reference(segment, p, 2)?);
+                let (same, parent) = parent_of(self.ex, segment)?;
                 let parent = self.pieces(parent, reader, made, near, depth + 1, cx)?;
-                self.follow(parent.len())?;
-                if !same {
-                    // Turning a spline makes it anew.
-                    self.follow(parent.iter().map(|p| weight(bounded::made_of(p))).sum())?;
-                }
-                if same {
-                    out.extend(parent.iter().cloned());
-                } else {
-                    out.extend(parent.iter().rev().map(CurvePiece::turned));
-                }
+                self.run(&parent, same, &mut out)?;
             }
             return Ok(out);
         }
@@ -654,6 +642,19 @@ impl<'a> Work<'a> {
         })
     }
 
+    /// Adds `pieces` to `out`, run as they are or, not `up`, the other way, and counts them first.
+    fn run(&mut self, pieces: &[CurvePiece], up: bool, out: &mut Vec<CurvePiece>) -> Made<()> {
+        self.follow(pieces.len())?;
+        if up {
+            out.extend(pieces.iter().cloned());
+        } else {
+            // Turning a spline makes it anew.
+            self.follow(pieces.iter().map(|p| weight(bounded::made_of(p))).sum())?;
+            out.extend(pieces.iter().rev().map(CurvePiece::turned));
+        }
+        Ok(())
+    }
+
     /// The point of the vertex at `index` of the edge `id`.
     fn vertex(&self, reader: &Source<'a>, id: u64, p: &[Param], index: usize) -> Made<Point3> {
         let at = vertex_point(self.ex, reference(id, p, index)?)?;
@@ -675,6 +676,136 @@ const SEGMENTS: [&str; 2] = [
     "COMPOSITE_CURVE_SEGMENT",
     "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT",
 ];
+
+/// Whether the segment `id` of a composite curve runs as its parent curve, and that (entity id).
+fn parent_of(ex: &Exchange, id: u64) -> Result<(bool, u64), P21Error> {
+    let s = get(ex, id)?;
+    let p = SEGMENTS.into_iter().find_map(|n| s.record(n));
+    let p = p.ok_or_else(|| wrong(s, id, "COMPOSITE_CURVE_SEGMENT"))?;
+    Ok((boolean(id, p, 1)?, reference(id, p, 2)?))
+}
+
+/// How far (mm) an end of a curve read in `context` may be from it.
+pub(crate) fn near(context: &Resolved) -> f64 {
+    match context.uncertainty {
+        Uncertainty::Stated(u) => u.max(NEAR),
+        Uncertainty::Absent => NEAR,
+    }
+}
+
+/// Whether every composite curve that the curves `ids` are made of is there, and none is made of
+/// itself. Each is gone through once.
+///
+/// # Errors
+///
+/// The first fault, at the record that has it, within those it is reached through:
+/// [`EntityCause::Cycle`] for a curve made of itself.
+pub(crate) fn check(ex: &Exchange, ids: &[u64]) -> Result<(), P21Error> {
+    fn walk(
+        ex: &Exchange,
+        id: u64,
+        path: &mut Vec<u64>,
+        done: &mut BTreeSet<u64>,
+    ) -> Result<(), P21Error> {
+        if path.contains(&id) {
+            return Err(P21Error::entity(id, EntityCause::Cycle));
+        }
+        if done.contains(&id) {
+            return Ok(());
+        }
+        let e = get(ex, id)?;
+        if let Some(p) = COMPOSITE.into_iter().find_map(|n| e.record(n)) {
+            if path.len() >= MAX_DEPTH {
+                return Err(wrong(e, id, DEEP));
+            }
+            path.push(id);
+            for segment in refs(id, p, 1)? {
+                parent_of(ex, segment)
+                    .and_then(|(_, parent)| walk(ex, parent, path, done))
+                    .map_err(|e| e.within(id))?;
+            }
+            path.pop();
+        }
+        done.insert(id);
+        Ok(())
+    }
+    let (mut path, mut done) = (Vec::new(), BTreeSet::new());
+    ids.iter()
+        .try_for_each(|&id| walk(ex, id, &mut path, &mut done))
+}
+
+/// A curve, an edge or a `POLY_LOOP` that bounds an area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Bound {
+    /// The entity id.
+    pub entity: u64,
+    /// Whether it is run the way it is written.
+    pub up: bool,
+}
+
+/// The pieces of `bounds`, one after another, read in the units of `context`: each made as a free
+/// curve of a set is. At most [`MAX_CURVES`] in all.
+///
+/// # Errors
+///
+/// The first that is not made, with its reason.
+pub(crate) fn pieces(
+    ex: &Exchange,
+    context: &Resolved,
+    bounds: &[Bound],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<CurvePiece>, BuildError> {
+    let mut work = Work {
+        ex,
+        styles: BTreeMap::new(),
+        readers: BTreeMap::new(),
+        followed: 0,
+    };
+    let mut source = Source {
+        reader: Reader::new(ex, context.units),
+        plane: false,
+    };
+    let (near, mut made, mut out) = (near(context), Pieces::new(), Vec::new());
+    for &Bound { entity: id, up } in bounds {
+        let done = work
+            .follow(1)
+            .and_then(|()| work.pieces(id, &mut source, &mut made, near, 0, cx))
+            .and_then(|of| work.run(&of, up, &mut out));
+        match done {
+            Ok(()) => {}
+            Err(Fault::Of(why) | Fault::Deep(why)) => return Err(why),
+            Err(Fault::Full) => {
+                let limit = Limit::TooManyItems {
+                    id,
+                    what: Counted::Curves,
+                    count: work.followed,
+                    limit: MAX_CURVES,
+                };
+                return Err(P21Error::Exhausted(limit).into());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// How many chains `pieces` make, each run on from the one before: one ends where the next piece
+/// starts farther than `near` (mm) from it, or where it is back at its start.
+pub(crate) fn chains(pieces: &[CurvePiece], near: f64) -> usize {
+    let mut count = 0;
+    let mut open: Option<[Point3; 2]> = None;
+    for piece in pieces {
+        let [from, to] = piece.ends();
+        let first = match open {
+            Some([first, last]) if (from - last).length() <= near => first,
+            _ => {
+                count += 1;
+                from
+            }
+        };
+        open = ((to - first).length() > near).then_some([first, to]);
+    }
+    count
+}
 
 /// The point (entity id) of a `VERTEX_POINT`.
 fn vertex_point(ex: &Exchange, id: u64) -> Result<u64, P21Error> {

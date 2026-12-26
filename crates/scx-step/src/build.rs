@@ -44,6 +44,7 @@ use crate::import::{
 };
 use crate::read::{Whole, read_with};
 use crate::skeleton::{Loop, boolean, get, reference, refs, wrong};
+use crate::solids;
 use crate::tessellated::Reads;
 use crate::{
     FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet,
@@ -109,6 +110,10 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
 
 /// [`build`] on `work`.
 fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
+    if solids::is_constructed(ex, body.entity) {
+        let made = solids::build(ex, body, cx, work)?;
+        return finished(body, made, Assembled::default(), None, cx, work);
+    }
     uses::bounded(ex, body.entity, faces_of(body))?;
     if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
         return exterior(ex, body, keep, cx, work);

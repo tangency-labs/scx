@@ -6,19 +6,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use scx_p21::error::EntityCause;
-use scx_p21::product::{self, BodyKind, ItemKind};
+use scx_p21::product::{self, ItemKind};
 use scx_p21::units::{MissingUnits, UnitKind, Units};
 use scx_p21::{Exchange, Instance, P21Error, Param, protocol};
 
+use crate::complete::{is_new, turn};
 use crate::composite;
 use crate::construction::ConstructionKind;
 use crate::curves::{self, CurveSetKind, ImportedCurves};
 use crate::error::StepError;
 use crate::external;
-use crate::products::{self, Lengths, ProductTree, Related, is_face_based};
+use crate::products::{self, Lengths, ProductTree, Related, is_new_body};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::shapes;
 use crate::skeleton::{self, ShellPlan};
+use crate::solids;
 use crate::tessellated::{self, Contexts, ListedMesh, Reads};
 use crate::units::{self, Resolved, UnitsFault};
 use crate::unused;
@@ -155,7 +157,8 @@ impl ReadOptions {
 /// Whether a body is a solid or a sheet (01: `scx-step` reads both).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolidOrSheet {
-    /// `MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS`.
+    /// `MANIFOLD_SOLID_BREP`, `BREP_WITH_VOIDS`, `FACETED_BREP` or a solid by construction
+    /// (`BLOCK`, ...).
     Solid,
     /// `SHELL_BASED_SURFACE_MODEL` or `FACE_BASED_SURFACE_MODEL`.
     Sheet,
@@ -183,7 +186,8 @@ pub struct ImportedBody {
     pub representation: Option<u64>,
     /// The units and uncertainty of that representation's context.
     pub context: Resolved,
-    /// Its shells: a solid's outer shell first, then its voids.
+    /// Its shells: a solid's outer shell first, then its voids; none for a solid the file gives by
+    /// its construction (`BLOCK`, ...), which is read again from `entity` where it is built.
     pub shells: Vec<ShellPlan>,
     /// How tight its build proves its gaps: the read's [`ReadOptions::proved_to`].
     pub proved_to: ProvedTo,
@@ -440,13 +444,13 @@ pub(crate) fn read_with(
     // Whether a representation the products reach lists something read as a body: a body,
     // or a tessellated item (read by `tessellated`). Only a file whose representations list
     // none is read from its unlisted topology (below).
-    // A FACE_BASED_SURFACE_MODEL does not count: it was not read once, and what was read of a
-    // file then is still read.
+    // A body of a kind that was not read once (`complete::is_new`) does not count: what was read
+    // of a file then is still read.
     let mut lists_any = false;
     let mut read_with: BTreeMap<usize, Result<Resolved, UnitsFault>> = BTreeMap::new();
     for (r, rep) in products.representations.iter().enumerate() {
-        // Nor do the units of a face-based model refuse a file: it is skipped for them.
-        let lists = |i: &product::Item| own.get(&i.entity) == Some(&r) && !is_face_based(i);
+        // Nor do the units of such a body refuse a file: it is skipped for them.
+        let lists = |i: &product::Item| own.get(&i.entity) == Some(&r) && !is_new_body(i);
         if rep.items.iter().any(lists) {
             let context = resolve(Some(rep.entity), rep.context)
                 .map_err(|fault| refused(Some(rep.entity), rep.context, fault))?;
@@ -454,10 +458,10 @@ pub(crate) fn read_with(
         }
     }
     let mut seen = BTreeSet::new();
-    let mut face_based = BTreeSet::new();
+    let mut turns = BTreeMap::new();
     for (r, rep) in whole.representations.iter().enumerate() {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
-            ItemKind::Body(k) => *k != BodyKind::FaceBasedSurfaceModel,
+            ItemKind::Body(k) => !is_new(*k),
             ItemKind::Other(name) => tessellated::is_name(name),
             _ => false,
         });
@@ -470,10 +474,9 @@ pub(crate) fn read_with(
             })
             .collect();
         for (item, kind) in listed {
-            if kind == BodyKind::FaceBasedSurfaceModel {
-                face_based.insert(item.entity);
+            if is_new(kind) {
+                turns.insert(item.entity, turn(kind));
             }
-            let planned = skeleton::body(ex, item.entity, kind, opts.closed_models);
             let (own, layer) = (own.get(&item.entity), layered.get(&item.entity));
             let (r, of) = match (own, layer) {
                 (Some(&own), _) => (own, Of::Part),
@@ -491,6 +494,10 @@ pub(crate) fn read_with(
                 .or_insert_with(|| resolve(representation, by.context));
             let units = |fault| P21Error::entity(by.entity, EntityCause::Units(fault));
             let context = context.map_err(units);
+            let planned = match &context {
+                Ok(c) if kind.is_constructed() => solids::plan(ex, item.entity, c),
+                _ => skeleton::body(ex, item.entity, kind, opts.closed_models),
+            };
             plan(
                 item.entity,
                 &item.name,
@@ -566,7 +573,7 @@ pub(crate) fn read_with(
             }
         }
     }
-    number_last([&mut bodies, &mut layers, &mut construction], &face_based);
+    number_by_turn([&mut bodies, &mut layers, &mut construction], &turns);
     of_units.sort_by_key(|(representation, _)| *representation);
     warnings.extend(of_units.into_iter().map(|(_, w)| w));
     let mut contexts = Contexts::new(ex, opts);
@@ -587,8 +594,8 @@ pub(crate) fn read_with(
     // is said.
     let origins: BTreeSet<usize> = whole.maps.iter().map(|m| m.representation).collect();
     let of_parts: BTreeSet<usize> = products.maps.iter().map(|m| m.representation).collect();
-    let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_)) && !is_face_based(i);
-    let other = |i: &product::Item| set_by.contains_key(&i.entity) || is_face_based(i);
+    let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_)) && !is_new_body(i);
+    let other = |i: &product::Item| set_by.contains_key(&i.entity) || is_new_body(i);
     let mapped = |i: &product::Item| matches!(i.kind, ItemKind::Mapped { .. });
     let mesh = |i: &product::Item| read_in.contains_key(&i.entity);
     let both = whole.representations.iter().zip(&products.representations);
@@ -804,14 +811,15 @@ pub(crate) fn read_with(
     })
 }
 
-/// Numbers the bodies of the entities `last` after all others, in all of `lists`, and puts each list
-/// in the order of the numbers: these were not read once, and the others keep their numbers.
-fn number_last(mut lists: [&mut Vec<ImportedBody>; 3], last: &BTreeSet<u64>) {
-    if last.is_empty() {
+/// Numbers the bodies in all of `lists` by the turn in which their kind came to be read ([`turn`]),
+/// and puts each list in the order of the numbers, so that those of earlier turns keep theirs.
+/// `turns` has the entities whose turn is not the first.
+fn number_by_turn(mut lists: [&mut Vec<ImportedBody>; 3], turns: &BTreeMap<u64, u8>) {
+    if turns.is_empty() {
         return;
     }
     let mut all: Vec<&mut ImportedBody> = lists.iter_mut().flat_map(|l| l.iter_mut()).collect();
-    all.sort_by_key(|b| (last.contains(&b.entity), b.number));
+    all.sort_by_key(|b| (turns.get(&b.entity).copied().unwrap_or_default(), b.number));
     for (number, b) in all.into_iter().enumerate() {
         b.number = number;
     }
@@ -890,8 +898,7 @@ fn any_representation_lists_a_body(ex: &Exchange) -> bool {
             .is_some_and(|items| {
                 items.iter().filter_map(Param::as_ref_id).any(|i| {
                     ex.get(i).is_some_and(|ie| {
-                        product::body_kind(ie.name())
-                            .is_some_and(|k| k != BodyKind::FaceBasedSurfaceModel)
+                        product::body_kind(ie.name()).is_some_and(|k| !is_new(k))
                             || tessellated::is_item(ie)
                     })
                 })

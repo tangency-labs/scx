@@ -178,7 +178,10 @@ These are not core. The feature families among them (07 §10, research 89) depen
   classification. A file written by `scx-record` is exact, so its reader has nothing to heal.
 - **Exchange without operations.** `scx-step` depends on `scx-p21`, `scx-bodyq`, `scx-stitch` and
   `scx-check`, not on Booleans, so reading STEP pulls in neither `scx-boolean` nor `scx-make`. This is revised
-  after review-architecture-v2 (S3), where the earlier `scx-heal` pulled both.
+  after review-architecture-v2 (S3), where the earlier `scx-heal` pulled both. Corrected 12-26: it
+  has pulled in both since it uses `scx-repair` and `scx-mesh`, and it uses `scx-make` and
+  `scx-planar` itself for the solids a file gives by their construction (issue 562); no Boolean is
+  run to read a file.
 
 ### 1.3 What maps where: the inventory
 

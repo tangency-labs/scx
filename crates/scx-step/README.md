@@ -8,6 +8,9 @@ them.
 - Reading AP203, AP214 and AP242 files through [scx-p21](../scx-p21/README.md), and writing AP242.
 - Solids and sheets on planes, cylinders, cones, spheres, tori, B-spline, revolved and extruded
   surfaces. A spline surface that is proved to be an analytic one is built as that.
+- Solids a file gives only by their construction: blocks, cylinders, cones, spheres, tori, wedges,
+  and plane areas or faces extruded or revolved. Boolean trees, half spaces and swept discs are
+  not read yet; the report names them.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Tessellated shapes, kept as meshes beside the bodies.
@@ -41,7 +44,8 @@ that cannot be built is reported with its cause, and the rest of the file is sti
   [scx-curve](../scx-curve/README.md), [scx-surface](../scx-surface/README.md),
   [scx-ssi](../scx-ssi/README.md), [scx-brep](../scx-brep/README.md),
   [scx-mass](../scx-mass/README.md), [scx-check](../scx-check/README.md),
-  [scx-stitch](../scx-stitch/README.md), [scx-repair](../scx-repair/README.md) and
+  [scx-stitch](../scx-stitch/README.md), [scx-planar](../scx-planar/README.md),
+  [scx-make](../scx-make/README.md), [scx-repair](../scx-repair/README.md) and
   [scx-mesh](../scx-mesh/README.md).
 - Used by [scx-iges](../scx-iges/README.md), [scx-cadir](../scx-cadir/README.md),
   [scx-rig](../scx-rig/README.md) and [scx-fuzz](../scx-fuzz/README.md).

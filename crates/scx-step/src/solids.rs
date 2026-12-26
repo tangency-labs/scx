@@ -1,0 +1,282 @@
+// Written for solidcorex. Apache-2.0.
+//! The solids a file gives by their construction alone, not by their faces: the primitives of
+//! ISO 10303-42 (`BLOCK`, `SPHERE`, ...), and the areas and faces swept along a line or round an
+//! axis (`EXTRUDED_AREA_SOLID`, ...).
+//!
+//! `scx-make` makes each of them, so what is here only says how the sizes and the placement of
+//! the file are those of its constructors, and [`area`] says what region is swept. The read decides
+//! what the data alone does ([`read()`]): a body with a fault there is [`Skipped`](crate::Skipped)
+//! with it. The build ([`build()`]) makes the body, in the document's resolution, and a body it
+//! cannot make is [`Unbuilt`](crate::Unbuilt).
+//!
+//! Such a body has no shell, face, edge or vertex in the file: [`ImportedBody::shells`] is empty,
+//! and so are the entities of its [`Built`](crate::Built).
+
+mod area;
+
+use std::f64::consts::TAU;
+
+use scx_brep::Brep;
+use scx_brep::op::Cx;
+use scx_make::{
+    MakeError, Orientation, Path, PathFrame, Piece, Shape, Span, Turn, block, cone, cylinder,
+    extrude_arcs_joined, revolve_arcs_joined, sphere, sweep_joined, torus, wedge,
+};
+use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::error::{EntityCause, InvalidValue};
+use scx_p21::part42::geom::{Axis1, Placement, Solid};
+use scx_p21::part42::read::Reader;
+use scx_p21::product::{BodyKind, body_kind};
+use scx_p21::{Exchange, P21Error};
+use scx_planar::CurveRegion;
+
+use crate::curves::near;
+use crate::geom::{default_ref, frame};
+use crate::import::BuildError;
+use crate::units::Resolved;
+use crate::{ImportedBody, ShellPlan, SolidOrSheet};
+use area::Area;
+
+/// Whether the body `#id` is given by its construction.
+pub(crate) fn is_constructed(ex: &Exchange, id: u64) -> bool {
+    let kind = ex.get(id).and_then(|e| body_kind(e.name()));
+    kind.is_some_and(BodyKind::is_constructed)
+}
+
+/// A solid as `scx-make` is asked for it.
+#[derive(Clone, Debug, PartialEq)]
+enum Plan {
+    /// A primitive.
+    Primitive(Primitive),
+    /// The area moved so far.
+    Extruded(Area, Vec3),
+    /// The area turned by an angle about the y axis of its frame.
+    Revolved(Area, f64),
+}
+
+/// A primitive as its constructor takes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Primitive {
+    /// The box from the frame's origin.
+    Block(Frame, [f64; 3]),
+    /// The cylinder of a radius from the frame's origin up to a height.
+    Cylinder(Frame, f64, f64),
+    /// The cone of a radius at the frame's origin and one at a height.
+    Cone(Frame, [f64; 2], f64),
+    /// The ball of a radius about the frame's origin.
+    Sphere(Frame, f64),
+    /// The ring of a major and a minor radius about the frame's z axis.
+    Torus(Frame, [f64; 2]),
+    /// The box from the frame's origin that is so long in x at the end of its y.
+    Wedge(Frame, [f64; 3], f64),
+}
+
+/// The solid `#id` in millimetres, its placement made a frame.
+///
+/// # Errors
+///
+/// What the data has wrong, at the entity that has it: [`Reader::solid`]'s causes, those of the
+/// area ([`area::read`]), a placement whose directions make no frame, and an area that is moved
+/// along its plane or turned about an axis outside it.
+fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<Plan, P21Error> {
+    let invalid = |why| P21Error::entity(id, EntityCause::Invalid(why));
+    let placed = |p: Option<Frame>| p.ok_or_else(|| invalid(InvalidValue::SolidPlacement));
+    let at = |p: &Placement| placed(frame(p));
+    let about = |a: Axis1| {
+        placed(frame(&Placement {
+            origin: a.origin,
+            axis: a.direction,
+            ref_direction: None,
+        }))
+    };
+    let mut reader = Reader::new(ex, context.units);
+    let solid = reader.solid(id)?;
+    let primitive = match solid {
+        Solid::Block { position, size } => Primitive::Block(at(&position)?, size),
+        Solid::Cylinder {
+            position,
+            height,
+            radius,
+        } => Primitive::Cylinder(about(position)?, radius, height),
+        Solid::Cone {
+            position,
+            height,
+            radius,
+            semi_angle,
+        } => {
+            // It widens against the axis, from its narrow end at the location: up the frame of
+            // the axis turned.
+            let f = about(position)?;
+            let down = -f.z().as_vec();
+            let down = placed(Frame::new(f.origin(), down, default_ref(down)))?;
+            let base = radius + height * fmath::tan(semi_angle);
+            Primitive::Cone(down, [radius, base], height)
+        }
+        Solid::Sphere {
+            radius,
+            centre: [x, y, z],
+        } => {
+            let centre = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X);
+            Primitive::Sphere(placed(centre)?, radius)
+        }
+        Solid::Torus {
+            position,
+            major_radius,
+            minor_radius,
+        } => Primitive::Torus(about(position)?, [major_radius, minor_radius]),
+        Solid::Wedge {
+            position,
+            size,
+            ltx,
+        } => Primitive::Wedge(at(&position)?, size, ltx),
+        Solid::Extruded {
+            swept,
+            direction,
+            depth,
+        } => {
+            let area = area::read(ex, swept, &mut reader).map_err(|e| e.within(id))?;
+            let by = area.moved(direction, depth);
+            let by = by.ok_or_else(|| invalid(InvalidValue::SolidDirection))?;
+            return Ok(Plan::Extruded(area, by));
+        }
+        Solid::Revolved { swept, axis, angle } => {
+            let area = area::read(ex, swept, &mut reader).map_err(|e| e.within(id))?;
+            let about = area.about(&axis, near(context));
+            let area = about.ok_or_else(|| invalid(InvalidValue::SolidAxis))?;
+            return Ok(Plan::Revolved(area, angle));
+        }
+        _ => {
+            let why = EntityCause::WrongType {
+                expected: "a solid this crate builds",
+                found: ex.get(id).map_or("", |e| e.name()).to_owned(),
+            };
+            return Err(P21Error::entity(id, why));
+        }
+    };
+    Ok(Plan::Primitive(primitive))
+}
+
+/// What the solid `#id` is planned as where [`read()`] reads it: a solid of no shells, as the build
+/// reads it again.
+///
+/// # Errors
+///
+/// As [`read()`].
+pub(crate) fn plan(
+    ex: &Exchange,
+    id: u64,
+    context: &Resolved,
+) -> Result<(SolidOrSheet, Vec<ShellPlan>), P21Error> {
+    read(ex, id, context).map(|_| (SolidOrSheet::Solid, Vec::new()))
+}
+
+/// The body of `body`, a solid given by its construction, on what is left of `work`.
+///
+/// # Errors
+///
+/// [`BuildError::Malformed`] as [`read()`], and for an axis that leaves the plane along an area as
+/// large as the one it turns ([`Area::holds_axis`]); the faults of the curves round a swept area and
+/// of that ([`Area::region`]); and [`BuildError::Solid`] with the constructor's refusal: a size within
+/// the document's resolution, an area on both sides of the axis it turns about.
+pub(crate) fn build(
+    ex: &Exchange,
+    body: &ImportedBody,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<Brep, BuildError> {
+    let plan = read(ex, body.entity, &body.context)?;
+    let context = &body.context;
+    let made = match plan {
+        Plan::Primitive(of) => cx.metered(work, |cx| primitive(of, cx)),
+        Plan::Extruded(area, by) => {
+            let region = area.region(ex, context, cx, work)?;
+            cx.metered(work, |cx| extruded(&region, &area.frame, by, cx))
+        }
+        Plan::Revolved(area, angle) => {
+            let region = area.region(ex, context, cx, work)?;
+            if !area.holds_axis(&region, near(context)) {
+                let why = EntityCause::Invalid(InvalidValue::SolidAxis);
+                return Err(P21Error::entity(body.entity, why).into());
+            }
+            cx.metered(work, |cx| revolved(&region, &area.frame, angle, cx))
+        }
+    };
+    made.map_err(|cause| {
+        if cause.kind() == ErrorKind::Cancelled {
+            return BuildError::Cancelled;
+        }
+        BuildError::Solid {
+            entity: body.entity,
+            cause: Box::new(cause),
+        }
+    })
+}
+
+/// The region of the plane of `frame` moved by `by`.
+fn extruded(
+    region: &CurveRegion,
+    frame: &Frame,
+    by: Vec3,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, MakeError> {
+    let (region, joins) = (&region.region, &region.joins);
+    let z = frame.z().as_vec();
+    let height = by.dot(z);
+    // Square to the plane, but for the rounding of the two directions.
+    if (by - z * height).length() <= cx.doc.resolution().zone().mm() {
+        let [low, high] = [height.min(0.0), height.max(0.0)].map(Length::from_mm);
+        return Ok(extrude_arcs_joined(region, joins, frame, Span::new(low, high), cx)?.body);
+    }
+    let from = frame.origin();
+    let along = Piece::Line {
+        from,
+        to: from + by,
+    };
+    let path = Path::new(&[along], cx.doc.resolution())?;
+    let kept = PathFrame::Shaped(Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.0,
+        },
+        ..Shape::PLAIN
+    });
+    Ok(sweep_joined(region, joins, frame, &path, &kept, cx)?.body)
+}
+
+/// The region of the plane of `frame` turned by `angle` about its y axis.
+fn revolved(
+    region: &CurveRegion,
+    frame: &Frame,
+    angle: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, MakeError> {
+    let turn = if angle < TAU {
+        Turn::Partial {
+            from: 0.0,
+            to: angle,
+        }
+    } else {
+        Turn::Full
+    };
+    Ok(revolve_arcs_joined(&region.region, &region.joins, frame, turn, cx)?.body)
+}
+
+fn primitive(plan: Primitive, cx: &mut Cx<'_>) -> Result<Brep, MakeError> {
+    let mm = Length::from_mm;
+    Ok(match plan {
+        Primitive::Block(at, size) => block(&at, size.map(mm), cx)?.body,
+        Primitive::Cylinder(at, radius, height) => cylinder(&at, mm(radius), mm(height), cx)?.body,
+        Primitive::Cone(at, radii, height) => cone(&at, radii.map(mm), mm(height), cx)?.body,
+        Primitive::Sphere(at, radius) => sphere(&at, mm(radius), cx)?.body,
+        Primitive::Torus(at, [major, minor]) => torus(&at, mm(major), mm(minor), cx)?.body,
+        Primitive::Wedge(at, size, ltx) => {
+            let top = [mm(0.0), mm(ltx)];
+            let along = [mm(0.0), mm(size[2])];
+            wedge(&at, size.map(mm), top, along, cx)?.body
+        }
+    })
+}
