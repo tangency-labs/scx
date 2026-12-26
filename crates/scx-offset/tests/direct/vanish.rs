@@ -3246,3 +3246,70 @@ fn a_far_arc_in_the_wall_of_a_recess_is_not_taken_for_its_notch() {
         body = done.body;
     }
 }
+
+/// The bore has 0.1 of stock left at the ridge. A 0.25 chamfer
+/// breaks into it. Returning to width 0.1 just touches the circle,
+/// then a complete hole opens in the top and the bevel can vanish.
+#[test]
+fn a_returning_bevel_releases_a_bore_before_closing() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = scx_make::block(&Frame::WORLD, [mm(10.), mm(10.), mm(4.)], cx)
+        .unwrap()
+        .body;
+    let drill = scx_make::cylinder(&frame(8.9, 5., -1.), mm(1.), mm(6.), cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&b, &drill, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let edge = stock
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                (p.x - 10.).abs() < 1e-8 && (p.z - 4.).abs() < 1e-8
+            })
+        })
+        .unwrap();
+    let cut = scx_blend::blend(
+        &stock,
+        &[BlendAsk {
+            edges: vec![edge.id()],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.25))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body
+    .compact()
+    .0;
+    let id = cut.faces().find(sloped).unwrap().id();
+    let volume = valid(&stock, cx);
+    let mut low = PlainCx::with_budget(10);
+    assert!(matches!(
+        direct::move_faces(&cut, &[id], Motion::Offset(mm(0.15)), &mut low.cx(&doc)),
+        Err(scx_offset::OffsetError::Exhausted)
+    ));
+    for width in [0.1_f64, 0.099, 0.05, 0., -0.03] {
+        let offset = mm((0.25 - width) / 2f64.sqrt());
+        let out = direct::move_faces(&cut, &[id], Motion::Offset(offset), cx).unwrap();
+        no_tool(&out.changes);
+        let left = width.max(0.);
+        let want = volume - 5. * left * left;
+        assert!((valid(&out.body, cx) - want).abs() < 1e-8);
+        if width <= 0. {
+            assert!(!out.body.faces().any(|f| sloped(&f)));
+            assert!(out.changes.faces.kept(id).is_empty());
+        } else {
+            let face = out.body.faces().find(sloped).unwrap().id();
+            assert_eq!(out.changes.faces.kept(id), [face]);
+            let back = direct::move_faces(&out.body, &[face], Motion::Offset(mm(-offset.mm())), cx)
+                .unwrap();
+            assert!((valid(&back.body, cx) - valid(&cut, cx)).abs() < 1e-8);
+        }
+    }
+}
