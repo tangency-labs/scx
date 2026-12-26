@@ -274,3 +274,104 @@ fn a_stopped_build_is_not_made() {
         assert!(e.name.contains("stop"), "{mode:?}: {e:?}");
     }
 }
+
+const BUSHING: &str = include_str!("../cases/keyed_bushing.rhai");
+const HOUSING: &str = include_str!("../cases/vented_housing.rhai");
+const STOPS: &str = include_str!("../cases/diagonal_stops.rhai");
+
+/// The grids include intentional line contacts. Parse those recipes too, but
+/// only ask the kernel for the ordinary, unambiguous controls below.
+#[test]
+fn the_contact_grids_and_proposed_points_load() {
+    for source in [
+        BUSHING,
+        HOUSING,
+        STOPS,
+        include_str!("../cases/scarf_panel.rhai"),
+        include_str!("../cases/boss_bridge.rhai"),
+        include_str!("../cases/tri_tangent_lug.rhai"),
+    ] {
+        let case = load(source, &Point::new()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!case.gates.is_empty() && !case.sweeps.is_empty());
+        for p in case
+            .gates
+            .iter()
+            .cloned()
+            .chain(case.sweeps.iter().flat_map(scx_lab::case::Sweep::points))
+        {
+            let at_p = load(source, &p).unwrap_or_else(|e| panic!("{} at {p:?}: {e}", case.name));
+            assert!(at_p.show.is_some(), "{} at {p:?}", case.name);
+        }
+    }
+}
+
+fn check_solid(source: &str, values: &[(&str, Value)], want: f64) {
+    let case = load(source, &at(values)).unwrap_or_else(|e| panic!("{e}"));
+    for m in run(&case, &Mode::BOTH).modes {
+        assert!(m.not_made.is_none() && m.unmet.is_empty(), "{m:?}");
+        assert!(m.findings.is_empty() && m.undecided == 0, "{m:?}");
+        assert!(
+            m.volume.is_some_and(|(v, _)| (v - want).abs() < 1e-4),
+            "{m:?}"
+        );
+    }
+}
+
+#[test]
+fn a_keyway_removes_the_same_segment_across_or_away_from_the_seam() {
+    // At x = 10 the keyway misses the bore. The removed section is
+    // the sector of angle 2 asin(3/12) plus its two triangles less 6 * 10.
+    for angle in [0.0, 90.0] {
+        check_solid(
+            BUSHING,
+            &[("clock", Value::Num(angle))],
+            4_801.692_108_617_148,
+        );
+    }
+}
+
+#[test]
+fn a_port_below_the_floor_cuts_deeper_than_one_wall() {
+    // Shell volume 5280. Above the floor remove 12 * 2 * 6. With the sill
+    // one below it the bottom strip costs another 12 * (6 - 2).
+    check_solid(HOUSING, &[], 5136.0);
+    check_solid(HOUSING, &[("sill", Value::Num(1.0))], 5088.0);
+}
+
+#[test]
+fn overlapping_stops_count_the_common_column_only_once() {
+    // Base 4608 plus two 640 stops less 2 * 1 * 8 above the base.
+    check_solid(
+        STOPS,
+        &[("dx", Value::Num(-2.0)), ("dy", Value::Num(-1.0))],
+        5872.0,
+    );
+}
+
+#[test]
+fn the_reference_sections_have_the_volume_of_their_circular_sectors() {
+    // At zero tilt the unbored lug is a rectangle and a half disc.
+    let pi = core::f64::consts::PI;
+    check_solid(
+        include_str!("../cases/tri_tangent_lug.rhai"),
+        &[
+            ("tilt", Value::Num(0.0)),
+            ("drill", Value::Text("off".into())),
+        ],
+        (28.0 * 24.0 + 98.0 * pi) * 42.0,
+    );
+    // Equal bosses and equal bridge radius. The centres of each set
+    // of three tangent circles form a 24, 24, 32 triangle of height
+    // sqrt(320). The angles of its three sectors sum to pi.
+    let both_discs = 288.0 * pi;
+    let web = 32.0 * 320.0_f64.sqrt() - 144.0 * pi;
+    check_solid(
+        include_str!("../cases/boss_bridge.rhai"),
+        &[
+            ("right_radius", Value::Num(12.0)),
+            ("rise", Value::Num(0.0)),
+            ("ball", Value::Num(12.0)),
+        ],
+        72.0 * 44.0 * 6.0 + 24.0 * (both_discs + web),
+    );
+}

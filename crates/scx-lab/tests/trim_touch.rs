@@ -206,3 +206,19 @@ fn a_script_error_names_what_is_wrong() {
         );
     }
 }
+
+#[test]
+fn carrying_a_scarf_cut_across_two_corners_keeps_the_origin_side() {
+    // A right triangle of leg 10, a trapezoid with ends 25 and 5,
+    // then the whole 600 less the opposite corner triangle of leg 10.
+    for op in ["trim", "split"] {
+        for (span, want) in [(10.0, 50.0), (25.0, 300.0), (40.0, 550.0)] {
+            let p = Point::from([
+                ("span".into(), Value::Num(span)),
+                ("op".into(), Value::Text(op.into())),
+            ]);
+            let m = both(include_str!("../cases/scarf_panel.rhai"), &p);
+            areas(&m, want, &format!("{op} at {span}"));
+        }
+    }
+}
