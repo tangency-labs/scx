@@ -201,6 +201,45 @@ can leave the latter's signed query undecided on the base distance path.
 No sign is assigned to an uncertain minimum. Changing sample grids,
 touching or crossing graphs and insufficient separation are refusal cases.
 
+## Refining two different graphs together
+
+Independent fits need not give matching transverse grids.
+`height_sheet_pair` makes a single pass over both graphs before it
+changes any row or column. A split requested by either graph applies
+to both. The proof on a cell is still carried out for each field. In
+particular a pass cannot reuse the other field's signs, root brackets
+or regularity. Only a complete pass that accepts every cell on both
+graphs returns sheets. This gives identical transverse coordinates
+before fitting, hence identical transverse controls and knots after
+fitting. It implies nothing about relative heights. Two crossing sheets
+can pass this step and fail closure.
+
+The cell limit is shared. Each pass of c cells needs 2c remaining visits.
+Each output mesh reports only its own count. All field calls use the same
+budget. A stop observed when a provider returns inconclusive regularity
+now takes precedence over that inconclusive answer, as for signs.
+
+**Measured.** On [1, 2]² with heights from −10 to 10 and tolerance 0.4,
+x³ and y³ − 10 independently requested grids of 27 × 33 and 33 × 27.
+They could not close directly. Separate sampling took 2,344 cell visits
+and 361,834 work units. Joint sampling took 2,728 visits and 416,636 units
+on a 33 × 33 grid and the two fitted surfaces closed with paired seams.
+Reversing field order gave the same brackets, vertices and triangles
+per graph. The original single saddle still used 176,800 work units for
+sampling and fitting together.
+
+**Tapered STEP example.** The two graphs z = xy and z = xy/2 give an
+axial gap xy/2 and ideal volume 1.125 mm³. The original 0.16 mm sampling
+allowance put the lower cap coefficient bound above 0.0003 mm. With
+0.125 mm the lower cap bound fell below 0.000153 mm. The positive Z run
+took 448,804 sampling units on 2,728 cell visits. Across all six
+orientations the interval for the gap was inside [0.39497, 2.18316] mm.
+The tighter reference check on the exported control nets bounds fitted
+gap error everywhere by 5/16384 mm. Rational integration of the STEP
+coefficients gave 1.12506644593345 and 1.12493362691667 mm³, rounded.
+Gmsh 5.0.0 read one volume per file. All tetrahedron Jacobians were
+positive and 122,412 cap probes had maximum residual under 0.000135 mm.
+
 ## Limits
 
 General closed level sets still require chart selection, trim and seam
