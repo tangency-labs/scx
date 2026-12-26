@@ -120,6 +120,16 @@ Each crate has a README that says what it is for, what it handles and where to s
 depend only on those listed above it in [layers.txt](layers.txt), and `cargo xtask layers` checks
 this.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/layers-dark.svg">
+    <img src="docs/assets/layers-light.svg" alt="The 60 library crates in rows L0 to L14, coloured by the groups below, with lines from each crate to those it builds on" width="100%">
+  </picture>
+</p>
+
+<sub>A crate's row is the length of its longest chain of dependencies, read from each `Cargo.toml`.
+Build, dev and test-tool dependencies are not shown.</sub>
+
 ### Numbers and geometry
 
 Plain mathematics and geometry. Nothing here knows what a body is.

@@ -89,6 +89,7 @@
 
 pub mod extruded;
 pub mod loft;
+pub mod moved;
 pub mod points;
 pub mod railed;
 pub mod revolved;
@@ -444,7 +445,7 @@ pub fn compare_with_pin(
     let standing = Standing::of(scx_side, pin_side, bodies);
     // timed only where asked: a point not asking it has no such time
     let (scx_check, scx_check_time) = match (&pin.read, &pin.opened_ids) {
-        (Some(Read::Opened(b)), Some(ids)) if asks.scx_check => {
+        (Some(Read::Opened(b)), Some(ids)) if asks.scx_check && case.side_by_side().is_none() => {
             let at = clock();
             let agreement = view::agree(
                 view::scx_check(b, ids, mode),

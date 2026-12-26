@@ -1,3 +1,4 @@
+doubt acid_4_bored_cube final
 doubt acid_4_bored_cube pair
 doubt angled_corner_block top_round_with_cut_nurbs
 doubt concave_square_loft design
@@ -603,6 +604,7 @@ scx wedge_dimple_notch curves_chamfer
 scx wedge_dimple_notch curves_chamfer_nurbs
 scx wedge_dimple_notch wide_chamfer_1_5
 scx wedge_dimple_notch wide_chamfer_2
+undecided acid_4_bored_cube final
 undecided acid_4_bored_cube pair
 undecided box_sphere_cap ball_14_chamfer_0_1_nurbs
 undecided concave_square_loft rims

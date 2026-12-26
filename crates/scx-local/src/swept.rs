@@ -338,6 +338,10 @@ fn space(
     if least * most <= 0.0 || least.abs().min(most.abs()) <= zone {
         return Ok(None);
     }
+    // Its side beside the wall at a corner would run that wall on past the part (row PF9536).
+    if crate::corner_stop::uncovers_the_next(body, face, to, |_| false, zone) {
+        return Ok(None);
+    }
     // The cap goes on the plane asked for (or landed on); only a plane that is the extrusion's
     // own end to rounding is left as made.
     let level = same_way(p.frame().z().as_vec(), q.frame().z().as_vec())
@@ -829,7 +833,9 @@ const CORNER: f64 = 1e-6;
 /// The order the faces of `with` are taken in, as its indices. Of two beside one another, one
 /// adding and one cutting, the one that makes the other smaller goes first: the adding one in a
 /// corner of the air (a pocket's), the cutting one on a corner of the material (a boss's). Their
-/// spaces then lie beside each other and not over. Any order counts the same; where the faces
+/// spaces then lie beside each other and not over. Of two that both add or both cut, the end of a
+/// notch at a corner of the other goes first ([`crate::corner_stop`], row PF9537): the other then moves past a
+/// corner of its own, not with the end left standing. Any order counts the same; where the faces
 /// ask for a ring of them, the rest are taken as given.
 fn turns(body: &Brep, with: &[(FaceId, Surface)]) -> Result<Vec<usize>, LocalError> {
     let mut adds = Vec::with_capacity(with.len());
@@ -844,10 +850,18 @@ fn turns(body: &Brep, with: &[(FaceId, Surface)]) -> Result<Vec<usize>, LocalErr
         let out = out_side(body, *f)?;
         adds.push(rise.zip(out).map(|(r, o)| r * o > 0.0));
     }
+    let zone = body.resolution().zone().mm();
     let mut before: Vec<(usize, usize)> = Vec::new();
     for (i, (f, _)) in with.iter().enumerate() {
         for (j, (g, _)) in with.iter().enumerate() {
-            if adds.get(i) != Some(&Some(true)) || adds.get(j) != Some(&Some(false)) {
+            let (a, c) = (adds.get(i), adds.get(j));
+            if i != j && a == c && a.is_some_and(Option::is_some) {
+                if crate::corner_stop::ends_at(body, *f, *g, zone) {
+                    before.push((i, j));
+                }
+                continue;
+            }
+            if a != Some(&Some(true)) || c != Some(&Some(false)) {
                 continue;
             }
             for u in body.face(*f).into_iter().flat_map(Face::uses) {

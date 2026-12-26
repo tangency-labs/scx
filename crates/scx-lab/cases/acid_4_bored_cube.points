@@ -1,5 +1,18 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc
+
+point final
+  note The full acid test, all 6 stages, both bodies. Derived volume 48737.527: the cube 38789.150, the pair 9948.377. Fails at stage 5: scx leaves the ball, set 1e-5 into the cylinder's end, a solid of its own, so there are three for the test's two; solidcore joins none of the pair's three. Open question whether 1e-5 of depth is an overlap.
+  row PF7694
+  mode sample
+  param body both
+  param lift 1e-5
+  param nurbs off
+  param rounds yes
+  pin {"area":16198.512971766419,"edges":189,"faces":76,"outcome":"valid","rank":4,"vertices":116,"volume":48737.52659214687}
+  expect known
+  scx {"area":16196.81655559975,"edges":148,"faces":57,"outcome":"differs","rank":2,"vertices":90,"volume":48737.52658649118}
+  undecided pin
 
 point bored_1e_5
   note The acid test's stage 3: the last two bores 1e-5 above the others. scx refused it on 12-23 (PF7691) and builds it since. Derived volume 39190.472.

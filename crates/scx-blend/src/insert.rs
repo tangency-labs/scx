@@ -12846,7 +12846,9 @@ fn overflow_first(
     }
     // row PF1438 (the pin's `coupled`, #13757): a round mitred to one that goes first goes
     // first with it, through every pair
-    let pairs = mitred_asks(body, plan, asks, budget, cx.stop).map_err(InsertError::Plan)?;
+    let mut pairs = mitred_asks(body, plan, asks, budget, cx.stop).map_err(InsertError::Plan)?;
+    // row PF9553: so does a filling chamfer at the end of a wide cutting one
+    pairs.extend(mixed_chamfers(plan, asks));
     let mut grew = true;
     while grew {
         grew = false;
@@ -15111,6 +15113,49 @@ fn mitred_asks(
         }
     }
     Ok(pairs)
+}
+
+/// The pairs of asks whose chamfers meet at a corner of both bends, the convex one wider than its
+/// face (row `PF9553`). Such a corner is made of the concave blend first and the cut through it
+/// ([`passes`]), so they stay in one pass, as where one ask holds both edges: made first on its
+/// own, the wide cut takes the face the concave blend ends on.
+fn mixed_chamfers(plan: &Plan, asks: &[BlendAsk]) -> Vec<(usize, usize)> {
+    let off = |chain: usize| {
+        plan.overflows()
+            .iter()
+            .any(|o| matches!(*o, Overflow::Off { chain: c, .. } if c == chain))
+    };
+    let chord = |c: &crate::plan::Planned| {
+        asks.get(c.ask())
+            .is_some_and(|a| a.section == scx_surface::blend::Section::Chord)
+    };
+    let mut pairs = Vec::new();
+    for corner in plan.corners() {
+        if !matches!(
+            corner.kind(),
+            CornerKind::Mixed | CornerKind::Meet { bend: None }
+        ) {
+            continue;
+        }
+        // the chamfers that meet there, each with its chain
+        let met = || {
+            plan.chains().iter().enumerate().filter(|(_, c)| {
+                let ends = |e: &EdgeId| c.chain().links().iter().any(|l| l.covers(*e));
+                chord(c) && corner.blended().iter().any(ends)
+            })
+        };
+        for (k, wide) in met() {
+            if wide.bend() != Bend::Convex || !off(k) {
+                continue;
+            }
+            for (_, fill) in met().filter(|(_, c)| c.bend() == Bend::Concave) {
+                if wide.ask() != fill.ask() {
+                    pairs.push((wide.ask(), fill.ask()));
+                }
+            }
+        }
+    }
+    pairs
 }
 
 /// `asks` blended on `edited`, which `first` made of the body they were asked on, with the

@@ -874,6 +874,46 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 ..from.clone()
             })
         }
+        Some(Node::Moved(m)) => {
+            let from = get(m.body)?;
+            // every id is kept, so the faces' origins hold
+            crate::moved::moved(&from.body, m, i, cx).map(|body| Made {
+                body,
+                ..from.clone()
+            })
+        }
+        Some(Node::Threaded(t)) => {
+            let body = crate::moved::screw(t, i, cx)?;
+            // what the maker sampled is kept on its body
+            let (owed, warnings) = debt_of(&scx_brep::op::sampled_warnings(&body));
+            Ok(Made {
+                owed,
+                warnings,
+                ..Made::new(body, i, &[])
+            })
+        }
+        Some(Node::Bodies(all)) => {
+            let parts = all.iter().map(|&j| get(j)).collect::<Result<Vec<_>, _>>()?;
+            let breps: Vec<&Brep> = parts.iter().map(|m| &m.body).collect();
+            let (body, maps) = crate::moved::bodies(&breps, i, cx)?;
+            let tags = parts
+                .iter()
+                .zip(&maps)
+                .flat_map(|(m, map)| {
+                    m.tags
+                        .iter()
+                        .filter_map(|(&f, t)| Some((map.face(f)?, t.clone())))
+                })
+                .collect();
+            Ok(Made {
+                body,
+                tags,
+                owed: BTreeSet::new(),
+                warnings: BTreeSet::new(),
+                rounds: BTreeSet::new(),
+                set_back: Vec::new(),
+            })
+        }
         Some(Node::Pushed(p)) => {
             let m = get(p.body)?;
             let faces =
@@ -1648,6 +1688,8 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             }
             Some(Node::Blend { body, .. }) => todo.push(*body),
             Some(Node::Turned(t)) => todo.push(t.body),
+            Some(Node::Moved(m)) => todo.push(m.body),
+            Some(Node::Bodies(all)) => todo.extend(all),
             Some(Node::Raised(r)) => todo.push(r.body),
             Some(Node::Shell(s)) => todo.push(s.body),
             Some(Node::Draft(d)) => todo.push(d.body),
@@ -2119,12 +2161,21 @@ fn report_on(
         if let Some(c) = checked.get(&j) {
             return Some(c.clone());
         }
-        let m = made(j)?;
-        let mut cx = Cx::new(&doc, &settings, scratch, stop, &NoTrace);
-        let c = match scx_check::check(&m.body, &mut cx, scope) {
-            Ok(f) => (f.list.iter().map(finding_name).collect(), f.undecided.len()),
-            Err(e) => (vec![format!("check_{}", e.name())], 0),
-        };
+        made(j)?;
+        // bodies side by side are checked one by one: two that touch are no fault of either
+        let own = [j];
+        let mut c = (Vec::new(), 0);
+        for &k in case.parts(j).unwrap_or(&own) {
+            let m = made(k)?;
+            let mut cx = Cx::new(&doc, &settings, scratch, stop, &NoTrace);
+            match scx_check::check(&m.body, &mut cx, scope) {
+                Ok(f) => {
+                    c.0.extend(f.list.iter().map(finding_name));
+                    c.1 += f.undecided.len();
+                }
+                Err(e) => c.0.push(format!("check_{}", e.name())),
+            }
+        }
         checked.insert(j, c.clone());
         Some(c)
     };
