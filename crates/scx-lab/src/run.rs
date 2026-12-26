@@ -134,7 +134,7 @@ pub struct NotMade {
 pub struct Outcome {
     /// 0 (not made) to 4 (clean).
     pub rank: u8,
-    /// "clean", "warned", "differs", "stands_otherwise" ([`crate::apart::CONTRARY`]), "invalid" or
+    /// "clean", "warned", "differs", `stands_otherwise` ([`crate::apart::CONTRARY`]), "invalid" or
     /// the error's name.
     pub name: String,
 }

@@ -127,7 +127,7 @@ pub struct Answer {
     /// 0 not made, 1 invalid, 2 differs (scx's own expectations unmet), 3 warned, 4 clean.
     /// The pin's are 0, 1, 2 (only how two shapes stand, [`crate::apart`]) and 4.
     pub rank: u8,
-    /// The outcome's name: "clean", "warned", "differs", "stands_otherwise", "invalid", or the error's
+    /// The outcome's name: "clean", "warned", "differs", `stands_otherwise`, "invalid", or the error's
     /// name.
     pub outcome: String,
     /// Where it was not made: the node, the error's kind and its name.
