@@ -168193,34 +168193,6 @@ A flat moved or replaced together with one round of an open run (the lid or a si
 - Left: a slot across the whole round, both lines and all, does not fill (its round is two faces and the closure would have to join them): moves that need it refuse and name the slot. A notch cut in from the bend's end is no hole and is not
   read: beside one the round is still not seen and the face moves alone, wrong, as before this row.
 
-## PF9698 as built (12-26): a rail that crosses a round end face past the edge is ended there
-
-- A part 20 long and 10 wide, its ends arcs of 13, on a plate: the foot rounded along the straight side by a law of radius 2, 1, 2 (Bezier), rolling ball. Refused, `blend_unrolled`.
-  Any law was, with rolling balls or by cross sections, where a rail came to the plate's side within the length the rails are traced past the edge; the same law in a
-  pocket, and a law that is small at its ends on the boss, built.
-- Cause: the foot's rail on the plate runs on beside the part's round end and leaves the plate at the plate's own side, 15 from the middle. `plan::past_end_face` read that the
-  end face ends the rail first for a plane (row BL23) and for a net (row PF7438), not for a cylinder. The leave stayed an overflow, and the crease trim, which it goes to, fills no law.
-- The pin: `calc_rail_int_end_surface` takes the rail's crossing with the end face's surface nearest the vertex, on any surface, and has no overflow there.
-  Rolling balls by 2 1 2, 2 1.5 1 and 1 2 1 at 0b976da3bc: 4465.425064, 4463.571760 and 4461.433278 on the boss, 2758.543222, 2756.415394 and 2753.998101 in the pocket, each within 4e-5 of ours.
-- Now: `end_sheet::crosses_once` asks it of a cylinder end face. The rail is proved to cross the whole cylinder once and no more between the edge's middle and the leave, `clear` or more
-  off it at both, by halving: every piece on one side, or its distance from the axis changing one way. The leave's whole window is past the crossing, and a contact is no such leave.
-  Then the end is the nearest crossing whichever way it is read, and `runout::crossing` finds it as before.
-- Two more conditions, from `side_edges`' tips too thin to cut (an arc 2.9925 long that a plane goes on from, rounded 3; row PF7049). The crossing is not past the far end of the edge the end
-  face has on the rail's support (`ends_on_cylinder`), and the other rail leaves onto the end face itself. Without the second the rail on the deep wall was ended on the arc while the other
-  had run past it onto the plane, and the round that is refused there by name was built.
-- The far end (review 1319M). `crosses_once` gives the parameters that hold the crossing, narrowed on proved sides only. All of the rail over them, with its error, must be proved behind the
-  section of the edge at its far end, square to it there. What the cylinder's curve on the support has behind that section runs back along the edge and on past the blend's own end, so the
-  crossing is on the edge or on the end face carried on at this vertex. Where the parameters reach over the far end, or the crossing is further back than that, the leave stays an overflow.
-- On a plane support the curve is the plane's section of the cylinder, so an edge of any kind is taken, a spline too. On any other support the edge must be a line, a circle or an ellipse;
-  a spline edge there keeps the overflow.
-- Such a leave is kept in `Plan::beyond` as a net's is: it runs out only where the crease trim's reading refuses it (`runs_out_first`), so a blend the trim builds keeps its route.
-- Measured, six laws (2 1 2, 2 1.5 1, 1 1.5 2, 1 2 1, 0.6 1.2 0.4, 1.6 all along) by both kinds of round on the boss and in the pocket, 24 blends in Prove: before, 18 right and 6 refused,
-  the first three laws on the boss; now 24 right, the 18 to the last digit printed. 2 1 2 by balls: 4465.425028 and 2758.543197, the integrals of the balls' envelope.
-- Not changed: an end face that is a cone, a ball or a torus, which the rail is not proved against; the leave stays an overflow there.
-- Tests: scx-blend `rolled_sections`, `end_sheet`'s own (once, in and out again, passing by, short of it, no further past it than the rail is known; past the far end of a line, near the
-  origin and 2^30 out, and of an arc of 100 degrees).
-- sampled: none new. retries: none. slow-downs: none; at such a leave one walk of the rail.
-
 ### PF9428 as built (12-26, from PR #571)
 
 **A wall beside a moved round meets it on the round's own side.** A block of 20 with an edge rounded 4: the round moved out 0.1 along both walls, the walls leaned to stand 0.01 and 0.1 inside it at the ends. Main answered 7976.107412,
@@ -168550,3 +168522,33 @@ A block 60 x 20 x 20 less a cylinder of 20 tangent to its bottom, the bottom edg
   `Tangent`, and they part once that end is level no more. An application that knows the choice cannot give it yet.
 - **Not an open choice**: a spent budget (one allowance for the reads and plans of an end's question), a stop and a fault are
   passed up by the offset and the deletion. Rounds of different choices in one remake are no longer refused.
+
+## PF9698 as built (12-26): a rail that crosses a round end face past the edge is ended there
+
+- A part 20 long and 10 wide, its ends arcs of 13, on a plate: the foot rounded along the straight side by a law of radius 2, 1, 2 (Bezier), rolling ball. Refused, `blend_unrolled`.
+  Any law was, with rolling balls or by cross sections, where a rail came to the plate's side within the length the rails are traced past the edge; the same law in a
+  pocket, and a law that is small at its ends on the boss, built.
+- Cause: the foot's rail on the plate runs on beside the part's round end and leaves the plate at the plate's own side, 15 from the middle. `plan::past_end_face` read that the
+  end face ends the rail first for a plane (row BL23) and for a net (row PF7438), not for a cylinder. The leave stayed an overflow, and the crease trim, which it goes to, fills no law.
+- The pin: `calc_rail_int_end_surface` takes the rail's crossing with the end face's surface nearest the vertex, on any surface, and has no overflow there.
+  Rolling balls by 2 1 2, 2 1.5 1 and 1 2 1 at 0b976da3bc: 4465.425064, 4463.571760 and 4461.433278 on the boss, 2758.543222, 2756.415394 and 2753.998101 in the pocket, each within 4e-5 of ours.
+- Now: `end_sheet::crosses_once` asks it of a cylinder end face. The rail is proved to cross the whole cylinder once and no more between the edge's middle and the leave, `clear` or more
+  off it at both, by halving: every piece on one side, or its distance from the axis changing one way. The leave's whole window is past the crossing, and a contact is no such leave.
+  Then the end is the nearest crossing whichever way it is read, and `runout::crossing` finds it as before.
+- Two more conditions, from `side_edges`' tips too thin to cut (an arc 2.9925 long that a plane goes on from, rounded 3; row PF7049). The crossing is not past the far end of the edge the end
+  face has on the rail's support (`ends_on_cylinder`), and the other rail leaves onto the end face itself. Without the second the rail on the deep wall was ended on the arc while the other
+  had run past it onto the plane, and the round that is refused there by name was built.
+- The far end (reviews 1319M, 1320X). `crosses_once` gives the parameters that hold the crossing, narrowed on proved sides only. All of the rail over them, with its error, must be proved behind
+  the plane through the edge's far end square to it, the end and the direction enclosed from the stored curve. What the cylinder's curve on the support has there runs back along the edge
+  and on past the blend's own end, so the crossing is on the edge or on the end face carried on at this vertex. Where that is not proved the leave stays an overflow.
+- The other ruling (review 1320X). A plane support along the axis cuts the cylinder twice, so all of the edge and all of the rail there must be on one side of the plane through the axis square
+  to the support. The same is asked of any support whose normal is within a cosine of 0.1 of square to the axis, where the section is an ellipse ten or more times as long as wide.
+- Asked on plane supports alone, of an edge of any kind, since the section is the plane's however the edge is written. On any other support a second curve near the edge is not told from the
+  edge's own, and the overflow stays.
+- Such a leave is kept in `Plan::beyond` as a net's is: it runs out only where the crease trim's reading refuses it (`runs_out_first`), so a blend the trim builds keeps its route.
+- Measured, six laws (2 1 2, 2 1.5 1, 1 1.5 2, 1 2 1, 0.6 1.2 0.4, 1.6 all along) by both kinds of round on the boss and in the pocket, 24 blends in Prove: before, 18 right and 6 refused,
+  the first three laws on the boss; now 24 right, the 18 to the last digit printed. 2 1 2 by balls: 4465.425028 and 2758.543197, the integrals of the balls' envelope.
+- Not changed: an end face that is a cone, a ball or a torus, which the rail is not proved against; the leave stays an overflow there.
+- Tests: scx-blend `rolled_sections`, `end_sheet`'s own (once, in and out again, passing by, short of it, no further past it than the rail is known; past the far end of a line, near the
+  origin and 2^30 out, and of an arc of 100 degrees; a far end 3 * 2^37 from its line's origin; the other of two rulings 0.04 apart).
+- sampled: none new. retries: none. slow-downs: none; at such a leave one walk of the rail.

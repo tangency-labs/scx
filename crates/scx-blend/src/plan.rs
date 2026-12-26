@@ -7583,7 +7583,7 @@ fn cut_at_seam(
 /// Else, row `PF1160`, where it lies past
 /// the continuation of a tangent seam between its support and `F` ([`past_tangent_seam`]).
 /// Else, row `PF9698`, where `F` is a cylinder the rail is proved to cross once between the two, not
-/// past the far end of the edge `F` has on the rail's support ([`crate::end_sheet::ends_on_cylinder`]),
+/// past the far end of the edge `F` has on the rail's support, a plane ([`crate::end_sheet::ends_on_cylinder`]),
 /// and the other rail (of `leaves`) leaves onto `F` too.
 /// `None` where neither.
 ///

@@ -58,7 +58,7 @@
 //! exact rail owes what the run owes ([`crate::Run::sampled`]). The surface is read as no other
 //! kind.
 
-use scx_curve::{Curve, CurveError, Inversion};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -652,18 +652,29 @@ pub(crate) fn crosses_once(
 /// end, the one that is not the blend's, is at the stretch's upper parameter.
 pub(crate) type OwnEdge<'a> = (&'a Curve, Extent1d, bool);
 
+/// How square to a cylinder's axis a plane is, as the cosine between its normal and the axis, whose
+/// section [`ends_on_cylinder`] takes for one curve all round. A plane less square cuts two rulings,
+/// or an ellipse ten or more times as long as wide, and there only the edge's own side counts.
+const ROUND: f64 = 0.1;
+
 /// Row `PF9698`: whether support `s`'s rail is ended by the cylinder `c`: it is proved to cross `c`
 /// once ([`crosses_once`], whose arguments these are), and not past the far end of the end face's
 /// own edge on the support, where another face goes on from the cylinder and ends the rail.
 ///
-/// The crossing lies on the curve that edge is a stretch of: on a plane the section of the cylinder,
-/// however the edge is written, and on any other support the edge's own line, circle or ellipse. All
-/// of the rail, with what it is known to, over the parameters that hold the crossing is proved behind
-/// the section of the edge at its far end, square to it there. Behind it a line has the ray, and a circle or an ellipse the arc, that runs back from
-/// the far end along the edge and on past the blend's end, and nothing that goes on from the far end:
-/// so the crossing is on the edge, or on the cylinder carried on at the blend's own end. `false` where
-/// that is not proved: the parameters reach over the far end, the crossing is more than that arc back,
-/// it is not shown to be on this curve, or the edge is a spline on a support that is not a plane.
+/// Asked on a plane support alone: there the edge is a stretch of the plane's section of the
+/// cylinder, however it is written, and the crossing lies on that section too. Two things are proved
+/// of all of the rail over the parameters that hold the crossing, with what it is known to:
+///
+/// - It is behind the plane through the edge's far end square to the edge there, the end and the
+///   direction enclosed from the stored curve. What the section has there runs back from the far end
+///   along the edge and on past the blend's end; nothing that goes on from the far end is there.
+/// - It is on the edge's side of the plane through the axis square to the support, and so is all of
+///   the edge, unless the support is as square to the axis as [`ROUND`]. That plane parts the two
+///   rulings of a support along the axis, and the two long sides of an ellipse.
+///
+/// So the crossing is on the edge, or on the cylinder carried on at the blend's own end. `false`
+/// where that is not proved, and on every other support, on which a cylinder may have a second curve
+/// near the edge that nothing here tells from the edge's own.
 ///
 /// # Errors
 ///
@@ -677,40 +688,36 @@ pub(crate) fn ends_on_cylinder(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Missed> {
-    let conic = matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_));
-    if !conic && !matches!(s.surface(), Surface::Plane(_)) {
+    let Surface::Plane(on) = s.surface() else {
         return Ok(false);
-    }
+    };
     let Some([a, b]) = crosses_once(s, ts, (middle_of_edge, clear), c, budget, stop)? else {
         return Ok(false);
     };
+    let Some((p, _)) = rail_over(s, a, b) else {
+        return Ok(false);
+    };
+    // `d . v` over all `d` within `clear` of the box
+    let reach = |d: Vec3<Ivl>, v: Vec3<Ivl>| wider(d.dot(v), clear * length(&v.to_array()));
     let (t, side) = if far_up {
         (over.max(), Approach::Below)
     } else {
         (over.min(), Approach::Above)
     };
-    let (Some((p, _)), Some(way)) = (rail_over(s, a, b), curve.tangent_dir(t, side)) else {
+    let end = curve.jet_over::<Ivl, 1>(Ivl::from(t), side);
+    let past = reach(p - end.point.to_vec(), end.d[0]);
+    if sided(past) != Some(!far_up) {
         return Ok(false);
-    };
-    let past = along(way.into(), p - ivl(curve.point(t) - Point3::ORIGIN));
-    let past = wider(if far_up { past } else { -past }, clear);
-    // the curve itself, not another the cylinder has on the support: on a plane along the axis the
-    // second ruling
-    let reach = extent(p) + 2.0 * clear;
-    let near = if let Surface::Plane(on) = s.surface() {
-        let axis: Vec3 = c.frame().z().into();
-        let off = middle(p) - curve.point(t);
-        axis.dot(on.frame().z().into()).abs() > 1e-9
-            || (off - axis * off.dot(axis)).length() <= reach
-    } else {
-        match curve.invert_within(middle(p), None, budget, stop) {
-            Ok(Inversion::Inside(x)) => x.distance <= reach,
-            Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
-            Err(CurveError::Stopped) => return Err(Missed::Stopped),
-            Ok(Inversion::Outside(_)) | Err(_) => false,
-        }
-    };
-    Ok(near && (-past).is_positive())
+    }
+    let (axis, normal) = (ivl(c.frame().z().into()), ivl(on.frame().z().into()));
+    let square = axis.dot(normal);
+    if square.lo > ROUND || square.hi < -ROUND {
+        return Ok(true);
+    }
+    let (o, across) = (ivl(c.frame().origin() - Point3::ORIGIN), axis.cross(normal));
+    let edge = curve.enclose_over(over.min(), over.max()).to_vec();
+    let of = sided(reach(edge - o, across));
+    Ok(of.is_some() && of == sided(reach(p - o, across)))
 }
 
 /// The side of the sheet a height is proved on: whether it is above.
@@ -1058,6 +1065,55 @@ mod tests {
                 assert!(!across(0.5) && !across(0.6) && !across(3.0), "{h} {up}");
                 // crosses at 0.5
                 assert!(!ends([[0.000_05, 0.0], [-0.000_05, 1.0]]), "{h} {up}");
+            }
+        }
+    }
+
+    /// Row `PF9698` (review 1320X): the edge's far end is at z = 0.499969482421875 exactly, read off
+    /// a line that starts 3 * 2^37 below as 0.5. A rail that crosses at 0.499985 is past it.
+    #[test]
+    fn a_far_end_read_off_a_line_from_afar_is_not_rounded_past_the_crossing() {
+        let on = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let axis = Frame::new(Point3::new(-5.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        for h in [0.0, f64::from(1_u32 << 31) * 64.0] {
+            for up in [true, false] {
+                let k = if up { 1.0 } else { -1.0 };
+                let from = Point3::new(0.0, 0.0, -3.0 * h);
+                let edge = Curve::Line(Line::new(from, Vec3::Z * (3.0 * k)).unwrap());
+                let far = h + 5461.0 / 32768.0;
+                let over = if up { [h, far] } else { [-far, -h] };
+                let over = Extent1d::new(over[0], over[1]).unwrap();
+                let across = |z: f64| {
+                    let rail = [[2.0, z - 0.1], [-2.0, z + 0.1]];
+                    ended(on, rail, axis, (&edge, over, up))
+                };
+                assert!(!across(0.499_985), "{h} {up}");
+                assert!(across(0.49), "{h} {up}");
+            }
+        }
+    }
+
+    /// Row `PF9698` (review 1320X): a plane along the axis cuts the cylinder in two rulings 0.04
+    /// apart, and the edge is on the one at x = 0. A rail along them that crosses the other one is
+    /// not ended there, however long the stretch that holds its crossing; one that crosses the
+    /// edge's own is. The same where the plane leans 1e-6 and the two are sides of one ellipse.
+    #[test]
+    fn a_rail_that_crosses_the_other_ruling_is_not_ended_there() {
+        let deep = (25.0_f64 - 0.0004).sqrt();
+        for lean in [0.0, 1e-6] {
+            let on = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+            let up = Vec3::new(0.0, lean, 1.0);
+            let axis = Frame::new(Point3::new(-0.02, deep, 0.0), up, Vec3::X).unwrap();
+            for up in [true, false] {
+                let way = if up { Vec3::Z } else { -Vec3::Z };
+                let edge = Curve::Line(Line::new(Point3::ORIGIN, way).unwrap());
+                let over = if up { [0.0, 1.0] } else { [-1.0, 0.0] };
+                let over = Extent1d::new(over[0], over[1]).unwrap();
+                let ends = |rail| ended(on, rail, axis, (&edge, over, up));
+                for dz in [0.3, 0.01] {
+                    assert!(!ends([[-0.044, 0.0], [-0.036, dz]]), "{lean} {up} {dz}");
+                    assert!(ends([[0.004, 0.0], [-0.004, dz]]), "{lean} {up} {dz}");
+                }
             }
         }
     }
