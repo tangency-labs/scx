@@ -7362,7 +7362,7 @@ mod tests {
             .iter_mut()
             .flat_map(|l| &mut l.uses)
         {
-            let scx_brep::UseGeom::Pcurve { curve, interval } = &mut g.geom else {
+            let UseGeom::Pcurve { curve, interval } = &mut g.geom else {
                 panic!("a side of the sheet");
             };
             let [a, b] = [interval.min(), interval.max()].map(|t| {
@@ -7371,7 +7371,7 @@ mod tests {
             });
             let along = (b - a) * (1.0 / interval.length());
             let line = scx_curve::Line2::new(a - along * interval.min(), along).unwrap();
-            *curve = scx_curve::Curve2::Line(line);
+            *curve = Curve2::Line(line);
         }
         let (body, _) = d.finish(&scx_brep::Document::default()).unwrap();
         assert!(!within_ends(body.face(id).unwrap()));

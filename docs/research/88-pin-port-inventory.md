@@ -170283,7 +170283,7 @@ A lip thinner than the wall under an open side: scx kept the lip and left the si
   distance was 1.0000044e-7 at v 1.10 and 1.0000067e-7 at v 1.6, against 1.1952e-7 and 2.1912e-7. `Side::gap_over` now grows the gap by `certify::run_on` (the end span's Chebyshev growth, the weights' ratio in it), and
   `krawczyk_by` and `crossing_on` prove nothing where the box they end with asks more than they counted. A strip's bound (`certify::Strip`) holds a 64th of the domain past an open end and is without bound further out.
   The copies of a net are counted along both directions, held to 2^20 points and charged to the budget before any is laid out.
-- Open: a round across the cut of a log whose two end rows are 1e-7 apart is refused `Uncertified` (`tests/over_cut.rs`), where it could state its distance.
+- Open: a round across the cut of a log whose two end rows are 1e-7 apart states its distance (8.8e-6) on the copy at home and one turn on, and is refused `Uncertified` two turns back (`tests/over_cut.rs`).
 - `scx-blend` `rib_march.rs` `ends_along`: the cut of a net that repeats is no side of its domain, so a rib marched between two points either side of it goes the short way across it.
 - Owed: the round of 1 on two leaning walls written as nets (bore 5.5, turned 45), under Prove, leaves one pair of the check undecided where main leaves none: the crossing of the two walls themselves, under the round and past both trims, is not certified (row PF8686). The body and its volume are right.
 - Refused again: a torus with a slit turned 2 degrees, on nets, both rims chamfered 1.4125, under Sample: `Unresolved`, 8.4e-6, the ring's net against the second bevel.

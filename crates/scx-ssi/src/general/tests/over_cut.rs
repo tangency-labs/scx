@@ -78,10 +78,10 @@ fn a_section_over_a_nets_cut_is_proved_on_the_next_copy() {
                     &mut Budget::unlimited(),
                     &Stop::new(),
                 );
-                // Open: with the net's two ends apart the section may be refused, where it should state
-                // its distance as others over such a cut do (row `PF9189`). What is stated must hold.
+                // Open: two turns back, with the net's two ends apart, it is refused where it should state
+                // its distance, as on the copies at home and one turn on (row `PF9189`).
                 let t = match t {
-                    Err(SsiError::Uncertified { .. }) if step > 0.0 => continue,
+                    Err(SsiError::Uncertified { .. }) if step > 0.0 && turn < -1.0 => continue,
                     t => t.unwrap_or_else(|e| panic!("{what}: {e}")),
                 };
                 let [branch] = &t.branches[..] else {

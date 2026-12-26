@@ -2654,9 +2654,9 @@ fn a_crease_far_out_in_the_parameters_is_crossed_where_it_stands() {
         let g = super::cover::Graph::new(&sheet, (Vec3::ZERO, Vec3::Y), from, foot).unwrap();
         let places = super::alone(|w| super::cover::cover(&g, foot, w)).unwrap();
         assert_eq!(places.len(), 3, "{k}: {places:?}");
-        assert!((places[1].0 - 2.0 / 4.0625).abs() < 1e-12, "{places:?}");
-        assert_eq!(places[1].1, Some(Point2::new(k, 0.0)), "{places:?}");
-        assert_eq!((places[0].0, places[2].0), (1.0, 0.0), "{places:?}");
+        assert!((places[1].tau - 2.0 / 4.0625).abs() < 1e-12, "{places:?}");
+        assert_eq!(places[1].at, Some(Point2::new(k, 0.0)), "{places:?}");
+        assert_eq!((places[0].tau, places[2].tau), (1.0, 0.0), "{places:?}");
         let len = super::alone(|w| super::section_arc(&sheet, Vec3::ZERO, Vec3::Y, from, foot, w));
         // the two legs; at 2^35 a place between the ends has no parameter to write it by, and a
         // length then is not read
