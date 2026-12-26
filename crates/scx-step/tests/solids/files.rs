@@ -43,33 +43,35 @@ fn trees_and_other_sweeps_are_still_reported() {
 
 /// A solid by its faces that a skipped tree is done on is of that tree, as its primitives are: the
 /// report says of the tree that it was skipped. One that nothing has is in it.
+///
+/// Where a file lists none but solids by construction, one by faces that nothing has is a body of it,
+/// as it was before these were read.
 #[test]
 fn what_a_skipped_tree_is_done_on() {
-    let records = format!(
-        "{}#40={BLOCK};
-#41=CSG_SOLID('',#42);
+    let records = "#41=CSG_SOLID('',#42);
 #42=BOOLEAN_RESULT('',.UNION.,#43,#50);
 #43=BOOLEAN_RESULT('',.DIFFERENCE.,#44,#51);
-#44=MANIFOLD_SOLID_BREP('',#45);
-#45=CLOSED_SHELL('',(#46));
-#46=FACE_SURFACE('',(#47),#48,.T.);
-#47=FACE_OUTER_BOUND('',#49,.T.);
-#48=PLANE('',#30);
-#49=POLY_LOOP('',(#32,#54,#55));
+#44=MANIFOLD_SOLID_BREP('',#201);
 #50=SOLID_REPLICA('',#53,#52);
-#51=BLOCK('',#30,5.,5.,5.);
+#51=ELLIPSOID('',#30,5.,5.,5.);
 #52=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#32,1.,$);
-#53=MANIFOLD_SOLID_BREP('',#45);
-#54=CARTESIAN_POINT('',(1.,0.,0.));
-#55=CARTESIAN_POINT('',(0.,1.,0.));\n",
-        PLAIN.records()
+#53=MANIFOLD_SOLID_BREP('',#201);\n";
+    let by_faces = faceted("MANIFOLD_SOLID_BREP", 200, PLAIN, [0.0; 3], [1.0, 2.0, 3.0]);
+    let by_construction = by_faces.replace(
+        "#200=MANIFOLD_SOLID_BREP('',#201)",
+        &format!("#200={BLOCK}"),
     );
-    for (more, left) in [
-        ("", &[][..]),
-        ("#56=MANIFOLD_SOLID_BREP('',#45);", &[("bodies", 1, 56)]),
+    let alone = "#56=MANIFOLD_SOLID_BREP('',#201);";
+    for (good, more, bodies, left) in [
+        (&by_faces, "", &[200][..], &[][..]),
+        (&by_faces, alone, &[200], &[("bodies", 1, 56)]),
+        (&by_construction, "", &[200], &[]),
+        (&by_construction, alone, &[56, 200], &[]),
     ] {
-        let got = read(&part(Unit::Mm, "#40,#41", &format!("{records}{more}")));
-        assert_eq!(got.built.len(), 1);
+        let records = format!("{}{records}{good}{more}", PLAIN.records());
+        let got = read(&part(Unit::Mm, "#200,#41", &records));
+        let built: Vec<_> = got.built.iter().map(|b| b.entity).collect();
+        assert_eq!(built, bodies);
         assert_eq!(got.read.skipped.len(), 1);
         assert_eq!(got.read.skipped[0].entity, 41);
         let warnings = &got.read.report.warnings;
