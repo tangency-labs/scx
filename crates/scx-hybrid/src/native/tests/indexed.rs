@@ -509,3 +509,66 @@ fn unverified_report_domain_still_charges_and_observes_cancel() -> Result<(), Er
     assert_eq!(run(1), Err(Error::Cancelled));
     Ok(())
 }
+
+/// The cap's curved side has a control point past the end of the cap, and the curve stops short of it.
+#[test]
+fn a_procedural_cap_is_proved_by_parts_of_its_trims() -> Result<(), String> {
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_surface::{Extrusion, Procedural, Surface};
+    fn explain(e: impl std::fmt::Debug) -> String {
+        format!("{e:?}")
+    }
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(10_000_000);
+    let at = Point2::new;
+    // Its highest point is y = 3, at x = 2.
+    let curved = Segment::Cubic {
+        start: at(4., 0.),
+        c1: at(3., 4.),
+        c2: at(1., 4.),
+        end: at(0., 0.),
+    };
+    let profile = Region::new(
+        vec![curved, Segment::line(at(0., 0.), at(4., 0.))],
+        vec![],
+        doc.resolution(),
+    )
+    .map_err(explain)?;
+    let span = scx_make::Span::new(Length::ZERO, Length::from_mm(8.));
+    let made =
+        scx_make::extrude(&profile, &Frame::WORLD, span, &mut plain.cx(&doc)).map_err(explain)?;
+    let capped = |end: f64| -> Result<Brep, String> {
+        let curve = Curve::Line(Line::new(Point3::new(0., 0., 8.), Axis::X).map_err(explain)?);
+        let cap = Extrusion::new(
+            &curve,
+            Extent1d::new(-10., 10.).ok_or("u")?,
+            Axis::Y,
+            Extent1d::new(-10., end).ok_or("v")?,
+        )
+        .map_err(explain)?;
+        let surface =
+            Surface::Procedural(std::sync::Arc::new(Procedural::new(cap).map_err(explain)?));
+        let mut draft = made.body.edit();
+        draft
+            .restate_surface(made.faces.end, surface, 0.)
+            .ok_or("replace")?;
+        Ok(draft.finish(&doc).map_err(|e| explain(e.cause))?.0)
+    };
+    let body = capped(3.01)?;
+    let face = body.face(made.faces.end).ok_or("no cap")?;
+    let v = scx_nurbs_surface::ParamAxis::V;
+    let whole = face.uses().all(|u| u.geom().stays(v, 3.01, false));
+    assert!(!whole, "the whole curve's enclosure tells already");
+    let solid = BrepSolid::metered_only(body).map_err(explain)?;
+    let got = solid
+        .query([2., 1., 8.25], &mut Budget::unlimited(), &Stop::new())
+        .map_err(explain)?;
+    assert!((got - 0.25).abs() < 1e-12, "{got}");
+    // The curve really passes this end, by less than the resolution.
+    assert!(matches!(
+        BrepSolid::metered_only(capped(2.999_999_9)?),
+        Err(Error::Unsupported)
+    ));
+    Ok(())
+}

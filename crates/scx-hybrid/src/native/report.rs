@@ -10,19 +10,23 @@ use scx_curve::Curve2;
 use scx_num::{
     domain::{ParamDomain, UvDomain},
     extent2d::Extent2d,
+    extent3d::Extent3d,
 };
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 fn contained(trim: &UseGeom, domain: UvDomain) -> bool {
+    // Zero allowance: a proof that nothing passes the end, on parts of the
+    // curve where the enclosure of the whole is too wide to tell.
+    let stays = |axis, end, above| trim.overrun(axis, end, above, 0.).is_some();
     [(ParamAxis::U, domain.u), (ParamAxis::V, domain.v)]
         .into_iter()
         .all(|(axis, range)| match range {
             ParamDomain::Bounded(span) => {
-                trim.stays(axis, span.min(), true) && trim.stays(axis, span.max(), false)
+                stays(axis, span.min(), true) && stays(axis, span.max(), false)
             }
-            ParamDomain::AtLeast { from, .. } => trim.stays(axis, from, true),
-            ParamDomain::AtMost { to, .. } => trim.stays(axis, to, false),
+            ParamDomain::AtLeast { from, .. } => stays(axis, from, true),
+            ParamDomain::AtMost { to, .. } => stays(axis, to, false),
             ParamDomain::Periodic { .. } | ParamDomain::Unbounded => true,
         })
 }
@@ -218,11 +222,10 @@ impl BrepSolid {
         let mut range = match self.distance_range_with(cell, budget, stop) {
             Ok(range) => range,
             // Even when the Euclidean norm overflows, a separating box
-            // halfspace can still give a finite lower bound.
+            // halfspace can still give a finite lower bound. Read the
+            // snapshot's own box, which holds all it was registered with.
             Err(Error::Unknown) => {
-                let gap = self
-                    .body
-                    .bounding_box()
+                let gap = Extent3d::from_corners(self.bounds.min.into(), self.bounds.max.into())
                     .ok_or(Error::Defect)?
                     .separation_lower(p);
                 Interval {
