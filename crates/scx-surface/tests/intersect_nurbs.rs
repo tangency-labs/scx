@@ -708,6 +708,49 @@ fn a_curve_starting_within_reach_keeps_its_grazing_crossing() {
     );
 }
 
+/// PF9899: a curve that ends off a plane, passes through it, turns within the reach and comes back is
+/// its end, a touch, and the two crossings, each a place of its own farther than the reach from the end.
+/// The height is `k (x - a) (x - b)`: 2e-9 at the end, 4e-8 deep. A crossing within the reach of the end
+/// is the end's.
+#[test]
+fn a_curve_ending_at_a_touch_keeps_the_crossings_past_it() {
+    let s: Surface = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])).into();
+    let c = |k: f64, a: f64, b: f64| {
+        // the blossom of the height at 0, 0, 0; 0, 0, 1; 0, 1, 1; 1, 1, 1
+        let points = (0..4)
+            .map(|i| {
+                let i = f64::from(i);
+                let x = i / 3.0;
+                [x, 0.0, k * (i * (i - 1.0) / 6.0 - (a + b) * x + a * b)]
+            })
+            .collect();
+        nurbs(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            points,
+            None,
+        )
+    };
+    let read = |c: &Curve| -> Vec<(f64, Contact)> {
+        hits_tol(c, &s, TOL)
+            .unwrap()
+            .iter()
+            .map(|h| match *h {
+                CurveSurfaceHit::Point { t, contact, .. } => (t, contact),
+                CurveSurfaceHit::Overlap { .. } => panic!("{h:?}"),
+            })
+            .collect()
+    };
+    for (a, b, want) in [(5e-5, 4e-3, vec![5e-5, 4e-3]), (5e-7, 4e-3, vec![4e-3])] {
+        let got = read(&c(0.01, a, b));
+        assert_eq!(got.first(), Some(&(0.0, Contact::Tangent)), "{got:?}");
+        assert_eq!(got.len(), 1 + want.len(), "{got:?}");
+        for ((t, k), w) in got.iter().skip(1).zip(want) {
+            assert!((t - w).abs() < 1e-9 && *k == Contact::Crossing, "{got:?}");
+        }
+    }
+}
+
 /// A long polyline zigzagging far from a plane on both sides, with a vertex touching it, a
 /// vertex just past the tolerance, a crossing inside a span and one back: the far
 /// stretches (read without their equations, 74 §55g) part the near places and add none. The
