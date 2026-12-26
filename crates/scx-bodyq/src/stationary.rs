@@ -56,7 +56,13 @@ pub fn excludes_interior_minimum(
     if limit < 0. || uses == 0 {
         return Ok(false);
     }
-    let Some(cover) = face.uv_cover() else {
+    // A finished trim may run beyond an open end within its recorded
+    // accuracy. The natural knot spans do not cover that continuation.
+    let cover = match face.surface() {
+        Surface::Nurbs(_) => face.net_reach(),
+        _ => face.uv_cover(),
+    };
+    let Some(cover) = cover else {
         return Ok(false);
     };
     let surface = face.surface();
