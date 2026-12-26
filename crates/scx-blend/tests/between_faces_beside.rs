@@ -42,7 +42,7 @@ fn under_arc(r: f64, lo: f64, hi: f64) -> f64 {
 
 /// The filling's section by columns: on each side what lies under the ball's arc between its
 /// feet, less what lies under the two walls there.
-fn by_columns([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
+pub(crate) fn by_columns([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
     balls
         .iter()
         .map(|&r| {

@@ -10,9 +10,11 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, FaceSide, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
 use scx_surface::{Cylinder, Surface};
 
 use super::BetweenError;
@@ -66,6 +68,30 @@ pub(super) struct Strip {
     pub(super) contacts: [Point2; 2],
     /// `1` where the other wall lies along x, `-1` where it lies against it.
     pub(super) toward: f64,
+    /// Where the walls touch: how the filling passes the touch.
+    pub(super) through: Option<Through>,
+}
+
+/// How a filling passes the line two walls touch in. Beside it the space between the walls
+/// narrows to nothing, at no angle; the filling leaves the walls before that and runs straight
+/// through the material behind them. It holds the touch inside, and adds the same.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Through {
+    /// The angle about the wall's axis, either way of the touch, at which it leaves the wall.
+    turn: f64,
+    /// The least such angle: the filling must still hold the touch and all that belongs to it.
+    least_turn: f64,
+    /// How far across the touch, either way, an edge may belong to it: there the walls are one to
+    /// the resolution, and what edges a union left between them is chance.
+    half: f64,
+}
+
+/// The material behind a touch the filling may run through.
+pub(super) struct Behind {
+    /// Its outline, counter-clockwise, the wall's own arc first.
+    pub(super) outline: Vec<Segment>,
+    /// The deepest it lies under the wall.
+    pub(super) depth: f64,
 }
 
 /// What a wall ends on across a strip.
@@ -267,12 +293,13 @@ impl<'a> Wall<'a> {
         Ok(out)
     }
 
-    /// The wall over `strip` ([`Read`]).
+    /// The wall over `strip` ([`Read`]), without the edges it only shares with the
+    /// `other_wall` it touches.
     pub(super) fn over(
         &self,
         body: &Brep,
         seat: &Seat,
-        strip: &Strip,
+        (strip, other_wall): (&Strip, &[FaceId]),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Read, BetweenError> {
@@ -314,6 +341,26 @@ impl<'a> Wall<'a> {
                         out.rims.push(rim);
                     }
                     continue;
+                }
+                // what a union left of the touch itself: edges of the two walls and of the level
+                // tops and floors they end on. Whatever else is there has a side that stands up,
+                // and is in the way as elsewhere
+                let of_touch = |f: FaceId| {
+                    self.faces.binary_search(&f).is_ok()
+                        || other_wall.binary_search(&f).is_ok()
+                        || level_face(body, f, seat).is_some()
+                };
+                if let Some(through) = strip.through
+                    && edge.fins().all(|x| of_touch(x.face))
+                {
+                    let across = curve
+                        .ends_along_within(lo, hi, seat.y, budget, stop)
+                        .map_err(BetweenError::curve)?;
+                    let near = (curve.point(lo) - seat.at(strip.centre, 0.0)).dot(seat.x);
+                    let within = |p: &Point3| in_touch(seat, through.half, *p);
+                    if near * strip.toward > 0.0 && across.is_some_and(|e| e.iter().all(within)) {
+                        continue;
+                    }
                 }
                 // the strip is the part of the circle past the chord between its contacts
                 let (n, chord) = strip.past_chord();
@@ -372,9 +419,13 @@ impl<'a> Wall<'a> {
             .iter()
             .rev()
             .find(|r| r.height <= from + zone && r.covers(angle))
-            .map(|r| r.face)
-            .or_else(|| self.faces.first().copied())
-            .unwrap_or_else(|| unreachable!("a side has a face"))
+            .map_or_else(|| self.first(), |r| r.face)
+    }
+
+    /// Its first face.
+    pub(super) fn first(&self) -> FaceId {
+        let first = self.faces.first().copied();
+        first.unwrap_or_else(|| unreachable!("a side has a face"))
     }
 }
 
@@ -429,6 +480,57 @@ pub(super) fn seat(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(Seat, f64), Be
     let x = Vec3::from(x);
     let y = z.cross(x);
     Ok((Seat { origin, x, y, z }, apart))
+}
+
+/// Whether `p` lies within `half` across the line two walls touch in.
+fn in_touch(seat: &Seat, half: f64, p: Point3) -> bool {
+    (p - seat.origin).dot(seat.y).abs() <= half
+}
+
+/// `strips` of two walls that touch, `gap` apart, with the filling passing the touch
+/// ([`Through`]) as deep behind it as it may ([`Strip::leaves`]), or why it does not: the walls
+/// are too flat there for the resolution `zone`, or one of the edges they `share` lies beyond the
+/// touch.
+pub(super) fn through_touch(
+    body: &Brep,
+    seat: &Seat,
+    mut strips: [Strip; 2],
+    (gap, share): (f64, &[EdgeId]),
+    zone: f64,
+) -> Result<[Strip; 2], BetweenError> {
+    let least = crate::between::LEAST_ZONES * zone;
+    // the walls stand `gap + y^2 (1 / R1 + 1 / R2) / 2` apart, `y` across from the touch
+    let bend: f64 = strips.iter().map(|s| 0.5 / s.radius).sum();
+    let half = ((least - gap).max(0.0) / bend).sqrt();
+    for strip in &mut strips {
+        let [least_turn, turn] = strip
+            .leaves(least, half + zone)
+            .ok_or(BetweenError::WallsCross)?;
+        strip.through = Some(Through {
+            turn,
+            least_turn,
+            half,
+        });
+    }
+    let passed = |edge: &Edge<'_>| {
+        let ends = [edge.start().point(), edge.end().point()];
+        let within = |p: &Point3| in_touch(seat, half, *p);
+        let line = matches!(
+            edge.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        line && ends.iter().all(within)
+    };
+    match share
+        .iter()
+        .find(|&&e| !body.edge(e).is_some_and(|e| passed(&e)))
+    {
+        Some(&edge) => Err(BetweenError::SharedEdge { edge }),
+        None => Ok(strips),
+    }
 }
 
 /// One axis of a wall: a cylinder's of its faces, and the stretch of it the wall stands over.
@@ -520,6 +622,84 @@ pub(super) fn in_front(
 }
 
 impl Strip {
+    /// The least and the greatest angle at which the filling may leave this wall beside a touch
+    /// ([`Through`]). At the least it runs `least` deep, and leaves the wall `half` across from
+    /// the touch or farther. At the greatest it runs a hundredth of the radius into the wall,
+    /// but leaves it nearer to the touch than to the contacts; on a flat wall that may be no more
+    /// than the least. `None` where the least is over three quarters of the way to the nearer
+    /// contact.
+    fn leaves(&self, least: f64, half: f64) -> Option<[f64; 2]> {
+        let turns = self.contacts.map(|p| {
+            let d = p - self.centre;
+            fmath::atan2(d.y.abs(), d.x * self.toward)
+        });
+        let contact = turns[0].min(turns[1]);
+        let near = self
+            .turn_of(least)
+            .max(fmath::asin((half / self.radius).min(1.0)));
+        let far = (contact / 4.0).min(self.turn_of(0.01 * self.radius));
+        (near <= contact * 0.75).then_some([near, far.max(near)])
+    }
+
+    /// The angle either way of the touch between whose ends a straight line runs `depth` under
+    /// the wall: `2 R sin^2(t / 2) = depth`.
+    fn turn_of(&self, depth: f64) -> f64 {
+        2.0 * fmath::asin((depth / (2.0 * self.radius)).sqrt().min(1.0))
+    }
+
+    /// This strip with the filling no more than `depth` under the wall behind a touch, but as
+    /// deep as it must be ([`Through::least_turn`]).
+    pub(super) fn no_deeper(mut self, depth: f64) -> Self {
+        let turn = self.turn_of(depth);
+        if let Some(through) = &mut self.through {
+            through.turn = through.turn.min(turn).max(through.least_turn);
+        }
+        self
+    }
+
+    /// Where the filling leaves this wall and meets it again, front to behind on the first wall
+    /// and behind to front on the second.
+    fn passes(&self, turn: f64) -> [Point2; 2] {
+        let off = Vec2::new(fmath::cos(turn), fmath::sin(turn)) * (self.radius * self.toward);
+        [self.centre + off, self.centre + Vec2::new(off.x, -off.y)]
+    }
+
+    /// The part of the filling under this wall behind a touch, `None` where the walls stand
+    /// apart.
+    pub(super) fn behind(&self) -> Option<Behind> {
+        let turn = self.through?.turn;
+        let [leaves, meets] = self.passes(turn);
+        let half = fmath::sin(turn / 2.0);
+        Some(Behind {
+            outline: vec![
+                Segment::arc(self.centre, meets, leaves, Sense::Forward),
+                Segment::line(leaves, meets),
+            ],
+            depth: 2.0 * self.radius * half * half,
+        })
+    }
+
+    /// The filling's side on this wall, counter-clockwise about the filling: along the circle,
+    /// and past a touch straight through the material behind it.
+    pub(super) fn outline(&self) -> Vec<Segment> {
+        let arc = |s: Point2, e: Point2| Segment::arc(self.centre, s, e, Sense::Reversed);
+        let [front, behind] = self.contacts;
+        let (from, to) = if self.toward > 0.0 {
+            (front, behind)
+        } else {
+            (behind, front)
+        };
+        let Some(Through { turn, .. }) = self.through else {
+            return vec![arc(from, to)];
+        };
+        let [leaves, meets] = self.passes(turn);
+        vec![
+            arc(from, leaves),
+            Segment::line(leaves, meets),
+            arc(meets, to),
+        ]
+    }
+
     /// The unit direction square to the chord between the contacts, towards the other wall's
     /// side, and the chord's distance from the centre along it: the strip is the part of the
     /// circle past the chord.
