@@ -23,6 +23,7 @@ use scx_num::fmath::hypot;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::ParamAxis;
 
 /// Boundary witness in the source's local frame. Ties select one member in
 /// kernel order and do not imply a unique closest point or normal.
@@ -36,7 +37,10 @@ pub struct Witness {
     pub distance: Length,
     /// Whether this is the global minimum according to the numerical query.
     /// If false, only an upper estimate is available. Neither case is a
-    /// floating-point error certificate.
+    /// floating-point error certificate. A spline's rounding past
+    /// its end is not searched, so the distance may be too large by the
+    /// travel [`BrepSolid::metered_only`] admits, at most 1/1024 of the
+    /// resolution zone.
     pub exact: bool,
 }
 
@@ -47,6 +51,9 @@ pub struct BrepSolid {
     // Same immutable iteration order as faces. Missing enclosures disable
     // both forms of pruning for this snapshot.
     boxes: Option<Vec<Extent3d>>,
+    // Face positions and uncut trim covers for the few nets with
+    // positive continuation travel. Same order as faces and boxes.
+    continued: Vec<(usize, scx_num::extent2d::Extent2d)>,
     index: Option<index::FaceIndex>,
     // Indexed in full snapshot order, even when the initial search prunes faces.
     round_domains: Vec<bool>,
@@ -55,6 +62,74 @@ pub struct BrepSolid {
     report_domains: bool,
     bounds: Aabb,
     primitive: Option<Primitive>,
+}
+
+// A face may run past an open end by a rounding. Bound the travel in
+// millimetres using the whole control net. Include the homogeneous
+// points divided by the stored weights as well as the Cartesian ones.
+// The two representations need not round to the same position.
+fn continuation(face: Face<'_>) -> Option<f64> {
+    let scx_surface::Surface::Nurbs(net) = face.surface() else {
+        return Some(0.);
+    };
+    let uv = face.uv_box()?;
+    // Nothing runs past the box. This includes a face across the cut of
+    // a closed net, whose control points are read a whole period.
+    if face.net_reach()?.is_contained_by(&uv, 0.) {
+        return Some(0.);
+    }
+    let (cover, past) = face.net_cover_past()?;
+    if !cover.is_contained_by(&uv, 0.) {
+        return None;
+    }
+    if past == 0. {
+        // Nothing to charge only if the net repeats wherever the trim
+        // leaves its knots. Any other end passed has a travel.
+        let (reach, d) = (face.net_reach()?, net.domain());
+        let repeats = |axis, inside| inside || net.period(axis).is_some();
+        return (repeats(
+            ParamAxis::U,
+            d.x_min() <= reach.x_min() && reach.x_max() <= d.x_max(),
+        ) && repeats(
+            ParamAxis::V,
+            d.y_min() <= reach.y_min() && reach.y_max() <= d.y_max(),
+        ))
+        .then_some(0.);
+    }
+    // A copied span can evaluate its parent's formula. Its own
+    // control points need not bound the parent's continuation.
+    if !core::ptr::eq(net.formula(), net.as_ref()) {
+        return None;
+    }
+    let points = net.points().points();
+    let mut spans = points.first()?.map(Ivl::from);
+    for p in points {
+        for (span, x) in spans.iter_mut().zip(p) {
+            *span = span.hull(Ivl::from(*x));
+        }
+    }
+    if let Some(weights) = net.weights() {
+        let numerators = net.weighted_points()?.points();
+        let weights = weights.points();
+        if numerators.len() != points.len() || weights.len() != points.len() {
+            return None;
+        }
+        for (p, &w) in numerators.iter().zip(weights) {
+            if !w.is_finite() || w <= 0. {
+                return None;
+            }
+            for (span, x) in spans.iter_mut().zip(p) {
+                let q = Ivl::from(*x).div_ulp(Ivl::from(w));
+                if !q.is_finite() {
+                    return None;
+                }
+                *span = span.hull(q);
+            }
+        }
+    }
+    let diameter = norm3_upper(spans.map(|s| (s.hi - s.lo).next_up()));
+    let pad = (past * diameter).next_up();
+    pad.is_finite().then_some(pad)
 }
 
 fn query_error(err: BodyqError) -> Error {
@@ -103,9 +178,13 @@ impl BrepSolid {
 
     /// Accept a validated closed solid, including one read by `scx-step`.
     /// Reject unbounded solids, sheets, wires, standalone points and spline
-    /// or procedural trims that cannot be proved inside the kernel's box domain. Recheck
-    /// orientation if it was skipped on import. The caller is still responsible
-    /// for geometric validity, including absence of self-intersections.
+    /// trims whose continuation cannot be bounded within 1/1024 of the
+    /// resolution zone. Both the body and face boxes carry the extra
+    /// distance. Point inversions remain numerical at that resolution.
+    /// Also reject a procedural trim that cannot be proved inside the
+    /// kernel's box domain. Recheck orientation if it was skipped on import.
+    /// The caller is still responsible for geometric validity, including
+    /// absence of self-intersections.
     /// An unproved sphere trim keeps only the broad bounds, grown to
     /// cover the whole sphere. Point queries then remain undecided.
     ///
@@ -131,19 +210,32 @@ impl BrepSolid {
             .into_draft()
             .finish(&doc)
             .map_err(|e| kernel_error(e.kind()))?;
-        // A spline can continue past a cut in the UV box used for
-        // Face::bounding_box. Both the kernel's closest-point logic and
-        // the snapshot's spatial bounds rely on that same enclosure.
-        // Disabling only the tree would still leave those reads exposed.
-        if body.faces().any(|f| {
-            matches!(f.surface(), scx_surface::Surface::Nurbs(_))
-                && !f
-                    .net_reach()
-                    .zip(f.uv_box())
-                    .is_some_and(|(reach, uv)| reach.is_contained_by(&uv, 0.))
-        }) {
-            return Err(Error::Unsupported);
+        // Kernel inversions and internal pruning still use the original
+        // face boxes, grown by at least one zone. Keep the continuation
+        // well within that allowance. Include its full travel again for
+        // every box used for field bounds and candidate exclusion.
+        let mut pad = 0.0_f64;
+        let mut continued = Vec::new();
+        let limit = body.resolution().zone().mm() / 1024.;
+        for (pos, face) in body.faces().enumerate() {
+            let travel = continuation(face).ok_or(Error::Unsupported)?;
+            if travel > limit {
+                return Err(Error::Unsupported);
+            }
+            if travel > 0. {
+                continued.push((pos, face.net_reach().ok_or(Error::Unsupported)?));
+            }
+            pad = pad.max(travel);
         }
+        let grow = |b: Extent3d| {
+            if pad == 0. {
+                Some(b)
+            } else {
+                let lo = b.min().to_array().map(|v| (v - pad).next_down());
+                let hi = b.max().to_array().map(|v| (v + pad).next_up());
+                Extent3d::from_corners(lo.into(), hi.into())
+            }
+        };
         // A clipped procedural cap can corrupt both the closest face
         // and region classification, even with no shortlist. Bounds
         // are exposed infallibly, so decline this snapshot up front.
@@ -170,10 +262,13 @@ impl BrepSolid {
                 report_domains = false;
             }
         }
+        let bx = grow(bx).ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
         let boxes = if report_domains {
-            body.faces().map(index::cover).collect::<Option<Vec<_>>>()
+            body.faces()
+                .map(|face| index::cover(face).and_then(grow))
+                .collect::<Option<Vec<_>>>()
         } else {
             None
         };
@@ -188,6 +283,7 @@ impl BrepSolid {
                 None
             },
             report_domains,
+            continued,
             body,
             faces,
             legacy_limit: None,
@@ -265,6 +361,10 @@ impl BrepSolid {
         } else {
             self.unresolved_face(p, &search, budget, stop)?
         };
+        let unresolved = match unresolved {
+            None => self.unresolved_continuation(p, &hit, budget, stop)?,
+            face => face,
+        };
         let witness = Witness {
             member: hit.member,
             point: hit.point,
@@ -272,6 +372,50 @@ impl BrepSolid {
             exact: unresolved.is_none(),
         };
         Ok((witness, unresolved))
+    }
+
+    // Both the kernel and boundary verification accept an Inside foot
+    // without a rim search. Inversion stops at the natural end, so such
+    // a foot can miss a closer point on the continuation. This matters
+    // even when a different face supplied the winning witness.
+    fn unresolved_continuation(
+        &self,
+        p: Point3,
+        hit: &scx_bodyq::Nearest,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<FaceId>, Error> {
+        if self.continued.is_empty() || p == hit.point {
+            return Ok(None);
+        }
+        let limit = support::upper(p, hit, self.body.resolution().zone().mm(), 0.);
+        for &(pos, reach) in &self.continued {
+            scx_field::charge(budget, stop, 1)?;
+            if let (Some(boxes), Some(limit)) = (&self.boxes, limit) {
+                let gap = boxes.get(pos).ok_or(Error::Defect)?.separation_lower(p);
+                if gap.is_finite() && gap > limit {
+                    continue;
+                }
+            }
+            let id = *self.faces.get(pos).ok_or(Error::Defect)?;
+            let foot = face_uv(&self.body, id, p, budget, stop).map_err(query_error)?;
+            if foot.side != Some(UvSide::Inside) {
+                continue;
+            }
+            let face = self.body.face(id).ok_or(Error::Defect)?;
+            let scx_surface::Surface::Nurbs(net) = face.surface() else {
+                return Err(Error::Defect);
+            };
+            let d = net.domain();
+            if (reach.x_min() < d.x_min() && foot.uv.x <= d.x_min())
+                || (reach.x_max() > d.x_max() && foot.uv.x >= d.x_max())
+                || (reach.y_min() < d.y_min() && foot.uv.y <= d.y_min())
+                || (reach.y_max() > d.y_max() && foot.uv.y >= d.y_max())
+            {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     // closest_to_point checked the trim edges for each visited face

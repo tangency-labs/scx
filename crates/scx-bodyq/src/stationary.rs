@@ -62,6 +62,14 @@ fn unsupported(face: FaceId, reason: Reason) -> BodyqError {
     BodyqError::Unsupported(BodyqUnsupported::TrimmedSpline { face, reason })
 }
 
+// Only slope enclosures can read past an open end. The distance
+// bracket also needs certified trim tests and point evaluations.
+#[derive(Clone, Copy)]
+enum Spans {
+    Natural,
+    Continued,
+}
+
 struct Grid([Vec<f64>; 2]);
 
 impl Grid {
@@ -124,7 +132,7 @@ impl<'a> Search<'a> {
         Ok((visit, cover))
     }
 
-    fn grid(&mut self, cover: Extent2d) -> Result<Grid, BodyqError> {
+    fn grid(&mut self, cover: Extent2d, spans: Spans) -> Result<Grid, BodyqError> {
         let reject = |reason| unsupported(self.face, reason);
         let Surface::Nurbs(n) = self.surface else {
             return Err(reject(Reason::NotSpline));
@@ -135,7 +143,7 @@ impl<'a> Search<'a> {
         if !core::ptr::eq(n.formula(), n.as_ref()) {
             return Err(reject(Reason::CopiedChart));
         }
-        if !cover.is_contained_by(&n.domain(), 0.) {
+        if matches!(spans, Spans::Natural) && !cover.is_contained_by(&n.domain(), 0.) {
             return Err(reject(Reason::OutsideDomain));
         }
         // Multiplicity p retains C0, sufficient for the one-sided
@@ -172,6 +180,18 @@ impl<'a> Search<'a> {
                 }
                 breaks.push(t);
             }
+            // Give the continuation its own cells. The polynomial
+            // agrees through the end knot, with the same derivative.
+            let (lo, hi) = match axis {
+                U => (cover.x_min(), cover.x_max()),
+                V => (cover.y_min(), cover.y_max()),
+            };
+            if lo < kv.domain().min() {
+                breaks.insert(0, lo);
+            }
+            if hi > kv.domain().max() {
+                breaks.push(hi);
+            }
         }
         // Account for the pair products in the tight Bernstein
         // enclosure in units of a bicubic piece (16 controls).
@@ -195,7 +215,7 @@ impl<'a> Search<'a> {
             }
             return Ok(missing_pole(s, p, cover) || self.check(cover, 0)?);
         }
-        for cell in self.grid(cover)?.cells() {
+        for cell in self.grid(cover, Spans::Continued)?.cells() {
             let Some(cell) = cell else {
                 return Ok(false);
             };
@@ -256,6 +276,28 @@ fn neighbour(lo: f64, hi: f64, creases: &[f64], rising: bool) -> Option<(f64, f6
 }
 
 impl Search<'_> {
+    // Read the end polynomial itself. Clipping the box to the knots
+    // here could discard a stationary point just beyond the last span.
+    fn jet(&self, cell: Extent2d) -> Option<scx_surface::patch::Jet1> {
+        if let Surface::Nurbs(n) = self.surface
+            && !cell.is_contained_by(&n.domain(), 0.)
+        {
+            let uv = [
+                Ivl::new(cell.x_min(), cell.x_max()),
+                Ivl::new(cell.y_min(), cell.y_max()),
+            ];
+            let j = n
+                .partials_over_continued::<1>(uv, 0, scx_nurbs_surface::About::Point([0.; 3]))
+                .ok()?;
+            return Some(scx_surface::patch::Jet1 {
+                p: Vec3::from(j.get(0, 0)?),
+                su: Vec3::from(j.get(1, 0)?),
+                sv: Vec3::from(j.get(0, 1)?),
+            });
+        }
+        self.surface.jet1_over(cell)
+    }
+
     // A crease minimum needs left slope <= 0 and right slope >= 0.
     // Thus a strict sign on the cell excludes it if the neighbour in
     // the descent direction has the same sign. Along a transverse
@@ -286,7 +328,7 @@ impl Search<'_> {
         };
         self.stop.check()?;
         self.budget.charge(self.piece_work)?;
-        let Some(j) = strip.and_then(|s| self.surface.jet1_over(s)) else {
+        let Some(j) = strip.and_then(|s| self.jet(s)) else {
             return Ok(false);
         };
         let other = (j.p - self.p).dot(match axis {
@@ -304,7 +346,7 @@ impl Search<'_> {
         self.budget.charge(self.piece_work)?;
         self.left -= 1;
         // d |S - p|² / dt = 2 (S - p) . S_t on each smooth piece.
-        if let Some(j) = self.surface.jet1_over(cell) {
+        if let Some(j) = self.jet(cell) {
             let r = j.p - self.p;
             let distance = (r.x.square() + r.y.square() + r.z.square()).sqrt_ulp();
             if (distance.is_finite() && distance.lo > self.limit)
@@ -315,7 +357,9 @@ impl Search<'_> {
             }
         }
         self.budget.charge(self.uses)?;
-        if self.sides.side_of(cell) == Some(UvSide::Outside) {
+        let past =
+            matches!(self.surface, Surface::Nurbs(n) if !cell.is_contained_by(&n.domain(), 0.));
+        if !past && self.sides.side_of(cell) == Some(UvSide::Outside) {
             return Ok(true);
         }
         if depth == MAX_DEPTH {

@@ -57,14 +57,38 @@ the first pass's candidates in face ID order. Otherwise it scans the full
 list. It charges one unit per face visited even when it avoids inversion.
 
 The kernel builds its face and body boxes over each face's UV box.
-For a spline, registration requires `Face::net_reach` to prove that
-the entire trim fits that box. A missing proof or a possible continuation
-past a clipped end returns `Error::Unsupported` before exposing any
-spatial bounds. An outward rounding at a knot is harmless when the
-stored trim data prove that the face stops at the knot.
-Even [passing every face to the kernel](../../docs/research/113-field-body-round-trip.md#why-retaining-an-overrun-face-does-not-suffice)
-can miss the nearest point on a continuation and report a farther wall
-as exact.
+For a spline, registration reads `Face::net_cover_past`. A trim which
+runs past an open end can move away from the clipped patch. Bound
+that travel by the control net diameter times the continuation factor.
+Include both Cartesian controls and the quotients of the stored
+homogeneous controls and weights. A copied span using its parent's
+formula does not qualify for the continuation allowance.
+
+Require a finite bound of at most 1/1024 of the resolution zone.
+That keeps the continuation inside the kernel's existing zone pad.
+Also grow the adapter's body and face boxes, rounding out by the
+largest travel in this body. A missing proof or a larger excursion
+returns `Error::Unsupported` at registration. Even
+[passing every face to the kernel](../../docs/research/113-field-body-round-trip.md#why-retaining-an-overrun-face-does-not-suffice)
+can miss the nearest point on a larger continuation.
+
+Even an admitted continuation lies outside the inversion search.
+Before accepting a nonzero global distance, check the continued faces
+whose padded boxes could still compete. A foot inside the trim at an
+end that the trim may cross can be a clamped projection. Keep the
+witness as an upper estimate and return `Unknown` for signed distance,
+even if a different face supplied that witness. This check charges
+one unit per continued face plus any required inversions.
+A place on the continuation can still be nearer than an exact witness
+elsewhere, by at most the admitted travel.
+
+For interior exclusion the spline walk checks the end polynomial
+on separate cells past the knots, including at corners and on both
+sides of a crease. It cannot discard these cells by clipping the
+trim to the natural domain. An unresolved minimum can still leave
+the query undecided. The separate `trimmed_spline_distance` bracket
+still reports `OutsideDomain` for a continuation. The reader, the
+original trim and all recorded accuracies stay unchanged.
 
 Registration also checks the trim domain of every procedural face.
 A cap can run past a cut between the samples checked by the body
