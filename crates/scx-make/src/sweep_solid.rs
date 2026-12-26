@@ -158,7 +158,9 @@ pub struct Swept {
     pub pieces: usize,
     /// What the union of the pieces said (its report's warnings): each gap or crevice under
     /// the resolution it closed (`FeatureRemoved`), on the entities its steps name (row
-    /// `PF4223`); empty where the route unites nothing.
+    /// `PF4223`); empty where the route unites nothing. And
+    /// [`Pinched`](scx_brep::op::WarningKind::Pinched) for each vertex at which a ring slid by
+    /// just the width of its hole touches itself.
     pub warnings: Vec<scx_brep::op::Warning>,
 }
 

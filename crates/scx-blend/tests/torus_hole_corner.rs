@@ -226,13 +226,15 @@ fn a_sampled_choice_is_noted_on_the_body() {
     assert_eq!(notes(false, Proofs::Prove), [false; 3]);
 }
 
-/// Uprights whose rounds leave no room on a cut curve between them are refused naming the
-/// largest that do, in both forms and modes, never handed to the one pass: just past
-/// `3 sqrt(2) - 3`, where the arc's round and the corner's meet on the quarter disc's arms (the
-/// pin names it too), and past half the rectangle's width.
+/// Uprights whose rounds leave no room on a cut curve between them are refused as too large, in
+/// both forms and modes, never handed to the one pass: just past `3 sqrt(2) - 3`, where the arc's
+/// round and the corner's meet on the quarter disc's arms, and past half the rectangle's width.
+/// Those two are where the room ends (the pin names the first), but the blend is refused at them
+/// too, with the odd uprights at their 0.5 or in ratio (a rail finds no crossing; 1.04 and 1.0
+/// build), so neither is named (row PF7080): once they build, this names them.
 #[test]
-fn uprights_that_leave_a_curve_no_room_are_refused_with_the_size_that_fits() {
-    for (plan, k, truth) in [
+fn uprights_that_leave_a_curve_no_room_are_refused_with_no_size_that_is_refused_too() {
+    for (plan, k, room) in [
         (quarter(), 1.2427, 3.0 * 2.0_f64.sqrt() - 3.0),
         (rect([20.4, -2.5], [22.8, 2.5]), 1.3, 1.2),
     ] {
@@ -246,7 +248,12 @@ fn uprights_that_leave_a_curve_no_room_are_refused_with_the_size_that_fits() {
             let InsertError::TooLarge { fits, .. } = e else {
                 panic!("{k} {nets} {proofs:?}: {e:?}");
             };
-            assert!((fits - truth).abs() < 1e-3, "{k} {nets} {proofs:?}: {fits}");
+            assert!(fits.abs() < 1e-12, "{k} {nets} {proofs:?}: {fits}");
+            let under = room - 1e-3;
+            for odd in [0.5, 0.5 * under / k] {
+                let at = rounded(&b, nets, proofs, [odd, under]);
+                assert!(at.is_err(), "{under} {odd} {nets} {proofs:?} builds");
+            }
         }
     }
 }

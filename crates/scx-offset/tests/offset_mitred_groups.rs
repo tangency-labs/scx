@@ -24,7 +24,7 @@ use scx_num::fmath::asin;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
-use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_offset::{Join, offset_faces};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -188,26 +188,28 @@ fn an_open_mitred_pair_is_made_again_on_the_moved_body() {
     }
 }
 
-/// Three rounds at a corner meet in a vertex blend, which is no round: refused, as the pin
-/// refuses it (`NotExact`, its defeature cannot continue the faces exactly).
+/// Three rounds at a corner meet in a ball. The moved top takes its two rounds and the ball with it
+/// (row PF7800): the body grows by its section below the ball, the square less the upright round's
+/// corner, times the move. The pin refuses both moves (c72e97cac7: the blend "could not be taken off").
 #[test]
-fn three_rounds_at_a_corner_stay_refused() {
+fn three_rounds_at_a_corner_follow_the_moved_top() {
     let p = Point3::new;
     let b = rounded(
         [10.0; 3],
         &[p(5.0, 0.0, 10.0), p(10.0, 5.0, 10.0), p(10.0, 0.0, 5.0)],
         2.0,
     );
-    let top = plane(&b, 2, 10.0);
-    let got = with_cx(|cx| offset_faces(&b, &[(top, Length::from_mm(2.0))], Join::Extend, cx));
-    assert!(
-        matches!(
-            got,
-            Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
-                why: BlendWhy::Chain,
-                ..
-            }))
-        ),
-        "{got:?}"
-    );
+    let (top, n) = (plane(&b, 2, 10.0), b.faces().count());
+    // each round cuts (1 - pi/4) r^2 off its edge, the ball (1 - pi/6) r^3 off its corner
+    let r = 2.0_f64;
+    let form = |h: f64| {
+        100.0 * h
+            - (1.0 - PI / 4.0) * r * r * (2.0 * (10.0 - r) + (h - r))
+            - (1.0 - PI / 6.0) * r * r * r
+    };
+    for d in [2.0, -2.0] {
+        let (v, faces) = moved(&b, top, d);
+        assert_eq!(faces, n, "d {d}");
+        close(v, form(10.0 + d), &format!("d {d}"));
+    }
 }

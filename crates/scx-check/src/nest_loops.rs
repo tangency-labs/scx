@@ -28,7 +28,7 @@
 //!
 //! The work charged is one unit per containment asked.
 
-use scx_brep::{Brep, FaceRecord, LoopRecord, UseGeom, UvSide};
+use scx_brep::{Brep, Face, FaceRecord, LoopRecord, UseGeom, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector2d::Point2;
 
@@ -43,46 +43,83 @@ pub(crate) fn run(
 ) -> Result<Vec<Finding>, CheckError> {
     let mut out = Vec::new();
     for face in body.faces() {
-        let rec = face.record();
-        if rec.loops.len() < 2 {
+        if face.record().loops.len() < 2 {
             continue;
         }
         stop.check().map_err(|_| CheckError::Cancelled)?;
-        let alone: Vec<Alone> = rec.loops.iter().map(|lp| Alone::of(rec, lp)).collect();
-        // the outer loop, when the face has one: the first, turning counter-clockwise
-        let outer = alone.first().filter(|a| a.ccw == Some(true));
-        let first_inner = usize::from(outer.is_some());
-        for (i, lp) in rec.loops.iter().enumerate().skip(first_inner) {
-            let Some(p) = sample(lp) else {
-                continue;
-            };
-            let asked = alone.len() - first_inner - 1 + usize::from(outer.is_some());
+        let failed = unnested(face.record(), |asked| {
             budget
-                .charge(asked as u64)
-                .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
-            if let Some(o) = outer
-                && matches!(o.holds(p), Some(UvSide::Outside | UvSide::Near))
-            {
-                out.push(Finding::LoopNotNested {
-                    face: face.id(),
-                    inner: i,
-                    within: None,
-                });
-                continue;
-            }
-            let within = alone
-                .iter()
-                .enumerate()
-                .skip(first_inner)
-                .find(|&(j, a)| j != i && a.holds(p) == Some(UvSide::Inside))
-                .map(|(j, _)| j);
-            if within.is_some() {
-                out.push(Finding::LoopNotNested {
-                    face: face.id(),
-                    inner: i,
-                    within,
-                });
-            }
+                .charge(asked)
+                .map_err(|e| CheckError::Exhausted { limit: e.limit })
+        })?;
+        out.extend(failed.into_iter().map(|f| Finding::LoopNotNested {
+            face: face.id(),
+            inner: f.inner,
+            within: f.within,
+        }));
+    }
+    Ok(out)
+}
+
+/// Whether `face`'s loops are proved to bound no region of its surface: an inner loop lies
+/// outside the outer one, or within another inner loop. [`check`](crate::check) also lists an
+/// inner loop whose sample lies on the outer one ([`UvSide::Near`]); that is no proof, and is
+/// not counted here.
+#[must_use]
+pub fn loops_unnested(face: Face<'_>) -> bool {
+    let read = unnested(face.record(), |_| Ok::<(), core::convert::Infallible>(()));
+    let Ok(failed) = read;
+    failed.iter().any(|f| f.side != UvSide::Near)
+}
+
+/// An inner loop that is not nested.
+struct Failed {
+    inner: usize,
+    /// The other inner loop it lies within; `None` where it fails against the outer loop.
+    within: Option<usize>,
+    /// Where its sample lies against the loop it fails.
+    side: UvSide,
+}
+
+/// The inner loops of the face record `rec` that are not nested (module docs), `charge` asked
+/// for the containments of each.
+fn unnested<E>(
+    rec: &FaceRecord,
+    mut charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<Failed>, E> {
+    let mut out = Vec::new();
+    if rec.loops.len() < 2 {
+        return Ok(out);
+    }
+    let alone: Vec<Alone> = rec.loops.iter().map(|lp| Alone::of(rec, lp)).collect();
+    // the outer loop, when the face has one: the first, turning counter-clockwise
+    let outer = alone.first().filter(|a| a.ccw == Some(true));
+    let first_inner = usize::from(outer.is_some());
+    for (inner, lp) in rec.loops.iter().enumerate().skip(first_inner) {
+        let Some(p) = sample(lp) else {
+            continue;
+        };
+        charge((alone.len() - 1) as u64)?;
+        if let Some(side @ (UvSide::Outside | UvSide::Near)) = outer.and_then(|o| o.holds(p)) {
+            out.push(Failed {
+                inner,
+                within: None,
+                side,
+            });
+            continue;
+        }
+        let within = alone
+            .iter()
+            .enumerate()
+            .skip(first_inner)
+            .find(|&(j, a)| j != inner && a.holds(p) == Some(UvSide::Inside))
+            .map(|(j, _)| j);
+        if within.is_some() {
+            out.push(Failed {
+                inner,
+                within,
+                side: UvSide::Inside,
+            });
         }
     }
     Ok(out)

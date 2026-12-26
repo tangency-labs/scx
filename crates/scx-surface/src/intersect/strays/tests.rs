@@ -1658,3 +1658,159 @@ fn what_is_proved_near_is_near_on_every_shape() {
     }
     assert!(proved > short * 95 / 100, "{proved} of {short}");
 }
+
+/// What a line and its two NURBS twins, of degree one and two, give of `torus` between `at(lo)` and
+/// `at(hi)`: each contact's height and kind.
+fn along_axis(
+    at: &dyn Fn(f64) -> Point3,
+    [lo, hi]: [f64; 2],
+    torus: &Surface,
+    q: f64,
+) -> [Result<Vec<(f64, Contact)>, SurfaceError>; 3] {
+    let res = Resolution::new(Length::from_mm(q)).unwrap();
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let all = Extent2d::from_intervals(unit, unit);
+    let line = Curve::Line(Line::new(at(0.0), at(1.0) - at(0.0)).unwrap());
+    let knots = KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
+    let ends = [at(lo), at(hi)].map(|p| [p.x, p.y, p.z]).to_vec();
+    let straight = NurbsCurve::new(knots, ends, None).unwrap();
+    let raised = as_nurbs(&line, lo, hi);
+    [line, Curve::Nurbs(std::sync::Arc::new(straight)), raised].map(|c| {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let over = Extent1d::new(lo, hi).unwrap();
+        intersect_curve(&c, &over, torus, &all, res, budget, stop).map(|hits| {
+            hits.iter()
+                .map(|h| match h {
+                    CurveSurfaceHit::Point { t, contact, .. } => (*t, *contact),
+                    CurveSurfaceHit::Overlap { .. } => panic!("{h:?}"),
+                })
+                .collect()
+        })
+    })
+}
+
+/// The world, a leaning frame and one far off.
+fn places() -> [Frame; 3] {
+    let leaning = Frame::new(
+        Point3::new(3.0, -70.0, 11.0),
+        Vec3::new(0.48, -0.6, 0.64),
+        Vec3::new(0.8, 0.0, -0.6),
+    );
+    let far = Frame::from_axes(Point3::new(1e4, -2e4, 3e4), Vec3::Y, Vec3::Z);
+    [Frame::WORLD, leaning.unwrap(), far.unwrap()]
+}
+
+/// A line along the axis of a torus, or beside it: `gap` is the axis' distance from the tube, `off`
+/// the line's from the axis. Its distance from the wall is `hypot(big - off, z) - small`: least at
+/// `z = 0`, where it is `gap - off`. Nearer than the tolerance there it touches; less than minus the
+/// tolerance it crosses the wall at `z^2 = small^2 - (big - off)^2`.
+#[test]
+fn a_line_along_the_axis_touches_a_torus_where_its_tube_comes_nearest() {
+    let mm = Length::from_mm;
+    let q = 1e-5;
+    for (place, frame) in places().into_iter().enumerate() {
+        for (small, gap, off) in [
+            (1.0, 0.0, 0.0),
+            (1.0, 0.0, 0.5 * q),
+            (1.0, 0.0, 1.5 * q),
+            (1.0, 0.0, 1e-3),
+            (1.0, 0.5 * q, 0.0),
+            (1.0, 1.5 * q, 0.0),
+            (1.0, 1.5 * q, q),
+            (1.0, 1.5 * q, 4.0 * q),
+            (25.0, 0.0, 0.0),
+            (0.1, 0.0, 0.0),
+        ] {
+            let big = small + gap;
+            let torus = if gap == 0.0 {
+                Torus::horn(frame, mm(big), Sense::Forward)
+            } else {
+                Torus::new(frame, mm(big), mm(small), Sense::Forward)
+            };
+            let torus = Surface::Torus(torus.unwrap());
+            let dip = gap - off;
+            let want = if dip > q {
+                vec![]
+            } else if dip >= -q {
+                vec![(0.0, Contact::Tangent)]
+            } else {
+                let z = ((small - big + off) * (small + big - off)).sqrt();
+                vec![(-z, Contact::Crossing), (z, Contact::Crossing)]
+            };
+            for over in [[-6.0, 7.0], [-3.7, 0.9], [-40.0, 30.0]] {
+                for up in [1.0, -1.0] {
+                    let at = |z: f64| {
+                        frame.origin()
+                            + frame.x().as_vec() * (0.6 * off)
+                            + frame.y().as_vec() * (0.8 * off)
+                            + frame.z().as_vec() * (up * z)
+                    };
+                    let read = along_axis(&at, over, &torus, q);
+                    for (k, read) in read.into_iter().enumerate() {
+                        let case = format!("{place} {k} {small} {gap} {off} {over:?} {up}");
+                        // (A NURBS curve that comes to 1.5 of the tolerance and no nearer is not always
+                        // told: the proof between two far events is its own, in `nurbs_curve`.)
+                        if k > 0 && want.is_empty() && read.is_err() {
+                            assert!(
+                                matches!(read, Err(SurfaceError::Undecided { .. })),
+                                "{case}"
+                            );
+                            continue;
+                        }
+                        let read = read.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                        assert_eq!(read.len(), want.len(), "{case}: {read:?}");
+                        for ((t, is), (z, kind)) in read.iter().zip(&want) {
+                            assert_eq!(is, kind, "{case}: {read:?}");
+                            // On its side, and on the wall to the tolerance: the line grazes it, so
+                            // the height itself is told far less well.
+                            let out = fmath::hypot(big - off, *t) - small;
+                            assert!(out.abs() <= 1.001 * q, "{case}: {read:?}");
+                            assert!(*z == 0.0 || t * z > 0.0, "{case}: {read:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A line through the pole of a horn torus, `m` away from the axis for each unit along it, touches the
+/// tube there from inside, both ways, and leaves it at `z = 2 R m / (1 + m^2)` on either side.
+#[test]
+fn a_line_through_the_pole_of_a_horn_torus_touches_it_there_and_leaves_twice() {
+    let q = 1e-5;
+    for (place, frame) in places().into_iter().enumerate() {
+        for r in [0.1, 1.0, 25.0, 400.0] {
+            let torus = Torus::horn(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            let torus = Surface::Torus(torus);
+            for m in [1e-3, 0.1, 1.0, 3.0] {
+                // As deep as `R m^2 / 2`, near enough, between the pole and the wall.
+                if 0.5 * r * m * m < 1.2 * q {
+                    continue;
+                }
+                let z = 2.0 * r * m / (1.0 + m * m);
+                for ([a, b], n) in [([-1.7, 1.3], 3), ([-0.6, 1.3], 2), ([-0.6, 0.7], 1)] {
+                    let at =
+                        |t: f64| frame.origin() + (frame.x().as_vec() * m + frame.z().as_vec()) * t;
+                    let read = along_axis(&at, [a * z, b * z], &torus, q);
+                    for (k, read) in read.into_iter().enumerate() {
+                        let case = format!("{place} {k} {r} {m} [{a}, {b}]");
+                        let read = read.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                        let want = [
+                            (0.0, Contact::Tangent),
+                            (z, Contact::Crossing),
+                            (-z, Contact::Crossing),
+                        ];
+                        assert_eq!(read.len(), n, "{case}: {read:?}");
+                        for (at, kind) in &want[..n] {
+                            let found = read
+                                .iter()
+                                .any(|(t, is)| is == kind && (t - at).abs() < 0.02 * z);
+                            assert!(found, "{case}: {read:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

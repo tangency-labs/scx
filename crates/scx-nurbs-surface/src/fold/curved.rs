@@ -191,7 +191,15 @@ impl Cone {
 /// The cone of the values of a form with the coefficients `c`, each within `err` of its own,
 /// `None` where one may point away from the others or have no direction.
 fn cone(c: &(impl Iterator<Item = Vec3> + Clone), err: f64) -> Option<Cone> {
-    let units = || c.clone().filter_map(Vec3::normalized).map(UnitVec3::as_vec);
+    // so short that a square is lost, or one is 0 or not finite: a length read from it, and each
+    // cosine below, could be of another direction. A square lost beside a normal sum is less than
+    // the sum's own rounding
+    if !c.clone().all(|v| v.length_squared().is_normal()) {
+        return None;
+    }
+    // however short otherwise: a normal is as long as its cell is wide times how long it is, and
+    // `Vec3::normalized` has no direction for one under 1e-12
+    let units = || c.clone().map(|v| v / v.length());
     let mean = units()
         .fold(Vec3::ZERO, |s, v| s + v)
         .normalized()?
@@ -2025,6 +2033,45 @@ mod tests {
         }
     }
 
+    /// The normal of a small cell is short, and its direction as good as that of a large one.
+    #[test]
+    fn the_cone_of_short_normals_is_that_of_long_ones() {
+        let c = [[0.0, 0.1, 1.0], [0.2, 0.0, 1.0], [-0.1, -0.1, 1.0]].map(Vec3::from_array);
+        let of = |by: f64| cone(&c.iter().map(|&v| v * by), 1e-6 * by).map(|c| c.half);
+        let long = of(1.0).unwrap();
+        for by in [1e-6, 1e-14, 1e-30] {
+            assert!((of(by).unwrap() - long).abs() < 1e-12);
+        }
+        // within the error of nothing there is none, at any length
+        let lost = |by: f64| cone(&c.iter().map(|&v| v * by), by);
+        assert!(lost(1.0).is_none() && lost(1e-14).is_none());
+    }
+
+    /// Two directions atan(1/2) each side of X, down to where their squares are lost: at `2^-537` the
+    /// square of 1 is the least positive number and that of 1/2 is 0, so both lengths read 1. A cone
+    /// holds both or there is none.
+    #[test]
+    fn a_cone_of_normals_whose_squares_are_lost_is_none_or_holds_them() {
+        let c = [[1.0, 0.5, 0.0], [1.0, -0.5, 0.0]].map(Vec3::from_array);
+        let half = scx_num::fmath::atan2(0.5, 1.0);
+        let mut given = 0;
+        for k in 480..=545 {
+            let by = scx_num::fmath::powi(0.5, k);
+            let Some(got) = cone(&c.iter().map(|&v| v * by), 1e-6 * by) else {
+                assert!(k > 510, "2^-{k}: its squares are not lost");
+                continue;
+            };
+            given += 1;
+            assert!(got.axis.cross(Vec3::X).length() < 1e-12, "2^-{k}");
+            assert!(got.half >= half, "2^-{k}: {} for {half}", got.half);
+        }
+        assert!(given >= 31);
+        // one lost beside a long one, which the mean does not show
+        let long = [Vec3::X, Vec3::new(1e-170, 1e-170, 0.0)];
+        assert!(cone(&long.into_iter(), 0.0).is_none());
+        assert!(cone(&[Vec3::X, Vec3::X * f64::INFINITY].into_iter(), 0.0).is_none());
+    }
+
     fn placed(s: &NurbsSurface<3>, place: impl Fn([f64; 3]) -> [f64; 3]) -> NurbsSurface<3> {
         let net = s.points();
         let points = net.points().iter().map(|p| place(*p)).collect();
@@ -2198,6 +2245,48 @@ mod tests {
         };
         let got = cone.curved_fold(ZONE, &mut side, &Stop::new(), &mut few);
         assert_eq!(got.unwrap(), CurvedFold::NotFound);
+    }
+
+    /// A ball of radius `r` rolled along the ellipse of half axes 2 and 1, round its sharp end, where
+    /// the radius of curvature is 1/2: the section is a quarter circle in the plane across the
+    /// ellipse, from straight below the centre to its inner side. Its points 45 degrees up turn back
+    /// where `r cos 45` is more than the radius: at `r = 1`, not at `r = 0.4`.
+    fn rolled(r: f64) -> NurbsSurface<3> {
+        let n = 60_u32;
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let mut points = Vec::new();
+        for i in 0..n {
+            let t = -1.2 + 2.4 * f64::from(i) / f64::from(n - 1);
+            let (x, y) = (2.0 * cos(t), sin(t));
+            // inward, square to the tangent (-2 sin t, cos t)
+            let long = hypot(cos(t), 2.0 * sin(t));
+            let (a, b) = (-cos(t) / long, -2.0 * sin(t) / long);
+            for (inward, down) in [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] {
+                points.push([x + r * inward * a, y + r * inward * b, -r * down]);
+            }
+        }
+        let inner = (1..n - 3).map(f64::from);
+        let ends = |x: f64| core::iter::repeat_n(x, 4);
+        let along = ends(0.0).chain(inner).chain(ends(f64::from(n - 3)));
+        let along = KnotVector::new(3, along.collect()).unwrap();
+        let across = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let weights = (0..n).flat_map(|_| [1.0, half, 1.0]).collect();
+        let rows = n as usize;
+        let weights = Net::new(rows, 3, weights).unwrap();
+        NurbsSurface::new(
+            along,
+            across,
+            Net::new(rows, 3, points).unwrap(),
+            Some(weights),
+        )
+        .unwrap()
+    }
+
+    /// The two sheets cross here, and lie within the zone of each other only beside the turn.
+    #[test]
+    fn a_ball_rolled_round_a_bend_tighter_than_itself_folds() {
+        assert!(matches!(asked(&rolled(1.0)), CurvedFold::Folds(_)));
+        assert_eq!(asked(&rolled(0.4)), CurvedFold::NotFound);
     }
 
     /// A fold cut away by the trims does not count, and a budget that runs out is an error and no

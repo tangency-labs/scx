@@ -188,6 +188,8 @@ pub(super) struct Motion<'a> {
 /// ball's seam a hair past a cone's wall is parted where it passes the axis ([`Turns::over_axis`]): 8 %
 /// more. A circle told by its side of a torus's wall ([`Turns::settle`]): 5 to 11 % more, and 50 %
 /// (167 k to 251 k instructions) where both crossings are found by halving, the equation's being lost.
+/// A line along the axis of a horn torus, which touches it at the pole: 1.59 M instructions, 5.8 times
+/// the 275 k before such stretches were read; one that leans through the pole, 822 k for 144 k.
 ///
 /// # Errors
 ///
@@ -1121,18 +1123,40 @@ impl Cell {
     /// whole cell: a curve along the axis, or near enough. There `rho^2 - (W - e)^2` touches zero
     /// and has no sign, but `rho - W` has one slope.
     fn steep(&self, wall: &Bounded) -> Result<bool, SurfaceError> {
-        let dh = self.h.deriv_u();
-        // Each over `H^2`.
-        let slope = |f: &Bounded| {
-            let fall = defect(f.mul(&dh))?;
-            defect(defect(f.deriv_u().mul(&self.h))?.add_scaled(&fall, -1.0))
-        };
-        let along = slope(wall)?;
+        let along = self.rate(wall)?;
         if sign(&along).is_none() {
             return Ok(false);
         }
-        let out = defect(square(&slope(&self.x)?)?.add(&square(&slope(&self.y)?)?))?;
+        let out = defect(square(&self.rate(&self.x)?)?.add(&square(&self.rate(&self.y)?)?))?;
         Ok(sign(&defect(out.sub(&square(&along)?))?) == Some(false))
+    }
+
+    /// How fast `f / H` changes over the cell, times `H^2`.
+    fn rate(&self, f: &Bounded) -> Result<Bounded, SurfaceError> {
+        let fall = defect(f.mul(&self.h.deriv_u()))?;
+        defect(defect(f.deriv_u().mul(&self.h))?.add_scaled(&fall, -1.0))
+    }
+
+    /// Whether the distance `D` from the circle of radius `big` in the middle of a torus's tube is
+    /// shown to run one way over the whole cell: a curve along the axis, or near enough, on one side
+    /// of the circle's plane.
+    ///
+    /// `D^2 = P^2 + big^2 - 2 big rho`, so `D` has the sign of `P P' - big rho'` for its slope, and
+    /// `rho'` is no more than `sqrt(X'^2 + Y'^2)`, on the axis too, where `rho` has a corner.
+    fn one_way(&self, big: f64) -> Result<bool, SurfaceError> {
+        let (dx, dy, dz) = (
+            self.rate(&self.x)?,
+            self.rate(&self.y)?,
+            self.rate(&self.z)?,
+        );
+        // Over `H^3`, as `P` is over `H`.
+        let along = defect(defect(self.x.mul(&dx))?.add(&defect(self.y.mul(&dy))?))?;
+        let along = defect(along.add(&defect(self.z.mul(&dz))?))?;
+        let (lo, hi) = (along.f.min_coefficient(), along.f.max_coefficient());
+        let least = Ivl::from(lo.max(-hi)) - Ivl::from(along.err);
+        let most = |f: &Bounded| Ivl::from(f.f.max_abs_coefficient()) + Ivl::from(f.err);
+        let across = (most(&dx).square() + most(&dy).square()).sqrt();
+        Ok(least.lo > (Ivl::from(big) * most(&self.h) * across).hi)
     }
 
     /// Against `d` of the torus: between the tori of tube `s = small +- d`. With
@@ -1141,54 +1165,76 @@ impl Cell {
     ///
     /// The squares of the two differ by `A^2 + 4 big^2 (z^2 - s^2)`, `A = S - 2 big^2`, exactly.
     /// By that no term is larger than `(big s)^2` near the tube, where `S^2` is `4 big^4`: at
-    /// `big = 1e6`, `small = 0.01` its rounding is `1e9`, and a tolerance of `1e-5` is `1e6`.
+    /// `big = 1e6`, `small = 0.01` its rounding is `1e9`, and a tolerance of `1e-5` is `1e6`. Beside
+    /// the axis of a tube that comes near it, it is the other way about: `S` and `rho` are next to
+    /// nothing there, and `A^2` is `(2 big^2)^2`. So a cell is read by the terms that are smaller.
     fn by_torus(&self, big: f64, small: f64) -> Result<Side, SurfaceError> {
         let one = Ivl::from;
         let h2 = square(&self.h)?;
         let z2 = square(&self.z)?;
         let far2 = defect(self.rad2.add(&z2))?;
         let big2 = one(big).square();
+        let most = |f: &Bounded| f.f.max_abs_coefficient();
         // `S` and `S^2 - (2 big rho)^2`.
         let past = |s: Ivl| {
             let s2 = s.square();
+            let near = times(&h2, (one(big) - s) * (one(big) + s));
+            let near = defect(far2.add(&near))?;
+            let (sum, across) = (most(&near), 2.0 * big * most(&self.rad2).sqrt());
+            if sum.max(across) < big * s.lo {
+                let rho2 = times(&defect(self.rad2.mul(&h2))?, one(4.0) * big2);
+                let gap = defect(square(&near)?.sub(&rho2))?;
+                return Ok::<_, SurfaceError>((near, gap));
+            }
             let a = defect(far2.sub(&times(&h2, big2 + s2)))?;
             let level = defect(z2.sub(&times(&h2, s2)))?;
             let gap = times(&defect(level.mul(&h2))?, one(4.0) * big2);
             let gap = defect(square(&a)?.add(&gap))?;
-            Ok::<_, SurfaceError>((defect(a.add(&times(&h2, one(2.0) * big2)))?, gap))
+            Ok((defect(a.add(&times(&h2, one(2.0) * big2)))?, gap))
         };
         let (sum, over) = past(one(small) + one(self.tol))?;
         let within = over.scale(-1.0);
         // Nearer the tube's circle than `s` where `S` is less than nothing.
         let outer = !holds(&within) && !holds(&sum.scale(-1.0));
-        if outer {
+        if outer && holds(&sum) && sign(&within) == Some(false) {
+            return Ok(Side::Far);
+        }
+        let inner = one(small) - one(self.tol);
+        let out = if inner.hi <= 0.0 {
+            None
+        } else {
+            let (sum, out) = past(inner)?;
+            if sign(&sum) == Some(false) || sign(&out) == Some(false) {
+                return Ok(Side::Far);
+            }
             if !holds(&sum) {
                 return Ok(Side::Unclear);
             }
-            if sign(&within) == Some(false) {
-                return Ok(Side::Far);
-            }
+            Some(out)
+        };
+        let read = match (outer, &out) {
+            (false, None) => Side::Near,
+            (false, Some(out)) => settle(&[out]),
+            (true, _) if !holds(&sum) => Side::Unclear,
+            (true, None) => settle(&[&within]),
+            (true, Some(out)) => settle(&[&within, out]),
+        };
+        if read != Side::Unclear
+            || !outer
+            || !out.as_ref().is_none_or(holds)
+            || !self.one_way(big)?
+        {
+            return Ok(read);
         }
-        let inner = one(small) - one(self.tol);
-        if inner.hi <= 0.0 {
-            return Ok(if outer {
-                settle(&[&within])
-            } else {
-                Side::Near
-            });
-        }
-        let (sum, out) = past(inner)?;
-        if sign(&sum) == Some(false) || sign(&out) == Some(false) {
-            return Ok(Side::Far);
-        }
-        if !holds(&sum) {
-            return Ok(Side::Unclear);
-        }
-        Ok(if outer {
-            settle(&[&within, &out])
-        } else {
-            settle(&[&out])
-        })
+        // On the axis `rho` is nothing, so `over` is `S^2`: it touches zero where the curve passes
+        // `s`, and has no sign there. The distance has one slope, so it passes `s` once.
+        let ([w0, w1], [s0, s1]) = (at_ends(&within), at_ends(&sum));
+        let told = |within: Option<bool>, sum: Option<bool>| match (within, sum) {
+            (Some(true), _) | (_, Some(false)) => Some(true),
+            (Some(false), Some(true)) => Some(false),
+            _ => None,
+        };
+        Ok(Side::once([told(w0, s0), told(w1, s1)]))
     }
 
     /// Against `d` as [`Target::distance`] reads these two surfaces: `|F|` over the gradient's

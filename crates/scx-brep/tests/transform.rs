@@ -334,6 +334,8 @@ fn the_identity_writes_nothing() {
 /// so one of exactly the resolution is set aside.
 fn same_records(b: &Brep, c: &Brep) -> bool {
     let zone = doc().resolution().zone();
+    // an edge keeps the resolution a scale up and back leaves on it, as a use does (row PF8011)
+    let own = |r: Option<&Recorded>| r.copied().filter(|r| r.acc.length() != zone);
     let loops = |f: &FaceRecord| {
         let mut loops = f.loops.clone();
         for u in loops.iter_mut().flat_map(|l| &mut l.uses) {
@@ -345,7 +347,7 @@ fn same_records(b: &Brep, c: &Brep) -> bool {
         let (f, g) = (f.record(), g.record());
         f.surface == g.surface && f.sides == g.sides && loops(f) == loops(g)
     }) && b.edges().zip(c.edges()).all(|(e, g)| {
-        e.shape() == g.shape() && e.accuracy() == g.accuracy() && e.fins().eq(g.fins())
+        e.shape() == g.shape() && own(e.accuracy()) == own(g.accuracy()) && e.fins().eq(g.fins())
     }) && b
         .vertices()
         .zip(c.vertices())
@@ -382,8 +384,8 @@ fn exact_maps_return_the_body_to_the_bit() {
     let quadruple = Affine::uniform_scaling(o, 4.0).unwrap();
     let flip = Affine::reflection(o, Vec3::new(0.0, 1.0, 0.0)).unwrap();
     let quarter = Affine::from_axes(Vec3::Y, -Vec3::X, Vec3::Z, o);
-    // Up first: a scale down takes a `None` bound to half the zone, which stays `None`, and
-    // the way back up then widens it past the zone (`bounds_scale_with_the_map`).
+    // Up first: a scale down leaves a `None` bound `None`, and the way back up then widens it
+    // past the zone (`bounds_scale_with_the_map`).
     let double_flip =
         Affine::uniform_scaling(o, 2.0).unwrap() * Affine::reflection(o, Vec3::Z).unwrap();
     for kind in Kind::ALL {
@@ -408,9 +410,15 @@ fn bounds_scale_with_the_map() {
     for v in m.vertices() {
         assert_eq!(v.accuracy().map(|r| r.acc.length().mm()), Some(8.0 * zone));
     }
-    // Back down to the resolution: within it again.
+    // Back down to the resolution: within it again, which a vertex says by no record. An edge keeps
+    // the length, as its uses do: whether it was measured or was none's is not recorded, and the
+    // volume closes a measured gap by it (row PF8011).
     let (r, _) = moved(&m, &scale(8.0).inverse().unwrap());
-    assert!(r.edges().all(|e| e.accuracy().is_none()));
+    for e in r.edges() {
+        let rec = e.accuracy().unwrap();
+        assert_eq!(rec.acc.length().mm(), zone);
+        assert!(!rec.beyond(doc().resolution().zone()));
+    }
     assert!(r.vertices().all(|v| v.accuracy().is_none()));
     // A rigid motion leaves every bound as it was.
     let (r, _) = moved(&b, &rigid());
@@ -1214,11 +1222,12 @@ fn a_bare_edge_far_out_stays_within_the_resolution() {
 }
 
 /// Row PF6632: what the resting edge's curve was moved by to be put back on its line reaches the
-/// records of the edge and of the vertices at its ends, and is added before one that a scale
-/// took under the resolution is dropped. Halved, turned so that the edge runs along z and
+/// records of the edge and of the vertices at its ends, and is added before a vertex's that a
+/// scale took under the resolution is dropped. Halved, turned so that the edge runs along z and
 /// shifted there to an odd number of steps, it is moved a whole step of z's numbers, past the
-/// resolution, the vertices not at all. The other edges and the vertex that did not move keep no
-/// record, nor does any near the origin.
+/// resolution, the vertices not at all. The vertex that did not move
+/// keeps no record, nor does any near the origin; every edge keeps the one it had, and only the
+/// moved one gets one it had not.
 #[test]
 fn a_mended_ends_move_reaches_its_edge_and_its_vertices() {
     let zone = doc().resolution().zone().mm();
@@ -1242,12 +1251,14 @@ fn a_mended_ends_move_reaches_its_edge_and_its_vertices() {
             assert_eq!(edge_gap > zone, far, "{what}: {edge_gap:e}");
             assert_eq!(end_gap > zone, far, "{what}: {end_gap:e}");
             let e = m.edge(side).unwrap();
-            for (r, gap) in [
-                (e.accuracy(), edge_gap),
-                (e.start().accuracy(), end_gap),
-                (e.end().accuracy(), end_gap),
+            // an edge keeps the record it had, halved, near the origin too (row PF8011)
+            let kept = rec.is_some();
+            for (r, gap, has) in [
+                (e.accuracy(), edge_gap, far || kept),
+                (e.start().accuracy(), end_gap, far),
+                (e.end().accuracy(), end_gap, far),
             ] {
-                assert_eq!(r.is_some(), far, "{what}: {r:?} for {gap:e}");
+                assert_eq!(r.is_some(), has, "{what}: {r:?} for {gap:e}");
                 if let Some(r) = r {
                     assert_eq!(r.basis, Basis::Measured, "{what}");
                     // x's own rounding, which a measured record does not count, is under 1e-14
@@ -1258,7 +1269,13 @@ fn a_mended_ends_move_reaches_its_edge_and_its_vertices() {
             let bare = [m.edges().filter(|e| e.accuracy().is_none()).count(), {
                 m.vertices().filter(|v| v.accuracy().is_none()).count()
             }];
-            assert_eq!(bare, if far { [2, 1] } else { [3, 3] }, "{what}");
+            let edges = match (kept, far) {
+                (true, _) => 0,
+                (false, true) => 2,
+                (false, false) => 3,
+            };
+            let want = [edges, if far { 1 } else { 3 }];
+            assert_eq!(bare, want, "{what}");
         }
     }
 }
@@ -1342,6 +1359,7 @@ const NECK: Removed = Removed {
     how: Removal::Collapsed,
     area: 0.3,
     bound: 3.0e-6,
+    owed: None,
 };
 
 /// The straight edge `e`, end to end.
@@ -1373,6 +1391,7 @@ fn what_a_body_left_out_is_scaled_with_it() {
         how: Removal::Rounded,
         area: 2.0,
         bound: 0.0,
+        owed: None,
     });
     let b = d.finish(&doc()).unwrap().0;
     let up = |x: f64, exact: f64| exact <= x && x <= exact * (1.0 + 1.0e-13);

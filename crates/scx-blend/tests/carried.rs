@@ -3,11 +3,19 @@
 //! the pin's `blend::carried_face`, #3252): which faces of an edge, and the slab that
 //! carries each on. The pin's four tests, the sloped cut that ends the round for one face of
 //! the edge only, and flat faces written as NURBS (row `PF1058`).
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
 
 use std::sync::Arc;
 
-use scx_blend::{CarriedFace, CarryError, carried_faces, past_edge_outline, slab_outline};
+use scx_blend::{
+    CarriedFace, CarryError, OtherTurns, behind_other, carried_faces, past_edge_outline,
+    slab_outline,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -503,4 +511,256 @@ fn a_round_that_leaves_its_face_at_an_angle_rolled_off_it() {
         ),
         Err(CarryError::Argument)
     );
+}
+
+/// The signed area of the polygon `p`: positive where it runs counter-clockwise.
+fn area(p: &[[f64; 2]]) -> f64 {
+    p.iter()
+        .zip(p.iter().cycle().skip(1))
+        .map(|(a, b)| 0.5 * (a[0] * b[1] - b[0] * a[1]))
+        .sum()
+}
+
+/// A floor facing (0, 0, 1) and a wall facing (0, -0.8, 0.6) meet along x: the space behind
+/// the wall starts a hair (1e-5 of the room) behind its plane and is as deep as the room and
+/// twice as wide; along the edge it reaches the room past both ends. (The pin's
+/// `the_space_behind_the_other_face_starts_at_its_plane`.)
+#[test]
+fn the_space_behind_the_other_face_starts_at_its_plane() {
+    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    let b = behind_other([x, y], 7.0, [-0.8, 0.6], None, 10.0).unwrap();
+    assert_eq!((b.x, b.y), (y, Vec3::new(0.0, 0.0, 1.0)));
+    assert_eq!(b.along, [-10.0, 17.0]);
+    let off = b.outline.iter().map(|p| 0.6 * p[1] - 0.8 * p[0]);
+    let nearest = off.clone().fold(f64::NEG_INFINITY, f64::max);
+    let farthest = off.fold(f64::INFINITY, f64::min);
+    assert!((nearest + 1e-4).abs() < 1e-12, "{nearest}");
+    assert!((farthest + 10.0001).abs() < 1e-9, "{farthest}");
+    assert!((area(&b.outline) - 200.0).abs() < 1e-9);
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let asked = behind_other([x, y], 7.0, [-0.8, 0.6], None, bad);
+        assert_eq!(asked, Err(CarryError::Argument), "{bad}");
+    }
+}
+
+/// The same wall, rounded from 3 off the edge's line on so that it stands up to 2 behind its
+/// plane there: the space keeps a hair behind the plane below 3, and past it starts 2 deeper,
+/// so it is smaller by 2 times what is left of the 10 past 3 (and the hair, 1e-4, below it).
+/// Rounds that start past the room change nothing; one deeper than the room leaves nothing
+/// past its start. Whichever way the wall faces, the outline runs counter-clockwise. (The pin's
+/// `the_space_behind_a_wall_with_a_round_top_starts_deeper_there`.)
+#[test]
+fn the_space_behind_a_wall_with_a_round_top_starts_deeper_there() {
+    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    for u in [-0.8_f64, 0.8] {
+        let space = |turns: Option<[f64; 2]>| {
+            let b = behind_other([x, y], 7.0, [u, 0.6], turns, 10.0).unwrap();
+            for p in &b.outline {
+                let back = -p[0] * u - p[1] * 0.6;
+                let off = (p[1] * u - p[0] * 0.6) * u.signum();
+                assert!((1e-4 - 1e-12..=10.0001 + 1e-9).contains(&back), "{back}");
+                if let Some([from, deep]) = turns {
+                    assert!(off < from || back > deep || from > 10.0, "{off}, {back}");
+                }
+            }
+            area(&b.outline)
+        };
+        assert!((space(None) - 200.0).abs() < 1e-9);
+        assert!((space(Some([3.0, 2.0])) - (200.0 - 2.0 * 7.0001)).abs() < 1e-9);
+        assert!((space(Some([11.0, 2.0])) - 200.0).abs() < 1e-9);
+        assert!((space(Some([3.0, 20.0])) - 10.0 * 12.9999).abs() < 1e-9);
+    }
+}
+
+/// A step 10 long whose wall, from the floor at y = 20 up to y = 36, turns back at the top in a
+/// quarter round of 4: seen from the floor's concave edge the wall runs on into a face that
+/// starts 16 off and reaches 4 back. The floor runs into nothing smooth, and neither does a
+/// wall whose top is sharp. (The pin's `a_wall_with_a_round_top_turns_back`.)
+#[test]
+fn a_wall_with_a_round_top_turns_back() {
+    const STEP: [[f64; 2]; 6] = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 20.0],
+        [20.0, 20.0],
+        [20.0, 40.0],
+        [0.0, 40.0],
+    ];
+    let sharp = prism(&STEP, 10.0);
+    let top = edge_at(&sharp, Point3::new(20.0, 40.0, 5.0));
+    let rounded = crate::sc::round(&sharp, &[top], 4.0).unwrap();
+    for (b, turns) in [(&sharp, None), (&rounded, Some([16.0, 4.0]))] {
+        let e = edge_at(b, Point3::new(20.0, 20.0, 5.0));
+        let found = carried(b, e, 6.0).unwrap();
+        assert_eq!(found.len(), 2);
+        for c in &found {
+            assert!(c.other.is_some());
+            let floor = c.along.cross(c.across).y > 0.5;
+            turned(c.other_turns, if floor { turns } else { None }, 1e-9);
+        }
+    }
+}
+
+/// `got` is a turn from `want[0]` off the edge's line, `want[1]` deep, or none.
+#[track_caller]
+fn turned(got: OtherTurns, want: Option<[f64; 2]>, tol: f64) {
+    match (got, want) {
+        (OtherTurns::No, None) => {}
+        (OtherTurns::Back { from, deep }, Some([f, d])) => assert!(
+            (from - f).abs() < tol && (deep - d).abs() < tol,
+            "{from}, {deep} against {want:?}"
+        ),
+        _ => panic!("{got:?} against {want:?}"),
+    }
+}
+
+/// What the floor (the face facing +y) of the edge of `b` through `p` says of its wall.
+fn floor_at(b: &Brep, p: Point3) -> CarriedFace {
+    let found = carried(b, edge_at(b, p), 6.0).unwrap();
+    *found
+        .iter()
+        .find(|c| c.along.cross(c.across).y > 0.5)
+        .unwrap()
+}
+
+/// The L's upright wall x = 20 with a round hole square into it, 1.2 up from the inner edge and
+/// halfway along it. Its mouth is rounded: the round leaves the wall on a circle of radius 1, so
+/// it starts 0.2 up and turns 0.3 back. The answer is the same however the hole's own frame lies.
+/// Turned by 45 degrees, the hull of that circle reaches 1.2 - √2 = -0.21, below the edge's line,
+/// so a start read from it alone says nothing.
+#[test]
+fn a_rounded_mouth_of_a_hole_counts_from_its_lowest_point() {
+    let l = prism(&L, 10.0);
+    let up = Vec3::new(0.0, 1.0, 0.0);
+    let mut lows = Vec::new();
+    for deg in [0.0_f64, 45.0, 20.0] {
+        let (c, s) = (
+            scx_num::fmath::cos(deg.to_radians()),
+            scx_num::fmath::sin(deg.to_radians()),
+        );
+        let into = Vec3::new(-1.0, 0.0, 0.0);
+        let f = Frame::new(Point3::new(22.0, 21.2, 5.0), into, Vec3::new(0.0, c, s)).unwrap();
+        let rod = made::cylinder(&f, mm(0.7), mm(8.0), &Document::default())
+            .unwrap()
+            .body;
+        let bored = crate::sc::cut(&l, &rod);
+        let mouth: Vec<EdgeId> = circles(&bored, 0.7, 20.0).iter().map(|e| e.0).collect();
+        let lip = crate::sc::round(&bored, &mouth, 0.3).unwrap();
+        let rim = circles(&lip, 1.0, 20.0);
+        assert!(!rim.is_empty());
+        lows.push(
+            rim.iter()
+                .map(|(_, low)| low - 20.0)
+                .fold(f64::INFINITY, f64::min),
+        );
+        let floor = floor_at(&lip, Point3::new(20.0, 20.0, 5.0));
+        turned(floor.other_turns, Some([0.2, 0.3]), 1e-6);
+        let space = floor.behind_other(10.0).unwrap().unwrap();
+        // 0.1 behind the wall: at 0.1 up it is in the space, at the hole's height it is not
+        for (at, inside) in [(0.1, true), (0.5, false), (1.2, false), (3.0, false)] {
+            let p = Point3::new(19.9, 20.0 + at, 5.0) - floor.origin;
+            assert_eq!(
+                holds(&space.outline, [p.dot(space.x), p.dot(space.y)]),
+                inside,
+                "{at} up, frame at {deg}"
+            );
+        }
+        assert!((space.y - up).length() < 1e-9);
+    }
+    assert!(lows[0] > 0.1 && lows[1] < 0.0, "{lows:?}");
+}
+
+/// The circles of radius `r` in the plane x = `x` of `b`, each with the least y its hull reaches.
+fn circles(b: &Brep, r: f64, x: f64) -> Vec<(EdgeId, f64)> {
+    b.edges()
+        .filter_map(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            let scx_curve::Curve::Circle(c) = curve else {
+                return None;
+            };
+            let on = (c.radius().mm() - r).abs() < 1e-9 && (c.frame().origin().x - x).abs() < 1e-9;
+            let (points, _) = curve.hull_points(interval.min(), interval.max())?;
+            let low = points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+            on.then_some((e.id(), low))
+        })
+        .collect()
+}
+
+/// Whether the polygon `p` holds `q` (not on its boundary).
+fn holds(p: &[[f64; 2]], q: [f64; 2]) -> bool {
+    let crossed = p.iter().zip(p.iter().cycle().skip(1)).filter(|(a, b)| {
+        (a[1] > q[1]) != (b[1] > q[1])
+            && q[0] < a[0] + (q[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+    });
+    crossed.count() % 2 == 1
+}
+
+/// A wall whose round runs on past the top: tangent to x = 20 at y = 30, radius 4 about (16, 30),
+/// through 240 degrees, so it comes back down to 30 - 4 sin 60°, below the edge it shares with the
+/// wall. It counts from there, 10 - 2√3 up from the inner edge at y = 20, and is 8 deep.
+#[test]
+fn a_round_that_comes_back_below_its_start_counts_from_its_lowest_point() {
+    let half = 2.0 * 3.0_f64.sqrt();
+    let end = [14.0, 30.0 - half];
+    let pts = [
+        end,
+        [10.0, 24.0],
+        [0.0, 24.0],
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 20.0],
+        [20.0, 20.0],
+        [20.0, 30.0],
+    ];
+    let mut outer: Vec<Segment> = pts
+        .windows(2)
+        .map(|w| Segment::line(Point2::new(w[0][0], w[0][1]), Point2::new(w[1][0], w[1][1])))
+        .collect();
+    outer.push(crate::sc::arc(
+        [16.0, 30.0],
+        4.0,
+        0.0,
+        240.0_f64.to_radians(),
+    ));
+    let b = crate::sc::extrude_xy(outer, vec![], 0.0, 10.0);
+    let floor = floor_at(&b, Point3::new(20.0, 20.0, 5.0));
+    turned(floor.other_turns, Some([10.0 - half, 8.0]), 1e-6);
+}
+
+/// A wall x = 20 wider than the floor it stands behind: it runs past both ends of the inner edge
+/// and below it, and its two ends are rounded. Those rounds reach from below the edge's line to
+/// the wall's top, but they lie past the edge's ends, where a round of the edge adds nothing, so
+/// they take nothing from the space. A round of the wall's top edge as well still counts.
+#[test]
+fn rounds_past_the_edges_ends_take_nothing_from_the_space() {
+    let wall = crate::sc::block([0.0, 0.0, -20.0], [20.0, 40.0, 50.0]);
+    let b = crate::sc::union(
+        &wall,
+        &crate::sc::block([19.0, 5.0, 0.0], [21.0, 15.0, 10.0]),
+    );
+    let ends = crate::sc::edges_at(&b, &[[20.0, 30.0, -20.0], [20.0, 30.0, 30.0]]);
+    let rounded = crate::sc::round(&b, &ends, 4.0).unwrap();
+    let at = Point3::new(20.0, 20.0, 5.0);
+    turned(floor_at(&rounded, at).other_turns, None, 0.0);
+    let top = crate::sc::edges_at(&b, &[[20.0, 40.0, 5.0]]);
+    let rounded = crate::sc::round(&b, &top, 4.0).unwrap();
+    turned(floor_at(&rounded, at).other_turns, Some([16.0, 4.0]), 1e-6);
+}
+
+/// Where what the wall runs on into was not read, no space is given. A turn that starts below the
+/// edge's line is refused.
+#[test]
+fn a_turn_that_is_not_known_gives_no_space() {
+    let b = prism(&L, 10.0);
+    let mut floor = floor_at(&b, Point3::new(20.0, 20.0, 5.0));
+    assert!(floor.behind_other(10.0).unwrap().is_some());
+    floor.other_turns = OtherTurns::Unread;
+    assert_eq!(floor.behind_other(10.0), Ok(None));
+    floor.other_turns = OtherTurns::Back {
+        from: -1.0,
+        deep: 2.0,
+    };
+    assert_eq!(floor.behind_other(10.0), Err(CarryError::Argument));
 }

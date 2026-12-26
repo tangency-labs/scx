@@ -294,6 +294,13 @@ pub trait SurfaceFn<const D: usize> {
         BoxJet::partials(&self.eval(BoxJet::<4>::variable(u, 0), BoxJet::<4>::variable(v, 1)))
     }
 
+    /// [`SurfaceFn::partials_over`] to total order 2 alone, for a reader of no more ([`jet_of`]):
+    /// by default those of its order 3.
+    fn partials2_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; D], 2> {
+        let j = self.partials_over(u, v);
+        SurfaceJet::from_fn(|i, k| j.get(i, k).unwrap_or([Ivl::whole(); D]))
+    }
+
     /// Enclosures at the point `(u, v)` of `F` and of its partials to total order 2, what the
     /// certificate reads at a box's centre: by default one evaluation of
     /// [`SurfaceFn::eval`] over a bivariate interval jet of order 2. The same rule as
@@ -350,7 +357,7 @@ pub trait SurfaceFnF64<const D: usize> {
 
 /// The point and partials to order 2 of `f` over every `(u, v)` in `uv`, certified: the box
 /// cut at `f`'s breaks inside it ([`SurfaceFn::breaks`], where it may fail to be three times
-/// differentiable), each part's partials enclosed ([`SurfaceFn::partials_over`]), the hull of
+/// differentiable), each part's partials enclosed ([`SurfaceFn::partials2_over`]), the hull of
 /// the parts. `None` where a part's enclosure is not finite.
 pub(crate) fn jet_of<F: SurfaceFn<3>>(f: &F, uv: Extent2d) -> Option<crate::patch::Jet> {
     let cuts = |axis: ParamAxis, lo: f64, hi: f64| {
@@ -371,7 +378,7 @@ pub(crate) fn jet_of<F: SurfaceFn<3>>(f: &F, uv: Extent2d) -> Option<crate::patc
             let (&[u0, u1], &[v0, v1]) = (u, v) else {
                 continue;
             };
-            let j = f.partials_over(Ivl::new(u0, u1), Ivl::new(v0, v1));
+            let j = f.partials2_over(Ivl::new(u0, u1), Ivl::new(v0, v1));
             let at = |i, k| {
                 j.get(i, k)
                     .map(|[x, y, z]| scx_num::vector3d::Vec3::new(x, y, z))
@@ -505,7 +512,8 @@ pub enum ApproximateError {
         /// The degree asked.
         degree: usize,
     },
-    /// The domain is not finite or has no width in a direction. `Refused`.
+    /// The domain is not finite or has no width in a direction, or lies so many periods out that
+    /// the source's breaks on it cannot be told. `Refused`.
     Domain,
     /// The source is not finite at a parameter of the grid or the samples. `Refused`.
     SourceNotFinite {
@@ -514,6 +522,10 @@ pub enum ApproximateError {
         /// The `v`.
         v: f64,
     },
+    /// The halving ran in on a place of the source no knot answers (a step, or a pole its
+    /// partials have no limit at) until the breaks there were a few roundings apart: the
+    /// averages of so close knots, the points to interpolate at, fall together. `Refused`.
+    RunsIn,
     /// The knots could not be built. A context frame over the cause.
     Knots(NurbsError),
     /// The interpolation failed. A context frame over the cause.
@@ -539,6 +551,7 @@ impl ApproximateError {
             Self::Aim { .. }
             | Self::Degree { .. }
             | Self::Domain
+            | Self::RunsIn
             | Self::SourceNotFinite { .. } => ErrorKind::Refused,
             Self::Knots(e) => e.kind(),
             Self::Fit(e) => e.kind(),
@@ -557,6 +570,7 @@ impl ApproximateError {
             Self::Degree { .. } => "approximate_degree",
             Self::Domain => "approximate_domain",
             Self::SourceNotFinite { .. } => "approximate_source_not_finite",
+            Self::RunsIn => "approximate_runs_in",
             Self::Knots(_) => "approximate_knots",
             Self::Fit(_) => "approximate_fit",
             Self::Surface(_) => "approximate_surface",
@@ -576,6 +590,9 @@ impl fmt::Display for ApproximateError {
             Self::SourceNotFinite { u, v } => {
                 write!(f, "the source is not finite at ({u}, {v})")
             }
+            Self::RunsIn => f.write_str(
+                "the source steps or turns at one place faster than any knots can follow",
+            ),
             Self::Knots(_) => f.write_str("the knots of the approximation could not be built"),
             Self::Fit(_) => f.write_str("the interpolation of the approximation failed"),
             Self::Surface(_) => f.write_str("the approximation could not be enclosed"),
@@ -841,6 +858,29 @@ pub(crate) fn net_bound_by_pieces(
     )
 }
 
+/// [`net_bound_by_pieces`] with every cell the forms leave past `within` handed to the interval
+/// measure's branch and bound ([`by_pieces`]'s judging): as tight as [`net_bound`] at least
+/// where the forms alone are not.
+///
+/// # Errors
+///
+/// As [`net_bound`].
+pub(crate) fn net_judged_by_pieces(
+    source: &impl PieceBound,
+    net: &NurbsSurface<3>,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<NetBound, ApproximateError> {
+    bound_net(
+        &mut by_pieces::ByPieces::judging(source),
+        net,
+        within,
+        budget,
+        stop,
+    )
+}
+
 /// [`net_bound`] by any measure.
 fn bound_net<const D: usize>(
     measure: &mut impl Measure<D>,
@@ -873,6 +913,158 @@ fn bound_net<const D: usize>(
         }
     }
     Ok(out)
+}
+
+/// The certified distance of `net` from its source over one of its cells, as [`gap_by`] takes it:
+/// by the error forms `forms` first, then where they leave it past `within` by the interval
+/// measure `boxes` too. Infinite where neither has a finite bound.
+fn cell_gap<const D: usize>(
+    boxes: &mut dyn Measure<D>,
+    forms: Option<&mut dyn Measure<D>>,
+    net: &NurbsSurface<D>,
+    cell: Cell,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, ApproximateError> {
+    let mut one = |m: &mut dyn Measure<D>| -> Result<f64, ApproximateError> {
+        let mut got = m.cell(net, cell, within, budget, stop)?;
+        m.tighten(net, cell, &mut got, within, Effort::Tighten, budget, stop)?;
+        m.cell_done();
+        let b = got.bound.value();
+        Ok(if b.is_nan() { f64::INFINITY } else { b })
+    };
+    let bound = match forms {
+        Some(f) => one(f)?,
+        None => f64::INFINITY,
+    };
+    Ok(if bound > within {
+        bound.min(one(boxes)?)
+    } else {
+        bound
+    })
+}
+
+/// The pieces a net's gap is proved on one by one: its runs between knots each way, cut at the
+/// source's breaks too, so that what a coarse net missed in one piece of its source is not said
+/// of the pieces beside it.
+#[derive(Debug, Clone)]
+pub(crate) struct NetCells {
+    us: Vec<Run>,
+    vs: Vec<Run>,
+}
+
+impl NetCells {
+    /// # Errors
+    ///
+    /// The knots' own.
+    pub(crate) fn of<const D: usize>(
+        source: &impl SurfaceFn<D>,
+        net: &NurbsSurface<D>,
+    ) -> Result<Self, ApproximateError> {
+        let cut = |axis| -> Result<Vec<Run>, ApproximateError> {
+            let mut breaks = source.breaks(axis).to_vec();
+            breaks.sort_by(f64::total_cmp);
+            breaks.dedup();
+            let mut out = Vec::new();
+            for ((lo, hi), span) in runs(net, axis)? {
+                let mut from = lo;
+                for &t in breaks.iter().filter(|&&t| lo < t && t < hi) {
+                    out.push(((from, t), span));
+                    from = t;
+                }
+                out.push(((from, hi), span));
+            }
+            Ok(out)
+        };
+        Ok(Self {
+            us: cut(ParamAxis::U)?,
+            vs: cut(ParamAxis::V)?,
+        })
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.us.len() * self.vs.len()
+    }
+
+    /// The places of the cells that meet one of `boxes` ([`NetCells::met`]), in its order.
+    pub(crate) fn places<'a>(&'a self, boxes: &'a [Extent2d]) -> impl Iterator<Item = usize> + 'a {
+        self.met(boxes).map(|(at, _)| at)
+    }
+
+    /// The cells that meet one of `boxes`, borders included, each once, with its place among
+    /// all of them.
+    fn met<'a>(&'a self, boxes: &'a [Extent2d]) -> impl Iterator<Item = (usize, Cell)> + 'a {
+        let meets = |(a, b): (f64, f64), lo: f64, hi: f64| a <= hi && lo <= b;
+        self.us.iter().enumerate().flat_map(move |(i, &(u, su))| {
+            self.vs
+                .iter()
+                .enumerate()
+                .filter(move |(_, (v, _))| {
+                    boxes
+                        .iter()
+                        .any(|b| meets(u, b.x_min(), b.x_max()) && meets(*v, b.y_min(), b.y_max()))
+                })
+                .map(move |(j, &(v, sv))| {
+                    let cell = Cell {
+                        u,
+                        v,
+                        spans: [su, sv],
+                    };
+                    (i * self.vs.len() + j, cell)
+                })
+        })
+    }
+}
+
+/// Proves one piece of a net, charged to the budget it is given.
+pub(crate) type ProveCell<'a> = dyn FnMut(&mut Budget) -> Result<f64, ApproximateError> + 'a;
+
+/// The bound of the piece of a net at this place among [`NetCells`]: a kept one, or what the
+/// proof handed in gives.
+pub(crate) type KeepCell<'a> =
+    dyn Fn(usize, &mut Budget, &mut ProveCell<'_>) -> Result<f64, ApproximateError> + 'a;
+
+/// [`net_gap_by_pieces`] over the pieces of `net` that meet one of `boxes` alone (row PF7877),
+/// or [`net_gap`] where `by_forms` is false. Each cell is bounded apart from the others, so its
+/// bound and its work are the same whichever cells are asked with it, and `kept`, the cell's
+/// earlier answer, may stand for it: `keep(cell, prove)` gives the kept bound or runs `prove`.
+///
+/// # Errors
+///
+/// As [`net_gap`].
+pub(crate) fn net_gap_about(
+    source: &impl PieceBound,
+    by_forms: bool,
+    net: &NurbsSurface<3>,
+    (cells, boxes): (&NetCells, &[Extent2d]),
+    within: f64,
+    keep: &KeepCell<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, ApproximateError> {
+    let mut most = 0.0_f64;
+    for (at, cell) in cells.met(boxes) {
+        stop.check()?;
+        let bound = keep(at, budget, &mut |budget| {
+            let mut forms = by_forms.then(|| by_pieces::ByPieces::new(source));
+            let forms = forms.as_mut().map(|f| -> &mut dyn Measure<3> { f });
+            cell_gap(
+                &mut Certified::new(source),
+                forms,
+                net,
+                cell,
+                within,
+                budget,
+                stop,
+            )
+        })?;
+        most = most.max(bound);
+        if most == f64::INFINITY {
+            break;
+        }
+    }
+    Ok(most)
 }
 
 /// The certified distance of `net` from `source` at the same parameters over the net's domain,
@@ -912,20 +1104,8 @@ fn gap_by<const D: usize>(
                 v,
                 spans: [i, j],
             };
-            let mut one = |m: &mut dyn Measure<D>| -> Result<f64, ApproximateError> {
-                let mut got = m.cell(net, cell, within, budget, stop)?;
-                m.tighten(net, cell, &mut got, within, Effort::Tighten, budget, stop)?;
-                m.cell_done();
-                let b = got.bound.value();
-                Ok(if b.is_nan() { f64::INFINITY } else { b })
-            };
-            let mut bound = match forms.as_deref_mut() {
-                Some(f) => one(f)?,
-                None => f64::INFINITY,
-            };
-            if bound > within {
-                bound = bound.min(one(&mut boxes)?);
-            }
+            let forms = forms.as_deref_mut().map(|f| -> &mut dyn Measure<D> { f });
+            let bound = cell_gap(&mut boxes, forms, net, cell, within, budget, stop)?;
             if bound == f64::INFINITY {
                 return Ok(bound);
             }
@@ -1337,9 +1517,7 @@ fn search_budgeted<const D: usize>(
         let ku = KnotVector::new(p, knots_of(&bu, p, &ju, &xu))?;
         let kv = KnotVector::new(q, knots_of(&bv, q, &jv, &xv))?;
         let (Some(gu), Some(gv)) = (greville(&ku), greville(&kv)) else {
-            return Err(ApproximateError::Defect {
-                why: "the Greville points of simple interior knots increase",
-            });
+            return Err(ApproximateError::RunsIn);
         };
         budget.charge((gu.len() * gv.len()) as u64)?;
         let mut grid = Vec::with_capacity(gu.len() * gv.len());
@@ -1733,6 +1911,9 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             (0.5 * a + 0.5 * b).clamp(a, b),
             (0.5 * c + 0.5 * d).clamp(c, d),
         );
+        // Between two neighbouring floats the centre rounds to an end, which may be a break of
+        // the source: the partials there can be the next piece's, so no form is centred on it.
+        let inside = a < mu && mu < b && c < mv && mv < d;
         let (cu, cv) = (Ivl::from(mu), Ivl::from(mv));
         let key = [a.to_bits(), b.to_bits(), c.to_bits(), d.to_bits()];
         let source = self.source;
@@ -1806,6 +1987,9 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             // The mean-value form about the centre, met with the enclosure over the box.
             let centred = |over: [Ivl; D], at: [Ivl; D], by_u: [Ivl; D], by_v: [Ivl; D]| {
                 let mut out = over;
+                if !inside {
+                    return out;
+                }
                 for (k, o) in out.iter_mut().enumerate() {
                     let (Some(&m), Some(&x), Some(&y)) = (at.get(k), by_u.get(k), by_v.get(k))
                     else {
@@ -1851,12 +2035,14 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
                         fit.partials_over_piece::<4>(spans, [u, v], About::Origin)?,
                     ),
                 };
-                let form = g_taylor(t, &s_at, &s_over, du, dv);
+                let form = inside.then(|| g_taylor(t, &s_at, &s_over, du, dv));
                 let met = SurfaceJet::from_fn(|i, j| {
                     let mut m = diff(f.get(i, j), s.get(i, j));
                     let others = [
                         diff(t.over.get(i, j), s_over.get(i, j)),
-                        form.get(i, j).unwrap_or([Ivl::whole(); D]),
+                        form.as_ref()
+                            .and_then(|f| f.get(i, j))
+                            .unwrap_or([Ivl::whole(); D]),
                     ];
                     for o in others {
                         for (m, y) in m.iter_mut().zip(o) {

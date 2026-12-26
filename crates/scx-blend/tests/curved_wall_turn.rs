@@ -21,7 +21,7 @@ use scx_blend::{BlendOptions, TurnChoice};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Finding, Findings, Scope, Undecided};
+use scx_check::{Finding, Findings, Scope, Undecided, Why};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
@@ -195,10 +195,16 @@ const PF4758: &[(f64, f64, f64, f64, f64)] = &[
     (10.0, 6.0, 18.0, 22.0, 1.5),
 ];
 
+/// The case whose check leaves its two smooth corners undecided under Prove (row PF8099): two
+/// rounds' faces, each with the turn's, cross in one arm that ends where the faces are tangent at
+/// the corner they share. The arm is read right, but bounded at that end only to 1.1e-4 mm, past
+/// the allowance. No finding; the pin calls the body valid.
+const PF8099: &[(f64, f64, f64, f64, f64)] = &[(8.0, 3.0, 18.0, 26.0, 2.0)];
+
 /// Every case the pin builds builds under `proofs` and takes off the pin's volume (1e-8
 /// relative). Its Full check finds nothing but the input's own pinch (PF4742), and leaves
 /// undecided only what the input left (the pinch's radial orders) or, under Prove, PF4758's
-/// pairs.
+/// pairs and PF8099's corners.
 fn builds_as_the_pin(proofs: Proofs) {
     // consecutive cases share their input body (they differ in r2): its Full check and volume
     // are read once per input
@@ -228,8 +234,28 @@ fn builds_as_the_pin(proofs: Proofs) {
             .filter(|u| matches!(u, Undecided::SsiRefused { .. }))
             .count();
         assert!(owed || pairs == 0, "{case}: {:?}", found.undecided);
+        let corners = found
+            .undecided
+            .iter()
+            .filter(|u| {
+                matches!(
+                    u,
+                    Undecided::FacesCross {
+                        why: Why::TangentCorner { .. },
+                        ..
+                    }
+                )
+            })
+            .count();
+        let owed = matches!(proofs, Proofs::Prove) && PF8099.contains(&(rt, h, cx, rc, r2));
         assert_eq!(
-            found.undecided.len() - pairs,
+            corners,
+            if owed { 2 } else { 0 },
+            "{case}: {:?}",
+            found.undecided
+        );
+        assert_eq!(
+            found.undecided.len() - pairs - corners,
             before_found.undecided.len(),
             "{case}: {:?}",
             found.undecided

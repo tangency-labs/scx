@@ -285,11 +285,29 @@ uniform quadratic with simple interior knots has Greville fractions
 0, 1/(2n), 3/(2n), …, (2n−1)/(2n), 1. Linear reproduction gives an
 affine projection if each transverse control coordinate is the affine
 image of its fraction, independent of the other index. Check the knots
-and the projection by exact cross multiplication with `Expansion`.
-Transpose parameter order if needed. Require increasing coordinates
-and the same transverse grid on both nonrational nets. A strict common
-order of the heights at every control proves separation by positivity
-and partition of unity.
+and the transverse residuals by exact cross multiplication with `Expansion`.
+Transpose parameter order if needed. Require strictly increasing, separable
+coordinates, common dimensions and identical footprint endpoints on both
+nonrational nets. These conditions give each cap its own one-to-one
+projection onto the same rectangle.
+
+Repeated halving of a 12.7 mm interval rounds interior coordinates. For
+each direction allow one spacing below max(|a|, |b|) per halving level
+ceil(log₂(2n)), always less than half a sample step. Uneven refinement
+remains unsupported. For each cap, let δ be the maximum actual coordinate
+drift and D the largest absolute difference of adjacent height controls
+in that direction. The displacement between corresponding points of
+the stored and affine projections is at most δ by convexity. On the
+affine grid the degree-two derivative coefficients have magnitude at
+most 2nD/(b−a), including the clamped ends. Hence the height error at a
+fixed physical point is bounded by the sum of 2nδD/(b−a) over both
+directions. We measure 2nδ directly and round the bound outward.
+
+On the affine grid the fitted gap is a convex combination of control
+gaps. Require its smallest coefficient to exceed the sum of both
+caps' error bounds. The larger error, `CapField::height_error`, bounds
+the change in the scalar field since max preserves this bound. Serialize
+it separately if needed. SCFG stores only the graph.
 
 Set tᵢ = clamp(n(x−a)/(b−a)−i, 0, 1) on the physical interval [a,b].
 Write Lᵢ = (1−tᵢ)², Mᵢ = 2tᵢ(1−tᵢ) and Rᵢ = tᵢ². The Bernstein control
@@ -302,7 +320,7 @@ The final max combines the four rectangle inequalities, z−top and
 bottom−z. Clamping extends the heights beyond the footprint, where
 at least one side inequality already excludes the point.
 
-This reconstructs the **stored fits** in real arithmetic. Floating
+For exact affine grids this reconstructs the **stored fits** in real arithmetic. Floating
 evaluation can round near a zero. Neither a distance metric nor a
 unique derivative at a branch tie follows from this expression. A
 support alone omits all trims. The STEP example knows that its caps

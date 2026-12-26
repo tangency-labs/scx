@@ -574,14 +574,11 @@ pub fn tangent_tee(a: &Cylinder, b: &Cylinder) -> bool {
 
 /// The axes' common normal `a x b` and the triple `(o_b - o_a) . (a x b)`, exactly (its sign
 /// says on which side of `a`'s axis `b`'s lies).
-fn triple([(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> ([Expansion; 3], Expansion) {
-    let [a0, a1, a2] = [za.x, za.y, za.z].map(Expansion::of);
-    let [b0, b1, b2] = [zb.x, zb.y, zb.z].map(Expansion::of);
-    let axb = [
-        a1.mul(&b2).sub(&a2.mul(&b1)),
-        a2.mul(&b0).sub(&a0.mul(&b2)),
-        a0.mul(&b1).sub(&a1.mul(&b0)),
-    ];
+pub(super) fn triple([(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> ([Expansion; 3], Expansion) {
+    let axb = cross_e(
+        &[za.x, za.y, za.z].map(Expansion::of),
+        &[zb.x, zb.y, zb.z].map(Expansion::of),
+    );
     let w = [
         Expansion::difference(ob.x, oa.x),
         Expansion::difference(ob.y, oa.y),
@@ -589,6 +586,18 @@ fn triple([(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> ([Expansion; 3], Expansi
     ];
     let t = dot_e(&w, &axb);
     (axb, t)
+}
+
+/// `a x b`, exactly.
+pub(super) fn cross_e(
+    [a0, a1, a2]: &[Expansion; 3],
+    [b0, b1, b2]: &[Expansion; 3],
+) -> [Expansion; 3] {
+    [
+        a1.mul(b2).sub(&a2.mul(b1)),
+        a2.mul(b0).sub(&a0.mul(b2)),
+        a0.mul(b1).sub(&a1.mul(b0)),
+    ]
 }
 
 /// Whether the axes `[(o_a, z_a), (o_b, z_b)]` of a cylinder of radius `big` and one of
@@ -718,7 +727,7 @@ fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Ex
     (near.is_finite() && near <= tol && near * SMALL <= inner.min(r)).then_some((triple, near))
 }
 
-fn dot_e(a: &[Expansion; 3], b: &[Expansion; 3]) -> Expansion {
+pub(super) fn dot_e(a: &[Expansion; 3], b: &[Expansion; 3]) -> Expansion {
     let [a0, a1, a2] = a;
     let [b0, b1, b2] = b;
     a0.mul(b0).add(&a1.mul(b1)).add(&a2.mul(b2))

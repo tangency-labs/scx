@@ -55,7 +55,8 @@
 //! the curvature vectors a comb is drawn from, [`principal_curvatures`] a face's at a point,
 //! [`sheet_seams`] where separate sheets meet and the order of contact proved along each seam,
 //! [`tangent_face_chain_ordered`] the faces joined across smooth edges, and
-//! [`tangent_edge_chain`] and [`curve_chain`] the edges a pick runs on into.
+//! [`tangent_edge_chain`] and [`curve_chain`] the edges a pick runs on into, and
+//! [`edges_across_openings`] the piece it goes on in past a hole that splits it.
 //!
 //! **Picking and stored references** (research 74 §44). [`pick_at`] returns every face, edge
 //! or vertex within an aperture of each point, sorted by (distance, id); [`still_names`] says
@@ -114,6 +115,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod across_opening;
 mod along;
 mod betti;
 mod boundary_ends;
@@ -128,6 +130,7 @@ mod crease;
 mod curvature;
 mod cylinder_extent;
 mod cylinder_wall;
+mod edge_beside;
 mod edge_chain;
 mod edge_contacts;
 mod edge_end;
@@ -140,6 +143,7 @@ mod face_gap;
 mod face_pair;
 mod face_surface;
 mod flush;
+mod form;
 mod geom;
 mod hidden_join;
 mod iso_line;
@@ -193,6 +197,9 @@ extern crate self as scx_bodyq;
 mod wall_scan;
 mod walls;
 
+pub use across_opening::{
+    EdgeOpenings, EndOpening, NoOpenEnds, NotAcross, OpeningWall, PastEnd, edges_across_openings,
+};
 pub use betti::{Betti, betti};
 pub use boundary_ends::{cylinder_generator_meets_faces, face_boundary_ends};
 pub use cap::{
@@ -224,6 +231,7 @@ pub use cylinder_wall::{
     WallFrame, Wave, Wrap, angle_about, circle_round_axis, ellipse_on_wall, height_along,
     line_along_axis, wall_frame,
 };
+pub use edge_beside::{EdgeBeside, edge_beside};
 pub use edge_chain::{ChainAngles, EdgeChain, curve_chain, tangent_edge_chain};
 pub use edge_contacts::{
     ContactKind, EdgeContact, EdgeOnFace, FacePlane, FlushArcs, FlushEdges, OpenStretch, RunArc,
@@ -274,7 +282,7 @@ pub use one_surface::{
 };
 pub use outline_cuts::outline_cuts;
 pub use pencil::{Clearance, PENCIL_PARALLEL, faces_clear_of_cylinder};
-pub use pick::{RayPicked, pick};
+pub use pick::{RayPicked, pick, pick_first};
 pub use pick_at::{Picked, pick_at};
 pub use pick_points::{PickRule, PointPicks, Tie, apart as pick_apart, pick_by_points};
 pub use planes_flush::{faces_flush_with, planes_flush};
@@ -314,7 +322,7 @@ pub use section_nearest::{
     SectionNearest, SurfacePair, faces_nearest_in_section, nearest_in_plane,
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
-pub use shell_side::{Outside, ShellSide, outside_of_shell, shell_box, shell_side};
+pub use shell_side::{Outside, ShellSide, beyond_shell, outside_of_shell, shell_box, shell_side};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
 pub use still::{Standing, Step, Stored, descendants, still_names};

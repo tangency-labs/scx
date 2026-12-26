@@ -135,12 +135,13 @@ fn boss_under_the_round() -> f64 {
     sum * h / 3.0
 }
 
-/// The pin's `chord_and_curvature_rounds_that_would_lose_a_boss_or_a_hole_are_refused`. The hole
-/// is under the fill, which would seal it: refused. The boss, 2 tall where the fill is 0.17 high,
-/// stands out of it: the pin refuses it too, here it is kept, the same body as the boss put on the
-/// step already blended.
+/// The pin's `chord_and_curvature_rounds_that_would_lose_a_boss_or_a_hole_are_refused`: the
+/// pin refuses both, here both are kept. The boss, 2 tall where the fill is 0.17 high, stands out of
+/// it, the same body as the boss put on the step already blended. The hole, blind under the fill,
+/// goes straight up through it (row PF7800), the same body as the hole drilled in the step already
+/// blended.
 #[test]
-fn foot_blends_keep_a_boss_in_their_band_and_refuse_a_hole() {
+fn foot_blends_keep_a_boss_and_a_blind_hole_in_their_band() {
     let plain = stepped_block(12.0, 0.0, 1.0, true);
     let boss = cylinder([20.0, 12.0, 20.0], [0.0, 0.0, 1.0], 0.5, 2.0);
     let mut wrong = Wrong::default();
@@ -155,11 +156,15 @@ fn foot_blends_keep_a_boss_in_their_band_and_refuse_a_hole() {
         }
         let r = blended(&b, &[foot(&b)], size.clone(), section);
         wrong.built(&format!("{what} boss"), &b, r, want, 1e-6);
+        let hole = cylinder([20.0, 12.0, 18.0], [0.0, 0.0, 1.0], 0.5, 5.0);
         let b = stepped_block(12.0, 18.0, 5.0, false);
-        match blended(&b, &[foot(&b)], size, section) {
-            Err(InsertError::Kept { .. }) => {}
-            other => wrong.say(format!("{what} hole: {:?}", other.map(|o| vol(&o)))),
+        let want = vol(&cut(&first, &hole)) - vol(&b);
+        if section == Section::Circle {
+            let form = (1.0 - PI / 4.0) * 9.0 * 40.0 - boss_under_the_round();
+            assert!((want - form).abs() < 1e-6, "{what}: {want}, not {form}");
         }
+        let r = blended(&b, &[foot(&b)], size, section);
+        wrong.built(&format!("{what} hole"), &b, r, want, 1e-6);
     }
     wrong.done();
 }

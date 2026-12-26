@@ -2,7 +2,7 @@
 //! [`blend_open`]: a blend whose set-back corners are left open (the pin's ops
 //! `blend::open_corners` under `Corners::Open`, the app's `blend_setback_open`).
 //!
-//! The blend is [`blend_with`]'s; each setback corner it fills (a [`MadeFill`]) is then taken
+//! The blend is [`blend_with`]'s; each setback corner it fills (a [`MadeCorner`]) is then taken
 //! off again with [`scx_local::remove_faces`], so the result is a sheet whose free edges are
 //! the holes' edges, one [`Hole`] per filled corner. The caller fills or caps the holes its
 //! own way.
@@ -26,8 +26,8 @@ use scx_local::{LocalError, remove_faces};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
 
-use crate::insert::{Blended, InsertError, MadeFace, MadeFill, NoItems};
-use crate::{BlendAsk, BlendOptions, blend_with};
+use crate::insert::{Blended, InsertError, MadeFace, NoItems};
+use crate::{BlendAsk, BlendOptions, MadeCorner, blend_with};
 
 /// One edge round an opened corner's hole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +66,9 @@ pub struct OpenBlended {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum OpenError {
-    /// The blend's own refusal or failure.
+    /// The blend's own refusal or failure. The scale a [`crate::FillError::SetbackTooShort`]
+    /// names here opens the corner; it says nothing of a patch put in the hole, which may
+    /// need more ([`crate::blend_patched_sizes`]).
     Blend(InsertError),
     /// A filled corner's faces are not a disc between faces outside every fill (the module
     /// docs).
@@ -104,8 +106,12 @@ pub fn blend_open(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<OpenBlended, OpenError> {
-    let Blended { done, made, fills } =
-        blend_with(body, asks, opts, cx).map_err(OpenError::Blend)?;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = blend_with(body, asks, opts, cx).map_err(OpenError::Blend)?;
+    let fills: Vec<&MadeCorner> = corners.iter().filter(|c| c.is_filled()).collect();
     if fills.is_empty() {
         return Ok(OpenBlended {
             done,
@@ -144,7 +150,7 @@ pub fn blend_open(
 /// The hole `fill` leaves in `body` once every fill's faces (`any`) are off: the edges round
 /// it in loop order, each as the face outside runs it about its outward normal; `None` where
 /// the fill is not a disc between faces outside every fill.
-fn rim(body: &Brep, fill: &MadeFill, any: &BTreeSet<FaceId>) -> Option<Hole> {
+fn rim(body: &Brep, fill: &MadeCorner, any: &BTreeSet<FaceId>) -> Option<Hole> {
     let mine: BTreeSet<FaceId> = fill.faces().iter().copied().collect();
     let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     let mut rim: Vec<(HoleEdge, [VertexId; 2])> = Vec::new();

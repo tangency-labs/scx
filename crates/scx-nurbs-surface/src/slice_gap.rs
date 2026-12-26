@@ -93,12 +93,48 @@ impl NurbsSurface<3> {
         let gap = (apart * (1.0 + gamma(8)) + rounding) * (1.0 + gamma(2));
         gap.is_finite().then_some((domain, gap))
     }
+
+    /// A bound on how far `other` lies from this surface at any parameter of `region`, certified:
+    /// the restrictions' distance ([`Self::distance`]) and their insertion bounds (the
+    /// [module](self)). Either is read past its end as its end piece, as evaluation reads it, that
+    /// continuation's own rounding in the bound ([`Self::extended_within`]). Two windows of one
+    /// surface on one uv are rounding apart up to either's next knot (row `PF7670`: the pieces of a
+    /// split round, each written as a net over its own box and a little more, which can end past
+    /// a quarter's end, where the uv has another pace).
+    ///
+    /// `None` where either is periodic, a continuation has a weight that is not positive, or there
+    /// is no bound.
+    #[must_use]
+    pub fn apart_over(&self, other: &Self, region: Extent2d) -> Option<f64> {
+        let axes = [ParamAxis::U, ParamAxis::V];
+        if axes
+            .iter()
+            .any(|&a| self.period(a).is_some() || other.period(a).is_some())
+        {
+            return None;
+        }
+        // At most the degree's insertions at each end of the box, both ways, into each.
+        let read = |s: &Self| {
+            let (s, past) = s.extended_within(region).ok()?;
+            let insertions: usize = axes.iter().map(|&a| 2 * s.degree(a)).sum();
+            let least = s
+                .weights()
+                .map_or(Some(1.0), |w| w.points().iter().copied().reduce(f64::min))?;
+            let rounding = (least > 0.0).then_some(insertion_gap(&s, insertions)? / least)?;
+            Some((s.restrict(&region).ok()?, past? + rounding))
+        };
+        let ((a, off), (b, more)) = (read(self)?, read(other)?);
+        let gap = (a.distance(&b).ok()? + off + more) * (1.0 + gamma(4));
+        gap.is_finite().then_some(gap)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::float_cmp)]
 
+    use scx_num::extent2d::Extent2d;
+    use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::KnotVector;
 
     use crate::{Net, NurbsSurface};
@@ -179,6 +215,107 @@ mod tests {
             let d = (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max);
             assert!(d < 1e-12, "{u} {v}: {d}");
         }
+    }
+
+    /// Two windows of one rational quarter round, a gap or an overlap between them: each run on
+    /// over the other is it to rounding, a little past the other's own end too; one moved by 1e-7
+    /// is that far off.
+    #[test]
+    fn two_windows_of_one_round_run_on_over_each_other() {
+        let w = 0.5_f64.sqrt();
+        let round = |off: f64| {
+            let line = [[5.0, 0.0], [5.0, 5.0], [0.0, 5.0]];
+            let pts = line
+                .iter()
+                .flat_map(|[x, y]| [[*x, y + off, 0.0], [*x, y + off, 30.0]])
+                .collect();
+            NurbsSurface::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 30.0, 30.0]).unwrap(),
+                Net::new(3, 2, pts).unwrap(),
+                Some(Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap()),
+            )
+            .unwrap()
+        };
+        let over = |u: [f64; 2]| Extent2d::from_bounds(u[0], 0.0, u[1], 30.0).unwrap();
+        let window = |s: &NurbsSurface<3>, u: [f64; 2]| s.restrict(&over(u)).unwrap();
+        for (one, other) in [([0.0, 0.4], [0.38, 1.0]), ([0.0, 0.2], [0.7, 1.0])] {
+            for (one, other) in [(one, other), (other, one)] {
+                let on = window(&round(0.0), one);
+                let there = window(&round(0.0), other);
+                let whole = on.extended(on.domain().union(there.domain())).unwrap();
+                let past = over([other[0] - 0.01, other[1] + 0.01]);
+                for region in [there.domain(), past] {
+                    let gap = whole.apart_over(&there, region).unwrap();
+                    // past the end the continuation's own bound is in it: some 3e-11
+                    assert!(gap < 1e-10, "{one:?} {other:?}: {gap}");
+                    let moved = window(&round(1e-7), other);
+                    let gap = whole.apart_over(&moved, region).unwrap();
+                    assert!((0.9e-7..1.2e-7).contains(&gap), "{one:?} {other:?}: {gap}");
+                }
+            }
+        }
+    }
+
+    /// What a net does past its own end is compared too: one that turns away at its last knot is
+    /// the other up to there and not past it.
+    #[test]
+    fn a_net_is_compared_past_its_last_knot() {
+        let strip = |knots: Vec<f64>, z: &[f64]| {
+            let points = z
+                .iter()
+                .enumerate()
+                .flat_map(|(i, z)| {
+                    let x = f64::from(u8::try_from(i).unwrap());
+                    [[x, 0.0, *z], [x, 1.0, *z]]
+                })
+                .collect();
+            NurbsSurface::new(
+                KnotVector::new(1, knots).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(z.len(), 2, points).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        let long = strip(vec![0.0, 0.0, 1.0, 2.0, 2.0], &[0.0, 0.0, 1.0]);
+        let short = strip(vec![0.0, 0.0, 1.0, 1.0], &[0.0, 0.0]);
+        let to = |u: f64| Extent2d::from_bounds(0.0, 0.0, u, 1.0).unwrap();
+        assert!(long.apart_over(&short, to(1.0)).unwrap() < 1e-13);
+        let past = long.apart_over(&short, to(1.25)).unwrap();
+        assert!((past - 0.25).abs() < 1e-12, "{past}");
+    }
+
+    /// An affine image is the exact one's within its bound: a net far out, where the products with
+    /// its weights round, has one of rounding's size and above zero.
+    #[test]
+    fn an_affine_image_states_its_own_rounding() {
+        let w = 0.7;
+        let far = 1.0e6 + 0.1;
+        let points = vec![
+            [far, 0.1, 0.0],
+            [far, 0.1, 1.0],
+            [far + 0.3, 0.7, 0.0],
+            [far + 0.3, 0.7, 1.0],
+        ];
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(
+            line(),
+            line(),
+            Net::new(2, 2, points).unwrap(),
+            Some(Net::new(2, 2, vec![1.0, 1.0, w, w]).unwrap()),
+        )
+        .unwrap();
+        let by = |k: f64| {
+            scx_num::math::Affine::from_axes(
+                Vec3::X * k,
+                Vec3::Y,
+                Vec3::Z,
+                Point3::new(0.3, 0.0, 0.0),
+            )
+        };
+        let (_, off) = net.transformed_within(&by(1.7)).unwrap();
+        assert!((1e-11..1e-7).contains(&off.unwrap()), "{off:?}");
     }
 
     /// A moved control point is the bound; a continuation joined smoothly (knot multiplicity

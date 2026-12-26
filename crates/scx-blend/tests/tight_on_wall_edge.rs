@@ -146,7 +146,7 @@ fn a_rail_end_on_its_wall_s_edge_is_on_the_wall() {
 /// The kite of [`a_rail_end_on_its_wall_s_edge_is_on_the_wall`] with its upright rounded 0.5,
 /// and the one chain of its two top edges and the upright's arc to round 2: the body, the
 /// first top edge, its vertex on the arc (the bridge's), and the ask.
-fn bridged_kite() -> (Brep, EdgeId, scx_brep::VertexId, [BlendAsk; 1]) {
+pub(crate) fn bridged_kite() -> (Brep, EdgeId, scx_brep::VertexId, [BlendAsk; 1]) {
     let doc = Document::default();
     let (l, h) = (40.0_f64, 10.0_f64);
     let t = 22.5_f64.to_radians();

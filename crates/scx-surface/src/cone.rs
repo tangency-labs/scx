@@ -268,9 +268,19 @@ impl Cone {
     /// direction, and [`SurfaceError::OutsideDomain`] for one that leaves the domain (`u` longer than a turn past the rounding of its ends, or `v` past the apex).
     /// [`SurfaceError::Nurbs`] only on overflow, for sizes near the largest double.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
+        self.image_about(over, 0.0)
+    }
+
+    /// [`Cone::to_nurbs`], an end of `over` past a quarter arc's end on that arc where it stays
+    /// within the angle `apart` of the surface at the same uv ([`Dir::new`]).
+    pub(crate) fn image_about(
+        &self,
+        over: &Extent2d,
+        apart: f64,
+    ) -> Result<NurbsSurface<3>, SurfaceError> {
         let [ru, rv] = self.reaches(over);
-        let u = Dir::new(ParamAxis::U, over.x_interval(), ru)?;
-        let v = Dir::new(ParamAxis::V, over.y_interval(), rv)?;
+        let u = Dir::new(ParamAxis::U, over.x_interval(), ru, apart)?;
+        let v = Dir::new(ParamAxis::V, over.y_interval(), rv, apart)?;
         let axes = self.axes();
         build(u, v, true, |cs, (h, _)| {
             axes.at(cs, self.radius + self.slope * h, h)

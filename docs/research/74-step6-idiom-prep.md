@@ -2184,7 +2184,8 @@ base it does not know (`SI_UNIT(.MILLI.,.FURLONG.)`) as factor 1. It now returns
 does for an unreadable conversion. `context` already treats `None` as "not usable", so such a unit
 is left out and the kind reads `Unit::Missing` (then `UnitsFault::Missing`, or the caller's
 assumption); scx-step, `Context::units` and `uncertainty` needed no change and gained no default.
-A measure whose unit is `None` is read in the context's length unit, as before for unreadable units.
+A measure whose unit is `None` is read in the context's length unit, as before for unreadable units
+(until §23.7: left out).
 Units of kind `Other` (steradian, mass) keep factor 1: nothing reads their factor, and refusing
 them would make every real file's solid angle unit "unreadable". A typed cause was not added: the
 module has no per-unit cause today, and `Missing` is what the context already says.
@@ -2199,6 +2200,127 @@ unit) as equal and counts it as a new defect class, `unknown_base`, appended to 
 `corpus_pin_units` line. The context level needed no mapping (it already counts a `Missing` unit
 as the pin's default, which is 1 for both mm and rad). The pin corpus has no such unit, so the
 count is 0 as the others are.
+
+### 23.7 Units with no size record (scx#292, 12-24)
+
+The rest of the same guess: a length or plane angle unit with neither an `SI_UNIT` nor a
+`CONVERSION_BASED_UNIT` record that reads (a record name scx does not know, a
+`CONTEXT_DEPENDENT_UNIT`, no record at all), and a conversion of such a unit, still took factor 1.
+A 20 x 30 x 10 block in metres whose `SI_UNIT` was spelled another way came in as 6000 mm³ with an
+empty report. `unit_factor` now returns `None` for these too, so the context says `Missing` and the
+import is refused with `NoUnits` or read in the units the caller assumes, which the report names.
+Refused rather than read with a warning, as §23.6 has it for an unknown base: the size is not known,
+and no guess of it is better than another. Kind `Other` keeps its factor, also through a conversion.
+
+An uncertainty whose unit is a plane angle (or any other kind) that does not read is left out, as
+one that reads is; it was taken for a length once its unit had no factor.
+
+difftest: `unknown_base` excused a unit the pin reads as 1, which a conversion of one is not (25.4 for
+an inch of it), nor what is read in it. The comparison now gives such a unit the pin's 1 mm or 1 rad
+and compares all that follows from it: unit, context, geometry and product. Of two different units
+the geometry takes the last, as the pin does. An uncertainty whose unit still does not read is given
+the context's, as the pin has it. `p21_units_of_no_stated_size` has the cases.
+
+A caller that always assumes a unit, as SolidCraft's import does (millimetres and radians), is never
+refused, so it would have read the metre block as 6000 mm³ still, with the assumption in
+`ImportReport::assumed` alone. Where an assumed unit stands in for one the file names, the read now
+raises `ImportWarning::UnreadableUnit` too: the unit's id, its kind and the size assumed (this covers
+the unknown base of §23.6 as well, which had no factor before either). The pin has the same note for a length unit
+(`units::length_unit_note`) and none for an angle. It also notes a context that names no length unit,
+and a `LENGTH_UNIT` whose `SI_UNIT` names the radian; scx warns of neither yet, the first is in
+`assumed` alone.
+
+An uncertainty in a length unit of its own that does not read was taken for one that names no unit and
+read in the context's: 0.001 in a unit of no stated size, in a file in metres, became a stated 1 mm, and
+`assemble::allowance` let gaps up to 1 mm pass without a raise. (Before, the guess of 1 made it 0.001 mm.
+Neither is in the file.) `Context` keeps the two apart: such a measure is in `unreadable_distances`, not
+in `distances`, and the read names it (`ImportWarning::IgnoredUncertainty`). With no other, the context
+states no uncertainty. One in the context's own length unit, where only the caller's assumption sizes
+that unit, is in the assumed size, as the geometry is.
+
+An unreadable unit listed beside one of its kind that reads is ignored and named
+(`ImportWarning::IgnoredUnit`); two different ones that read still conflict.
+
+Not covered: tessellated items have a unit lookup of their own (`tessellated::length`) and report no
+assumed unit, named or not.
+
+### 23.8 Short entity names (scx#292, 12-24)
+
+The four names that lost the bodies or the size (`ABSR`, `GUAC`, `CYLSRF`, `SUNT`) were not among the
+36 pairs `text.rs` carried. The table is now ISO's whole list, 2,407 pairs, in `short_names.rs`,
+whose header has its source, date and digest; an ignored test compares it with a copy of the
+list. Sorted by short name and searched by halves, as forty entities (`LINE`, `PLANE`, `CIRCLE`) are
+their own short names and are looked up in every file. No short name in the list is another
+entity's long one, so a file of long names reads as before.
+
+What the list covers (checked when it landed, 12-25): its long names are exactly the 2,407 entities of
+the AP242 schema. 45 entities of AP214 (third edition), 8 of AP203 (second edition) and more of AP209
+and AP210 are not in it (kinematic ranges, laminates, `SEAM_EDGE`), so their short names still do not
+read. None of the 3,359 entities of those schemas has a long name that is another entity's short one.
+
+With 36 pairs `parse(write(x)) == x` failed for an exchange that held an entity by a short name and
+the generated round trips never drew one; with the whole list they did (`SL`). `write` now refuses
+such a record (`Unwritable::ShortName`).
+
+### 23.9 Units with an SI prefix STEP does not define (scx#292, 12-25)
+
+Such a prefix (`.MILLY.`) leaves a unit without a stated size, and a conversion of it too:
+`unit_factor`, `length_mm` and `grams` return `None`, so no density, validation value, PMI figure or
+uncertainty is read in it. They took the prefix for none.
+
+A model is the one exception. It has to be read in some size, files that opened must go on opening,
+and unlike the units of §23.7 this one says what its base is. So `units::context` reads it as if
+it had no prefix, as solidcore does, and lists it in `Context::undefined_prefixes`, from which the
+import raises `ImportWarning::UnknownPrefix`: the unit, the unit it is a conversion of, the prefix as
+written and the size used. The rule is the same for a length, a plane angle and a conversion of either;
+before, only a context's own length unit was named. An uncertainty in the unit the model is read in is
+in the same size, one in another such unit is left out and named.
+
+A unit that states its size goes first: beside one, the unit with the undefined prefix is ignored and
+named (`IgnoredUnit`), as any unit whose size does not read. Millimetres beside such a metre were two
+different units, and the file was refused.
+
+### 23.10 One size of a unit for every reader (scx#436, 12-25)
+
+ISO 10303-41's `named_unit` has the attribute `dimensions`, so a simple instance of a subtype has it
+first: `SI_UNIT(*,.CENTI.,.METRE.)`, `CONVERSION_BASED_UNIT(#9,'INCH',#8)`. In a complex instance it is
+in `NAMED_UNIT` and the `SI_UNIT` has two values. The readers took the values by the place of the
+complex form. Since the unknown base of §23.7 is no unit, an inch of 2.54 such centimetres had no size
+to the geometry, and the import was refused (before that it was 2.54 mm). The PMI had a unit reader of
+its own, which took the `*` for no prefix and, with no `LENGTH_UNIT` beside it, the metre for 1: the
+same inch was 2.54 mm to a dimension and a tolerance. Validation properties and densities in it were
+not read.
+
+`units::reading` is now the one reader of a unit's size, and `unit_factor`, `length_mm` and `grams`
+are its lengths and angles, its lengths and its masses. `declared` gives the values a unit's own type
+declares in either form. The PMI's reader is gone. What follows:
+
+- A unit whose type does not say what it measures (a simple instance, or `(NAMED_UNIT(*)SI_UNIT(..))`)
+  is a length or an angle by its SI base, or that of the unit it is converted from. A context that
+  lists such a unit names it, unless it lists one of that kind whose type says so: beside a
+  `LENGTH_UNIT` it is ignored, as it was, and does not conflict with it.
+- A conversion factor that is a complex instance is read from its `...MEASURE_WITH_UNIT` record with
+  two values, wherever that is listed. Densities already did (pin #25702); the geometry read the first
+  record, and refused the file where that one is empty. A simple `MEASURE_REPRESENTATION_ITEM` is read
+  after its name.
+- A `LENGTH_UNIT` whose `SI_UNIT` names the radian has no size. The geometry read it as 1 mm, the PMI
+  as 1000 mm, and a validation property not at all.
+- The PMI knows every SI prefix (it knew five). It followed five conversions and the geometry four;
+  both now follow five. A value in a unit that is neither a length nor an angle, whose size it took to
+  be that of the prefix, is not read, and neither is a length in radians or an angle in millimetres.
+- The rule of §23.9 for an undefined prefix holds in either form.
+- A context that is a simple `GLOBAL_UNIT_ASSIGNED_CONTEXT` has its identifier and type first. The
+  validation reader knew that; now the geometry does too.
+
+The functions take the instances from whatever the caller has (`exchange::Lookup`): the exchange, or
+its list in id order. The PMI passes its list, as it does for every other entity. A file may have as
+many DATA sections as records, and `Exchange::get` asks each in turn. A unit and what it is converted
+from are looked up once, or twice where the unit's type does not say what it measures.
+
+`scx-step` `tests/inch_of_si_unit.rs` has the block of 1 x 2 x 3 inches in 160 spellings: volume,
+dimension, tolerance and validation properties agree in all of them. A second table there has the
+unusual units (other record orders, no or wrong dimensions, factors of 0 and less, cycles, undefined
+prefixes) against bodies, PMI, validation properties, densities and meshes.
 
 ## 20. SU7 as built (11-27)
 
@@ -16312,3 +16434,107 @@ scx-mass, scx-make and scx-offset: 1688 passed. `sampled-ledger`: 2 sites, 6 cas
 4. The junction tees' (`oblique-round`, `oblique-unequal-round`, `unequal-round`) far copies still
    refuse `blend_unbounded` (MR1s KNOWN).
 5. The `equal-round` far `trace_stalled`.
+
+## User attributes as built, the reading half (12-24, scx#420)
+
+`scx_step::attributes::read(&Exchange, &Limits)` returns a file's user attributes (CAx-IF recommended
+practices for user defined attributes 1.8) and lists what it does not return, with a reason. It is a
+reader of the parsed file, as `material`, `validation` and `pmi` are: it needs no body and cannot stop
+an import.
+
+- **Accounted for.** Every `GENERAL_PROPERTY_ASSOCIATION` ends as an attribute or as a `LeftOut`. In
+  the 17 NIST AP242 files that is 611: 367 attributes, 56 notes, 184 of one part past the limit
+  (stc_06 has 440 on one part) and 4 on a geometric set the writing program keeps for itself, which
+  section 6.3 of the practice tells other systems to ignore.
+- **A `PROPERTY_DEFINITION` alone** is an attribute only where it is named, on a part, and says one
+  text. The practice names the general property as what tells an attribute from other properties
+  (section 5.3), so a looser rule would return validation figures and shape properties. One that is
+  not an attribute by this rule, or has a name another reader looks for, is not listed either.
+- **What another reader takes** is told by the property's own whole name, as those readers tell it:
+  `geometric validation property`, `pmi validation property`, `semantic text`. A name that only ends
+  like these, or stands on the general property alone, is a user's.
+- **A unit** is an entity of a unit type. A value that names another entity for its unit is listed.
+- **A material** is left to `material::read` only where that gives all the property's values, which
+  the reader itself says (`material::given`). One on a face, in an aspect without a representation,
+  with a value that is neither a name nor a density, or with another name or density than the one
+  its target keeps stays an attribute. Aspects may share one long list of solids, so
+  `material::read` takes up to four items for each entity of the file from these lists; a material
+  past that is given as an attribute instead.
+- **Units.** Lengths and angles are in the kernel's millimetres and radians. Areas, volumes, masses
+  and times with a stated size are in mm², mm³, g and s. A unit without one, the item's own or its
+  context's, or with an SI prefix STEP does not define, is never taken for 1: the value stays as
+  written under the unit's name. A density comes as a ratio in `kilogram metre^-3`, as the files
+  state it. A value without a unit of its own is in its context's unit of the same quantity. An area
+  or a volume needs a unit of its kind there: none is made up from the context's length unit.
+- **Complex instances** read as the simple ones: each type's record holds only what that type
+  declares. All 405,112 simple instances of a type with supertypes in the 33 NIST files (AP203 and
+  AP242), written as complex ones, gave the same attributes, list and materials.
+- **Limits.** By default 256 attributes a part, those on its geometry and PMI among them, and 4,096
+  bytes a text; a caller sets others in `attributes::Limits` (`attributes`, `text_bytes`). An
+  occurrence has as many of its own as a part. The bytes are of each text, as SolidCraft's reader has
+  it, not of the part. Whatever the limits, shared values and items are read over the file at most as
+  often as it has entities, so that 100 parts naming one list of 200 values do not give 20,000
+  attributes.
+- **Descriptions.** `Part` has the definition's (`description`, as before), the formation's and the
+  product's; the caller picks one.
+
+## User attributes as built, the writing half (12-24, scx#420)
+
+`write::Part` has a `description` and `attributes`, `write::Child` a `reference_designator` and
+`attributes`, `write::Body` its `face_attributes`. The value of an `Attribute` is the reader's own
+`Value`, so what was read can be written without a second model (`src/write/attributes.rs`).
+
+- **The form** is the practice's long one (section 5.1): `GENERAL_PROPERTY`, `PROPERTY_DEFINITION` and
+  their association for each attribute. The short one is read and not written. The attributes of a
+  face are on one `SHAPE_ASPECT` for the face as the file has it, so a face between two solids, which
+  the file has twice, has them on both.
+- **Whole numbers are written as reals** (section 7.2), which the reader takes back as whole. From
+  9e15 on they are written as integers, because a real no longer holds each of them.
+- **Units.** A named unit without a size goes back out with its name and no size. A product of SI units
+  in the reader's spelling (`kilogram metre^-3`) is written as those units, so that a density keeps its
+  dimension.
+- **Listed or refused.** What cannot be written is left out as an `Omitted::Attribute` with its place
+  in the input and its cause, listed ahead of the PMI records of all parts. With
+  `OnUnwritable::Refuse` the first refuses the file as `WriteError::Attribute` (scx#436, decision 4).
+  All of them are found before the first entity is written, so `plan` has the same list.
+- **No edition is asked for** (scx#436, decision 3). Each entity and measure type written here is in the
+  four long forms of AP242 (doc 100, "The editions of AP242") with the same attributes, and a
+  `characterized_definition` takes a part, an occurrence and a shape aspect from edition 1 on. The
+  schemas' rules were not evaluated.
+- **The counts** (section 8) are of what is in the file, by element and by type. An occurrence's are
+  stated at the assembly it is in, a group's on the group. They are validation properties, so none is
+  written with `WriteOptions::validation` off. `Written::attributes` has the numbers either way
+  (scx#428).
+- **Without any of this** the file is byte for byte the earlier writer's (`tests/data/plate_pmi.step`).
+
+## Materials that are products, and on one occurrence (12-24, scx#420)
+
+`material::read` left two forms out. Both can be read now:
+
+- **On one occurrence.** `material::occurrences` gives the `material property` of a
+  `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, or of its shape. It goes before the part's own there and nowhere
+  else. `material::read` leaves it out as before, because its targets are parts and their solids, and
+  a caller that takes it for the part's would weigh every occurrence wrong. `write::Child::material`
+  writes it. Where the property also has a `GENERAL_PROPERTY`, the attribute reader lists it as a
+  material, as it does a part's: returned twice, a caller that writes both again would be told that an
+  attribute is lost, because the writer leaves out attributes of that name.
+- **As a product.** A `MAKE_FROM_USAGE_OPTION` from a part to a material's product gives the part that
+  material (PDM schema usage guide 4.3, section 4.5.3; composite materials practice 4.4, section
+  3.1.3). Of several the lowest ranking counts; of equal ones, and of ones without a ranking,
+  a material goes before another part, then the lowest id. Where a part that is no material, such as a
+  casting, is ranked before every material, the part is made from that one and has no material from
+  there. Only the next product is looked at, not what that is made from. What a property states of the
+  part itself goes before it, also a name that is too long to give (`name_too_long`), and the product's
+  density is taken only with its name. Where that name is too long the product's label or id is shown
+  for a part without a name, and is never compared with a name the part has.
+- **Which product is a material.** `MAKE_FROM_USAGE_OPTION` also says that a part is made from a
+  casting or a blank. So a product counts as a material only where a category says it (`raw material`
+  and the seven stock materials of the composite practice), or where a part is made from it, a property
+  states its material and it has no shape.
+- **It is still one of the import's parts,** since the product structure does not tell it from any
+  other. `material::products` lists these, so that a caller can leave them out of its tree. One with a
+  shape, or in an assembly as a component or as the whole, is not listed, also in a material's
+  category: leaving it out would lose bodies or components.
+
+No file at hand has either form: none of the 17 NIST AP242 files names a `MAKE_FROM_USAGE_OPTION`. The
+tests are of small files written after the two documents.

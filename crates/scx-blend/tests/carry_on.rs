@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, SurfaceExtension, blend, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -95,9 +95,23 @@ enum Kind {
 
 /// `body` with `kind` of size `d` on `edges` together, checked a valid solid.
 fn blended(body: &Brep, edges: Vec<EdgeId>, kind: Kind, d: f64) -> Brep {
+    blended_in(body, edges, kind, d, SurfaceExtension::default())
+}
+
+fn blended_in(
+    body: &Brep,
+    edges: Vec<EdgeId>,
+    kind: Kind,
+    d: f64,
+    surface_extension: SurfaceExtension,
+) -> Brep {
     let ask = ask(edges, kind, d);
     with_cx(|cx| {
-        let out = blend(body, &[ask], cx)
+        let opts = BlendOptions {
+            surface_extension,
+            ..BlendOptions::default()
+        };
+        let out = blend_with(body, &[ask], &opts, cx)
             .unwrap_or_else(|e| panic!("{kind:?} {d}: {e:?}"))
             .done
             .body;
@@ -288,16 +302,12 @@ fn a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it() {
     ] {
         let (part, cylinder) = cut_l(r, axis);
         let e = edge_near(&part, p(20.0, 20.0, 10.0));
-        let v = mass(&blended(&part, vec![e], kind, d));
         let whole = boolean_of(
             &part,
             &prism(&corner, kind, d, [0.0, 30.0]),
             BooleanOp::Union,
         );
         let truth = mass(&boolean_of(&whole, &cylinder, BooleanOp::Subtract));
-        let case = format!("cylinder {r} at {axis:?}, {kind:?} {d}");
-        assert!(rel(v, truth) < 1e-9, "{case}: {v} against {truth}");
-        assert!(v > mass(&part), "{case}");
         // the part, 28 of the section and the section's width under the cylinder's height
         // 10 - sqrt(100 - t^2), integrated apart from this kernel
         let closed = match (r > 9.0, kind, d < 4.0) {
@@ -305,8 +315,14 @@ fn a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it() {
             (true, Kind::Round, true) => Some(35_563.650_722_178),
             _ => None,
         };
-        if let Some(w) = closed {
-            assert!((v - w).abs() < 1e-6, "{case}: {v} against {w}");
+        for law in [SurfaceExtension::Tangent, SurfaceExtension::Follow] {
+            let v = mass(&blended_in(&part, vec![e], kind, d, law));
+            let case = format!("cylinder {r} at {axis:?}, {kind:?} {d}, {law:?}");
+            assert!(rel(v, truth) < 1e-9, "{case}: {v} against {truth}");
+            assert!(v > mass(&part), "{case}");
+            if let Some(w) = closed {
+                assert!((v - w).abs() < 1e-6, "{case}: {v} against {w}");
+            }
         }
     }
 }

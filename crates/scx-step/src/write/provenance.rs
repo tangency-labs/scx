@@ -12,7 +12,7 @@ use core::fmt;
 use std::collections::BTreeMap;
 
 use scx_brep::op::Marks;
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Debts, Owed};
 use scx_surface::NetProof;
 
 /// What starts each of the writer's lines: a reader looks for it.
@@ -27,7 +27,8 @@ pub const STEP_LINE: usize = 256;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Provenance {
     /// Debt (A) kinds: the written bodies' edges and vertices with a [`Basis::Sampled`] record,
-    /// and the nets whose estimate is Sampled, per owed proof.
+    /// and the nets whose estimate is Sampled, per owed proof; and the parts and PMI records whose
+    /// written figures rest on sampled gaps ([`Owed::FigureGaps`], row PF8739).
     pub sampled: BTreeMap<Owed, usize>,
     /// Bound (B) kinds: the written bodies' edges and vertices with a [`Basis::Deferred`]
     /// record, and the faces on a [`NetProof::Deferred`] net, per skipped proof.
@@ -76,13 +77,18 @@ impl Provenance {
 
     /// Counts a written body's edge or vertex's marks.
     pub fn mark(&mut self, m: Marks) {
-        if let Some(o) = m.sampled {
+        self.debts(m.0);
+    }
+
+    /// Counts each of `debts` in its group.
+    fn debts(&mut self, debts: Debts) {
+        for o in debts.sampled() {
             *self.sampled.entry(o).or_default() += 1;
         }
-        if let Some(o) = m.deferred {
+        for o in debts.deferred() {
             *self.deferred.entry(o).or_default() += 1;
         }
-        if let Some(o) = m.decided {
+        for o in debts.decided() {
             *self.decided.entry(o).or_default() += 1;
         }
     }
@@ -107,12 +113,7 @@ impl Provenance {
         let bound = match proof {
             NetProof::Certified { bound } | NetProof::Unproven { bound, .. } => bound,
             NetProof::Deferred { estimate, basis } => {
-                match basis {
-                    Basis::Sampled { owed } => *self.sampled.entry(owed).or_default() += 1,
-                    Basis::Deferred { owed } => *self.deferred.entry(owed).or_default() += 1,
-                    Basis::Decided { owed } => *self.decided.entry(owed).or_default() += 1,
-                    Basis::Measured | Basis::Certified(_) | Basis::Unproven(_) | Basis::Stated => {}
-                }
+                self.debts(basis.debts());
                 estimate
             }
         };
@@ -124,6 +125,11 @@ impl Provenance {
     /// Counts one export-time approximation owing `owed`.
     pub fn export(&mut self, owed: Owed) {
         *self.export.entry(owed).or_default() += 1;
+    }
+
+    /// Counts one part, ply, PMI record or item stated by itself (a body, face or edge) whose written figures rest on gaps that are only sampled.
+    pub(crate) fn figures(&mut self) {
+        *self.sampled.entry(Owed::FigureGaps).or_default() += 1;
     }
 
     /// The file's lines, none when certified, each at most [`STEP_LINE`] characters: see
@@ -229,6 +235,7 @@ impl Provenance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::cert::Basis;
 
     /// The lines name each kind with its proofs' record words and counts, and read back to
     /// the same provenance; a net with no finite estimate counts as deferred and unbounded.
@@ -236,11 +243,13 @@ mod tests {
     fn the_lines_read_back() {
         let mut p = Provenance::default();
         assert!(p.lines().is_empty());
-        p.mark(Marks {
-            sampled: Some(Owed::RibTrace),
-            deferred: Some(Owed::PcurveEdgeGap),
-            decided: None,
-        });
+        let rib = Basis::Sampled {
+            owed: Owed::RibTrace,
+        };
+        let gap = Basis::Deferred {
+            owed: Owed::PcurveEdgeGap,
+        };
+        p.mark(Marks(rib.join(gap).debts()));
         p.net(NetProof::Deferred {
             estimate: f64::INFINITY,
             basis: Basis::Deferred {

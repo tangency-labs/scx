@@ -32,6 +32,11 @@
 //! than any surface through the three crossings can add above the union of the three blends
 //! run on to the walls (0.0355 at most, to the plane through the crossings); the pin's patch
 //! adds 0.0047 above that union (docs/88 blend-rails-11 slice 1).
+//!
+//! **What it is taken for (row `PF8825`).** That union is what the corner should be: the rounds
+//! ending on the chamfer, as they do where the chamfer is cut first
+//! ([`crate::corner::bevel_rim`]). The patch stands in for it, with a warning, only at a corner
+//! whose blends no order takes (row `PF9001`).
 
 use std::sync::Arc;
 
@@ -318,7 +323,9 @@ pub(crate) fn corner(
     )
     .map_err(patch)?;
     // refined and its side rows projected into the sides' tangent planes, as the pin's WR-547
-    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(patch)?));
+    let face = Surface::Nurbs(Arc::new(
+        tangent_to_sides(&srf, &on, crate::MixedPatch::Current).map_err(patch)?,
+    ));
     // tangent to the blends only to the fields' fit: the ribs are Sampled
     let acc = Accuracy::new(tolerance).ok_or(CornerError::Patch)?;
     let fitted = Arc::new(Recorded {
@@ -383,6 +390,8 @@ pub(crate) fn corner(
         ribs.push((slot, uv));
     }
     Ok(Solved {
+        // a chord or a chamfer among rounds: no name of its own
+        shape: crate::made_corner::CornerShape::Other,
         faces: vec![CornerFace {
             vertex: v,
             surface: face,

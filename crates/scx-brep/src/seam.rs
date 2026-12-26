@@ -3228,7 +3228,7 @@ pub fn turn_back(
                             })?
                             .carry(draft, t.face);
                         joint
-                            .join_running_on(draft)
+                            .join_running_on(draft, *doc)
                             .map(|_| ())
                             .map_err(|cause| SeamError::Join {
                                 face: t.face,

@@ -82,6 +82,21 @@ fn assert_window_chamfer_builds(m: f64, cut_at: f64, d: f64, faces: usize) {
     assert_eq!(done.faces().len(), faces, "{what}: faces");
 }
 
+/// Past the wall's thickness, cut under sides that narrow with depth, the chamfer `d` ends on them
+/// through the whole wall (row `PF6587`): the wedge under `z - 45 < d - x` between
+/// `|y| < 15 + m x` over the thickness, `int_0^3 2 (15 + m x)(d - x) dx`.
+fn assert_narrowing_window_builds(m: f64, d: f64) {
+    let what = format!("m {m} d {d}");
+    let b = wall_with_window(m, CORNER_CUT_AT);
+    let done = chamfer_cut_under(&b, &[edge_at(&b, [0.0, 0.0, CEILING])], d)
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    sound(&what, &done);
+    let took = 30.0 * (WALL * d - WALL * WALL / 2.0)
+        + 2.0 * m * (d * WALL * WALL / 2.0 - WALL * WALL * WALL / 3.0);
+    let v = vol(&b) - vol(&done);
+    assert!((v - took).abs() < 1e-6, "{what}: took {v}, expected {took}");
+}
+
 /// A chamfer past the filled corners that stops on the corners' walls carried up through the
 /// ceiling (the default [`scx_blend::WallFoot::Stop`]) leaves the material over them: between
 /// the window's side and the corner's cut, `(m + 1.05)(x - 2.6)` wide on each side and `d - x`
@@ -202,14 +217,15 @@ fn a_window_chamfer_of_the_wall_s_thickness_builds_past_its_filled_corners() {
 
 /// The pin's `a_window_chamfer_of_the_wall_s_thickness_or_more_names_a_size_that_fits`, past the
 /// thickness: the rail leaves the ceiling across the wall's far face. The size named builds. With
-/// square or narrowing sides the pin names the filled corners' depth, 2.59, where 2.99 builds.
+/// square or narrowing sides the pin names the filled corners' depth, 2.59, where 2.99 builds;
+/// with narrowing sides the size asked builds too.
 #[test]
 fn a_window_chamfer_of_the_wall_s_thickness_or_more_names_a_size_that_fits() {
     for (m, cut_at, sizes, fits, faces) in [
         (0.2, CORNER_CUT_AT, &[3.2, 5.0][..], WALL - 0.01, 15),
         (0.2, WALL, &[3.2, 5.0][..], WALL - 0.01, 11),
         (0.0, CORNER_CUT_AT, &[3.2][..], WALL - 0.01, 15),
-        (-0.2, CORNER_CUT_AT, &[3.2][..], WALL - 0.01, 15),
+        (-0.2, CORNER_CUT_AT, &[][..], WALL - 0.01, 15),
     ] {
         for &d in sizes {
             let b = wall_with_window(m, cut_at);
@@ -222,15 +238,18 @@ fn a_window_chamfer_of_the_wall_s_thickness_or_more_names_a_size_that_fits() {
         }
         assert_window_chamfer_builds(m, cut_at, fits, faces);
     }
+    assert_narrowing_window_builds(-0.2, 3.2);
 }
 
 /// Past the wall's thickness by less than the edge's accuracy, the chamfer is refused for its rail
 /// off the ceiling, and names the thickness less the fit margin as it does further past. The
-/// pin names 2.99 at slope 0.2 and the filled corners' depth, 2.59, at slopes 0 and -0.2.
+/// pin names 2.99 at slope 0.2 and the filled corners' depth, 2.59, at slopes 0 and -0.2. With
+/// narrowing sides it builds, as further past.
 #[test]
 fn a_window_chamfer_a_hair_past_the_wall_s_thickness_names_a_size_that_fits() {
-    for m in [0.2, 0.0, -0.2] {
-        for d in [3.000_001, 3.000_01, 3.000_1] {
+    for d in [3.000_001, 3.000_01, 3.000_1] {
+        assert_narrowing_window_builds(-0.2, d);
+        for m in [0.2, 0.0] {
             let b = wall_with_window(m, CORNER_CUT_AT);
             let e = refused(chamfer_cut_under(
                 &b,
@@ -242,8 +261,9 @@ fn a_window_chamfer_a_hair_past_the_wall_s_thickness_names_a_size_that_fits() {
     }
 }
 
-/// Row `PF6539`, stopping on the walls and cut under them alike: the chamfer's rail leaves the
-/// ceiling across the wall's far face, so it is refused, naming the thickness less the fit
+/// Row `PF6539`, cut under the walls, and with whole corners stopping on them too (with filled
+/// corners it stops on those and builds, row `PF6617`, `window_blend_ends.rs`): the chamfer's rail
+/// leaves the ceiling across the wall's far face, so it is refused, naming the thickness less the fit
 /// margin; before, it was run on past the window's sides and capped square where they end
 /// (159.12 taken at 3.2, where the wedge between the sides' planes holds 155.16). At the
 /// thickness, with whole corners, it still builds [`window_chamfer_removed`].
@@ -254,8 +274,9 @@ fn a_window_chamfer_deeper_than_the_wall_is_not_run_on_past_the_sides() {
         let b = wall_with_window(m, cut_at);
         let e = [edge_at(&b, [0.0, 0.0, CEILING])];
         for d in [3.2, 5.0] {
-            for blend in [chamfer, chamfer_cut_under] {
-                match refused(blend(&b, &e, d)) {
+            let stopped = (cut_at >= WALL).then(|| chamfer(&b, &e, d));
+            for got in stopped.into_iter().chain([chamfer_cut_under(&b, &e, d)]) {
+                match refused(got) {
                     InsertError::TooLarge { fits, .. } => {
                         assert!((fits - (WALL - 0.01)).abs() < 1e-6, "{cut_at} {d}: {fits}");
                     }
@@ -301,32 +322,39 @@ fn both_ways(b: &Brep, at: [f64; 3], d: f64) -> [Result<Brep, InsertError>; 2] {
     [chamfer, chamfer_cut_under].map(|blend| blend(b, &[edge_at(b, at)], d))
 }
 
-/// A bore up into the window's ceiling, its mouth across the chamfer's rail (t2 1222eN):
-/// refused alike wherever the bore's seam is, as any feature the chamfer opens is. With the
+/// A bore up into the window's ceiling, its mouth across the chamfer's rail (t2 1222eN),
+/// answered alike wherever the bore's seam is. Cut under, it is refused as any feature the chamfer
+/// opens is; stopped on the corners' walls it builds (row `PF6617`). It takes what it takes of the
+/// window without the bore, `15 d^2 + m d^3 / 3 - (m + 1.05)(d - 2.6)^3 / 3`, less the bore's part
+/// of it: over the half of the bore's disc before the rail, `d - x` tall, `2 r^3 / 3`. With the
 /// seam at the rail, the mouth's one edge has its ends and its middle on the rail.
 #[test]
-fn a_window_chamfer_whose_rail_crosses_a_bore_is_refused_wherever_the_bores_seam_is() {
-    let bored = |x: [f64; 3]| {
-        let f = frame([2.8, 0.0, CEILING - 1.0], [0.0, 0.0, 1.0], x);
-        let bore = with_cx(|cx| scx_make::cylinder(&f, mm(0.05), mm(4.0), cx).unwrap().body);
-        cut(&wall_with_window(0.2, CORNER_CUT_AT), &bore)
-    };
-    let seams = [
+fn a_window_chamfer_whose_rail_crosses_a_bore_answers_alike_wherever_the_bores_seam_is() {
+    let (m, d, r) = (0.2, 2.8, 0.05);
+    let plain = wall_with_window(m, CORNER_CUT_AT);
+    let t: f64 = d - CORNER_CUT_AT;
+    let took = window_chamfer_removed(m, d) - (m + 1.05) * t * t * t / 3.0 - 2.0 * r * r * r / 3.0;
+    let mut under = Vec::new();
+    for x in [
         [0.0, 1.0, 0.0],
         [1.0, 0.0, 0.0],
         [0.0, -1.0, 0.0],
         [-1.0, 0.0, 0.0],
-    ];
-    let why = |x: [f64; 3]| {
-        both_ways(&bored(x), [0.0, 0.0, CEILING], 2.8).map(|r| match r {
-            Err(e) => core::mem::discriminant(&e),
-            Ok(_) => panic!("seam {x:?}: built"),
-        })
-    };
-    let first = why(seams[0]);
-    for x in seams {
-        assert_eq!(why(x), first, "seam {x:?}");
+    ] {
+        let f = frame([d, 0.0, CEILING - 1.0], [0.0, 0.0, 1.0], x);
+        let bore = with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(4.0), cx).unwrap().body);
+        let b = cut(&plain, &bore);
+        let [stop, cut_under] = both_ways(&b, [0.0, 0.0, CEILING], d);
+        let done = stop.unwrap_or_else(|e| panic!("seam {x:?}: {e:?}"));
+        sound(&format!("seam {x:?}"), &done);
+        let v = vol(&b) - vol(&done);
+        assert!((v - took).abs() < 1e-6, "seam {x:?}: {v} against {took}");
+        match cut_under {
+            Err(e) => under.push(core::mem::discriminant(&e)),
+            Ok(_) => panic!("seam {x:?}: built cut under"),
+        }
     }
+    assert!(under.windows(2).all(|w| w[0] == w[1]), "{under:?}");
 }
 
 /// One inner corner filled, the other whole: each end of the chamfer is read on its own.
@@ -727,8 +755,8 @@ fn a_chamfer_deeper_than_the_face_its_edge_ends_on_runs_on_into_the_wall_past_it
 
 /// The tab's chamfer 4 where a hole drilled down through the tab (radius 0.5, at x 1, y 8.5)
 /// takes the middle of the chamfer's face: the same cut, less the `x + 1` of it over the hole,
-/// `2 pi r^2`. A hole of 1.5 takes the run-out's inside point too, which it cannot build: the
-/// blend answers, and refuses the tab's top, which it would take whole with the hole's mouth in it.
+/// `2 pi r^2`. A hole of 1.5 takes the run-out's inside point too: it was refused until the cut was
+/// made without the hole and the hole taken from it (row `PF8643`).
 #[test]
 fn a_chamfer_past_a_narrow_face_runs_on_beside_a_hole_through_its_middle() {
     let drilled = |r: f64| {
@@ -739,15 +767,12 @@ fn a_chamfer_past_a_narrow_face_runs_on_beside_a_hole_through_its_middle() {
         )
     };
     let blend = |b: &Brep| chamfer(b, &[edge_at(b, [3.0, 8.5, 12.0])], 4.0);
-    let (b, r) = (drilled(0.5), 0.5);
-    let done = blend(&b).unwrap();
-    sound("hole", &done);
-    let want = 40.0 - lune(11.0) + lune(6.0) - 2.0 * PI * r * r;
-    let took = vol(&b) - vol(&done);
-    assert!((took - want).abs() < 1e-6, "{took} against {want}");
-    let refused = blend(&drilled(1.5));
-    assert!(
-        matches!(refused, Err(InsertError::Consumed { loops: 2, .. })),
-        "{refused:?}"
-    );
+    for r in [0.5, 1.5] {
+        let b = drilled(r);
+        let done = blend(&b).unwrap();
+        sound("hole", &done);
+        let want = 40.0 - lune(11.0) + lune(6.0) - 2.0 * PI * r * r;
+        let took = vol(&b) - vol(&done);
+        assert!((took - want).abs() < 1e-6, "r {r}: {took} against {want}");
+    }
 }

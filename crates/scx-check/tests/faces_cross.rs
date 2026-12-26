@@ -729,3 +729,34 @@ fn a_round_against_its_flat_supports_is_taken_by_the_tube_lemma() {
     assert_eq!(pairs(&with), pairs(&full));
     assert_eq!(pairs(&full), 0);
 }
+
+/// A rod of the ring's tube, its axis meeting the ring's centre circle but for a lean of 1e-9
+/// (row PF7390): its wall is cut off half a millimetre past the points where the two tubes touch,
+/// so all it holds of their crossing is a stretch where they cross at an angle. The two walls are
+/// reported, with nothing left open.
+#[test]
+fn a_rod_through_a_rings_wall_beside_where_they_touch_crosses_it() {
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let ring = made::torus(&Frame::WORLD, mm(10.0), mm(1.0), &doc)
+        .unwrap()
+        .body;
+    let along = Vec3::new(1.0, 0.0, 1e-9);
+    let from = Point3::new(-14.0, 0.0, -4e-9);
+    let rod = Frame::new(from, along, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let rod = made::cylinder(&rod, mm(1.0), mm(3.5), &doc).unwrap().body;
+    let (both, _) = scx_brep::compound(&[&ring, &rod], &doc).unwrap();
+    let f = found(&both, Scope::Full);
+    assert!(f.undecided.is_empty(), "{:?}", f.undecided);
+    let walls = |id: FaceId| {
+        let s = both.face(id).unwrap().surface().clone();
+        !matches!(s, scx_surface::Surface::Plane(_))
+    };
+    assert!(
+        crosses(&f)
+            .iter()
+            .any(|x| matches!(x, Finding::FacesCross { a, b, .. } if walls(*a) && walls(*b))),
+        "{:?}",
+        f.list
+    );
+}

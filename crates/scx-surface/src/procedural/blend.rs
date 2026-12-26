@@ -353,6 +353,47 @@ impl BlendSurface {
             .ok_or(SurfaceError::WeightVanishes { workable: None })
     }
 
+    /// This face, over its whole section, with the row it is to end at kept from turning back
+    /// ([`BlendNet::kept_forward`], row `PF5548`): the row at the part `part` of the way from
+    /// the side `side` of its `v` (0 the least, 1 the most) to the other, which stays. `None`
+    /// where the net stands as it is, and for a face already over a part of its section.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`BlendSurface::placed`].
+    pub fn kept_forward(
+        &self,
+        side: usize,
+        part: f64,
+        room: f64,
+    ) -> Result<Option<Self>, SurfaceError> {
+        if self.across.is_some() || side > 1 {
+            return Ok(None);
+        }
+        // the surface's v is the base's t, negated where flipped
+        let foot = if self.flip[1] { 1 - side } else { side };
+        self.base
+            .kept_forward(foot, part, room)
+            .map(|net| Self::of(Arc::new(net), &self.place, self.flip))
+            .transpose()
+    }
+
+    /// Whether the sheet of a sampled held chamfer turns back nowhere over the part of its
+    /// section it is stored over ([`BlendNet::turns_nowhere`], row `PF5548`), read on its net's
+    /// own points; `None` for a face of another make. A face cut at both rails is read from the
+    /// lower of the two cuts to the other rail and from the upper to the first.
+    #[must_use]
+    pub fn turns_nowhere(&self) -> Option<bool> {
+        let d = self.base.net().domain().y_interval();
+        let part = |x: f64| x / d.length();
+        let cuts = self.across.map_or([0.0; 2], |a| {
+            [part(a.min() - d.min()), part(d.max() - a.max())]
+        });
+        let [low, high] = cuts;
+        let first = self.base.turns_nowhere(0, low)?;
+        Some(first && (high == 0.0 || self.base.turns_nowhere(1, high)?))
+    }
+
     /// This face continued past the feet to `across` instead (its placement and flips kept),
     /// and the rounding bound of the rows made past a foot; `None` where a weight of the
     /// continued net is not positive.
@@ -427,6 +468,24 @@ impl BlendSurface {
     #[must_use]
     pub const fn bound(&self) -> f64 {
         self.bound
+    }
+
+    /// What the placement scales every length of the blend by: `1` for one that keeps sizes
+    /// ([`Affine::keeps_sizes`]), and above zero for a mirror, which turns no length. `None`
+    /// for a map that is no similarity, to the roundings every edit takes one within: under it
+    /// a ball's section is no circle. A length read from [`BlendSurface::base`] is in the
+    /// lengths the blend was made in, and is a length of the face times this.
+    #[must_use]
+    pub fn scale(&self) -> Option<f64> {
+        crate::edit::length_scale(&self.place)
+    }
+
+    /// The least and the greatest [`BlendSurface::scale`] may be: equal where the placement
+    /// states its scale (a map along the axes) or keeps sizes; apart by the roundings it is
+    /// read within where the scale is composed with a turn.
+    #[must_use]
+    pub fn scale_bounds(&self) -> Option<[f64; 2]> {
+        crate::edit::length_scale_bounds(&self.place)
     }
 
     /// The closed form this face's net keeps as its definition, placed as the net is: a held

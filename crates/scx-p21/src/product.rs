@@ -36,6 +36,16 @@
 // Every other record that cannot be read is left out and named too (row PF7478, the pin's
 // kernel `index`, which skips it unsaid): `Faults` (new) and `ProductStructure::left_out`;
 // `index_of` became `Faults::needed`, and a definition's formation and product are optional.
+// The two items of an `ITEM_DEFINED_TRANSFORMATION` are looked for in every representation
+// plainly linked to either side, as the pin does since #31491 (`plain_link_groups`), written anew
+// in `product::sides`; a link that places a component joins no two, nor does any other between
+// the same two (the pin joins them, and then reads crossed items as written). Where the sides
+// leave the order open the two named representations are asked, and an order still open is
+// `InvalidValue::ItemOrder` (the pin reads both as written); an item is read in the units of the
+// representation that lists it (the pin: in the named one's).
+// Construction geometry is told from the products' shapes (`construction.rs`, new):
+// `link_params` reads its relationships too, `Link::construction` and
+// `ProductStructure::construction` are new.
 //! The product structure of a STEP file as plain data: the products and their definitions
 //! (ISO 10303-41), the shape representations with their items and contexts (ISO 10303-43),
 //! the relationships between representations with or without a transformation and the
@@ -66,14 +76,24 @@
 //! pre-allocated from a count in the file, and every fault is a typed [`P21Error`] naming
 //! the instance at fault, never a panic.
 
+mod construction;
+
+pub use construction::is_construction;
+
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::P21Error;
-use crate::error::{EntityCause, Limit};
+use crate::error::{EntityCause, InvalidValue, Limit};
 use crate::exchange::{Exchange, Instance, Param};
 use crate::part42::geom::{P3, Placement};
 use crate::part42::read::{MAX_COORD, Reader};
 use crate::units::{self, Context, MissingUnits, Unit, Units, UnitsFault};
+
+mod sides;
+mod usage;
+use sides::{Order, Sides};
+pub use usage::{HigherUsage, UsageQuantity, occurrence_of};
 
 type Result<T> = core::result::Result<T, P21Error>;
 
@@ -93,7 +113,8 @@ pub struct ProductStructure {
     /// Every `PRODUCT_DEFINITION` (and `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`).
     pub definitions: Vec<Definition>,
     /// The representations the structure reaches: those a definition's shape uses, those a
-    /// relationship or a representation map names, and every representation that lists a body.
+    /// relationship or a representation map names, and every representation that lists a body or
+    /// is one of construction geometry.
     pub representations: Vec<Representation>,
     /// Every `REPRESENTATION_MAP` a mapped item uses.
     pub maps: Vec<RepresentationMap>,
@@ -101,7 +122,7 @@ pub struct ProductStructure {
     pub links: Vec<Link>,
     /// Every assembly occurrence.
     pub occurrences: Vec<Occurrence>,
-    /// The definitions no occurrence uses as its component, in id order.
+    /// The definitions no occurrence places ([`Occurrence::is_placement`]), in id order.
     pub roots: Vec<usize>,
     /// Every styled item.
     pub styles: Vec<StyledItem>,
@@ -110,6 +131,18 @@ pub struct ProductStructure {
     /// other than an occurrence (a part's own shape). Such a link does not say its two
     /// representations are one shape, whether or not the occurrence it is for could be read.
     pub placing: Vec<usize>,
+    /// The representations (indices into [`Self::representations`], ascending) that hold
+    /// construction geometry and are no product's own shape: every
+    /// `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` ([`is_construction`]), what a relationship of
+    /// construction geometry names second ([`Link::construction`]), what their mapped items
+    /// place, and what a relationship without a transformation says is the same as one of
+    /// these. A mapped item or a relationship whose placement cannot be read counts too.
+    pub construction: Vec<usize>,
+    /// The mapped items ([`ItemKind::Unread`]) and the relationships
+    /// ([`Self::left_out`]) that name two representations but not, in a way that can be read,
+    /// where one is in the other, by the representation they start from. None places a
+    /// component.
+    pub unlocated: Vec<Unlocated>,
     /// What the file gets wrong, in the order of the records at fault: a record left out
     /// (a relationship, an occurrence, a shape or placement of one, a styled item), an item a
     /// representation lists that is not in the file, or a definition kept without its product.
@@ -146,6 +179,8 @@ pub struct Definition {
     pub formation: Option<u64>,
     /// That formation's `id`, the product's revision (empty when `$`).
     pub revision: String,
+    /// That formation's `description` (empty when `$`).
+    pub formation_description: String,
     /// The product of that formation (index into [`ProductStructure::products`]); `None` where
     /// the file has none, which [`ProductStructure::left_out`] says.
     pub product: Option<usize>,
@@ -168,8 +203,8 @@ pub struct Representation {
     /// Its representation context (entity id), if the file gives one.
     pub context: Option<u64>,
     /// That context's units and uncertainty, as the file names them: [`Unit::Missing`] when it
-    /// names none, and nothing assumed.
-    pub units: Context,
+    /// names none, and nothing assumed. The representations of one context share it.
+    pub units: Arc<Context>,
 }
 
 /// An item of a representation.
@@ -216,6 +251,8 @@ pub enum BodyKind {
     FacetedBrep,
     /// `SHELL_BASED_SURFACE_MODEL`.
     ShellBasedSurfaceModel,
+    /// `FACE_BASED_SURFACE_MODEL`.
+    FaceBasedSurfaceModel,
 }
 
 /// `REPRESENTATION_MAP`: a representation that mapped items place.
@@ -265,7 +302,8 @@ pub struct Operator {
 }
 
 /// A relationship between two representations: `SHAPE_REPRESENTATION_RELATIONSHIP` (or
-/// `REPRESENTATION_RELATIONSHIP`), with or without `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`.
+/// `REPRESENTATION_RELATIONSHIP`), with or without `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`,
+/// or one of construction geometry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
     /// The entity id.
@@ -276,23 +314,56 @@ pub struct Link {
     pub rep_2: usize,
     /// The transformation, when the relationship has one.
     pub transformation: Option<Transformation>,
+    /// Whether it is a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP` (or the tessellated
+    /// kind): `rep_2` is construction geometry of `rep_1`, not the same shape.
+    pub construction: bool,
+}
+
+/// A mapped item or a relationship whose placement cannot be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unlocated {
+    /// The mapped item or the relationship (entity id).
+    pub entity: u64,
+    /// The representation that lists the item, or `rep_1` (index into
+    /// [`ProductStructure::representations`]).
+    pub from: usize,
+    /// The representation it maps, or `rep_2`.
+    pub to: usize,
 }
 
 /// The `transformation_operator` of a relationship with transformation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Transformation {
-    /// `ITEM_DEFINED_TRANSFORMATION`: `item_1` (in `rep_1`'s units) is placed onto `item_2` (in
-    /// `rep_2`'s units).
+    /// `ITEM_DEFINED_TRANSFORMATION`: `item_1` (of `rep_1`) is placed onto `item_2` (of `rep_2`),
+    /// each read in the units of the representation that lists it.
     ///
     /// `item_1` is always the item of `rep_1` and `item_2` that of `rep_2`. A file that lists
     /// `transform_item_1` in `rep_2`'s items and `transform_item_2` in `rep_1`'s (a
-    /// non-conformant writing some exporters use) has its two items swapped on reading.
+    /// non-conformant writing some exporters use) has its two items swapped on reading. An item
+    /// listed in a representation that a relationship without a transformation links to `rep_1`
+    /// or `rep_2`, directly or through others, is listed on that side too. Its lengths are in that
+    /// one's units, unless `rep_1` or `rep_2` itself lists it. Of several that list it those
+    /// that name a length unit count; if none does, the unit of `rep_1` or `rep_2` holds, and if
+    /// two name different ones, and the item has a length, the relationship is left out with
+    /// [`InvalidValue::ItemUnits`](crate::error::InvalidValue::ItemUnits).
+    ///
+    /// The exceptions:
+    /// - A relationship that places a component links no two representations so, nor does any
+    ///   other between the same two.
+    /// - Where links join `rep_1` and `rep_2` all the same, by way of a third, only what these
+    ///   two list themselves is asked.
+    /// - So it is where the two sides leave the order open (each lists both items, say). If
+    ///   `rep_1` and `rep_2` then have both items crossed, they are, also where one of them lists
+    ///   both; if only one of the items says so and the other is not listed where crossing
+    ///   puts it, it may be an origin that both products use, and the relationship is left out
+    ///   with [`InvalidValue::ItemOrder`](crate::error::InvalidValue::ItemOrder).
+    /// - Items about which the lists say nothing at all are read as written.
     Items {
         /// The entity id.
         entity: u64,
-        /// The item that lives in `rep_1`, in `rep_1`'s units.
+        /// The item that lives in `rep_1`, in mm.
         item_1: Frame,
-        /// The item that lives in `rep_2`, in `rep_2`'s units.
+        /// The item that lives in `rep_2`, in mm.
         item_2: Frame,
     },
     /// A placement or an operator, in `rep_2`'s units.
@@ -305,9 +376,11 @@ pub enum Transformation {
 pub enum OccurrenceKind {
     /// `NEXT_ASSEMBLY_USAGE_OCCURRENCE`.
     NextAssemblyUsage,
-    /// `ASSEMBLY_COMPONENT_USAGE`.
+    /// `ASSEMBLY_COMPONENT_USAGE`, or a `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE` that is no more than
+    /// one ([`Occurrence::quantity`]).
     AssemblyComponentUsage,
-    /// `SPECIFIED_HIGHER_USAGE_OCCURRENCE`.
+    /// `SPECIFIED_HIGHER_USAGE_OCCURRENCE`: names one placement of a component more than one level
+    /// down ([`Occurrence::higher`]) and is none of its own ([`Occurrence::is_placement`]).
     SpecifiedHigherUsage,
 }
 
@@ -330,6 +403,13 @@ pub struct Occurrence {
     pub child: usize,
     /// Its `reference_designator`, when it has one.
     pub reference_designator: Option<String>,
+    /// The two usages it combines, of an [`OccurrenceKind::SpecifiedHigherUsage`] and only of one.
+    /// `None` of one whose usages are no path to its component, which is kept only where nothing
+    /// else brings the component into the tree: it is then a usage like the others, and
+    /// [`ProductStructure::left_out`] says what is wrong with it.
+    pub higher: Option<HigherUsage>,
+    /// How much of the child it is for, when it says so: it is one node of the tree all the same.
+    pub quantity: Option<UsageQuantity>,
     /// The relationships a `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` gives it (indices into
     /// [`ProductStructure::links`]), in the order of those entities.
     pub placements: Vec<usize>,
@@ -473,8 +553,9 @@ fn colour_number(id: u64, p: &[Param], index: usize) -> Result<f64> {
         .ok_or_else(|| bad(id, index, "a number smaller than 1e9 in size"))
 }
 
-/// The name, items and context of a representation entity: a simple `…REPRESENTATION` or
-/// `DRAUGHTING_MODEL` (a representation subtype a relationship may name), or a complex
+/// The name, items and context of a representation entity: a simple `…REPRESENTATION`,
+/// `DRAUGHTING_MODEL` (a representation subtype a relationship may name) or
+/// `TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS`, or a complex
 /// instance's `REPRESENTATION` record, else its first record named `…REPRESENTATION` with three
 /// parameters.
 #[must_use]
@@ -486,7 +567,12 @@ pub fn representation_params(e: &Instance) -> Option<&[Param]> {
                 .find(|r| r.name.ends_with("REPRESENTATION") && r.params.len() >= 3)
                 .map(|r| r.params.as_slice())
         })
-    } else if e.name().ends_with("REPRESENTATION") || e.name() == "DRAUGHTING_MODEL" {
+    } else if e.name().ends_with("REPRESENTATION")
+        || matches!(
+            e.name(),
+            "DRAUGHTING_MODEL" | "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS"
+        )
+    {
         Some(e.params())
     } else {
         None
@@ -522,17 +608,33 @@ pub fn body_kind(name: &str) -> Option<BodyKind> {
         "BREP_WITH_VOIDS" => Some(BodyKind::BrepWithVoids),
         "FACETED_BREP" => Some(BodyKind::FacetedBrep),
         "SHELL_BASED_SURFACE_MODEL" => Some(BodyKind::ShellBasedSurfaceModel),
+        "FACE_BASED_SURFACE_MODEL" => Some(BodyKind::FaceBasedSurfaceModel),
         _ => None,
     }
 }
 
-fn occurrence_kind(name: &str) -> Option<OccurrenceKind> {
+/// The kind of assembly occurrence an entity type names, if it is one [`read`] takes. That of an
+/// instance, which may be of several types, is [`occurrence_of`]'s.
+#[must_use]
+pub fn occurrence_kind(name: &str) -> Option<OccurrenceKind> {
     match name {
         "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => Some(OccurrenceKind::NextAssemblyUsage),
-        "ASSEMBLY_COMPONENT_USAGE" => Some(OccurrenceKind::AssemblyComponentUsage),
+        "ASSEMBLY_COMPONENT_USAGE" | "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE" => {
+            Some(OccurrenceKind::AssemblyComponentUsage)
+        }
         "SPECIFIED_HIGHER_USAGE_OCCURRENCE" => Some(OccurrenceKind::SpecifiedHigherUsage),
         _ => None,
     }
+}
+
+/// Whether an entity type is a product definition, as [`read`] takes them
+/// ([`ProductStructure::definitions`]).
+#[must_use]
+pub fn is_definition(name: &str) -> bool {
+    matches!(
+        name,
+        "PRODUCT_DEFINITION" | "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"
+    )
 }
 
 /// Where a relationship's attributes are: the record holding `rep_1` (at 2) and `rep_2` (at
@@ -562,6 +664,10 @@ fn link_params(e: &Instance) -> Option<LinkParams<'_>> {
         "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" => Some(LinkParams {
             reps: p,
             operator: p.get(4).map(|_| (p, 4)),
+        }),
+        _ if construction::ties(e) => Some(LinkParams {
+            reps: p,
+            operator: None,
         }),
         _ => None,
     }
@@ -918,10 +1024,12 @@ fn context_id(ex: &Exchange, rep: u64) -> Option<u64> {
 }
 
 /// The transformation of relationship `#id` between `rep_1` and `rep_2` (indices into
-/// `out.representations`), whose operator is parameter `index` of record `p`.
+/// `out.representations`), whose operator is parameter `index` of record `p`; `sides` says
+/// which of the two lists an item.
 fn transformation(
     ex: &Exchange,
     out: &ProductStructure,
+    sides: &Sides,
     id: u64,
     (rep_1, rep_2): (usize, usize),
     operator: Option<(&[Param], usize)>,
@@ -946,27 +1054,39 @@ fn transformation(
     let written_2 = reference(op, p, 3)?;
     // Some exporters write the items the other way round from the representations
     // (`transform_item_1` listed in `rep_2`); where the items live decides.
-    let holds = |r: usize, item: u64| {
-        out.representations
-            .get(r)
-            .is_some_and(|r| r.items.iter().any(|i| i.entity == item))
+    // Both items listed on the one side (the assembly's, say) say nothing about the order: one
+    // item's evidence for swapping is met by the other's for the written order, so the items
+    // are read as ISO writes them, `transform_item_1` in `rep_1`.
+    let (item_1, item_2) = match sides.order((rep_1, rep_2), (written_1, written_2)) {
+        Order::AsWritten => (written_1, written_2),
+        Order::Crossed => (written_2, written_1),
+        Order::Unclear => return refuse(op, EntityCause::Invalid(InvalidValue::ItemOrder)),
     };
-    // Both items listed in the one representation (the assembly's, say) say nothing about the
-    // order: one item's evidence for swapping is met by the other's for the written order, so
-    // the items are read as ISO writes them, `transform_item_1` in `rep_1`.
-    let only_in = |r: usize, o: usize, item: u64| holds(r, item) && !holds(o, item);
-    let for_swap = only_in(rep_2, rep_1, written_1) || only_in(rep_1, rep_2, written_2);
-    let for_written = only_in(rep_1, rep_2, written_1) || only_in(rep_2, rep_1, written_2);
-    let swapped = for_swap && !for_written;
-    let (item_1, item_2) = if swapped {
-        (written_2, written_1)
-    } else {
-        (written_1, written_2)
+    // An item's lengths are in the units of the representation that lists it.
+    let item = |rep: usize, item: u64| {
+        let within = |len: f64| {
+            let ang = f64::NAN;
+            frame(ex, item, Ok(Units { len, ang }))
+        };
+        let read = match sides.linked_unit(rep, item) {
+            Unit::Missing => frame(ex, item, units_of(rep)),
+            Unit::Named(len) => within(len),
+            // Several units, and none is taken for the right one. An origin has no length that they
+            // could change.
+            Unit::Conflicting => within(1.0).and_then(|one| {
+                if one == within(2.0)? {
+                    Ok(one)
+                } else {
+                    refuse(item, EntityCause::Invalid(InvalidValue::ItemUnits))
+                }
+            }),
+        };
+        read.map_err(|e| e.within(op))
     };
     Ok(Some(Transformation::Items {
         entity: op,
-        item_1: frame(ex, item_1, units_of(rep_1)).map_err(|e| e.within(op))?,
-        item_2: frame(ex, item_2, units_of(rep_2)).map_err(|e| e.within(op))?,
+        item_1: item(rep_1, item_1)?,
+        item_2: item(rep_2, item_2)?,
     }))
 }
 
@@ -1006,7 +1126,8 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     let mut occurrence_ids: Vec<u64> = Vec::new();
     let mut definition_ids: Vec<u64> = Vec::new();
     let mut link_ids: Vec<(u64, [u64; 2])> = Vec::new(); // (relationship, its representations)
-    // Representations to read: those listing a body here, more as they are reached.
+    // Representations to read: those listing a body or construction geometry here, more as they
+    // are reached.
     let mut pending: Vec<u64> = Vec::new();
     let mut products: BTreeMap<u64, usize> = BTreeMap::new();
     let mut faults = Faults::default();
@@ -1022,9 +1143,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                     description: text(p.get(2)),
                 });
             }
-            "PRODUCT_DEFINITION" | "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => {
-                definition_ids.push(id);
-            }
+            n if is_definition(n) => definition_ids.push(id),
             "PRODUCT_DEFINITION_SHAPE" | "PROPERTY_DEFINITION" => {
                 let of = reference(id, p, 2).and_then(|of| entity(ex, of).map(|_| of));
                 if let Some(of) = faults.keep(id, of) {
@@ -1045,7 +1164,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                 }
                 cdsrs.extend(faults.keep(id, rel.and_then(|rel| Ok((id, rel, of?)))));
             }
-            n if occurrence_kind(n).is_some() => occurrence_ids.push(id),
+            _ if occurrence_of(e).is_some() => occurrence_ids.push(id),
             _ => {}
         }
         if let Some(l) = link_params(e) {
@@ -1059,11 +1178,12 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         if let Some(items) = representation_params(e)
             .and_then(|rp| rp.get(1))
             .and_then(Param::as_list)
-            && items.iter().any(|i| {
-                i.as_ref_id()
-                    .and_then(|i| ex.get(i))
-                    .is_some_and(|i| body_kind(i.name()).is_some())
-            })
+            && (is_construction(e)
+                || items.iter().any(|i| {
+                    i.as_ref_id()
+                        .and_then(|i| ex.get(i))
+                        .is_some_and(|i| body_kind(i.name()).is_some())
+                }))
         {
             pending.push(id);
         }
@@ -1090,6 +1210,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             description: text(p.get(1)),
             formation: formation.map(|(f, _)| f),
             revision: text(formation.and_then(|(_, params)| params.first())),
+            formation_description: text(formation.and_then(|(_, params)| params.get(1))),
             product,
             shapes: Vec::new(),
         });
@@ -1115,6 +1236,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     // Every representation reached, and the maps its mapped items use.
     let mut reps: BTreeSet<u64> = BTreeSet::new();
     let mut maps: BTreeMap<u64, u64> = BTreeMap::new(); // map → the representation it maps
+    let mut mapped: Vec<(u64, u64, u64)> = Vec::new(); // (representation, item, one it maps)
     while let Some(r) = pending.pop() {
         if !reps.insert(r) {
             continue;
@@ -1134,17 +1256,18 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                 && let Ok((map, rep)) = mapped_representation(ex, item, ie)
             {
                 maps.insert(map, rep);
+                mapped.push((r, item, rep));
                 pending.push(rep);
             }
         }
     }
     let rep_index: BTreeMap<u64, usize> = reps.iter().enumerate().map(|(i, &r)| (r, i)).collect();
-    let mut contexts: BTreeMap<u64, Context> = BTreeMap::new();
-    let mut context_of = |ctx: Option<u64>| -> Context {
-        ctx.map_or_else(Context::default, |c| {
+    let mut contexts: BTreeMap<u64, Arc<Context>> = BTreeMap::new();
+    let mut context_of = |ctx: Option<u64>| -> Arc<Context> {
+        ctx.map_or_else(Arc::default, |c| {
             contexts
                 .entry(c)
-                .or_insert_with(|| units::context(ex, c))
+                .or_insert_with(|| Arc::new(units::context(ex, c)))
                 .clone()
         })
     };
@@ -1227,8 +1350,38 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             d.shapes.push(r);
         }
     }
+    // What a relationship is for is kept apart from whether the occurrence was read: one left
+    // out must not turn its placement into a link that joins two products' shapes.
+    for &(_, rel, d) in &cdsrs {
+        let occurs = pds
+            .get(&d)
+            .and_then(|&of| ex.get(of))
+            .is_none_or(usage::is_usage);
+        if occurs {
+            placing.insert(rel);
+        }
+    }
+    let ends = |[r1, r2]: &[u64; 2]| Some((*rep_index.get(r1)?, *rep_index.get(r2)?));
+    // The two representations a placement relates are an assembly and its part: no other link
+    // between the same two makes them one shape.
+    let placed: BTreeSet<(usize, usize)> = link_ids
+        .iter()
+        .filter(|(id, _)| placing.contains(id))
+        .filter_map(|(_, of)| ends(of))
+        .flat_map(|(a, b)| [(a, b), (b, a)])
+        .collect();
+    // Nor is construction geometry one shape with what it is tied to: two parts may share it.
+    let plain = link_ids.iter().filter_map(|(id, of)| {
+        let e = ex.get(*id)?;
+        let joins = link_params(e)?.operator.is_none() && !placing.contains(id);
+        let joins = joins && (e.is_complex() || !construction::ties(e));
+        ends(of).filter(|of| joins && !placed.contains(of))
+    });
+    let sides = Sides::new(&out.representations, plain);
     // Relationships between representations.
     let mut links: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut tied = Vec::new();
+    let mut unlocated = Vec::new();
     for (id, [r1, r2]) in link_ids {
         let (Some(l), Some(&rep_1), Some(&rep_2)) = (
             ex.get(id).and_then(link_params),
@@ -1237,8 +1390,18 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         ) else {
             continue;
         };
-        let transformation = transformation(ex, &out, id, (rep_1, rep_2), l.operator, assume);
+        let construction = ex.get(id).is_some_and(construction::ties);
+        if construction {
+            tied.push((rep_1, rep_2));
+        }
+        let transformation =
+            transformation(ex, &out, &sides, id, (rep_1, rep_2), l.operator, assume);
         let Some(transformation) = faults.keep(id, transformation) else {
+            unlocated.push(Unlocated {
+                entity: id,
+                from: rep_1,
+                to: rep_2,
+            });
             continue;
         };
         links.insert(id, out.links.len());
@@ -1247,18 +1410,19 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             rep_1,
             rep_2,
             transformation,
+            construction,
         });
     }
     // Assembly occurrences and their placements.
-    let mut occurrences: BTreeMap<u64, usize> = BTreeMap::new();
-    // Definitions an occurrence uses, one left out for its parent among them.
+    let mut usages: BTreeMap<u64, usage::Ends> = BTreeMap::new();
+    // Definitions an occurrence places, one left out for its parent among them.
     let mut used = vec![false; out.definitions.len()];
     for id in occurrence_ids {
         let Some(e) = ex.get(id) else { continue };
-        let p = e.params();
-        let Some(kind) = occurrence_kind(e.name()) else {
+        let Some(kind) = occurrence_of(e) else {
             continue;
         };
+        let p = usage::attributes(e);
         let definition = |index: usize| {
             faults.needed(
                 ex,
@@ -1268,36 +1432,55 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             )
         };
         let (parent, child) = (definition(3), definition(4));
-        if let Some(u) = child.as_ref().ok().and_then(|&c| used.get_mut(c)) {
+        if kind != OccurrenceKind::SpecifiedHigherUsage
+            && let Some(u) = child.as_ref().ok().and_then(|&c| used.get_mut(c))
+        {
             *u = true;
         }
         let ends = parent.and_then(|parent| Ok((parent, child?)));
-        let Some((parent, child)) = faults.keep(id, ends) else {
-            continue;
-        };
-        occurrences.insert(id, out.occurrences.len());
+        if let Some((parent, child)) = faults.keep(id, ends) {
+            usages.insert(
+                id,
+                usage::Ends {
+                    kind,
+                    parent,
+                    child,
+                },
+            );
+        }
+    }
+    let higher = usage::higher(ex, &usages, &mut faults);
+    let sole = usage::sole(&usages, &higher, &mut used);
+    usages.retain(|id, of| {
+        let kept = || higher.contains_key(id) || sole.contains(id);
+        of.kind != OccurrenceKind::SpecifiedHigherUsage || kept()
+    });
+    let occurrences: BTreeMap<u64, usize> = usages.keys().copied().zip(0..).collect();
+    for (id, of) in usages {
+        let Some(e) = ex.get(id) else { continue };
+        let p = usage::attributes(e);
+        let index = |of: &u64| occurrences.get(of).copied();
         out.occurrences.push(Occurrence {
             entity: id,
-            kind,
+            kind: of.kind,
             id: text(p.first()),
             name: text(p.get(1)),
             description: text(p.get(2)),
-            parent,
-            child,
-            reference_designator: p.get(5).and_then(Param::as_str).map(str::to_string),
+            parent: of.parent,
+            child: of.child,
+            reference_designator: usage::reference_designator(e),
+            higher: higher.get(&id).and_then(|[upper, next]| {
+                let (upper, next) = (index(upper)?, index(next)?);
+                Some(HigherUsage { upper, next })
+            }),
+            // One that cannot be read leaves the component where it is, and is named.
+            quantity: faults
+                .keep(id, usage::quantity(ex, id, e))
+                .unwrap_or(Some(UsageQuantity::UNREAD)),
             placements: Vec::new(),
         });
     }
     for &(id, rel, d) in &cdsrs {
-        // Kept apart from whether the occurrence was read: one left out must not turn its
-        // placement into a link that joins two products' shapes.
-        let occurs = pds
-            .get(&d)
-            .and_then(|&of| ex.get(of))
-            .is_none_or(|e| occurrence_kind(e.name()).is_some());
-        if occurs {
-            placing.insert(rel);
-        }
         let placed = || {
             let of = faults.needed(ex, &pds, d, PROPERTY)?;
             let link = faults.needed(ex, &links, rel, "a representation relationship")?;
@@ -1323,6 +1506,44 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         .filter_map(|rel| links.get(rel).copied())
         .collect();
     out.placing.sort_unstable();
+    let kind: Vec<bool> = out
+        .representations
+        .iter()
+        .map(|r| ex.get(r.entity).is_some_and(is_construction))
+        .collect();
+    unlocated.retain(|l| !placing.contains(&l.entity));
+    let lost = unlocated.iter().map(|l| (l.from, l.to)).collect();
+    let mut unread: BTreeSet<(usize, u64)> = BTreeSet::new();
+    for (r, rep) in out.representations.iter().enumerate() {
+        let of = rep.items.iter();
+        let of = of.filter(|i| matches!(i.kind, ItemKind::Unread(_)));
+        unread.extend(of.map(|i| (r, i.entity)));
+    }
+    let mut maps = vec![Vec::new(); kind.len()];
+    for (from, item, to) in mapped {
+        if let (Some(&from), Some(&to)) = (rep_index.get(&from), rep_index.get(&to))
+            && let Some(maps) = maps.get_mut(from)
+        {
+            maps.push(to);
+            if unread.contains(&(from, item)) {
+                unlocated.push(Unlocated {
+                    entity: item,
+                    from,
+                    to,
+                });
+            }
+        }
+    }
+    unlocated.sort_unstable_by_key(|l| (l.from, l.entity, l.to));
+    unlocated.dedup();
+    out.unlocated = unlocated;
+    let said = construction::Said {
+        kind,
+        maps,
+        tied,
+        lost,
+    };
+    out.construction = construction::representations(&out, &said);
     out.roots = used
         .iter()
         .enumerate()
@@ -1342,7 +1563,9 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
 
 impl ProductStructure {
     /// The assembly tree expanded: every root, then depth first each occurrence of the
-    /// definition just placed, in occurrence order. A definition used `n` times is `n` nodes.
+    /// definition just placed, in occurrence order. A definition used `n` times is `n` nodes; a
+    /// usage with a [`quantity`](Occurrence::quantity) is one, as it has one place, and a higher
+    /// usage none ([`Occurrence::is_placement`]).
     ///
     /// What cannot be expanded is left out, never the whole tree (the pin's walk, kernel
     /// `step_in/mod.rs` `node`): a use of a definition already on its own path (a cycle) or
@@ -1353,7 +1576,9 @@ impl ProductStructure {
     pub fn instances(&self) -> Expanded {
         let mut below: Vec<Vec<usize>> = vec![Vec::new(); self.definitions.len()];
         for (i, o) in self.occurrences.iter().enumerate() {
-            if let Some(b) = below.get_mut(o.parent) {
+            if o.is_placement()
+                && let Some(b) = below.get_mut(o.parent)
+            {
                 b.push(i);
             }
         }

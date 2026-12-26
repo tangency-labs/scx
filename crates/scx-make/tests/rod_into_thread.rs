@@ -706,11 +706,9 @@ fn the_touching_sections_hold_their_record_of_the_true_walls() {
     let mut seen = 0;
     for e in got.edges() {
         let Some(r) = e.accuracy() else { continue };
-        if r.basis
-            != (scx_num::cert::Basis::Sampled {
-                owed: scx_num::cert::Owed::TangentContact,
-            })
-        {
+        // whatever else the section owes beside it (row PF7569)
+        let touch = scx_num::cert::Owed::TangentContact;
+        if !r.basis.debts().sampled().any(|o| o == touch) {
             continue;
         }
         let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -1002,10 +1000,19 @@ fn a_rod_moved_back_a_nanometre_leaves_its_lying_walls_out() {
                 done.report.warnings
             );
             let removed = got.removed();
+            // Each opened wall is at least its area the zone thick, and no more than what is near any
+            // face of the two (PF7597). Rod first, the wall along the rod is among them; thread first,
+            // the strips alone.
+            let opened: Vec<_> = removed.iter().filter(|r| r.how == how).collect();
             assert!(
-                removed
-                    .iter()
-                    .any(|r| r.how == how && r.bound <= r.area * 1e-5 * (1.0 + 1e-12)),
+                !opened.is_empty(),
+                "thread first {a_is_thread}: {removed:?}"
+            );
+            assert!(
+                (a_is_thread || opened.iter().any(|r| r.area > 1.0))
+                    && opened
+                        .iter()
+                        .all(|r| r.area > 0.0 && r.bound >= r.area * 1e-5 && r.bound <= 1e-2),
                 "thread first {a_is_thread}: {removed:?}"
             );
         }
@@ -1201,6 +1208,18 @@ fn a_turned_rod_moved_three_microns_down_under_the_rim_top_seam_builds_sampled()
 #[test]
 fn a_turned_rod_moved_three_microns_down_under_the_rim_top_seam_builds_proved() {
     rim_top_moved_down_builds(0.7, [3.0, -2.0, 1.0], Proofs::Prove, Checks::None);
+}
+
+/// The union of [`rim_top_moved_down_builds`] turned `0.7` rad and moved by `(3, -2, 1)`, either
+/// body first: the rod's foot and the thread's end are in one plane and touch on a rim of both.
+/// The rod's window moved `2.7e-14` past its foot alone left the pair unresolved (PF8111).
+#[test]
+fn a_turned_rod_moved_three_microns_down_under_the_rim_top_seam_unites_in_either_order() {
+    let both = [(BooleanOp::Union, true), (BooleanOp::Union, false)];
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (d, o) = ([0.0, -3e-6], [3.0, -2.0, 1.0]);
+        turned_builds_under(2, d, 0.7, o, &both, proofs, Checks::None);
+    }
 }
 
 /// PF4514: [`rim_top_moved_down_builds`] in the plain frame, proved, Full clean and the

@@ -34,6 +34,11 @@ pub(crate) struct Cleared {
 }
 
 impl Cleared {
+    /// The changes of the turn.
+    pub(crate) const fn changes(&self) -> &Changes {
+        &self.changes
+    }
+
     /// Whether an end of `face`'s seam was moved along its rim or off a feature of it.
     pub(crate) fn moved_end(&self, face: FaceId) -> bool {
         self.turned.iter().any(|t| t.slid() && t.face() == face)

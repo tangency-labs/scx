@@ -34,7 +34,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::block;
 
-use super::{Build, Half, Role};
+use super::{Build, Half, Poles, Role};
 use crate::geom::Operands;
 
 /// The lens's length along x.
@@ -212,7 +212,7 @@ fn cycles(
         .walked_cycles(
             &plane,
             &halves,
-            &BTreeMap::new(),
+            &Poles::default(),
             Operand::from_raw(0),
             FaceId::from_raw(0),
             &mut Budget::unlimited(),
@@ -433,7 +433,7 @@ fn corner_cycles(len: f64, h: f64, mirror: bool, back: bool) -> Option<Vec<Vec<u
         .walked_cycles(
             &plane,
             &halves,
-            &BTreeMap::new(),
+            &Poles::default(),
             Operand::from_raw(0),
             FaceId::from_raw(0),
             &mut Budget::unlimited(),

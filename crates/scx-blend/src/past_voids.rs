@@ -275,7 +275,7 @@ pub(crate) fn blend_past(
     let Blended {
         done,
         mut made,
-        mut fills,
+        mut corners,
     } = blend(&on, cx)?;
     let (mut at, mut changes, mut report) = (done.body, done.changes, done.report);
     // perf: PF7217: one Boolean per cavity in reach, whether the band meets it or not; the
@@ -292,12 +292,12 @@ pub(crate) fn blend_past(
         let mut mapped =
             operand_origins(cut.changes, |e| vec![Origin::of(e).unwrap_or(Origin::Free)]);
         gone(&mut mapped, v);
-        carry_made(&mut made, &mut fills, &mapped, &cut.body);
+        carry_made(&mut made, &mut corners, &mapped, &cut.body);
         changes = changes.then(mapped, &cut.body, |o| o);
         report = report.then(cut.report.kind());
         at = cut.body;
     }
-    Ok(Blended::new(Done::new(at, changes, report), made, fills))
+    Ok(Blended::new(Done::new(at, changes, report), made, corners))
 }
 
 /// Lists `v`'s walls among what `c` removed: the filled body never held them, so neither the

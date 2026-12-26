@@ -256,15 +256,16 @@ fn a_dome_in_two_faces_opens_as_one_does() {
 
 /// A split that meets the dome's base leaves vertices on the rim the wall ends at, and one
 /// through the top ends at the sphere's pole: the dome opens as it does in one face all the
-/// same, in the whole dome's own faces, edges and vertices.
+/// same. Every piece reaches the base, so what is left of the dome is in as many (row `PF7489`),
+/// and the rest of the shell, two sides and two flats, is the whole dome's.
 #[test]
 fn a_dome_split_down_to_its_base_opens_as_one_does() {
-    let count = |b: &Brep| (b.faces().count(), b.edges().count(), b.vertices().count());
     for seam in SEAMS {
         for t in [1.0, 2.0] {
             let whole = capsule([0.0; 3], seam);
             let (want, case) = (capsule_shell(t).0, format!("wall {t} seam {seam}"));
             let one = shelled(&whole, &domes(&whole), t, want, &case);
+            assert_eq!(one.faces().count(), 5, "{case}");
             for (x, n) in [
                 (0.0, [1.0, 0.0, 0.0]),
                 (3.0, [1.0, 0.0, 0.0]),
@@ -276,7 +277,8 @@ fn a_dome_split_down_to_its_base_opens_as_one_does() {
                 // Three where the split leaves the sphere's seam between two of its faces.
                 assert!(domes(&b).len() >= 2, "{case}");
                 let made = shelled(&b, &domes(&b), t, want, &case);
-                assert_eq!(count(&made), count(&one), "{case}");
+                assert_eq!(domes(&made).len(), domes(&b).len(), "{case}");
+                assert_eq!(made.faces().count(), 4 + domes(&b).len(), "{case}");
             }
         }
     }

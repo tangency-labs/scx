@@ -507,8 +507,8 @@ fn the_control_touches_along_the_plain_lines() {
 /// PF6357 target: at the design (and at r 2) the round of the selected edge rides over the crease
 /// onto the ramp. The volume alone does not decide it (on steep ramps today's error has the other
 /// sign), so the body's contact lines and the ramp it keeps are checked with it. Today scx and
-/// the pin cap the round under the ramp plane continued and remove 167.795209 at r 5, 31.340669
-/// at r 2. The volumes are numerical, approximate checks to 0.01.
+/// the pin cap the round under the ramp plane continued: the pin removes 167.795209 at r 5, scx,
+/// which stops the plane at the block's front face (PF9065), 168.666024; both 31.340669 at r 2. The volumes are numerical, approximate checks to 0.01.
 #[test]
 #[ignore = "PF6357: the round ends under the continued ramp plane"]
 fn the_ball_rides_onto_the_ramp() {

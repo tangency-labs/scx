@@ -81,12 +81,9 @@ const SPARE: f64 = 1.0 / 67_108_864.0;
 pub(super) fn near_free(
     turned: Skinned<3>,
     free: &Skinned<3>,
-    leaves: [Leave; 2],
+    far: f64,
     stop: &Stop,
 ) -> Result<Option<(Skinned<3>, LimitedSwell)>, Stopped> {
-    let Some(far) = allowance(&free.surface, leaves) else {
-        return Ok(None);
-    };
     let Some(k) = blend(&turned.surface, &free.surface, far, stop)? else {
         return Ok(None);
     };
@@ -424,7 +421,7 @@ fn homogeneous_row(s: &NurbsSurface<3>, i: usize) -> Option<NurbsCurve<4>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DEGREE, Swell, left};
+    use super::super::{DEGREE, LeaveRule, Swell, conditions, free_on, left};
     use super::*;
     use crate::loft::error::End;
     use core::f64::consts::FRAC_1_SQRT_2;
@@ -476,7 +473,8 @@ mod tests {
         }
     }
 
-    /// The free skin through `sections` at `v` and the skin turned by `leaves`.
+    /// The free skin through `sections` at `v` and the skin turned by `leaves`, the free one
+    /// on the turned one's rows.
     fn both(sections: &[NurbsCurve<3>], v: &[f64], leaves: [Leave; 2]) -> [Skinned<3>; 2] {
         let wires = CompatibleCurves::from_curves(sections).unwrap();
         let open = Skin::Open {
@@ -484,10 +482,30 @@ mod tests {
             end: Edge::Point,
         };
         let free = skin(&wires, v, (v.len() - 1).min(DEGREE), &open).unwrap();
-        let (turned, limit) =
-            left(&wires, v, &free, leaves, Swell::AsAsked, 1e-5, &Stop::new()).unwrap();
-        assert_eq!(limit, None);
+        let left = left(
+            &wires,
+            v,
+            &free,
+            leaves.into(),
+            Swell::AsAsked,
+            1e-5,
+            &Stop::new(),
+        );
+        let turned = left.unwrap();
+        assert_eq!(turned.limited, None);
+        let turned = turned.skin;
+        let on = conditions(&wires, &free, leaves, LeaveRule::AlongEnd).unwrap();
+        let free = if on.raised {
+            free_on(&on.rows, v, &free).unwrap()
+        } else {
+            free
+        };
         [free, turned]
+    }
+
+    /// What [`near_free`] is given for the free skin `free`.
+    fn most(free: &Skinned<3>, leaves: [Leave; 2]) -> f64 {
+        allowance(&free.surface, leaves).unwrap()
     }
 
     fn at(s: &NurbsSurface<3>, u: f64, v: f64) -> Vec3 {
@@ -545,9 +563,10 @@ mod tests {
                 let far = way(5.0) / 3.0;
                 assert!((allowance(&free.surface, leaves).unwrap() - far).abs() < 1e-12 * far);
                 let asked = apart(&turned.surface, &free.surface);
-                let (near, limit) = near_free(turned.clone(), &free, leaves, &Stop::new())
-                    .unwrap()
-                    .unwrap();
+                let (near, limit) =
+                    near_free(turned.clone(), &free, most(&free, leaves), &Stop::new())
+                        .unwrap()
+                        .unwrap();
                 assert!((limit.within - far).abs() < 1e-12 * far);
                 assert_eq!(limit.drawn_back, near.surface != turned.surface);
                 let now = apart(&near.surface, &free.surface);
@@ -629,7 +648,7 @@ mod tests {
                     "{degrees} at {t}: {d:?} {want:?}"
                 );
             }
-            let (near, limit) = near_free(turned.clone(), &free, leaves, &Stop::new())
+            let (near, limit) = near_free(turned.clone(), &free, most(&free, leaves), &Stop::new())
                 .unwrap()
                 .unwrap();
             assert_eq!(near.surface, turned.surface, "{degrees}");
@@ -671,7 +690,7 @@ mod tests {
         for leaves in cases {
             let sections = [square.clone(), circle(80.0, 30.0)];
             let [free, turned] = both(&sections, &[0.0, 1.0], leaves);
-            let (near, limit) = near_free(turned.clone(), &free, leaves, &Stop::new())
+            let (near, limit) = near_free(turned.clone(), &free, most(&free, leaves), &Stop::new())
                 .unwrap()
                 .unwrap();
             assert_eq!(near.surface, turned.surface, "{leaves:?}");
@@ -699,6 +718,6 @@ mod tests {
         let [free, turned] = both(&[concave(0.0, 4.0), circle(20.0, 5.0)], &[0.0, 1.0], ends);
         let stop = Stop::new();
         stop.set();
-        assert!(near_free(turned, &free, ends, &stop).is_err());
+        assert!(near_free(turned, &free, most(&free, ends), &stop).is_err());
     }
 }

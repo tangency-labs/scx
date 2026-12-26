@@ -16,6 +16,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Procedural, Revolution, Surface};
 
@@ -544,6 +545,313 @@ fn a_revolution_turned_about_its_axis_covers_itself() {
     }
 }
 
+/// PF6060: the NURBS images of the same revolutions, a net against a net and a net against a
+/// record, closed across their ends or not and turning along `v`, cover each other as the records
+/// do; the two are one surface 45 zones apart no more than the records are.
+#[test]
+fn the_nets_of_a_revolution_and_its_turned_copy_cover_each_other() {
+    use scx_nurbs_surface::ParamAxis;
+    let (o, z) = (Point3::new(5.0, 1.0, -2.0), Vec3::Z);
+    let e = ext(1.0, 0.0, 1.0);
+    let angle = 45f64.to_radians();
+    let start = Vec3::new(fmath::cos(angle), fmath::sin(angle), 0.0);
+    let back: Vec<(f64, f64)> = VASE.iter().rev().copied().collect();
+    let down = VASE.map(|(r, h)| (r, -h));
+    let net = |s: &Surface| s.to_nurbs(&e).unwrap();
+    let nurbs = |n| Surface::Nurbs(Arc::new(n));
+    let a = vase(o, z, Vec3::X, &VASE);
+    let na = nurbs(net(&a));
+    for b in [
+        vase(o, z, start, &VASE),
+        vase(o, z, start, &back),
+        vase(o, -z, start, &down),
+    ] {
+        let nb = nurbs(net(&b));
+        let closed = nurbs(net(&b).with_period(ParamAxis::U).unwrap());
+        let across = nurbs(net(&b).swapped());
+        for (x, y) in [
+            (&na, &nb),
+            (&nb, &na),
+            (&na, &closed),
+            (&na, &across),
+            (&across, &na),
+            (&a, &nb),
+            (&nb, &a),
+        ] {
+            let ps = pieces(ask(x, &e, y, &e));
+            assert_eq!(ps.len(), 2, "{ps:?}");
+            one_place(x, y, &ps);
+            let area: f64 = ps
+                .iter()
+                .map(|p| {
+                    let [q0, q1, q2] = [p.on_a[0], p.on_a[1], p.on_a[2]];
+                    (q1 - q0).cross(q2 - q1).abs()
+                })
+                .sum();
+            assert!((area - 1.0).abs() < 1e-12, "{area}");
+        }
+    }
+    let off = vase(o + Vec3::X * 4.5e-4, z, start, &VASE);
+    assert!(!one_surface(&ask(&na, &e, &nurbs(net(&off)), &e)));
+}
+
+/// PF6060: the images of two trimmed faces of one revolution, each cut at its own face's height,
+/// keep the revolution's parameter and cover each other over the stretch both hold, as does one
+/// of them and the record; the same nets 4.5e-4 apart are two surfaces, and two that share no
+/// stretch of height are not one.
+#[test]
+fn nets_of_one_revolution_cut_at_different_heights_cover_their_common_stretch() {
+    use scx_nurbs_surface::ParamAxis;
+    let (o, z) = (Point3::new(5.0, 1.0, -2.0), Vec3::Z);
+    let angle = 45f64.to_radians();
+    let start = Vec3::new(fmath::cos(angle), fmath::sin(angle), 0.0);
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let part = |v0: f64, v1: f64| Extent2d::from_intervals(whole, Extent1d::new(v0, v1).unwrap());
+    let net = |s: &Surface, e: &Extent2d| {
+        let n = s.to_nurbs(e).unwrap().with_period(ParamAxis::U).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    };
+    let (a, b) = (vase(o, z, Vec3::X, &VASE), vase(o, z, start, &VASE));
+    for (ea, eb, common) in [
+        (part(0.0, 0.6), part(0.25, 1.0), 0.35),
+        (part(0.0, 0.3), part(0.0, 0.5), 0.3),
+        (part(0.2, 0.4), part(0.0, 1.0), 0.2),
+    ] {
+        let (na, nb) = (net(&a, &ea), net(&b, &eb));
+        for (x, ex, y, ey) in [
+            (&na, &ea, &nb, &eb),
+            (&nb, &eb, &na, &ea),
+            (&a, &ea, &nb, &eb),
+            (&na, &ea, &b, &eb),
+        ] {
+            let ps = pieces(ask(x, ex, y, ey));
+            one_place(x, y, &ps);
+            let area: f64 = ps
+                .iter()
+                .map(|p| {
+                    let [q0, q1, q2] = [p.on_a[0], p.on_a[1], p.on_a[2]];
+                    (q1 - q0).cross(q2 - q1).abs()
+                })
+                .sum();
+            assert!((area - common).abs() < 1e-12, "{area}, want {common}");
+        }
+        let off = vase(o + Vec3::X * 4.5e-4, z, start, &VASE);
+        assert!(!one_surface(&ask(&na, &ea, &net(&off, &eb), &eb)));
+    }
+    let (ea, eb) = (part(0.0, 0.3), part(0.5, 1.0));
+    assert!(!one_surface(&ask(&net(&a, &ea), &ea, &net(&b, &eb), &eb)));
+}
+
+/// A whole turn over `[v0, v1]`.
+fn rows(v0: f64, v1: f64) -> Extent2d {
+    ext(1.0, v0, v1)
+}
+
+/// The net, closed on itself, and the record of the whole turn about `axis` of the generator
+/// `(radius, height along z)` of these knots and points, its half plane through `start`; and
+/// their extent.
+fn wall_of(
+    degree: usize,
+    knots: &[f64],
+    points: &[(f64, f64)],
+    (start, axis): (Vec3, Vec3),
+) -> ([Surface; 2], Extent2d) {
+    let (lo, hi) = (knots[0], knots[knots.len() - 1]);
+    let n = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(degree, knots.to_vec()).unwrap(),
+        points
+            .iter()
+            .map(|&(r, h)| (Point3::ORIGIN + start * r + Vec3::Z * h).to_array())
+            .collect(),
+        None,
+    )
+    .unwrap();
+    let range = Extent1d::new(lo, hi).unwrap();
+    let r = Revolution::new(&Curve::Nurbs(Arc::new(n)), range, Point3::ORIGIN, axis);
+    let e = rows(lo, hi);
+    let record = Surface::Procedural(Arc::new(Procedural::new(r.unwrap()).unwrap()));
+    let net = record.to_nurbs(&e).unwrap();
+    let net = net.with_period(scx_nurbs_surface::ParamAxis::U).unwrap();
+    ([Surface::Nurbs(Arc::new(net)), record], e)
+}
+
+/// The area of the first's uv the pieces hold.
+fn covered(ps: &[Overlap]) -> f64 {
+    ps.iter()
+        .map(|p| {
+            let [q0, q1, q2] = [p.on_a[0], p.on_a[1], p.on_a[2]];
+            (q1 - q0).cross(q2 - q1).abs()
+        })
+        .sum()
+}
+
+/// Review 1243O: two generators that are one over the stretch of `v` both hold and part past it.
+/// In the first pair one runs backwards over it, so both run on past the same end, there apart
+/// (radius 3.375 against 3 at the end circles' halfway). In the second they agree forwards and
+/// their tails, each past its own end, turn back and cross at height 0.5, at radius
+/// `3 + 2 s^2`, `s = (1 + 7^(1/2)) / 6`. In the third (review 1247F) the stretch is 1e-10 high,
+/// so they agree on it forwards though one goes up it and one down: both run on below it, and
+/// cross at height -4/3. The stretch is not the answer for the whole patches,
+/// as nets, as records or one of each, in either order and with the axes either way. For patches that reach no further than
+/// the stretch it is, whatever the generators do past it.
+#[test]
+fn generators_that_agree_on_a_common_stretch_only_are_not_one_surface() {
+    let angle = 45f64.to_radians();
+    let turned = Vec3::new(fmath::cos(angle), fmath::sin(angle), 0.0);
+    for axes in [
+        [Vec3::Z, Vec3::Z],
+        [Vec3::Z, -Vec3::Z],
+        [-Vec3::Z, Vec3::Z],
+        [-Vec3::Z, -Vec3::Z],
+    ] {
+        let backwards = (
+            wall_of(
+                3,
+                &[0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0],
+                &[(3.0, 0.0), (3.0, 2.0), (3.0, 4.0), (3.0, 6.0)],
+                (Vec3::X, axes[0]),
+            ),
+            wall_of(
+                3,
+                &[1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0],
+                &[
+                    (3.0, 6.0),
+                    (3.0, 5.0),
+                    (3.0, 4.0),
+                    (3.0, 3.0),
+                    (3.0, 2.0),
+                    (4.0, 1.0),
+                    (3.0, 0.0),
+                ],
+                (turned, axes[1]),
+            ),
+        );
+        let crossing = (
+            wall_of(
+                2,
+                &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+                &[(5.0, 2.0), (3.0, -0.5), (3.0, 0.0), (3.0, 0.5), (3.0, 1.0)],
+                (Vec3::X, axes[0]),
+            ),
+            wall_of(
+                2,
+                &[1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0],
+                &[(3.0, 0.0), (3.0, 0.5), (3.0, 1.0), (3.0, 1.5), (5.0, -1.0)],
+                (turned, axes[1]),
+            ),
+        );
+        let e = 1e-10;
+        let opposed = (
+            wall_of(
+                2,
+                &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+                &[
+                    (3.0, -2.0),
+                    (3.0, -1.0),
+                    (3.0, 0.0),
+                    (3.0, 0.5 * e),
+                    (3.0, e),
+                ],
+                (Vec3::X, axes[0]),
+            ),
+            wall_of(
+                2,
+                &[1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0],
+                &[
+                    (3.0, e),
+                    (3.0, 0.5 * e),
+                    (3.0, 0.0),
+                    (4.0, -1.0),
+                    (2.0, -2.0),
+                ],
+                (turned, axes[1]),
+            ),
+        );
+        // the tails do cross
+        let s = (1.0 + 7f64.sqrt()) / 6.0;
+        let (p, q) = (
+            crossing.0.0[1].point(Point2::new(0.0, 1.0 - s)),
+            crossing.1.0[1].point(Point2::new(0.0, 2.0 + s)),
+        );
+        assert!((p.z - 0.5).abs() < 1e-12 && (q.z - 0.5).abs() < 1e-12);
+        assert!((p - Point3::new(0.0, 0.0, 0.5)).length() > 3.7);
+        let radius = |p: Point3| (p.x * p.x + p.y * p.y).sqrt();
+        assert!((radius(p) - radius(q)).abs() < 1e-12);
+        let (p, q) = (
+            opposed.0.0[1].point(Point2::new(0.0, 1.0 / 3.0)),
+            opposed.1.0[1].point(Point2::new(0.0, 2.0 + 2.0 / 3.0)),
+        );
+        assert!((p.z + 4.0 / 3.0).abs() < 1e-12 && (q.z + 4.0 / 3.0).abs() < 1e-12);
+        assert!((radius(p) - 3.0).abs() < 1e-12 && (radius(q) - 3.0).abs() < 1e-12);
+
+        let shared = rows(1.0, 2.0);
+        for (what, ((xs, ex), (ys, ey))) in [
+            ("backwards", &backwards),
+            ("crossing", &crossing),
+            ("opposed", &opposed),
+        ] {
+            for (i, x) in xs.iter().enumerate() {
+                for (j, y) in ys.iter().enumerate() {
+                    for (p, ep, q, eq) in [(x, ex, y, ey), (y, ey, x, ex)] {
+                        let got = ask(p, ep, q, eq);
+                        assert!(!one_surface(&got), "{what} {axes:?} {i} {j}: {got:?}");
+                        let ps = pieces(ask(p, &shared, q, &shared));
+                        one_place(p, q, &ps);
+                        let area = covered(&ps);
+                        assert!(
+                            (area - 1.0).abs() < 1e-12,
+                            "{what} {axes:?} {i} {j}: {area}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One generator `(3 + h^2 / 4, h)` cut at different ends, its axis drawn either way: the parts
+/// `[0, 2]` and `[1, 3]`, and `[0, 3]` with its own middle third run backwards, are one surface
+/// over the unit of height both hold.
+#[test]
+fn a_climbing_generator_is_one_surface_with_its_parts_whichever_way_the_axis_points() {
+    let angle = 45f64.to_radians();
+    let turned = Vec3::new(fmath::cos(angle), fmath::sin(angle), 0.0);
+    // the part from height `h0` to `h1` over the parameters `[v0, v1]`
+    let part = |[v0, v1]: [f64; 2], [h0, h1]: [f64; 2], at: (Vec3, Vec3)| {
+        let points = [
+            (3.0 + 0.25 * h0 * h0, h0),
+            (3.0 + 0.25 * h0 * h1, 0.5 * (h0 + h1)),
+            (3.0 + 0.25 * h1 * h1, h1),
+        ];
+        wall_of(2, &[v0, v0, v0, v1, v1, v1], &points, at)
+    };
+    for za in [Vec3::Z, -Vec3::Z] {
+        for zb in [Vec3::Z, -Vec3::Z] {
+            for ((xs, ex), (ys, ey)) in [
+                (
+                    part([0.0, 2.0], [0.0, 2.0], (Vec3::X, za)),
+                    part([1.0, 3.0], [1.0, 3.0], (turned, zb)),
+                ),
+                (
+                    part([0.0, 3.0], [0.0, 3.0], (Vec3::X, za)),
+                    part([1.0, 2.0], [2.0, 1.0], (turned, zb)),
+                ),
+            ] {
+                for x in &xs {
+                    for y in &ys {
+                        for (p, ep, q, eq) in [(x, &ex, y, &ey), (y, &ey, x, &ex)] {
+                            let ps = pieces(ask(p, ep, q, eq));
+                            one_place(p, q, &ps);
+                            let area = covered(&ps);
+                            assert!((area - 1.0).abs() < 1e-12, "{za:?} {zb:?}: {area}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Parts of one revolution, one turned: the stretch of angle and height they share, a side
 /// where they meet end to end, and no coincidence where they stand apart or are two surfaces.
 #[test]
@@ -687,8 +995,8 @@ fn two_half_cylinders_touch_along_both_rulings() {
 }
 
 /// A closed form's own uv at STEP's.
-fn step(s: &Surface, u: f64, v: f64) -> scx_num::vector2d::Point2 {
-    let p = scx_num::vector2d::Point2::new(u, v);
+fn step(s: &Surface, u: f64, v: f64) -> Point2 {
+    let p = Point2::new(u, v);
     match s {
         Surface::Cylinder(k) => k.from_step(p),
         Surface::Cone(k) => k.from_step(p),

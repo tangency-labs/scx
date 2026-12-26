@@ -26,6 +26,8 @@ use scx_blend::{
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_num::fmath;
+use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -456,5 +458,214 @@ fn a_spent_budget_is_said_wherever_it_runs_out() {
             scx_num::error::ErrorKind::Exhausted,
             "{limit} of {used}: {e}"
         );
+    }
+}
+
+/// Row `PF7557`: the four half ridges alone rounded, the four valleys between them sharp, each
+/// fading out into the corner. The fill's patch at a valley's end is narrow where the ridges
+/// cross at a small angle, and at 30, 60 and 70 degrees folded before this row. At 75 the corner
+/// is made as before (the switch is [`the_corner_s_law_changes_with_one_measured_jump`]'s): a
+/// square lead's part across the valley is 3.9 times the middle's distance from it there, 4.7 at
+/// 70. Every point sampled looks out of the body: its normal is within a right angle of the sum
+/// of the valley's two outward normals, read here from the slopes. The Full check finds nothing
+/// and leaves no fold open; the face pairs whose intersection it refused stay undecided.
+#[test]
+fn a_sharp_valley_fades_out_between_rounded_ridges_without_a_fold() {
+    use scx_nurbs::Approach;
+    let top = Point3::new(0.0, 0.0, 10.0);
+    for deg in [30.0, 60.0, 70.0, 75.0] {
+        let b = crossed(deg);
+        let ridges = half_ridges(&b);
+        assert_eq!(ridges.len(), 4, "{deg}");
+        let x = round_under(&b, &ridges, 1.0, Proofs::Sample);
+        // one Full check: it is most of the test's time
+        let report = with_cx(|cx| scx_check::check(&x, cx, scx_check::Scope::Full).unwrap());
+        assert!(
+            report.list.is_empty() && report.class == scx_check::Class::Solid,
+            "{deg}: {:?}",
+            report.list
+        );
+        for u in &report.undecided {
+            assert!(
+                matches!(u, scx_check::Undecided::SsiRefused { .. }),
+                "{deg}: {u:?}"
+            );
+        }
+        let slopes = [
+            slope(0.0, 1.0),
+            slope(0.0, -1.0),
+            slope(deg, 1.0),
+            slope(deg, -1.0),
+        ];
+        let mut narrow = 0;
+        for f in x.faces() {
+            let s = f.surface();
+            let Surface::Nurbs(_) = s else { continue };
+            let [tip] = scx_surface::flat_corners(s)[..] else {
+                continue;
+            };
+            narrow += 1;
+            // the valley's two slopes: the planes its end lies on
+            let on: Vec<Vec3> = slopes
+                .iter()
+                .copied()
+                .filter(|n| (tip - top).dot(*n).abs() < 1e-9)
+                .collect();
+            assert_eq!(on.len(), 2, "{deg}: {tip:?}");
+            let out = on[0] + on[1];
+            let looks: Vec<f64> = (1..60)
+                .flat_map(|i| (1..60).map(move |j| (i, j)))
+                .map(|(i, j)| {
+                    let uv = Point2::new(f64::from(i) / 60.0, f64::from(j) / 60.0);
+                    let n = s.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
+                    n.dot(out)
+                })
+                .collect();
+            assert!(
+                looks.iter().all(|d| *d > 0.0) || looks.iter().all(|d| *d < 0.0),
+                "{deg}: the patch at {tip:?} turns back"
+            );
+        }
+        assert_eq!(narrow, 4, "{deg}: a narrow patch at each valley");
+    }
+}
+
+/// The four half ridges of [`crossed`] roofs.
+fn half_ridges(b: &Brep) -> Vec<EdgeId> {
+    at_crossing(b)
+        .into_iter()
+        .filter(|&e| {
+            let [s, t] = b.edge(e).unwrap().ends();
+            let d = b.vertex(s).unwrap().point() - b.vertex(t).unwrap().point();
+            d.z.abs() < 1e-9
+        })
+        .collect()
+}
+
+/// The farthest two bodies' NURBS faces, taken in order, stand apart at one parameter.
+fn apart(a: &Brep, b: &Brep) -> f64 {
+    let nets = |x: &Brep| -> Vec<Surface> {
+        x.faces()
+            .map(|f| f.surface().clone())
+            .filter(|s| matches!(s, Surface::Nurbs(_)))
+            .collect()
+    };
+    let (a, b) = (nets(a), nets(b));
+    assert_eq!(a.len(), b.len());
+    let mut most = 0.0_f64;
+    for (s, t) in a.iter().zip(&b) {
+        for i in 0..=32 {
+            for j in 0..=32 {
+                let uv = Point2::new(f64::from(i) / 32.0, f64::from(j) / 32.0);
+                most = most.max((s.point(uv) - t.point(uv)).length());
+            }
+        }
+    }
+    most
+}
+
+/// Row `PF7557`: the corner's law changes at one angle, and its shape jumps there. The ridges
+/// rounded 1, the angle halved in on from 74 and 74.25 degrees until both sides are 1e-7 apart: the
+/// law of 70 degrees on one side, that of 75 on the other. What is left between the two bodies is
+/// the jump, the farthest two patches stand apart at one parameter: 0.0351 mm, measured by this
+/// test's first run, no bound derived. A copy moved and turned, one mirrored (the loop runs the
+/// other way) and one with its edges picked in reverse change at the same angle by as much.
+#[test]
+fn the_corner_s_law_changes_with_one_measured_jump() {
+    let moved = Affine::translation(Vec3::new(100.0, -200.0, 50.0))
+        * Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let mirrored = Affine::reflection(Point3::new(10.0, 0.0, 0.0), Vec3::X).unwrap();
+    let mut got = Vec::new();
+    for (what, map, reversed) in [
+        ("as drawn", None, false),
+        ("moved", Some(moved), false),
+        ("mirrored", Some(mirrored), false),
+        ("picked in reverse", None, true),
+    ] {
+        let made = |deg: f64| {
+            let b = crossed(deg);
+            let mut ridges = half_ridges(&b);
+            if reversed {
+                ridges.reverse();
+            }
+            let Some(map) = &map else {
+                return round_under(&b, &ridges, 1.0, Proofs::Sample);
+            };
+            let mut d = b.edit();
+            d.transform(map, &Document::default()).unwrap();
+            let c = d.finish(&Document::default()).unwrap().0;
+            // the ridges are the same edges: from the crossing's image to their far ends'
+            let ends = |b: &Brep, e: EdgeId| {
+                let [s, t] = b.edge(e).unwrap().ends();
+                [s, t].map(|v| b.vertex(v).unwrap().point())
+            };
+            for &e in &ridges {
+                let (from, to) = (ends(&b, e), ends(&c, e));
+                for p in from.map(|p| map.apply(p)) {
+                    assert!(to.iter().any(|q| (*q - p).length() < 1e-9), "{what}: {e:?}");
+                }
+            }
+            round_under(&c, &ridges, 1.0, Proofs::Sample)
+        };
+        let (mut lo, mut hi) = ((74.0, made(74.0)), (74.25, made(74.25)));
+        while hi.0 - lo.0 > 1e-7 {
+            let mid = 0.5 * (lo.0 + hi.0);
+            let x = made(mid);
+            if apart(&lo.1, &x) < apart(&x, &hi.1) {
+                lo = (mid, x);
+            } else {
+                hi = (mid, x);
+            }
+        }
+        let jump = apart(&lo.1, &hi.1);
+        println!(
+            "{what}: {} {} jump {jump}, volume {}",
+            lo.0,
+            hi.0,
+            vol(&hi.1) - vol(&lo.1)
+        );
+        got.push((what, lo.0, jump));
+    }
+    for (what, at, jump) in got {
+        assert!((at - 74.143_760_5).abs() <= 1e-6, "{what}: at {at}");
+        assert!((jump - 0.035_114_354).abs() <= 1e-6, "{what}: jump {jump}");
+    }
+}
+
+/// A budget that runs out in the crossing test of the new faces is said (row `PF8245`): at every
+/// limit up to what the round spends with none, it is refused as spent, or built owing the proof
+/// on the walls it grew, never built without either. At 4347 units a pair of the round itself is
+/// lost, which no debt stood for: it was built there, and is refused. The round's own spend is not
+/// enough for it, each pair being granted its share of what is left; 16 times that is.
+#[test]
+fn a_budget_spent_in_the_crossing_test_is_said_at_every_limit() {
+    let b = crossed(60.0);
+    let edges = at_crossing(&b);
+    let owes = |b: &Brep| {
+        scx_brep::op::deferred(b)
+            .iter()
+            .any(|(_, owed)| *owed == scx_num::cert::Owed::CrossPairs)
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let ask = |limit| round_with(&b, &edges, 1.0, proofs, Vec::new(), limit);
+        let (built, used) = ask(None);
+        assert!(!owes(&built.unwrap()), "{proofs:?}");
+        assert!(used > 4347, "{proofs:?}: {used}");
+        for limit in 4347..=used {
+            match ask(Some(limit)).0 {
+                Ok(out) => {
+                    assert!(limit > 4347, "{proofs:?}: built at {limit}");
+                    assert!(owes(&out), "{proofs:?}, {limit} of {used}: built, not said");
+                }
+                Err(e) => assert_eq!(
+                    e.kind(),
+                    scx_num::error::ErrorKind::Exhausted,
+                    "{proofs:?}, {limit} of {used}: {e}"
+                ),
+            }
+        }
+        let (ample, spent) = ask(Some(16 * used));
+        assert!(!owes(&ample.unwrap()), "{proofs:?}: 16 times {used}");
+        assert_eq!(spent, used, "{proofs:?}");
     }
 }

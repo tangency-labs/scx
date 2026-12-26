@@ -165,7 +165,9 @@ fn a_shallow_crossing_is_transversal_on_every_route() {
 
 /// The pin's true tangent: the unit cylinder about `z` on the plane `x = 1`, along the ruling
 /// `(1, 0, z)`, tangent, whether the cylinder is its own or its NURBS image (the closed form
-/// answers both), and two NURBS sides by the field path over the plane patch's proved plane.
+/// answers both), or both sides are NURBS extrusions along `z` (row PF7702); and two NURBS
+/// sides that are not extrusions along one line, the patch turned in its plane, by the field
+/// path over the plane patch's proved plane.
 #[test]
 fn a_cylinder_on_its_tangent_plane_is_tangent() {
     let c = Cylinder::new(
@@ -180,8 +182,15 @@ fn a_cylinder_on_its_tangent_plane_is_tangent() {
     );
     let p = Plane::new(frame([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
     let p = (Surface::Plane(p), rect(-2.0, -2.0, 2.0, 2.0));
-    for a in [c.clone(), nurbs(&c)] {
-        match ask(&a, &p).unwrap() {
+    let turned = Plane::new(frame([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.8, 0.6]));
+    let turned = (Surface::Plane(turned), rect(-2.0, -2.0, 2.0, 2.0));
+    for (a, b) in [
+        (c.clone(), p.clone()),
+        (nurbs(&c), p.clone()),
+        (nurbs(&c), nurbs(&p)),
+        (nurbs(&p), nurbs(&c)),
+    ] {
+        match ask(&a, &b).unwrap() {
             Answer::Closed(Intersection::Pieces { curves, .. }) => {
                 assert!(!curves.is_empty());
                 assert!(curves.iter().all(|c| c.contact == Contact::Tangent));
@@ -191,7 +200,7 @@ fn a_cylinder_on_its_tangent_plane_is_tangent() {
     }
     // Two NURBS sides: the plane patch's plane is the field side up front (row PF2114), and
     // the ruling is traced, tangent, from rim to rim (before, refused at its valley).
-    for (a, b) in [(nurbs(&c), nurbs(&p)), (nurbs(&p), nurbs(&c))] {
+    for (a, b) in [(nurbs(&c), nurbs(&turned)), (nurbs(&turned), nurbs(&c))] {
         let t = traced(&a, &b);
         assert!(!t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
         assert!(t.branches.iter().all(|b| b.contact() == Contact::Tangent));

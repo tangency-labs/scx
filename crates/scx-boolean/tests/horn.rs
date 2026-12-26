@@ -174,6 +174,17 @@ fn a_cut_across_a_horn_torus_is_refused_by_name() {
     }
 }
 
+/// As a net too: its two collapsed sides are at one point, and stay two.
+#[test]
+fn a_cut_across_the_twin_of_a_horn_torus_is_refused_by_name() {
+    let t = scx_bodyq::nurbs_twin(&tube(R, R), &[]).unwrap().body;
+    let b = slab(0.5);
+    for (p, q) in [(&t, &b), (&b, &t)] {
+        let e = op(p, q, BooleanOp::Intersect).unwrap_err();
+        assert_eq!(e.name(), "horn_pole", "{e:?}");
+    }
+}
+
 /// A plane through the pole meets the face in a circle and a touch at the pole: a defect
 /// today, as a sphere cut by a plane through its centre is (`BO10b`).
 #[test]

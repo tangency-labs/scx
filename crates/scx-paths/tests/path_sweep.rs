@@ -687,7 +687,8 @@ fn rails_size_the_profile_along_a_straight_path() {
 /// start to its image at the end, wherever on the circle it starts, and one edge round each end.
 /// Stretched from 1 to `k` across: `pi r^2 h (1 + k) / 2`; by a parallel rail round the corner,
 /// `pi r^2` times the path's length. Leaning `g`, the scale sizes the part
-/// square to the path alone: `pi r^2 cos g h (1 + e + e^2) / 3`.
+/// square to the path alone: `pi r^2 cos g h (1 + e + e^2) / 3`, and a rail that sizes the
+/// profile both ways the same (PF7131).
 #[test]
 fn a_circle_swept_into_ellipses_keeps_one_wall() {
     let disc = |deg: f64| {
@@ -725,6 +726,19 @@ fn a_circle_swept_into_ellipses_keeps_one_wall() {
         end_scale: 2.0,
         ..Shape::PLAIN
     });
+    let sizing = |end: f64| PathFrame::Railed {
+        rails: Rails::One(Rail::Line {
+            from: p3(3.0, 0.0, 0.0),
+            to: p3(3.0 * end, 0.0, 10.0),
+        }),
+        fit: RailFit::Scale,
+    };
+    let (by_rail, kept_size) = (sizing(2.0), sizing(1.0));
+    let half = |a: f64| {
+        let (from, to) = (Point2::new(a, 0.0), Point2::new(-a, 0.0));
+        Segment::arc(Point2::new(0.0, 0.0), from, to, Sense::Forward)
+    };
+    let arcs = Region::new(vec![half(1.0), half(-1.0)], Vec::new(), doc().resolution()).unwrap();
     let stretched = Some(15.0 * PI);
     let sized = Some(PI * cos * 10.0 * 7.0 / 3.0);
     let cases = [
@@ -800,6 +814,67 @@ fn a_circle_swept_into_ellipses_keeps_one_wall() {
             1,
             1,
         ),
+        // sized by a rail (PF7131), a plain disc's sections being circles
+        (
+            "leaning, by a rail",
+            disc(0.0),
+            leaning,
+            &span(0.0),
+            &by_rail,
+            sized,
+            1,
+            1,
+        ),
+        (
+            "leaning, by a rail, seam at 50",
+            disc(50.0),
+            leaning,
+            &span(0.0),
+            &by_rail,
+            sized,
+            1,
+            1,
+        ),
+        (
+            "leaning, by a rail, two arcs",
+            arcs,
+            leaning,
+            &span(0.0),
+            &by_rail,
+            sized,
+            1,
+            1,
+        ),
+        (
+            "leaning pipe, by a rail",
+            pipe,
+            leaning,
+            &span(0.0),
+            &by_rail,
+            sized.map(|v| 0.75 * v),
+            2,
+            1,
+        ),
+        (
+            "leaning, by a rail that keeps the size",
+            disc(0.0),
+            leaning,
+            &span(0.0),
+            &kept_size,
+            Some(PI * cos * 10.0),
+            1,
+            1,
+        ),
+        (
+            "square, by a rail",
+            disc(0.0),
+            flat,
+            &line,
+            &by_rail,
+            Some(PI * 10.0 * 7.0 / 3.0),
+            1,
+            1,
+        ),
     ];
     for (what, region, at, path, frame, want, loops, runs) in cases {
         let body = run(|cx| {
@@ -822,6 +897,7 @@ fn a_circle_swept_into_ellipses_keeps_one_wall() {
         ("sheet", flat, &line, &across),
         ("sheet, span", flat, &span(0.0), &across),
         ("sheet, leaning", leaning, &span(0.0), &grown),
+        ("sheet, leaning, by a rail", leaning, &span(0.0), &by_rail),
     ] {
         let (body, ..) = sheet_by(&loose, &at, path, frame);
         let counts = (body.faces().count(), body.edges().count());
@@ -2826,11 +2902,11 @@ fn an_oblique_profile_is_cut_where_the_path_s_curvature_jumps() {
 /// PF6371: an oblique skin is cut at a joint only where its walls may turn there by the half
 /// degree under which two faces run on smoothly. A line of 3 run on into a cubic quarter of
 /// radius 5 (handles `h`): the curvature jumps by the quarter's own at its start, `k = 2 (5 -
-/// h) / (3 h^2)` = 0.19571, and a disc of radius `r` leaning `theta` turns its wall by a sine
-/// of at most `b sin(theta) (1 + b / (1 - b)) / (cos(theta) - b)`, `b = k r` (0.5 degrees at
-/// theta 0.8096). Just under it one wall, just over it two; either way the volume is `pi r^2 L
+/// h) / (3 h^2)` = 0.19571, and a disc of radius `r` leaning `theta` turns its wall by the
+/// angle between `d x t` and `d x V`, `d` the disc's tangent and `V` its point's velocity on the
+/// quarter: at most 0.5 degrees over the disc at theta 1.159 (read here at 3600 of its points). Just under it one wall, just over it two; either way the volume is `pi r^2 L
 /// cos(theta)`, Full clean, proved and sampled. Clear of the limit on both sides, a free-form
-/// oval too (four cubics), a wall for each of its four pieces.
+/// oval too (four cubics, mirror images whose tangents and curvatures meet: one wall, PF7381).
 #[test]
 fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
     let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
@@ -2850,10 +2926,19 @@ fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
             p3(3.0 + rho, rho, 0.0),
         ]),
     ]);
-    let b = 2.0 * (rho - h) / (3.0 * h * h) * r;
+    let bend = 2.0 * (rho - h) / (3.0 * h * h);
     let turn = |theta: f64| {
-        let step = b * fmath::sin(theta) * (1.0 + b / (1.0 - b));
-        fmath::asin(step / (fmath::cos(theta) - b)).to_degrees()
+        let across = Vec3::new(fmath::sin(theta), -fmath::cos(theta), 0.0);
+        (0..3600_u32)
+            .map(|i| {
+                let (s, c) = fmath::sin_cos(f64::from(i) * PI / 1800.0);
+                let w = (Vec3::Z * c + across * s) * r;
+                let d = across * c - Vec3::Z * s;
+                let v = Vec3::X * (1.0 - bend * w.y) + Vec3::Y * (bend * w.x);
+                let (a, b) = (d.cross(Vec3::X), d.cross(v));
+                fmath::atan2(a.cross(b).length(), a.dot(b)).to_degrees()
+            })
+            .fold(0.0, f64::max)
     };
     // quarters of handle `e` over half axes `r` and `k`: each `r k (1/2 + 3 e / 5 - 3 e^2 / 20)`
     let (k, e) = (1.5, 0.55);
@@ -2869,13 +2954,13 @@ fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
         })
         .to_vec();
     let oval = Region::new(quarters, Vec::new(), doc().resolution()).unwrap();
-    // the profile, its area, its pieces, the lean, the walls along the path
-    let disc = (circle(r), PI * r * r, 1);
-    let oval = (oval, 4.0 * r * k * (0.5 + 0.6 * e - 0.15 * e * e), 4);
-    for ((region, area, pieces), theta, walls) in [
+    // the profile, its area, the lean, the walls along the path
+    let disc = (circle(r), PI * r * r);
+    let oval = (oval, 4.0 * r * k * (0.5 + 0.6 * e - 0.15 * e * e));
+    for ((region, area), theta, walls) in [
         (&disc, 0.3_f64, 1),
-        (&disc, 0.80, 1),
-        (&disc, 0.82, 2),
+        (&disc, 1.15, 1),
+        (&disc, 1.17, 2),
         (&disc, 2.0, 2),
         (&oval, 0.3, 1),
         (&oval, 2.0, 2),
@@ -2901,11 +2986,7 @@ fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
             .body;
             // the pin's stations (Sample) also start a new skin where a straight span ends
             let walls = if proofs == Proofs::Sample { 2 } else { walls };
-            assert_eq!(
-                body.faces().count(),
-                pieces * walls + 2,
-                "{theta} {proofs:?}"
-            );
+            assert_eq!(body.faces().count(), walls + 2, "{theta} {proofs:?}");
             let mut plain = scx_brep::op::PlainCx::new();
             let report =
                 scx_check::check(&body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
@@ -3998,10 +4079,13 @@ fn an_open_leaning_profile_s_ends_are_not_one_wall() {
     let report = scx_check::check(&made.body, &mut plain.cx(&d), scx_check::Scope::Import).unwrap();
     assert!(report.list.is_empty(), "{:?}", report.list);
     assert_eq!(made.body.faces().count(), 6);
-    // the proof is the operation's work: one unit less than it takes ends the operation
-    let mut short = Budget::new(budget.used() - 1);
-    let e = open(&hook(-10.0, -8.5), &mut short).unwrap_err();
-    assert_eq!(e.name(), "property_exhausted", "{e:?}");
+    // the proof is the operation's work, and most of it here (4067 units of 4173): half of what
+    // it takes ends in the proof, one unit less in the stations, charged after it (PF6801)
+    let all = budget.used();
+    for (limit, name) in [(all / 2, "property_exhausted"), (all - 1, "exhausted")] {
+        let e = open(&hook(-10.0, -8.5), &mut Budget::new(limit)).unwrap_err();
+        assert_eq!(e.name(), name, "{limit} of {all}: {e:?}");
+    }
 }
 
 /// A path of cubics round a 100 x 60 rectangle from the middle of its lower side, the corners
@@ -4084,4 +4168,301 @@ fn a_tube_that_ends_over_its_own_start_is_refused() {
         1e-3,
         "tube round and back",
     );
+}
+
+/// PF6916: an open chain round the same stadium is one sheet of walls, a wall a segment and run
+/// under the pin's stations as a region's are, though no seam crosses it from edge to edge where
+/// the path closes. Upright 1.5 on the path and 0.8 inward from it: `1.5 L` and, the path turning
+/// once, `0.8 L - 0.8^2 pi`.
+#[test]
+fn a_chain_round_a_smooth_closed_path_is_cut_where_its_runs_meet() {
+    let rho = 5.0_f64;
+    let h = 4.0 / 3.0 * fmath::tan(PI / 8.0) * rho;
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let line = |a: Point3, b: Point3| cubic([a, a.lerp(b, 1.0 / 3.0), a.lerp(b, 2.0 / 3.0), b]);
+    let quarter = |c: Point3, a: Vec3, b: Vec3| {
+        let (from, to) = (c + a * rho, c + b * rho);
+        cubic([from, from + b * h, to + a * h, to])
+    };
+    let (x, y) = (Vec3::X, Vec3::Y);
+    let (c0, c1) = (p3(0.0, rho, 0.0), p3(3.0, rho, 0.0));
+    let bends = [
+        quarter(c1, -y, x),
+        quarter(c1, x, y),
+        line(p3(3.0, 2.0 * rho, 0.0), p3(0.0, 2.0 * rho, 0.0)),
+        quarter(c0, y, -x),
+        quarter(c0, -x, -y),
+    ];
+    let at = [(0.0, -1.0), (0.0, 0.5), (0.8, 0.5)].map(|(x, y)| Point2::new(x, y));
+    let chain = Polycurve::new(
+        vec![Segment::line(at[0], at[1]), Segment::line(at[1], at[2])],
+        doc().resolution(),
+    )
+    .unwrap();
+    let (a, b) = (Point3::ORIGIN, p3(3.0, 0.0, 0.0));
+    for start in [0.0, 1.5] {
+        let m = p3(start, 0.0, 0.0);
+        let mut spans = vec![line(m, b)];
+        spans.extend(bends);
+        if start > 0.0 {
+            spans.push(line(a, m));
+        }
+        let path = segs(spans);
+        let plane = Frame::new(m, x, y).unwrap();
+        for (proofs, runs) in [(Proofs::Prove, 1), (Proofs::Sample, 4)] {
+            let what = format!("from {start}, {proofs:?}");
+            let d = doc();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            let body = sweep_point_path_open(
+                &chain,
+                &plane,
+                &path,
+                &PathFrame::Shaped(Shape::PLAIN),
+                &mut cx,
+                &mut Budget::unlimited(),
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+            assert_eq!(body.faces().count(), 2 * runs, "{what}");
+            let report = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+            assert_eq!(report.class, scx_check::Class::Sheet, "{what}");
+            let area = scx_mass::area(
+                &body,
+                RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            near(area, 2.3 * polyline_length(&path) - 0.64 * PI, 1e-6, &what);
+        }
+    }
+}
+
+/// PF6801: the walls crease where the path's curvature jumps, whatever law carries the profile,
+/// and the skin is cut there. An S-curve of two cubic quarters of radius 5 (the curvature
+/// turning over, 0.39 in all, at the joint). A disc leaning 30 or 70 degrees keeps its crease
+/// (18 and 32 degrees) under a twist of a millionth of a degree or a scale of `1 + 1e-9`: as
+/// many walls along the path as with no law, and `pi r^2 L cos(lean)`, where one skin across
+/// the joint was off by 2.6e-6 to 4.4e-5. Square to the path nothing creases by the plain
+/// frame, nor a disc however it is twisted (it slides round in its own wall), nor a profile
+/// kept parallel; a square twisted a quarter turn and a disc halved do. The centre stays on
+/// the path, so each body is `A cos(lean) L (1 + e + e^2) / 3`, `e` the end scale.
+#[test]
+fn a_skin_is_cut_where_its_walls_crease_whatever_carries_it() {
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let rho = 5.0_f64;
+    let h = 4.0 / 3.0 * fmath::tan(PI / 8.0) * rho;
+    let path = segs(vec![
+        cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(h, 0.0, 0.0),
+            p3(rho, rho - h, 0.0),
+            p3(rho, rho, 0.0),
+        ]),
+        cubic([
+            p3(rho, rho, 0.0),
+            p3(rho, rho + h, 0.0),
+            p3(2.0 * rho - h, 2.0 * rho, 0.0),
+            p3(2.0 * rho, 2.0 * rho, 0.0),
+        ]),
+    ]);
+    let length = polyline_length(&path);
+    let region = Region::new(square(1.2), Vec::new(), doc().resolution()).unwrap();
+    // the profile, its area and its curves
+    let (disc, square) = ((circle(1.54), PI * 1.54 * 1.54, 1), (region, 5.76, 4));
+    let degree = PI / 180.0;
+    let by = |twist: f64, end_scale: f64| Shape {
+        twist,
+        end_scale,
+        ..Shape::PLAIN
+    };
+    // a scale makes a leaning circle ellipses, still one closed wall a piece (PF7366)
+    for ((region, area, curves), lean, shape, pieces) in [
+        (&disc, 30.0_f64, Shape::PLAIN, 2),
+        (&disc, 30.0, by(1e-6 * degree, 1.0), 2),
+        (&disc, 30.0, by(0.0, 1.0 + 1e-9), 2),
+        (&disc, 30.0, by(90.0 * degree, 1.0), 2),
+        (&disc, 70.0, by(1e-6 * degree, 1.0), 2),
+        (&disc, 70.0, by(0.0, 1.0 + 1e-9), 2),
+        (&square, 0.0, Shape::PLAIN, 1),
+        (&square, 0.0, by(1e-6 * degree, 1.0), 1),
+        (&square, 0.0, by(90.0 * degree, 1.0), 2),
+        (&disc, 0.0, by(90.0 * degree, 1.0), 1),
+        (&disc, 0.0, by(0.0, 0.5), 2),
+    ] {
+        let th = lean.to_radians();
+        let n = Vec3::new(fmath::cos(th), fmath::sin(th), 0.0);
+        let plane = Frame::new(Point3::ORIGIN, n, Vec3::Z).unwrap();
+        let e = shape.end_scale;
+        let want = area * length * fmath::cos(th) * (1.0 + e + e * e) / 3.0;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("lean {lean}, {shape:?}, {proofs:?}");
+            let d = doc();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            let body = sweep_point_path(
+                region,
+                &plane,
+                &path,
+                &PathFrame::Shaped(shape),
+                &mut cx,
+                &mut Budget::unlimited(),
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+            assert_eq!(body.faces().count(), curves * pieces + 2, "{what}");
+            full(&body, &what);
+            near(volume(&body), want, 3e-7, &what);
+        }
+    }
+}
+
+/// A line of 3 into a cubic quarter of radius 5, flat on z = 0.
+fn line_into_quarter() -> Vec<SpaceBezier> {
+    let rho = 5.0_f64;
+    let h = 4.0 / 3.0 * fmath::tan(PI / 8.0) * rho;
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    vec![
+        cubic([1.0, 2.0, 3.0, 4.0].map(|x| p3(x - 1.0, 0.0, 0.0))),
+        cubic([
+            p3(3.0, 0.0, 0.0),
+            p3(3.0 + h, 0.0, 0.0),
+            p3(3.0 + rho, rho - h, 0.0),
+            p3(3.0 + rho, rho, 0.0),
+        ]),
+    ]
+}
+
+/// PF6801: guide rails carry the same crease. A disc of radius 1.54 leaning 70 degrees on a line
+/// into a quarter, a rail 3 above the path all along: nothing sizes or turns it past the plain
+/// frame, so the wall creases at the joint and the body is `pi r^2 L cos 70`; one skin across
+/// it was 2.9e-5 over. A rail's own corner creases the walls too, where the path has no joint:
+/// a square of side 1 up a straight path of 8, its rail 3 off for 4 and then rising to 6,
+/// is a prism of 4 and a frustum of ends 1 and 4, `4 + 4 (1 + 2 + 4) / 3`.
+#[test]
+fn a_skin_by_rails_is_cut_at_the_path_s_joint_and_the_rail_s_corner() {
+    let spans = line_into_quarter();
+    let path = segs(spans.clone());
+    let up = |q: Point3| [q.x, q.y, q.z + 3.0];
+    let points = [spans[0], spans[1]]
+        .iter()
+        .flat_map(|b| {
+            b.ctrl()
+                .iter()
+                .map(|&[x, y, z, w]| up(p3(x / w, y / w, z / w)))
+        })
+        .enumerate()
+        .filter(|(i, _)| *i != 4)
+        .map(|(_, q)| q)
+        .collect();
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+    let above = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+    let th = 70.0_f64.to_radians();
+    let n = Vec3::new(fmath::cos(th), fmath::sin(th), 0.0);
+    let plane = Frame::new(Point3::ORIGIN, n, Vec3::Z).unwrap();
+    let rails = Rails::One(Rail::Nurbs(Arc::new(above)));
+    let (b, _, _) = railed(&circle(1.54), &plane, &path, &rails, RailFit::Scale).unwrap();
+    assert_eq!(b.faces().count(), 4);
+    full(&b, "parallel rail");
+    let want = PI * 1.54 * 1.54 * polyline_length(&path) * fmath::cos(th);
+    near(volume(&b), want, 3e-7, "parallel rail");
+
+    let straight = [0.0, 8.0 / 3.0, 16.0 / 3.0, 8.0].map(|x| p3(x, 0.0, 0.0));
+    let path = segs(vec![SpaceBezier::cubic(straight).unwrap()]);
+    let rail = polyline_rail(&[p3(0.0, 0.0, 3.0), p3(4.0, 0.0, 3.0), p3(8.0, 0.0, 6.0)]);
+    let sq = Region::new(square(0.5), Vec::new(), doc().resolution()).unwrap();
+    let plane = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+    let (b, _, _) = railed(&sq, &plane, &path, &Rails::One(rail), RailFit::Scale).unwrap();
+    assert_eq!(b.faces().count(), 10);
+    full(&b, "rail with a corner");
+    near(volume(&b), 4.0 + 28.0 / 3.0, 1e-9, "rail with a corner");
+}
+
+/// PF6917: a square of half width 1.2 kept upright to `(0, 1, 1)` along a line into a quarter
+/// of radius 5 spins about the path as it bends. Leaning 70 degrees, one of its corners runs
+/// back through its own section on the quarter (at -0.031 of the path's speed, closed form):
+/// refused, where it was built and called clean. At 65 the least is +0.066: built, `A L cos 65`,
+/// its centre on the path.
+#[test]
+fn a_leaning_profile_kept_upright_is_refused_where_it_folds() {
+    let path = segs(line_into_quarter());
+    let sq = Region::new(square(1.2), Vec::new(), doc().resolution()).unwrap();
+    let along = Vec3::new(0.0, 1.0, 1.0).normalized().unwrap();
+    let shape = Shape {
+        orientation: Orientation::Direction {
+            along,
+            least_sine: 1e-6,
+        },
+        ..Shape::PLAIN
+    };
+    let leaning = |lean: f64| {
+        let th = lean.to_radians();
+        let n = Vec3::new(fmath::cos(th), fmath::sin(th), 0.0);
+        Frame::new(Point3::ORIGIN, n, Vec3::Z).unwrap()
+    };
+    let e = sweep(&sq, &leaning(70.0), &path, shape).unwrap_err();
+    assert_eq!(e.name(), "sweep_law", "{e:?}");
+    let (b, _, _) = sweep(&sq, &leaning(65.0), &path, shape).unwrap();
+    full(&b, "65");
+    let want = 5.76 * polyline_length(&path) * fmath::cos(65.0_f64.to_radians());
+    near(volume(&b), want, 3e-7, "65");
+}
+
+/// PF6801, PF6916: a square of half width 1.2 twisted once round a stadium creases at its four
+/// joints (by up to 4.5 degrees), wherever the path starts: at a joint, in the middle of a
+/// straight, or a thousandth from a joint, where the sections before the start and after it
+/// are one piece. Twisted a quarter turn each side lands on the next, so its wall ends at the
+/// start too.
+/// The centre stays on the path: `A L`.
+#[test]
+fn a_twisted_skin_round_a_smooth_closed_path_is_cut_at_its_creases() {
+    let rho = 5.0_f64;
+    let h = 4.0 / 3.0 * fmath::tan(PI / 8.0) * rho;
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let line = |a: Point3, b: Point3| cubic([a, a.lerp(b, 1.0 / 3.0), a.lerp(b, 2.0 / 3.0), b]);
+    let quarter = |c: Point3, a: Vec3, b: Vec3| {
+        let (from, to) = (c + a * rho, c + b * rho);
+        cubic([from, from + b * h, to + a * h, to])
+    };
+    let (x, y) = (Vec3::X, Vec3::Y);
+    let (c0, c1) = (p3(0.0, rho, 0.0), p3(3.0, rho, 0.0));
+    let bends = [
+        quarter(c1, -y, x),
+        quarter(c1, x, y),
+        line(p3(3.0, 2.0 * rho, 0.0), p3(0.0, 2.0 * rho, 0.0)),
+        quarter(c0, y, -x),
+        quarter(c0, -x, -y),
+    ];
+    let (a, b) = (Point3::ORIGIN, p3(3.0, 0.0, 0.0));
+    let sq = Region::new(square(1.2), Vec::new(), doc().resolution()).unwrap();
+    for start in [0.0, 1.5, 0.001] {
+        let m = p3(start, 0.0, 0.0);
+        let mut spans = vec![line(m, b)];
+        spans.extend(bends);
+        if start > 0.0 {
+            spans.push(line(a, m));
+        }
+        let path = segs(spans);
+        let plane = Frame::new(m, x, y).unwrap();
+        for turns in [1.0, 0.25] {
+            let what = format!("from {start}, {turns} turns");
+            let shape = Shape {
+                twist: turns * 2.0 * PI,
+                ..Shape::PLAIN
+            };
+            let (body, _, _) =
+                sweep(&sq, &plane, &path, shape).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            // a side that comes back onto the next one ends at the start, cut or not
+            let runs = if turns < 1.0 && start > 0.0 { 5 } else { 4 };
+            assert_eq!(body.faces().count(), 4 * runs, "{what}");
+            full(&body, &what);
+            near(volume(&body), 5.76 * polyline_length(&path), 1e-6, &what);
+        }
+    }
 }

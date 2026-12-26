@@ -20,10 +20,10 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -45,6 +45,18 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 
 fn vol(b: &Brep) -> f64 {
     volume(
+        b,
+        RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn area_of(b: &Brep) -> f64 {
+    area(
         b,
         RelAccuracy::new(1e-11).unwrap(),
         &mut Scratch::new(),
@@ -345,6 +357,14 @@ fn rounds_either_side_of_a_notch_in_one_chamfered_edge_build() {
 
 // ------------------------------------------------------------------- #25137
 
+/// What the round `r` on the lower edge of a notch side's chamfer takes, ended on the back wall:
+/// `2.4 A - W` of [`round_off_chamfer_lower_edge`].
+fn notch_side_round(r: f64) -> f64 {
+    let one = round_off_chamfer_lower_edge(r, 1.0);
+    let section = round_off_chamfer_lower_edge(r, 2.0) - one;
+    2.4 * section - (section - one) / 2.0
+}
+
 /// #25137: the lower edge of a notch side's chamfer in [`chamfered_notch`] (gap 4.8, the notch
 /// 2.4 deep), at x = ∓2.4, z = 23, y from 17.6 to 20, rounded alone, on either side of the
 /// notch.
@@ -365,11 +385,7 @@ fn rounds_either_side_of_a_notch_in_one_chamfered_edge_build() {
 /// refuses R2 and R2.1 `TooLarge` (`CornersTakeWholeEdge`, naming 1.9016408).
 #[test]
 fn a_round_on_a_notch_sides_chamfered_lower_edge_ends_on_the_squarer_wall_either_side() {
-    let takes = |r: f64| {
-        let one = round_off_chamfer_lower_edge(r, 1.0);
-        let section = round_off_chamfer_lower_edge(r, 2.0) - one;
-        2.4 * section - (section - one) / 2.0
-    };
+    let takes = notch_side_round;
     assert!(
         (takes(1.8) - 0.481_501_630_387).abs() < 1e-9,
         "{}",
@@ -397,6 +413,71 @@ fn a_round_on_a_notch_sides_chamfered_lower_edge_ends_on_the_squarer_wall_either
             );
         }
     }
+}
+
+/// The same rounds where every face of the part is a net: the volume keeps the closed form and
+/// the area is the plain body's, sound in both proof modes, with geometry promotion on and off.
+/// The end face taken is the plain body's too, the back wall (row `PF7781`: the round was cut by
+/// both end faces, then refused).
+#[test]
+fn a_round_on_a_notch_sides_chamfered_lower_edge_is_the_same_on_nets() {
+    let part = chamfered_notch(4.8);
+    let nets = scx_bodyq::nurbs_twin(&part, &[]).unwrap().body;
+    let before = vol(&part);
+    let mut wrong = Vec::new();
+    for x in [-2.4, 2.4] {
+        let edge = edge_at(&part, [x, 18.8, 23.0]);
+        for r in [0.5, 1.0, 1.9, 2.1] {
+            let ask = [BlendAsk {
+                edges: vec![edge],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            }];
+            let plain = with_cx(|cx| blend(&part, &ask, cx)).unwrap().done.body;
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                for off in [false, true] {
+                    let case = format!("x {x} R{r} {proofs:?} promotion off {off}");
+                    let settings = Settings::new()
+                        .with_proofs(proofs)
+                        .with_geometry_promotion_disabled(off);
+                    let doc = Document::default();
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let made = match blend(&nets, &ask, &mut cx) {
+                        Ok(m) => m.done.body,
+                        Err(e) => {
+                            wrong.push(format!("{case}: {e:?}"));
+                            continue;
+                        }
+                    };
+                    let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+                    if report.class != Class::Solid
+                        || !report.list.is_empty()
+                        || !report.undecided.is_empty()
+                    {
+                        wrong.push(format!("{case}: {report:?}"));
+                    }
+                    let counts = [&made, &plain]
+                        .map(|b| [b.faces().count(), b.edges().count(), b.vertices().count()]);
+                    // a net is not continued past its domain: the cap is a face of its own there,
+                    // where the plain body's is part of the back wall
+                    let [f, e, v] = counts[1];
+                    if counts[0] != [f + 1, e + 1, v] {
+                        wrong.push(format!("{case}: faces, edges, vertices {counts:?}"));
+                    }
+                    let took = before - vol(&made);
+                    let want = notch_side_round(r);
+                    let more = area_of(&made) - area_of(&plain);
+                    if (took - want).abs() > 1e-6 || more.abs() > 1e-5 {
+                        wrong.push(format!(
+                            "{case}: took {took}, want {want}, area {more} off the plain body's"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // ------------------------------------------------------------------- WR-24294

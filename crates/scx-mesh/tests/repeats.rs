@@ -2,8 +2,8 @@
 // `mesh_reduce.rs` tests for pin PR #23061.
 //! Repeated triangles (`scx_mesh::weld_without_repeats`): a repeat is taken out and the first
 //! kept with its winding and its vertex-associated corner normals; a reduction through the
-//! welded mesh equals that of the mesh without the repeat; conflicting normals and a reversed
-//! twin are refused, by name; a closed mesh a repeat made manifold comes out outward.
+//! welded mesh equals that of the mesh without the repeat; conflicting normals are refused,
+//! by name, and a reversed twin is a fin, which goes with its triangle; a closed mesh a repeat made manifold comes out outward.
 
 #![allow(
     clippy::unwrap_used,
@@ -15,7 +15,8 @@
 
 use scx_brep::Document;
 use scx_mesh::{
-    MeshError, MeshRefusal, Report, Target, TriMesh, Unrepeated, Weld, weld, weld_without_repeats,
+    MeshError, MeshRefusal, Report, Target, TriMesh, TriangleId, Unrepeated, Weld, weld,
+    weld_without_repeats,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Resolution;
@@ -163,14 +164,26 @@ fn a_repeat_with_conflicting_corner_normals_is_refused() {
     ));
 }
 
+/// The twins run the three vertices opposite ways: a repeat would be left in once, and these
+/// bound nothing, their areas and volumes cancelling, so both go, as in `weld`. A third triangle
+/// on the vertices is left, with its own normals.
 #[test]
 fn a_reversed_twin_is_not_a_repeat() {
-    let indices = [0, 1, 2, 2, 1, 0];
-    let e = weld_without_repeats(&soup(&TRI, &indices), None, Weld::Exact, &doc()).unwrap_err();
-    assert!(matches!(
-        refusal(e),
-        MeshRefusal::Winding { triangle } if triangle.index() == 1
-    ));
+    let twins = soup(&TRI, &[0, 1, 2, 2, 1, 0]);
+    let u = weld_without_repeats(&twins, None, Weld::Exact, &doc()).unwrap();
+    assert_eq!((u.mesh.triangles().len(), u.removed), (0, 2));
+    assert!(!u.closed);
+    assert_eq!(u.mesh.fins().len(), 1);
+    assert_eq!(u.mesh.fins()[0].map(TriangleId::index), [0, 1]);
+    assert_eq!(u.mesh, weld(&twins, Weld::Exact, &doc()).unwrap());
+
+    let three = soup(&TRI, &[0, 1, 2, 2, 1, 0, 0, 1, 2]);
+    let up = |z: f64| [n(0.0, 0.0, z); 3];
+    let normals = [up(1.0), up(2.0), up(3.0)];
+    let u = weld_without_repeats(&three, Some(&normals), Weld::Exact, &doc()).unwrap();
+    assert_eq!((u.mesh.triangles().len(), u.removed), (1, 2));
+    assert_eq!(u.normals, Some(vec![up(3.0)]));
+    assert_eq!(u.mesh, weld(&three, Weld::Exact, &doc()).unwrap());
 }
 
 #[test]

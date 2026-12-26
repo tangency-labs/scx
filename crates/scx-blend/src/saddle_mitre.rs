@@ -38,6 +38,7 @@ use scx_surface::blend::Section;
 
 use crate::corner::{Cap, solve3_rows};
 use crate::insert::{InsertError, MadeFace};
+use crate::made_corner::{CornerShape, MadeCorner};
 use crate::{CornerKind, Plan};
 
 /// The corner's piece at a saddle vertex: its corners and its triangles, each owned by the
@@ -269,10 +270,10 @@ fn outward(t: [usize; 3], inner: usize, corners: &[Point3]) -> Option<[usize; 3]
 /// budget.
 pub(crate) fn join(
     pieces: &[Piece],
-    made: (Brep, Changes, Vec<MadeFace>, Vec<crate::insert::MadeFill>),
+    made: (Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>),
     cx: &mut Cx<'_>,
-) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<crate::insert::MadeFill>), InsertError> {
-    let (mut body, mut changes, mut faces, fills) = made;
+) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
+    let (mut body, mut changes, mut faces, mut corners) = made;
     for piece in pieces {
         cx.stop.check()?;
         let rings: Vec<[usize; 3]> = piece.rings.iter().map(|(r, _)| *r).collect();
@@ -315,10 +316,17 @@ pub(crate) fn join(
                 next.push(MadeFace { face: *f, ..like });
             }
         }
+        // the chamfers run on over the ends they stopped at
+        for c in &mut corners {
+            c.carried(&done.changes, &done.body);
+            if c.vertex == piece.vertex {
+                c.shape = CornerShape::ChamferApex;
+            }
+        }
         changes = changes.then(done.changes, &done.body, |o| o);
         body = done.body;
         faces = next;
     }
     let changes = crate::carry_on::own(changes, &faces);
-    Ok((body, changes, faces, fills))
+    Ok((body, changes, faces, corners))
 }

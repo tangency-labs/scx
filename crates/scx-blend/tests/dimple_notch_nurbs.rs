@@ -280,17 +280,23 @@ fn the_dimples_break_curves_rounded_on_nets_run_out_on_the_slopes_net() {
     rounds_build(true, 1.0, 2_809.601_056_280);
 }
 
-/// Row `PF6008`: the same curves chamfered on nets stay refused by name. The feet of a chamfer
-/// on nets are not held to its size yet, and the body would be 1.85 mm^3 off the true
-/// 2802.733343973; when that row lands this builds, and is then held to that volume.
+/// Rows `PF6008`, `PF1992`: all four curves chamfered 1 on nets, each foot held 1 along its face: the
+/// volume the analytic body's chamfers leave (2802.733343973 there; 2802.733344021 by integrals of
+/// the side and front runs apart from it), Full clean, one face a curve.
 #[test]
-fn the_dimples_chamfers_on_nets_are_refused_until_their_feet_are_right() {
+fn the_dimples_chamfers_on_nets_are_the_analytic_body_s() {
+    let truth = 2_802.733_343_973;
     let on = twin(&wedge());
     let edges = dimple_notch_curves(&wedge());
-    let got = blended(&on, edges, 1.0, Section::Chord, Proofs::Sample);
-    assert!(
-        matches!(got, Err(InsertError::Unrolled { .. })),
-        "{:?}",
-        got.map(|b| clean(&b.done.body))
-    );
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let done = blended(&on, edges.clone(), 1.0, Section::Chord, proofs)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"))
+            .done;
+        let (v, faces) = clean(&done.body);
+        assert!(
+            (v - truth).abs() <= allowance(&done.body),
+            "{proofs:?}: {v} against {truth}"
+        );
+        assert_eq!(faces, 10 + 4, "{proofs:?}");
+    }
 }

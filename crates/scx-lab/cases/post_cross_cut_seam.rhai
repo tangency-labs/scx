@@ -87,4 +87,6 @@ gate(#{ wall: "ring", seam: 180.0 });
 // the slot's whole mouth rounded, the seam clear of it and on its floor's edge
 gate(#{ tool: "slot", r: 1.0, seam: 45.0 });
 gate(#{ tool: "slot", r: 1.0 });
+// the user's chamfer of the whole mouth
+gate(#{ tool: "slot", blend: "chamfer", r: 2.2, seam: 45.0 });
 gate(#{ opening: "two_bores", seam: 14.0, r: 1.0 });

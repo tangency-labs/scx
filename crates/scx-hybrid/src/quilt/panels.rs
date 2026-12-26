@@ -54,6 +54,14 @@ impl Quilt {
     /// axial gap, not the shortest Euclidean distance. Either argument order
     /// gives the same enclosure. A nonpositive lower endpoint is inconclusive.
     ///
+    /// For sheets from [`scx_field_mesh::sheet::height_sheet_pair`], the source
+    /// check succeeds if the gap everywhere exceeds the sum of the two
+    /// [`Sheet::bound`](scx_field_mesh::sheet::Sheet::bound) values. Each block
+    /// covers at most two cells each way, all sharing a sample. On each sheet
+    /// the block's heights lie within its bound of the height at that sample.
+    /// Finer sampling can reduce those bounds. The fitted surfaces still need
+    /// positive differences at every pair of corresponding controls.
+    ///
     /// # Errors
     ///
     /// Opposite orientations and a shared height axis are required. Different

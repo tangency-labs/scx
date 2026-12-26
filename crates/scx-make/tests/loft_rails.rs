@@ -1391,9 +1391,10 @@ fn chorded(points: &[[f64; 3]]) -> NurbsCurve<3> {
 /// the rail between stations; such a piece was halved twelve deep, a projection a halving,
 /// before it kept its bound (58 506 pieces bounded, 28 368 projections; 4.4 times the pin's
 /// even-station loft). A piece with an end off its rail point now keeps its bound at once
-/// (the pin's `bound_reaching`, solidcore#25084): the same 26 wires and walls, certified
-/// within the tolerance, the rails on the walls when sampled, the volume the pin's within
-/// the tolerance over the walls' area, and the work a small fraction of what it was.
+/// (the pin's `bound_reaching`, solidcore#25084): certified within the tolerance on
+/// a third of the pin's 26 wires (PF7529: a wire is at its way along the rails), the rails on
+/// the walls when sampled, the volume the pin's within the tolerance over the walls' area, and
+/// the work a small fraction of what it was.
 #[test]
 fn a_loft_along_dense_polyline_rails_keeps_a_cut_off_its_rail_unhalved() {
     let sections = [
@@ -1423,7 +1424,12 @@ fn a_loft_along_dense_polyline_rails_keeps_a_cut_off_its_rail_unhalved() {
     .unwrap();
     assert_valid(&m.body);
     assert_certified(&m, 2, tolerance);
-    assert_eq!(m.faces.certificate.wires, 26);
+    // 9 wires, where the stations at even parameters took 26 (as the pin's).
+    assert!(
+        m.faces.certificate.wires <= 12,
+        "{} wires",
+        m.faces.certificate.wires
+    );
     for r in &rails {
         let off = sampled_off(&m, r, 400);
         assert!(off <= tolerance, "{off}");
@@ -2187,4 +2193,93 @@ fn a_drawn_spline_through_a_circle_to_a_point_is_one_wall() {
         assert_valid(&m.body);
         assert_eq!(m.faces.walls.len(), 1);
     }
+}
+
+/// Arches 100 wide whose tops stand 50 out at x = 30 (z = 0) and x = 70 (z = `high`), each a cubic
+/// closed by a line, and the rail from the one's top to the other's through `middle` half way up.
+fn arches(middle: f64, high: f64) -> ([Section; 2], NurbsCurve<3>) {
+    let across = |x: f64| (8.0 * x - 100.0) / 6.0;
+    let arch = |z: f64, top: f64| {
+        let p = Point2::new;
+        let out = p(across(top), -200.0 / 3.0);
+        let (a, b) = (p(0.0, 0.0), p(100.0, 0.0));
+        Section::new(
+            level(z),
+            vec![Segment::cubic(a, out, out, b), Segment::line(b, a)],
+        )
+    };
+    let by = across(middle);
+    let rail = bezier(vec![
+        [30.0, -50.0, 0.0],
+        [by, -50.0, high / 3.0],
+        [by, -50.0, 2.0 * high / 3.0],
+        [70.0, -50.0, high],
+    ]);
+    ([arch(0.0, 30.0), arch(high, 70.0)], rail)
+}
+
+/// Two arches 100 wide whose tops stand at x = 30 (z = 0) and x = 70 (z = 2), a cubic closed by a
+/// line, lofted along a rail from the one's top to the other's that lies at `middle` half way (its
+/// height 2 t, solidcore #38038). The arches' middles move sideways, so the loft's own direction
+/// leans far from z; stations turned about it are tipped through each other, and the body has no
+/// volume or reaches past its sections.
+///
+/// Each station belongs in its own plane z = 2 f: the arches' plain blend there, sized by k and
+/// turned about its middle (the centroid of its outline by length) so that its top is on the
+/// rail's point. The volume is 2 times the integral of k^2 A, A the blend's area, by Simpson's rule
+/// apart from the kernel: 5971.845, 6522.799 and 8382.266.
+#[test]
+fn a_curved_rail_keeps_the_stations_between_parallel_sections_in_their_planes() {
+    let mut wrong = Vec::new();
+    for (middle, want) in [
+        (55.0, 5_971.845_367),
+        (65.0, 6_522.798_687),
+        (80.0, 8_382.266_143),
+    ] {
+        let (sections, rail) = arches(middle, 2.0);
+        let made = match railed(&sections, &[rail], 1e-3) {
+            Ok(made) => made,
+            Err(e) => {
+                wrong.push(format!("{middle}: {e:?}"));
+                continue;
+            }
+        };
+        let found = scx_check::check(
+            &made.body,
+            &mut PlainCx::new().cx(&fine()),
+            scx_check::Scope::Full,
+        )
+        .unwrap();
+        let (got, (_, z)) = (volume(&made.body), reach(&made.body));
+        let inside = z[0] > -0.05 && z[1] < 2.05;
+        if !inside || (got - want).abs() > 5e-3 * want || !found.list.is_empty() {
+            let first = found.list.first();
+            wrong.push(format!("{middle}: {got}, want {want}, z {z:?}, {first:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The axis such a span's stations turn about is read off trial stations, so the result owes it in
+/// both modes (`railed_owing` compares them). Where they fold they turn about the planes' normal
+/// (the arches 2 apart). Where they only lean they keep the loft's own direction: 40 apart, the
+/// rail through x = 65, each station turned about the line of the middles, the walls so made
+/// enclose 128863 by the divergence theorem apart from the kernel, and 130450 turned about the
+/// normal. A loft whose sections are each their own half turn about one line along the normal
+/// owes nothing: both axes are one.
+#[test]
+fn the_axis_a_leaning_span_turns_about_is_owed() {
+    let axis = scx_num::cert::Owed::StationAxis;
+    for (middle, high, want) in [(80.0, 2.0, 8_382.266), (65.0, 40.0, 128_863.0)] {
+        let (sections, rail) = arches(middle, high);
+        let (m, owed) = railed_owing(&sections, &[rail], 1e-3);
+        assert!(owed.contains(&axis), "{middle} {high}: {owed:?}");
+        let got = volume(&m.body);
+        assert!((got - want).abs() < 4e-3 * want, "{middle} {high}: {got}");
+    }
+    let bowed = bezier(vec![[1.0, 1.0, 0.0], [2.0, 2.0, 5.0], [1.0, 1.0, 10.0]]);
+    let squares = [0.0, 10.0].map(|z| Section::new(level(z), square(1.0)));
+    let (m, owed) = railed_owing(&squares, &[bowed], 1e-3);
+    assert!(m.faces.certificate.wires > 2, "stations were built");
+    assert!(!owed.contains(&axis), "{owed:?}");
 }

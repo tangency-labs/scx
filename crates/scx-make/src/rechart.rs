@@ -684,6 +684,7 @@ fn fitted(
                 crown: 0.0,
                 // the face's edges as the pin's rechart reads them, unchanged here
                 arcs: ArcForm::Exact,
+                ring: None,
             };
             let made =
                 iso_fill(&patch_sides, &mut stations, &spec, cx).map_err(RechartError::Patch)?;

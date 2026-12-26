@@ -117,7 +117,7 @@ fn combine(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
 }
 
 /// The pin's `post_foot`: the plate and post, with the opening at the post's corner.
-fn post_foot(opening: bool) -> Brep {
+pub(crate) fn post_foot(opening: bool) -> Brep {
     let plate = moved_block([0.0; 3], [50.0, 50.0, 4.0]);
     let post = moved_block([0.0, 0.0, 4.0], [10.0, 10.0, 30.0]);
     let joined = combine(&plate, &post, BooleanOp::Union);
@@ -164,7 +164,7 @@ fn edge_through(body: &Brep, q: [f64; 3]) -> EdgeId {
     found[0]
 }
 
-fn foot_edges(b: &Brep) -> [EdgeId; 2] {
+pub(crate) fn foot_edges(b: &Brep) -> [EdgeId; 2] {
     [edge_at(b, [10.0, 5.0, 4.0]), edge_at(b, [5.0, 10.0, 4.0])]
 }
 

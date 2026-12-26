@@ -14,6 +14,9 @@
 //! on the plane away from the part, as a straight leg on a bend) meets the part along that
 //! meridian alone, tangent (PF1551).
 //!
+//! Two parts on one axis ([`coaxial_parts`]) meet in circles about it, where their tubes' circles
+//! meet in the half-plane, as two tori do (PF8463).
+//!
 //! A ring torus of the tube's radius that carries one end meridian of a part on round a
 //! parallel axis in that meridian's plane ([`end_torus`]: the next arc of a path after a bend
 //! tighter than its section, or the arc before one) meets the part along that meridian alone,
@@ -21,6 +24,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -32,7 +36,7 @@ use scx_surface::{Closed, Definition, Plane, Surface};
 
 use super::Contact::Transversal;
 use super::clip::{Axes, Clip, Part, Raw, Shape, Side, Spindle};
-use super::coaxial::{Form, Meet, Revolution, line_circle};
+use super::coaxial::{Depth, Form, Meet, Revolution, circles, line_circle};
 use super::section::{Found, Order, clipped};
 use super::{Contact, Intersection, IntersectionPoint};
 
@@ -99,6 +103,8 @@ struct Tube {
     /// `R` and `r`, `0 < R < r`.
     big: f64,
     small: f64,
+    /// How far the surface may stand from the torus ([`scx_surface::SpindleView::miss`]).
+    miss: f64,
     /// Whether the extent's middle is on the apple: the part whose tube centre is on its
     /// side of the axis (else the lemon, whose tube centre is across it).
     apple: bool,
@@ -133,6 +139,7 @@ impl Tube {
             z,
             big,
             small,
+            miss: v.miss().mm(),
             apple,
         })
     }
@@ -436,24 +443,7 @@ pub(super) fn coaxial_cylinder(
     else {
         return None;
     };
-    let axes = part.axes;
-    let mut raws = Found::default();
-    for (q, contact) in found {
-        if q.x <= tol {
-            // On the axis: the apexes, which the part's own clip keeps once.
-            raws.touches.push(axes.o + axes.z * q.y);
-            continue;
-        }
-        raws.raws.push(Raw::new(
-            Shape::Conic {
-                c: axes.o + axes.z * q.y,
-                a: axes.x * q.x,
-                b: axes.y * q.x,
-                circle: true,
-            },
-            contact,
-        ));
-    }
+    let raws = parallels(&part.axes, found, tol);
     let cylinder = Part::of(cs, ce)?;
     let clip = if spindle_first {
         Clip::new(Part::spindle(part), cylinder, tol)
@@ -461,6 +451,128 @@ pub(super) fn coaxial_cylinder(
         Clip::new(cylinder, Part::spindle(part), tol)
     };
     Some(apexes_once(clipped(&clip, raws, tol), &part, tol))
+}
+
+/// The circles about `axes`' z through the meridians' meeting points `(rho, h)`: a point on the
+/// axis within `tol` is an apex, a touch, which the parts' own clip keeps once.
+fn parallels(axes: &Axes, met: Vec<(Point2, Contact)>, tol: f64) -> Found {
+    let mut found = Found::default();
+    for (q, contact) in met {
+        let c = axes.o + axes.z * q.y;
+        if q.x <= tol {
+            found.touches.push(c);
+            continue;
+        }
+        found.raws.push(Raw::new(
+            Shape::Conic {
+                c,
+                a: axes.x * q.x,
+                b: axes.y * q.x,
+                circle: true,
+            },
+            contact,
+        ));
+    }
+    found
+}
+
+/// `a` over `ae` against `b` over `be`, when each is a part of a spindle torus within `tol` (a
+/// procedural revolution read as [`Tube`] reads it) and the two stand on one axis (row PF8463:
+/// two equal spindles, one slid along the axis by a hair). Both are surfaces of revolution about
+/// that axis, so they meet in circles about it where their tubes' circles meet in the half-plane
+/// `(rho, h)`, the pin's reading of two `Torus`es on one axis: two circles centred `R` out on an
+/// apple and `R` back on a lemon, met as [`super::coaxial`] meets two tori (the radical line, a
+/// lens a touch only where it is proved thinner than the zone). `b` is on the axis when moving it
+/// there moves no point of it by more than `tol`. Decided up front from the shapes.
+///
+/// The general method cannot settle such a pair: the walls stand within the slide of each other
+/// over their whole length.
+///
+/// Every circle given is within `tol` of both surfaces, all told: its point's distance from the
+/// two tubes' circles as computed, how far each surface may stand from its torus
+/// ([`Tube::miss`]), and `b`'s move onto the axis.
+///
+/// `None` for any other pair, parts off one axis or meeting on it, one circle within `tol` (one
+/// surface, which [`super::twin`] reads), a meeting between the tolerance and the slack, or one
+/// not held to both surfaces within `tol`.
+// perf: two generator readings and a meeting of two circles per pair of procedural revolutions
+// that the routes before it decline (PF8463).
+pub(super) fn coaxial_parts(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    tol: f64,
+    zone: f64,
+) -> Option<Closed<Intersection>> {
+    let (ta, tb) = (Tube::of(a, ae, tol)?, Tube::of(b, be, tol)?);
+    let along = tb.z.dot(ta.z);
+    if along.abs() < 0.5 {
+        return None;
+    }
+    let w = tb.o - ta.o;
+    let h = w.dot(ta.z);
+    let delta = (w - ta.z * h).length()
+        + (tb.z - ta.z * along.signum()).length() * (tb.big + 2.0 * tb.small);
+    // What reading each wall spent already: past the tolerance not even "apart" is known.
+    if ta.miss > tol || tb.miss + delta > tol {
+        return None;
+    }
+    let centre = |t: &Tube| if t.apple { t.big } else { -t.big };
+    let (ca, cb) = (Point2::new(centre(&ta), 0.0), Point2::new(centre(&tb), h));
+    let moved = delta + ta.miss + tb.miss;
+    let Meet::Points(mut met) = circles(
+        ca,
+        ta.small,
+        cb,
+        tb.small,
+        tol,
+        tol + moved,
+        Depth::Zone { zone, moved },
+    )?
+    else {
+        return None;
+    };
+    if let [(p, Transversal), (q, Transversal)] = &mut met[..] {
+        [*p, *q] = crossing(ca, ta.small, cb, tb.small);
+    }
+    // The half-plane ends at the axis: what the circles do across it is the tori's other parts'.
+    met.retain(|(q, _)| q.x >= -tol);
+    // Meeting on the axis: a pole both reach, whose point stands for the contact only where the
+    // generators part there. The routes before this one decide that ([`parts`], `axis_touch`).
+    if met.iter().any(|(q, _)| q.x <= tol) {
+        return None;
+    }
+    // Each point against both walls, with what was spent reading them.
+    let scale = ta.big + ta.small + tb.big + tb.small + h.abs();
+    let held = |q: Point2, c: Point2, r: f64, spent: f64| {
+        ((q - c).length() - r).abs() + gamma(8) * scale + spent <= tol
+    };
+    if !met
+        .iter()
+        .all(|&(q, _)| held(q, ca, ta.small, ta.miss) && held(q, cb, tb.small, tb.miss + delta))
+    {
+        return None;
+    }
+    let (pa, pb) = (part_over(a, ae, &ta, tol)?, part_over(b, be, &tb, tol)?);
+    let found = parallels(&pa.axes, met, tol);
+    let clip = Clip::new(Part::spindle(pa), Part::spindle(pb), tol);
+    Some(clipped(&clip, found, tol))
+}
+
+/// The two points where circles that cross meet, in [`circles`]' order. The radii's difference
+/// is taken first: `circles` adds them to the centres' distance `d` one after the other, which
+/// rounds at the radius and moves the points off both circles by about `eps r^2 / d` (3.9e-5 for
+/// radii 5000 standing 1.1e-5 apart).
+fn crossing(c1: Point2, r1: f64, c2: Point2, r2: f64) -> [Point2; 2] {
+    let v = c2 - c1;
+    let d = v.length();
+    let u = v / d;
+    let (sum, apart) = (r1 + r2, r1 - r2);
+    let foot = c1 + u * (0.5 * (d + apart * sum / d));
+    let half = ((sum - d) * (sum + d) * (d - apart) * (d + apart)).sqrt() / (2.0 * d);
+    let w = Vec2::new(-u.y, u.x) * half;
+    [foot - w, foot + w]
 }
 
 /// `s` over `se` read as one part of `tube` ([`Spindle`]): the angle about the axis over the
@@ -555,4 +667,175 @@ fn apexes_once(x: Closed<Intersection>, part: &Spindle, tol: f64) -> Closed<Inte
         }
         other => other,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+    use std::sync::Arc;
+
+    use scx_curve::{Circle, Curve};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::units::Length;
+    use scx_surface::{Procedural, SpindlePart, TorusPart};
+
+    use super::*;
+
+    const TOL: f64 = 1e-5;
+
+    /// The `part` of the spindle torus of `big` and `small` about the z axis (or, `down`, its
+    /// opposite), its centre `h` up it, over the whole part.
+    fn part(kind: TorusPart, [big, small]: [f64; 2], h: f64, down: bool) -> (Surface, Extent2d) {
+        let z = if down { -Vec3::Z } else { Vec3::Z };
+        let frame = Frame::new(Point3::new(0.0, 0.0, h), z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let p = SpindlePart::new(&frame, mm(big), mm(small), kind).unwrap();
+        (Surface::Procedural(Arc::new(p.surface().clone())), p.over())
+    }
+
+    /// PF8463: parts of two spindle tori on one axis meet in the circles where their tubes cross
+    /// on the axis's one side: `h^2 + (rho -+ R)^2 = r^2` on both, each point put into both here.
+    #[test]
+    fn parts_on_one_axis_meet_in_the_circles_their_tubes_cross_in() {
+        let (apple, lemon) = (TorusPart::Apple, TorusPart::Lemon);
+        // `R` and `r`, whose lemon reaches 3 from the axis and 10 along it
+        let one = [91.0 / 6.0, 109.0 / 6.0];
+        for (ka, kb, size, h, down, circles) in [
+            (lemon, lemon, one, 1.1e-5, false, 1),
+            (lemon, lemon, one, 1e-3, true, 1),
+            (lemon, lemon, [3000.0, 5000.0], 1.1e-5, false, 1),
+            (lemon, lemon, [3000.0, 5000.0], 1e-3, true, 1),
+            (apple, apple, [3000.0, 5000.0], 1.1e-5, false, 1),
+            (lemon, lemon, one, -2.5, false, 1),
+            (lemon, lemon, one, 21.0, false, 0),
+            (apple, apple, one, 1e-4, false, 1),
+            (apple, lemon, [10.0, 15.0], 20.0, false, 1),
+            (lemon, lemon, [3.4, 6.9], 0.0, true, 2),
+        ] {
+            let what = format!("{ka:?} {kb:?} {size:?} {h}");
+            // the large ones against their own size, the rest against `one`
+            let first = if size[0] > 1e3 { size } else { one };
+            let (a, ae) = part(ka, first, 0.0, false);
+            let (b, be) = part(kb, size, h, down);
+            for (x, xe, y, ye) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
+                let got = coaxial_parts(x, xe, y, ye, TOL, TOL);
+                let Some(Closed::Solved(got)) = got else {
+                    panic!("{what}: {got:?}");
+                };
+                let curves = match &got {
+                    Intersection::Pieces { curves, points } => {
+                        assert!(points.is_empty(), "{what}: {points:?}");
+                        &curves[..]
+                    }
+                    Intersection::Empty => &[],
+                    _ => panic!("{what}: {got:?}"),
+                };
+                let around: f64 = curves.iter().map(|c| c.span.length()).sum();
+                assert!(
+                    (around - TAU * f64::from(circles)).abs() < 1e-9,
+                    "{what}: {got:?}"
+                );
+                for c in curves {
+                    let p = c.curve.point(c.span.min());
+                    let rho = fmath::hypot(p.x, p.y);
+                    for (kind, [big, small], h) in [(ka, first, 0.0), (kb, size, h)] {
+                        let to = if kind == apple { big } else { -big };
+                        let off = fmath::hypot(rho - to, p.z - h) - small;
+                        assert!(off.abs() < 1e-9, "{what}: {p:?} is {off} off");
+                    }
+                }
+            }
+        }
+        // one surface within the tolerance, and two axes, are not read here
+        let (a, ae) = part(lemon, one, 0.0, false);
+        let (b, be) = part(lemon, one, 5e-6, false);
+        assert!(coaxial_parts(&a, &ae, &b, &be, TOL, TOL).is_none());
+    }
+
+    /// What was spent reading the walls counts against the tolerance (PF8463): the second one's
+    /// axis moved onto the first's, and a circle whose plane passes the axis at `e`, which leans
+    /// by `e / R` and so moves the wall by ten times `e` or more here.
+    #[test]
+    fn a_circle_is_given_only_where_both_walls_hold_it() {
+        let one = [91.0 / 6.0, 109.0 / 6.0];
+        let (a, ae) = part(TorusPart::Lemon, one, 0.0, false);
+        for (aside, read) in [(0.0, true), (9e-6, true), (1.1e-5, false)] {
+            let frame = Frame::new(Point3::new(aside, 0.0, 1e-3), Vec3::Z, Vec3::X).unwrap();
+            let mm = Length::from_mm;
+            let p = SpindlePart::new(&frame, mm(one[0]), mm(one[1]), TorusPart::Lemon).unwrap();
+            let b = Surface::Procedural(Arc::new(p.surface().clone()));
+            for got in [
+                coaxial_parts(&a, &ae, &b, &p.over(), TOL, TOL),
+                coaxial_parts(&b, &p.over(), &a, &ae, TOL, TOL),
+            ] {
+                assert_eq!(got.is_some(), read, "{aside}: {got:?}");
+            }
+        }
+        // `R` 0.5 and `r` 5, an arc on the lemon, its plane past the axis by `e`
+        let bent = |e: f64, h: f64| {
+            let at = Frame::from_axes(Point3::new(0.5, e, h), Vec3::X, -Vec3::Y).unwrap();
+            let c = Circle::new(at, Length::from_mm(5.0), Sense::Forward).unwrap();
+            let arc = Extent1d::new(PI - 0.5, PI + 0.5).unwrap();
+            let r = scx_surface::Revolution::new(&Curve::Circle(c), arc, Point3::ORIGIN, Vec3::Z)
+                .unwrap();
+            let v = r.range();
+            let over = Extent2d::from_corners(Point2::new(0.0, v.min()), Point2::new(1.0, v.max()))
+                .unwrap();
+            let s = Procedural::new(r).unwrap();
+            (Surface::Procedural(Arc::new(s)), over)
+        };
+        for (e, read) in [(0.0, true), (1e-7, true), (9e-6, false)] {
+            let ((a, ae), (b, be)) = (bent(0.0, 0.0), bent(e, 1e-3));
+            for got in [
+                coaxial_parts(&a, &ae, &b, &be, TOL, TOL),
+                coaxial_parts(&b, &be, &a, &ae, TOL, TOL),
+            ] {
+                assert_eq!(got.is_some(), read, "{e}: {got:?}");
+            }
+        }
+    }
+
+    /// PF8463: two apples of radius 4096 whose generators are rational quadratics of nearly half a
+    /// turn, 8 apart. With the middle weight out by 4e-15 the walls stand 1.7e-5 off their tori at
+    /// the meeting, 7168 from the axis, and the tori's circle is not given, nor where all the
+    /// weights are scaled until their products underflow; with it right it is.
+    #[test]
+    fn a_circle_is_not_given_for_an_arc_that_leaves_its_own() {
+        let (big, r, c) = (3072.0, 4096.0, 1.0 / 1_048_576.0);
+        let end = r * f64::sqrt(1.0 - c * c);
+        let wall = |w: f64, scale: f64, up: f64| {
+            let poles = vec![
+                [big + r * c, 0.0, up - end],
+                [big + r / c, 0.0, up],
+                [big + r * c, 0.0, up + end],
+            ];
+            let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let n = scx_nurbs::NurbsCurve::new(knots, poles, Some(vec![scale, w * scale, scale]))
+                .unwrap();
+            let arc = Extent1d::new(0.0, 1.0).unwrap();
+            let g = Curve::Nurbs(Arc::new(n));
+            let rev = scx_surface::Revolution::new(&g, arc, Point3::ORIGIN, Vec3::Z).unwrap();
+            let s = Surface::Procedural(Arc::new(Procedural::new(rev).unwrap()));
+            let over = Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(1.0, 0.52));
+            (s, over.unwrap())
+        };
+        let tiny = f64::from_bits((1023 - 536) << 52);
+        for (w, scale, given) in [
+            (c, 1.0, true),
+            (c + 4e-15, 1.0, false),
+            (c + 4e-15, tiny, false),
+        ] {
+            let ((a, ae), (b, be)) = (wall(w, scale, 0.0), wall(w, scale, 8.0));
+            for got in [
+                coaxial_parts(&a, &ae, &b, &be, TOL, TOL),
+                coaxial_parts(&b, &be, &a, &ae, TOL, TOL),
+            ] {
+                assert_eq!(got.is_some(), given, "{w} by {scale}: {got:?}");
+                if let Some(Closed::Solved(Intersection::Pieces { curves, .. })) = got {
+                    assert!(!curves.is_empty(), "{w}: no circle");
+                }
+            }
+        }
+    }
 }

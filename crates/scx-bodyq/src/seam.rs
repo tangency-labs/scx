@@ -64,6 +64,15 @@ pub(crate) fn is_seam(body: &Brep, [a, b]: [FaceId; 2]) -> bool {
     }
 }
 
+/// Whether two analytic surfaces, each with the sign that turns its natural normal out of the
+/// material ([`material_sense`]), are one with one outward side within [`surface_tol`].
+pub(crate) fn one_side_out(body: &Brep, [a, b]: [(&Surface, f64); 2]) -> bool {
+    match (Outward::on(a.0, a.1), Outward::on(b.0, b.1)) {
+        (Some(x), Some(y)) => x.same(&y, surface_tol(body)),
+        _ => false,
+    }
+}
+
 /// The analytic surface a face lies on with its outward side (the pin's `cad_geom::surf::Surf`):
 /// a plane by its outward normal and offset, a cylinder, cone or torus by its axis, a sphere by
 /// its centre, each `convex` when the outward normal points away from the axis or centre.
@@ -106,13 +115,17 @@ impl Outward {
     /// Face `f`'s surface with its outward side; `None` for a NURBS or procedural face, or one
     /// with material on both sides or neither (no outward side).
     fn of(f: Face<'_>) -> Option<Self> {
-        // the sign that turns the surface's natural normal out of the material
-        let out = material_sense(f)?;
+        Self::on(f.surface(), material_sense(f)?)
+    }
+
+    /// `surface` with the side out that `out`, the sign that turns its natural normal out of the
+    /// material, says; `None` for a NURBS or procedural one.
+    fn on(surface: &Surface, out: f64) -> Option<Self> {
         // the curved kinds' natural normal is away from their axis or centre for a forward
         // sense (scx-surface's `normal`s)
         let convex = |sign: f64| sign * out > 0.0;
         let axis = |frame: &Frame| (frame.origin(), frame.z().as_vec());
-        Some(match f.surface() {
+        Some(match surface {
             Surface::Plane(p) => {
                 let n = p.frame().z().as_vec() * out;
                 Self::Plane {
@@ -142,7 +155,7 @@ impl Outward {
                     apex,
                     axis: into,
                     half_angle,
-                }) = analytic_of(f.surface())
+                }) = analytic_of(surface)
                 else {
                     return None;
                 };

@@ -34,6 +34,11 @@ const HALVED: u32 = 40;
 /// The rounding of a control point's reading, over the net's reach, with room to spare. Only which
 /// walls are looked at depends on it.
 const ROUNDING: f64 = 1.0e-12;
+/// How far, over its greatest width, a wall may lie off one direction between the sections and
+/// still be looked at: corners turned in a sketch and typed to a few decimals leave a wall's
+/// direction a little different from section to section (solidcore #38139). Only which walls are
+/// looked at depends on it: the crossing is proved on the walls as they are.
+const LEAN: f64 = 1.0 / 64.0;
 
 /// The place on `skin` at which the neighbours of a straight wall that turns round are proved to
 /// cross. `us` are the rails, the first and the last being one, and `on` the control line on each.
@@ -53,22 +58,24 @@ pub(super) fn reversed(
         })
         .collect();
     let faces = walls.len();
-    let ways: Vec<Option<Vec3>> = walls.iter().map(|w| net.straight((*w)?)).collect();
+    // The way of each wall, and how far off it the wall may lie.
+    let ways: Vec<Option<(Vec3, f64)>> = walls.iter().map(|w| net.leaning((*w)?)).collect();
     // The way `d` of a wall that goes on in the line of the one before it.
-    let goes_on = |j: usize, d: Vec3| {
+    let goes_on = |j: usize, (d, within): (Vec3, f64)| {
         let wall = walls.get(j).copied().flatten()?;
         ways.get(j).copied().flatten()?;
-        Some((wall[0]..=wall[1]).all(|c| net.off(wall[0], c, d) <= net.noise))
+        Some((wall[0]..=wall[1]).all(|c| net.off(wall[0], c, d) <= within))
     };
     for (j, d) in ways.iter().enumerate() {
-        let Some(d) = *d else { continue };
+        let Some(way) = *d else { continue };
+        let d = way.0;
         let before = (j + faces - 1) % faces;
-        if goes_on(before, d) == Some(true) {
+        if goes_on(before, way) == Some(true) {
             continue;
         }
         let last = (0..faces)
             .map(|k| (j + k) % faces)
-            .take_while(|&k| goes_on(k, d) == Some(true))
+            .take_while(|&k| goes_on(k, way) == Some(true))
             .last();
         let Some(last) = last.filter(|&k| (k + 1) % faces != j) else {
             continue;
@@ -177,19 +184,36 @@ impl Net {
     }
 
     /// The one direction the wall of control lines `a..=b` lies along in every slice.
-    fn straight(&self, [a, b]: [usize; 2]) -> Option<Vec3> {
+    fn straight(&self, wall: [usize; 2]) -> Option<Vec3> {
+        let (d, _) = self.widest(wall)?;
+        self.within(wall, d, self.noise).then_some(d)
+    }
+
+    /// The direction the wall of control lines `a..=b` lies along in every slice, and how far off
+    /// it the wall may be: rounding, or [`LEAN`] of its greatest width where it leans by more.
+    fn leaning(&self, wall: [usize; 2]) -> Option<(Vec3, f64)> {
+        let (d, width) = self.widest(wall)?;
+        [self.noise, LEAN * width]
+            .into_iter()
+            .find(|&off| self.within(wall, d, off))
+            .map(|off| (d, off))
+    }
+
+    /// Whether the control lines `a..=b` lie within `off` of `a` square to `d`.
+    fn within(&self, [a, b]: [usize; 2], d: Vec3, off: f64) -> bool {
+        (a..=b).all(|c| self.off(a, c, d) <= off)
+    }
+
+    /// The direction from control line `a` to `b` where they are farthest apart, and how far.
+    fn widest(&self, [a, b]: [usize; 2]) -> Option<(Vec3, f64)> {
         let (p, q) = (self.lines.get(a)?, self.lines.get(b)?);
-        let d = p
+        let most = p
             .points()
             .iter()
             .zip(q.points())
             .map(|(&p, &q)| Point3::from_array(q) - Point3::from_array(p))
-            .max_by(|x, y| x.length_squared().total_cmp(&y.length_squared()))
-            .and_then(Vec3::normalized)
-            .map(Vec3::from)?;
-        (a..=b)
-            .all(|c| self.off(a, c, d) <= self.noise)
-            .then_some(d)
+            .max_by(|x, y| x.length_squared().total_cmp(&y.length_squared()))?;
+        Some((most.normalized()?.into(), most.length()))
     }
 }
 

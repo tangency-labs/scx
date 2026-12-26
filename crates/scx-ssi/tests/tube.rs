@@ -27,6 +27,7 @@ use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::analytic::Contact;
 use scx_ssi::general::{
     Branch, CurveBound, End, Ends, NodeKind, OnSurface, Traced, intersect_within_under,
 };
@@ -708,6 +709,288 @@ fn a_near_tangent_net_twin_stands_on_both_walls() {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Whether the pair is answered in closed form over its extents at a resolution of 1e-5.
+fn in_form(a: &Side, b: &Side) -> bool {
+    in_form_at(a, b, 1e-5)
+}
+
+/// [`in_form`] at the resolution `bar`.
+fn in_form_at(a: &Side, b: &Side, bar: f64) -> bool {
+    let res = Resolution::new(Length::from_mm(bar)).unwrap();
+    scx_ssi::general::in_closed_form(
+        &a.surface,
+        &a.extent,
+        &b.surface,
+        &b.extent,
+        res,
+        res.approx(),
+    )
+}
+
+/// Whether `b` ends at a node of `t` where branches cross.
+fn at_a_node(t: &Traced, b: &Branch) -> bool {
+    let crossing = |e: End| matches!(e, End::Node(k) if t.nodes[k].kind == NodeKind::Crossing);
+    matches!(b.ends, Ends::Open { start, end } if crossing(start) || crossing(end))
+}
+
+/// A bend of radius 1046 and tube `r` about `z` at `(7000, 100, -9000)`, and a line of the same
+/// tube that leaves its centre circle at 43 degrees and out of its plane by `tilt`, passing the
+/// circle `high` above it, 80 before that crossing and 80 after.
+fn shallow_bend_and_line(r: f64, high: f64, tilt: f64) -> ([Side; 2], Point3) {
+    let big = 1046.0;
+    let centre = p(7000.0, 100.0, -9000.0);
+    let out = 765.0_f64;
+    let cross = centre + v(((big - out) * (big + out)).sqrt(), out, 0.0);
+    let ft = frame(centre, v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let start = cross + v(-80.0, 0.0, high - 80.0 * tilt);
+    let fk = frame(start, v(1.0, 0.0, tilt), v(0.0, 1.0, 0.0));
+    let sides = [
+        torus(ft, big, r, Sense::Forward, [0.0, TAU], [0.0, TAU]),
+        cylinder(fk, r, Sense::Forward, [0.0, TAU], [0.0, 160.0]),
+    ];
+    (sides, cross)
+}
+
+/// PF7390: a line that meets a shallow bend's centre circle to the rounding of their numbers
+/// touches its tube there, though its tilt takes it many times that rounding off over the bend's
+/// radius, and at a tube of 31 as at one of 20. Each curve crosses, is within its claim of both
+/// tubes, and leaves its node along itself; beside its node it claims the tubes alone, as far
+/// as the tilt over the normals' sine passes a quarter of the bar, and past that their
+/// intersection. A line that passes the circle a nanometre off, or leans past the bar over the
+/// bend's reach, is told from it and is not this form's.
+#[test]
+fn a_line_that_meets_a_shallow_bend_s_centre_touches_its_tube_far_out() {
+    let closed = |[a, b]: &[Side; 2]| in_form(a, b);
+    for (r, tilt) in [(20.0, 3e-13), (20.0, -3e-13), (20.0, 1e-10), (31.0, 3e-13)] {
+        let (sides, cross) = shallow_bend_and_line(r, 0.0, tilt);
+        assert!(closed(&sides), "{r} {tilt}");
+        let [bend, line] = &sides;
+        for (how, a, b) in [("bend first", bend, line), ("line first", line, bend)] {
+            let what = format!("{r} {tilt} {how}");
+            let Answer::Traced(t) = ask(a, b, 1e-5) else {
+                panic!("{what}: not traced")
+            };
+            // the others are the seams'
+            let touched = t.nodes.iter().filter(|n| n.kind == NodeKind::Crossing);
+            assert_eq!(touched.count(), 2, "{what}: {:?}", t.nodes);
+            // the tilt moves the line's top by `r tilt`
+            let near = 1e-9 + 2.0 * r * tilt.abs();
+            for z in [r, -r] {
+                let q = cross + v(0.0, 0.0, z);
+                assert!(
+                    t.nodes.iter().any(|n| (n.point - q).length() <= near),
+                    "{what}: {:?}",
+                    t.nodes
+                );
+            }
+            let (centre, start) = (p(7000.0, 100.0, -9000.0), cross - v(80.0, 0.0, 80.0 * tilt));
+            for br in &t.branches {
+                assert_eq!(br.contact(), Contact::Transversal, "{what}");
+                let claim = br.certificate.curve.to_surfaces();
+                let far = br.curve.points().iter().fold(0.0_f64, |m, q| {
+                    let q = p(q[0], q[1], q[2]);
+                    let off = |z: f64| (q - cross - v(0.0, 0.0, z)).length();
+                    m.max(off(r).min(off(-r)))
+                });
+                match br.certificate.curve {
+                    CurveBound::ToSurfaces(_) => {
+                        // the tilt acts over under 2000 mm and the sine is over a fiftieth of the
+                        // distance: 4000 tilt / (far / 50) within a quarter of 5e-6; the spans'
+                        // own length ends the rest within a tenth
+                        let most = 0.1 + 1.6e11 * tilt.abs();
+                        assert!(far <= most, "{what}: {far}");
+                    }
+                    CurveBound::ToIntersection(_) => {
+                        assert!(
+                            !at_a_node(&t, br),
+                            "{what}: a crossing the numbers do not tell"
+                        );
+                    }
+                }
+                assert!(claim.mm() <= 1e-5, "{what}: {claim:?}");
+                // in the line's angle `|p''| <= 234` and `|p'| >= 20` (`square_curvature`; 463 and
+                // 31 for the wider tube): under 0.59 rad a mm, over the 0.01 the helper reads
+                let turn = turn_beside_its_nodes(br);
+                assert!(turn <= 5.9e-3, "{what}: leaves its node {turn} rad off");
+                for w in br.curve.knots().windows(2) {
+                    for k in [w[0], 0.5 * (w[0] + w[1])] {
+                        let q = br.curve.point(k, Approach::Above).unwrap();
+                        let q = p(q[0], q[1], q[2]);
+                        let (c, l) = (q - centre, q - start);
+                        let on_bend = (hypot(hypot(c.x, c.y) - 1046.0, c.z) - r).abs();
+                        let on_line = (hypot(l.y, l.z - tilt * l.x) - r).abs();
+                        // the far numbers' rounding beside the claim
+                        let off = on_bend.max(on_line);
+                        assert!(off <= claim.mm() + 1e-11, "{what}: {q:?} {off} {claim:?}");
+                    }
+                }
+            }
+        }
+    }
+    for (high, tilt) in [(1e-9, 0.0), (0.0, 1e-7)] {
+        let (sides, _) = shallow_bend_and_line(20.0, high, tilt);
+        assert!(!closed(&sides), "{high} {tilt}");
+    }
+}
+
+/// The torus of 10 and 1 about `z`, over its turns `u`, and a cylinder of radius 1 through
+/// `(-side, c, 0)` along `(1, 0, tilt)`, over its angles `at` and its lengths `v` from there.
+fn ring_and_rod(
+    [side, c, tilt]: [f64; 3],
+    u: [f64; 2],
+    at: [f64; 2],
+    v_range: [f64; 2],
+) -> [Side; 2] {
+    let ft = frame(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let fk = frame(p(-side, c, 0.0), v(1.0, 0.0, tilt), v(0.0, 1.0, 0.0));
+    [
+        torus(ft, 10.0, 1.0, Sense::Forward, u, [0.0, TAU]),
+        cylinder(fk, 1.0, Sense::Forward, at, v_range),
+    ]
+}
+
+/// The review's 1248J: a rod meets the ring's centre circle at `(-10, 0, 0)` and passes it 2e-8
+/// over at `(10, 0, 0)`, far past its numbers' rounding. The closed form takes the pair about the
+/// first alone: over a window about the other, or about both, the rod's numbers tell the tubes
+/// miss there, and the form's crossing nodes are not claimed; in either order.
+#[test]
+fn a_rod_is_read_at_the_crossing_its_window_holds() {
+    let pair = |at: [f64; 2]| ring_and_rod([10.0, 0.0, 1e-9], [0.0, TAU], [0.0, TAU], at);
+    for (at, form) in [
+        ([-3.0, 3.0], true),
+        ([17.0, 23.0], false),
+        ([-3.0, 23.0], false),
+    ] {
+        let [ring, rod] = &pair(at);
+        for (a, b) in [(ring, rod), (rod, ring)] {
+            assert_eq!(in_form(a, b), form, "{at:?}");
+        }
+        if !form {
+            continue;
+        }
+        for (a, b) in [(ring, rod), (rod, ring)] {
+            let Answer::Traced(t) = ask(a, b, 1e-5) else {
+                panic!("{at:?}: not traced")
+            };
+            let nodes = t.nodes.iter().filter(|n| n.kind == NodeKind::Crossing);
+            assert_eq!(nodes.count(), 2, "{at:?}: {:?}", t.nodes);
+        }
+    }
+    // the ring's own turns keep the far side out as the rod's length does
+    let [ring, rod] = &ring_and_rod(
+        [10.0, 0.0, 1e-9],
+        [0.75 * PI, 1.25 * PI],
+        [0.0, TAU],
+        [-3.0, 23.0],
+    );
+    assert!(in_form(ring, rod) && in_form(rod, ring));
+}
+
+/// The review's 1253E: a ring whose hole is closed to 4e-15, and a rod that meets its centre circle
+/// on one side and passes it 5e-10 off on the other. The curves about the two come within 2e-8 of
+/// the plane between them, under the bar, so the ring's turn tells neither from the other: a window
+/// about the side that is told is not the form's, whichever side that is. The rod's length still
+/// tells them.
+#[test]
+fn a_rod_through_a_closed_hole_is_told_by_its_length_alone() {
+    let (small, big) = (0.125, 0.25 + 8.0 * f64::EPSILON);
+    let ft = frame(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let pair = |met: f64, turn: f64, long: [f64; 2]| {
+        let fk = frame(p(met * big, 0.0, 0.0), v(1.0, 0.0, 1e-9), v(0.0, 1.0, 0.0));
+        let u = [turn - 0.2, turn + 0.2];
+        [
+            torus(ft, big, small, Sense::Forward, u, [0.0, TAU]),
+            cylinder(fk, small, Sense::Forward, [0.0, TAU], long),
+        ]
+    };
+    // where the rod meets the circle, the turn of the other side, and the lengths about the first
+    for (met, other) in [(-1.0, 0.0), (1.0, PI)] {
+        let [ring, rod] = &pair(met, other, [-1.0, 1.0]);
+        for (a, b) in [(ring, rod), (rod, ring)] {
+            assert!(!in_form_at(a, b, 1e-6), "{met}");
+        }
+        let [ring, rod] = &pair(met, PI - other, [-0.2, 0.2]);
+        for (a, b) in [(ring, rod), (rod, ring)] {
+            assert!(in_form_at(a, b, 1e-6), "{met}: by its length");
+        }
+    }
+}
+
+/// The same of a rod inside the ring's centre circle by half its tube (the secant form), whose two
+/// crossings are on one loop: read so only where its numbers leave both open. A tilt that takes one
+/// 9e-9 off is told, over any window; one of 3e-15 is within the numbers' rounding at both.
+#[test]
+fn a_secant_rod_is_read_only_where_both_its_crossings_are_open() {
+    let side = 19.0_f64.sqrt();
+    let pair =
+        |tilt: f64, at: [f64; 2]| ring_and_rod([side, 9.0, tilt], [0.0, TAU], [0.0, TAU], at);
+    for at in [[-3.0, 1.0], [2.0 * side - 1.0, 12.0], [-3.0, 12.0]] {
+        for (tilt, form) in [(1e-9, false), (3e-15, true)] {
+            let [ring, rod] = &pair(tilt, at);
+            for (a, b) in [(ring, rod), (rod, ring)] {
+                assert_eq!(in_form(a, b), form, "{tilt} {at:?}");
+            }
+        }
+    }
+    let [ring, rod] = &pair(3e-15, [-3.0, 12.0]);
+    let Answer::Traced(t) = ask(ring, rod, 1e-5) else {
+        panic!("not traced")
+    };
+    let (mut crossing, mut beside) = (0, 0);
+    for b in &t.branches {
+        assert_eq!(b.contact(), Contact::Transversal);
+        match b.certificate.curve {
+            CurveBound::ToIntersection(_) => {
+                crossing += 1;
+                assert!(!at_a_node(&t, b));
+            }
+            CurveBound::ToSurfaces(_) => beside += 1,
+        }
+    }
+    // the near loops' two halves each and the crossing loop's four, each crossing between its
+    // nodes, with a piece at each end but at the seams
+    assert!(crossing >= 8 && beside >= 16, "{crossing} {beside}");
+}
+
+/// The same rod about `(-+sqrt(120), 1, 0)`, where the tubes' normals meet at `acos(1 / 11)`: a
+/// crossing, whatever the rod's numbers say of the nodes a tenth of the ring away, and claimed as
+/// one, on the side the closed form answers and on the other.
+#[test]
+fn a_crossing_away_from_the_nodes_is_no_contact() {
+    let x = 120.0_f64.sqrt();
+    for sign in [-1.0, 1.0] {
+        // the rod's angle is from `y`
+        let turn = atan2(1.0, sign * x);
+        let [ring, rod] = &ring_and_rod(
+            [10.0, 0.0, 1e-9],
+            [turn - 0.05, turn + 0.05],
+            [-0.2, 0.2],
+            [10.0 + sign * x - 0.3, 10.0 + sign * x + 0.3],
+        );
+        assert_eq!(in_form(ring, rod), sign < 0.0);
+        for (a, b) in [(ring, rod), (rod, ring)] {
+            let Answer::Traced(t) = ask(a, b, 1e-5) else {
+                panic!("{sign}: not traced")
+            };
+            // the curve crosses the ring's seam, on its outer equator, and nothing else
+            assert!(
+                t.nodes.iter().all(|n| n.kind == NodeKind::Seam) && t.nodes.len() <= 1,
+                "{sign}: {:?}",
+                t.nodes
+            );
+            assert!(!t.branches.is_empty(), "{sign}");
+            for br in &t.branches {
+                assert_eq!(br.contact(), Contact::Transversal, "{sign}");
+                assert!(
+                    matches!(br.certificate.curve, CurveBound::ToIntersection(d) if d.mm() <= 1e-5),
+                    "{sign}: {:?}",
+                    br.certificate.curve
+                );
             }
         }
     }

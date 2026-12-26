@@ -11,6 +11,9 @@ greater than its neighbours' between stations is not seen, and the curvature of 
 not read. Owed: a certified bound on the crossing's distance from the side over the whole
 stretch (an enclosure of the signed separation across the side, proved to change sign within
 the stated width at every parameter) and on the side's length.
+The record's volume is that area times the coincidence the walls were read at. What a wall beside the
+side adds where it leans over the sliver is not in it (`scx_boolean`'s `footprint` reads that for
+films, lumps and mouths): owed with the area.
 Owed too, with no area to record, by an arc of the section that comes down into the sliver beside
 a point where the surfaces touch and is ended at that touch (`March::passed_touch`, Sample only,
 row PF7392): that the side stands for the rest of the arc is read at the arc's vertices, and which

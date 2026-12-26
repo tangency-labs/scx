@@ -15,20 +15,18 @@
 //! curve is proved within the allowance of its vertex ([`Curve::stays_within`]), and a curve
 //! that proof does not settle keeps the face as written.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 
-use super::{FileFace, Reading, file_faces};
-use crate::ImportedBody;
+use super::{FileFaces, Reading, Use};
 use crate::import::Note;
 
-/// One wall to leave out: the face, the side kept, the side made it and whether that one runs
+/// The loop of a wall to leave out: the side kept, the side made it and whether that one runs
 /// against it, and the closed edges at its ends.
 struct Hairpin {
-    face: u64,
     kept: u64,
     gone: u64,
     against: bool,
@@ -40,68 +38,86 @@ impl Reading<'_> {
     /// face its closed ends alone bound, its two sides made one ([`Note::HairpinDropped`]).
     pub(in crate::build) fn hairpins(
         &mut self,
-        body: &ImportedBody,
+        body: &FileFaces,
         allowance: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) {
-        let faces = file_faces(self.ex, body);
+        // Each loop is read once, whichever faces it bounds: a wall by its loop alone.
+        let mut read: BTreeMap<usize, Option<Hairpin>> = BTreeMap::new();
         let mut walls = Vec::new();
-        for face in &faces {
-            if let Some(h) = self.hairpin(face, allowance, budget, stop) {
-                walls.push(h);
+        for face in body.listed.iter().filter_map(|&k| body.faces.get(k)) {
+            let &[l] = face.loops.as_slice() else {
+                continue;
+            };
+            if face.points || self.joins.dropped.contains(&face.entity) {
+                continue;
+            }
+            let Some(lp) = body.loops.get(l) else {
+                continue;
+            };
+            let wall = read
+                .entry(l)
+                .or_insert_with(|| self.hairpin(&lp.uses, allowance, budget, stop));
+            if wall.is_some() {
+                walls.push((face.entity, l));
             }
         }
         if walls.is_empty() {
             return;
         }
-        let cut: BTreeSet<u64> = walls.iter().flat_map(|h| h.ends.iter().copied()).collect();
-        let gone: BTreeSet<u64> = walls.iter().map(|h| h.face).collect();
+        let cut: BTreeSet<u64> = (read.values().flatten())
+            .flat_map(|h| h.ends.iter().copied())
+            .collect();
+        let gone: BTreeSet<u64> = walls.iter().map(|(face, _)| *face).collect();
         // A face bounded by the walls' ends alone (the cap inside the outline's excursion) is
         // no wider than the allowance either.
-        let caps: Vec<u64> = faces
-            .iter()
-            .filter(|f| !gone.contains(&f.entity) && !f.points && !f.loops.is_empty())
-            .filter(|f| {
-                f.loops
-                    .iter()
-                    .all(|l| l.iter().all(|(e, _)| cut.contains(e)))
-            })
-            .map(|f| f.entity)
+        let ends_alone: Vec<bool> = (body.loops.iter())
+            .map(|l| l.uses.iter().all(|(e, _)| cut.contains(e)))
             .collect();
-        for h in &walls {
+        let cap: Vec<bool> = (body.faces.iter())
+            .map(|f| {
+                !gone.contains(&f.entity)
+                    && !f.points
+                    && !f.loops.is_empty()
+                    && f.loops.iter().all(|&l| ends_alone.get(l) == Some(&true))
+            })
+            .collect();
+        for (face, l) in walls {
+            let Some(Some(h)) = read.get(&l) else {
+                continue;
+            };
             self.joins.merged.insert(h.gone, (h.kept, h.against));
-            self.joins.dropped.insert(h.face);
+            self.joins.dropped.insert(face);
             self.joins.notes.push(Note::HairpinDropped {
-                face: h.face,
+                face,
                 kept: h.kept,
                 gone: h.gone,
             });
         }
-        for &c in &caps {
-            self.joins.dropped.insert(c);
-            self.joins.notes.push(Note::HairpinCapDropped { face: c });
+        for &k in body.listed.iter().filter(|&&k| cap.get(k) == Some(&true)) {
+            let Some(f) = body.faces.get(k) else {
+                continue;
+            };
+            self.joins.dropped.insert(f.entity);
+            self.joins
+                .notes
+                .push(Note::HairpinCapDropped { face: f.entity });
         }
         self.joins.cut.extend(cut);
     }
 
-    /// `face` as a wall to leave out: one edge loop, two open uses of two edges on one curve
+    /// The loop of `es` as that of a wall to leave out: two open uses of two edges on one curve
     /// over one interval between the same two vertices, every other use a closed edge proved
     /// within `allowance` of its vertex, none of them made one with another or collapsed
-    /// already. `None` keeps the face as written.
+    /// already. `None` keeps the faces it bounds as written.
     fn hairpin(
         &mut self,
-        face: &FileFace,
+        es: &[Use],
         allowance: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<Hairpin> {
-        let [es] = face.loops.as_slice() else {
-            return None;
-        };
-        if face.points || self.joins.dropped.contains(&face.entity) {
-            return None;
-        }
         let (mut open, mut closed) = (Vec::new(), Vec::new());
         for &(e, _) in es {
             if self.joins.collapsed.contains(&e) || self.joins.merged.contains_key(&e) {
@@ -142,7 +158,6 @@ impl Reading<'_> {
             }
         }
         Some(Hairpin {
-            face: face.entity,
             kept: x,
             gone: y,
             against: a != c,
@@ -159,7 +174,7 @@ impl Reading<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> bool {
-        let Some(([v, _], (curve, [s, _]))) =
+        let Some(([v, _], (curve, [s, _], _))) =
             self.file_ends(edge).zip(self.edge_feet(edge, budget, stop))
         else {
             return false;

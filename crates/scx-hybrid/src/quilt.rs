@@ -5,7 +5,7 @@
 mod field;
 mod panels;
 
-pub use field::graph_between_caps;
+pub use field::{CapField, graph_between_caps};
 
 use scx_field::{Error, charge};
 use scx_field_mesh::sheet::Sheet;

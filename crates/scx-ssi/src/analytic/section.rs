@@ -6,8 +6,9 @@
 //! the kind's origin. Where the plane leans off the axis, `s = |(nx, ny)|`, `e_r` is the
 //! horizontal unit vector along `(nx, ny)` and `e_t = z x e_r`: `e_t` lies in the plane.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{FRAC_PI_2, TAU};
 
+use scx_curve::Curve2;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
@@ -17,7 +18,9 @@ use scx_surface::{Closed, Cone, Cylinder, Definition, Plane, Sphere, Surface, To
 
 use super::Contact::{Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, Side, step_bounds};
+use super::extruded::parallel::beside;
 use super::{Intersection, extruded, nodal, swept};
+use crate::general::Branch;
 
 pub(super) mod hyperboloid;
 pub(super) mod mouth;
@@ -76,6 +79,48 @@ pub(super) enum Order {
     PlaneFirst,
 }
 
+/// Whether the pair is a net that is an extrusion and a plane along its sweep that may meet within
+/// `tol`: the rulings where ([`extruded::may_meet`]).
+pub(crate) fn may_meet(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    tol: Length,
+) -> Vec<[Point3; 2]> {
+    match (a, b) {
+        (Surface::Nurbs(n), Surface::Plane(p)) => extruded::may_meet(n, ae, p, be, tol.mm()),
+        (Surface::Plane(p), Surface::Nurbs(n)) => extruded::may_meet(n, be, p, ae, tol.mm()),
+        _ => Vec::new(),
+    }
+}
+
+/// A place where a net of degree one along one parameter may meet a plane farther than `tol` from each
+/// of the tangent `curves` it was found to touch it along; `None` where there is none, and for any
+/// other pair ([`beside::beside`]).
+pub(crate) fn beside_tangents(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    tol: Length,
+    curves: &[Branch],
+) -> Option<Point3> {
+    let (first, n, ne, p, pe) = match (a, b) {
+        (Surface::Nurbs(n), Surface::Plane(p)) => (true, n, ae, p, be),
+        (Surface::Plane(p), Surface::Nurbs(n)) => (false, n, be, p, ae),
+        _ => return None,
+    };
+    let found: Vec<beside::Found<'_>> = curves
+        .iter()
+        .map(|c| {
+            let [on_a, on_b] = &c.pcurves;
+            let image: &[[f64; 2]] = match if first { on_a } else { on_b } {
+                Curve2::Nurbs(q) => q.points(),
+                _ => &[],
+            };
+            (&*c.curve, image)
+        })
+        .collect();
+    beside::beside(n, ne, p, pe, tol.mm(), &found)
+}
+
 /// The section of `s` over `se` by `plane` over `pe` within `tol`, its curves oriented by
 /// `order`; two planar faces read by `rims` (`s`'s, then `plane`'s) where given.
 #[expect(
@@ -91,6 +136,7 @@ pub(super) fn section(
     res: Resolution,
     order: Order,
     rims: super::Rims,
+    beyond: super::Beyond<'_>,
 ) -> Closed<Intersection> {
     let tol = tol.mm();
     if let Surface::Procedural(q) = s
@@ -117,7 +163,9 @@ pub(super) fn section(
     {
         return Closed::Solved(answer);
     }
+    // perf: an extrusion's net that `ruled` left open is read once more to be told as one.
     if let Surface::Nurbs(n) = s
+        && !extruded::is_along(n, se, plane, tol)
         && let Some(answer) = swept::plane(n, se, plane, pe, tol, res.zone().mm(), order)
     {
         return Closed::Solved(answer);
@@ -157,8 +205,8 @@ pub(super) fn section(
     };
     let flat = Part::plane(plane, pe);
     let clip = match order {
-        Order::PlaneSecond => Clip::new(part, flat, tol),
-        Order::PlaneFirst => Clip::new(flat, part, tol),
+        Order::PlaneSecond => Clip::new(part, flat, tol).over_seams(beyond.parts()),
+        Order::PlaneFirst => Clip::new(flat, part, tol).over_seams(beyond.swapped().parts()),
     };
     let n = *plane.frame().z();
     let p0 = plane.frame().origin();
@@ -191,8 +239,12 @@ pub(super) fn section(
             // than as a film: about twice the Boolean (research 88, PF2938).
             let span = heights(&Axes::new(k.frame(), k.sense()), plane, pe);
             cylinder(k, se, n, p0, span, tol, &mut found)
+                .and_then(|()| cylinder_kept(k, se, (plane, pe), span, &clip, &mut found))
         }
-        Surface::Cone(k) => cone(k, se, n, p0, tol, &mut found),
+        // Either way's line is held to the faces' trims, which an extent does not tell of.
+        Surface::Cone(k) => cone_touch(k, se, (plane, pe), &clip, &mut found)
+            .or_else(|| cone(k, se, n, p0, tol, &mut found))
+            .and_then(|()| cone_kept(k, se, (plane, pe), &clip, &mut found)),
         Surface::Sphere(k) => {
             sphere(k, plane, p0, tol, &mut found);
             Some(())
@@ -426,7 +478,7 @@ pub(super) fn cylinder(
         // Along the axis within the tolerance over the height: lines, if the true ellipse
         // stays within the tolerance of them.
         let delta = |v: f64| (d - nz * v) / s;
-        let half = |dl: f64| ((r - dl.abs()) * (r + dl.abs())).max(0.0).sqrt();
+        let half = |dl: f64| half_chord(r, dl);
         let dm = delta(vm);
         // The plane within the tolerance of the generator at the deepest over the whole
         // height (row PF839): one tangent line, by the depth rule. The depth `s (r - |delta|)`
@@ -488,25 +540,7 @@ pub(super) fn cylinder(
             return Some(());
         }
         let hm = half(dm);
-        // A line of the plane at `vm`, as the plane face clips it, reaches `hh / s^2` from there
-        // (the foot in [`line_ends`], `off` 0), where it stands `|nz| hh / s^2` off the plane:
-        // within the tolerance.
-        //
-        // The section at height `v` is `(delta(v), +-half(delta(v)))` across the axis, on the
-        // circle of radius `r`; the generator is its point at `vm`. Both coordinates count: a
-        // narrow overlap about the axis has equal half-chords at its ends while the section
-        // runs across the generator (PF7630). The ends bound the whole overlap: `delta` is
-        // linear in `v`, each side's point `r (cos a, +-sin a)` keeps to its half circle, `a`
-        // in `[0, pi]` monotone in `delta`, and the chord `2 r sin(|a - a_m| / 2)` grows with
-        // `|a - a_m|` up to `pi`. Past `|delta| = r` there is no section, and the end's
-        // `hypot` with a half-chord of 0 only grows from its value at `r`. A middle past `r` has
-        // `hm = 0`, and its squared distance from the section, `r^2 + dm^2 - 2 dm delta`, is
-        // linear in `delta`: largest at an end too.
-        if nz.abs() * hh <= tol * s * s
-            && ends
-                .iter()
-                .all(|&dl| fmath::hypot(dl - dm, half(dl) - hm) <= tol)
-        {
+        if lines_stand(r, (nz, s), d, [v0, v1], tol) {
             // The lines no deeper than the tolerance into the cylinder between them (or a miss
             // within it): one tangent line at the deepest, where it stands. Where it does not,
             // the two lines do, which lie in the plane at `vm`, if they are two; else the ellipse.
@@ -516,24 +550,481 @@ pub(super) fn cylinder(
                 return Some(());
             }
             if !shallow || hm > tol {
-                for side in [1.0, -1.0] {
-                    let at = add(add(scale(e_r, dm), scale(e_t, side * hm)), scale(Z, vm));
-                    found.line(axes.point(at), axes.z, Transversal)?;
-                }
-                return Some(());
+                return two_lines(&axes, (e_r, e_t), [dm, hm], vm, found);
             }
         }
     }
     if nz == 0.0 || s == 0.0 {
         return None;
     }
+    ellipse(&axes, r, n, p0, tol, found)
+}
+
+/// Half the chord a circle of radius `r` leaves on a line `dl` from its middle.
+fn half_chord(r: f64, dl: f64) -> f64 {
+    ((r - dl.abs()) * (r + dl.abs())).max(0.0).sqrt()
+}
+
+/// Whether the section of a cylinder of radius `r` by a plane (`nz` and `s` its normal's parts
+/// along the axis and across it, `d` its offset) stays within `tol` of the two lines through its
+/// points at the middle of the heights `[v0, v1]`, and they within `tol` of the plane.
+///
+/// A line of the plane at the middle `vm`, as the plane face clips it, reaches `hh / s^2` from
+/// there (the foot in [`line_ends`], `off` 0), where it stands `|nz| hh / s^2` off the plane:
+/// within the tolerance.
+///
+/// The section at height `v` is `(delta(v), +-half(delta(v)))` across the axis, on the
+/// circle of radius `r`; the generator is its point at `vm`. Both coordinates count: a
+/// narrow overlap about the axis has equal half-chords at its ends while the section
+/// runs across the generator (PF7630). The ends bound the whole overlap: `delta` is
+/// linear in `v`, each side's point `r (cos a, +-sin a)` keeps to its half circle, `a`
+/// in `[0, pi]` monotone in `delta`, and the chord `2 r sin(|a - a_m| / 2)` grows with
+/// `|a - a_m|` up to `pi`. Past `|delta| = r` there is no section, and the end's
+/// `hypot` with a half-chord of 0 only grows from its value at `r`. A middle past `r` has
+/// a half-chord 0, and its squared distance from the section, `r^2 + dm^2 - 2 dm delta`, is
+/// linear in `delta`: largest at an end too.
+fn lines_stand(r: f64, (nz, s): (f64, f64), d: f64, [v0, v1]: [f64; 2], tol: f64) -> bool {
+    let (vm, hh) = (0.5 * (v0 + v1), 0.5 * (v1 - v0));
+    let delta = |v: f64| (d - nz * v) / s;
+    let dm = delta(vm);
+    let hm = half_chord(r, dm);
+    nz.abs() * hh <= tol * s * s
+        && [delta(v0), delta(v1)]
+            .iter()
+            .all(|&dl| fmath::hypot(dl - dm, half_chord(r, dl) - hm) <= tol)
+}
+
+/// The two lines along a cylinder's axis at height `vm`, `dm` from it along `e_r` and `hm` to
+/// either side along `e_t`.
+fn two_lines(
+    axes: &Axes,
+    (e_r, e_t): ([f64; 3], [f64; 3]),
+    [dm, hm]: [f64; 2],
+    vm: f64,
+    found: &mut Found,
+) -> Option<()> {
+    for side in [1.0, -1.0] {
+        let at = add(add(scale(e_r, dm), scale(e_t, side * hm)), scale(Z, vm));
+        found.line(axes.point(at), axes.z, Transversal)?;
+    }
+    Some(())
+}
+
+/// [`cylinder`]'s tangent line held to the faces, the plane face's over `pe` and heights `span`
+/// (row PF8112): the line stands for the wall's strip within the tolerance of the plane, as wide
+/// as the chord `2 sqrt(2 r depth)`, so a face can hold a side of that strip, where the plane
+/// crosses the wall, and not the line. Where one does ([`Clip::loses`]) the crossing itself is the
+/// answer. `None` where that has no closed form to tell by and the line is off the faces: an empty
+/// answer is given only where neither the line nor the crossing is on both.
+fn cylinder_kept(
+    k: &Cylinder,
+    se: &Extent2d,
+    (plane, pe): (&Plane, &Extent2d),
+    span: [f64; 2],
+    clip: &Clip<'_>,
+    found: &mut Found,
+) -> Option<()> {
+    // Untold: the tangent line is given only where the wall is no deeper than the tolerance in the
+    // plane over all the heights the two share ([`cylinder`]'s `line`), so it is a touch.
+    if clip.untold() || found.raws.iter().all(|raw| raw.contact == Transversal) {
+        return Some(());
+    }
+    let (n, p0, tol) = (*plane.frame().z(), plane.frame().origin(), clip.tolerance());
+    let axes = Axes::new(k.frame(), k.sense());
+    let r = k.radius().mm();
+    let (nl, s, e_r, e_t) = lean(&axes, n);
+    let (nz, d) = (nl[2], n.dot(p0 - axes.o));
+    let (sweep, face) = step_bounds(|p| k.to_step(p), se);
+    let Some([v0, v1]) = cut_heights(face, span) else {
+        return Some(());
+    };
+    let ends = [v0, v1].map(|v| (r, v));
+    let offs = ends.map(|(r, v)| (r, d - nz * v));
+    let (half, sure) = widest(offs, s, computed_to(&axes, (r, 0.0), face, p0));
+    let (_, deep) = widest(offs, s, read_to(&axes, ends, (n, p0)));
+    let to = scale(e_r, (offs[0].1 + offs[1].1).signum());
+    let strip = Strip {
+        e_t,
+        half,
+        reach: half + strays((&axes, e_t), &found.raws, face),
+        middle: (axes.point(scale(to, r)), axes.z),
+        shallow: !deep || half <= tol,
+    };
+    // The crossing and the line are one place, or the wall ends short of the crossing.
+    if strip.reach <= tol || ends_short(sweep, to, r, half + tol) {
+        return Some(());
+    }
+    if !deep && touch_stands(&axes, (plane, pe), &strip, face, clip, &found.raws) {
+        return Some(());
+    }
+    let mut exact = Found::default();
+    let told = if lines_stand(r, (nz, s), d, [v0, v1], tol) {
+        let vm = 0.5 * (v0 + v1);
+        let dm = (d - nz * vm) / s;
+        let hm = half_chord(r, dm);
+        // No chord: the plane misses the wall within the tolerance.
+        if hm > 0.0 {
+            two_lines(&axes, (e_r, e_t), [dm, hm], vm, &mut exact)?;
+        }
+        Some(())
+    } else if nz == 0.0 {
+        None
+    } else {
+        ellipse(&axes, r, n, p0, tol, &mut exact)
+    };
+    // A miss whose depth is within the rounding of its own terms is not told to be one.
+    let told = told.filter(|()| sure || half <= tol || !exact.raws.is_empty());
+    kept(told, exact, &axes, (plane, pe), &strip, face, clip, found)
+}
+
+/// [`cone`]'s generators through the apex held to the faces, as [`cylinder_kept`]: one tangent
+/// generator for a wall within the tolerance of the plane, or two for a plane that passes the
+/// apex within it. Either may stand `sqrt(2 rho tol)` along the plane from where the plane crosses
+/// the cone, so a face can hold the crossing and not the generator (row PF8112).
+fn cone_kept(
+    k: &Cone,
+    se: &Extent2d,
+    (plane, pe): (&Plane, &Extent2d),
+    clip: &Clip<'_>,
+    found: &mut Found,
+) -> Option<()> {
+    let lines = |raw: &Raw| matches!(raw.shape, Shape::Line { .. });
+    if !found.raws.iter().any(lines) {
+        return Some(());
+    }
+    let (n, p0, tol) = (*plane.frame().z(), plane.frame().origin(), clip.tolerance());
+    let axes = Axes::new(k.frame(), k.sense());
+    let r = k.radius().mm();
+    let kk = fmath::tan(k.half_angle());
+    let leant = lean(&axes, n);
+    let (nl, s, e_r, e_t) = leant;
+    let za = -r / kk;
+    let (sweep, face) = step_bounds(|p| k.to_step(p), se);
+    let d = n.dot(p0 - axes.o);
+    // The offset from the apex, from the face's own middle: a slender cone's apex is so far off
+    // that its place's rounding is not small beside a depth within the tolerance.
+    let delta = d - nl[2] * za;
+    let over = delta.abs() / s;
+    let rho = face
+        .map(|v| (r + kk * v).abs())
+        .into_iter()
+        .fold(0.0, f64::max);
+    let ends = face.map(|v| (r + kk * v, v));
+    let offs = ends.map(|(r, v)| (r, d - nl[2] * v));
+    let (half, sure) = widest(offs, s, computed_to(&axes, (r, kk), face, p0));
+    let (_, deep) = widest(offs, s, read_to(&axes, ends, (n, p0)));
+    let to = scale(e_r, (offs[0].1 + offs[1].1).signum());
+    let strip = Strip {
+        e_t,
+        half,
+        reach: half + strays((&axes, e_t), &found.raws, face),
+        middle: (
+            axes.point([0.0, 0.0, za]),
+            *axes.vec(add(scale(to, kk), Z)).normalized()?,
+        ),
+        shallow: !deep || half <= tol,
+    };
+    // Faces the caller has not told of: a wall no deeper than the tolerance in the plane is a touch,
+    // wherever its line runs. The lines alone do not bound that: the plane moved to the apex and two
+    // generators taken as one each give up to the tolerance, and the two add (row PF8112).
+    if clip.untold()
+        && meeting_heights(&axes, e_t, plane, pe, half, face).is_none_or(|[lo, hi]| {
+            let past = off_sweep(sweep, to);
+            let c = past.map_or(1.0, |apart| fmath::sin_cos(apart).1);
+            let side = (offs[0].1 + offs[1].1).signum();
+            let sunk = |v: f64| s * (r + kk * v).max(0.0) * c - side * (d - nl[2] * v);
+            sunk(lo).max(sunk(hi)) + computed_to(&axes, (r, kk), face, p0) <= tol
+        })
+    {
+        return Some(());
+    }
+    let least = ends.iter().fold(f64::INFINITY, |m, e| m.min(e.0));
+    if ends_short(sweep, to, least, half + tol)
+        || !deep && touch_stands(&axes, (plane, pe), &strip, face, clip, &found.raws)
+    {
+        return Some(());
+    }
+    let mut exact = Found::default();
+    // Moving the plane by `delta` to the apex moves its line across the axis at any height by
+    // `over`, and the half-chord there by at most the root of `(2 rho + over) over`: within the
+    // tolerance the plane passes the apex.
+    let told = if (2.0 * rho + over) * over <= tol * tol {
+        let (_, sin, dirs) = generators(&axes, kk, &leant);
+        if sin > 0.0 {
+            let apex = axes.point([0.0, 0.0, za]);
+            for dir in dirs {
+                exact.line(apex, dir, Transversal)?;
+            }
+        }
+        Some(())
+    } else {
+        conic(&axes, (kk, za), &leant, delta, face, tol, &mut exact)
+    };
+    // A miss whose depth is within the rounding of its own terms is not told to be one.
+    let told = told.filter(|()| sure || half <= tol || !exact.raws.is_empty());
+    kept(told, exact, &axes, (plane, pe), &strip, face, clip, found)
+}
+
+/// Where a plane may cross a wall beside one of its generators, and the lines read for it.
+struct Strip {
+    /// Across the strip, along the plane, in the wall's axes.
+    e_t: [f64; 3],
+    /// How far the crossing is from the strip's middle at most.
+    half: f64,
+    /// And from any of the lines.
+    reach: f64,
+    /// The deepest generator, the strip's middle: a point and the unit along it.
+    middle: (Point3, Vec3),
+    /// The crossing's depth is within the rounding it is read to, or it is one place with the middle:
+    /// a touch there is as true.
+    shallow: bool,
+}
+
+/// `found`'s lines, or `exact`, the crossing they stand for, where it runs on both faces and they
+/// do not; a touch along the strip's middle, where a crossing that shallow is one and the faces hold
+/// it. Where the crossing was not `told` the lines are kept if one of them runs on the faces over
+/// all the heights where the plane face meets the strip, or it stays clear of the strip, over the
+/// heights `face`; else nothing says what the lines leave out, and there is no answer.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the two readings, the strip, the plane's face and the clip"
+)]
+fn kept(
+    told: Option<()>,
+    exact: Found,
+    axes: &Axes,
+    (plane, pe): (&Plane, &Extent2d),
+    strip: &Strip,
+    face: [f64; 2],
+    clip: &Clip<'_>,
+    found: &mut Found,
+) -> Option<()> {
+    let stands = if told.is_some() {
+        !clip.loses(*plane.frame().z(), &found.raws, &exact.raws, strip.reach)
+    } else {
+        let Some(all) = meeting_heights(axes, strip.e_t, plane, pe, strip.half, face) else {
+            return Some(());
+        };
+        // Along one of the lines, its runs on the faces reach over all of those heights.
+        found.raws.iter().any(|raw| {
+            let Shape::Line { o, d } = raw.shape else {
+                return false;
+            };
+            let mut runs = heights_of(axes, (o, d), clip.held_over(o, d));
+            runs.extend(clear_heights(axes, all, (o, d), strip, clip));
+            swept::covers(runs, all, clip.tolerance())
+        })
+    };
+    if stands {
+        return Some(());
+    }
+    if strip.shallow {
+        let mut touch = Found::default();
+        touch.line(strip.middle.0, strip.middle.1, Tangent)?;
+        let at = Strip {
+            reach: strip.half,
+            ..*strip
+        };
+        if touch_stands(axes, (plane, pe), &at, face, clip, &touch.raws) {
+            *found = touch;
+            return Some(());
+        }
+    }
+    told?;
+    *found = exact;
+    Some(())
+}
+
+/// The heights of `all` over `axes` where one of the pair's own faces is proved to hold nothing of
+/// the crossing beside `line`: nothing as near the line as that can be, or nothing in the strip.
+fn clear_heights(
+    axes: &Axes,
+    all: [f64; 2],
+    line: (Point3, Vec3),
+    strip: &Strip,
+    clip: &Clip<'_>,
+) -> Vec<[f64; 2]> {
+    let clear = |(o, d): (Point3, Vec3), by: f64| {
+        let run = over_heights(axes, (o, d), all);
+        let clear = run.map(|run| clip.clear_along(o, d, run, by + clip.tolerance()));
+        heights_of(axes, (o, d), clear.unwrap_or_default())
+    };
+    let mut runs = clear(line, strip.reach);
+    runs.extend(clear(strip.middle, strip.half));
+    runs
+}
+
+/// The run of the line `o + t d` over the heights `all` of `axes`; `None` for a line across them.
+fn over_heights(axes: &Axes, (o, d): (Point3, Vec3), all: [f64; 2]) -> Option<[f64; 2]> {
+    let (at, rise) = (axes.local(o)[2], axes.local_vec(d)[2]);
+    let mut run = all.map(|z| (z - at) / rise);
+    run.sort_by(f64::total_cmp);
+    run.iter().all(|t| t.is_finite()).then_some(run)
+}
+
+/// Whether a wall over the angles `[u0, u1]` ends more than `by` short of its generator towards the
+/// unit `to` in its axes, `rho` its least radius: then no crossing within `by` of that is on it.
+fn ends_short(sweep: [f64; 2], to: [f64; 3], rho: f64, by: f64) -> bool {
+    // The chord across the gap, or the whole radius where the gap is wider than a quarter turn.
+    off_sweep(sweep, to).is_some_and(|apart| rho * fmath::sin_cos(apart.min(FRAC_PI_2)).0 > by)
+}
+
+/// The angle from a wall over the angles `[u0, u1]` to its generator towards the unit `to` in its
+/// axes; `None` where that is on the wall.
+fn off_sweep([u0, u1]: [f64; 2], to: [f64; 3]) -> Option<f64> {
+    let u = fmath::atan2(to[1], to[0]);
+    let past = (u - u0).rem_euclid(TAU);
+    (past > u1 - u0).then(|| (past - (u1 - u0)).min(TAU - past))
+}
+
+/// Half the widest chord a plane may cut from a wall between two ends, each its radius and the
+/// plane's offset from the axis along its normal (`s` the normal's part across the axis), the
+/// offsets known to `off`, and whether the plane is told to run past the wall at all: the chord's
+/// square is `(rho - o) (rho + o)`, `o` the offset across the axis, each factor linear, and the
+/// smaller is the depth.
+fn widest(ends: [(f64, f64); 2], s: f64, off: f64) -> (f64, bool) {
+    let most = |side: f64| {
+        ends.iter()
+            .map(|&(rho, o)| rho + (side * o + off) / s)
+            .fold(0.0, f64::max)
+    };
+    let (near, far) = (most(-1.0), most(1.0));
+    ((near * far).sqrt(), near.min(far) > 2.0 * off / s)
+}
+
+/// How far the lines among `raws` stand from the middle between a crossing's two sides, along `e_t`
+/// in the axes, over the heights `face`: a wall's sweep may end beside the deepest generator, and the
+/// line then stands at that end ([`touched_end`]).
+fn strays((axes, e_t): (&Axes, [f64; 3]), raws: &[Raw], face: [f64; 2]) -> f64 {
+    let mut most = 0.0_f64;
+    for raw in raws {
+        if let Shape::Line { o, d } = raw.shape {
+            let ([x, y, z], [dx, dy, dz]) = (axes.local(o), axes.local_vec(d));
+            for v in face {
+                let t = if dz == 0.0 { 0.0 } else { (v - z) / dz };
+                most = most.max(((x + t * dx) * e_t[0] + (y + t * dy) * e_t[1]).abs());
+            }
+        }
+    }
+    most
+}
+
+/// Whether the `lines` stand for a crossing whose depth is within the rounding it is read to, where
+/// a touch is as true as the crossing. (A pair made tangent 1e6 mm out reads 1e-10 deep, 4e-5 wide.)
+/// One line must be held all along the heights over `face` where the crossing can be (`strip`): by
+/// the faces' trims, over their seams, or beside it one of the pair's own faces holds nothing, or from an end
+/// of what is held one rim across the strip parts the two by its lean ([`Clip::rims_past`]). The pair's own faces hold some of it, so the
+/// answer is never a miss. Elsewhere the crossing is read and compared like any other.
+fn touch_stands(
+    axes: &Axes,
+    (plane, pe): (&Plane, &Extent2d),
+    strip: &Strip,
+    face: [f64; 2],
+    clip: &Clip<'_>,
+    lines: &[Raw],
+) -> bool {
+    let Some(all) = meeting_heights(axes, strip.e_t, plane, pe, strip.half, face) else {
+        return false;
+    };
+    let tol = clip.tolerance();
+    lines.iter().any(|raw| {
+        let Shape::Line { o, d } = raw.shape else {
+            return false;
+        };
+        let line = (o, d);
+        let held = clip.held_over(o, d);
+        let mut runs = clear_heights(axes, all, line, strip, clip);
+        // From each end of what is held, one rim that leans across the whole strip parts the line and
+        // the crossing by no more than its lean, where both faces only end.
+        if let Some(run) = over_heights(axes, line, all) {
+            let past = clip.rims_past(line, run, &held, strip.reach + tol);
+            runs.extend(heights_of(axes, line, past));
+        }
+        runs.extend(heights_of(axes, line, held));
+        swept::covers(runs, all, tol) && clip.runs_held(o, d).iter().any(|&[a, b]| b - a > tol)
+    })
+}
+
+/// The heights over `axes` of `runs` of the line `o + t d`, each its lower end first.
+fn heights_of(axes: &Axes, (o, d): (Point3, Vec3), runs: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let height = |t: f64| axes.local(o + d * t)[2];
+    runs.into_iter()
+        .map(|run| {
+            let [a, b] = run.map(height);
+            [a.min(b), a.max(b)]
+        })
+        .collect()
+}
+
+/// How far the depth of a plane through `p0` past the wall about `axes`, its radius `r + k v` over
+/// the heights `v` of `face`, may be from that of the two as they are stored, by the rounding of the
+/// terms it is computed from. Places far out are read by their difference, so they add nothing.
+fn computed_to(axes: &Axes, (r, k): (f64, f64), face: [f64; 2], p0: Point3) -> f64 {
+    let w = p0 - axes.o;
+    let high = face.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    scx_num::certified::gamma(16) * (w.x.abs() + w.y.abs() + w.z.abs() + r + (1.0 + k.abs()) * high)
+}
+
+/// How far the depth may be from the one meant, the plane (normal `n`, through `p0`) and the wall
+/// (`ends` its rims, each its radius and height) being copies rounded where they stand: only what the
+/// normal reads of a coordinate counts ([`rounding`](scx_surface::parting::rounding)).
+fn read_to(axes: &Axes, ends: [(f64, f64); 2], (n, p0): (Vec3, Point3)) -> f64 {
+    let rims: Vec<[f64; 3]> = ends
+        .iter()
+        .flat_map(|&(r, v)| [[r, 0.0, v], [-r, 0.0, v], [0.0, r, v], [0.0, -r, v]])
+        .map(|q| axes.point(q))
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    scx_surface::parting::rounding(n, p0, &rims)
+}
+
+/// The ellipse a cylinder of radius `r` about `axes` has with the plane through `p0` of unit
+/// normal `n`, neither square to the axis nor along it; `None` where it is too long for its
+/// precision.
+fn ellipse(axes: &Axes, r: f64, n: Vec3, p0: Point3, tol: f64, found: &mut Found) -> Option<()> {
+    let (nl, _, _, e_t) = lean(axes, n);
+    let nz = nl[2];
     let semi = r / nz.abs();
     if semi * PRECISION > tol {
         return None;
     }
     let w = axes.vec(e_t);
     let a = n.cross(w) * semi;
-    found.conic(axes.point([0.0, 0.0, d / nz]), a, w * r, false, Transversal);
+    let c = axes.point([0.0, 0.0, n.dot(p0 - axes.o) / nz]);
+    found.conic(c, a, w * r, false, Transversal);
+    Some(())
+}
+
+/// [`cylinder`] over the whole plane, a crossing given as the section's own ellipse: not the circle
+/// or the two lines that stand up to the tolerance from it, for a caller that states how far its
+/// curves stand (PF7179). Where the section is the circle to a double, or the plane holds the axis's
+/// direction, those are the section; a touch and a miss are read as there.
+pub(super) fn cylinder_exact(
+    k: &Cylinder,
+    se: &Extent2d,
+    n: Vec3,
+    p0: Point3,
+    tol: f64,
+    found: &mut Found,
+) -> Option<()> {
+    let mut read = Found::default();
+    cylinder(
+        k,
+        se,
+        n,
+        p0,
+        [f64::NEG_INFINITY, f64::INFINITY],
+        tol,
+        &mut read,
+    )?;
+    let axes = Axes::new(k.frame(), k.sense());
+    let r = k.radius().mm();
+    let nz = axes.local_vec(n)[2];
+    let crosses = read.raws.iter().any(|raw| raw.contact == Transversal);
+    if crosses && nz != 0.0 && r / nz.abs() > r {
+        return ellipse(&axes, r, n, p0, tol, found);
+    }
+    found.raws.append(&mut read.raws);
     Some(())
 }
 
@@ -597,6 +1088,127 @@ fn touched_end(
     }
 }
 
+/// A cone's face lying along a plane face: the one tangent line, by the depth rule, where the
+/// plane stays within the tolerance of the generator nearest it over all of the face's heights
+/// (a [`cylinder`]'s rule, row PF839, for a cone). `None` elsewhere: [`cone`] reads it.
+///
+/// The generator's depth past the plane, `s rho - |d - nz v|`, is linear in the height `v` while
+/// the plane stays on one side of the axis, so its two ends bound it. [`cone`] reads the depth
+/// from the apex, which may lie far off the face: a cone tilted so that its narrow rim stands a
+/// hair clear of a plate and its wide rim `5e-6` in it was read as two crossings, twice that
+/// deep, and the lens between them went from a Boolean's result with no record (PF7624).
+///
+/// The heights are not cut to the plane face's: a plane square to the axis has next to none there, so
+/// any generator would lie along it. Nor is a circle that lies within the tolerance of the plane all
+/// round a touch.
+///
+/// The line stands for the faces' whole meeting only where the extents leave it as long as that
+/// ([`meeting_heights`]). A cone face whose sweep misses the deepest generator, or a plane face
+/// that keeps the flank and not the line, would clip the line away and leave a miss. Both ends of
+/// the line's run must lie on both faces too: a run is kept by its pieces' middles, so along a side
+/// nearly parallel to it the run may end past that side by more than the tolerance. Between two
+/// ends that hold it holds, its place on the plane being linear and its angle on the cone one, read
+/// at the wider rim as well. Elsewhere [`cone`] reads the pair.
+fn cone_touch(
+    k: &Cone,
+    se: &Extent2d,
+    (plane, pe): (&Plane, &Extent2d),
+    clip: &Clip<'_>,
+    found: &mut Found,
+) -> Option<()> {
+    let (n, p0, tol) = (*plane.frame().z(), plane.frame().origin(), clip.tolerance());
+    let axes = Axes::new(k.frame(), k.sense());
+    let r = k.radius().mm();
+    let kk = fmath::tan(k.half_angle());
+    if kk == 0.0 || !kk.is_finite() {
+        return None;
+    }
+    let (nl, s, e_r, e_t) = lean(&axes, n);
+    let d = n.dot(p0 - axes.o);
+    let (sweep, face) = step_bounds(|p| k.to_step(p), se);
+    // Each end's radius and the plane's offset from the axis there, along `n`.
+    let ends = face.map(|v| (r + kk * v, d - nl[2] * v));
+    let one_side = ends[0].1 * ends[1].1 > 0.0 && ends.iter().all(|&(rho, _)| rho >= 0.0);
+    let gap = |c: f64| {
+        ends.iter()
+            .map(|&(rho, off)| (s * rho * c - off.abs()).abs())
+            .fold(0.0, f64::max)
+    };
+    let turns = ends.iter().any(|&(rho, _)| s * rho > tol);
+    if !one_side || !turns || gap(1.0) > tol {
+        return None;
+    }
+    let deepest = scale(e_r, ends[0].1.signum());
+    let dir = touched_end(sweep, deepest, gap, tol).unwrap_or(deepest);
+    let apex = axes.point([0.0, 0.0, -r / kk]);
+    let along = *axes.vec(add(scale(dir, kk), Z)).normalized()?;
+    let runs = clip.runs(apex, along);
+    let &[run] = runs.as_slice() else {
+        return None;
+    };
+    if !run.iter().all(|&t| clip.contains(apex + along * t)) {
+        return None;
+    }
+    let (half, _) = widest(ends, s, 0.0);
+    let ran = run.map(|t| axes.local(apex + along * t)[2]);
+    let ran = [ran[0].min(ran[1]), ran[0].max(ran[1])];
+    if let Some([lo, hi]) = meeting_heights(&axes, e_t, plane, pe, half, face)
+        && (ran[0] - lo > tol || hi - ran[1] > tol)
+    {
+        return None;
+    }
+    // The direction checked, not one made a unit again.
+    let line = Shape::Line { o: apex, d: along };
+    found.raws.push(Raw::new(line, Tangent));
+    Some(())
+}
+
+/// The heights along `axes`' axis over which the plane face over `pe` can meet a wall that stays
+/// within `half` of the plane through the axis square to `e_t`, over the heights `face`: the
+/// face's rectangle cut to that strip, whose points two numbers fix, the offset along `e_t` and
+/// the height, where the plane is not square to the axis. `None` where the cut leaves nothing.
+fn meeting_heights(
+    axes: &Axes,
+    e_t: [f64; 3],
+    plane: &Plane,
+    pe: &Extent2d,
+    half: f64,
+    face: [f64; 2],
+) -> Option<[f64; 2]> {
+    let (u0, u1, v0, v1) = (pe.x_min(), pe.x_max(), pe.y_min(), pe.y_max());
+    let mut left: Vec<[f64; 2]> = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+        .into_iter()
+        .map(|(u, v)| {
+            let [x, y, z] = axes.local(plane.point(Point2::new(u, v)));
+            [x * e_t[0] + y * e_t[1], z]
+        })
+        .collect();
+    // Each side of the strip as a function not negative inside it.
+    let sides: [&dyn Fn([f64; 2]) -> f64; 4] = [
+        &|[y, _]| half - y,
+        &|[y, _]| half + y,
+        &|[_, z]| z - face[0],
+        &|[_, z]| face[1] - z,
+    ];
+    for inside in sides {
+        let mut cut = Vec::with_capacity(left.len() + 1);
+        for (&a, &b) in left.iter().zip(left.iter().cycle().skip(1)) {
+            let (fa, fb) = (inside(a), inside(b));
+            if fa >= 0.0 {
+                cut.push(a);
+            }
+            if (fa >= 0.0) != (fb >= 0.0) {
+                let t = fa / (fa - fb);
+                cut.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            }
+        }
+        left = cut;
+    }
+    left.iter().fold(None, |span, &[_, z]| {
+        Some(span.map_or([z, z], |[lo, hi]: [f64; 2]| [lo.min(z), hi.max(z)]))
+    })
+}
+
 /// A cone: an ellipse, a circle, a parabola, a hyperbola's branch, generators or the apex.
 ///
 /// Worked from the apex, where the cone is `rho = k z'` and the plane is `n . p' = delta`:
@@ -623,7 +1235,8 @@ pub(super) fn cone(
     if kk == 0.0 || !kk.is_finite() {
         return None;
     }
-    let (nl, s, e_r, e_t) = lean(&axes, n);
+    let leant = lean(&axes, n);
+    let (nl, s, e_r, _) = leant;
     let nz = nl[2];
     let za = -r / kk;
     let apex = axes.point([0.0, 0.0, za]);
@@ -661,13 +1274,84 @@ pub(super) fn cone(
             return Some(());
         }
     }
+    // Off the apex: the conic. An ellipse is that however near the apex the plane passes.
+    let ellipse = nz * nz - kk * kk * s * s > 0.0;
+    if delta.abs() > tol || ellipse && !parabolic((kk, za), (nz, s), delta, [v0, v1], tol) {
+        return conic(&axes, (kk, za), &leant, delta, [v0, v1], tol, found);
+    }
+    if s == 0.0 {
+        return None;
+    }
+    // Through the apex, at least as steep as a generator: the generators in the plane.
+    let (cos, sin, dirs) = generators(&axes, kk, &leant);
+    let rho = (kk * v0 + r).abs().max((kk * v1 + r).abs());
+    // Between the generators the cone leaves the plane by at most `s rho (1 - |cos|)` (at
+    // the thin sector's middle); within the tolerance they are one tangent generator there.
+    if s * rho * sin * sin / (1.0 + cos.abs()) <= tol {
+        let along = axes.vec(add(scale(e_r, cos.signum() * kk), Z));
+        found.line(apex, along, Tangent)?;
+    } else {
+        for dir in dirs {
+            found.line(apex, dir, Transversal)?;
+        }
+    }
+    Some(())
+}
+
+/// A plane's normal in a kind's axes ([`lean`]).
+type Leant = ([f64; 3], f64, [f64; 3], [f64; 3]);
+
+/// The directions, one per unit of height, of the two generators of a cone of slope `kk` in the
+/// plane through its apex, and the cosine and sine of the angle about the axis each stands from
+/// the plane's lean; the sine 0 where the plane holds none.
+fn generators(axes: &Axes, kk: f64, &(nl, s, e_r, e_t): &Leant) -> (f64, f64, [Vec3; 2]) {
+    let cos = (-nl[2] / (s * kk)).clamp(-1.0, 1.0);
+    let sin = (1.0 - cos * cos).max(0.0).sqrt();
+    let dirs = [1.0, -1.0].map(|side| {
+        axes.vec(add(
+            scale(add(scale(e_r, cos), scale(e_t, side * sin)), kk),
+            Z,
+        ))
+    });
+    (cos, sin, dirs)
+}
+
+/// Whether the parabola stands for the conic of [`cone`]'s section over the heights: dropping
+/// `e alpha^2` moves no point of it by more than the tolerance.
+fn parabolic(
+    (kk, za): (f64, f64),
+    (nz, s): (f64, f64),
+    delta: f64,
+    [v0, v1]: [f64; 2],
+    tol: f64,
+) -> bool {
     let e = nz * nz - kk * kk * s * s;
     let g = 2.0 * delta * s * nz * (1.0 + kk * kk);
     // alpha's reach over the heights (linear in the height, so at the ends); the parabola
     // moves a point by e alpha^2 / g to first order, the factor 2 covering the rest.
     let alpha = |v: f64| ((v - za) - delta * nz) / s;
     let reach = alpha(v0).abs().max(alpha(v1).abs());
-    let parabolic = s != 0.0 && 2.0 * e.abs() * reach * reach <= tol * g.abs();
+    s != 0.0 && 2.0 * e.abs() * reach * reach <= tol * g.abs()
+}
+
+/// The conic of [`cone`]'s section, `delta` the plane's offset from the apex at the height `za`
+/// (not 0), however near the apex it passes: the ellipse, the parabola or the hyperbola's branch
+/// over `heights`, nothing where it lies on the other nappe. `None` where it is
+/// beyond its precision.
+fn conic(
+    axes: &Axes,
+    (kk, za): (f64, f64),
+    &(nl, s, e_r, e_t): &Leant,
+    delta: f64,
+    heights: [f64; 2],
+    tol: f64,
+    found: &mut Found,
+) -> Option<()> {
+    let nz = nl[2];
+    let apex = axes.point([0.0, 0.0, za]);
+    let e = nz * nz - kk * kk * s * s;
+    let g = 2.0 * delta * s * nz * (1.0 + kk * kk);
+    let parabolic = parabolic((kk, za), (nz, s), delta, heights, tol);
     if e > 0.0 && !parabolic {
         // An ellipse about apex + delta n + alpha_c e1, e1 = -nz e_r + s z in the plane:
         // semi-axes |delta k| / e along e1 and |delta k| / sqrt(e) along e_t, on the nappe
@@ -690,7 +1374,7 @@ pub(super) fn cone(
         found.conic(c, axes.vec(e1) * sa, axes.vec(e_t) * sb, false, Transversal);
         return Some(());
     }
-    if delta.abs() > tol && parabolic {
+    if parabolic {
         // The parabola beta^2 = g alpha - c0: its vertex at alpha_v = c0 / g, opening along
         // sign(g) e1, beta = 2 F t for F = |g| / 4. It lies on the nappe where
         // k delta nz > 0, as the ellipse does.
@@ -709,7 +1393,7 @@ pub(super) fn cone(
         found.parabola(v, x, axes.vec(e_t) * (2.0 * f));
         return Some(());
     }
-    if delta.abs() > tol && e < 0.0 {
+    if e < 0.0 {
         // A hyperbola about the ellipse's centre, semi-axes |delta k| / |e| along e1 and
         // |delta k| / sqrt|e| along e_t; its vertices at z' = (delta nz +- s |delta k|) / e,
         // so the branch on the nappe (k z' > 0) opens along sign(k) e1.
@@ -724,29 +1408,7 @@ pub(super) fn cone(
         found.hyperbola(c, axes.vec(e1) * (sa * kk.signum()), axes.vec(e_t) * sb);
         return Some(());
     }
-    if delta.abs() > tol || s == 0.0 {
-        return None;
-    }
-    // Through the apex, at least as steep as a generator: the generators in the plane.
-    let cos = (-nz / (s * kk)).clamp(-1.0, 1.0);
-    let sin = (1.0 - cos * cos).max(0.0).sqrt();
-    let rho = (kk * v0 + r).abs().max((kk * v1 + r).abs());
-    let dir = |side: f64| {
-        axes.vec(add(
-            scale(add(scale(e_r, cos), scale(e_t, side * sin)), kk),
-            Z,
-        ))
-    };
-    // Between the generators the cone leaves the plane by at most `s rho (1 - |cos|)` (at
-    // the thin sector's middle); within the tolerance they are one tangent generator there.
-    if s * rho * sin * sin / (1.0 + cos.abs()) <= tol {
-        let along = axes.vec(add(scale(e_r, cos.signum() * kk), Z));
-        found.line(apex, along, Tangent)?;
-    } else {
-        found.line(apex, dir(1.0), Transversal)?;
-        found.line(apex, dir(-1.0), Transversal)?;
-    }
-    Some(())
+    None
 }
 
 /// A sphere: a circle, a touch point or nothing.

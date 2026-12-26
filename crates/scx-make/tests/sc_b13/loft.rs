@@ -877,8 +877,9 @@ fn a_loft_to_a_point_that_would_sink_into_itself_is_placed_by_height() {
 
 /// The slices of a loft to a point placed by height that thin to nothing on the way (PF6872): with a
 /// second section `k = 0.01` times the first and the point at `h = 12` its scale is
-/// `(1 - v)(1 - 141 v / 125)`, so the loft is one point at `v = 125 / 141`, a neck the writer has no
-/// vertex for. Narrowed one way alone it is a segment there, along which the wall meets itself.
+/// `(1 - v)(1 - 141 v / 125)`, so the loft is one point at `v = 125 / 141`, and two lobes that share a
+/// vertex there (`loft_neck`). Narrowed one way alone it is a segment there, along which the wall
+/// meets itself: refused.
 #[test]
 fn a_loft_to_a_point_that_thins_to_nothing_on_the_way_is_refused() {
     use scx_make::loft::{LoftError, LoftRefusal};
@@ -890,18 +891,12 @@ fn a_loft_to_a_point_that_thins_to_nothing_on_the_way_is_refused() {
         )
     };
     let to = scx_num::vector3d::Point3::new(40.0, 0.0, 12.0);
-    for (name, first, second) in [
-        ("rectangles", rect(10.0, 5.0), rect(0.1, 0.05)),
-        ("circles", circle([0.0; 2], 10.0), circle([0.0; 2], 0.1)),
-        ("narrowed one way", rect(10.0, 5.0), rect(10.0, 0.05)),
-    ] {
-        let sections = [level(0.0, first), level(10.0, second)];
-        match with_cx(|cx| loft_to_point(&sections, to, LoftEnd::Free, cx)) {
-            Err(scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::Pinched { at }))) => {
-                assert!((at - 125.0 / 141.0).abs() < 1e-9, "{name}: {at}");
-            }
-            other => panic!("{name}: {other:?}"),
+    let sections = [level(0.0, rect(10.0, 5.0)), level(10.0, rect(10.0, 0.05))];
+    match with_cx(|cx| loft_to_point(&sections, to, LoftEnd::Free, cx)) {
+        Err(scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::Pinched { at }))) => {
+            assert!((at - 125.0 / 141.0).abs() < 1e-9, "{at}");
         }
+        other => panic!("{other:?}"),
     }
     // The same at the chord lengths, the point overhead or a little to the side.
     for (a, b, x, want) in [
@@ -948,8 +943,8 @@ fn a_loft_to_a_point_that_thins_to_nothing_on_the_way_is_refused() {
             other => panic!("{end:?} {x} {h}: {other:?}"),
         }
     }
-    // With the point overhead the skin at the chord lengths has such a neck, one point with the wall
-    // facing out on both sides: built, as the pin builds it.
+    // With the point overhead the skin at the chord lengths has such a neck: two lobes, where the pin
+    // builds one wall through the point.
     let sections = [
         level(0.0, circle([0.0; 2], 10.0)),
         level(10.0, circle([0.0; 2], 0.1)),

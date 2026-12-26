@@ -212,8 +212,8 @@ pub(super) fn translate(
             cx,
             &mut budget,
             |cx| {
-                scx_local::move_faces(body, &picked, scx_local::Motion::Translate(v), cx)
-                    .map_err(OffsetError::Local)
+                scx_local::move_faces_unread(body, &picked, scx_local::Motion::Translate(v), cx)
+                    .map_err(OffsetError::of_move)
             },
             |d| Some(&d.report),
         )?;
@@ -483,16 +483,9 @@ fn finish(
     body: &Brep,
     picked: &[FaceId],
     map: &Affine,
-    mut made: Done<Moved>,
+    made: Done<Moved>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    if made.body.lumps().next().is_none() {
-        return Err(OffsetError::NoSolid);
-    }
-    crate::join::gate(&made.body, cx)?;
-    // Replace tool-local origins by the original moving faces. A wall
-    // that left the stock has no descendant.
-    let bounds = made.body.bounding_box().ok_or(OffsetError::NoSolid)?;
     let moved: Vec<_> = picked
         .iter()
         .filter_map(|&id| {
@@ -500,6 +493,21 @@ fn finish(
             Some((id, surface))
         })
         .collect();
+    finish_on(&moved, made, cx)
+}
+
+fn finish_on(
+    moved: &[(FaceId, Surface)],
+    mut made: Done<Moved>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    if made.body.lumps().next().is_none() {
+        return Err(OffsetError::NoSolid);
+    }
+    crate::join::gate_moved(&made.body, cx)?;
+    // Replace tool-local origins by the original moving faces. A wall
+    // that left the stock has no descendant.
+    let bounds = made.body.bounding_box().ok_or(OffsetError::NoSolid)?;
     for (id, source) in &mut made.changes.faces.created {
         let Some(face) = made.body.face(*id) else {
             continue;
@@ -516,7 +524,7 @@ fn finish(
             .copied()
             .filter(|o| !matches!(o, Origin::Operand(..)))
             .collect();
-        for (g, surface) in &moved {
+        for (g, surface) in moved {
             if scx_surface::same_surface(surface, face.surface(), &bounds, cx.doc.resolution()) {
                 old.push(Origin::Face(*g));
             }
@@ -527,6 +535,7 @@ fn finish(
 }
 
 mod contact;
+pub(super) mod ridge;
 mod section;
 mod stepped;
 fn heal(
@@ -541,6 +550,6 @@ fn heal(
         |cx| scx_local::delete_faces(body, picked, cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
-    cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
+    cx.metered(&mut budget, |cx| crate::join::gate_moved(&healed.body, cx))?;
     Ok(Some(healed.kind()))
 }

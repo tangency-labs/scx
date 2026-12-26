@@ -7,6 +7,13 @@
 //! before the work budget runs out leaves them **unresolved**; the gate then reports the
 //! comparison as inconclusive, never as holding.
 //!
+//! **Along.** Two edges whose ends pair up within the reach are first walked together from one
+//! end to the other by the kernel's paired path ([`Curve::proved_along`], row PF8132): one
+//! certified march whose bounds cover both edges at once, both ways, with no foot searched for
+//! over a whole curve. What it does not prove goes on to the two proofs below, each of them
+//! complete by itself. An edge pair with no such ends (a closed curve cut at another seam)
+//! starts there.
+//!
 //! **Within.** Each edge's interval is cut at its curve's hull breaks (a NURBS curve's
 //! knots, a circle or an ellipse every quarter turn), so every span, however short, is
 //! looked at. Each span is handed to the kernel's proof [`Curve::proved_near`]: the span's
@@ -423,6 +430,25 @@ fn way(
     }
 }
 
+/// The pairs of parameters a walk of both curves together runs between (module docs, "Along"):
+/// the first's ends, each with the end of the second it lies within `reach` of. Where both ways
+/// round pair them (closed curves), the one whose quarter points lie nearer. Sampled: it only
+/// chooses the path the proof bounds.
+fn paired_ends(
+    (curve, lo, hi): (&Curve, f64, f64),
+    (other, olo, ohi): (&Curve, f64, f64),
+    reach: f64,
+) -> Option<([f64; 2], [f64; 2])> {
+    let apart = |t: f64, s: f64| curve.point(t).distance(other.point(s));
+    let quarter = |from: f64, to: f64| from + 0.25 * (to - from);
+    [(olo, ohi), (ohi, olo)]
+        .into_iter()
+        .filter(|&(s, e)| apart(lo, s) <= reach && apart(hi, e) <= reach)
+        .map(|(s, e)| (apart(quarter(lo, hi), quarter(s, e)), s, e))
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|(_, s, e)| ([lo, s], [hi, e]))
+}
+
 /// The gap between edges `a` and `b` against `reach` (mm), charging `budget`.
 #[must_use]
 pub fn gap(a: &Track<'_>, b: &Track<'_>, reach: f64, budget: &mut Budget, stop: &Stop) -> Gap {
@@ -477,6 +503,17 @@ pub fn gap(a: &Track<'_>, b: &Track<'_>, reach: f64, budget: &mut Budget, stop: 
             if let Some(w) = witness(side, (curve, t), other, reach, budget) {
                 return Gap::Apart(w);
             }
+        }
+    }
+    // cascade: the walk of both edges together, then each way by itself (module docs, "Along");
+    // each is a whole proof, and the walk is one unit of work, whatever it proves
+    if let Some((from, to)) = paired_ends(ca, cb, reach) {
+        if budget.charge(1).is_err() {
+            return Gap::Unresolved;
+        }
+        // the reach shrunk past FLOOR (module docs, "Scale")
+        if let Ok(true) = (ca.0).proved_along(cb.0, from, to, reach * SHRINK, budget, stop) {
+            return Gap::Within;
         }
     }
     let one = way(0, ca, b, cb, reach, budget, stop);

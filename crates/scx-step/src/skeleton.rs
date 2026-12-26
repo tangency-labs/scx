@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use scx_p21::error::EntityCause;
+use scx_p21::exchange::InIdOrder;
 use scx_p21::product::BodyKind;
 use scx_p21::{Exchange, Instance, P21Error, Param};
 
@@ -26,7 +27,9 @@ pub enum ShellRole {
     /// `Assembly::closed` over `Kind::Model`). The assembly makes the shells that do not
     /// close [`ShellRole::Sheet`] and keeps this role on those that do.
     Model,
-    /// A shell of a surface model read as the surface it is ([`ClosedModels::Surfaces`]):
+    /// A shell of a surface model read as the surface it is ([`ClosedModels::Surfaces`], and
+    /// any of a `FACE_BASED_SURFACE_MODEL`, whose faces bound nothing), or a shell on its own in
+    /// a file that ends early ([`Exchange::ends_early`]):
     /// where its edges close, it bounds a region that holds no material; the assembly makes
     /// one that does not close [`ShellRole::Sheet`].
     ///
@@ -58,7 +61,8 @@ pub struct FacePlan {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShellPlan {
     /// The `CLOSED_SHELL` or `OPEN_SHELL` (the shell an oriented shell wraps); for a face
-    /// read on its own ([`Unlisted::Face`]), the face.
+    /// read on its own ([`Unlisted::Face`]), the face; for the faces of a
+    /// `FACE_BASED_SURFACE_MODEL`, all its sets in one, the model.
     pub entity: u64,
     /// Its role in the body.
     pub role: ShellRole,
@@ -73,6 +77,28 @@ pub struct ShellPlan {
 }
 
 pub(crate) type Result<T> = core::result::Result<T, P21Error>;
+
+/// What the build reads a face bound's loop as, with that record's parameters.
+#[derive(Clone, Copy)]
+pub(crate) enum Loop<'a> {
+    /// A `VERTEX_LOOP`.
+    Vertex(&'a [Param]),
+    /// A `POLY_LOOP`.
+    Poly(&'a [Param]),
+    /// An `EDGE_LOOP`.
+    Edge(&'a [Param]),
+}
+
+impl<'a> Loop<'a> {
+    /// `e` as a loop: of an instance with the records of more than one kind of loop, the first
+    /// of the kinds above. `None` where it is no loop.
+    pub(crate) fn of(e: &'a Instance) -> Option<Self> {
+        e.record("VERTEX_LOOP")
+            .map(Self::Vertex)
+            .or_else(|| e.record("POLY_LOOP").map(Self::Poly))
+            .or_else(|| e.record("EDGE_LOOP").map(Self::Edge))
+    }
+}
 
 pub(crate) fn fail(id: u64, cause: EntityCause) -> P21Error {
     P21Error::entity(id, cause)
@@ -172,13 +198,41 @@ fn face(ex: &Exchange, id: u64) -> Result<FacePlan> {
     plain_face(ex, id)
 }
 
+/// The attributes of a face with a surface, which the build makes a face of: an `ADVANCED_FACE`
+/// or `FACE_SURFACE`.
+fn face_params(e: &Instance) -> Option<&[Param]> {
+    e.record("ADVANCED_FACE")
+        .or_else(|| e.record("FACE_SURFACE"))
+}
+
+/// The face the build makes of `e`, `#id`, by the id it lists it under ([`FacePlan::entity`]): its
+/// own, or the face an `ORIENTED_FACE` wraps. As [`face`] reads them, one level only.
+pub(crate) fn face_entity(all: &InIdOrder<'_>, id: u64, e: &Instance) -> Option<u64> {
+    // A complex instance has the two attributes of its own in its record, after no others.
+    let wraps = if e.is_complex() { 0 } else { 2 };
+    let id = match e.record("ORIENTED_FACE") {
+        Some(p) => p.get(wraps)?.as_ref_id()?,
+        None => id,
+    };
+    face_params(all.get(id)?).map(|_| id)
+}
+
+/// The edge the build makes of `e`, `#id`, by the id it lists it under: an `EDGE_CURVE`'s own, or
+/// that of the one an `ORIENTED_EDGE` or `SEAM_EDGE` wraps.
+pub(crate) fn edge_entity(all: &InIdOrder<'_>, id: u64, e: &Instance) -> Option<u64> {
+    let wrapped = e.record("ORIENTED_EDGE").or_else(|| e.record("SEAM_EDGE"));
+    let wraps = if e.is_complex() { 0 } else { 3 };
+    let id = match wrapped {
+        Some(p) => p.get(wraps)?.as_ref_id()?,
+        None => id,
+    };
+    all.get(id)?.has("EDGE_CURVE").then_some(id)
+}
+
 /// An `ADVANCED_FACE` or `FACE_SURFACE`.
 fn plain_face(ex: &Exchange, id: u64) -> Result<FacePlan> {
     let e = get(ex, id)?;
-    let p = e
-        .record("ADVANCED_FACE")
-        .or_else(|| e.record("FACE_SURFACE"))
-        .ok_or_else(|| wrong(e, id, "a face with a surface"))?;
+    let p = face_params(e).ok_or_else(|| wrong(e, id, "a face with a surface"))?;
     let bounds = refs(id, p, 1)?.len();
     let surface = reference(id, p, 2)?;
     let same_sense = param(id, p, 3, "a boolean")?.as_bool().ok_or_else(|| {
@@ -227,12 +281,16 @@ fn shell(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
     plain(ex, id, role)
 }
 
-/// A `CLOSED_SHELL` or `OPEN_SHELL`.
+/// A `CLOSED_SHELL` or `OPEN_SHELL`, or the `CONNECTED_FACE_SET` they are kinds of.
 fn plain(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
     let e = get(ex, id)?;
     let (p, closed) = if let Some(p) = e.record("CLOSED_SHELL") {
         (p, true)
     } else if let Some(p) = e.record("OPEN_SHELL") {
+        (p, false)
+    } else if role == ShellRole::Surface
+        && let Some(p) = e.record("CONNECTED_FACE_SET")
+    {
         (p, false)
     } else {
         return Err(wrong(e, id, "a shell"));
@@ -286,6 +344,25 @@ pub(crate) fn body(
                 }
             }
             Ok((SolidOrSheet::Sheet, shells))
+        }
+        BodyKind::FaceBasedSurfaceModel => {
+            // Its sets may meet along edges, as the faces of one do, so all are one shell, a set
+            // turned by its orientation turned face by face.
+            let mut all = ShellPlan {
+                entity: id,
+                role: ShellRole::Surface,
+                closed: false,
+                reversed: false,
+                faces: Vec::new(),
+            };
+            for set in refs(id, p, 1)? {
+                let set = shell(ex, set, ShellRole::Surface).map_err(|x| x.within(id))?;
+                all.faces.extend(set.faces.into_iter().map(|mut f| {
+                    f.reversed ^= set.reversed;
+                    f
+                }));
+            }
+            Ok((SolidOrSheet::Sheet, vec![all]))
         }
         _ => Err(wrong(e, id, "a body this crate reads")),
     }
@@ -346,7 +423,8 @@ const REFER_DEPTH: usize = 64;
 /// model no other entity refers to, then every shell no solid, model or other shell lists,
 /// then every face no shell lists (each a one-face sheet), in id order within each. A
 /// presentation's reference (a style, a layer, an invisibility) does not count: a styled loose
-/// shell is still unlisted. The pin's `solidcore_step::topology::roots`.
+/// shell is still unlisted. The pin's `solidcore_step::topology::roots`, which knows no
+/// `FACE_BASED_SURFACE_MODEL`: one that nothing lists is not read.
 pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
     fn refer(p: &Param, out: &mut BTreeSet<u64>, depth: usize) {
         match p {
@@ -376,6 +454,7 @@ pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
     }
     let kind = |name: &str| {
         scx_p21::product::body_kind(name)
+            .filter(|k| *k != BodyKind::FaceBasedSurfaceModel)
             .map(Unlisted::Body)
             .or_else(|| SHELL_ITEMS.contains(&name).then_some(Unlisted::Shell))
             .or_else(|| FACE_ITEMS.contains(&name).then_some(Unlisted::Face))
@@ -398,6 +477,10 @@ pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
 /// An unlisted item's kind and shells ([`unlisted`]): a solid or model as [`body`] reads it,
 /// a shell on its own as a surface model of it ([`ShellRole::Model`]: material where its edges
 /// close, as the pin's `item_shells` reads it), a face on its own as a sheet of it.
+///
+/// Of a file that ends early ([`Exchange::ends_early`]) a shell on its own is the surface it is
+/// ([`ShellRole::Surface`]), never material: the record that listed it may be missing, and with
+/// it the solid's other shells (a solid without its voids would read as a whole one).
 pub(crate) fn unlisted_body(
     ex: &Exchange,
     id: u64,
@@ -406,7 +489,14 @@ pub(crate) fn unlisted_body(
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
     match kind {
         Unlisted::Body(k) => body(ex, id, k, closed_models),
-        Unlisted::Shell => Ok((SolidOrSheet::Sheet, vec![shell(ex, id, ShellRole::Model)?])),
+        Unlisted::Shell => {
+            let role = if ex.ends_early.is_some() {
+                ShellRole::Surface
+            } else {
+                ShellRole::Model
+            };
+            Ok((SolidOrSheet::Sheet, vec![shell(ex, id, role)?]))
+        }
         Unlisted::Face => Ok((
             SolidOrSheet::Sheet,
             vec![ShellPlan {

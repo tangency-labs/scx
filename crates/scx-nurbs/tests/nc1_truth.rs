@@ -25,6 +25,7 @@
 )]
 
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_nurbs::deviation;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
 
@@ -283,6 +284,32 @@ fn the_removal_bound_covers_the_sampled_move_and_a_tighter_tolerance_keeps_the_k
     assert!(c.remove_knot(0.0, 1, 1.0).is_err());
 }
 
+/// The line `x = u` with a break it does not need at 1/2, held to the same line drawn on its own
+/// domain and on longer ones. The curves agree wherever both are drawn, so only the domains tell.
+#[test]
+fn a_knot_stays_where_the_curve_it_is_held_to_has_another_domain() {
+    let line = |k: &[f64]| {
+        let at = k[1..k.len() - 1].iter().map(|&u| [u, 0.0, 0.0]).collect();
+        NurbsCurve::<3>::new(kv(1, k), at, None).unwrap()
+    };
+    let c = line(&[0.0, 0.0, 0.5, 1.0, 1.0]);
+    let gone = c
+        .remove_knot_against(&line(&[0.0, 0.0, 1.0, 1.0]), 0.5, 1, 1e-9)
+        .unwrap();
+    assert_eq!(gone.removed, 1);
+    assert_eq!(gone.curve.knots(), [0.0, 0.0, 1.0, 1.0]);
+    for drawn in [
+        [0.0, 0.0, 2.0, 2.0],
+        [-1.0, -1.0, 1.0, 1.0],
+        [-1.0, -1.0, 2.0, 2.0],
+    ] {
+        let kept = c.remove_knot_against(&line(&drawn), 0.5, 1, 1e-9).unwrap();
+        assert_eq!(kept.removed, 0, "{drawn:?}");
+        assert_eq!(kept.curve, c, "{drawn:?}");
+        assert_eq!(kept.bound, 0.0, "{drawn:?}");
+    }
+}
+
 #[test]
 fn a_linear_extension_runs_along_the_end_tangents_at_the_end_speed() {
     let c = cubic();
@@ -431,6 +458,81 @@ fn an_unclamped_curve_clamps_to_itself() {
     for u in samples(c.domain(), 20) {
         assert!(dist(k.point(u, ABOVE).unwrap(), c.point(u, ABOVE).unwrap()) <= 1e-15);
     }
+}
+
+/// Rational ends whose weight falls to nothing past the domain, though it is at least 1/2 on it. The
+/// first has only its unused last knot off the end, so it is clamped with its own points; the second
+/// ends by a knot at 2 outside its domain: `f(1, 1)` is 2/3 of the way from `f(-1, 1)`, weight 1, to
+/// `f(1, 2)`, weight 1/2, on the homogeneous points. Each also turned round.
+#[test]
+fn a_rational_end_is_clamped_whatever_its_weight_past_it() {
+    let at = vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]];
+    let given = |knots: [f64; 6]| {
+        NurbsCurve::new(kv(2, &knots), at.clone(), Some(vec![1.0, 1.0, 0.5])).unwrap()
+    };
+    let clamped = [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+    let c = given([-1.0, -1.0, -1.0, 1.0, 1.0, 1.0 + f64::EPSILON]);
+    assert_eq!(c.clamped().unwrap(), given(clamped));
+    let turned = c.reversed().clamped().unwrap();
+    assert_eq!(turned, given(clamped).reversed());
+    let c = given([-1.0, -1.0, -1.0, 1.0, 2.0, 3.0]);
+    for (k, last) in [
+        (c.clamped().unwrap(), 2),
+        (c.reversed().clamped().unwrap(), 0),
+    ] {
+        assert_eq!(k.knots(), clamped);
+        assert!((k.weights().unwrap()[last] - 2.0 / 3.0).abs() <= 1e-15);
+        assert!(dist(k.points()[last], [1.5, 0.5]) <= 1e-15);
+        assert_eq!(k.points()[1], [1.0, 1.0]);
+        assert_eq!(k.points()[2 - last], [0.0, 0.0]);
+    }
+}
+
+/// A last weight of `2^-40` with a knot outside the end by `e = 2^-52`: the end takes `e / (2 + e)`
+/// of the point before it, which weighs `2^40` times as much, so it stands at `y = 1 / 8193`, not on
+/// the last point. The end evaluated before and after clamping, and turned round.
+#[test]
+fn a_light_end_keeps_its_heavy_neighbour_s_share_when_clamped() {
+    let light = fmath::powi(2.0, -40);
+    let knots = [-1.0, -1.0, -1.0, 1.0, 1.0 + f64::EPSILON, 2.0];
+    let at = vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]];
+    let c = NurbsCurve::new(kv(2, &knots), at, Some(vec![1.0, 1.0, light])).unwrap();
+    let want = [16385.0 / 8193.0, 1.0 / 8193.0];
+    let k = c.clamped().unwrap();
+    assert!(k.knot_vector().is_clamped());
+    for c in [&c, &k] {
+        assert!(dist(c.point(1.0, BELOW).unwrap(), want) <= 1e-15);
+    }
+    assert!(dist(*k.points().last().unwrap(), want) <= 1e-15);
+    let turned = c.reversed();
+    let k = turned.clamped().unwrap();
+    assert!(k.knot_vector().is_clamped());
+    for c in [&turned, &k] {
+        assert!(dist(c.point(-1.0, ABOVE).unwrap(), want) <= 1e-15);
+    }
+    assert!(dist(k.points()[0], want) <= 1e-15);
+}
+
+/// A last span of half a rounding of its end, 1: as long a step past the end comes back to it. The
+/// end lies 1/3 of the way from the last point but one to the last, the span's share of it and the
+/// one after; so does the start of the curve turned round about 0.
+#[test]
+fn an_unclamped_end_after_half_a_rounding_is_clamped() {
+    let (e, h) = (f64::EPSILON, 1.0 - 0.5 * f64::EPSILON);
+    let at = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]];
+    let knots = [0.0, 0.0, 0.0, h, h, 1.0, 1.0 + e, 2.0];
+    let c = NurbsCurve::new(kv(2, &knots), at.to_vec(), None).unwrap();
+    let k = c.clamped().unwrap();
+    assert_eq!(k.knots(), [0.0, 0.0, 0.0, h, h, 1.0, 1.0, 1.0]);
+    assert!(dist(*k.points().last().unwrap(), [3.0 + 1.0 / 3.0, 0.0]) <= 4e-15);
+    let turned = knots.iter().rev().map(|&k| -k).collect::<Vec<_>>();
+    let points = at.iter().rev().copied().collect();
+    let k = NurbsCurve::new(kv(2, &turned), points, None)
+        .unwrap()
+        .clamped()
+        .unwrap();
+    assert_eq!(k.knots(), [-1.0, -1.0, -1.0, -h, -h, 0.0, 0.0, 0.0]);
+    assert!(dist(k.points()[0], [3.0 + 1.0 / 3.0, 0.0]) <= 4e-15);
 }
 
 /// A trim `1e-7` beside the middle knot of a radius-16 half circle keeps the short span

@@ -20,10 +20,10 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::{Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
@@ -420,4 +420,337 @@ fn a_blend_over_several_bites_is_one_band() {
     one_band_over(2, "prove", &b, rim(&b), ROUND, Proofs::Prove);
     let far = disc(2000.0, 0.0, &[-30.0, 60.0]);
     one_band_over(2, "x 2000", &far, rim(&far), ROUND, Proofs::Sample);
+}
+
+/// Row PF7107: the bitten disc as nets (its NURBS twin), its rim blended by every size: each is
+/// built on the planes and cylinders the nets are proved to be, a small one too, so the solid,
+/// its counts and its one band are the analytic disc's.
+#[test]
+fn a_bitten_discs_nurbs_twin_is_blended_as_the_disc() {
+    let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    let b = twin(&disc(0.0, 0.0, &[-30.0]));
+    let small = [Ask::Round(5.0, KEEP), Ask::Bevel(5.0)];
+    for ask in PAST_THE_BITE.into_iter().chain(small) {
+        one_band("twin", &b, rim(&b), ask, Proofs::Sample);
+    }
+    one_band("twin, prove", &b, rim(&b), ROUND, Proofs::Prove);
+    for law in [KEEP, EdgeOverflow::RollPast] {
+        let ask = Ask::Round(22.0, law);
+        let out = blended(&b, rim(&b), ask, Proofs::Sample).unwrap();
+        assert_eq!((bands(&out), counts(&out)), (1, [4, 6, 4]), "{ask:?}");
+        let (got, want) = (vol(&out), truth(ask, 1.0));
+        assert!(
+            (got - want).abs() < 1e-9 * want,
+            "{ask:?}: {got} for {want}"
+        );
+    }
+    let across = twin(&disc(0.0, 0.0, &[180.0]));
+    one_band("twin, 180", &across, rim(&across), ROUND, Proofs::Sample);
+    let two = twin(&disc(0.0, 0.0, &[-30.0, 60.0]));
+    one_band_over(2, "twin", &two, rim(&two), ROUND, Proofs::Sample);
+}
+
+/// With geometry promotion off no net is read as the cylinder it is: the twin's round past the
+/// bite keeps its named refusal, and a small one is built on the nets.
+#[test]
+fn a_twin_is_left_on_its_nets_with_promotion_off() {
+    let b = scx_bodyq::nurbs_twin(&disc(0.0, 0.0, &[-30.0]), &[])
+        .unwrap()
+        .body;
+    let run = |r: f64| {
+        let doc = Document::default();
+        let settings = Settings::new().with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: rim(&b),
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        blend_with(&b, &asks, &BlendOptions::default(), cx).map(|d| d.done.body)
+    };
+    let past = run(12.0).map(|b| counts(&b));
+    assert!(
+        matches!(
+            past,
+            Err(scx_blend::InsertError::Geom {
+                cause: scx_blend::GeomError::RunOut { .. },
+                ..
+            })
+        ),
+        "{past:?}"
+    );
+    let small = run(5.0).unwrap();
+    let nets = small
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)));
+    assert!(nets.count() >= 4);
+}
+
+/// The disc bitten at -30 degrees with a blind elliptic pocket 3 deep in its underside, clear of the bite and of the rim. With
+/// `mouth` the pocket's mouth is rounded by 0.5, four procedural faces beside the bottom. Then
+/// its NURBS twin, those faces kept.
+fn pocketed_twin(mouth: bool) -> Brep {
+    use scx_make::{Span, extrude};
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_planar::{Region, Segment};
+
+    let c = Point2::new(-20.0, 10.0);
+    let ends = [(4.0, 0.0), (0.0, 3.0), (-4.0, 0.0), (0.0, -3.0)]
+        .map(|(x, y)| Point2::new(c.x + x, c.y + y));
+    let next = ends.into_iter().cycle().skip(1);
+    let hole = ends
+        .into_iter()
+        .zip(next)
+        .map(|(a, b)| {
+            let to = [a, b];
+            Segment::ellipse(c, Vec2::new(4.0, 0.0), 0.75, to, Sense::Forward)
+        })
+        .collect();
+    let res = Document::default().resolution();
+    let hole = Region::new(hole, vec![], res).unwrap();
+    let body = with_cx(Proofs::Sample, |cx| {
+        let part = disc(0.0, 0.0, &[-30.0]);
+        let pocket = extrude(&hole, &Frame::WORLD, Span::new(mm(-1.0), mm(3.0)), cx)
+            .unwrap()
+            .body;
+        boolean(&part, &pocket, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let body = if mouth {
+        let edges = mouth_of(&body);
+        assert_eq!(edges.len(), 4);
+        blended(
+            &body,
+            edges,
+            Ask::Round(0.5, EdgeOverflow::default()),
+            Proofs::Sample,
+        )
+        .unwrap()
+    } else {
+        body
+    };
+    let keep: Vec<_> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(keep.len(), if mouth { 4 } else { 0 });
+    scx_bodyq::nurbs_twin(&body, &keep).unwrap().body
+}
+
+/// `body` without its edges' records of zero, which say what no record does.
+fn unrecorded(body: &Brep) -> Brep {
+    let mut d = body.edit();
+    for e in body.edges() {
+        if e.accuracy().is_some_and(|r| r.acc.length() == mm(0.0)) {
+            d.edge_mut(e.id()).unwrap().accuracy = None;
+        }
+    }
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// The edges about the pocket of [`pocketed_twin`] on the bottom.
+fn mouth_of(body: &Brep) -> Vec<EdgeId> {
+    body.edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.mid(), interval.max()]
+                    .iter()
+                    .all(|&t| {
+                        let q = curve.point(t);
+                        q.z.abs() < 1e-9 && fmath::hypot(q.x + 20.0, q.y - 10.0) < 5.0
+                    })
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// [`pocketed_twin`] with a rounded mouth, one edge of which, far from the rim, records `acc` mm
+/// on `basis`, and that edge.
+fn mouth_recorded(acc: f64, basis: Basis) -> (Brep, EdgeId) {
+    let b = pocketed_twin(true);
+    let e = *mouth_of(&b).first().unwrap();
+    let mut d = b.edit();
+    d.edge_mut(e).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+        acc: Accuracy::new(mm(acc)).unwrap(),
+        basis,
+    }));
+    let b = d
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    (b, e)
+}
+
+/// A certificate that an edge lies on the intersection of its faces' surfaces exactly.
+fn on_the_intersection() -> Cert {
+    Cert {
+        claim: Claim::CurveToIntersection,
+        bound: mm(0.0),
+        method: Method::Interval,
+        reads: Reads::NONE,
+    }
+}
+
+/// The bottom of `body`: the face with every pocket edge on it.
+fn bottom_is_a_net(body: &Brep) -> bool {
+    let mouth = mouth_of(body);
+    body.faces()
+        .filter(|f| f.loops().len() == 2 && f.uses().any(|u| mouth.contains(&u.edge().id())))
+        .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+}
+
+/// The rim of `b`, a [`pocketed_twin`], blended: one more face, on a torus or a cone, a clean
+/// check, and the material the plain bitten disc loses.
+fn blended_beside_the_pocket(name: &str, b: &Brep, ask: Ask) -> Brep {
+    let out =
+        blended(b, rim(b), ask, Proofs::Sample).unwrap_or_else(|e| panic!("{name} {ask:?}: {e}"));
+    assert_eq!(out.faces().count(), b.faces().count() + 1, "{name} {ask:?}");
+    let exact =
+        |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Torus(_) | Surface::Cone(_));
+    assert_eq!(out.faces().filter(exact).count(), 1, "{name} {ask:?}");
+    let r = with_cx(Proofs::Sample, |cx| {
+        scx_check::check(&out, cx, Scope::Feature)
+    })
+    .unwrap();
+    assert!(r.list.is_empty(), "{name} {ask:?}: {:?}", r.list);
+    // the disc less the bite, the lens of two circles
+    let whole = {
+        let t = fmath::acos(B / (2.0 * R));
+        let lens = B * B * t + R * R * (PI - 2.0 * t) - B * (R * R - B * B / 4.0).sqrt();
+        (PI * R * R - lens) * H
+    };
+    let (got, want) = (vol(b) - vol(&out), whole - truth(ask, 1.0));
+    assert!(
+        (got - want).abs() < 1e-9 * whole,
+        "{name} {ask:?}: took {got} for {want}"
+    );
+    out
+}
+
+/// Row PF7107, t2 1246H: the faces beside the bite's wall go on their planes with no edge met
+/// again, so what stands across their other edges is not asked: a pocket far from the blend,
+/// whose rounded mouth is procedural, stops neither a small blend nor one past the bite.
+#[test]
+fn a_procedural_round_across_the_bottom_does_not_stop_the_rim() {
+    let sizes = [Ask::Round(5.0, KEEP), Ask::Bevel(5.0), ROUND];
+    let bodies = [
+        ("sharp mouth", pocketed_twin(false)),
+        ("round mouth", pocketed_twin(true)),
+        // the pass before asked for edges with no record at all, and then failed the edit
+        ("round mouth, no records", unrecorded(&pocketed_twin(true))),
+    ];
+    for (name, b) in bodies {
+        for ask in sizes {
+            let out = blended_beside_the_pocket(name, &b, ask);
+            assert!(!bottom_is_a_net(&out), "{name} {ask:?}");
+        }
+    }
+}
+
+/// A face beside the wall with an edge not proved to stay on its plane (here one that records
+/// an accuracy) is left on its net, chosen before anything is made: a small blend, which does
+/// not need it, is made on the rest; one past the bite, which does, keeps its named refusal.
+#[test]
+fn a_bottom_not_proved_flat_to_its_edges_is_left_on_its_net() {
+    let (b, _) = mouth_recorded(1e-6, Basis::Measured);
+    for ask in [Ask::Round(5.0, KEEP), Ask::Bevel(5.0)] {
+        let out = blended_beside_the_pocket("recorded", &b, ask);
+        assert!(bottom_is_a_net(&out), "{ask:?}");
+    }
+    let past = blended(&b, rim(&b), ROUND, Proofs::Sample).unwrap_err();
+    assert!(past.contains("PassesOverEndFace"), "{past}");
+}
+
+/// t2 1253F: a zero beside a debt states no accuracy, so the bottom goes on its plane, and the
+/// edge keeps the mark: its debt is still owed.
+#[test]
+fn a_mark_alone_stays_on_an_edge_of_a_bottom_put_on_its_plane() {
+    let owed = Owed::PcurveEdgeGap;
+    let (b, e) = mouth_recorded(0.0, Basis::Deferred { owed });
+    let out = blended_beside_the_pocket("a mark", &b, Ask::Round(5.0, KEEP));
+    assert!(!bottom_is_a_net(&out));
+    let r = out.edge(e).unwrap().accuracy().unwrap();
+    assert_eq!((r.stated(), r.basis.owes()), (None, Some(owed)));
+}
+
+/// Row PF8011: a length a turn of the body left of a proof, inside the resolution, keeps no bottom on
+/// its net, as no record does not. The edge still has it, for the volume to close its faces by,
+/// now as its distance from each of them: the plane is not where they met.
+#[test]
+fn a_length_left_of_a_proof_stays_on_an_edge_of_a_bottom_put_on_its_plane() {
+    let left = |claim| {
+        Basis::Unproven(Cert {
+            claim,
+            bound: mm(1e-6),
+            ..on_the_intersection()
+        })
+    };
+    let (b, e) = mouth_recorded(1e-6, left(Claim::CurveToIntersection));
+    let out = blended_beside_the_pocket("left of a proof", &b, Ask::Round(5.0, KEEP));
+    assert!(!bottom_is_a_net(&out));
+    let r = out.edge(e).unwrap().accuracy().unwrap();
+    assert_eq!(
+        (r.acc.length(), r.basis),
+        (mm(1e-6), left(Claim::CurveOnSurfaces))
+    );
+}
+
+/// Row PF8011: a turn leaves a certified zero unproven beside a procedural round, and the zero stays on the
+/// edge. The bottom, which goes on its plane as made, is then left on its net, and the rim is
+/// rounded the same.
+#[test]
+fn a_certified_zero_a_turn_leaves_unproven_keeps_the_bottom_on_its_net() {
+    let (b, e) = mouth_recorded(0.0, Basis::Certified(on_the_intersection()));
+    // about the pocket's own axis, so the mouth and the rim are found where they were
+    let axis = Point3::new(-20.0, 10.0, 0.0);
+    let turn = scx_num::math::Affine::rotation(axis, Vec3::Z, 0.7).unwrap();
+    let mut d = b.edit();
+    d.transform(&turn, &Document::default()).unwrap();
+    let b = d
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    // of each surface: the map's rounding moves where they meet
+    let zero = Recorded {
+        acc: Accuracy::ZERO,
+        basis: Basis::Unproven(Cert {
+            claim: Claim::CurveOnSurfaces,
+            ..on_the_intersection()
+        }),
+    };
+    assert_eq!(b.edge(e).unwrap().accuracy(), Some(&zero));
+    let out = blended_beside_the_pocket("turned", &b, Ask::Round(5.0, KEEP));
+    assert!(bottom_is_a_net(&out));
+    assert_eq!(out.edge(e).unwrap().accuracy(), Some(&zero));
+}
+
+/// t2 1253F: a stated zero says the edge lies on the net exactly. The plane the net is proved to
+/// be may be off the edge within the tolerance, so the claim does not outlive the net. An
+/// unproven zero is no such statement, and its missing proof is not dropped: the bottom stays.
+#[test]
+fn a_stated_zero_is_retired_from_an_edge_of_a_bottom_put_on_its_plane() {
+    let ask = Ask::Round(5.0, KEEP);
+    for basis in [Basis::Certified(on_the_intersection()), Basis::Measured] {
+        let (b, e) = mouth_recorded(0.0, basis);
+        assert!(b.edge(e).unwrap().accuracy().unwrap().stated().is_some());
+        let out = blended_beside_the_pocket("a stated zero", &b, ask);
+        assert!(!bottom_is_a_net(&out), "{basis:?}");
+        assert_eq!(out.edge(e).unwrap().accuracy(), None, "{basis:?}");
+    }
+    let basis = Basis::Unproven(on_the_intersection());
+    let (b, e) = mouth_recorded(0.0, basis);
+    let out = blended_beside_the_pocket("an unproven zero", &b, ask);
+    assert!(bottom_is_a_net(&out));
+    assert_eq!(out.edge(e).unwrap().accuracy().unwrap().basis, basis);
 }

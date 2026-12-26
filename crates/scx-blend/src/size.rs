@@ -189,7 +189,8 @@ impl EdgeLaw {
 
     /// The B-spline law of `measure` asking for `round` ([`LawRound`]): degree `degree` (one
     /// to three), clamped `knots` (nondecreasing, the first and last `degree + 1` each equal,
-    /// no interior knot repeated more than `degree` times) and control values `values`, the
+    /// no interior knot repeated more than `degree` times; an end knot repeated more often goes,
+    /// with the control value it leaves without effect) and control values `values`, the
     /// first at vertex `from` and the knots' range mapped onto the edge, or the chain of edges,
     /// evenly along its length (row `PF5833`; along an edge with a corner of the law inside it,
     /// or whose length cannot be measured, evenly in the edge's parameter:
@@ -217,7 +218,12 @@ impl EdgeLaw {
             knots: knots.len(),
             values: values.len(),
         };
-        if !(1..LAW_VALUES).contains(&p) || knots.len() != values.len() + p + 1 {
+        // the degree before anything counts with it
+        if !(1..LAW_VALUES).contains(&p) {
+            return Err(bad);
+        }
+        let (knots, values) = without_idle_ends(p, knots, values);
+        if knots.len() != values.len() + p + 1 {
             return Err(bad);
         }
         // the pin's count bound, `law_ok`'s `2..=MAX_LAW_RADII` (two or fewer values with
@@ -763,6 +769,38 @@ impl Lengthwise {
     }
 }
 
+/// `knots` and `values` of a law of `degree` without the control values that have no effect: each
+/// repeat of an end knot past `degree + 1` carries an outermost value whose basis function has no
+/// length to act over, and goes with it (solidcore's `FilletLaw::without_idle_ends`, #38560).
+fn without_idle_ends<'a>(
+    degree: usize,
+    knots: &'a [f64],
+    values: &'a [Length],
+) -> (&'a [f64], &'a [Length]) {
+    let idle = |same: usize| same.saturating_sub(degree + 1);
+    let first = idle(
+        knots
+            .iter()
+            .take_while(|&k| Some(k) == knots.first())
+            .count(),
+    );
+    let last = idle(
+        knots
+            .iter()
+            .rev()
+            .take_while(|&k| Some(k) == knots.last())
+            .count(),
+    );
+    let kept = (
+        knots.get(first..knots.len().saturating_sub(last)),
+        values.get(first..values.len().saturating_sub(last)),
+    );
+    match kept {
+        (Some(k), Some(v)) => (k, v),
+        _ => (knots, values),
+    }
+}
+
 /// Inserts knot `u` (inside the knots' range) once into the degree-`p` B-spline of knots
 /// `knots` and control values `pts` (Boehm): the curve is unchanged.
 fn insert_knot(knots: &mut Vec<f64>, pts: &mut Vec<f64>, p: usize, u: f64) {
@@ -907,6 +945,20 @@ impl Size {
             Self::Radius(r) => Some(r),
             _ => None,
         }
+    }
+
+    /// Whether the size on `section` is a chamfer of distances on the chord profile, which
+    /// is held at every station: each foot the asked distance from the edge along its face's
+    /// section in the plane square to the edge ([`DefSize::Chords`]), on every link of every
+    /// chain alike (row `PF1992`, Brett's ruling D70 = B, D59). A distance and angle
+    /// (row `PF5618`), explicit offsets and a two-distance conic keep their wedge's offsets.
+    #[must_use]
+    pub fn held_law(&self, section: Section) -> bool {
+        section == Section::Chord
+            && matches!(
+                self,
+                Self::Chamfer(Chamfer::Equal(_) | Chamfer::Distances { .. })
+            )
     }
 
     /// A chamfer's setbacks in the trace's support order, `faces`, to be held at every
@@ -1354,10 +1406,11 @@ pub enum SizeError {
         edge: EdgeId,
         /// The face in the way.
         face: FaceId,
-        /// For an equal chamfer that cuts: a size whose line clears the faces beside every edge
-        /// of the chain, one a rounding wider not doing so; the largest that does where one of
-        /// the two faces is straight in the section. `None` where the chain's sections are not
-        /// all exact, a foot of that size is off its face, or the ask is another.
+        /// A size (the first distance, a second one in the asked proportion) whose line clears the
+        /// faces beside every edge of the chain and whose feet stand on them, one a rounding
+        /// wider not doing so; the largest that does where one of the two faces is straight in
+        /// the section. `None` where the chain's sections are not all exact, a foot of that size is
+        /// off its face, or the ask is another.
         fits: Option<Length>,
     },
     /// A distance-and-angle chamfer beside a curved face whose supports have no class that

@@ -17,6 +17,11 @@
 //!   (item-index order), exactly; vertices are numbered in that order too. Within a
 //!   distance, every two vertices then lie farther apart than it (else their classes would
 //!   be one), so welding a weld's own soup changes nothing.
+//! - **Fins go.** Two triangles on the same three vertices that run them opposite ways bound
+//!   nothing: the face two solids share, corner for corner. Each such pair is taken out and
+//!   named ([`TriMesh::fins`]), with the vertices nothing else is on; the triangles left keep
+//!   the soup's order, and the manifold check reads them alone. A soup of nothing but fins is a
+//!   mesh with no triangles.
 //! - **How.** Corners at the same point are grouped by one sort (a soup repeats each vertex
 //!   once per triangle round it); within a distance, the distinct points go into
 //!   `scx_algo`'s box tree as point boxes, its self-join gives the pairs whose boxes lie
@@ -33,6 +38,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
 use crate::error::{Corner, MeshError, MeshRefusal};
+use crate::fins::fins;
 use crate::mesh::{TriMesh, TriangleId, VertexId};
 
 /// Which corners a weld joins.
@@ -46,8 +52,8 @@ pub enum Weld {
     Within(Length),
 }
 
-/// The mesh of `soup`, its corners joined as `how` says (see the module), and checked
-/// manifold (see [`TriMesh`]). Deterministic: the same soup gives the same mesh, bit for
+/// The mesh of `soup`, its corners joined as `how` says and its fins taken out
+/// ([`TriMesh::fins`]; see the module), and checked manifold (see [`TriMesh`]). Deterministic: the same soup gives the same mesh, bit for
 /// bit; a reordered soup gives the same vertex classes.
 ///
 /// # Errors
@@ -57,7 +63,8 @@ pub enum Weld {
 /// corners; [`MeshRefusal::NotFinite`]; [`MeshRefusal::ClusterTooWide`];
 /// [`MeshRefusal::Collapsed`] for a triangle two of whose corners join; and the manifold
 /// check's [`MeshRefusal::NonManifoldEdge`], [`MeshRefusal::Winding`] and
-/// [`MeshRefusal::NonManifoldVertex`]. An open mesh is accepted; [`TriMesh::check_closed`]
+/// [`MeshRefusal::NonManifoldVertex`], a triangle named by its index in `soup` and a vertex by
+/// its number before the fins go. An open mesh is accepted; [`TriMesh::check_closed`]
 /// tells it.
 pub fn weld(soup: &[[Point3; 3]], how: Weld, doc: &Document) -> Result<TriMesh, MeshError> {
     weld_at(soup, Length::ZERO, how, *doc)
@@ -72,10 +79,11 @@ pub(crate) fn weld_at(
     doc: Document,
 ) -> Result<TriMesh, MeshError> {
     let (positions, triangles) = indexed(soup, how, doc)?;
-    TriMesh::checked(positions, triangles, accuracy)
+    let gone = fins(&triangles);
+    TriMesh::of_soup(positions, triangles, gone, accuracy)
 }
 
-/// The vertices and triangles [`weld`] finds, before the manifold check: the work of `weld`
+/// The vertices and triangles [`weld`] finds, before the fins go and the manifold check: the work of `weld`
 /// that [`weld_without_repeats`](crate::weld_without_repeats) shares.
 pub(crate) fn indexed(
     soup: &[[Point3; 3]],

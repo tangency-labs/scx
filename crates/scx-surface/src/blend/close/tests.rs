@@ -1135,3 +1135,13 @@ fn a_placed_ends_distance_is_all_of_it() {
     assert!((on.off - 8e-6).abs() < 1e-14, "{}", on.off);
     assert_eq!(b.end_on_line(0, from, foot, [p, q], 7e-6), None);
 }
+
+/// A distance that is no finite number refuses the piece (t2 1278V): a maximum passes a NaN over.
+#[test]
+fn a_distance_that_is_no_number_is_not_passed_over() {
+    use super::farther;
+    assert_eq!(farther(1.0, 2.0), Some(2.0));
+    assert_eq!(farther(2.0, 1.0), Some(2.0));
+    assert_eq!(farther(1.0, f64::NAN), None);
+    assert_eq!(farther(1.0, f64::INFINITY), None);
+}

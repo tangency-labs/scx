@@ -122,7 +122,7 @@ impl Curve {
         };
         let mut found = Vec::new();
         let keep = |ranges| all.reaches(ranges);
-        for zero in zero_search(&all.sys, all.overs, tol, &keep, budget, stop)? {
+        for zero in zero_search(&all.sys, all.overs, tol, &keep, None, budget, stop)? {
             found.extend(all.inside(zero));
         }
         for fixed in [Axis::S, Axis::T] {

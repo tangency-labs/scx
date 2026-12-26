@@ -410,7 +410,8 @@ fn a_round_over_a_torus_face_meets_at_its_tangent_node_four_flats() {
 /// PF5404 (the hex nut's square): an 18 x 18 x 20 box on z = 0 less the torus of `nut`, its
 /// four flat-torus edges rounded 1. At each box corner the two rounds over the torus meet
 /// beside the sharp vertical edge, mitred, as the four-flat nut's rounds cross. Pin (8bab5bcad1)
-/// 12 faces, V 5448.484708; certified builds the pin's body. The sampled body is Full clean
+/// 12 faces, V 5448.484708; certified builds the pin's solid in 11, the round the torus's seam
+/// crosses one face (row PF7705; docs/12 `seam-split-blend-face`). The sampled body is Full clean
 /// and within its own recorded accuracy of the certified one: each face bounded by an edge
 /// of recorded accuracy lies at most the worst such accuracy `e` from its certified place,
 /// so the volumes differ by at most `e` times those faces' area.
@@ -436,12 +437,12 @@ fn rounds_over_a_torus_meeting_at_a_box_corner_build() {
     let proved = nut_round(&b, &edges, 1.0, Proofs::Prove);
     let v = vol(&proved);
     assert!((v - 5448.484708).abs() < 1e-6, "certified V {v}");
-    assert_eq!(proved.faces().len(), 12);
+    assert_eq!(proved.faces().len(), 11);
     let sampled = nut_round(&b, &edges, 1.0, Proofs::Sample);
     let rep =
         crate::sc::with_cx(|cx| scx_check::check(&sampled, cx, scx_check::Scope::Full).unwrap());
     assert!(rep.is_clean(), "sampled: {rep:?}");
-    assert_eq!(sampled.faces().len(), 12);
+    assert_eq!(sampled.faces().len(), 11);
     let e = sampled
         .edges()
         .filter_map(|x| x.accuracy().map(|r| r.acc.length().mm()))

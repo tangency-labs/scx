@@ -26,6 +26,28 @@
 //! (the pin's; PF1775), or [`LoftError::Unbounded`] for a span with no bound at all. Nothing
 //! loosens the tolerance, and no loft off its rails is returned.
 //!
+//! **Where a wire is on the skin (PF7529).** A loft whose rails need no station keeps the plain
+//! loft's parameters. Once one does, every wire, sections and stations, is at its way along the
+//! rails ([`Ways`]): the mean over the rails of the arc length from the first section to it, over
+//! the whole. A station's *place* stays its share of the plain loft's step, so the parameters
+//! alone move; each wire's is fixed when it is made. Kept at the plain loft's share, a station's
+//! parameter follows how the plain loft runs, not the rail: a dish whose middle rises as `v^3`
+//! starts at rest, so its corner edge along a straight rail did too, as `v^3`, and the body failed
+//! Full. The pin spaces its wires afresh each round by chord length, which moves with every
+//! station and leaves the skin farther off between the rails.
+//!
+//! The rails say nothing of how far apart two sections are that every one of them meets at one
+//! point (no way from the one to the other along any rail). The plain loft's parameters are then
+//! kept for good, stations and all, each at its share of the plain step ([`Ways::new`]'s `None`).
+//! So a wall away from the rails moves, within what the loft leaves free there, at the tolerance
+//! where the first station is asked for, and at no other.
+//!
+//! **Beside a rail's corner.** The skin runs smooth through a wire where a rail turns a corner (a
+//! polyline's, met at a section), and bows off the rail on both sides of it by about the turn times
+//! the wires' step there. A span refined on one side of such a wire is refined on the other
+//! ([`beside_corners`]): refined where the bound fails alone, the dish's stations all came to one
+//! side of each corner, the other left at the whole tolerance.
+//!
 //! **Not local.** 75 §4.4 asked to re-skin only the spans a station changes "where the
 //! interpolation is local". A skin of degree 2 or more interpolates globally (a banded solve
 //! per control column): a station moves every span a little, and a bound proved before it
@@ -37,15 +59,18 @@ use scx_brep::Document;
 use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
-use scx_nurbs::{CompatibleCurves, NurbsCurve};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
 use super::build::{Loft, LoftCertificate, LoftFaces, Plan, RailHeld, RailSpan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::free::GAUSS_8;
 use super::grid::Flat;
 use super::section::Section;
 use crate::Made;
@@ -130,6 +155,166 @@ struct Held {
     place: (usize, f64),
     v: f64,
     nodes: Vec<RailNode>,
+}
+
+/// The angle (radians) a rail's tangent turns by at a corner, at least: the pin's
+/// `EFF_ZERO_DEG`, `1e-4` degrees, as [`slab`](super::slab)'s planes.
+const CORNER: f64 = 1e-4 * core::f64::consts::PI / 180.0;
+
+/// Adds to `failing`, spans by their first wire, those across a wire a rail turns a corner at
+/// from one of them (the [module](self), "Beside a rail's corner").
+// perf: two rail points and tangents per rail and end of a failing span.
+fn beside_corners(
+    failing: &mut Vec<usize>,
+    rails: &[NurbsCurve<3>],
+    wires: &[Held],
+    tol: f64,
+) -> Result<(), LoftError> {
+    let turns = |k: usize| -> Result<bool, LoftError> {
+        for (rail, node) in rails.iter().zip(wires.get(k).iter().flat_map(|w| &w.nodes)) {
+            if corner_at(rail, node.t, tol)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let mut beside = Vec::new();
+    for &i in failing.iter() {
+        if let Some(before) = i.checked_sub(1)
+            && turns(i)?
+        {
+            beside.push(before);
+        }
+        if i + 2 < wires.len() && turns(i + 1)? {
+            beside.push(i + 1);
+        }
+    }
+    failing.extend(beside);
+    failing.sort_unstable();
+    failing.dedup();
+    Ok(())
+}
+
+/// Whether `rail` turns a corner within `tol` of its point at `t`.
+fn corner_at(rail: &NurbsCurve<3>, t: f64, tol: f64) -> Result<bool, LoftError> {
+    let (first, last) = rail.knot_vector().ends();
+    let at = Point3::from_array(rail.point(t, Approach::Above)?);
+    let full = |k: f64| rail.knot_vector().multiplicity(k) >= rail.degree();
+    let knots = rail.knots();
+    let after = knots.partition_point(|&k| k < t);
+    let before = after.checked_sub(1).and_then(|i| knots.get(i));
+    for &k in before.into_iter().chain(knots.get(after)) {
+        if !(first < k && k < last && full(k)) {
+            continue;
+        }
+        let [p, below] = rail.derivs::<2>(k, Approach::Below)?;
+        let [_, above] = rail.derivs::<2>(k, Approach::Above)?;
+        let [below, above] = [below, above].map(Vec3::from_array);
+        if Point3::from_array(p).distance(at) <= tol
+            && fmath::atan2(below.cross(above).length(), below.dot(above)) > CORNER
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// How far along the rails a wire is (the [module](self), "Where a wire is on the skin").
+struct Ways(Vec<Way>);
+
+/// One rail's part of [`Ways`].
+struct Way {
+    /// The rail's index.
+    rail: usize,
+    /// Its length from the first section to the last, over 0.
+    whole: f64,
+    /// At each section, the rail's parameter and its length before it.
+    at: Vec<(f64, f64)>,
+}
+
+impl Ways {
+    /// The ways of `rails` through the sections' `wires`; `None` where some section is no way
+    /// past the one before along any rail (each meets both at one point), so the rails do not
+    /// say how far apart they are and the plain loft's parameters stay.
+    // perf: a length per rail and section, and one per rail and station, only for a loft that has
+    // a station: 1.15 times the whole loft of 9 wires along a straight and a curved rail (42.6M ->
+    // 49.1M instructions). Along polyline rails the span bound's cuts slide along the rail and ask
+    // for stations no distance does: 1.6 times, 33 wires for 11, on two rails of 80 pieces (PF7735).
+    fn new(rails: &[NurbsCurve<3>], wires: &[Held]) -> Result<Option<Self>, LoftError> {
+        let mut out = Vec::with_capacity(rails.len());
+        for (rail, r) in rails.iter().enumerate() {
+            let mut at: Vec<(f64, f64)> = Vec::with_capacity(wires.len());
+            for w in wires {
+                let t = w
+                    .nodes
+                    .get(rail)
+                    .ok_or(LoftError::Defect(LoftDefect::Matching))?
+                    .t;
+                let before = match at.last() {
+                    Some(&(t0, before)) => before + way(r, t0, t)?,
+                    None => 0.0,
+                };
+                at.push((t, before));
+            }
+            let whole = at.last().map_or(0.0, |&(_, l)| l);
+            if whole > 0.0 {
+                out.push(Way { rail, whole, at });
+            }
+        }
+        let ways = Self(out);
+        let apart = (1..wires.len()).all(|k| ways.section(k - 1) < ways.section(k));
+        Ok(apart.then_some(ways))
+    }
+
+    /// Section `k`'s way, 0 at the first and 1 at the last.
+    fn section(&self, k: usize) -> f64 {
+        let share = |w: &Way| w.at.get(k).map_or(1.0, |&(_, before)| before / w.whole);
+        self.0.iter().map(share).sum::<f64>() / self.0.len() as f64
+    }
+
+    /// The way of a station after section `span` through `nodes`.
+    fn station(
+        &self,
+        rails: &[NurbsCurve<3>],
+        span: usize,
+        nodes: &[RailNode],
+    ) -> Result<f64, LoftError> {
+        let mut sum = 0.0;
+        for w in &self.0 {
+            let (Some(r), Some(node), Some(&(t0, before))) =
+                (rails.get(w.rail), nodes.get(w.rail), w.at.get(span))
+            else {
+                return Err(LoftError::Defect(LoftDefect::Matching));
+            };
+            sum += (before + way(r, t0, node.t)?) / w.whole;
+        }
+        Ok(sum / self.0.len() as f64)
+    }
+}
+
+/// The length of `rail` between its parameters `a` and `b`, either way round, by eight Gauss points
+/// on each knot span. A wire's parameter is a choice, any increasing ones make a skin and every
+/// span is bounded on the skin made, so nothing rests on how near this is to the length.
+// perf: eight derivatives a knot span between the two; a certified length
+// (`NurbsCurve::length_bracket`) halved a curved rail's spans thousands of times over.
+fn way(rail: &NurbsCurve<3>, a: f64, b: f64) -> Result<f64, LoftError> {
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    let mut sum = 0.0;
+    let mut from = lo;
+    let inside = rail
+        .knot_vector()
+        .breakpoints()
+        .map(|(k, _)| k)
+        .filter(|&k| lo < k && k < hi);
+    for to in inside.chain([hi]) {
+        let (mid, half) = (0.5 * (from + to), 0.5 * (to - from));
+        for &(x, w) in &GAUSS_8 {
+            let [_, d] = rail.derivs::<2>(mid + half * x, Approach::Above)?;
+            sum += w * half * Vec3::from_array(d).length();
+        }
+        from = to;
+    }
+    Ok(sum)
 }
 
 /// The loft through `sections`, made `how`, held to the rails of `guides` within `tolerance`
@@ -262,6 +447,8 @@ pub(super) struct Rounds {
     pub(super) skinned: Skinned<3>,
     /// The wires it is through.
     pub(super) wires: usize,
+    /// The sections' parameters on it.
+    pub(super) sections: Vec<f64>,
     /// Every rail's bound on every span of it.
     pub(super) spans: Vec<RailSpan>,
     /// The guides' rails held through a section's point ([`Guides::held`]).
@@ -295,6 +482,7 @@ pub(super) fn rounds(
             nodes,
         });
     }
+    let mut ways: Option<Ways> = None;
     loop {
         let curves: Vec<NurbsCurve<3>> = wires.iter().map(|w| w.curve.clone()).collect();
         let compatible = CompatibleCurves::from_curves(&curves)?;
@@ -307,6 +495,7 @@ pub(super) fn rounds(
             .map(|s| s.wires[0])
             .collect();
         failing.dedup();
+        beside_corners(&mut failing, rails, &wires, tol)?;
         if !failing.is_empty() && wires.len() >= MAX_WIRES {
             return Err(past_cap(&spans, tol, wires.len()));
         }
@@ -314,11 +503,20 @@ pub(super) fn rounds(
             return Ok(Rounds {
                 skinned,
                 wires: wires.len(),
+                sections: wires
+                    .iter()
+                    .filter(|w| w.place.1 == 0.0 || w.place.1 == 1.0)
+                    .map(|w| w.v)
+                    .collect(),
                 spans,
                 held: guides.held(),
             });
         }
         failing.truncate(MAX_WIRES - wires.len());
+        let first = wires.iter().all(|w| w.place.1 == 0.0 || w.place.1 == 1.0);
+        if first {
+            ways = Ways::new(rails, &wires)?;
+        }
         let mut added = Vec::with_capacity(failing.len());
         for &i in &failing {
             let (Some(a), Some(b)) = (wires.get(i), wires.get(i + 1)) else {
@@ -336,6 +534,12 @@ pub(super) fn rounds(
             }
             let at = WireAt::Station { span, f };
             let nodes = checked(guides, rails, &curve, at, wire, n)?;
+            // On the first round the sections still are at the plain loft's parameters, which a
+            // station's row is read at; they move to the rails' below.
+            let v = match &ways {
+                Some(ways) => ways.station(rails, span, &nodes)?,
+                None => v,
+            };
             added.push(Held {
                 curve,
                 place: (span, f),
@@ -343,8 +547,22 @@ pub(super) fn rounds(
                 nodes,
             });
         }
+        if first && let Some(ways) = &ways {
+            for (k, w) in wires.iter_mut().enumerate() {
+                w.v = ways.section(k);
+            }
+        }
         wires.extend(added);
-        wires.sort_by(|x, y| x.v.total_cmp(&y.v));
+        let place = |w: &Held| w.place;
+        wires.sort_by(|x, y| (place(x).0.cmp(&place(y).0)).then(place(x).1.total_cmp(&place(y).1)));
+        // A station no way past the wire before it along the rails (they run back between two
+        // sections, or stand still).
+        if let Some(k) = wires
+            .windows(2)
+            .position(|w| !matches!(w, [a, b] if a.v < b.v))
+        {
+            return Err(LoftError::Refused(LoftRefusal::Guide { wire: k + 1 }));
+        }
     }
 }
 

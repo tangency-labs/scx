@@ -108,15 +108,20 @@ fn chain(body: &Brep) -> Vec<EdgeId> {
 /// SolidCraft #26813's body: the cone cut by the upright flat y = 50, which touches the top
 /// rim at (0, 50, 100) only.
 fn cone_with_a_flat_touching_its_rim() -> Brep {
+    touching_at(0.0)
+}
+
+/// The same body `x` along x.
+fn touching_at(x: f64) -> Brep {
     let cone = made::cone(
-        &Frame::WORLD,
+        &Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
         [mm(100.0), mm(50.0)],
         mm(100.0),
         &Document::default(),
     )
     .unwrap()
     .body;
-    let beyond = block([-150.0, 50.0, -10.0], [300.0, 200.0, 120.0]);
+    let beyond = block([x - 150.0, 50.0, -10.0], [300.0, 200.0, 120.0]);
     op(&cone, &beyond, BooleanOp::Subtract)
 }
 
@@ -449,6 +454,19 @@ fn a_pocket_the_rim_s_round_would_cut_is_refused_by_name() {
 fn a_flat_touching_a_cone_s_rim_rounds_with_it_at_small_radii() {
     for r in 1..=7 {
         rounds_as_derived(r);
+    }
+}
+
+/// Round 0.25 (row PF7109), here and 2000 and 16384 along x. The two rounds' nets are 2e-6 apart where their
+/// surfaces touch, so the nets' own section passes that point 2.7e-3 by and used to end 3e-3 short
+/// of it. The volume is integrated as [`ROUNDED`]'s, the same to 1e-6 at three orders of the rule.
+#[test]
+fn a_flat_touching_a_cone_s_rim_rounds_with_it_at_a_quarter() {
+    for x in [0.0, 2000.0, 16384.0] {
+        let body = touching_at(x);
+        let edges = rim_and_outline(&body, 50.0);
+        let what = format!("r 0.25 at x {x}");
+        rounds_to(&body, &edges, [50.0, 0.25], 1_602_065.981_851, &what);
     }
 }
 

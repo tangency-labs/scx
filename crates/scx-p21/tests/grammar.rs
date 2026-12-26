@@ -647,15 +647,14 @@ fn hostile_text_is_refused() {
         let e = parse(&t).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Refused, "{t:.60}: {e}");
     }
-    // Padded so that the density limit (a parameter per four bytes) is not what refuses it.
-    let pad = format!("/*{}*/", " ".repeat(1000));
+    // Two bytes a parameter: it is the depth that refuses it, not the count.
     assert_eq!(
-        syntax(&format!("{pad}#1=A({}{});", "(".repeat(65), ")".repeat(65))),
+        syntax(&format!("#1=A({}{});", "(".repeat(65), ")".repeat(65))),
         Syntax::NestedTooDeeply { limit: 64 }
     );
     assert!(
         parse(&file(&format!(
-            "{pad}#1=A({}{});",
+            "#1=A({}{});",
             "(".repeat(64),
             ")".repeat(64)
         )))
@@ -767,13 +766,94 @@ fn limits() {
     assert_eq!(Limits::for_bytes(0), Limits::default());
     let four = Limits::for_bytes(4 * MAX_BYTES);
     assert_eq!(four.params, 4 * Limits::default().params);
-    // A dense text's counts follow its own length: `$,` is two bytes a parameter.
-    let dense = file(&format!("#1=A({}$);", "$,".repeat(400)));
+}
+
+/// A parameter takes two bytes (`1,`): a text of nothing else is read, and the caller's limits
+/// still refuse it.
+#[test]
+fn the_densest_text_is_read() {
+    let ones = |n: usize| {
+        let list = vec!["1"; n].join(",");
+        format!("ISO-10303-21;HEADER;ENDSEC;DATA;#1=A(({list}));ENDSEC;END-ISO-10303-21;")
+    };
+    // The smallest such file that was refused.
+    let t = ones(31);
+    assert_eq!(t.len(), 126);
+    let read = parse(&t).unwrap().exchange;
     assert_eq!(
-        too_many(parse(&dense)),
-        Some((Counted::Params, dense.len() / 4))
+        read.get(1).unwrap().params(),
+        [Param::List(vec![Param::Int(1); 31])]
     );
-    assert!(parse(&file(&format!("#1=A({}$);", "1.5,".repeat(400)))).is_ok());
+    // Too large for the caller: in bytes, in parameters (the list is one more), in memory.
+    let t = ones(10_000);
+    let at = |f: &dyn Fn(&mut Limits)| {
+        let mut l = Limits::default();
+        f(&mut l);
+        parse_with(&t, l, &scx_p21::Unwatched).map(|p| p.exchange.len())
+    };
+    assert_eq!(at(&|l| l.bytes = t.len()), Ok(1));
+    assert_eq!(
+        at(&|l| l.bytes = t.len() - 1),
+        Err(P21Error::Exhausted(Limit::TooLarge {
+            bytes: t.len(),
+            limit: t.len() - 1
+        }))
+    );
+    assert_eq!(at(&|l| l.params = 10_001), Ok(1));
+    assert_eq!(
+        at(&|l| l.params = 10_000),
+        Err(P21Error::Exhausted(Limit::TooMany {
+            what: Counted::Params,
+            limit: 10_000
+        }))
+    );
+    let needed = t.len() * PEAK_PER_BYTE;
+    assert_eq!(at(&|l| l.memory = needed), Ok(1));
+    assert_eq!(
+        at(&|l| l.memory = needed - 1),
+        Err(P21Error::Exhausted(Limit::NeedsMemory {
+            needed,
+            available: needed - 1
+        }))
+    );
+}
+
+/// What a parse holds follows its text: no list has room for more than twice its parameters,
+/// however short it is, and no complex instance has room for more parts than it has.
+#[test]
+fn lists_hold_no_more_than_twice_their_parameters() {
+    fn lists(ps: &Vec<Param>, seen: &mut usize) {
+        assert!(
+            ps.capacity() <= 2 * ps.len(),
+            "{} for {ps:?}",
+            ps.capacity()
+        );
+        *seen += 1;
+        for p in ps {
+            if let Param::List(l) = p {
+                lists(l, seen);
+            }
+        }
+    }
+    let many: Vec<String> = (0..60)
+        .map(|n| format!("({})", vec!["1"; n].join(",")))
+        .collect();
+    let t = file(&format!(
+        "#1=A(((((1)))),(1 ),(1/* */));#2=(A(1)B((1),2));#3=(A(1));#4=A({});",
+        many.join(",")
+    ));
+    let read = parse(&t).unwrap().exchange;
+    let mut seen = 0;
+    for (_, e) in read.instances() {
+        if let Instance::Complex(parts) = e {
+            assert_eq!(parts.capacity(), parts.len());
+        }
+        for r in e.records() {
+            lists(&r.params, &mut seen);
+        }
+    }
+    // #1: its own and six; #2: two and one; #3: one; #4: its own and sixty.
+    assert_eq!(seen, 7 + 3 + 1 + 61);
 }
 
 /// A text whose reading would take more memory than the caller can spare is refused before

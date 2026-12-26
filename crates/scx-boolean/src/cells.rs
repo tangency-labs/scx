@@ -26,19 +26,21 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
-    Brep, Document, EdgeGeom, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin,
+    Brep, Document, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin,
     RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 
 use crate::boolean::BooleanOp;
 use crate::build::unused;
 use crate::classify::Class;
-use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
+use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::Touch;
-use crate::geom::{Operands, Side};
+use crate::geom::{Operands, Side, recorded};
 use crate::imprint::{Imprint, draft_defect};
 use crate::pinch;
 
@@ -632,37 +634,136 @@ fn signs(
         .collect()
 }
 
+/// The faces of the result as [`touches`] reads them: each with its side and the operand face it
+/// is a piece of.
+pub(crate) struct Pieces {
+    /// The live kept faces under the operand face they are named after.
+    pub(crate) live: Vec<(FaceId, Side, FaceId)>,
+    /// Those of them that pieces of other faces were merged into, under each of those faces.
+    pub(crate) merged: Vec<(FaceId, Side, FaceId)>,
+}
+
+/// The faces of the result that hold the touch `t` inside them and need a lone point there, where
+/// a face at it is kept only as a part of one it was merged into: a tip set on its foot, whose
+/// walls are the foot's, under a slab its point reaches (`PF7500`; without this the slab held the
+/// point or not by which operand came first). Only a touch proved one point and proved, in each of
+/// its two faces, on the boundary or inside a piece; `None` for any other, and the result is what it
+/// was without this reading. A piece may lie on the surface of the face it was merged into, a little
+/// off its own: it holds the touch only where that surface passes the shared point itself within the
+/// coincidence reach of the two.
+///
+/// # Errors
+///
+/// Those of [`foot_of`]: a foot not found for want of work is no answer.
+// perf: only for a touch one of whose faces has no piece of its own at it: a foot on each piece of
+// the two faces until one holds it.
+fn on_merged(
+    ops: Operands<'_>,
+    m: &Imprint,
+    t: &Touch,
+    faces: &Pieces,
+    merged: Option<VertexId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<(FaceId, Point2)>>, BooleanError> {
+    if !t.alone || faces.merged.is_empty() {
+        return Ok(None);
+    }
+    // The point the use would share: the merged vertex as it stands, or the touch's own.
+    let (shared, held) = match merged {
+        Some(v) => {
+            let v = m.draft.vertex(v).ok_or_else(defect)?;
+            (v.point(), recorded(v.accuracy()))
+        }
+        None => (t.at, None),
+    };
+    let mut lone = Vec::new();
+    for (side, of) in [Side::A, Side::B].into_iter().zip(t.faces) {
+        let pieces = || {
+            let all = faces.live.iter().chain(&faces.merged);
+            all.filter(move |k| (k.1, k.2) == (side, of)).map(|k| k.0)
+        };
+        if merged.is_some_and(|v| pieces().any(|f| uses_vertex(m, f, v))) {
+            continue;
+        }
+        let mut inside = None;
+        for f in pieces() {
+            stop.check()?;
+            let uv = foot_of(m, f, t.at, (side, of), budget, stop)?;
+            let view = m.draft.face(f).ok_or_else(defect)?;
+            let off = view.surface().point(uv).distance(shared);
+            if off <= ops.coincidence(held, None) && view.contains_uv(uv) == Some(UvSide::Inside) {
+                inside = Some((f, uv));
+                break;
+            }
+        }
+        let Some(at) = inside else {
+            return Ok(None);
+        };
+        // The two faces are one there: nothing touches.
+        if lone.iter().any(|&(f, _)| f == at.0) {
+            return Ok(None);
+        }
+        lone.push(at);
+    }
+    Ok(Some(lone))
+}
+
+/// The foot of `p` on the surface of the draft face `f`, a piece of the operand face `of`.
+///
+/// # Errors
+///
+/// The search's own: out of work, stopped, or its defect, by the operand face's name.
+fn foot_of(
+    m: &Imprint,
+    f: FaceId,
+    p: Point3,
+    (side, of): (Side, FaceId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Point2, BooleanError> {
+    let view = m.draft.face(f).ok_or_else(defect)?;
+    let found = view
+        .surface()
+        .invert(p, None, view.uv_box().as_ref(), budget, stop);
+    let site = NurbsSite::SurfaceFoot;
+    let foot = found.map_err(|e| BooleanError::of_surface(e, side.operand(), of, site))?;
+    Ok(foot.foot().at)
+}
+
 /// Writes each touch inside a face where both faces keep a piece (the result meeting
 /// itself at a point, D5): a vertex there (the merged point's, where the touch has one)
 /// and, in each kept piece whose inside holds the touch, a loop of one point use on a
 /// collapsed edge at it, scx-brep's lone vertex in a face (01, the entity table). A face
-/// whose boundary already passes through the vertex needs no loop. `kept` lists the live
-/// kept faces with their operand faces.
+/// whose boundary already passes through the vertex needs no loop. A face kept only as a part of
+/// one it was merged into is read too, where the touch is proved on it ([`on_merged`]).
 ///
 /// # Errors
 ///
-/// [`BooleanUnsupported::NonManifold`] at a face holding the touch whose region test
-/// cannot place it inside one piece (on a piece's boundary, so no lone point). A touch
-/// that no kept piece of one of its faces reaches is not in the result and is skipped.
+/// [`BooleanUnsupported::TouchUnshared`] where a face holding the touch has it proved inside
+/// none of its pieces (on a piece's boundary, so no lone point), or where the touch is not
+/// proved one point ([`Touch::alone`]): the result would meet itself there unjoined. A touch
+/// that no kept piece of one of its faces reaches is not in the result and is skipped, and so is
+/// one not placed in a piece but on an edge the two faces share ([`meet_along`]).
 pub(crate) fn touches(
+    ops: Operands<'_>,
     m: &mut Imprint,
     touches: &[Touch],
-    kept: &[(FaceId, Side, FaceId)],
+    faces: &Pieces,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     for t in touches {
         let pieces = |side: Side, of: FaceId| {
-            kept.iter()
-                .filter(move |k| (k.1, k.2) == (side, of))
-                .map(|k| k.0)
+            let live = faces.live.iter();
+            live.filter(move |k| (k.1, k.2) == (side, of)).map(|k| k.0)
         };
         let sides = [Side::A, Side::B];
-        if !sides
+        let both = sides
             .into_iter()
             .zip(t.faces)
-            .all(|(side, of)| pieces(side, of).next().is_some())
-        {
+            .all(|(side, of)| pieces(side, of).next().is_some());
+        if !both && faces.merged.is_empty() {
             continue;
         }
         stop.check()?;
@@ -670,10 +771,10 @@ pub(crate) fn touches(
             Some(i) => Some(m.points.get(i).copied().ok_or_else(defect)?),
             None => None,
         };
-        let mut lone: Vec<(FaceId, scx_num::vector2d::Point2)> = Vec::new();
-        let mut unsure = None;
-        let mut absent = false;
-        for (side, of) in sides.into_iter().zip(t.faces) {
+        let mut lone: Vec<(FaceId, Point2)> = Vec::new();
+        let mut unplaced = false;
+        let mut absent = !both;
+        for (side, of) in sides.into_iter().zip(t.faces).filter(|_| both) {
             let on_boundary =
                 merged.is_some_and(|v| pieces(side, of).any(|f| uses_vertex(m, f, v)));
             if on_boundary {
@@ -681,14 +782,8 @@ pub(crate) fn touches(
             }
             let (mut inside, mut near) = (None, false);
             for f in pieces(side, of) {
+                let uv = foot_of(m, f, t.at, (side, of), budget, stop)?;
                 let view = m.draft.face(f).ok_or_else(defect)?;
-                let domain = view.uv_box();
-                let uv = view
-                    .surface()
-                    .invert(t.at, None, domain.as_ref(), budget, stop)
-                    .map_err(|_| defect())?
-                    .foot()
-                    .at;
                 match view.contains_uv(uv) {
                     Some(UvSide::Inside) => {
                         inside = Some((f, uv));
@@ -700,22 +795,39 @@ pub(crate) fn touches(
             }
             match (inside, near) {
                 (Some(at), _) => lone.push(at),
-                (None, true) => unsure = Some(of),
+                (None, true) => unplaced = true,
                 // No kept piece of this face reaches the touch: the result is the other
                 // face alone there, smooth, and holds no touch.
                 (None, false) => absent = true,
             }
         }
         if absent {
+            let Some(at) = on_merged(ops, m, t, faces, merged, budget, stop)? else {
+                continue;
+            };
+            (lone, unplaced) = (at, false);
+        }
+        if unplaced {
+            let [a, b] = [0, 1].map(|i| {
+                let side = if i == 0 { Side::A } else { Side::B };
+                t.faces
+                    .get(i)
+                    .map(|&of| pieces(side, of).collect::<Vec<_>>())
+            });
+            if let (Some(a), Some(b)) = (a, b)
+                && meet_along(m, [&a, &b], t.at, ops.coincidence(None, None))
+            {
+                continue;
+            }
+        }
+        // Both faces' boundaries pass through the one vertex: shared already.
+        if lone.is_empty() && !unplaced {
             continue;
         }
-        if let Some(of) = unsure {
-            return Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
-                at: Entity::Face(of),
-            }));
-        }
-        if lone.is_empty() {
-            continue;
+        if unplaced || !t.alone {
+            return Err(BooleanError::Unsupported(
+                BooleanUnsupported::TouchUnshared { on: t.on, at: t.at },
+            ));
         }
         let v = if let Some(v) = merged {
             v
@@ -748,6 +860,30 @@ pub(crate) fn touches(
         }
     }
     Ok(())
+}
+
+/// Whether an edge that a piece of each list uses passes within `reach` of `p`: the two faces meet
+/// along it there, so a touch at `p` is already in the result (PF7804: a block's side cutting a cap
+/// thinner than the resolution off a ball at the block's own edge; the closed form reads the pair
+/// as a touch, and the edge, which bounds both the side and the ball, runs through it).
+// perf: one foot per shared edge, only for a touch no piece's inside or outside holds for sure.
+fn meet_along(m: &Imprint, [a, b]: [&[FaceId]; 2], p: Point3, reach: f64) -> bool {
+    let edges = |fs: &[FaceId]| -> BTreeSet<EdgeId> {
+        fs.iter()
+            .filter_map(|&f| m.draft.face(f))
+            .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>())
+            .collect()
+    };
+    edges(a).intersection(&edges(b)).any(|&e| {
+        let view = m.draft.edge(e);
+        let Some(EdgeShape::Curve { curve, interval }) = view.as_ref().and_then(|e| e.shape())
+        else {
+            return false;
+        };
+        curve
+            .invert(p, Some(interval))
+            .is_ok_and(|x| x.is_inside() && x.foot().distance <= reach)
+    })
 }
 
 /// Whether a loop of draft face `f` passes through vertex `v`.

@@ -217,6 +217,12 @@ pub enum Short {
     /// agreement of its volume with the mesh's ([`crate::crossed`]), as its body has edges
     /// the proof has no closed form for (the curves where bores meet).
     Certified,
+    /// The body was made from parts of the mesh by Booleans ([`crate::Form::Joined`], and
+    /// [`crate::faceted`] where a cavity touches another shell). Each part is proven against its
+    /// own triangles. That bounds nothing of the whole: the mesh runs on where the parts have
+    /// something in common and the body does not, and where two surfaces cross at a small angle
+    /// their crossing moves by more than either surface does.
+    Joined,
 }
 
 /// A stated fit: how far a body may lie from a mesh, both ways. A request, at least the
@@ -1825,13 +1831,8 @@ impl<'f, 'b> Search<'f, 'b> {
 /// and Mucke), so two triangles sharing the side agree which one holds it and the count is
 /// that of the chain about a point near `q` off every side.
 fn winding(q: Point2, cast: &[[Point2; 3]]) -> i64 {
-    use scx_num::predicates::orient2d;
-    // The side of the directed line `p r` the moved `q` is on (never on it unless `p = r`).
-    let side = |p: Point2, r: Point2| match orient2d(p, r, q) {
-        Ordering::Equal if p.y != r.y => (p.y - r.y).partial_cmp(&0.0).unwrap_or(Ordering::Equal),
-        Ordering::Equal => (r.x - p.x).partial_cmp(&0.0).unwrap_or(Ordering::Equal),
-        o => o,
-    };
+    use scx_num::predicates::{orient2d, orient2d_perturbed};
+    let side = |p, r| orient2d_perturbed(p, r, q);
     let mut count = 0;
     for [a, b, c] in cast {
         let turn = orient2d(*a, *b, *c);

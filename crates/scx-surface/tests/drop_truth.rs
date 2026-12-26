@@ -584,3 +584,68 @@ fn an_uneven_pace_has_its_exact_pcurve_on_a_flat_patch() {
     check(&slowing, 1.2, &slows, 0.5);
     check(&along_a_side, 1.0, &runs, 0.0);
 }
+
+/// SolidCraft #38517: an edge with two knots all but on one another, as the contact line of a
+/// round has them where its net does. The curve `(t, t^2 / 8, t^3 / 8)` lies on the saddle
+/// `z = x y`, whose uv is `(x / 3, y)`: kept as a cubic with knots at 1 and `1 + gap`, simple or
+/// of full multiplicity (its control points are `t`, `t^2` and `t^3` taken at three knots each,
+/// one factor to a knot), its pcurve is fitted within the aim, with no span of its own between
+/// the two knots. (The pin's `two_curve_knots_all_but_on_one_another_leave_no_sliver_span`.)
+#[test]
+fn an_edge_with_two_knots_all_but_on_one_another_has_its_pcurve() {
+    let flat = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let corners = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [3.0, 0.0, 0.0],
+        [3.0, 1.0, 3.0],
+    ];
+    let saddle = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(flat(), flat(), Net::new(2, 2, corners).unwrap(), None).unwrap(),
+    ));
+    let aim = 1e-6;
+    for gap in [4e-9, 5e-7, 1e-3] {
+        for times in [1, 3] {
+            let near = 1.0 + gap;
+            let mut knots = vec![0.0; 4];
+            knots.extend(core::iter::repeat_n(1.0, times));
+            knots.extend(core::iter::repeat_n(near, times));
+            knots.extend([2.0; 4]);
+            let points: Vec<[f64; 3]> = knots[1..knots.len() - 1]
+                .windows(3)
+                .map(|k| {
+                    let [a, b, c] = [k[0], k[1], k[2]];
+                    let square = (a * b + b * c + c * a) / 3.0;
+                    [(a + b + c) / 3.0, square / 8.0, a * b * c / 8.0]
+                })
+                .collect();
+            let edge: Curve = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None)
+                .unwrap()
+                .into();
+            let fit = fit_pcurve(
+                &edge,
+                &saddle,
+                span(0.0, 2.0),
+                PcurveAim::within(aim),
+                res(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("gap {gap}, {times}: {e:?}"));
+            let pc = fit.curve();
+            for i in 0..=2000 {
+                let t = f64::from(i) * 1e-3;
+                let uv = pc.point(t);
+                let off = (3.0 * uv.x - t).abs().max((uv.y - t * t / 8.0).abs());
+                assert!(off < 2.0 * aim, "gap {gap}, {times}: {off} off at {t}");
+            }
+            let PcurveFit::Fitted(fitted) = fit else {
+                continue;
+            };
+            assert!(fitted.bound <= aim, "gap {gap}, {times}: {}", fitted.bound);
+            let kept = fitted.pcurve.knots();
+            let sliver = |w: &[f64]| w[1] > w[0] && w[1] - w[0] < 1e-6;
+            assert!(!kept.windows(2).any(sliver), "gap {gap}, {times}: {kept:?}");
+        }
+    }
+}

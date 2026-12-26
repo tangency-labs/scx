@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point join_exact
   note The join at the exact turn: 40 faces, 64 edges, 26 vertices; 64000/3 - 8000 sqrt2 = 10019.624834349.
@@ -81,6 +81,7 @@ point round_1
 point round_1_nurbs
   note NURBS twin of round_1: The 20 crossing edges rounded 1 at the exact turn: scx builds (180 faces, PF5995 asks whether that many); the pin refuses CornerUnsupported.
   mode sample
+  runs full
   param blend round
   param edges concave
   param nurbs on
@@ -103,6 +104,7 @@ point round_0_5
 point round_0_5_nurbs
   note NURBS twin of round_0_5: The crossing edges rounded 0.5 at the exact turn: scx builds; the pin refuses.
   mode sample
+  runs full
   param blend round
   param edges concave
   param nurbs on
@@ -126,6 +128,7 @@ point round_1_off_1e_6
 point round_1_off_1e_6_nurbs
   note NURBS twin of round_1_off_1e_6: Rounded 1, turned 1e-6 deg: built (volume continuous with off 0) but the check refuses InnerPoles on the 4 near-miss edges; expected to build.
   mode sample
+  runs full
   param blend round
   param edges concave
   param nurbs on
@@ -149,6 +152,7 @@ point round_1_typed_angle
 point round_1_typed_angle_nurbs
   note NURBS twin of round_1_typed_angle: Rounded 1 at the typed angle: built but the check refuses InnerPoles; expected to build.
   mode sample
+  runs full
   param blend round
   param edges concave
   param nurbs on
@@ -172,6 +176,7 @@ point round_1_off_1e_4
 point round_1_off_1e_4_nurbs
   note NURBS twin of round_1_off_1e_4: Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx builds (PF5999, the setback sections on the edges' lines), 180 faces, the exact angle's volume to 6e-7.
   mode sample
+  runs full
   param blend round
   param edges concave
   param nurbs on
@@ -256,6 +261,7 @@ point round_both
   note All 64 edges rounded 1: scx builds (PF5994: each crossing set back past its rails' crossings); the pin refuses NotSolidBecause.
   row PF5994
   mode sample
+  runs full
   param blend round
   param edges both
   param nurbs off
@@ -267,6 +273,7 @@ point round_both
 point round_both_nurbs
   note NURBS twin of round_both: All 64 edges rounded 1: scx builds; the pin refuses (NotSolidBecause).
   mode sample
+  runs full
   param blend round
   param edges both
   param nurbs on
@@ -300,35 +307,34 @@ point chamfer_both_nurbs
   expect match
 
 point round_convex
-  note The cubes' own 44 convex edges rounded 1 at the exact turn: scx builds (220 faces: 40 planes, 44 cylinders, 16 corner spheres, 120 NURBS patches at the 10 crossings); the pin refuses CornerUnsupported. Known, a measured failure: 8 of the 16 corner patches turn back over themselves (the Full check proves the folds since PF7027; nets evaluated outside the kernel agree).
-  row PF7557
+  note The cubes' own 44 convex edges rounded 1 at the exact turn: scx builds (220 faces: 40 planes, 44 cylinders, 16 corner spheres, 120 NURBS patches at the 10 crossings); the pin refuses CornerUnsupported.
   mode sample
+  runs full
   param blend round
   param edges convex
   param nurbs off
   param off 0.0
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":2802.065499759353,"edges":516,"faces":220,"outcome":"invalid","rank":1,"vertices":298,"volume":9915.150241999887}
+  expect ahead
 
 point round_convex_nurbs
-  note NURBS twin of round_convex: the cubes' own 44 convex edges rounded 1 at the exact turn. scx builds the same 220 faces and the pin refuses CornerUnsupported. Known, a measured failure, as on planes: 8 of the 16 corner patches turn back over themselves (the Full check proves the folds since PF7027; nets evaluated outside the kernel agree).
-  row PF7557
+  note NURBS twin of round_convex: The cubes' own 44 convex edges rounded 1 at the exact turn: scx builds (220 faces: 40 planes, 44 cylinders, 16 corner spheres, 120 NURBS patches at the 10 crossings); the pin refuses CornerUnsupported.
   mode sample
+  runs full
   param blend round
   param edges convex
   param nurbs on
   param off 0.0
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":2802.065499759353,"edges":516,"faces":220,"outcome":"invalid","rank":1,"vertices":298,"volume":9915.150241999887}
+  expect ahead
 
 point round_both_reported
   note All 64 edges rounded 0.87, turned -1e-4 deg (lab report d67d9ad3).
   row PF5994
   mode sample
+  runs full
   param blend round
   param edges both
   param nurbs off
@@ -340,6 +346,7 @@ point round_both_reported
 point round_both_reported_nurbs
   note NURBS twin of round_both_reported: All 64 edges rounded 0.87, turned -1e-4 deg (lab report d67d9ad3).
   mode sample
+  runs full
   param blend round
   param edges both
   param nurbs on

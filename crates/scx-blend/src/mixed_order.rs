@@ -43,8 +43,8 @@ use crate::plan::{Bend, Corner, Plan};
 enum Way {
     /// In one call with all its rounds, its face the pin's concave N x N patch.
     Filled {
-        /// Whether its whole group goes with it in one call (rows `PF2421`, `PF2424`, or a wrap
-        /// that cannot be taken); a post's foot leaves the rest of its group its own order.
+        /// Whether its whole group goes with it in one call (rows `PF2421`, `PF2424`); a post's
+        /// foot leaves the rest of its group its own order.
         all: bool,
     },
     /// The concave rounds first, the convex ones around them.
@@ -57,9 +57,6 @@ pub(crate) struct Order {
     pass: Vec<usize>,
     count: usize,
     filled: Vec<VertexId>,
-    /// The group of each chain, and each Mixed corner with its group.
-    group: Vec<usize>,
-    mixed: Vec<(VertexId, usize)>,
 }
 
 impl Order {
@@ -76,18 +73,6 @@ impl Order {
     /// The pass that builds the round on `e`.
     pub(crate) fn pass_of(&self, plan: &Plan, e: EdgeId) -> Option<usize> {
         chain_of(plan, e).and_then(|c| self.pass.get(c)).copied()
-    }
-
-    /// The Mixed corners of the group of chains that holds `e`.
-    pub(crate) fn group_corners(&self, plan: &Plan, e: EdgeId) -> Vec<VertexId> {
-        let Some(root) = chain_of(plan, e).and_then(|c| self.group.get(c)) else {
-            return Vec::new();
-        };
-        self.mixed
-            .iter()
-            .filter(|(_, group)| group == root)
-            .map(|(v, _)| *v)
-            .collect()
     }
 
     /// `asks` less every edge not built in `pass`, each ask's size and section kept; an ask
@@ -187,9 +172,8 @@ struct Met<'a> {
     way: Option<Way>,
 }
 
-/// The order of `plan`'s chains (module docs), where `routes` are its corners' routes and
-/// each corner of `forced` is filled where it can be: the wrapped corners whose wrap the
-/// second pass could not take (row `PT67f`). Work: topology.
+/// The order of `plan`'s chains (module docs), where `routes` are its corners' routes. Work:
+/// topology.
 ///
 /// # Errors
 ///
@@ -198,7 +182,6 @@ pub(crate) fn order(
     plan: &Plan,
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
-    forced: &[VertexId],
 ) -> Result<Order, VertexId> {
     let n = plan.chains().len();
     let mut groups = Sets::new(n);
@@ -206,7 +189,7 @@ pub(crate) fn order(
         .corners()
         .iter()
         .zip(routes)
-        .map(|(corner, (v, route))| {
+        .map(|(corner, (_, route))| {
             let mut chains: Vec<usize> = corner
                 .blended()
                 .iter()
@@ -215,13 +198,8 @@ pub(crate) fn order(
             chains.sort_unstable();
             chains.dedup();
             groups.join_all(&chains);
-            let way = (*route == CornerRoute::Built(CornerEvent::Mixed)).then(|| {
-                if forced.contains(v) && corner::concave_nxn(plan, asks, corner) {
-                    Way::Filled { all: true }
-                } else {
-                    way_of(plan, asks, corner)
-                }
-            });
+            let way = (*route == CornerRoute::Built(CornerEvent::Mixed))
+                .then(|| way_of(plan, asks, corner));
             Met {
                 corner,
                 chains,
@@ -246,8 +224,7 @@ pub(crate) fn order(
             .filter(|m| m.chains.first().is_some_and(|&c| groups.of(c) == root))
             .collect();
         let mixed: Vec<&&Met<'_>> = here.iter().filter(|m| m.way.is_some()).collect();
-        // rows PF2421 and PF2424, and a wrap that cannot be taken: the pin's one call for the
-        // whole group, where every Mixed corner of it can be filled
+        // rows PF2421 and PF2424: the pin's one call for the whole group, where every Mixed corner of it can be filled
         let one_call = mixed
             .iter()
             .all(|m| matches!(m.way, Some(Way::Filled { .. })))
@@ -323,12 +300,6 @@ pub(crate) fn order(
         pass,
         count,
         filled,
-        group: (0..n).map(|c| groups.of(c)).collect(),
-        mixed: met
-            .iter()
-            .filter(|m| m.way.is_some())
-            .filter_map(|m| Some((m.corner.vertex(), groups.of(*m.chains.first()?))))
-            .collect(),
     })
 }
 

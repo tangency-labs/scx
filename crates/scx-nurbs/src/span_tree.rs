@@ -3,10 +3,13 @@
 //!
 //! With every weight positive, the piece of a NURBS curve over knot span `s` lies in the
 //! convex hull of its `p + 1` control points `P[s - p] ..= P[s]`, so the box of those points
-//! holds it. The box is exact: it is the least and greatest coordinate of floats already
-//! stored, with no arithmetic. A node holds a run of spans in order and the union of their
-//! boxes; each node halves its run at the middle span (a fixed rule, so the tree is a
-//! function of the curve alone), down to runs of at most [`LEAF`] spans.
+//! holds it. A polynomial curve's box is exact: the least and greatest coordinate of floats
+//! already stored, with no arithmetic. A rational curve is read in two ways, from its control
+//! points and from its stored numerators `w P`, each a rounding of the other
+//! ([`NurbsCurve::numerators_off`]): the box holds both curves ([`SpanBox::add_control`]). A
+//! node holds a run of spans in order and the union of their boxes; each node halves its run
+//! at the middle span (a fixed rule, so the tree is a function of the curve alone), down to
+//! runs of at most [`LEAF`] spans.
 //!
 //! A search over a curve of many spans (a traced section has up to 10^5-10^6) walks the
 //! tree best first by box and reaches only the spans near its question, where a scan pays
@@ -16,6 +19,7 @@
 use std::sync::Arc;
 
 use crate::NurbsCurve;
+use crate::eval_over::numerator_off;
 
 /// The most spans of a leaf.
 pub const LEAF: usize = 8;
@@ -41,6 +45,25 @@ impl<const D: usize> SpanBox<D> {
         for ((l, h), &x) in self.lo.iter_mut().zip(&mut self.hi).zip(p) {
             *l = l.min(x);
             *h = h.max(x);
+        }
+    }
+
+    /// Grows the box to hold a rational curve's (or surface's) control point `p` and its stored
+    /// numerators `h` over its positive weight `w`. Where `h` is `w p` exactly the two are one
+    /// point; elsewhere the quotient is enclosed outward, so the box holds at any weight: a
+    /// numerator that underflowed is far from its control point (row PF8613).
+    pub fn add_control(&mut self, p: &[f64; D], h: &[f64; D], w: f64) {
+        self.add_point(p);
+        for ((l, g), (&x, &h)) in self.lo.iter_mut().zip(&mut self.hi).zip(p.iter().zip(h)) {
+            // perf: a product test for each coordinate of a rational control point, and a division
+            // where it is not exact. A search that boxes spans at each question pays it each time
+            // (PF8613: `Curve::invert_within` up to 14% on 512 spans, a ray's pick 2 to 9%).
+            if numerator_off(h, w, x).is_some() {
+                // Not by [`Ivl`]'s reciprocal, which overflows for the smallest weights.
+                let q = h / w;
+                *l = l.min(q.next_down());
+                *g = g.max(q.next_up());
+            }
         }
     }
 
@@ -140,14 +163,24 @@ impl<const D: usize> SpanTree<D> {
     }
 }
 
-/// The box of span `s`'s control points `P[s - p] ..= P[s]`; empty (least above greatest)
-/// for an index the curve has no span at.
+/// The box of span `s`'s control points `P[s - p] ..= P[s]`, and of their stored numerators
+/// over their weights where the curve is rational; empty (least above greatest) for an index
+/// the curve has no span at.
 #[must_use]
 pub fn span_box<const D: usize>(curve: &NurbsCurve<D>, s: usize) -> SpanBox<D> {
     let mut b = SpanBox::EMPTY;
-    let first = s.saturating_sub(curve.degree());
-    for p in curve.points().get(first..=s).unwrap_or_default() {
-        b.add_point(p);
+    let local = s.saturating_sub(curve.degree())..=s;
+    let points = curve.points().get(local.clone()).unwrap_or_default();
+    let (Some(weighted), Some(weights)) = (curve.weighted_points(), curve.weights()) else {
+        for p in points {
+            b.add_point(p);
+        }
+        return b;
+    };
+    let stored = weighted.get(local.clone()).unwrap_or_default();
+    let weights = weights.get(local).unwrap_or_default();
+    for ((p, h), &w) in points.iter().zip(stored).zip(weights) {
+        b.add_control(p, h, w);
     }
     b
 }
@@ -218,6 +251,26 @@ mod tests {
                 }
             }
             assert_eq!(seen, tree.spans());
+        }
+    }
+
+    /// The box holds the curve as stored at any weight, not only its control points: at the
+    /// smallest weight 0.25 is stored as zero (row PF8613). An exact product leaves the box alone.
+    #[test]
+    fn a_box_holds_the_stored_numerators_over_their_weights() {
+        let line = |w: f64| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.25, 0.1], [0.25, 0.3]];
+            NurbsCurve::<2>::new(knots, points, Some(vec![w; 2])).unwrap()
+        };
+        let least = span_box(&line(f64::from_bits(1)), 1);
+        assert!(least.lo[0] <= 0.0 && least.hi[0] == 0.25, "{least:?}");
+        let half = span_box(&line(0.5), 1);
+        assert_eq!((half.lo, half.hi), ([0.25, 0.1], [0.25, 0.3]));
+        let plain = span_box(&line(0.7), 1);
+        for (d, (p, q)) in [(0.25, 0.25), (0.1, 0.3)].into_iter().enumerate() {
+            assert!(plain.lo[d] <= p && p - plain.lo[d] < 1e-16, "{plain:?}");
+            assert!(plain.hi[d] >= q && plain.hi[d] - q < 2e-16, "{plain:?}");
         }
     }
 

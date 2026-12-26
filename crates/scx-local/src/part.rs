@@ -252,7 +252,7 @@ pub(crate) fn part(
     // as the body would have had without the touch, so a step across it closes at its ends.
     for &w in split.iter().flatten() {
         if let Some([kept, gone]) = runs_on(body, &ends, w) {
-            draft.join_edges_at(w, &BTreeSet::new()).ok()?;
+            draft.join_edges_at(w, &BTreeSet::new(), cx.doc).ok()?;
             let joined = draft.edge(kept)?.ends();
             ends.remove(&gone);
             ends.insert(kept, joined);

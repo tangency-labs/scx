@@ -827,7 +827,7 @@ fn build(
             plan.loops.push(NewLoop {
                 face: r.n,
                 first: true,
-                uses: ring,
+                uses: ring.into_iter().map(|(i, s)| (Ins::New(i), s)).collect(),
             });
             continue;
         }

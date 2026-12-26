@@ -38,7 +38,7 @@
 
 use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
-    BlendAsk, BlendOptions, CornerAt, CornerChoice, CornerError, CornerRoute, FillError,
+    BlendAsk, BlendOptions, Chamfer, CornerAt, CornerChoice, CornerError, CornerRoute, FillError,
     InsertError, SetBack, SetbackStyleWhy, Size, blend_with, classify, plan,
 };
 use scx_boolean::{BooleanOp, boolean};
@@ -50,10 +50,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -709,6 +711,92 @@ fn nets_with_a_wing_drafted_in_round_as_their_planes() {
     the_twin_rounds_as_its_planes([0.0, 5.0, 0.0], Proofs::Sample);
 }
 
+/// Row `PF8396`: the rounded body with a wing drafted in, as its NURBS image, chamfered along the
+/// tower's foot on wing x's far side, as drawn and turned about a skew axis. The rounds end there
+/// on ribs, whose pcurves put four round faces' uv boxes `3e-13` past a quarter arc, more than the
+/// ulps of the parameter: the image of each had a knot span that long, with no normal of its own,
+/// so the image was no sound solid and no chamfer on it was. The edges chamfered are two lines 7
+/// long and the quarter arc `r = 3` between them, their faces square to each other: the chamfer
+/// `d` takes a right triangle `d^2 / 2`, its centroid at `r + d / 3` along the arc, so it takes
+/// `d^2 / 2 (14 + pi / 2 (r + d / 3))` by Pappus.
+fn a_rounded_twin_is_chamfered(angle: f64) {
+    let (r, d) = (3.0, 0.2267);
+    let sharp = drafted([0.0, 0.0, 5.0]);
+    let round = run_in(
+        &sharp,
+        &all_six(&sharp),
+        &BlendOptions::default(),
+        Proofs::Sample,
+    )
+    .unwrap();
+    let k = r * core::f64::consts::FRAC_1_SQRT_2;
+    let middles = [
+        Point3::new(5.0, -5.0, 16.5),
+        Point3::new(8.0 - k, -5.0, 13.0 - k),
+        Point3::new(11.5, -5.0, 10.0),
+    ];
+    let edges: Vec<EdgeId> = round
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let p = curve.point(interval.mid());
+                middles.iter().any(|m| (p - *m).length() < 1e-6)
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 3, "{edges:?}");
+    let doc = Document::default();
+    let turn =
+        Affine::rotation(Point3::new(3.0, -2.0, 1.0), Vec3::new(1.0, 2.0, 3.0), angle).unwrap();
+    let mut draft = round.edit();
+    draft.transform(&turn, &doc).unwrap();
+    let turned = draft.finish(&doc).unwrap().0;
+    let twin = scx_bodyq::nurbs_twin(&turned, &[]).unwrap().body;
+    for f in twin.faces() {
+        let Surface::Nurbs(n) = f.surface() else {
+            continue;
+        };
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let at: Vec<f64> = n.knot_vector(axis).breakpoints().map(|(k, _)| k).collect();
+            let whole = at[at.len() - 1] - at[0];
+            for w in at.windows(2) {
+                assert!(w[1] - w[0] > 1e-6 * whole, "{:?} {at:?}", f.id());
+            }
+        }
+    }
+    sound(&twin, Proofs::Sample);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let settings = Settings::new()
+        .with_proofs(Proofs::Sample)
+        .with_geometry_promotion_disabled(true);
+    let got = run_as(&twin, &[ask], &BlendOptions::default(), settings).unwrap();
+    sound(&got, Proofs::Sample);
+    assert_eq!(got.faces().count(), round.faces().count() + 3);
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let takes = d * d / 2.0 * (14.0 + quarter * (r + d / 3.0));
+    // the band is `d sqrt 2` wide and under 19 long, each net on it held to the approximation
+    // tolerance
+    let within = 19.0 * d * core::f64::consts::SQRT_2 * got.resolution().approx().mm();
+    let (a, b) = (vol(&round) - vol(&got), takes);
+    assert!((a - b).abs() <= within, "{a} {b}");
+}
+
+#[test]
+fn a_rounded_twin_is_chamfered_as_drawn() {
+    a_rounded_twin_is_chamfered(0.0);
+}
+
+#[test]
+fn a_rounded_twin_is_chamfered_turned() {
+    a_rounded_twin_is_chamfered(0.7);
+}
+
 /// `body`'s net twin with every whole rectangle at `V` bowed out of its plane, its four edges
 /// kept, and what the bows add to the volume. Over the rectangle's `[0, 1]^2` the k-th bow is
 /// `16 c_k s (1 - s) t (1 - t)` along the normal, a net of degree 2, `c_k = c (1 + 0.3 k)`: no two alike, so
@@ -827,9 +915,9 @@ fn flux(b: &Brep, cut: u32) -> f64 {
             Surface::Procedural(p) => Some(p.net().clone()),
             _ => None,
         };
-        let u_knots = net.as_ref().map_or_else(Vec::new, |n| {
-            n.knots(scx_nurbs_surface::ParamAxis::U).to_vec()
-        });
+        let u_knots = net
+            .as_ref()
+            .map_or_else(Vec::new, |n| n.knots(ParamAxis::U).to_vec());
         let start = u_knots.first().copied().unwrap_or(0.0);
         let g = |u: f64, v: f64| {
             let j = s.jet::<1>(Point2::new(u, v), [Approach::Above; 2]);

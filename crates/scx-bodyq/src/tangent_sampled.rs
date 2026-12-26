@@ -32,14 +32,15 @@ use scx_surface::Surface;
 
 use crate::along::Field;
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
-use crate::net_use::NetUse;
+use crate::form::Form;
 
 /// Stations along an edge: the middles of this many equal parameter spans, then its two ends
 /// (the pin's `smooth_edges::STATIONS`).
 pub const STATIONS: usize = 8;
 
 /// Whether [`tangent_all_along`](crate::tangent_all_along) can read both faces of `edge`: each
-/// has a closed-form normal field or a NURBS net (read through its use's pcurve). `true` for an
+/// has a closed-form normal field, or is read through its use's pcurve (a NURBS net, or a
+/// drafted wall by its definition). `true` for an
 /// edge the body does not have or one without exactly two faces: the proof refuses those
 /// itself, so the route is the proof's.
 #[must_use]
@@ -53,7 +54,7 @@ pub fn proof_reads(body: &Brep, edge: EdgeId) -> bool {
     e.fins().all(|fin| {
         body.face(fin.face).is_none_or(|f| {
             let s = f.surface();
-            Field::of(s).is_some() || NetUse::net_of(s).is_some()
+            Field::of(s).is_some() || Form::reads(s)
         })
     })
 }
@@ -222,7 +223,7 @@ struct Read {
 impl Side<'_> {
     /// This side at the edge's parameter `t`; `None` where its pcurve point does not evaluate.
     /// The surface is read on the side of any knot line its use runs along that lies left of
-    /// the use's direction, the face's side (as [`NetUse`] reads it).
+    /// the use's direction, the face's side (as [`NetUse`](crate::net_use::NetUse) reads it).
     fn at(self, t: f64) -> Option<Read> {
         let j = self.pcurve.jet_over::<f64, 1>(t, Approach::Above);
         let uv: Point2 = j.point;

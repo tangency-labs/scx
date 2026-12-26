@@ -25,7 +25,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -409,6 +409,99 @@ fn a_boss_foot_blend_past_a_rounded_plate_corner_is_cut_by_its_walls() {
                 failed.push(format!("{label}: volume {v} did not grow"));
             }
             prev = Some(v);
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The volume a rim blend of `size` takes off a bar of radius 12 beside a boss of radius 7
+/// whose axis is 2 off the bar's: the section turned about the bar, less its part under the
+/// boss, by rings of the bar's radius.
+fn taken_beside_the_boss(size: f64, round: bool) -> f64 {
+    let n = 200_000_u32;
+    let step = size / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let t = (f64::from(i) + 0.5) * step;
+            let rho = 12.0 - size + t;
+            let depth = if round {
+                size - (size * size - t * t).sqrt()
+            } else {
+                t
+            };
+            let under = fmath::acos(((rho * rho + 4.0 - 49.0) / (4.0 * rho)).clamp(-1.0, 1.0));
+            depth * rho * 2.0 * (PI - under) * step
+        })
+        .sum()
+}
+
+/// A control for PF9317: a boss that stands over the band of a bar's rim blend keeps the bar
+/// under it whole. A chamfer of 5 and a round of 5 on the top rim of a bar (radius 12, height
+/// 24) take only what lies beside a boss of radius 7, its axis 2 off the bar's at 0 and at 0.3
+/// from the seams, in Prove and in Sample. The bar under the boss is 22.7726 of the chamfer's
+/// band and 2.6861 of the round's; with the boss at 3.1 and more both are lost, which is that
+/// row's fault.
+#[test]
+fn a_rim_blend_under_an_off_axis_boss_keeps_the_bar_under_it() {
+    let bar = cyl([0.0; 3], 12.0, 24.0, 0.0);
+    let options = BlendOptions {
+        edge_overflow: EdgeOverflow::KeepEdges,
+        ..BlendOptions::default()
+    };
+    let doc = Document::default();
+    let mut failed = Vec::new();
+    for turn in [0.0, 0.3] {
+        let at = [2.0 * fmath::cos(turn), 2.0 * fmath::sin(turn), 21.0];
+        let boss = cyl(at, 7.0, 6.0, 0.0);
+        let base = with_cx(|cx| boolean(&bar, &boss, BooleanOp::Union, cx))
+            .unwrap()
+            .body;
+        let whole = vol(&base);
+        let rim: Vec<EdgeId> = base
+            .edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => [0.0, 0.5, 1.0].iter().all(|&s| {
+                    let q = curve.point(interval.min() + s * (interval.max() - interval.min()));
+                    (q.z - 24.0).abs() < 1e-9 && (fmath::hypot(q.x, q.y) - 12.0).abs() < 1e-9
+                }),
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(rim.len(), 1, "the bar's top rim");
+        for round in [false, true] {
+            let want = taken_beside_the_boss(5.0, round);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let label = format!("boss at {turn}, round {round}, {proofs:?}");
+                let ask = BlendAsk {
+                    edges: rim.clone(),
+                    size: if round {
+                        Size::Radius(mm(5.0))
+                    } else {
+                        Size::Chamfer(Chamfer::Equal(mm(5.0)))
+                    },
+                    section: if round {
+                        Section::Circle
+                    } else {
+                        Section::Chord
+                    },
+                };
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let body = match blend_with(&base, &[ask], &options, cx) {
+                    Ok(d) => d.done.body,
+                    Err(e) => {
+                        failed.push(format!("{label}: {e:?}"));
+                        continue;
+                    }
+                };
+                let class = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap().class);
+                let taken = whole - vol(&body);
+                if class != Class::Solid || (taken - want).abs() > 1e-4 {
+                    failed.push(format!("{label}: {class:?}, took {taken}, wanted {want}"));
+                }
+            }
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));

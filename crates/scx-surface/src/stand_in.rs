@@ -43,6 +43,9 @@
 //!   cylinder is a closed form of the definition, so the claimed one has to be it, to the bit.
 //!   Its bound is of the whole generator turned the whole way round, whatever the box, so it
 //!   holds everywhere on the surface; only the normals' side is proved over the box alone.
+//! - **Blend** (row `PF8757`): the face is the net it carries, so the claim is that net's, as
+//!   for a NURBS surface, over a box of its domain: a ball rolled between two flat nets leaves
+//!   a cylinder the next blend reads as one.
 //!
 //! [`NurbsSurface::extended_bounded`]: scx_nurbs_surface::NurbsSurface::extended_bounded
 //!
@@ -236,6 +239,9 @@ impl StandIn {
                     analytic => Some((analytic.clone(), *over)),
                 }
                 .and_then(|(b, on)| Some((offset(&b, o.distance())?, on))),
+                Definition::Blend(b) => {
+                    recognised(&Surface::Nurbs(b.shared_net().clone()))?.map(|(s, on, _)| (s, on))
+                }
                 _ => None,
             },
             _ => None,
@@ -315,6 +321,10 @@ impl StandIn {
                         }
                     }
                 },
+                Definition::Blend(b) => {
+                    let net = Surface::Nurbs(b.shared_net().clone());
+                    on_quadric(&net, &claimed, &over, accuracy, budget, stop)?;
+                }
                 _ => return Err(StandInError::NoStandIn),
             },
             _ => return Err(StandInError::NoStandIn),

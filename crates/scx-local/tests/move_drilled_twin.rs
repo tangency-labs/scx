@@ -107,3 +107,60 @@ fn a_block_s_top_moves_with_only_its_bore_s_wall_a_net() {
     assert_eq!(twin.rewritten, vec![wall]);
     both_ways("the wall a net", &twin.body, top);
 }
+
+/// Row PF8667: a plate 40 x 30 x 10 with a bore of radius 5 about z, 4 from its side at y = 4,
+/// the two pieces of the side moved out and in, the wall a net and every face a net. (Out, the
+/// pieces run on toward each other past their own nets' ends, where a moved net is not continued:
+/// refused with every face a net.) The wall is 286 degrees of a
+/// cylinder, whose net has no period: continued past both its sides over itself, a point there had
+/// two places on it, and the pcurve of the rim ran off its end (`Jumps`). The volume is the
+/// plate's less the bore's disc cut off at the side.
+#[test]
+fn the_side_a_bore_is_open_at_moves_on_nets() {
+    let d = doc();
+    let at = Frame::new(Point3::new(-20.0, -26.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let size = [mm(40.0), mm(30.0), mm(10.0)];
+    let plate = scx_make::block(&at, size, &mut PlainCx::new().cx(&d)).unwrap();
+    let at = Frame::new(Point3::new(0.0, 0.0, -5.0), Vec3::Z, Vec3::X).unwrap();
+    let drill = scx_make::cylinder(&at, mm(5.0), mm(20.0), &mut PlainCx::new().cx(&d)).unwrap();
+    let plain = with_cx(|cx| boolean(&plate.body, &drill.body, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let sides: Vec<FaceId> = plain
+        .faces()
+        .filter(|f| f.uses().all(|u| (u.start().point().y - 4.0).abs() < 1e-9))
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(sides.len(), 2);
+    let all: Vec<FaceId> = plain.faces().map(scx_brep::Face::id).collect();
+    let walls: Vec<FaceId> = plain
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let twin = nurbs_twin_of(&plain, &all).unwrap().body;
+    let walled = nurbs_twin_of(&plain, &walls).unwrap().body;
+    let both: &[f64] = &[0.5, -0.5, -1.5];
+    for (what, body, by) in [
+        ("analytic", &plain, both),
+        ("the wall a net", &walled, both),
+        ("every face a net", &twin, &[-0.5, -1.5]),
+    ] {
+        for &by in by {
+            let done = with_cx(|cx| move_faces(body, &sides, Motion::Translate(Vec3::Y * by), cx))
+                .unwrap_or_else(|e| panic!("{what} by {by}: {e}"));
+            let gap = 4.0 + by;
+            let disc = 25.0 * PI - 25.0 * scx_num::fmath::acos(gap / 5.0)
+                + gap * (25.0 - gap * gap).sqrt();
+            let want = 10.0 * (40.0 * (30.0 + by) - disc);
+            let got = vol(&done.body);
+            let slack = 1e-6 * total_area(&done.body);
+            assert!(
+                (got - want).abs() <= slack,
+                "{what} by {by}: {got} != {want}"
+            );
+            assert_eq!(class(&done.body), Class::Solid, "{what} by {by}");
+        }
+    }
+}

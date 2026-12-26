@@ -442,6 +442,7 @@ dependencies = [
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
+ "scx-check",
  "scx-curve",
  "scx-forms",
  "scx-hlr",
@@ -732,6 +733,8 @@ dependencies = [
 name = "scx-step"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
+ "scx-bodyq",
  "scx-brep",
  "scx-check",
  "scx-curve",
@@ -754,6 +757,7 @@ dependencies = [
  "scx-algo",
  "scx-bodyq",
  "scx-brep",
+ "scx-check",
  "scx-curve",
  "scx-mass",
  "scx-num",

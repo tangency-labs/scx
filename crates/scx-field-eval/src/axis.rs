@@ -135,3 +135,78 @@ impl Evaluator<'_> {
         values.last().map(|e| e.regular).ok_or(Error::Invalid)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Graph, Node::*};
+
+    /// Evidence claimed for a box holds at the samples of it: along every coordinate line the
+    /// sign changes at most once, and all lines of one direction that change, change the same way.
+    #[test]
+    fn claimed_evidence_holds_on_sampled_lines() -> Result<(), Error> {
+        let ball = |center, radius| Sphere { center, radius };
+        let slab = |center, half| Box { center, half };
+        let graphs = [
+            vec![ball([0.; 3], 0.75)],
+            vec![slab([0.; 3], [0.75, 0.5, 0.25])],
+            vec![
+                ball([0.; 3], 0.9),
+                ball([0.4, 0., 0.], 0.2),
+                Difference(0, 1),
+            ],
+            vec![slab([0.; 3], [0.7; 3]), ball([0.7; 3], 0.4), Union(0, 1)],
+            vec![
+                slab([0.; 3], [0.7; 3]),
+                ball([0.5; 3], 0.6),
+                Intersection(0, 1),
+            ],
+            // x y - 1/16, and a wave in x less a line in y.
+            vec![X, Y, Mul(0, 1), Constant(0.0625), Sub(2, 3)],
+            vec![X, Constant(3.), Mul(0, 1), Sin(2), Y, Sub(3, 4)],
+        ];
+        let stop = Stop::new();
+        for (case, nodes) in graphs.into_iter().enumerate() {
+            let root = nodes.len() as u32 - 1;
+            let e = Evaluator::new(&Graph { nodes, root }, None)?;
+            let mut claimed = 0;
+            for cell in 0..512_u32 {
+                let min = [cell % 8, cell / 8 % 8, cell / 64].map(|i| f64::from(i) / 4. - 1.);
+                let b = Aabb {
+                    min,
+                    max: min.map(|x| x + 0.25),
+                };
+                if !e.axis_regular_with(b, &mut Budget::unlimited(), &stop)? {
+                    continue;
+                }
+                claimed += 1;
+                for axis in 0..3 {
+                    let mut way = None;
+                    for line in 0..25_u32 {
+                        let (mut last, mut changes) = (None, 0);
+                        for k in 0..5_u32 {
+                            let mut at = [line % 5, line / 5, 0];
+                            at.swap(axis, 2);
+                            *at.get_mut(axis).ok_or(Error::Defect)? = k;
+                            let [i, j, l] = at.map(|i| f64::from(i) / 16.);
+                            let [x, y, z] = min;
+                            let v = e.sample([x + i, y + j, z + l])?;
+                            if v == 0. {
+                                continue;
+                            }
+                            let sign = v > 0.;
+                            if last.is_some_and(|s| s != sign) {
+                                changes += 1;
+                                assert_eq!(*way.get_or_insert(sign), sign, "case {case} {b:?}");
+                            }
+                            last = Some(sign);
+                        }
+                        assert!(changes <= 1, "case {case} {b:?}");
+                    }
+                }
+            }
+            assert!(claimed > 0, "case {case} claims nothing");
+        }
+        Ok(())
+    }
+}

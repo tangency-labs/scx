@@ -814,7 +814,7 @@ fn imprinted(
 ) -> Result<Option<(Brep, Changes)>, Error> {
     let done = match dangling {
         Dangling::Slits => crate::imprint_op::imprint_with_slits(long, body, cx),
-        Dangling::Dropped => imprint(long, body, Imprint::Edges, cx),
+        Dangling::Dropped | Dangling::Refused => imprint(long, body, Imprint::Edges, cx),
     }
     .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
     budget

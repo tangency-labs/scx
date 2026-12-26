@@ -1620,6 +1620,9 @@ pub struct Roots {
     /// coefficients change sign more than once (a root of even multiplicity, or roots
     /// closer than the depth resolves).
     pub isolated: bool,
+    /// The pieces left undecided, in increasing order: the two ends of each are in
+    /// [`Self::places`], and stand for one group of roots together.
+    pub undecided: Vec<[f64; 2]>,
 }
 
 /// The roots in `[lo, hi]` of the polynomial with Bernstein coefficients `c` there: none
@@ -1640,16 +1643,21 @@ pub struct Roots {
 /// and a place shared by two such pieces is reported once.
 #[must_use]
 pub fn bernstein_roots(c: &[f64], lo: f64, hi: f64, limits: RootLimits) -> Roots {
-    let mut places = Vec::new();
+    let mut found = Roots {
+        places: Vec::new(),
+        isolated: true,
+        undecided: Vec::new(),
+    };
     let mut work = limits.subdivisions;
     if c.first() == Some(&0.0) {
-        push_new(&mut places, lo);
+        push_new(&mut found.places, lo);
     }
-    let isolated = roots_in(c, [lo, hi], limits.depth, &mut work, &mut places);
+    roots_in(c, [lo, hi], limits.depth, &mut work, &mut found);
     if c.last() == Some(&0.0) {
-        push_new(&mut places, hi);
+        push_new(&mut found.places, hi);
     }
-    Roots { places, isolated }
+    found.isolated = found.undecided.is_empty();
+    found
 }
 
 /// Appends `x` unless it is the place just appended: the places are in increasing order, so a
@@ -1665,15 +1673,9 @@ fn push_new(out: &mut Vec<f64>, x: f64) {
 /// to `out`. A root at an end of the piece is not reported here: an end of the whole
 /// interval is the caller's, and a split point is reported once, by the piece that was
 /// split, between its halves' roots.
-fn roots_in(
-    c: &[f64],
-    [lo, hi]: [f64; 2],
-    depth: u32,
-    work: &mut usize,
-    out: &mut Vec<f64>,
-) -> bool {
+fn roots_in(c: &[f64], [lo, hi]: [f64; 2], depth: u32, work: &mut usize, out: &mut Roots) {
     let (Some(&first), Some(&last)) = (c.first(), c.last()) else {
-        return true;
+        return;
     };
     let signs: Vec<bool> = c.iter().filter(|x| **x != 0.0).map(|x| *x > 0.0).collect();
     let changes = signs
@@ -1681,26 +1683,26 @@ fn roots_in(
         .filter(|w| matches!(w, [x, y] if x != y))
         .count();
     if changes == 0 {
-        return true;
+        return;
     }
     if changes == 1 && first != 0.0 && last != 0.0 {
-        push_new(out, lo + (hi - lo) * simple_root(c, first));
-        return true;
+        push_new(&mut out.places, lo + (hi - lo) * simple_root(c, first));
+        return;
     }
     if depth == 0 || *work == 0 {
-        push_new(out, lo);
-        push_new(out, hi);
-        return false;
+        push_new(&mut out.places, lo);
+        push_new(&mut out.places, hi);
+        out.undecided.push([lo, hi]);
+        return;
     }
     *work -= 1;
     let mid = 0.5 * (lo + hi);
     let (l, r) = bernstein_halves(c);
-    let left = roots_in(&l, [lo, mid], depth - 1, work, out);
+    roots_in(&l, [lo, mid], depth - 1, work, out);
     if l.last() == Some(&0.0) {
-        push_new(out, mid);
+        push_new(&mut out.places, mid);
     }
-    let right = roots_in(&r, [mid, hi], depth - 1, work, out);
-    left && right
+    roots_in(&r, [mid, hi], depth - 1, work, out);
 }
 
 /// The most steps [`newton_root`] takes before it gives the root up to bisection.

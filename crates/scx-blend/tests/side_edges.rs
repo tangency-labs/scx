@@ -41,6 +41,8 @@ enum Under {
     /// Level for 2, then a plane falling by the angle in degrees: a side edge shorter than the
     /// round's radius.
     Step(f64),
+    /// Level for so long, then a plane falling by the angle in degrees.
+    Ledge(f64, f64),
     /// An arc that curves up: the wing's material inside its circle.
     Belly(f64),
     /// An arc that curves down: the material outside.
@@ -70,7 +72,8 @@ impl Under {
             Self::Flat => 0.0,
             Self::Drop(a, h) => Self::Belly(0.0).height(t.min(a)) + if t > a { h } else { 0.0 },
             Self::Slant(d) => -t * fmath::tan(d.to_radians()),
-            Self::Step(d) => -(t - 2.0).max(0.0) * fmath::tan(d.to_radians()),
+            Self::Step(d) => Self::Ledge(2.0, d).height(t),
+            Self::Ledge(a, d) => -(t - a).max(0.0) * fmath::tan(d.to_radians()),
             Self::Bent(d) => Self::broken(2.0, d).height(t),
             Self::Broken([(a, d), (b, e)]) => {
                 Self::Belly(0.0).height(t.min(a))
@@ -94,7 +97,8 @@ impl Under {
         let (v, w) = (p(0.0, 0.0), p(10.0, self.height(10.0)));
         let below = match self {
             Self::Flat | Self::Slant(_) => vec![Segment::line(v, w)],
-            Self::Step(_) => vec![Segment::line(v, p(2.0, 0.0)), Segment::line(p(2.0, 0.0), w)],
+            Self::Step(d) => return Self::Ledge(2.0, d).wing(frame, len),
+            Self::Ledge(a, _) => vec![Segment::line(v, p(a, 0.0)), Segment::line(p(a, 0.0), w)],
             Self::Bent(d) => return Self::broken(2.0, d).wing(frame, len),
             Self::Broken([(a, _), (b, _)]) => {
                 let k = p(a, self.height(a));
@@ -463,28 +467,6 @@ fn a_round_down_a_post_ends_on_the_curved_floor_however_it_is_split() {
     }
 }
 
-/// Controls: ends the curved underside must not close. The level edge its surface holds is
-/// shorter than the round, whose rail runs past it onto the falling plane beyond.
-#[test]
-fn a_curved_underside_closes_only_the_end_its_held_edge_reaches() {
-    for (name, b) in [
-        ("short", split(&wings(Under::Step(30.0), Under::Belly(5.0)))),
-        (
-            "short, arch",
-            split(&wings(Under::Step(30.0), Under::Arch(5.0))),
-        ),
-    ] {
-        for proofs in [Proofs::Sample, Proofs::Prove] {
-            let made = rounded(&b, proofs);
-            assert!(
-                made.is_err(),
-                "{name} {proofs:?}: {:.9}",
-                vol(&made.unwrap()) - vol(&b)
-            );
-        }
-    }
-}
-
 /// The wall `y = 5` runs on 8 below the vertex, so its rail never reaches the wing's edge on it:
 /// both rails end on the curved underside continued, level there. Split, the outline also cuts
 /// the wall below the vertex, in one plane. A square end left up to 0.389 mm^3 of the sharp corner.
@@ -696,13 +678,19 @@ fn a_tip_left_on_the_arc_is_recorded_at_its_rails_end() {
                     },
                     "{acc} for {by}"
                 );
-                let [out] = x.removed() else {
+                // the Boolean may list a film of its own beside the tip
+                let (long, wide) = (R - at, (R - at) * (R - at) / (2.0 * R));
+                let lean = 1.0 / fmath::cos(d.to_radians());
+                let tips: Vec<_> = x
+                    .removed()
+                    .iter()
+                    .filter(|r| r.area <= long * wide * lean)
+                    .collect();
+                let [out] = tips[..] else {
                     panic!("{:?}", x.removed());
                 };
                 assert_eq!(out.how, Removal::Collapsed);
                 // the tip is `R - at` long and at most the arc's sagitta there wide
-                let (long, wide) = (R - at, (R - at) * (R - at) / (2.0 * R));
-                let lean = 1.0 / fmath::cos(d.to_radians());
                 assert!(out.area <= long * wide * lean && out.area > 0.0, "{out:?}");
                 assert!(out.bound <= out.area * by, "{out:?}");
             }
@@ -853,21 +841,212 @@ fn a_rail_at_a_step_is_built_however_the_body_is_turned() {
     }
 }
 
-/// The plane past the arc stops short of the rail too, another going on from it: the round would
-/// end on three faces in turn, and is refused (row `PF7049`).
+/// The plane past the arc stops short of the rail too, another going on from it (row `PF6974`):
+/// the round ends on the arc and the two planes in turn, beside a wall that runs on or a flat
+/// wing, whichever wing is which.
 #[test]
-fn a_round_past_an_arc_and_a_short_plane_is_refused() {
-    for (d, e) in [(7.0, -30.0), (-5.0, 10.0)] {
-        let under = Under::Broken([(2.0, d), (2.5, e)]);
-        for b in [
-            on_a_deep_wall(&wing_y(under)),
-            on_a_deep_wall_across(&wing_x(under)),
+fn a_round_past_an_arc_and_a_short_plane_ends_on_all_three() {
+    for (d, e) in [(7.0, -30.0), (-5.0, 10.0), (7.0, 20.0), (-15.0, -45.0)] {
+        let breaks = [(2.0, d), (2.5, e)];
+        let under = Under::Broken(breaks);
+        let (fill, end) = (upright() - over_broken(breaks), under.height(R));
+        for (x, y) in [(Under::Flat, under), (under, Under::Flat)] {
+            let ends = [
+                Point3::new(5.0 + R, 5.0, x.height(R)),
+                Point3::new(5.0, 5.0 + R, y.height(R)),
+            ];
+            fills_near(&wings(x, y), fill, ends, 1e-7);
+            fills_near(&split(&wings(x, y)), fill, ends, 1e-7);
+        }
+        let [on_y, on_x] = both_ways(under).map(|(b, _)| b);
+        let [flat_x, flat_y] = [
+            Point3::new(5.0 + R, 5.0, 0.0),
+            Point3::new(5.0, 5.0 + R, 0.0),
+        ];
+        fills_near(&on_y, fill, [flat_x, Point3::new(5.0, 5.0 + R, end)], 1e-7);
+        fills_near(&on_x, fill, [flat_y, Point3::new(5.0 + R, 5.0, end)], 1e-7);
+    }
+}
+
+/// The arc ends 1e-5 short of the rail's end in a plane steeper than it (row `PF6974`): the tip is
+/// left on the arc, a hair below the plane, and the union reads the plane's short stretch beside
+/// the round's end as that end's own edge. Beside a wall that runs on or a flat wing, either way.
+#[test]
+fn a_hair_past_the_arc_under_a_steeper_plane_is_built() {
+    let at = 2.999_99;
+    for d in [fmath::asin(at / BIG).to_degrees() + 0.05, 10.0, 15.0] {
+        let under = Under::broken(at, d);
+        let fill = upright() - over_broken([(at, d), (10.0, d)]);
+        let end = under.height(R);
+        let [flat_x, flat_y] = [
+            Point3::new(5.0 + R, 5.0, 0.0),
+            Point3::new(5.0, 5.0 + R, 0.0),
+        ];
+        let [on_x, on_y] = [
+            Point3::new(5.0 + R, 5.0, end),
+            Point3::new(5.0, 5.0 + R, end),
+        ];
+        for (b, ends) in [
+            (on_a_deep_wall(&wing_y(under)), [flat_x, on_y]),
+            (on_a_deep_wall_across(&wing_x(under)), [flat_y, on_x]),
+            (wings(Under::Flat, under), [flat_x, on_y]),
+            (wings(under, Under::Flat), [on_x, flat_y]),
         ] {
+            fills_near(&b, fill, ends, 1e-5);
+        }
+        // split, the rail's end on the arc and the crease's vertex, 1.01e-5 to 1.04e-5 apart, are
+        // made one vertex, and its record takes in both
+        let tip = Under::Belly(0.0).height(R);
+        let [tip_x, tip_y] = [
+            Point3::new(5.0 + R, 5.0, tip),
+            Point3::new(5.0, 5.0 + R, tip),
+        ];
+        for (b, ends, on) in [
+            (split(&wings(under, Under::Flat)), [on_x, flat_y], tip_x),
+            (split(&wings(Under::Flat, under)), [on_y, flat_x], tip_y),
+        ] {
+            fills_near(&b, fill, ends, 1.05e-5);
             for proofs in [Proofs::Sample, Proofs::Prove] {
-                match rounded(&b, proofs) {
-                    Err(InsertError::TooLarge { .. }) => {}
-                    other => panic!("{proofs:?}: {other:?} for {d}, {e}"),
-                }
+                let x = rounded(&b, proofs).unwrap();
+                let near: Vec<_> = x
+                    .vertices()
+                    .map(|v| {
+                        let by = v.accuracy().map_or(0.0, |a| a.acc.length().mm());
+                        (v.point().distance(on), by)
+                    })
+                    .filter(|&(off, _)| off < 1e-4)
+                    .collect();
+                assert!(
+                    near.iter().any(|&(off, by)| off <= by.max(1e-9)),
+                    "{d} {proofs:?}: no vertex says it holds {on:?}: {near:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The arc ends 0.005 or 0.001 short of the rail beside a flat wing (row `PF6974`): the rail over
+/// the flat wing's long side edge ends on it, so only the arc's own rail runs on, onto the plane.
+/// Exactly there, however short that run is, whichever wing is which, and split through the vertex or
+/// not: split, the round was 0.105 mm^3 too large with the arc along `y`, ended level all over.
+#[test]
+fn a_tip_past_the_arc_beside_a_flat_wing_is_built() {
+    for at in [2.0, 2.995, 2.999] {
+        for d in [-30.0, -5.0, 7.0, 15.0] {
+            let under = Under::broken(at, d);
+            let fill = upright() - over_broken([(at, d), (10.0, d)]);
+            let end = under.height(R);
+            for (b, ends) in [
+                (
+                    wings(Under::Flat, under),
+                    [
+                        Point3::new(5.0 + R, 5.0, 0.0),
+                        Point3::new(5.0, 5.0 + R, end),
+                    ],
+                ),
+                (
+                    wings(under, Under::Flat),
+                    [
+                        Point3::new(5.0 + R, 5.0, end),
+                        Point3::new(5.0, 5.0 + R, 0.0),
+                    ],
+                ),
+            ] {
+                fills_near(&b, fill, ends, 1e-8);
+                fills_near(&split(&b), fill, ends, 1e-8);
+            }
+        }
+    }
+}
+
+/// Undersides split through the vertex, one level, one an arc and then a plane: the round is carried on
+/// past the edge's end, and the wing carried is the one whose underside holds the other's side
+/// edge, the arc's, whichever way round the two stand and on nets too. Where both undersides turn
+/// up neither holds the other's edge, nothing says which wing to carry, and the round is refused.
+#[test]
+fn the_carried_wing_is_the_one_that_holds_the_others_edge() {
+    for (at, d) in [(2.0, -5.0), (2.0, 15.0), (2.999, 15.0)] {
+        let under = Under::broken(at, d);
+        let fill = upright() - over_broken([(at, d), (10.0, d)]);
+        let end = under.height(R);
+        for (b, ends) in [
+            (
+                wings(Under::Flat, under),
+                [
+                    Point3::new(5.0 + R, 5.0, 0.0),
+                    Point3::new(5.0, 5.0 + R, end),
+                ],
+            ),
+            (
+                wings(under, Under::Flat),
+                [
+                    Point3::new(5.0 + R, 5.0, end),
+                    Point3::new(5.0, 5.0 + R, 0.0),
+                ],
+            ),
+        ] {
+            let b = split(&b);
+            fills_near(&b, fill, ends, 1e-8);
+            fills_near(&net(&b), fill, ends, 1e-7);
+        }
+    }
+    let (low, high) = (Under::Bent(-5.0), Under::Bent(15.0));
+    for b in [wings(low, high), wings(high, low)] {
+        let b = split(&b);
+        for b in [net(&b), b] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                assert!(rounded(&b, proofs).is_err(), "{proofs:?}");
+            }
+        }
+    }
+}
+
+/// Both undersides on one cylinder, the one along `y` an arc to 2 and then a plane, split through
+/// the vertex or not, the arc along `y` as built or written as a net. The cylinder goes on under
+/// the round past the plane's edge: the round ends on the higher of the two, on the cylinder where
+/// the plane falls below it and on the plane where it rises above.
+#[test]
+fn a_round_between_two_pieces_of_one_arc_ends_on_the_higher_underside() {
+    // a cylinder of the undersides' radius along `x`, touching the plane z = 0 over y = 5
+    let along = Frame::new(Point3::new(-20.0, 5.0, BIG), X, Y).unwrap();
+    let at = |a: f64| Point2::new(BIG * fmath::cos(a), BIG * fmath::sin(a));
+    let half = core::f64::consts::PI;
+    let ring = vec![
+        Segment::arc(Point2::new(0.0, 0.0), at(0.0), at(half), Sense::Forward),
+        Segment::arc(Point2::new(0.0, 0.0), at(half), at(0.0), Sense::Forward),
+    ];
+    let arc = extruded(ring, &along, 40.0);
+    for (d, falls) in [(-5.0, true), (15.0, false)] {
+        let under = Under::broken(2.0, d);
+        let level = joined(&wing_x(Under::Flat), &arc, BooleanOp::Intersect);
+        let core = block([-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]);
+        let whole = joined(
+            &joined(&core, &level, BooleanOp::Union),
+            &wing_y(under),
+            BooleanOp::Union,
+        );
+        let higher = if falls { Under::Belly(0.0) } else { under };
+        let fill = if falls {
+            upright() - over_section(|t| higher.height(t))
+        } else {
+            upright() - over_broken([(2.0, d), (10.0, d)])
+        };
+        let ends = [
+            Point3::new(5.0 + R, 5.0, 0.0),
+            Point3::new(5.0, 5.0 + R, higher.height(R)),
+        ];
+        for b in [split(&whole), whole] {
+            let along_y: Vec<_> = b
+                .faces()
+                .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+                .filter(|f| f.uses().all(|u| u.start().point().x < 5.0 + 1e-6))
+                .map(scx_brep::Face::id)
+                .collect();
+            assert!(!along_y.is_empty());
+            let net = scx_bodyq::nurbs_twin_of(&b, &along_y).unwrap().body;
+            fills_near(&net, fill, ends, 1e-7);
+            if falls {
+                fills_near(&b, fill, ends, 1e-7);
             }
         }
     }
@@ -982,5 +1161,419 @@ fn a_middle_edge_that_curves_under_the_round_is_still_refused() {
                 other => panic!("{x:?} {y:?} {proofs:?}: {other:?}"),
             }
         }
+    }
+}
+
+/// How much more a plane rising by `k` per unit from 2 out along one wing takes off the round
+/// than `under`, along the other, does alone: the higher of the two, over the round's section.
+fn over_rising(under: Under, k: f64) -> f64 {
+    let cells = |n: u32, w: f64| (0..n).map(move |i| (f64::from(i) + 0.5) * w / f64::from(n));
+    let (n, m) = (400, 400);
+    let slice = |w: f64| {
+        let wide = R - (R * R - (R - w) * (R - w)).sqrt();
+        let sum: f64 = cells(m, wide)
+            .map(|u| (k * (w - 2.0) - under.height(u)).max(0.0))
+            .sum();
+        sum * wide / f64::from(m)
+    };
+    cells(n, R - 2.0).map(|t| slice(2.0 + t)).sum::<f64>() * (R - 2.0) / f64::from(n)
+}
+
+/// One wing's underside is level for 2 only and then a plane, the other's an arc whose surface
+/// holds the level edge's line. The round ends on the arc's surface where the plane falls away
+/// from that line, and on the higher of the two where it rises, whichever wing is which, however
+/// the undersides are split and also where the curved one is a net (row `PF6974`).
+#[test]
+fn a_round_past_a_short_level_edge_ends_on_the_arc_beside_it() {
+    for (arc, d) in SHORT {
+        let step = Under::Step(d);
+        let rising = if d < 0.0 {
+            over_rising(arc, fmath::tan(-d.to_radians()))
+        } else {
+            0.0
+        };
+        let fill = upright() - over_section(|t| arc.height(t)) - rising;
+        let end = step.height(R).max(0.0);
+        let across = [
+            Point3::new(5.0 + R, 5.0, end),
+            Point3::new(5.0, 5.0 + R, arc.height(R)),
+        ];
+        let along = [
+            Point3::new(5.0 + R, 5.0, arc.height(R)),
+            Point3::new(5.0, 5.0 + R, end),
+        ];
+        for (b, ends) in [(wings(step, arc), across), (wings(arc, step), along)] {
+            fills(&b, fill, ends);
+            fills(&split(&b), fill, ends);
+            fills(&net(&b), fill, ends);
+        }
+    }
+}
+
+/// With geometry promotion off a curved underside written as a net is not read as its cylinder:
+/// the end past the short level edge is refused, where with it on the round ends on that cylinder.
+/// Written as a cylinder it needs none.
+#[test]
+fn a_net_underside_ends_a_round_past_a_short_level_edge_only_with_promotion() {
+    let made = |b: &Brep, off: bool, proofs: Proofs| {
+        let ends = [0.0, 10.0].map(|h| vertex_at(b, Point3::new(5.0, 5.0, h)));
+        let ask = BlendAsk {
+            edges: vec![between(b, ends)],
+            size: Size::Radius(mm(R)),
+            section: Section::Circle,
+        };
+        let doc = Document::default();
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(off);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend(b, &[ask], &mut cx).map(|x| x.done.body)
+    };
+    let (step, arc) = (Under::Step(30.0), Under::Belly(-5.0));
+    let fill = upright() - over_section(|t| arc.height(t));
+    for b in [wings(step, arc), wings(arc, step)] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for (b, off) in [(&b, true), (&net(&b), false)] {
+                let got = vol(&made(b, off, proofs).unwrap()) - vol(b);
+                assert!(
+                    (got - fill).abs() < 1e-6,
+                    "{off} {proofs:?}: {got} for {fill}"
+                );
+            }
+            let refused = made(&net(&b), true, proofs).map(|_| ());
+            assert!(
+                matches!(refused, Err(InsertError::EndFaces { .. })),
+                "{proofs:?}: {refused:?}"
+            );
+        }
+    }
+}
+
+/// The level edge ends just short of the rail, and the plane past it rises (row `PF6974`): the
+/// round stays on the arc's surface where the rail's end there is within the resolution of the
+/// plane, and says so as `a_tip_left_on_the_arc_is_recorded_at_its_rails_end` does; past that it
+/// is refused, the tip being too thin to cut. Where the plane falls, the rail's end is on the
+/// level edge's line and nothing moved.
+#[test]
+fn a_tip_past_a_short_level_edge_is_within_the_resolution_or_refused() {
+    let arc = Under::Belly(-5.0);
+    let fill = upright() - over_section(|t| arc.height(t));
+    let both = |ledge: Under| {
+        let (h, k) = (ledge.height(R), arc.height(R));
+        [
+            (
+                wings(ledge, arc),
+                [Point3::new(5.0 + R, 5.0, h), Point3::new(5.0, 5.0 + R, k)],
+            ),
+            (
+                wings(arc, ledge),
+                [Point3::new(5.0, 5.0 + R, h), Point3::new(5.0 + R, 5.0, k)],
+            ),
+        ]
+    };
+    for (at, d) in [(2.999_9, -5.0), (2.999, -0.5), (2.9, -0.005)] {
+        for (b, ends) in both(Under::Ledge(at, d)) {
+            for b in [split(&b), b] {
+                fills_near(&b, fill, ends, 1e-5);
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let (x, said) = reported(&b, proofs).unwrap();
+                    let moved: Vec<f64> = said
+                        .iter()
+                        .filter_map(|w| match w.kind {
+                            WarningKind::RailEndMoved { by, .. } => Some(by.mm()),
+                            _ => None,
+                        })
+                        .collect();
+                    let off = (R - at) * fmath::tan(-d.to_radians());
+                    assert!(
+                        matches!(moved[..], [by] if off <= by + 1e-12 && by < 1.15 * off),
+                        "{at} {d} {proofs:?}: {moved:?} for {off}"
+                    );
+                    // the tip once; a Prove Boolean may add the sliver of an edge it met within
+                    // the resolution of its end, on the whole face's area
+                    let tips = x.removed().iter().filter(|r| r.area <= (R - at) * (R - at));
+                    assert_eq!(tips.count(), 1, "{at} {d} {proofs:?}: {:?}", x.removed());
+                }
+            }
+        }
+    }
+    for (at, d) in [(2.999, -5.0), (2.999_9, -15.0), (R - 1e-5, -50.0)] {
+        for (b, _) in both(Under::Ledge(at, d)) {
+            for b in [split(&b), b] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    assert!(rounded(&b, proofs).is_err(), "{at} {d} {proofs:?}");
+                }
+            }
+        }
+    }
+    for (at, d) in [
+        (2.999, 5.0),
+        (2.999, 30.0),
+        (2.999_9, 30.0),
+        (R, 30.0),
+        (R, -30.0),
+    ] {
+        for (b, mut ends) in both(Under::Ledge(at, d)) {
+            ends[0].z = 0.0;
+            for b in [split(&b), b] {
+                fills_near(&b, fill, ends, 1e-8);
+                let (x, said) = reported(&b, Proofs::Sample).unwrap();
+                assert!(
+                    !said
+                        .iter()
+                        .any(|w| matches!(w.kind, WarningKind::RailEndMoved { .. })),
+                    "{at} {d}: {said:?}"
+                );
+                // past the level edge the falling plane leaves the round's own underside bare, as
+                // long as the edge is short and far thinner than the resolution: left out, and
+                // listed at the resolution's width. None where the edge reaches the rail
+                let long = R - at;
+                let film: Vec<_> = x.removed().iter().collect();
+                if long > 0.0 {
+                    let [out] = film[..] else {
+                        panic!("{at} {d}: {film:?}");
+                    };
+                    assert_eq!(out.how, Removal::Collapsed);
+                    let bare = long * long * long / (6.0 * R);
+                    assert!(
+                        out.area >= bare
+                            && out.area < long * 1.1e-5
+                            && out.bound < 1.1e-5 * out.area,
+                        "{at} {d}: {out:?} for {bare}"
+                    );
+                } else {
+                    assert!(film.is_empty(), "{at} {d}: {film:?}");
+                }
+            }
+        }
+    }
+}
+
+const SHORT: [(Under, f64); 16] = [
+    (Under::Belly(-5.0), 30.0),
+    (Under::Belly(-5.0), 5.0),
+    (Under::Belly(-5.0), -5.0),
+    (Under::Belly(-5.0), -15.0),
+    (Under::Belly(0.0), 30.0),
+    (Under::Belly(0.0), 5.0),
+    (Under::Belly(0.0), -5.0),
+    (Under::Belly(0.0), -15.0),
+    (Under::Belly(5.0), 30.0),
+    (Under::Belly(5.0), 5.0),
+    (Under::Arch(5.0), 30.0),
+    (Under::Arch(5.0), 5.0),
+    (Under::Arch(-5.0), 30.0),
+    (Under::Arch(-5.0), 5.0),
+    (Under::Arch(-5.0), -5.0),
+    (Under::Arch(-5.0), -15.0),
+];
+
+/// `b` with its cylinders as nets.
+fn net(b: &Brep) -> Brep {
+    let faces: Vec<_> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    scx_bodyq::nurbs_twin_of(b, &faces).unwrap().body
+}
+
+/// The arc rises from the vertex faster than the plane beside it: refused at the end, whichever
+/// wing is which and however they are split, never carried on past it (row `PF6974`).
+#[test]
+fn a_steep_arc_beside_a_rising_plane_is_refused() {
+    for arc in [Under::Belly(5.0), Under::Arch(5.0)] {
+        for d in [-5.0, -15.0] {
+            let step = Under::Step(d);
+            for b in [wings(step, arc), wings(arc, step)] {
+                for b in [split(&b), b] {
+                    for proofs in [Proofs::Sample, Proofs::Prove] {
+                        assert!(rounded(&b, proofs).is_err(), "{proofs:?} {arc:?} {d}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A slanted underside beside a stepped one (row `PF7331`): the slanted plane holds the step's level
+/// edge, which ends short of the rail. Where the step falls the round ends on the slanted plane,
+/// whichever wing is which, and split through the vertex or not (row `PF7669`). Where it rises the
+/// round is refused by name, never built with an open or wrong end.
+#[test]
+fn a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it() {
+    for d in [5.0, -5.0, 20.0, -20.0] {
+        let slant = Under::Slant(d);
+        let fill = upright() - over_section(|t| slant.height(t));
+        let far = slant.height(R);
+        for s in [5.0, 20.0] {
+            let step = Under::Step(s);
+            for (b, ends) in [
+                (
+                    wings(slant, step),
+                    [
+                        Point3::new(5.0 + R, 5.0, far),
+                        Point3::new(5.0, 5.0 + R, 0.0),
+                    ],
+                ),
+                (
+                    wings(step, slant),
+                    [
+                        Point3::new(5.0, 5.0 + R, far),
+                        Point3::new(5.0 + R, 5.0, 0.0),
+                    ],
+                ),
+            ] {
+                fills(&b, fill, ends);
+                fills(&split(&b), fill, ends);
+            }
+        }
+        for s in [-5.0, -20.0] {
+            let step = Under::Step(s);
+            for b in [wings(slant, step), wings(step, slant)] {
+                for b in [split(&b), b] {
+                    for proofs in [Proofs::Sample, Proofs::Prove] {
+                        assert!(rounded(&b, proofs).is_err(), "{d} {s} {proofs:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A level underside beside a stepped one (row `PF7669`): the level plane holds the step's level edge,
+/// and the round ends level all over, whichever wing is which, split through the vertex or not.
+#[test]
+fn a_round_past_a_short_level_edge_ends_on_the_level_plane_beside_it() {
+    let ends = [
+        Point3::new(5.0 + R, 5.0, 0.0),
+        Point3::new(5.0, 5.0 + R, 0.0),
+    ];
+    for s in [5.0, 20.0, 30.0] {
+        let step = Under::Step(s);
+        for b in [wings(Under::Flat, step), wings(step, Under::Flat)] {
+            fills(&b, upright(), ends);
+            fills(&split(&b), upright(), ends);
+        }
+    }
+}
+
+/// A corner between two walls whose undersides are one plane rising by 3 in 4 along the second wall,
+/// split through the vertex: the side edges reach `long[0]` along the first wall, level, and
+/// `long[1]` along the second, both measured square to the rounded edge, and past each the
+/// underside turns by `turn` per unit out, down where negative. `swapped` has the two walls change
+/// places.
+fn on_a_tilted_plane(long: [f64; 2], turn: [f64; 2], swapped: bool) -> Brep {
+    let [a, b] = long;
+    let low = |x: f64, y: f64| 0.75 * y + turn[0] * (x - a).max(0.0) + turn[1] * (y - b).max(0.0);
+    let at = |x: f64, y: f64, z: f64| {
+        let [x, y] = if swapped { [y, x] } else { [x, y] };
+        Point3::new(5.0 + x, 5.0 + y, z)
+    };
+    let outline = [
+        [-5.0, -5.0],
+        [a, -5.0],
+        [5.0, -5.0],
+        [5.0, 0.0],
+        [a, 0.0],
+        [0.0, 0.0],
+        [0.0, b],
+        [0.0, 5.0],
+        [-5.0, 5.0],
+        [-5.0, b],
+    ];
+    let mut pts: Vec<Point3> = outline.iter().map(|&[x, y]| at(x, y, low(x, y))).collect();
+    pts.extend([0, 2, 3, 5, 7, 8].map(|i: usize| at(outline[i][0], outline[i][1], 10.0)));
+    let mut rings: [Vec<usize>; 10] = [
+        vec![9, 6, 5, 4, 1, 0],
+        vec![4, 3, 2, 1],
+        vec![8, 7, 6, 9],
+        vec![10, 11, 12, 13, 14, 15],
+        vec![0, 1, 2, 11, 10],
+        vec![2, 3, 12, 11],
+        vec![3, 4, 5, 13, 12],
+        vec![5, 6, 7, 14, 13],
+        vec![7, 8, 15, 14],
+        vec![8, 9, 0, 10, 15],
+    ];
+    if swapped {
+        for r in &mut rings {
+            r.reverse();
+        }
+    }
+    let rings: Vec<&[usize]> = rings.iter().map(Vec::as_slice).collect();
+    split(&with_cx(|cx| {
+        scx_make::polyhedron(&pts, &rings, cx).unwrap().body
+    }))
+}
+
+/// t2's review 1257P (row `PF7669`): a common tilted plane split through the vertex, its side edges
+/// as long as each other (10/3; the review's corner by 4/3), but one of them 8/3 out from the rounded
+/// edge and so short of the rail, or the other shorter and still past it. What counts is the rail
+/// that runs past its edge, not the longer edge: the round ends on the plane where the underside past
+/// that edge falls, and is refused where it rises, whichever wall is which. With both edges short it
+/// ends there only where both fall.
+#[test]
+fn a_round_on_a_split_tilted_plane_goes_by_the_rail_that_leaves_its_side() {
+    const LONG: f64 = 10.0 / 3.0;
+    const SHORT: f64 = 8.0 / 3.0;
+    let fill = upright() - over_section(|t| 0.75 * t);
+    for swapped in [false, true] {
+        let ends = if swapped {
+            [Point3::new(8.0, 5.0, 0.75 * R), Point3::new(5.0, 8.0, 0.0)]
+        } else {
+            [Point3::new(8.0, 5.0, 0.0), Point3::new(5.0, 8.0, 0.75 * R)]
+        };
+        for (long, turn, built) in [
+            ([LONG, SHORT], [-0.3, -0.3], true),
+            ([3.2, SHORT], [-0.3, -0.3], true),
+            // the step no rail reaches is not asked
+            ([LONG, SHORT], [0.3, -0.3], true),
+            ([LONG, SHORT], [-0.3, 0.3], false),
+            ([3.2, SHORT], [-0.3, 0.3], false),
+            ([2.0, LONG], [-0.3, 0.3], true),
+            ([2.0, LONG], [0.3, -0.3], false),
+            ([2.0, SHORT], [-0.3, -0.3], true),
+            ([2.0, SHORT], [0.3, -0.3], false),
+            ([2.0, SHORT], [-0.3, 0.3], false),
+        ] {
+            let b = on_a_tilted_plane(long, turn, swapped);
+            if built {
+                fills(&b, fill, ends);
+                continue;
+            }
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let got = rounded(&b, proofs);
+                assert!(
+                    matches!(got, Err(InsertError::EndFaces { .. })),
+                    "{proofs:?} {long:?} {turn:?} {swapped}: {:?}",
+                    got.err()
+                );
+            }
+        }
+    }
+}
+
+/// Far from the origin the end is the same (row `PF6974`).
+#[test]
+fn a_round_past_a_short_level_edge_far_from_the_origin() {
+    let far = Vec3::new(2000.0, 0.0, 0.0);
+    let arc = Under::Belly(-5.0);
+    let b = crate::sc::b4::moved(&wings(Under::Step(30.0), arc), far);
+    let at = |h: f64| vertex_at(&b, Point3::new(2005.0, 5.0, h));
+    let ends = [at(0.0), at(10.0)];
+    let edge = b
+        .edges()
+        .find(|e| ends.iter().all(|v| e.ends().contains(v)))
+        .unwrap()
+        .id();
+    let fill = upright() - over_section(|t| arc.height(t));
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (x, _) = rounded_at(&b, edge, proofs).unwrap();
+        let class = with_cx(|cx| scx_check::check(&x, cx, Scope::Full).unwrap().class);
+        assert_eq!(class, Class::Solid);
+        let got = vol(&x) - vol(&b);
+        assert!((got - fill).abs() < 1e-5, "{proofs:?}: {got} for {fill}");
     }
 }

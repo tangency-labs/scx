@@ -39,6 +39,7 @@ use crate::cusps::heal_cusps;
 use crate::error::{RepairCause, RepairError};
 use crate::heal::{OnItemFailure, heal};
 use crate::hold::hold_gaps;
+use crate::loops::heal_loops;
 use crate::patch::patch_holes;
 use crate::rebuild::rebuild_analytic;
 use crate::sew::sew;
@@ -74,6 +75,9 @@ pub enum Step {
     /// (PF2083). The pin's Repair Part runs it after the heal and the gaps' hold, while the
     /// check still fails.
     Cusps,
+    /// [`heal_loops`]: slits taken out of their faces (solidcore #34376). The pin's Repair Part
+    /// runs it after the other heals, before the rebuild.
+    Loops,
 }
 
 /// Why a step of a [`repair`] left an item: the step's place in the list, and the entry's
@@ -84,7 +88,7 @@ pub struct StepCause {
     pub step: usize,
     /// The entry's cause, as [`RepairCause::Heal`], [`RepairCause::Sew`],
     /// [`RepairCause::Rebuild`], [`RepairCause::Patch`], [`RepairCause::Centre`],
-    /// [`RepairCause::Hold`] or [`RepairCause::Cusps`].
+    /// [`RepairCause::Hold`], [`RepairCause::Cusps`] or [`RepairCause::Loops`].
     pub cause: RepairCause,
 }
 
@@ -135,6 +139,8 @@ pub fn repair(
                 .map(|d| widen(d, step, RepairCause::Hold)),
             Step::Cusps => heal_cusps(input, on_failure, &mut inner)
                 .map(|d| widen(d, step, RepairCause::Cusps)),
+            Step::Loops => heal_loops(input, on_failure, &mut inner)
+                .map(|d| widen(d, step, RepairCause::Loops)),
         }
         .map_err(|e| failed(step, e, work))?;
         // A step names its operands from 1; each step's are numbered past the earlier steps'.

@@ -4,9 +4,9 @@
 //! `a_fast_model_saved_without_the_face_list_marks_its_blends_and_certify_on_rebuilds_them`
 //! extrudes a profile of three lines and a spline through five points (four cubic pieces)
 //! 20 mm with a 0.3 degree taper, built fast (Certify geometry off), and rounds the edge picked
-//! at (30, 20, 20), where the second and third pieces meet. The walls are draft walls, which
-//! the edge-angle proof cannot read: the pick reads the join between the two walls at
-//! stations, as the pin does. The pin's blend picks pass over a smooth join (G2: one tangent
+//! at (30, 20, 20), where the second and third pieces meet. The walls are draft walls: the
+//! join between the two is proved tangent from their definitions (row PF7701), and its
+//! curvature read at stations, as the pin reads both. The pin's blend picks pass over a smooth join (G2: one tangent
 //! plane and one curvature across it), not a join only tangent (G1): the test's spline joins
 //! its pieces with no curvature on either side, so its join is passed over and a top edge
 //! taken; the same profile with the third piece's inner control point moved bends one side
@@ -144,7 +144,9 @@ fn a_pick_where_two_spline_pieces_meet_on_a_tapered_extrusion_takes_a_top_edge()
     // share their normal and their curvature across it. A top edge meets the cap at about a
     // right angle.
     let seam = seam_at(&b, at);
-    assert!(!proof_reads(&b, seam));
+    assert!(proof_reads(&b, seam));
+    let proved = tangent_all_along(&b, seam, SMOOTH, &mut Budget::unlimited(), &Stop::new());
+    assert!(matches!(proved, Ok(Tangency::Tangent { .. })), "{proved:?}");
     let sampled =
         |e: EdgeId| tangent_sampled(&b, e, SMOOTH, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(sampled(seam), Some(true));

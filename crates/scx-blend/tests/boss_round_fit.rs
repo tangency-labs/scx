@@ -186,30 +186,42 @@ fn try_chamfer(b: &Brep, d: f64) -> Result<Brep, InsertError> {
     with_cx(|cx| blend(b, &[ask], cx)).map(|d| d.done.body)
 }
 
-/// Row `PF1897`: an equal chamfer at C, whose rail on the side rolls over onto the boss as the
-/// round's does, builds a sound solid at every size the pin builds it (pin probe, 12-07:
-/// 26, 36, 37, 37.39, under the round's bound [`BOSS_ROUND_FITS`]); past the bound both
-/// refuse it (the pin's surface computation fails, status 1001, naming no size). The chamfer is
-/// sized as its ball's radius and its feet are that ball's contacts, so its largest size is the
-/// round's, [`BOSS_ROUND_FITS`], and the refusal names it less the same margin.
+/// The section area the chamfer held `d` along each face adds at C: `d` along y = -65, and down the
+/// side (25 long) then `d - 25` round the boss, by Green's theorem.
+fn boss_chamfer_area(d: f64) -> f64 {
+    let (bx, by, rb) = (-54.0, -90.0, 18.0);
+    let a = (d - 25.0) / rb;
+    let on = |s: f64| (bx + rb * fmath::cos(s), by - rb * fmath::sin(s));
+    let line = |a: (f64, f64), b: (f64, f64)| 0.5 * (a.0 * b.1 - b.0 * a.1);
+    let (c, far) = ((-36.0, -65.0), (-36.0 + d, -65.0));
+    // the boss's arc from the foot back to (-36, -90)
+    let arc = 0.5 * (rb * rb * a + bx * rb * fmath::sin(a) + by * rb * (fmath::cos(a) - 1.0));
+    (line(c, far) + line(far, on(a)) + arc + line(on(0.0), c)).abs()
+}
+
+/// Rows `PF1897`, `PF1992`: an equal chamfer at C stands its distance along each face, its rail on
+/// the side rolled over onto the boss as the round's is: at each size a sound solid of the closed
+/// form's volume, up to the whole length of the face y = -65 (36). Past that no foot stands on the
+/// face, and it is refused; a chamfer sized as a ball of that radius went on to the round's bound.
 #[test]
-fn an_equal_chamfer_rolled_onto_the_boss_builds_where_the_pin_does() {
+fn an_equal_chamfer_rolled_onto_the_boss_builds_to_the_face_s_length() {
     let b = arm_and_boss();
     let before = vol(&b);
-    let mut last = before;
-    for d in [26.0, 36.0, 37.0, 37.39] {
+    for d in [26.0, 30.0, 35.0, 36.0] {
         let got = try_chamfer(&b, d).unwrap_or_else(|e| panic!("d {d}: {e:?}"));
         let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Import).unwrap().class);
         assert_eq!(class, Class::Solid, "d {d}");
-        // a concave chamfer adds material, more the larger it is
-        let v = vol(&got);
-        assert!(v > last, "d {d}: {v} after {last}");
-        last = v;
+        let (v, want) = (vol(&got) - before, 5.0 * boss_chamfer_area(d));
+        assert!((v - want).abs() < 1e-6, "d {d}: {v} against {want}");
     }
-    let got = try_chamfer(&b, 37.5).map(|b| vol(&b));
-    assert!(
-        matches!(got, Err(InsertError::TooLarge { fits, .. })
-            if (fits - (BOSS_ROUND_FITS - 0.01)).abs() < 1e-9),
-        "{got:?}"
-    );
+    for d in [36.5, 37.0, 37.5] {
+        let got = try_chamfer(&b, d).map(|b| vol(&b));
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::Unrolled { .. } | InsertError::TooLarge { .. })
+            ),
+            "d {d}: {got:?}"
+        );
+    }
 }

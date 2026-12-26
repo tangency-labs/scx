@@ -14,7 +14,8 @@
 //! rim of several edges) is left on its input seam, and the replacement runs on it as it did
 //! before the step: any refusal is the replacement's own.
 //!
-//! A replaced face is not turned: its new surface, the caller's, carries its own seam.
+//! A replaced face normally takes its supplied seam. Two joined ruling seams
+//! at an eccentric rim need the same vertex (see [`fixed_rulings`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,14 +32,171 @@ use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::tol::rounding_of_copies;
 use scx_num::trig::Trig;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Cone, CurveSurfaceHit, Plane, Surface, intersect_curve};
 
+pub(crate) mod ball;
 pub(crate) mod poles;
 mod rim;
+
+/// A complete band with one straight seam and two closed rims.
+/// At a junction between two such walls, the seam of the fixed wall
+/// determines the start of the section, not the old seam azimuth of
+/// the wall being moved. A plane cap imposes no such constraint.
+fn fixed_rulings<'a>(
+    body: &'a Brep,
+    face: Face<'a>,
+    moved: &BTreeMap<FaceId, Surface>,
+) -> Option<Vec<(&'a Curve, Point3)>> {
+    let [lp] = &face.record().loops[..] else {
+        return None;
+    };
+    if lp.uses.len() != 4 || !wraps(face) {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for u in face.uses() {
+        let e = u.edge();
+        let [a, b] = e.ends();
+        if a != b {
+            if !e.fins().all(|f| f.face == face.id())
+                || !matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            {
+                return None;
+            }
+            continue;
+        }
+        let peer = e.fins().find(|f| f.face != face.id())?.face;
+        let other = body.face(peer)?;
+        if matches!(other.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        if moved.contains_key(&peer)
+            || !matches!(other.surface(), Surface::Cylinder(_) | Surface::Cone(_))
+        {
+            return None;
+        }
+        let junction = body.vertex(a)?;
+        if junction.edges().count() != 3 {
+            return None;
+        }
+        let seam = junction.edges().find(|edge| {
+            edge.id() != e.id() && edge.fins().len() == 2 && edge.fins().all(|f| f.face == peer)
+        })?;
+        let EdgeShape::Curve {
+            curve: curve @ Curve::Line(_),
+            ..
+        } = seam.shape()
+        else {
+            return None;
+        };
+        lines.push((curve, junction.point()));
+    }
+    (!lines.is_empty()).then_some(lines)
+}
+
+/// A cone can have a different radius at each junction. The same
+/// angular discrepancy must be within tolerance at both, regardless
+/// of loop order. Keep the ray from the wider end.
+fn common_ray(a: (Vec3, f64), b: (Vec3, f64), tol: f64) -> Option<(Vec3, f64)> {
+    let wide = if a.1 >= b.1 { a } else { b };
+    ((a.0 - b.0).length() * wide.1 <= tol).then_some(wide)
+}
+
+/// Make both ruling seams end at the same vertex. Intersect the fixed
+/// line with the new support by the same rule that places the vertex,
+/// then turn the moving chart to that ray before tracing the section.
+/// A single seam must serve both ends of the band.
+pub(crate) fn align_rims(
+    work: &mut crate::replace::Work<'_, '_>,
+    with: &[(FaceId, Surface)],
+) -> Result<(), LocalError> {
+    let body = work.body;
+    let mut corners = None;
+    let size = body.bounding_box().map_or(0.0, |b| {
+        let ends = b.corners();
+        ends.iter().fold(0.0_f64, |m, p| m.max(p.to_vec().length()))
+    });
+    'wall: for (id, new) in with {
+        let Some(face) = body.face(*id) else { continue };
+        let frame = match (face.surface(), new) {
+            (Surface::Cylinder(_), Surface::Cylinder(c)) => c.frame(),
+            (Surface::Cone(_), Surface::Cone(c)) => c.frame(),
+            _ => continue,
+        };
+        // An axis off by more than rounding takes the seam off the fixed one: a move under the
+        // tolerance is turned too, or the band's ends stand that far off the shared vertex.
+        let still = rounding_of_copies(size.max(frame.origin().to_vec().length())).mm();
+        if !work.new.contains_key(id) || coaxial(face.surface(), new, still) {
+            continue;
+        }
+        let Some(lines) = fixed_rulings(body, face, &work.new) else {
+            continue;
+        };
+        let mut target = None;
+        let axis = frame.z().as_vec();
+        for (line, old) in lines {
+            let bounds = if let Some(b) = corners {
+                b
+            } else {
+                let Some(b) = unless_spent(work.work_box(&BTreeSet::new()))? else {
+                    return Ok(());
+                };
+                corners = Some(b);
+                b
+            };
+            // A hit that is not read leaves the wall to the replacement, whose refusal it is.
+            let Some(Some(point)) = unless_spent(work.hit(line, new, old, &bounds))? else {
+                continue 'wall;
+            };
+            let v = point - frame.origin();
+            // Square to the axis twice over: far along a slim wall the first leaves a
+            // rounding of the height, more than a frame takes.
+            let square = |v: Vec3| (v - axis * v.dot(axis)).length_and_unit();
+            let Some((r, x)) = square(v) else {
+                continue 'wall;
+            };
+            let Some((_, x)) = square(x.as_vec()) else {
+                continue 'wall;
+            };
+            let x = x.as_vec();
+            if r <= work.tol || (old - frame.origin()).dot(x) <= work.tol {
+                continue 'wall;
+            }
+            target = match target {
+                None => Some((x, r)),
+                Some(previous) => {
+                    let Some(shared) = common_ray(previous, (x, r), work.tol) else {
+                        continue 'wall;
+                    };
+                    Some(shared)
+                }
+            };
+        }
+        // The supplied seam already ends at every fixed one: read at the wider rim, as
+        // the two rays are.
+        let turned = target.filter(|&(x, r)| (x - frame.x().as_vec()).length() * r > still);
+        if let Some(surface) = turned.and_then(|(x, _)| with_seam(new, x)) {
+            work.new.insert(*id, surface);
+            // A rigid carry would put the old seam back. Reintersect
+            // this wall instead, including its other rim.
+            if let Some(held) = &mut work.carry {
+                held.faces.remove(id);
+            }
+        }
+    }
+    Ok(())
+}
 
 /// A body with its asked faces' seams turned clear of their loops.
 pub(crate) struct Cleared {
@@ -104,7 +262,13 @@ pub(crate) fn clear(
 ) -> Result<Option<Cleared>, LocalError> {
     let mut draft = None;
     let mut turned = Vec::new();
+    let zone = cx.doc.resolution().zone().mm();
     for g in neighbours(body, replaced) {
+        // A ball whose seam is laid again needs no room for the old one.
+        let to = |f| with.iter().find(|(g, _)| *g == f).map(|(_, s)| s);
+        if (body.face(g)).is_some_and(|face| ball::lifted(body, face, to, zone).is_some()) {
+            continue;
+        }
         let Some(room) = room(body, g, with, replaced, cx)? else {
             continue;
         };
@@ -405,7 +569,15 @@ fn lens(
         // top it replaces faces up, and its material side is then the other one).
         let Some(old) = body.face(*f) else { continue };
         let points = crate::replace::side_points(old);
-        let alike = crate::replace::faces_alike(old.surface(), s, points, budget, cx.stop);
+        let alike = crate::replace::faces_alike(
+            old.surface(),
+            s,
+            points,
+            || old.inner_point(),
+            res.zone(),
+            budget,
+            cx.stop,
+        );
         let Some(Some(alike)) = unless_spent(alike)? else {
             continue;
         };

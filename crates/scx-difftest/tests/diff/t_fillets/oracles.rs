@@ -48,7 +48,7 @@ use scx_num::fmath::{self, hypot, powi};
 use super::{BUDGET, Cx, Document, NoTrace, Scratch, Settings, Stop};
 use scx_brep::EdgeShape;
 use scx_brep::op::PlainCx;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Point3;
 
 /// The spandrel of a unit round: the corner square less the quarter disc.
@@ -56,6 +56,11 @@ const SPANDREL: f64 = 1.0 - PI / 4.0;
 
 /// The case's first call through scx: the body's volume before and after the blend.
 fn blended(key: &str) -> (f64, f64) {
+    blended_to(key, Document::default().resolution().zone().mm())
+}
+
+/// [`blended`] at the resolution `res`.
+fn blended_to(key: &str, res: f64) -> (f64, f64) {
     let cs = super::pt_calls();
     let c = cs
         .iter()
@@ -64,11 +69,12 @@ fn blended(key: &str) -> (f64, f64) {
         .unwrap();
     let o = super::open(&c.record).unwrap();
     let (asks, opts) = super::asks(c, &o).map_err(|l| l.why()).unwrap();
-    let doc = Document::default();
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(res)).unwrap());
+    let body = o.body.edit().finish(&doc).unwrap().0;
     let settings = Settings::new().with_budget(BUDGET);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let d = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+    let d = scx_blend::blend_with(&body, &asks, &opts, &mut cx)
         .map_err(|e| format!("{key}: {e:?}"))
         .unwrap();
     (
@@ -551,79 +557,51 @@ fn boss_chamfer_removed(s0: f64, r: f64, start: f64) -> (f64, f64) {
     (cylinder - on_edge - beyond + cap, e0 + e1 + e2)
 }
 
-/// The angle round the axis of `p`, in `[0, 2 pi)`.
-fn round_axis(p: Point3) -> f64 {
-    fmath::atan2(p.y, p.x).rem_euclid(2.0 * PI)
-}
+/// The sloped boss's edge chamfered 1 (`pt-93c8cb20ea20bcd1`, the slot at `s0 = 1.5`) with 1
+/// held along the top and the cylinder at every station (rulings D59, D70 = B): the edge is
+/// `(3 cos t, 3 sin t, 8 + 3 K sin t)`, `K = tan 30`, from 90 to 300 degrees, and the section
+/// square to it the corner between the top's line and the cylinder's arc, each 1 long, cut by
+/// the chord; integrated along the edge from the section at 90 degrees, run on past the other
+/// end and clipped by the slot's wall `x = 1.5` (Chebyshev in `t` over 80 stations,
+/// Gauss-Legendre in the section).
+const BOSS_HELD_REMOVED: f64 = 5.023_684_545;
 
-/// The chamfer's offsets for setbacks `d` on the boss's edge `e` of `b` (the one picked at
-/// `(-3, 0, 8)`), and the angle of the edge's vertex on the top's high point. Both kernels turn
-/// a chamfer's distances into offsets once, at the wedge where the edge's interval has its
-/// middle (an open chain's rule, the pin's `prepare_sized_offsets`, scx's `measure_chain`), and
-/// keep those offsets all along: `r = d / tan(b/2)`, `b` the angle between the faces' outward
-/// normals there, `cos b = (cos t, sin t, 0) . (0, -K, 1) / N = -K sin t / N` at angle `t`.
-/// The middle is read off the edge's own curve: where it falls depends on how that curve is
-/// parameterised (module docs).
-fn boss_offsets(b: &scx_brep::Brep, e: scx_brep::EdgeId, d: f64) -> Option<(f64, f64)> {
-    let (k, n) = boss_top();
-    let EdgeShape::Curve { curve, interval } = b.edge(e)?.shape() else {
-        return None;
-    };
-    let mid = round_axis(curve.point(interval.evaluate(0.5)));
-    let normals = fmath::acos(-k * fmath::sin(mid) / n);
-    let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
-    let high = if ends[0].y > ends[1].y {
-        ends[0]
-    } else {
-        ends[1]
-    };
-    Some((d / fmath::tan(0.5 * normals), round_axis(high)))
-}
+/// The area of that chamfer's net: the chord between the two feet times the edge's speed,
+/// integrated from 90 to 300 degrees (the clip at the slot's wall left out).
+const BOSS_HELD_NET: f64 = 16.714_5;
 
-/// Row PF1377: the sloped boss's edge chamfered 1 (`pt-93c8cb20ea20bcd1`, the slot at
-/// `s0 = 1.5`). The truth is [`boss_chamfer_removed`] at the offsets [`boss_offsets`] reads
-/// off the recorded edge, the quadrature's bound under `1e-12`.
+/// Row PF1377: the sloped boss's chamfer. The pin keeps fixed offsets, those of its edge's
+/// middle (194.468 degrees, the faces' normals 82.823974564848 degrees apart there, a probe on
+/// ba1011fe0d, 12-09), and takes [`boss_chamfer_removed`] of them, 7.215678070072; scx holds the
+/// distances at every station ([`BOSS_HELD_REMOVED`]).
 ///
-/// scx parameterises the edge by its angle round the axis, so its middle is at 195 degrees
-/// (the arc runs from 90 to 300): offsets 1.138986997618, 7.277431081769 taken off. The pin's
-/// edge is a rational spline whose parameter's middle lies at 194.468 degrees (the faces'
-/// normals 82.823974564848 degrees apart there, read by a probe on ba1011fe0d, 12-09):
-/// offsets 1.133799069024 and the definition gives 7.215678070074, the pin's 7.215678070072
-/// (to 3e-13). So both kernels build the same chamfer of fixed offsets, ended the same way,
-/// and differ only by where the edge's middle is: the wedge, read 0.53 degrees apart, gives
-/// offsets 0.46% apart and 0.86% of the volume. The 12-09 oracle (7.693592) chamfered the
-/// rim's whole arc from the wall round to the wall at offsets equal to the size; the edge
-/// stops at the top's high point, and its wedge at either middle is not square.
+/// The chamfer is a traced net, each point of it within the accuracy asked of the exact
+/// surface, so the volume is owed to that accuracy times the net's area ([`BOSS_HELD_NET`]),
+/// 1.7e-4 at 1e-5 and 3.3e-6 at 2e-7. The miss is the trace's alone where it falls with the
+/// accuracy: at the finest it is at most a quarter of the worst at the two coarsest.
 #[test]
-fn sloped_boss_chamfer_takes_off_its_fixed_offsets_volume() {
+fn sloped_boss_chamfer_takes_off_its_held_distances_volume() {
     let (key, s0, d) = ("pt-93c8cb20ea20bcd1", 1.5, 1.0);
-    let cs = super::pt_calls();
-    let c = cs.iter().find(|c| c.case == key && c.index == 0).unwrap();
-    let o = super::open(&c.record).unwrap();
-    let (asks, _) = super::asks(c, &o).map_err(|l| l.why()).unwrap();
-    let (r, start) = boss_offsets(&o.body, asks[0].edges[0], d).unwrap();
-    assert!(
-        (start - 0.5 * PI).abs() < 1e-12,
-        "{key}: the edge starts at {start}"
-    );
-    let (want, bound) = boss_chamfer_removed(s0, r, start);
-    assert!(bound < 1e-12, "{key}: quadrature bound {bound}");
-    // the pin's middle: its faces' normals 82.823974564848 degrees apart (probe)
     let pin_r = d / fmath::tan(0.5 * 82.823_974_564_848_f64.to_radians());
-    let (pin_want, _) = boss_chamfer_removed(s0, pin_r, start);
+    let (pin_want, bound) = boss_chamfer_removed(s0, pin_r, 0.5 * PI);
+    assert!(bound < 1e-12, "{key}: quadrature bound {bound}");
     near(
         key,
         "the pin's removed (probe)",
         7.215_678_070_072,
         pin_want,
     );
-    // scx's chamfer is a fitted net: its rail on the cylinder lies within 4e-11 of the
-    // offset and 2.3e-10 of the cylinder (sampled, 12-09), and the volume within 1.6e-10
-    // relative; held to 1e-9 (the pin's exact chamfer meets its middle's to 3e-13 above)
-    let (before, after) = blended(key);
-    let got = before - after;
+    let misses = [1e-5, 5e-6, 1e-6, 2e-7].map(|acc| {
+        let (before, after) = blended_to(key, acc);
+        let miss = before - after - BOSS_HELD_REMOVED;
+        assert!(
+            miss.abs() <= acc * BOSS_HELD_NET,
+            "{key} to {acc}: off {miss:e}"
+        );
+        miss.abs()
+    });
     assert!(
-        (got - want).abs() <= 1e-9 * want,
-        "{key}: removed {got:.12} against {want:.12}"
+        misses[3] <= 0.25 * misses[0].max(misses[1]),
+        "{key}: the misses do not fall: {misses:?}"
     );
 }

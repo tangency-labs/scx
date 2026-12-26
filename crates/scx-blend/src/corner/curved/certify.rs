@@ -166,13 +166,13 @@ impl core::fmt::Display for CurvedFillWhy {
             }
             Self::RailTurnsBack { round } => write!(f, "a rail of round {round} turns back"),
             Self::SectionAcrossAxis { round } => {
-                write!(f, "round {round}'s end row has no certified side")
-            }
-            Self::CurvatureUnbounded { round } => {
                 write!(
                     f,
-                    "no curvature bound of round {round}'s end row is certified"
+                    "which side of the axis round {round}'s end row lies on is not found"
                 )
+            }
+            Self::CurvatureUnbounded { round } => {
+                write!(f, "how far round {round}'s end row bends is not found")
             }
             Self::SpringUnmatched { side } => {
                 write!(f, "spring half {side} cannot be matched to its round's end")
@@ -199,7 +199,7 @@ impl core::fmt::Display for CurvedFillWhy {
             },
             Self::GrownSpringLeaves { grown, .. } => write!(
                 f,
-                "the fill certifies only from {grown} times the setbacks, where a spring curve \
+                "the first fill found to bend one way used {grown} times the setbacks, where a spring curve \
                  may leave its face"
             ),
             Self::PieceHolds { clear, .. } => match clear {
@@ -216,7 +216,7 @@ impl core::fmt::Display for CurvedFillWhy {
             },
             Self::GrownPieceHolds { grown, .. } => write!(
                 f,
-                "the fill certifies only from {grown} times the setbacks, where the corner's \
+                "the first fill found to bend one way used {grown} times the setbacks, where the corner's \
                  piece of a face may hold another edge of it"
             ),
             Self::NoBallPath { round } => {

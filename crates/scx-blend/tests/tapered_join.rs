@@ -60,11 +60,23 @@ fn at(x: f64, z: f64) -> Frame {
 }
 
 fn rim() -> Segment {
-    Segment::circle_seamed_at(p(0.0, 0.0), 100.0, p(100.0, 0.0), Sense::Forward).unwrap()
+    circle(1.0, 0.0)
+}
+
+/// The circle of radius 100 `k`, its centre at `by`.
+fn circle(k: f64, by: f64) -> Segment {
+    let r = 100.0 * k;
+    Segment::circle_seamed_at(p(by, 0.0), r, p(r + by, 0.0), Sense::Forward).unwrap()
 }
 
 /// The circle of radius 100 lofted to a slot 600 x 80 lifted 300.
 fn walls(x: f64, cx: &mut Cx<'_>) -> Brep {
+    walls_of(1.0, x, cx)
+}
+
+/// [`walls`] at `k` times the size.
+fn walls_of(k: f64, x: f64, cx: &mut Cx<'_>) -> Brep {
+    let p = |x: f64, y: f64| p(k * x, k * y);
     let slot = vec![
         Segment::line(p(-300.0, -40.0), p(300.0, -40.0)),
         Segment::arc(
@@ -82,8 +94,8 @@ fn walls(x: f64, cx: &mut Cx<'_>) -> Brep {
         ),
     ];
     let sections = [
-        Section::new(at(x, 0.0), vec![rim()]),
-        Section::new(at(x, 300.0), slot),
+        Section::new(at(x, 0.0), vec![circle(k, 0.0)]),
+        Section::new(at(x, 300.0 * k), slot),
     ];
     loft(&sections, &Loft::new(), cx).unwrap().body
 }
@@ -102,8 +114,13 @@ fn end_arcs(off: f64) -> Vec<Segment> {
 
 /// `foot` extruded 600 up, leaning in by [`HALF_ANGLE`].
 fn cone(x: f64, foot: Vec<Segment>, cx: &mut Cx<'_>) -> Brep {
+    cone_of(1.0, x, foot, cx)
+}
+
+/// `foot` extruded 600 `k` up, leaning in by [`HALF_ANGLE`].
+fn cone_of(k: f64, x: f64, foot: Vec<Segment>, cx: &mut Cx<'_>) -> Brep {
     let foot = Region::new(foot, vec![], cx.doc.resolution()).unwrap();
-    let tall = Span::new(Length::ZERO, Length::from_mm(600.0));
+    let tall = Span::new(Length::ZERO, Length::from_mm(600.0 * k));
     let lean = Taper::new(HALF_ANGLE.to_radians(), Corner::Extend);
     extrude(&foot, &at(x, 0.0), tall, lean, cx).unwrap().body
 }
@@ -112,29 +129,36 @@ const ALL: [BooleanOp; 3] = [BooleanOp::Intersect, BooleanOp::Union, BooleanOp::
 
 /// The cone off a whole circle of the loft's radius, its axis `by` beside the loft's.
 fn cone_beside(by: f64, cx: &mut Cx<'_>) -> Brep {
-    let foot = Segment::circle_seamed_at(p(by, 0.0), 100.0, p(100.0 + by, 0.0), Sense::Forward);
-    cone(0.0, vec![foot.unwrap()], cx)
+    cone(0.0, vec![circle(1.0, by)], cx)
 }
 
 /// Each of `ops` Full clean at the quadrature's volume, with every edge known
 /// within the resolution's zone (as marched the walls' second curves were known to `3.2e-4`).
 fn holds(walls: &Brep, cone: &Brep, ops: &[BooleanOp], cx: &mut Cx<'_>) {
+    let zone = cx.doc.resolution().zone().mm();
+    holds_at(1.0, zone, walls, cone, ops, cx);
+}
+
+/// [`holds`] at `k` times the size, with every edge known within `bar`.
+fn holds_at(k: f64, bar: f64, walls: &Brep, cone: &Brep, ops: &[BooleanOp], cx: &mut Cx<'_>) {
+    let common = COMMON * k * k * k;
     let top = 100.0 - 600.0 * scx_num::fmath::tan(HALF_ANGLE.to_radians());
-    let frustum = PI * 200.0 * (1e4 + 100.0 * top + top * top);
+    let frustum = PI * 200.0 * (1e4 + 100.0 * top + top * top) * k * k * k;
     assert!(rel(vol(cone), frustum) < 1e-9, "{}", vol(cone));
     let loft = vol(walls);
     for &op in ops {
         let want = match op {
-            BooleanOp::Intersect => COMMON,
-            BooleanOp::Union => loft + frustum - COMMON,
-            BooleanOp::Subtract => loft - COMMON,
+            BooleanOp::Intersect => common,
+            BooleanOp::Union => loft + frustum - common,
+            BooleanOp::Subtract => loft - common,
         };
+        println!("{op:?}");
         let got = boolean(walls, cone, op, cx).unwrap().body;
         let known = got
             .edges()
             .filter_map(|e| Some(e.accuracy()?.acc.length().mm()))
             .fold(0.0, f64::max);
-        assert!(known <= cx.doc.resolution().zone().mm(), "{op:?} {known:e}");
+        assert!(known <= bar, "{op:?} {known:e}");
         // Under Sample, as built: under Prove the cut leaves pairs beside the touches undecided.
         let report = check(&got, cx, Scope::Full).unwrap();
         assert!(
@@ -185,6 +209,89 @@ fn a_cone_beside_the_lofts_circle_within_the_resolution_is_cut_out_of_it() {
     with_proofs(Proofs::Sample, |cx| {
         let (w, c) = (walls(0.0, cx), cone_beside(3e-6, cx));
         holds(&w, &c, &[BooleanOp::Subtract], cx);
+    });
+}
+
+/// Row PF7452: the cone's axis a whole resolution beside the loft's, so the loft's circle stands
+/// up to that off the cone's wall. It is on both walls to there, and is the curve the two cross
+/// in. Refused before (`Pcurve`): the circle past half the resolution was no such curve.
+#[test]
+fn a_cone_a_whole_resolution_beside_the_lofts_circle_is_common_with_it_and_joined() {
+    with_proofs(Proofs::Sample, |cx| {
+        let (w, c) = (walls(0.0, cx), cone_beside(1e-5, cx));
+        holds(&w, &c, &[BooleanOp::Intersect, BooleanOp::Union], cx);
+    });
+}
+
+/// Row PF7452 at a tenth and at three tenths of the size, the cone to either side by as much as
+/// before: the curves then run a tenth as far off the circle. The loft's corner meets the cone
+/// past the resolution of the circle (8e-6), the walls' second curve is taken into the circle in
+/// one step past both its touches (8.5e-6), and the circle is on the cone for a part of its
+/// length (1.3e-5).
+#[test]
+fn a_small_cone_beside_the_lofts_circle_is_common_with_it_and_joined() {
+    with_proofs(Proofs::Sample, |cx| {
+        for (k, by, op, bar) in [
+            (0.1, 8e-6, BooleanOp::Intersect, 1e-5),
+            (0.1, -8.5e-6, BooleanOp::Union, 1e-5),
+            (0.1, 1.3e-5, BooleanOp::Intersect, 1e-5),
+            (0.3, -7e-6, BooleanOp::Union, AS_BEFORE),
+        ] {
+            println!("{k} of the size, {by:e} aside");
+            let (w, c) = small(k, by, cx);
+            holds_at(k, bar, &w, &c, &[op], cx);
+        }
+    });
+}
+
+/// The same on NURBS walls, both operands.
+#[test]
+fn a_small_cone_beside_the_lofts_circle_is_common_with_it_and_joined_on_nurbs_walls() {
+    with_proofs(Proofs::Sample, |cx| {
+        for (by, op, bar) in [
+            (9e-6, BooleanOp::Intersect, 1e-5),
+            (-7e-6, BooleanOp::Union, AS_BEFORE),
+        ] {
+            println!("{by:e} aside");
+            let (w, c) = small(0.1, by, cx);
+            let twin = |b: &Brep| nurbs_twin(b, &[]).unwrap().body;
+            holds_at(0.1, bar, &twin(&w), &twin(&c), &[op], cx);
+        }
+    });
+}
+
+/// Under `Prove` the circle stands for the section to half the resolution only: with it for the
+/// curve past that, the walls' second curve ended at a touch no span is proved at.
+#[test]
+fn a_small_cone_beside_the_lofts_circle_is_joined_under_prove() {
+    with_proofs(Proofs::Prove, |cx| {
+        let (w, c) = small(0.1, 1.3e-5, cx);
+        holds_at(0.1, 1e-5, &w, &c, &[BooleanOp::Union], cx);
+    });
+}
+
+/// How well every edge is known 7e-6 aside: `1.1e-5`, as it was before the circle stood for the
+/// section past half the resolution.
+const AS_BEFORE: f64 = 1.2e-5;
+
+/// The loft at `k` times the size, and the cone `by` beside it.
+fn small(k: f64, by: f64, cx: &mut Cx<'_>) -> (Brep, Brep) {
+    let foot = vec![circle(k, by)];
+    (walls_of(k, 0.0, cx), cone_of(k, 0.0, foot, cx))
+}
+
+/// The same cone cut out of the loft leaves a part of the loft thinner than the resolution beside
+/// the circle, which no rule here takes off rightly yet (row PF7964): it is refused, or clean.
+/// With the circle for the curve the walls crossed beside it; traced beside it, they stood in
+/// the wrong order round it.
+#[test]
+fn a_cone_a_whole_resolution_beside_the_lofts_circle_is_never_cut_out_of_it_wrong() {
+    with_proofs(Proofs::Sample, |cx| {
+        let (w, c) = (walls(0.0, cx), cone_beside(1e-5, cx));
+        if let Ok(cut) = boolean(&w, &c, BooleanOp::Subtract, cx) {
+            let report = check(&cut.body, cx, Scope::Full).unwrap();
+            assert!(report.is_clean(), "{report:?}");
+        }
     });
 }
 

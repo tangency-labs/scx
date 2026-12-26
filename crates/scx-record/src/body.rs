@@ -49,7 +49,9 @@ use scx_brep::{
     VertexRecord,
 };
 use scx_curve::{Curve, Curve2};
-use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, MAX_READS, Method, Owed, Reads, Recorded};
+use scx_num::cert::{
+    Basis, Cert, Claim, Debts, EdgeEnd, MAX_READS, Method, Owed, Reads, Recorded, SeveralDebts,
+};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -252,6 +254,16 @@ tags! {
         Sampled = 4, "sampled";
         Deferred = 5, "deferred";
         Decided = 6, "decided";
+        Several = 7, "several";
+    }
+}
+
+tags! {
+    /// One proof of a [`Basis::Several`] on the wire: how it is owed, before its [`Owed`].
+    enum DebtKind: "debt" {
+        Sampled = 0, "sampled";
+        Decided = 1, "decided";
+        Deferred = 2, "deferred";
     }
 }
 
@@ -388,7 +400,8 @@ fn put_note<S: Sink>(w: &mut S, n: Basis) -> Result<(), WriteError> {
         | Basis::Certified(_)
         | Basis::Unproven(_)
         | Basis::Stated
-        | Basis::Deferred { .. } => {
+        | Basis::Deferred { .. }
+        | Basis::Several(_) => {
             return Err(WriteError::new(
                 w.at(),
                 WriteCause::NoRecord { record: "note" },
@@ -412,7 +425,12 @@ fn put_removed<S: Sink>(w: &mut S, r: &Removed) -> Result<(), WriteError> {
             ));
         }
     });
-    put_all(w, &[r.area, r.bound])
+    put_all(w, &[r.area, r.bound])?;
+    w.bool(r.owed.is_some());
+    if let Some(owed) = r.owed {
+        w.tag(owed);
+    }
+    Ok(())
 }
 
 fn put_ids<S: Sink>(w: &mut S, ids: impl ExactSizeIterator<Item = u32>) -> Result<(), WriteError> {
@@ -520,7 +538,35 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
             w.tag(BasisKind::Decided);
             w.tag(owed);
         }
+        Basis::Several(several) => {
+            w.tag(BasisKind::Several);
+            let debts: Vec<Basis> = several.debts().iter().collect();
+            w.list(&debts, |w, b| put_debt(w, *b))?;
+        }
     }
+    Ok(())
+}
+
+/// One proof of a [`Basis::Several`].
+fn put_debt<S: Sink>(w: &mut S, debt: Basis) -> Result<(), WriteError> {
+    let (kind, owed) = match debt {
+        Basis::Sampled { owed } => (DebtKind::Sampled, owed),
+        Basis::Decided { owed } => (DebtKind::Decided, owed),
+        Basis::Deferred { owed } => (DebtKind::Deferred, owed),
+        // `Debts::iter` gives no other basis.
+        Basis::Measured
+        | Basis::Certified(_)
+        | Basis::Unproven(_)
+        | Basis::Stated
+        | Basis::Several(_) => {
+            return Err(WriteError::new(
+                w.at(),
+                WriteCause::NoRecord { record: "debt" },
+            ));
+        }
+    };
+    w.tag(kind);
+    w.tag(owed);
     Ok(())
 }
 
@@ -567,7 +613,9 @@ fn take_body<R: Source>(
     // with none. Version 18 adds the list of notes after it ([`Brep::noted`]); an earlier
     // body reads with none (its notes are on its records, where it kept them). Version 27 adds
     // the contacts the removed features were collapsed into ([`Brep::removed_on`]); an earlier
-    // body reads with none. A version whose layout differs gets its own arm here, at the record
+    // body reads with none. Version 35 adds the proof a removed feature's volume lacks
+    // ([`Removed::owed`]); an earlier one does not say, so all but a rounded one read as unproved
+    // ([`Owed::LegacyRemoved`]). A version whose layout differs gets its own arm here, at the record
     // boundary (63 §7.2).
     let version = r.header(BODY)?;
     let regions = r.slots(limits.slots.saturating_sub(1), |r, _| r.bool())?;
@@ -581,7 +629,7 @@ fn take_body<R: Source>(
         r.line();
         r.list(|r| {
             r.line();
-            take_removed(r)
+            take_removed(r, version)
         })?
     } else {
         Vec::new()
@@ -804,6 +852,9 @@ fn take_vertex<R: Source>(r: &mut R) -> Result<VertexRecord, ReadError> {
 /// The first format version that stores [`Brep::removed`].
 const REMOVED_SINCE: u16 = 15;
 
+/// The first format version that stores [`Removed::owed`].
+const REMOVED_OWED_SINCE: u16 = 35;
+
 /// The first format version that stores [`Brep::noted`].
 const NOTED_SINCE: u16 = 18;
 
@@ -823,7 +874,7 @@ fn take_note<R: Source>(r: &mut R) -> Result<(usize, Basis), ReadError> {
     Ok((at, note))
 }
 
-fn take_removed<R: Source>(r: &mut R) -> Result<Removed, ReadError> {
+fn take_removed<R: Source>(r: &mut R, version: u16) -> Result<Removed, ReadError> {
     let how = match r.tag()? {
         RemovalKind::Opened => Removal::Opened,
         RemovalKind::Closed => Removal::Closed,
@@ -836,7 +887,18 @@ fn take_removed<R: Source>(r: &mut R) -> Result<Removed, ReadError> {
     if area < 0.0 || bound < 0.0 {
         return Err(ReadError::new(at, ReadCause::BadRemoved));
     }
-    Ok(Removed { how, area, bound })
+    let owed = if version >= REMOVED_OWED_SINCE {
+        if r.bool()? { Some(r.tag()?) } else { None }
+    } else {
+        // Known exact: the flat is the round's.
+        (how != Removal::Rounded).then_some(Owed::LegacyRemoved)
+    };
+    Ok(Removed {
+        how,
+        area,
+        bound,
+        owed,
+    })
 }
 
 fn take_interval<R: Source>(r: &mut R) -> Result<Extent1d, ReadError> {
@@ -868,8 +930,27 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
         BasisKind::Sampled => Basis::Sampled { owed: r.tag()? },
         BasisKind::Deferred => Basis::Deferred { owed: r.tag()? },
         BasisKind::Decided => Basis::Decided { owed: r.tag()? },
+        BasisKind::Several => take_several(r)?,
     };
     Ok(Some(Arc::new(Recorded { acc, basis })))
+}
+
+/// The proofs of a [`Basis::Several`]: two or more, each once, in the order they are written
+/// ([`Debts::iter`]), so a basis has one spelling.
+fn take_several<R: Source>(r: &mut R) -> Result<Basis, ReadError> {
+    let at = r.at();
+    let read = r.list(|r| {
+        Ok(match r.tag()? {
+            DebtKind::Sampled => Basis::Sampled { owed: r.tag()? },
+            DebtKind::Decided => Basis::Decided { owed: r.tag()? },
+            DebtKind::Deferred => Basis::Deferred { owed: r.tag()? },
+        })
+    })?;
+    let debts = (read.iter()).fold(Debts::default(), |all, b| all.with(b.debts()));
+    SeveralDebts::new(debts)
+        .filter(|_| debts.iter().eq(read))
+        .map(Basis::Several)
+        .ok_or_else(|| ReadError::new(at, ReadCause::NonCanonical { record: "debts" }))
 }
 
 fn take_cert<R: Source>(r: &mut R) -> Result<Cert, ReadError> {
