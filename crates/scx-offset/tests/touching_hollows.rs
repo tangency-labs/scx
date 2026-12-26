@@ -732,6 +732,13 @@ fn a_shared_stretch_between_splines_still_builds() {
             "{which}: {}",
             vol(&got)
         );
+        // The direct move keeps the touch too.
+        let by = scx_local::Motion::Offset(mm(-1.0));
+        let got = with_cx(|cx| scx_offset::direct::move_faces(&b, &[side], by, cx))
+            .unwrap_or_else(|e| panic!("direct, {which}: {e:?}"))
+            .body;
+        crate::sc_b11::sound(which, &got);
+        assert!((vol(&got) - 57_510.0).abs() < 1e-6, "direct, {which}");
     }
 }
 

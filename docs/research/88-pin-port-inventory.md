@@ -170889,6 +170889,9 @@ of 2, 26.096 taken in place of 11.437).
 - Measured against main's code, the same moves on both, each built body checked in full and against an integral of our own (bars of 3, 11 and 40, cuts of 0.1 to 1, moves of 1e-6 to 2.5, three blends, bar, foot and hole, six places, 100 times larger, ends off the radius, by `move_faces`, `offset_faces`,
   `replace_faces` and the local move): 743 that were wrong without a word and 2 that were not clean are right, 899 that were refused are built, and all 116 that were right are. The volumes agree within 3e-10. 31 wrong ones are refused by name (spline faces, the local move). These counts are of the code before the side was read with the chart's sense (review 1319H); the tables were not run again after it. Still refused: a move past the axis of a bar of 3.
 - **A notch in a block has the same fault**: a plane notch whose slanted end stands at the block's corner, moved out along the block, ran the wall on past the block (184 of 192 moves wrong on main, direct and local). All are refused by name now. Built is still open, and so is the offset of such an end so far in that it is used up (12 wrong, as on main).
+
+  `replace_faces` and the local move): 743 that were wrong without a word and 2 that were not clean are right, 899 that were refused are built, and all 116 that were right are. The volumes agree within 3e-10. 31 wrong ones are refused by name (spline faces, the local move). Still refused: a move past the axis of a bar of 3.
+- **A notch in a block has the same fault**: a plane notch whose slanted end stands at the block's corner, moved out along the block, ran the wall on past the block (184 of 192 moves wrong on main, direct and local). All were refused by name here; they are built since PF9727, and the offset of such an end so far in that it is used up (12 wrong, as on main) since PF9725.
 - **The way back** from the strip to the corner is refused in most cases (`EdgeVanishes`), as it was from the lip.
 - Tests: scx-offset `direct/blend_end.rs`, four. sampled: none. retries: none. slow-downs: one look at a single picked face with three edges before a face offset, and a walk round such an end in a direct move; not measured.
 
@@ -171107,3 +171110,41 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9725 as built (12-26): a notch's end used up on the way ends there
+
+- The slanted end of a notch in a block, offset in past the place where the notch's far wall meets the block's side: the replacement refuses it, and the winding route then built the end turned over, with a wedge outside the block that
+  winds once and so counts as material. 6797.092138 for 6797 on a notch 0.5 by 0.3 at 0.2, no warning. `move_faces` refused it.
+- **The rule** is the one a boss's top has: the face is used up where its neighbours close it, and the body is the old one less the space the face went through (or with it, for a rib). A notch's end has convex and concave edges, so the space takes each
+  neighbour on the side the face stands on (`scx-offset/src/tip.rs`, `Tip::over`). One Boolean, one rule for notches and ribs, any number of sides.
+- **Where it is asked.** The direct move asks before its own routes, a face offset where the replacement refused the shape and before the winding route. `tip::road_of` reads from the body given whether the end closes, turns over, meets a face behind a corner or only
+  loses a side, and whether the faces it draws back along reach over all of the space, their holes and outlines read edge by edge. A space chosen is the answer: a refused Boolean, a spent budget or a stop is the move's error, and no other route is tried. An end used up or
+  stopped that no space is made for is not wound round either. Two shapes are left to the plain routes from the start: a dip in the roof beyond a corner of four faces, where the body goes on higher than the roof's plane, and a corner where the body touches itself along an edge.
+- **Moved with other faces**, those go first and the end alone after them; the direct move does that only with the floor and walls of the same notch, since the bevels of a rim are such ends too and its own routes follow them. A face that the others close without its own move, the floor of a slot whose walls meet, stays with the winding route, and so does a body of planes all of whose faces move (PF8509).
+- **The winding route** no longer takes a replacement's stop, spent budget or defect for a change of shape, but for a body that did not finish (`join::turned_over`): its faces passed each other.
+- **What is said.** `EndedShort`, or the face closed in the report, as for a boss. An end used up on the block's side rather than in a corner of three faces says nothing.
+- Measured with PF9727, below. Tests: scx-offset `direct/notch_end.rs`.
+
+## PF9727 as built (12-26): a notch's end moved past the block's corner stops on the side
+
+- The same end moved out: past the corner where the notch's roof, its wall and the block's side meet, the wall has no business. The end stops on the block's side and that shows down to the notch's floor. Refused since PF9536, a lip outside the block before.
+- `scx_local::posts` (`corner_ahead.rs`) names the face behind each corner the end can reach, over a further one where that face turns back. The space of PF9725 is cut off at those faces and at the end's new plane. The strict local move keeps the faces round the end, so it
+  refuses there (`GapDoesNotClose`, `EdgeVanishes`), where the lip would be thicker than the resolution.
+- An end that passes such a face whole leaves a step, as ever, where the replacement builds it, and is refused by name otherwise. A face level with the end is no such face: past a step's top the step stands the other way about. An end beside a round wall that meets the edge behind its corner is refused by name.
+- **Measured** against the code of 1fd30f20f3, the same 13,824 moves on both, each built body checked in full and against an integral of our own: steps, chamfer-like and trapezoid notches and slots, sizes and slants, ends leaning, short of the corner and at it, notch
+  and rib, a round side of 25 to 400, turned and 100 times larger, nets, Prove and Sample, the end alone and with a wall or the floor.
+
+  | `move_faces`, `offset_faces`, `replace_faces` | moves |
+  |---|---|
+  | wrong without a word -> right | 1,492 |
+  | wrong -> refused by name | 174 |
+  | refused -> right | 3,924 |
+  | right -> right | 3,208 |
+  | refused -> refused | 1,570 |
+  | right -> anything else, or anything wrong | 0 |
+
+  The strict local move: 286 wrong are refused by name, 862 right stay, 12 right are refused, 2,296 are refused as before. The volumes agree within 6.3e-8, all but three within 1e-8.
+- The strict local move's 12 lost ones: an end leaning over the floor that passes a corner by 6e-5, a lip whose volume the check does not see. The other three entries build them.
+- Refused still: past closing, and in most moves past the corner, beside a round side; some nets, most of them by `replace_faces`; a rib's end moved with its wall or floor by `move_faces` and `replace_faces`, which `offset_faces` builds. An end that passes the whole post is PF9801.
+- **Cost.** The faces at each corner of the end are taken first, two or three of them, not every pair of its neighbours: under 20,000 units for the cap of a prism of 1,000 sides, where the pairs would be 499.5 million. All of it is charged to the move's budget and polls its stop, the space's planes and posts included.
+- sampled: none. retries: none. splits: none. slow-downs: that search for each moved or replaced plane (`perf`), and a Boolean for an end so built; the time was not measured.

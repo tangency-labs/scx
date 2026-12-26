@@ -8973,3 +8973,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): 9063.464519, valid, 0.307429 more. It rounds the edge that is left, y 4..50, and the tip x 51.6..53, y 0..4 keeps its sharp foot, a step at y 4. Also 2 thick with 6 and 8 moved -1.6 (0.018015), 4 thick with 1 and 5 moved -3.2 and -1.2 (1.464115, 0.001067), and the inside wall of the last moved out by 1.2, past the relief from the other side (-0.005366).
 - scx gives the same bodies. Whether a user wants the tip rounded is open: the edge it would lie on is gone.
 - Row: none yet. Evidence: the size table of PF9490 (docs/research/88).
+
+### `notch-end-past-the-far-wall-refused`
+
+**solidcore refuses to move the slanted end of a notch in past the notch's far wall.**
+- Input: a block 20 by 20 by 17, a notch along one edge, 0.5 wide and 0.3 high (or 2 and 1), its end on the plane `y = s x` with `s` 0.05, 0.3 or 1 from the block's corner; that end offset into the block by 1.1, 2 or 8 times the way at which it is used up.
+- Truth: the end is used up where the far wall meets the block's side, and the notch runs through: 6800 less its section times 20, 6797 for the small one.
+- solidcore (pin 0b976da3bc, every fix on, run): refused, all 12 (`NoRoom`, `EdgeVanishes`, `Unsound`). Short of it, and moved out past the corner, it is right (12 of 12).
+- scx builds them. Until PF9725 its face offset left a wedge outside the block, 6797.092138 at `s` 0.05 and 0.2, without a word.
+- Rows: PF9725, PF9727. Evidence: crates/scx-offset/tests/direct/notch_end.rs.

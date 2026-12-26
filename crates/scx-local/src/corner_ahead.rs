@@ -120,6 +120,8 @@ pub struct Post {
     /// The edge between `held` and `wall` that the end would use up; where it stands at the
     /// corner already, its own edge on the wall.
     pub edge: EdgeId,
+    /// The edge between `wall` and `post` at the corner.
+    pub next: EdgeId,
     /// Whether `wall` is there already too: past a corner of two such faces the end meets the post,
     /// and nothing is run on.
     pub both_held: bool,
@@ -301,6 +303,7 @@ impl Behind {
                 at: v.point(),
                 far: far.point(),
                 edge: self.edge,
+                next: next.id(),
                 both_held: self.both_held,
             });
             // Does the wall's next edge run back over the end's side of `h`?

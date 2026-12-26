@@ -385,6 +385,19 @@ fn a_crease_at_a_corner_stays_when_a_wall_beside_it_moves() {
                         creased_volume(slope, lower, upper, out),
                         Some(b.faces().count()),
                     );
+                    // the direct move: right, or refused
+                    let by = Motion::Offset(mm(d));
+                    let wall_id = face(&b, on);
+                    let direct =
+                        with_cx(|cx| scx_offset::direct::move_faces(&b, &[wall_id], by, cx))
+                            .map(|d| d.body)
+                            .map_err(|e| format!("{e:?}"));
+                    table.open(
+                        &format!("direct, slope {slope}, {lower:?} {upper:?}, wall {wall} by {d}"),
+                        &direct,
+                        creased_volume(slope, lower, upper, out),
+                        Some(b.faces().count()),
+                    );
                 }
             }
         }

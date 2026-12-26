@@ -58,7 +58,7 @@ use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, Origin, VertexId}
 use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
-    LocalCause, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
+    LocalCause, LocalDefect, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
     ReplaceUnsupported, touching_loops_hold,
 };
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
@@ -828,7 +828,9 @@ fn gated(
         .map_err(|_| OffsetError::Exhausted)?;
     let mut done = match extended(body, asks, offsetting, &mut budget, cx) {
         Ok(done) => done,
-        Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
+        Err(refused) => {
+            return changed(body, asks, offsetting, refused, &mut budget, cx).map(Gated::unpassed);
+        }
     };
     let refused = if matches!(offsetting, Offsetting::Faces) {
         // A hole grown out through a non-neighbour is the filled body less the grown hole (the
@@ -859,7 +861,7 @@ fn gated(
             Err(e) => e,
         }
     };
-    resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed)
+    changed(body, asks, offsetting, refused, &mut budget, cx).map(Gated::unpassed)
 }
 
 /// The body less the space the flat faces `asks` sweep into it, where one passes through or
@@ -1615,6 +1617,71 @@ fn gap_room(body: &Brep, gaps: &BTreeMap<EdgeId, f64>) -> BTreeMap<FaceId, SideM
         }
     }
     room
+}
+
+/// The end of a notch or a rib that is used up or stops on its way (`crate::tip`, row `PF9725`),
+/// made from the space it goes through. Moved with other faces, they go first and it alone after
+/// them. Chosen from the input, and then the answer or the refusal is its own.
+fn ended(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    if let Some(mut done) = crate::tip::end_ahead(body, asks, cx)? {
+        gate_moved(&mut done.body, cx)?;
+        return Ok(Some(done));
+    }
+    let Some((end, d)) = crate::tip::end_among(body, asks, cx)? else {
+        return Ok(None);
+    };
+    let rest: Vec<(FaceId, Length)> = asks.iter().copied().filter(|a| a.0 != end).collect();
+    let faces = Offsetting::Faces;
+    let first = joined(body, &rest, faces, Join::Extend, cx)?.done;
+    let [end] = first.changes.faces.kept(end)[..] else {
+        return Err(crate::lens::refused(end));
+    };
+    let made = joined(&first.body, &[(end, d)], faces, Join::Extend, cx)?.done;
+    Ok(Some(first.then(made)))
+}
+
+/// [`resolve`], but not for an error that tells nothing of the shape (a stop, a spent budget, a
+/// defect that is no turned body, [`turned_over`]), which is the answer. The end of a notch or a rib
+/// that the replacement refuses is made from the space it goes through ([`ended`]); one that no space
+/// is made for (`crate::tip::barred`) is not wound round, which would leave a wedge outside the body.
+fn changed(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    refused: OffsetError,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let shape = matches!(refused.kind(), ErrorKind::Refused | ErrorKind::Unsupported);
+    if !shape && !turned_over(&refused) {
+        return Err(refused);
+    }
+    let topology = refused.changes_topology() || matches!(refused, OffsetError::Local(_));
+    // Where every face of a body of planes moves, what closes on the way is the winding route's (PF8509).
+    if topology && matches!(offsetting, Offsetting::Faces) && !crate::planar::grows(body, asks) {
+        if let Some(done) = cx.metered(budget, |cx| ended(body, asks, cx))? {
+            return Ok(done);
+        }
+        if cx.metered(budget, |cx| crate::tip::barred(body, asks, cx))? {
+            return Err(refused);
+        }
+    }
+    resolve(body, asks, refused, budget, cx)
+}
+
+/// Whether the replacement went through and its body did not finish: turned inside out, a loop turned
+/// over or its ends apart. Its faces passed each other, so the shape changed.
+const fn turned_over(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Local(LocalError::Defect(
+            LocalDefect::Finish(_) | LocalDefect::Pcurves(_)
+        ))
+    )
 }
 
 /// A refusal that a change of topology may cause, offset again by winding number when the
