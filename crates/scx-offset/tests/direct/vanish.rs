@@ -3391,3 +3391,44 @@ fn a_bevel_does_not_release_a_leaning_bore_or_two() {
         ));
     }
 }
+
+/// On a turned body the bevel's place and the ridge are rounded at the size of its coordinates,
+/// not of the last step. A last step of 0.05 to the ridge falls 1.8e-15 short here, and
+/// 1.7e-12 at 1e5 off: within the rounding of the stored planes, so the bevel closes.
+#[test]
+fn a_bevel_closes_in_two_steps_on_a_turned_block() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let turned = Affine::rotation(Point3::ORIGIN, Vec3::X, 1e-3).unwrap();
+    let turned_off = Affine::translation(Vec3::new(1e5, -7e4, 4e4))
+        * Affine::rotation(Point3::new(0.3, -2., 5.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    for (place, near) in [(turned, 1e-8), (turned_off, 1e-6)] {
+        let stock = scx_make::block(&Frame::WORLD, [mm(10.), mm(10.), mm(4.)], cx).unwrap();
+        let drill = scx_make::cylinder(&frame(9.75, 5., -1.), mm(0.2), mm(6.), cx).unwrap();
+        // The bevel cut by a plane, 0.125 wide.
+        let slope = Vec3::new(1., 0., 1.) * core::f64::consts::FRAC_1_SQRT_2;
+        let slab = Point3::new(9.875, -30., 4.) + slope.cross(Vec3::Y) * -30.;
+        let slab = Frame::new(slab, slope, Vec3::Y).unwrap();
+        let slab = scx_make::block(&slab, [mm(60.), mm(60.), mm(30.)], cx).unwrap();
+        let mut cut = stock.body;
+        for tool in [&drill.body, &slab.body] {
+            cut = scx_boolean::boolean(&cut, tool, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+        }
+        let bevel = cut.faces().find(sloped).unwrap().id();
+        let mut edit = cut.edit();
+        edit.transform(&place, &doc).unwrap();
+        let cut = edit.finish(&doc).unwrap().0;
+        let per = 2f64.sqrt();
+        let touch = Motion::Offset(mm((0.125 - 0.05) / per));
+        let first = direct::move_faces(&cut, &[bevel], touch, cx).unwrap();
+        let bevel = first.changes.faces.kept(bevel)[0];
+        let rest = Motion::Offset(mm(0.05 / per));
+        let out = direct::move_faces(&first.body, &[bevel], rest, cx).unwrap();
+        assert!(out.changes.faces.kept(bevel).is_empty());
+        let whole = 400. - 0.16 * core::f64::consts::PI;
+        assert!((valid(&out.body, cx) - whole).abs() < near);
+    }
+}
