@@ -23,6 +23,7 @@ use scx_make::{
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -371,5 +372,139 @@ fn a_patch_closed_to_a_tip_leaves_no_collapsed_edge() {
         assert_eq!(counts(&u), [8, 15, 9]);
         assert_eq!(splines(&u), 0);
         near(volume(&u), 1000.0 + 1000.0 / 3.0, 1e-8);
+    }
+}
+
+/// `body` with its face on `y = at` held on a net of degree 2 both ways of its own plane, every
+/// weight `w` but the middle one, half that.
+fn weighed(body: &Brep, at: f64, w: f64) -> Brep {
+    let f = body.faces().find(|f| on_y(*f, at)).unwrap();
+    let uv = f.uv_box().unwrap();
+    let line = |lo: f64, hi: f64| KnotVector::new(2, [[lo; 3], [hi; 3]].concat()).unwrap();
+    let (u, v) = ([uv.x_min(), uv.x_max()], [uv.y_min(), uv.y_max()]);
+    let three = |[lo, hi]: [f64; 2]| [lo, 0.5 * (lo + hi), hi];
+    let points = three(u)
+        .iter()
+        .flat_map(|&u| three(v).map(|v| f.surface().point(p(u, v))))
+        .map(|q| [q.x, q.y, q.z])
+        .collect();
+    let mut weights = vec![w; 9];
+    weights[4] = 0.5 * w;
+    let net = NurbsSurface::new(
+        line(u[0], u[1]),
+        line(v[0], v[1]),
+        Net::new(3, 3, points).unwrap(),
+        Some(Net::new(3, 3, weights).unwrap()),
+    )
+    .unwrap();
+    let id = f.id();
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// A flat patch with weights, its stored products rounded in their last bit (row PF9014), is one
+/// face with the plane beside it, and one plane with the patch of a block set against it.
+#[test]
+fn a_flat_patch_with_weights_is_its_plane() {
+    let c = 1.1;
+    let (l, r) = (slab([0.0, 10.0], [c, 10.0]), slab([10.0, 20.0], [c, 10.0]));
+    let (low, high) = (slab([0.0, 10.0], [0.0, c]), slab([0.0, 10.0], [c, 10.0]));
+    let high = splined(&high, |f| on_y(f, c));
+    for w in [0.7, 1.0, 3e-9] {
+        let (l, low) = (weighed(&l, c, w), weighed(&low, c, w));
+        for (a, b) in [(&l, &r), (&r, &l)] {
+            let u = run(a, b, BooleanOp::Union);
+            assert_eq!(counts(&u), [6, 12, 8], "beside, weight {w}");
+            assert_eq!(splines(&u), 0, "the plane stays");
+            near(volume(&u), 1780.0, 1e-8);
+        }
+        for (a, b) in [(&low, &high), (&high, &low)] {
+            let u = run(a, b, BooleanOp::Union);
+            assert_eq!(counts(&u), [6, 12, 8], "against, weight {w}");
+            near(volume(&u), 1000.0, 1e-8);
+        }
+    }
+}
+
+/// `body`, 10 by 10 by 10 from the origin, with its face on `y = 0` held on a net that stops `to` of its
+/// last spans, `3 * 2^-24` each, short of `x = 10`. The face's four sides are in the plane and the net
+/// is on its knots to under `1e-5`. `t` spans past them it stands `7e-9 lift t (to - t)^2 / 2` off in the
+/// middle: in the plane at both ends, farthest off at a third of the way. Every weight is `w`, but the
+/// second row's middle one, `uneven` of that.
+fn run_on(body: &Brep, to: f64, lift: f64, weights: Option<(f64, f64)>) -> Brep {
+    let h = 3.0 * fmath::powi(2.0, -24);
+    let a = 10.0 - to * h;
+    let (b, c) = (a - 2.0 * h, a - h);
+    let knots = |runs: &[(f64, usize)]| {
+        runs.iter()
+            .flat_map(|&(x, n)| std::iter::repeat_n(x, n))
+            .collect::<Vec<_>>()
+    };
+    let us = KnotVector::new(3, knots(&[(0.0, 4), (b, 3), (c, 3), (a, 4)])).unwrap();
+    let vs = KnotVector::new(2, knots(&[(0.0, 3), (10.0, 3)])).unwrap();
+    // `t (to - t)^2` on the last span, `t` from -1 to 0, by its values and slopes there, and the span
+    // before it from the plane to that value and slope
+    let start = -(to + 1.0) * (to + 1.0);
+    let third = ((to + 1.0) * (to + 1.0) + 2.0 * (to + 1.0)) / 3.0;
+    let heights = [start - third, start, start + third, -to * to / 3.0, 0.0];
+    let heights = [0.0; 5].into_iter().chain(heights);
+    let rows = [0.0, b / 3.0, 2.0 * b / 3.0, b]
+        .into_iter()
+        .chain([5.0, 4.0, 3.0, 2.0, 1.0, 0.0].map(|n| a - n * h / 3.0));
+    let points = rows
+        .zip(heights)
+        .flat_map(|(x, y)| [[x, 0.0, 0.0], [x, 7e-9 * lift * y, 5.0], [x, 0.0, 10.0]])
+        .collect();
+    let weights = weights.map(|(w, uneven)| {
+        let mut all = vec![w; 30];
+        all[4] = uneven * w;
+        Net::new(10, 3, all).unwrap()
+    });
+    let net = NurbsSurface::new(us, vs, Net::new(10, 3, points).unwrap(), weights).unwrap();
+    let f = body.faces().find(|f| on_y(*f, 0.0)).unwrap().id();
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// t2 1303D: a net in the plane beside it over its own knots, on a face that runs on past them, is
+/// one face with the plane only where it stays in it. Run on 30 spans it stands `1.4e-5` off after 10 and
+/// stays a face of its own; a tenth of that is in the plane to the zone. Run on 10 spans it stands at
+/// most `5.2e-7` off, but steeply at its last knot, `1.8e-6` from the shared edge: one operand order
+/// reads the normal there and keeps the net, the other merges, and both are the shape to the zone.
+#[test]
+fn a_patch_that_leaves_the_plane_past_its_knots_stays_apart() {
+    let (l, r) = (
+        slab([0.0, 10.0], [0.0, 10.0]),
+        slab([10.0, 20.0], [0.0, 10.0]),
+    );
+    for weights in [None, Some((1.0, 1.0)), Some((1.0, 0.9)), Some((0.7, 0.9))] {
+        for (to, lift, off) in [
+            (30.0, 1.0, 1.4e-5),
+            (30.0, 0.1, 1.4e-6),
+            (30.0, 0.0, 0.0),
+            (10.0, 1.0, 1.4e-5 / 27.0),
+            (10.0, 0.0, 0.0),
+        ] {
+            let l = run_on(&l, to, lift, weights);
+            let f = l.faces().find(|f| on_y(*f, 0.0)).unwrap();
+            let farthest = p(10.0 - to * 2.0 * fmath::powi(2.0, -24), 5.0);
+            near(f.surface().point(farthest).y, off, 1e-14);
+            let apart = off > 1e-5;
+            for (a, b) in [(&l, &r), (&r, &l)] {
+                let u = run(a, b, BooleanOp::Union);
+                if to > 10.0 || lift == 0.0 {
+                    let want = if apart { [7, 15, 10] } else { [6, 12, 8] };
+                    assert_eq!(counts(&u), want, "{weights:?}, {to} spans on, lift {lift}");
+                    assert_eq!(splines(&u), usize::from(apart));
+                }
+                // `scx_mass::volume` refuses the run-on net with uneven weights in the operand
+                // already (`IntegrandNotFinite`), so where that net stays the union has none either
+                if !apart || weights.is_none_or(|(_, uneven)| uneven >= 1.0) {
+                    near(volume(&u), 2000.0, 1e-8);
+                }
+            }
+        }
     }
 }

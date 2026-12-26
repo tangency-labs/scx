@@ -83,8 +83,8 @@ pub(crate) fn eval<const L: usize>(
         // read here), each read on its own copy of a period (PF826, PF1163).
         Surface::Nurbs(_) | Surface::Procedural(_) => {
             let n = net_of(s).ok_or(PatchFail::Kind)?;
-            let (u, nu) = own_copy(copies(s, ParamAxis::U), u, near.x);
-            let (v, nv) = own_copy(copies(s, ParamAxis::V), v, near.y);
+            let (u, nu) = own_copy(copies(s, ParamAxis::U), n.knots(ParamAxis::U), u, near.x);
+            let (v, nv) = own_copy(copies(s, ParamAxis::V), n.knots(ParamAxis::V), v, near.y);
             return nurbs(n, &u, &v, Point2::new(nu, nv));
         }
         _ => return Err(PatchFail::Kind),
@@ -98,11 +98,17 @@ pub(crate) fn eval<const L: usize>(
 /// surface, and an enclosure of a face put on the copy below its net's own is only as
 /// narrow as its strips to the 3D edges. A range that straddles a cut, and a direction with
 /// no period, are as given; so is a range a rounding past the cut ([`ParamDomain::up_to_cut`]).
-fn own_copy<const L: usize>(d: ParamDomain, x: Ser<L>, near: f64) -> (Ser<L>, f64) {
+///
+/// What is on the net's own `knots` is there already: one whose period does not meet its last knot
+/// to the bit has spans past `base + period` (row PF9314).
+fn own_copy<const L: usize>(d: ParamDomain, knots: &[f64], x: Ser<L>, near: f64) -> (Ser<L>, f64) {
     let ParamDomain::Periodic { period, base, .. } = d else {
         return (x, near);
     };
     let m = ((near - base) / period).floor();
+    if base <= near && knots.last().is_some_and(|&end| near < end) {
+        return (x, near);
+    }
     if m == 0.0 || !m.is_finite() {
         return (x, near);
     }
@@ -896,5 +902,52 @@ mod tests {
         // not closed along `v`: its own knots only
         assert_eq!(surface_breaks(&s, Dir::V, -2.0, 3.0), vec![0.0, 1.0]);
         assert_eq!(cell_lines(&s, Dir::V, -2.0, 3.0), vec![0.0, 1.0]);
+    }
+
+    /// The last spans of a closed net whose period, `4 h` more than `2^40`, rounds to `2^40`: a
+    /// place there is on the net's own knots, and is read there (row PF9314).
+    #[test]
+    fn a_place_past_a_rounded_period_is_read_on_its_own_span() {
+        let (far, h) = (1_099_511_627_776.0, 1.0 / 65_536.0); // 2^40, 2^-16
+        let knots = [
+            -far,
+            -far,
+            -far / 2.0,
+            0.0,
+            h,
+            2.0 * h,
+            3.0 * h,
+            4.0 * h,
+            4.0 * h,
+        ];
+        let rows = [
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [2.0, 1.0, 1.0],
+            [2.0, 2.0, 1.0],
+            [1.0, 3.0, 100.0],
+            [0.0, 2.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let pts = (rows.iter())
+            .flat_map(|&[x, y, z]| [[x, y, 0.0], [x, y, z]])
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots.to_vec()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(7, 2, pts).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(net));
+        // the top edge's highest point, and half way up to it
+        for (u, want) in [(2.0 * h, 100.0), (1.5 * h, 50.5)] {
+            let at = |x: f64| Ser::<2>::constant(Ivl::from(x), Ser::<2>::TOP);
+            let p = eval(&s, &at(u), &at(1.0), Point2::new(u, 1.0)).unwrap();
+            let z = p[2].at(0, 0);
+            assert!(holds(z, want, 1e-9) && z.hi - z.lo < 1e-6, "{u}: {z:?}");
+        }
     }
 }

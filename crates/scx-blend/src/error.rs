@@ -512,36 +512,63 @@ pub enum TraceError {
 }
 
 impl TraceError {
-    /// The same refusal with the edge it names (where it names one and nothing else) as `to`
-    /// gives it: a later pass's edge as the asked edge it is a piece of.
-    pub(crate) fn on(mut self, to: impl Fn(EdgeId) -> EdgeId) -> Self {
-        if let Self::NoEdge { edge }
-        | Self::Repeated { edge }
-        | Self::Gap { edge }
-        | Self::SeveralEdges { edge }
-        | Self::Collapsed { edge }
-        | Self::NotTwoFaces { edge }
-        | Self::Smooth { edge }
-        | Self::Osculating { edge }
-        | Self::KnifeEdge { edge }
+    /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        let mut refused = match self {
+            Self::Size { edge, cause } => {
+                return Self::Size {
+                    edge: to(edge),
+                    cause: cause.on(to),
+                };
+            }
+            refused => refused,
+        };
+        if let Self::NoEdge { edge, .. }
+        | Self::Repeated { edge, .. }
+        | Self::Gap { edge, .. }
+        | Self::SeveralEdges { edge, .. }
+        | Self::Collapsed { edge, .. }
+        | Self::NotTwoFaces { edge, .. }
+        | Self::Smooth { edge, .. }
+        | Self::Osculating { edge, .. }
+        | Self::RoundFades { edge, .. }
+        | Self::KnifeEdge { edge, .. }
+        | Self::NoFoot { edge, .. }
+        | Self::StartsOutside { edge, .. }
+        | Self::TooTight { edge, .. }
         | Self::BallFolds { edge, .. }
+        | Self::OffsetCollapses { edge, .. }
+        | Self::StandsStill { edge, .. }
+        | Self::RollsPastEnd { edge, .. }
         | Self::RailBelowResolution { edge, .. }
         | Self::RailPastAxis { edge, .. }
+        | Self::ChordCrosses { edge, .. }
         | Self::Stalled { edge, .. }
         | Self::TangentEnd { edge, .. }
         | Self::ClosingUndecided { edge, .. }
+        | Self::AtSeam { edge, .. }
         | Self::Folds { edge, .. }
         | Self::LeavesWedge { edge, .. }
         | Self::SpineOffWall { edge, .. }
-        | Self::WedgeUnbounded { edge }
+        | Self::Rim { edge, .. }
+        | Self::WedgeUnbounded { edge, .. }
         | Self::Station { edge, .. }
         | Self::EndBall { edge, .. }
         | Self::Rail { edge, .. }
-        | Self::Support { edge, .. } = &mut self
+        | Self::JoinUncrossed { edge, .. }
+        | Self::NoCrossing { edge, .. }
+        | Self::Grazing { edge, .. }
+        | Self::Undecided { edge, .. }
+        | Self::RollOn { edge, .. }
+        | Self::CreaseOnClosed { edge, .. }
+        | Self::ContinuesTangentially { edge, .. }
+        | Self::Support { edge, .. } = &mut refused
         {
             *edge = to(*edge);
         }
-        self
+        refused
     }
 
     /// The cause's kind (research 62 §10): [`ErrorKind::Refused`] where the input cannot be
@@ -1124,6 +1151,37 @@ impl PlanError {
             Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.row(),
             _ => None,
         }
+    }
+}
+
+impl PlanError {
+    /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        let mut refused = match self {
+            Self::Trace { ask, cause } => {
+                return Self::Trace {
+                    ask,
+                    cause: cause.on(to),
+                };
+            }
+            Self::Read { edge, cause } => {
+                return Self::Read {
+                    edge: to(edge),
+                    cause: cause.on(to),
+                };
+            }
+            refused => refused,
+        };
+        if let Self::Twice { edge, .. }
+        | Self::NoBend { edge, .. }
+        | Self::EndChoice { edge, .. }
+        | Self::IntoThePart { edge, .. } = &mut refused
+        {
+            *edge = to(*edge);
+        }
+        refused
     }
 }
 

@@ -385,13 +385,15 @@ fn auto_replays_every_corner_kind() {
             11,
             5959.338667,
         ),
+        // the set-back patches are of degree 9 (row PF8801); the pin, of the least degree it
+        // certifies: 7878.156607, 7883.222709 and, at the apex, 907.732622
         (
             "setback-unequal",
             cube(),
             three([2.0, 3.0, 4.0]),
             BlendOptions::default(),
             15,
-            7878.156607,
+            7878.109629,
         ),
         (
             "setback-asked",
@@ -399,7 +401,7 @@ fn auto_replays_every_corner_kind() {
             three([3.0; 3]),
             asked(6.0),
             15,
-            7883.222709,
+            7883.183215,
         ),
         (
             "pent-apex",
@@ -407,7 +409,7 @@ fn auto_replays_every_corner_kind() {
             (0..5).map(|i| (pc[5], pc[i], 1.0)).collect(),
             BlendOptions::default(),
             21,
-            907.732622,
+            907.733761,
         ),
         (
             "rect-apex",
@@ -1160,7 +1162,7 @@ fn a_rolling_ball_pick_refuses_unequal_radii_but_the_suitcase() {
 /// face, ruling D72 (a)): its rails cross the patch's next joins (wall | patch faces either
 /// side of the cusp face) past the End's plane at `V`, onto faces that continue the cusp face
 /// smoothly, so the round runs on straight, its rails on the walls continued, and the patch
-/// cuts it. The cut is one crease across four patch faces (each round's, and the two parts
+/// cuts it. The cut is one crease across five patch faces (each round's, and the three
 /// between them past the cusp's own patch, which goes whole: row `PF8521`), tangent where it starts at
 /// each rail's crossing (the cylinder and the patch both touch the wall there) and sharp
 /// between. The volume is the input's less what lies inside the part of `[16, 20]^2` outside
@@ -1238,34 +1240,7 @@ fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
     // no undecided crossing (row `PF5876` decides the setback's at the top rounds): the cusp
     // face's flat corner, cut off, is off its surface (`cut_off_flat_corners`)
     assert_eq!(m.faces().count(), 14);
-    // before it, one pair is not decided: the cusp's patch and a wall, tangent along their
-    // edge up to the point where the patch has no normal (row PF8521)
-    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
-    assert!(
-        found.class == scx_check::Class::Solid && found.list.is_empty(),
-        "before: {found:?}"
-    );
-    let patch = b
-        .vertex(vertex(b, cusp))
-        .unwrap()
-        .edges()
-        .find(|e| matches!(e.shape(), EdgeShape::Collapsed))
-        .and_then(|e| e.fins().next().map(|f| f.face))
-        .unwrap();
-    let walls: Vec<_> = b.edge(up).unwrap().fins().map(|f| f.face).collect();
-    let [
-        scx_check::Undecided::SsiRefused {
-            a, b: other, cause, ..
-        },
-    ] = found.undecided.as_slice()
-    else {
-        panic!("before: {found:?}");
-    };
-    assert!(
-        (*a == patch && walls.contains(other)) || (*other == patch && walls.contains(a)),
-        "{a} and {other}, the patch {patch}, the walls {walls:?}"
-    );
-    assert!(format!("{cause:?}").starts_with("Unresolved"), "{cause:?}");
+    full_clean(b, "before");
     full_clean(m, "after");
     // the volume: the reference cut (the prism over [16, 20]^2 outside the round's disc,
     // through the whole height) from exact primitives, and its closed-form bounds
@@ -1311,7 +1286,7 @@ fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
         .collect();
     assert_eq!(
         crease.len(),
-        4,
+        5,
         "{:?}",
         crease.iter().map(|e| e.id()).collect::<Vec<_>>()
     );

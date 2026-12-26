@@ -279,6 +279,7 @@ fn tilted_wall_is_never_snapped_to_an_axis() -> Result<(), Error> {
     Ok(())
 }
 
+mod indexed;
 mod pruned;
 mod seat;
 mod work;
@@ -503,18 +504,12 @@ fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> 
     // The same great circle extends beyond the pocket. A foot in that
     // missing arc cannot prove a zero or be substituted for the rim.
     let p = [5.2, 4., 8.6];
-    match solid.query(p, &mut work, &stop) {
-        Ok(d) => assert!((d - hypot(3_f64.sqrt() - 1.2, 0.6)).abs() < 1e-10),
-        Err(Error::Unknown) => (),
-        Err(e) => return Err(e),
-    }
+    let d = solid.query(p, &mut work, &stop)?;
+    assert!((d - hypot(3_f64.sqrt() - 1.2, 0.6)).abs() < 1e-10);
     // The rim circle has radius sqrt(3) at z=8. The missing pole
-    // at z=9 is 2 mm from it. Accept an undecided inversion.
-    match solid.query([4., 4., 9.], &mut work, &stop) {
-        Ok(d) => assert!((d - 2.).abs() < 1e-10),
-        Err(Error::Unknown) => (),
-        Err(e) => return Err(e),
-    }
+    // at z=9 is 2 mm from it.
+    let d = solid.query([4., 4., 9.], &mut work, &stop)?;
+    assert!((d - 2.).abs() < 1e-10);
     Ok(())
 }
 
@@ -569,5 +564,84 @@ fn a_far_conical_wall_cannot_hide_a_sphere_seam() -> Result<(), Error> {
         solid.query([1., 0., 8.], &mut Budget::unlimited(), &stop),
         Err(Error::Unknown)
     );
+    Ok(())
+}
+
+#[test]
+fn a_wall_witness_excludes_an_adjacent_polynomial_cap() -> Result<(), Error> {
+    // At the wall of the saddle layer the inverted cap foot was classified
+    // Near. Its control hull is entirely beyond the plane x = 1.
+    let p = Point3::new(0.75, 1.5, 1.25);
+    let w = Point3::new(1., 1.5, 1.25);
+    let mut net = [[1., 1., 1.], [1., 2., 2.], [2., 1., 2.], [2., 2., 4.]];
+    let stop = Stop::new();
+    let run = |controls: &[[f64; 3]], limit| {
+        support::control_hull(controls, None, p, w, &mut Budget::new(limit), &stop)
+    };
+    assert!(run(&net, 4)?);
+    assert_eq!(run(&net, 3), Err(Error::Limit));
+    // A single control nearer by one representable step invalidates the proof.
+    net[3][0] = 1_f64.next_down();
+    assert!(!run(&net, 4)?);
+    assert!(!run(&[], 0)?);
+    stop.set();
+    assert_eq!(run(&net, 4), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn plane_support_needs_exact_orthogonality_and_the_correct_side() {
+    let w = Point3::new(1., 2., 0.);
+    let p = Point3::new(1., 2., 1.);
+    let check = |q, hit| support::plane_beyond(&Frame::WORLD, q, hit);
+    assert!(check(p, w));
+    assert!(!check(w, w));
+    assert!(!check(Point3::new(1_f64.next_up(), 2., 1.), w));
+    assert!(!check(Point3::new(1., 2_f64.next_down(), 1.), w));
+    let tiny = f64::from_bits(1);
+    assert!(check(p, Point3::new(1., 2., tiny)));
+    assert!(!check(p, Point3::new(1., 2., -tiny)));
+}
+
+#[test]
+fn rational_support_requires_both_control_nets() -> Result<(), Error> {
+    let p = Point3::new(0., 1., 0.);
+    let w = Point3::new(0.1, 1., 0.);
+    let stop = Stop::new();
+    let run = |x, h, r: &[f64], limit| {
+        support::control_hull(
+            &[[x, 1., 0.], [1., 1., 0.]],
+            Some((&[[h, 10., 0.], [2., 2., 0.]], r)),
+            p,
+            w,
+            &mut Budget::new(limit),
+            &stop,
+        )
+    };
+    let weights = [10., 2.];
+    let beyond = 1_f64.next_up();
+    assert!(run(0.1, beyond, &weights, 4)?);
+    assert_eq!(run(0.1, beyond, &weights, 3), Err(Error::Limit));
+    // 1/10 rounds to w.x but lies strictly closer to p.
+    assert!(!run(0.1, 1., &weights, 4)?);
+    assert!(!run(0.1_f64.next_down(), beyond, &weights, 4)?);
+    assert!(!run(0.1, beyond, &[10.], 4)?);
+    for r in [0., -1., f64::NAN, f64::INFINITY] {
+        assert!(!run(0.1, beyond, &[10., r], 4)?);
+    }
+    stop.set();
+    assert_eq!(run(0.1, beyond, &weights, 4), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn a_tilted_support_rejects_a_rounded_false_tie() -> Result<(), Error> {
+    let w = Point3::new(1., 0., 0.);
+    let stop = Stop::new();
+    let net = [[2., 1., 1.], [2., 1., 2.], [3., 1., 1.], [3., 1., 2.]];
+    let test = |p| support::control_hull(&net, None, p, w, &mut Budget::unlimited(), &stop);
+    assert!(test(Point3::new(0., 1., 0.))?);
+    assert!(!test(Point3::new(f64::from_bits(1), 1., 0.))?);
+    assert!(!test(w)?);
     Ok(())
 }

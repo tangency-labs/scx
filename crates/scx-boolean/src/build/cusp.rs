@@ -17,17 +17,20 @@
 //! one vertex (row PF8475). An edge shared by two contacts is trimmed at
 //! each of its own ends; where the two would meet on it both contacts stay as they are.
 
+mod rail;
+mod tip;
+
 use super::{Kept, Side};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::imprint::EndsRaised;
 use scx_brep::{
-    Draft, Drafting, EdgeId, EdgeShape, EdgeUse, Entity, Face, FaceId, Origin, RegionId, UseGeom,
-    VertexId, VertexRecord,
+    Draft, Drafting, EdgeId, EdgeShape, EdgeUse, Entity, Face, FaceId, Origin, RegionId, ShellId,
+    UseGeom, VertexId, VertexRecord,
     op::{Removal, Removed, Warning, WarningKind},
 };
 use scx_curve::Curve;
 use scx_num::{
-    budget::Stop,
+    budget::{Budget, Stop},
     cert::{Basis, Recorded},
     certified::gamma,
     extent1d::Extent1d,
@@ -403,7 +406,9 @@ impl Opening {
     }
     // Each surviving corner has its own closed fan, read from consecutive
     // uses, including both ends of a single circular edge.
-    fn connected(&self, d: &Draft) -> Option<()> {
+    // Along a straight contact (`rail`, its edge) the end next to it round a face
+    // is the edge's own, which goes with the end beside it.
+    fn connected(&self, d: &Draft, rail: Option<EdgeId>) -> Option<()> {
         for c in &self.cuts {
             let edge = d.edge(c.end.0)?;
             if edge.fins().len() != 2 {
@@ -416,6 +421,9 @@ impl Opening {
                 } else {
                     end(after, false)
                 };
+                if Some(neighbor.0) == rail {
+                    continue;
+                }
                 if self.cut(neighbor)?.side != c.side {
                     return None;
                 }
@@ -423,7 +431,7 @@ impl Opening {
         }
         Some(())
     }
-    fn apply(&self, d: &mut Draft, raised: &EndsRaised, zone: f64) -> Option<()> {
+    fn apply(&self, d: &mut Draft, raised: &EndsRaised, zone: f64) -> Option<[VertexId; 2]> {
         // Both points are new, so neither keeps what the one vertex held.
         let made = |(point, miss): (Point3, f64)| {
             let mut r = VertexRecord::new(point);
@@ -464,7 +472,7 @@ impl Opening {
                 }
             }
         }
-        Some(())
+        Some(ids)
     }
 }
 
@@ -499,19 +507,27 @@ impl Opening {
     }
 }
 
-fn record(d: &mut Draft, w: &mut Vec<Warning>, v: VertexId, area: f64, zone: f64) {
+fn record(d: &mut Draft, w: &mut Vec<Warning>, entity: Entity, area: f64, bound: f64) {
     let how = Removal::Opened;
     d.note_removed(Removed {
         how,
         area,
-        bound: area * zone,
-        // Both are enclosed ([`point`]).
+        bound,
+        // Both are enclosed ([`point`], [`tip::read`]).
         owed: None,
     });
     w.push(Warning {
-        entity: Entity::Vertex(v),
+        entity,
         kind: WarningKind::FeatureRemoved { how },
     });
+}
+
+/// The line `e`, left as one edge of four fins.
+const fn left(e: EdgeId) -> Warning {
+    Warning {
+        entity: Entity::Edge(e),
+        kind: WarningKind::LineContactKept,
+    }
 }
 
 fn point(d: &Draft, v: VertexId, ends: &[End], zone: f64) -> Option<(Opening, f64)> {
@@ -548,7 +564,7 @@ fn point(d: &Draft, v: VertexId, ends: &[End], zone: f64) -> Option<(Opening, f6
     if o.cuts.iter().filter(|x| x.side == 0).count() != 3 {
         return None;
     }
-    o.connected(d)?;
+    o.connected(d, None)?;
     // Three spans a side, each within `width` of the straight end: no more than `4 width` round the
     // film, over `2 reach`. Its section is at most `width^2 / 2`, so the volume is under area x zone.
     let area = 8. * o.reach * o.width;
@@ -618,42 +634,67 @@ fn solids(d: &Draft, face: Face<'_, Drafting<'_>>) -> Option<[Option<RegionId>; 
     Some([front?, back?].map(|r| r.is_solid().then(|| r.id())))
 }
 
-/// Whether the two fans of `o` belong to one piece of material without the contact: their faces
-/// are joined across edges of two fins, or a solid region the draft gives one of them is also the
-/// other's. That second question asks for the shared region alone, not whether the two bound it as
-/// distinct shells: it holds for faces of one shell joined only across edges of more fins too. A
-/// contact that alone holds two parts together is their link, and stays as it is (ruling B of
-/// `PF3057`, which [`crate::mouth::sole_links`] reads for a line). The walk leaves out every contact
-/// at a point, and every edge of four fins, at once, so two that only together hold the parts
-/// both stay.
-// perf: one pass over the edges, only for a contact that is otherwise opened.
+/// Whether the two thin ends of `o` belong to one piece of material without the contact ([`joined`]).
+/// A contact that alone holds two parts together is their link, and stays as it is (ruling B of
+/// `PF3057`, which [`crate::mouth::sole_links`] reads for a line).
 fn linked(d: &Draft, o: &Opening) -> Option<bool> {
-    let of = |side: usize| {
-        let c = o.cuts.iter().find(|c| c.side == side)?;
-        d.face(d.edge(c.end.0)?.fins().next()?.face)
-    };
-    let (one, two) = (of(0)?, of(1)?);
+    let mut ends = [Vec::new(), Vec::new()];
+    for c in &o.cuts {
+        let faces = d.edge(c.end.0)?.fins().map(|f| f.face);
+        ends.get_mut(c.side)?.extend(faces);
+    }
+    joined(d, &ends)
+}
+
+/// Whether two thin ends, each given by the faces round it (which bound the one end's material),
+/// are one piece of material elsewhere: joined across edges of two fins, or bounding one solid
+/// region as shells apart (a cavity's wall and the outside). Two parts of one shell that only
+/// edges of more fins join are not: the draft keeps them in one region, as their operand had
+/// them, where only the contact is left between them. The walk leaves out every contact at a
+/// point, and every edge of four fins, at once, so two that only together hold the parts both
+/// stay.
+// perf: one pass over the edges, only for a contact that is otherwise opened.
+fn joined(d: &Draft, ends: &[Vec<FaceId>; 2]) -> Option<bool> {
     let mut parts = crate::classify::Joins::new(d.faces().map(Face::id));
     for e in d.edges() {
         if let [f, g] = e.fins().map(|x| x.face).collect::<Vec<_>>()[..] {
             parts.join(f, g);
         }
     }
-    if parts.root(one.id()) == parts.root(two.id()) {
+    for end in ends {
+        for pair in end.windows(2) {
+            parts.join(*pair.first()?, *pair.last()?);
+        }
+    }
+    let [one, two] = ends.each_ref().map(|x| x.first().copied());
+    let (one, two) = (one?, two?);
+    if parts.root(one) == parts.root(two) {
         return Some(true);
     }
-    let (own, other) = (solids(d, one)?, solids(d, two)?);
-    Some(own.iter().flatten().any(|r| other.contains(&Some(*r))))
+    let of = |f: FaceId| {
+        let f = d.face(f)?;
+        let solid = solids(d, f)?;
+        let both = f.record().sides.into_iter().zip(solid);
+        Some(both.filter_map(|(s, r)| Some((s, r?))).collect::<Vec<_>>())
+    };
+    let (one, two) = (of(one)?, of(two)?);
+    let apart = |x: &(ShellId, RegionId)| two.iter().any(|y| x.1 == y.1 && x.0 != y.0);
+    Some(one.iter().any(apart))
 }
 
 /// Opens each vertex where the cut left two thin ends of one body meeting at a point: six edge
-/// ends, on pieces of both operands, whichever of them has the plane.
+/// ends, on pieces of both operands, whichever of them has the plane, or four where each end is two
+/// faces alone ([`tip`], row PF9018); and each straight edge of
+/// four fins where they meet along a line ([`rail`], row PF8542). `opened`: the pieces left of the two
+/// faces of each pair stage 4 opened ([`crate::mouth`]).
 pub(super) fn open(
     d: &mut Draft,
     kept: &BTreeMap<FaceId, Kept>,
+    opened: &[[BTreeSet<FaceId>; 2]],
     raised: &EndsRaised,
     zone: f64,
     w: &mut Vec<Warning>,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     // perf: one pass over the edges and one sort, on every cut that leaves a plain solid.
@@ -663,11 +704,15 @@ pub(super) fn open(
         ends.extend([(a, (e.id(), 0)), (b, (e.id(), 1))]);
     }
     ends.sort_unstable();
+    let mouths = tip::Mouth::all(d, opened);
     let mut found = Vec::new();
     for at in ends.chunk_by(|a, b| a.0 == b.0) {
-        let [(v, _), _, _, _, _, _] = at else {
+        let [(v, _), _, _, _, rest @ ..] = at else {
             continue;
         };
+        if !matches!(rest.len(), 0 | 2) {
+            continue;
+        }
         stop.check()?;
         let es: Vec<End> = at.iter().map(|&(_, e)| e).collect();
         let on = |side: Side| {
@@ -676,19 +721,47 @@ pub(super) fn open(
                 .flat_map(|e| e.fins().map(|f| f.face))
                 .any(|f| kept.get(&f).is_some_and(|k| k.side == side))
         };
-        if on(Side::A)
-            && on(Side::B)
-            && let Some((o, area)) = point(d, *v, &es, zone)
-            && narrows(d, &o) == Some(true)
+        if !(on(Side::A) && on(Side::B)) {
+            continue;
+        }
+        let read = if rest.is_empty() {
+            tip::read(d, *v, &es, &mouths, zone)
+        } else {
+            point(d, *v, &es, zone)
+                .filter(|(o, _)| narrows(d, o) == Some(true))
+                .map(|(o, area)| (o, area, area * zone))
+        };
+        if let Some((o, area, bound)) = read
             && linked(d, &o) == Some(true)
         {
-            found.push((o, area));
+            found.push((o, area, bound));
         }
     }
+    let rails: Vec<EdgeId> = d
+        .edges()
+        .filter(|e| e.fins().len() == 4)
+        .map(scx_brep::Edge::id)
+        .collect();
+    let mut strips = Vec::new();
+    for e in rails {
+        stop.check()?;
+        let at = |v: VertexId| -> Vec<End> {
+            let from = ends.partition_point(|x| x.0 < v);
+            let here = ends.iter().skip(from).take_while(|x| x.0 == v);
+            here.map(|x| x.1).filter(|x| x.0 != e).collect()
+        };
+        match rail::Strip::read(d, e, at, kept, zone, budget, stop)? {
+            rail::Found::Strip(strip) => strips.push(*strip),
+            rail::Found::Kept => w.push(left(e)),
+            rail::Found::None => {}
+        }
+    }
+    let lines: Vec<EdgeId> = strips.iter().map(rail::Strip::edge).collect();
     // Both cuts of an edge between two contacts together: where nothing of it is left, neither
     // contact is opened.
     let mut cuts: BTreeMap<EdgeId, [Option<f64>; 2]> = BTreeMap::new();
-    for c in found.iter().flat_map(|(o, _)| &o.cuts) {
+    let of_strips = strips.iter().flat_map(rail::Strip::cuts);
+    for c in found.iter().flat_map(|(o, ..)| &o.cuts).chain(of_strips) {
         if let Some(at) = cuts.entry(c.end.0).or_default().get_mut(c.end.1) {
             *at = Some(c.t);
         }
@@ -699,11 +772,21 @@ pub(super) fn open(
             _ => true,
         },
     );
-    found.retain(|(o, _)| o.cuts.iter().all(|c| !cuts.contains_key(&c.end.0)));
-    for (o, area) in found {
+    found.retain(|(o, ..)| o.cuts.iter().all(|c| !cuts.contains_key(&c.end.0)));
+    strips.retain(|s| s.cuts().all(|c| !cuts.contains_key(&c.end.0)));
+    let opens = |e: &EdgeId| strips.iter().any(|s| s.edge() == *e);
+    w.extend(lines.into_iter().filter(|e| !opens(e)).map(left));
+    for s in strips {
+        // named at the edge: [`crate::uncontacted`] reads an opened line by it
+        let (at, area) = (Entity::Edge(s.edge()), s.area());
+        s.apply(d, raised, zone)
+            .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
+        record(d, w, at, area, area * zone);
+    }
+    for (o, area, bound) in found {
         o.apply(d, raised, zone)
             .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
-        record(d, w, o.v, area, zone);
+        record(d, w, Entity::Vertex(o.v), area, bound);
     }
     Ok(())
 }

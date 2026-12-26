@@ -638,11 +638,12 @@ fn a_setback_just_past_the_rails_crossing_names_one_its_real_fill_builds() {
             );
         }
     }
-    // the setback the pin names for 5.000005 builds too, to its volume
+    // the setback the pin names for 5.000005 builds too; the pin's volume is 47372.610212906, its
+    // fill of degree 8 where scx's is of 9 (row PF8801)
     let made = run(&body, &asks, &at(5.940_941)).unwrap();
     sound(&made.done.body);
     let v = vol(&made.done.body);
-    assert!((v - 47_372.610_212_906).abs() < 1e-9 * v, "{v}");
+    assert!((v - 47_375.591_127_658).abs() < 1e-9 * v, "{v}");
 }
 
 /// Rows `PF6266`, `PF6111`: the corner's edge on the top is kept only where the trimmed face

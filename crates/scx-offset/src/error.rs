@@ -279,6 +279,13 @@ pub enum TopologyCause {
         /// The one it may pass.
         passed: FaceId,
     },
+    /// Two edges come to lie on one another: the faces beside them meet along a line and the
+    /// material, or the space, between them is pinched to nothing there (row `PF9027`).
+    EdgesMeet {
+        /// The edges of the input that do; `None` for one that the offset first makes, between faces that
+        /// share none there.
+        edges: [Option<EdgeId>; 2],
+    },
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).
@@ -446,6 +453,10 @@ pub enum BlendWhy {
         /// The rail.
         edge: EdgeId,
     },
+    /// A round moved in place ends short of the corner it moves to: its mitre with the round
+    /// beside it moves past the round's end (a wall outward at a corner its spline does not run
+    /// on past), and the round is not run on there (row `PF9011`).
+    Short,
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
@@ -845,13 +856,16 @@ pub enum OffsetError {
     /// meets the one across it, pass over each other, so the face would come out inside out
     /// (the pin's `FaceCloses`, #19904; [`crate::closes`]). The three surfaces are planes,
     /// cylinders and cones about one axis, every moved one moved by one distance. Named
-    /// before the join's own refusal, where the join cannot follow the change.
+    /// before the join's own refusal, where the join cannot follow the change. Also a flat between
+    /// a face left open and a wall, whose inset runs backwards past `largest` while the wall's does
+    /// not end on the open face (`crate::strip::opening`).
     FaceCloses {
         /// The face that closes, of the input.
         face: FaceId,
         /// The two faces across its sides.
         beside: [FaceId; 2],
-        /// How far its moved faces could move before it closes.
+        /// How far its moved faces could move before it closes: this face's own limit, not a
+        /// promise that the whole body takes that much, nor that no larger move builds.
         largest: Length,
     },
     /// A moved plane passes where the kept sphere, cylinder or torus beside it ends, so no
@@ -1293,7 +1307,8 @@ impl scx_brep::Located for BlendWhy {
             | Self::NoEdge
             | Self::Standing
             | Self::NoSection
-            | Self::Unread => Vec::new(),
+            | Self::Unread
+            | Self::Short => Vec::new(),
         }
     }
 }

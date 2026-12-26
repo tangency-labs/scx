@@ -68,8 +68,8 @@ use scx_nurbs_surface::ParamAxis;
 use crate::error::SurfaceError;
 use crate::procedural::{Definition, Offset};
 use crate::recognize::{
-    clear_of_poles, left_over, offset_on_quadric, on_quadric, on_side, recognize,
-    recognize_revolution,
+    clear_of_poles, leans_from_quadric, left_over, offset_on_quadric, on_quadric, on_side,
+    recognize, recognize_revolution,
 };
 use crate::surface::Surface;
 
@@ -336,6 +336,39 @@ impl StandIn {
         })
     }
 
+    /// Whether `support` over the uv box `over` is proved to follow this claim's surface within
+    /// `within` everywhere, on its side, its normals nowhere more than `lean` radians from the
+    /// surface's: a claim of place alone ([`StandIn::proved`]) bounds no direction, and so no
+    /// distance along the support. `false` where that is not proved, and for any support but a
+    /// NURBS one: an offset's lean at its own foot is not bounded here.
+    ///
+    /// # Errors
+    ///
+    /// [`recognize`]'s.
+    pub fn follows(
+        &self,
+        support: &Surface,
+        over: Extent2d,
+        within: Accuracy,
+        lean: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError> {
+        // an offset's normals are its base's, but not at the same foot of the quadric: a base
+        // 1e-8 to a side of a cylinder of radius 10, offset to 0.1, is 1e-7 off in direction
+        if !matches!(support, Surface::Nurbs(_)) {
+            return Ok(false);
+        }
+        let claimed = self.surface();
+        // the lean is bounded from the place proved, not from the place allowed: a torus's form
+        // leans from its normal by a third or so of that distance, more than an exact net leans
+        match on_quadric(support, claimed, &over, within, budget, stop) {
+            Ok(off) => leans_from_quadric(support, claimed, &over, off, lean, budget, stop),
+            Err(StandInError::Surface(e)) => Err(*e),
+            Err(_) => Ok(false),
+        }
+    }
+
     /// The same claim of `support` over its scope joined with the boxes `more`, proved
     /// ([`StandIn::proved`]) within the same accuracy. In a closed direction a box is taken on the
     /// turn nearest the scope, its ends rounded outward ([`on_turn`]), so the scope that is proved
@@ -550,7 +583,7 @@ mod tests {
     use super::*;
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
-    use scx_num::vector3d::Point3;
+    use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
 
@@ -657,6 +690,115 @@ mod tests {
             "{again:?}"
         );
         assert!(of(&moved(base, 0.1 * sign, over), &over).is_some());
+    }
+
+    /// Row `PF9050`: a cylinder written as a net follows it to roundings in place and direction.
+    /// One with a point moved by 1e-9 over a span of 0.05 stays that close to it and leans by 4e-8.
+    #[test]
+    fn a_net_that_leans_from_its_quadric_does_not_follow_it() {
+        let k = Cylinder::new(Frame::WORLD, Length::from_mm(4.0), Sense::Forward).unwrap();
+        let whole = Extent2d::from_bounds(0.0, 0.0, 6.0, 3.0).unwrap();
+        let n = Surface::Cylinder(k).to_nurbs(&whole).unwrap();
+        let over = n.domain();
+        let axis = ParamAxis::U;
+        let mid = 0.3 * over.x_max();
+        let n = (0..4).fold(n, |n, i| {
+            n.insert_knot(axis, mid + 0.05 * f64::from(i), 1).unwrap()
+        });
+        let follows = |n: NurbsSurface<3>, within: f64, lean: f64| {
+            let s = Surface::Nurbs(Arc::new(n));
+            let claim = of(&s, &over).unwrap();
+            let within = Accuracy::new(Length::from_mm(within)).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            claim
+                .follows(&s, over, within, lean, &mut budget, &stop)
+                .unwrap()
+        };
+        assert!(follows(n.clone(), 1e-11, 1e-9));
+        let mut points = n.points().clone();
+        let i = points.rows().count() / 2;
+        for p in points.row_mut(i).unwrap() {
+            *p = p.map(|x| x * (1.0 + 2.5e-10));
+        }
+        let knots = |a| n.knot_vector(a).clone();
+        let (u, v) = (knots(axis), knots(ParamAxis::V));
+        let off = NurbsSurface::new(u, v, points, n.weights().cloned()).unwrap();
+        assert!(follows(off.clone(), 5e-9, 1e-6));
+        assert!(!follows(off, 5e-9, 1e-9));
+    }
+
+    /// Row `PF9050`: a groove's torus written as a net follows it as closely as its chamfer asks. Its
+    /// lean is read from the place proved: from the place allowed, 3.6e-9, the torus's own form
+    /// would lean by 1.25e-9 with the net's roundings still to come. One with a row moved by 1e-9
+    /// leans by more, and does not.
+    #[test]
+    fn a_torus_net_leans_by_its_own_place_not_by_the_place_allowed() {
+        let mm = Length::from_mm;
+        let k = Torus::new(Frame::WORLD, mm(12.0), mm(5.0), Sense::Forward).unwrap();
+        let whole = Extent2d::from_bounds(0.0, 0.3, 0.9, 0.7).unwrap();
+        let n = Surface::Torus(k).to_nurbs(&whole).unwrap();
+        let over = n.domain();
+        let mid = 0.3 * over.y_max() + 0.7 * over.y_min();
+        let n = (0..4).fold(n, |n, i| {
+            n.insert_knot(ParamAxis::V, mid + 0.01 * f64::from(i), 1)
+                .unwrap()
+        });
+        let follows = |n: NurbsSurface<3>| {
+            let s = Surface::Nurbs(Arc::new(n));
+            let claim = of(&s, &over).unwrap();
+            let within = Accuracy::new(mm(3.6e-9)).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            claim
+                .follows(&s, over, within, 1.29e-9, &mut budget, &stop)
+                .unwrap()
+        };
+        assert!(follows(n.clone()));
+        let mut points = n.points().clone();
+        let (rows, across) = (points.rows().count(), points.row(0).unwrap().len());
+        for i in 0..rows {
+            let p = &mut points.row_mut(i).unwrap()[across / 2];
+            p[2] += 1e-9;
+        }
+        let knots = |a| n.knot_vector(a).clone();
+        let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
+        assert!(!follows(
+            NurbsSurface::new(u, v, points, n.weights().cloned()).unwrap()
+        ));
+    }
+
+    /// Row `PF9050`: a cylinder of radius 10 as a net, 1e-8 to a side of the axis, offset to a
+    /// radius of 0.1. It is within 1e-7 of the one about the axis, and at its first corner its
+    /// normal leans from that one's by 1e-7, though the base's leans by 1e-9.
+    #[test]
+    fn an_offset_near_its_axis_is_not_said_to_follow_a_cylinder_it_leans_from() {
+        let mm = Length::from_mm;
+        let at = Frame::new(Point3::new(0.0, 1e-8, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let k = Surface::Cylinder(Cylinder::new(at, mm(10.0), Sense::Forward).unwrap());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 6.0, 3.0).unwrap();
+        let n = k.to_nurbs(&whole).unwrap();
+        let over = n.domain();
+        let s = moved(Surface::Nurbs(Arc::new(n)), -9.9, over);
+        let thin = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(0.1), Sense::Forward).unwrap());
+        let within = Accuracy::new(mm(1e-7)).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let claim = StandIn::proved(&s, thin, over, within, within, &mut budget, &stop).unwrap();
+        let p = s.point(over.min());
+        let lean = Vec3::from(
+            s.normal(over.min(), [scx_nurbs::Approach::Above; 2])
+                .unwrap(),
+        )
+        .cross(
+            Vec3::new(p.x, p.y, 0.0)
+                .normalized()
+                .map(Vec3::from)
+                .unwrap(),
+        )
+        .length();
+        assert!(lean > 9e-8, "{lean:e}");
+        for most in [5e-9, 1e-8, 5e-8] {
+            let follows = claim.follows(&s, over, within, most, &mut budget, &stop);
+            assert!(!follows.unwrap(), "{most:e}");
+        }
     }
 
     /// Row `PF6442`: the offsets, either way, of a cylinder, a cone, a sphere (a band of

@@ -167,7 +167,7 @@ fn rolls_on_cylinder(body: &Brep, f: FaceId) -> bool {
 
 /// The sine of the kernel's angle tolerance (the pin's `ANG_TOL_DEG`, 0.5 degrees), within
 /// which the end face runs on into the face beyond ([`end_face_runs_on`]).
-const RUN_ON_SIN: f64 = 0.008_726_535_498_373_935;
+pub(crate) const RUN_ON_SIN: f64 = 0.008_726_535_498_373_935;
 
 /// Row `PF1863` (the pin's `side_edgeuse_across_end_face_run_on`, `blend_corner/end.rs`, and
 /// its `end_face_run_on_rail_face`, `fillet_geom/p2.rs`, #23834): whether the end face `P` of
@@ -495,7 +495,7 @@ pub(crate) fn rolled_turned_back(
     let Some(onto) = run.faces().get(k).copied() else {
         return Ok(None);
     };
-    let Some(rb) = rolled_turns_back(body, rolled, run.sole(), onto, v) else {
+    let Some(rb) = rolled_turns_back(body, rolled, run.at_vertex(body, v), onto, v) else {
         return Ok(None);
     };
     let Some(t) =

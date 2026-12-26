@@ -33,9 +33,12 @@ fn extruded(segs: Vec<Segment>, z0: f64, z1: f64) -> Brep {
     .body
 }
 
-/// The cube `[0, 20]³` less the cylinder of radius 5 about the line x = 10, y = 5.
+/// The front quarter of the pin's cube, `[0, 20] x [0, 5] x [0, 20]`, less the cylinder of radius 5
+/// about the line x = 10, y = 5: two posts that only the line x = 10, y = 0 joins, so the cut keeps
+/// their contact (in the whole cube, joined round the hole, each end gets an edge of its own there,
+/// row PF8542). At (10, 0, 20) the faces and edges are the cube's.
 fn holed() -> Brep {
-    let corners = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
+    let corners = [[0.0, 0.0], [20.0, 0.0], [20.0, 5.0], [0.0, 5.0]];
     let block = extruded(
         (0..4)
             .map(|i| {
@@ -123,7 +126,7 @@ fn closes(body: &Brep, edges: Vec<EdgeId>, v: VertexId) -> bool {
 fn rim_and_front(body: &Brep) -> Vec<EdgeId> {
     let d = 5.0 * core::f64::consts::FRAC_1_SQRT_2;
     let mut edges = vec![
-        edge_at(body, [10.0 - d, 5.0 + d, 20.0]),
+        edge_at(body, [10.0 - d, 5.0 - d, 20.0]),
         edge_at(body, [10.0 + d, 5.0 - d, 20.0]),
         edge_at(body, [5.0, 0.0, 20.0]),
         edge_at(body, [15.0, 0.0, 20.0]),

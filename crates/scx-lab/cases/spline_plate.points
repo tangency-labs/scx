@@ -140,10 +140,7 @@ point arch_r1_nurbs
   param size 1.0
   param tool joined
   pin {"area":4694.587776813296,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":21467.05784424621}
-  expect known
-  scx {"area":4694.587757459301,"edges":23,"faces":11,"outcome":"differs","rank":2,"vertices":14,"volume":21467.05749671503}
-  twin scx PF7546 verdict,faces:8/11 right=analytic
-  equivalence required the NURBS images are the same plate and the same raised body, so the join is the same solid with the same faces on both
+  expect match
 
 point arch_r2
   note The wall over the contact line and its straight ends is one face: 8 faces. Derived volume 20957.757434157.
@@ -172,10 +169,7 @@ point arch_r2_nurbs
   param size 2.0
   param tool joined
   pin {"area":4648.549028873113,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":20957.75743124382}
-  expect known
-  scx {"area":4648.5489923055065,"edges":23,"faces":11,"outcome":"differs","rank":2,"vertices":14,"volume":20957.756818087957}
-  twin scx PF7546 verdict,faces:8/11 right=analytic
-  equivalence required the NURBS images are the same plate and the same raised body, so the join is the same solid with the same faces on both
+  expect match
 
 point s_r2
   note As arch_r2 on the s side. Derived volume 14762.695051609.
@@ -204,10 +198,7 @@ point s_r2_nurbs
   param size 2.0
   param tool joined
   pin {"area":4271.4690438646,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":14762.695065411097}
-  expect known
-  scx {"area":4271.469055904637,"edges":23,"faces":11,"outcome":"differs","rank":2,"vertices":14,"volume":14762.694826855814}
-  twin scx PF7546 verdict,faces:8/11 right=analytic
-  equivalence required the NURBS images are the same plate and the same raised body, so the join is the same solid with the same faces on both
+  expect match
 
 point arch_r3
   note As arch_r2 at radius 3. Derived volume 20423.539271760.
@@ -236,10 +227,7 @@ point arch_r3_nurbs
   param size 3.0
   param tool joined
   pin {"area":4601.352092483353,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":20423.539274453884}
-  expect known
-  scx {"area":4601.352069684511,"edges":23,"faces":11,"outcome":"differs","rank":2,"vertices":14,"volume":20423.53885619989}
-  twin scx PF7546 verdict,faces:8/11 right=analytic
-  equivalence required the NURBS images are the same plate and the same raised body, so the join is the same solid with the same faces on both
+  expect match
 
 point s_r3
   note As s_r2 at radius 3; solidcore gives the straight end of the contact line a face of its own, 9 for 8. Derived volume 14105.767359523.
@@ -268,10 +256,7 @@ point s_r3_nurbs
   param size 3.0
   param tool joined
   pin {"area":4212.253397001542,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":14105.767356557402}
-  expect known
-  scx {"area":4212.253420759349,"edges":23,"faces":11,"outcome":"differs","rank":2,"vertices":14,"volume":14105.767153255978}
-  twin scx PF7546 verdict,faces:8/11 right=analytic
-  equivalence required the NURBS images are the same plate and the same raised body, so the join is the same solid with the same faces on both
+  expect match
 
 point s_both
   note Both sides rounded: 10 faces expected. Derived volume 13525.390103217.
@@ -300,10 +285,7 @@ point s_both_nurbs
   param size 2.0
   param tool joined
   pin {"area":4542.938088145846,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":13525.390130858692}
-  expect known
-  scx {"area":4542.938109994012,"edges":26,"faces":12,"outcome":"differs","rank":2,"vertices":16,"volume":13525.389635559015}
-  twin scx PF7546 verdict,faces:10/12 right=analytic
-  equivalence required the NURBS images are the same plate and the same raised body, so the join is the same solid with the same faces on both
+  expect match
 
 point s_chord
   note A chord of 2 is the ball of radius 1.41421. Derived volume 15135.650009232.
@@ -332,10 +314,7 @@ point s_chord_nurbs
   param size 2.0
   param tool joined
   pin {"area":4305.627036574795,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":15135.6501936048}
-  expect known
-  scx {"area":4305.62702274468,"edges":23,"faces":11,"outcome":"differs","rank":2,"vertices":14,"volume":15135.649764178506}
-  twin scx PF7546 verdict,faces:8/11 right=analytic
-  equivalence required the NURBS images are the same plate and the same raised body, so the join is the same solid with the same faces on both
+  expect match
 
 point arch_curvature
   note The flat top touches the curvature round with equal curvature along the contact line, and meets it only there: 8 faces, as the sides drawn give (solidcore 9).
@@ -365,9 +344,7 @@ point arch_curvature_nurbs
   param size 2.0
   param tool joined
   pin {"area":null,"kind":"pin","name":"Refused","node":3,"outcome":"Refused","rank":0,"volume":null}
-  expect known
-  scx {"area":4648.709759083782,"edges":23,"faces":11,"outcome":"differs","rank":2,"vertices":14,"volume":20957.758498384235}
-  twin scx PF7546 verdict,faces:8/11 right=analytic
+  expect ahead
   twin pin pin-raised-top-join-on-a-curvature-round-nets-refused verdict right=undecided
   equivalence explained solidcore's round is a fitted net there, so its two inputs differ within the fit; the join exists on either
 
@@ -399,9 +376,7 @@ point s_curvature_nurbs
   param size 2.0
   param tool joined
   pin {"area":null,"kind":"pin","name":"Refused","node":3,"outcome":"Refused","rank":0,"volume":null}
-  expect known
-  scx {"area":4271.667463359459,"edges":23,"faces":11,"outcome":"differs","rank":2,"vertices":14,"volume":14762.69484538281}
-  twin scx PF7546 verdict,faces:8/11 right=analytic
+  expect ahead
   twin pin pin-raised-top-join-on-a-curvature-round-nets-refused verdict right=undecided
   equivalence explained solidcore's round is a fitted net there, so its two inputs differ within the fit; the join exists on either
 

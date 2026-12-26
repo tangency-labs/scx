@@ -4,7 +4,7 @@
 //! the general intersector on the offset against itself and fails where it leaves a curve.
 //!
 //! Here the net is cut into a quadtree of boxes of its domain, and pairs of boxes are
-//! cleared two ways:
+//! cleared three ways:
 //!
 //! - **Apart.** Their enclosed images are farther apart than the net's `reach` (the net's
 //!   bound from its definition, twice, so the definition's own pieces are apart too).
@@ -15,9 +15,14 @@
 //!   enclosure of `A J` (the mean value along the segment, entry by entry). Where
 //!   `|I - M| < 1` for every such `M`, `M` is invertible and `p = q`.
 //!
-//! A pair cleared neither way is split, the larger box first, down to [`MAX_DEPTH`]; there
+//! - **Meeting at a pole.** The block reaches a side that is one point, or lies in the last span
+//!   before it, and is proved to meet itself nowhere but there ([`Beside`], row `PF9135`): all of
+//!   that side is one point, so no block that reaches it is one to one.
+//!
+//! A pair cleared in none of these ways is split, the larger box first, down to [`MAX_DEPTH`]; there
 //! a Gauss-Newton search from the two boxes' middles looks for `S(p) = S(q)` with `p` and
-//! `q` at least a box apart, and a point found is the flaw. The first pass is the root
+//! `q` at least a box apart, and a point found is the flaw, but for one proved to be a pole
+//! ([`Beside::is_at`]). The first pass is the root
 //! against itself: a net one to one over its whole domain costs one enclosure.
 //!
 //! The verdict is the pin's kind of answer: a crossing found by a converged search. No crossing
@@ -38,6 +43,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
 use super::Flaw;
+use super::pole::Beside;
 use super::seam::Seam;
 use crate::procedural::{Offset, OffsetProof};
 use scx_nurbs_surface::closure::{Tol, closes};
@@ -129,6 +135,23 @@ impl Dir {
         vec![self.ivl((lo, hi), depth)]
     }
 
+    /// A floor box's width: two points nearer each other are no crossing found.
+    #[allow(clippy::cast_precision_loss)]
+    fn floor(self) -> f64 {
+        1.0 / (1_u64 << MAX_DEPTH) as f64 * (self.hi - self.lo)
+    }
+
+    /// From `p` to `q`, the short way round a closed direction: one interval, or two either side of the
+    /// seam.
+    fn between(self, p: f64, q: f64) -> Vec<Ivl> {
+        let (a, b) = (p.min(q), p.max(q));
+        if self.closed && 2.0 * (b - a) > self.hi - self.lo {
+            vec![Ivl::new(b, self.hi), Ivl::new(self.lo, a)]
+        } else {
+            vec![Ivl::new(a, b)]
+        }
+    }
+
     /// The distance between `p` and `q`, the short way round a closed direction.
     fn separation(self, p: f64, q: f64) -> f64 {
         let d = (p - q).abs();
@@ -179,17 +202,20 @@ impl Net<'_> {
         [self.u.ivl(ru, c.depth), self.v.ivl(rv, c.depth)]
     }
 
-    /// Whether the net is one to one over the hull of `a` and `b` (module docs).
-    fn one_to_one(&self, a: Cell, b: Cell) -> bool {
+    /// Whether the net is one to one over the block of `parts` (module docs).
+    fn one_to_one(&self, parts: &[[Ivl; 2]]) -> bool {
+        self.jet(parts)
+            .is_some_and(|[_, su, sv]| invertible(su, sv))
+    }
+
+    /// The hull of `a` and `b`: one box, or one either side of a seam the shorter way crosses.
+    fn block(&self, a: Cell, b: Cell) -> Vec<[Ivl; 2]> {
         let depth = a.depth.max(b.depth);
         let ([au, av], [bu, bv]) = (a.ranges(depth), b.ranges(depth));
         let (us, vs) = (self.u.spans(au, bu, depth), self.v.spans(av, bv, depth));
-        let parts: Vec<[Ivl; 2]> = us
-            .iter()
+        us.iter()
             .flat_map(|&u| vs.iter().map(move |&v| [u, v]))
-            .collect();
-        self.jet(&parts)
-            .is_some_and(|[_, su, sv]| invertible(su, sv))
+            .collect()
     }
 
     /// Whether the images of `a` and `b` are farther apart than `reach` in some coordinate.
@@ -251,9 +277,7 @@ impl Net<'_> {
         if !met {
             return None;
         }
-        #[allow(clippy::cast_precision_loss)]
-        let floor = 1.0 / (1_u64 << MAX_DEPTH) as f64;
-        let far = |d: Dir, x: f64, y: f64| d.separation(x, y) >= floor * (d.hi - d.lo);
+        let far = |d: Dir, x: f64, y: f64| d.separation(x, y) >= d.floor();
         (far(self.u, p[0], q[0]) || far(self.v, p[1], q[1])).then_some([p, q])
     }
 }
@@ -371,16 +395,26 @@ fn walk<T>(
 /// two points must come, and how close the domain's ends must come to be a closed side.
 pub(super) fn self_crossing(s: &NurbsSurface<3>, reach: f64, tol: f64) -> Option<Flaw> {
     let net = Net::new(s, tol);
+    let poles = Beside::new(s);
+    let floor = [net.u.floor(), net.v.floor()];
+    let holds = |a, b| {
+        let block = net.block(a, b);
+        net.one_to_one(&block) || poles.clear(&block, floor, tol)
+    };
     let end = walk(
         |a, b| {
             if a == b {
                 // a floor box's own fold is the definition's fold check's
-                a.depth >= MAX_DEPTH || net.one_to_one(a, a)
+                a.depth >= MAX_DEPTH || holds(a, a)
             } else {
-                net.apart(a, b, reach) || net.one_to_one(a, b)
+                net.apart(a, b, reach) || holds(a, b)
             }
         },
-        |a, b| net.crossing(a, b, tol),
+        |a, b| {
+            let at @ [p, q] = net.crossing(a, b, tol)?;
+            let along = [net.u.between(p[0], q[0]), net.v.between(p[1], q[1])];
+            (!poles.is_at(at, &along, floor, tol)).then_some(at)
+        },
     );
     match end {
         Walk::At(at) => Some(Flaw::SelfIntersecting { at }),

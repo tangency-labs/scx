@@ -16,8 +16,8 @@ point unblended
   expect match
 
 point set_back
-  note The rim, the flat's top edge and both uprights rounded 1, the two corners set back 3. The fill's edge on the cylinder is measured from its ends' middle, the pin's from the cylinder's origin: 0.0020 mm3 apart.
-  row PF6565
+  note The rim, the flat's top edge and both uprights rounded 1, the two corners set back 3. The corner patch is a free shape: scx's has degree 9 at every setback, the pin's the least it certifies, 0.13 mm3 apart. The 0.5 mm3 is a coarse comparison, no truth: about 2 mm of a round 1 on a square edge.
+  row PF8801
   mode sample
   param R 10.0
   param blend round
@@ -28,11 +28,11 @@ point set_back
   param r 1.0
   param s 3.0
   pin {"area":1019.2986031947624,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2334.002768519818}
-  expect match
+  expect free tol 0.5
 
 point drawn_100_below
-  note The same solid, its cylinder drawn from 100 below and cut off, so the same body is due. The truth is the pin's own with the cylinder's origin put at the middle of the heights of the corners' edges on it (z 8), where its formula is scx's law: 2334.004770101. The pin's from here is 0.161 off (docs/12 cylinder-spring-follows-its-origin).
-  row PF6565
+  note The same solid, its cylinder drawn from 100 below and cut off: scx builds the same body (tests/ext.rs), the pin's moves by 0.16 (docs/12 cylinder-spring-follows-its-origin). 0.29 mm3 apart; the patch is a free shape. The 0.5 mm3 is a coarse comparison, no truth: about 2 mm of a round 1 on a square edge.
+  row PF8801
   mode sample
   param R 10.0
   param blend round
@@ -43,7 +43,8 @@ point drawn_100_below
   param r 1.0
   param s 3.0
   pin {"area":1019.488106975852,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2334.1661796114163}
-  expect truth 2334.004770101 tol 0.000001 bug cylinder-spring-follows-its-origin
+  expect free tol 0.5
+  wrong pin
 
 point acute
   note The flat at -4, the wall turning in to it: the pin refuses the corner (a round must be one Bezier span across its rails), scx builds it.
@@ -61,8 +62,8 @@ point acute
   expect ahead
 
 point round_2_set_back_4
-  note Rounds of 2, the corners set back 4.
-  row PF6565
+  note Rounds of 2, the corners set back 4. The corner patch is a free shape: scx's has degree 9 at every setback, the pin's the least it certifies, 0.41 mm3 apart. The 1 mm3 is a coarse comparison, no truth: about 1 mm of a round 2 on a square edge.
+  row PF8801
   mode sample
   param R 10.0
   param blend round
@@ -73,4 +74,4 @@ point round_2_set_back_4
   param r 2.0
   param s 4.0
   pin {"area":988.1356423314187,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2292.2593539048366}
-  expect match
+  expect free tol 1

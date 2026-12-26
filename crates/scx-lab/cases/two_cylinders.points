@@ -321,8 +321,7 @@ point round_17_pin_refuses_nurbs
   expect ahead
 
 point seam_beside_corner_15
-  note The leaning cylinder's seam parts the edge on the end disc beside the rim corner: scx refuses, the pin builds. Truth 21.052627 (quadrature). The same solid builds with the seam elsewhere (PF7209).
-  row PF7209
+  note The leaning cylinder's seam parts the edge on the end disc beside the rim corner. Truth 21.052627 (quadrature). The same solid builds the same with the seam elsewhere (PF7209).
   mode sample
   param blend round
   param lean 15.0
@@ -330,8 +329,7 @@ point seam_beside_corner_15
   param rb 0.49
   param size 0.11
   pin {"area":52.85538215786157,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":21.05262767331979}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect match
 
 point seam_beside_corner_15_nurbs
   note NURBS twin of seam_beside_corner_15: The leaning cylinder's seam parts the edge on the end disc beside the rim corner: scx refuses, the pin builds. Truth 21.052627 (quadrature). The same solid builds with the seam elsewhere (PF7209).
@@ -345,12 +343,12 @@ point seam_beside_corner_15_nurbs
   pin {"area":52.855373388000636,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":21.05262746311539}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
+  twin scx PF7209 verdict right=analytic
   twin pin PF7209 undecided-shape right=undecided
   equivalence required the images are the same two cylinders, so the round is one solid; the seam parts the same edge beside the same corner in both forms
 
 point seam_beside_corner_16
   note As seam_beside_corner_15, the seam 1.3 degrees from the corner. Truth 20.909976 (quadrature) (PF7209).
-  row PF7209
   mode sample
   param blend round
   param lean 16.0
@@ -358,8 +356,7 @@ point seam_beside_corner_16
   param rb 0.49
   param size 0.11
   pin {"area":52.23018745805644,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":20.909977002800762}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect match
 
 point seam_beside_corner_16_nurbs
   note NURBS twin of seam_beside_corner_16: As seam_beside_corner_15, the seam 1.3 degrees from the corner. Truth 20.909976 (quadrature) (PF7209).
@@ -373,5 +370,6 @@ point seam_beside_corner_16_nurbs
   pin {"area":52.23017717744342,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":20.909976941699718}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
+  twin scx PF7209 verdict right=analytic
   twin pin PF7209 undecided-shape right=undecided
   equivalence required the images are the same two cylinders, so the round is one solid; the seam parts the same edge beside the same corner in both forms

@@ -867,6 +867,51 @@ fn along_the_round(
     (sum * h / 3.0).abs()
 }
 
+/// The rails of `ask` on `body` that are held along their faces' sections, planned at half the
+/// body's approximation tolerance under `proofs`,
+/// against the bound each span states: at 63 points of every span the rail's point stands no
+/// farther than that from the station solved there. How many spans, and a line for each that does
+/// not hold.
+pub(crate) fn held_spans_past_their_bound(
+    body: &Brep,
+    ask: &[BlendAsk],
+    proofs: Proofs,
+) -> (usize, Vec<String>) {
+    let (tol, stop) = (mm(0.5 * body.resolution().approx().mm()), Stop::new());
+    let budget = &mut Budget::new(1_000_000_000);
+    let plan = scx_blend::plan_under(body, ask, tol, budget, &stop, proofs.into()).unwrap();
+    let runs = (plan.chains().iter())
+        .filter_map(|c| c.trace())
+        .flat_map(scx_blend::Trace::runs)
+        .filter(|r| r.blend().held_along());
+    let (mut read, mut past) = (0, Vec::new());
+    for run in runs {
+        let on = run.blend().supports();
+        for span in run.spans() {
+            read += 1;
+            let [a, b] = span.t();
+            let mut off = [0.0_f64; 2];
+            for k in 1..64 {
+                let t = a + (b - a) * f64::from(k) / 64.0;
+                let rails = [0, 1].map(|j| on[j].rail().point(t));
+                let feet = run.blend().feet_from(t, rails).unwrap().feet;
+                for j in [0, 1] {
+                    let [lo, hi] = run.rails()[j];
+                    if lo <= t && t <= hi {
+                        let p = on[j].surface().point(rails[j]);
+                        off[j] = off[j].max((p - feet[j]).length());
+                    }
+                }
+            }
+            let said = span.bound();
+            if off[0] > said[0] || off[1] > said[1] {
+                past.push(format!("[{a}, {b}]: off {off:?}, said {said:?}"));
+            }
+        }
+    }
+    (read, past)
+}
+
 /// Row `PF6732`: the rails of a chamfer held along its faces' sections stand within the bound
 /// they record of the feet, between the trace's knots as at them. Each link of the leaning
 /// wall's chamfer whose section bends is planned under both modes, and its rails are read

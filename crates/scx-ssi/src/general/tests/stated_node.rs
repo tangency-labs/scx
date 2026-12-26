@@ -22,7 +22,7 @@ use crate::error::SsiError;
 use crate::general::{Branch, End, Ends, Rim, RimCrossing, Traced, intersect_crossing_under};
 
 use super::super::by_arms;
-use super::super::loops::{Held, Judged, Seed, Side, Site};
+use super::super::loops::{Judged, Seed, Side, Site};
 use super::super::march::{
     ArmSight, Going, Marched, Rule, Unmet, arms_of, by_each_arm, march, search,
 };
@@ -169,10 +169,7 @@ fn a_square_in_a_stated_node_s_disc_is_the_node_s_once_its_pair_is() {
         let (uv, space) = part(&a, &b, [off, 0.0], half);
         t.takes([&a, &b], uv, space, t.point + Vec3::X * off, size)
     };
-    assert_eq!(
-        judged(&t, 0.8 * r, 0.05 * r, 0.05 * r),
-        Judged::Node(Held::Whole)
-    );
+    assert_eq!(judged(&t, 0.8 * r, 0.05 * r, 0.05 * r), Judged::Node);
     assert_eq!(judged(&t, 0.8 * r, 0.5 * r, 0.05 * r), Judged::Halve);
     assert_eq!(judged(&t, 0.8 * r, 0.05 * r, 0.3 * r), Judged::Refused);
     let (_, cut) = node(-0.8 * r);
@@ -822,6 +819,7 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
             false,
             rule,
             from,
+            &[],
             true,
             &mut budget,
             &stop,
@@ -837,7 +835,6 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
             held: &[],
             within: &[],
             lost: &[],
-            unread: &[],
         };
         let (on, _) = go(more, Some(from));
         assert_eq!((on.branches.len(), on.by_each), (2, vec![t.point]));
@@ -866,7 +863,7 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
     let (mut m, _) = go(&[up, back], None);
     let whole = lacks(&m);
     assert_eq!(whole, Unmet::default());
-    assert_eq!(m.settle_arms(&[(end, whole)]), Ok(()));
+    assert_eq!(m.settle_arms(&[(end, whole)], Rule::CERTIFIED), Ok(()));
     let node = (m.nodes.iter())
         .position(|n| (n.point - end.point).length() <= RES)
         .unwrap_or_else(|| panic!("no node"));
@@ -887,7 +884,10 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
             at: end.point,
             size: Length::from_mm(end.err),
         };
-        assert_eq!(m.settle_arms(&[(end, state)]), Err(refused));
+        assert_eq!(
+            m.settle_arms(&[(end, state)], Rule::CERTIFIED),
+            Err(refused)
+        );
     }
 }
 

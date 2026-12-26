@@ -91,7 +91,9 @@ use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
 
 use crate::balance::{Balance, scaled};
 
-use crate::certificate::{Analytic, Local, Placed, Proof, offset_excess, on_analytic, prove};
+use crate::certificate::{
+    Analytic, Local, Placed, Proof, most_tilt, offset_excess, on_analytic, prove,
+};
 use crate::common::Axes;
 use crate::cone::Cone;
 use crate::cylinder::Cylinder;
@@ -300,6 +302,9 @@ pub enum RecognizeKinds {
     /// A plane, a sphere or a cylinder: the first three kinds of [`recognize`]'s order, for
     /// a caller that has no use for a cone or a torus.
     UpToCylinder,
+    /// A plane, a sphere, a cylinder or a cone: every kind but the torus, for a caller that has
+    /// no use for one.
+    UpToCone,
     /// Every kind but the cone: for a caller that reads a plane, a cylinder or a torus and has
     /// no use for a cone (a cone's certificate is then never paid for).
     AllButCone,
@@ -318,6 +323,7 @@ impl RecognizeKinds {
         match self {
             Self::All => true,
             Self::UpToCylinder => matches!(kind, Kind::Plane | Kind::Sphere | Kind::Cylinder),
+            Self::UpToCone => !matches!(kind, Kind::Torus),
             Self::AllButCone => !matches!(kind, Kind::Cone),
             Self::Plane => matches!(kind, Kind::Plane),
             Self::Cylinder => matches!(kind, Kind::Cylinder),
@@ -331,6 +337,10 @@ impl RecognizeKinds {
             Self::UpToCylinder => matches!(
                 surface,
                 Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_)
+            ),
+            Self::UpToCone => matches!(
+                surface,
+                Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_) | Surface::Cone(_)
             ),
             Self::AllButCone => !matches!(surface, Surface::Cone(_)),
             Self::Plane => matches!(surface, Surface::Plane(_)),
@@ -500,11 +510,12 @@ fn level(n: &NurbsSurface<3>) -> Option<(Arc<NurbsSurface<3>>, Balance)> {
         }
     }
     let w = Net::new(rows, cols, scaled_weights).ok()?;
-    NurbsSurface::new(
+    NurbsSurface::remade(
         n.knot_vector(ParamAxis::U).clone(),
         n.knot_vector(ParamAxis::V).clone(),
         n.points().clone(),
         Some(w),
+        *n.side_origins(),
     )
     .ok()
     .map(|l| (Arc::new(l), b))
@@ -1958,12 +1969,60 @@ pub(crate) fn offset_on_quadric(
         Surface::Torus(k) => k.sense() == Sense::Forward,
         _ => return Ok(false),
     };
-    let (Some(kind), Surface::Nurbs(own)) = (Analytic::of(exact), base) else {
+    let Some(kind) = Analytic::of(exact) else {
         return Ok(false);
     };
     let (d, deviation) = (d.mm(), deviation.mm());
     let room = (Ivl::from(accuracy.length().mm()) - Ivl::from(deviation)).lo;
     let outward = (d > 0.0) == forward;
+    let placed = kind.placed();
+    each_cut(base, over, |net| {
+        let excess = offset_excess(net, &placed, deviation, (d, outward), room, budget, stop)?;
+        Ok(excess.is_some())
+    })
+}
+
+/// Whether the normals of the NURBS `base` over `over`, proved within `deviation` of the analytic
+/// `exact` with its normals on its side, are proved to stand nowhere at more than `lean` radians
+/// from `exact`'s ([`most_tilt`]).
+///
+/// # Errors
+///
+/// [`recognize`]'s.
+pub(crate) fn leans_from_quadric(
+    base: &Surface,
+    exact: &Surface,
+    over: &Extent2d,
+    deviation: Length,
+    lean: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let Some(kind) = Analytic::of(exact) else {
+        return Ok(false);
+    };
+    let placed = kind.placed();
+    each_cut(base, over, |net| {
+        Ok(most_tilt(net, &placed, deviation.mm(), lean, budget, stop)?.is_some())
+    })
+}
+
+/// Whether `holds` of each net the NURBS `base` over `over` is read on ([`cut_to`]), given with
+/// the error of its homogeneous coordinates and which of its sides are drawn to a point exactly
+/// (`u`'s first and last, then `v`'s). Not where it reaches a side drawn to a point by rounding
+/// alone: the base may lean there by any angle.
+///
+/// # Errors
+///
+/// [`recognize`]'s, and `holds`'s.
+fn each_cut(
+    base: &Surface,
+    over: &Extent2d,
+    mut holds: impl FnMut((&NurbsSurface<3>, f64, [bool; 4])) -> Result<bool, SurfaceError>,
+) -> Result<bool, SurfaceError> {
+    let Surface::Nurbs(own) = base else {
+        return Ok(false);
+    };
     let ends = own.domain();
     // the sides of the base drawn to a point, read off its own rows
     let sides = [
@@ -2008,16 +2067,7 @@ pub(crate) fn offset_on_quadric(
             }
             *pole = reached && exact;
         }
-        let excess = offset_excess(
-            (&n, error, poles),
-            &kind.placed(),
-            deviation,
-            (d, outward),
-            room,
-            budget,
-            stop,
-        )?;
-        if excess.is_none() {
+        if !holds((&n, error, poles))? {
             return Ok(false);
         }
     }

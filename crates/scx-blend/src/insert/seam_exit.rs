@@ -75,6 +75,13 @@ impl SeamExits {
         self.exits.iter().filter(move |e| e.rail == rail)
     }
 
+    /// The exit of a seam ending at `v` that `on` holds of.
+    pub(super) fn at(&self, v: Option<VertexId>, on: impl Fn(EdgeId) -> bool) -> Option<&SeamExit> {
+        self.exits
+            .iter()
+            .find(|e| Some(e.foot.1) == v && on(e.foot.0))
+    }
+
     /// The exit of seam `x` ending at `v`.
     pub(super) fn of(&self, x: EdgeId, v: VertexId) -> Option<&SeamExit> {
         self.exits.iter().find(|e| e.foot == (x, v))
@@ -287,27 +294,27 @@ impl Insert<'_> {
             let mut joins: Vec<VertexId> = Vec::new();
             let mut closed = Vec::new();
             for f in got {
-                let Some(ends) = self.draft.edge(f.sole()).map(scx_brep::Edge::ends) else {
+                let Some(ends) = self.old_ends(f) else {
                     continue;
                 };
                 if ends[0] == ends[1] {
                     closed.push(ends[0]);
                 }
-                joins.extend(ends);
+                joins.extend(self.all_ends(f));
             }
             joins.sort_unstable();
             joins.dedup();
             // a closed edge's rail is split at its own vertex (row BL33)
             joins.retain(|v| !closed.contains(v));
             for v in joins {
-                let Some(corner) = self
-                    .plan
-                    .corner(v)
-                    .filter(|c| c.kind() == CornerKind::Join(JoinKind::Plain))
-                else {
-                    continue;
+                let join =
+                    (self.plan.corner(v)).filter(|c| c.kind() == CornerKind::Join(JoinKind::Plain));
+                let others = match join {
+                    Some(corner) => corner.others().to_vec(),
+                    // no corner of the plan, but the vertex a seam parts a pair at (row PF7118)
+                    None => self.beside_pair(got, v),
                 };
-                for &x in corner.others() {
+                for x in others {
                     if self.rolls.removes(x)
                         || self.rolls.sliver_reend(x, v).is_some()
                         || self.back_over(x, v).is_some()
@@ -409,11 +416,31 @@ impl Insert<'_> {
             .collect()
     }
 
+    /// The edges that end at `v` beside a pair of `got`'s that a seam parts there: none where `v`
+    /// is no such vertex.
+    pub(super) fn beside_pair<'b>(
+        &self,
+        got: impl IntoIterator<Item = &'b BlendFace>,
+        v: VertexId,
+    ) -> Vec<EdgeId> {
+        // the body's own ends: the draft's edges may be in the blend's hands by now
+        let parted = got.into_iter().find(|f| {
+            f.edges().single().is_none()
+                && (f.edges().ends(self.body)).is_some_and(|ends| !ends.contains(&v))
+                && (f.edges().iter().filter_map(|e| self.body.edge(e)))
+                    .any(|e| e.ends().contains(&v))
+        });
+        let Some((f, at)) = parted.zip(self.body.vertex(v)) else {
+            return Vec::new();
+        };
+        (at.edges().map(scx_brep::Edge::id))
+            .filter(|&e| !f.covers(e))
+            .collect()
+    }
+
     /// The ends of a chain's edges.
-    fn ends_of(&self, got: &[BlendFace]) -> impl Iterator<Item = VertexId> {
-        got.iter()
-            .filter_map(|f| self.draft.edge(f.sole()))
-            .flat_map(scx_brep::Edge::ends)
+    fn ends_of<'b>(&'b self, got: &'b [BlendFace]) -> impl Iterator<Item = VertexId> + 'b {
+        got.iter().flat_map(move |f| self.all_ends(f))
     }
 
     /// The chains that end at each Turn.
@@ -590,10 +617,10 @@ impl Insert<'_> {
         let (Some(s), Some(&start)) = (run.0.get(piece), run.1.get(piece)) else {
             return Ok(None);
         };
-        let Some(keys) = self.draft.edge(f.sole()).map(|e| {
-            let [a, b] = e.ends();
-            super::seam_keys(f, if f.against { [b, a] } else { [a, b] })
-        }) else {
+        let Some(keys) = self
+            .old_ends(f)
+            .map(|[a, b]| super::seam_keys(f, if f.against { [b, a] } else { [a, b] }))
+        else {
             return Ok(None);
         };
         let over = r.over();

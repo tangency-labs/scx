@@ -127,6 +127,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::units::Length;
@@ -867,6 +868,8 @@ fn half_ulp(x: f64) -> f64 {
 /// - A line's is its origin's, and the parameter times its direction's.
 /// - A circle's or an ellipse's is its centre's, its radii's, and the radii times the axes',
 ///   which are unit and square to each other to a few units in the last place: 8 are taken.
+/// - A hyperbola's and a parabola's are an ellipse's, each size and axis times what its parameter makes
+///   of it, at most, over the edge: `cosh t`, over `sinh t`; `t^2` and `2t`.
 fn stored(e: &Bound<'_>, n: Vec3) -> Option<f64> {
     let across = |x: f64, y: f64, z: f64| {
         let part = |n: f64, v: f64| round_up(n.abs() * v);
@@ -878,7 +881,12 @@ fn stored(e: &Bound<'_>, n: Vec3) -> Option<f64> {
         let axes = round_up(8.0 * f64::EPSILON * r);
         round_up(of(c.x, c.y, c.z) + round_up(2.0 * round_up(half_ulp(r) + axes)))
     };
-    Some(match e.curve {
+    let open = |c: Point3, [a, b]: [f64; 2], most: f64| {
+        let sizes = round_up(half_ulp(a) + half_ulp(b));
+        let axes = round_up(8.0 * f64::EPSILON * round_up(a + b));
+        round_up(of(c.x, c.y, c.z) + round_up(most * round_up(sizes + axes)))
+    };
+    let by = match e.curve {
         Curve::Nurbs(c) => {
             let m = c.points().iter().fold([0.0_f64; 3], |m, p| {
                 let [x, y, z] = *p;
@@ -900,8 +908,19 @@ fn stored(e: &Bound<'_>, n: Vec3) -> Option<f64> {
         }
         Curve::Circle(c) => round(c.frame().origin(), c.radius().mm(), 0.0),
         Curve::Ellipse(c) => round(c.frame().origin(), c.semi_x().mm(), c.semi_y().mm()),
+        Curve::Hyperbola(c) => {
+            // the hyperbolic cosine's own rounding is a few units in the last place
+            let most = fmath::sinh_cosh(e.lo.abs().max(e.hi.abs())).1 * (1.0 + 8.0 * f64::EPSILON);
+            open(c.frame().origin(), [c.semi_x().mm(), c.semi_y().mm()], most)
+        }
+        Curve::Parabola(c) => {
+            let t = e.lo.abs().max(e.hi.abs());
+            let most = round_up(round_up(t * t) + 2.0 * t);
+            open(c.frame().origin(), [c.focal().mm(); 2], most)
+        }
         _ => return None,
-    })
+    };
+    by.is_finite().then_some(by)
 }
 
 /// How the gap between two edges changes over a run ([`Pair::changes`]).

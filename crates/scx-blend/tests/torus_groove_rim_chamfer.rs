@@ -183,3 +183,91 @@ fn rim_arcs_beside_a_groove_seamed_at_its_top_chamfer_to_the_derived_volume() {
     assert_eq!(rim.len(), 3, "{rim:?}");
     chamfers_to_the_derived_volume(doc, &body, &rim);
 }
+
+/// Row `PF8973`. A cube of 20 about the origin, its upright edges rounded off by a cylinder of 10.5, less the
+/// torus of radii 12 and 5 about the same axis, all built by samples: a groove whose two rims are
+/// each four arcs on the cube's sides and four on the cylinder, meeting at corners. All of them
+/// chamfered at once by `d`.
+///
+/// Each arc's sections run on past its corner along the curve its own two faces go on meeting in,
+/// where the arc's fitted curve is a fiftieth off in curvature. That bends the face there by 1.3e-4
+/// degrees, no edge of the part, and the corner cuts the face near by: from 1.1 up the blend was
+/// refused, as a section there would have ended off the face (`InsertError::Loop`).
+///
+/// **Truth.** The distance runs along each face square to the rim, the corners mitred: the chamfers
+/// as heights over the plane square to the ring's axis, the higher of two beside a corner, less the
+/// torus's own, by Gauss quadrature apart from the kernel, given to 1e-5.
+#[test]
+fn a_grooved_box_built_by_samples_has_its_rims_chamfered() {
+    grooved_box(
+        scx_num::cert::Proofs::Sample,
+        &[(1.1, 5_377.014_57), (1.45, 5_332.560_20)],
+    );
+}
+
+/// The same at four sizes in both modes.
+#[test]
+#[ignore = "over a minute; run by hand after a change to where a held chamfer bends or to a run past an edge's end"]
+fn a_grooved_box_has_its_rims_chamfered_at_every_size_in_both_modes() {
+    for proofs in [scx_num::cert::Proofs::Prove, scx_num::cert::Proofs::Sample] {
+        let sizes = [
+            (1.05, 5_382.586_21),
+            (1.1, 5_377.014_57),
+            (1.2, 5_365.262_56),
+            (1.45, 5_332.560_20),
+        ];
+        grooved_box(proofs, &sizes);
+    }
+}
+
+/// The grooved box built and chamfered under `proofs` at each size, with the volume it is to have.
+fn grooved_box(proofs: scx_num::cert::Proofs, sizes: &[(f64, f64)]) {
+    use scx_surface::Surface;
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let at = |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let cube = scx_make::block(&at(-10.0, -10.0, -10.0), [mm(20.0); 3], &mut cx)
+        .unwrap()
+        .body;
+    let rod = made::cylinder(&at(0.0, 0.0, -11.0), mm(10.5), mm(22.0), &doc)
+        .unwrap()
+        .body;
+    let ring = made::torus(&Frame::WORLD, mm(12.0), mm(5.0), &doc)
+        .unwrap()
+        .body;
+    let post = boolean(&cube, &rod, BooleanOp::Intersect, &mut cx)
+        .unwrap()
+        .body;
+    let body = boolean(&post, &ring, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let rims: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| {
+            let torus: Vec<bool> = e
+                .uses()
+                .map(|u| matches!(u.face().surface(), Surface::Torus(_)))
+                .collect();
+            torus.contains(&true) && torus.contains(&false)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    for &(d, want) in sizes {
+        let ask = [BlendAsk {
+            edges: rims.clone(),
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        }];
+        let done = blend_with(&body, &ask, &BlendOptions::default(), &mut cx)
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .done
+            .body;
+        let report = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
+        assert!(report.is_clean(), "{d}: {report:?}");
+        assert_eq!(done.faces().len(), 35, "{d}");
+        let got = vol(&done);
+        assert!((got - want).abs() < 2e-4, "{d}: {got} against {want}");
+    }
+}

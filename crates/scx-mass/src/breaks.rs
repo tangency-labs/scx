@@ -168,7 +168,7 @@ fn cuts_within(period: f64, base: f64, (lo, hi): (f64, f64)) -> Vec<f64> {
     let mut m = m0;
     while m <= m1 {
         let c = base + m * period;
-        let near = scx_num::consts::EPS_REL * (c.abs() + period);
+        let near = scx_num::domain::cut_rounding(period, c);
         if lo + near < c && c < hi - near {
             out.push(c);
         }

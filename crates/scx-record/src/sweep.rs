@@ -28,7 +28,8 @@
 //! PF4165 before this), so the reader takes the net given and proves it against the
 //! definition instead, by the certificate the fit accepts its own net by
 //! ([`Procedural::path_written`], as an offset's record is proved): the bound written is
-//! kept only where that proof comes within it, and a net surely farther is refused. A path
+//! kept only where that proof comes within it, else the proof's own bound is taken, certified
+//! while it is within the sweep's aim, and a net surely farther is refused. A path
 //! sweep's net whose bound is not finite has nothing to prove and is written as before.
 //!
 //! A path sweep's wall may run on past its path's ends (row PF7718, format 31: a round or a
@@ -41,8 +42,8 @@
 //! Earlier versions wrote a path sweep as its definition alone (the tag `path`), fitted again
 //! on read, and a placed one (the tag `placed_path`, row `PF1484`) as that record, then the
 //! placement and the placed net and its bound. Both still read, neither is written while the
-//! bound is finite: the first is fitted again, the second's net proved as a net form's is (the
-//! bound written certified where that proof comes within it), not compared with the
+//! bound is finite: the first is fitted again, the second's net proved as a net form's is, not
+//! compared with the
 //! image of the unplaced sweep fitted again ([`Procedural::placed_path`]), which a fit that has
 //! changed since need not give. A face whose definition, built again, does not give the same bits is
 //! [`WriteCause::NoRecord`](crate::WriteCause::NoRecord).

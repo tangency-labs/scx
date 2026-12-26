@@ -3,20 +3,24 @@
 //! a signed distance along their normals (`offset_sheets`), stitched where their offsets meet.
 
 use core::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use scx_bodyq::closest_to_point;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Entity, FaceId};
 use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, SideOrigin};
 use scx_offset::{Thicken, offset_sheets};
 use scx_planar::{Polycurve, Segment};
+use scx_surface::{Offset, Procedural, ProceduralError, Surface};
 
 use super::{
     all_faces, area, at, block, counts, cut, cylinder, face_at, mm, near, near_to_edges,
@@ -562,13 +566,10 @@ fn a_patch_over_a_lopsided_saddle_rim_is_offset() {
 fn offset_saddle(x0: f64, x1: f64) {
     let (body, patch) = saddle_patch(x0, x1);
     // the two arcs' joints are one knot of the net, not two an ulp or so apart
-    let scx_surface::Surface::Nurbs(net) = body.face(patch).unwrap().surface() else {
+    let Surface::Nurbs(net) = body.face(patch).unwrap().surface() else {
         panic!("the patch is a net");
     };
-    for axis in [
-        scx_nurbs_surface::ParamAxis::U,
-        scx_nurbs_surface::ParamAxis::V,
-    ] {
+    for axis in [ParamAxis::U, ParamAxis::V] {
         for w in net.knots(axis).windows(2) {
             assert!(w[0] == w[1] || w[1] - w[0] > 1e-9, "a span {w:?}");
         }
@@ -644,13 +645,13 @@ fn hyperboloid(z: f64) -> (scx_brep::Brep, FaceId) {
     let span = Extent1d::new(-0.1, 1.0).unwrap();
     let meridian = Curve::Hyperbola(h).nurbs_over(span).unwrap();
     let r = Revolution::new(
-        &Curve::Nurbs(std::sync::Arc::new(meridian)),
+        &Curve::Nurbs(Arc::new(meridian)),
         span,
         Point3::new(0.0, 0.0, z),
         Vec3::Z,
     )
     .unwrap();
-    let s = Surface::Procedural(std::sync::Arc::new(Procedural::new(r).unwrap()));
+    let s = Surface::Procedural(Arc::new(Procedural::new(r).unwrap()));
     let line = |a: Point3, b: Point3| Curve::Line(Line::through(a, b).unwrap());
     let circle = |x: [f64; 3], z: f64, r: f64| {
         let f = super::frame([0.0, 0.0, z], [0.0, 0.0, 1.0], x);
@@ -782,4 +783,588 @@ fn a_hyperboloid_is_thickened_wherever_its_axis_is_stored() {
         let want = 2.0 * hyperboloid_area() + 2.0 / 3.0 * hyperboloid_curvature();
         near(&format!("axis at {z}"), sum, want, 1e-5);
     }
+}
+
+/// No offset of `n` by `d` over `over` is made, as a side of it is one point only to rounding.
+fn not_told(n: &Surface, d: f64, over: Extent2d) {
+    let implicit = Offset::implicit(n.clone(), mm(d), over);
+    let unstated = |e: &ProceduralError| matches!(e, ProceduralError::PoleUnstated { .. });
+    assert!(implicit.as_ref().is_err_and(unstated), "{implicit:?}");
+    let fitted = Offset::new(
+        n.clone(),
+        mm(d),
+        over,
+        1e-6,
+        &mut Budget::new(1_000_000),
+        &Stop::new(),
+    );
+    assert!(fitted.as_ref().is_err_and(unstated), "{fitted:?}");
+}
+
+/// Two flat or nearly flat nets with a side `v = 0` that is `2^-48` long, which is one point to rounding: no
+/// offset is made that reaches it, implicit or fitted, as nothing says whether it is a point, and the limit
+/// it would have as one is another normal than its own (row `PF7215`). Off the side each is moved along its
+/// normal:
+/// `(x + u f(v), v, 0)`, `f(v) = 2^-48 - 2^-23 v + 4 v^2 > 0`, lies in `z = 1` to its side; and
+/// `(1 + u (a + v), v, 1 + a u)`, `a = 2^-48`, has the normal `(-a, a u, a + v)`, at the corner
+/// `(-1, 0, 1) / sqrt 2`. Swapped and reversed nets alike.
+#[test]
+fn a_net_with_a_very_short_side_is_not_offset_there() {
+    let (a, b) = (16.0 * f64::EPSILON, -f64::from(f32::EPSILON));
+    let net = |q: usize, pts: Vec<[f64; 3]>| {
+        let k = |d: usize| {
+            let mut t = vec![0.0; d + 1];
+            t.extend(vec![1.0; d + 1]);
+            KnotVector::new(d, t).unwrap()
+        };
+        NurbsSurface::new(k(1), k(q), Net::new(2, q + 1, pts).unwrap(), None).unwrap()
+    };
+    let strip = |x: f64| {
+        let f = [a, a + 0.5 * b, a + b + 4.0];
+        let row = |u: f64| [0, 1, 2].map(|j| [x + u * f[j], [0.0, 0.5, 1.0][j], 0.0]);
+        net(2, [row(0.0), row(1.0)].concat())
+    };
+    let leaning = net(
+        1,
+        vec![
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [1.0 + a, 0.0, 1.0 + a],
+            [2.0 + a, 1.0, 1.0 + a],
+        ],
+    );
+    let lean = |u: f64, v: f64| {
+        let n = Vec3::new(-a, a * u, a + v);
+        n * (1.0 / n.length())
+    };
+    for (what, s, leans) in [
+        ("x = 1", strip(1.0), false),
+        ("x = 4", strip(4.0), false),
+        ("leaning", leaning, true),
+    ] {
+        for (swapped, back) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut n = s.clone();
+            if back {
+                n = n.reversed(ParamAxis::V);
+            }
+            if swapped {
+                n = n.swapped();
+            }
+            let n = Surface::Nurbs(Arc::new(n));
+            // `v` reversed runs over its domain negated.
+            let from = |v: f64| {
+                let ends = if back { (-1.0, -v) } else { (v, 1.0) };
+                if swapped {
+                    Extent2d::from_bounds(ends.0, 0.0, ends.1, 1.0)
+                } else {
+                    Extent2d::from_bounds(0.0, ends.0, 1.0, ends.1)
+                }
+                .unwrap()
+            };
+            // Swapping and reversing each turn the normal over.
+            let d = if swapped == back { 1.0 } else { -1.0 };
+            not_told(&n, d, from(0.0));
+            let off_it = Offset::implicit(n.clone(), mm(d), from(1e-3))
+                .and_then(Procedural::new)
+                .unwrap();
+            for u in [0.0, 0.5, 1.0] {
+                for v in [1e-3, 0.5, 1.0] {
+                    let across = if back { -v } else { v };
+                    let uv = if swapped {
+                        Point2::new(across, u)
+                    } else {
+                        Point2::new(u, across)
+                    };
+                    let normal = if leans {
+                        lean(u, v)
+                    } else {
+                        Vec3::new(0.0, 0.0, 1.0)
+                    };
+                    let want = n.point(uv) + normal;
+                    let what = format!("{what}, swapped {swapped}, reversed {back}, {u} {v}");
+                    let off = off_it.point(uv).distance(want);
+                    assert!(off <= 1e-6, "{what}: {off}");
+                }
+            }
+        }
+    }
+}
+
+/// Two rational nets whose side `v = 0` is an edge down `z` shorter than two roundings and reads
+/// as one point once its homogeneous points are divided out (row `PF7215`), `e = 2^-52`: one of two
+/// spans, `(0, 0, 1.5 + 3 e)` of weight 1 and `(0, 0, 1.5 + 2 e)` of weight 1.5, where its first span
+/// is cut out; and one given by its homogeneous points, `1.25 + e` of weight 1 and `1.875 + e` of
+/// weight 1.5. At the low corner each leaves down `z` and along `y`, so its normal is `x` and not a
+/// pole's `z`. Neither is offset there, the nets swapped and reversed too: nothing says which it is.
+#[test]
+fn a_side_that_rounds_onto_one_point_is_not_offset() {
+    let e = f64::EPSILON;
+    let k1 = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let a = 1.5 + 3.0 * e;
+    let pts = vec![
+        [0.0, 0.0, a],
+        [0.0, 1.0, a],
+        [0.0, 2.0, a],
+        [0.0, 0.0, 1.5 + 2.0 * e],
+        [1.0, 1.0, a],
+        [1.0, 2.0, a],
+    ];
+    let spans = NurbsSurface::new(
+        k1(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+        Net::new(2, 3, pts).unwrap(),
+        Some(Net::new(2, 3, vec![1.0, 1.0, 1.0, 1.5, 1.0, 1.0]).unwrap()),
+    )
+    .unwrap();
+    let b = 1.25 + e;
+    let pts = vec![
+        [0.0, 0.0, b],
+        [0.0, 1.0, b],
+        [0.0, 0.0, 1.875 + e],
+        [1.0, 1.0, b],
+    ];
+    let weights = Net::new(2, 2, vec![1.0, 1.0, 1.5, 1.0]).unwrap();
+    let divided =
+        NurbsSurface::from_homogeneous(k1(), k1(), Net::new(2, 2, pts).unwrap(), weights).unwrap();
+    for (s, end) in [(spans, 2.0), (divided, 1.0)] {
+        for (swapped, back) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut n = s.clone();
+            if back {
+                n = n.reversed(ParamAxis::V);
+            }
+            if swapped {
+                n = n.swapped();
+            }
+            let ends = if back { (-end, 0.0) } else { (0.0, end) };
+            let over = if swapped {
+                Extent2d::from_bounds(ends.0, 0.0, ends.1, 1.0)
+            } else {
+                Extent2d::from_bounds(0.0, ends.0, 1.0, ends.1)
+            }
+            .unwrap();
+            // Swapping and reversing each turn the normal over.
+            let d = if swapped == back { 1.0 } else { -1.0 };
+            not_told(&Surface::Nurbs(Arc::new(n)), d, over);
+        }
+    }
+}
+
+/// A net whose side `v = 0` is one point in its stored homogeneous points alone (row `PF7215`):
+/// `(0, 0, X)` of weight 1.5, `X = 1.875 + e`, `e = 2^-52`, whose quotient times 1.5 is another
+/// number, and the same again or doubled. The surface `(x, y, X / 1.5)` stands still along it, so
+/// its normal there is the limit, `z`: moved by 1 it lies in the plane `z = 2.25`, implicit and
+/// fitted, on the nets swapped and reversed too; and on both halves of it, with a knot given or a
+/// degree raised, along the side and across it.
+#[test]
+fn a_side_of_one_homogeneous_point_is_offset_along_the_limit() {
+    use ParamAxis::{U, V};
+    let x = 1.875 + f64::EPSILON;
+    let k1 = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = |m: f64| {
+        let pts = vec![
+            [0.0, 0.0, x],
+            [0.0, 3.0, 2.0 * x],
+            [0.0, 0.0, m * x],
+            [3.0, 3.0, 2.0 * x],
+        ];
+        let weights = Net::new(2, 2, vec![1.5, 3.0, 1.5 * m, 3.0]).unwrap();
+        NurbsSurface::from_homogeneous(k1(), k1(), Net::new(2, 2, pts).unwrap(), weights).unwrap()
+    };
+    let edits = |s: &NurbsSurface<3>| {
+        let (low, high) = s.split(U, 0.5).unwrap();
+        vec![
+            s.clone(),
+            low,
+            high,
+            s.insert_knot(U, 0.5, 1).unwrap(),
+            s.elevate(U, 1).unwrap(),
+            s.split(V, 0.4).unwrap().0,
+            s.elevate(V, 1).unwrap(),
+        ]
+    };
+    for (m, i, s) in [1.0, 2.0].into_iter().flat_map(|m| {
+        edits(&net(m))
+            .into_iter()
+            .enumerate()
+            .map(move |(i, s)| (m, i, s))
+    }) {
+        for (swapped, back) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut n = s.clone();
+            if back {
+                n = n.reversed(V);
+            }
+            if swapped {
+                n = n.swapped();
+            }
+            let over = n.domain();
+            let n = Surface::Nurbs(Arc::new(n));
+            // Swapping and reversing each turn the normal over.
+            let d = if swapped == back { 1.0 } else { -1.0 };
+            let implicit = Offset::implicit(n.clone(), mm(d), over)
+                .and_then(Procedural::new)
+                .unwrap();
+            // The fit reads the net the same way up or down: an edited one is fitted once.
+            let fit = i == 0 || (m > 1.0 && !swapped && !back);
+            let fitted = fit.then(|| {
+                scx_offset::offset_surface(
+                    &n,
+                    mm(d),
+                    Some(over),
+                    1e-6,
+                    &mut Budget::new(1_000_000),
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            let of = s.domain();
+            for a in [0.0, 0.5, 1.0] {
+                for b in [0.0, 1e-9, 0.5, 1.0] {
+                    let u = of.x_min() + a * (of.x_max() - of.x_min());
+                    let v = b * of.y_max();
+                    let across = if back { -v } else { v };
+                    let uv = if swapped {
+                        Point2::new(across, u)
+                    } else {
+                        Point2::new(u, across)
+                    };
+                    // the weights are 1.5 and 1.5 m on the side, 3 on the other
+                    let w = 1.5 * (1.0 - v) * (1.0 + u * (m - 1.0)) + 3.0 * v;
+                    let want = Point3::new(3.0 * u * v / w, 3.0 * v / w, 2.25);
+                    let what =
+                        format!("{m}, edit {i}, swapped {swapped}, reversed {back}, {u} {v}");
+                    let off = implicit.point(uv).distance(want);
+                    assert!(off <= 1e-12, "{what}: {off}");
+                    if let Some(o) = &fitted {
+                        let off = o.surface.point(o.map.apply(uv)).distance(want);
+                        assert!(off <= 1e-6, "{what}, fitted: {off}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A net with two sides of one point that share a corner: `u = 0`, whose limiting normal is `z`,
+/// and `v = 0`. The surface is `(x, y, X / w)`, `(x, y)` along `(2 v (1 - v), v^2)`. Its stored
+/// homogeneous points are proportional alone (`X = 1.875 + e`, `w = 1.5`, `e = 2^-52`), on both
+/// sides; or equal points `1.25 + 4 e` of weight 7/16 on `u = 0` and proportional alone, three
+/// times as heavy at its far end, on `v = 0`. Moved by 1 it lies in the plane `z = X / w + 1`, on
+/// `u = 0` too, before and after an edit along either side, and swapped (row `PF7215`).
+#[test]
+fn a_side_that_shares_its_corner_with_an_edited_one_is_offset_along_the_limit() {
+    use ParamAxis::{U, V};
+    let e = f64::EPSILON;
+    let k = |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+    // `p` of weight `w`, and the row `u = 1` `m` times as heavy
+    let net = |x: f64, w: f64, m: f64| {
+        let pts = vec![
+            [0.0, 0.0, x],
+            [0.0, 0.0, x],
+            [0.0, 0.0, x],
+            [0.0, 0.0, m * x],
+            [m * w, 0.0, m * x],
+            [0.0, m * w, m * x],
+        ];
+        let ws = Net::new(2, 3, [[w; 3], [m * w; 3]].concat()).unwrap();
+        NurbsSurface::from_homogeneous(k(1), k(2), Net::new(2, 3, pts).unwrap(), ws).unwrap()
+    };
+    let edits = |s: &NurbsSurface<3>, u: ParamAxis, v: ParamAxis| {
+        let low = s.split(u, 0.5).unwrap().0;
+        vec![
+            s.clone(),
+            low.clone(),
+            low.split(u, 0.3).unwrap().0,
+            s.insert_knot(u, 0.5, 1).unwrap(),
+            s.elevate(u, 1).unwrap(),
+            s.split(v, 0.4).unwrap().0,
+            s.split(v, 0.4).unwrap().1,
+            s.insert_knot(v, 0.4, 1).unwrap(),
+            s.elevate(v, 1).unwrap(),
+            s.insert_knot(v, 0.4, 1)
+                .unwrap()
+                .insert_knot(u, 0.5, 1)
+                .unwrap(),
+        ]
+    };
+    let sevenths = (1.25 + 4.0 * e) * 0.4375;
+    for (what, s, m) in [
+        ("proportional", net(1.875 + e, 1.5, 1.0), 1.0),
+        ("one side heavier", net(1.875 + e, 1.5, 2.0), 2.0),
+        ("equal points beside", net(sevenths, 0.4375, 3.0), 3.0),
+    ] {
+        let both = [(false, edits(&s, U, V)), (true, edits(&s.swapped(), V, U))];
+        for (swapped, i, t) in both
+            .into_iter()
+            .flat_map(|(w, ts)| ts.into_iter().enumerate().map(move |(i, t)| (w, i, t)))
+        {
+            let over = t.domain();
+            // swapping turns the normal over
+            let d = if swapped { -1.0 } else { 1.0 };
+            let moved = Offset::implicit(Surface::Nurbs(Arc::new(t)), mm(d), over)
+                .and_then(Procedural::new)
+                .unwrap();
+            for (a, b) in [(0.0, 0.5), (0.0, 0.25), (0.0, 1.0), (1e-9, 0.5), (0.5, 0.5)] {
+                let at = |lo: f64, hi: f64, t: f64| lo + t * (hi - lo);
+                let (x, y) = if swapped { (b, a) } else { (a, b) };
+                let x = at(over.x_min(), over.x_max(), x);
+                let uv = Point2::new(x, at(over.y_min(), over.y_max(), y));
+                let (u, v) = if swapped { (uv.y, uv.x) } else { (uv.x, uv.y) };
+                let r = m * u / (1.0 + u * (m - 1.0));
+                let want = Point3::new(r * 2.0 * v * (1.0 - v), r * v * v, 2.25);
+                let off = moved.point(uv).distance(want);
+                assert!(
+                    off <= 1e-12,
+                    "{what}, swapped {swapped}, edit {i}, {u} {v}: {off}"
+                );
+            }
+        }
+    }
+}
+
+/// A flattened ball about `(31.7, -84.3, 12.9)`, half axes 7.3 and 5.84 (z), of one net closed round z that
+/// states its two poles; and the same numbers as a record of format 35 or older gives them.
+fn flattened_ball() -> (NurbsSurface<3>, NurbsSurface<3>) {
+    turned_net(core::f64::consts::FRAC_1_SQRT_2)
+}
+
+/// [`flattened_ball`]'s net, `bend` the weight half-way up each quarter of its meridian: past 1 the
+/// quarter is an arc of a hyperbola, nearer its corner. Second, the same numbers of an older format.
+fn turned_net(bend: f64) -> (NurbsSurface<3>, NurbsSurface<3>) {
+    let (c, r) = ([31.7, -84.3, 12.9], 7.3);
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let ring = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 0.0],
+    ];
+    let half = [[0.0, -1.0], [1.0, -1.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let (mut p, mut w) = (Vec::new(), Vec::new());
+    for (i, [x, y]) in ring.into_iter().enumerate() {
+        for (j, [out, up]) in half.into_iter().enumerate() {
+            p.push([c[0] + r * x * out, c[1] + r * y * out, c[2] + 0.8 * r * up]);
+            let one = |odd: usize, mid: f64| if odd == 1 { mid } else { 1.0 };
+            w.push(one(i % 2, h) * one(j % 2, bend));
+        }
+    }
+    let quarters = |n: u8| -> KnotVector {
+        let inner = (1..n).flat_map(|i| [f64::from(i) / f64::from(n); 2]);
+        let knots = [0.0; 3].into_iter().chain(inner).chain([1.0; 3]);
+        KnotVector::new(2, knots.collect()).unwrap()
+    };
+    let (p, w) = (Net::new(9, 5, p).unwrap(), Net::new(9, 5, w).unwrap());
+    // a knot more along the poles: their homogeneous points are rounded, each on its own
+    let stated = NurbsSurface::new(quarters(4), quarters(2), p, Some(w))
+        .unwrap()
+        .insert_knot(ParamAxis::U, 0.13, 1)
+        .unwrap();
+    let older = older_numbers(&stated);
+    (stated, older)
+}
+
+/// `n` as a record of format 35 or older gives it.
+fn older_numbers(n: &NurbsSurface<3>) -> NurbsSurface<3> {
+    let old = NurbsSurface::from_homogeneous(
+        n.knot_vector(ParamAxis::U).clone(),
+        n.knot_vector(ParamAxis::V).clone(),
+        n.weighted_points().unwrap().clone(),
+        n.weights().unwrap().clone(),
+    )
+    .unwrap()
+    .with_older_sides();
+    assert!(old.side_origins().contains(&SideOrigin::Older));
+    old
+}
+
+/// Row `PF7215`: a flattened ball about `(31.7, -84.3, 12.9)`, half axes 7.3 and 5.84 (z), of one net
+/// closed round z whose two poles were saved before a net could state one (format 35 and older), is
+/// moved, hollowed, cut and measured as the net that states them, under Prove: nothing
+/// refuses it and every number agrees. What is made of its offsets keeps the debt
+/// [`Owed::LegacyPole`], which the check lists where a face still is such an offset. The stated net owes
+/// nothing of it. The check finds nothing, beside a pole whose stored points are a rounding apart no more
+/// than elsewhere (row `PF9135`).
+#[test]
+fn a_pole_of_an_older_format_is_built_as_a_stated_one() {
+    let (c, r, d) = ([31.7, -84.3, 12.9], 7.3, 0.25);
+    let (stated, _) = flattened_ball();
+    // an open piece of it with one pole
+    let over = Extent2d::from_bounds(0.05, 0.6, 0.12, 1.0).unwrap();
+    let piece = stated.restrict(&over).unwrap();
+    let older = [older_numbers(&stated), older_numbers(&piece)];
+    let stated = [stated, piece];
+    let owes = |b: &scx_brep::Brep| {
+        let of = |n: &Basis| matches!(n, Basis::Sampled { owed } if *owed == Owed::LegacyPole);
+        b.noted().iter().any(of)
+    };
+    let doc = scx_brep::Document::default();
+    let read = |[n, piece]: &[NurbsSurface<3>; 2], old: bool| {
+        let settings = Settings::new().with_proofs(Proofs::Prove);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let what = format!("old {old}");
+        let solid = scx_make::nurbs_solid(n.clone(), &mut cx).unwrap().body;
+        assert!(!owes(&solid), "{what}: a net itself is no estimate");
+        let asks: Vec<_> = all_faces(&solid).into_iter().map(|f| (f, mm(d))).collect();
+        let moved = scx_offset::offset_faces(&solid, &asks, scx_offset::Join::Extend, &mut cx)
+            .unwrap_or_else(|e| panic!("{what}, moved: {e:?}"))
+            .body;
+        let open = scx_make::nurbs_sheet(piece.clone(), None, &mut cx).unwrap();
+        let open_asks: Vec<_> = (all_faces(&open.body).into_iter().map(|f| (f, mm(d)))).collect();
+        let sheet = offset_sheets(&open.body, &open_asks, 1e-3, &mut cx)
+            .unwrap_or_else(|e| panic!("{what}, sheet: {e:?}"))
+            .done
+            .body;
+        let rests = |b: &scx_brep::Brep| b.faces().any(|f| f.surface().rests_on().is_some());
+        assert_eq!(rests(&sheet), old, "{what}: the sheet is the offset itself");
+        let mut join = |a: &scx_brep::Brep, b: &scx_brep::Brep, op, step: &str| {
+            scx_boolean::boolean(a, b, op, &mut cx)
+                .unwrap_or_else(|e| panic!("{what}, {step}: {e:?}"))
+                .body
+        };
+        let wall = join(&moved, &solid, scx_boolean::BooleanOp::Subtract, "wall");
+        let low = block([c[0] - 20.0, c[1] - 20.0, c[2] - 20.0], [40.0, 40.0, 23.0]);
+        let part = join(&moved, &low, scx_boolean::BooleanOp::Intersect, "part");
+        // the moved solid's face is a net of its own by now: only the body's note says what it was made on,
+        // through a save, a cut after it, and both again
+        let saved = |b: &scx_brep::Brep| {
+            let bytes = scx_record::encode(b).unwrap();
+            scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap()
+        };
+        let read = saved(&moved);
+        let later = join(
+            &read,
+            &low,
+            scx_boolean::BooleanOp::Subtract,
+            "read and cut",
+        );
+        let later = saved(&later);
+        let side = block([c[0], c[1] - 20.0, c[2] - 20.0], [40.0, 40.0, 40.0]);
+        let again = join(&later, &side, scx_boolean::BooleanOp::Subtract, "cut again");
+        for (step, b) in [
+            ("read", &read),
+            ("read and cut", &later),
+            ("cut again", &saved(&again)),
+        ] {
+            assert!(!rests(b), "{what}, {step}: no face is the offset");
+            assert_eq!(owes(b), old, "{what}, {step}");
+        }
+        let under = block([c[0] - 20.0, c[1] - 20.0, c[2] - 20.0], [40.0, 40.0, 24.0]);
+        let trimmed = join(&sheet, &under, scx_boolean::BooleanOp::Intersect, "trimmed");
+        for (step, b) in [
+            ("sheet", &sheet),
+            ("trimmed", &trimmed),
+            ("moved", &moved),
+            ("wall", &wall),
+            ("part", &part),
+        ] {
+            assert_eq!(owes(b), old, "{what}, {step}");
+            let found = scx_check::check(b, &mut cx, scx_check::Scope::Full).unwrap();
+            assert_eq!(found.list, [], "{what}, {step}");
+            let listed = found.unchecked.iter().any(|x| x.1 == Owed::LegacyPole);
+            // the moved solid's face is a net fitted to the offset: its debt is the body's note
+            assert_eq!(listed, rests(b), "{what}, {step}");
+        }
+        let budget = || Budget::new(50_000_000);
+        let net = scx_mass::enclose_net_volume(&moved, 1.0, &mut budget(), &stop);
+        let net = net.unwrap_or_else(|e| panic!("{what}, enclosed: {e:?}"));
+        let v = vol(&moved);
+        assert!(
+            net.lo - 1e-2 <= v && v <= net.hi + 1e-2,
+            "{what}: {v} {net:?}"
+        );
+        let limits = scx_bodyq::WallLimits {
+            min_thickness: 0.5 * d,
+            max_thickness: 2.0 * d,
+            max_draft_degrees: 5.0,
+            slack: 1e-6,
+            tolerance: 0.01,
+            tolerance_share: 0.02,
+        };
+        let faces = all_faces(&wall);
+        let &[fa, fb] = faces.as_slice() else {
+            panic!("{what}: {faces:?}")
+        };
+        let read = scx_bodyq::read_wall(&wall, fa, fb, &limits, &mut budget(), &stop);
+        let read = read.unwrap().unwrap();
+        let unproved = read.relation == scx_bodyq::Relation::Unproved;
+        assert_eq!(
+            read.rests_on.is_some(),
+            old && !unproved,
+            "{what}: {read:?}"
+        );
+        // the moved face is 6.09 from the centre at its nearest
+        let far = sheet.faces().next().map(|f| {
+            let c = Point3::from_array(c);
+            [5.9, 6.2].map(|x| {
+                let s = f.surface();
+                s.all_farther_than(c, x, &mut budget(), &stop).unwrap()
+            })
+        });
+        let read = (far, core::mem::discriminant(&read.relation));
+        let sizes =
+            [&trimmed, &moved, &wall, &part].map(|b| (b.faces().count(), b.edges().count()));
+        (
+            [area(&sheet), v, vol(&wall), vol(&part), area(&trimmed)],
+            sizes,
+            read,
+        )
+    };
+    let (a, b) = (read(&stated, false), read(&older, true));
+    assert_eq!((a.1, a.2), (b.1, b.2), "sizes and answers");
+    for (x, y) in a.0.into_iter().zip(b.0) {
+        near("old and stated", y, x, 1e-6);
+    }
+    let flat = 4.0 / 3.0 * PI * 0.8 * fmath::powi(r, 3);
+    near("the wall", a.0[2], a.0[1] - flat, 1e-6);
+}
+
+/// Row `PF7215`: one face moved along its normals (`move_faces` of `scx_local` and of `scx_offset`) is
+/// given as a net fitted to its offset, so the body's note alone says that the offset's pole was
+/// an estimate. The body is [`turned_net`]'s with its meridian's weights at 1.8: a net is first run
+/// on past its ends, where the round one's normal turns over beyond the pole and the move is refused
+/// (`OffsetFit`); this one's weights fall to zero there, so it is offset as it stands. Truth: a convex
+/// body's volume moved out by `d` less that moved in is `2 A d + 8/3 pi d^3`.
+#[test]
+fn a_moved_face_with_a_pole_of_an_older_format_keeps_the_debt() {
+    let owes = |b: &scx_brep::Brep| {
+        let of = |n: &Basis| matches!(n, Basis::Sampled { owed } if *owed == Owed::LegacyPole);
+        b.noted().iter().any(of)
+    };
+    let d = 0.05;
+    let (stated, older) = turned_net(1.8);
+    let [stated, older] =
+        [stated, older].map(|n| with_cx(|cx| scx_make::nurbs_solid(n, cx)).unwrap().body);
+    let moved = |b: &scx_brep::Brep, d: f64, direct: bool| {
+        let is_net = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
+        let face = [b.faces().find(is_net).unwrap().id()];
+        let by = scx_local::Motion::Offset(mm(d));
+        let got = if direct {
+            with_cx(|cx| scx_offset::direct::move_faces(b, &face, by, cx))
+                .unwrap()
+                .body
+        } else {
+            with_cx(|cx| scx_local::move_faces(b, &face, by, cx))
+                .unwrap()
+                .body
+        };
+        assert_eq!(got.faces().count(), b.faces().count(), "by {d}");
+        got
+    };
+    assert!(!owes(&older), "a net itself is no estimate");
+    let (out, inward) = (moved(&older, d, false), moved(&older, -d, false));
+    assert!(owes(&out) && owes(&inward), "local");
+    let want = 2.0 * area(&older) * d + 8.0 / 3.0 * PI * d * d * d;
+    near("out less in", vol(&out) - vol(&inward), want, 1e-5);
+    // cut flat below the middle, by the other way in
+    let low = block([0.0, -120.0, -20.0], [80.0, 80.0, 34.0]);
+    let [stated, older] = [stated, older].map(|b| moved(&cut(&b, &low), d, true));
+    assert!(owes(&older) && !owes(&stated), "direct");
+    near("old and stated", vol(&older), vol(&stated), 1e-6);
+    let found = with_cx(|cx| scx_check::check(&older, cx, scx_check::Scope::Full)).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
 }

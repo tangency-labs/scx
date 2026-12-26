@@ -325,9 +325,6 @@ fn each_rims_chamfer_owes_one_pair_under_prove() {
         kinds.sort_unstable();
         kinds.dedup();
         let mut known = vec![Owed::ChamferAlong, Owed::RailEnd, Owed::RibTrace];
-        if i == 1 {
-            known.push(Owed::TraceOnFoundCurve);
-        }
         known.sort_unstable();
         assert_eq!(kinds, known, "rim {i}");
         assert!(

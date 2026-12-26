@@ -80,6 +80,11 @@ pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[
         "spline_pcurve",
         "PcurveEdgeGap's fit-search Sample arm: no span proved, a span taken on its samples as the pin's test_span_accuracy, the fit stating the pin's sampled raise 2 s (row PF4445); its one fork is pcurve_gap_under's",
     ),
+    (
+        "scx-blend/src/cone_wall.rs",
+        "rails_off",
+        "the gap of a sampled net's rails from their continued walls, read at stations under Sample only: the rails' own debt covers it, and Defer encloses it as Prove does (row PF9155)",
+    ),
 ];
 
 /// Modules named `sampled` that hold debt (A) code, no site's arm, by file (L8): their

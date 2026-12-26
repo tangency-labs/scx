@@ -557,7 +557,10 @@ pub(crate) fn ends_meet(
         if !matches!(ask.section, Section::Chord | Section::Circle) {
             continue;
         }
-        let e = link.sole();
+        // (a pair a support's seam parts, row PF7118, is left to the routes that follow)
+        let Some(e) = link.pieces().single() else {
+            continue;
+        };
         let Some(b) = between(body, (ask, e, false), &asked, &mut flats, budget, cx)? else {
             continue;
         };

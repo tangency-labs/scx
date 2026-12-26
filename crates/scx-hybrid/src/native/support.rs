@@ -1,7 +1,85 @@
 // Written for solidcorex. Apache-2.0.
-//! Lower bound against a whole analytic support, independent of trims.
+//! Lower bounds against whole supporting surfaces, independent of trims.
 use scx_bodyq::{CylinderFace, Nearest, OutwardPlane};
 use scx_num::{interval::Ivl, vector3d::Point3};
+use scx_nurbs_surface::NurbsSurface;
+
+type WeightedNet<'a> = (&'a [[f64; 3]], &'a [f64]);
+
+/// [`control_hull`] of a whole net. A piece cut from a periodic net's copies is read on that net's
+/// formula, and where two copies meet it stores only one of their two end rows: its own controls
+/// do not hold the surface, so they prove nothing.
+pub(super) fn net_beyond(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    w: Point3,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, scx_field::Error> {
+    if !core::ptr::eq(n.formula(), n) {
+        return Ok(false);
+    }
+    // Both accessors borrow the same optional rational net.
+    let weighted = n
+        .weighted_points()
+        .zip(n.weights())
+        .map(|(h, r)| (h.points(), r.points()));
+    control_hull(n.points().points(), weighted, p, w, budget, stop)
+}
+
+// Let w be the boundary witness already found and p the query. If every
+// control c satisfies (c - w) · (p - w) <= 0, so does every point of the
+// spline surface by convexity. The entire surface is then at least
+// |p - w| away. This comparison includes equality and needs no tolerance.
+pub(super) fn control_hull(
+    points: &[[f64; 3]],
+    weighted: Option<WeightedNet<'_>>,
+    p: Point3,
+    w: Point3,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, scx_field::Error> {
+    if points.is_empty() || p == w {
+        return Ok(false);
+    }
+    for &c in points {
+        scx_field::charge(budget, stop, 1)?;
+        if scx_num::predicates::angle_dot_sign(w, c.into(), p).is_gt() {
+            return Ok(false);
+        }
+    }
+    // Cartesian P and homogeneous H = r P can be rounded separately.
+    // Check both nets. For positive weights the rational surface is a
+    // convex combination of H/r. Multiply the inequality by r so we
+    // never round H/r back onto the supporting plane.
+    if let Some((numerators, weights)) = weighted {
+        if numerators.len() != points.len() || weights.len() != points.len() {
+            return Ok(false);
+        }
+        for (&h, &r) in numerators.iter().zip(weights) {
+            scx_field::charge(budget, stop, 1)?;
+            if !r.is_finite()
+                || r <= 0.
+                || !h.iter().all(|x| x.is_finite())
+                || scx_num::predicates::homogeneous_angle_dot_sign(w, h.into(), r, p).is_gt()
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+// The same supporting half-space test for an entire plane. Use both
+// stored parametric directions directly. A rounded normal need not be
+// exactly perpendicular to either one. This includes a tie on the rim.
+pub(super) fn plane_beyond(frame: &scx_num::frame::Frame, p: Point3, w: Point3) -> bool {
+    use scx_num::predicates::{angle_dot_sign, dot_sign};
+    p != w
+        && dot_sign(w, p, frame.x().as_vec()).is_eq()
+        && dot_sign(w, p, frame.y().as_vec()).is_eq()
+        && angle_dot_sign(w, frame.origin(), p).is_le()
+}
 
 fn offset(p: Point3, origin: Point3) -> [Ivl; 3] {
     let delta = |x, y| Ivl::from(x).sub_ulp(Ivl::from(y));
@@ -86,9 +164,22 @@ pub(super) fn radial_edge(
             && edge.geometry().accuracy.is_none()
             && circle.frame().origin() == s.frame().origin()
             && circle.radius() == s.radius()
-            && circle.covers_radial_foot(p, interval)
         {
-            return Ok(true);
+            if circle.covers_radial_foot(p, interval) {
+                return Ok(true);
+            }
+            // STEP can put the retained pole exactly at the start of
+            // the meridian. The edge search compares the stored vertex.
+            if circle.radial_endpoint_at_zero(p, interval) {
+                let vertex = if interval.min() == 0. {
+                    edge.start()
+                } else {
+                    edge.end()
+                };
+                if vertex.accuracy().is_none() && vertex.point() == circle.point(0.) {
+                    return Ok(true);
+                }
+            }
         }
     }
     Ok(false)
@@ -98,9 +189,13 @@ pub(super) fn radial_edge(
 // Recompute an upper endpoint for distance to the *other* witness from
 // its coordinates, also retaining the kernel's distance if larger.
 pub(super) fn farther(gap: Ivl, p: Point3, hit: &Nearest, zone: f64, rim: f64) -> bool {
+    gap.is_finite() && upper(p, hit, zone, rim).is_some_and(|limit| gap.mig() > limit)
+}
+
+pub(super) fn upper(p: Point3, hit: &Nearest, zone: f64, rim: f64) -> Option<f64> {
     let witness = norm(offset(p, hit.point));
     let limit = Ivl::from(witness.hi.max(hit.distance.mm()))
         .add_ulp(Ivl::from(zone))
         .add_ulp(Ivl::from(rim));
-    gap.is_finite() && witness.is_finite() && limit.is_finite() && gap.mig() > limit.hi
+    (witness.is_finite() && limit.is_finite()).then_some(limit.hi)
 }

@@ -206,9 +206,15 @@ fn truth(ask: Ask, bites: f64) -> f64 {
 
 /// The blend's own faces: on neither a plane nor the disc's or a bite's upright cylinder.
 fn bands(b: &Brep) -> usize {
+    band_surfaces(b).len()
+}
+
+/// The surfaces of those faces.
+fn band_surfaces(b: &Brep) -> Vec<Surface> {
     b.faces()
-        .filter(|f| !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
-        .count()
+        .map(|f| f.surface().clone())
+        .filter(|s| !matches!(s, Surface::Plane(_) | Surface::Cylinder(_)))
+        .collect()
 }
 
 const KEEP: EdgeOverflow = EdgeOverflow::KeepEdges;
@@ -294,29 +300,52 @@ fn the_band_is_one_wherever_the_bite_stands() {
     }
 }
 
-/// Where the two links' forms are not shown to be one within what the document allows (here a
-/// resolution so fine that a thousandth of it is under the bound's own rounding), each link is
-/// built on its own form as it was: two bands parted by a section, the same solid. The check is
-/// Full's but its face pairs, which take two minutes a body at that resolution.
+/// The rim of a disc at `x`, bitten at -30 degrees, under `ask` in a document so fine that a
+/// thousandth of its resolution is under the rounding of the bound on two forms: no two links
+/// are shown to be one there. Checked and measured; Full's check but its face pairs, which take
+/// two minutes a body at that resolution.
+fn over_a_bite_too_fine(x: f64, ask: Ask) -> Brep {
+    let doc = Document::with_resolution(Resolution::new(mm(1e-10)).unwrap());
+    let b = disc_in(doc, x, 0.0, &[-30.0]);
+    let out = blended_in(doc, &b, rim(&b), ask, Proofs::Sample)
+        .unwrap_or_else(|e| panic!("{ask:?}: {e}"));
+    let r = with_doc(doc, Proofs::Sample, |cx| {
+        scx_check::check(&out, cx, Scope::Feature)
+    })
+    .unwrap();
+    assert!(r.list.is_empty(), "{ask:?}: {:?}", r.list);
+    let (got, want) = (vol(&out), truth(ask, 1.0));
+    assert!(
+        (got - want).abs() < 1e-9 * want,
+        "{ask:?}: {got} for {want}"
+    );
+    out
+}
+
+/// Where the two links' forms are not shown to be one ([`over_a_bite_too_fine`]) and their
+/// records differ, each link is built on its own form: two bands parted by a section, the same
+/// solid.
 #[test]
 fn links_whose_forms_are_not_shown_one_keep_their_own_bands() {
-    let doc = Document::with_resolution(Resolution::new(mm(1e-10)).unwrap());
-    let b = disc_in(doc, 0.0, 0.0, &[-30.0]);
     for ask in [ROUND, BEVEL] {
-        let out = blended_in(doc, &b, rim(&b), ask, Proofs::Sample)
-            .unwrap_or_else(|e| panic!("{ask:?}: {e}"));
-        assert_eq!(bands(&out), 2, "{ask:?}");
-        assert_eq!(counts(&out), [6, 12, 8], "{ask:?}");
-        let r = with_doc(doc, Proofs::Sample, |cx| {
-            scx_check::check(&out, cx, Scope::Feature)
-        })
-        .unwrap();
-        assert!(r.list.is_empty(), "{ask:?}: {:?}", r.list);
-        let (got, want) = (vol(&out), truth(ask, 1.0));
+        let out = over_a_bite_too_fine(100.0, ask);
+        let on = band_surfaces(&out);
         assert!(
-            (got - want).abs() < 1e-9 * want,
-            "{ask:?}: {got} for {want}"
+            matches!(&on[..], [a, b] if a != b),
+            "{ask:?}: the case needs two records: {on:?}"
         );
+        assert_eq!(counts(&out), [6, 12, 8], "{ask:?}");
+    }
+}
+
+/// Two links read as one record are one band at any resolution: the section between them goes,
+/// and its two ends stay on the rails.
+#[test]
+fn links_on_one_record_are_one_band_where_no_two_forms_are_shown_one() {
+    for ask in [ROUND, BEVEL] {
+        let out = over_a_bite_too_fine(0.0, ask);
+        assert_eq!(bands(&out), 1, "{ask:?}");
+        assert_eq!(counts(&out), [5, 11, 8], "{ask:?}");
     }
 }
 

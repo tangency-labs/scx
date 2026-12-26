@@ -20,6 +20,7 @@
 
 use scx_blend::EdgeLaw;
 use scx_brep::VertexId;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_surface::blend::{LawRound, Measure};
 
@@ -157,6 +158,112 @@ pub(crate) fn law_of(
     EdgeLaw::bspline(measure, round, degree, &knots, &values, from).ok()
 }
 
+/// The pieces `run` (one after another) over `[from, to]`: those outside it left out, the first
+/// and the last cut at its ends, or run on to them by their own polynomials ([`run_on`]). `None`
+/// where a value run on is not known to `within`, or not to be above zero.
+pub(crate) fn cut_to(run: &[Piece], [from, to]: [f64; 2], within: f64) -> Option<Vec<Piece>> {
+    let n = run.len();
+    // A law of the second or third degree with breaks was cut into its pieces by knot insertion:
+    // two knots at most raised by two each, four convex combinations of eight roundings.
+    let rounded = n > 1 && run.iter().any(|p| p.values.len() > 2);
+    let most = run.iter().flat_map(|p| &p.values).copied();
+    let off = if rounded {
+        16.0 * f64::EPSILON * most.fold(0.0, f64::max)
+    } else {
+        0.0
+    };
+    run.iter()
+        .enumerate()
+        .filter(|&(j, p)| (j == 0 || p.a < to) && (j + 1 == n || p.b > from))
+        .map(|(j, p)| {
+            // only the ends of the whole run are run on
+            let a = if j == 0 { from } else { p.a.max(from) };
+            let b = if j + 1 == n { to } else { p.b.min(to) };
+            let values = if a < p.a || b > p.b {
+                run_on(p, [a, b], off, within)?
+            } else {
+                let share = |t: f64, end: f64| (t - p.a) / (end - p.a);
+                let left = split(&p.values, share(b, p.b)).0;
+                split(&left, share(a, b)).1
+            };
+            Some(Piece { a, b, values })
+        })
+        .collect()
+}
+
+/// The Bernstein values over `[from, to]`, which reaches past it, of `p`, whose own are known to
+/// `off`; `None` where one is not known to `within`, or not to be above zero.
+///
+/// Splitting past the piece's end would cancel terms as large as the reach to the degree. The
+/// values are read from the piece's differences at one end, `D_k`, small where the law is near a
+/// line: over shares `[s, t]` value `i` of degree `n` is the sum of `D_k e_k`, `e_k` the
+/// elementary symmetric polynomials of `n - i` times `s` and `i` times `t` (the blossom). Every
+/// rounding is enclosed.
+fn run_on(p: &Piece, [from, to]: [f64; 2], off: f64, within: f64) -> Option<Vec<f64>> {
+    // The end that stays is the one read from, so its value stays to the bit.
+    let turned = to == p.b;
+    let (near, far) = if turned { (p.b, p.a) } else { (p.a, p.b) };
+    // a place is a quotient rounded, its two terms rounded before
+    let place = |x: f64| {
+        let off = if x == 0.0 || x == 1.0 {
+            0.0
+        } else {
+            4.0 * f64::EPSILON * x.abs()
+        };
+        Ivl::new(x - off, x + off)
+    };
+    let share = |x: f64| {
+        if x == near {
+            return Ivl::from(0.0);
+        }
+        let of = |x: f64| place(x).sub_ulp(place(near));
+        of(x).div_ulp(of(far))
+    };
+    let mut row: Vec<Ivl> = p
+        .values
+        .iter()
+        .map(|v| Ivl::new(v - off, v + off))
+        .collect();
+    if turned {
+        row.reverse();
+    }
+    let mut differences = Vec::with_capacity(row.len());
+    while let Some(&first) = row.first() {
+        differences.push(first);
+        row = row
+            .windows(2)
+            .filter_map(|w| Some(w.last()?.sub_ulp(*w.first()?)))
+            .collect();
+    }
+    let n = p.values.len().checked_sub(1)?;
+    let (s, t) = if turned {
+        (share(to), share(from))
+    } else {
+        (share(from), share(to))
+    };
+    let mut values = (0..=n)
+        .map(|i| {
+            let mut e = vec![Ivl::from(1.0)];
+            for j in 0..n {
+                let x = if j < i { t } else { s };
+                let above = e.iter().map(|v| v.mul_ulp(x));
+                let above: Vec<Ivl> = std::iter::once(Ivl::from(0.0)).chain(above).collect();
+                e.push(Ivl::from(0.0));
+                e = e.iter().zip(above).map(|(a, b)| a.add_ulp(b)).collect();
+            }
+            let sum = differences
+                .iter()
+                .zip(e)
+                .fold(Ivl::from(0.0), |sum, (d, e)| sum.add_ulp(d.mul_ulp(e)));
+            (sum.is_positive() && sum.hi - sum.lo <= within).then(|| sum.mid())
+        })
+        .collect::<Option<Vec<f64>>>()?;
+    if turned {
+        values.reverse();
+    }
+    Some(values)
+}
+
 /// The Bernstein polynomial of `values` at `t` (de Casteljau).
 fn eval(values: &[f64], t: f64) -> f64 {
     let mut v = values.to_vec();
@@ -284,6 +391,68 @@ mod tests {
 
     fn v0() -> VertexId {
         VertexId::from_raw(0)
+    }
+
+    #[test]
+    fn a_law_run_on_keeps_its_end_pieces_lines_and_a_cut_one_leaves_out_what_is_past_it() {
+        let run = [line(0.0, 0.5, 4.0, 3.0), line(0.5, 1.0, 3.0, 1.0)];
+        let near = |got: Vec<Piece>, want: &[Piece]| {
+            assert_eq!(got.len(), want.len(), "{got:?}");
+            for (g, w) in got.iter().zip(want) {
+                let flat = |p: &Piece| [p.a, p.b, p.values[0], p.values[1]];
+                for (x, y) in flat(g).into_iter().zip(flat(w)) {
+                    assert!((x - y).abs() < 1e-14, "{got:?}");
+                }
+            }
+        };
+        let on = [line(-0.25, 0.5, 4.5, 3.0), line(0.5, 1.125, 3.0, 0.5)];
+        near(cut_to(&run, [-0.25, 1.125], 1e-9).unwrap(), &on);
+        near(cut_to(&run, [0.0, 1.0], 1e-9).unwrap(), &run);
+        near(
+            cut_to(&run, [0.625, 0.75], 1e-9).unwrap(),
+            &[line(0.625, 0.75, 2.5, 2.0)],
+        );
+        near(
+            cut_to(&run, [0.25, 0.5], 1e-9).unwrap(),
+            &[line(0.25, 0.5, 3.5, 3.0)],
+        );
+    }
+
+    /// A straight law of the third degree, its values 2 + i 2^-36, run on 65536 of its lengths
+    /// past either end or both: straight still, where splitting there is off by 0.125 at a
+    /// control value. A law whose values are known less well is not run on that far.
+    #[test]
+    fn a_law_run_on_far_past_its_end_stays_straight_or_is_declined() {
+        let e = scx_num::fmath::powi(2.0, -36);
+        let at = |t: f64| 2.0 + 3.0 * t * e;
+        let straight = Piece {
+            a: 0.0,
+            b: 1.0,
+            values: (0..4).map(|i| 2.0 + f64::from(i) * e).collect(),
+        };
+        let far = 65536.0;
+        for [from, to] in [
+            [-far, 1.0],
+            [0.0, far],
+            [-far, far],
+            [-far, 0.5],
+            [0.5, far],
+        ] {
+            let run = cut_to(std::slice::from_ref(&straight), [from, to], 1e-9).unwrap();
+            assert_eq!((run.len(), run[0].a, run[0].b), (1, from, to));
+            for (i, v) in (0..).zip(&run[0].values) {
+                let want = at(from + (to - from) * f64::from(i) / 3.0);
+                assert!((v - want).abs() < 1e-10, "{from} to {to}: {v} for {want}");
+            }
+        }
+        let halves = split(&straight.values, 0.5);
+        let two = [(0.0, 0.5, halves.0), (0.5, 1.0, halves.1)];
+        let two = two.map(|(a, b, values)| Piece { a, b, values });
+        assert!(cut_to(&two, [0.0, far], 1e-9).is_none());
+        assert!(cut_to(&two, [0.0, 2.0], 1e-9).is_some());
+        // its line comes to zero on the way
+        let falls = [line(0.0, 1.0, 2.0, 1.0)];
+        assert!(cut_to(&falls, [0.0, 2.5], 1e-9).is_none());
     }
 
     fn line(a: f64, b: f64, va: f64, vb: f64) -> Piece {

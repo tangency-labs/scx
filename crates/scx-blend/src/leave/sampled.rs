@@ -270,13 +270,13 @@ impl Leaver<'_, '_> {
         stop: &Stop,
     ) -> Result<Option<(f64, f64)>, TraceError> {
         let spine = self.run.blend().spine();
-        let own = crate::chain::curve_of(self.body, self.run.sole()).map(|(_, [t0, t1])| {
-            if self.inward == Approach::Above {
-                t0
-            } else {
-                t1
-            }
-        })?;
+        // a pair's ends are its outer ones, on the parameter its spine runs in (row PF7118)
+        let (_, [t0, t1]) = self.run.along(self.body)?.curve(self.body)?;
+        let own = if self.inward == Approach::Above {
+            t0
+        } else {
+            t1
+        };
         let own = crate::geom::has_knot(spine, own).then_some(own);
         let turns = crate::geom::rail_turns(self.run, self.j);
         let places = PLACES * (1.0 + (root.point - Point3::ORIGIN).length());

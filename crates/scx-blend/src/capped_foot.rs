@@ -229,8 +229,9 @@ fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Foot> {
         }
         let mut pair: Option<BTreeSet<FaceId>> = None;
         for l in c.chain().links() {
-            foot.insert(l.sole());
-            let on: BTreeSet<FaceId> = body.edge(l.sole())?.fins().map(|f| f.face).collect();
+            let edge = l.pieces().single()?;
+            foot.insert(edge);
+            let on: BTreeSet<FaceId> = body.edge(edge)?.fins().map(|f| f.face).collect();
             if on.len() != 2 || pair.as_ref().is_some_and(|p| *p != on) {
                 return None;
             }
@@ -670,6 +671,7 @@ fn fill(
         turned: &turned,
         proofs,
         balls: &[],
+        small_turns: opts.small_turns,
     };
     let (mut all, mut blends) = (Vec::new(), Vec::new());
     for k in 0..past.chains().len() {
@@ -936,7 +938,7 @@ fn to_uprights(
                 .get_mut(at.0)
                 .and_then(|c| c.get_mut(at.1))
                 .ok_or_else(laid)?;
-            let edge = f.sole();
+            let edge = f.lead();
             let r = f.rails.get_mut(i).ok_or_else(laid)?;
             crate::turn::trim(body, r, at.2, t, res, edge)
                 .map_err(|cause| Halt::No(CappedFootError::Mitre { vertex: *v, cause }))?;
@@ -994,14 +996,14 @@ fn write(
             let e = d.edge(rib.curve().clone(), rib.over(), ends, rib.sampled.clone());
             rib_edges.insert(v, e);
         }
-        let e = some(body.edge(f.sole()))?;
+        let e = some(body.edge(f.lead()))?;
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(Halt::Not);
         };
         let [a, b] = e.ends();
         let ends = [*some(at_foot.get(&a))?, *some(at_foot.get(&b))?];
         let acc = e.accuracy().map(|r| Arc::new(*r));
-        feet.insert(f.sole(), d.edge(curve.clone(), *interval, ends, acc));
+        feet.insert(f.lead(), d.edge(curve.clone(), *interval, ends, acc));
     }
     // the body's own pcurve of a foot edge
     let own = |edge: EdgeId, face: FaceId| -> Step<Side> {
@@ -1125,9 +1127,9 @@ fn write(
             }
             for (v, high) in cut_at {
                 let e = if high { pieces.last() } else { pieces.first() };
-                slivers.insert(v, (f.sole(), r.face(), some(e)?.edge));
+                slivers.insert(v, (f.lead(), r.face(), some(e)?.edge));
             }
-            railed.insert((f.sole(), r.face()), Railed { pieces, bound: acc });
+            railed.insert((f.lead(), r.face()), Railed { pieces, bound: acc });
         }
     }
     for v in foot.uprights.keys() {
@@ -1154,7 +1156,7 @@ fn write(
         let mut sides: Vec<Side> = Vec::new();
         for r in f.rails() {
             let bound = record(f, r)?;
-            for p in &some(railed.get(&(f.sole(), r.face())))?.pieces {
+            for p in &some(railed.get(&(f.lead(), r.face())))?.pieces {
                 sides.push((p.edge, r.on_blend().clone(), bound.clone()));
             }
         }
@@ -1176,7 +1178,7 @@ fn write(
         let uv = across[0] + (across[1] - across[0]) * 0.5;
         let above = [scx_nurbs::Approach::Above; 2];
         let n = Vec3::from(some(f.surface().normal(uv, above))?);
-        let e = some(body.edge(f.sole()))?;
+        let e = some(body.edge(f.lead()))?;
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(Halt::Not);
         };
@@ -1186,10 +1188,10 @@ fn write(
         } else {
             Sense::Reversed
         };
-        some(d.face(f.surface().clone(), sides, front, Some(f.sole())))?;
+        some(d.face(f.surface().clone(), sides, front, Some(f.lead())))?;
         // the box of this round's part of the fill
-        let rail = some(railed.get(&(f.sole(), foot.base)))?;
-        let own_foot = own(f.sole(), foot.base)?.1;
+        let rail = some(railed.get(&(f.lead(), foot.base)))?;
+        let own_foot = own(f.lead(), foot.base)?.1;
         let mut held = some(f.surface().box_over(some(round_box(f))?))?;
         for p in &rail.pieces {
             let uv = some(uv_box(&p.on, p.over))?;
@@ -1250,8 +1252,8 @@ fn write(
         let out = some(outward(body, *wall))?;
         let mut sides = Vec::new();
         for f in chain {
-            sides.push(own(f.sole(), *wall)?);
-            let rail = some(railed.get(&(f.sole(), *wall)))?;
+            sides.push(own(f.lead(), *wall)?);
+            let rail = some(railed.get(&(f.lead(), *wall)))?;
             let sliver = |e: usize| slivers.values().any(|(.., s)| *s == e);
             sides.extend(rail.sides().filter(|(e, ..)| !sliver(*e)));
         }
@@ -1332,12 +1334,12 @@ fn write(
     };
     let mut turn: Vec<Side> = Vec::new();
     for f in all.iter().flatten() {
-        turn.push(own(f.sole(), foot.base)?);
+        turn.push(own(f.lead(), foot.base)?);
     }
     let inner = some(d.ring(turn, *some(at_foot.get(&seam.at))?))?;
     let mut turn: Vec<Side> = Vec::new();
     for f in all.iter().flatten() {
-        turn.extend(some(railed.get(&(f.sole(), foot.base)))?.sides());
+        turn.extend(some(railed.get(&(f.lead(), foot.base)))?.sides());
     }
     let outer = some(d.ring(turn, seam_to))?;
     // the seam's two uses, each where its pcurve goes on from the foot's end

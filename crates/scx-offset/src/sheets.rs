@@ -56,11 +56,13 @@ use scx_surface::{
 };
 
 use crate::error::OffsetFacesError;
-use crate::faces::{FaceOffset, offset_surfaces};
-use crate::surface::Route;
+use crate::faces::{FaceOffset, surfaces_with};
+use crate::surface::{Apex, Route};
 
+mod apex_rim;
 mod rail;
 
+use apex_rim::{Rim, RimEdge};
 pub use rail::Rail;
 
 /// How closely a curve must keep to the structure the image proof needs (parallel to the
@@ -75,6 +77,8 @@ pub struct SheetFace {
     pub offset: FaceOffset,
     /// The face in the result.
     pub face: FaceId,
+    /// The balls closing the rims its apexes left, a face each ([`offset_sheets`]).
+    pub caps: Vec<FaceId>,
 }
 
 /// Faces offset into a body ([`offset_sheets`]).
@@ -132,6 +136,9 @@ pub enum EdgeImage {
     /// The edge has a curve but its use on the face is a point, so there is no pcurve to carry:
     /// the source body's record is broken.
     NoPcurve,
+    /// A face turned all the way round is moved off its axis at a point the body puts off the
+    /// surface's own tip by more than the resolution: no ball about one point closes the circle.
+    OffTip,
     /// On a procedural offset, the edge's image has no certified fit ([`Rail`]).
     Rail(Rail),
 }
@@ -286,6 +293,9 @@ impl fmt::Display for OffsetSheetsError {
                 EdgeImage::NoPcurve => {
                     write!(f, "an edge of a face: no pcurve to carry")
                 }
+                EdgeImage::OffTip => f.write_str(
+                    "an edge of a face: the point it is moved from is not the surface's tip",
+                ),
                 EdgeImage::Rail(r) => match r {
                     Rail::NotProcedural => {
                         f.write_str("an edge of a face: the offset is not procedural")
@@ -354,6 +364,11 @@ fn absent() -> OffsetSheetsError {
 /// none shared). A distance of zero copies the face. Faces that close up make a solid
 /// ([`OffsetSheets::closed`]); otherwise the body is sheets. `body` is not changed.
 ///
+/// A face turned about an axis it meets at an angle (a cone to its tip) and moved away from that
+/// axis has a circle where the point was. A face all the way round it is closed there by the
+/// ball about the point, a face of its own ([`SheetFace::caps`]); one part of the way round is
+/// left open along its arc (row PF7215).
+///
 /// `aim` is the stitch's tolerance, and the fit tolerance [`offset_surfaces`] takes for the
 /// surfaces it has to fit, here a revolution's meridian, held to the resolution's
 /// approximation at most: the sheet's edges lie on its surface. It must be finite and above
@@ -391,8 +406,9 @@ pub fn offset_sheets(
     // offsets, apart by about the distance times the angle, are one edge again (PF5869).
     let sew = Length::from_mm(aim);
     let aim = aim.min(body.resolution().approx().mm());
-    let made =
-        offset_surfaces(body, asks, aim, &mut budget, cx.stop).map_err(OffsetSheetsError::Faces)?;
+    let zone = body.resolution().zone().mm();
+    let made = surfaces_with(body, asks, Apex::Rim(zone), aim, &mut budget, cx.stop)
+        .map_err(OffsetSheetsError::Faces)?;
     let mut sheets = Vec::with_capacity(made.len());
     let mut sheet_faces = Vec::with_capacity(made.len());
     // Each source edge's image on each sheet that has it.
@@ -400,12 +416,12 @@ pub fn offset_sheets(
     for (k, m) in made.iter().enumerate() {
         // The first sheet answers for the features `body` left out; the stitch carries them
         // to the result (PF2821).
-        let (sheet, face, edges) = sheet_of(body, m, aim, k == 0, *cx.doc, &mut budget, cx.stop)?;
-        for (source, image) in edges {
+        let written = sheet_of(body, m, aim, k == 0, *cx.doc, &mut budget, cx.stop)?;
+        for (source, image) in written.images {
             images.entry(source).or_default().push((k, image));
         }
-        sheets.push(sheet);
-        sheet_faces.push(face);
+        sheets.push(written.sheet);
+        sheet_faces.push((written.face, written.caps));
     }
     // The images of one edge on the faces it joined, and nothing else, are sewn: a moved edge
     // or corner that comes to lie on another face's is an accident of the distance (#33587).
@@ -432,15 +448,21 @@ pub fn offset_sheets(
         Err(e) => return Err(OffsetSheetsError::Stitch(Box::new(e))),
     };
     let mut faces = Vec::with_capacity(made.len());
-    for (i, (offset, &sheet_face)) in made.into_iter().zip(&sheet_faces).enumerate() {
-        let face = result_face(&stitched.done.changes, i, sheet_face).ok_or_else(|| {
-            OffsetSheetsError::Defect(Box::new(DefectCause::FaceLost { sheet: i }))
-        })?;
+    for (i, (offset, (sheet_face, caps))) in made.into_iter().zip(&sheet_faces).enumerate() {
+        let made_of = |f: &FaceId| {
+            result_face(&stitched.done.changes, i, *f).ok_or_else(|| {
+                OffsetSheetsError::Defect(Box::new(DefectCause::FaceLost { sheet: i }))
+            })
+        };
+        let face = made_of(sheet_face)?;
         uncrossed(body, &offset, &stitched.done.body, face)?;
-        faces.push(SheetFace { offset, face });
+        let caps = caps.iter().map(made_of).collect::<Result<_, _>>()?;
+        faces.push(SheetFace { offset, face, caps });
     }
+    let mut done = stitched.done;
+    done.rest_on_poles_of(body, asks.iter().map(|a| a.0));
     Ok(OffsetSheets {
-        done: stitched.done,
+        done,
         closed,
         joined: stitched.report,
         faces,
@@ -501,9 +523,19 @@ fn result_face(changes: &Changes, i: usize, sheet_face: FaceId) -> Option<FaceId
 /// Each source edge with its image on a sheet, in the order written.
 type Images = Vec<(EdgeId, EdgeId)>;
 
+/// A face moved, as a body of its own ([`sheet_of`]).
+struct Written {
+    sheet: Brep,
+    /// The moved face in it.
+    face: FaceId,
+    /// The balls closing its rims.
+    caps: Vec<FaceId>,
+    images: Images,
+}
+
 /// The face `made` of `body` as a sheet of one face on its offset surface, its edges moved
-/// with it; the sheet, the face's id in it and each source edge's image there. The `first` sheet carries the features `body`
-/// left out.
+/// with it, and the balls closing the rims its apexes left. The `first` sheet carries the
+/// features `body` left out.
 fn sheet_of(
     body: &Brep,
     made: &FaceOffset,
@@ -512,7 +544,7 @@ fn sheet_of(
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Brep, FaceId, Images), OffsetSheetsError> {
+) -> Result<Written, OffsetSheetsError> {
     let route = made.offset.route;
     let source = body.face(made.face).ok_or_else(absent)?;
     let rec = source.record();
@@ -524,6 +556,8 @@ fn sheet_of(
         images: Vec::new(),
         apart: BTreeSet::new(),
         ready: BTreeMap::new(),
+        rims: BTreeMap::new(),
+        arcs: Vec::new(),
         rails: matches!(route, Route::Defined | Route::Identity | Route::Revolved).then_some(aim),
         route,
         given: Vec::new(),
@@ -533,7 +567,8 @@ fn sheet_of(
     }
     let shell = sheet.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
     sheet.seams(made, &rec.loops, budget, stop)?;
-    let corners = corners(body, &rec.loops, &sheet.apart)?;
+    sheet.rims(made, &rec.loops)?;
+    let corners = corners(body, &rec.loops, &sheet.apart, &sheet.rims)?;
     let mut corners = corners.iter();
     let mut loops: Vec<Vec<(EdgeId, Sense)>> = Vec::with_capacity(rec.loops.len());
     let mut copied: Vec<LoopRecord> = Vec::new();
@@ -556,6 +591,14 @@ fn sheet_of(
         }
         loops.push(uses);
         copied.push(LoopRecord::new(kept));
+    }
+    // Asked before the loops are written: where the edge is not at the tip they may not close.
+    let mut whole = Vec::new();
+    for run in apex_rim::closed_runs(std::mem::take(&mut sheet.arcs)) {
+        let first = run.first().ok_or_else(absent)?;
+        let tip = apex_rim::tip(first, &run, body.resolution().zone().mm())
+            .map_err(|(edge, why)| fail_at(made.face, edge, why))?;
+        whole.push((run, tip));
     }
     let surface = made.offset.surface.clone();
     // A distance of zero keeps the surface, so the pcurves carry over as they are, whatever
@@ -609,22 +652,46 @@ fn sheet_of(
     let face = sheet
         .draft
         .add_face(FaceRecord::new(surface, [shell, shell], records))?;
-    let edges = std::mem::take(&mut sheet.images);
+    let mut caps = Vec::new();
+    for (run, tip) in &whole {
+        caps.push(apex_rim::cap(
+            run,
+            &mut sheet.draft,
+            *tip,
+            made,
+            shell,
+            doc,
+        )?);
+    }
+    let images = std::mem::take(&mut sheet.images);
     let (sheet, _) = sheet
         .draft
         .finish(&doc)
         .map_err(|u| OffsetSheetsError::Defect(Box::new(DefectCause::Finish(u.cause))))?;
-    Ok((sheet, face, edges))
+    Ok(Written {
+        sheet,
+        face,
+        caps,
+        images,
+    })
+}
+
+/// `why` the image of `face`'s edge `edge` cannot be made.
+const fn fail_at(face: FaceId, edge: EdgeId, why: EdgeImage) -> OffsetSheetsError {
+    OffsetSheetsError::Edge { face, edge, why }
 }
 
 /// Each use's groups at its edge's start and end, the uses in loop order: the corners of
 /// `loops` at one source vertex that are still one vertex once the seams `apart` are two edges
 /// have one group. Two corners are held together by an edge that stays one and ends at both,
-/// and by a collapsed edge, one point; a vertex no such seam ends at is one group.
+/// and by a collapsed edge, one point; a vertex no such seam ends at is one group. A collapsed
+/// edge of `rims` is a point no longer and holds nothing together: the two ends of a rim are one
+/// corner only where a seam ends at both.
 fn corners(
     body: &Brep,
     loops: &[LoopRecord],
     apart: &BTreeSet<EdgeId>,
+    rims: &BTreeMap<EdgeId, Rim>,
 ) -> Result<Vec<[usize; 2]>, OffsetSheetsError> {
     let mut ends = Vec::new();
     for l in loops {
@@ -637,7 +704,7 @@ fn corners(
             });
         }
     }
-    if apart.is_empty() {
+    if apart.is_empty() && rims.is_empty() {
         return Ok(vec![[0; 2]; ends.len()]);
     }
     let mut group: Vec<usize> = (0..ends.len()).collect();
@@ -656,7 +723,7 @@ fn corners(
     for (u, &[a, b]) in loops.iter().flat_map(|l| &l.uses).zip(&ends) {
         let geom = body.edge(u.edge).ok_or_else(absent)?.geometry();
         at.push(geom.ends);
-        if apart.contains(&u.edge) {
+        if apart.contains(&u.edge) || rims.contains_key(&u.edge) {
             opened.extend(geom.ends);
             continue;
         }
@@ -694,6 +761,11 @@ struct Sheet<'b> {
     apart: BTreeSet<EdgeId>,
     /// The images of the seams' first uses, fitted to tell whether they stay closed.
     ready: BTreeMap<EdgeId, rail::Image>,
+    /// The collapsed edges the offset opens to a circle ([`Sheet::rims`]).
+    rims: BTreeMap<EdgeId, Rim>,
+    /// The rims' edges, in loop order: a ball closes each run of them that goes all the way round,
+    /// one edge or several ([`apex_rim::closed_runs`]).
+    arcs: Vec<RimEdge>,
     /// On a procedural offset or a fitted revolution, the aim its edges' images are fitted
     /// to ([`rail`]).
     rails: Option<f64>,
@@ -782,6 +854,59 @@ impl Sheet<'_> {
         Ok(())
     }
 
+    /// Which collapsed edges of the face's `loops` the offset takes off the axis, each with its
+    /// rim ([`Rim::of`]).
+    fn rims(&mut self, made: &FaceOffset, loops: &[LoopRecord]) -> Result<(), OffsetSheetsError> {
+        let zone = self.body.resolution().zone().mm();
+        let source = &self
+            .body
+            .face(made.face)
+            .ok_or_else(absent)?
+            .record()
+            .surface;
+        for u in loops.iter().flat_map(|l| &l.uses) {
+            let edge = self.body.edge(u.edge).ok_or_else(absent)?;
+            if !matches!(edge.shape(), EdgeShape::Collapsed) {
+                continue;
+            }
+            let rim = Rim::of(source, made, u, zone).map_err(|why| OffsetSheetsError::Edge {
+                face: made.face,
+                edge: u.edge,
+                why,
+            })?;
+            if let Some(rim) = rim {
+                self.rims.insert(u.edge, rim);
+            }
+        }
+        Ok(())
+    }
+
+    /// The edge on the circle `rim` the collapsed edge `u` uses became, between the groups `at` of
+    /// its ends' corners at the source vertex `apex`.
+    fn rim_edge(
+        &mut self,
+        rim: Rim,
+        u: &EdgeUse,
+        apex: VertexId,
+        at: [usize; 2],
+    ) -> Result<EdgeId, OffsetSheetsError> {
+        let closed = at[0] == at[1];
+        let shape = rim.shape(closed).ok_or_else(absent)?;
+        let ends = rim.ends();
+        let a = self.vertex((apex, at[0]), ends[0])?;
+        let b = self.vertex((apex, at[1]), ends[1])?;
+        let id = self.draft.add_edge(EdgeGeom::new(shape, [a, b]))?;
+        self.edges.insert(u.edge, id);
+        self.arcs.push(RimEdge {
+            rim,
+            source: u.edge,
+            edge: id,
+            sense: u.sense,
+            ends: [a, b],
+        });
+        Ok(id)
+    }
+
     /// The vertex for the corner `v` (a source vertex and its group), made at `at` the first
     /// time.
     fn vertex(&mut self, v: (VertexId, usize), at: Point3) -> Result<VertexId, OffsetSheetsError> {
@@ -822,6 +947,9 @@ impl Sheet<'_> {
             .ok_or_else(absent)?
             .record()
             .surface;
+        if let Some(&rim) = self.rims.get(&u.edge) {
+            return self.rim_edge(rim, u, geom.ends[0], at);
+        }
         let new = match (&geom.shape, &u.geom) {
             (EdgeShape::Collapsed, use_geom) => {
                 let p = match use_geom {

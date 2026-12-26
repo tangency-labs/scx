@@ -117,11 +117,11 @@ pub(crate) fn run_on(
         let Some(to) = boxed(to).map(|b| with.map_or(b, |w| b.union(w))) else {
             return Ok(None);
         };
-        let Ok(surface) = scx_surface::extend(&own, to).map(|x| x.surface) else {
+        let Ok((surface, within)) = scx_surface::extend_ruling(&own, to) else {
             continue;
         };
         if regular_past(&surface, d, along(&own, to, d), budget, stop)?
-            && scx_surface::extended_within(&own, to).is_some_and(|m| m <= tol)
+            && within.is_some_and(|m| m <= tol)
         {
             return Ok(Some(Continued { surface, to }));
         }
@@ -131,16 +131,19 @@ pub(crate) fn run_on(
 
 /// Whether what the ribs in the uv boxes `ribs` use of `on`, the net the face takes, is one
 /// sheet with the old face, which may use the whole domain of `own`: `on` is `own` continued
-/// past its ends ([`scx_surface::extend`]), read over every rib the face has, whatever nets they
+/// past its ends ([`scx_surface::extend_ruling`]), read over every rib the face has, whatever nets they
 /// were cut on. Along a direction the net repeats a rib may cross the seam: its box is then past
 /// the domain there, and stands for the net a period on. A period is recorded where the two ends
 /// meet within rounding only ([`NurbsSurface::with_period`]), and across such a cut the net
 /// jumps, which no derivative tells; so a seam is crossed only where the ends of `on` are one
-/// row to the bit ([`wraps`]), and any other is an end, no box here passing it.
+/// row to the bit ([`wraps`]), and any other is an end, no box here passing it. The ends of
+/// `own` have to be one row too: a net continued with its rulings kept whole is computed again,
+/// and rounding alone could make one row of two (row `PF7972`).
 ///
-/// The old face is as it was: the ends continued are clamped, so `on` is `own` bit for bit on
-/// its domain. A rib's ends lie on the old face's edges, so past the old domain the face gains
-/// nothing outside the boxes of its ribs. It is one sheet where
+/// The old face is as it was: `on` is `own` on its domain, bit for bit or, where its rulings are
+/// kept whole, within the rounding the insert charges the face's old edges. A rib's ends lie on
+/// the old face's edges, so past the old domain the face gains nothing outside the boxes of its
+/// ribs. It is one sheet where
 ///
 /// - the net is regular over all of its domain past `own`'s ([`regular_past`]);
 /// - about each rib's box `r` there is a larger one the net maps one to one ([`injective`]);
@@ -168,7 +171,7 @@ pub(crate) fn one_sheet(
     .all(|(axis, d, to)| {
         own.period(axis) == net.period(axis) && (d == to || own.knot_vector(axis).is_clamped())
     });
-    let wraps = [ParamAxis::U, ParamAxis::V].map(|axis| wraps(net, axis));
+    let wraps = [ParamAxis::U, ParamAxis::V].map(|axis| wraps(net, axis) && wraps(own, axis));
     let along = |open: Extent2d, round: Extent2d| {
         let pick = |wraps: bool, open: Extent1d, round: Extent1d| if wraps { round } else { open };
         Extent2d::from_intervals(
@@ -431,7 +434,7 @@ mod tests {
     /// `n` as a face over `to` takes it.
     fn installed(n: &NurbsSurface<3>, to: Extent2d) -> Surface {
         let own = Surface::Nurbs(Arc::new(n.clone()));
-        scx_surface::extend(&own, to).unwrap().surface
+        scx_surface::extend_ruling(&own, to).unwrap().0
     }
 
     /// Whether `n` run on over `to` is one sheet for `ribs`, taken in either order.

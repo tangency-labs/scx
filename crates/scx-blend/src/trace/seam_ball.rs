@@ -981,9 +981,8 @@ fn proved_ball(
         if !(run.holds(s.lo) && run.holds(s.hi)) {
             return None;
         }
-        // the jet reads a rational curve from its control points, the seam is the stored
-        // products, which may be rounded: one coordinate in every point is then none in the
-        // curve (t2 1281L)
+        // a rational seam is its stored products, which may be rounded: one coordinate in every
+        // control point is then none in the curve (t2 1281L)
         if let Curve2::Nurbs(n) = seam
             && n.numerators_off(s.lo, s.hi) != 0.0
         {

@@ -133,7 +133,7 @@ point bot
   expect match
 
 point bot_shell
-  note The edges at z 0 rounded r 1, then shelled from the top; scx refused it before PF7689. Truth not derived.
+  note The edges at z 0 rounded r 1, then shelled from the top. Truth 16250.415: the wall is no thinner than the round, so the void is the sharp loft's, 144379.028 less 16289.701 (point loft), and the rounded loft is 144339.742 (point bot).
   mode sample
   param ball no
   param bore no

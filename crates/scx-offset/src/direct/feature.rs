@@ -504,7 +504,7 @@ fn finish_on(
     if made.body.lumps().next().is_none() {
         return Err(OffsetError::NoSolid);
     }
-    crate::join::gate_moved(&made.body, cx)?;
+    crate::join::gate_moved(&mut made.body, cx)?;
     // Replace tool-local origins by the original moving faces. A wall
     // that left the stock has no descendant.
     let bounds = made.body.bounding_box().ok_or(OffsetError::NoSolid)?;
@@ -544,12 +544,14 @@ fn heal(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let mut budget = cx.budget();
-    let healed = super::stage(
+    let mut healed = super::stage(
         cx,
         &mut budget,
         |cx| scx_local::delete_faces(body, picked, cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
-    cx.metered(&mut budget, |cx| crate::join::gate_moved(&healed.body, cx))?;
+    cx.metered(&mut budget, |cx| {
+        crate::join::gate_moved(&mut healed.body, cx)
+    })?;
     Ok(Some(healed.kind()))
 }

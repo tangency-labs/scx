@@ -483,10 +483,10 @@ fn the_two_rounds_just_past_meeting() {
 }
 
 /// Sizes a hair off the contact, the wall between the two contacts under 2e-5 wide (four times
-/// the plan's tolerance and the trace's own bound, within which a round's rail ends are one
-/// point) or as much gone: the
+/// the plan's tolerance, within which a round's rail ends are one point) or as much gone: the
 /// same faces as at it, in one operation and in two. Farther off, one face short of it, and
-/// strips rolled past it.
+/// strips rolled past it. The trace's own bound, under one tolerance here, does not widen that
+/// (row PF9100): a wall 2.3e-5 wide stays, and at 0.500022 one operation gives what two do.
 #[test]
 fn a_hair_off_the_contact_is_the_contact() {
     let b = body();
@@ -496,10 +496,11 @@ fn a_hair_off_the_contact_is_the_contact() {
     let whole = count(&together(&b, 1.0, 0.5, keep, Proofs::Sample).unwrap());
     for (r, met) in [
         (0.499_96, false),
-        (0.499_977, true),
+        (0.499_977, false),
         (0.499_98, true),
         (0.500_001, true),
         (0.500_02, true),
+        (0.500_022, false),
         (0.500_04, false),
     ] {
         for (what, got) in [

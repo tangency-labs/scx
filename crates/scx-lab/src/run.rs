@@ -363,6 +363,8 @@ struct Made {
     warnings: BTreeSet<String>,
     /// A blend's own faces (none carries an input face's origin), for its rails gate.
     rounds: BTreeSet<FaceId>,
+    /// A blend's set-back corners: the input's vertex and the faces of its patch.
+    set_back: Vec<(VertexId, BTreeSet<FaceId>)>,
 }
 
 impl Made {
@@ -382,6 +384,7 @@ impl Made {
             owed: BTreeSet::new(),
             warnings: BTreeSet::new(),
             rounds: BTreeSet::new(),
+            set_back: Vec::new(),
         }
     }
 
@@ -395,6 +398,7 @@ impl Made {
             body: done.body,
             tags,
             rounds: BTreeSet::new(),
+            set_back: Vec::new(),
         }
         .live()
     }
@@ -408,6 +412,7 @@ impl Made {
             owed,
             warnings,
             rounds: BTreeSet::new(),
+            set_back: Vec::new(),
         }
         .live()
     }
@@ -883,6 +888,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 body: done.body,
                 tags,
                 rounds: BTreeSet::new(),
+                set_back: Vec::new(),
             }
             .live())
         }
@@ -1091,15 +1097,18 @@ fn blended(
     options: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Made, NotMade> {
-    let done = blend_with(&of.body, asks, options, cx)
-        .map_err(|e| {
-            let named = |e: &scx_blend::InsertError| {
-                let inputs = e.input_entities().into_iter().map(|x| (on, x));
-                on_inputs(inputs, &[(on, &of.body)])
-            };
-            not_made!(i, e, named)
-        })?
-        .done;
+    let blended = blend_with(&of.body, asks, options, cx).map_err(|e| {
+        let named = |e: &scx_blend::InsertError| {
+            let inputs = e.input_entities().into_iter().map(|x| (on, x));
+            on_inputs(inputs, &[(on, &of.body)])
+        };
+        not_made!(i, e, named)
+    })?;
+    let set_back = (blended.corners.iter())
+        .filter(|c| c.shape() == scx_blend::CornerShape::Setback)
+        .map(|c| (c.vertex(), c.faces().iter().copied().collect()))
+        .collect();
+    let done = blended.done;
     let mut tags = carry(&done.changes.faces, &of.tags, &[], &Origins);
     let rounds = done
         .body
@@ -1115,6 +1124,7 @@ fn blended(
         body: done.body,
         tags,
         rounds,
+        set_back,
     }
     .live())
 }
@@ -1701,6 +1711,7 @@ fn to_nurbs(m: &Made, node: usize) -> Result<(Made, Converted), String> {
         owed: m.owed.clone(),
         warnings: m.warnings.clone(),
         rounds: m.rounds.clone(),
+        set_back: m.set_back.clone(),
     };
     Ok((made, c))
 }

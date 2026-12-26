@@ -30,7 +30,7 @@ use scx_num::vector3d::Vec3;
 use scx_surface::{Sphere, Surface};
 
 use super::outside::{about_axis, same_sphere};
-use crate::assemble::{Assembler, BuildError, FaceIn, Result, reversed};
+use crate::assemble::{Assembler, FaceIn, reversed};
 
 /// What is certain of the region of a sphere on the left of a loop.
 struct Held {
@@ -243,47 +243,6 @@ impl Assembler<'_> {
         });
         let (area, error) = best?;
         Some(Held { area, error, ends })
-    }
-
-    /// No two faces of one shell lie on one side of an edge they alone share, both on one sphere:
-    /// the shell is folded back on itself there and has no inside.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::Folded`] for the first two that do.
-    pub(in crate::assemble) fn unfolded_spheres(&self) -> Result<()> {
-        if !self
-            .faces
-            .iter()
-            .any(|f| matches!(f.surface, Surface::Sphere(_)))
-        {
-            return Ok(());
-        }
-        let mut uses: BTreeMap<EdgeId, Vec<(usize, Sense)>> = BTreeMap::new();
-        for (fi, f) in self.faces.iter().enumerate() {
-            for &(e, way) in f.loops.iter().flatten() {
-                uses.entry(e).or_default().push((fi, way));
-            }
-        }
-        let reach = self.allowance();
-        for u in uses.values() {
-            let [(f, a), (g, b)] = u[..] else { continue };
-            let (Some(f), Some(g)) = (self.faces.get(f), self.faces.get(g)) else {
-                continue;
-            };
-            let (Surface::Sphere(s), Surface::Sphere(o)) = (&f.surface, &g.surface) else {
-                continue;
-            };
-            // Both about the outward normal: the same way there is the same side.
-            let ways = (a == b) == (outwards(f, s) == outwards(g, o));
-            if ways && f.entity != g.entity && f.shell == g.shell && same_sphere(s, o, reach) {
-                return Err(BuildError::Folded {
-                    face: f.entity,
-                    beside: g.entity,
-                });
-            }
-        }
-        Ok(())
     }
 }
 

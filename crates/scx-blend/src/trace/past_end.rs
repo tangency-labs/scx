@@ -30,7 +30,7 @@
 //! [`trace_past`]: super::trace_past
 
 use super::room::EndCut;
-use super::{Run, Tracer, own_closes, placeholder, valleys_on};
+use super::{AfterExit, Run, Tracer, own_closes, placeholder, valleys_on};
 use scx_brep::Brep;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
@@ -47,7 +47,8 @@ pub(crate) const EXTENSION: f64 = 0.5;
 /// its planned end where the end faces' planes `planned` cut it ([`EndCut`]). `None` where there is nothing to run on: a
 /// closed-form run (its ends are its faces' edges), a run that closes on a vertex at that
 /// end, spans already at the run's limit, or a march that does not go on (its first station
-/// not solved, a fold, a stall); the net is then built over the run as traced.
+/// not solved, a fold, a ball's stall short of its end faces' cut); the net is then built over the
+/// run as traced.
 ///
 /// # Errors
 ///
@@ -116,7 +117,12 @@ fn march_past(
         };
         let lim = run.lims.get(end).copied().unwrap_or(t0);
         let want = t0 + dir * EXTENSION * (b.t()[1] - a.t()[0]);
-        if (want - lim) * dir > 0.0 { lim } else { want }
+        // nor past the run's own cap there, which leaves the net's ends apart round an arc
+        let cap = run.room().and_then(|r| r.caps.get(end)).copied();
+        [Some(lim), cap]
+            .into_iter()
+            .flatten()
+            .fold(want, |to, x| if (to - x) * dir > 0.0 { x } else { to })
     };
     if !((limit - t0) * dir > 0.0) {
         return Ok(None);
@@ -139,6 +145,7 @@ fn march_past(
         extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
         proved: [None, None],
         settles: false,
+        passes_side: [false; 2],
         past: [true, true],
         unrolled: [None, None],
         swapped: [None, None],
@@ -153,11 +160,12 @@ fn march_past(
         on_meeting: run.on_meeting,
         proofs: run.proofs,
         grown: room.as_ref().map(|r| r.grown),
+        stretch: super::Stretch::PastEnd,
         flat_past: [[None; 2]; 2],
         ring_rail: None,
         planned: planned.filter(|_| held),
         far_edge: [None; 2],
-        free_end: false,
+        after_exit: AfterExit::RollsOn,
         creased: None,
     };
     // each rail's control at the span's end the march leaves from
@@ -190,7 +198,10 @@ fn march_past(
             cause,
         })?;
     tracer.held_before(&run.spans, &k0, dir, budget)?;
-    let leg = tracer.march(&k0, dir, limit, None, false, budget, stop)?;
+    let mut leg = tracer.march(&k0, dir, limit, None, false, budget, stop)?;
+    if leg.stall.is_some() && !held {
+        up_to_the_cut(&tracer, &mut leg, end, planned, budget)?;
+    }
     if leg.spans.is_empty() {
         return Ok(None);
     }
@@ -252,4 +263,50 @@ fn march_past(
         wedge_unkept,
         ..run.clone()
     }))
+}
+
+/// A ball's `leg` that stalled, kept as far as its first span whose far section lies past the end
+/// faces' cut `planned`: the cut's rib then lies on the net (row `PF9238`). Nothing of it is kept
+/// where no span's does, or where no plane cuts the end, as at a corner with another round. The
+/// spans on to the stall shorten toward a limit point of the sections, and a net that ends in one of
+/// those can't be continued past its end, which a corner's march does.
+// perf: a station solved at the end of each span up to the cut, only on a leg that stalled
+fn up_to_the_cut(
+    tracer: &Tracer<'_>,
+    leg: &mut super::Leg,
+    end: usize,
+    planned: Option<&EndCut>,
+    budget: &mut Budget,
+) -> Result<(), TraceError> {
+    let mut kept = 0;
+    if let Some(cut) = planned {
+        for (i, span) in leg.spans.iter().enumerate() {
+            let feet = span
+                .controls()
+                .map(|[a, _, _, b]| if end == 0 { a } else { b });
+            budget.charge(1)?;
+            let Ok(s) = tracer.blend.station_from(far(span, end), feet) else {
+                break;
+            };
+            let near = s.near();
+            if cut.arc_past(near.centre, near.feet) {
+                kept = i + 1;
+                break;
+            }
+        }
+    }
+    leg.spans.truncate(kept);
+    let reached = leg.spans.last().map(|s| far(s, end));
+    let sign = if end == 0 { -1.0 } else { 1.0 };
+    let inside = |j: &super::NetJoint| reached.is_some_and(|t| (t - j.t()) * sign > 0.0);
+    let joints = leg.joints.iter().take_while(|j| inside(j)).count();
+    leg.joints.truncate(joints);
+    leg.valleys.retain(|(j, _)| *j < joints);
+    Ok(())
+}
+
+/// The parameter at the far end of a `span` marched on past `end`.
+fn far(span: &RailSpan, end: usize) -> f64 {
+    let [a, b] = span.t();
+    if end == 0 { a } else { b }
 }

@@ -910,6 +910,7 @@ fn a_certificate_becomes_records_with_the_callers_keys() {
         walls: None,
         read: None,
         displaced: false,
+        at_cut: false,
         stretch: None,
     };
     let curve = c.curve.cert(reads);
@@ -980,6 +981,7 @@ mod algebraic;
 mod apart;
 mod band_astride;
 mod beside_rim;
+mod border_node;
 mod bowed_side;
 mod corner_clip;
 mod corner_graze;
@@ -1018,6 +1020,7 @@ mod rim_sliver;
 mod rim_start;
 mod rim_stray;
 mod rim_tacnode;
+mod rim_to_apex;
 mod rim_touch;
 mod rims;
 mod saddles;

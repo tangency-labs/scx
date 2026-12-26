@@ -336,7 +336,7 @@ pub(super) fn heal(
             return Err(super::topology(faces));
         }
     }
-    cx.metered(budget, |cx| crate::join::gate_moved(&healed.body, cx))?;
+    cx.metered(budget, |cx| crate::join::gate_moved(&mut healed.body, cx))?;
     let zone = body.resolution().zone().mm();
     healed.report.closed = Closure::events(body, gone.into_values().collect(), zone);
     Ok(Some(healed.kind()))

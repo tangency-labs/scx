@@ -174,7 +174,7 @@ fn rows_of<const D: usize>(s: &NurbsSurface<D>) -> Rows<D> {
 }
 
 /// The surface on `u` (along the rows), `v` and `rows`: rational when `rational`, else the
-/// rows' points (their weights are `1`).
+/// rows' points (their weights are `1`). It is `like` run on past its low `u` side.
 fn surface_of<const D: usize>(
     u: Vec<f64>,
     like: &NurbsSurface<D>,
@@ -190,11 +190,13 @@ fn surface_of<const D: usize>(
     let v = like.knot_vector(ParamAxis::V).clone();
     let (r, c) = (rows.len(), rows.first().map_or(0, Vec::len));
     let points: Vec<[f64; D]> = rows.iter().flatten().map(|h| h.p).collect();
+    let sides = like.kept_sides(ParamAxis::U, [false, true]);
     if rational {
         let weights: Vec<f64> = rows.iter().flatten().map(|h| h.w).collect();
-        NurbsSurface::from_homogeneous(u, v, Net::new(r, c, points)?, Net::new(r, c, weights)?)
+        let weights = Net::new(r, c, weights)?;
+        NurbsSurface::remade_homogeneous(u, v, Net::new(r, c, points)?, weights, sides)
     } else {
-        NurbsSurface::new(u, v, Net::new(r, c, points)?, None)
+        NurbsSurface::remade(u, v, Net::new(r, c, points)?, None, sides)
     }
 }
 

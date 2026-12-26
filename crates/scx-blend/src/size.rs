@@ -1455,6 +1455,34 @@ pub enum SizeError {
 }
 
 impl SizeError {
+    /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(mut self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        if let Self::NoWedge { edge, .. }
+        | Self::AngleTooLarge { edge, .. }
+        | Self::Folds { edge, .. }
+        | Self::NotAlong { edge, .. }
+        | Self::LawLength { edge, .. }
+        | Self::LawNotOnEdge { edge, .. }
+        | Self::LawNotMapped { edge, .. }
+        | Self::LawNotPositive { edge, .. }
+        | Self::LawEndsApart { edge, .. }
+        | Self::LawBreaks { edge, .. }
+        | Self::LawChain { edge, .. }
+        | Self::ChamferThroughFace { edge, .. }
+        | Self::AngleNotHeld { edge, .. }
+        | Self::ConicNotStraight { edge, .. }
+        | Self::ConicFolds { edge, .. }
+        | Self::ConicNoRoom { edge, .. } = &mut self
+        {
+            *edge = to(*edge);
+        }
+        self
+    }
+}
+
+impl SizeError {
     /// The cause's kind (research 62 §10): every one is a refused request.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {

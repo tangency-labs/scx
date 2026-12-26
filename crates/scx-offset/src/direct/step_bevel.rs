@@ -475,7 +475,7 @@ pub(super) fn travel(
         }
     }
     made = super::support_chart(made, id, request, cx, &mut budget)?;
-    crate::join::gate_in(&made.body, cx, &mut budget)?;
+    crate::join::gate_in(&mut made.body, cx, &mut budget)?;
     // stage has already included any boolean work reported but
     // not charged to scratch. Include the final gate exactly once.
     made.report = scx_brep::op::Report {
@@ -495,7 +495,7 @@ mod tests {
     fn checking_the_planar_loops_spends_the_remaining_budget() {
         let doc = Document::default();
         let mut pc = PlainCx::new();
-        let body = scx_make::block(&Frame::WORLD, [Length::from_mm(1.); 3], &mut pc.cx(&doc))
+        let mut body = scx_make::block(&Frame::WORLD, [Length::from_mm(1.); 3], &mut pc.cx(&doc))
             .unwrap()
             .body;
         // A face and its four boundary uses cost five. The second
@@ -503,7 +503,7 @@ mod tests {
         let mut budget = scx_num::budget::Budget::new(5);
         let mut check = PlainCx::new();
         assert!(matches!(
-            crate::join::gate_in(&body, &mut check.cx(&doc), &mut budget),
+            crate::join::gate_in(&mut body, &mut check.cx(&doc), &mut budget),
             Err(OffsetError::Exhausted)
         ));
         assert_eq!(budget.used(), 6);
@@ -513,7 +513,7 @@ mod tests {
         let mut budget = scx_num::budget::Budget::new(41);
         let mut check = PlainCx::new();
         assert!(matches!(
-            crate::join::gate_in(&body, &mut check.cx(&doc), &mut budget),
+            crate::join::gate_in(&mut body, &mut check.cx(&doc), &mut budget),
             Err(OffsetError::Exhausted)
         ));
         assert_eq!(budget.used(), 42);
@@ -523,7 +523,7 @@ mod tests {
         cx.stop.set();
         let mut budget = scx_num::budget::Budget::unlimited();
         assert!(matches!(
-            crate::join::gate_in(&body, &mut cx, &mut budget),
+            crate::join::gate_in(&mut body, &mut cx, &mut budget),
             Err(OffsetError::Stopped)
         ));
         assert_eq!(budget.used(), 0);

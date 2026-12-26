@@ -217,7 +217,9 @@ fn a_cube_s_rounds_are_named() {
             "sphere",
             8000.0 - ball,
         ),
-        ("asked", [3.0; 3], &setback, S::Setback, nets, 7_883.222_709),
+        // the set-back patches are of degree 9 (row PF8801); at the least degree certified, the
+        // pin's rule, 7883.222709 here and 7878.156607 for "2 3 4"
+        ("asked", [3.0; 3], &setback, S::Setback, nets, 7_883.183_215),
         (
             "2 2 5",
             [2.0, 2.0, 5.0],
@@ -232,7 +234,7 @@ fn a_cube_s_rounds_are_named() {
             &auto,
             S::UnequalPatch,
             nets,
-            7_878.156_607,
+            7_878.109_629,
         ),
         (
             "2 2 3",

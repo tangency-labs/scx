@@ -436,6 +436,11 @@ pub struct SeamPiece {
     line_sampled: bool,
 }
 
+/// The direction of coordinate `k`.
+const fn axis(k: usize) -> ParamAxis {
+    if k == 0 { ParamAxis::U } else { ParamAxis::V }
+}
+
 const fn part(p: Point2, k: usize) -> f64 {
     if k == 0 { p.x } else { p.y }
 }
@@ -758,7 +763,7 @@ impl SeamPiece {
                 ParamDomain::Bounded(e) => e.min() <= x.lo && x.hi <= e.max(),
                 _ => x.is_finite(),
             };
-            inside.then(|| d.wrapped(x.lo, x.hi).unwrap_or_else(|| vec![(x.lo, x.hi)]))
+            inside.then(|| self.wall.parts_read(axis(k), x.lo, x.hi))?
         };
         let (us, vs) = (parts(0)?, parts(1)?);
         let mut out: Option<Jet1> = None;
@@ -787,14 +792,11 @@ impl SeamPiece {
             {
                 return vec![(base, base + period)];
             }
-            d.wrapped(x.lo, x.hi).unwrap_or_else(|| {
+            if let ParamDomain::Bounded(e) = d {
                 // Past a bounded end the wall is read at the end.
-                let held = |x: f64| match d {
-                    ParamDomain::Bounded(e) => e.clamp_value(x),
-                    _ => x,
-                };
-                vec![(held(x.lo), held(x.hi))]
-            })
+                return vec![(e.clamp_value(x.lo), e.clamp_value(x.hi))];
+            }
+            (self.wall.parts_read(axis(k), x.lo, x.hi)).unwrap_or_else(|| vec![(x.lo, x.hi)])
         };
         // The partials' hull over the box: any mean of them over a segment in it is in it too.
         let mut held: Option<[Vec3<Ivl>; 2]> = None;
@@ -2712,5 +2714,58 @@ mod tests {
         assert!(is_undecided(&got), "{got:?}");
         let got = read(&seam(20.0 * REACH, 2.0), &r, (-1.0, 1.0), 0.0, [None; 2]);
         assert_eq!(got, Ok(Met::Miss));
+    }
+
+    /// The last spans of a closed net whose period, `4 h` more than `2^40`, rounds to `2^40`: a
+    /// place there is on the net's own knots, and is read there (row PF9314).
+    #[test]
+    fn a_wall_past_a_rounded_period_is_read_where_it_is() {
+        use scx_nurbs_surface::Net;
+
+        let (far, h) = (1_099_511_627_776.0, 1.0 / 65_536.0); // 2^40, 2^-16
+        let knots = [
+            -far,
+            -far,
+            -far / 2.0,
+            0.0,
+            h,
+            2.0 * h,
+            3.0 * h,
+            4.0 * h,
+            4.0 * h,
+        ];
+        let rows = [
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [2.0, 1.0, 1.0],
+            [2.0, 2.0, 1.0],
+            [1.0, 3.0, 100.0],
+            [0.0, 2.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let pts = (rows.iter())
+            .flat_map(|&[x, y, z]| [[x, y, 0.0], [x, y, z]])
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots.to_vec()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(7, 2, pts).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(net));
+        let up = Line::new(Point3::new(1.0, 3.0, 0.0), Vec3::Z)
+            .unwrap()
+            .into();
+        // Up the ruling at `2 h`, 100 high.
+        let on = Line2::new(Point2::new(2.0 * h, 0.0), Vec2::new(0.0, 0.01)).unwrap();
+        let piece = SeamPiece::new(&s, &up, exact(&Curve2::Line(on)), over(0.0, 100.0), REACH);
+        let (u, top) = (Ivl::new(1.5 * h, 2.5 * h), Ivl::from(1.0));
+        let z = piece.jet(Point2::new(u, top)).unwrap().p.z;
+        assert!(z.lo <= 50.5 && z.hi >= 100.0, "{z:?}");
+        let whole = piece.speed(0, u, top, &OnceLock::new()).whole;
+        assert!(whole >= 99.0 / h, "{whole}");
     }
 }

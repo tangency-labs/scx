@@ -9,6 +9,7 @@ use scx_algo::krawczyk::{
     newton_in_systems, newton_until, plus_c_times, scaled_contraction, start_minus_y,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::CurveJet;
 use scx_num::ring::Ring;
@@ -16,13 +17,14 @@ use scx_num::trig::{Ranged, Trig};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::breaks;
 use super::corrected::Wall;
 use super::rail::{KnotCrossing, KnotLine};
 use super::{Blend, ChordError, FeetNear, Measure, Size, Station, StationError, Support};
 use crate::patch::Jet;
+use crate::procedural::Definition;
 use crate::procedural::dual::D1;
 use crate::{Surface, SurfaceError};
 
@@ -311,6 +313,88 @@ const GAUSS3: [(f64, f64); 3] = [
     (0.887_298_334_620_741_7, 5.0 / 18.0),
 ];
 
+/// The chord from `from` to `f`, the point of `s` at `uv`, where the two are one point of the section
+/// by the plane square to `d`: no further apart in that plane than twice what the evaluation of
+/// `f` may be off by there ([`astray`]), once for each end. `None` where they are two points or that
+/// is not known, for the section to be measured or refused.
+fn one_point(s: &Surface, d: Vec3, [from, f]: [Vec3; 2], uv: Point2) -> Option<f64> {
+    let e = f - from;
+    let whole = e.length();
+    // perf: far most feet are past any rounding of the numbers they are summed from, which costs no
+    // enclosure
+    if whole > 64.0 * f64::EPSILON * summed_from(s, f, uv).max(from.length()) {
+        return None;
+    }
+    let across = unit(d)?;
+    let off = 2.0 * astray(s, across, f, uv)?;
+    let chord = (e - across * e.dot(across)).length();
+    (chord <= off).then_some(if whole <= off { whole } else { chord })
+}
+
+/// The most `f`, the computed point of `s` at `uv`, may lie from the surface's own, in the plane square
+/// to the unit `across`: from the surface's formula there in intervals, so a number that takes no
+/// part in the point, or lies across the plane, adds nothing.
+fn astray(s: &Surface, across: Vec3, f: Vec3, uv: Point2) -> Option<f64> {
+    let [u, v] = [uv.x, uv.y].map(Ivl::from);
+    let off = match s {
+        Surface::Nurbs(n) => Vec3::from(n.point_less([u, v], ABOVE, [f.x, f.y, f.z])),
+        Surface::Procedural(p) => p.eval(u, v, uv).to_vec() - f.map(Ivl::from),
+        _ => {
+            let here = Extent2d::from_corners(uv, uv)?;
+            let along = |axis: Vec3, x: f64| Some(s.range_along(axis, here)? - Ivl::from(x));
+            Vec3::new(
+                along(Vec3::X, f.x)?,
+                along(Vec3::Y, f.y)?,
+                along(Vec3::Z, f.z)?,
+            )
+        }
+    };
+    let n = across.map(Ivl::from);
+    let off = (off - n * off.dot(n)).norm().hi;
+    off.is_finite().then_some(off)
+}
+
+/// The largest number `f`, the point of `s` at `uv`, is summed from: the point, a quadric's origin
+/// and the step from it, a net's control points ([`net_reach`]).
+fn summed_from(s: &Surface, f: Vec3, uv: Point2) -> f64 {
+    let quadric = |origin: Point3| {
+        let o = origin - Point3::ORIGIN;
+        o.length().max((f - o).length())
+    };
+    let made = match s {
+        Surface::Plane(s) => quadric(s.frame().origin()),
+        Surface::Cylinder(s) => quadric(s.frame().origin()),
+        Surface::Cone(s) => quadric(s.frame().origin()),
+        Surface::Sphere(s) => quadric(s.frame().origin()),
+        Surface::Torus(s) => quadric(s.frame().origin()),
+        Surface::Nurbs(n) => net_reach(n, uv),
+        // a revolution's points are turned about its axis, which its net does not hold
+        Surface::Procedural(q) => match q.definition() {
+            Definition::Revolution(r) => net_reach(q.net(), uv).max(quadric(r.origin())),
+            _ => net_reach(q.net(), uv),
+        },
+    };
+    made.max(f.length())
+}
+
+/// The largest distance from the origin of the control points `n`'s point at `uv` is summed from,
+/// those of its span. The basis functions are positive and sum to one and the weights are
+/// positive, so the terms of the numerator, `N w P`, sum to at most this times the denominator:
+/// the quotient's rounding is a few ulps of it, whatever the weights and the knots.
+fn net_reach(n: &NurbsSurface<3>, uv: Point2) -> f64 {
+    let first = |axis: ParamAxis, t: f64| {
+        let k = n.knot_vector(axis);
+        k.span(t, Approach::Above)
+            .map_or(0, |i| i.saturating_sub(k.degree()))
+    };
+    let [i, j] = [first(ParamAxis::U, uv.x), first(ParamAxis::V, uv.y)];
+    let [p, q] = [ParamAxis::U, ParamAxis::V].map(|axis| n.degree(axis));
+    let rows = n.points().rows().skip(i).take(p + 1);
+    rows.flat_map(|row| row.iter().skip(j).take(q + 1))
+        .map(|&[x, y, z]| Vec3::new(x, y, z).length())
+        .fold(0.0, f64::max)
+}
+
 /// The length along the section of `s` by the station's plane (through `c`, square to `d`)
 /// from `from`, a point of that section, to the foot at `uv` (row `PF5145`, Brett's ruling
 /// D59). The section is read as a graph over the chord `e = F - from`, on each span of `s` it runs
@@ -318,7 +402,7 @@ const GAUSS3: [(f64, f64); 3] = [
 /// |e|^2` on `s` by Newton, seeded from the foot's end by the last node's tangent, and the
 /// length is the sum of the weighted speeds `|S_u u' + S_v v'|`, `(u', v')` from the same
 /// system's Jacobian. A plane's section is its chord (`// perf:` the same length, no solve).
-/// Where the two are one point to its rounding the length is their distance. `None` where a jet
+/// Where the two are one point ([`one_point`]) the length is their distance. `None` where a jet
 /// is missing or the system is singular (the section turns square to its chord, past any
 /// chamfer's bend), where the spans it runs over are not known, and where `work` ended. Sampled:
 /// the quadrature has no enclosure
@@ -333,14 +417,13 @@ pub(super) fn section_arc(
 ) -> Option<f64> {
     let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
     let ee = (f - from).dot(f - from);
-    // the chord of two readings of one point is their rounding, in any direction (along `d` on
-    // the slanted strip's round, at a foot on its seam: the system below is singular): its
-    // length is the arc's to that rounding. By the points' own size alone, never the face's speed or
-    // domain (t2 1246W): what is left off is no longer than the arc of so short a chord, of which
-    // `k^2 chord^3 / 24` is only the leading term
-    let rounding = 64.0 * f64::EPSILON * f.length().max(from.length());
-    if matches!(s, Surface::Plane(_)) || ee <= rounding * rounding {
+    if matches!(s, Surface::Plane(_)) {
         return Some(ee.sqrt());
+    }
+    // the chord of two readings of one point is their rounding, in any direction, and the system
+    // below is singular; two points are measured, however near (t2 1288Z, 1292I)
+    if let Some(chord) = one_point(s, d, [from, f], uv) {
+        return Some(chord);
     }
     let mut len = 0.0;
     walk_section(s, (c, d), from, uv, work, |_, weight, _, along| {
@@ -364,7 +447,10 @@ const fn nodes_for(width: f64) -> &'static [(f64, f64)] {
 
 /// The section [`section_arc`] measures, read from the foot back to its start: at Gauss's nodes on
 /// each span of the surface it runs over ([`cover::cover`]), and at the foot and both sides of each
-/// line it crosses with no weight. `see` takes `tau`, the weight, the point `P(tau)` and `dP/dtau`.
+/// line it crosses with no weight. Beside a line whose crossing is known only to a part of the chord
+/// ([`cover::Crossed::part`]) every node stands clear of that part, those with no weight at its two
+/// ends, and the weights are the whole width's. `see` takes `tau`, the weight, the point `P(tau)` and
+/// `dP/dtau`.
 /// The parameters of the last node's point; `None` as [`section_arc`], where a node's point is not
 /// found, and where the spans the section runs over are not known.
 fn walk_section(
@@ -390,25 +476,34 @@ fn walk_section(
     };
     let mut last = uv;
     for (k, ends) in places.windows(2).enumerate() {
-        let &[(far, far_uv), (near, near_uv)] = ends else {
+        let &[start, end] = ends else {
             return None;
         };
-        let far_uv = far_uv?;
+        let (far, near) = (start.tau, end.tau);
+        let (far_uv, near_uv) = (start.at?, end.at);
         let towards = if k == 0 {
             [ABOVE[0], ABOVE[1]]
         } else {
             side(far_uv, near_uv)
         };
         let read = graph.read(far_uv, far, towards)?;
-        see(far, 0.0, read.p, graph.along(&read));
         let mut now = (far, far_uv, read);
-        let width = far - near;
+        // the span is known from `low` to `high`
+        let (high, low) = (far - start.part, near + end.part);
+        if start.part > 0.0 {
+            now = graph.node(&now, high, work)?;
+        }
+        see(now.0, 0.0, now.2.p, graph.along(&now.2));
+        let (width, known) = (far - near, high - low);
         for &(node, weight) in nodes_for(width).iter().rev() {
-            now = graph.node(&now, near + width * node, work)?;
+            now = graph.node(&now, low + known * node, work)?;
             see(now.0, width * weight, now.2.p, graph.along(&now.2));
         }
         last = now.1;
-        if near > 0.0
+        if end.part > 0.0 {
+            now = graph.node(&now, low, work)?;
+            see(now.0, 0.0, now.2.p, graph.along(&now.2));
+        } else if near > 0.0
             && let Some(at) = near_uv
         {
             let read = graph.read(at, near, side(at, Some(far_uv)))?;
@@ -695,7 +790,11 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// turn tangent, shut it at a hole's tangent end and Newton ran a foot 300 off). Read at the
 /// section's ends: a lead's face between them is not read. Both systems have the same root where
 /// they meet (`L = d`, `g = 0`), so the choice at an iterate near the root does not change the
-/// root; [`wedge_accepts`] checks the root against the law, not the pick. Sampled: the choice is
+/// root; [`wedge_accepts`] checks the root against the law, not the pick. There a score that is
+/// the rounding of the clearance's points (`16 eps` of their size) picks the distances (row
+/// `PF9400`): at the distances' root the clearance rounded to `-1.4e-14`, which picked the taper,
+/// whose root on a radius of 40 asked 0.1 stood 1e-11 past the ask, which picked the distances
+/// again, until Newton's steps ran out on a root past what [`wedge_accepts`] allows. Sampled: the choice is
 /// read in `f64` at `uv` with no enclosure, as the held lengths are (`Owed::ChamferAlong`), and so
 /// is a run's switch between the two systems (a span's ends on either side of it carry no system to
 /// its boxes, [`Held::Read`], which pick one at their middle: the switch is not located, the span
@@ -721,8 +820,10 @@ fn taper_bind(
     let [d1, d2] = w.ask;
     let [l1, l2] = w.len;
     let (o1, o2) = (score(g1, d1, l1), score(g2, d2, l2));
-    let (bind, least) = if o2 < o1 { (1, o2) } else { (0, o1) };
-    (least < 0.0).then_some(bind)
+    let (bind, least, d) = if o2 < o1 { (1, o2, d2) } else { (0, o1, d1) };
+    // where the two systems meet the distances hold, once, whichever way the clearance rounds
+    let tie = (16.0 * f64::EPSILON * (c.length() + d1 + d2)).min(crate::health::NET_TOL);
+    (least * d < -tie).then_some(bind)
 }
 
 /// The wedge at the feet `uv` ([`taper_bind`]): each foot's clearance `gap`, its section's
@@ -2048,7 +2149,7 @@ fn root_near(
         missing = None;
         Ok::<_, Infallible>(
             match linearised_with(blend, t, x, (c, d), [ABOVE; 2], work) {
-                Ok(((f, columns), system)) => Some((f, columns, system)),
+                Ok(((f, columns), system, _)) => Some((f, columns, system)),
                 Err(m) => {
                     missing = m;
                     None
@@ -2119,7 +2220,7 @@ fn feet_on(
 /// columns in `x`, as Newton reads them ([`root_near`]), with which system it is: 0 another
 /// size's, 1 the distances', 2 + bind the taper's (row `PF5703`). `c` and `d` are the spine's
 /// point and derivative at `t`, each support read on the pieces `pieces` of the knot lines its
-/// foot lies on ([`jet_on`]). `Err(None)` where a value is not finite.
+/// foot lies on ([`jet_on`]), and with the feet's points. `Err(None)` where a value is not finite.
 fn linearised_with(
     blend: &Blend,
     t: f64,
@@ -2127,12 +2228,13 @@ fn linearised_with(
     (c, d): (Vec3, Vec3),
     pieces: [[Approach; 2]; 2],
     work: &mut Work<'_>,
-) -> Result<(System, u8), Option<Missing>> {
+) -> Result<(System, u8, [Vec3; 2]), Option<Missing>> {
     let [a, b] = feet_on(blend, x, pieces)?;
     let at = size_at(blend.size(), t);
     let read = |v: Value<f64>, system: u8| {
         let ok = value_finite(&v);
-        ok.then_some(((v.f, v.columns), system)).ok_or(None)
+        ok.then_some(((v.f, v.columns), system, [a.p, b.p]))
+            .ok_or(None)
     };
     let SizeAt::Chords(d1, d2) = at else {
         return read(system(&a, &b, at, c, d), 0);
@@ -2174,7 +2276,63 @@ pub(super) fn linearised(
     let [a, b, c, d] = pieces;
     let at = heading_from(blend, t, side);
     let read = alone(|work| linearised_with(blend, t, x, at, [[a, b], [c, d]], work));
-    read.ok().map(|(system, _)| system)
+    read.ok().map(|(system, ..)| system)
+}
+
+/// How many ulps of the largest number a foot is summed from ([`summed_from`]) its point is taken to be
+/// off by in [`held_reading`]: its surface's frame, products and sums, and the spine's point.
+const FOOT_ULPS: f64 = 8.0;
+
+/// What a sampled knot of a held chamfer reads at its feet `x` at `t` (row `PF7444`): the system
+/// that holds there, as [`held_picked`], and how far, in each parameter, rounding may put `x` from
+/// the station. That is `|J^-1| r`, `J` the system's Jacobian there and `r` what its rows are off
+/// by where each foot's point `F_k` is off by [`FOOT_ULPS`] of the numbers it is summed from, `q_k`:
+///
+/// - `(F_k - c) . D` by `q_k |D|`, `(|F_k - c|^2 - h^2) / 2` by `q_k |F_k - c|`;
+/// - the taper's `L_1 d_2 - L_2 d_1` by `q_1 d_2 + q_2 d_1`, and its `(F_2 - F_1) . m` by
+///   `q_1 + q_2`.
+///
+/// To first order in the rounding, as Newton's last step is. Where the faces turn tangent the
+/// taper's last row turns with the feet by the faces' angle alone, so the feet are known to the
+/// rounding over that angle: 3e-10 at 1e-5 of it, far over the curve's miss between two knots so
+/// near each other. No such reading of another size (0), nor where the system is singular, as at the
+/// closing point itself.
+pub(super) fn held_reading(blend: &Blend, t: f64, x: [f64; 4]) -> (Held, [f64; 4]) {
+    let SizeAt::Chords(d1, d2) = size_at(blend.size(), t) else {
+        return (Held::Read, [0.0; 4]);
+    };
+    let (c, d) = heading(blend, t);
+    let read = alone(|work| linearised_with(blend, t, x, (c, d), [ABOVE; 2], work));
+    let Ok(((_, columns), system, [p1, p2])) = read else {
+        return (held_picked(blend, t, x), [0.0; 4]);
+    };
+    let [s1, s2] = blend.supports();
+    let [uv1, uv2] = uvs(x);
+    let off = |s: &Support, p: Vec3, uv: Point2| {
+        FOOT_ULPS * f64::EPSILON * summed_from(s.surface(), p, uv).max(c.length())
+    };
+    let (q1, q2) = (off(s1, p1, uv1), off(s2, p2, uv2));
+    let plane = d.length();
+    let (held, rows) = match system {
+        2 | 3 => (
+            Held::Tapered(usize::from(system != 2)),
+            [q1 * plane, q1 * d2 + q2 * d1, q2 * plane, q1 + q2],
+        ),
+        _ => (
+            Held::Chords,
+            [
+                q1 * plane,
+                q1 * (p1 - c).length(),
+                q2 * plane,
+                q2 * (p2 - c).length(),
+            ],
+        ),
+    };
+    let unsettled = columns.inverse_of_columns().map(|inverse| {
+        inverse.map(|row| row.iter().zip(rows).map(|(a, r)| a.abs() * r).sum::<f64>())
+    });
+    let read = unsettled.filter(|u| u.iter().all(|v| v.is_finite()));
+    (held, read.unwrap_or([0.0; 4]))
 }
 
 /// The change along `t` of [`linearised`]'s system with the feet held at `x`, the spine read

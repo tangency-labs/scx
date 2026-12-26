@@ -256,7 +256,7 @@ impl Tracer<'_> {
             }
             let du = (e * fu - b * fv) / det;
             let dv = (a * fv - b * fu) / det;
-            let next = clamped(self.domain, Point2::new(uv.x - du, uv.y - dv));
+            let next = self.domain.held(Point2::new(uv.x - du, uv.y - dv));
             let moved = (su * (next.x - uv.x) + sv * (next.y - uv.y)).length();
             uv = next;
             if moved.is_nan() || moved <= 1e-15 * (1.0 + p.length()) {
@@ -427,15 +427,6 @@ impl Tracer<'_> {
             _ => Vec::new(),
         }
     }
-}
-
-/// `uv` held in the domain's bounded ends.
-fn clamped(domain: &UvDomain, uv: Point2) -> Point2 {
-    let hold = |d: &ParamDomain, x: f64| match d {
-        ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
-        _ => x,
-    };
-    Point2::new(hold(&domain.u, uv.x), hold(&domain.v, uv.y))
 }
 
 /// `x` moved by whole periods of `d` to the copy nearest `near` (as is, where `d` has no

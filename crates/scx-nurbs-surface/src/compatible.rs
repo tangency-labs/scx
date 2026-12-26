@@ -68,7 +68,7 @@ impl<const D: usize> CompatibleSurfaces<D> {
             let range = start * n..(start + count) * n;
             start += count;
             let lines = piece(&knots, count, &points, rational.as_ref(), range).map_err(edit)?;
-            out.push(s.with_lines(axis, lines)?);
+            out.push(s.with_lines(axis, lines, [true; 2])?);
         }
         if start * n != points.len() {
             return Err(SPLIT);

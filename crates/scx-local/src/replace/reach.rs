@@ -20,7 +20,8 @@
 //! (and the section plane), from the boundary point. Faces tangent there or apart (the
 //! planes' normals within [`MARGIN_ANGLE`] of dependent, the pin's executive default), and a
 //! meeting not found within [`STEPS`], add no reach, as the pin's tangent and apart pairs add
-//! none. A face with no neighbour (every edge a seam or lamina edge) has no margin.
+//! none. A replaced face whose new surface is a net of four points in a plane ([`super::chart`]) is sized the same
+//! way on that surface (row `PF8857`). A face with no neighbour (every edge a seam or lamina edge) has no margin.
 //!
 //! **Certified shift.** Where the new surface beside an edge is a plane, cylinder, cone or
 //! sphere, its move is bounded over the whole edge in interval arithmetic (`bound`, the
@@ -277,12 +278,15 @@ impl Work<'_, '_> {
         })
     }
 
-    /// The reach and shift of the kept face `f` among the replaced faces (module docs);
+    /// The reach and shift of the face `f` among the replaced faces (module docs), on its new
+    /// surface where it is replaced itself (row `PF8857`: each neighbour is then met, moved or not, a
+    /// kept one on its own continuation where it has one);
     /// `None` for a face with no neighbour.
     pub(super) fn local_reach(&mut self, f: FaceId) -> Result<Option<LocalReach>, LocalError> {
         let body = self.body;
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-        let own = face.surface().clone();
+        let moves = self.new.contains_key(&f);
+        let own = self.own(f).ok_or_else(|| absent(f.into()))?.clone();
         let mut found = LocalReach::default();
         let mut met = false;
         let mut vertices = Vec::new();
@@ -294,8 +298,10 @@ impl Work<'_, '_> {
                     continue;
                 };
                 met = true;
-                let Some(new) = self.new.get(&g).cloned() else {
-                    continue;
+                let new = match self.new.get(&g) {
+                    Some(s) => s.clone(),
+                    None if moves => self.surface(g).ok_or_else(|| absent(g.into()))?.clone(),
+                    None => continue,
                 };
                 let EdgeShape::Curve { curve, interval } = edge.shape() else {
                     continue;
@@ -370,13 +376,14 @@ impl Work<'_, '_> {
             around.sort_unstable();
             around.dedup();
             // a corner whose faces all stay stays
-            if !around.iter().any(|g| self.new.contains_key(g)) {
+            if !moves && !around.iter().any(|g| self.new.contains_key(g)) {
                 continue;
             }
             let mut surfaces = Vec::with_capacity(around.len());
             for &g in &around {
                 let s = match self.new.get(&g).cloned() {
                     Some(s) => s,
+                    None if moves => self.surface(g).ok_or_else(|| absent(g.into()))?.clone(),
                     None => body
                         .face(g)
                         .ok_or_else(|| absent(g.into()))?

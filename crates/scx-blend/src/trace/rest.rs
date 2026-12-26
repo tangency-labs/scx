@@ -217,14 +217,14 @@ pub(super) fn rests(
                 let on = |s: f64| interval.min() + interval.length() * ((s - p) / (q - p));
                 let run = Extent1d::new(on(lo).min(on(hi)), on(lo).max(on(hi)))
                     .filter(|_| curve.as_line().is_some());
-                let asked = if let Some(run) = run
+                let asked = if let (Some(run), Ok(own)) = (run, tracer.edge.single())
                     && hi - lo > zone
                     && near == zone
                     && measured <= zone * (1.0 + NEAR)
                 {
                     asked_rail::stands(
                         body,
-                        (tracer.edge.single()?, *face),
+                        (own, *face),
                         size,
                         Built::Foot(foot),
                         (curve, run),

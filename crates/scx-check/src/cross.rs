@@ -392,7 +392,10 @@
 //! not share are scored against the other face's `sd`. Two faces of one surface whose
 //! boundaries are all shared are one region or its complement (two lunes of a sphere): the
 //! complement when the classifier found them leaving a shared edge apart, and then clean;
-//! else undecided ([`Why::Enclosure`]). Only a shared piece the tracer gives with width
+//! else one region where the surfaces are the same as numbers, or one plane ([`one_plane`]),
+//! and a point inside one face is proved inside the other past the allowance ([`Pair::laid`],
+//! row PF9165): the faces lie on each other and cross there; else undecided
+//! ([`Why::Enclosure`]). Only a shared piece the tracer gives with width
 //! (`Overlap::has_width` at the allowance, as the boolean reads it) makes the faces one
 //! surface; a piece of no width is where the patches only touch within the coincidence (a
 //! small patch beside a face, PF1516), read as touch points for shells touching and not as
@@ -507,7 +510,9 @@
 //! ([`Withheld::Strip`], PF3776) is not read so: the surfaces traced are the stored ones and the
 //! strip is a place within the coincidence of both, read as one place, as it was before the row.
 //! Such a branch that is a side of one surface lying along the other ([`Certificate::stretch`],
-//! row PF7452) is scored as a crossing is, by its distance from the two surfaces.
+//! row PF7452) is scored as a crossing is, by its distance from the two surfaces. So is one over the
+//! cut of a closed net whose rows are apart ([`Withheld::Cut`], row PF9189): the surfaces cross on
+//! either side of the step, and only in the step is there no point of theirs across the curve.
 //!
 //! [`Certificate::stretch`]: scx_ssi::general::Certificate::stretch
 //!
@@ -548,7 +553,8 @@
 //! **Tied folds on one surface** (row `PF2464`). A shared edge whose fold ties says only
 //! that the classifier cannot tell which face lies where near it. Where the closed forms
 //! prove the two surfaces one surface with width at the pair's reach (two planes closer
-//! than it: a box thinner than its reach, whose wide faces a heal brought onto one edge),
+//! than it: a box thinner than its reach, whose wide faces a heal brought onto one edge), or
+//! the two are the very same surface as numbers (two spline sheets laid on each other, row PF9165),
 //! there is no side to tell: the pair is read by the coincident rule above, as it was
 //! before the faces shared the edge, and the tie is no [`Undecided::FacesTangent`]. Any
 //! other tied pair stays [`Undecided::FacesTangent`], unless a net shows the two parting
@@ -817,6 +823,7 @@ mod corner;
 mod crease_end;
 mod cusp;
 mod fan;
+mod fitted;
 mod narrow;
 mod necked;
 mod opposite;
@@ -2872,9 +2879,9 @@ fn pair<'n, 'b: 'n>(
             }
         }
     }
-    // A tied fold is decided only where the closed forms prove the faces one surface, with
-    // width, at the pair's reach (module doc, "Tied folds on one surface"): then nothing lies
-    // on either side of the other near the edge, and the coincident rule reads the pair.
+    // A tied fold is decided only where the closed forms, or their numbers, prove the faces one
+    // surface, with width, at the pair's reach (module doc, "Tied folds on one surface"): then
+    // nothing lies on either side of the other near the edge, and the coincident rule reads the pair.
     // That closed form is the pair's own, kept for the asking below.
     let mut proved_one: Option<Intersection> = None;
     if let Some(e) = tied {
@@ -2892,6 +2899,13 @@ fn pair<'n, 'b: 'n>(
                 }
                 _ => None,
             }
+        } else if a.surface() == b.surface() {
+            // One spline or procedural surface, as below: its two faces lie on each other here.
+            let pieces = one_surface_overlap(a.surface().domain(), ea, eb);
+            pieces
+                .iter()
+                .any(|o| o.has_width(a.surface(), allowed))
+                .then_some(Intersection::Coincident(pieces))
         } else {
             None
         };
@@ -3395,6 +3409,7 @@ fn pair<'n, 'b: 'n>(
         let procedural = |s: &Surface| matches!(s, Surface::Procedural(_));
         let refused = procedural(&nets[0]) || (!procedural(a.surface()) && procedural(&nets[1]));
         let band::Banded {
+            mut corner_reads,
             bands,
             trims: banded_trims,
             short,
@@ -3668,6 +3683,7 @@ fn pair<'n, 'b: 'n>(
                 })
                 .fold(least, f64::max);
             let Local::Ball { at, r, .. } = corner::local(
+                &mut corner_reads,
                 body,
                 [a, b],
                 charted,
@@ -3689,8 +3705,28 @@ fn pair<'n, 'b: 'n>(
             // not found (row `PF2715`: a short edge of the other face's at the vertex lies in
             // the ball whole, and its passage is not read).
             let found = [
-                corner::hole(a, charted[0], ea, k.vertex, at, r, &towards[0], kept_speeds),
-                corner::hole(b, charted[1], eb, k.vertex, at, r, &towards[1], kept_speeds),
+                corner::hole(
+                    &mut corner_reads,
+                    a,
+                    charted[0],
+                    ea,
+                    k.vertex,
+                    at,
+                    r,
+                    &towards[0],
+                    kept_speeds,
+                ),
+                corner::hole(
+                    &mut corner_reads,
+                    b,
+                    charted[1],
+                    eb,
+                    k.vertex,
+                    at,
+                    r,
+                    &towards[1],
+                    kept_speeds,
+                ),
             ];
             if found.iter().all(Option::is_none) {
                 continue;
@@ -4271,7 +4307,20 @@ fn pair<'n, 'b: 'n>(
         if items.len() == before && !apart && !unsettled {
             // One surface, the same edges bounding both: the faces are one region or
             // its complement, and faces that leave a shared edge apart are not one.
-            out.undecided.push(open(Why::Enclosure));
+            let laid = match pair.laid(budget, stop) {
+                Ok(l) => l,
+                Err(h) => return halt(h, open, out),
+            };
+            match laid {
+                Some((witness, depth)) => out.list.push(Finding::FacesCross {
+                    a: ia,
+                    b: ib,
+                    witness,
+                    depth,
+                    allowed: Length::from_mm(allowed),
+                }),
+                None => out.undecided.push(open(Why::Enclosure)),
+            }
             return Ok(());
         }
     }
@@ -4433,12 +4482,13 @@ fn pair<'n, 'b: 'n>(
 }
 
 /// How far `b`'s curve is from what is scored, where it is: a crossing from the true one, and a side
-/// the surfaces cross along from each surface, as both faces are that near all along it (module
-/// doc, "A crossing with no place").
+/// the surfaces cross along, or a crossing over a net's cut, from each surface, as both faces are
+/// that near all along it (module doc, "A crossing with no place").
 fn scored(b: &Branch) -> Option<Length> {
     match b.certificate.curve {
         CurveBound::ToIntersection(d) => Some(d),
         CurveBound::ToSurfaces(d) if b.certificate.stretch.is_some() && !unplaced(b) => Some(d),
+        CurveBound::ToSurfaces(d) if b.withheld() == Some(Withheld::Cut) => Some(d),
         CurveBound::ToSurfaces(_) => None,
     }
 }
@@ -6115,7 +6165,8 @@ impl Follow<'_> {
     }
 
     /// The piece from `(ta, sa)` to `(tb, sb)`, `s` linear over it: cut at `on`'s knots,
-    /// bounded, and halved while its bound is above `tol`; what stays above it is a run.
+    /// bounded (also trying a quadratic correspondence), and halved while its bound is above
+    /// `tol`; what stays above it is a run.
     ///
     /// The pieces wait on a stack, each with its halving depth, the left one on top, so the
     /// runs are met (and [`join`]ed) in order of `t`. Neither the knot cuts (one per knot of
@@ -6173,8 +6224,13 @@ impl Follow<'_> {
                     continue;
                 }
             }
-            let bound =
-                self.gap(ta, sa).max(self.gap(tb, sb)) + self.bend((ta, sa), (tb, sb), sigma);
+            let ends = self.gap(ta, sa).max(self.gap(tb, sb));
+            if ends <= self.tol
+                && fitted::bound(self.c, self.on, (ta, sa), (tb, sb)).is_some_and(|u| u <= self.tol)
+            {
+                continue;
+            }
+            let bound = ends + self.bend((ta, sa), (tb, sb), sigma);
             if matches!(
                 bound.partial_cmp(&self.tol),
                 Some(Ordering::Less | Ordering::Equal)
@@ -6537,6 +6593,56 @@ impl From<BodyqError> for Halt {
     }
 }
 
+/// Whether two planes, looking the same way or opposite ways, are proved to stand no further apart
+/// anywhere in `over`, the box of the faces on them, than the rounding of its own size.
+///
+/// With `n` the cross product of a plane's axes and `o` its origin, `n . (x - o)` is `|n|` times
+/// `x`'s distance from it. The two of these are compared at the box's middle, and their change from
+/// there over the box is the difference of the two `n`: all enclosed, from the planes' numbers as
+/// they stand. So neither where an origin is written on its plane, nor how far it or the box lies,
+/// counts for the limit, and a turn is paid for from the origin it is about. Planes proved apart
+/// throughout the box by less than the limit are not one either.
+fn one_plane([a, b]: [&scx_surface::Plane; 2], over: &Extent3d) -> bool {
+    let normal = |p: &scx_surface::Plane| {
+        let [[ux, uy, uz], [vx, vy, vz]] =
+            [*p.frame().x(), *p.frame().y()].map(|v| [v.x, v.y, v.z].map(Ivl::from));
+        let minor = |a: Ivl, d: Ivl, b: Ivl, c: Ivl| a.mul_ulp(d).sub_ulp(b.mul_ulp(c));
+        [
+            minor(uy, vz, uz, vy),
+            minor(uz, vx, ux, vz),
+            minor(ux, vy, uy, vx),
+        ]
+    };
+    let dot = |[nx, ny, nz]: [Ivl; 3], [x, y, z]: [Ivl; 3]| {
+        nx.mul_ulp(x).add_ulp(ny.mul_ulp(y)).add_ulp(nz.mul_ulp(z))
+    };
+    let spread = |p: Point3, q: Point3| {
+        [(p.x, q.x), (p.y, q.y), (p.z, q.z)].map(|(p, q)| Ivl::from(p).sub_ulp(Ivl::from(q)))
+    };
+    let (na, nb) = (normal(a), normal(b));
+    // Either sense gives a true bound; the one they look along each other in gives the small one.
+    let same = a.frame().z().as_vec().dot(b.frame().z().as_vec()) >= 0.0;
+    let less = |x: Ivl, y: Ivl| if same { x.sub_ulp(y) } else { x.add_ulp(y) };
+    let mid = over.mid();
+    let [ha, hb] = [(a, na), (b, nb)].map(|(p, n)| dot(n, spread(mid, p.frame().origin())));
+    let each = |[a, b, c]: [Ivl; 3], [d, e, f]: [Ivl; 3], g: &dyn Fn(Ivl, Ivl) -> Ivl| {
+        [g(a, d), g(b, e), g(c, f)]
+    };
+    let turn = dot(
+        each(na, nb, &less),
+        each(spread(over.min(), mid), spread(over.max(), mid), &Ivl::hull),
+    );
+    let apart = less(ha, hb).add_ulp(turn);
+    let long = |n: [Ivl; 3]| dot(n, n).sqrt_ulp().lo;
+    // The box's size, from corner to corner: where it lies widens nothing.
+    let size = (over.max() - over.min()).max_dimension();
+    let limit = rounding_of_copies(size).mm() * long(na).min(long(nb));
+    // Zero in the enclosure proves no identity: it is a veto, for planes the enclosure proves apart
+    // are two however far the faces run along them.
+    let known_apart = apart.lo > 0.0 || apart.hi < 0.0;
+    apart.is_finite() && !known_apart && apart.mag() <= limit
+}
+
 /// The pair's faces, their boundaries and the inner searches' width.
 struct Pair<'a> {
     body: &'a Brep,
@@ -6577,6 +6683,36 @@ struct Pair<'a> {
 }
 
 impl Pair<'_> {
+    /// For two faces of one surface with the same edges round both: a point of the lower face
+    /// inside the higher one, and its depth, where that is past the allowance. The two are then
+    /// one region, laid on each other (row PF9165); `None` where they are its two sides, or no
+    /// such point is proved.
+    ///
+    /// Only for the very same surface as numbers, or two planes proved no further apart over the
+    /// faces than the rounding of the faces' own size ([`one_plane`]). Any other two surfaces within the allowance of
+    /// each other may bound a sound body thinner than it, and stay undecided: a box 1e-6 mm high
+    /// comes from a file as its floor and its lid, on the same four edges.
+    fn laid(&self, budget: &mut Budget, stop: &Stop) -> Result<Option<(Point3, Bracket)>, Halt> {
+        let [a, b] = self.faces;
+        let one = match (a.surface(), b.surface()) {
+            (Surface::Plane(x), Surface::Plane(y)) => {
+                let boxes = [a, b].map(Face::bounding_box);
+                matches!(boxes, [Some(p), Some(q)] if one_plane([x, y], &p.union(q)))
+            }
+            (x, y) => x == y,
+        };
+        let Some(p) = one.then(|| a.inner_point()).flatten() else {
+            return Ok(None);
+        };
+        let (on_a, _, _) = self.sd(0, p, budget, stop)?;
+        let (on_b, _, _) = self.sd(1, p, budget, stop)?;
+        let (lo, hi) = (on_a.lo.min(on_b.lo), on_a.hi.min(on_b.hi));
+        Ok((lo > self.allowed)
+            .then(|| Bracket::new(lo, hi))
+            .flatten()
+            .map(|depth| (p, depth)))
+    }
+
     /// Whether every item is proved to score no more than the allowance in uv (see the
     /// module doc): its ends within the allowance of a boundary end of a face it is scored
     /// against cut off, and the rest in cells that lie outside such a face. `false` sends
@@ -7497,6 +7633,7 @@ impl Pair<'_> {
                 .enumerate()
                 .map(|(i, k)| {
                     corner::local(
+                        &mut corner::KeptCorners::default(),
                         self.body,
                         self.faces,
                         self.faces.map(Face::surface),

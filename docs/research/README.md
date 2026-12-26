@@ -132,3 +132,5 @@ names one by its slug, `bug:slug`.
 - [112-geometry-promotion.md](112-geometry-promotion.md) classifies every mid-operation recognition of NURBS geometry as analytic (promotion, stored kind, construction, import) and records which sites the `disable_geometry_promotion` flag gates (PF6194).
 - [113-field-body-round-trip.md](113-field-body-round-trip.md) measures native field replay, triangle oracles and two-sided fit bounds, including a closed sphere preview that reconstructs as a cube.
 - [114-graph-quilt.md](114-graph-quilt.md) gives the single-sheet proof along each principal axis, span bounds, closure to a plane or second graph, exact saddle volume and STEP round trip back to a field.
+- [115-trimmed-distance.md](115-trimmed-distance.md) brackets distance on a trimmed spline, excludes closer interior feet on splines and spheres, tests a polynomial control hull against a witness plane and compares STEP distances with an independent reader.
+- [117-step-corpus.md](117-step-corpus.md) measures signed-distance coverage, work and time on the STEP test files, sorts the undecided calls by reason and compares the answers with an independent reader.

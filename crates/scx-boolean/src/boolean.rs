@@ -348,6 +348,26 @@ pub fn manifold(body: &Brep) -> Result<(), BooleanError> {
     }
 }
 
+/// [`manifold`] of a Boolean's result, which also refuses one whose operands left an edge contact
+/// that the build opened ([`scx_brep::op::Removal::Opened`] named at an edge, row `PF8542`): for a
+/// caller to whom the contact itself is the answer, as a shell's walls that meet along a line.
+///
+/// # Errors
+///
+/// [`BooleanUnsupported::NonManifold`] at an edge of more than two fins, or an edge opened.
+pub fn uncontacted<C>(done: &Done<C>) -> Result<(), BooleanError> {
+    manifold(&done.body)?;
+    let how = scx_brep::op::Removal::Opened;
+    let opened = scx_brep::op::WarningKind::FeatureRemoved { how };
+    let mut warned = done.report.warnings.iter().filter(|w| w.kind == opened);
+    match warned.find(|w| matches!(w.entity, Entity::Edge(_))) {
+        Some(w) => Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
+            at: w.entity,
+        })),
+        None => Ok(()),
+    }
+}
+
 /// Whether `b` is `a` as a Boolean reads it: the same `&Brep`, or a body of the same
 /// resolution whose every face is one face with a face of `a`
 /// ([`congruent`](crate::twin_faces::congruent): a copy of `a` moved over itself, row

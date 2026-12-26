@@ -201,7 +201,7 @@
 4055-chamfer-bar-edge-over-joined-pin#3 refuses blend_too_large
 4101-chamfer-tapered-plug-corners#3 held
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 held
-4143-fillet-notch-rim-on-bspline-ramp#3 invalid 1 findings, first SurfaceFlaw { face: FaceId(13), flaw: Folds, basis: Sampled { owed: SurfaceHealth } }
+4143-fillet-notch-rim-on-bspline-ramp#3 held
 4174-fillet-cylinder-base-arc-ending-at-block-edge#3 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(9), cause: Unresolved { at: Point3 { x: -10.499495108684652, y: 0.10296826131744785, z: 6.999994993899813 }, size: Length(6.932258692415...
 4265-chamfers-meeting-on-a-face-as-tall-as-both#3 held
 4332-two-distance-chamfer-of-spline-rim#3 held

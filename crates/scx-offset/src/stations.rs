@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
-use scx_curve::{Curve, INNER_POLE_ZONE};
+use scx_curve::{Curve, INNER_POLE_ZONE, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -32,6 +32,8 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::error::{OffsetDefect, OffsetError};
+
+mod mitre;
 
 /// The far end of a station meet ([`station_meet`]).
 #[derive(Debug, Clone, Copy)]
@@ -756,7 +758,8 @@ fn station_meet_from(
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a gap read.
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a gap read, and the
+/// inversions' own.
 // perf: 2 x 7 inversions for each gap beside a cut, once per meet (PF3961 fix round): +1% to
 // +13% of the shell op on the ridge lofts (research 88, "PF3961 fix round").
 fn off_offsets(
@@ -798,14 +801,30 @@ fn off_offsets(
                 uv.map(|x| Point2::new(x[2], x[3])),
             ];
             for (s, near) in [sa, sb].into_iter().zip(nears) {
-                let d = s
-                    .invert(p, near, None, budget, stop)
+                let d = inverted(s.invert(p, near, None, budget, stop))?
                     .map_or(f64::INFINITY, |i| i.foot().distance);
                 worst = worst.max(d);
             }
         }
     }
     Ok(worst)
+}
+
+/// An inversion's result, `None` where its search failed inside.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], its own: neither says anything of
+/// where the foot is.
+fn inverted(
+    r: Result<scx_surface::Inversion<scx_num::vector2d::Point2>, scx_surface::SurfaceError>,
+) -> Result<Option<scx_surface::Inversion<scx_num::vector2d::Point2>>, OffsetError> {
+    match r {
+        Ok(i) => Ok(Some(i)),
+        Err(scx_surface::SurfaceError::Stopped) => Err(OffsetError::Stopped),
+        Err(scx_surface::SurfaceError::Exhausted(_)) => Err(OffsetError::Exhausted),
+        Err(_) => Ok(None),
+    }
 }
 
 /// How many parts [`off_offsets`] reads a gap beside a cut in: a sampling density, not a
@@ -827,6 +846,24 @@ fn on_domain(s: &Surface, u: f64, v: f64) -> bool {
     };
     let d = s.domain();
     holds(d.u, u) && holds(d.v, v)
+}
+
+/// How far the parameter of `l`, a line in the parameters of `s`, runs from `t` the way `sign`
+/// says before it leaves the domain of `s`.
+fn line_room(l: &Line2, t: f64, sign: f64, s: &Surface) -> f64 {
+    use scx_num::domain::ParamDomain;
+    let room = |d: ParamDomain, x: f64, w: f64| {
+        let left = match d {
+            ParamDomain::Bounded(e) if w > 0.0 => e.max() - x,
+            ParamDomain::Bounded(e) if w < 0.0 => x - e.min(),
+            ParamDomain::AtLeast { from, .. } if w < 0.0 => x - from,
+            ParamDomain::AtMost { to, .. } if w > 0.0 => to - x,
+            _ => return f64::INFINITY,
+        };
+        left.max(0.0) / w.abs()
+    };
+    let (d, p, w) = (s.domain(), l.point(t), l.direction());
+    room(d.u, p.x, w.x * sign).min(room(d.v, p.y, w.y * sign))
 }
 
 /// The cubic interpolated through the even stations of `points` (its ends included), and its
@@ -865,7 +902,7 @@ fn cubic_through(points: &[(f64, Point3)]) -> Option<(scx_nurbs::NurbsCurve<3>, 
 /// - At both ends: where the moves agree all along, the edge is carried, not met
 ///   ([`smooth_image`]); where they part between the ends it is left to the replacement. The
 ///   carried image runs on past an end whose vertex does not go to its image by the shorter
-///   of the two faces' extension margins, where the source edge's end tangent runs on along
+///   of the two faces' extension margins, or as far as both are continued there, where the source edge's end tangent runs on along
 ///   both faces' continued surfaces (row `PF2722`).
 /// - At one end, the touch end: where its vertex goes to its image (`images`,
 ///   [`crate::smooth::vertex_images`]: every face there moves alike), the meet ends at that
@@ -1011,13 +1048,24 @@ pub(crate) fn creases(
                 } else {
                     dir.as_vec()
                 };
+                // no farther than both faces are continued: one is continued less far than its
+                // margin asks at a side where it comes to its fold sooner (row `PF8954`: a
+                // loft that narrows from a circle to a slot, open at the slot)
+                let run = pa.as_line().zip(pb.as_line()).zip(bases).map_or(
+                    past,
+                    |((la, lb), (ba, bb))| {
+                        let sign = if side == Approach::Above { -1.0 } else { 1.0 };
+                        let room = |l: &Line2, s: &Surface| line_room(l, t, sign, s);
+                        past.min(room(&la, ba).min(room(&lb, bb)) * d.length())
+                    },
+                );
                 // decided up front: the run-on lies on both continued faces, which move it
                 // alike (to the pin's tangent sector), at its middle and its far end
                 let on = [0.5, 1.0].iter().all(|&k| {
-                    run_moves(curve.point(t) + dir * (past * k), budget)
+                    run_moves(curve.point(t) + dir * (run * k), budget)
                         .is_some_and(|(a, b)| crate::smooth::near_tangent(a, b, tol))
                 });
-                if on { past } else { 0.0 }
+                if on { run } else { 0.0 }
             };
             let back = run_end(va, interval.min(), Approach::Above, budget);
             let ahead = run_end(vb, interval.max(), Approach::Below, budget);
@@ -1987,6 +2035,111 @@ fn smooth_piece(
         last = dev;
         n *= 2;
     }
+}
+
+/// The rounds moved in place: each one's exact offset and the part of it its net was fitted over.
+pub(crate) type MovedRounds = BTreeMap<FaceId, (Surface, scx_num::extent2d::Extent2d)>;
+
+/// The mitres of `body`'s rounds moved in place (their exact offsets in `rounds`), each solved
+/// on the exact offsets ([`mitre`], row `PF9011`). Decided from the body and the asks alone: an
+/// edge not given between a moved round and a round beside it (moved in place too, or a cylinder
+/// or torus, its offset in `closed`), with one end, and one only, at a corner that goes to its
+/// image (`images`: every face there moves alike, so there the two rounds touch). The section
+/// stepped along is that of the round whose rail ends with the source mitre ([`mitre::reach`]).
+///
+/// # Errors
+///
+/// [`OffsetError::Unsupported`] ([`crate::OffsetUnsupported::Join`] with
+/// [`crate::JoinWhy::Crease`]) naming a mitre that does not settle or ends before a rail, and
+/// [`crate::BlendWhy::Short`] the round a mitre runs past the end of;
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+pub(crate) fn mitres(
+    body: &Brep,
+    (rounds, closed): (&MovedRounds, &BTreeMap<FaceId, &Surface>),
+    images: &BTreeMap<VertexId, Point3>,
+    given: &BTreeMap<EdgeId, Curve>,
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(EdgeId, Stations)>, OffsetError> {
+    let mut out = Vec::new();
+    let mut read = BTreeSet::new();
+    for edge in rounds
+        .keys()
+        .filter_map(|&f| body.face(f))
+        .flat_map(|f| f.uses().map(scx_brep::Use::edge).collect::<Vec<_>>())
+    {
+        if given.contains_key(&edge.id()) || !read.insert(edge.id()) {
+            continue;
+        }
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            continue;
+        };
+        let uses: Vec<_> = edge.uses().collect();
+        let [ua, ub] = uses[..] else {
+            continue;
+        };
+        if ua.face().id() == ub.face().id() {
+            continue;
+        }
+        let [start, end] = edge.ends();
+        let (from_start, corner) = match (images.get(&start), images.get(&end)) {
+            (Some(&p), None) => (true, p),
+            (None, Some(&p)) => (false, p),
+            _ => continue,
+        };
+        let offset = |f: FaceId| {
+            rounds.get(&f).map(|r| &r.0).or_else(|| {
+                let s = closed.get(&f).copied()?;
+                matches!(s, Surface::Cylinder(_) | Surface::Torus(_)).then_some(s)
+            })
+        };
+        let (Some(xa), Some(xb)) = (offset(ua.face().id()), offset(ub.face().id())) else {
+            continue;
+        };
+        let refused = || {
+            OffsetError::Unsupported(crate::error::OffsetUnsupported::Join {
+                edge: Some(edge.id()),
+                why: crate::error::JoinWhy::Crease,
+            })
+        };
+        let (vertex, zone) = (
+            if from_start { end } else { start },
+            body.resolution().zone().mm(),
+        );
+        let reach = |on: &scx_brep::Use<'_>, beside: &scx_brep::Use<'_>| {
+            rounds
+                .contains_key(&on.face().id())
+                .then(|| mitre::reach(on, beside, from_start, vertex, zone))
+                .flatten()
+        };
+        // the round whose own rail ends with the mitre, else the one that goes on to its rail
+        let (on, other, round, beside, far) = match (reach(&ua, &ub), reach(&ub, &ua)) {
+            (Some((far, true)), _) => (ua, ub, xa, xb, far),
+            (_, Some((far, true))) => (ub, ua, xb, xa, far),
+            (Some((far, _)), _) => (ua, ub, xa, xb, far),
+            (_, Some((far, _))) => (ub, ua, xb, xa, far),
+            (None, None) => return Err(refused()),
+        };
+        let UseGeom::Pcurve { curve: pcurve, .. } = on.geom() else {
+            continue;
+        };
+        let ask = mitre::Ask {
+            fitted: [on.face().id(), other.face().id()]
+                .map(|f| rounds.get(&f).map(|&(_, over)| (f, over))),
+            round,
+            beside,
+            pcurve,
+            interval: *interval,
+            from_start,
+            corner,
+            far,
+            bound,
+        };
+        let made = mitre::mitre(&ask, body.resolution(), budget, stop)?.ok_or_else(refused)?;
+        out.push((edge.id(), made));
+    }
+    Ok(out)
 }
 
 /// The record of a sampled curve that deviates `dev_mm` from its samples, owed `owed`.

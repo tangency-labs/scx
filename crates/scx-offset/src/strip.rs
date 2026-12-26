@@ -78,7 +78,8 @@ use crate::extinct::{Halfspace, one_sided, plane_of};
 
 mod ball;
 mod curved;
-mod short;
+pub(crate) mod opening;
+pub(crate) mod short;
 
 use curved::{MeridianCurve, closed_curved_section};
 

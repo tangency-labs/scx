@@ -615,6 +615,7 @@ impl Branch {
         match (c.curve, &c.walls) {
             (CurveBound::ToIntersection(_), _) | (_, None) => None,
             _ if c.displaced => Some(Withheld::Displaced),
+            _ if c.at_cut => Some(Withheld::Cut),
             _ => Some(Withheld::Strip),
         }
     }
@@ -622,7 +623,8 @@ impl Branch {
     /// How the surfaces meet along it: what its certificate claims. A branch through a
     /// crossing strip ([`Certificate::walls`]) claims only [`CurveBound::ToSurfaces`] (its
     /// spans proved against the walls are bound by their distance to both, PF3776), but the
-    /// surfaces cross there: it is [`Contact::Transversal`].
+    /// surfaces cross there: it is [`Contact::Transversal`]. So is one over the cut of a net whose
+    /// rows are apart ([`Withheld::Cut`]).
     #[must_use]
     pub const fn contact(&self) -> Contact {
         match self.certificate.curve {
@@ -765,6 +767,9 @@ pub struct Certificate {
     /// The surfaces traced stood off the stored ones, and where the stored ones cross along this
     /// branch is not proved ([`Withheld::Displaced`]).
     pub displaced: bool,
+    /// It meets a cut of a closed net whose two rows are apart ([`Withheld::Cut`], row PF9189).
+    /// `curve` is then [`CurveBound::ToSurfaces`], and `walls` empty.
+    pub at_cut: bool,
 }
 
 /// Why a branch the surfaces cross along claims its distance from both alone
@@ -777,6 +782,10 @@ pub enum Withheld {
     /// The surfaces were moved to be traced and stand off their stored places there, and beside a
     /// near tangency the crossing of the stored ones may lie any way off (row PF7605).
     Displaced,
+    /// It meets the cut of a closed net whose first and last rows are apart, where the surface jumps
+    /// (row PF9189). The curve runs on through the step, and on the plane across it there the
+    /// surfaces may have no point in common.
+    Cut,
 }
 
 /// What the pin's span test read of a branch whose spans the march's sampled arm took
@@ -1052,6 +1061,7 @@ mod tests {
             walls: None,
             read,
             displaced: false,
+            at_cut: false,
             stretch: None,
         };
         let read = Reading {

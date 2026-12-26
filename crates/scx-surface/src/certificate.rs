@@ -43,7 +43,7 @@ pub use circle::{Turn, arc_sweep, on_circle, turn_about_axis};
 pub use kind::{Analytic, on_analytic};
 pub(crate) use kind::{Local, Placed, prove};
 pub use span::{Node, SpanBound, SpanCertificate, span_bound};
-pub(crate) use tilt::offset_excess;
+pub(crate) use tilt::{most_tilt, offset_excess};
 
 use crate::error::SurfaceError;
 use crate::nurbs_invert::{Hb, spans, up};

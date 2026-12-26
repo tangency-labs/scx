@@ -153,7 +153,7 @@ use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqDefect, BodyqError};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Warning, WarningKind};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
@@ -274,6 +274,16 @@ pub enum KeepError {
         /// That face.
         face: FaceId,
     },
+    /// The blend of a circular rim would leave a gap under a boss that overhangs it, which
+    /// [`crate::WallFoot::Stop`] never does (row PF9317; PF9334 is to build it filled).
+    GapUnder {
+        /// The face the boss stands on.
+        support: FaceId,
+        /// The picked rim.
+        edge: scx_brep::EdgeId,
+        /// The boss's wall over the gap, where one that stands on `support` is told.
+        over: Option<FaceId>,
+    },
     /// The body's other solids were not set aside from the one the picks are on (row PF8677).
     Others(ErrorKind),
     /// Something of the body stands in the way of the cuts at a flat end, and a sheet, a wire or a
@@ -296,6 +306,7 @@ impl KeepError {
             | Self::MouthNotTold { .. }
             | Self::Planes { .. }
             | Self::Beside { .. }
+            | Self::GapUnder { .. }
             | Self::Loose => ErrorKind::Unsupported,
             Self::Others(kind) => *kind,
             Self::SealedCut { .. } | Self::SidesDoNotClose { why: None, .. } => ErrorKind::Refused,
@@ -340,6 +351,10 @@ impl core::fmt::Display for KeepError {
                 f,
                 "another face of the solid stands in or beside what the band of the flat's own rim \
                  takes"
+            ),
+            Self::GapUnder { .. } => write!(
+                f,
+                "a boss hangs over the blend of the rim, which would leave a gap under it"
             ),
             Self::Loose => write!(
                 f,
@@ -389,6 +404,8 @@ struct Feature {
     /// The cuts in a boss's own faces, for a boss in a concave round's band ([`bores`]): none of
     /// their faces is in `faces`.
     bores: Vec<Feature>,
+    /// Whether it is a cut that runs on through the body to other mouths.
+    open: bool,
 }
 
 /// A cut in a concave round's band: one that runs on through the body (a hole whose faces, from
@@ -790,6 +807,29 @@ pub(crate) fn ahead(
                     let Some(footbox) = loop_box(l).filter(|_| whole || touches || astride) else {
                         continue;
                     };
+                    // a footprint is an inner loop: the face's outline round a hole whose rim is
+                    // asked is none, however far past it the blend goes (row PF9278)
+                    let record = face.record().loops.get(at);
+                    if normal.is_some()
+                        && record.and_then(|x| x.is_outer(face.surface())) == Some(true)
+                    {
+                        continue;
+                    }
+                    // a loop round a rim's axis holds the blend's whole contact circle, and the
+                    // flat the blend would leave with it (row PF9205). A concave rim's ball rests
+                    // on that loop, which shapes the round and is no feature of it. Under a ball
+                    // as wide as the bar the band is the whole flat (row PF9074): nothing is left
+                    // there for a loop to hold
+                    let point = matches!(band, Band::Ring { radii, .. } if !radii[0].is_finite());
+                    let about = match along {
+                        Along::Ring { centre, .. } if normal.is_some() && !point => {
+                            goes_round(&face, at, centre, zone, &mut budget, cx)?
+                        }
+                        _ => false,
+                    };
+                    if about && concave {
+                        continue;
+                    }
                     let planar = match normal {
                         Some(normal) => {
                             let (at, x_dir) = band.frame_at();
@@ -814,6 +854,13 @@ pub(crate) fn ahead(
                     else {
                         continue;
                     };
+                    // so a blind hole alone is kept there. A boss stops the blend at its foot, or
+                    // lets it roll past, as [`crate::EdgeOverflow`] says (Brett D134 to D136), and
+                    // the insert carries the blend over a through bore's walls: neither is a
+                    // feature of the band
+                    if about && (feature.column.is_some() || feature.open) {
+                        continue;
+                    }
                     // astride a convex round a cut takes the blend as it is (the same body
                     // either way), and so does what neither a column nor a prism keeps
                     let kept = feature.column.is_some() || (concave && feature.through.is_some());
@@ -866,7 +913,7 @@ pub(crate) fn ahead(
                     of_edge.extend(all().map(|_| edge));
                     if contact.is_none()
                         && feature.column.is_some()
-                        && goes_round(&face, at, foot_at)
+                        && goes_round(&face, at, foot_at, zone, &mut budget, cx)?
                     {
                         past.push(edge);
                     }
@@ -1175,18 +1222,37 @@ impl Along {
     }
 }
 
-/// Whether loop `at` of the plane face `face` goes round its point `p`: read by itself, as a hole's
-/// loop bounds the plane outside it. A point it does not tell, on the loop, counts as inside it.
-fn goes_round(face: &scx_brep::Face<'_>, at: usize, p: Point3) -> bool {
-    let (Surface::Plane(plane), rec) = (face.surface(), face.record()) else {
-        return false;
+/// Whether loop `at` of `face`, a plane or a net proved one, goes round its point `p`: read by
+/// itself, as a hole's loop bounds the plane outside it. A point it does not tell, on the loop,
+/// counts as inside it; one not on the face's surface, as a net's that ends short of it, as outside.
+///
+/// # Errors
+///
+/// A spent budget and a stop, from the inversion of `p` on a net.
+fn goes_round(
+    face: &scx_brep::Face<'_>,
+    at: usize,
+    p: Point3,
+    zone: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let rec = face.record();
+    let uv = if let Surface::Plane(plane) = face.surface() {
+        let (o, f) = (p - plane.frame().origin(), plane.frame());
+        Point2::new(o.dot(*f.x()), o.dot(*f.y()))
+    } else {
+        match face.surface().invert(p, None, None, budget, cx.stop) {
+            Ok(i) if i.foot().distance <= zone => i.foot().at,
+            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(InsertError::Stopped),
+            Ok(_) | Err(_) => return Ok(false),
+        }
     };
-    let (o, f) = (p - plane.frame().origin(), plane.frame());
-    let uv = Point2::new(o.dot(*f.x()), o.dot(*f.y()));
-    rec.loops.get(at).is_some_and(|l| {
+    Ok(rec.loops.get(at).is_some_and(|l| {
         let alone = scx_brep::FaceRecord::new(rec.surface.clone(), rec.sides, vec![l.clone()]);
         alone.contains_uv(uv) != Some(scx_brep::UvSide::Inside)
-    })
+    }))
 }
 
 /// The feet, on `faces` in turn, of the ball of a convex rim's round as wide as
@@ -1735,7 +1801,8 @@ impl Band {
 
     /// `reach` grown by the circle of radius `r` about `c` square to the unit `n`: along a
     /// unit direction `u` it spans `c·u ± r sqrt(1 - (n·u)²)` exactly; about a rim's axis (a
-    /// circle in the ring's plane) it lies within `r` of its centre.
+    /// circle in the ring's plane) it lies from `|d - r|` to `d + r`, `d` its centre's distance:
+    /// one that goes round the axis keeps clear of it (row `PF9205`).
     fn disc(&self, c: Point3, n: Vec3, r: f64, reach: &mut Reach) {
         match self {
             Self::Slabs { at, slabs, .. } => {
@@ -1750,7 +1817,7 @@ impl Band {
                 let w = c - centre;
                 let d = (w - axis * w.dot(axis)).length();
                 if let Some(span) = reach.0.first_mut() {
-                    grow(span, (d - r).max(0.0), d + r);
+                    grow(span, (d - r).abs(), d + r);
                 }
             }
         }
@@ -1758,7 +1825,8 @@ impl Band {
 
     /// `reach` grown by the whole ellipse `c + a cos φ x + b sin φ y` (`x` and `y` its unit
     /// axes). Along a unit direction `u` the ellipse spans `c·u ± sqrt((a x·u)² + (b y·u)²)`
-    /// exactly; about a rim's axis it lies within its longer semi-axis of its centre.
+    /// exactly; about a rim's axis it lies within its longer semi-axis of its centre, and no
+    /// nearer to that than its shorter one.
     fn ellipse(&self, c: Point3, (x, a): (Vec3, f64), (y, b): (Vec3, f64), reach: &mut Reach) {
         let half = |u: Vec3| fmath::hypot(a * x.dot(u), b * y.dot(u));
         match self {
@@ -1773,7 +1841,7 @@ impl Band {
                 let d = (w - axis * w.dot(axis)).length();
                 let r = a.max(b);
                 if let Some(span) = reach.0.first_mut() {
-                    grow(span, (d - r).max(0.0), d + r);
+                    grow(span, (d - r).max(a.min(b) - d).max(0.0), d + r);
                 }
             }
         }
@@ -2322,6 +2390,7 @@ fn feature(
                 column: None,
                 through: None,
                 bores: Vec::new(),
+                open: true,
             }));
         }
         let Some((normal, frame, Some(segs))) = planar else {
@@ -2344,6 +2413,7 @@ fn feature(
             column: None,
             through: Some(through),
             bores: Vec::new(),
+            open: true,
         }));
     }
     if !boss {
@@ -2370,6 +2440,7 @@ fn feature(
             column: None,
             through,
             bores: Vec::new(),
+            open: false,
         }));
     }
     // a boss a bore runs through leaks by it: its faces end at the bore's far mouth
@@ -2515,6 +2586,7 @@ fn feature(
         }),
         through: None,
         bores,
+        open: false,
     }))
 }
 
@@ -4847,6 +4919,17 @@ pub(crate) fn blend_kept(
         mut made,
         corners: mut shaped,
     } = step_within(&deleted.body, asks, opts, cx)?;
+    // what that blend says of the picks holds for the whole one (a far edge rolled past, row PF9623)
+    let of_pick = |w: &Warning| {
+        matches!(w.kind, WarningKind::PickNotHonoured { .. })
+            && asks
+                .iter()
+                .flat_map(|a| &a.edges)
+                .any(|&e| w.entity == Entity::Edge(e))
+    };
+    for w in done.report.warnings.iter().filter(|w| of_pick(w)) {
+        cx.scratch.note_warning(*w);
+    }
     let mut work = done.report.work;
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
     let mut at = done.body;
@@ -5967,6 +6050,16 @@ impl scx_brep::Located for KeepError {
             Self::Unbounded { support, .. } => support.loci(),
             Self::MouthNotTold { support, other, .. } => [support.loci(), other.loci()].concat(),
             Self::Planes { edge } => edge.loci(),
+            Self::GapUnder {
+                support,
+                edge,
+                over,
+            } => [
+                support.loci(),
+                edge.loci(),
+                over.map_or_else(Vec::new, |f| f.loci()),
+            ]
+            .concat(),
             Self::BoreNotCarried {
                 support,
                 other,

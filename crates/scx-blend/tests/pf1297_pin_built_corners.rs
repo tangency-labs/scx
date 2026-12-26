@@ -177,20 +177,22 @@ fn octa(r: f64) -> (Brep, [Point3; 6]) {
     (solid(&v, &faces), v)
 }
 
-/// Row `BL29c`: the pentagonal apex's five rounds alone. The pin builds it (21 faces).
+/// Row `BL29c`: the pentagonal apex's five rounds alone. The pin builds it (21 faces), its
+/// patch of the least degree certified, 907.732621900553; scx's is of degree 9 (row `PF8801`).
 #[test]
-fn the_pentagonal_apex_s_rounds_build_as_the_pin_s() {
+fn the_pentagonal_apex_s_rounds_build() {
     let (body, apex) = pentagonal();
     let asks = [round(edges_at(&body, apex), 1.0)];
-    built(&body, &asks, &BlendOptions::default(), 907.732_621_900_553);
+    built(&body, &asks, &BlendOptions::default(), 907.733_760_616);
 }
 
-/// Row `BL29c`: every edge of the pentagonal pyramid. The pin builds it (31 faces).
+/// Row `BL29c`: every edge of the pentagonal pyramid. The pin builds it (31 faces),
+/// 866.754978385445, the apex's patch as above.
 #[test]
-fn the_pentagonal_pyramid_rounded_everywhere_builds_as_the_pin_s() {
+fn the_pentagonal_pyramid_rounded_everywhere_builds() {
     let (body, _) = pentagonal();
     let asks = [round(body.edges().map(scx_brep::Edge::id).collect(), 1.0)];
-    built(&body, &asks, &BlendOptions::default(), 866.754_978_385_445);
+    built(&body, &asks, &BlendOptions::default(), 866.756_117_101);
 }
 
 /// Row `BL29c`: the rectangle a hair off square, whose inner planes meet on a ridge about 4.5e-6

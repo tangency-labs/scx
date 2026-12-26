@@ -306,6 +306,7 @@ pub(super) fn on_neighbour(
             extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
             proved: [None, None],
             settles: false,
+            passes_side: [false; 2],
             // the swapped rail is on its face; the other keeps its continued support
             past: {
                 let mut past = tracer.past;
@@ -340,11 +341,12 @@ pub(super) fn on_neighbour(
             on_meeting: tracer.on_meeting,
             proofs: tracer.proofs,
             grown: None,
+            stretch: super::Stretch::Edge,
             flat_past: [[None; 2]; 2],
             ring_rail: None,
             planned: None,
             far_edge: [None; 2],
-            free_end: false,
+            after_exit: tracer.after_exit,
             creased: tracer.creased,
         };
         let reading = Reading {

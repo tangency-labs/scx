@@ -20,6 +20,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, Origin};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -467,9 +468,21 @@ fn a_bores_mouth_is_chamfered_the_same_wherever_the_posts_seam_runs() {
             size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
             section: Section::Chord,
         };
-        let got = with_cx(|cx| blend(&body, &[ask], cx)).unwrap().done.body;
-        full_clean(&got, &format!("seam at {seam}"));
-        let removed = vol(&body) - vol(&got);
-        assert!((removed - REMOVED).abs() < TOL, "seam at {seam}: {removed}");
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = blend(&body, core::slice::from_ref(&ask), &mut cx)
+                .unwrap()
+                .done
+                .body;
+            full_clean(&got, &format!("seam at {seam} {proofs:?}"));
+            let removed = vol(&body) - vol(&got);
+            assert!(
+                (removed - REMOVED).abs() < TOL,
+                "seam at {seam} {proofs:?}: {removed}"
+            );
+        }
     }
 }

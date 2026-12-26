@@ -411,6 +411,9 @@ fn cylinders_near_the_tee_state_how_far() {
         (0.0, 1.5 * tol / big, true),
         (0.0, 0.5, true),
         (0.3, 0.5, true),
+        (-0.3, 0.5, true),
+        (0.8, 0.0, false),
+        (-0.8, 0.0, false),
         (1.5, 0.5, false),
     ] {
         let axis = Vec3::new(1.0, 0.0, tilt);
@@ -445,7 +448,21 @@ fn cylinders_near_the_tee_state_how_far() {
                 if exact {
                     assert_eq!(stated, 0.0, "{what}");
                 } else {
-                    assert!(stated > 0.0 && stated <= tol, "{what}: {stated}");
+                    // Even obliquely the gap opens by at most half the tolerance here.
+                    // Charging the full opening and the missing arc together exceeds it.
+                    assert!(stated > 0.0 && stated <= 0.5 * tol, "{what}: {stated}");
+                }
+                if tilt == 0.0 {
+                    // At height h = y + r the true section has x² = h (2r - h)
+                    // and z² = (h - g) (2R + g - h). Squared distance from
+                    // (0, g - r, 0) is h (2r - h) + 2R (h - g), increasing on
+                    // [max(g, 0), 2r] since R > r. Read g from the input axes.
+                    let g = o.y - (big - r);
+                    let h = g.max(0.0);
+                    let d = (h * (2.0 * r - h) + 2.0 * big * (h - g)).sqrt();
+                    let node = Point3::new(0.0, g - r, 0.0);
+                    assert!(points[0].distance(node) <= 1e-12 * big);
+                    assert!(d <= stated, "{what}: node distance {d} past {stated}");
                 }
                 let bar = if exact { 1e-12 * big } else { stated };
                 let (t0, t1) = (c.span.min(), c.span.max());
@@ -777,4 +794,240 @@ fn measured(
             .fold(0.0, f64::max)
     };
     far.max(off(&close, &truth)).max(off(&truth, &close))
+}
+
+/// The cylinders share an internal tangent, but the two radii are
+/// close enough that cancelling the large cosine terms lost the
+/// weight of each end control during conversion to Bernstein form.
+#[test]
+fn close_cylinder_radii_keep_the_two_lobes() {
+    let d = 1. / 32768.;
+    let small = cylinder([0.; 3], [0., 0., 1.], [1., 0., 0.], 4., [-10., 10.]);
+    let big = cylinder([0., d, 0.], [1., 0., 0.], [0., 1., 0.], 4. + d, [-10., 10.]);
+    for result in [solve(&small, &big), solve(&big, &small)] {
+        let (curves, points) = pieces(&result);
+        assert_eq!(curves.len(), 2);
+        assert_eq!(points.len(), 1);
+        for c in curves {
+            assert!(matches!(c.curve, Curve::Nurbs(_)));
+            assert_eq!(c.near, Length::ZERO);
+            for i in 0..=4096 {
+                let t = c.span.min() + (c.span.max() - c.span.min()) * f64::from(i) / 4096.;
+                let p = c.curve.point(t);
+                assert!((p.x * p.x + p.y * p.y - 16.).abs() < 1e-10);
+                let y = p.y - d;
+                assert!((y * y + p.z * p.z - (4. + d) * (4. + d)).abs() < 1e-10);
+            }
+        }
+    }
+}
+
+/// A ring torus whose hole is small beside it keeps its two lobes: the weight at a lobe's
+/// middle is the hole's radius `d`, which is not made as the difference of two radii.
+#[test]
+fn a_torus_with_a_small_hole_keeps_the_two_lobes() {
+    for d in [1.0 / 1024.0, 1.0 / 1_048_576.0, 1.0 / 1_073_741_824.0] {
+        let [big, small] = [4.0, 4.0 - d];
+        let up = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let (torus, wall) = (ring(up, [big, small], WHOLE), upright(d, 20.0));
+        for result in [solve(&torus, &wall), solve(&wall, &torus)] {
+            let (curves, points) = pieces(&result);
+            assert_eq!((curves.len(), points.len()), (2, 1), "{d}");
+            for c in curves {
+                assert_eq!(c.near, Length::ZERO);
+                for i in 0..=4096 {
+                    let t = c.span.min() + (c.span.max() - c.span.min()) * f64::from(i) / 4096.0;
+                    let p = c.curve.point(t);
+                    let rho = (p.x * p.x + p.y * p.y).sqrt() - big;
+                    let off = (rho * rho + p.z * p.z).sqrt() - small;
+                    assert!(
+                        (p.y - d).abs() < 1e-14 && off.abs() < 1e-10,
+                        "{d} {t} {off}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What a curve beside the tee states covers the rounding of the lobe it is, not of the same lobe
+/// run the other way: at slanted axes the two ends' weights differ and each way is made from its
+/// own first end. Both orders, so that each lobe is returned both ways.
+#[test]
+fn a_near_tees_curves_state_their_own_rounding() {
+    let (r, off_axis) = (3.0, 1.5e-5);
+    let z = Vec3::new(fmath::cos(0.7), 0.0, fmath::sin(0.7));
+    let axes = [
+        (Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)),
+        (Point3::new(0.0, off_axis, 0.0), z),
+    ];
+    let made = |(o, z): (Point3, Vec3), r: f64| {
+        let (o, z) = ([o.x, o.y, o.z], [z.x, z.y, z.z]);
+        cylinder(o, z, [0.0, 1.0, 0.0], r, [-10.0, 10.0])
+    };
+    let small = made(axes[0], r);
+    let large = made(axes[1], r + off_axis);
+    // the form is of the larger first
+    let read = |(s, _): &(Surface, Extent2d)| {
+        let Surface::Cylinder(c) = s else {
+            panic!("{s:?}")
+        };
+        (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm())
+    };
+    let ((ob, zb, rb), (oa, za, ra)) = (read(&small), read(&large));
+    let (tol, axes) = (1e-5, [(oa, za), (ob, zb)]);
+    let (triple, near) = super::near_tee(axes, ra, rb, tol).unwrap();
+    let (trig, _) = super::crossing_form(axes, ra, rb, &triple);
+    let tol_of = Resolution::new(Length::from_mm(tol)).unwrap();
+    let mut ways = [false; 2];
+    for (x, y) in [(&small, &large), (&large, &small)] {
+        let answer = intersect(&x.0, &x.1, &y.0, &y.1, [Accuracy::ZERO; 2], tol_of);
+        let (curves, _) = pieces(&answer);
+        assert_eq!(curves.len(), 2);
+        for c in curves {
+            let Curve::Nurbs(n) = &c.curve else {
+                panic!("{c:?}")
+            };
+            let mut found = 0;
+            for (second, flip) in [(false, false), (false, true), (true, false), (true, true)] {
+                let (own, off) = super::lobe(&trig, second, flip, tol).unwrap();
+                let (_, other) = super::lobe(&trig, second, !flip, tol).unwrap();
+                if own.points() == n.points() && own.weights() == n.weights() {
+                    found += 1;
+                    ways[usize::from(flip)] = true;
+                    assert!((off - other).abs() > 1e-13, "{off:e} {other:e}");
+                    assert!(
+                        c.near.mm() >= near + off,
+                        "{:e} {near:e} {off:e}",
+                        c.near.mm()
+                    );
+                }
+            }
+            assert_eq!(found, 1);
+        }
+    }
+    assert_eq!(ways, [true; 2]);
+}
+
+/// A point of the section of a cylinder of radius `big` and one of radius `r` near their tee
+/// (row `PF9643`), whose axes make an angle of cosine `k` and stand `big - r + gap` apart: at
+/// `psi` round the smaller one, on the branch `side` (1 or -1), from the node along the common
+/// perpendicular, across it and along the smaller one's axis. `None` where the smaller cylinder
+/// stands outside the larger one at `psi`. `gap = 0` is the tee.
+fn section_at([big, r, k, gap]: [f64; 4], psi: f64, side: f64) -> Option<Point3> {
+    let half = fmath::sin(0.5 * psi);
+    let (v, z) = (2.0 * r * half * half, r * fmath::sin(psi));
+    let y2 = (v - gap) * (2.0 * big - v + gap);
+    let along = (k * z + side * y2.max(0.0).sqrt()) / (1.0 - k * k).sqrt();
+    (y2 >= 0.0).then_some(Point3::new(gap - v, z, along))
+}
+
+/// How far `p` is from the branch `side` of the section [`section_at`] gives, from a scan of the
+/// angles `grid` and a narrowing beside the best of them.
+fn off_section(of: [f64; 4], side: f64, p: Point3, grid: &[f64]) -> f64 {
+    let far = |psi: f64| section_at(of, psi, side).map_or(f64::MAX, |q| q.distance(p));
+    let at = (0..grid.len())
+        .min_by(|&i, &j| far(grid[i]).total_cmp(&far(grid[j])))
+        .unwrap();
+    let mut lo = grid[at.saturating_sub(1)];
+    let mut hi = grid[(at + 1).min(grid.len() - 1)];
+    let best = far(grid[at]);
+    for _ in 0..40 {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if far(a) <= far(b) { hi = b } else { lo = a }
+    }
+    best.min(far(0.5 * (lo + hi)))
+}
+
+/// What the curves of two cylinders near the tee state holds both ways: no point of the true
+/// section is farther than that from the tee's curve, nor the other way about. At square axes
+/// it is `sqrt(R / r)` of the distance found, so no wider than the radii make it. Radii nearly
+/// equal, middling and far apart, axes square and oblique to both sides, the gap to both sides,
+/// the pair in both orders. Each branch is measured against itself, and the farther of the two
+/// against every record, of either order and either curve.
+#[test]
+fn near_the_tee_no_point_stands_farther_than_stated() {
+    let res = Resolution::new(Length::from_mm(1e-2)).unwrap();
+    let none = [Accuracy::ZERO; 2];
+    let tol = coincident(res, none[0], none[1]).mm();
+    let big = 5.0_f64;
+    for r in [4.0_f64, 3.0, 0.5] {
+        for k in [0.0_f64, 0.5, -0.5, 0.9] {
+            for sign in [1.0, -1.0] {
+                let s = (1.0 - k * k).sqrt();
+                let gap = sign * (0.2 * tol * s) * (0.2 * tol * s) / (2.0 * big);
+                let what = format!("r {r} cosine {k} gap {gap:e}");
+                let thin = cylinder([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r, [-60.0, 60.0]);
+                let axis = Vec3::new(s, 0.0, k);
+                let o = Point3::new(0.0, big - r + gap, 0.0) - axis * 60.0;
+                let wide = cylinder(p3(o), [s, 0.0, k], [0.0, 1.0, 0.0], big, [0.0, 120.0]);
+                let mut stated = Vec::new();
+                for (a, b) in [(&thin, &wide), (&wide, &thin)] {
+                    let got = intersect(&a.0, &a.1, &b.0, &b.1, none, res);
+                    let (curves, points) = pieces(&got);
+                    assert_eq!((curves.len(), points.len()), (2, 1), "{what}");
+                    stated.extend(curves.iter().map(|c| c.near.mm()));
+                }
+                // the angles gather at the end of the missing arc
+                let arc = 2.0 * fmath::asin((0.5 * gap.abs() / r).sqrt());
+                let mut grid = vec![0.0];
+                for i in 0..=150 {
+                    let t = f64::from(i) / 150.0;
+                    let out = arc * fmath::exp(t * fmath::ln(core::f64::consts::PI / arc));
+                    for psi in [arc * t, arc * (1.0 + 1e-3 * t * t), out] {
+                        grid.extend([psi, -psi]);
+                    }
+                }
+                grid.sort_by(f64::total_cmp);
+                let (near, tee) = ([big, r, k, gap], [big, r, k, 0.0]);
+                let mut off = 0.0_f64;
+                for &psi in grid.iter().step_by(7).chain([&0.0, &arc, &-arc]) {
+                    for side in [1.0, -1.0] {
+                        for (from, to) in [(near, tee), (tee, near)] {
+                            if let Some(p) = section_at(from, psi, side) {
+                                off = off.max(off_section(to, side, p, &grid));
+                            }
+                        }
+                    }
+                }
+                for record in stated {
+                    assert!(off <= record, "{what}: {off:e} past the stated {record:e}");
+                    if k == 0.0 {
+                        let widest = 1.01 * off * (big / r).sqrt();
+                        assert!(record <= widest, "{what}: {record:e} for {off:e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A thin rod nearly along a thick one, the gap at 95 parts in a hundred of the largest whose
+/// opening and way round the missing arc fit the tolerance together: the closed form takes it
+/// and states less. (Both parts of the shift taken at the larger radius give 1.07 tolerances
+/// here, and the pair was refused.)
+#[test]
+fn a_thin_rod_far_off_square_keeps_the_closed_form() {
+    let res = Resolution::new(Length::from_mm(1e-4)).unwrap();
+    let none = [Accuracy::ZERO; 2];
+    let tol = coincident(res, none[0], none[1]).mm();
+    let (big, r, k) = (5.0_f64, 0.1_f64, 0.99_f64);
+    let s = (1.0 - k * k).sqrt();
+    let per_root = (2.0 * big).sqrt() / s + (5.0 * r).sqrt() * (1.0 + k / s);
+    let gap = (0.95 * tol / per_root) * (0.95 * tol / per_root);
+    let thin = cylinder([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r, [-60.0, 60.0]);
+    let o = Point3::new(0.0, big - r + gap, 0.0) - Vec3::new(s, 0.0, k) * 60.0;
+    let wide = cylinder(p3(o), [s, 0.0, k], [0.0, 1.0, 0.0], big, [0.0, 120.0]);
+    for (a, b) in [(&thin, &wide), (&wide, &thin)] {
+        let got = intersect(&a.0, &a.1, &b.0, &b.1, none, res);
+        let (curves, points) = pieces(&got);
+        assert_eq!((curves.len(), points.len()), (2, 1));
+        for c in curves {
+            assert!(
+                c.near.mm() > 0.0 && c.near.mm() <= 0.85 * tol,
+                "{:?}",
+                c.near
+            );
+        }
+    }
 }

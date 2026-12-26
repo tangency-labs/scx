@@ -170,11 +170,11 @@ fn cut(n: &NurbsSurface<3>, clip: &Extent2d) -> Option<Cut> {
         let (a, b) = range(&n.domain(), axis);
         let (lo, hi) = range(clip, axis);
         if a < lo && lo < b {
-            net = net.split(axis, lo).ok()?.1;
+            net = net.split_rounded(axis, lo).ok()?.1;
             levels += kv.degree();
         }
         if a < hi && hi < b {
-            net = net.split(axis, hi).ok()?.0;
+            net = net.split_rounded(axis, hi).ok()?.0;
             levels += kv.degree();
         }
     }
@@ -734,6 +734,7 @@ fn branch(
             walls: None,
             read: None,
             displaced: false,
+            at_cut: false,
             stretch: None,
         },
     })

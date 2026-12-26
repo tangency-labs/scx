@@ -70,7 +70,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::fit::{Ended, FitError};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, Closest, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
     PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
@@ -4242,7 +4242,9 @@ const fn off_pole(e: PcurveWriteError, after_point: bool) -> PcurveWriteError {
 /// only; what is left across it the next joint holds, as after a periodic pole's turn.
 /// Decided from the net before it is written: the part of the iso line from `start` to
 /// `target` is proved within `reach` of one point ([`NurbsSurface::collapsed`], certified on
-/// the control points).
+/// the control points). An offset of a net is one point along that line where the net is and its
+/// normal has one limit there ([`Surface::is_smooth_pole`], row `PF9136`: the net of the next offset
+/// takes these uses as they are).
 fn open_pole(
     surface: &Surface,
     start: Point2,
@@ -4251,19 +4253,62 @@ fn open_pole(
     periods: [Option<f64>; 2],
     run: u32,
 ) -> Option<Vec2> {
-    let Surface::Nurbs(n) = surface else {
-        return None;
+    // the net the line is read on, and which of its parameters run the other way there
+    let (n, [fu, fv], moved) = match surface {
+        Surface::Nurbs(n) => (n, [false; 2], None),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Offset(o) => match o.base() {
+                Surface::Nurbs(n) => (n, o.flip(), Some(o.base())),
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
     };
+    let of = |x: f64, flip: bool| if flip { -x } else { x };
     [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
         let (d, period, range) = match axis {
-            ParamAxis::U => (target.x - start.x, periods[0], [start.x, target.x]),
-            ParamAxis::V => (target.y - start.y, periods[1], [start.y, target.y]),
+            ParamAxis::U => {
+                let range = [start.x, target.x].map(|x| of(x, fu));
+                (target.x - start.x, periods[0], range)
+            }
+            ParamAxis::V => {
+                let range = [start.y, target.y].map(|x| of(x, fv));
+                (target.y - start.y, periods[1], range)
+            }
         };
         if period.is_some() || d == 0.0 || !d.is_finite() {
             return None;
         }
-        if n.collapsed(axis, [start.x, start.y], reach, Some(range)) != Ok(true) {
+        if n.collapsed(axis, [of(start.x, fu), of(start.y, fv)], reach, Some(range)) != Ok(true) {
             return None;
+        }
+        // The base short along the line says nothing of its offset: the side the line runs along has
+        // to be the pole, not one that ends at it.
+        if let Some(base) = moved {
+            let have = n.domain();
+            let (at, [lo, hi], [min, max]) = match axis {
+                ParamAxis::U => (
+                    of(start.y, fv),
+                    [have.y_min(), have.y_max()],
+                    [Boundary::VMin, Boundary::VMax],
+                ),
+                ParamAxis::V => (
+                    of(start.x, fu),
+                    [have.x_min(), have.x_max()],
+                    [Boundary::UMin, Boundary::UMax],
+                ),
+            };
+            let side = if at == lo {
+                min
+            } else if at == hi {
+                max
+            } else {
+                return None;
+            };
+            if base.is_smooth_pole(side) != Ok(true) {
+                return None;
+            }
         }
         let step = d / f64::from(run);
         Some(match axis {
@@ -6148,6 +6193,92 @@ mod side_runs {
                     Some(r) => assert!(r.basis.owes().is_some(), "{what}: {r:?}"),
                     None => assert!(!stated, "{what}"),
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod moved_pole_tests {
+    use std::sync::Arc;
+
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_surface::{Offset, Procedural, Surface};
+
+    use super::open_pole;
+
+    /// Row `PF9136`: a loop is run along the pole's own side of a moved net, and not along a side that ends
+    /// at the pole, however short the base is on the way: on each of the four sides, and with the moved
+    /// net run the other way. Far out on the parameter line the middle of a step of one rounding from the
+    /// corner is the corner itself, which is on the pole's side too.
+    #[test]
+    fn a_moved_nets_loop_runs_along_the_poles_side_alone() {
+        let near = |h: f64| h - 1e-9;
+        moved_net_runs(1.0, 1.0, 0.1, 1e-3, 1e-6, near);
+        // 2^40 and 2^41
+        moved_net_runs(1_099_511_627_776.0, 8e-6, 1.0, 1e-5, 1e-5, f64::next_down);
+        moved_net_runs(2_199_023_255_552.0, 8e-6, 0.1, 1e-5, 1e-5, f64::next_down);
+    }
+
+    /// A net `size` across with its pole at the end `h` of the unit span below it, moved `d`; asked to run
+    /// along the pole, and from the pole's corner to `near` of `h` along the side that ends there.
+    fn moved_net_runs(h: f64, size: f64, d: f64, tol: f64, reach: f64, near: fn(f64) -> f64) {
+        let ring = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let p = (ring.iter())
+            .flat_map(|&[x, y]| [[x, y, -0.4], [0.5 * x, 0.5 * y, 0.0], [0.0; 3]])
+            .map(|p| p.map(|x| x * size))
+            .collect();
+        let kv = |lo: f64, hi: f64| KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).unwrap();
+        let off = near(h);
+        let up = NurbsSurface::new(
+            kv(0.0, 1.0),
+            kv(h - 1.0, h),
+            Net::new(3, 3, p).unwrap(),
+            None,
+        );
+        let up = up.unwrap();
+        // the pole on v max, v min, u max and u min, with where it is and a step off it; a net turned
+        // over is moved the other way, which is the same way in space
+        let down = up.reversed(ParamAxis::V);
+        let nets = [
+            (up.swapped(), ParamAxis::U, [h, off], -d),
+            (down.swapped(), ParamAxis::U, [-h, -off], d),
+            (up, ParamAxis::V, [h, off], d),
+            (down, ParamAxis::V, [-h, -off], -d),
+        ];
+        for (net, across, [pole, off], d) in nets {
+            let over = net.domain();
+            let moved = Offset::new(
+                Surface::Nurbs(Arc::new(net)),
+                Length::from_mm(d),
+                Extent2d::from_bounds(over.x_min(), over.y_min(), over.x_max(), over.y_max())
+                    .unwrap(),
+                tol,
+                &mut Budget::new(50_000_000),
+                &Stop::new(),
+            )
+            .unwrap();
+            let s = Surface::Procedural(Arc::new(Procedural::new(moved).unwrap()));
+            let turned = s.reversed(across).0;
+            for (s, way) in [(&s, 1.0), (&turned, -1.0)] {
+                let what = format!("{across:?} {pole} {off} {way}");
+                let at = |along: f64, c: f64| match across {
+                    ParamAxis::U => Point2::new(way * c, along),
+                    ParamAxis::V => Point2::new(along, way * c),
+                };
+                assert_ne!(pole, off, "{what}");
+                let step = |to: Point2| open_pole(s, at(0.0, pole), to, reach, [None; 2], 1);
+                let whole = match across {
+                    ParamAxis::U => Vec2::new(0.0, 1.0),
+                    ParamAxis::V => Vec2::new(1.0, 0.0),
+                };
+                assert_eq!(step(at(1.0, pole)), Some(whole), "{what}");
+                assert_eq!(step(at(0.0, off)), None, "{what}");
             }
         }
     }

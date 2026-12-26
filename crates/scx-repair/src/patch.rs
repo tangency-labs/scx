@@ -188,6 +188,7 @@ use scx_make::{
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -197,7 +198,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{SignPending, StitchError, StitchUnsupported, Want, open_edges, stitch};
-use scx_surface::{Aim, GapError, Short, pcurve_edge_gap};
+use scx_surface::{Aim, Bracket, GapError, Short, pcurve_edge_gap};
 use scx_surface::{Plane, Surface};
 
 use crate::error::{PatchCause, RepairCause, RepairDefect, RepairError};
@@ -1211,10 +1212,12 @@ fn chain(runs: &[Run], set: &[usize]) -> Result<Vec<Run>, PatchCause> {
     Ok(out)
 }
 
-/// A pcurve writer's failure on `edges`' hole: the stop's, or the hole's.
+/// A pcurve writer's failure on `edges`' hole: the stop's, the budget's, or the hole's.
 fn pcurve_fail(stop: &Stop, edges: &[EdgeId], cause: scx_brep::PcurveWriteError) -> Fail {
     if stop.is_set() {
         Fail::Error(RepairError::Cancelled)
+    } else if cause.kind() == ErrorKind::Exhausted {
+        Fail::Error(RepairError::Exhausted { item: 0, work: 0 })
     } else {
         Fail::Item(PatchCause::Pcurve {
             edges: edges.to_vec(),
@@ -2032,6 +2035,19 @@ fn place_matched(
     }))
 }
 
+/// Whether the bracket `reached` by a gap search that ended early for `why` may stand for the
+/// gap: ended by precision, any finite one; by the budget, one that tells which side of `limit`
+/// the gap is on.
+fn serves(reached: &Bracket, why: Short, limit: f64) -> bool {
+    let (low, high) = (reached.lower(), reached.upper());
+    high.is_finite()
+        && match why {
+            Short::Precision => true,
+            Short::Exhausted(_) => at_most(high, limit) || !at_most(low, limit),
+            _ => false,
+        }
+}
+
 /// Whether `x` is at or below `limit`; never for a NaN.
 fn at_most(x: f64, limit: f64) -> bool {
     matches!(
@@ -2136,6 +2152,10 @@ fn place_on(
     for p in projected {
         let need = p.gap.upper();
         if !at_most(need, on.within.mm()) {
+            if budget.used() > budget.limit() && at_most(p.gap.lower(), on.within.mm()) {
+                // The work ran out with the gap on either side of the allowance.
+                return Err(Fail::Error(RepairError::Exhausted { item: 0, work: 0 }));
+            }
             return Err(off(p.edge, need));
         }
         raise_to(t, Entity::Edge(p.edge), need, doc.resolution(), &mut raised)?;
@@ -2326,12 +2346,17 @@ fn gaps_on(
             stop,
         ) {
             Ok(g) => g,
-            // A search the cap or precision ended still leaves a certified bracket.
-            Err(GapError::Undecided {
-                reached,
-                why: Short::Exhausted(_) | Short::Precision,
-            }) if reached.upper().is_finite() => reached,
+            // A search the budget or precision ended still leaves a certified bracket, but one
+            // the budget left on either side of the tolerance is no miss of the fill's.
+            Err(GapError::Undecided { reached, why }) if serves(&reached, why, tol) => reached,
             Err(_) if stop.is_set() => return Err(Fail::Error(RepairError::Cancelled)),
+            // Out of work before the gap was known: that, not a fault of the fill.
+            Err(GapError::Undecided {
+                why: Short::Exhausted(_),
+                ..
+            }) => {
+                return Err(Fail::Error(RepairError::Exhausted { item: 0, work: 0 }));
+            }
             Err(_) => return Err(defect()),
         };
         let need = gap.upper();
@@ -2794,12 +2819,15 @@ fn join_in(
                 interval: *interval,
                 pcurve: pc,
             };
-            let (pcurve, gap) = rim::pcurve_on((r.edge, &curve, on), &side, uv, res, budget, stop)
-                .map_err(|off| match off {
-                    rim::Off::Stopped => Fail::Error(RepairError::Cancelled),
-                    rim::Off::Exhausted => Fail::Error(RepairError::Exhausted { item: 0, work: 0 }),
-                    rim::Off::Pcurve(cause) => pcurve_fail(stop, &edges, cause),
-                })?;
+            let (pcurve, gap) =
+                rim::pcurve_on((r.edge, &curve, on), &side, uv, s.within, res, budget, stop)
+                    .map_err(|off| match off {
+                        rim::Off::Stopped => Fail::Error(RepairError::Cancelled),
+                        rim::Off::Exhausted => {
+                            Fail::Error(RepairError::Exhausted { item: 0, work: 0 })
+                        }
+                        rim::Off::Pcurve(cause) => pcurve_fail(stop, &edges, cause),
+                    })?;
             if !at_most(gap, s.within) {
                 return Err(Fail::Item(PatchCause::OffFill {
                     edges,

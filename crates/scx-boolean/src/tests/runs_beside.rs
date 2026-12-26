@@ -140,6 +140,7 @@ impl Bodies {
             banded: false,
             off_end: None,
             placed_by: None,
+            closing: false,
         }
     }
 

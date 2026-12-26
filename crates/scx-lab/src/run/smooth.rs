@@ -16,11 +16,12 @@
 //!
 //! A gate with nothing to hold fails.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::Tangency;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::Point3;
 use scx_surface::blend::{Section, Size};
 use scx_surface::{Definition, Surface};
@@ -34,6 +35,10 @@ const SAME_PLACE: f64 = 1e-6;
 
 /// How far apart a round's radius and the one asked for may be, as a share of it.
 const SAME_RADIUS: f64 = 1e-9;
+
+/// The pieces an edge is enclosed in to prove how far it reaches. More would only hold a face
+/// nearer the limit to be within it; one not proved within is held as a round's.
+const PIECES: u32 = 64;
 
 /// The gate `s` of the blend node `node` on the body `made` it made of `input`: what fails,
 /// or nothing.
@@ -77,7 +82,7 @@ fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
 fn edges_between(body: &Brep, keep: impl Fn(&[FaceId]) -> bool) -> Vec<EdgeId> {
     body.edges()
         .filter(|e| matches!(e.shape(), EdgeShape::Curve { .. }))
-        .map(scx_brep::Edge::id)
+        .map(Edge::id)
         .filter(|&e| keep(&faces_of(body, e)))
         .collect()
 }
@@ -99,6 +104,19 @@ fn sides(input: &Made, made: &Made, e: EdgeId) -> Option<[BTreeSet<FaceId>; 2]> 
         )
     };
     (a != b).then_some([carried(a)?, carried(b)?])
+}
+
+/// The ends of the edges `asked` that lie between the same two faces of `input` as `e`, itself
+/// among them. The rounds of all of them meet the same two sides, so each one's faces hold the
+/// others' too (a disc's two uprights beside one flat).
+fn ends_of_pair(input: &Brep, asked: &[EdgeId], e: EdgeId) -> BTreeMap<VertexId, Point3> {
+    let pair = |e: EdgeId| faces_of(input, e).into_iter().collect::<BTreeSet<_>>();
+    let own = pair(e);
+    (asked.iter().filter(|&&a| pair(a) == own))
+        .filter_map(|&a| input.edge(a))
+        .flat_map(|a| [a.start(), a.end()])
+        .map(|v| (v.id(), v.point()))
+        .collect()
 }
 
 fn place(p: Point3) -> String {
@@ -187,10 +205,15 @@ impl Gate<'_> {
         let mut held = false;
         for &e in &asked {
             let sides = sides(input, made, e);
-            let own: BTreeSet<FaceId> = sides
+            let mut own: BTreeSet<FaceId> = sides
                 .iter()
                 .flat_map(|sides| self.joining(&made.rounds, sides))
                 .collect();
+            self.leave_patch(
+                &mut own,
+                &ends_of_pair(&input.body, &asked, e),
+                &made.set_back,
+            );
             if self.in_reach(&input.body, e) {
                 held = true;
                 let why = match &sides {
@@ -229,6 +252,66 @@ impl Gate<'_> {
             .copied()
             .filter(|&f| sides.iter().all(|side| meets(f, side)))
             .collect()
+    }
+
+    /// Takes a set-back corner's patch out of a round's `own`: a piece of the patch that the
+    /// round runs into meets the same two sides. A face goes only where all of this holds, and
+    /// is else held to the radius asked: it has no radius to read, the blend made it for a
+    /// set-back corner (one of `set_back`) at one of `ends`, the round's own ([`ends_of_pair`]),
+    /// it shares an edge with a face of `own` whose radius is read, and its whole boundary lies
+    /// within reach of that corner. Near the gate's corner it is then held as the patch
+    /// ([`Self::patch`]).
+    fn leave_patch(
+        &self,
+        own: &mut BTreeSet<FaceId>,
+        ends: &BTreeMap<VertexId, Point3>,
+        set_back: &[(VertexId, BTreeSet<FaceId>)],
+    ) {
+        let (read, unread): (Vec<FaceId>, Vec<FaceId>) =
+            own.iter().partition(|&&f| self.radius(f).is_some());
+        for f in unread {
+            let edges = edges_between(self.body, |on| on.contains(&f));
+            let beside = edges.iter().any(|&x| {
+                let on = faces_of(self.body, x);
+                on.iter().any(|g| read.contains(g))
+            });
+            let patch = set_back.iter().any(|(at, faces)| {
+                let corner = ends.get(at).filter(|_| faces.contains(&f));
+                corner.is_some_and(|&p| edges.iter().all(|&x| self.lies_within(x, p)))
+            });
+            if beside && patch {
+                own.remove(&f);
+            }
+        }
+    }
+
+    /// Whether the whole of the edge `e` is proved to lie within the gate's reach of `p`.
+    fn lies_within(&self, e: EdgeId, p: Point3) -> bool {
+        let Some(EdgeShape::Curve { curve, interval }) = self.body.edge(e).map(Edge::shape) else {
+            return false;
+        };
+        let (from, long) = (interval.min(), interval.max() - interval.min());
+        let at = |i: u32| from + long * (f64::from(i) / f64::from(PIECES));
+        (0..PIECES).all(|i| {
+            let to = if i + 1 == PIECES {
+                interval.max()
+            } else {
+                at(i + 1)
+            };
+            let q = curve.enclose_over(at(i), to);
+            let far = |c: Ivl, o: f64| (c - Ivl::from(o)).mag();
+            // a figure that is no number is not within
+            norm3_upper([far(q.x, p.x), far(q.y, p.y), far(q.z, p.z)]) <= self.s.within
+        })
+    }
+
+    /// The radius of the round that the face `f` is, where it is read.
+    fn radius(&self, f: FaceId) -> Option<f64> {
+        match self.body.face(f)?.surface() {
+            Surface::Cylinder(c) => Some(c.radius().mm()),
+            Surface::Torus(t) => Some(t.minor().mm()),
+            s => ball(s),
+        }
     }
 
     /// Why the round of the input's edge `e`, between `sides`, does not hold, or none: `own`
@@ -289,8 +372,8 @@ impl Gate<'_> {
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return false;
         };
-        let accuracy = |e: Option<scx_brep::Edge<'_>>| {
-            e.and_then(scx_brep::Edge::accuracy)
+        let accuracy = |e: Option<Edge<'_>>| {
+            e.and_then(Edge::accuracy)
                 .map_or(0.0, |r| r.acc.length().mm())
         };
         let same = SAME_PLACE + accuracy(Some(edge)) + accuracy(input.edge(e));
@@ -315,19 +398,11 @@ impl Gate<'_> {
     /// the radius it is defined by, which its net is proved to. A surface whose radius is not read
     /// here fails: it is not taken for the round asked.
     fn radius_off(&self, f: FaceId, r: f64) -> Option<String> {
-        let surface = self.body.face(f)?.surface();
-        let got = match surface {
-            Surface::Cylinder(c) => c.radius().mm(),
-            Surface::Torus(t) => t.minor().mm(),
-            s => match ball(s) {
-                Some(r) => r,
-                None => {
-                    return Some(format!(
-                        "the radius of its {} face is not read",
-                        super::surface_kind(s)
-                    ));
-                }
-            },
+        let Some(got) = self.radius(f) else {
+            return Some(format!(
+                "the radius of its {} face is not read",
+                super::surface_kind(self.body.face(f)?.surface())
+            ));
         };
         ((got - r).abs() > SAME_RADIUS * r).then(|| format!("its radius is {got}, not {r}"))
     }
@@ -380,7 +455,7 @@ mod tests {
     use scx_num::vector3d::Point3;
 
     use super::super::{Made, Mode, Scratch, build_all};
-    use super::{ends, unmet};
+    use super::{Gate, ends, unmet};
     use crate::case::{Case, NURBS, Node, SmoothNear, Value};
     use crate::{Point, load};
 
@@ -407,6 +482,101 @@ mod tests {
     const PLATE: &str = "describe(\"plate\", \"one edge rounded\");\n\
         let b = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 15.0, 15.0, 4.0);\n\
         show(round(b, between(face(b, \"+x\"), face(b, \"+y\")), 5.0));\n";
+
+    /// A box corner's three rounds 1, set back 2: each round runs into a piece of the patch that
+    /// meets the round's own two sides. The gate holds, and only for the patch's own pieces, whole
+    /// within reach, at an end of the round's edge; any other face is held to the radius asked.
+    #[test]
+    fn a_set_back_corner_s_patch_is_no_round() {
+        let case = case(
+            "describe(\"set back\", \"a box corner\");\n\
+             let b = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 10.0, 10.0, 10.0);\n\
+             let x = face(b, \"+x\");\n\
+             let y = face(b, \"+y\");\n\
+             let z = face(b, \"+z\");\n\
+             let edges = [between(x, y), between(y, z), between(x, z)];\n\
+             show(round(b, edges, 1.0, #{ setback: 2.0 }));\n",
+        );
+        let (node, input, whole) = made(&case);
+        let gate = |m: &Made, within: f64| {
+            let s = SmoothNear {
+                near: [10.0, 10.0, 10.0],
+                within,
+                angle: 0.5,
+            };
+            unmet(&case, node, Some(&input), m, &s, &Stop::new())
+        };
+        let unread = |why: &[String]| why.iter().filter(|w| w.contains("is not read")).count();
+        assert_eq!(gate(&whole, 2.5), Vec::<String>::new());
+        assert_eq!(whole.set_back.len(), 1);
+
+        // a piece ends at the section's rails, sqrt(5) off, its every edge nearer than 2.2
+        assert_eq!(unread(&gate(&whole, 2.2)), 3);
+        // the same faces where the blend set no corner back: ordinary rounds' faces
+        let plain = Made {
+            set_back: Vec::new(),
+            ..whole.clone()
+        };
+        assert_eq!(unread(&gate(&plain, 2.5)), 3);
+        // and where the corner set back is at no end of the edges
+        let (faces, far) = (
+            whole.set_back.iter().flat_map(|(_, f)| f.clone()).collect(),
+            input
+                .body
+                .vertices()
+                .find(|v| v.point().distance(Point3::ORIGIN) < 1e-9)
+                .unwrap_or_else(|| unreachable!("the box has that corner")),
+        );
+        let other = Made {
+            set_back: vec![(far.id(), faces)],
+            ..whole
+        };
+        assert_eq!(unread(&gate(&other, 2.5)), 3);
+    }
+
+    /// An edge that starts at the corner and runs 10 away comes near it and does not lie near it.
+    #[test]
+    fn an_edge_lies_within_reach_only_as_a_whole() {
+        let (_, _, whole) = made(&case(PLATE));
+        let near = Point3::new(10.0, 15.0, 4.0);
+        let gate = |within: f64| {
+            Gate {
+                body: &whole.body,
+                s: &SmoothNear {
+                    near: [near.x, near.y, near.z],
+                    within,
+                    angle: 0.5,
+                },
+                near,
+                stop: &Stop::new(),
+            }
+            .reaches()
+        };
+        // the rail 4 long, the round's arc of chord 5 sqrt(2), the sharp edge 10 long
+        assert_eq!(gate(3.5), [0, 3]);
+        assert_eq!(gate(4.5), [1, 3]);
+        assert_eq!(gate(10.5), [3, 3]);
+    }
+
+    impl Gate<'_> {
+        /// Of the edges that end at the gate's corner, how many lie within reach and how many
+        /// come within it.
+        fn reaches(&self) -> [usize; 2] {
+            let ends_here = |e: &scx_brep::Edge<'_>| {
+                [e.start().point(), e.end().point()]
+                    .iter()
+                    .any(|p| p.distance(self.near) < 1e-9)
+            };
+            let at: Vec<EdgeId> = (self.body.edges().filter(ends_here))
+                .map(scx_brep::Edge::id)
+                .collect();
+            let count = |keep: &dyn Fn(EdgeId) -> bool| at.iter().filter(|&&e| keep(e)).count();
+            [
+                count(&|e| self.lies_within(e, self.near)),
+                count(&|e| self.in_reach(self.body, e)),
+            ]
+        }
+    }
 
     #[test]
     fn a_sharp_edge_from_the_corner_is_held_however_long_and_wherever_split() {

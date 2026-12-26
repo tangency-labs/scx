@@ -4,6 +4,7 @@
 
 use core::f64::consts::{PI, TAU};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::{Document, EdgeId};
 use scx_curve::{Circle, Curve, Line};
@@ -11,7 +12,10 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface};
 
 use super::super::{Work, poles};
@@ -634,4 +638,55 @@ fn a_sphere_face_round_a_c_shaped_rim_gets_the_spheres_seam() {
     assert!((poles[0] + 5.0).abs() < 1e-12 && (poles[1] - 5.0).abs() < 1e-12);
     let middle = there.point(over.mid());
     assert!(middle.x < 5.0 * fmath::sin_cos(outer).1, "{middle:?}");
+}
+
+/// An open square spindle of straight sides, 2 mm across at height `h` and 0.0005 at 1 mm above and
+/// below, as a patch in one side and the rest of it round the patch. The rest is left as read wherever
+/// the spline stands: high up the reach a pole is read with takes both its openings for points, which
+/// makes nothing closed (row PF9292, t2 1304S).
+#[test]
+fn the_rest_of_an_open_spline_gets_no_seam_wherever_it_stands() {
+    for (h, taken) in [(0.0, 0), (1e6, 2)] {
+        let round = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)];
+        let mut points = Vec::new();
+        for (x, y) in round {
+            for (r, z) in [(0.00025, -1.0), (1.0, 0.0), (0.00025, 1.0)] {
+                points.push([r * x, r * y, h + z]);
+            }
+        }
+        let knots = |k: &[f64]| KnotVector::new(1, k.to_vec()).unwrap();
+        let n = NurbsSurface::new(
+            knots(&[0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]),
+            knots(&[0.0, 0.0, 1.0, 2.0, 2.0]),
+            Net::new(5, 3, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let sheet = Surface::Nurbs(Arc::new(n.with_period(ParamAxis::U).unwrap()));
+        assert_eq!(poles(&sheet).len(), taken, "{h}");
+        let doc = Document::default();
+        let mut asm = assembler(&doc);
+        // Each side is a flat trapezium: its iso lines are straight.
+        let corners = [(0.3, 0.5), (0.7, 0.5), (0.7, 0.8), (0.3, 0.8)]
+            .map(|(u, v)| sheet.point(Point2::new(u, v)));
+        let ends: Vec<Corner> = (10..)
+            .zip(corners)
+            .map(|(k, p)| asm.add_vertex(k, p).unwrap())
+            .collect();
+        let edges: Vec<EdgeId> = (20..)
+            .zip(0..4)
+            .map(|(key, i)| {
+                let j = (i + 1) % 4;
+                let curve = line(corners[i], corners[j]);
+                edge(&mut asm, key, curve, [ends[i], ends[j]])
+            })
+            .collect();
+        let rest = edges.iter().rev().map(|&e| (e, false)).collect();
+        let patch = edges.iter().map(|&e| (e, true)).collect();
+        face(&mut asm, 1, sheet.clone(), true, vec![rest]);
+        face(&mut asm, 2, sheet, true, vec![patch]);
+        let before = asm.faces[0].loops.clone();
+        seam_first(&mut asm, "the rest");
+        assert_eq!(asm.faces[0].loops, before, "{h}: left as read");
+    }
 }

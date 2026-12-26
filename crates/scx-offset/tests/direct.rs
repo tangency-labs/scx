@@ -21,6 +21,7 @@ mod apex;
 mod arc;
 mod bar;
 mod carry;
+mod end_round;
 mod flats;
 mod lip;
 mod meet;
@@ -28,6 +29,7 @@ mod mixed;
 mod nested;
 mod net_end;
 mod notch;
+mod parted;
 mod parting;
 mod post;
 mod rim;
@@ -4097,6 +4099,77 @@ fn the_return_preserves_the_volume_of_the_spherical_recess() {
     }
 }
 
+/// Row `PF8543` (PR #414): a pocket's side pushed 0.01 past the end of an elliptic hole, the block
+/// turned and far from the origin. The side's edges cross the hole's wall at a grazing angle,
+/// which was undecided there and refused. By hand: the stock less the push's 30 a unit, and
+/// the ellipse's segment past the side, already gone, given back.
+#[test]
+fn a_pocket_opens_a_distant_elliptic_hole_as_it_does_at_home() {
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_planar::{Region, Segment, Sense::Forward};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    for (radius, y, scale) in [(2.5, 10., 1.), (3.75, 12., 1.), (3.75, 12., 10.)] {
+        let p = Point2::new;
+        let arc = |ends| Segment::ellipse(p(0., 0.), Vec2::new(radius, 0.), 0.8, ends, Forward);
+        let (l, r) = (p(-radius, 0.), p(radius, 0.));
+        let region = Region::new(vec![arc([r, l]), arc([l, r])], vec![], doc.resolution()).unwrap();
+        let at = frame(22., y, 0.);
+        let span = scx_make::Span::new(mm(-1.), mm(6.));
+        let tool = scx_make::extrude(&region, &at, span, cx).unwrap().body;
+        let b = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let id = channel_wall(&b, Vec3::X, 14.);
+        let placed = |k: f64| {
+            let mut placed = b.edit();
+            for map in [
+                Affine::uniform_scaling(Point3::ORIGIN, scale).unwrap(),
+                Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.45).unwrap(),
+                Affine::translation(Vec3::new(630_000., -220_500., 693_000.) * k),
+            ] {
+                placed.transform(&map, &doc).unwrap();
+            }
+            placed.finish(&doc).unwrap().0
+        };
+        // just nearer and just farther than where the hole's wall is enclosed about its own point
+        let out_there = |b: &Brep| {
+            b.faces()
+                .any(|f| matches!(f.surface(), Surface::Nurbs(n) if n.far_out()))
+        };
+        let (mut near, mut over) = (0., 16.);
+        while over - near > 1e-3 * near {
+            let k = 0.5 * (near + over);
+            if out_there(&placed(k)) {
+                over = k;
+            } else {
+                near = k;
+            }
+        }
+        assert!(near > 0.01 && over < 16., "{near} {over}");
+        let push = 8. - radius + 0.01;
+        let c: f64 = 1. - 0.01 / radius;
+        let segment = 0.8
+            * radius
+            * radius
+            * (scx_num::fmath::acos(c) - c * scx_num::vector3d::sqrt(1. - c * c));
+        let want = valid(&b, cx) - push * 30. + 5. * segment;
+        for k in [1., near, over] {
+            let far = placed(k);
+            let out = direct::move_faces(&far, &[id], Motion::Offset(mm(-push * scale)), cx)
+                .unwrap_or_else(|e| panic!("{radius} x{scale} at {k}: {e:?}"));
+            no_tool(&out.changes);
+            let got = valid(&out.body, cx) / (scale * scale * scale);
+            assert!(
+                (got - want).abs() < 1e-6 * k.max(1.),
+                "{radius} x{scale} at {k}: {got} {want}"
+            );
+        }
+    }
+}
+
 mod vanish;
 // A pointed saddle joins two cylindrical rounds of opposite convexity.
 // Restoring only the round on the moving support changes the saddle.
@@ -6131,6 +6204,69 @@ fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
             }
         }
     }
+}
+
+#[test]
+fn a_clipped_bar_regains_both_complete_rims() {
+    bar::in_both(|cx| {
+        let stock = scx_make::cylinder(&frame(0., 0., -3.), mm(10.), mm(6.), cx).unwrap();
+        let cap = stock.faces.top;
+        let turn = |angle| Motion::Rotate {
+            point: Point3::new(0., 0., 3.),
+            axis: Vec3::X.normalized().unwrap(),
+            angle,
+        };
+        for slope in [0.6_f64, 0.78, -0.9] {
+            let a = scx_num::fmath::atan(slope);
+            let cut = direct::move_faces(&stock.body, &[cap], turn(a), cx).unwrap();
+            let picked = cut.changes.faces.kept(cap);
+            assert_eq!(picked.len(), 1);
+            let back = direct::move_faces(&cut.body, &picked, turn(-a), cx).unwrap();
+            no_tool(&back.changes);
+            assert_eq!(back.changes.faces.kept(picked[0]), picked);
+            for f in cut.body.faces() {
+                assert_eq!(back.changes.faces.kept(f.id()).len(), 1);
+            }
+            assert_eq!(back.body.faces().len(), 3);
+            assert_eq!(back.body.edges().len(), 3);
+            assert_eq!(back.body.vertices().len(), 2);
+            assert!((valid(&back.body, cx) - 600. * core::f64::consts::PI).abs() < 1e-6);
+            let again = direct::move_faces(&back.body, &picked, turn(a), cx).unwrap();
+            assert!((valid(&again.body, cx) - valid(&cut.body, cx)).abs() < 1e-6);
+        }
+    });
+}
+
+#[test]
+fn both_bar_ends_part_on_a_common_slope_in_either_order() {
+    bar::in_both(|cx| {
+        let stock = scx_make::cylinder(&frame(0., 0., -3.), mm(10.), mm(6.), cx).unwrap();
+        let tilted = |id, z, angle| {
+            let a = Affine::rotation(Point3::new(0., 0., z), Vec3::Y, angle).unwrap();
+            stock
+                .body
+                .face(id)
+                .unwrap()
+                .surface()
+                .transformed(&a)
+                .unwrap()
+                .0
+        };
+        let (t, b) = (stock.faces.top, stock.faces.bottom);
+        let ask = [(t, tilted(t, 3., 0.5)), (b, tilted(b, -3., -0.5))];
+        let cut = direct::replace_faces(&stock.body, &ask, cx).unwrap();
+        let mut back = [
+            (cut.changes.faces.kept(t)[0], tilted(t, 3., 0.45)),
+            (cut.changes.faces.kept(b)[0], tilted(b, -3., 0.45)),
+        ];
+        for _ in 0..2 {
+            let out = direct::replace_faces(&cut.body, &back, cx).unwrap();
+            no_tool(&out.changes);
+            assert_eq!(out.body.faces().len(), 3);
+            assert!((valid(&out.body, cx) - 600. * core::f64::consts::PI).abs() < 1e-6);
+            back.reverse();
+        }
+    });
 }
 
 /// The last chamfer ends on a round which itself sits on the first

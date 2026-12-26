@@ -36,6 +36,7 @@ scx-stitch = { path = "../scx-stitch" }
 scx-step = { path = "../scx-step" }
 scx-p21 = { path = "../scx-p21" }
 scx-planar = { path = "../scx-planar" }
+scx-nurbs = { path = "../scx-nurbs" }
 
 # Their tests round-trip solids through STEP; cargo skips an example's tests otherwise.
 [[example]]
