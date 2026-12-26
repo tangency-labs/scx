@@ -623,8 +623,15 @@ fn shortened_procedural_cap_does_not_certify_a_gap() -> Result<(), String> {
         .query(p.to_array(), &mut Budget::unlimited(), &stop)
         .map_err(|e| format!("{e:?}"))?;
     assert!((actual - d).abs() < 1e-12);
+    assert_eq!(
+        full.distance_at(p, &mut Budget::unlimited(), &stop),
+        Ok(Answer::Value(Length::from_mm(actual)))
+    );
+    let read =
+        |body| BrepSolid::metered_only(body)?.distance_at(p, &mut Budget::unlimited(), &stop);
+    assert_eq!(read(short.clone()), Err(Error::Unsupported));
     assert!(matches!(
-        BrepSolid::metered_only(short),
+        BrepSolid::new(short, 100_000),
         Err(Error::Unsupported)
     ));
     Ok(())
