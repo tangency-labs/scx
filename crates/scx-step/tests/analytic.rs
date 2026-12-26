@@ -3263,6 +3263,215 @@ fn a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps() {
     assert!((sheet_area(s) - 2200.0).abs() <= 0.1);
 }
 
+const SEAM_UUID: &str = "27bb1c4d-94f1-5061-89d7-17cc190c7210";
+const SEW_LIMIT: f64 = 0.001;
+
+/// Two independent rectangles in one surface model. The first right edge carries
+/// the UUID. A third face on the same side as the second offers another partner.
+fn sheets_at_gap(gap: f64, inch: bool, third: bool) -> (Exchange, [u64; 2]) {
+    let unit = if inch { 25.4 } else { 1.0 };
+    let mut w = W::default();
+    let mut faces = Vec::new();
+    let mut polygon = |points: &[[f64; 2]]| {
+        let vs: Vec<_> = points
+            .iter()
+            .map(|&[x, y]| {
+                let p = [x / unit, y / unit, 0.0];
+                (w.vertex(p), p)
+            })
+            .collect();
+        let mut uses = Vec::new();
+        let mut edges = Vec::new();
+        for i in 0..vs.len() {
+            let edge = w.line_edge(vs[i], vs[(i + 1) % vs.len()], true);
+            edges.push(edge);
+            uses.push(w.oe(edge, true));
+        }
+        let bound = w.bound(&uses, true, true);
+        let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        faces.push(w.face(&[bound], plane, true));
+        edges
+    };
+    let left = polygon(&[[0., 0.], [10., 0.], [10., 5.], [0., 5.]])[1];
+    let x = 10.0 + gap;
+    let right = polygon(&[[x, 0.], [20., 0.], [20., 5.], [x, 5.]])[3];
+    if third {
+        let x = 10.0 + gap / 2.0;
+        polygon(&[[x, 0.], [15., 2.5], [x, 5.]]);
+    }
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    w.add(format!(
+        "V5_UUID_ATTRIBUTE('{SEAM_UUID}',UUID_SET_ITEM((#{left})))"
+    ));
+    (w.file_in(&[model], SEW_LIMIT / unit, inch), [left, right])
+}
+
+/// Resolve the reference from the file again, without relying on stable file or body ids.
+fn seam_reference(ex: &Exchange, bodies: &[Built]) -> scx_brep::EdgeId {
+    use scx_step::ids;
+    use scx_step::pmi::{Item, On};
+    let read = ids::read(ex);
+    let [id] = read.identifiers.as_slice() else {
+        panic!("{read:?}")
+    };
+    assert_eq!(id.uuid, SEAM_UUID);
+    let targets = ids::on_bodies(&read.identifiers, bodies).of(id);
+    let [
+        On {
+            body: 0,
+            item: Item::Edge(edge),
+        },
+    ] = targets.as_slice()
+    else {
+        panic!("{targets:?}");
+    };
+    *edge
+}
+
+#[test]
+fn sewing_keeps_the_edge_reference_and_bounds_drift_from_the_original() {
+    use scx_step::ids::Version;
+    use scx_step::pmi::{Item, On};
+    use scx_step::write::{Body, Identifier, Ids, Target, WriteOptions, write_bodies};
+    use scx_step::{EdgeReference, RepairStage, edge_deviation};
+
+    let gap = 0.0009;
+    for inch in [false, true] {
+        let (ex, sources) = sheets_at_gap(gap, inch, false);
+        let original = try_built(&ex).unwrap();
+        let inputs = sources.map(|entity| {
+            let &(_, edge) = original.edges.iter().find(|&&(k, _)| k == entity).unwrap();
+            original.body.edge(edge).unwrap()
+        });
+        assert_eq!(
+            seam_reference(&ex, std::slice::from_ref(&original)),
+            inputs[0].id()
+        );
+        let mut current = imported(&ex, &ReadOptions::default().closing_gaps());
+        assert!(current.unbuilt.is_empty(), "{:?}", current.unbuilt);
+        let mut seam = seam_reference(&ex, &current.built);
+        let sewn = &current.built[0];
+        let report = sewn.stitch.as_ref().unwrap();
+        assert_eq!(report.joined.len(), 1);
+        assert_eq!(report.joined[0].edge, seam);
+        for (i, entity) in sources.into_iter().enumerate() {
+            let rows: Vec<_> = sewn
+                .edge_repairs
+                .iter()
+                .filter(|r| r.stage == RepairStage::Sew && r.entity == entity)
+                .collect();
+            let [row] = rows.as_slice() else {
+                panic!("{rows:?}")
+            };
+            assert_eq!(row.result, Some(seam));
+            assert_eq!(
+                row.reference,
+                [EdgeReference::Kept, EdgeReference::Replaced][i]
+            );
+            assert_eq!(row.before, original.body.resolution().zone());
+            let edge = sewn.body.edge(seam).unwrap();
+            assert_eq!(
+                row.after.unwrap().mm(),
+                scx_brep::need::reach(edge.accuracy(), sewn.body.resolution())
+            );
+            let want = [0.0, gap][i];
+            assert!(
+                (row.deviation.unwrap().mm() - want).abs() < 1e-10,
+                "{row:?}"
+            );
+        }
+
+        let mut plain = scx_brep::op::PlainCx::new();
+        let doc = Document::default();
+        let mut cx = plain.cx(&doc);
+        let mut history = Vec::new();
+        for pass in 0..=10 {
+            let [b] = current.built.as_slice() else {
+                panic!("pass {pass}")
+            };
+            let edge = b.body.edge(seam).unwrap();
+            let uses: Vec<_> = edge.uses().map(|u| u.sense()).collect();
+            assert_eq!(uses.len(), 2);
+            assert_ne!(uses[0], uses[1]);
+            assert_eq!(b.body.edges().len(), 7);
+            let boundary = scx_stitch::open_edges(&b.body).len();
+            // The kept line is at x = 10. Its two distances to the original
+            // parallel lines are 0 and gap, including after a change of units.
+            let [kept, replaced] = inputs.map(|input| edge_deviation(input, edge).unwrap().mm());
+            let maximum = kept.max(replaced);
+            history.push((pass, maximum, boundary, seam));
+            assert_eq!(boundary, 6, "{history:?}");
+            assert!(
+                maximum <= SEW_LIMIT && kept < 1e-10 && (replaced - gap).abs() < 1e-10,
+                "{history:?}"
+            );
+            if pass == 10 {
+                break;
+            }
+            let ids = Ids {
+                identifiers: vec![Identifier {
+                    uuid: SEAM_UUID.into(),
+                    version: Version::V5,
+                    on: vec![Target::Item {
+                        part: 0,
+                        on: On {
+                            body: 0,
+                            item: Item::Edge(seam),
+                        },
+                    }],
+                }],
+                relationships: vec![],
+            };
+            let opts = WriteOptions::default()
+                .without_validation()
+                .identifying(ids);
+            let written =
+                write_bodies("part", &[Body::new("sheet", &b.body)], &opts, &mut cx).unwrap();
+            assert!(written.omitted.is_empty(), "{:?}", written.omitted);
+            let back = parse(&written.into_parts().0.text).unwrap().exchange;
+            current = imported(&back, &ReadOptions::default());
+            assert!(current.unbuilt.is_empty(), "{:?}", current.unbuilt);
+            seam = seam_reference(&back, &current.built);
+        }
+    }
+}
+
+#[test]
+fn sewing_leaves_the_reference_on_its_open_edge_past_the_limit_or_between_two_partners() {
+    use scx_step::{EdgeReference, RepairStage};
+    for inch in [false, true] {
+        for (gap, third) in [(0.0011, false), (0.0009, true)] {
+            let (ex, [entity, other]) = sheets_at_gap(gap, inch, third);
+            let read = imported(&ex, &ReadOptions::default().closing_gaps());
+            assert!(read.unbuilt.is_empty(), "{:?}", read.unbuilt);
+            let seam = seam_reference(&ex, &read.built);
+            let b = &read.built[0];
+            let report = b.stitch.as_ref().unwrap();
+            let row = b
+                .edge_repairs
+                .iter()
+                .find(|r| r.stage == RepairStage::Sew && r.entity == entity)
+                .unwrap();
+            assert_eq!(row.result, Some(seam));
+            assert_eq!(row.input, seam);
+            assert_eq!(row.deviation, Some(Length::ZERO));
+            assert_eq!(b.body.edge(seam).unwrap().fins().len(), 1);
+            assert!(!b.edges.contains(&(other, seam)));
+            if third {
+                assert_eq!(row.reference, EdgeReference::Ambiguous);
+                assert!(report.left.iter().any(|l| matches!(l,
+                    scx_stitch::Left::Ambiguous { edge, partners } if *edge == seam && partners.len() == 2
+                )), "{report:?}");
+            } else {
+                assert_eq!(row.reference, EdgeReference::Kept);
+                assert!(report.joined.is_empty());
+                assert_eq!(scx_stitch::open_edges(&b.body).len(), 8);
+            }
+        }
+    }
+}
+
 /// The cube whose first edge starts at a twin of its first corner: as written the loops
 /// through it do not close. Within the allowance the option joins the twin to its corner;
 /// 1 mm off it does not, and that face's loop does not close in uv (the pin refuses the body
