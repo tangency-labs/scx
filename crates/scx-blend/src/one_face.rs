@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A sharp edge with one face on both its sides, the face parted in two for the blend and made
-//! one again after (row `PF9583`).
+//! one again after (rows `PF9583`, `PF9605`).
 //!
 //! A wall drawn as one curve whose ends meet at an angle (a teardrop's outline extruded, a
 //! closed profile with one corner turned about an axis) is one face that comes round to
@@ -20,8 +20,9 @@
 //! solid (rows `PF2374`, `PF2375`, ruled 12-08).
 //!
 //! **Which edges.** An edge of exactly two fins on one face, sharp by the reading every asked
-//! edge has ([`decide_sides`], each side read on its own end of the surface), that is
-//! asked. A closed surface's own smooth seam is none, and is left to
+//! edge has ([`decide_sides`], each side read on its own end of the surface), that is asked, or
+//! that ends where an asked edge does and turns by more than the blend's reach shows within the
+//! zone ([`crate::join_gap::behind`]). A closed surface's own smooth seam is none, and is left to
 //! its own routes; a cylinder, cone, sphere or torus closes on itself in no other way. The pin
 //! takes a wall's seam as the side edge of a closed rim's corner
 //! (`SmFilletNx1ClosedCorner::MakeCornerTopology`) and refuses the round of the edge itself
@@ -56,7 +57,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Definition, Generator, Procedural, Revolution, Surface};
 
-use crate::chain::{Reading, curve_of, decide_sides};
+use crate::chain::{Reading, TANGENCY_TOL, curve_of, decide_sides};
 use crate::corner::{BlendOptions, EdgeTurn, SetBack};
 use crate::plan::BlendAsk;
 use crate::{Blended, Chamfer, InsertError, Size};
@@ -208,9 +209,28 @@ fn creased(body: &Brep, asks: &[BlendAsk], left: &BTreeSet<EdgeId>) -> Option<(C
         asks.iter()
             .flat_map(|a| a.edges.iter().map(move |&e| (e, a)))
     };
+    let asked: BTreeSet<EdgeId> = edges().map(|(e, _)| e).collect();
     for (e, ask) in edges().filter(|(e, _)| !left.contains(e)) {
         if let Some((c, _)) = crease(body, e, ask.size.scale().mm()) {
             return Some((c, true));
+        }
+    }
+    let zone = body.resolution().zone().mm();
+    let mut seen = BTreeSet::new();
+    for (e, ask) in edges() {
+        for v in body.edge(e).map(scx_brep::Edge::ends).into_iter().flatten() {
+            for x in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+                let id = x.id();
+                if asked.contains(&id) || left.contains(&id) || !seen.insert(id) {
+                    continue;
+                }
+                if let Some((c, turn)) = crease(body, id, ask.size.scale().mm())
+                    && turn
+                        > crate::join_gap::behind(2.0 * ask.size.scale().mm(), zone, TANGENCY_TOL)
+                {
+                    return Some((c, false));
+                }
+            }
         }
     }
     None

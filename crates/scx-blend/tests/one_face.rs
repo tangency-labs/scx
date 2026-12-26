@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Rounds and chamfers of a wall that closes on itself at a sharp edge, the one face on both
-//! sides of it (row PF9583): the upright edge itself.
+//! sides of it (rows PF9583, PF9605): the upright edge itself, and the rims that turn at it.
 //!
 //! The outline is one cubic with poles (0, 0), (20, -h), (20, h), (0, 0), `h` = 17.3205080757
 //! (its ends meet at 81.79 degrees), raised by 10. It is written in pieces cut at 0.3 and 0.6
@@ -16,7 +16,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -140,6 +140,10 @@ fn edges(body: &Brep, z: Option<f64>) -> Vec<EdgeId> {
 
 fn tip(body: &Brep) -> Vec<EdgeId> {
     edges(body, None)
+}
+
+fn top(body: &Brep) -> Vec<EdgeId> {
+    edges(body, Some(TALL))
 }
 
 fn blended(body: &Brep, edges: &[EdgeId], size: Size) -> Result<Blended, InsertError> {
@@ -281,6 +285,67 @@ fn the_edge_a_hole_closes_at_is_filled() {
         assert!((v - want).abs() <= 1e-8 * want, "r {r}: {v} against {want}");
         assert_eq!(faces, 8, "r {r}");
     }
+    let two = holed(false);
+    let _ = as_of_two([&body, &two], top, &round(0.5), "the hole's rim");
+}
+
+/// PF9605: the rims alone, together and with the upright edge. The pin's volumes for the same
+/// prism (its top rim alone, both rims) are the two-faced wall's.
+#[test]
+fn rims_that_turn_where_the_wall_closes_are_blended() {
+    let one = raised(drop_as(true, 0.0), None);
+    let two = raised(drop_as(false, 0.0), None);
+    let both = |b: &Brep| [top(b), edges(b, Some(0.0))].concat();
+    let corner = |b: &Brep| [tip(b), top(b)].concat();
+    let all = |b: &Brep| [tip(b), both(b)].concat();
+    let made = as_of_two([&one, &two], top, &round(0.5), "top");
+    assert!((measure(&made) - 1_037.198_013_619).abs() < 1e-6);
+    let made = as_of_two([&one, &two], both, &round(0.1), "both rims");
+    assert!((measure(&made) - 1_039.065_245_656).abs() < 1e-6);
+    let _ = as_of_two([&one, &two], corner, &round(0.5), "tip and top");
+    let _ = as_of_two([&one, &two], all, &round(0.5), "all three");
+    let cut = |a: f64| Size::Chamfer(Chamfer::Equal(mm(a)));
+    let _ = as_of_two([&one, &two], corner, &cut(0.5), "chamfers");
+}
+
+/// A chamfer with two distances measures each on its own side of the edge: on the rim along the
+/// wall, whichever piece of it, and on the upright edge the two ways round are mirror images.
+#[test]
+fn two_distances_are_measured_beside_each_edge() {
+    let one = raised(drop_as(true, 0.0), None);
+    let two = raised(drop_as(false, 0.0), None);
+    let along = |body: &Brep, wall: bool, first: f64, second: f64| {
+        let along = body
+            .edge(top(body)[0])
+            .unwrap()
+            .fins()
+            .map(|f| f.face)
+            .find(|&f| tip_faces(body).contains(&f) == wall)
+            .unwrap();
+        Size::Chamfer(Chamfer::Distances {
+            first: mm(first),
+            second: mm(second),
+            along,
+        })
+    };
+    let v = |body: &Brep, pick: &[EdgeId], size: Size| {
+        measure(&blended(body, pick, size).unwrap().done.body)
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() <= 1e-8 * b, "{a} against {b}");
+    let deep = v(&one, &top(&one), along(&one, true, 2.0, 1.0));
+    let wide = v(&one, &top(&one), along(&one, true, 1.0, 2.0));
+    near(deep, v(&two, &top(&two), along(&two, false, 1.0, 2.0)));
+    near(wide, v(&two, &top(&two), along(&two, false, 2.0, 1.0)));
+    let left = v(&one, &tip(&one), along(&one, true, 2.0, 1.0));
+    let right = v(&one, &tip(&one), along(&one, true, 1.0, 2.0));
+    near(left, right);
+    near(left, v(&two, &tip(&two), along(&two, true, 2.0, 1.0)));
+}
+
+/// The faces beside the upright edge.
+fn tip_faces(body: &Brep) -> Vec<scx_brep::FaceId> {
+    let e = body.edge(tip(body)[0]).unwrap();
+    e.fins().map(|f| f.face).collect()
 }
 
 /// A round outline, ten in radius, whose wall closes `2 d` degrees short of smooth, in four
@@ -317,16 +382,19 @@ fn blunt(d: f64, one: bool) -> Brep {
     raised((segs, (0..4).map(|i| i > 0 && one).collect()), None)
 }
 
-/// A very blunt edge is still an edge; where the wall closes smoothly there is none to round.
+/// A very blunt edge is still an edge, and its rim turns there; where the wall closes smoothly
+/// there is none to round, and the rim runs on through.
 #[test]
 fn a_blunt_closing_edge_is_an_edge_until_it_is_smooth() {
     for d in [4.0, 0.01] {
         let [one, four] = [true, false].map(|one| blunt(d, one));
-        let v = [&one, &four].map(|b| {
-            let made = blended(b, &tip(b), round(1.0)).unwrap();
-            sound(&made.done.body, "blunt").0
-        });
-        assert!((v[0] - v[1]).abs() <= 5e-9 * v[1], "{d}: {v:?}");
+        for (what, pick) in [("tip", tip as fn(&Brep) -> Vec<EdgeId>), ("top", top)] {
+            let v = [&one, &four].map(|b| {
+                let made = blended(b, &pick(b), round(1.0)).unwrap();
+                sound(&made.done.body, what).0
+            });
+            assert!((v[0] - v[1]).abs() <= 5e-9 * v[1], "{d} {what}: {v:?}");
+        }
     }
     let smooth = blunt(0.0, true);
     let refused = blended(&smooth, &tip(&smooth), round(1.0)).unwrap_err();
@@ -334,6 +402,8 @@ fn a_blunt_closing_edge_is_an_edge_until_it_is_smooth() {
         refused.to_string().contains("smooth across the edge"),
         "{refused}"
     );
+    let made = blended(&smooth, &top(&smooth), round(1.0)).unwrap();
+    let _ = sound(&made.done.body, "smooth rim");
 }
 
 /// The drop turned about an axis 30 from its tip, all the way round and part of it: the wall is
@@ -369,4 +439,35 @@ fn a_ring_that_closes_on_a_circle_is_rounded_there() {
         };
         let _ = as_of_two([&ring(true), &ring(false)], inner, &round(2.0), "ring");
     }
+}
+
+/// The body made is an ordinary one: saved, read back and rounded again, tip first and then the
+/// rim that now runs round it smoothly, as with the wall two faces.
+#[test]
+fn a_rounded_closing_edge_is_saved_and_rounded_on() {
+    let doc = Document::default();
+    let rim = |body: &Brep| -> Vec<EdgeId> {
+        body.edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()).z - TALL).abs() < 1e-9
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    let [one, two] = [true, false].map(|one| {
+        let body = raised(drop_as(one, 0.0), None);
+        let first = blended(&body, &tip(&body), round(0.5)).unwrap().done.body;
+        let text = scx_record::write_text(&first).unwrap();
+        let again = scx_record::read_text(&text, &doc, scx_record::Limits::default()).unwrap();
+        assert!((measure(&again) - measure(&first)).abs() <= 1e-9);
+        again
+    });
+    let v = [&one, &two].map(|b| {
+        let made = blended(b, &rim(b), round(0.3)).unwrap().done.body;
+        sound(&made, "rounded on").0
+    });
+    assert!((v[0] - v[1]).abs() <= 5e-9 * v[1], "{v:?}");
 }

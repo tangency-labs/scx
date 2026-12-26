@@ -873,7 +873,7 @@ pub enum InsertError {
         cause: scx_local::LocalError,
     },
     /// A face on both sides of a sharp edge asked was not parted for the blend, or not made one
-    /// again after it (row `PF9583`, `crate::one_face`).
+    /// again after it (rows `PF9583`, `PF9605`, `crate::one_face`).
     OneFace {
         /// The face.
         face: FaceId,
@@ -2769,9 +2769,9 @@ fn blend_run_whole(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    // a face on both sides of a sharp edge asked, parted in two for the blend and one again
-    // after (row `PF9583`); before every other step, so that each reads the edges and faces it
-    // blends
+    // a face on both sides of a sharp edge asked, or of one an asked edge turns at, parted in
+    // two for the blend and one again after (rows `PF9583`, `PF9605`); before every other
+    // step, so that each reads the edges and faces it blends
     if body.resolution() == cx.doc.resolution()
         && let Some(parted) = crate::one_face::part(body, asks, opts, cx)?
     {

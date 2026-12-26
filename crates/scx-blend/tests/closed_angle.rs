@@ -6,9 +6,9 @@
 //! side vertex where the rail on the wall crosses the wall's seam, at (0, 0, 10 - r) (the wall
 //! is upright, so the rail is at the ball centre's height).
 //!
-//! scx builds it as the pin does (row PF1930): the edge is split at its middle first (the pin's
-//! `need_split`), so the corner is an ordinary Turn of two edges, and the rails on the wall
-//! leave across the wall's sharp seam with itself.
+//! scx builds it as the pin does (row PF1930): the edge is split first (the pin's
+//! `need_split`), so the corner is an ordinary Turn of two edges. The wall is parted there too
+//! (row PF9605), so each rail leaves across an edge between two faces.
 
 #![allow(
     clippy::unwrap_used,
