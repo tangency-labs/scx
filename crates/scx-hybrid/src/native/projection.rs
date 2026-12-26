@@ -12,6 +12,7 @@ use scx_surface::Surface;
 /// A signed point estimate and one attaining feature in the snapshot's
 /// local millimetres. Numerical witnesses carry no rounding certificate.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Projection {
     /// Distance to the selected boundary point, negative in material.
     pub distance: Length,
@@ -27,6 +28,7 @@ pub struct Projection {
 
 /// Evidence about differentiability at a numerical projection.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum ProjectionGradient {
     /// Signed unit direction for an isolated smooth projection.
     Direction(Vec3),
