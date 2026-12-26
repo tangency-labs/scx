@@ -140,3 +140,35 @@ fn a_chamfer_reaches_the_section_it_shares_past_a_short_edge() {
         }
     }
 }
+
+/// A fold leaves the chamfer whole whichever way it turns, where the top leans down along the
+/// short edge: the section stands `D lean` past the vertex, and the short edge carried on
+/// straight to it misses the arc by 1.3e-7 at a lean of 0.001 and by 6.2e-6 at 0.007.
+#[test]
+fn a_fold_either_way_leaves_the_chamfer_clean() {
+    let mut open = Vec::new();
+    for lean in [-0.001, -0.004, -0.007] {
+        for fold in [-6e-6, 6e-6, -1e-5, 1e-5] {
+            let b = bar(fold, lean);
+            let ask = BlendAsk {
+                edges: rim(&b),
+                size: Size::Chamfer(Chamfer::Equal(mm(D))),
+                section: Section::Chord,
+            };
+            let (doc, mut cx) = (Document::default(), PlainCx::new());
+            let made = blend(&b, &[ask], &mut cx.cx(&doc))
+                .unwrap_or_else(|e| panic!("fold {fold:e}, lean {lean}: {e}"));
+            let report = scx_check::check(&made.done.body, &mut cx.cx(&doc), Scope::Full).unwrap();
+            if report.class != Class::Solid
+                || !report.list.is_empty()
+                || !report.undecided.is_empty()
+            {
+                open.push(format!(
+                    "fold {fold:e}, lean {lean}: {:?}, found {:?}, undecided {:?}",
+                    report.class, report.list, report.undecided
+                ));
+            }
+        }
+    }
+    assert!(open.is_empty(), "{}", open.join("\n"));
+}
