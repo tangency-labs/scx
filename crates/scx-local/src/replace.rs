@@ -4449,9 +4449,11 @@ impl Work<'_, '_> {
     /// further than the zone from `s` ([`chord_leaves`]); else [`NewCurve::Coincident`].
     fn between_pins(&mut self, s: &Surface, p: Point3, q: Point3) -> Result<NewCurve, LocalError> {
         let [p, q] = [s.point(self.foot(s, p)?.0), s.point(self.foot(s, q)?.0)];
-        let near = chord_leaves(s, p, q).is_some_and(|off| off <= self.res.zone().mm());
+        let zone = self.res.zone().mm();
         Ok(match Line::through(p, q) {
-            Ok(line) if near => NewCurve::Given(line.into()),
+            Ok(line) if chord_leaves(s, &line).is_some_and(|off| off <= zone) => {
+                NewCurve::Given(line.into())
+            }
             _ => NewCurve::Coincident,
         })
     }
@@ -6992,36 +6994,61 @@ impl Work<'_, '_> {
     }
 }
 
-/// A bound on how far the line between the points `p` and `q` of the cone or cylinder `s` leaves
-/// it, over the whole line; `None` for another surface.
+/// A bound, rounded outward, on how far `line` leaves the cone or cylinder `s` over its run
+/// `[0, 1]`: from its origin to its origin plus its direction as stored, not to the point it was
+/// drawn to. `None` where nothing is proved: another surface, a line whose end is not proved off
+/// the apex on `s`'s own nappe, or a number out of range.
 ///
-/// Radii `a` and `b` at the ends, `d` the angle between the ends about the axis. At the fraction
-/// `t` the surface's radius is `L = (1 - t) a + t b` and the line's own `R`, with
-/// `L^2 - R^2 = 2 t (1 - t) a b (1 - cos d)`, so it is `L - R` inside, radially, and that times the
-/// cosine of the half-angle from the ruling beside it. Two bounds make it one number: `t (1 - t) / L` is at most
-/// `1 / (sqrt a + sqrt b)^2` (at `sqrt a / (sqrt a + sqrt b)`, halfway on a cylinder alone), and
-/// `R >= L cos(d / 2)`, as `4 t (1 - t) a b <= L^2`. On a ruling, and from the apex, it is 0.
-fn chord_leaves(s: &Surface, p: Point3, q: Point3) -> Option<f64> {
-    let (frame, slope) = match s {
-        Surface::Cone(c) => (c.frame(), c.slope()),
-        Surface::Cylinder(c) => (c.frame(), 0.0),
+/// At the fraction `t` let `R` be the line's distance from the axis, `L` the surface's radius at
+/// that height by its stored radius and slope, and `C = (1 - t) a + t b` between the ends' own
+/// distances `a` and `b`. `L` and `C` are linear, so `|L - C|` is at most the larger of the ends'
+/// residuals `|L - a|` and `|L - b|`: an end stands off the surface by what its coordinates were
+/// rounded to, micrometres' fractions far from the origin. With `d` the angle between the ends
+/// about the axis, `C^2 - R^2 = 2 t (1 - t) a b (1 - cos d)`, where `t (1 - t) / C` is at most
+/// `1 / (sqrt a + sqrt b)^2` (at `sqrt a / (sqrt a + sqrt b)`, halfway on a cylinder alone) and
+/// `R >= C cos(d / 2)`, as `4 t (1 - t) a b <= C^2`: that is the sag `C - R`.
+///
+/// The two together bound `|L - R|`, radially. `L` is positive at both ends and so between them:
+/// the foot of a point of the line on the generator beside it, at the radius
+/// `R sin^2 h + L cos^2 h` for the half-angle `h`, is on the nappe, and the distance is the
+/// radial one times `cos h`.
+fn chord_leaves(s: &Surface, line: &Line) -> Option<f64> {
+    let (frame, radius, slope) = match s {
+        Surface::Cone(c) => (c.frame(), c.radius().mm(), c.slope()),
+        Surface::Cylinder(c) => (c.frame(), c.radius().mm(), 0.0),
         _ => return None,
     };
-    let axis = frame.z().as_vec();
-    let [u, v] = [p, q].map(|p| {
-        let r = p - frame.origin();
-        r - axis * r.dot(axis)
-    });
-    let (a, b) = (u.length(), v.length());
-    if a == 0.0 || b == 0.0 {
-        return Some(0.0);
-    }
-    // 2 (1 - cos d)
-    let apart = (u * a.recip() - v * b.recip()).length_squared();
-    let half = (1.0 - 0.25 * apart).max(0.0).sqrt();
-    let roots = a.sqrt() + b.sqrt();
-    let radial = apart * a * b / (roots * roots * (1.0 + half));
-    Some(radial / (1.0 + slope * slope).sqrt())
+    let iv = Ivl::from;
+    let (from, at) = (line.origin(), frame.origin());
+    let start = Vec3 {
+        x: Ivl::difference(from.x, at.x),
+        y: Ivl::difference(from.y, at.y),
+        z: Ivl::difference(from.z, at.z),
+    };
+    let axes = [frame.x(), frame.y(), frame.z()].map(|v| v.as_vec().map(iv));
+    // For each end its distance from the axis, its direction about it, how far it stands off the
+    // surface radially, and its distance from the frame's origin.
+    let end = |w: Vec3<Ivl>| {
+        let [x, y, z] = axes.map(|axis| w.dot(axis));
+        let r = (x.square() + y.square()).sqrt();
+        let law = iv(radius) + iv(slope) * z;
+        (r.is_positive() && law.is_positive()).then(|| {
+            let reach = (w.x.square() + w.y.square() + w.z.square()).sqrt();
+            (r, [x / r, y / r], (law - r).mag(), reach.hi)
+        })
+    };
+    let (a, u, off_a, reach_a) = end(start)?;
+    let (b, v, off_b, reach_b) = end(start + line.direction().map(iv))?;
+    // 2 (1 - cos d), and the least cos(d / 2)
+    let ([ux, uy], [vx, vy]) = (u, v);
+    let apart = (ux - vx).square() + (uy - vy).square();
+    let half = (iv(1.0) - iv(0.25) * apart).sqrt().lo.max(0.0);
+    let sag = apart * a * b / ((a.sqrt() + b.sqrt()).square() * (iv(1.0) + iv(half)));
+    // The frame's axes are square and of unit length to a few roundings.
+    let axes_off = iv(16.0 * f64::EPSILON * (1.0 + slope.abs())) * iv(reach_a.max(reach_b));
+    let radial = sag + iv(off_a.max(off_b)) + axes_off;
+    let off = (radial / (iv(1.0) + iv(slope).square()).sqrt()).hi;
+    off.is_finite().then_some(off)
 }
 
 /// The domain ends of `c` when they meet within `tol` and the domain is no period: a curve
@@ -8733,9 +8760,9 @@ mod reach_extent_tests {
                 let most = (0..=1000)
                     .map(|k| off(s, p, q, f64::from(k) / 1000.))
                     .fold(0.0, f64::max);
-                let bound = chord_leaves(s, p, q).unwrap();
+                let bound = chord_leaves(s, &Line::through(p, q).unwrap()).unwrap();
                 assert!(
-                    bound >= most - 1e-14 && bound <= most * 1.0001 + 1e-14,
+                    bound >= most - 1e-14 && bound <= most * 1.0001 + 1e-13,
                     "{bound} {most}"
                 );
                 let new = work.between_pins(s, p, q).unwrap();
@@ -8745,6 +8772,62 @@ mod reach_extent_tests {
         }
         let (p, q) = (on(1.0, 1.0, 0.0), on(9.0, 9.0, 0.0076));
         assert!(off(&cone, p, q, 0.5) < 1e-5 && off(&cone, p, q, 0.25) > 1.14e-5);
+    }
+
+    /// A cylinder of radius 1 about an axis at `x = far`, two pins 0.00876 radian apart: the line
+    /// sags 9.59e-6. At the origin that is within the zone; at `far = 2^34` the coordinates' own
+    /// rounding stands both ends 1.85e-6 further inside, and it is refused, either way round.
+    #[test]
+    fn a_line_between_pins_far_out_counts_what_its_ends_are_off() {
+        let (profile, at) = tiny_ring(0.0);
+        let r = ringed(profile, at, is_bore, -0.005);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = beside_open(&r.body, BTreeMap::new(), r.open, &mut budget, &stop);
+        let (y, x) = scx_num::fmath::sincosd(0.00438_f64.to_degrees());
+        for (far, taken) in [(0.0, true), (f64::from(1 << 30) * 16.0, false)] {
+            let frame = Frame::new(Point3::new(far, 0., 0.), Vec3::Z, Vec3::X).unwrap();
+            let rod = scx_surface::Cylinder::new(frame, Length::from_mm(1.0), Sense::Forward);
+            let s = Surface::Cylinder(rod.unwrap());
+            let pins = [-1.0, 1.0].map(|k| Point3::new(far + x, k * y, k));
+            for [p, q] in [pins, [pins[1], pins[0]]] {
+                let feet = [p, q].map(|p| s.point(work.foot(&s, p).unwrap().0));
+                let middle = 1.0 - (feet[0].x - far);
+                assert_eq!(middle < 1e-5, taken, "{middle}");
+                let bound = chord_leaves(&s, &Line::through(feet[0], feet[1]).unwrap()).unwrap();
+                assert!(
+                    bound >= middle && (bound < 1e-5) == taken,
+                    "{bound} {middle}"
+                );
+                let new = work.between_pins(&s, p, q).unwrap();
+                assert_eq!(matches!(new, NewCurve::Given(_)), taken, "{far}");
+                assert!(taken || matches!(new, NewCurve::Coincident));
+            }
+            // along one ruling, out there too
+            let [p, q] = [-1.0, 1.0].map(|z| Point3::new(far + 1.0, 0., z));
+            let new = work.between_pins(&s, p, q).unwrap();
+            assert!(matches!(new, NewCurve::Given(_)), "{far}");
+        }
+    }
+
+    /// A line through a cone's apex, on to the other nappe or ending there, is not bounded: the
+    /// surface is the one nappe, and nothing says which of its rulings runs from the apex.
+    #[test]
+    fn a_line_to_or_past_the_apex_is_not_bounded() {
+        let frame = Frame::new(Point3::new(0., 0., 1.), Vec3::Z, Vec3::X).unwrap();
+        for (angle, up) in [(1.0, 1.0), (-1.0, -1.0)] {
+            let half = angle * core::f64::consts::FRAC_PI_4;
+            let cone = scx_surface::Cone::new(frame, Length::from_mm(1.0), half, Sense::Forward);
+            let s = Surface::Cone(cone.unwrap());
+            // at the radius `r` on the nappe, or past the apex for a negative one
+            let on = |r: f64| Point3::new(r, 0., 1.0 + up * (r - 1.0));
+            let leaves = |a: f64, b: f64| chord_leaves(&s, &Line::through(on(a), on(b)).unwrap());
+            for (a, b) in [(9.0, 2.0), (9.0, 1e-3)] {
+                assert!(leaves(a, b).unwrap() < 1e-13 && leaves(b, a).unwrap() < 1e-13);
+            }
+            for end in [0.0, -1.0, -9.0] {
+                assert_eq!((leaves(9.0, end), leaves(end, 9.0)), (None, None), "{end}");
+            }
+        }
     }
 
     /// A bore of radius 1e-4 under a mouth rounded 0.02, `degrees` off tangent at their ring:

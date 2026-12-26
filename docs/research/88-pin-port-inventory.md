@@ -171115,8 +171115,9 @@ Two patches of one cone or cylinder, their straight divider ending on a face tha
 - PF9929, cause: `ruling` drew the divider through the feet of its old ends. On a moved cone these lie on different rulings, and the line misses the
   fixed seam its end is placed on (`LoopOpen`); on a cylinder moved sideways both feet share a ruling, which misses the seam as well.
 - Built: `Work::pins` reads, at each end, the crossing of the new surface with an edge that stays there. One pin: the ruling through it. Two: the line from
-  pin to pin where all of it is within the zone of the surface (`chord_leaves`, a bound over the whole line: on a cone it leaves most nearer the
-  small end, not halfway), else refused as `NoCurve`. None: the ruling through the place where the line through the old ends' feet
+  pin to pin where all of it is within the zone of the surface (`chord_leaves`, an outward-rounded bound over
+  the whole line as stored: its sag, most nearer a cone's small end and not halfway, plus how far its ends stand off the surface, which counts far from the
+  origin; a line to or past the apex has none), else refused as `NoCurve`. None: the ruling through the place where the line through the old ends' feet
   meets the face that stays at an end (where it misses that face, through the old end's foot); with no such face, through the middle's foot; between two
   such ends that line itself where it lies on the surface, as before.
 - PF9947, cause: a section cut by both surfaces' seams was joined only as the first run between the edge's ends, which can be the other arc
