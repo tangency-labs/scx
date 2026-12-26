@@ -51,6 +51,8 @@ pub struct BrepSolid {
     boxes: Option<Vec<Extent3d>>,
     index: Option<index::FaceIndex>,
     legacy_limit: Option<u64>,
+    // Point reports rely on the domain used to enclose each trimmed face.
+    report_domains: bool,
     bounds: Aabb,
     primitive: Option<Primitive>,
 }
@@ -110,6 +112,7 @@ impl BrepSolid {
         }) {
             return Err(Error::Unsupported);
         }
+        let report_domains = body.faces().all(report::covers_trim);
         let bx = body.bounding_box().ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
@@ -121,6 +124,7 @@ impl BrepSolid {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
             boxes,
             primitive: Primitive::recognize(&body),
+            report_domains,
             body,
             faces,
             legacy_limit: None,

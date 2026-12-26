@@ -102,6 +102,13 @@ checks 27 locations per cube against the dimensions of a plate with
 
 ## Undecided distances
 
+Both point report methods require the procedural and spherical trims
+to stay inside the domain used for their face boxes. A sphere box covering
+both poles and a full turn suffices independently. The snapshot checks
+this once. An unproved trim costs one query unit and returns
+`Error::Unsupported`. A clipped domain can otherwise hide a closer face
+and reverse the reported sign, even after the sampled finish checks pass.
+
 Use `BrepSolid::distance_report_at(point, &mut budget, &stop)` for a point in
 the stored body's local frame. `DistanceReport::Value` is the same numerical
 estimate as `distance_at`. An `Undecided` report retains a closed interval
