@@ -9,6 +9,8 @@
 //! (the pin's `chamfer_side::sides_kept_along_chains`, #24995), so a chamfer's sizes never
 //! change sides where one of its edges runs on into the next.
 
+use std::collections::BTreeMap;
+
 use scx_bodyq::{Turn, turn_at};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, VertexId};
 use scx_num::budget::{Budget, Stop};
@@ -116,10 +118,16 @@ pub const SIDES_LEAN_APART: f64 = 1e-9;
 ///
 /// Edges whose leans tie and that no leaning chain placed then keep one side across every face
 /// they share, chain or not: the two upright edges either side of a box's face, both tied along
-/// `+z`, take that face's size on both (the pin's #25844).
+/// `+z`, take that face's size on both (the pin's #25844). They start from the tied edges a
+/// leaning chain did place, nearest first, counted in shared faces: an upright edge beside a
+/// notch's rim takes their shared face's size as the rim's upright edges do. A tangent chain of
+/// tied edges is placed as one. Where the placed edges next to it disagree, none of them sets it:
+/// it takes the first face of its edge lowest in the body, as that edge does alone, whatever the
+/// order of `leans`.
 ///
 /// The answer is in the order of `leans`. The work is one turn per pair of edges that share a
-/// vertex and a face, each two edge tangents, and one face comparison per pair of tied edges.
+/// vertex and a face, each two edge tangents, and two face comparisons at most per pair of tied
+/// edges.
 ///
 /// # Errors
 ///
@@ -128,10 +136,11 @@ pub fn sides_kept_along_chains(
     body: &Brep,
     leans: &[(EdgeId, [(FaceId, f64); 2])],
 ) -> Result<Vec<FaceId>, TraceError> {
-    let mut first: Vec<FaceId> = leans
+    let own: Vec<FaceId> = leans
         .iter()
         .map(|&(_, [(f0, l0), (f1, l1)])| if l1 > l0 { f1 } else { f0 })
         .collect();
+    let mut first = own.clone();
     let mut ends: Vec<[VertexId; 2]> = Vec::with_capacity(leans.len());
     for &(e, _) in leans {
         let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
@@ -146,49 +155,36 @@ pub fn sides_kept_along_chains(
         .filter(apart)
         .chain((0..leans.len()).filter(|i| !apart(i)));
     let mut set = vec![false; leans.len()];
-    // whether an edge's side was set by a chain rooted at an edge whose leans differ
-    let mut from_apart = vec![false; leans.len()];
+    // the edge each edge's chain was rooted at
+    let mut run: Vec<usize> = (0..leans.len()).collect();
     for root in roots {
         match set.get_mut(root) {
             Some(s) if !*s => *s = true,
             _ => continue,
         }
-        let rooted_apart = apart(&root);
-        if let Some(slot) = from_apart.get_mut(root) {
-            *slot = rooted_apart;
-        }
         let mut queue = vec![root];
         let mut next = 0;
         while let Some(&i) = queue.get(next) {
             next += 1;
-            let (Some(&(e, [(f0, _), (f1, _)])), Some(&fi), Some(&at)) =
-                (leans.get(i), first.get(i), ends.get(i))
-            else {
+            let (Some(&(e, _)), Some(&at)) = (leans.get(i), ends.get(i)) else {
                 continue;
             };
-            let second = if fi == f0 { f1 } else { f0 };
-            for (j, (&(g, [(g0, _), (g1, _)]), other)) in leans.iter().zip(&ends).enumerate() {
+            for (j, (&(g, _), other)) in leans.iter().zip(&ends).enumerate() {
                 if j == i || set.get(j) != Some(&false) {
                     continue;
                 }
-                let side = if g0 == fi || g1 == fi {
-                    fi
-                } else if g0 == second {
-                    g1
-                } else if g1 == second {
-                    g0
-                } else {
+                let Some(side) = side_beside(leans, &first, i, j) else {
                     continue;
                 };
                 if !runs_on(body, e, g, at, *other)? {
                     continue;
                 }
-                if let (Some(f), Some(s), Some(a)) =
-                    (first.get_mut(j), set.get_mut(j), from_apart.get_mut(j))
+                if let (Some(f), Some(s), Some(r)) =
+                    (first.get_mut(j), set.get_mut(j), run.get_mut(j))
                 {
                     *f = side;
                     *s = true;
-                    *a = rooted_apart;
+                    *r = root;
                 }
                 queue.push(j);
             }
@@ -199,45 +195,104 @@ pub fn sides_kept_along_chains(
     // each take their own fins' first face, and so the shared face's size on one and the other
     // size on the other (the pin's #25844). A square corner still carries no side on: only
     // tied edges take part, and a leaning chain's edges are left as it set them.
-    let tied = |i: usize| !apart(&i) && from_apart.get(i) != Some(&true);
-    let mut tied_set = vec![false; leans.len()];
-    for root in 0..leans.len() {
-        if !tied(root) || tied_set.get(root) != Some(&false) {
-            continue;
+    //
+    // First outward from the tied edges a leaning chain placed, all of them at once, one shared
+    // face a round, so that the order of the edges decides nothing.
+    let mut held: Vec<bool> = run.iter().map(apart).collect();
+    let mut front: Vec<usize> = (0..leans.len())
+        .filter(|i| !apart(i) && held.get(*i) == Some(&true))
+        .collect();
+    while !front.is_empty() {
+        // for each chain next to the front: whether an edge there keeps its sides, or turns them
+        let mut asked: BTreeMap<usize, [bool; 2]> = BTreeMap::new();
+        for (j, (f, r)) in first.iter().zip(&run).enumerate() {
+            if held.get(j) != Some(&false) {
+                continue;
+            }
+            for side in front
+                .iter()
+                .filter_map(|&i| side_beside(leans, &first, i, j))
+            {
+                let [keep, turn] = asked.entry(*r).or_default();
+                *(if side == *f { keep } else { turn }) = true;
+            }
         }
-        if let Some(s) = tied_set.get_mut(root) {
-            *s = true;
+        front.clear();
+        for (root, [keep, turn]) in asked {
+            let members: Vec<usize> = (0..leans.len())
+                .filter(|&j| run.get(j) == Some(&root))
+                .collect();
+            let lowest = members
+                .iter()
+                .copied()
+                .min_by_key(|&j| leans.get(j).map(|&(e, _)| e));
+            let turned = if keep && turn {
+                lowest.is_some_and(|j| first.get(j) != own.get(j))
+            } else {
+                turn
+            };
+            for &j in &members {
+                if let (true, Some(f), Some(&(_, pair))) = (turned, first.get_mut(j), leans.get(j))
+                {
+                    *f = other_face(pair, *f);
+                }
+                if let Some(h) = held.get_mut(j) {
+                    *h = true;
+                }
+            }
+            front.extend(members);
+        }
+    }
+    // then those no placed edge reaches, each group from its first edge in `leans`
+    for root in 0..leans.len() {
+        match held.get_mut(root) {
+            Some(h) if !*h => *h = true,
+            _ => continue,
         }
         let mut queue = vec![root];
         let mut next = 0;
         while let Some(&i) = queue.get(next) {
             next += 1;
-            let (Some(&(_, [(f0, _), (f1, _)])), Some(&fi)) = (leans.get(i), first.get(i)) else {
-                continue;
-            };
-            let second = if fi == f0 { f1 } else { f0 };
-            for (j, &(_, [(g0, _), (g1, _)])) in leans.iter().enumerate() {
-                if j == i || !tied(j) || tied_set.get(j) != Some(&false) {
+            for j in 0..leans.len() {
+                if held.get(j) != Some(&false) {
                     continue;
                 }
-                let side = if g0 == fi || g1 == fi {
-                    fi
-                } else if g0 == second {
-                    g1
-                } else if g1 == second {
-                    g0
-                } else {
+                let Some(side) = side_beside(leans, &first, i, j) else {
                     continue;
                 };
-                if let (Some(f), Some(s)) = (first.get_mut(j), tied_set.get_mut(j)) {
+                if let (Some(f), Some(h)) = (first.get_mut(j), held.get_mut(j)) {
                     *f = side;
-                    *s = true;
+                    *h = true;
                 }
                 queue.push(j);
             }
         }
     }
     Ok(first)
+}
+
+/// The face of a pair that is not `f`.
+fn other_face([(f0, _), (f1, _)]: [(FaceId, f64); 2], f: FaceId) -> FaceId {
+    if f == f0 { f1 } else { f0 }
+}
+
+/// The face edge `j` takes its first size on to keep edge `i`'s side across a face they share:
+/// the face `i` takes its first on, or the one across from the face `i` takes its second on.
+/// `None` where they share no face.
+fn side_beside(
+    leans: &[(EdgeId, [(FaceId, f64); 2])],
+    first: &[FaceId],
+    i: usize,
+    j: usize,
+) -> Option<FaceId> {
+    let (&(_, at), &fi, &(_, to)) = (leans.get(i)?, first.get(i)?, leans.get(j)?);
+    let second = other_face(at, fi);
+    let has = |f: FaceId| to.iter().any(|&(g, _)| g == f);
+    if has(fi) {
+        Some(fi)
+    } else {
+        has(second).then(|| other_face(to, second))
+    }
 }
 
 /// Whether edge `g` (ends `other`) runs on from edge `e` (ends `at`) at a vertex they share,
