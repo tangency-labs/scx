@@ -1447,6 +1447,23 @@ fn replace_core(
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut budget = cx.budget();
+    // The end of a notch or a rib moved past its corner would run its wall on past the face
+    // behind, along an edge turned round (row PF9727).
+    // perf: for each replaced plane, a corner or two against each neighbour's plane.
+    let goes: BTreeSet<FaceId> = with.iter().map(|w| w.0).collect();
+    for (f, to) in with {
+        if let (Some(end), Surface::Plane(to)) = (body.face(*f), to) {
+            let meter = &mut crate::corner_ahead::Meter::new(&mut budget, cx.stop);
+            let moves = |g: FaceId| goes.contains(&g);
+            if let Some(p) = crate::corner_ahead::passed_post(body, end, to, moves, meter)? {
+                return Err(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
+                    faces: vec![*f, p.held, p.wall, p.post],
+                    cause: GapCause::EdgeVanishes { edge: p.edge },
+                })
+                .into());
+            }
+        }
+    }
     // a test's forced section error in this run ([`retry_tests`])
     #[cfg(test)]
     if let Some(e) = retry_tests::enter(body, &mut budget, cx.stop) {

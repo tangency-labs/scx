@@ -339,7 +339,15 @@ fn space(
         return Ok(None);
     }
     // Its side beside the wall at a corner would run that wall on past the part (row PF9536).
+    // So would the end of a notch that starts short of it (row PF9727).
     if crate::corner_stop::uncovers_the_next(body, face, to, |_| false, zone) {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let meter = &mut crate::corner_ahead::Meter::new(&mut budget, cx.stop);
+    let post = crate::corner_ahead::passed_post(body, face, q, |_| false, meter);
+    cx.scratch.note_unreported(budget.used());
+    if post?.is_some() {
         return Ok(None);
     }
     // The cap goes on the plane asked for (or landed on); only a plane that is the extrusion's
