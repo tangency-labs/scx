@@ -48,7 +48,7 @@ const ONE: f64 = 1.0;
 /// `127 2^-68` of the result, a little less than `2^-61`.
 const CLEAR: f64 = f64::from_bits(0x3ff0_2040_0000_0000);
 /// The largest argument of the fast paths, and `2^-27`, their smallest result. For an argument
-/// below `2^-27` in size, the sine rounds to the argument and the cosine rounds to 1.
+/// below `2^-27` in size, the sine and the tangent round to the argument, and the cosine to 1.
 const MOST: f64 = 2048.0;
 const LEAST: f64 = 7.450_580_596_923_828e-9;
 
@@ -160,6 +160,9 @@ pub(super) fn quotient(h: f64, l: f64, g: f64, m: f64) -> (f64, f64) {
 /// The tangent, correctly rounded, as [`sin`].
 #[inline]
 pub(super) fn tan(x: f64) -> f64 {
+    if x.abs() < LEAST {
+        return x;
+    }
     if x.abs() <= MOST {
         let (h, l) = wave(x, 0);
         let (g, m) = wave(x, 64);
