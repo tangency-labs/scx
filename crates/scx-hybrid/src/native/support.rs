@@ -50,6 +50,38 @@ pub(super) fn cylinder(c: CylinderFace, p: Point3) -> Ivl {
     radial.sub_ulp(Ivl::from(c.radius.mm()))
 }
 
+// A lower bound for both nappes, even if the face runs past the apex.
+// In frame coordinates the residual rho - |r + k h| vanishes on the
+// cone and is sqrt(1 + k^2)-Lipschitz. Use the adjugate B of the stored
+// frame instead of treating its axes as exactly orthonormal. This scales
+// all three coordinates and r by the determinant. The largest absolute
+// row sum of B B^T bounds the squared operator norm of B.
+pub(super) fn cone(
+    c: &scx_surface::Cone,
+    p: Point3,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Ivl, scx_field::Error> {
+    scx_field::charge(budget, stop, 1)?;
+    let f = c.frame();
+    let [x, y, z] = [f.x(), f.y(), f.z()].map(|v| v.as_vec().map(Ivl::from));
+    let rows = [y.cross(z), z.cross(x), x.cross(y)];
+    let mut norm2 = 0_f64;
+    for a in rows {
+        let sum = rows
+            .into_iter()
+            .fold(Ivl::from(0.), |s, b| s + Ivl::from(a.dot(b).mag()));
+        norm2 = norm2.max(sum.hi);
+    }
+    let delta = Vec3::from(offset(p, f.origin()));
+    let [u, v, h] = rows.map(|a| a.dot(delta));
+    let k = Ivl::from(c.slope() * c.sense().sign());
+    let radius = Ivl::from(c.radius().mm()) * x.dot(rows[0]) + k * h;
+    let rho = (u.square() + v.square()).sqrt();
+    let scale = (Ivl::from(norm2) * (Ivl::from(1.) + k.square())).sqrt();
+    Ok((rho - Ivl::new(radius.mig(), radius.mag())).div_ulp(scale))
+}
+
 // For a ring or horn every parallel has nonnegative radius, so a
 // closest point shares the query's longitude (any one on the axis).
 // In that meridian the support is a circle centred at (major, 0).
