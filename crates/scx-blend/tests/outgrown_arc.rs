@@ -390,3 +390,63 @@ fn a_distance_too_large_at_its_angle_names_one_that_builds() {
         );
     }
 }
+
+/// Rows PF9530 and PF9531: chamfers of distances past arcs of 1 and 2 that turn unequally. The edge
+/// stands at `(0.15, 0.25)`, the arcs touch the sides at `(0, a)` and `(b, 0)`: a foot `d` from the
+/// edge stands at `a + d` or `b + d` less its arc. Every one of these was refused, the equal ones
+/// naming a size far below ones that build, and the unequal ones for the face the first distance is
+/// along, which had rolled over.
+#[test]
+fn distances_past_unequal_arcs_are_held_on_the_sides_beyond() {
+    let q = Point2::new;
+    let ([x, y], [r, s]): ([f64; 2], [f64; 2]) = ([0.15, 0.25], [1.0, 2.0]);
+    let a = y + (r * r - (r - x) * (r - x)).sqrt();
+    let b = x + (s * s - (s - y) * (s - y)).sqrt();
+    let body = upright_prism(vec![
+        Segment::arc(q(r, a), q(0.0, a), q(x, y), Sense::Forward),
+        Segment::arc(q(b, s), q(x, y), q(b, 0.0), Sense::Forward),
+        Segment::line(q(b, 0.0), q(20.0, 0.0)),
+        Segment::line(q(20.0, 0.0), q(20.0, 20.0)),
+        Segment::line(q(20.0, 20.0), q(0.0, 20.0)),
+        Segment::line(q(0.0, 20.0), q(0.0, a)),
+    ]);
+    let edge = edge_on(&body, |p| fmath::hypot(p.x - x, p.y - y) < 1e-6);
+    let (ta, tb) = (fmath::asin((a - y) / r), fmath::asin((b - x) / s));
+    let bulge = |r: f64, t: f64| 0.5 * r * r * (t - fmath::sin(t));
+    let gone = 0.5 * (b * y + x * a) - bulge(r, ta) - bulge(s, tb);
+    // the faces of the arcs: along the floor's and along the side's
+    let along = |on: [f64; 2]| match angled(&body, edge, on, 1.0, 45.0) {
+        Size::Chamfer(Chamfer::DistanceAngle { along, .. }) => along,
+        other => panic!("{other:?}"),
+    };
+    let (sn, c) = fmath::sin_cos(0.5 * tb);
+    let floor = along([b - s * sn, s - s * c]);
+    let (sn, c) = fmath::sin_cos(0.5 * ta);
+    let side = along([r - r * c, a - r * sn]);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        // along the floor and along the side
+        for [u, v] in [[1.2, 1.2], [1.5, 1.5], [2.0, 2.0], [3.0, 1.5], [1.5, 4.0]] {
+            let area = 0.5 * (b + u - s * tb) * (a + v - r * ta) - gone;
+            let sizes = if u == v {
+                vec![Chamfer::Equal(mm(u))]
+            } else {
+                [(u, v, floor), (v, u, side)]
+                    .map(|(first, second, along)| Chamfer::Distances {
+                        first: mm(first),
+                        second: mm(second),
+                        along,
+                    })
+                    .to_vec()
+            };
+            for size in sizes {
+                let got = taken(&body, edge, Size::Chamfer(size), proofs)
+                    .unwrap_or_else(|e| panic!("{proofs:?} {size:?}: {e:?}"));
+                assert!(
+                    (got - H * area).abs() < 1e-5,
+                    "{proofs:?} {size:?}: {got}, not {}",
+                    H * area
+                );
+            }
+        }
+    }
+}

@@ -276,7 +276,11 @@ pub(crate) fn decide(
     };
     // a chamfer whose offsets belong to feet nearer the edge too says nothing by them of the faces
     // beyond (row PF9405): it is tried there by the distances it is held at, as the trace builds it
-    let held = size.held_law(section) && twinned(body, e, size, budget, stop)?;
+    // So is one whose exact section has a foot past its face (row PF9531): the offsets on the faces'
+    // own curves are not those on the faces beyond
+    let held = size.held_law(section)
+        && (twinned(body, e, size, budget, stop)?
+            || crate::angle_feet::past_faces(body, e, size, budget, stop)?);
     // the sides rolled here, for the joint trial below
     let mut here: Vec<RolledOver> = Vec::new();
     for (k, f) in contact.faces.iter().enumerate() {

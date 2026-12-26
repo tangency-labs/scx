@@ -171109,7 +171109,7 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
 
 
-## PF9530 as built (2026-12-26): a chamfer of a distance and an angle past the faces beside its edge
+## PF9530 and PF9531 as built (2026-12-26): a chamfer of a distance and an angle past the faces beside its edge
 
 - **Case.** Two arcs r 2 about (2, 0.8) and (0.8, 2), each 0.694 long and tangent to a side of the square, chamfered 1 at 45 degrees: 426.617643
   taken, with no warning and a clean Full check, where 5.433138 is right.
@@ -171126,6 +171126,8 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
   (`AngleNotHeld`): nothing holds it there (row PF5618).
 - **Also at feet on the edge's own faces** where those bend so that no pair of offsets is the chamfer asked (`offsets_hold_angle`): the straight
   section was built there, at another size, with a warning.
+- **PF9531.** `tangent_roll::decide` tried a chamfer of distances on the faces beyond by offsets read on the edge's own circles unless they belong to
+  nearer feet. It now tries it by its distances wherever the exact section says a foot is past its face (`angle_feet::past_faces`).
 - **Two distances past an arc** were refused `NotAlong` when the first distance's face rolled over: `trace::run` renames the reading's faces to those
   rolled onto and read the size against them. The size's face goes with them now.
 - solidcore has no law there: docs/12 `chamfer-angle-past-tangent-arcs`.

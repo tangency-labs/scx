@@ -462,6 +462,42 @@ fn section(
     }))
 }
 
+/// Whether a chamfer of distances at edge `e` has a foot past the face beside the edge, on a
+/// smooth one beyond it, by the exact section of the faces (row `PF9531`): it is held there, and
+/// tried there, by its distances. `false` where the section is not known to be exact.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn past_faces(
+    body: &Brep,
+    e: EdgeId,
+    size: &Size,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let (distances, along) = match *size {
+        Size::Chamfer(Chamfer::Equal(d)) => ([d.mm(), d.mm()], None),
+        Size::Chamfer(Chamfer::Distances {
+            first,
+            second,
+            along,
+        }) => ([first.mm(), second.mm()], Some(along)),
+        _ => return Ok(false),
+    };
+    let scale = size.scale().mm();
+    let read =
+        section(body, e, along, scale, false, budget, stop).map_err(|cause| match cause {
+            InsertError::Exhausted(x) => PlanError::Exhausted(x),
+            _ => PlanError::Stopped,
+        })?;
+    Ok(read.is_some_and(|sides| {
+        sides.lines.iter().zip(distances).any(|(side, d)| {
+            side.len() > 1 && side.first().is_some_and(|own| d > own.len + sides.tol)
+        })
+    }))
+}
+
 /// What the chamfer of `(distance, angle)` on `along` at edge `e` comes to.
 fn read(
     body: &Brep,
