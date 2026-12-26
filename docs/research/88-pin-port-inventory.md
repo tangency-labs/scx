@@ -170005,7 +170005,7 @@ cylinder it is, so the local edit was kept, silently.
   on the height and rounded outward before they are cut to the edge, since they may stand far from it. Its box in the
   axes of space is far higher where the bar is turned, and the edit was refused there.
 - solidcore, the bar turned to nets by its own `turn_to_nurbs`: the wrong 6340.199726 at 0.7, as on the analytic bar.
-- **Not read**: flats written as nets. Such a body keeps the local edit, silently.
+- **Not read**: flats written as nets. PF9508 below.
 
 ## PF9376 as built (2026-12-26)
 
@@ -171532,3 +171532,38 @@ sampled: none. retries: none.
 - A cut kept under a round is taken from it as its void, run out past its mouth by 64 zones (row PF7372). With the side through the ball's centre the run less the void is one ball cut twice, and there the piece's middle fell on the other ball's seam: `classify` read a piece of a coincident pair by a point on the other's face only. A seam has its face on both sides, so a point on it is on that face too. Only the very face the pair is about is taken, after the band's own check, and the sides are still read.
 - Tests: scx-boolean `ball_cut_twice.rs`, scx-blend `ball_under_round.rs`, scx-offset `run_reach.rs` (the row's move, 7871.575509). sampled: none new. retries: none. slow-downs: not measured.
 - Left to slice 2: a ball that touches the side, or stands past it by less than the run, still refused by name (`Mouth`).
+
+## PF9508 as built (2026-12-26)
+
+Two flats of a round bar that part, where a flat is itself a net: nothing read it as a plane, so the local edit was
+kept, silently, with the corner outside the bar.
+- **Flat nets**: a net whose control points all lie on one plane within the resolution (`flat_net`) is asked beforehand
+  where its corner goes, as a plane is.
+- **Every other net** (one that bends past its trim or between its edges, is domed, or leans) has no plane that says so.
+  A mean plane was tried, with a limit on how far the face may stand off it: past the limit the wrong corner came back
+  silently, and inside it too, since the two caps and the middle leave the wall at different moves. So nothing is
+  guessed. The edit is made, and the edge the two sides then share is held against the wall (`corner/shared.rs`): both its
+  ends and its whole length, enclosed (`radial_sq_range`), with what they are recorded to be off by, within half the
+  resolution. An edge that isn't is refused with the names of the two, unless the wall goes no more than half way round.
+- The stored curve itself is enclosed over the edge's interval. One cut to it, or a point of it, is rounded: at 2^38 from
+  the origin that hid 1.5e-5 (review 1321B).
+- The distance is the one from the stored axis, `|(p - o) x z|^2 / z.z` in intervals (`NurbsCurve::axis_sq_range` for a
+  net). Read along the frame's X and Y, an X that leans within the frame's tolerance (8 epsilon) hid 3e-5 at 2^34 up
+  the axis (review 1322J).
+- An edge on a net that is run on may start one number before a knot of its curve. The piece between was looked up by its
+  middle, which rounds onto the knot, was not enclosed, and flats that still meet in the bar were refused. A piece is
+  looked up by its lower end now (`piece_span`).
+- That reads every edge between two planes or nets of a bar next to a picked face, also where the end is the net, or a
+  round wall is picked too and the flats were not asked about at all. Then the edit says where each face of the wall
+  goes, each from its own cylinder, since those of one wall may differ by the resolution; the edge has to stand in the
+  cylinders of them all, and a wall sent to a net that is not read as round is not
+  known, and is refused. A wall sent to another analytic surface is none any more. Sides that are analytic
+  cylinders are not asked.
+- **Before anything is built** the net is proved to be that plane, distance and side, by the proof a wall's net has
+  (`flat::net::read`), and is written as one with the other flat nets of its lump. Then the edit is the analytic one.
+- A plane that Replace Face sends a flat to may be a net too, and is proved the same way.
+- **With promotion off, or where that proof fails**, such an edit is refused and names the two flats. That is said of
+  flats whose nets are planes, and of plane flats on a bar whose wall is written as nets (PF9306, and the nets of
+  PF7977's table). A curved net is refused alike with promotion on and off. Flats that still meet
+  in the bar, and a plate's corners, keep the local edit, and their nets.
+- solidcore, the bar turned to nets by its own `turn_to_nurbs`, keeps the corner outside the bar too.

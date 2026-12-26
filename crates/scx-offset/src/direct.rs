@@ -1103,6 +1103,25 @@ fn construct(
     if let Some(made) = made {
         return Ok(own(made));
     }
+    // Where a side of the bar is a net that is no plane, the edge it shares with the next one is
+    // read as it comes out. perf: every edit of a body with round walls reads its own edges.
+    let shared = end::corner::shared::of(body, faces, cx, &mut remaining)?;
+    let mut made = without_corners(body, faces, request, closes, cx, &mut remaining)?;
+    let before = remaining.used();
+    end::corner::shared::stays(&shared, body, (faces, request), &made, cx, &mut remaining)?;
+    made.report = made.report.plus_work(remaining.used() - before);
+    Ok(made)
+}
+
+/// [`construct`], where no two flats of a bar are known to part.
+fn without_corners(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    closes: Option<&[Closure]>,
+    cx: &mut Cx<'_>,
+    remaining: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
     if let Some(closed) = closes {
         // End panels between the bevels go with them, though only the bevels were picked.
         let mut gone = faces.to_vec();
@@ -1113,11 +1132,9 @@ fn construct(
         // offset joins it (`crate::tip`).
         if let Some(asks) = levels(body, faces, request)
             && let Some(mut made) =
-                cx.metered(&mut remaining, |cx| crate::tip::joined(body, &asks, cx))?
+                cx.metered(remaining, |cx| crate::tip::joined(body, &asks, cx))?
         {
-            cx.metered(&mut remaining, |cx| {
-                crate::join::gate_moved(&mut made.body, cx)
-            })?;
+            cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
             made.report = scx_brep::op::Report {
                 work: remaining.used(),
                 ..made.report
@@ -1126,7 +1143,7 @@ fn construct(
         }
         let mut made = stage(
             cx,
-            &mut remaining,
+            remaining,
             |cx| {
                 scx_local::delete_faces(body, &gone, cx).map_err(|error| match error {
                     scx_local::LocalError::Stopped => OffsetError::Stopped,
@@ -1135,9 +1152,7 @@ fn construct(
             },
             |d| Some(&d.report),
         )?;
-        cx.metered(&mut remaining, |cx| {
-            crate::join::gate_moved(&mut made.body, cx)
-        })?;
+        cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
         // The local report counts intersections. The shared meter also
         // covers planning, fitting and the final crossing check.
         made.report = scx_brep::op::Report {
@@ -1163,12 +1178,12 @@ fn construct(
     // the top of a boss on it, takes that along, as the face offset does.
     // perf: the offset finds those faces again.
     if let Some(asks) = levels(body, faces, request)
-        && crate::planar::past_ends(body, &asks, &mut remaining, cx.stop)?.is_some()
+        && crate::planar::past_ends(body, &asks, remaining, cx.stop)?.is_some()
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
             cx,
-            &mut remaining,
+            remaining,
             |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
             |d| Some(&d.report),
         )?
@@ -1179,13 +1194,12 @@ fn construct(
     // bevel ends here: its walls are square to it. One that passes the floor of a hole in it, or the
     // top of a boss on it, takes that along first.
     if let Some(asks) = levels(body, faces, request)
-        && let Some(made) =
-            cx.metered(&mut remaining, |cx| match along::along(body, &asks, cx)? {
-                None => pull::past_flush(body, &asks, cx),
-                made => Ok(made),
-            })?
+        && let Some(made) = cx.metered(remaining, |cx| match along::along(body, &asks, cx)? {
+            None => pull::past_flush(body, &asks, cx),
+            made => Ok(made),
+        })?
     {
-        let parted = cx.metered(&mut remaining, |cx| pull::parted(body, &asks, &made, cx))?;
+        let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
         if !parted.is_empty() {
             return Err(OffsetError::Local(
                 LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
@@ -1201,7 +1215,7 @@ fn construct(
         let prior = remaining.used();
         let made: Done<Moved> = stage(
             cx,
-            &mut remaining,
+            remaining,
             |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
             |d| Some(&d.report),
         )?
@@ -1219,14 +1233,14 @@ fn construct(
             _ => None,
         };
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| {
+        if let Some(made) = cx.metered(remaining, |cx| {
             step_bevel::travel(body, *id, request, target.as_ref(), cx)
         })? {
             return Ok(include(own(made), prior));
         }
         let prior = remaining.used();
         if matches!(s, Surface::Plane(_))
-            && let Some(made) = cx.metered(&mut remaining, |cx| {
+            && let Some(made) = cx.metered(remaining, |cx| {
                 shoulder::move_end(body, *id, request, target.as_ref(), cx)
             })?
         {
@@ -1234,7 +1248,7 @@ fn construct(
         }
         let prior = remaining.used();
         if matches!(s, Surface::Plane(_))
-            && let Some(made) = cx.metered(&mut remaining, |cx| {
+            && let Some(made) = cx.metered(remaining, |cx| {
                 end::recess(body, *id, request, target.as_ref(), cx)
             })?
         {
@@ -1242,8 +1256,7 @@ fn construct(
         }
         let prior = remaining.used();
         if let Some(new @ Surface::Plane(_)) = target.as_ref()
-            && let Some(made) =
-                cx.metered(&mut remaining, |cx| end::trim(body, *id, new, None, cx))?
+            && let Some(made) = cx.metered(remaining, |cx| end::trim(body, *id, new, None, cx))?
         {
             return Ok(include(own(made), prior));
         }
@@ -1252,18 +1265,16 @@ fn construct(
         || ((2..=3).contains(&faces.len()) && body.faces().len() == 5)
     {
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| {
-            end::taper::trim(body, faces, request, cx)
-        })? {
+        if let Some(made) =
+            cx.metered(remaining, |cx| end::taper::trim(body, faces, request, cx))?
+        {
             return Ok(include(own(made), prior));
         }
     }
     // A pair with a face moved out; the next takes only pairs moved in.
     if let [a, b] = faces {
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| {
-            end::paired(body, [*a, *b], request, cx)
-        })? {
+        if let Some(made) = cx.metered(remaining, |cx| end::paired(body, [*a, *b], request, cx))? {
             return Ok(include(own(made), prior));
         }
     }
@@ -1271,9 +1282,7 @@ fn construct(
         // perf: read for every pair of planes moved in. On a plain block
         // 0.6% of the edit, where a recess stays clear 0.2%.
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| {
-            separated::pair(body, faces, request, cx)
-        })? {
+        if let Some(made) = cx.metered(remaining, |cx| separated::pair(body, faces, request, cx))? {
             return Ok(include(made, prior));
         }
     }
@@ -1282,7 +1291,7 @@ fn construct(
     {
         let (first, second) = if a.0 < b.0 { (a, b) } else { (b, a) };
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| {
+        if let Some(made) = cx.metered(remaining, |cx| {
             end::trim(body, first.0, &first.1, Some(second), cx)
         })? {
             return Ok(include(own(made), prior));
@@ -1290,7 +1299,7 @@ fn construct(
     }
     if let ([a, z], Request::Motion(Motion::Translate(v))) = (faces, request) {
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| lip::carry(body, [*a, *z], v, cx))? {
+        if let Some(made) = cx.metered(remaining, |cx| lip::carry(body, [*a, *z], v, cx))? {
             return Ok(include(made, prior));
         }
     }
@@ -1298,13 +1307,12 @@ fn construct(
     if let Some(v) = shift
         && v.is_finite()
         && v.length() > 0.
-        && let Some(made) =
-            cx.metered(&mut remaining, |cx| feature::translate(body, faces, v, cx))?
+        && let Some(made) = cx.metered(remaining, |cx| feature::translate(body, faces, v, cx))?
     {
         return Ok(include(own(made), prior));
     }
     let prior = remaining.used();
-    let mut made = window::local(body, faces, request, false, cx, &mut remaining)?;
+    let mut made = window::local(body, faces, request, false, cx, remaining)?;
     made.report = scx_brep::op::Report {
         work: remaining.used() - prior,
         ..made.report
@@ -1323,7 +1331,7 @@ fn construct(
     let pairs = scx_check::pairs_since(&made.body, body);
     let mut clear = BTreeSet::new();
     if let Some(asks) = levels(body, faces, request) {
-        match cx.metered(&mut remaining, |cx| {
+        match cx.metered(remaining, |cx| {
             crate::breakthrough::read(body, &asks, &made, &pairs, cx)
         })? {
             Read::Clear(pairs) => clear = pairs,
@@ -1333,7 +1341,7 @@ fn construct(
                 let prior = remaining.used();
                 let opened = stage(
                     cx,
-                    &mut remaining,
+                    remaining,
                     |cx| crate::breakthrough::opened(body, &asks, &through, cx),
                     |d| Some(&d.report),
                 )?;
@@ -1341,7 +1349,7 @@ fn construct(
             }
         }
     }
-    cx.metered(&mut remaining, |cx| {
+    cx.metered(remaining, |cx| {
         crate::join::gate_since(body, &mut made.body, &pairs, &clear, cx)
     })?;
     let gate = remaining.used() - edited;
@@ -1652,6 +1660,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
             .unwrap()
             .is_none()
     );
+    // And the one for edges of a bar that may leave its wall: this body has none.
+    let shared = end::corner::shared::of(&cut, &[id], &mut scan.cx(&doc), &mut unmetered).unwrap();
+    assert!(shared.is_empty());
     let prior = scan.charged();
     assert!(prior > vanishing);
     let mut edit = PlainCx::new();
