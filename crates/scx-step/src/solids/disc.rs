@@ -22,6 +22,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, UnitVec3};
+use scx_nurbs::Approach;
 use scx_p21::{Exchange, P21Error};
 use scx_planar::{Region, Segment};
 
@@ -91,22 +92,38 @@ impl Disc {
         let zone = res.zone().mm();
         let near = near(context);
         let fault = |entity, cause| BuildError::Directrix { entity, cause };
+        let (radius, _) = self.radii;
         let (mut stretches, ends) =
-            directrix::part(ex, context, self.directrix, self.span, cx, work)?;
-        // Two points of a polyline that are one, or what a rounded parameter leaves of a curve.
-        stretches.retain(|s| length(&s.piece).is_none_or(|l| l > zone));
+            directrix::part(ex, context, self.directrix, self.span, radius, cx, work)?;
+        // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
+        // many as take the disc no farther than the zone, one after another.
+        let mut passed = 0.0;
+        stretches.retain(|s| {
+            passed += length(&s.piece, radius).unwrap_or(f64::INFINITY);
+            let stays = passed > zone;
+            if stays {
+                passed = 0.0;
+            }
+            stays
+        });
         let of = |at: usize| {
             let s: Option<&Stretch> = stretches.get(at);
             s.map_or(self.directrix, |s| s.entity)
         };
         let (mut pieces, mut moved) = (Vec::with_capacity(stretches.len()), ends);
+        // Each spline leans from its own arc alone.
+        let mut lean = 0.0_f64;
         for s in &stretches {
             let kind = || fault(s.entity, DirectrixFault::Kind);
-            let (piece, by) = piece(&s.piece, zone, near - moved).ok_or_else(kind)?;
+            let (piece, by, off) = piece(&s.piece, radius, zone, near - moved).ok_or_else(kind)?;
             pieces.push(piece);
             moved += by;
+            lean = lean.max(off);
+            if lean > near - moved {
+                return Err(kind());
+            }
         }
-        let (radius, _) = self.radii;
+        moved += lean;
         if let Some((at, arc)) = tight(&pieces, radius, zone, near) {
             return Err(fault(of(at), DirectrixFault::Tight(arc)));
         }
@@ -175,10 +192,11 @@ impl Disc {
     }
 }
 
-/// How long `piece` is (mm), where it is straight or of a circle.
-fn length(piece: &CurvePiece) -> Option<f64> {
+/// How far any point of a disc of `radius` goes along `piece` at most (mm), where that is straight or
+/// of a circle.
+fn length(piece: &CurvePiece, radius: f64) -> Option<f64> {
     match &piece.curve {
-        Curve::Circle(c) => Some(c.radius().mm() * piece.range.length()),
+        Curve::Circle(c) => Some((c.radius().mm() + radius) * piece.range.length()),
         Curve::Line(_) => Some(chord(piece)),
         Curve::Nurbs(n) if n.degree() == 1 => Some(chord(piece)),
         _ => None,
@@ -191,12 +209,13 @@ fn chord(piece: &CurvePiece) -> f64 {
 }
 
 /// `piece` as a piece of a path: it is straight, or an arc of a circle within the document's `zone`.
-/// One whose ends are no more than `near` from each other round the circle is all of it; and how far
-/// (mm) they are, where it is made so.
-fn piece(piece: &CurvePiece, zone: f64, near: f64) -> Option<(Piece, f64)> {
+/// One is all of the circle where no point of a disc of `radius` goes farther than `near` from one of
+/// its ends to the other round it. And how far (mm) one goes, where it is made so; and how far one is
+/// from its place for the arc that a spline is taken for ([`leaning`]).
+fn piece(piece: &CurvePiece, radius: f64, zone: f64, near: f64) -> Option<(Piece, f64, f64)> {
     let arc = |c: &Circle, over: Extent1d| {
         let turn = over.length();
-        let open = (turn - TAU).abs() * c.radius().mm();
+        let open = (turn - TAU).abs() * (c.radius().mm() + radius);
         let whole = open <= near;
         let axis = c.frame().z();
         let arc = Piece::Arc {
@@ -211,17 +230,42 @@ fn piece(piece: &CurvePiece, zone: f64, near: f64) -> Option<(Piece, f64)> {
         (arc, if whole { open } else { 0.0 })
     };
     match &piece.curve {
-        Curve::Circle(c) => Some(arc(c, piece.range)),
+        Curve::Circle(c) => {
+            let (arc, open) = arc(c, piece.range);
+            Some((arc, open, 0.0))
+        }
         Curve::Nurbs(n) if n.degree() != 1 => {
             let (circle, over) = piece.curve.as_arc(piece.range, zone)?;
-            Some(arc(&circle, over))
+            let (arc, open) = arc(&circle, over);
+            Some((arc, open, leaning(piece, &circle)? * radius))
         }
         Curve::Line(_) | Curve::Nurbs(_) => {
             let [from, to] = piece.ends();
-            Some((Piece::Line { from, to }, 0.0))
+            Some((Piece::Line { from, to }, 0.0, 0.0))
         }
         _ => None,
     }
+}
+
+/// The greatest angle between the spline `piece` and `circle`, which goes along it, where a disc swept
+/// along it has an end or a corner: at the ends of the piece and at its knots. Between those the discs
+/// before and after are where it is off. A short spline is within the zone of a circle that its ends
+/// lean from by more than that, at the rim.
+fn leaning(piece: &CurvePiece, circle: &Circle) -> Option<f64> {
+    let mut most = 0.0_f64;
+    for range in curves::between_knots(piece) {
+        for (t, side) in [
+            (range.min(), Approach::Above),
+            (range.max(), Approach::Below),
+        ] {
+            let at = piece.curve.jet::<1>(t, side);
+            let [along] = at.d;
+            let out = at.point - circle.frame().origin();
+            let round = circle.frame().z().as_vec().cross(out);
+            most = most.max(angle(along.normalized()?, round.normalized()?));
+        }
+    }
+    Some(most)
 }
 
 /// Where `piece` starts.

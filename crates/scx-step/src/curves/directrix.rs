@@ -14,12 +14,14 @@ use scx_brep::op::Cx;
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_p21::error::{EntityCause, InvalidValue};
 use scx_p21::part42::geom::{Curve as FileCurve, Trim, TrimPreference};
 use scx_p21::{Exchange, P21Error, Param};
 
 use super::{
-    COMPOSITE, DEEP, Fault, MAX_DEPTH, Made, Pieces, Source, Work, near, parent_of, weight,
+    COMPOSITE, DEEP, Fault, MAX_DEPTH, Made, Pieces, Source, Work, between_knots, near, parent_of,
+    weight,
 };
 use crate::BuildError;
 use crate::geom::NotMade;
@@ -41,12 +43,17 @@ pub(crate) struct Stretch {
 }
 
 impl Stretch {
-    /// How far (mm) from its first point, or from its `last`, it comes at most over so much (`off`) of
-    /// its parameter next to that. `None` where that is not known.
-    fn reaches(&self, off: f64, last: bool) -> Option<f64> {
-        let r = self.piece.range;
+    /// How far (mm) any point of the disc of `radius` that faces along it is at most from where it is
+    /// at its first point, or at its `last`, over so much (`off`) of its parameter next to that. `None`
+    /// where that is not known.
+    ///
+    /// On a circle the disc turns about the centre, so its rim goes farther than the curve. A spline is
+    /// one where a disc is swept along it, and else is refused for what it is: there it is the curve
+    /// alone that is asked.
+    fn reaches(&self, off: f64, last: bool, [radius, zone]: [f64; 2]) -> Option<f64> {
+        let CurvePiece { curve, range: r } = &self.piece;
         let of = r.length() * (off / self.params);
-        if let Some(pace) = pace(&self.piece).filter(|_| self.even) {
+        if let Some(pace) = pace(&self.piece, radius).filter(|_| self.even) {
             return Some(of * pace);
         }
         let (a, b) = if last {
@@ -59,15 +66,23 @@ impl Stretch {
         }
         let [first, end] = self.piece.ends();
         let from = if last { end } else { first };
-        self.piece.curve.farthest_from_segment(a, b, from, from)
+        let far = curve.farthest_from_segment(a, b, from, from)?;
+        let Some((circle, _)) = curve.as_arc(*r, zone) else {
+            return Some(far);
+        };
+        let arc = circle.radius().mm();
+        // The turn of the chord that is so long.
+        let turn = 2.0 * fmath::asin((far / (2.0 * arc)).min(1.0));
+        Some(turn * (arc + radius))
     }
 }
 
 /// The pieces of the curve `#id` between its parameters `span`, the first below the other, one after
-/// another, read in the units of `context` on what is left of `budget`. And how far (mm) the ends
-/// were moved for it: one past the end of the curve by no more than the file's points may be from one
-/// another is that end, and so is one as near before it where the curve closes, or is not cut there;
-/// two so near a whole turn of a circle are one. Any other on the curve is taken as it is.
+/// another, read in the units of `context` on what is left of `budget`. And how far (mm) any point of
+/// the disc of `radius` that is swept along it was moved for its ends: one past the end of the curve is
+/// that end where this is no more than the file's points may be from one another, and so is one as
+/// near before it where the curve closes, or is not cut there; two so near a whole turn of a circle are
+/// one. Any other on the curve is taken as it is.
 ///
 /// # Errors
 ///
@@ -77,6 +92,7 @@ pub(crate) fn part(
     context: &Resolved,
     id: u64,
     span: [f64; 2],
+    radius: f64,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<(Vec<Stretch>, f64), BuildError> {
@@ -85,6 +101,7 @@ pub(crate) fn part(
         source: Source::of_space(ex, context),
         made: Pieces::new(),
         near: near(context),
+        radius,
         angle: context.units.ang,
     };
     let part = of.part(id, span, cx);
@@ -100,6 +117,8 @@ struct Directrix<'a> {
     made: Pieces,
     /// How far (mm) a point may be from where it is said to be.
     near: f64,
+    /// The radius (mm) of the disc.
+    radius: f64,
     /// The unit of the file's angles, in radians.
     angle: f64,
 }
@@ -142,7 +161,7 @@ impl Directrix<'_> {
         let first = first.map_or(0.0, |s| s.piece.range.min());
         let span = span.map(|t| t - first);
         let zone = cx.doc.resolution().zone().mm();
-        cut(id, all, length, span, [zone, self.near]).map_err(Fault::Of)
+        cut(id, all, length, span, [zone, self.near], self.radius).map_err(Fault::Of)
     }
 
     /// The part of a curve with no ends, `round` one that closes.
@@ -182,7 +201,8 @@ impl Directrix<'_> {
         let (mut pieces, mut moved) = (between(to)?, 0.0);
         if round {
             let off = (to - from - TAU).abs();
-            let by = off * pieces.first().and_then(pace).unwrap_or(f64::INFINITY);
+            let pace = pieces.first().and_then(|p| pace(p, self.radius));
+            let by = off * pace.unwrap_or(f64::INFINITY);
             if by <= self.near {
                 moved = by;
                 pieces = between(from + TAU)?;
@@ -296,32 +316,18 @@ fn length_of(ex: &Exchange, segment: u64) -> Result<Option<f64>, P21Error> {
 }
 
 /// The ranges of `piece` that no knot of it is in, where it is made of lines; else all of it.
-fn straight(piece: &CurvePiece) -> Vec<Extent1d> {
-    let all = piece.range;
-    let Curve::Nurbs(n) = &piece.curve else {
-        return vec![all];
-    };
-    if n.degree() != 1 {
-        return vec![all];
-    }
-    let mut out = Vec::new();
-    let mut from = all.min();
-    let knots = n.knot_vector().breakpoints().map(|(u, _)| u);
-    for to in knots
-        .filter(|&u| u > all.min() && u < all.max())
-        .chain([all.max()])
-    {
-        out.extend(Extent1d::new(from, to));
-        from = to;
-    }
-    out
+fn straight(piece: &CurvePiece) -> impl Iterator<Item = Extent1d> + '_ {
+    let lines = matches!(&piece.curve, Curve::Nurbs(n) if n.degree() == 1);
+    let all = (!lines).then_some(piece.range);
+    let of = lines.then(|| between_knots(piece));
+    all.into_iter().chain(of.into_iter().flatten())
 }
 
-/// How many millimetres `piece` runs for one of its own parameter, where it is of a circle or
-/// straight, and somewhere at all.
-fn pace(piece: &CurvePiece) -> Option<f64> {
+/// How many millimetres any point of the disc of `radius` that faces along `piece` goes at most for one
+/// of its own parameter, where it is of a circle or straight, and somewhere at all.
+fn pace(piece: &CurvePiece, radius: f64) -> Option<f64> {
     let pace = match &piece.curve {
-        Curve::Circle(c) => c.radius().mm(),
+        Curve::Circle(c) => c.radius().mm() + radius,
         Curve::Nurbs(n) if n.degree() != 1 => return None,
         Curve::Line(_) | Curve::Nurbs(_) => {
             let [a, b] = piece.ends();
@@ -333,21 +339,22 @@ fn pace(piece: &CurvePiece) -> Option<f64> {
 }
 
 /// The parts of `all`, the stretches of the curve `#id` whose parameter runs from 0 to `length`,
-/// between its parameters `span`; and how far the ends were moved for it, by no more than `near`, and
-/// no more than `zone` where the curve can be cut there ([`part`]).
+/// between its parameters `span`; and how far the disc of `radius` was moved for its ends, by no more
+/// than `near`, and no more than `zone` either where the curve can be cut there ([`part`]).
 fn cut(
     id: u64,
     all: Vec<Stretch>,
     length: f64,
     [mut from, mut to]: [f64; 2],
     [zone, near]: [f64; 2],
+    radius: f64,
 ) -> Result<(Vec<Stretch>, f64), BuildError> {
     let fault = |entity, cause| Err(BuildError::Directrix { entity, cause });
-    // How far (mm) a parameter `off` from that of an end is from it; any distance where that is
-    // farther than the stretch there is long.
+    // How far (mm) the disc is at a parameter `off` from that of an end from where it is there; any
+    // distance where that is farther than the stretch there is long.
     let apart = |s: Option<&Stretch>, off: f64, last: bool| {
         let s = s.filter(|s| off <= s.params);
-        s.and_then(|s| s.reaches(off, last))
+        s.and_then(|s| s.reaches(off, last, [radius, zone]))
             .unwrap_or(f64::INFINITY)
     };
     let (start, end) = (all.first(), all.last());
@@ -362,7 +369,7 @@ fn cut(
     // Whether an end is so near that of the curve that it is that; `on` the curve, it can be cut there.
     let is_end = |by: f64, on: bool, s: Option<&Stretch>| {
         let cut = on && !closes && s.is_some_and(|s| s.even);
-        by <= if cut { zone } else { near }
+        by <= if cut { zone.min(near) } else { near }
     };
     let ends = [
         is_end(moved[0], from > 0.0, start),

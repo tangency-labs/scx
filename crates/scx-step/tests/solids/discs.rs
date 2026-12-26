@@ -6,6 +6,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_num::error::ErrorKind;
 use scx_num::fmath::{acos, atan2, cos, sin};
+use scx_num::units::{Length, Resolution};
 use scx_step::{BuildError, DirectrixFault, Note};
 
 use super::faults::{beside, fault};
@@ -552,12 +553,19 @@ fn what_is_moved_is_said() {
         // The far side of the arc is 20 from its start, and the disc 2 about it.
         ("turned", turned, 6, 20.0 + 5.0 * PI, Some(22.0 * T)),
         ("apart", apart, 4, 20.0, Some(1e-4)),
-        ("short", short, 2, 20.0 * PI, Some(2e-4)),
-        ("long", long, 2, 20.0 * PI, Some(2e-4)),
-        ("trimmed short", trim, 2, 20.0 * PI, Some(2e-4)),
+        // The rim goes round the centre at 12.
+        ("short", short, 2, 20.0 * PI, Some(2.4e-4)),
+        ("long", long, 2, 20.0 * PI, Some(2.4e-4)),
+        ("trimmed short", trim, 2, 20.0 * PI, Some(2.4e-4)),
         ("past its end", past, 4, 10.0, Some(1e-4)),
         ("apart and past", twice, 4, 20.0, Some(2e-4)),
-        ("a spline", spline, 4, 5.0 * PI, Some(1e-4 * 2.0_f64.sqrt())),
+        (
+            "a spline",
+            spline,
+            4,
+            5.0 * PI,
+            Some(1.2e-4 * 2.0_f64.sqrt()),
+        ),
         ("exact", exact, 2, 20.0 * PI, None),
     ] {
         let mut d = Drawing::new(PLAIN);
@@ -580,6 +588,131 @@ fn what_is_moved_is_said() {
             (_, notes) => panic!("{what}: {notes:?}"),
         }
     }
+}
+
+/// An end on the curve stays where it is in a document that tells apart less than the file does too:
+/// 5e-3 mm from either end of a line, where that is 1e-2 mm and the points of the file are within 1e-3.
+#[test]
+fn an_end_in_a_coarse_document() {
+    let mut d = Drawing::new(PLAIN);
+    let line = d.polyline(&[[0.0; 3], [50.0, 0.0, 0.0]]);
+    let records = PLAIN.records() + &d.disc(40, line, TUBE, [1e-4, 1.0 - 1e-4]);
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-2)).unwrap());
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ex = exchange(&part(Unit::Mm, "#40", &records));
+    let got = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
+    let [b] = &got.built[..] else {
+        panic!("{:?} {:?}", got.unbuilt, got.read.skipped);
+    };
+    let volume = 3.0 * PI * (50.0 - 1e-2);
+    near(measure(&b.body).volume, volume, volume, "50 less 1e-2");
+}
+
+/// How far an end may be moved is asked of the rim of the disc, which goes round the centre of an arc
+/// farther out than the curve does: at 19 from it here, for a disc of 9 and an arc of 10. So the curve
+/// may be moved by no more than 10/19 of 1e-3, and one that is not cut is refused past that. A thinner
+/// disc on the same curve may be moved so far.
+#[test]
+fn the_rim_moves_farther_than_the_curve() {
+    type Draw = fn(&mut Drawing) -> (u64, [f64; 2]);
+    // At its start the spline goes 10·√2 for one of its parameter.
+    let spline: Draw = |d| (quarter_spline(d, 0.0), [5e-5, 1.0]);
+    let circle: Draw = |d| (d.circle([0.0; 3], X, Y, 10.0), [0.0, TAU - 7e-5]);
+    let trimmed: Draw = |d| {
+        let circle = d.circle([0.0; 3], X, Y, 10.0);
+        (d.trimmed(circle, 0.0, TAU - 7e-5), [0.0, TAU - 7e-5])
+    };
+    let past: Draw = |d| {
+        let circle = d.circle([0.0; 3], X, Y, 10.0);
+        (d.trimmed(circle, 0.0, 1.0), [0.0, 1.0 + 7e-5])
+    };
+    for (what, draw, off, name) in [
+        (
+            "spline",
+            spline,
+            5e-5 * 2.0_f64.sqrt(),
+            "step_directrix_kind",
+        ),
+        ("circle", circle, 7e-5, "path"),
+        ("trimmed", trimmed, 7e-5, "path"),
+        ("past", past, 7e-5, "step_directrix_outside"),
+    ] {
+        let mut d = Drawing::new(PLAIN);
+        let (of, span) = draw(&mut d);
+        let why = unbuilt(&spoilt(&d, of, (9.0, None), span));
+        assert_eq!(why.name(), name, "{what}: {why:?}");
+        let got = read(&spoilt(&d, of, (2.0, None), span));
+        let b = got.built.iter().find(|b| b.entity == 40);
+        let b = b.unwrap_or_else(|| panic!("{what}: {:?}", got.unbuilt));
+        let [Note::DirectrixMoved { solid: 40, by }] = b.notes[..] else {
+            panic!("{what}: {:?}", b.notes);
+        };
+        let want = 12.0 * off;
+        assert!((by - want).abs() <= 1e-3 * want, "{what}: {by} for {want}");
+    }
+}
+
+/// A spline that a circle goes along within the zone, 1 long and of a radius of 100, may still end
+/// another way than that does. Its middle point is `off` from the middle: so the legs to it lean by
+/// 0.005·(1 ∓ 2·off) from its chord, and the far one from the circle, which goes through it at none,
+/// one and two thirds, by about 2.4e-2·off. At the rim of a disc of 90 that is 1.8e-3 for an `off` of
+/// 8e-4, more than anything may be moved.
+#[test]
+fn a_spline_that_ends_another_way() {
+    let draw = |off: f64| {
+        let mut d = Drawing::new(PLAIN);
+        let points = [[-0.5, 0.0, 0.0], [off, 2.5e-3, 0.0], [0.5, 0.0, 0.0]];
+        let points = d.list(&points);
+        let of = d.add(&format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({points}),.CIRCULAR_ARC.,.F.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.)CURVE()\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,{:?},1.))\
+             REPRESENTATION_ITEM(''))",
+            cos(5e-3)
+        ));
+        (d, of)
+    };
+    let (d, of) = draw(0.0);
+    let got = read(&spoilt(&d, of, (90.0, None), [0.0, 1.0]));
+    let b = got.built.iter().find(|b| b.entity == 40).unwrap();
+    assert_eq!(b.notes, []);
+    let (d, of) = draw(8e-4);
+    let why = unbuilt(&spoilt(&d, of, (90.0, None), [0.0, 1.0]));
+    assert_eq!(why.name(), "step_directrix_kind", "{why:?}");
+    // On a thinner one it is little.
+    let got = read(&spoilt(&d, of, (2.0, None), [0.0, 1.0]));
+    let b = got.built.iter().find(|b| b.entity == 40).unwrap();
+    let [Note::DirectrixMoved { solid: 40, by }] = b.notes[..] else {
+        panic!("{:?}", b.notes);
+    };
+    assert!((3.6e-5..4.2e-5).contains(&by), "{by}");
+}
+
+/// What is left out of a path for how short it is takes no point of the solid farther than the zone:
+/// not a quarter about a centre 5e-6 from the curve, which the rim goes 3 for, nor 200 lines of 9e-6
+/// each one after another. They are too short to be swept along, and it is that which is said.
+#[test]
+fn short_pieces_that_are_no_less() {
+    let mut d = Drawing::new(PLAIN);
+    let line = d.polyline(&[[-10.0, 0.0, 0.0], [0.0; 3]]);
+    let circle = d.circle([0.0, 5e-6, 0.0], [0.0, -1.0, 0.0], X, 5e-6);
+    let arc = d.trimmed(circle, 0.0, FRAC_PI_2);
+    let of = d.composite(&[(line, true), (arc, true)], false);
+    let why = unbuilt(&spoilt(&d, of, TUBE, [0.0, 1.0 + FRAC_PI_2]));
+    assert_eq!(why.name(), "step_directrix_tight", "{why:?}");
+
+    let mut d = Drawing::new(PLAIN);
+    let mut points = vec![[0.0; 3]];
+    points.extend((0..=200).map(|k| [10.0 + 9e-6 * f64::from(k), 0.0, 0.0]));
+    let of = d.polyline(&points);
+    let why = unbuilt(&spoilt(&d, of, TUBE, [0.0, 201.0]));
+    assert_eq!(why.name(), "path", "{why:?}");
+    // One of them is left out.
+    let got = read(&spoilt(&d, of, TUBE, [0.0, 2.0]));
+    let b = got.built.iter().find(|b| b.entity == 40).unwrap();
+    near(measure(&b.body).volume, 30.0 * PI, 30.0 * PI, "10 long");
 }
 
 /// The records of a drawing with the disc `radii` along the curve `of` it, as the solid #40 beside a
