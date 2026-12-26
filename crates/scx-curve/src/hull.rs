@@ -373,23 +373,45 @@ fn blossoms_of<const D: usize>(
     for i in 0..=p {
         *d.get_mut(i)? = control(first + i)?;
     }
-    // One level of the triangle at `u` (the direction at a level up to `lead`).
-    let level = |d: &mut [Homog<D>; MAX_DEGREE + 1], r: usize, u: f64| -> Option<()> {
-        let u = Ivl::from(u);
-        for i in (r..=p).rev() {
-            let lo = *knots.get(first + i)?;
-            let hi = *knots.get(s + 1 + i - r)?;
-            let span = Ivl::from(hi) - Ivl::from(lo);
-            let (alpha, beta) = if r <= lead {
-                let inv = Ivl::from(1.0) / span;
-                (inv, -inv)
-            } else {
-                ((u - Ivl::from(lo)) / span, (Ivl::from(hi) - u) / span)
-            };
-            *d.get_mut(i)? = d.get(i - 1)?.lerp(*d.get(i)?, alpha, beta);
+    // Every blossom finishes on the central knot interval. Repeated
+    // knots use it in the earlier rows too, including the entire
+    // triangle on a Bezier piece. Reuse its factors at each endpoint.
+    let weights = |lo: f64, hi: f64, u: f64, direction: bool| {
+        let (lo, hi, u) = (Ivl::from(lo), Ivl::from(hi), Ivl::from(u));
+        let span = hi - lo;
+        if direction {
+            let inv = Ivl::from(1.0) / span;
+            (inv, -inv)
+        } else {
+            ((u - lo) / span, (hi - u) / span)
         }
-        Some(())
     };
+    let left = *knots.get(s)?;
+    let right = *knots.get(s + 1)?;
+    let at_a = weights(left, right, a, p <= lead);
+    let at_b = if count == 1 {
+        at_a
+    } else {
+        weights(left, right, b, false)
+    };
+    let level =
+        |d: &mut [Homog<D>; MAX_DEGREE + 1], r: usize, u: f64, at: (Ivl, Ivl)| -> Option<()> {
+            for i in (r..=p).rev() {
+                let lo = *knots.get(first + i)?;
+                let hi = *knots.get(s + 1 + i - r)?;
+                let (alpha, beta) = if r == p
+                    || (r > lead
+                        && lo.to_bits() == left.to_bits()
+                        && hi.to_bits() == right.to_bits())
+                {
+                    at
+                } else {
+                    weights(lo, hi, u, r <= lead)
+                };
+                *d.get_mut(i)? = d.get(i - 1)?.lerp(*d.get(i)?, alpha, beta);
+            }
+            Some(())
+        };
     // Blossom f(a^(p-j), b^j), or f(δ, a^(p-1-j), b^j): level r takes b for its last j
     // arguments, and with `derivative` level 1 takes the direction, whose blossom is the
     // difference over the knot interval (`alpha = 1 / span`, `beta = -1 / span`). Every
@@ -402,14 +424,14 @@ fn blossoms_of<const D: usize>(
     let mut e = [Homog::<D>::ZERO; MAX_DEGREE + 1];
     for r in 0..=p {
         if r > 0 {
-            level(&mut d, r, a)?;
+            level(&mut d, r, a, at_a)?;
         }
         if r < lead {
             continue;
         }
         e.get_mut(r..=p)?.copy_from_slice(d.get(r..=p)?);
         for k in r + 1..=p {
-            level(&mut e, k, b)?;
+            level(&mut e, k, b, at_b)?;
         }
         *q.get_mut(p - r)? = *e.get(p)?;
     }
@@ -1432,6 +1454,21 @@ mod tests {
                 (4, 0.45, 0.4500001),
             ] {
                 check(c, s, a, b);
+            }
+        }
+        // Repeated interior knots share the final interval in earlier rows too.
+        for multiplicity in [2, 3] {
+            let mut knots = vec![0.0; 4];
+            knots.extend(std::iter::repeat_n(0.5, multiplicity));
+            knots.extend([1.0; 4]);
+            let n = 4 + multiplicity;
+            let ws = (0..n).map(|i| 1.0 + 0.1 * i as f64).collect();
+            for weights in [None, Some(ws)] {
+                let pts = (0..n).map(|i| [i as f64, (i % 3) as f64]).collect();
+                let c = NurbsCurve::new(KnotVector::new(3, knots.clone()).unwrap(), pts, weights)
+                    .unwrap();
+                check(&c, 3, 0.05, 0.5);
+                check(&c, 3 + multiplicity, 0.5, 0.97);
             }
         }
         // The shortest hodograph (one point) and the longest live row.
