@@ -134,7 +134,7 @@ establish clearance. For a signed result use `distance_at`, which can return
 `Answer::Undecided`. Box callers can use `Aabb::from_points` and `corners`.
 The prototype field arrays remain available for packed evaluation.
 
-## A ball moving along a segment
+## A ball moving along a segment or polyline
 
 `sweep::BallSweep::new(from, to, radius)` represents the full closed capsule
 in local millimetres. Include the desired allowance in the radius. A fixed
@@ -150,8 +150,20 @@ ball has identical endpoints. The two checks use no centreline samples.
   material from that endpoint it must meet a boundary face. For each face
   we exclude its expanded box or subdivide the trim cover and exclude all
   retained surface boxes, allowing for resolution and rim accuracy. A
-  spline trim past the usable domain, procedural geometry, an unavailable
-  exterior anchor or an unresolved box prevents a separation claim.
+  spline trim past the usable domain, an unavailable exterior anchor or an
+  unresolved box prevents a separation claim. On a procedural face only the
+  expanded box is used, after checking the trims stay within bounded
+  parameter directions. A box still in reach leaves that face unresolved.
+  A spherical trim enclosure can run past a pole. When that cannot be
+  ruled out, only a box mapping a full turn and both poles may exclude
+  the face.
+- `BallSweep::path_against_brep` accepts at least two points, one radius
+  and one unchanged solid. A vertex outside the box anywhere in the list
+  anchors every connected move. Adjacent capsules share their endpoint
+  ball. This lets the middle moves stay entirely inside the body box, as
+  in a pocket. A path wholly inside the box still needs exterior evidence.
+  `Unresolved` names the first unexcluded face in ID order on the first
+  unresolved move. It gives neither the nearest face nor a contact witness.
 
 For a spatial box with centre c and enclosing radius r, distance to the
 closed segment at any point of the box lies within r of that distance at c.
@@ -170,8 +182,17 @@ All 224 moves at radius 2.25 mm returned `Separated`. All 448 at radii
 2.5 and 2.75 mm returned `Unresolved`, which cannot distinguish a collision
 from tangency or insufficient evidence.
 
-These checks address one spherical volume, one straight translation and a
-fixed target. Tool shanks, holders, fixtures, positioning errors and machine
+The `sweep_brep` tests build one such plate. In that 5 mm bore the
+2.25 mm ball clears the connected moves from z = −8 to −1 mm, then to
+(x, z) = (0.125, 1) mm, then to (0, 8) mm, all at y = 0. A repeated point
+at z = −1 mm checks a stationary ball. The four moves use 12,637 units,
+including the vertex checks. Moving the middle point out to x = 0.5 mm
+prevents separation. Other tests cover a ring with conical and toroidal
+walls, an elliptical profile revolved into a procedural wall, and a
+STEP-imported sealed cavity.
+
+These checks address one spherical volume, straight segments and a fixed
+target. Tool shanks, holders, fixtures, positioning errors and machine
 motion require separate models.
 
 ## From a field back to a body

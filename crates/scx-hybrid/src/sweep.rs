@@ -1,21 +1,51 @@
 // Written for solidcorex. Apache-2.0.
-//! Evidence for a closed ball translated along one straight segment.
+//! Evidence for a closed ball translated along a segment or a polyline.
 //! All inputs must use the same local millimetre frame. Include any
 //! required allowance in the radius. No holder or machine model is implied.
 
 use crate::native::BrepSolid;
 use scx_algo::geom::triangle::segment_distance;
-use scx_brep::{Face, FaceId, UvSide};
+use scx_brep::{Face, FaceId, UseGeom, UvSide};
+use scx_curve::{AngleAxis, Curve2};
 use scx_field::{Aabb, Error, Field, Interval, Vec3, charge};
 use scx_field_eval::{Interference, interference_with_budget};
 use scx_num::{
     budget::{Budget, Stop},
+    domain::ParamDomain,
+    extent1d::Extent1d,
     extent2d::Extent2d,
     extent3d::Extent3d,
     interval::Ivl,
     units::Length,
     vector3d::Point3,
 };
+use scx_nurbs_surface::ParamAxis;
+
+fn outside(point: Point3, bounds: Aabb) -> bool {
+    point
+        .to_array()
+        .into_iter()
+        .zip(bounds.min.into_iter().zip(bounds.max))
+        .any(|(x, (a, b))| x < a || x > b)
+}
+
+// An angle line with constant height often lies at the end of a
+// revolution. Its general interval enclosure widens across that end.
+fn within(geom: &UseGeom, axis: ParamAxis, span: Extent1d) -> bool {
+    if let UseGeom::Pcurve {
+        curve: Curve2::AngleLine(line),
+        ..
+    } = geom
+        && line.rate() == 0.
+        && matches!(
+            (line.axis(), axis),
+            (AngleAxis::U, ParamAxis::V) | (AngleAxis::V, ParamAxis::U)
+        )
+    {
+        return span.min() <= line.other() && line.other() <= span.max();
+    }
+    geom.stays(axis, span.min(), true) && geom.stays(axis, span.max(), false)
+}
 
 /// The swept volume is a capsule, including both endpoint balls.
 #[derive(Clone, Copy, Debug)]
@@ -27,13 +57,16 @@ pub struct BallSweep {
 
 /// One-sided evidence against a validated closed B-rep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Separation {
     /// Strict separation over the entire sweep.
     Separated,
-    /// Neither centre endpoint was proved outside the solid.
+    /// No centre in the supplied point list was proved outside the solid.
     NoExteriorAnchor,
-    /// Could not exclude this face. Contact and inconclusive bounds
-    /// both lead here. The face ID belongs to the input snapshot.
+    /// First face in ID order that could not be excluded on the first
+    /// unresolved segment, in the input snapshot. Contact and inconclusive
+    /// bounds both lead here. This need not be the nearest face or one
+    /// actually hit.
     Unresolved(FaceId),
 }
 
@@ -129,22 +162,71 @@ impl BallSweep {
     ) -> Result<Separation, Error> {
         charge(budget, stop, 1)?;
         let bounds = solid.spatial_bounds();
-        let outside = |p: Point3| {
-            p.to_array()
-                .into_iter()
-                .zip(bounds.min.into_iter().zip(bounds.max))
-                .any(|(x, (a, b))| x < a || x > b)
-        };
-        if !outside(self.from) && !outside(self.to) {
+        if !outside(self.from, bounds) && !outside(self.to, bounds) {
             return Ok(Separation::NoExteriorAnchor);
         }
-        let zone = solid.body().resolution().zone().mm();
-        for face in solid.body().faces() {
-            if !self.excludes(face, zone, budget, stop)? {
-                return Ok(Separation::Unresolved(face.id()));
+        Ok(match self.boundary_candidate(solid, budget, stop)? {
+            Some(id) => Separation::Unresolved(id),
+            None => Separation::Separated,
+        })
+    }
+
+    /// Check a constant-radius ball along a connected polyline of at least
+    /// two finite centres against one unchanged, validated bounded solid.
+    /// Any vertex outside the body's box anchors the whole path. Adjacent
+    /// closed capsules share a ball at their common vertex, so once all
+    /// boundary faces are excluded they lie in the same exterior region.
+    ///
+    /// Validate and charge every vertex before checking segments in input
+    /// order. Each segment costs one unit plus the same face work as
+    /// [`Self::against_brep`]. A repeated point tests a stationary ball.
+    pub fn path_against_brep(
+        points: &[Point3],
+        radius: Length,
+        solid: &BrepSolid,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Separation, Error> {
+        if points.len() < 2 || !radius.mm().is_finite() || radius.mm() <= 0. {
+            return Err(Error::Invalid);
+        }
+        let bounds = solid.spatial_bounds();
+        let mut anchored = false;
+        for &point in points {
+            charge(budget, stop, 1)?;
+            if !point.is_finite() {
+                return Err(Error::Invalid);
+            }
+            anchored |= outside(point, bounds);
+        }
+        if !anchored {
+            return Ok(Separation::NoExteriorAnchor);
+        }
+        for (&from, &to) in points.iter().zip(points.iter().skip(1)) {
+            charge(budget, stop, 1)?;
+            let segment = Self::new(from, to, radius)?;
+            if let Some(id) = segment.boundary_candidate(solid, budget, stop)? {
+                return Ok(Separation::Unresolved(id));
             }
         }
         Ok(Separation::Separated)
+    }
+
+    // Excluding the boundary alone cannot distinguish a clear trajectory
+    // from one contained in material. Each caller supplies its own anchor.
+    fn boundary_candidate(
+        self,
+        solid: &BrepSolid,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<FaceId>, Error> {
+        let zone = solid.body().resolution().zone().mm();
+        for face in solid.body().faces() {
+            if !self.excludes(face, zone, budget, stop)? {
+                return Ok(Some(face.id()));
+            }
+        }
+        Ok(None)
     }
 
     fn excludes(
@@ -156,9 +238,40 @@ impl BallSweep {
     ) -> Result<bool, Error> {
         charge(budget, stop, 1)?;
         let mut uses = 0;
-        for _ in face.uses() {
+        let domain = match face.surface() {
+            scx_surface::Surface::Procedural(_) | scx_surface::Surface::Sphere(_) => {
+                Some(face.surface().domain())
+            }
+            _ => None,
+        };
+        let mut within_domain = true;
+        for u in face.uses() {
             charge(budget, stop, 1)?;
             uses += 1;
+            // The face box maps uv_box, which can clip bounded
+            // directions at the ends. Verify the trims stay within them
+            // before accepting the box. net_reach only handles NURBS.
+            if let Some(d) = domain {
+                for (axis, range) in [(ParamAxis::U, d.u), (ParamAxis::V, d.v)] {
+                    if let ParamDomain::Bounded(span) = range
+                        && !within(u.geom(), axis, span)
+                    {
+                        within_domain = false;
+                    }
+                }
+            }
+        }
+        if !within_domain {
+            // A meridian's interval may run past a pole. Even past it
+            // the continuation is on the sphere. Accept only a box
+            // mapping a full turn and both poles, with no trim pruning.
+            return Ok(matches!(face.surface(), scx_surface::Surface::Sphere(_))
+                && face.uv_box().is_some_and(|b| {
+                    b.y_min() <= 0.
+                        && b.y_max() >= 1.
+                        && Ivl::from(b.x_max()).sub_ulp(Ivl::from(b.x_min())).lo >= 1.
+                })
+                && face.bounding_box().is_some_and(|b| self.range(b).lo > 0.));
         }
         // Check the trim reach before relying on a spline box or on
         // the body's exterior anchor. An open end can clip uv_cover.
@@ -174,7 +287,9 @@ impl BallSweep {
                 }
                 (Some(cover), n.points().points().len() as u64)
             }
-            scx_surface::Surface::Procedural(_) => return Ok(false),
+            // The grown face box can exclude a distant procedural face.
+            // There is no subdivision fallback for a box that still meets it.
+            scx_surface::Surface::Procedural(_) => (None, 0),
             _ => (face.uv_cover(), 0),
         };
         // This box already includes the source accuracy and resolution.
