@@ -315,10 +315,11 @@
 //! **Either side of a plane** (issue 753). Two curved analytic faces that end on one plane and
 //! lie on either side of it, as the walls of a sweep's two runs do at a mitre, meet nowhere but
 //! beside a rim ([`scx_bodyq::meet_at_rims_on_a_plane`]): a common point is within the allowance of
-//! one face's boundary, so its depth, the lesser of the two, is no crossing. Their surfaces run on past the plane and cross beside it, at a small corner in
-//! places too near each other to be told apart, and the search spent minutes on them. Decided
-//! from the two faces before the strips, the bands and the asks. Faces of shells apart are asked
-//! as before, since they may touch along such a rim.
+//! one face's boundary, so its depth, the lesser of the two, is no crossing. Their surfaces run on
+//! past the plane and cross beside it, at a small corner in places too near each other to be told
+//! apart, and the search spent minutes on them. Decided from the two faces before the strips, the
+//! bands and the asks. Faces of shells apart are asked as before, since they may touch along such
+//! a rim.
 //!
 //! **Outside the face** (row `PF2378`). A face's uv box is the hull of its pcurves'
 //! enclosures, which may reach past its region: dprism's torus, whose box runs to the quarter
