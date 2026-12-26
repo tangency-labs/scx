@@ -1875,6 +1875,11 @@ fn auto_route(
                     // two rounds that share no support, stepped (row `PF2459`, the pin's
                     // `calc_rail_limited_fillet_pair` for rounds as for chamfers)
                     || crate::turn::stepped(body, plan, corner)))
+            // two rounds on cone walls mirrored at the turn, one off its face (row `PF9582`):
+            // the overflow's own trim caps them on the mitre
+            || (event == CornerEvent::Turn(TurnKind::Mitre)
+                && sharp == 1
+                && crate::cone_wall::turns(body, plan, asks, corner))
             // a turn ending on the face between its two side edges (row `PF1619`)
             || (matches!(event, CornerEvent::Turn(_)) && crate::end_face::takes(body, corner))
     };

@@ -65,7 +65,8 @@ impl BrepSolid {
     }
 
     /// Accept a validated closed solid, including one read by `scx-step`.
-    /// Reject unbounded solids, sheets, wires and standalone points. Recheck
+    /// Reject unbounded solids, sheets, wires, standalone points and spline
+    /// trims that cannot be proved inside the kernel's box domain. Recheck
     /// orientation if it was skipped on import. The caller is still responsible
     /// for geometric validity, including absence of self-intersections.
     ///
@@ -91,6 +92,19 @@ impl BrepSolid {
             .into_draft()
             .finish(&doc)
             .map_err(|e| kernel_error(e.kind()))?;
+        // A spline can continue past a cut in the UV box used for
+        // Face::bounding_box. Both the kernel's closest-point logic and
+        // the snapshot's spatial bounds rely on that same enclosure.
+        // Disabling only the tree would still leave those reads exposed.
+        if body.faces().any(|f| {
+            matches!(f.surface(), scx_surface::Surface::Nurbs(_))
+                && !f
+                    .net_reach()
+                    .zip(f.uv_box())
+                    .is_some_and(|(reach, uv)| reach.is_contained_by(&uv, 0.))
+        }) {
+            return Err(Error::Unsupported);
+        }
         let bx = body.bounding_box().ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
@@ -141,7 +155,8 @@ impl BrepSolid {
         stop: &Stop,
     ) -> Result<Witness, Error> {
         point(p.to_array())?;
-        let hit = self.nearest(p, budget, stop)?;
+        let search = self.nearest(p, budget, stop)?;
+        let hit = search.hit;
         let distance = finite(hit.distance.mm())?;
         if !hit.point.is_finite() || distance < 0.0 {
             return Err(Error::Unknown);
@@ -154,35 +169,47 @@ impl BrepSolid {
                 || self.primitive.as_ref().is_some_and(|shape| {
                     shape.matches_projection(p.to_array(), hit.point.to_array(), distance)
                 })
-                || self.boundary_minima_checked(p, &hit, budget, stop)?,
+                || self.boundary_minima_checked(p, &search, budget, stop)?,
         })
     }
 
-    // closest_to_point already checked every trim edge for each exterior
-    // foot. To promote its upper estimate, exclude *every* competing interior
-    // minimum. On a cylinder, differentiation in the axial parameter v gives
+    // closest_to_point checked the trim edges for each visited face
+    // without an inside foot. To promote its upper estimate, exclude every
+    // competing interior minimum. On a cylinder, the axial derivative gives
     // 2(v - v_foot) for squared distance, even on the axis. If v_foot is
     // outside the entire trim window, a minimum must be on a trim edge.
     fn boundary_minima_checked(
         &self,
         p: Point3,
-        hit: &scx_bodyq::Nearest,
+        search: &index::Search,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Error> {
+        let hit = &search.hit;
         let zone = self.body.resolution().zone().mm();
-        for (i, face) in self.body.faces().enumerate() {
+        let limit = support::upper(p, hit, zone, 0.);
+        let shortlist = search.verification_faces(limit);
+        for (i, &id) in shortlist.unwrap_or(&self.faces).iter().enumerate() {
             scx_field::charge(budget, stop, 1)?;
-            let id = face.id();
             // The box includes the trimmed surface, its edges, their end
             // vertices and all their recorded accuracies. An unrelated ambiguous inverse on a
             // strictly farther face cannot disqualify this witness.
             if hit.member != Entity::Face(id)
-                && let Some(b) = self.boxes.as_ref().and_then(|boxes| boxes.get(i))
-                && support::farther(Ivl::from(b.separation_lower(p)), p, hit, zone, 0.)
+                && let (Some(boxes), Some(limit)) = (&self.boxes, limit)
             {
-                continue;
+                // Boxes are dense in live face order. Face IDs can have
+                // gaps after edits, so never use a raw ID as a position.
+                let pos = if shortlist.is_some() {
+                    self.faces.binary_search(&id).map_err(|_| Error::Defect)?
+                } else {
+                    i
+                };
+                let gap = boxes.get(pos).ok_or(Error::Defect)?.separation_lower(p);
+                if gap.is_finite() && gap > limit {
+                    continue;
+                }
             }
+            let face = self.body.face(id).ok_or(Error::Defect)?;
             let foot = face_uv(&self.body, id, p, budget, stop).map_err(query_error)?;
             if foot.side == Some(UvSide::Inside) {
                 continue;
@@ -198,10 +225,57 @@ impl BrepSolid {
                 {
                     continue;
                 }
+            }
+            if matches!(
+                face.surface(),
+                scx_surface::Surface::Sphere(_) | scx_surface::Surface::Nurbs(_)
+            ) {
+                for _ in face.uses() {
+                    scx_field::charge(budget, stop, 1)?;
+                }
+                // All rim edges have already been compared. The spline
+                // control hull can exclude a closer interior point even
+                // when inversion lands inside the trim coincidence band.
+                if let scx_surface::Surface::Nurbs(n) = face.surface()
+                    && face
+                        .net_reach()
+                        .is_some_and(|uv| uv.is_contained_by(&n.domain(), 0.))
+                    && support::net_beyond(n, p, hit.point, budget, stop)?
+                {
+                    continue;
+                }
+                // perf: up to 8192 cells of the face, each charged by its degree, where
+                // the query was undecided at once before.
+                let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
+                // Near also took the rim search. A foot in the trim band
+                // might itself be an interior minimum, so require the
+                // same proof over the entire retained spline domain.
+                let near_spline = foot.side == Some(UvSide::Near)
+                    && matches!(face.surface(), scx_surface::Surface::Nurbs(_));
+                if (exterior || near_spline)
+                    && let Some(upper) = support::upper(p, hit, zone, rim)
+                    && scx_bodyq::excludes_interior_minimum(
+                        face,
+                        p,
+                        Length::from_mm(upper),
+                        budget,
+                        stop,
+                    )
+                    .map_err(query_error)?
+                {
+                    continue;
+                }
                 return Ok(false);
             }
             let gap = match outward_plane(&self.body, id) {
                 Ok(_) if exterior => continue,
+                Ok(_)
+                    if foot.side == Some(UvSide::Near)
+                        && let scx_surface::Surface::Plane(plane) = face.surface()
+                        && support::plane_beyond(plane.frame(), p, hit.point) =>
+                {
+                    continue;
+                }
                 Ok(plane) => support::plane(plane, p),
                 Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => {
                     match cylinder_face(&self.body, id) {

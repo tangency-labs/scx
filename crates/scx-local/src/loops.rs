@@ -1940,27 +1940,43 @@ fn uv_scale(face: Face<'_>) -> [f64; 2] {
 /// while still within the rim's height zone, prove the cut moves
 /// strictly away. The whole remaining span must clear the padded rim.
 fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zone: f64) -> bool {
+    // A small angular span can still leave the joint in height
+    // and return across the rim. Cover the first probe by the same
+    // two-coordinate enclosure as any subsequent advance.
+    let inside = |next: f64| {
+        let part = curve.enclose_over(joint.min(next), joint.max(next));
+        let u = (part.x - Ivl::from(rim.x)) * Ivl::from(scale);
+        let v = part.y - Ivl::from(rim.y);
+        u.lo >= -zone && u.hi <= zone && v.lo >= -zone && v.hi <= zone
+    };
     let mut t = far;
     for _ in 0..52 {
+        let outside = t;
         t = f64::midpoint(t, joint);
-        if (curve.point(t).x - rim.x).abs() * scale > zone {
+        if (curve.point(t).x - rim.x).abs() * scale > zone || !inside(t) {
             continue;
         }
-        // Beside the joint a second hit is one with it only where the cut stays within the
-        // zone of the rim between the two, or does not turn there at all.
-        let (lo, hi) = (t.min(joint), t.max(joint));
-        let beside = curve.enclose_over(lo, hi).y - Ivl::from(rim.y);
-        let turns = || {
-            let jet = Curve2::enclose_jet_over(curve, lo, hi);
-            jet.d.first().is_none_or(|d| d.y.lo <= 0. && d.y.hi >= 0.)
-        };
-        if (beside.lo < -zone || beside.hi > zone) && turns() {
-            return false;
-        }
         let height = |a: f64| curve.enclose_over(a.min(far), a.max(far)).y - Ivl::from(rim.y);
-        let gap = height(t);
-        if gap.lo > zone || gap.hi < -zone {
-            return true;
+        let mut gap = height(t);
+        // The first halving inside the joint can still precede the
+        // crossing. Search up to the same zone boundary. Only advance
+        // over a prefix enclosed in the joint in both coordinates.
+        let first = t;
+        let mut limit = outside;
+        for _ in 0..52 {
+            if gap.lo > 0. || gap.hi < 0. {
+                break;
+            }
+            let next = f64::midpoint(t, limit);
+            if next == t || next == limit {
+                return false;
+            }
+            if !inside(next) {
+                limit = next;
+                continue;
+            }
+            t = next;
+            gap = height(t);
         }
         if gap.lo <= 0. && gap.hi >= 0. {
             return false;
@@ -1978,7 +1994,7 @@ fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zo
         if tail.lo <= zone && tail.hi >= -zone {
             return false;
         }
-        let jet = Curve2::enclose_jet_over(curve, t.min(end), t.max(end));
+        let jet = Curve2::enclose_jet_over(curve, first.min(end), first.max(end));
         return jet.d.first().is_some_and(|d| {
             let slope = d.y * Ivl::from((far - joint).signum());
             (gap.lo > 0. && slope.lo > 0.) || (gap.hi < 0. && slope.hi < 0.)
@@ -2755,6 +2771,55 @@ mod tests {
     }
 
     #[test]
+    fn a_short_excursion_past_the_rim_is_not_part_of_the_joint() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        let scale = 0.001;
+        let e = 0.2 * zone / scale;
+        let wave = Curve2::AngleWave(
+            AngleWave2::new(Arcs::turn(TAU), 0., Sense::Forward, 0., 10., 0.).unwrap(),
+        );
+        for t in [-e, e] {
+            let rim = wave.point(t);
+            // Equal heights at +/-e, less than a zone apart in u.
+            // At zero the cut rises nearly two zones above the rim.
+            assert!((wave.point(-t).x - rim.x).abs() * scale < zone);
+            assert!(wave.point(0.).y - rim.y > zone);
+            assert!(!cut_ends_at(&wave, t, -511. * t, rim, scale, zone));
+            assert!(cut_ends_at(&wave, t, 513. * t, rim, scale, zone));
+        }
+    }
+
+    /// The cut crosses the rim at the joint, turns, and crosses it again `apart` zones on: one
+    /// joint while the second hit is inside the zone, wherever the halving first lands.
+    #[test]
+    fn a_second_hit_past_the_zone_of_the_joint_is_not_one_with_it() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        for apart in [
+            0.2, 0.49, 0.51, 0.7, 0.9, 0.95, 1.05, 1.1, 1.5, 1.99, 2.01, 10.,
+        ] {
+            for scale in [0.05, 0.3, 1.1] {
+                let half = 0.5 * apart * zone / scale;
+                for (amp, sense) in [(1., Sense::Forward), (-3., Sense::Reversed)] {
+                    let wave = Curve2::AngleWave(
+                        AngleWave2::new(Arcs::turn(TAU), 0., sense, 0., amp, 0.).unwrap(),
+                    );
+                    for far in [-1., 1.] {
+                        let joint = -half * far;
+                        let read = cut_ends_at(&wave, joint, far, wave.point(joint), scale, zone);
+                        // The zone is measured along `u`, whose arcs stretch the angle a little.
+                        let on = (wave.point(-joint).x - wave.point(joint).x).abs() * scale / zone;
+                        assert_eq!(read, on < 1., "{on} zones, scale {scale}, {amp}, {far}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_level_rim_can_touch_the_cut_but_not_meet_it_again() {
         use scx_curve::{AngleWave2, arcs::Arcs};
 
@@ -2764,6 +2829,14 @@ mod tests {
         let zone = Resolution::DEFAULT.zone().mm();
         for far in [-1., 1.] {
             assert!(cut_ends_at(&wave, 0., far, wave.point(0.), 1.1, zone));
+            // The first probe below the limit lands 0.84 zones from
+            // the end. A crossing at 0.9 zones belongs to the joint, one
+            // at 1.1 does not. Neither decision depends on that probe.
+            for (distance, holds) in [(0.9, true), (1.1, false)] {
+                let mut at = wave.point(0.);
+                at.y = fmath::cos(distance * zone / 1.1);
+                assert_eq!(cut_ends_at(&wave, 0., far, at, 1.1, zone), holds);
+            }
             // A shallow departure is one advancing run. Returning
             // within the zone at the other end is not, even without a hit.
             let shallow = Curve2::AngleWave(

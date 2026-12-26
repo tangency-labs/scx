@@ -33,6 +33,28 @@ fn slack(bx: &Extent3d, p: Point3) -> f64 {
 
 pub(super) struct FaceIndex(BoxTree<Extent3d>);
 
+pub(super) struct Search {
+    pub(super) hit: Nearest,
+    shortlist: Option<(Vec<FaceId>, f64)>,
+}
+
+impl Search {
+    fn without_shortlist(hit: Nearest) -> Self {
+        Self {
+            hit,
+            shortlist: None,
+        }
+    }
+
+    // Every rejected box had separation strictly above the then-current
+    // cutoff, which only decreases. Verification needs the larger radius
+    // including the coincidence zone. If it doesn't fit, scan all faces.
+    pub(super) fn verification_faces(&self, radius: Option<f64>) -> Option<&[FaceId]> {
+        let (faces, cutoff) = self.shortlist.as_ref()?;
+        (radius? <= *cutoff).then_some(faces)
+    }
+}
+
 impl FaceIndex {
     pub(super) fn new(boxes: &[Extent3d]) -> Option<Self> {
         if boxes.len() <= 16 {
@@ -89,7 +111,7 @@ impl BrepSolid {
         p: Point3,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Nearest, Error> {
+    ) -> Result<Search, Error> {
         // The kernel orders candidates by entity ID, preserving ties
         // independently of traversal order. Charge even analytic inversions.
         let solve = |faces: &[FaceId], budget: &mut Budget| {
@@ -99,10 +121,10 @@ impl BrepSolid {
             closest_to_point(&self.body, faces, &[], p, budget, stop).map_err(query_error)
         };
         if let Some(index) = &self.index {
-            let (faces, upper) = index.candidates(&self.faces, p, budget, stop)?;
+            let (mut faces, upper) = index.candidates(&self.faces, p, budget, stop)?;
             let hit = solve(&faces, budget)?;
             if faces.len() == self.faces.len() {
-                return hit.ok_or(Error::Unknown);
+                return hit.map(Search::without_shortlist).ok_or(Error::Unknown);
             }
             // A trim inversion may produce only a distant upper estimate.
             // Use the shortlist only when the returned witness itself
@@ -113,9 +135,17 @@ impl BrepSolid {
                 && h.distance.mm() <= upper
                 && Extent3d::from_point(h.point).is_some_and(|b| b.radius_upper(p) <= upper)
             {
-                return Ok(h);
+                // Verification can stop at the first unresolved face.
+                // Keep the same order as the full scan, including ties.
+                let shortlist = (!h.exact).then(|| {
+                    faces.sort_unstable();
+                    (faces, upper)
+                });
+                return Ok(Search { hit: h, shortlist });
             }
         }
-        solve(&self.faces, budget)?.ok_or(Error::Unknown)
+        solve(&self.faces, budget)?
+            .map(Search::without_shortlist)
+            .ok_or(Error::Unknown)
     }
 }

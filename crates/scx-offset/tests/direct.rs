@@ -21,6 +21,7 @@ mod apex;
 mod arc;
 mod bar;
 mod carry;
+mod end_round;
 mod flats;
 mod lip;
 mod meet;

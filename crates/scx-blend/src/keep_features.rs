@@ -153,7 +153,7 @@ use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqDefect, BodyqError};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Warning, WarningKind};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
@@ -4847,6 +4847,17 @@ pub(crate) fn blend_kept(
         mut made,
         corners: mut shaped,
     } = step_within(&deleted.body, asks, opts, cx)?;
+    // what that blend says of the picks holds for the whole one (a far edge rolled past, row PF9623)
+    let of_pick = |w: &Warning| {
+        matches!(w.kind, WarningKind::PickNotHonoured { .. })
+            && asks
+                .iter()
+                .flat_map(|a| &a.edges)
+                .any(|&e| w.entity == Entity::Edge(e))
+    };
+    for w in done.report.warnings.iter().filter(|w| of_pick(w)) {
+        cx.scratch.note_warning(*w);
+    }
     let mut work = done.report.work;
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
     let mut at = done.body;

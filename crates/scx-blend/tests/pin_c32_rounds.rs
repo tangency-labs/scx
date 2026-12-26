@@ -1085,6 +1085,50 @@ fn a_round_of_a_ribs_root_beside_the_seam_keeps_the_boss() {
     wrong.done();
 }
 
+/// The rib 12 wide and 12 high of solidcore's #36240, running from a boss of radius 10 and height
+/// 20 to x = 35, one top edge rounded, the boss's seam between that edge's corner on the boss and
+/// the end of the round's contact line. solidcore built it from 0b976da3bc and refuses it again
+/// since e5dbdcde30 (its #40667), so its corpus no longer holds the case. The round takes
+/// `r - sqrt(r^2 - (y - 6 + r)^2)` off the height, over the rib's length outside the boss.
+#[test]
+fn a_ribs_top_edge_rounds_with_the_boss_seam_beside_it() {
+    let long = |y: f64| 35.0 - (100.0 - y * y).sqrt();
+    let whole = 2000.0 * PI + 24.0 * summed(0.0, 6.0, long);
+    let mut wrong = Wrong::default();
+    // 0.6131 is the report's, between the corner (0.6435) and the contact's end for both sizes;
+    // the mirror image has the seam and the edge on the other side; at 2.5 nothing lies near it
+    for (seam, side) in [(0.6131_f64, 1.0), (-0.6131, -1.0), (2.5, 1.0)] {
+        let f = frame(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [fmath::cos(seam), fmath::sin(seam), 0.0],
+        );
+        let post = with_cx(|cx| scx_make::cylinder(&f, mm(10.0), mm(20.0), cx).unwrap().body);
+        let part = union(&post, &block([0.0, -6.0, 0.0], [35.0, 12.0, 12.0]));
+        let e = edge_at(&part, [22.0, 6.0 * side, 12.0]);
+        for r in [1.0_f64, 2.0] {
+            let taken = summed(6.0 - r, 6.0, |y| {
+                let over = y - 6.0 + r;
+                long(y) * (r - (r * r - over * over).sqrt())
+            });
+            for proofs in MODES {
+                let what = format!("seam {seam}, r {r}, {proofs:?}");
+                let (want, made) = (whole - taken, round(&part, &[e], r, proofs));
+                if let Ok(o) = &made {
+                    // the shells of each solid: a cavity would be a second one
+                    let solids = o.regions().filter(|q| q.is_solid());
+                    let shells: Vec<_> = solids.map(|q| q.shells().count()).collect();
+                    if shells != [1] {
+                        wrong.say(format!("{what}: solids with {shells:?} shells"));
+                    }
+                }
+                wrong.volume(&what, &made, want, 1e-8 * want);
+            }
+        }
+    }
+    wrong.done();
+}
+
 /// solidcore's #38653, a size table (row `PF9074`): the foot of the flush boss anywhere under the
 /// second round, for four radii. With both rounds `r` the second's foot is at
 /// `20 + r - sqrt(4 r^2 - (2 r - 5)^2)`: the balls' centres stand `2 r` apart, `2 r - 5` of it
