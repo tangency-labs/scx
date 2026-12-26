@@ -962,7 +962,7 @@ pub(crate) fn flat<S: Stage>(ops: Operands<'_>, f: scx_brep::Face<'_, S>) -> Opt
 }
 
 /// Whether the face `f` on `net` is proved to lie within `near` of the plane `on`: the net's
-/// control points do as they are stored ([`stored_near`]), and every use of the face is proved on the
+/// control points do as they are stored ([`Plane::holds`]), and every use of the face is proved on the
 /// net's own parameters ([`scx_brep::UseGeom::stays`]). Past an open end a net goes on as its last
 /// span's polynomial, which leaves the hull of the points, and the face's uv box is cut to those
 /// ends, so it does not tell.
@@ -977,40 +977,12 @@ fn net_in_plane<S: Stage>(
         (ParamAxis::U, domain.x_interval()),
         (ParamAxis::V, domain.y_interval()),
     ];
-    stored_near(net, on, near)
+    on.holds(net, near)
         && f.uses().all(|x| {
             ends.iter().all(|&(axis, e)| {
                 x.geom().stays(axis, e.min(), true) && x.geom().stays(axis, e.max(), false)
             })
         })
-}
-
-/// Whether the patch `net` over its own knots is proved to lie within `near` of the plane `on`, from
-/// the numbers it is evaluated from. A rational net is `sum B N / sum B w` of its stored products
-/// `N`, which are rounded, so it need not lie in the hull of its control points `P`: at a weight of
-/// `2^-1064` the products keep ten bits. With every `w` positive its height over the plane
-/// is the average of the `(N - w o) . n / w`, so it is within `near` where each `|(N - w o) . n|` is
-/// within `w near`. Both sides are enclosed, so products too small to tell are declined.
-/// A net without weights is evaluated from its points themselves ([`scx_surface::Plane::holds`]).
-fn stored_near(net: &NurbsSurface<3>, on: &Plane, near: Length) -> bool {
-    // Room for the rounding of the normal's length.
-    const SLACK: f64 = 1.0 + 8.0 * f64::EPSILON;
-    let lift = |v: Vec3| v.map(Ivl::from);
-    let (o, n) = (lift(on.frame().origin().to_vec()), lift(*on.frame().z()));
-    let holds = |h: &[f64; 3], w: f64| {
-        let w = Ivl::from(w);
-        let off = (lift(Vec3::new(h[0], h[1], h[2])) - o.map(|x| x * w)).dot(n);
-        // a height not enclosed is NaN or infinite, and fails
-        w.lo > 0.0 && (Ivl::from(off.mag()) * Ivl::from(SLACK)).hi <= (w * Ivl::from(near.mm())).lo
-    };
-    match (net.weighted_points(), net.weights()) {
-        (Some(h), Some(w)) => {
-            let (h, w) = (h.points(), w.points());
-            h.len() == w.len() && h.iter().zip(w).all(|(h, &w)| holds(h, w))
-        }
-        (None, None) => on.holds(net, near),
-        _ => false,
-    }
 }
 
 /// Whether the flat face `f` is proved to lie within `reach` of the plane `on`: a plane face over
@@ -1816,6 +1788,7 @@ fn end_near(
 pub(crate) fn as_vertex(ops: Operands<'_>, side: Side, c: &Contact) -> Option<VertexId> {
     let (end, far) = own_end(ops, side, c)?;
     if far > 0.0
+        && !c.closing
         && let Some((w, far_w)) = own_end(ops, side.other(), c)
         && far_w <= far
         && w.point().distance(end.point())
@@ -2089,6 +2062,10 @@ fn order(p: &Point, q: &Point) -> core::cmp::Ordering {
         .then(p.at.z.total_cmp(&q.at.z))
 }
 
+/// A merged point, its members, the places of its crossings, and its own place where that is at neither
+/// of its two corners ([`Contact::closing`]).
+type Placed = (Point, [Vec<Member>; 2], Vec<Point3>, Option<Point3>);
+
 /// Stage 3: the merged points of `contacts`, in order (see [`order`]).
 ///
 /// # Errors
@@ -2131,12 +2108,21 @@ pub(crate) fn merge(
             _ => one.as_ref().map(|x| x.at),
         };
         let off = one.as_ref().map_or(0.0, |x| x.off);
-        drafts.push((on, tangent, banded, placed, witness, off));
+        // PF7022: two corners by one crossing of the curve a lens closes on, farther apart than their
+        // coincidence, are one place on it.
+        let between = of().find_map(|c| {
+            let [va, vb] = Side::BOTH.map(|side| as_vertex(ops, side, c));
+            let (va, vb) = (ops.a.vertex(va?)?, ops.b.vertex(vb?)?);
+            let reach = ops.coincidence(recorded(va.accuracy()), recorded(vb.accuracy()));
+            let on = c.members.iter().find(|m| matches!(m.on, On::Edge { .. }))?;
+            (c.closing && va.point().distance(vb.point()) > reach).then_some(on.point)
+        });
+        drafts.push((on, tangent, banded, placed, witness, off, between));
     }
     // The order of the points does not depend on the order contacts were found in.
-    let mut points: Vec<(Point, [Vec<Member>; 2], Vec<Point3>)> = drafts
+    let mut points: Vec<Placed> = drafts
         .into_iter()
-        .map(|(on, tangent, banded, placed, witness, off)| {
+        .map(|(on, tangent, banded, placed, witness, off, between)| {
             let all: Vec<Point3> = on.iter().flatten().map(|m| m.point).collect();
             let point = Point {
                 at: witness.unwrap_or_else(|| mean(&all)),
@@ -2150,12 +2136,12 @@ pub(crate) fn merge(
                 banded,
                 crossed: 0.0,
             };
-            (point, on, placed)
+            (point, on, placed, between)
         })
         .collect();
-    points.sort_by(|(p, _, _), (q, _, _)| order(p, q));
+    points.sort_by(|(p, ..), (q, ..)| order(p, q));
     let mut out: Vec<(Point, Vec<Point3>)> = Vec::with_capacity(points.len());
-    for (mut point, [ma, mb], placed) in points {
+    for (mut point, [ma, mb], placed, between) in points {
         let va = vertices_of(ops, Side::A, &ma)?.first().copied();
         let vb = vertices_of(ops, Side::B, &mb)?.first().copied();
         let anchor = va
@@ -2164,7 +2150,7 @@ pub(crate) fn merge(
         if let Some((side, v)) = anchor
             && let Some(vx) = ops.of(side).vertex(v)
         {
-            point.at = vx.point();
+            point.at = between.unwrap_or_else(|| vx.point());
         }
         point.anchor = anchor;
         point.gap = ma
@@ -3094,6 +3080,7 @@ fn joined(
         banded: false,
         off_end: None,
         placed_by: None,
+        closing: false,
     })
 }
 
@@ -3491,6 +3478,7 @@ mod rim_touch_tests {
             banded: false,
             off_end: None,
             placed_by: None,
+            closing: false,
         };
         let start = Member {
             on: On::Vertex(v),
@@ -3685,6 +3673,7 @@ mod rim_touch_tests {
             banded: false,
             off_end: None,
             placed_by: None,
+            closing: false,
         };
         let mut contacts = vec![contact(crossing)];
         if held {
@@ -3843,6 +3832,7 @@ mod rim_touch_tests {
                     banded: false,
                     off_end: None,
                     placed_by: None,
+                    closing: false,
                 }
             })
             .collect();

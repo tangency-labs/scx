@@ -505,7 +505,7 @@ fn side(
             (centre, z, rho, ball)
         }
         _ => {
-            let t = touch(body, plan, f.sole(), v)
+            let t = touch(body, plan, f.at_vertex(body, v), v)
                 .ok_or_else(|| CornerError::NotCylinder { edge: f.lead() })?;
             // the face's rails end on the run's feet there
             let off = [p, q]

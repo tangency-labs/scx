@@ -22,6 +22,7 @@ use scx_check::{Class, Scope};
 use scx_make::{Orientation, Path, PathFrame, Piece, Shape, Turn, revolve, sweep};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -147,6 +148,12 @@ fn a_shell_of_two_sweeps_from_one_circle_meets_past_their_tangent_point() {
     // surface-surface pass undecided there (`SsiRefused`), as on the union: a checker limit.
     assert!(found.list.is_empty(), "{:?}", found.list);
     assert_eq!(found.class, Class::Solid);
+    // The offset's own gate cannot settle that pair either, and the shell says so (row PF8936;
+    // before, it passed without a word).
+    let owes = Basis::Sampled {
+        owed: Owed::EditPairs,
+    };
+    assert!(body.noted().contains(&owes), "{:?}", body.noted());
     assert_eq!(
         [
             body.faces().count(),

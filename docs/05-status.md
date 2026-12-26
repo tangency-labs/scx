@@ -1045,7 +1045,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a whole-edge enclosure of the two faces' normals and normal curvatures along the edge (for a procedural face, of its normal along its use, so `tangent_all_along` proves these edges as it does analytic and NURBS ones). No Prove arm yet: pending.
 - Pin method: `crates/kernel-solidcore/src/smooth_edges.rs::join` (application code)
-- Sites: 1: `scx-bodyq/src/hidden_join.rs (smooth)`
+- Sites: 2: `scx-bodyq/src/hidden_join.rs (smooth)`, `scx-local/src/swept.rs (is_rail)`
 - Cases: none
 
 ### `InradiusGrid`

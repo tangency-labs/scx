@@ -25,8 +25,8 @@
 //
 // Truth of the loft's own rounds, no shell: 144379.028330 less 39.285987 for r 1 at either end
 // (154.850911 for r 2): the ball's path along each twisted wall, and the wall's section less the
-// round's integrated over the height. The two ends are one shape, seen from either side. scx
-// shells the body with the lower one rounded (PF7689).
+// round's integrated over the height. The two ends are one shape, seen from either side. The rounds
+// at z 0 go in a shell no thinner than they are (PF7689, PF9145).
 
 describe("acid_9_twisted_loft", "Acid test 9: a square lofted to a turned square, bored, cut to a sphere, the sphere's edges rounded, shelled from the top. Fails today: with rounds or bore and nurbs on (PF7836)");
 

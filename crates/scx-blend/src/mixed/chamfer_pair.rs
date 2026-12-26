@@ -733,8 +733,10 @@ fn past_a_flat_end(
     tol: f64,
 ) -> bool {
     let read = || {
-        let e = run.sole();
-        let v = body.edge(e)?.ends().get(leave.end()).copied()?;
+        // of a pair (row PF7118) its outer end, and the piece that ends there
+        let link = run.along(body).ok()?;
+        let v = link.ends(body).ok()?.get(leave.end()).copied()?;
+        let e = link.at_end(leave.end());
         let (_, Ok(fits)) = found.iter().find(|(x, _)| *x == v)? else {
             return None;
         };
@@ -752,14 +754,12 @@ fn past_a_flat_end(
             // the corner's end by the short way from V; the leave on the side of V's section it
             // was traced on, within a turn of it
             to_end -= period * (to_end / period).round();
-            let EdgeShape::Curve { interval, .. } = body.edge(e)?.shape() else {
-                return None;
-            };
+            let (_, [first, last]) = link.curve(body).ok()?;
             let [lo, hi] = leave.t();
             let beyond = if leave.end() == 0 {
-                lo.max(hi) <= interval.min()
+                lo.max(hi) <= first
             } else {
-                lo.min(hi) >= interval.max()
+                lo.min(hi) >= last
             };
             to_leave = to_leave.rem_euclid(period) - if beyond { 0.0 } else { period };
         }
@@ -976,7 +976,7 @@ pub(crate) fn corner(
     for (slot, s) in fits.sides.iter().enumerate() {
         let mut mine = None;
         for &x in &ends {
-            if face_at(all, x)?.sole() == s.edge {
+            if face_at(all, x)?.covers(s.edge) {
                 mine = Some(x);
             }
         }

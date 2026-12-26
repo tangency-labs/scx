@@ -37,8 +37,8 @@ use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_ssi::general::{self, Traced};
-use scx_surface::{Closed, Cylinder, PcurveError, Surface, pcurve_of};
+use scx_ssi::general::{self, CurveBound, Traced, Withheld};
+use scx_surface::{Closed, Cylinder, PcurveError, Plane, Surface, pcurve_of};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -1291,6 +1291,176 @@ fn a_tube_tees_bead_feet_meet_along_their_quartic_at_any_accuracy() {
                         "{tol}: {p:?}"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// Row `PF9189`: the drum of radius 2 about `z` as a net closed round it, against a rod of radius
+/// 1 across it: the rod's mouth is one loop on both, whichever copy of the net's period its window
+/// lies on, and over its cut, with knots a period moves exactly and with ones it rounds.
+#[test]
+fn a_window_on_another_copy_of_a_net_is_traced_as_at_home() {
+    use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+    let at = |z: Vec3, x: Vec3| Frame::new(p(0.0, 0.0, 0.0), z, x).unwrap();
+    let (up, out) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.2, 0.0));
+    let drum = Cylinder::new(at(up, Vec3::new(1.0, 0.0, 0.0)), mm(2.0), Sense::Forward).unwrap();
+    let rod = Cylinder::new(at(out, up), mm(1.0), Sense::Forward).unwrap();
+    let axis = out * (1.0 / fmath::hypot(1.0, 0.2));
+    let rod = (
+        Surface::Cylinder(rod),
+        Extent2d::from_bounds(0.0, 0.5, TAU, 4.0).unwrap(),
+    );
+    let turn = 2.0 * TAU;
+    let mut wrong = Vec::new();
+    // the net's cut, in its u from the x axis: away from the rod, or through its mouth
+    for (dyadic, cut, copies) in [
+        (true, -0.3 * turn, [0.0, 1.0, -1.0, 3.0].as_slice()),
+        (true, 0.01 * turn, [0.0, 1.0, -1.0, 3.0].as_slice()),
+        (false, -0.3 * turn, [0.0, 1.0, -1.0, 3.0].as_slice()),
+        (false, 0.01 * turn, [1.0].as_slice()),
+    ] {
+        let e = Extent2d::from_bounds(cut, -2.0, cut + turn, 2.0).unwrap();
+        let n = drum.to_nurbs(&e).unwrap();
+        let kv = n.knot_vector(ParamAxis::U);
+        let scale = if dyadic { 4.0 / turn } else { 1.0 };
+        let (a, _) = kv.ends();
+        let on = |k: f64| {
+            if dyadic {
+                ((k - a) * scale * 64.0).round() / 64.0
+            } else {
+                k
+            }
+        };
+        let knots = kv.knots().iter().map(|&k| on(k)).collect();
+        let net = NurbsSurface::new(
+            scx_nurbs::KnotVector::new(kv.degree(), knots).unwrap(),
+            n.knot_vector(ParamAxis::V).clone(),
+            n.points().clone(),
+            n.weights().cloned(),
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let period = net.period(ParamAxis::U).unwrap();
+        let mid = net.knot_vector(ParamAxis::U).ends().0 - cut * scale;
+        let s = Surface::Nurbs(Arc::new(net));
+        for &k in copies {
+            let c = mid + k * period;
+            let eighth = period / 8.0;
+            let w = Extent2d::from_bounds(c - eighth, -1.5, c + eighth, 1.5).unwrap();
+            let what = format!("dyadic {dyadic}, cut {cut:.2}, copy {k}");
+            let t = match run_general(&(s.clone(), w), &rod, 1e-6) {
+                Ok(t) => t,
+                Err(e) => {
+                    wrong.push(format!("{what}: {e:?}"));
+                    continue;
+                }
+            };
+            if t.branches.len() != 1 || !t.touches.is_empty() {
+                wrong.push(format!("{what}: {} branches", t.branches.len()));
+            }
+            for b in &t.branches {
+                // Through the mouth, the cut's rows are a rounding apart.
+                let why = (cut > 0.0).then_some(Withheld::Cut);
+                if b.withheld() != why {
+                    wrong.push(format!("{what}: claims {:?}", b.certificate.curve));
+                }
+                let (lo, hi) = b.curve.knot_vector().ends();
+                let q = |i: u32| {
+                    let x = lo + (hi - lo) * f64::from(i) / 200.0;
+                    let q = b.curve.point(x, scx_nurbs::Approach::Below).unwrap();
+                    Vec3::new(q[0], q[1], q[2])
+                };
+                if (q(0) - q(200)).length() > 1e-6 {
+                    wrong.push(format!("{what}: not closed"));
+                }
+                let off = (0..=200)
+                    .map(|i| {
+                        let q = q(i);
+                        let to_drum = fmath::hypot(q.x, q.y) - 2.0;
+                        let to_rod = (q - axis * q.dot(axis)).length() - 1.0;
+                        to_drum.abs().max(to_rod.abs())
+                    })
+                    .fold(0.0, f64::max);
+                if off > 1e-6 {
+                    wrong.push(format!("{what}: {off:e} off"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF9189`: a plane through the step a closed net makes at its cut meets it nowhere, so no
+/// curve is proved there, though the net joined over the step crosses the plane either way it is
+/// joined. Where the net's ends meet, the same plane meets it along one line. A plane across the
+/// cut meets the net on both sides of it, whether or not the ends meet: one curve, which claims a
+/// crossing on every plane across it only where the ends meet. Where they are apart it runs on
+/// through the step, and claims its distance from both surfaces.
+#[test]
+fn a_plane_through_the_step_at_a_cut_has_no_curve() {
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    let wall = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let wall = (
+        Surface::Plane(Plane::new(wall.unwrap())),
+        Extent2d::from_bounds(-0.4, -0.4, 0.4, 0.4).unwrap(),
+    );
+    let tube = |d: f64| {
+        let ring = [
+            [d, 0.0],
+            [1.0 + d, 0.0],
+            [0.0, 1.0],
+            [-1.0 - d, 0.0],
+            [-d, 0.0],
+        ];
+        let pts = (ring.iter()).flat_map(|&[x, y]| [[x, y, -1.0], [x, y, 1.0]]);
+        let knots = |k: Vec<f64>| scx_nurbs::KnotVector::new(1, k).unwrap();
+        let round = knots(vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]);
+        let up = knots(vec![-1.0, -1.0, 1.0, 1.0]);
+        let net = NurbsSurface::new(round, up, Net::new(5, 2, pts.collect()).unwrap(), None);
+        Surface::Nurbs(Arc::new(net.unwrap().with_period(ParamAxis::U).unwrap()))
+    };
+    let floor = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let floor = (Surface::Plane(Plane::new(floor.unwrap())), wall.1);
+    for cut in [4.0, 0.0, 8.0] {
+        let w = Extent2d::from_bounds(cut - 0.25, -0.5, cut + 0.25, 0.5).unwrap();
+        let met = run_general(&(tube(0.0), w), &wall, 1e-6).unwrap();
+        assert_eq!(met.branches.len(), 1, "{cut}");
+        if let Ok(t) = run_general(&(tube(1e-10), w), &wall, 1e-6) {
+            assert!(
+                t.branches.is_empty(),
+                "{cut}: {} branches",
+                t.branches.len()
+            );
+        }
+        for d in [0.0, 1e-10, -1e-10] {
+            for flip in [false, true] {
+                let what = format!("cut {cut}, step {d:e}, flip {flip}");
+                let met = if flip {
+                    run_general(&floor, &(tube(d), w), 1e-6)
+                } else {
+                    run_general(&(tube(d), w), &floor, 1e-6)
+                };
+                let met = met.unwrap();
+                let [b] = met.branches.as_slice() else {
+                    panic!("{what}: {} branches", met.branches.len());
+                };
+                assert_eq!(b.contact(), Contact::Transversal, "{what}");
+                let claimed = matches!(b.certificate.curve, CurveBound::ToIntersection(_));
+                assert_eq!(claimed, d == 0.0, "{what}");
+                let why = (d != 0.0).then_some(Withheld::Cut);
+                assert_eq!(b.withheld(), why, "{what}");
+                let far = b.certificate.curve.to_surfaces().mm();
+                assert!(far <= 1e-8, "{what}: {far:e}");
             }
         }
     }

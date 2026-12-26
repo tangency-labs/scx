@@ -260,16 +260,17 @@ fn unequal(h: f64, radii: [f64; 3]) -> (Brep, EdgeId, Result<Blended, InsertErro
 /// Row `PF1286` (the pin's `set_backs` with no setback asked): the rule's default up the
 /// short edge (radius 1, so 1.5) is held to the edge's room less a quarter of its radius, as
 /// the pin holds it, and the corner builds; past the room it was refused naming the room.
-/// The pin builds `h` 1.5 and 1.3 (volumes 147.599793019505 and 127.653846211108; the fills
-/// differ by about 1e-5 of that) and refuses 1.2 (no convex fill), as scx does.
+/// The pin builds `h` 1.5 and 1.3 (volumes 147.599793019505 and 127.653846211108, its fill of
+/// the least degree certified; scx's is of degree 9, row `PF8801`) and refuses 1.2 (no convex
+/// fill), as scx does.
 #[test]
 fn a_default_setback_longer_than_its_room_is_held_to_it() {
-    for (h, pin) in [(1.5, 147.599_793_019_505), (1.3, 127.653_846_211_108)] {
+    for (h, want) in [(1.5, 147.604_077_677), (1.3, 127.653_175_603)] {
         let (_, _, r) = unequal(h, [0.6, 0.8, 1.0]);
         let body = r.unwrap().done.body;
         assert_eq!(body.faces().count(), 15);
         let v = vol(&body);
-        assert!(((v - pin) / pin).abs() < 2e-5, "{h}: {v} vs {pin}");
+        assert!((v - want).abs() < 1e-8, "{h}: {v} vs {want}");
     }
     assert!(unequal(1.2, [0.6, 0.8, 1.0]).2.is_err());
 }

@@ -1079,7 +1079,7 @@ fn net_section(
     let mut normals = [Vec3::new(0.0, 0.0, 0.0); 2];
     for (n, rail) in normals.iter_mut().zip(&f.rails) {
         *n = if rail.face == common {
-            outward_at(body, f.sole(), rail.face, v)
+            outward_at(body, f.at_vertex(body, v), rail.face, v)
         } else {
             outward_up(body, side, rail.face, v, r, budget, stop).map_err(|h| match h {
                 Halt::Exhausted(x) => CornerError::Exhausted(x),
@@ -1154,7 +1154,7 @@ pub(crate) fn swept_turn(
     let (common, side) = {
         let mut read = |x: At| -> Result<(EdgeId, [FaceId; 2]), CornerError> {
             let f = face_at(all, x)?;
-            Ok((f.sole(), [f.rails[0].face, f.rails[1].face]))
+            Ok((f.at_vertex(body, v), [f.rails[0].face, f.rails[1].face]))
         };
         let ((ea, fa), (eb, fb)) = (read(a)?, read(b)?);
         let common = fa
@@ -1179,7 +1179,7 @@ pub(crate) fn swept_turn(
             // rail at its own foot of its contact
             let (centre, u, radius, contacts) =
                 net_section(body, f, x.2, v, vertex, (side, common), budget, stop)?;
-            let edge = f.sole();
+            let edge = f.lead();
             let mut ended = [Point3::ORIGIN; 2];
             for ((rail, slot), want) in f.rails.iter_mut().zip(&mut ended).zip(contacts) {
                 crate::turn::trim_net_to(body, rail, x.2, want, reach, res, edge, budget, stop)?;
@@ -1192,7 +1192,7 @@ pub(crate) fn swept_turn(
             continue;
         }
         let (centre, u, radius, about) = section(f, x.2, vertex)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         let [r0, r1] = &mut f.rails;
         let mut ended = [Point3::ORIGIN; 2];
         for (rail, slot) in [r0, r1].into_iter().zip(&mut ended) {

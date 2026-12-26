@@ -127,6 +127,10 @@ impl Ring for Jet2 {
 /// The value's range is the jet's: a piecewise evaluator picks its pieces by it and clips
 /// it to each, the derivatives (with respect to the one variable) kept as they are.
 impl Ranged for Jet2 {
+    fn constant_in(x: Ivl) -> Option<Self> {
+        Some(Self::lift_ivl(x))
+    }
+
     fn ends(self) -> (f64, f64) {
         self.f.ends()
     }

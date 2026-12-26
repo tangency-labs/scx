@@ -269,3 +269,56 @@ fn a_top_beside_a_leaning_half_disc_keeps_its_plane() {
         }
     }
 }
+
+/// A block whose top `z = 0` ends at a square corner in two walls, `z = x / 2` and `z = y / 2`,
+/// with its foot at `z = -1`, and a box at the far wall `x = 10` with its top `gap` higher.
+fn leaning_corner(gap: f64) -> [Brep; 2] {
+    let doc = Document::default();
+    // the profile (across, z), run out past the block along the other direction
+    let half = |across: Vec3, along: Vec3| {
+        let up = along.cross(across).z;
+        let at = |x: f64, z: f64| Point2::new(x, z * up);
+        let corners = [at(-2.0, -1.0), at(10.0, -1.0), at(10.0, 0.0), at(0.0, 0.0)];
+        let sides = (0..4)
+            .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+            .collect();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, along, across).unwrap();
+        let span = Span::new(Length::from_mm(-20.0), Length::from_mm(20.0));
+        extrude(&region, &frame, span, &doc).unwrap().body
+    };
+    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let block = boolean(&half(x, y), &half(y, x), BooleanOp::Intersect, &mut cx)
+        .unwrap()
+        .body;
+    let outline = [[10.0, 2.0], [14.0, 2.0], [14.0, 8.0], [10.0, 8.0]];
+    [block, prism(&outline, -1.0, gap)]
+}
+
+/// PF7546, t2's 1283S: two walls of slope 0.5 each let their edge go no farther than
+/// `sqrt(5) gap`, and the line they meet in lets the corner go `3 gap`. At 4e-6 that is 1.2e-5, so
+/// the block's top does not go onto the box's net; at 3e-6 it is 9e-6, and it does. The box's own
+/// corners are square, and its top goes onto the block's net at both.
+///
+/// The block's six faces and the box's, less the one between them, with the wall `x = 10` left in
+/// two pieces: twelve, and the tops and the feet are one each, ten.
+#[test]
+fn a_corner_that_two_leaning_walls_move_past_the_zone_stays_on_its_own_net() {
+    for (gap, turned) in [(0.0, 10), (3e-6, 10), (4e-6, 11)] {
+        let [a, b] = leaning_corner(gap).map(|x| scx_bodyq::nurbs_twin(&x, &[]).unwrap().body);
+        // the integral of (10 - 2 z)^2 over the block's height, and the box
+        let want = 728.0 / 6.0 + 24.0 * (1.0 + gap);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (kind, p, q, faces) in [("block, box", &a, &b, 10), ("box, block", &b, &a, turned)]
+            {
+                let what = format!("{gap} apart, {kind}, {proofs:?}");
+                let got = joined(&what, p, q, proofs);
+                // the tops, 124 square, moved by no more than the gap
+                right(&what, &got, want, 5e-6);
+                assert_eq!(got.faces().count(), faces, "{what}");
+            }
+        }
+    }
+}

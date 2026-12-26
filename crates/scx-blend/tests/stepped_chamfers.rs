@@ -37,6 +37,8 @@ use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 use scx_testkit::relations::{Map, mirrored, moved, turned};
 
+use super::small_turn::{Joint, named};
+
 /// Where the slope of the step meets the cove.
 const TURN: Point3 = Point3::new(-4.993_595_976_083_25, 29.0, 14.0);
 
@@ -362,14 +364,13 @@ fn on_cove(body: &Brep, f: FaceId) -> bool {
     }
 }
 
-/// How far (mm) the held chamfer `d` of the slope's edge opens where that edge runs on from the
-/// cove's arc to the narrow block's flat front, at `CENTRE.y`: the most its normal turns there
-/// along the section, times the section's length. Apart from the kernel: in the plane square to
+/// How the held chamfer `d` of the slope's edge moves where that edge runs on from the
+/// cove's arc to the narrow block's flat front, at `CENTRE.y`. Apart from the kernel: in the plane square to
 /// the edge a little before the joint and a little after it, each foot `d` along its face
 /// (across the slope, flat or the arc of [`curved_part`]; down the front and round the cove),
 /// each foot's speed from either side, and the chamfer's normal the chord against the speeds
 /// between.
-fn opens_at_the_cove(curved: bool, d: f64) -> f64 {
+fn joint_at_the_cove(curved: bool, d: f64) -> Joint {
     let (cx, cy) = (CENTRE.x, CENTRE.y);
     let h = 28.0_f64.sqrt() * std::f64::consts::FRAC_1_SQRT_2;
     let (yc, zc) = (31.0 + h, 12.0 + h);
@@ -428,34 +429,39 @@ fn opens_at_the_cove(curved: bool, d: f64) -> f64 {
         let (a, b) = (feet(cy + h), feet(cy + 2.0 * h));
         [0, 1].map(|k| ((a[k] - at[k]) * 4.0 - (b[k] - at[k])) * (0.5 / h))
     };
-    let (below, above) = (speeds(-1e-4), speeds(1e-4));
-    let c = at[1] - at[0];
-    let turn = (0..=16)
-        .map(|k| {
-            let v = f64::from(k) / 16.0;
-            let [m, n] = [below, above].map(|s| c.cross(s[0] * (1.0 - v) + s[1] * v));
-            m.cross(n).length() / (m.length() * n.length())
-        })
-        .fold(0.0, f64::max);
-    turn * c.length()
+    let bend = |h: f64| {
+        let ((p, t), (q, u)) = (edge(cy), edge(cy + h));
+        (p - q).length() / t.cross(u).length()
+    };
+    Joint {
+        across: at[1] - at[0],
+        below: speeds(-1e-4),
+        above: speeds(1e-4),
+        own: bend(-1e-5).min(bend(1e-5)),
+    }
 }
 
 /// `whole`, the faces, edges and vertices of a body whose chamfer `d` of the slope's edge is
-/// one face, as they are under row `PF6113`: where the chamfer opens at the cove's end by more
-/// than the tolerance it is built to ([`opens_at_the_cove`]), it is two faces with an edge
-/// between them, so one face, three edges (that one, and each rail cut at it) and two vertices
-/// more. Row `PF7141` is to fit the chamfer smooth there while the turn is small.
+/// one face, as they are under rows `PF6113` and `PF7141`: where the chamfer opens at the
+/// cove's end by more than the tolerance it is built to, and does not bend there, it is two faces
+/// with an edge between them, so one face, three edges (that one, and each rail cut at it) and
+/// two vertices more. On the flat slope and on the curved one it bends while the turn is small
+/// ([`Joint::stays`]).
 fn cut_at_the_cove(whole: [usize; 3], curved: bool, d: f64) -> [usize; 3] {
     let most = Document::default().resolution().approx().mm();
-    let more = usize::from(opens_at_the_cove(curved, d) > most);
+    let more = usize::from(joint_at_the_cove(curved, d).stays(most));
     [whole[0] + more, whole[1] + 3 * more, whole[2] + 2 * more]
 }
 
 /// How far the chamfer opens at the cove's end grows with the cube of its size: under the
-/// tolerance (5e-6 mm) at 0.1, over it from 0.25 on, on the flat slope and on the curved one.
-/// The figures are the same calculation's in another program.
+/// tolerance (5e-6 mm) at 0.1, over it from 0.15 on, on the flat slope and on the curved one
+/// (the figures are the same calculation's in another program). The bend the tolerance leaves
+/// room for shrinks as fast: to 0.25 it is wider than the edge's own, of radius 10 on the
+/// flat slope, so the chamfer is one face there (row `PF7141`), with the pin's 16 faces, 38
+/// edges and 24 vertices; from 0.3 on it is tighter, and the edge stays.
 #[test]
 fn the_slopes_chamfer_turns_at_the_coves_end() {
+    let most = Document::default().resolution().approx().mm();
     for (curved, d, want) in [
         (false, 0.1, 2.512e-6),
         (false, 0.25, 3.957e-5),
@@ -463,11 +469,113 @@ fn the_slopes_chamfer_turns_at_the_coves_end() {
         (true, 0.25, 2.813e-5),
         (true, 0.5, 2.300e-4),
     ] {
-        let got = opens_at_the_cove(curved, d);
+        let got = joint_at_the_cove(curved, d).opens();
         assert!((got - want).abs() <= 2e-3 * want, "{curved} {d}: {got:e}");
     }
-    assert_eq!(cut_at_the_cove([16, 38, 24], false, 0.1), [16, 38, 24]);
-    assert_eq!(cut_at_the_cove([16, 38, 24], false, 0.25), [17, 41, 26]);
+    for (d, stays) in [
+        (0.1, false),
+        (0.15, false),
+        (0.25, false),
+        (0.3, true),
+        (0.5, true),
+    ] {
+        let joint = joint_at_the_cove(false, d);
+        assert!((joint.own - 10.0).abs() <= 1e-2, "{}", joint.own);
+        assert_eq!(joint.stays(most), stays, "{d}: {:e}", joint.bend(most));
+    }
+    assert_eq!(cut_at_the_cove([16, 38, 24], false, 0.25), [16, 38, 24]);
+    assert_eq!(cut_at_the_cove([16, 38, 24], false, 0.3), [17, 41, 26]);
+    assert_eq!(cut_at_the_cove([18, 43, 27], true, 0.25), [18, 43, 27]);
+    assert_eq!(cut_at_the_cove([18, 43, 27], true, 0.5), [19, 46, 29]);
+}
+
+/// No face the chamfer made on `body` has a crease inside it: across each joint of its spine
+/// within its span, its normal from below and from above agree all along the ruling, so an
+/// offset by 100 mm opens less than 1e-7 mm there (row `PF7141`: the chamfer of 0.25 turns
+/// 1.1e-4 rad at the cove's end, which the offset would open 0.011 mm). Nor does it fold a
+/// near offset: beside the joint it bends to a radius of 5 at least, half the edge's own, as its
+/// bend adds no more than the edge has. At least one face runs on over a joint.
+fn uncreased(out: &Brep, body: &Brep, what: &str) {
+    use scx_nurbs::Approach;
+    use scx_surface::Definition;
+    let mut met = 0;
+    for f in out.faces().filter(|f| body.face(f.id()).is_none()) {
+        let Surface::Procedural(p) = f.surface() else {
+            continue;
+        };
+        let Definition::Blend(b) = p.definition() else {
+            continue;
+        };
+        let (net, over) = (b.base(), f.uv_box().unwrap());
+        for u in net.blend().spine().joints() {
+            if !(over.min().x < u && u < over.max().x) {
+                continue;
+            }
+            met += 1;
+            for k in 0..=16 {
+                let v = f64::from(k) / 16.0;
+                let normal = |side| {
+                    let j = f
+                        .surface()
+                        .jet::<2>(Point2::new(u, v), [side, Approach::Above]);
+                    let along = j.get(1, 0).unwrap();
+                    let n = along.cross(j.get(0, 1).unwrap());
+                    let n = n * (1.0 / n.length());
+                    let bend = along.dot(along) / j.get(2, 0).unwrap().dot(n).abs();
+                    assert!(bend >= 5.0, "{what}: at {u}, {v}: radius {bend}");
+                    n
+                };
+                let open = (normal(Approach::Above) - normal(Approach::Below)).length() * 100.0;
+                assert!(open < 1e-7, "{what}: at {u}, {v}: {open:e}");
+            }
+        }
+    }
+    assert!(met > 0, "{what}: no chamfer runs over a joint");
+}
+
+/// Row `PF7141`: at 0.15 and 0.25 the slope's chamfer bends over the cove's end and is one face,
+/// sound and of the held volume (the tests below derive it), in both modes, the two edges given one
+/// way and the other; at 0.3 it keeps its edge there in each. A pick saved on that edge holds the
+/// names of its two faces, both the chamfer of the slope's edge: where the edge is gone both names
+/// lead to the one face, which names that edge and nothing else.
+#[test]
+fn a_chamfer_that_bends_over_the_coves_end_is_one_face_of_its_edge() {
+    let part = part();
+    for (proofs, swap) in [(Proofs::Prove, false), (Proofs::Sample, true)] {
+        for (d, volume, stays) in [
+            (0.15, None, false),
+            (0.25, Some(33_231.727_027_50), false),
+            (0.3, None, true),
+        ] {
+            let shown = format!("{proofs:?} {swap} {d}");
+            let mut ask = end_ask(&part, chamfer(d));
+            if swap {
+                ask[0].edges.reverse();
+            }
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend(&part, &ask, cx).unwrap();
+            let body = &made.done.body;
+            sound(body);
+            assert_eq!(body.faces().count(), 16 + usize::from(stays), "{shown}");
+            if !stays {
+                uncreased(body, &part, &shown);
+            }
+            if let Some(volume) = volume {
+                let (v, off) = vol_within_claim(body, &part, TURN);
+                assert!((v - volume).abs() <= off, "{shown}: {v}, {off:e}");
+            }
+            let [slope, up] = [0, 1].map(|k| ask[0].edges[usize::from(swap) ^ k]);
+            let mut of = named(&made, &shown);
+            let mut want = vec![vec![slope]; 1 + usize::from(stays)];
+            want.push(vec![up]);
+            of.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(of, want, "{shown}");
+        }
+    }
 }
 
 /// Row `PF937`: the slope's edge and the one above it alone end at the step, where the cove is
@@ -1075,7 +1183,8 @@ fn curved_part() -> Brep {
 /// over their smooth seam before it reaches the vertex, and the slope's net runs on past the
 /// vertex to the section at that crossing, one face to the cone of the wall's chamfer, as
 /// the pin's Join puts them. Before, the piece past the crossing was a face of its own on
-/// the slope net's surface (19, 46 and 29). Turned and mirrored alike: the map keeps the
+/// the slope net's surface (19, 46 and 29). At 0.25 the chamfer bends over the
+/// cove's end, at 0.5 it is two faces there ([`cut_at_the_cove`]). Turned and mirrored alike: the map keeps the
 /// slope edge's certified accuracy (row `PF1628`), so its spine is the centre curve there too.
 #[test]
 fn a_chamfer_cut_by_a_curved_side_face_stays_on_that_face() {

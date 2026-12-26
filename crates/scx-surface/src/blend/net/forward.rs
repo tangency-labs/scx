@@ -81,6 +81,7 @@ impl BlendNet {
             &done,
             self.joints.clone(),
             self.how,
+            self.kept_sides(self.along),
         )
         .ok()?;
         net.owed = self.owed;

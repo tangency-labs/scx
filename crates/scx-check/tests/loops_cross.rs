@@ -20,7 +20,7 @@ use scx_brep::{
     VertexId, VertexRecord,
 };
 use scx_check::{CheckError, Finding, Findings, Scope, Undecided, Why, check, loops_cross};
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Hyperbola, Line, Parabola};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -756,6 +756,75 @@ fn a_touch_is_no_overlap_wherever_the_circle_is_split() {
     }
     clean(&segment(&[0.015, 0.03]));
     clean(&segment(&[0.015, 0.03, 0.05, 0.2, 1.0, 1.4]));
+}
+
+/// The plate of [`segment`] with a conic of the same curvature at the touch in the circle's place, its
+/// ends 10 either side of the touch: the parabola of focal distance 500, or the hyperbola of semi-axes
+/// 10 and 100.
+fn open_segment(hyperbola: bool, splits: &[f64]) -> Brep {
+    // the conic's parameter `x` from the touch
+    let at = |x: f64| {
+        if hyperbola {
+            fmath::asinh(x / 100.0)
+        } else {
+            x / 1000.0
+        }
+    };
+    let len = Length::from_mm;
+    let down = if hyperbola { -10.0 } else { 0.0 };
+    // opening along y, and running along x
+    let frame = Frame::new(Point3::new(0.0, down, 0.0), -Vec3::Z, Vec3::Y).unwrap();
+    let conic = if hyperbola {
+        Curve::Hyperbola(Hyperbola::new(frame, len(10.0), len(100.0), Sense::Forward).unwrap())
+    } else {
+        Curve::Parabola(Parabola::new(frame, len(500.0), Sense::Forward).unwrap())
+    };
+    let on = |x: f64| {
+        let p = conic.point(at(x));
+        assert!((p.x - x).abs() < 1e-12 && p.y >= -1e-12, "{p:?}");
+        [p.x, p.y, 0.0]
+    };
+    let mut points = vec![
+        [-20.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [20.0, 0.0, 0.0],
+        [20.0, 30.0, 0.0],
+        [-20.0, 30.0, 0.0],
+        on(-10.0),
+        on(10.0),
+    ];
+    points.extend(splits.iter().map(|&x| on(x)));
+    let mut s = Sheet::new(&points);
+    s.acc = Some(1e-3);
+    let left = s.edge(conic.clone(), at(-10.0), at(0.0), 5, 1);
+    let mut ring = vec![s.line(0, 1), (left, Sense::Reversed), s.line(5, 6)];
+    let mut stops: Vec<(f64, usize)> = vec![(0.0, 1)];
+    stops.extend(splits.iter().enumerate().map(|(i, &x)| (x, 7 + i)));
+    stops.push((10.0, 6));
+    for w in stops.windows(2).rev() {
+        let ((a, i), (b, j)) = (w[0], w[1]);
+        let e = s.edge(conic.clone(), at(a), at(b), i, j);
+        ring.push((e, Sense::Reversed));
+    }
+    ring.extend([s.line(1, 2), s.line(2, 3), s.line(3, 4), s.line(4, 0)]);
+    s.on(&plane(), &[ring])
+}
+
+/// The same touch of a parabola and of a hyperbola: a piece of one that ends beside the side, within its
+/// reach all along, has opened from it by more than its rounding (row PF7022: a lens between two
+/// chamfers closes on a hyperbola, cut there by a chamfer's own edge).
+#[test]
+fn a_touch_is_no_overlap_wherever_an_open_conic_is_split() {
+    for hyperbola in [false, true] {
+        clean(&open_segment(hyperbola, &[]));
+        for x in [0.011, 0.05, 0.2, 1.0, 5.0] {
+            clean(&open_segment(hyperbola, &[x]));
+        }
+        clean(&open_segment(
+            hyperbola,
+            &[0.015, 0.03, 0.05, 0.2, 1.0, 1.4],
+        ));
+    }
 }
 
 /// A plate whose side x = 100 goes up to y = 40, the boundary then running back down it by a

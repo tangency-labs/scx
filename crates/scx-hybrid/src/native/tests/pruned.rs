@@ -189,3 +189,40 @@ fn a_ball_on_a_net_is_not_read_as_a_sphere() -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// A piece over two copies of a closed net whose end rows are 1e-9 mm apart, the higher one left
+/// out where the copies meet. Its own controls all lie at y = 5 or below, but the surface it is
+/// read on passes there.
+#[test]
+fn a_piece_of_a_closed_net_is_not_held_by_its_own_controls() -> Result<(), Error> {
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis::U};
+    use std::sync::Arc;
+    let ring = [[0., 5.], [0., 0.], [10., 0.], [0., 5. + 1e-9]];
+    let points = ring.iter().flat_map(|&[x, y]| [0., 1.].map(|z| [x, y, z]));
+    let knots = |k: &[f64]| scx_nurbs::KnotVector::new(1, k.to_vec()).map_err(|_| Error::Invalid);
+    let net = Net::new(4, 2, points.collect()).map_err(|_| Error::Invalid)?;
+    let whole = NurbsSurface::new(
+        knots(&[0., 0., 1., 2., 3., 3.])?,
+        knots(&[0., 0., 1., 1.])?,
+        net,
+        None,
+    )
+    .and_then(|n| n.with_stated_period(U))
+    .map_err(|_| Error::Invalid)?;
+    // as a blend cuts it: the second copy's end, where the higher row is stored, is cut away
+    let copies = whole.copies_about(U, 0..=1, 1).ok_or(Error::Defect)?;
+    let copies = copies.split(U, 4.).map_err(|_| Error::Defect)?.0;
+    let (p, w) = (Point3::new(0., 10., 0.5), Point3::new(0., 5., 0.5));
+    let stop = Stop::new();
+    let beyond =
+        |n: &NurbsSurface<3>| support::net_beyond(n, p, w, &mut Budget::unlimited(), &stop);
+    assert!(beyond(&copies)?);
+    let piece = copies.as_piece_of(Arc::new(whole));
+    let surface = scx_surface::Surface::from(piece.clone());
+    let uv = scx_num::vector2d::Point2::new(3. - 1e-11, 0.5);
+    let at = scx_num::extent2d::Extent2d::from_point(uv).ok_or(Error::Defect)?;
+    let near = surface.jet1_over(at).ok_or(Error::Defect)?.p;
+    assert!(near.y.lo > 5. && near.x.mag() < 1e-9, "{near:?}");
+    assert!(!beyond(&piece)?);
+    Ok(())
+}

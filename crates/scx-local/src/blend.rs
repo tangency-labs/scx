@@ -32,6 +32,11 @@
 //! *closed* when no round in it has an end (a ring, a loop of turns). A ring needs no class of
 //! its own (the pin's `RingFilletRemoval`).
 //!
+//! **The smooth run** ([`smooth_run`]) is the part of that a caller selects together to change a
+//! radius along a rim: rounds of one radius whose rails carry on into one another within the
+//! caller's angle. It ends at a mitre and at a ball, and says at each end why. It is only ever
+//! asked: no operation here goes past the faces it is given.
+//!
 //! **Four routes, strongest first (research 80 `BL19`).** A face is read:
 //!
 //! 1. by its *stored definition* ([`Identified::Stored`]): a procedural face carrying a
@@ -67,12 +72,12 @@
 //! cylinder or torus round adds one certificate (a handful of evaluations and `BL4`'s
 //! closed-form decision).
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
+use scx_bodyq::{BodyqError, Tangency, Turn, tangent_all_along};
 use scx_brep::op::{Cx, Done, StepBudget};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::{Circle, Curve, Curve2, Line};
 use scx_num::budget::Budget;
 use scx_num::fmath;
@@ -262,10 +267,14 @@ impl FilletChain {
     /// chain read exactly.
     #[must_use]
     pub const fn owed(&self) -> Option<Owed> {
-        match self.how {
-            Identified::Sampled => Some(Owed::FilletRibs),
-            _ => None,
-        }
+        owed_by(self.how)
+    }
+}
+
+const fn owed_by(how: Identified) -> Option<Owed> {
+    match how {
+        Identified::Sampled => Some(Owed::FilletRibs),
+        _ => None,
     }
 }
 
@@ -296,6 +305,186 @@ pub fn identify(
     face: FaceId,
     cx: &mut Cx<'_>,
 ) -> Result<Recognised<FilletChain>, LocalError> {
+    with_reader(body, face, cx, read_chain)
+}
+
+/// The run of rounds a caller selects together, as [`smooth_run`] reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SmoothRun {
+    faces: Vec<FaceId>,
+    ends: Vec<RunEnd>,
+    how: Identified,
+}
+
+impl SmoothRun {
+    /// The faces, ascending, the picked one among them.
+    #[must_use]
+    pub fn faces(&self) -> &[FaceId] {
+        &self.faces
+    }
+
+    /// Every edge the run was not followed across, in id order, each with the reason.
+    #[must_use]
+    pub fn ends(&self) -> &[RunEnd] {
+        &self.ends
+    }
+
+    /// Whether the run has no end (a ring, or a rim smooth all the way round; not a rim with
+    /// one corner).
+    #[must_use]
+    pub const fn closed(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    /// How it was recognised: the weakest over its faces ([`FilletChain::how`]).
+    #[must_use]
+    pub const fn how(&self) -> Identified {
+        self.how
+    }
+
+    /// The proof owed where a face was read at samples ([`FilletChain::owed`]).
+    #[must_use]
+    pub const fn owed(&self) -> Option<Owed> {
+        owed_by(self.how)
+    }
+}
+
+/// An edge at which a [`SmoothRun`] ends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunEnd {
+    /// The edge.
+    pub edge: EdgeId,
+    /// The face of the run.
+    pub from: FaceId,
+    /// The face across. It can be in the run too: a rim that is smooth all the way round but
+    /// for one corner is one run, reached from both sides of that corner, and the corner's
+    /// edge is then an end twice, once from each side.
+    pub to: FaceId,
+    /// Why the run does not go on into it.
+    pub why: RunEnds,
+}
+
+/// Why a [`SmoothRun`] does not go on across an edge.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum RunEnds {
+    /// The rails turn by this angle (radians), not less than the one asked for: a mitre.
+    Turns {
+        /// The larger of the turns read at the edge's two ends.
+        angle: f64,
+    },
+    /// The round across has another radius.
+    OtherRadius,
+    /// One of the two rounds has no section that is a circle of one radius (a cone, a chord,
+    /// conic or curvature-continuous section), so there is no radius to compare.
+    NoOneRadius,
+    /// The round across rolls on this one: the edge is a rail of it.
+    RollsOnIt,
+    /// One of the two faces is a ball, where rounds of several edges meet.
+    Ball,
+    /// The face across is no fillet.
+    NotAFillet(NotAFillet),
+}
+
+/// The rounds that carry on smoothly from the round `face`: a question for a caller that
+/// wants to select them all (to change a radius along the whole of a rim, say). Nothing in
+/// the kernel asks it, and no operation goes past the faces it is given because of it.
+///
+/// The run goes on across a transverse edge between two rounds, each of one constant circular
+/// radius and the two equal within the zone (as in [`identify`]; each joint is judged by
+/// itself, so the first and last of a long run may differ by more), where their rails continue one another
+/// by less than `join` radians at both ends of the edge (at one, where a cut takes a rail away
+/// at the other). This is the measure by which
+/// [`tangent_edge_chain`](scx_bodyq::tangent_edge_chain) continues an edge
+/// ([`ChainAngles::join`](scx_bodyq::ChainAngles)), so with the same angle the run is the
+/// rounds of the edges that chain picks. A round stored in pieces is followed through them.
+/// [`identify`]'s chain goes further, round mitres and through balls.
+///
+/// Every edge it was not followed across is one of [`SmoothRun::ends`], with the reason. A
+/// ball, or a round without one radius, is a run of its own. A round read at samples (a NURBS
+/// face) is followed like any other, and [`SmoothRun::owed`] says so. The same run comes back
+/// from each of its faces.
+///
+/// # Errors
+///
+/// As [`identify`], and [`LocalRefusal::JoinAngle`] for a `join` not strictly between 0 and
+/// a right angle. A join that cannot be told (the tangency of a rail across it is undecided,
+/// a rail there has no direction and the other end does not already turn too far,
+/// or neither end of the edge has a rail of both rounds, as where cuts take both away) gives
+/// [`NotAFillet::TangencyUndecided`] naming the edge, not a shorter run.
+pub fn smooth_run(
+    body: &Brep,
+    face: FaceId,
+    join: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Recognised<SmoothRun>, LocalError> {
+    if !(join > 0.0 && join < FRAC_PI_2) {
+        return Err(LocalRefusal::JoinAngle.into());
+    }
+    with_reader(body, face, cx, |r, f| read_run(r, f, join))
+}
+
+fn read_run(
+    r: &mut Reader<'_, '_, '_>,
+    face: FaceId,
+    join: f64,
+) -> Result<Recognised<SmoothRun>, LocalError> {
+    let mut seen = BTreeSet::from([face]);
+    let mut todo = vec![face];
+    let mut ends = Vec::new();
+    let mut how = Identified::Stored;
+    while let Some(f) = todo.pop() {
+        r.cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        let across = match r.local(f)? {
+            Local::Not(why) => return Ok(Recognised::NotRecognised { why }),
+            Local::Ball { across, .. } => {
+                how = how.min(Identified::ByPredicate);
+                ends.extend(across.into_iter().map(|(edge, to)| RunEnd {
+                    edge,
+                    from: f,
+                    to,
+                    why: RunEnds::Ball,
+                }));
+                continue;
+            }
+            Local::Round(round) => {
+                how = how.min(round.how);
+                round.transverse
+            }
+        };
+        for (edge, g) in across {
+            match r.goes_on(f, edge, g, join)? {
+                Ok(()) => {
+                    if seen.insert(g) {
+                        todo.push(g);
+                    }
+                }
+                Err(RunEnds::NotAFillet(why @ NotAFillet::TangencyUndecided { .. })) => {
+                    return Ok(Recognised::NotRecognised { why });
+                }
+                Err(why) => ends.push(RunEnd {
+                    edge,
+                    from: f,
+                    to: g,
+                    why,
+                }),
+            }
+        }
+    }
+    ends.sort_by_key(|e| (e.edge, e.from));
+    Ok(Recognised::Found(SmoothRun {
+        faces: seen.into_iter().collect(),
+        ends,
+        how,
+    }))
+}
+
+fn with_reader<T>(
+    body: &Brep,
+    face: FaceId,
+    cx: &mut Cx<'_>,
+    read: impl FnOnce(&mut Reader<'_, '_, '_>, FaceId) -> Result<Recognised<T>, LocalError>,
+) -> Result<Recognised<T>, LocalError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(LocalRefusal::OtherDocument.into());
     }
@@ -311,7 +500,7 @@ pub fn identify(
         local: BTreeMap::new(),
         tangent: BTreeMap::new(),
     };
-    let result = read_chain(&mut r, face);
+    let result = read(&mut r, face);
     // Charge proofs even if the chain is incomplete or a proof stopped.
     r.cx.scratch.note_charged(r.budget.used());
     result
@@ -358,7 +547,7 @@ fn read_chain(
                     }
                 }
             }
-            Local::Ball { rounds, .. } => {
+            Local::Ball { across, .. } => {
                 seen.insert(
                     f,
                     (
@@ -369,7 +558,7 @@ fn read_chain(
                         BTreeSet::new(),
                     ),
                 );
-                todo.extend(rounds);
+                todo.extend(across.into_iter().map(|(_, g)| g));
             }
             // Never: a face is pushed only once it is known to be a round or a ball.
             Local::Not(_) => {}
@@ -460,7 +649,11 @@ pub fn remove(
 #[derive(Debug, Clone)]
 enum Local {
     Round(Box<Round>),
-    Ball { radius: f64, rounds: Vec<FaceId> },
+    Ball {
+        radius: f64,
+        /// Each edge and the round across it.
+        across: Vec<(EdgeId, FaceId)>,
+    },
     Not(NotAFillet),
 }
 
@@ -584,6 +777,9 @@ impl Reader<'_, '_, '_> {
     }
 
     /// The face read on its own, memoised.
+    ///
+    /// A face's reading asks for another face's only in [`Reader::ball`], and there never for a
+    /// sphere's, so no ring of neighbours can make it ask for itself: it is two deep at most.
     fn local(&mut self, f: FaceId) -> Result<Local, LocalError> {
         if let Some(l) = self.local.get(&f) {
             return Ok(l.clone());
@@ -850,8 +1046,17 @@ impl Reader<'_, '_, '_> {
         if across.is_empty() {
             return Ok(Local::Not(NotAFillet::Kind));
         }
-        let mut rounds = Vec::new();
-        for (e, g) in across {
+        for &(e, g) in &across {
+            // A ball needs a round across every edge. A sphere can
+            // only be a ball itself. Reading that ball here would ask
+            // for this unfinished face again across the same edge.
+            // This is what ends the recursion of `local`.
+            if matches!(
+                self.body.face(g).map(scx_brep::Face::surface),
+                Some(Surface::Sphere(_))
+            ) {
+                return Ok(Local::Not(NotAFillet::BallOffRound { edge: e }));
+            }
             let fits = match self.local(g)? {
                 Local::Round(r) => r.radius.is_some_and(|x| (x - radius).abs() <= self.zone),
                 // row PF1097: a face across that is a round but for an undecided rail
@@ -869,9 +1074,77 @@ impl Reader<'_, '_, '_> {
                 Err(why @ NotAFillet::TangencyUndecided { .. }) => return Ok(Local::Not(why)),
                 Err(_) => return Ok(Local::Not(NotAFillet::BallOffRound { edge: e })),
             }
-            rounds.push(g);
         }
-        Ok(Local::Ball { radius, rounds })
+        Ok(Local::Ball { radius, across })
+    }
+
+    /// Whether a smooth run goes on from the round `f` across its transverse edge `e` into `g`
+    /// ([`smooth_run`]), or why not; [`NotAFillet::TangencyUndecided`] where it can't be told.
+    fn goes_on(
+        &mut self,
+        f: FaceId,
+        e: EdgeId,
+        g: FaceId,
+        join: f64,
+    ) -> Result<Result<(), RunEnds>, LocalError> {
+        let Local::Round(round) = self.local(f)? else {
+            return Ok(Err(RunEnds::Ball));
+        };
+        let other = match self.local(g)? {
+            Local::Not(why) => return Ok(Err(RunEnds::NotAFillet(why))),
+            Local::Ball { .. } => return Ok(Err(RunEnds::Ball)),
+            Local::Round(other) => other,
+        };
+        if !other.transverse.contains(&(e, f)) {
+            return Ok(Err(RunEnds::RollsOnIt));
+        }
+        match (round.circle, other.circle) {
+            (Some(a), Some(b)) if (a - b).abs() <= self.zone => {}
+            (Some(_), Some(_)) => return Ok(Err(RunEnds::OtherRadius)),
+            _ => return Ok(Err(RunEnds::NoOneRadius)),
+        }
+        let ends = self.body.edge(e).ok_or_else(|| absent(e.into()))?.ends();
+        let mut most: Option<f64> = None;
+        let mut unread = false;
+        for v in ends {
+            let (Some(a), Some(b)) = (self.rail_at(f, &round, e, v), self.rail_at(g, &other, e, v))
+            else {
+                continue;
+            };
+            let turn = scx_bodyq::turn_at(self.body, a, b, v).map_err(LocalDefect::Tangency)?;
+            match turn {
+                Turn::Angle(t) => most = Some(most.map_or(t, |m| m.max(t))),
+                // Both rails are there and one has no direction at the joint.
+                _ => unread = true,
+            }
+        }
+        Ok(match most {
+            // One turn too large ends the run whatever the other is.
+            Some(angle) if angle >= join => Err(RunEnds::Turns { angle }),
+            Some(_) if !unread => Ok(()),
+            _ => Err(RunEnds::NotAFillet(NotAFillet::TangencyUndecided {
+                edge: e,
+            })),
+        })
+    }
+
+    /// The rail of the round `f` that meets its transverse edge `e` at `v`: `e`'s neighbour
+    /// there in the face's loop, where that is an edge to a support.
+    fn rail_at(&self, f: FaceId, round: &Round, e: EdgeId, v: VertexId) -> Option<EdgeId> {
+        self.body
+            .face(f)?
+            .uses()
+            .filter(|u| u.edge().id() == e)
+            .flat_map(|u| {
+                let before = (u.start().id() == v).then(|| u.prev().edge());
+                let after = (u.end().id() == v).then(|| u.next().edge());
+                before.into_iter().chain(after)
+            })
+            .find(|x| {
+                x.fins().any(|n| round.supports.contains(&n.face))
+                    && round.transverse.iter().all(|&(t, _)| t != x.id())
+            })
+            .map(scx_brep::Edge::id)
     }
 
     /// Whether the chain runs on from `round` across its transverse edge `e` into `g`

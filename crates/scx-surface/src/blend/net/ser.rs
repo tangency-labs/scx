@@ -443,6 +443,10 @@ impl Trig for Ser {
 }
 
 impl Ranged for Ser {
+    fn constant_in(x: Ivl) -> Option<Self> {
+        Some(Self::constant(x))
+    }
+
     fn ends(self) -> (f64, f64) {
         self.value().ends()
     }
@@ -579,6 +583,14 @@ impl<T: Ring> Ring for D1<T> {
 }
 
 impl<T: Ranged> Ranged for D1<T> {
+    fn constant_in(x: Ivl) -> Option<Self> {
+        Some(Self {
+            f: T::constant_in(x)?,
+            u: T::lift(0.0),
+            v: T::lift(0.0),
+        })
+    }
+
     fn ends(self) -> (f64, f64) {
         self.f.ends()
     }

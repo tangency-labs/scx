@@ -190,6 +190,11 @@ pub struct PcurveAim {
     /// proved otherwise, and the fit states twice the largest distance seen
     /// ([`Proofs::Sample`]).
     pub proofs: Proofs,
+    /// A parameter of the curve inside its interval and the uv it has there, where the caller
+    /// knows it: the walk that reads a net's uv starts from it. A net can pass one place twice (a
+    /// cylinder's continued past a whole turn), and there the nearest point alone does not say
+    /// which of its sheets the curve is on (row `PF7972`). Read on a NURBS face only.
+    pub known: Option<(f64, Point2)>,
 }
 
 impl PcurveAim {
@@ -200,7 +205,15 @@ impl PcurveAim {
             within,
             degree: PCURVE_DEGREE,
             proofs: Proofs::Prove,
+            known: None,
         }
+    }
+
+    /// This aim with the uv `at` of the curve's point at its parameter `t` known.
+    #[must_use]
+    pub const fn from_known(mut self, t: f64, at: Point2) -> Self {
+        self.known = Some((t, at));
+        self
     }
 
     /// This aim with its spans' gaps proved or deferred as `proofs` asks.
@@ -660,7 +673,14 @@ pub fn spline_pcurve(
         (Some(n), None) => {
             // A foot within the aim of the curve is one the fit may run through (row SD157).
             let near = tol.max(within * (1.0 - AT_AIM));
-            let source = InverseSource::new(curve, surface, n, over, (tol, near), budget, stop)?;
+            let source = InverseSource::new(
+                (curve, over, aim.known),
+                surface,
+                n,
+                (tol, near),
+                budget,
+                stop,
+            )?;
             // A trim is certified smooth over its whole length or not at all (`certify_image`), so
             // where it passes a pole every joint is held to its direction, not those beside it alone.
             let hold = !gap.poles.is_empty();
@@ -1724,10 +1744,9 @@ struct InverseSource<'a> {
 
 impl<'a> InverseSource<'a> {
     fn new(
-        curve: &'a Curve,
+        (curve, over, known): (&'a Curve, Extent1d, Option<(f64, Point2)>),
         surface: &'a Surface,
         net: &'a NurbsSurface<3>,
-        over: Extent1d,
         (tol, near): (f64, f64),
         budget: &Budget,
         stop: &'a Stop,
@@ -1766,7 +1785,7 @@ impl<'a> InverseSource<'a> {
             stop,
             fault: Mutex::new(None),
         };
-        source.walk()?;
+        source.walk(known)?;
         Ok(source)
     }
 
@@ -2215,7 +2234,8 @@ impl<'a> InverseSource<'a> {
     /// one point within `tol`. The start takes its coordinate along that side from the
     /// first sample past it; the walk then runs out from there, and into the far end from
     /// its last sample, so the coordinate is carried in from where the curve determines it.
-    fn walk(&mut self) -> Result<(), PcurveFitError> {
+    /// With a `known` uv ([`PcurveAim::known`]) the start is read from the one walked to from there.
+    fn walk(&mut self, known: Option<(f64, Point2)>) -> Result<(), PcurveFitError> {
         let (lo, hi) = (self.over.min(), self.over.max());
         let ts: [f64; DENSE] = core::array::from_fn(|i| match i {
             0 => lo,
@@ -2223,7 +2243,11 @@ impl<'a> InverseSource<'a> {
             i => lo + (hi - lo) * (i as f64 / (DENSE - 1) as f64),
         });
         let (t1, tn) = (ts[1], ts[DENSE - 2]);
-        let (first, pole) = self.end_foot(lo, t1, None)?;
+        let near = match known {
+            Some(from) => Some(self.walked_back(from, &ts)?),
+            None => None,
+        };
+        let (first, pole) = self.end_foot(lo, t1, near)?;
         let mut next = self.foot(t1, Some(first))?;
         let first = match pole {
             Some(k) => {
@@ -2292,6 +2316,23 @@ impl<'a> InverseSource<'a> {
         Ok(())
     }
 
+    /// The uv at the first of `ts` past the interval's start, walked to from the one known at `t`
+    /// through the samples between them, each step kept under [`JUMP`].
+    fn walked_back(
+        &self,
+        (t, uv): (f64, Point2),
+        ts: &[f64; DENSE],
+    ) -> Result<Point2, PcurveFitError> {
+        let mut at = (t, uv);
+        let mut walk = Vec::new();
+        for &b in ts.iter().skip(1).rev().filter(|&&b| b < t) {
+            let to = (b, self.foot(b, Some(at.1))?);
+            self.bridge(at, to, &mut walk)?;
+            at = to;
+        }
+        Ok(at.1)
+    }
+
     /// Pushes `b` after `a` with the halvings between them that keep each step under
     /// [`JUMP`].
     fn bridge(
@@ -2309,7 +2350,7 @@ impl<'a> InverseSource<'a> {
                 continue;
             }
             let t = 0.5 * (from.0 + to.0);
-            if depth >= JUMP_HALVINGS || !(from.0 < t && t < to.0) {
+            if depth >= JUMP_HALVINGS || t == from.0 || t == to.0 {
                 return Err(PcurveFitError::Jumps { at: t });
             }
             let mid = (t, self.foot(t, Some(from.1))?);

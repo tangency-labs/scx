@@ -261,7 +261,19 @@ fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
     if collapsed {
         return by_larger;
     }
-    by_own || joint_by(surface, uv, nearest, budget, true)
+    if by_own {
+        return true;
+    }
+    // a blend's face is read as the net it is: a procedural surface has no enclosure of its
+    // own, and the sum alone refused an end 8.2e-6 off its corner (row PF9100)
+    let net = surface.exact();
+    let at_line = match (surface, &*net) {
+        (Surface::Procedural(_), Surface::Nurbs(n)) => {
+            n.collapse([nearest.x, nearest.y], budget) != Ok(Collapse::Neither)
+        }
+        _ => false,
+    };
+    !at_line && joint_by(&net, uv, nearest, budget, true)
 }
 
 /// At least the distance between the surface's points at `from` and `to`: the length of

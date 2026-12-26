@@ -270,3 +270,48 @@ fn a_law_round_ending_at_a_corner_with_a_curved_side_builds() {
     }
     none(&bad);
 }
+
+/// The same corners with the balls' envelope ([`LawRound::RollingBall`]), the round the pin's test
+/// asks for. ARGUED: the removed height at each place is the least over the balls of the law, by
+/// golden section, summed at 200, 400 and 800 steps each way and extrapolated; the last two agree
+/// to 1e-7.
+#[test]
+fn a_rolling_ball_law_round_ending_at_a_corner_with_a_curved_side_builds() {
+    let half = atan(11.0 / 60.0);
+    let shape = |z: f64| {
+        let outline = vec![
+            line([-24.0, -11.0], [24.0, -11.0]),
+            arc([-36.0, 0.0], 61.0, -half, 2.0 * half),
+            line([24.0, 11.0], [-24.0, 11.0]),
+            arc([36.0, 0.0], 61.0, PI - half, 2.0 * half),
+        ];
+        extrude_xy(outline, Vec::new(), z, z + 8.0)
+    };
+    let plate = block([-60.0, -60.0, 0.0], [120.0, 120.0, 20.0]);
+    let mut bad = Vec::new();
+    for (name, body, z, want) in [
+        ("boss", union(&plate, &shape(20.0)), 20.0, 55.517_984),
+        ("pocket", cut(&plate, &shape(12.0)), 12.0, 55.560_655),
+    ] {
+        let radii: Vec<Length> = RADII.iter().map(|&x| mm(x)).collect();
+        let from = vertex_at(&body, [-24.0, -11.0, z]);
+        let ask = EdgeLaw::bspline(
+            Measure::Radius,
+            LawRound::RollingBall,
+            3,
+            &KNOTS,
+            &radii,
+            from,
+        )
+        .unwrap();
+        let e = edge_at(&body, [0.0, -11.0, z]);
+        match blended(&body, &[e], Size::law(ask), Section::Circle) {
+            Err(e) => bad.push(format!("{name}: {e:?}")),
+            Ok(b) => bad.extend(
+                wrong(&b, vol(&body) + want, 1e-5 * want)
+                    .map(|e| format!("{name}: {e}, fill {}", vol(&b) - vol(&body))),
+            ),
+        }
+    }
+    none(&bad);
+}

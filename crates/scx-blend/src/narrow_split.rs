@@ -139,7 +139,10 @@ fn starts(
     }
     let traced = Chain::new(body, &[e]).and_then(|chain| {
         let (size, section) = (&ask.size, ask.section);
-        crate::trace::trace(body, &chain, size, section, tolerance, budget, stop)
+        // no farther than the edge's own ends: past a seam's vertex the curve can run on to
+        // another tangent end, where no section stands (row PF7394)
+        let to = [ta, tb];
+        crate::trace::trace_to_ends(body, &chain, size, section, tolerance, to, budget, stop)
     });
     let traced = match traced {
         Ok(traced) => traced,

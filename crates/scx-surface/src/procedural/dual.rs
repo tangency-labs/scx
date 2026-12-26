@@ -152,6 +152,14 @@ impl<T: Ring> Ring for D1<T> {
 /// The value's range is the dual's: a piecewise evaluator picks its pieces by it and clips
 /// it to each, the partials kept as they are.
 impl<T: Ranged> Ranged for D1<T> {
+    fn constant_in(x: scx_num::interval::Ivl) -> Option<Self> {
+        Some(Self {
+            v: T::constant_in(x)?,
+            du: T::lift(0.0),
+            dv: T::lift(0.0),
+        })
+    }
+
     fn ends(self) -> (f64, f64) {
         self.v.ends()
     }

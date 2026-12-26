@@ -1824,6 +1824,7 @@ impl Pair<'_> {
                 walls: cross.then(|| WallSpans::from(Vec::new())),
                 read: None,
                 displaced: false,
+                at_cut: false,
                 stretch: cross.then(|| self.rule.sides()),
             },
         })

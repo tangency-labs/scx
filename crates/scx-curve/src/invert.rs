@@ -120,27 +120,19 @@ impl Circle {
     /// at the centre, the angle cut and an uncertain endpoint.
     #[must_use]
     pub fn covers_radial_foot(&self, p: Point3, domain: &Extent1d) -> bool {
+        use scx_num::frame::Sense;
         use scx_num::{interval::Ivl, trig::Trig};
-        let c = self.frame().origin();
-        // Read an exact coordinate, without admitting a small tilt or
-        // rounding a near-plane point to zero in a dot product.
-        let component = |axis: Vec3| match axis.to_point().to_array() {
-            [1., 0., 0.] => Ivl::difference(p.x, c.x),
-            [-1., 0., 0.] => Ivl::difference(c.x, p.x),
-            [0., 1., 0.] => Ivl::difference(p.y, c.y),
-            [0., -1., 0.] => Ivl::difference(c.y, p.y),
-            [0., 0., 1.] => Ivl::difference(p.z, c.z),
-            [0., 0., -1.] => Ivl::difference(c.z, p.z),
-            _ => Ivl::whole(),
+        let Some(v) = self.frame().signed_axis_offsets(p) else {
+            return false;
         };
-        if component(self.frame().z().as_vec()) != Ivl::from(0.) {
+        if v.z != Ivl::from(0.) {
             return false;
         }
-        let x = component(self.frame().x().as_vec());
-        let y = component(self.y3());
-        if !x.is_finite() || !y.is_finite() {
-            return false;
-        }
+        let x = v.x;
+        let y = match self.sense() {
+            Sense::Forward => v.y,
+            Sense::Reversed => Ivl::new(-v.y.hi, -v.y.lo),
+        };
         let angle = Ivl::atan2(y, x);
         if !angle.is_finite() || angle.hi - angle.lo >= PI {
             return false;
@@ -154,6 +146,26 @@ impl Circle {
             .any(|a| {
                 domain.min() < a.lo && a.hi < domain.max() && a.lo <= foot.at && foot.at <= a.hi
             })
+    }
+
+    /// Whether the ray from the centre through `p` meets the circle at
+    /// parameter zero, an endpoint of `domain`. The frame must be an
+    /// exact signed coordinate frame and inversion must return that same
+    /// endpoint. A false answer is inconclusive. A caller using a stored
+    /// topological vertex must also check it agrees with the curve.
+    #[must_use]
+    pub fn radial_endpoint_at_zero(&self, p: Point3, domain: &Extent1d) -> bool {
+        use scx_num::interval::Ivl;
+        if domain.min() != 0. && domain.max() != 0. {
+            return false;
+        }
+        let Some(v) = self.frame().signed_axis_offsets(p) else {
+            return false;
+        };
+        v.x.lo > 0.
+            && v.y == Ivl::from(0.)
+            && v.z == Ivl::from(0.)
+            && matches!(self.invert(p, Some(domain)), Inversion::Inside(f) if f.at == 0. && f.point == self.point(0.))
     }
 
     /// The nearest points to `p`: one, at the angle of `p`'s projection into the plane, or
@@ -544,7 +556,7 @@ impl Curve {
     /// the curve, and the distance is that of the point there, not the least over the real numbers
     /// between. An inside foot is the inversion's own, passed on as it is: far out on a periodic
     /// curve its parameter may have been wrapped into `domain` after its distance was taken, so
-    /// the point at the parameter can lie farther than the distance says.
+    /// the point at the parameter can lie farther than the distance says (row `PF9747`).
     ///
     /// The extra ellipse projection has a fixed iteration bound. This
     /// unmetered entry point neither charges work nor polls a stop flag.
@@ -1223,6 +1235,26 @@ mod tests {
         let l2 = Line2::new(Point2::new(1.0, 1.0), Vec2::new(0.0, 4.0)).unwrap();
         let f = l2.closest(Point2::new(3.0, 3.0));
         assert_eq!((f.at, f.distance), (0.5, 2.0));
+    }
+
+    #[test]
+    fn a_radial_endpoint_requires_exact_alignment_and_a_stored_zero() {
+        let arc = Extent1d::new(0., 2.69).unwrap();
+        let center = Point3::new(1.5, 1.5, 2.2);
+        let frame = Frame::from_axes(center, -Vec3::Z, -Vec3::Y).unwrap();
+        let c = Circle::new(frame, Length::from_mm(0.2), Sense::Forward).unwrap();
+        let p = Point3::new(1.5, 1.5, 2.125);
+        assert!(c.radial_endpoint_at_zero(p, &arc));
+        assert!(!c.covers_radial_foot(p, &arc));
+        assert!(!c.radial_endpoint_at_zero(p, &Extent1d::new(f64::from_bits(1), 2.69).unwrap()));
+        for q in [
+            center,
+            Point3::new(p.x.next_up(), p.y, p.z),
+            Point3::new(p.x, p.y.next_down(), p.z),
+            Point3::new(p.x, p.y, 2.3),
+        ] {
+            assert!(!c.radial_endpoint_at_zero(q, &arc));
+        }
     }
 
     #[test]

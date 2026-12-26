@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Descent, descent_along, face_range_along};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Warning};
 use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, RegionId};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -409,13 +409,14 @@ pub(super) fn falling(
 
 /// `piece`, the profile's prism met with the slab under `top`, the faces the text is sunk into, less what
 /// it would take from another layer of the body under or over them: each part of the body in it has to
-/// have a patch of `top` on it.
+/// have a patch of `top` on it. `said` is what was said of the piece, given back on what is left of it.
 pub(super) fn on_top(
     piece: Brep,
+    said: Vec<Warning>,
     body: &Brep,
     top: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
-) -> Result<Brep, EmbossError> {
+) -> Result<(Brep, Vec<Warning>), EmbossError> {
     // Another layer has a face there that does not meet the top along an edge.
     let reach = piece.bounding_box();
     let beside: BTreeSet<FaceId> = top
@@ -433,7 +434,7 @@ pub(super) fn on_top(
                 .is_none_or(|(a, b)| a.intersect(b).is_some())
     });
     if !layered {
-        return Ok(piece);
+        return Ok((piece, said));
     }
     // perf: one more Boolean for each profile sunk where another face of the body is as near as its depth.
     // Of two faces that lie on one another the first body's stands: the body goes first, so that its top
@@ -457,12 +458,17 @@ pub(super) fn on_top(
         .flat_map(solids)
         .collect();
     if met.body.lumps().all(|r| kept.contains(&r)) {
-        return Ok(piece);
+        return Ok((piece, said));
     }
+    let mut said = super::followed(&said, Some(super::TOOL), &met);
+    said.extend(super::opened(&met.report.warnings));
     let kept: Vec<RegionId> = kept.into_iter().collect();
     met.body
         .part(&kept, cx.doc)
-        .map(|(b, _)| b)
+        .map(|(b, _)| {
+            said.retain(|w| super::holds(&b, w.entity));
+            (b, said)
+        })
         .map_err(|_| fail(Stage::Boolean, EmbossCause::Misses))
 }
 

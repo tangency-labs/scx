@@ -148,7 +148,7 @@ fn taken(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Taken> {
     let [link] = one.chain().links() else {
         return None;
     };
-    let edge = body.edge(link.sole())?;
+    let edge = body.edge(link.pieces().single()?)?;
     let [a, b] = edge.ends();
     if a != b {
         return None;
@@ -304,7 +304,7 @@ fn round_sheet(
 /// # Errors
 ///
 /// Those of [`Curve::meetings`], an edge or a rail that has no curve passed over.
-fn rail_crossings(
+pub(crate) fn rail_crossings(
     body: &Brep,
     run: &crate::Run,
     tol: f64,
@@ -519,6 +519,7 @@ pub(crate) fn ring(
         turned: &[run.lead()],
         proofs: cx.settings.proofs,
         balls: &[],
+        small_turns: crate::SmallTurns::Bend,
     };
     let (faces, _) = crate::geom::chain_faces(
         body,
@@ -564,7 +565,7 @@ pub(crate) fn ring(
     if v0 != v1 {
         return Err(unrolled(RollWhy::Section));
     }
-    let edge = face.sole();
+    let edge = face.lead();
     let Some((sheet, round_id)) = round_sheet(face, rib0, rib1, tol, doc) else {
         return Err(unrolled(RollWhy::NotExact));
     };
@@ -845,7 +846,7 @@ fn write(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceId, InsertError> {
-    let edge = face.sole();
+    let edge = face.lead();
     let [r0, r1] = &face.rails;
     let [rib0, rib1] = ribs;
     let top = r0.face;
@@ -2776,7 +2777,7 @@ fn creases(
                 let n = Vec3::from(plane.frame().z());
                 let o = plane.frame().origin();
                 let side = |x: Point3| n.dot(x - o);
-                let joint = match body.edge(face.sole()).map(|x| x.shape().clone()) {
+                let joint = match body.edge(face.lead()).map(|x| x.shape().clone()) {
                     Some(EdgeShape::Curve { curve, interval }) => curve.point(interval.mid()),
                     _ => return Err(not_exact()),
                 };

@@ -167,3 +167,127 @@ fn a_breakout_chamfer_ends_on_two_flat_faces() {
         }
     }
 }
+
+/// PF9048: the bore's rim rounded 1 on the cut's chamfer, whose edges the round's foot runs past
+/// near the rim's two ends (cuts 5.9 to 6.2 were refused): the leaning planes beside the chamfer cut
+/// the round there, and the block's rounded corner ends it. What the round removes is the height
+/// under the body's top over the ball rolled along the bore and the chamfer, run on past the
+/// rim's ends, integrated in plan without a kernel; the body before it is both kernels' to 1e-8.
+/// PF9218: with every face a net and none recognised, the same body.
+#[test]
+fn the_bore_rims_round_is_cut_by_the_planes_beside_a_narrow_chamfer() {
+    for (cut, before, removed) in [
+        (5.9, 71_298.282_824_87, 0.131_026),
+        (6.0, 71_291.529_974_80, 0.132_556),
+        (6.1, 71_284.598_103_50, 0.133_022),
+        (7.0, 71_214.007_543_67, 0.133_079),
+    ] {
+        for (nurbs, mode) in [
+            ("off", Mode::Sample),
+            ("off", Mode::Prove),
+            ("on", Mode::Sample),
+            ("on", Mode::Prove),
+        ] {
+            let p: Point = [
+                ("cut", Value::Text("chamfer".to_string())),
+                ("cut_size", Value::Num(cut)),
+                ("hole", Value::Text("round".to_string())),
+                ("nurbs", Value::Text(nurbs.to_string())),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+            let (m, body) = run_mode_body(&load(CASE, &p).unwrap_or_default(), mode);
+            let got = m.volume.map(|(v, _)| before - v);
+            assert!(
+                got.is_some_and(|r| (r - removed).abs() < 5e-6),
+                "cut {cut}, nurbs {nurbs}, {mode:?}: {got:?}, not {removed}"
+            );
+            let counts = body.map(|b| (b.faces().count(), b.edges().count(), b.vertices().count()));
+            // under Prove the nets' section at one end may come in two pieces (5.9 and 6.1)
+            let two = nurbs == "on" && mode == Mode::Prove && counts == Some((13, 34, 23));
+            assert!(
+                two || counts == Some((13, 33, 22)),
+                "cut {cut}, nurbs {nurbs}, {mode:?}: {counts:?}"
+            );
+        }
+    }
+}
+
+/// A block whose corner is a free-form wall (the natural cubic through a point off its middle), a
+/// bore through that corner and the bore's rim on a narrow chamfer: as this lab case, every size
+/// but the chamfer's fixed, the body turned about a skew axis by `deg`. No round at `size` 0.
+const FREE_CORNER: &str = r#"
+describe("free_corner_block", "A block with a free-form corner, a bore through it, the bore's rim rounded");
+let bore = choice("bore", "round", ["round", "ellipse"]);
+let cut_size = param("cut_size", 6.0, #{ min: 0.5, max: 20.0, unit: "mm" });
+let size = param("size", 1.0, #{ min: 0.0, max: 5.0, unit: "mm" });
+let deg = param("deg", 0.0, #{ min: 0.0, max: 360.0, unit: "deg" });
+let up = [0.0, 0.0, 1.0];
+let x = [1.0, 0.0, 0.0];
+let outline = spline_sides([[15.0, 0.0], [50.0, 0.0], [50.0, 50.0], [0.0, 50.0], [0.0, 15.0]],
+    [[], [], [], [], [[4.0, 5.2]]]);
+let body = extruded(frame([0.0, 0.0, 0.0], up, x), outline, 31.0);
+let angle = 24.094842552110705;
+let c = (25.0 + 6.0 * sqrt(3.0)) / 4.0;
+let lean = sin_deg(angle) / cos_deg(angle);
+let q = c - 31.0 * lean * sqrt(10.0) / 4.0;
+let keep = tapered(frame([0.0, 0.0, -1.0], up),
+    polygon([[q, q], [q + 900.0, q - 300.0], [q + 900.0, q + 900.0], [q - 300.0, q + 900.0]]), 31.0, angle);
+body = intersect(body, keep);
+let on = [c, c, 30.0];
+let nz = sqrt(10.0) * lean;
+body = chamfer(body, [meeting(keep, on, [-1.0, -3.0, nz], on, [-3.0, -1.0, nz])], cut_size);
+let low = frame([0.0, 0.0, -1.0], up, x);
+let drill = if bore == "round" { cylinder(low, 9.0, 32.0) } else { extruded(low, ellipse([0.0, 0.0], [9.5, 8.5]), 32.0) };
+body = subtract(body, drill);
+if deg != 0.0 { body = turned(body, [3.0, -2.0, 5.0], [1.0, 2.0, 3.0], deg); }
+if size > 0.0 { body = round(body, between(keep, drill), size); }
+expect(body, #{ check: "clean" });
+show(body);
+"#;
+
+/// PF9218: the end face that cuts the rim's round is a free-form wall, which is no cylinder to
+/// recognise: it cuts as the net it is, upright and turned, the bore a cylinder or an ellipse.
+/// What the round removes is the height under the body's top over the rolled ball, integrated in
+/// plan inside the free-form wall, without a kernel.
+#[test]
+fn a_bore_rims_round_is_cut_by_a_free_form_end_wall() {
+    for (bore, cut, deg, removed) in [
+        ("round", 5.9, 0.0, 0.098_489),
+        ("round", 6.1, 0.0, 0.098_489),
+        ("round", 6.0, 37.0, 0.098_489),
+        ("ellipse", 6.1, 0.0, 0.099_639),
+        ("ellipse", 7.0, 37.0, 0.099_639),
+    ] {
+        for nurbs in ["off", "on"] {
+            for mode in [Mode::Sample, Mode::Prove] {
+                let made = |size: f64| {
+                    let p: Point = [
+                        ("bore", Value::Text(bore.to_string())),
+                        ("cut_size", Value::Num(cut)),
+                        ("size", Value::Num(size)),
+                        ("deg", Value::Num(deg)),
+                        ("nurbs", Value::Text(nurbs.to_string())),
+                    ]
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect();
+                    run_mode_body(&load(FREE_CORNER, &p).unwrap_or_default(), mode)
+                };
+                let at = format!("{bore} bore, cut {cut}, turned {deg}, nurbs {nurbs}, {mode:?}");
+                let (sharp, _) = made(0.0);
+                let (m, body) = made(1.0);
+                assert!(m.findings.is_empty(), "{at}: {:?}", m.findings);
+                let got = sharp.volume.zip(m.volume).map(|((a, _), (b, _))| a - b);
+                assert!(
+                    got.is_some_and(|r| (r - removed).abs() < 5e-6),
+                    "{at}: {got:?}, not {removed}"
+                );
+                let counts =
+                    body.map(|b| (b.faces().count(), b.edges().count(), b.vertices().count()));
+                assert_eq!(counts, Some((13, 33, 22)), "{at}");
+            }
+        }
+    }
+}

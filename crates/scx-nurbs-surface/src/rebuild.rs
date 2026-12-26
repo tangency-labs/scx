@@ -43,7 +43,7 @@ use scx_num::math::EFF_ZERO_PARAM;
 use scx_nurbs::{Approach, KnotVector, MAX_DEGREE, NurbsCurve};
 
 use crate::fit::{SurfaceFitError, least_squares_on};
-use crate::{Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
+use crate::{Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result, SideOrigin};
 
 /// The most control points a refit makes along one direction (the pin's `MAX_COUNT`).
 pub const MAX_COUNT: usize = 4096;
@@ -191,7 +191,9 @@ pub fn refit<const D: usize>(
         }
     }
     let grid = Net::new(su, sv, grid).map_err(surface)?;
-    let fit = least_squares_on(&grid, ku, kv, &pu, &pv)?;
+    // `s` again, near it: a side that was a point only by estimate is one still, whatever the fit rounds to
+    let fit = least_squares_on(&grid, ku, kv, &pu, &pv)?
+        .with_side_origins(s.side_origins().map(SideOrigin::older));
     // a side the surface closes to one point stays one point: the fit of its constant
     // samples is that point only to rounding
     let mut points = fit.points().clone();

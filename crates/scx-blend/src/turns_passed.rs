@@ -78,7 +78,7 @@ pub(crate) fn passed(
                     continue;
                 };
                 if let Some(lap) = laps([a, b], axis, l, within, budget, stop)?
-                    && let Some(edge) = faces.get(*i).and_then(|f| body.edge(f.sole()))
+                    && let Some(edge) = faces.get(*i).and_then(|f| body.edge(f.lead()))
                 {
                     return Ok(Some((a.face, edge.start().id(), lap)));
                 }
@@ -127,10 +127,14 @@ pub(crate) fn uncrossed(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FaceId>, InsertError> {
-    let at_v = |f: &&BlendFace| body.edge(f.sole()).is_some_and(|e| e.ends().contains(&v));
+    let at_v = |f: &&BlendFace| f.edges().ends(body).is_some_and(|e| e.contains(&v));
     let faces: Vec<&BlendFace> = all.iter().flatten().filter(at_v).collect();
     for (i, fa) in faces.iter().enumerate() {
-        for fb in faces.iter().skip(i + 1).filter(|f| f.sole() != fa.sole()) {
+        for fb in faces
+            .iter()
+            .skip(i + 1)
+            .filter(|f| !f.edges().same(fa.edges()))
+        {
             for a in &fa.rails {
                 let Some(b) = fb.rails.iter().find(|b| b.face == a.face) else {
                     continue;

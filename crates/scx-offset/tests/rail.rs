@@ -469,3 +469,89 @@ fn leaning_walls_cut_the_moved_round_on_its_own_side() {
         }
     }
 }
+
+/// The end parameter of a small round can lose the direction of the
+/// ruling by rounding when the block is made away from the origin.
+#[test]
+fn a_small_round_leaned_at_a_distance() {
+    use scx_offset::direct::replace_faces;
+    use scx_surface::Plane;
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let r: f64 = 0.4;
+    let out: f64 = 0.04;
+    let skew = 0.15;
+    for off in [0., 1000.] {
+        let origin = P::new(off, -0.35 * off, 1.1 * off);
+        let y = V::Y;
+        let z = V::Z;
+        let corner = origin + y * 10. + z * 10.;
+        let frame = Frame::new(origin - V::X * 10. - y * 10. - z * 10., z, V::X).unwrap();
+        let blank = scx_make::block(&frame, [Length::from_mm(20.); 3], cx)
+            .unwrap()
+            .body;
+        let tilted = *(y + z * skew).normalized().unwrap();
+        let wall = blank
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(y) > 0.99))
+            .unwrap()
+            .id();
+        let blank = replace_faces(
+            &blank,
+            &[(
+                wall,
+                Surface::Plane(Plane::new(Frame::new(corner, tilted, V::X).unwrap())),
+            )],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let sharp = blank
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| (v.point() - corner).cross(V::X).length() < 1e-8)
+            })
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![sharp],
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        };
+        let body = scx_blend::blend(&blank, &[ask], cx).unwrap().done.body;
+        let round = body.face(cylinder(&body)).unwrap();
+        // The displacement has the same projection on both wall normals.
+        let along = y * ((1. + skew * skew).sqrt() - skew) + z;
+        let shift = Affine::from_axes(V::X, V::Y, V::Z, P::ORIGIN + along * out);
+        let mut with = vec![(round.id(), round.surface().transformed(&shift).unwrap().0)];
+        for normal in [tilted, z] {
+            let wall = body.faces().find(|f| {
+                matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(normal) > 0.999)
+            }).unwrap();
+            let frame = Frame::new(corner - V::X * 10., normal - V::X * (out / 20.), V::X).unwrap();
+            with.push((wall.id(), Surface::Plane(Plane::new(frame))));
+        }
+        let done = replace_faces(&body, &with, cx).unwrap();
+        // On the near cap each wall now cuts the circle twice.
+        // The two endpoints run into the old arc from the tangent feet.
+        let center = corner - V::X * 10. - along * (r - out);
+        for (normal, perp) in [(tilted, *(z - y * skew).normalized().unwrap()), (z, y)] {
+            let expected =
+                center + normal * (r - out) + perp * (r * r - (r - out) * (r - out)).sqrt();
+            assert!(
+                done.body
+                    .vertices()
+                    .any(|v| v.point().distance(expected) < 1e-8),
+                "wrong endpoint"
+            );
+        }
+        assert!(
+            scx_check::check(&done.body, cx, scx_check::Scope::Full)
+                .unwrap()
+                .is_clean()
+        );
+    }
+}

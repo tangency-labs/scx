@@ -414,7 +414,7 @@ pub(crate) fn corner(
     let at = ends_at(all, v);
     let mut found = [None, None];
     for &x in &at {
-        let edge = face_at(all, x)?.sole();
+        let edge = face_at(all, x)?.at_vertex(body, v);
         if let Some(k) = edges.iter().position(|&e| e == edge)
             && let Some(slot) = found.get_mut(k)
         {
@@ -695,7 +695,7 @@ pub(crate) fn corner(
     // the rails trimmed: on T to fv1, on the side faces to fv0 and fv2
     for (r, to) in [(&rc, fv0), (&re, fv2)] {
         let f = face_at(all, r.at)?;
-        let (s, edge) = (f.surface.clone(), f.sole());
+        let (s, edge) = (f.surface.clone(), f.lead());
         for rail in &mut f.rails {
             let p = if rail.face == top {
                 fv1

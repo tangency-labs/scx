@@ -11,7 +11,8 @@
 //! **The normal.** The face's natural normal at the pcurve's point is `S_u x S_v`; the face's
 //! orientation across the edge turns it as it turns an analytic face's field. Nothing is
 //! sampled: at a parameter the pcurve's point is enclosed and the net's partials over that
-//! box ([`NurbsSurface::partials_over_continued`](scx_nurbs_surface::NurbsSurface::partials_over_continued)); over a piece both are Taylor models.
+//! box ([`NurbsSurface::partials_over_lifted`](scx_nurbs_surface::NurbsSurface::partials_over_lifted));
+//! over a piece both are Taylor models.
 //!
 //! **Over a piece.** The pcurve over the piece is a Taylor model in the piece's variable
 //! ([`Span`]), as the edge's curve is. Where its `(u, v)` box meets no interior knot line
@@ -65,7 +66,7 @@ use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{CopySpan, ParamAxis};
 
 use crate::along::{Ask, N, Num, Span, Tm};
 use crate::form::Form;
@@ -275,7 +276,7 @@ impl<'a> NetUse<'a> {
     /// The piece of the net across `axis` holding `r`, which no line crosses, a single
     /// coordinate on a line read on `side` of it: `None` where it lies on one and the side is
     /// not proved.
-    fn holding(&self, axis: ParamAxis, r: Ivl, side: Option<Approach>) -> Option<usize> {
+    fn holding(&self, axis: ParamAxis, r: Ivl, side: Option<Approach>) -> Option<CopySpan> {
         if side.is_none() && r.lo == r.hi && self.on_line(axis, r.lo) {
             return None;
         }
@@ -313,7 +314,6 @@ impl<'a> NetUse<'a> {
         };
         let mut out = Vec::new();
         for (k, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
-            let lines = self.net.lines(axis);
             let coord = |t: f64| coords(t).get(k).copied().unwrap_or(f64::NAN);
             for &(lo, hi) in pieces {
                 if self.stretch(lo, hi).is_none_or(|s| s.along(k)) {
@@ -324,11 +324,7 @@ impl<'a> NetUse<'a> {
                     continue;
                 }
                 let (min, max) = if a < b { (a, b) } else { (b, a) };
-                let first = lines.partition_point(|&x| x <= min);
-                for &line in lines.get(first..).unwrap_or(&[]) {
-                    if line >= max {
-                        break;
-                    }
+                for line in self.net.lines(axis, min, max) {
                     let below = a < line;
                     let (mut l, mut h) = (lo, hi);
                     loop {
@@ -394,49 +390,18 @@ impl<'a> NetUse<'a> {
             // along a line of the other axis: the pieces on the face's side of it alone
             [true, false] if on_a_line(ParamAxis::V, v) => {
                 let j = self.holding(ParamAxis::V, v, sv)?;
-                self.over_parts(ParamAxis::U, u, |i, u| {
+                self.net.hull_of(ParamAxis::U, u, |i, u| {
                     self.net.over_piece::<K>([i, j], [u, v])
                 })
             }
             [false, true] if on_a_line(ParamAxis::U, u) => {
                 let i = self.holding(ParamAxis::U, u, su)?;
-                self.over_parts(ParamAxis::V, v, |j, v| {
+                self.net.hull_of(ParamAxis::V, v, |j, v| {
                     self.net.over_piece::<K>([i, j], [u, v])
                 })
             }
             _ => self.net.over_pieces::<K>(uv),
         }
-    }
-
-    /// The hull of what `read` gives on each piece across `axis` that `r` meets, over the part
-    /// of `r` in it.
-    fn over_parts<const K: usize>(
-        &self,
-        axis: ParamAxis,
-        r: Ivl,
-        read: impl Fn(usize, Ivl) -> Option<SurfaceJet<[Ivl; 3], K>>,
-    ) -> Option<SurfaceJet<[Ivl; 3], K>> {
-        let first = self.net.span(axis, r.lo, Approach::Above)?;
-        let last = self.net.span(axis, r.hi, Approach::Below)?;
-        let mut out: Option<SurfaceJet<[Ivl; 3], K>> = None;
-        for i in first..=last {
-            let (lo, hi) = self.net.between(axis, i);
-            // a repeated knot's span is no piece
-            if lo >= hi {
-                continue;
-            }
-            let jet = read(i, Ivl::new(r.lo.max(lo), r.hi.min(hi)))?;
-            out = Some(match out {
-                None => jet,
-                Some(held) => SurfaceJet::from_fn(|a, b| {
-                    let whole = [Ivl::whole(); 3];
-                    let [x0, y0, z0] = held.get(a, b).unwrap_or(whole);
-                    let [x1, y1, z1] = jet.get(a, b).unwrap_or(whole);
-                    [x0.hull(x1), y0.hull(y1), z0.hull(z1)]
-                }),
-            });
-        }
-        out
     }
 
     /// The net's point and partials along the piece `[lo, hi]` and the pcurve's derivative,
@@ -512,7 +477,7 @@ impl<'a> NetUse<'a> {
         };
         // each part past the cell on its own cell's polynomial along the piece (the net
         // wherever the pcurve lies in that part), where each lies in one cell
-        let parts: Vec<[usize; 2]> = if split {
+        let parts: Vec<[CopySpan; 2]> = if split {
             if past.is_empty() {
                 return None;
             }
@@ -544,7 +509,7 @@ impl<'a> NetUse<'a> {
     fn on_cell(
         &self,
         on: &Stretch,
-        cell: [usize; 2],
+        cell: [CopySpan; 2],
         u: Tm,
         v: Tm,
         uv: [Ivl; 2],
@@ -667,8 +632,8 @@ impl<'a> NetUse<'a> {
     /// strictly inside either range (the end spans continue past the domain); a single
     /// coordinate on a knot line takes the side of it the use is on ([`NetUse::side_at`]).
     /// `None` where the box meets one, or where that side is not proved.
-    fn cell(&self, on: &Stretch, uv: [Ivl; 2]) -> Option<[usize; 2]> {
-        let span = |axis: ParamAxis, r: Ivl, side: Option<Approach>| -> Option<usize> {
+    fn cell(&self, on: &Stretch, uv: [Ivl; 2]) -> Option<[CopySpan; 2]> {
+        let span = |axis: ParamAxis, r: Ivl, side: Option<Approach>| -> Option<CopySpan> {
             if self.net.crossed(axis, r) {
                 return None;
             }
@@ -693,7 +658,7 @@ impl<'a> NetUse<'a> {
         &self,
         on: &Stretch,
         uv: [Ivl; 2],
-    ) -> Option<([usize; 2], Vec<([Ivl; 2], [Option<Approach>; 2])>)> {
+    ) -> Option<([CopySpan; 2], Vec<([Ivl; 2], [Option<Approach>; 2])>)> {
         // the span of the range's middle, and its ends where they are interior knot lines
         let bounds = |axis: ParamAxis, r: Ivl, side: Option<Approach>| {
             let span = if self.net.crossed(axis, r) {
@@ -740,7 +705,7 @@ impl<'a> NetUse<'a> {
         on: &Stretch,
         part: [Ivl; 2],
         beyond: [Option<Approach>; 2],
-    ) -> Option<[usize; 2]> {
+    ) -> Option<[CopySpan; 2]> {
         let span = |axis: ParamAxis, r: Ivl, side: Option<Approach>, past: Option<Approach>| {
             if self.net.crossed(axis, r) {
                 return None;
@@ -768,7 +733,7 @@ impl<'a> NetUse<'a> {
     fn off_cell(
         &self,
         on: &Stretch,
-        cell: [usize; 2],
+        cell: [CopySpan; 2],
         past: &[[Ivl; 2]],
     ) -> Option<SurfaceJet<[f64; 3], 2>> {
         let mut pairs = Vec::with_capacity(past.len());
@@ -803,7 +768,7 @@ impl<'a> NetUse<'a> {
     fn along_cell<const K: usize>(
         &self,
         [iu, iv]: [Option<f64>; 2],
-        cell: [usize; 2],
+        cell: [CopySpan; 2],
         u: Tm,
         v: Tm,
         uv: [Ivl; 2],

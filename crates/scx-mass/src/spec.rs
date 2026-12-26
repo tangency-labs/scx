@@ -196,7 +196,9 @@ pub struct Mass {
     /// and when saved and reloaded.
     pub removed_owed: Option<Owed>,
     /// As [`Estimate::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
-    /// retry (PF1222), [`Owed::MissedRun`] before it.
+    /// retry (PF1222), [`Owed::MissedRun`] before it; else [`Owed::LegacyPole`] where a face is an
+    /// offset of a pole read by estimate (PF7215): the figures and their errors are of the surface so
+    /// defined.
     pub owed: Option<Owed>,
 }
 

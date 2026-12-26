@@ -23,8 +23,9 @@
 //!     overlap from it along each axis, the first inside both; its clearance from each
 //!     boundary is the least over that body's faces of the exact distance (a face whose
 //!     foot is inside it, or a plane) or else the larger of the distances to the face's
-//!     box and to its whole surface (an analytic kind's closed-form foot). With no such
-//!     point the lower end is 0.
+//!     box and to its whole surface (an analytic kind's closed-form foot), and no more than
+//!     the distance to an edge or a vertex stored off its faces less the accuracy it records.
+//!     With no such point the lower end is 0.
 //!   - *above* by the least push that separates the bodies' certified ranges along a
 //!     direction (the axes, the line between the boxes' middles, and the normals of the
 //!     planar faces near the overlap): pushing `b` by the gap between `a`'s top and `b`'s
@@ -34,6 +35,11 @@
 //!   Both ends are within the coincidence of the depth for two spheres along an axis and
 //!   for two boxes square to the axes: the lower end is rounded down by the coincidence,
 //!   and the upper end is grown by the faces' boxes.
+//!
+//!   No plane parts a pin from the plate round its bore. There, with the bracket still wider than three
+//!   coincidences, `b` is pushed across the bore's axis and the search run again on the moved body: a gap proved
+//!   after the push bounds the depth above, and the clearances of a point just inside its body from each of the
+//!   nearest points found, taken back by the push, bound it below (`interference/bored.rs`, issue 521).
 //!
 //! When the search proves neither (two boundaries that meet with no vertex or probe inside
 //! both and no separating plane, as a frustum seated in a countersink), the regularised
@@ -45,20 +51,26 @@
 //! **Work.** The search's units (one per pair split, cell or piece, projection and range
 //! read); `flush_contact`'s on the touching path; the Boolean's stages where the search
 //! could not decide; on the overlapping path, the point classifications, a projection per
-//! face for each clearance and a range read per face and direction.
+//! face for each clearance and a range read per face and direction, and the search again for
+//! each push of a pin sunk in the wall of its bore, `2^16` units for all of them at most.
+
+use std::collections::BTreeMap;
 
 use scx_bodyq::{
     BodyqError, BodyqUnsupported, Contact as Met, ContactError, Flush, FlushDoubt, Interiors,
-    PointClass, Witness, classify_point, closest_to_point, contact, face_range_along,
-    flush_contact,
+    PointClass, Witness, classify_point, closest_to_point, contact, edge_distance,
+    face_range_along, flush_contact,
 };
 use scx_brep::op::{Cx, Proofs};
-use scx_brep::{Brep, Document, FaceId, Operand, Region};
+use scx_brep::{Brep, Document, Edge, EdgeId, Face, FaceId, Operand, Region, Use};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, Bracket, Closest, Short, Surface};
+
+mod bored;
 
 use crate::boolean::{BooleanOp, meet, same_document};
 use crate::build::build;
@@ -201,7 +213,7 @@ fn decide(
     };
     if overlap {
         return Ok(Interference::Overlap {
-            depth: depth(ops, coin, budget, stop)?,
+            depth: depth(ops, doc, coin, budget, stop)?,
         });
     }
     if gap.lower() > coin {
@@ -324,9 +336,13 @@ fn intersection(
     Ok(built.body)
 }
 
+/// The width, in coincidences, past which a depth's bracket is narrowed by [`bored`].
+const NARROW: f64 = 3.0;
+
 /// The depth's bracket for operands whose interiors overlap (see the module note).
 fn depth(
     ops: Operands<'_>,
+    doc: Document,
     coin: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -339,7 +355,13 @@ fn depth(
     let ix = ba.intersect(bb).ok_or(none)?;
     let upper = least_push(ops, ba, bb, ix, budget, stop)?;
     let lower = (inscribed(ops, ix, budget, stop)? - 2.0 * coin).max(0.0);
-    Bracket::new(lower.min(upper), upper).ok_or(none)
+    let found = Bracket::new(lower.min(upper), upper).ok_or(none)?;
+    // perf: a bracket about as narrow as its lower end is rounded costs no more searches
+    let width = NARROW * coin;
+    if found.width() <= width {
+        return Ok(found);
+    }
+    bored::narrowed(ops, doc, ix, found, [coin, width], budget, stop)
 }
 
 /// The sum of the clearances from the two boundaries of the first candidate point inside
@@ -363,14 +385,27 @@ fn inscribed(
         Vec3::new(0.0, 0.0, -q.z),
     ];
     for s in steps {
-        let p = m + s;
-        if solid_at(ops.a, p, budget, stop)? && solid_at(ops.b, p, budget, stop)? {
-            let ca = clearance(ops.a, p, budget, stop)?;
-            let cb = clearance(ops.b, p, budget, stop)?;
-            return Ok(ca + cb);
+        if let Some(both) = clearances(ops, m + s, budget, stop)? {
+            return Ok(both);
         }
     }
     Ok(0.0)
+}
+
+/// The sum of the clearances of `p` from the two boundaries, `None` where it is not inside both
+/// operands. No push shorter than that parts them: the balls of those radii about `p` still meet.
+fn clearances(
+    ops: Operands<'_>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BooleanError> {
+    if !(solid_at(ops.a, p, budget, stop)? && solid_at(ops.b, p, budget, stop)?) {
+        return Ok(None);
+    }
+    let ca = clearance(ops.a, p, budget, stop)?;
+    let cb = clearance(ops.b, p, budget, stop)?;
+    Ok(Some(ca + cb))
 }
 
 /// Whether `p` is in a solid region of `body` (not on its boundary).
@@ -388,6 +423,10 @@ fn solid_at(
 /// distance where [`closest_to_point`] gives one, else the larger of the distances to the
 /// face's box and to its whole surface. The surface's foot is computed in floating point,
 /// not certified; the caller rounds the clearance down by the coincidence.
+///
+/// Where an edge or a vertex is stored off the faces it bounds, their trims and what closes the
+/// body between them lie no farther from it than it records, so `p` is no clearer than its
+/// distance less that.
 fn clearance(
     body: &Brep,
     p: Point3,
@@ -405,7 +444,45 @@ fn clearance(
         };
         least = least.min(d);
     }
-    Ok(least)
+    let mut loose: BTreeMap<EdgeId, f64> = BTreeMap::new();
+    for u in body.faces().flat_map(Face::uses) {
+        let off = stand_off(u);
+        if off > 0.0 {
+            let most = loose.entry(u.edge().id()).or_insert(off);
+            *most = most.max(off);
+        }
+    }
+    for (id, off) in loose {
+        let bx = body.edge(id).and_then(Edge::bounding_box);
+        let boxed = bx.map_or(0.0, |bx| box_distance(bx, p));
+        if boxed - off >= least {
+            continue;
+        }
+        let d = match edge_distance(body, id, p, budget, stop) {
+            Ok(d) => d.mm(),
+            Err(BodyqError::Unsupported(_)) => boxed,
+            Err(e) => return Err(query(e)),
+        };
+        least = least.min(d - off);
+    }
+    for v in body.vertices() {
+        let off = recorded(v.accuracy());
+        if off > 0.0 {
+            least = least.min(v.point().distance(p) - off);
+        }
+    }
+    Ok(least.max(0.0))
+}
+
+/// The most the edge of `u` is recorded to stand off the faces it bounds: 0 for one on them to
+/// rounding, or within the resolution.
+fn stand_off(u: Use<'_>) -> f64 {
+    recorded(u.bound()).max(recorded(u.edge().accuracy()))
+}
+
+/// The accuracy `r` records, 0 for none.
+fn recorded(r: Option<&Recorded>) -> f64 {
+    r.map_or(0.0, |r| r.acc.length().mm())
 }
 
 /// The distance from `p` to the whole of an analytic surface, a lower bound on its
@@ -514,6 +591,90 @@ impl scx_brep::Located for InterferenceUnsupported {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An inner corner of an L whose edge is stored 0.001 off it, on the side away from the material: its faces end at
+    /// the corner, so a point across it is nearer them than it is the edge.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_clearance_is_from_an_edge_less_what_it_stands_off() {
+        use scx_brep::EdgeShape;
+        use scx_curve::{Curve, Line};
+        use scx_num::cert::{Basis, Cert, Claim, Method, Reads};
+        use scx_num::frame::Frame;
+        use scx_num::units::{Accuracy, Length};
+        use scx_num::vector2d::Point2;
+        use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
+        let (doc, off) = (Document::default(), 1e-3);
+        let proved = |claim, off| {
+            let bound = Length::from_mm(off + 1e-13);
+            Some(std::sync::Arc::new(Recorded {
+                acc: Accuracy::new(bound).unwrap(),
+                basis: Basis::Certified(Cert {
+                    claim,
+                    bound,
+                    method: Method::Interval,
+                    reads: Reads::NONE,
+                }),
+            }))
+        };
+        // all of a square but its quarter above and right of the origin
+        let corners = [
+            [-9.0, -9.0],
+            [9.0, -9.0],
+            [9.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 9.0],
+            [-9.0, 9.0],
+        ]
+        .map(|[x, y]| Point2::new(x, y));
+        let next = corners.into_iter().cycle().skip(1);
+        let sides = corners.into_iter().zip(next);
+        let sides = sides.map(|(a, b)| Segment::line(a, b)).collect();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(20.0));
+        let body = extrude(&region, &Frame::WORLD, span, &doc).unwrap().body;
+        let of = |body: &Brep| {
+            let p = Point3::new(-1.0, -1.0, 10.0);
+            clearance(body, p, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        let across = 2.0_f64.sqrt();
+        assert!((of(&body) - across).abs() < 1e-12);
+
+        let corner = |p: Point3| p.x.abs() < 1e-9 && p.y.abs() < 1e-9;
+        let edge = body
+            .edges()
+            .find(|e| corner(e.start().point()) && corner(e.end().point()));
+        let (edge, ends) = edge
+            .map(|e| (e.id(), [e.start().id(), e.end().id()]))
+            .unwrap();
+        let faces: Vec<FaceId> = body.faces().map(Face::id).collect();
+        let mut d = body.edit();
+        for v in ends {
+            d.vertex_mut(v).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(off + 1e-13)).unwrap(),
+                basis: Basis::Measured,
+            }));
+        }
+        let e = d.edge_mut(edge).unwrap();
+        e.accuracy = proved(Claim::CurveOnSurfaces, off);
+        if let EdgeShape::Curve { curve, .. } = &mut e.shape {
+            let Curve::Line(l) = &*curve else {
+                panic!("a straight edge")
+            };
+            let o = l.origin() + Vec3::new(1.0, 1.0, 0.0) * (off / across);
+            *curve = Curve::Line(Line::new(o, l.direction()).unwrap());
+        }
+        for f in faces {
+            for l in &mut d.face_mut(f).unwrap().loops {
+                for u in l.uses.iter_mut().filter(|u| u.edge == edge) {
+                    u.bound = proved(Claim::PcurveOnSurface, off);
+                }
+            }
+        }
+        let (body, _) = d.finish(&doc).map_err(|u| u.cause).unwrap();
+        let got = of(&body);
+        assert!((got - across).abs() < 1e-12, "{got}");
+    }
 
     /// The undecided path's build is the caller's: with promotion disabled it skips the
     /// analytic recognition pass (PF4669), by default it reaches it (PF6194). Two NURBS

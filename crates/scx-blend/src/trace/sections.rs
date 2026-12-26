@@ -38,7 +38,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, FeetNear, Size as DefSize, Station, Support};
 
 use super::neighbour::{led_across, side_across, smooth_neighbours, smooth_seams};
-use super::{Run, TraceEnd, Tracer, placeholder};
+use super::{AfterExit, Run, TraceEnd, Tracer, placeholder};
 use crate::TraceError;
 use crate::chain::{accuracy, curve_of};
 
@@ -578,6 +578,7 @@ impl Rolling<'_> {
             extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
             proved: [None, None],
             settles: false,
+            passes_side: [false; 2],
             past: self.run.past(),
             unrolled: [None, None],
             swapped: [None, None],
@@ -592,11 +593,12 @@ impl Rolling<'_> {
             on_meeting: self.run.on_meeting,
             proofs: self.run.proofs(),
             grown: None,
+            stretch: super::Stretch::Edge,
             flat_past: [[None; 2]; 2],
             ring_rail: None,
             planned: None,
             far_edge: [None; 2],
-            free_end: false,
+            after_exit: AfterExit::RollsOn,
             creased: None,
         };
         let face = pick(self.faces, first);

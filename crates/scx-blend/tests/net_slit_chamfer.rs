@@ -20,6 +20,7 @@ use scx_make::loft::{Loft, Section as Profile, loft};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -220,11 +221,10 @@ fn both_rims_are_chamfered_onto_a_hollow_end() {
 }
 
 /// The slit's far wall bends in the section (a cylinder of radius 20 along `x` through its rim
-/// and its foot). The fixed offsets the trace takes there put the feet short of the 3 asked
-/// along the faces, 46 mm3 too little taken off: refused until such a chamfer is held from its
-/// edge (row `PF5465`).
+/// and its foot): the foot there stands the 3 asked along the wall's arc (row `PF9050`). Refused
+/// before, when the trace took one ball's feet, 46 mm3 too little off.
 #[test]
-fn a_chamfer_whose_net_wall_bends_across_the_rim_is_refused() {
+fn a_chamfer_whose_net_wall_bends_across_the_rim_keeps_its_distances() {
     let (rho, chord) = (20.0_f64, 2.0_f64);
     // the wall's axis, level with the slit's middle
     let yc = 5.0 - (rho * rho - chord * chord).sqrt();
@@ -234,14 +234,22 @@ fn a_chamfer_whose_net_wall_bends_across_the_rim_is_refused() {
         BooleanOp::Intersect,
     );
     let body = hollow_ended(&pocket);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let got = chamfered(&body, &RIMS, 3.0, proofs);
-        assert!(
-            matches!(got, Err(InsertError::Unrolled { .. })),
-            "{proofs:?}: {:?}",
-            got.map(|b| b.done.body.faces().count())
-        );
-    }
+    let end = |z: f64| 159.5 - (1e4 - z * z).sqrt();
+    let wall = |z: f64| yc + (rho * rho - (z - 8.0) * (z - 8.0)).sqrt();
+    // 3 down the wall's arc from the rim, and the line from there to 3 along the top
+    let turn = fmath::atan2(chord, 5.0 - yc) - 3.0 / rho;
+    let foot = [yc + rho * fmath::cos(turn), 8.0 + rho * fmath::sin(turn)];
+    let cut = |z: f64| foot[0] + (8.0 - foot[0]) * (z - foot[1]) / (HIGH - foot[1]);
+    let lip = |z: f64| (2.0 - (z - 7.0).max(0.0)).max(0.0);
+    let far = |z: f64| 20.0 - if z < foot[1] { wall(z) } else { cut(z) };
+    let mut levels = [6.0, 7.0, foot[1], 9.0, HIGH];
+    levels.sort_by(f64::total_cmp);
+    let want = simpson(0.0, 6.0, |z| 20.0 * end(z))
+        + levels
+            .windows(2)
+            .map(|k| simpson(k[0], k[1], |z| end(z) * (lip(z) + far(z))))
+            .sum::<f64>();
+    chamfers_to(&body, &RIMS, 3.0, 11, want);
 }
 
 /// What stands on the end face where a region runs on past it is not cut: the region is cut back
@@ -457,7 +465,7 @@ fn an_edge_chamfered_by_an_angle_beside_a_net_rim_keeps_its_angle_in_either_orde
         }),
         section: Section::Chord,
     };
-    let up = scx_num::fmath::tan(angle);
+    let up = fmath::tan(angle);
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for (name, asks) in [
             ("rim first", [near.clone(), angled.clone()]),

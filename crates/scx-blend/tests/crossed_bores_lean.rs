@@ -22,7 +22,9 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, RollWhy, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, RollWhy, Size, TraceError, blend_with,
+};
 use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -38,7 +40,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Section, StationError};
 
 const R: f64 = 6.0;
 const HALF: f64 = 10.0;
@@ -709,7 +711,9 @@ fn a_touch_off_by_a_few_resolutions_builds_right_or_refuses() {
 }
 
 /// The same walls written as NURBS surfaces, geometry promotion off: a net has no ruling to
-/// read, so the trace refuses the station at the touch by name.
+/// read, so the trace refuses a station beside the touch by name, its root not proved. The edges run from
+/// touch to touch, at the odd quarter turns; the chamfer is refused within its own width of one, not at
+/// the middle of an edge, where the walls stand square and its section reads (row PF8946).
 #[test]
 fn equal_bores_written_as_nets_are_refused_at_the_touch() {
     let body = bored(R, 90.0);
@@ -719,7 +723,20 @@ fn equal_bores_written_as_nets_are_refused_at_the_touch() {
     let Err(e) = got else {
         panic!("built: hold it to the reference");
     };
-    assert!(format!("{e:?}").contains("NoSection"), "{e:?}");
+    let InsertError::Plan(PlanError::Trace {
+        cause:
+            TraceError::Station {
+                cause: StationError::Undecided { t, .. },
+                ..
+            },
+        ..
+    }) = e
+    else {
+        panic!("{e:?}");
+    };
+    let turns = (t - FRAC_PI_2) / PI;
+    let off = (turns - turns.round()).abs() * PI * R;
+    assert!(off < 1.0, "{off} from the touch: {e:?}");
 }
 
 /// Other leans across the band.

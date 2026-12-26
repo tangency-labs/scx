@@ -109,9 +109,9 @@ fn a_block_s_top_moves_with_only_its_bore_s_wall_a_net() {
 }
 
 /// Row PF8667: a plate 40 x 30 x 10 with a bore of radius 5 about z, 4 from its side at y = 4,
-/// the two pieces of the side moved out and in, the wall a net and every face a net. (Out, the
-/// pieces run on toward each other past their own nets' ends, where a moved net is not continued:
-/// refused with every face a net.) The wall is 286 degrees of a
+/// the two pieces of the side moved out and in, the wall a net and every face a net. Out, the
+/// pieces run on toward each other past their own nets' ends, where a moved net is continued as
+/// the plane it is (row PF8857). The wall is 286 degrees of a
 /// cylinder, whose net has no period: continued past both its sides over itself, a point there had
 /// two places on it, and the pcurve of the rim ran off its end (`Jumps`). The volume is the
 /// plate's less the bore's disc cut off at the side.
@@ -141,13 +141,13 @@ fn the_side_a_bore_is_open_at_moves_on_nets() {
         .collect();
     let twin = nurbs_twin_of(&plain, &all).unwrap().body;
     let walled = nurbs_twin_of(&plain, &walls).unwrap().body;
-    let both: &[f64] = &[0.5, -0.5, -1.5];
-    for (what, body, by) in [
-        ("analytic", &plain, both),
-        ("the wall a net", &walled, both),
-        ("every face a net", &twin, &[-0.5, -1.5]),
+    let both = [0.5, 0.9, -0.5, -1.5];
+    for (what, body) in [
+        ("analytic", &plain),
+        ("the wall a net", &walled),
+        ("every face a net", &twin),
     ] {
-        for &by in by {
+        for by in both {
             let done = with_cx(|cx| move_faces(body, &sides, Motion::Translate(Vec3::Y * by), cx))
                 .unwrap_or_else(|e| panic!("{what} by {by}: {e}"));
             let gap = 4.0 + by;

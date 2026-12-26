@@ -91,7 +91,8 @@ fn off(a: Vec3, b: Vec3) -> f64 {
 fn meets_its_sides(sides: &[FillSide], f: &super::GraphFill, radii: [f64; 3], setbacks: [f64; 3]) {
     let n = sides.len();
     assert_eq!(f.nets.len(), 2 * n);
-    assert!((3..=9).contains(&f.degree), "{}", f.degree);
+    // one degree at every size, so the fill moves evenly with the setback (row PF8801)
+    assert_eq!(f.degree, super::DEGREE);
     for (m, net) in f.nets.iter().take(n).enumerate() {
         let (b, c) = ((m + 1) % 3, (m + 2) % 3);
         let centre = Point3::ORIGIN + unit(m) * setbacks[m] + (unit(b) + unit(c)) * radii[m];

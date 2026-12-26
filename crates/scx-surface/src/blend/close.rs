@@ -196,9 +196,7 @@ impl Blend {
         let b = [e0.x, e0.y, e1.x, e1.y];
         let span = [t0.min(t_end), t0.max(t_end)];
         // the tangents' meeting point: half the run along the knot's derivative
-        let dt = t_end - t0;
-        let v = from.velocity();
-        let m: [f64; 4] = core::array::from_fn(|i| at(a, i) + 0.5 * dt * at(v, i));
+        let m = from.closing_control(t_end);
         if !(t_end.is_finite() && b.iter().chain(&m).all(|x| x.is_finite()) && t_end != t0) {
             return Err(RailError::Order { t: span });
         }

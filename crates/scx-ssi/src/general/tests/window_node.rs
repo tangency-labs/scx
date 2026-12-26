@@ -214,6 +214,47 @@ fn a_node_a_resolution_outside_the_window_is_refused_or_answered_whole() {
     }
 }
 
+/// The same pair 2000 times as large, the edge 2e-6 mm past the node. A start 2.5e-3 mm off the node, in a
+/// part beside the one the node was proved on, was planned and stalled the walk (rows PF7255 and
+/// PF7767, joined).
+#[test]
+fn a_large_node_beside_an_edge_keeps_its_two_arms() {
+    const BY: f64 = 2000.0;
+    let l = Length::from_mm;
+    let w = window(1, 1e-9);
+    let e = |x, y, z| Vec3::new(x, y, z);
+    let at = Point3::new(0.0, 5.0 * BY, 0.0);
+    let plane = Plane::new(Frame::new(at, e(0.0, -1.0, 0.0), e(1.0, 0.0, 0.0)).unwrap());
+    let ring = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        e(0.0, 0.0, 1.0),
+        e(1.0, 0.0, 0.0),
+    );
+    let torus = Torus::new(ring.unwrap(), l(7.0 * BY), l(2.0 * BY), Sense::Forward).unwrap();
+    let [x0, y0, x1, y1] = w.map(|x| x * BY);
+    let mut p = [
+        (
+            Surface::Plane(plane),
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap(),
+        ),
+        (
+            Surface::Torus(torus),
+            Extent2d::from_bounds(0.0, -0.75, 0.5, -0.25).unwrap(),
+        ),
+    ];
+    for order in 0..2 {
+        let t = ask(&p, false).unwrap_or_else(|e| panic!("order {order}: {e:?}"));
+        for q in truth(w) {
+            let off = away(&t, Point3::from(q.map(|x| x * BY)));
+            assert!(
+                off < 1e-3,
+                "order {order}: {q:?} is {off:e} from every branch"
+            );
+        }
+        p.swap(0, 1);
+    }
+}
+
 /// Two tori of one tube radius and one height, their axes parallel, tangent along the top where
 /// their circles cross: a crossing node at the corner of a window 4e-4 of a turn deep. With
 /// `w = rho - major` of each, they meet where `w_a = w_b` or `w_a = -w_b`; both windows hold

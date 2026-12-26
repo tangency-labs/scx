@@ -3543,8 +3543,9 @@ pub fn enclose_volume(
 /// As [`enclose_volume`] for the body whose procedural faces are their nets (a NURBS surface
 /// each, within [`Procedural::bound`](scx_surface::Procedural::bound) of the definition in
 /// value): a true enclosure of that body, with no term for the gap between a net and its
-/// definition, whose slope the net does not certify. Identical to [`enclose_volume`] on a
-/// body with no procedural face.
+/// definition, whose slope the net does not certify, nor for a definition that rests on an estimate
+/// ([`scx_surface::Surface::rests_on`]). Identical to [`enclose_volume`] on a body with no procedural
+/// face.
 ///
 /// # Errors
 ///

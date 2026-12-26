@@ -31,7 +31,10 @@ use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, Coarse, CompatibleCurves, KnotVector, NurbsError, less_point};
 
-use crate::{Boundary, Net, NetCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
+use crate::collapse::{near_product, product_and_error, same_product};
+use crate::{
+    Boundary, Net, NetCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result, SideOrigin,
+};
 
 /// A row of a valid surface was refused as a curve.
 const LINE: NurbsSurfaceError = NurbsSurfaceError::Defect {
@@ -42,6 +45,69 @@ const LINE: NurbsSurfaceError = NurbsSurfaceError::Defect {
 pub(crate) const PIECES: NurbsSurfaceError = NurbsSurfaceError::Defect {
     why: "the edited lines do not form one net",
 };
+
+/// A control point, its stored homogeneous point and its weight.
+type Control<const D: usize> = ([f64; D], [f64; D], f64);
+
+/// The one point the control points `cells` of a side are, and whether they are equal: equal, and
+/// each stored homogeneous point its rounded product with the weight; or the homogeneous points
+/// proportional exactly, and the point their quotient, rounded.
+fn one_point<const D: usize>(
+    cells: &(impl Iterator<Item = Control<D>> + Clone),
+) -> Option<([f64; D], bool)> {
+    let (p0, x0, w0) = cells.clone().next()?;
+    if cells
+        .clone()
+        .all(|(p, x, w)| p == p0 && x == p.map(|c| c * w))
+    {
+        return Some((p0, true));
+    }
+    let proportional = |(_, x, w): Control<D>| {
+        x.iter()
+            .zip(x0)
+            .all(|(&x, x0)| same_product([x, w0], [x0, w]))
+    };
+    // correctly rounded, and so one for every control point of the side
+    cells
+        .clone()
+        .all(proportional)
+        .then(|| (x0.map(|x| x / w0), false))
+}
+
+/// Whether the control points `cells` of a side are one point to the pin's `gamma(32)`
+/// (`detect_pole`): the point of a unit weight where there is one, else the first.
+fn near_point<const D: usize>(cells: &(impl Iterator<Item = Control<D>> + Clone)) -> bool {
+    let mut all = cells.clone();
+    let Some((_, x0, w0)) = (cells.clone().find(|&(_, _, w)| w == 1.0)).or_else(|| all.next())
+    else {
+        return false;
+    };
+    let a = x0.map(|x| x * (1.0 / w0));
+    (cells.clone()).all(|(_, x, w)| {
+        let mut near = x.iter().zip(a).map(|(&x, a)| near_product(x, a, w));
+        near.all(|miss| miss.is_some())
+    })
+}
+
+/// The places in a net of `rows` by `cols` on its side `side`.
+fn side_cells(
+    (rows, cols): (usize, usize),
+    side: Boundary,
+) -> impl Iterator<Item = (usize, usize)> + Clone {
+    let along_v = matches!(side, Boundary::UMin | Boundary::UMax);
+    let k = match side {
+        Boundary::UMin | Boundary::VMin => 0,
+        Boundary::UMax => rows.saturating_sub(1),
+        Boundary::VMax => cols.saturating_sub(1),
+    };
+    (0..if along_v { cols } else { rows }).map(move |l| if along_v { (k, l) } else { (l, k) })
+}
+
+/// The control point of weight `w` on a side that is the point `a`: `a`, and its homogeneous point the
+/// rounded product.
+fn written<const D: usize>(a: &[f64; D], w: f64) -> Control<D> {
+    (*a, a.map(|c| c * w), w)
+}
 
 /// The point whose coordinates are `f` of `p`'s and `q`'s.
 fn mix<const D: usize>(p: &[f64; D], q: &[f64; D], f: impl Fn(f64, f64) -> f64) -> [f64; D] {
@@ -64,11 +130,11 @@ impl<const D: usize> NurbsSurface<D> {
     ///
     /// The surface keeps its parameters, so a period goes with it (PF827).
     pub fn insert_knot(&self, axis: ParamAxis, t: f64, times: usize) -> Result<Self> {
-        let [s] = self.edit_lines(axis, |c| Ok([c.insert_knot(t, times)?]))?;
+        let [s] = self.edit_lines(axis, [[true; 2]], |c| Ok([c.insert_knot(t, times)?]))?;
         Ok(if times == 0 {
             self.clone()
         } else {
-            s.with_periods_of(self.periods())
+            s.with_periods_of(self.periods()).with_poles_of(self)
         })
     }
 
@@ -84,11 +150,11 @@ impl<const D: usize> NurbsSurface<D> {
     ///
     /// The surface keeps its parameters, so a period goes with it (PF827).
     pub fn elevate(&self, axis: ParamAxis, times: usize) -> Result<Self> {
-        let [s] = self.edit_lines(axis, |c| Ok([c.elevate(times)?]))?;
+        let [s] = self.edit_lines(axis, [[true; 2]], |c| Ok([c.elevate(times)?]))?;
         Ok(if times == 0 {
             self.clone()
         } else {
-            s.with_periods_of(self.periods())
+            s.with_periods_of(self.periods()).with_poles_of(self)
         })
     }
 
@@ -104,10 +170,24 @@ impl<const D: usize> NurbsSurface<D> {
     /// Each piece keeps the period of the other direction, whose parameters it keeps; along
     /// `axis` it ends at `t` and has none (PF827).
     pub fn split(&self, axis: ParamAxis, t: f64) -> Result<(Self, Self)> {
+        let (below, above) = self.split_rounded(axis, t)?;
+        Ok((below.with_poles_of(self), above.with_poles_of(self)))
+    }
+
+    /// [`NurbsSurface::split`] with a side of one point left as the lines' own rounding has it, a
+    /// rounding or so apart (row `PF7215`): for a cut read within its rounding bound. Each line's cut then
+    /// reads that line alone, so a cut of the few lines a window meets has the whole net's numbers.
+    /// A side known to be a point is then its numbers and no more; a side that is one by an older
+    /// record's estimate stays one ([`SideOrigin::Older`]) in each piece, though its points may now be equal.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::split`].
+    pub fn split_rounded(&self, axis: ParamAxis, t: f64) -> Result<(Self, Self)> {
         self.split_with(axis, t, CompatibleCurves::split)
     }
 
-    /// [`NurbsSurface::split`] inserting with the direct factors
+    /// [`NurbsSurface::split_rounded`] inserting with the direct factors
     /// ([`CompatibleCurves::split_direct`]), for [`NurbsSurface::restrict_direct`].
     pub(crate) fn split_direct(&self, axis: ParamAxis, t: f64) -> Result<(Self, Self)> {
         self.split_with(axis, t, CompatibleCurves::split_direct)
@@ -124,7 +204,7 @@ impl<const D: usize> NurbsSurface<D> {
         )
             -> core::result::Result<(CompatibleCurves<D>, CompatibleCurves<D>), NurbsError>,
     ) -> Result<(Self, Self)> {
-        let [below, above] = self.edit_lines(axis, |c| {
+        let [below, above] = self.edit_lines(axis, [[true, false], [false, true]], |c| {
             let (l, r) = split(c, t)?;
             Ok([l, r])
         })?;
@@ -179,9 +259,10 @@ impl<const D: usize> NurbsSurface<D> {
         };
         let u = moved(ParamAxis::U, to.x_interval())?;
         let v = moved(ParamAxis::V, to.y_interval())?;
+        let sides = *self.side_origins();
         let made = match (self.weighted_points(), self.weights()) {
-            (Some(p), Some(w)) => Self::from_homogeneous(u, v, p.clone(), w.clone()),
-            _ => Self::new(u, v, self.points().clone(), None),
+            (Some(p), Some(w)) => Self::remade_homogeneous(u, v, p.clone(), w.clone(), sides),
+            _ => Self::remade(u, v, self.points().clone(), None, sides),
         }?;
         Ok(made.with_periods_of(kept))
     }
@@ -228,11 +309,23 @@ impl<const D: usize> NurbsSurface<D> {
                     .lines(axis)?
                     .extended_bounded(want, bound)
                     .map_err(|cause| NurbsSurfaceError::Edit { axis, cause })?;
-                s = s.with_lines(axis, lines)?;
+                let kept = [want.min() >= have.min(), want.max() <= have.max()];
+                s = s.with_lines(axis, lines, kept)?;
                 bound = b;
             }
         }
-        Ok((s, bound))
+        if s.domain() == d {
+            return Ok((s, bound));
+        }
+        // a side the box does not run past is the point it was, longer or not (row `PF7215`)
+        let poled = s.clone().with_poles_of(self);
+        let moved = poled.moved_from(&s);
+        let bound = if moved > 0.0 {
+            round_up(bound + moved)
+        } else {
+            bound
+        };
+        Ok((poled, bound))
     }
 
     /// [`Self::extended`], and a certified bound on how far it is, at any parameter, from the
@@ -293,9 +386,11 @@ impl<const D: usize> NurbsSurface<D> {
     /// one that [`Self::extrusion_within`] reads.
     ///
     /// A ruling's new end at `x` is `a P0 + b P1`, `a = (s1 - x) / (s1 - s0)`,
-    /// `b = (x - s0) / (s1 - s0)` over the old span `[s0, s1]`: on the homogeneous points, or,
-    /// where the pair's weights are one value, on the Cartesian points with that weight kept,
-    /// which is the same point (an extrusion's pairs keep one weight each). The bound is
+    /// `b = (x - s0) / (s1 - s0)` over the old span `[s0, s1]`: on a rational net's stored
+    /// homogeneous points, the ones it is evaluated on, with the pair's weight kept where it is
+    /// one value (an extrusion's pairs keep one weight each). So two rows that only divide to one
+    /// point stay two, and a coordinate lost under the normal range in the stored product is not
+    /// read again from the Cartesian point and carried out with the ruling (row `PF7972`). The bound is
     /// [`Self::extended_bounded`]'s times `|a| + |b|`, plus the interpolation's rounding:
     /// how far each control coordinate is from the exact segment's ends.
     ///
@@ -304,8 +399,41 @@ impl<const D: usize> NurbsSurface<D> {
     /// Those of [`Self::extended_bounded`]; [`NurbsSurfaceError::Edit`] with
     /// [`NurbsError::Weight`] where a continued weight is not positive.
     pub fn extended_ruled_bounded(&self, to: Extent2d) -> Result<(Self, f64)> {
+        let (s, bound, _) = self.ruled_run_on(to)?;
+        Ok((s, bound))
+    }
+
+    /// [`Self::extended_ruled_bounded`], and a certified bound on how far it is, at any parameter, from
+    /// the surface's exact continuation (this surface itself, on its domain, which it keeps to rounding
+    /// only): as [`Self::extended_within`]'s, `None` where that has none (row `PF7972`).
+    ///
+    /// Where nothing is continued across the rulings and each keeps one weight along it, as an
+    /// extrusion's do, the weights are the exact continuation's own. Both surfaces are then one
+    /// combination, of factors that sum to 1 and none below 0, of control points within the
+    /// interpolation's rounding of each other, and so within that at every parameter.
+    /// [`Self::moved_by`] would count the weights as moved too, by the size of the points: 6e-6 for a
+    /// part standing 4096 out, where this is under 1e-9.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::extended_ruled_bounded`].
+    pub fn extended_ruled_within(&self, to: Extent2d) -> Result<(Self, Option<f64>)> {
+        let (s, bound, points) = self.ruled_run_on(to)?;
+        let within = match points {
+            #[allow(clippy::cast_precision_loss, clippy::arithmetic_side_effects)]
+            // D is a small dimension
+            Some(by) => Some((D as f64).sqrt() * by * (1.0 + gamma(D + 8))),
+            None => s.moved_by(bound),
+        };
+        Ok((s, within))
+    }
+
+    /// [`Self::extended_ruled_bounded`], and how far each coordinate of its control points is from the
+    /// exact continuation's where the weights are exactly that one's; `None` where they may not be.
+    fn ruled_run_on(&self, to: Extent2d) -> Result<(Self, f64, Option<f64>)> {
         if self.ruling_pairs().is_none() {
-            return self.extended_bounded(to);
+            let (s, bound) = self.extended_bounded(to)?;
+            return Ok((s, bound, None));
         }
         let ruled = if self.degree(ParamAxis::U) == 1 && self.points().nrows() == 2 {
             ParamAxis::U
@@ -327,7 +455,7 @@ impl<const D: usize> NurbsSurface<D> {
         let (s, bound) = self.extended_bounded(other)?;
         let (lo, hi) = (want.min().min(have.min()), want.max().max(have.max()));
         if lo == have.min() && hi == have.max() {
-            return Ok((s, bound));
+            return Ok((s, bound, None));
         }
         let (s0, s1) = (have.min(), have.max());
         let factors = |x: f64| ((s1 - x) / (s1 - s0), (x - s0) / (s1 - s0));
@@ -340,9 +468,13 @@ impl<const D: usize> NurbsSurface<D> {
             return Err(edit(NurbsError::EmptyDomain { at: lo }));
         }
         let pairs = s.ruling_pairs().ok_or(PIECES)?;
-        let mut points = s.points().clone();
+        // a rational net's homogeneous points, a polynomial one's own
+        let stored = s.weighted_points().unwrap_or_else(|| s.points());
+        let mut points = stored.clone();
         let mut weights = s.weights().cloned();
-        let mut largest = 0.0f64;
+        let (mut largest, mut farthest, mut least) = (0.0f64, 0.0f64, 1.0f64);
+        // nothing moved across the rulings: every weight one, or kept along its ruling
+        let mut kept = bound == 0.0;
         for [p, q] in pairs {
             let (p0, p1) = (
                 *s.points().get(p.0, p.1).ok_or(PIECES)?,
@@ -355,21 +487,24 @@ impl<const D: usize> NurbsSurface<D> {
                 ),
                 None => (1.0, 1.0),
             };
-            let mut ends = [(p0, w0); 2];
+            kept &= w0 == w1;
+            least = least.min(w0).min(w1);
+            let (h0, h1) = (
+                *stored.get(p.0, p.1).ok_or(PIECES)?,
+                *stored.get(q.0, q.1).ok_or(PIECES)?,
+            );
+            farthest = p0.iter().chain(&p1).fold(farthest, |m, x| m.max(x.abs()));
+            let mut ends = [(h0, w0); 2];
             for (end, x) in ends.iter_mut().zip([lo, hi]) {
                 let (a, b) = factors(x);
-                *end = if w0 == w1 {
-                    (mix(&p0, &p1, |x, y| a * x + b * y), w0)
-                } else {
-                    let w = a * w0 + b * w1;
-                    if !(w.is_finite() && w > 0.0) {
-                        return Err(edit(NurbsError::Weight {
-                            index: p.0.max(p.1),
-                            weight: w,
-                        }));
-                    }
-                    (mix(&p0, &p1, |x, y| (a * w0 * x + b * w1 * y) / w), w)
-                };
+                let w = if w0 == w1 { w0 } else { a * w0 + b * w1 };
+                if !(w.is_finite() && w > 0.0) {
+                    return Err(edit(NurbsError::Weight {
+                        index: p.0.max(p.1),
+                        weight: w,
+                    }));
+                }
+                *end = (mix(&h0, &h1, |x, y| a * x + b * y), w);
                 largest = largest.max(
                     w0.abs().max(w1.abs())
                         * p0.iter().chain(&p1).fold(1.0f64, |m, x| m.max(x.abs())),
@@ -397,12 +532,25 @@ impl<const D: usize> NurbsSurface<D> {
         }) {
             *p = None;
         }
-        let grown = Self::new(u, v, points, weights)?.with_periods_of(periods);
+        // an end moved out is new points; one that stays is the old points, bit for bit
+        let sides = s.kept_sides(ruled, [lo == s0, hi == s1]);
+        let run_on = match weights {
+            Some(w) => Self::remade_homogeneous(u, v, points, w, sides),
+            None => Self::remade(u, v, points, None, sides),
+        }?
+        .with_periods_of(periods);
+        let grown = run_on.clone().with_poles_of(&s);
+        let moved = grown.moved_from(&run_on);
         // each new coordinate is a combination of two old ones with factors summing in size
-        // to `reach`, rounded in the factors, the products, the sum and the division, and by
-        // half the least subnormal in each product under the normal range
-        let rounding = 16.0 * f64::EPSILON * reach * largest + f64::from_bits(8);
-        Ok((grown, reach * bound + rounding))
+        // to `reach`, rounded in the factors, the products and the sum, and by half the
+        // least subnormal in each product under the normal range: the old ones are the net's own,
+        // so no loss in them is carried out by `reach`; a side written as its pole moves it by `moved`
+        let rounding = 16.0 * f64::EPSILON * reach * largest + f64::from_bits(8) + 2.0 * moved;
+        // the same on a point, a product's loss under the normal range and a pole's move divided by
+        // its weight
+        let points =
+            16.0 * f64::EPSILON * reach * farthest + (f64::from_bits(8) + 2.0 * moved) / least;
+        Ok((grown, reach * bound + rounding, kept.then_some(points)))
     }
 
     /// The same surface traversed the other way along `axis`, with that parameter negated:
@@ -427,7 +575,12 @@ impl<const D: usize> NurbsSurface<D> {
             .weights()
             .zip(self.weighted_points())
             .map(|(w, wp)| (flip(w, axis), flip(wp, axis)));
-        Self::from_valid_parts(u, v, flip(self.points(), axis), rational)
+        let [u0, u1, v0, v1] = *self.side_origins();
+        let sides = match axis {
+            ParamAxis::U => [u1, u0, v0, v1],
+            ParamAxis::V => [u0, u1, v1, v0],
+        };
+        Self::from_valid_parts(u, v, flip(self.points(), axis), rational, sides)
             .with_periods_of(self.periods())
     }
 
@@ -478,6 +631,13 @@ impl<const D: usize> NurbsSurface<D> {
         };
         let (rows, u) = u.unwrap_or_else(|| whole(ParamAxis::U));
         let (cols, v) = v.unwrap_or_else(|| whole(ParamAxis::V));
+        // the sides of this net that are the piece's
+        let ends = [
+            rows.start == 0,
+            rows.end == self.points().nrows(),
+            cols.start == 0,
+            cols.end == self.points().ncols(),
+        ];
         let points = self
             .points()
             .block(rows.clone(), cols.clone())
@@ -489,7 +649,11 @@ impl<const D: usize> NurbsSurface<D> {
                 wp.block(rows, cols).ok_or(PIECES)?,
             )),
         };
-        let piece = Self::from_valid_parts(u, v, points, rational);
+        let mut sides = *self.side_origins();
+        for (side, _) in sides.iter_mut().zip(ends).filter(|(_, end)| !end) {
+            *side = SideOrigin::Unstated;
+        }
+        let piece = Self::from_valid_parts(u, v, points, rational, sides);
         Ok(Some(piece.with_periods_of(kept)))
     }
 
@@ -540,11 +704,13 @@ impl<const D: usize> NurbsSurface<D> {
             .weights()
             .zip(self.weighted_points())
             .map(|(w, wp)| (w.transposed(), wp.transposed()));
+        let [u0, u1, v0, v1] = *self.side_origins();
         Self::from_valid_parts(
             self.knot_vector(ParamAxis::V).clone(),
             self.knot_vector(ParamAxis::U).clone(),
             self.points().transposed(),
             rational,
+            [v0, v1, u0, u1],
         )
         .with_periods_of([self.period(ParamAxis::V), self.period(ParamAxis::U)])
     }
@@ -574,11 +740,316 @@ impl<const D: usize> NurbsSurface<D> {
         }
     }
 
+    /// The control points of `side`, in order.
+    fn side(&self, side: Boundary) -> impl Iterator<Item = Control<D>> + Clone {
+        side_cells((self.points().nrows(), self.points().ncols()), side)
+            .filter_map(|(i, j)| self.control(i, j))
+    }
+
+    /// The control point at `(i, j)`.
+    fn control(&self, i: usize, j: usize) -> Option<Control<D>> {
+        let p = *self.points().get(i, j)?;
+        Some(match self.weights().zip(self.weighted_points()) {
+            Some((ws, wp)) => (p, *wp.get(i, j)?, *ws.get(i, j)?),
+            None => (p, p, 1.0),
+        })
+    }
+
+    /// The point each side is, by [`Boundary::ALL`]'s order, where this net shows or carries it (row
+    /// `PF7215`): the point carried from the net it was made of ([`Self::with_poles_of`]); or its control
+    /// points are equal, and its stored homogeneous points that point times their weights, rounded; or
+    /// its stored homogeneous points are proportional exactly, and the point is their quotient, rounded.
+    ///
+    /// Each side along u shares a corner with each along v. Where one of either is a point all are one,
+    /// and have one number: the carried one, else that of equal points, else a quotient, the first by
+    /// that order.
+    ///
+    /// None at all where the net could not be written with these points: a product with a weight between
+    /// the side's least and greatest leaves the range its rounding is relative in; or a side that is no
+    /// point would become one by its new corner. Both are asked of this net alone, so that the pieces cut
+    /// from it are all written with the same points.
+    fn known_poles(&self) -> [Option<[f64; D]>; 4] {
+        let shape = (self.points().nrows(), self.points().ncols());
+        let [on_u, on_v] = [ParamAxis::U, ParamAxis::V].map(|a| self.knot_vector(a).is_clamped());
+        let mut found = [None; 4];
+        for ((to, side), origin) in found.iter_mut().zip(Boundary::ALL).zip(self.side_origins()) {
+            let clamped = match side {
+                Boundary::UMin | Boundary::UMax => on_u,
+                Boundary::VMin | Boundary::VMax => on_v,
+            };
+            if !clamped {
+                continue;
+            }
+            *to = match *origin {
+                SideOrigin::Point(p) => Some((p, 0_u8)),
+                SideOrigin::Unstated => {
+                    one_point(&self.side(side)).map(|(p, equal)| (p, 2 - u8::from(equal)))
+                }
+                // an estimate stays one, whatever its numbers round to
+                SideOrigin::Older => None,
+            };
+        }
+        if found == [None; 4] {
+            return [None; 4];
+        }
+        let along_u = |side: Boundary| matches!(side, Boundary::UMin | Boundary::UMax);
+        let any = |u: bool| {
+            found
+                .iter()
+                .zip(Boundary::ALL)
+                .any(|(p, side)| p.is_some() && along_u(side) == u)
+        };
+        if any(true) && any(false) {
+            let common = found
+                .iter()
+                .flatten()
+                .min_by_key(|(_, kind)| *kind)
+                .copied();
+            for to in found.iter_mut().filter(|to| to.is_some()) {
+                *to = common;
+            }
+        }
+        let points = found.map(|side| side.map(|(p, _)| p));
+        let in_range = points.iter().zip(Boundary::ALL).all(|(p, side)| {
+            let (Some(p), true) = (p, self.is_rational()) else {
+                return true;
+            };
+            let (lo, hi) = self
+                .side(side)
+                .fold((f64::INFINITY, 0.0_f64), |(lo, hi), (_, _, w)| {
+                    (lo.min(w), hi.max(w))
+                });
+            // a new weight is a mean of the side's, to a rounding of theirs
+            p.iter().all(|&x| {
+                product_and_error(x, 0.5 * lo).is_some() && product_and_error(x, 2.0 * hi).is_some()
+            })
+        });
+        let end_at = |side: Boundary, corner: usize| match (along_u(side), corner) {
+            (true, 0) => points[2],
+            (true, _) => points[3],
+            (false, 0) => points[0],
+            (false, _) => points[1],
+        };
+        let closes = Boundary::ALL.into_iter().zip(points).any(|(side, p)| {
+            if p.is_some() || one_point(&self.side(side)).is_some() {
+                return false;
+            }
+            let last = side_cells(shape, side).count().saturating_sub(1);
+            one_point(&self.side(side).enumerate().map(|(k, (p, x, w))| {
+                let corner = (k == 0 || k == last).then(|| end_at(side, k)).flatten();
+                corner.map_or((p, x, w), |a| written(&a, w))
+            }))
+            .is_some()
+        });
+        if in_range && !closes {
+            points
+        } else {
+            [None; 4]
+        }
+    }
+
+    /// This net, an edit of `source` on its parameters or a piece of it, with each side of it that is a
+    /// side of `source`, or a part of one, kept the point it is there ([`Self::known_poles`], row
+    /// `PF7215`). An edit combines the homogeneous points and the weights each with its own rounding, so
+    /// such a side came out as points a rounding apart: a very short edge, with a direction of its own and
+    /// no pole.
+    ///
+    /// Every control point of the side becomes `source`'s point `A`, and its homogeneous point the rounded
+    /// product of `A` with the weight here. The weights and everything off the side stay as they are: there a
+    /// control point is the rounded quotient of its homogeneous point, and a record tells the two apart by
+    /// the side's own word ([`SideOrigin::Point`]; row `PF8721`). The net carries `A` itself: a cut of it is
+    /// written with the same number, and its pole is read as `A` ([`crate::pole_factor`]).
+    ///
+    /// Two pieces of `source` have the same numbers along a line both end at, wherever the cuts alone gave
+    /// them the same: its control point on such a side, a corner of both, is written from the same `A` and
+    /// the same weight in each, whatever else either was cut by. So write the pole last, never between
+    /// two cuts.
+    ///
+    /// **How far a corner moves.** With `u` the unit roundoff, `A w` for the weight here is within `4 u |A| w`
+    /// of the homogeneous point written: two roundings, and two more on a side whose own point is another
+    /// number for the point it shares. What the cut gave was within its own rounding, so the two differ
+    /// by no more than those together: `crate::pole_factor::insertion_gap` holds both.
+    #[must_use]
+    pub fn with_poles_of(self, source: &Self) -> Self {
+        if self == *source {
+            return self.with_side_origins(*source.side_origins());
+        }
+        let mut points = source.known_poles();
+        let mut older = source.side_origins().map(SideOrigin::older);
+        for ((to, older), side) in points.iter_mut().zip(&mut older).zip(Boundary::ALL) {
+            let ends = |s: &Self| match side {
+                Boundary::UMin => s.knot_vector(ParamAxis::U).ends().0,
+                Boundary::UMax => s.knot_vector(ParamAxis::U).ends().1,
+                Boundary::VMin => s.knot_vector(ParamAxis::V).ends().0,
+                Boundary::VMax => s.knot_vector(ParamAxis::V).ends().1,
+            };
+            if ends(&self) != ends(source) {
+                (*to, *older) = (None, SideOrigin::Unstated);
+            }
+        }
+        let made = if points == [None; 4] {
+            self
+        } else {
+            self.written_with(points).unwrap_or(self)
+        };
+        let sides = made.sides_with(older);
+        made.with_side_origins(sides)
+    }
+
+    /// This net with each side the point `points` states for it, by [`Boundary::ALL`]'s order, as the
+    /// writer of a record knew it ([`SideOrigin::Point`], row `PF7215`). It is the writer's word: a net
+    /// whose side is a very short edge can have the same numbers. The side's control points become the point,
+    /// which their homogeneous points round to; no homogeneous point changes. What the numbers contradict is
+    /// dropped, the net unchanged: a side whose direction does not end clamped, a point that is not
+    /// finite, a product with a weight of the side that leaves the range its rounding is relative in,
+    /// or a stored homogeneous point that is not the point times its weight, rounded. All four are
+    /// dropped where two that share a corner are not one point.
+    #[must_use]
+    pub fn with_stated_points(self, points: [Option<[f64; D]>; 4]) -> Self {
+        let mut sides = [SideOrigin::Unstated; 4];
+        for ((to, side), point) in sides.iter_mut().zip(Boundary::ALL).zip(points) {
+            let Some(a) = point else { continue };
+            let holds = self.ends_clamped(side)
+                && a.iter().all(|x| x.is_finite())
+                && self.side(side).all(|(_, x, w)| {
+                    x == a.map(|c| c * w)
+                        && (!self.is_rational()
+                            || a.iter().all(|&c| product_and_error(c, w).is_some()))
+                });
+            if holds {
+                *to = SideOrigin::Point(a);
+            }
+        }
+        let [u0, u1, v0, v1] = sides.map(SideOrigin::point);
+        let apart = [u0, u1].into_iter().flatten().any(|a| {
+            let mut across = [v0, v1].into_iter().flatten();
+            across.any(|b| a != b)
+        });
+        if apart {
+            sides = [SideOrigin::Unstated; 4];
+        }
+        let mut net = self;
+        let shape = (net.points().nrows(), net.points().ncols());
+        for (side, origin) in Boundary::ALL.into_iter().zip(sides) {
+            if let SideOrigin::Point(a) = origin {
+                for (i, j) in side_cells(shape, side) {
+                    net.set_point(i, j, a);
+                }
+            }
+        }
+        net.with_side_origins(sides)
+    }
+
+    /// [`Self::with_stated_points`] for the sides `stated` to be points, and [`SideOrigin::Older`] kept
+    /// where stated: what a record of a net states of its sides, read back.
+    #[must_use]
+    pub fn with_stated_sides(self, stated: [SideOrigin<D>; 4]) -> Self {
+        let net = self.with_stated_points(stated.map(SideOrigin::point));
+        let mut sides = net.sides_with(stated);
+        for (to, side) in sides.iter_mut().zip(Boundary::ALL) {
+            if *to == SideOrigin::Older && !net.ends_clamped(side) {
+                *to = SideOrigin::Unstated;
+            }
+        }
+        net.with_side_origins(sides)
+    }
+
+    /// What is known of the sides here, and [`SideOrigin::Older`] where nothing is and `other` has it.
+    fn sides_with(&self, other: [SideOrigin<D>; 4]) -> [SideOrigin<D>; 4] {
+        let mut sides = *self.side_origins();
+        for (side, other) in sides.iter_mut().zip(other) {
+            if *side == SideOrigin::Unstated {
+                *side = other.older();
+            }
+        }
+        sides
+    }
+
+    /// This net, read from a file that does not state which sides are points, with each side that is
+    /// one point to `gamma(32)`, does not show itself exactly and has no word of its own marked
+    /// [`SideOrigin::Older`]: the sides an older kernel read as points (row `PF7215`), and those a net
+    /// from another system may have (row `PF8525`). A side wider than that is the edge it is. No number
+    /// changes.
+    #[must_use]
+    pub fn with_older_sides(self) -> Self {
+        let mut sides = *self.side_origins();
+        for (to, side) in sides.iter_mut().zip(Boundary::ALL) {
+            if *to == SideOrigin::Unstated
+                && self.ends_clamped(side)
+                && one_point(&self.side(side)).is_none()
+                && near_point(&self.side(side))
+            {
+                *to = SideOrigin::Older;
+            }
+        }
+        self.with_side_origins(sides)
+    }
+
+    /// The most any homogeneous coordinate of this net, `other` with sides written as points
+    /// ([`Self::with_poles_of`]), differs from `other`'s, rounded up.
+    fn moved_from(&self, other: &Self) -> f64 {
+        let of = |s: &Self| s.weighted_points().unwrap_or_else(|| s.points()).clone();
+        let (now, was) = (of(self), of(other));
+        let apart = (now.points().iter().flatten()).zip(was.points().iter().flatten());
+        apart
+            .filter(|(a, b)| a != b)
+            .fold(0.0_f64, |m, (a, b)| m.max(round_up((a - b).abs())))
+    }
+
+    /// Whether the direction across `side` ends clamped: the net's line there is then the side.
+    fn ends_clamped(&self, side: Boundary) -> bool {
+        self.knot_vector(side.along().opposite()).is_clamped()
+    }
+
+    /// This net with each side the point `points` has for it ([`Self::with_poles_of`]), and carrying it.
+    /// `None` only for a number that is not finite.
+    fn written_with(&self, points: [Option<[f64; D]>; 4]) -> Option<Self> {
+        let (rows, cols) = (self.points().nrows(), self.points().ncols());
+        let pole = |i: usize, j: usize| {
+            let on = [i == 0, i + 1 == rows, j == 0, j + 1 == cols];
+            on.into_iter()
+                .zip(points)
+                .find_map(|(on, p)| p.filter(|_| on))
+        };
+        let (mut at, mut stored) = (Vec::new(), Vec::new());
+        for i in 0..rows {
+            for j in 0..cols {
+                let (p, x, w) = self.control(i, j)?;
+                let (p, x, _) = pole(i, j).map_or((p, x, w), |a| written(&a, w));
+                at.push(p);
+                stored.push(x);
+            }
+        }
+        if !at.iter().chain(&stored).flatten().all(|x| x.is_finite()) {
+            return None;
+        }
+        let rational = match self.weights() {
+            Some(ws) => Some((ws.clone(), Net::new(rows, cols, stored).ok()?)),
+            None => None,
+        };
+        // a corner of a side of its own may have changed
+        let mut sides = self.side_origins().map(SideOrigin::older);
+        for (to, p) in sides.iter_mut().zip(points) {
+            *to = p.map_or(*to, SideOrigin::Point);
+        }
+        let knots = |axis| self.knot_vector(axis).clone();
+        let to = Self::from_valid_parts(
+            knots(ParamAxis::U),
+            knots(ParamAxis::V),
+            Net::new(rows, cols, at).ok()?,
+            rational,
+            sides,
+        );
+        Some(to.with_periods_of(self.periods()))
+    }
+
     /// The surfaces `N` edits of the lines along `axis` give: the lines as
-    /// [`CompatibleCurves`], edited together.
+    /// [`CompatibleCurves`], edited together. `ends` is, for each, whether its low and its high end along
+    /// `axis` are this surface's ([`Self::kept_sides`]).
     pub(crate) fn edit_lines<const N: usize>(
         &self,
         axis: ParamAxis,
+        ends: [[bool; 2]; N],
         edit: impl Fn(
             &CompatibleCurves<D>,
         ) -> core::result::Result<[CompatibleCurves<D>; N], NurbsError>,
@@ -586,8 +1057,8 @@ impl<const D: usize> NurbsSurface<D> {
         let edited =
             edit(&self.lines(axis)?).map_err(|cause| NurbsSurfaceError::Edit { axis, cause })?;
         let mut out = Vec::with_capacity(N);
-        for lines in edited {
-            out.push(self.with_lines(axis, lines)?);
+        for (lines, ends) in edited.into_iter().zip(ends) {
+            out.push(self.with_lines(axis, lines, ends)?);
         }
         out.try_into().map_err(|_| PIECES)
     }
@@ -611,9 +1082,32 @@ impl<const D: usize> NurbsSurface<D> {
         .map_err(|_| LINE)
     }
 
+    /// What is left of what is known of the sides where the lines along `axis` are written anew, each
+    /// coordinate with its own rounding: [`SideOrigin::Older`] on the sides along `axis`, and on those across
+    /// it where `ends` (low, high) says that end is still this surface's. A side known to be a point is
+    /// no longer its products; [`Self::with_poles_of`] writes it again.
+    pub(crate) fn kept_sides(&self, axis: ParamAxis, ends: [bool; 2]) -> [SideOrigin<D>; 4] {
+        let [lo, hi] = ends;
+        let kept = match axis {
+            ParamAxis::U => [lo, hi, true, true],
+            ParamAxis::V => [true, true, lo, hi],
+        };
+        let mut sides = self.side_origins().map(SideOrigin::older);
+        for (side, _) in sides.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
+            *side = SideOrigin::Unstated;
+        }
+        sides
+    }
+
     /// This surface with its lines along `axis` replaced by `lines` (the knots of the other
-    /// direction kept).
-    pub(crate) fn with_lines(&self, axis: ParamAxis, lines: CompatibleCurves<D>) -> Result<Self> {
+    /// direction kept), `ends` as [`Self::kept_sides`] has it.
+    pub(crate) fn with_lines(
+        &self,
+        axis: ParamAxis,
+        lines: CompatibleCurves<D>,
+        ends: [bool; 2],
+    ) -> Result<Self> {
+        let sides = self.kept_sides(axis, ends);
         let count = lines.count();
         let (knots, points, rational) = lines.into_parts();
         let n = knots.point_count();
@@ -629,11 +1123,50 @@ impl<const D: usize> NurbsSurface<D> {
             ParamAxis::U => (knots, self.knot_vector(ParamAxis::V).clone()),
             ParamAxis::V => (self.knot_vector(ParamAxis::U).clone(), knots),
         };
-        Ok(Self::from_valid_parts(u, v, points, rational))
+        Ok(Self::from_valid_parts(u, v, points, rational, sides))
+    }
+
+    /// Whether `points`, a net of this one's shape, has this net's own on `side`.
+    pub(crate) fn same_side(&self, points: &Net<[f64; D]>, side: Boundary) -> bool {
+        let own = self.points();
+        side_cells((own.nrows(), own.ncols()), side).all(|(i, j)| own.get(i, j) == points.get(i, j))
     }
 }
 
 impl NurbsSurface<3> {
+    /// This net with each side the point `points` has for it, by [`Boundary::ALL`]'s order, and the most any
+    /// point of the surface moves by it: a fit whose source is a point along a side, its own control points
+    /// there apart by the fit's roundings (row `PF9135`). `None` where no side is written: a side whose
+    /// direction does not end clamped is none, nor is a net whose numbers leave their range; and where two
+    /// sides that share a corner are to be two points.
+    ///
+    /// The surface is the numerators, convex combinations of the homogeneous points, over the weights,
+    /// which stay: three coordinates each moved by at most `m` move a point by at most `sqrt 3 m` over the
+    /// least weight, taken as `2 m`.
+    #[must_use]
+    pub fn with_sides_written(&self, points: [Option<[f64; 3]>; 4]) -> Option<(Self, f64)> {
+        let mut points = points;
+        for (to, side) in points.iter_mut().zip(Boundary::ALL) {
+            if !self.ends_clamped(side) {
+                *to = None;
+            }
+        }
+        let [u0, u1, v0, v1] = points;
+        let apart = [u0, u1].into_iter().flatten().any(|a| {
+            let mut across = [v0, v1].into_iter().flatten();
+            across.any(|b| a != b)
+        });
+        if points == [None; 4] || apart {
+            return None;
+        }
+        let made = self.written_with(points)?;
+        let least = (self.weights()).map_or(1.0, |w| {
+            w.points().iter().fold(f64::INFINITY, |m, &w| m.min(w))
+        });
+        let moved = round_up(2.0 * made.moved_from(self) / least);
+        (least > 0.0 && moved.is_finite()).then_some((made, moved))
+    }
+
     /// The surface mapped by the affine map `a`, `S'(u, v) = a(S(u, v))` (the pin's
     /// `Surface::transform`): each control point mapped, the weights and knots kept. A
     /// NURBS surface is an affine combination of its control points, so this is the mapped
@@ -653,10 +1186,22 @@ impl NurbsSurface<3> {
         if !a.is_finite() {
             return Err(NurbsSurfaceError::AffineNotFinite);
         }
-        let points = self.points().map(|&[x, y, z]| {
+        let map = |&[x, y, z]: &[f64; 3]| {
             let q = a.apply(Point3::new(x, y, z));
             [q.x, q.y, q.z]
-        });
+        };
+        let mut points = self.points().map(map);
+        // A side known to be a point is that point's image: equal points, as the net shows itself then
+        for (side, pole) in Boundary::ALL.into_iter().zip(self.pole_points()) {
+            let Some(to) = pole.as_ref().map(map) else {
+                continue;
+            };
+            for (i, j) in side_cells((points.nrows(), points.ncols()), side) {
+                if let Some(p) = points.row_mut(i).and_then(|row| row.get_mut(j)) {
+                    *p = to;
+                }
+            }
+        }
         let not_finite = |p: &[f64; 3]| p.iter().any(|x| !x.is_finite());
         if let Some((row, col, _)) = points.find(not_finite) {
             return Err(NurbsSurfaceError::Overflow(NetCause::NotFinite {
@@ -682,6 +1227,7 @@ impl NurbsSurface<3> {
             self.knot_vector(ParamAxis::V).clone(),
             points,
             rational,
+            self.side_origins().map(SideOrigin::older),
         )
         .with_periods_of(self.periods()))
     }
@@ -756,12 +1302,13 @@ impl NurbsSurface<3> {
         };
         let knots = |axis| self.knot_vector(axis).clone();
         let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
+        let sides = self.side_origins().map(SideOrigin::older);
         let moved = match (self.weights(), self.weighted_points()) {
             (Some(w), Some(h)) => {
                 let weighted = h.zip_map(w, |&h, &w| less(h, Some(w)));
-                Self::from_homogeneous(u, v, weighted, w.clone())?
+                Self::remade_homogeneous(u, v, weighted, w.clone(), sides)?
             }
-            _ => Self::new(u, v, self.points().map(|&p| less(p, None)), None)?,
+            _ => Self::remade(u, v, self.points().map(|&p| less(p, None)), None, sides)?,
         };
         Ok((moved.with_periods_of(self.periods()), off))
     }
@@ -792,7 +1339,11 @@ impl NurbsSurface<3> {
         let row = |i: usize| one(Box::new((0..cols).map(move |j| net.get(i, j))));
         let col = |j: usize| one(Box::new((0..rows).map(move |i| net.get(i, j))));
         let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
-        let sides = [row(0), row(last_row), col(0), col(last_col)];
+        let carried = self.pole_points();
+        let known = carried.map(|side| side.is_some());
+        let equal = [row(0), row(last_row), col(0), col(last_col)];
+        let sides =
+            [0, 1, 2, 3].map(|k| known.get(k) == Some(&true) || equal.get(k) == Some(&true));
         if sides == [false; 4] {
             return Ok((moved, off, false));
         }
@@ -812,6 +1363,11 @@ impl NurbsSurface<3> {
                     weighted.push(to);
                     continue;
                 }
+                let p = on
+                    .iter()
+                    .zip(carried)
+                    .find_map(|(on, side)| side.filter(|_| *on))
+                    .unwrap_or(p);
                 // the one point moved, and how far the stored numerator's exact place is from it
                 let (mut to, mut by) = ([0.0; 3], [0.0; 3]);
                 for ((((to, by), p), h), c) in to.iter_mut().zip(&mut by).zip(p).zip(h).zip(c) {
@@ -826,8 +1382,13 @@ impl NurbsSurface<3> {
         let weighted = Net::new(rows, cols, weighted)?;
         let knots = |axis| self.knot_vector(axis).clone();
         let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
-        let moved = Self::from_homogeneous(u, v, weighted, w.clone())?;
-        Ok((moved.with_periods_of(self.periods()), off, true))
+        let sides = self.side_origins().map(|side| match side {
+            SideOrigin::Point(p) => SideOrigin::Point(mix(&p, &c, |p, c| p - c)),
+            other => other,
+        });
+        let moved = Self::remade_homogeneous(u, v, weighted, w.clone(), sides)?
+            .with_periods_of(self.periods());
+        Ok((moved, off, true))
     }
 }
 
@@ -874,7 +1435,7 @@ impl NurbsSurface<3> {
         }
         let lines = self.lines(axis).ok()?;
         let c = lines.coarsened(Some(self.knot_vector(other)), tolerance)?;
-        let mut shape = self.with_lines(axis, c.shape).ok()?;
+        let mut shape = self.with_lines(axis, c.shape, [true; 2]).ok()?;
         for a in [ParamAxis::U, ParamAxis::V] {
             if self.period(a).is_some() {
                 shape = shape.clone().with_period(a).unwrap_or(shape);
@@ -912,6 +1473,29 @@ mod tests {
 
     const AXES: [ParamAxis; 2] = [ParamAxis::U, ParamAxis::V];
     const ABOVE: (Side, Side) = (Side::Above, Side::Above);
+
+    /// A side written as a point says how far the surface moves by it, in space, and two sides that
+    /// share a corner are not written as two points (row `PF9135`).
+    #[test]
+    fn a_side_written_as_a_point_says_how_far_it_moves() {
+        let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let s = NurbsSurface::new(kv(), kv(), Net::new(2, 2, vec![[0.0; 3]; 4]).unwrap(), None);
+        let s = s.unwrap();
+        let one = Some([1.0; 3]);
+        let (made, moved) = s.with_sides_written([one, None, None, None]).unwrap();
+        assert!(
+            made.points()
+                .points()
+                .iter()
+                .take(2)
+                .all(|p| *p == [1.0; 3])
+        );
+        assert!(3.0_f64.sqrt() <= moved && moved <= 2.1, "{moved}");
+        assert!(s.with_sides_written([one, None, one, None]).is_some());
+        let two = Some([2.0, 1.0, 1.0]);
+        assert!(s.with_sides_written([one, None, two, None]).is_none());
+        assert!(s.with_sides_written([None; 4]).is_none());
+    }
 
     /// The first interior knot repeated `p + 1` times.
     fn has_break_in(p: usize, knots: &[f64]) -> bool {
@@ -1716,6 +2300,97 @@ mod tests {
         let inside = Extent2d::from_bounds(-0.3, 0.2, 1.25, 0.6).unwrap();
         let (kept, _) = n.extended_ruled_bounded(inside).unwrap();
         assert_eq!(kept.knot_vector(ParamAxis::V), n.knot_vector(ParamAxis::V));
+    }
+
+    /// Row `PF7972`: 7 and the next double above it, over the weight 3, divide to one point. A net
+    /// given by such homogeneous points is run on along its rulings on them, so its two end rows
+    /// stay two, and the end of a ruling that does not move is the one it had, to the bit.
+    #[test]
+    fn a_net_given_by_its_homogeneous_points_is_run_on_on_them() {
+        let above = 7.0_f64.next_up();
+        let rows: Vec<[f64; 3]> = [[0.0, 7.0], [6.0, 9.0], [0.0, above]]
+            .into_iter()
+            .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 3.0]])
+            .collect();
+        let n = NurbsSurface::from_homogeneous(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, rows.clone()).unwrap(),
+            Net::new(3, 2, vec![3.0; 6]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(n.points().row(0), n.points().row(2));
+        let to = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.5).unwrap();
+        let (run, by) = n.extended_ruled_within(to).unwrap();
+        assert!(by.unwrap() < 1e-13);
+        let h = run.weighted_points().unwrap();
+        for (i, row) in rows.iter().step_by(2).enumerate() {
+            assert_eq!(h.get(i, 0), Some(row));
+        }
+        assert_ne!(h.row(0), h.row(2));
+    }
+
+    /// Row `PF7972`, the reviewer's net: a square whose far side has `z = 2^-24` and whose weights
+    /// are `2^-1052`, so every stored `w z` is 0 and the surface is `z = 0`. Run on 512 spans along
+    /// its rulings, either way round, it stays there: read from the points, `z` would be carried
+    /// out to 3.05e-5, past the bound given. Every coordinate is within both bounds of the exact.
+    #[test]
+    fn a_coordinate_lost_in_a_small_weight_is_not_carried_out_along_the_rulings() {
+        let (w, e) = (f64::from_bits(1 << 22), fmath::powi(0.5, 24));
+        let num = |i: usize| f64::from(u32::try_from(i).unwrap());
+        let line = |n: usize| {
+            let ends = (0..n).map(|i| num(i) / num(n - 1));
+            let knots = core::iter::once(0.0).chain(ends).chain([1.0]);
+            KnotVector::new(1, knots.collect()).unwrap()
+        };
+        // two points along the rulings, two or three across them (a net two both ways runs on in u)
+        for (flip, across) in [(false, 2), (false, 3), (true, 3)] {
+            let sizes = if flip { (across, 2) } else { (2, across) };
+            let mut points = Vec::new();
+            for i in 0..sizes.0 {
+                for j in 0..sizes.1 {
+                    let (r, c) = if flip { (j, i) } else { (i, j) };
+                    let c = num(c) / num(across - 1);
+                    points.push([num(r), c, if r == 1 { e } else { 0.0 }]);
+                }
+            }
+            let n = NurbsSurface::new(
+                line(sizes.0),
+                line(sizes.1),
+                Net::new(sizes.0, sizes.1, points).unwrap(),
+                Some(Net::new(sizes.0, sizes.1, vec![w; 2 * across]).unwrap()),
+            )
+            .unwrap();
+            assert!(
+                n.weighted_points()
+                    .unwrap()
+                    .points()
+                    .iter()
+                    .all(|p| p[2] == 0.0)
+            );
+            for far in [32.0, 128.0, 512.0] {
+                let (x, y) = if flip { (1.0, far) } else { (far, 1.0) };
+                let to = Extent2d::from_bounds(0.0, 0.0, x, y).unwrap();
+                let (run, by) = n.extended_ruled_within(to).unwrap();
+                let (by, held) = (by.unwrap(), n.extended_ruled_bounded(to).unwrap().1);
+                assert_eq!(run.domain(), to);
+                let h = run.weighted_points().unwrap();
+                for i in 0..sizes.0 {
+                    for j in 0..sizes.1 {
+                        let (r, c) = if flip { (j, i) } else { (i, j) };
+                        let exact = [far * num(r), num(c) / num(across - 1), 0.0];
+                        for ((h, p), x) in (h.get(i, j).unwrap().iter())
+                            .zip(run.points().get(i, j).unwrap())
+                            .zip(exact)
+                        {
+                            assert!((h - w * x).abs() <= held, "{flip} {far}: {h:e} for {x}");
+                            assert!((p - x).abs() <= by, "{flip} {far}: {p:e} for {x}");
+                        }
+                        assert_eq!(h.get(i, j).unwrap()[2], 0.0, "{flip} {far}");
+                    }
+                }
+            }
+        }
     }
 
     /// The unit square `(u, v, 0)` with four equal weights `w` is the same surface at any `w`.

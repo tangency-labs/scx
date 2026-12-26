@@ -1287,3 +1287,37 @@ fn a_tube_coped_to_a_saddle_is_read_beside_a_plate_on_the_same_base() {
     assert!(on(&tube).is_empty(), "a round tube has no straight foot");
     assert_eq!(on(&plate).len(), 4);
 }
+
+/// Row PF9329: a D post (half a disc of radius 15 on its chord) welded all round at its foot.
+/// The wrap at each end of the chord is a cone whose last ruling is the arc's bead's own end,
+/// from the floor to the cone's apex. The weld is its section along the arc and the chord, and
+/// the two wraps, a quarter turn each: the section's centroid is `l / 3` out from the walls
+/// (Pappus). The arc's bead is a net, so the volume is held to 1e-5 (2.4e-6 off as built).
+#[test]
+fn flat_beads_all_round_a_d_post_wrap_at_every_size() {
+    const R: f64 = 15.0;
+    let chord = line((-R, 0.0), (R, 0.0));
+    let arc = Segment::Arc {
+        centre: Point2::new(0.0, 0.0),
+        start: Point2::new(R, 0.0),
+        end: Point2::new(-R, 0.0),
+        sense: Sense::Forward,
+    };
+    let part = curved_walls(vec![chord, arc]);
+    let feet = [pick(&part, [0.0, 0.0, 0.0]), pick(&part, [0.0, R, 0.0])];
+    for throat in [2.0, 2.5, 2.8, 3.0, 3.5] {
+        let l = throat * core::f64::consts::SQRT_2;
+        let ws = try_welds(&part, &feet.map(|e| (e, l)), 0.0)
+            .unwrap_or_else(|e| panic!("throat {throat}: {e}"));
+        let [w] = &ws[..] else {
+            panic!("throat {throat}: {} welds", ws.len())
+        };
+        assert_eq!(class(w.body()), Class::Solid, "throat {throat}");
+        let want = l * l / 2.0 * (PI * R + 2.0 * R + 2.0 * PI * l / 3.0);
+        let got = volume(w.body());
+        assert!(
+            (got - want).abs() < 1e-5 * want,
+            "throat {throat}: {got} against {want}"
+        );
+    }
+}

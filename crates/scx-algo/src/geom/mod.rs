@@ -32,6 +32,7 @@
 //! `geom::Ball`, Welzl); [`align_321`] is the pin's 3-2-1 datum alignment of measured points
 //! (`scan_align`, #14353); [`datum`] holds the pin's construction datums (`geom::datum`, #23716),
 //! the planes, lines and points built from other geometry with typed refusals;
+//! [`datum_system`] makes one frame of an ordered list of them and says which motions stay free;
 //! [`endpoint_incidence`] indexes edge ends for degree-two walks (#25630); [`footprint`]
 //! decides whether a path runs through a profile's inside; [`polyline`]
 //! thins a 3-D stroke and [`segment_band`] finds where a trace touches an eraser's band (the
@@ -41,13 +42,15 @@
 //! an endless plane) are SolidCraft's `cad_geom::plane_geom` (PF5069), and [`loop_flatten`] (nearly
 //! flat measured loops put onto their planes) its `cad_geom::loop_flatten` (PF5074). [`chain`]
 //! joins curves and joints end to end from their ends alone, SolidCraft's `cad_geom::chain` and
-//! `run::joined` (PF5072).
+//! `run::joined` (PF5072). [`placement_chain`] proves the range a chain of shifts, turns and fixed
+//! placements ends in while its numbers vary, SolidCraft's `cad_geom::placement_chain` (issue 522).
 
 pub mod align_321;
 pub mod ball;
 pub mod chain;
 pub mod cylinder_circle;
 pub mod datum;
+pub mod datum_system;
 pub mod endpoint_incidence;
 pub mod fit;
 pub mod flat_face;
@@ -55,6 +58,7 @@ pub mod footprint;
 pub mod line;
 pub mod loop_flatten;
 pub mod paper_line;
+pub mod placement_chain;
 pub mod plane;
 pub mod plane_gap;
 pub mod polygon;

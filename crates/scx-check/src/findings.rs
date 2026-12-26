@@ -1087,9 +1087,11 @@ pub struct Findings {
     /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
     /// In every mode, each blend's face whose search for folds was left open owes
     /// [`Owed::BlendFaceFold`] (row PF7199), and so does each that [`check_edit`] and
-    /// [`check_since`] did not ask, the edit having left it as it was (row PF9283). Under
-    /// [`Scope::Full`] each shell too thin for a ray to tell which way it faces, or which side of
-    /// another it lies on, owes [`Owed::ShellFacing`] (row PF9299).
+    /// [`check_since`] did not ask, the edit having left it as it was (row PF9283). Each face on an
+    /// offset of a pole read by estimate owes [`Owed::LegacyPole`] (row PF7215): the rest is checked
+    /// of the surface as it is defined. Under [`Scope::Full`] each shell too thin for a ray to tell
+    /// which way it faces, or which side of another it lies on, owes [`Owed::ShellFacing`] (row
+    /// PF9299).
     pub unchecked: Vec<(Entity, Owed)>,
     /// Whether a question ran out of its share of the budget that `undecided` does not say it
     /// of ([`Findings::ran_short`]).
@@ -1637,6 +1639,15 @@ fn own_deferrals(body: &Brep, only: Option<&[EdgeId]>) -> Vec<(Entity, Owed)> {
     out
 }
 
+/// Each face of `body` whose surface is defined on an estimate, with what it owes
+/// ([`scx_surface::Surface::rests_on`], row PF7215): what the check proves of it, it proves of the
+/// surface so defined.
+fn on_estimates(body: &Brep) -> Vec<(Entity, Owed)> {
+    body.faces()
+        .filter_map(|f| Some((Entity::Face(f.id()), f.surface().rests_on()?)))
+        .collect()
+}
+
 /// Each face of `unasked`, the face pairs a check at [`Scope::Feature`] did not ask, owing
 /// [`Owed::CrossPairs`] (row PF3765): whether it crosses the other face of each such pair is
 /// unproved, never taken as checked. The pairs owed are those of [`faces_cross`] whose two
@@ -1727,7 +1738,7 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
             },
             knees: Vec::new(),
             vanishing_touches: Vec::new(),
-            unchecked: Vec::new(),
+            unchecked: on_estimates(body),
             short: false,
         })
     })
@@ -2348,6 +2359,8 @@ fn checked(
         // a sampled decision's entities, under every mode (research 105 §5.2): the check
         // proves gaps, but a branch the pin's samples picked leaves nothing for it to prove
         unchecked.extend(scx_brep::op::decided(body));
+        // a face whose surface is defined on an estimate, whatever is proved about it (row PF7215)
+        unchecked.extend(on_estimates(body));
         let clear = clearance::run(body, budget, cx.stop)?;
         let twins = clearance::edges(body, budget, cx.stop)?;
         let chained = clearance::chains(body, budget, cx.stop)?;

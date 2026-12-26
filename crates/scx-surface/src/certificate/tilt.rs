@@ -67,10 +67,54 @@ const MAX_PIECES: usize = 1 << 12;
 /// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop`
 /// is set, [`SurfaceError::Defect`] where a Bernstein form cannot be built.
 pub(crate) fn offset_excess(
-    (n, error, poles): (&NurbsSurface<3>, f64, [bool; 4]),
+    net: (&NurbsSurface<3>, f64, [bool; 4]),
     placed: &Placed,
     delta: f64,
     (d, outward): (f64, bool),
+    room: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, SurfaceError> {
+    let d = d.abs();
+    let excess = |Tilt { theta, rho }| {
+        let t = up(d * theta);
+        if !(t <= rho / 2.0) {
+            return None;
+        }
+        let excess = up(up(t * theta / 2.0) + up(t * t / rho));
+        excess.is_finite().then_some(excess)
+    };
+    worst(net, placed, delta, (d, outward), excess, room, budget, stop)
+}
+
+/// A bound of the angle `theta` (module docs) between the normals of `n`, a net proved within
+/// `delta` of `placed`, and those of `placed`, over the whole of `n`, where it is at most `room`;
+/// `None` where that is not proved. `n`, `error` and `poles` as [`offset_excess`]'s.
+///
+/// # Errors
+///
+/// As [`offset_excess`].
+pub(crate) fn most_tilt(
+    net: (&NurbsSurface<3>, f64, [bool; 4]),
+    placed: &Placed,
+    delta: f64,
+    room: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, SurfaceError> {
+    let theta = |t: Tilt| Some(t.theta);
+    worst(net, placed, delta, (0.0, true), theta, room, budget, stop)
+}
+
+/// The largest `of` a piece's tilt over the whole of `n`, each piece halved until it is at most
+/// `room`; `None` where one does not settle ([`offset_excess`]).
+#[allow(clippy::too_many_arguments)] // the net, the kind, and what is asked of a piece
+fn worst(
+    (n, error, poles): (&NurbsSurface<3>, f64, [bool; 4]),
+    placed: &Placed,
+    delta: f64,
+    offset: (f64, bool),
+    of: impl Fn(Tilt) -> Option<f64>,
     room: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -97,16 +141,10 @@ pub(crate) fn offset_excess(
             stop.check().map_err(|_| SurfaceError::Stopped)?;
             pieces += 1;
             let e = match on.one() {
-                Some(pole) => piece(
-                    &placed.local,
-                    &net,
-                    (patch.degrees, pole),
-                    delta,
-                    (d.abs(), outward),
-                )?,
+                Some(pole) => piece(&placed.local, &net, (patch.degrees, pole), delta, offset)?,
                 None => None,
             };
-            if let Some(e) = e
+            if let Some(e) = e.and_then(&of)
                 && e <= room
             {
                 worst = worst.max(e);
@@ -236,14 +274,22 @@ fn per_area(s: &[Bounded; 3], area: &Bounded) -> Result<Option<f64>, SurfaceErro
     Ok(Some(up(q.sqrt())))
 }
 
-/// [`offset_excess`] of one piece: its bound, or `None` where it has none.
+/// What a piece says of its normals.
+struct Tilt {
+    /// An upper bound of their angle to the kind's.
+    theta: f64,
+    /// [`Lean::rho`].
+    rho: f64,
+}
+
+/// The [`Tilt`] of one piece, or `None` where it has none.
 fn piece(
     local: &Local,
     net: &[Hb],
     (degrees, pole): ((usize, usize), Pole),
     delta: f64,
     (d, outward): (f64, bool),
-) -> Result<Option<f64>, SurfaceError> {
+) -> Result<Option<Tilt>, SurfaceError> {
     let [x, y, z, w] = forms(net, degrees)?;
     let f = Forms { x, y, z, w };
     let Some(Lean { grad, skew, rho }) = lean(local, net, delta, (d, outward)) else {
@@ -335,12 +381,7 @@ fn piece(
         return Ok(None);
     }
     let theta = up(sine * (1.0 + sine * sine / 3.0) * (1.0 + 4.0 * EPS) + skew);
-    let t = up(d * theta);
-    if !(t <= rho / 2.0) {
-        return Ok(None);
-    }
-    let excess = up(up(t * theta / 2.0) + up(t * t / rho));
-    Ok(excess.is_finite().then_some(excess))
+    Ok(theta.is_finite().then_some(Tilt { theta, rho }))
 }
 
 /// What a kind's implicit form says of its normal over a piece within `delta` of it.

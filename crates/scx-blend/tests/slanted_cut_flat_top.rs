@@ -269,11 +269,6 @@ fn both_edges_past_the_rims_end() {
         let s = slanted(post, h, t, 0.0);
         let name = format!("h {h} t {t} {how:?}");
         for proofs in MODES {
-            // two bands crossing on the border of both, which Prove's intersector refuses here
-            // (row PF7255)
-            if proofs == Proofs::Prove && t == 0.1 {
-                continue;
-            }
             let out = built(&name, &s.body, s.around(), how.clone(), proofs);
             near(&name, &out, truth, 1e-3);
             let top = if post == Post::Cone { 25.0 } else { 40.0 };
@@ -312,6 +307,57 @@ fn a_sliver_of_flat_top_goes_with_the_band() {
     }
 }
 
+/// Where the ring's band and the crease's cross on the cut face, on the border of both (row
+/// `PF7255`): refused at these sizes, their neighbours built. The wall's seam is elsewhere.
+#[test]
+fn bands_that_cross_on_the_cut_face() {
+    for (h, t, r, truth) in [
+        (22.0, 0.3, 0.95, 17_957.656_741),
+        (22.0, 0.3, 1.0, 17_956.928_138),
+        (23.0, 0.3, 2.3, 18_360.512_737),
+        (23.0, 0.3, 3.0, 18_338.426_416),
+        (23.0, 0.3, 4.0, 18_293.287_554),
+        (24.0, 0.1, 1.0, 18_889.988_214),
+    ] {
+        let s = slanted(Post::Cone, h, t, 0.0);
+        let name = format!("h {h} t {t} round {r}");
+        for proofs in MODES {
+            let out = built(&name, &s.body, s.around(), ball(r), proofs);
+            near(&name, &out, truth, 3e-4);
+        }
+    }
+}
+
+/// At round 1.02 a joint of the ring's net lies some 0.01 beside a crossing: the crossing's arms are
+/// proved alone there only where the joint is shown smooth.
+#[test]
+fn bands_that_cross_beside_a_joint_of_the_ring() {
+    let s = slanted(Post::Cone, 22.0, 0.3, 0.0);
+    let name = "h 22 t 0.3 round 1.02";
+    for proofs in MODES {
+        let out = built(name, &s.body, s.around(), ball(1.02), proofs);
+        near(name, &out, 17_956.625_000, 3e-4);
+    }
+}
+
+/// The same at round 1.05, whose Full check finds nothing and leaves one pair undecided at most:
+/// the ring's band against the flat top beside the edge they share, not the two bands.
+#[test]
+fn bands_that_cross_on_the_cut_face_with_one_pair_the_check_leaves_open() {
+    let s = slanted(Post::Cone, 22.0, 0.3, 0.0);
+    for proofs in MODES {
+        let name = format!("h 22 t 0.3 round 1.05 {proofs:?}");
+        let made = run(&s.body, s.around(), ball(1.05), proofs);
+        let out = made.unwrap_or_else(|e| panic!("{name}: {e:?}")).done.body;
+        let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
+        assert!(
+            report.list.is_empty() && report.undecided.len() <= 1,
+            "{name}: {report:?}"
+        );
+        near(&name, &out, 17_956.157_615, 3e-4);
+    }
+}
+
 /// A cylinder's seam at the crease's end (row `PF7317`): the flat's plane meets the ring's band
 /// beside its seam in a second branch, from the seam to the rail (0.21 mm at round 3), and without
 /// it these sizes were refused, their neighbours built. The volumes with the seam at 90 degrees are
@@ -347,6 +393,30 @@ fn the_ring_with_its_seam_beside_a_crossing() {
         let out = built("seam 225", &s.body, s.around(), ball(2.0), proofs);
         near("seam 225", &out, 18_367.689_747, 3e-4);
         assert!(has_flat(&out, 25.0));
+    }
+}
+
+/// Row `PF7444`: the rails of these chamfers, whose distance is kept at every station (row
+/// `PF1992`), stand within the bound each of their spans states, in both modes.
+#[test]
+fn the_rails_stand_within_the_bound_they_state() {
+    for (post, h, d) in [
+        (Post::Cone, 25.0, 4.5),
+        (Post::Cylinder, 40.0, 4.0),
+        (Post::Steep, 23.0, 0.5),
+    ] {
+        let s = slanted(post, h, 0.3, 0.0);
+        let (size, section) = flat(d);
+        let ask = [BlendAsk {
+            edges: s.rim(),
+            size,
+            section,
+        }];
+        for proofs in MODES {
+            let (read, past) = crate::roll_on::held_spans_past_their_bound(&s.body, &ask, proofs);
+            assert!(read > 0, "h {h} {d} {proofs:?}");
+            assert!(past.is_empty(), "h {h} {d} {proofs:?}: {past:?}");
+        }
     }
 }
 

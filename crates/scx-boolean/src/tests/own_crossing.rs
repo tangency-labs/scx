@@ -326,3 +326,106 @@ fn a_chamfer_s_seam_meets_the_other_wall_s_seam() {
         }
     }
 }
+
+/// A rod of radius `r` standing at `(x, 0)` over `z`, its seam at `turn`, less what is over the plane
+/// through `at` that climbs `slope` a unit against x; and its wall.
+fn slanted(
+    r: f64,
+    z: [f64; 2],
+    turn: f64,
+    (at, slope): (Point3, f64),
+    doc: Document,
+) -> (Brep, FaceId) {
+    let seam = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+    let frame = Frame::new(pt([0.0, 0.0, z[0]]), Vec3::Z, seam).unwrap();
+    let whole = cylinder(
+        &frame,
+        Length::from_mm(r),
+        Length::from_mm(z[1] - z[0]),
+        &doc,
+    )
+    .unwrap();
+    let l = fmath::hypot(slope, 1.0);
+    let up = Vec3::new(slope / l, 0.0, 1.0 / l);
+    let along = Vec3::new(1.0 / l, 0.0, -slope / l);
+    let half = 300.0;
+    let corner = at - along * half - up.cross(along) * half;
+    let over = block(
+        &Frame::new(corner, up, along).unwrap(),
+        [Length::from_mm(2.0 * half); 3],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(&whole.body, &over, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let wall = wall_of(&body);
+    (body, wall)
+}
+
+fn wall_of(body: &Brep) -> FaceId {
+    let on = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+    body.faces().find(on).unwrap().id()
+}
+
+fn decided(a: &Brep, b: &Brep) -> OwnCrossings {
+    let ops = Operands { a, b };
+    let pairs = face_pairs(ops, &Stop::new()).unwrap();
+    OwnCrossings::of(ops, &pairs, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// Radii 10 and 9, their axes 1.00003 apart: the crescent between the walls is 3e-5 thick, but its two lines stand at
+/// x 9.99973, 2.7e-4 behind the larger wall and 3e-4 behind the smaller. The larger rod's 45 degree cap is 1.7e-4
+/// over the other's level top at the lines and 1e-4 under it at x 10. Which of the two ends the crescent changes
+/// inside it, so the walls are not decided; with the level top clear of the cap all over the crescent, either way,
+/// they are (PF7777, review 1304N).
+#[test]
+fn a_crescent_whose_two_ends_cross_is_not_decided() {
+    let doc = Document::default();
+    // a seam at 0.007 stands 2.8e-6 off the other wall
+    let (a, wa) = slanted(
+        10.0,
+        [-5.0, 30.0],
+        0.007,
+        (pt([0.0, 0.0, 12.9999]), 1.0),
+        doc,
+    );
+    for (top, is) in [(3.0, false), (2.99, true), (3.01, true)] {
+        let frame = Frame::new(pt([1.000_03, 0.0, 0.0]), Vec3::Z, Vec3::X).unwrap();
+        let b = cylinder(&frame, Length::from_mm(9.0), Length::from_mm(top), &doc).unwrap();
+        let (b, wb) = (b.body, b.faces.wall);
+        assert_eq!(
+            decided(&a, &b).lines(Side::A, wa, wb).is_some(),
+            is,
+            "{top}"
+        );
+        assert_eq!(
+            decided(&b, &a).lines(Side::A, wb, wa).is_some(),
+            is,
+            "{top}, turned"
+        );
+    }
+}
+
+/// A line ends at the other wall's rim within the resolution square to the plane that ends the wall there: 5e-5
+/// past an 85 degree cap is 4.4e-6 from it, 5e-5 past the level foot of the same wall is past it.
+#[test]
+fn a_line_is_read_against_each_end_by_that_end_s_own_slant() {
+    let doc = Document::default();
+    let slope = fmath::tan(85.0_f64.to_radians());
+    let (a, wa) = slanted(R, [0.0, 200.0], 1.0, (pt([R, 0.0, 20.0]), slope), doc);
+    let b = rod(2.0 * R - DEPTH, [-10.0, 40.0], 1.0, doc);
+    let got = decided(&a, &b.body);
+    let i = got.parting(Side::A, [wa; 2]).next().unwrap();
+    for (z, is) in [
+        ([-5e-6, 10.0], true),
+        ([-5e-5, 10.0], false),
+        ([1.0, 20.0 + 5e-5], true),
+        ([1.0, 20.0 + 2e-4], false),
+    ] {
+        assert_eq!(got.beside(i, z.map(|z| pt([R, 0.0, z]))), is, "{z:?}");
+    }
+}

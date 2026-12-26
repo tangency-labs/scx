@@ -616,8 +616,8 @@ fn sunk(c: Case, body: &Brep, top: f64, sink: f64) -> Brep {
 }
 
 /// A countersunk mouth goes on as wide as its rim, along the axis where the face is square to it, and opens the bore's mouth in the
-/// wall with it: in the floor and in a tube's end. Where the floor is not square to the bore the two do not run together, and the
-/// bore is refused by name; it was closed in part (0.055044 too much at 3.2).
+/// wall with it: in the floor and in a tube's end, one that leans too. Where the floor is not square to the bore the two do not run
+/// together, and the bore is refused by name; it was closed in part (0.055044 too much at 3.2).
 #[test]
 fn a_countersunk_mouth_opens_the_bore_or_is_refused_by_name() {
     let bored = |c: Case| cut(&c.bar(), &c.rod(c.bore, c.run));
@@ -646,6 +646,17 @@ fn a_countersunk_mouth_opens_the_bore_or_is_refused_by_name() {
                         .unwrap(),
                 }
             }
+        }
+    }
+    // the leaning tube, whose chamfer 4 reaches its mouth: integrated along the axis too
+    let wide = Case { bore: 0.3, ..FAR };
+    let want = wide.want(Fill::Chamfer(4.0));
+    assert!((want - 302.351_295_760).abs() < 1e-6, "{want}");
+    let mouth = sunk(FAR, &FAR.body(), FAR.top, 0.05);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        match adds(&mouth, Fill::Chamfer(4.0), proofs) {
+            Ok(v) if (v - want).abs() < NEAR => {}
+            got => writeln!(wrong, "leaning tube, {proofs:?}: {got:?}, not {want}").unwrap(),
         }
     }
     let far = sunk(FAR, &bored(FAR), 0.0, 0.05);

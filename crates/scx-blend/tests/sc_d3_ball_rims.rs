@@ -496,19 +496,24 @@ impl Hole {
     }
 }
 
-/// Rows `PF8422` and `PF8469`: a 40 x 30 x 10 plate with a hole of radius 5 in its top, 5.5 or 6 from
+/// A ball lying on its side, its poles in the plate's top.
+const FLAT: [f64; 3] = [1.0, 0.0, 0.0];
+
+/// Rows `PF8422`, `PF8469` and `PF8857`: a 40 x 30 x 10 plate with a hole of radius 5 in its top, 5.5 or 6 from
 /// its side, the whole rim chamfered or rounded 2, so past the side. It takes off the closed form
 /// whatever is a net: the plate's planes with the wall kept, the wall alone, or both. A ball leaning in
 /// an upright plate stays a sphere in the twin of the whole part. The
 /// wall left as it is stays what it was. With geometry promotion disabled no net is read as a
 /// plane: the chamfers roll on the nets, their sheets trimmed at the side, within 1e-6 of the
-/// volume they take off, and so do three rounds of the bore (row `PF8635`); the other rounds are refused.
+/// volume they take off, and so do ten of the eighteen rounds (rows `PF8635` and `PF8857`); the other
+/// rounds are refused by name.
 #[test]
 fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     let cases = [
         (Hole::Ball([0.3, -0.4, 0.86]), 6.0),
         (Hole::Ball([-0.5, 0.2, 0.7]), 5.5),
         (Hole::Ball([0.0, 0.0, 1.0]), 6.0),
+        (Hole::Ball(FLAT), 5.5),
         (Hole::Bore, 6.0),
         (Hole::Bore, 5.5),
         (Hole::Cone, 5.5),
@@ -527,13 +532,13 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
             .collect();
         let kept = scx_bodyq::nurbs_twin(&plain, &wall).unwrap().body;
         let mut forms = vec![("planes", kept)];
-        // a cone that is a net is not put on its cone
-        if hole != Hole::Cone {
-            let all = scx_bodyq::nurbs_twin(&plain, &[]).unwrap();
-            assert!(all.kept.is_empty(), "{hole:?}: {:?}", all.kept);
-            forms.push(("all", all.body));
-        }
-        if hole == Hole::Bore {
+        let all = scx_bodyq::nurbs_twin(&plain, &[]).unwrap();
+        assert!(all.kept.is_empty(), "{hole:?}: {:?}", all.kept);
+        forms.push(("all", all.body));
+        // rows PF8469 and PF8857: the bore's wall, the cone's, and a ball's net with its poles on
+        // the rim, whose rounded pole was read as bending by a radius of nothing
+        // (`trace_offset_collapses`)
+        if matches!(hole, Hole::Bore | Hole::Cone) || hole == Hole::Ball(FLAT) {
             let one = scx_bodyq::nurbs_twin_of(&plain, &wall).unwrap();
             forms.push(("wall", one.body));
         }
@@ -572,11 +577,13 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
                     );
                     let done = done.map(|b| b.done.body);
                     if !promoted && round {
-                        if let Err(e) = &done {
-                            assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
-                            continue;
+                        match &done {
+                            Err(e) => {
+                                assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
+                                continue;
+                            }
+                            Ok(_) => rounds.push((hole, gap, *nets)),
                         }
-                        rounds.push(format!("{hole:?} {gap} {nets}"));
                     }
                     let after = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
                     sound(&case, &after);
@@ -588,7 +595,20 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
             }
         }
     }
-    assert_eq!(rounds, ["Bore 6 wall", "Bore 5.5 planes", "Bore 5.5 wall"]);
+    let [leans, over] = [[0.3, -0.4, 0.86], [-0.5, 0.2, 0.7]].map(Hole::Ball);
+    let built = [
+        (leans, 6.0, "planes"),
+        (leans, 6.0, "all"),
+        (over, 5.5, "planes"),
+        (over, 5.5, "all"),
+        (Hole::Ball([0.0, 0.0, 1.0]), 6.0, "planes"),
+        (Hole::Ball(FLAT), 5.5, "planes"),
+        (Hole::Ball(FLAT), 5.5, "wall"),
+        (Hole::Bore, 6.0, "planes"),
+        (Hole::Bore, 5.5, "planes"),
+        (Hole::Cone, 5.5, "planes"),
+    ];
+    assert_eq!(rounds, built);
 }
 
 /// The first positive root of `(1 + x) cos x = 1`: the line of a chamfer `x` times a ball's

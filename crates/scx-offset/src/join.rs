@@ -49,11 +49,12 @@
 //! ([`OffsetUnsupported::Kind`]); a vertex where a traced edge meets a third NURBS face
 //! (`OF3n`, undecided). Each is typed, and there is no pipe.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, note_owed};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, Origin, VertexId};
 use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
@@ -78,9 +79,11 @@ use crate::error::{
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
-use crate::meets::{Meet, MeetFits, continued_ruled, folds_first, meet_revolved, meet_surface};
+use crate::meets::{
+    Meet, MeetFits, continued_ruled, folds_first, folds_past, meet_revolved, meet_surface,
+};
 use crate::moved_round;
-use crate::planar::{Planar, planar_offset};
+use crate::planar::{BETWEEN, Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
 
 /// How the offsets of two faces across an edge are joined.
@@ -141,7 +144,9 @@ pub fn offset_faces(
     let done = done.say_used_up(body, &picked);
     let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
     let goes: Vec<_> = asks.iter().map(goes).collect();
-    Ok(scx_local::say_left_standing(done, body, &goes, cx))
+    let done = scx_local::say_left_standing(done, body, &goes, cx);
+    // A result that touches itself at one point alone says so, as a Boolean's does (PF9027).
+    Ok(done.say_pinched(&[body]))
 }
 
 /// [`offset_faces`], the faces used up on the way stated in the report and not yet said.
@@ -152,6 +157,7 @@ fn offset_unsaid(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let mark = cx.scratch.owed_mark();
+    cx.rest_on_poles(body);
     // A whole torus (one face) moved out past its hole is the solid's offset, its section
     // outside the axis turned, chosen by geometry before anything is built (the pin's
     // `offset_faces_with` -> `torus_grown_past_its_hole`, #34708). A body with no edges has no
@@ -177,6 +183,25 @@ fn offset_unsaid(
         }
         _ => None,
     };
+    // All the arcs of a wall that holes cut, moved past one of the holes (the pin's
+    // `cut_cylinder_wall`, #38370), chosen by where the holes stand: the general move keeps every
+    // edge and could only refuse it, so what the ring's Boolean refuses stands.
+    if join == Join::Extend
+        && ring.is_none()
+        && let Some(&(_, d)) = asks.first()
+        && asks.iter().all(|a| a.1 == d && body.face(a.0).is_some())
+        // (a face asked for twice is left to the general move's own refusal)
+        && let faces = asks.iter().map(|a| a.0).collect::<Vec<_>>()
+        && faces.iter().collect::<BTreeSet<_>>().len() == faces.len()
+        && let Some(cut) =
+            scx_local::ring::choose_cut(body, &faces, d).map_err(OffsetError::Local)?
+    {
+        let mut done = scx_local::ring::build(body, &cut, cx)
+            .map_err(OffsetError::Local)?
+            .kind();
+        done.settle(cx.scratch, mark);
+        return Ok(done);
+    }
     let ringed = match &ring {
         Some(r) => match scx_local::ring::build(body, r, cx) {
             Ok(done) => Some(done.kind()),
@@ -238,7 +263,7 @@ fn offset_unsaid(
             | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
                 ReplaceRefusal::ConePastApex { .. },
             )))),
-        ) => {
+        ) if !crate::edges_meet::is(&e) => {
             let found = match &e {
                 OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }) => {
                     faces.as_slice()
@@ -423,13 +448,13 @@ impl Gated {
     }
 
     /// An offset whose route ends on no gated body.
-    const fn unpassed(done: Done<Offset>) -> Self {
+    pub(crate) const fn unpassed(done: Done<Offset>) -> Self {
         Self { done, passed: None }
     }
 
     /// The offset with its changes and work merged into an earlier step's by `merge`, which
     /// keeps the body as it is (a route that carried or cut a piece first).
-    fn after(self, merge: impl FnOnce(Done<Offset>) -> Done<Offset>) -> Self {
+    pub(crate) fn after(self, merge: impl FnOnce(Done<Offset>) -> Done<Offset>) -> Self {
         Self {
             done: merge(self.done),
             passed: self.passed,
@@ -477,7 +502,7 @@ fn offset_faces_as(
             // Removal: decide the carry up front from the body's faces and the distances.
             Err(e) if !matches!(e, OffsetError::Stopped) => {
                 match crate::smooth::carry(body, asks, cx)? {
-                    Some(c) => gate_as(&c.body, offsetting, cx).map(|()| {
+                    Some(mut c) => gate_as(&mut c.body, offsetting, cx).map(|()| {
                         cx.scratch.owe(Owed::ScxRetry, None);
                         Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))
                     }),
@@ -486,7 +511,7 @@ fn offset_faces_as(
             }
             made => made,
         },
-        Ok(Some(c)) if c.rest.is_empty() => gate_as(&c.body, offsetting, cx)
+        Ok(Some(mut c)) if c.rest.is_empty() => gate_as(&mut c.body, offsetting, cx)
             .map(|()| Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))),
         Ok(Some(c)) => joined(&c.body, &c.rest, offsetting, join, cx).map(|g| {
             g.after(|done| Done::new(c.body, c.changes, Report::empty(c.work)).then(done))
@@ -544,8 +569,8 @@ fn joined(
     let extend = |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(
         body, asks, offsetting, cx,
     )? {
-        Some(done) => Ok(Gated::unpassed(done)),
-        None => extend_resolved_gated(body, asks, &[], offsetting, cx),
+        Some(made) => Ok(made),
+        None => extend_resolved(body, asks, &[], offsetting, cx),
     };
     // A branch that the inward offset erodes away whole is taken off first, and the rest
     // offset (the pin's `extinct_branches`, `crate::extinct`).
@@ -686,19 +711,9 @@ const fn sectioned(e: &OffsetError) -> bool {
 /// a crossing that a change of topology may cause offset again by winding number (module
 /// docs, step 5). `rounds` are the asked faces that are rounds moved in place
 /// ([`crate::moved_round`]), the only procedural faces let in. The work is the
-/// replacement's plus the budget's, or the budget's alone when step 5 builds the body.
+/// replacement's plus the budget's, or the budget's alone when step 5 builds the body. With
+/// it, the body its gate passed where the result is one ([`Gated`]).
 pub(crate) fn extend_resolved(
-    body: &Brep,
-    asks: &[(FaceId, Length)],
-    rounds: &[FaceId],
-    offsetting: Offsetting<'_>,
-    cx: &mut Cx<'_>,
-) -> Result<Done<Offset>, OffsetError> {
-    extend_resolved_gated(body, asks, rounds, offsetting, cx).map(|g| g.done)
-}
-
-/// [`extend_resolved`], with the body its gate passed where the result is one ([`Gated`]).
-fn extend_resolved_gated(
     body: &Brep,
     asks: &[(FaceId, Length)],
     rounds: &[FaceId],
@@ -746,8 +761,8 @@ fn extend_resolved_gated(
     // Where every moved plane lands on a face that stays, the move is made there, the faces
     // joined (`crate::passes::landing`).
     match crate::passes::squeezed(body, asks, cx)? {
-        Some(crate::passes::Squeezed::Landed(done)) => {
-            gate_as(&done.body, offsetting, cx)?;
+        Some(crate::passes::Squeezed::Landed(mut done)) => {
+            gate_as(&mut done.body, offsetting, cx)?;
             Ok(Gated::passed(done))
         }
         Some(crate::passes::Squeezed::Closed(pre)) => {
@@ -793,9 +808,9 @@ fn gated(
 ) -> Result<Gated, OffsetError> {
     let since = cx.scratch.unreported();
     if matches!(offsetting, Offsetting::Faces)
-        && let Some(done) = swept(body, asks, cx)?
+        && let Some(mut done) = swept(body, asks, cx)?
     {
-        gate_moved(&done.body, cx)?;
+        gate_moved(&mut done.body, cx)?;
         return Ok(Gated::passed(done));
     }
     let mut budget = cx.budget();
@@ -803,7 +818,7 @@ fn gated(
     budget
         .charge(cx.scratch.take_unreported(since))
         .map_err(|_| OffsetError::Exhausted)?;
-    let done = match extended(body, asks, offsetting, &mut budget, cx) {
+    let mut done = match extended(body, asks, offsetting, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
     };
@@ -825,7 +840,8 @@ fn gated(
                 Read::Clear(clear) => clear,
             }
         };
-        let Err(e) = gate_keeping_contacts(body, &done.body, clear, cx) else {
+        let Err(e) = gate_keeping_contacts(body, &mut done.body, clear, cx) else {
+            let done = crate::edges_meet::apart(body, done, &mut budget, cx.stop)?;
             return Ok(Gated::passed(done));
         };
         e
@@ -966,7 +982,7 @@ fn gate_one_loops(
 ) -> Result<Done<Offset>, OffsetError> {
     let mut tried: BTreeSet<FaceId> = BTreeSet::new();
     loop {
-        let refused = match gate(&done.body, cx) {
+        let refused = match gate(&mut done.body, cx) {
             Ok(()) => return Ok(done),
             Err(e) => e,
         };
@@ -1139,6 +1155,7 @@ fn replaced_on_nets(
     let mut nets = false;
     let mut rounds: Vec<FaceId> = Vec::new();
     let mut rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
+    let mut round_exacts: crate::stations::MovedRounds = BTreeMap::new();
     let mut exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
     let mut fits: BTreeMap<FaceId, scx_local::Fit> = BTreeMap::new();
     // The screw sweeps thread flanks' nets follow (row `PF4280`).
@@ -1232,6 +1249,7 @@ fn replaced_on_nets(
                 nets = true;
                 with.push((face, round.net));
                 rails.extend(round.rails);
+                round_exacts.insert(face, (round.exact, round.over));
                 rounds.push(face);
             }
             Meet::No(why) => {
@@ -1485,6 +1503,17 @@ fn replaced_on_nets(
         .into_iter()
         .chain(carried.into_iter().map(|(e, m)| (e, m.stations)))
         .collect();
+    let mitres = crate::stations::mitres(
+        body,
+        (&round_exacts, &closed),
+        &images,
+        &given,
+        aim,
+        budget,
+        stop,
+    )?;
+    let creases: Vec<(EdgeId, crate::stations::Stations)> =
+        creases.into_iter().chain(mitres).collect();
     let owed: Vec<EdgeId> = creases.iter().map(|(e, _)| *e).collect();
     for (e, s) in creases {
         records.insert(e, s.record);
@@ -1500,6 +1529,17 @@ fn replaced_on_nets(
         cx,
     );
     if let Ok(done) = &mut made {
+        // a face run on past its source to where its offset has turned back (row PF9117)
+        for face in folds_past(
+            (&done.body, &done.changes.faces),
+            &with,
+            &exacts,
+            budget,
+            stop,
+        )? {
+            cx.scratch
+                .owe(Owed::FoldPast, Some(scx_brep::Entity::Face(face)));
+        }
         if !rounds.is_empty() {
             done.body = moved_round::recorded(&done.body, &rounds, &rail_edges, aim, cx)?;
         }
@@ -1583,26 +1623,132 @@ fn resolve(
     if !resolvable {
         return Err(refused);
     }
-    match planar_offset(body, asks, budget, cx) {
+    let every = crate::planar::grows(body, asks);
+    match planar_offset(body, asks, every.then_some(BETWEEN), budget, cx) {
         Ok(None) => Err(refused),
+        // Refused as the winding path's own refusals are, below.
+        Ok(Some(Planar::Closes { at })) => match staged(body, asks, at, BETWEEN, budget, cx) {
+            Err(e) if changes(&e) && !changes(&refused) => Err(refused),
+            other => other,
+        },
         Ok(Some(Planar::Empty)) => Err(match convex_reach(body, asks, budget) {
             Ok(Some(Reach::Empty { short })) => OffsetError::Collapses { short },
             Ok(_) => OffsetError::NoSolid,
             Err(_) => OffsetError::Exhausted,
         }),
-        Ok(Some(Planar::Solid(built))) => {
-            let (brep, changes, warnings) = *built;
-            gate(&brep, cx)?;
-            let mut report = Report::empty(budget.used());
-            report.warnings = warnings;
-            let mut done = Done::new(brep, changes, report);
-            done.report.closed = crate::used_up::closures(body, asks, &done);
-            Ok(done)
-        }
+        Ok(Some(Planar::Solid(built))) => solid(body, asks, *built, budget, cx),
+        Err(e) if crate::edges_meet::is(&e) => Err(e),
         // The winding path's own refusal hides no more telling cause.
         Err(e) if changes(&e) && !changes(&refused) => Err(refused),
         Err(e) => Err(e),
     }
+}
+
+/// What the winding path built, gated and reported.
+fn solid(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    (mut brep, changes, warnings): (Brep, Changes, Vec<scx_brep::op::Warning>),
+    budget: &scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    gate(&mut brep, cx)?;
+    let mut report = Report::empty(budget.used());
+    report.warnings = warnings;
+    let mut done = Done::new(brep, changes, report);
+    done.report.closed = crate::used_up::closures(body, asks, &done);
+    Ok(done)
+}
+
+/// The move `asks` made by winding number in stages, the first as far as its part `at`, where
+/// something has closed that the raw offset would go on counting, and on from there on the body
+/// without it (row `PF8509`, `planar/stages.rs`).
+///
+/// Every stage goes past a contact, or to one, so it advances. More stages than the body has faces
+/// are refused.
+///
+/// perf: one more offset by winding number, with its gate, for each stage (1.3 times the instructions for
+/// one split on a plate with 64 holes, twice for six holes that close in turn).
+pub(crate) fn staged(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    at: f64,
+    between: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let refuse = || {
+        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+            faces: asks.iter().map(|a| a.0).collect(),
+            cause: None,
+        })
+    };
+    // A refusal of a stage names faces the caller does not have.
+    let named = |e: OffsetError| if e.changes_topology() { refuse() } else { e };
+    let part = |asks: &[(FaceId, Length)], k: f64| -> Vec<(FaceId, Length)> {
+        let to = |&(f, d): &(FaceId, Length)| (f, Length::from_mm(d.mm() * k));
+        asks.iter().map(to).collect()
+    };
+    let mut done: Option<Done<Offset>> = None;
+    let (mut left, mut at) = (asks.to_vec(), Some(at));
+    // Each stage after the first reports its own work, and `then` sums them. The search that found
+    // where to split a stage is work of that stage.
+    let mut own = cx.budget();
+    for _ in 0..=body.faces().len() {
+        let from = done.as_ref().map_or(body, |d| &d.body);
+        let now = part(&left, at.unwrap_or(1.));
+        let spent = if done.is_some() {
+            &mut own
+        } else {
+            &mut *budget
+        };
+        let made = match planar_offset(from, &now, Some(between), spent, cx).map_err(named)? {
+            Some(Planar::Closes { at: sooner }) if at.is_none() => {
+                at = Some(sooner);
+                continue;
+            }
+            Some(Planar::Solid(built)) => solid(from, &now, *built, spent, cx).map_err(named)?,
+            Some(Planar::Empty) => return Err(OffsetError::NoSolid),
+            Some(Planar::Closes { .. }) | None => return Err(refuse()),
+        };
+        let rest = match at {
+            Some(k) => going_on(&made, &part(&left, 1. - k)).ok_or_else(refuse)?,
+            None => Vec::new(),
+        };
+        let all = match done {
+            Some(before) => before.then(made),
+            None => made,
+        };
+        own = cx.budget();
+        if rest.is_empty() {
+            return Ok(all);
+        }
+        (left, at, done) = (rest, None, Some(all));
+    }
+    Err(refuse())
+}
+
+/// What the faces of `done` still have to go, from what the faces they come from had, `left`.
+/// `None` where faces that go on unlike came to lie on one plane: they are one face now, and the
+/// rest of the move cannot part them.
+fn going_on(done: &Done<Offset>, left: &[(FaceId, Length)]) -> Option<Vec<(FaceId, Length)>> {
+    let left: BTreeMap<FaceId, Length> = left.iter().copied().collect();
+    let mut rest = Vec::new();
+    for face in done.body.faces() {
+        let origins = done.changes.faces.origins(face.id());
+        let mut far = origins.into_iter().flat_map(|o| o.iter()).map(|o| match o {
+            Origin::Face(f) => left.get(f).map_or(0., |d| d.mm()),
+            _ => 0.,
+        });
+        let first = far.next()?;
+        if far.any(|d| d != first) {
+            return None;
+        }
+        if first != 0. {
+            rest.push((face.id(), Length::from_mm(first)));
+        }
+    }
+    Some(rest)
 }
 
 /// No asked face and no neighbour across its edges is procedural but `rounds`: the general surface
@@ -1756,7 +1902,7 @@ fn tangent_end_outside(
 ///
 /// For a body made whole, a shell or a body offset whole. Where faces moved and the rest were kept
 /// [`gate_moved`] is asked.
-pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+pub(crate) fn gate(body: &mut Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     gated_pairs(body, Asked::All, cx)
 }
 
@@ -1767,14 +1913,14 @@ pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
 /// Not asked of a body made whole. The hollow that is grown past does not arise there, and the
 /// loops of a shell's rim are the pairs' to settle, whose refusal the shell does not answer with
 /// another construction.
-pub(crate) fn gate_moved(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+pub(crate) fn gate_moved(body: &mut Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     loops_hold(body, face_loops_hold, |_| Ok(()))?;
     pairs_asked(body, Asked::All, cx)
 }
 
 /// The gate of a body made as `offsetting` says: [`gate_moved`] or [`gate`].
 pub(crate) fn gate_as(
-    body: &Brep,
+    body: &mut Brep,
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
@@ -1792,7 +1938,7 @@ pub(crate) fn gate_as(
 /// recorded contacts. The pairs `clear` are already proved not to cross.
 pub(crate) fn gate_keeping_contacts(
     input: &Brep,
-    body: &Brep,
+    body: &mut Brep,
     clear: BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
@@ -1913,13 +2059,13 @@ fn owe_open(open: &[Undecided], body: &mut Brep, cx: &mut Cx<'_>) {
 /// `copied` is asked for only once every face's loops hold, so a body the loops refuse pays
 /// nothing for it. Chosen from the topology and identities before any pair is asked.
 pub(crate) fn gate_new(
-    body: &Brep,
+    body: &mut Brep,
     kept: &BTreeSet<FaceId>,
-    copied: impl FnOnce() -> BTreeSet<FaceId>,
+    copied: impl FnOnce(&Brep) -> BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
     loops_hold(body, plane_loops_hold, |_| Ok(()))?;
-    let copied = copied();
+    let copied = copied(body);
     pairs_asked(body, Asked::New(kept, &copied), cx)
 }
 
@@ -1928,7 +2074,7 @@ pub(crate) fn gate_new(
 /// tangent-ended crease, row `PF1465`): every face's loops are read, but a pair in `decided`
 /// is not asked. Chosen before anything is asked.
 pub(crate) fn gate_except(
-    body: &Brep,
+    body: &mut Brep,
     decided: &BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
@@ -1950,7 +2096,7 @@ enum Asked<'a> {
 }
 
 /// [`gate`], asking the pairs `asked` names.
-fn gated_pairs(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     loops_hold(body, plane_loops_hold, |_| Ok(()))?;
     pairs_asked(body, asked, cx)
 }
@@ -1958,7 +2104,7 @@ fn gated_pairs(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
 /// Check the result against the construction's remaining allowance.
 /// Charge before reconstructing each planar region, including its holes.
 pub(crate) fn gate_in(
-    body: &Brep,
+    body: &mut Brep,
     cx: &mut Cx<'_>,
     budget: &mut scx_num::budget::Budget,
 ) -> Result<(), OffsetError> {
@@ -2019,18 +2165,20 @@ fn loop_verdict(face: FaceId, read: &Loops) -> Result<(), OffsetError> {
 /// The decision site `GateLiftSampled` (row PF4905): under `Proofs::Sample`, on a body with a
 /// costly use (`scx_check::lifts_by_samples`, decided up front), the pairs are asked with each
 /// band's trim lifts read at the pin's trim samples (`scx_check::faces_cross_lifted`), and the
-/// verdict is marked; the pin has no such gate (it checks the moved body at level 2, which
+/// verdict is marked, the pairs beside a round moved in place left out
+/// ([`sampled::beside_moved`]); the pin has no such gate (it checks the moved body at level 2, which
 /// samples its trims). Prove and Defer, and every other body, ask them proved, as before.
-fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+fn pairs_asked(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     let met = prior_pairs(body, || Ok(()))?;
     check_pairs(body, asked, met, None, cx)
 }
 
 /// [`pairs_asked`] on the pairs `met` leaves to ask, a crossing found between two faces read
 /// against the contacts `input` records where it is given ([`contact_kept`]); then the closed
-/// cavities ([`cavities_hold`]).
+/// cavities ([`cavities_hold`]). A body that passes with a pair left open owes it
+/// ([`owe_open`], [`Owed::EditPairs`]; before row PF8936 it passed without a word).
 fn check_pairs(
-    body: &Brep,
+    body: &mut Brep,
     asked: Asked<'_>,
     met: BTreeSet<(FaceId, FaceId)>,
     input: Option<&Brep>,
@@ -2038,7 +2186,9 @@ fn check_pairs(
 ) -> Result<(), OffsetError> {
     let (crossing, undecided) = crossings(body, asked, met, input, cx)?;
     faces_verdict(&crossing, &undecided)?;
-    cavities_hold(body, cx)
+    cavities_hold(body, cx)?;
+    owe_open(&undecided, body, cx);
+    Ok(())
 }
 
 /// Every closed cavity of `body` stands in its material ([`crate::breakthrough::cavities_stand`],
@@ -2107,6 +2257,27 @@ fn crossings(
         (None, Asked::All) => true,
         (None, Asked::New(kept, _)) => !(kept.contains(&a) && kept.contains(&b)),
     };
+    // The pairs beside a round moved in place that a look at points settles (`MovedRoundBeside`,
+    // row PF8713), decided before any pair is asked. Pairs named one by one choose a
+    // construction, and are all asked. A body with one has a NURBS face, whose lifts are read by
+    // samples, so under Sample the arm that leaves these out is the one that runs.
+    let beside = match asked {
+        Asked::Of(_) => BTreeSet::new(),
+        Asked::All | Asked::New(..) | Asked::Except(_) => {
+            let looked = cx.fork_decision_when(
+                DecisionSite::MovedRoundBeside,
+                OnceCell::new(),
+                |_, seen| {
+                    let clear = moved_round::beside_moved(body, keep);
+                    Ok::<_, OffsetError>(!seen.get_or_init(|| clear).is_empty())
+                },
+                |_, _| Ok(BTreeSet::new()),
+                |_, lic, seen| sampled::left_unasked(lic, seen),
+            )?;
+            cx.settle(looked, None)
+        }
+    };
+    let rest = |a: FaceId, b: FaceId| keep(a, b) && !unasked(&beside, a, b);
     let found = cx
         .fork_decision_when(
             DecisionSite::GateLiftSampled,
@@ -2120,7 +2291,7 @@ fn crossings(
                 (None, Asked::All) => scx_check::faces_cross(body, cx),
                 (None, Asked::New(kept, _)) => scx_check::faces_cross_new(body, kept, cx),
             },
-            |cx, lic, ()| sampled::faces_cross(lic, body, keep, cx),
+            |cx, lic, ()| sampled::faces_cross(lic, body, rest, cx),
         )
         .map_err(|e| match e {
             scx_check::CheckError::Cancelled => OffsetError::Stopped,
@@ -2414,13 +2585,27 @@ fn band(body: &Brep, f: FaceId, walls: &Walls, o: Point3, r: f64) -> Option<(f64
     Some((l0.min(l1), l0.max(l1)))
 }
 
-/// The sampled arm of the decision site `GateLiftSampled` (row PF4905): the only way the
-/// gate asks its pairs with trim lifts read at the pin's samples.
+/// The sampled arms of the decision sites `GateLiftSampled` (row PF4905), the only way the
+/// gate asks its pairs with trim lifts read at the pin's samples, and `MovedRoundBeside`.
 mod sampled {
+    use std::cell::OnceCell;
+    use std::collections::BTreeSet;
+
     use scx_brep::op::Cx;
     use scx_brep::{Brep, FaceId};
     use scx_check::{CheckError, Findings};
     use scx_num::cert::{Licence, Unproved};
+
+    use super::OffsetError;
+
+    /// The pairs `clear` a look at points found clear, left unasked (`MovedRoundBeside`).
+    #[allow(clippy::unnecessary_wraps)] // the fork's closure type
+    pub(super) fn left_unasked(
+        lic: &Licence<'_>,
+        clear: OnceCell<BTreeSet<(FaceId, FaceId)>>,
+    ) -> Result<Unproved<BTreeSet<(FaceId, FaceId)>>, OffsetError> {
+        Ok(lic.unproved(clear.into_inner().unwrap_or_default()))
+    }
 
     /// [`super::pairs_asked`]'s pairs that `keep` takes, asked with each costly use's lift read
     /// at the pin's trim samples (`scx_check::faces_cross_lifted`, the pin's
@@ -2439,7 +2624,8 @@ mod sampled {
 /// change of topology; with none found, the first pair left undecided is
 /// [`OffsetError::FacesUndecided`], naming the pair and why the search could not settle it
 /// (PF2490; it was [`OffsetError::Exhausted`] whatever the cause, though most causes spend no
-/// budget).
+/// budget). A pair left open any other way ([`left_open`]: an intersection refused, bends that
+/// tie) is no verdict: the body stands and [`check_pairs`] owes it ([`owe_open`], row PF8936).
 fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), OffsetError> {
     for finding in list {
         if let Finding::FacesCross { a, b, .. } = finding {
@@ -3104,7 +3290,7 @@ mod tests {
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
         let block = scx_make::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), cx).unwrap();
-        let none = scx_brep::Changes::default();
+        let none = Changes::default();
         let mut made: Done<Offset> = Done::new(block.body, none, Report::empty(0));
         let ids: Vec<FaceId> = made.body.faces().map(Face::id).collect();
         let open = Undecided::FacesCross {

@@ -94,7 +94,7 @@ impl Insert<'_> {
         let mut links: Vec<Link<'_>> = Vec::new();
         for (chain, got) in all.iter().enumerate() {
             for (i, f) in got.iter().enumerate() {
-                let Some(ends) = self.draft.edge(f.sole()).map(scx_brep::Edge::ends) else {
+                let Some(ends) = self.old_ends(f) else {
                     continue;
                 };
                 let ends = if f.against { [ends[1], ends[0]] } else { ends };
@@ -332,7 +332,7 @@ impl Insert<'_> {
     /// Whether the loop of `face` runs along the rail of `f` against its parameter. `None` where
     /// no one use of the edge the rail replaces says so.
     pub(super) fn loop_runs_back(&self, f: &BlendFace, face: FaceId) -> Option<bool> {
-        let (old, against) = self.rolls.replaced(face, f.sole(), &self.cleared);
+        let (old, against) = self.rolls.replaced(face, f.lead(), &self.cleared);
         let against = against != f.against;
         let rec = self.draft.face(face)?.record();
         let mut uses = rec

@@ -64,8 +64,12 @@
 
 use crate::Chamfer;
 use scx_num::expansion::Expansion;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
 use scx_num::interval::round_up;
-use scx_surface::{Plane, Sphere};
+use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
+use scx_surface::{Plane, Sphere, Torus};
 
 use super::{
     BTreeMap, BTreeSet, Bend, BlendAsk, Brep, Budget, CreaseError, Creased, Curve, Cx, EdgeId,
@@ -207,7 +211,7 @@ fn meeting(
     for (i, a) in circles.iter().enumerate() {
         for (j, b) in circles.iter().enumerate().skip(i + 1) {
             budget.charge(1)?;
-            let Some((overflow, why)) = crossing(body, &nets, a, b, zone, tol) else {
+            let Some((overflow, why)) = crossing(body, &nets, a, b, cx.doc.resolution()) else {
                 continue;
             };
             met.push((overflow, why));
@@ -612,7 +616,10 @@ fn circles(
             return Ok(None);
         }
         for l in planned.chain().links() {
-            if !body.edge(l.sole()).is_some_and(|e| {
+            let Some(edge) = l.pieces().single() else {
+                return Ok(None);
+            };
+            if !body.edge(edge).is_some_and(|e| {
                 matches!(
                     e.shape(),
                     EdgeShape::Curve {
@@ -623,7 +630,7 @@ fn circles(
             }) {
                 return Ok(None);
             }
-            picks.insert(l.sole(), (chain, planned.ask()));
+            picks.insert(edge, (chain, planned.ask()));
         }
     }
     // read from the faces alone, before any section: every other plan leaves here at no cost.
@@ -972,9 +979,9 @@ fn crossing(
     nets: &Nets,
     a: &Circle1,
     b: &Circle1,
-    zone: f64,
-    tol: f64,
+    res: Resolution,
 ) -> Option<(Overflow, Option<RollWhy>)> {
+    let (zone, tol) = (res.zone().mm(), res.approx().mm());
     let whole = |c: &Circle1| c.arcs.iter().all(|x| x.picked.is_some());
     let (x, y) = (a.arcs.first()?, b.arcs.first()?);
     if !(whole(a) && whole(b) && one_ball(body, nets, x.ball, y.ball, tol)) {
@@ -987,8 +994,11 @@ fn crossing(
     let beside = a.round.start - a.round.turned?.centre;
     let (sa, sb) = (seen(a, o)?, seen(b, o)?);
     let at = run_together(&sa, &sb, zone / r, beside)?;
-    let shallow =
-        lens(&sa, &sb, [a.round.circle, b.round.circle], r).is_some_and(|deep| deep <= 2.0 * zone);
+    let round = a.round.circle.is_some() && b.round.circle.is_some();
+    let shallow = narrow(&sa, &sb, r, zone, round)
+        || lens(&sa, &sb, [a.round.circle, b.round.circle], r)
+            .is_some_and(|deep| deep <= 2.0 * zone)
+            && !cut_in_closed_form(a, b, res);
     Some((
         Overflow::Crosses {
             chain: x.picked?.0,
@@ -1001,6 +1011,56 @@ fn crossing(
             other: y.edge,
         }),
     ))
+}
+
+/// Whether the lens two blends of a ball of radius `r` that run together leave on it is neither a
+/// touch nor a lens (row `PF8508`): the rims pass each other there by more than one zone, so they
+/// are not one place, and by so little that what lies between them is an edge's width. Within a
+/// zone the two just meet, and the body is built so. In between the Boolean finds some of the
+/// narrow pieces beside the sharp line and not the others, and ends in a defect. Measured, not
+/// proved, at ball radii from 13 to 14.1 in both modes, in zones:
+///
+/// | section | builds as a touch | defect | builds with its line |
+/// |---|---|---|---|
+/// | round | to 0.96 | 1.0 to 3.2 | from 4.2 |
+/// | chamfer | to 1.0 | 1.2 to 2.4 | from 2.8 |
+fn narrow(a: &Seen, b: &Seen, r: f64, zone: f64, round: bool) -> bool {
+    let wide = r * (a.foot + b.foot - between(a.axis, b.axis));
+    wide > zone && wide <= if round { 4.0 } else { 2.6 } * zone
+}
+
+/// Whether the rounds of `a` and `b` are cut in closed form, each over its face from its rim on
+/// the plane to its rim on the ball (row `PF8508`): two of one size whose circles the ball's centre
+/// sees alike mirror each other, and meet in the mirror plane however thin the lens between them
+/// is. Rounds that do not, about a ball off the cube's centre or of two sizes, are marched, and a
+/// thin lens is what the march does not resolve.
+fn cut_in_closed_form(a: &Circle1, b: &Circle1, res: Resolution) -> bool {
+    let tube = |c: &Circle1| {
+        let (t, (w, s)) = (c.round.turned?, c.round.circle?);
+        let up = c.rail.up;
+        let w = c.round.start + w - t.centre;
+        let height = w.dot(up);
+        let out = unit(w - up * height)?;
+        let big = w.dot(out);
+        let frame = Frame::new(t.centre + up * height, up, out)?;
+        let (big_mm, small) = (Length::from_mm(big), Length::from_mm(s));
+        let torus = Torus::new(frame, big_mm, small, Sense::Forward).ok()?;
+        let foot = fmath::atan2(-c.rail.depth - height, c.rail.foot - big);
+        let (turn, top) = (core::f64::consts::TAU, core::f64::consts::FRAC_PI_2);
+        let over = Extent2d::spanning(
+            torus.from_step(Point2::new(0.0, foot)),
+            torus.from_step(Point2::new(turn, top)),
+        )?;
+        Some((Surface::Torus(torus), over))
+    };
+    let (Some((x, over_x)), Some((y, over_y))) = (tube(a), tube(b)) else {
+        return false;
+    };
+    // Asked at half the bar the Boolean asks at: the tori it makes and turns are these to rounding
+    // only, and that rounding is what the form weighs. A pair it would answer by a hair is refused
+    // here, by name, never left to the march.
+    let half = Length::from_mm(0.5 * res.approx().mm());
+    scx_ssi::general::in_closed_form(&x, &over_x, &y, &over_y, res, half)
 }
 
 /// How deep the lens between two rounds of a ball of radius `r` is that run together
@@ -1019,6 +1079,7 @@ fn crossing(
 /// ball radii 12.6 to 14.1 in the cube of side 20, 22 gave a body that is not a manifold, 18 were
 /// refused and none was sound; at 2e-5 and deeper none was unsound. That is measured, not proved: a
 /// stop for those bodies until the thin lens itself is made (row `PF7980`), no promise past it.
+/// Rounds that mirror each other are not stopped ([`cut_in_closed_form`]).
 fn lens(a: &Seen, b: &Seen, circles: [Option<(Vec3, f64)>; 2], r: f64) -> Option<f64> {
     let past = a.foot + b.foot - between(a.axis, b.axis);
     if past <= 0.0 {

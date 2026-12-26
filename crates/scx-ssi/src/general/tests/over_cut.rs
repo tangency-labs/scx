@@ -77,18 +77,14 @@ fn a_section_over_a_nets_cut_is_proved_on_the_next_copy() {
                     within,
                     &mut Budget::unlimited(),
                     &Stop::new(),
-                );
-                // Two ends apart are a step at the cut: a crossing over it is not shown to exist.
-                if step > 0.0 {
-                    assert!(t.is_err(), "{what}: {t:?}");
-                    continue;
-                }
-                let t = t.unwrap_or_else(|e| panic!("{what}: {e}"));
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
                 let [branch] = &t.branches[..] else {
                     panic!("{what}: {:?}", t.branches);
                 };
                 let bound = branch.certificate.curve.to_surfaces().mm();
                 assert!(bound <= within.mm(), "{what}: {bound}");
+                assert!(bound >= step, "{what}: {bound}");
                 let d = branch.curve.knot_vector().domain();
                 let c = Curve::Nurbs(Arc::clone(&branch.curve));
                 let mut met = [false; 2];
@@ -96,7 +92,7 @@ fn a_section_over_a_nets_cut_is_proved_on_the_next_copy() {
                     let p = c.point(d.min() + d.length() * f64::from(i) / 400.0);
                     let off = |x: f64, y: f64, r: f64| ((x * x + y * y).sqrt() - r).abs();
                     let far = off(p.x - 87.0, p.y - 3.0, 13.0).max(off(p.y, p.z, 20.0));
-                    assert!(far <= bound + 1e-12, "{what}: {far} at {p:?}");
+                    assert!(far <= bound + step + 1e-12, "{what}: {far} at {p:?}");
                     met = [met[0] || p.y > 2.9, met[1] || p.y < -9.9];
                 }
                 assert_eq!(met, [true; 2], "{what}: it stops short");

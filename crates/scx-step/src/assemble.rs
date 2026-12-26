@@ -116,12 +116,14 @@ mod sampled {
     /// The Sample arm of the decision site `SolidFacesOut` ([`super::Assembler::finish_draft`],
     /// row PF4357), for a shell whose faces parity left as read: the pin's `solid_faces_out`.
     /// The shell keeps its sides (`Positive`) when its estimated volume is positive by
-    /// [`ESTIMATE_SHARE`] of its flux; otherwise its certified sign within [`SIGN_WORK`]
-    /// decides, and a sign left undecided (or past that work) keeps the sides as read.
+    /// [`ESTIMATE_SHARE`] of its flux, and is more than [`super::thinnest`]; otherwise its
+    /// certified sign within [`SIGN_WORK`] decides, and a sign left undecided (or past that work) keeps the sides as read, but for
+    /// a shell proved to bound less than any solid `zone` across does for its area
+    /// ([`scx_mass::solid_sign`]): that one is refused, its sign undecided, as under Prove.
     pub(super) fn faces_out(
         lic: &Licence<'_>,
         body: &scx_brep::Brep,
-        shell: scx_brep::ShellId,
+        (shell, zone): (scx_brep::ShellId, f64),
         budget: &mut scx_num::budget::Budget,
         stop: &scx_num::budget::Stop,
     ) -> Result<Unproved<scx_mass::Sign>, scx_mass::MassError> {
@@ -129,7 +131,10 @@ mod sampled {
         use scx_mass::{MassError, MassUnsupported, RelAccuracy, Sign};
         let accuracy = RelAccuracy::new(ESTIMATE_ACCURACY)?;
         match scx_mass::shell_estimate(body, shell, accuracy, &mut Scratch::new(), budget, stop) {
-            Ok((volume, flux)) if volume > ESTIMATE_SHARE * flux => {
+            Ok((volume, flux))
+                if volume > ESTIMATE_SHARE * flux
+                    && volume > super::thinnest(body, shell, zone) =>
+            {
                 return Ok(lic.unproved(Sign::Positive));
             }
             Err(e @ (MassError::Exhausted { .. } | MassError::Cancelled)) => return Err(e),
@@ -137,27 +142,38 @@ mod sampled {
             Ok(_) | Err(_) => {}
         }
         let room = budget.remaining();
-        let mut capped = scx_num::budget::Budget::new(room.min(SIGN_WORK));
-        let sign = scx_mass::volume_sign(body, shell, &mut Scratch::new(), &mut capped, stop);
-        budget
-            .charge(capped.used())
-            .map_err(|_| MassError::Exhausted {
-                limit: budget.limit(),
-            })?;
+        let sign = super::capped(budget, SIGN_WORK, |own| {
+            scx_mass::volume_sign(body, shell, &mut Scratch::new(), own, stop)
+        })?;
         match sign {
+            Ok(s) => return Ok(lic.unproved(s)),
+            Err(MassError::Unsupported(MassUnsupported::SignUndecided { .. })) => {}
+            Err(MassError::Exhausted { .. }) if room > SIGN_WORK => {}
+            Err(e) => return Err(e),
+        }
+        // No sign to be had. A shell proved thinner than the zone for its area has none to keep
+        // sides by: two sheets laid on one another (row PF9165). The pin keeps those too, a solid
+        // of no volume. That the area setting the limit is an estimate only moves the limit.
+        // perf: a second enclosure, within the same work, for a shell left without a sign.
+        let thin = super::capped(budget, SIGN_WORK, |own| {
+            scx_mass::solid_sign(body, shell, zone, &mut Scratch::new(), own, stop)
+        })?;
+        match thin {
+            Err(MassError::Unsupported(MassUnsupported::NoVolume { .. })) => {
+                Err(MassError::Unsupported(MassUnsupported::SignUndecided {
+                    shell,
+                }))
+            }
+            Err(MassError::Cancelled) => Err(MassError::Cancelled),
+            // Asked with the zone, the search told the sides after all.
             Ok(s) => Ok(lic.unproved(s)),
-            Err(MassError::Unsupported(MassUnsupported::SignUndecided { .. })) => {
-                Ok(lic.unproved(Sign::Positive))
-            }
-            Err(MassError::Exhausted { .. }) if room > SIGN_WORK => {
-                Ok(lic.unproved(Sign::Positive))
-            }
-            Err(e) => Err(e),
+            // None: the file's sides are kept, as the pin keeps them.
+            Err(_) => Ok(lic.unproved(Sign::Positive)),
         }
     }
 }
 pub(crate) use reach::{Reach, feature_reach};
-mod seam;
+pub(crate) mod seam;
 pub(crate) use seam::{one_ball, pole_points, seam_has_room};
 #[cfg(test)]
 mod tests;
@@ -165,6 +181,48 @@ mod touching;
 mod walls;
 
 type Result<T> = core::result::Result<T, BuildError>;
+
+/// About the least volume a solid `zone` across everywhere bounds for the area of `shell`:
+/// a sixth of `zone` times that area (a ball's), with twice each face's box for its area. That
+/// area is a scale to screen the estimate by and guarantees nothing: a folded surface can have
+/// more than its box. It decides only whether the sign is asked for. An estimate no larger may be the rounding of two sheets laid on one another (row PF9165: 2.7e-14
+/// mm3, and as much flux, for a 10 mm square in a tilted plane), so it keeps no side. Zero where
+/// a face has no box: the estimate is taken as it was.
+fn thinnest(body: &Brep, shell: ShellId, zone: f64) -> f64 {
+    let Some(shell) = body.shell(shell) else {
+        return 0.0;
+    };
+    let boxes: Option<f64> = shell
+        .faces()
+        .map(|(f, _)| {
+            let b = f.bounding_box()?;
+            let [x, y, z] = [
+                b.x_max() - b.x_min(),
+                b.y_max() - b.y_min(),
+                b.z_max() - b.z_min(),
+            ];
+            Some(2.0 * (x * y + y * z + z * x))
+        })
+        .sum();
+    boxes.map_or(0.0, |area| zone * area / 6.0)
+}
+
+/// `ask` on a budget of its own, at most `most` of what `budget` has left, its work charged to
+/// `budget`.
+fn capped<T>(
+    budget: &mut Budget,
+    most: u64,
+    ask: impl FnOnce(&mut Budget) -> T,
+) -> core::result::Result<T, scx_mass::MassError> {
+    let mut own = Budget::new(budget.remaining().min(most));
+    let got = ask(&mut own);
+    budget
+        .charge(own.used())
+        .map_err(|_| scx_mass::MassError::Exhausted {
+            limit: budget.limit(),
+        })?;
+    Ok(got)
+}
 
 /// Whether a face on `surface` has an inner loop written the way its outer one runs turned
 /// round (the pin's `face_pcurves` `can_turn`: a plane, a cylinder, a cone, a spline, and a
@@ -489,6 +547,8 @@ pub struct Assembler<'a> {
     by_ends: BTreeMap<[VertexId; 2], Vec<usize>>,
     faces: Vec<FaceIn>,
     recognized: Vec<Recognition>,
+    /// The part of a spindle torus each such face is on, by the face's entity.
+    spindles: BTreeMap<u64, seam::apple::Spindle>,
     notes: Vec<Note>,
     raised: Vec<Raise>,
     /// Face by face (74 §68): the distance within which a face's own vertices are one, and
@@ -600,6 +660,7 @@ impl<'a> Assembler<'a> {
             copy_uses: Vec::new(),
             faces: Vec::new(),
             recognized: Vec::new(),
+            spindles: BTreeMap::new(),
             notes: Vec::new(),
             raised: Vec::new(),
             join,
@@ -1229,6 +1290,11 @@ impl<'a> Assembler<'a> {
         self.notes.push(note);
     }
 
+    /// Records which part of which spindle torus the spline of face `face` is.
+    pub(crate) fn on_spindle(&mut self, face: u64, spindle: seam::apple::Spindle) {
+        self.spindles.insert(face, spindle);
+    }
+
     /// Records a face built on a quadric its source wrote as another kind.
     pub fn recognized(&mut self, recognition: Recognition) {
         self.recognized.push(recognition);
@@ -1280,7 +1346,7 @@ impl<'a> Assembler<'a> {
                 proofs: self.mode,
             },
         )?;
-        self.unfolded_spheres()?;
+        self.unfolded()?;
         self.orient(&shells)?;
         self.wedges(&shells)?;
         let body = self.finish_draft(&shells, budget, cx)?;
@@ -2966,6 +3032,7 @@ impl<'a> Assembler<'a> {
         let zone = body.resolution().zone().mm();
         for (k, pair) in shells.iter().enumerate() {
             let Some(shell) = pair.signed else { continue };
+            let held = (shell, zone);
             let entity = self.shell_entity(k);
             // The sign is the build's last step and may be long: a stop set before it ends
             // the build here (the pin's check on entering `shell_volume_positive`, #25377).
@@ -2989,7 +3056,7 @@ impl<'a> Assembler<'a> {
                         // nothing, and the enclosure would close in on zero to its cell cap.
                         resolved_sign(&body, shell, zone, &mut Scratch::new(), budget, cx.stop)
                     },
-                    |cx, lic, budget| sampled::faces_out(lic, &body, shell, budget, cx.stop),
+                    |cx, lic, budget| sampled::faces_out(lic, &body, held, budget, cx.stop),
                 )
                 .map(|d| cx.settle(d, at));
             match sign {

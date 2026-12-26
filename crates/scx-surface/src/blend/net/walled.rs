@@ -226,6 +226,7 @@ impl Blend {
             &done,
             How::Certified,
             super::Leader::Spine,
+            super::FRESH,
         )?;
         // the fit's refit took the pin's second budget, or kept its dense fit (RD80)
         net.owed = fit.owed.filter(|o| *o == Owed::PinRetry);

@@ -42,6 +42,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_make::{Span, cone, cylinder, extrude, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -530,6 +531,42 @@ fn a_chamfer_whose_faces_turn_tangent_at_its_ends_builds() {
             (v - want).abs() <= TAPER_REL * want,
             "{d}: {v} against {want}"
         );
+    }
+}
+
+/// Row `PF7444`: the rails of that chamfer stand within the bound each of their spans states. Where
+/// the pipes turn tangent a station is known to its rounding over the angle left between them, some
+/// 3e-10 at 1e-5 of it. The last spans before the end are 1e-7 long and their fit is far better than
+/// that, so three stations read a miss of 1e-11 and the span said so, with the rail 5e-10 off.
+#[test]
+fn a_chamfers_rails_stand_within_their_bound_up_to_a_tangent_end() {
+    let whole = crossing_pipes();
+    let on = |q: Point3| (q.x - q.z).abs() < 1e-9 && q.x > -1e-9;
+    // cut where the chamfer starts to narrow, as the blend cuts it: this far from the edge's middle
+    for (d, phi) in [(0.5, 1.5354), (1.0, 1.5001), (2.0, 1.4298)] {
+        let mut draft = whole.clone().into_draft();
+        for e in edges(&whole, on) {
+            let EdgeShape::Curve { curve, interval } = whole.edge(e).unwrap().shape() else {
+                panic!("{e:?}")
+            };
+            let [a, b] = [interval.min(), interval.max()];
+            let middle = |t: f64| curve.point(t).y.abs() < 1e-7;
+            draft
+                .split_edge(e, if middle(a) { a + phi } else { b - phi })
+                .unwrap();
+        }
+        let (body, _) = draft.finish(&Document::default()).unwrap();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let ask = equal(edges(&body, on), d);
+            let (read, past) = crate::roll_on::held_spans_past_their_bound(&body, &ask, proofs);
+            assert!(read > 0, "{d} {proofs:?}");
+            assert!(
+                past.is_empty(),
+                "{d} {proofs:?}: {} of {read}\n{}",
+                past.len(),
+                past.join("\n")
+            );
+        }
     }
 }
 

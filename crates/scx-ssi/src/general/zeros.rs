@@ -615,6 +615,22 @@ pub(super) trait Rules: Sized {
     ) -> Result<bool, Halt<Self::Error>> {
         Ok(false)
     }
+
+    /// Whether the rules prove that no point of the surface over `edge`, a square's edge on
+    /// the rim (an extent of no width), is a point the caller asks for: a curve running along
+    /// that edge is then none of its zeros. `false` where they prove nothing.
+    ///
+    /// # Errors
+    ///
+    /// The caller's limits, as the screen's.
+    fn edge_apart(
+        &self,
+        _edge: &Extent2d,
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<bool, Halt<Self::Error>> {
+        Ok(false)
+    }
 }
 
 /// A square's field made again about its middle ([`Rules::about`], row `PF2043`): the field,
@@ -1732,6 +1748,19 @@ impl<R: Rules> Cell<'_, R> {
         Extent2d::from_bounds(self.u_at(s0), self.v_at(t0), self.u_at(s1), self.v_at(t1))
     }
 
+    /// The square's edge `k` (`s = 0`, `s = 1`, `t = 0`, `t = 1`) in the surface's uv, an
+    /// extent of no width.
+    fn edge_uv(&self, q: &Square, k: usize) -> Option<Extent2d> {
+        let e = self.square_uv(q)?;
+        let [(u0, u1), (v0, v1)] = [(e.x_min(), e.x_max()), (e.y_min(), e.y_max())];
+        match k {
+            0 => Extent2d::from_bounds(u0, v0, u0, v1),
+            1 => Extent2d::from_bounds(u1, v0, u1, v1),
+            2 => Extent2d::from_bounds(u0, v0, u1, v0),
+            _ => Extent2d::from_bounds(u0, v1, u1, v1),
+        }
+    }
+
     /// The square's size in space, an estimate from the partials' bounds.
     fn size(&self, q: &Square) -> f64 {
         let side = q.side() as f64 / SCALE;
@@ -1821,7 +1850,22 @@ impl<R: Rules> Cell<'_, R> {
                 }
                 return Ok((Class::Split, bbox));
             }
-            Some(Err(_)) => return Err(self.stall(StallWhy::AlongRim, q, bbox)),
+            // The curve that may run along the edge is off the face the caller asks about
+            // (row `PF7444`: a bevel's rail on a torus, asked against a strip of the torus
+            // beside it): the square is split until its parts by the edge are dropped for
+            // that, as every such part is once it is small. Decided before the refusal, from
+            // the edge alone.
+            // perf: up to `2^FLOOR_CUT_DEPTH` boxes of the edge, only where the square was
+            // refused.
+            Some(Err(k)) => {
+                if !self.rules.at_floor(self.size(q), bbox.as_ref())
+                    && let Some(edge) = self.edge_uv(q, k)
+                    && self.rules.edge_apart(&edge, budget, stop)?
+                {
+                    return Ok((Class::Split, bbox));
+                }
+                return Err(self.stall(StallWhy::AlongRim, q, bbox));
+            }
             None => {}
         }
         // A square within the margin whose field is within the exact bound everywhere may

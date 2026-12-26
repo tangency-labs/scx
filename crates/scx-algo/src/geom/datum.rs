@@ -128,6 +128,9 @@ pub enum DatumError {
     NotFinite,
     /// Fewer than two points to take the centroid of.
     TooFewPoints,
+    /// A datum is given so far from where it is read, or from the others, that the rounding of a
+    /// direction moves it by more than the linear tolerance.
+    PlaceLost,
 }
 
 impl DatumError {
@@ -174,6 +177,7 @@ impl DatumError {
             Self::NoPieces => "datum_no_pieces",
             Self::NotFinite => "datum_not_finite",
             Self::TooFewPoints => "datum_too_few_points",
+            Self::PlaceLost => "datum_place_lost",
         }
     }
 }
@@ -215,6 +219,9 @@ impl fmt::Display for DatumError {
             Self::NoPieces => f.write_str("a chain of no pieces"),
             Self::NotFinite => f.write_str("a number is not finite"),
             Self::TooFewPoints => f.write_str("fewer than two points"),
+            Self::PlaceLost => f.write_str(
+                "it is given too far from the others: the rounding of a direction hides where it is",
+            ),
         }
     }
 }
@@ -319,13 +326,13 @@ pub fn plane_new(origin: Point3, normal: Vec3, x: Vec3) -> Result<Frame> {
 
 /// The frame at `origin` with unit normal `normal` and unit x axis `x` square to it: `x` is
 /// made square again within rounding ([`Frame::new`]).
-fn frame(origin: Point3, normal: UnitVec3, x: UnitVec3) -> Result<Frame> {
+pub(super) fn frame(origin: Point3, normal: UnitVec3, x: UnitVec3) -> Result<Frame> {
     Frame::new(origin, *normal, *x).ok_or(DatumError::NoDirection)
 }
 
 /// `base` moved to `origin`, its axes kept to the bit ([`Frame::from_axes`] of a frame's own
 /// axes).
-fn moved(base: &Frame, origin: Point3) -> Result<Frame> {
+pub(super) fn moved(base: &Frame, origin: Point3) -> Result<Frame> {
     Frame::from_axes(origin, *base.x(), *base.z()).map_err(|_| DatumError::NotFinite)
 }
 
@@ -383,7 +390,7 @@ pub fn tilt_within(sine: f64, extent: f64, tol: &Tolerances) -> bool {
 }
 
 /// Refuses a coordinate that is not finite: a datum is built from finite numbers only.
-fn check_finite(points: &[Point3], vectors: &[Vec3]) -> Result<()> {
+pub(super) fn check_finite(points: &[Point3], vectors: &[Vec3]) -> Result<()> {
     if points.iter().all(|p| p.is_finite()) && vectors.iter().all(|v| v.is_finite()) {
         Ok(())
     } else {

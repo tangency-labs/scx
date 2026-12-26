@@ -938,6 +938,60 @@ fn a_circle_on_a_nurbs_cylinder_fits_within_each_aim() {
     }
 }
 
+/// Row `PF7972`: three quarters of a unit cylinder as rational arcs, each end arc run on by a
+/// whole span, go 57.4 degrees past each end, 384.7 in all, so the places from -57.4 to -32.7
+/// degrees are on the net twice. A quarter arc run on reaches 45 degrees past its end at the span
+/// `sqrt(1/2)`. An arc there is fitted on the sheet its known uv is on, whichever that is.
+#[test]
+fn a_curve_where_the_net_passes_twice_is_fitted_on_the_sheet_it_is_known_on() {
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let ring = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+    ];
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for (i, [x, y]) in ring.into_iter().enumerate() {
+        for z in [0.0, 1.0] {
+            points.push([x, y, z]);
+            weights.push(if i % 2 == 1 { half } else { 1.0 });
+        }
+    }
+    let arcs = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+    let n = NurbsSurface::new(
+        KnotVector::new(2, arcs).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(7, 2, points).unwrap(),
+        Some(Net::new(7, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let to = Extent2d::from_bounds(-1.0, 0.0, 4.0, 1.0).unwrap();
+    let face = Surface::Nurbs(Arc::new(n.extended(to).unwrap()));
+    let at = Point3::new(0.0, 0.0, 0.5);
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(at, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let circle = Curve::Circle(Circle::new(frame, mm(1.0), Sense::Forward).unwrap());
+    let deg = |x: f64| x * TAU / 360.0;
+    let over = span(deg(-50.0), deg(-40.0));
+    for (u, on) in [(-half, span(-1.0, 0.0)), (3.0 + half, span(3.0, 4.0))] {
+        let known = Point2::new(u, 0.5);
+        assert!((face.point(known) - circle.point(deg(-45.0))).length() < 1e-14);
+        let aim = PcurveAim::within(1e-7).from_known(deg(-45.0), known);
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let fit = spline_pcurve(&circle, &face, over, aim, res(1e-9), budget, stop).unwrap();
+        assert!(fit.bound <= 1e-7, "{}", fit.bound);
+        for x in [-50.0, -47.0, -43.0, -40.0] {
+            let (p, q) = (fit.curve().point(deg(x)), circle.point(deg(x)));
+            assert!(on.contains_value(p.x, 0.0), "{u}: {p:?} at {x}");
+            assert!((face.point(p) - q).length() <= 1e-7, "{u}: {p:?} at {x}");
+        }
+    }
+}
+
 /// A meridian of a sphere written as NURBS, from the equator to the pole, where the net's
 /// `u` edge is degenerate: the pole end takes the meridian's own `u`, the fit is within the
 /// aim, and its uv is the analytic sphere's (the same uv) along it.
@@ -2065,10 +2119,9 @@ fn held_direction(
     let face = Surface::Nurbs(Arc::new(net.clone()));
     let stop = Stop::new();
     let source = InverseSource::new(
-        curve,
+        (curve, over, None),
         &face,
         net,
-        over,
         (1e-9, 1e-9),
         &Budget::unlimited(),
         &stop,

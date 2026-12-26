@@ -112,6 +112,7 @@ use crate::seams::ball::{Lifted, Unlaid};
 mod across;
 mod beside;
 mod cap;
+mod chart;
 impl scx_brep::Located for ReplaceRefusal {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
@@ -164,6 +165,7 @@ mod reach;
 #[cfg(test)]
 pub(crate) mod retry_tests;
 mod returned;
+mod runs_on;
 mod saddle_end;
 mod socket_corner;
 mod split;
@@ -3425,18 +3427,17 @@ impl Work<'_, '_> {
             }
         }
         touched.retain(|e| !self.lifts(*e));
-        // The kept NURBS surfaces round the change, continued past their domains. A new
-        // surface is taken over the domain it is given: its caller states where it holds (an
-        // offset's net is certified only there, research 80 `OF3n`), and a continuation
-        // guessed past it only lengthens the traces over geometry no face keeps.
+        // The NURBS surfaces round the change, continued past their domains; a new one only
+        // where it is a flat chart (`widen`), and after the kept ones, whose
+        // continuations it is measured to: a wall that curves away is met past its own end.
         let mut near: BTreeSet<FaceId> = BTreeSet::new();
         for &e in &touched {
             near.extend(self.around(e)?);
         }
-        for f in near {
-            if !self.new.contains_key(&f) {
-                self.widen(f)?;
-            }
+        let (moving, kept): (Vec<_>, Vec<_>) =
+            near.into_iter().partition(|f| self.new.contains_key(f));
+        for f in kept.into_iter().chain(moving) {
+            self.widen(f)?;
         }
         // How each moved vertex is placed: by the map, at a pole or seam crossing of its one
         // face, or by a curve meeting a surface.
@@ -3681,6 +3682,11 @@ impl Work<'_, '_> {
             {
                 continue;
             }
+            // A line of the continued nets is that line, with no section to meet (row PF8816).
+            if let Some((c, _)) = self.line_on(e)? {
+                curves.insert(e, NewCurve::Seam(c));
+                continue;
+            }
             let [a, b] = self.fins(e)?;
             if a == b {
                 continue;
@@ -3765,8 +3771,12 @@ impl Work<'_, '_> {
     }
 
     /// Continues the kept NURBS surface of `f` past its face's box by its local extension
-    /// margin (row `PT80c`, [`reach`]), into [`Work::wide`]; a new surface is never widened
-    /// (research 80 `OF3n`). An extension refused, a face with no neighbour, or one that
+    /// margin (row `PT80c`, [`reach`]), into [`Work::wide`]. A new surface is taken over the
+    /// domain it is given, where its caller states that it holds (an offset's net is certified
+    /// only there, research 80 `OF3n`): a proof over that domain says nothing past it. The one
+    /// exception is a plane written as a net of four points ([`chart`]), held to the accuracy over
+    /// the box it is grown to (row `PF8857`: a plate's side, a net, moved out where a bore opens
+    /// it, runs on past its own net's end to the bore). An extension refused, a face with no neighbour, or one that
     /// nothing moved beside (no margin, [`reach::LocalReach::margin`]) leaves the surface as
     /// it is: the sections are then cut over its own domain.
     ///
@@ -3788,11 +3798,29 @@ impl Work<'_, '_> {
             return Ok(());
         }
         let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
-        let Surface::Nurbs(net) = face.surface() else {
+        let given = self.new.get(&f).cloned();
+        let s = given.as_ref().unwrap_or_else(|| face.surface());
+        let Surface::Nurbs(net) = s else {
             return Ok(());
         };
-        let Some(fb) = face.uv_box() else {
+        // the face's pcurves are on its old surface: a new one is read over all it has
+        let over = if given.is_some() {
+            Some(net.domain())
+        } else {
+            face.uv_box()
+        };
+        let Some(fb) = over else {
             return Ok(());
+        };
+        let accuracy = self.res.zone_accuracy();
+        // a new net only where it is a flat chart: any other is taken as given
+        let flat = if given.is_some() {
+            let Some(flat) = chart::Chart::of(net) else {
+                return Ok(());
+            };
+            Some(flat)
+        } else {
+            None
         };
         let Some(found) = self.local_reach(f)? else {
             return Ok(());
@@ -3800,20 +3828,21 @@ impl Work<'_, '_> {
         let Some(margin) = found.margin(self.tol) else {
             return Ok(());
         };
+        // perf: PF8857: a moved plane beside the change has its reach read, and longer sections
+        if let Some(flat) = flat {
+            let (x, to) = scx_surface::extend_by_margin(s, fb, margin);
+            if to != fb && flat.holds(to, accuracy.length().mm()) {
+                self.wide.insert(f, x);
+            }
+            return Ok(());
+        }
         // a net that closes without saying so (a post's wall) has no side to grow there: grown past
         // its own cut it closes no more, and the face's loop stands open (row PF8697)
         // perf: the closure test of each kept net beside the change
         let s = &Surface::Nurbs(Arc::clone(net).with_smooth_periods());
-        let known =
-            scx_surface::recognize(s, &fb, self.res.zone_accuracy(), self.budget, self.stop)?;
+        let known = scx_surface::recognize(s, &fb, accuracy, self.budget, self.stop)?;
         let (x, to) = if let Some(known) = known {
-            scx_surface::extend_short_of_itself(
-                s,
-                fb,
-                margin,
-                &known.surface,
-                self.res.zone_accuracy(),
-            )
+            scx_surface::extend_short_of_itself(s, fb, margin, &known.surface, accuracy)
         } else {
             let (x, to, owed) =
                 scx_surface::extend_ruled_by_margin(s, fb, margin, self.budget, self.stop);
@@ -5171,6 +5200,10 @@ impl Work<'_, '_> {
                     .filter_map(|m| self.centroid(&faces, m)),
             )
             .collect();
+        if self.stays_on_given(&round, curves, &faces, old)? {
+            let all: Vec<FaceId> = faces.iter().copied().collect();
+            return self.placed(v, old, &all);
+        }
         // Candidates in order: unchanged edges, carried or given edges, seams, new sections.
         // Each with the run of an unchanged edge of a curved face that stays, whose hits on it
         // come first, and an unchanged edge's interval and recorded accuracy ([`HeldEdge`]).
@@ -5185,6 +5218,10 @@ impl Work<'_, '_> {
             }
             if !changed.contains(&id) {
                 if let EdgeShape::Curve { curve, interval } = &e.geometry().shape {
+                    // A line of the walls' nets runs on with them (row PF8816).
+                    let on = self.line_on(id)?;
+                    let (curve, interval) =
+                        on.as_ref().map_or((curve, interval), |(c, run)| (c, run));
                     // The arc of a curved face that stays: a surface crossing it cuts the face
                     // back along it (PF1430).
                     let kept_curved = fins.iter().any(|f| {
@@ -5397,6 +5434,43 @@ impl Work<'_, '_> {
             }
             None => self.placed(v, p, &all),
         }
+    }
+
+    /// Whether a vertex at `old`, of the edges `round`, stays there: a curve the caller gives one of them
+    /// passes through it, and it is on the surface every face of `faces` has now, each within what a use
+    /// with no record may stand off by.
+    ///
+    /// Row `PF8762`: a net put on its plane beside a round tangent to it, the line they share given. The
+    /// round's arc touches that plane at the line's end, and solving the two for the vertex loses half
+    /// the digits: 4096 out it came 2.5e-5 along the line's end face, off the line given.
+    fn stays_on_given(
+        &mut self,
+        round: &[scx_brep::Edge<'_>],
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        faces: &BTreeSet<FaceId>,
+        old: Point3,
+    ) -> Result<bool, LocalError> {
+        let near = self.res.zone().mm() / 1024.0;
+        let mut given = false;
+        for e in round {
+            if let Some(NewCurve::Given(c)) = curves.get(&e.id()) {
+                let at = self.feet.invert(c, old, None, self.budget, self.stop)?;
+                if at.foot().distance > near {
+                    return Ok(false);
+                }
+                given = true;
+            }
+        }
+        if !given {
+            return Ok(false);
+        }
+        for &f in faces {
+            let s = self.surface_of(f)?.clone();
+            if self.foot(&s, old)?.1 > near {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Where traced section `c` closes on itself, for vertex `vx` whose one edge is closed

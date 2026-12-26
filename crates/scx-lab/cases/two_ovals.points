@@ -32,8 +32,6 @@ point tapered_nurbs
   param walls each
   pin {"area":3192.238442508976,"edges":35,"faces":15,"outcome":"valid","rank":4,"vertices":22,"volume":10224.064742615976}
   expect match
-  twin scx PF4787 patches right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the merged patch counts differ, and where the split lies has not been localized
 
 point tapered_a
   note The tall oval alone, tapered.
@@ -130,8 +128,6 @@ point tapered_two_nurbs
   param walls each
   pin {"area":3192.238439195509,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10224.064742434703}
   expect match
-  twin scx PF4787 patches right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the merged patch counts differ, and where the split lies has not been localized
 
 point leaned_out
   note Leaning out 5 degrees.
@@ -164,8 +160,6 @@ point leaned_out_nurbs
   param walls each
   pin {"area":3763.8535490026816,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":13594.531728850363}
   expect match
-  twin scx PF4787 patches right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the merged patch counts differ, and where the split lies has not been localized
 
 point leaned_out_level
   note Leaning out 5 degrees, level tops. Integrated: 16293.975584.
@@ -198,8 +192,6 @@ point leaned_out_level_nurbs
   param walls each
   pin {"area":3991.8330022634527,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":16293.975550069872}
   expect match
-  twin scx PF4787 patches right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
 point straight
   note No taper, a wall per drawn piece. Integrated: 11845.9059.
@@ -232,8 +224,6 @@ point straight_nurbs
   param walls each
   pin {"area":3460.766603732583,"edges":31,"faces":13,"outcome":"valid","rank":4,"vertices":20,"volume":11845.905918222774}
   expect match
-  twin scx PF4787 patches right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
 point one_wall
   note No taper, one wall an oval, both seams on the crossing. Integrated: 11845.9059.
@@ -266,8 +256,6 @@ point one_wall_nurbs
   param walls one
   pin {"area":3460.7665214106055,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11845.90591822278}
   expect match
-  twin scx PF4787 faces:5/6 right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
 point one_wall_level
   note One wall an oval, level tops. Integrated: 14267.0339.
@@ -300,8 +288,6 @@ point one_wall_level_nurbs
   param walls one
   pin {"area":3676.486914035644,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":14267.033875676178}
   expect match
-  twin scx PF4787 faces:4/6 right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
 point one_wall_above
   note One wall an oval, the tall one standing out above.
@@ -334,7 +320,6 @@ point one_wall_above_nurbs
   param walls one
   pin {"area":4073.122815120666,"edges":12,"faces":7,"outcome":"valid","rank":4,"vertices":7,"volume":16623.22836586852}
   expect match
-  twin scx PF4787 faces:6/7 right=analytic
   twin pin PF6548 faces:6/7 right=undecided
   equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
@@ -369,8 +354,6 @@ point one_wall_two_nurbs
   param walls one
   pin {"area":3460.766568290903,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":11845.905918222774}
   expect match
-  twin scx PF4787 faces:5/6 right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
 point corner_cut
   note The tall oval cut along the wide one's top: a tapered corner of two oval walls.

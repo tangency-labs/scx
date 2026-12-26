@@ -9,7 +9,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use crate::sweeps::SweepError;
 use scx_num::vector3d::Vec3;
 
-use crate::{Boundary, Net, NurbsSurface};
+use crate::{Boundary, Net, NurbsSurface, ParamAxis};
 
 const AT: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -224,6 +224,148 @@ fn a_net_swept_by_one_translation_names_its_axis() {
         .map(|i| [f64::from(i % 3), f64::from(i / 3), f64::from(i % 2)])
         .collect();
     assert_eq!(net(3, bent, None).extrusion_axis(), None);
+}
+
+/// A net is extruded along the direction one translation sweeps it in, a parallelogram along both.
+/// One whose rulings differ by the last bit, or whose paired weights do, is along neither.
+#[test]
+fn a_net_is_extruded_along_the_direction_one_translation_sweeps_it() {
+    let base = [[0.0, 0.0, 0.0], [1.0, 0.5, 0.0], [2.0, 0.0, 0.0]];
+    let by = |k: f64| base.iter().map(move |p| [p[0] * k, p[1], p[2] + 3.0]);
+    let swept = |k: f64| base.iter().copied().chain(by(k)).collect::<Vec<_>>();
+    assert_eq!(along(&net(2, swept(1.0), None)), [true, false]);
+    let columns = base.iter().flat_map(|&p| [p, [p[0], p[1], p[2] + 3.0]]);
+    assert_eq!(along(&net(3, columns.collect(), None)), [false, true]);
+    let mut off = swept(1.0);
+    off[4][2] = off[4][2].next_up();
+    let off = net(2, off, None);
+    assert_eq!(along(&off), [false, false]);
+    assert!(
+        off.extruded_past(ParamAxis::U, 1e-6)
+            .is_some_and(|x| x > 1e3)
+    );
+    assert_eq!(along(&net(2, swept(0.5), None)), [false, false]);
+    let unequal = vec![1.0, 0.5, 1.0, 1.0, 0.7, 1.0];
+    assert_eq!(along(&net(2, swept(1.0), Some(unequal))), [false, false]);
+    let paired = vec![1.0, 0.5, 1.0, 1.0, 0.5, 1.0];
+    assert_eq!(along(&net(2, swept(1.0), Some(paired))), [true, false]);
+    let flat = |x: f64| {
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [3.0, 0.0, 1.0],
+            [x, 2.0, 1.0],
+        ]
+    };
+    assert_eq!(along(&net(2, flat(3.0), None)), [true, true]);
+    assert_eq!(along(&net(2, flat(2.0), None)), [false, false]);
+    // rows of one translation, columns not of one weight a pair
+    let rows = Some(vec![1.0, 0.5, 1.0, 0.5]);
+    assert_eq!(along(&net(2, flat(3.0), rows)), [true, false]);
+}
+
+/// Two rulings far from the origin that differ by 8 last places meet 4 of their lengths on: a net
+/// that converges, so slowly that its corners' own rounding hides it, is not extruded that way
+/// (its two sides here are 32 and 24 last places apart, and at `u` 4 none). Nor is it the
+/// other way, nor its transpose.
+#[test]
+fn a_net_far_out_that_converges_to_a_line_is_not_extruded() {
+    let (x, h) = (2_147_483_648.0, 1.0 / 2_097_152.0);
+    let [a, b, c, d] = [
+        [x, 0.0, 0.0],
+        [x + 32.0 * h, 0.0, 0.0],
+        [x, 1.0, 0.0],
+        [x + 24.0 * h, 1.0, 0.0],
+    ];
+    for (points, converging) in [
+        (vec![a, b, c, d], ParamAxis::U),
+        (vec![a, c, b, d], ParamAxis::V),
+    ] {
+        let s = net(2, points, None);
+        assert_eq!(s.extruded_past(ParamAxis::U, 1e-6), None);
+        assert_eq!(s.extruded_past(ParamAxis::V, 1e-6), None);
+        // whatever is allowed of the place, not as far as the sides meet
+        assert_eq!(s.extruded_past(converging, f64::INFINITY), None);
+    }
+    // the same place, its sides parallel
+    let e = [x + 32.0 * h, 1.0, 0.0];
+    assert_eq!(along(&net(2, vec![a, b, c, e], None)), [true, true]);
+}
+
+/// Two rulings nearly along the section between them: each section leads on across the sheet at every
+/// `u`, and yet the sections fold over one another past `u = -4`, `v` in the sheet's own domain. With
+/// `S = (u + 256 v, d (258 + u) v, 0)`, `d = 2^-23`, `S_u x S_v` is `d (258 + u - 256 v)` along
+/// `z`, zero at `(-4, 254 / 256)`. Not extruded that way for any length, nor its transpose.
+#[test]
+fn a_net_whose_sections_cross_past_its_side_is_not_extruded() {
+    let d = 1.0 / 8_388_608.0;
+    let at = |u: f64, v: f64| [u + 256.0 * v, d * (258.0 + u) * v, 0.0];
+    let [a, b, c, e] = [at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)];
+    let turned = |u: f64, v: f64| {
+        let [x, y, _] = at(u, v);
+        let (su, sv) = ([1.0, d * v], [256.0, d * (258.0 + u)]);
+        (x, y, su[0] * sv[1] - su[1] * sv[0])
+    };
+    assert!(turned(0.0, 1.0).2 > 0.0 && turned(-4.0, 254.0 / 256.0).2 == 0.0);
+    assert!(turned(-5.0, 1.0).2 < 0.0);
+    for (points, along) in [
+        (vec![a, b, c, e], ParamAxis::U),
+        (vec![a, c, b, e], ParamAxis::V),
+    ] {
+        let s = net(2, points, None);
+        assert_eq!(s.extruded_past(along, 1e-6), None);
+        assert_eq!(s.extruded_past(along, f64::INFINITY), None);
+    }
+}
+
+fn along(s: &NurbsSurface<3>) -> [bool; 2] {
+    [ParamAxis::U, ParamAxis::V].map(|a| s.extruded_past(a, 1e-6) == Some(f64::INFINITY))
+}
+
+/// A turned wall, its rulings apart by its rounding, is an extrusion for a finite way, given by the
+/// tolerance and by its narrowest leg. At that length it is still one: each section is the
+/// first moved, within the tolerance, and leads on across the wall throughout.
+#[test]
+fn a_turned_net_is_extruded_as_far_as_its_rounding_allows() {
+    let turn = |[x, y, z]: [f64; 3]| {
+        let (c, s) = (0.764_842_187_284_488_4, 0.644_217_687_237_691);
+        [x * c - y * s, x * s + y * c, z].map(|k| k + 0.1)
+    };
+    let rows = |lift: [f64; 3], base: &[[f64; 3]]| -> Vec<[f64; 3]> {
+        let up = base.iter().map(|p| [0, 1, 2].map(|k| p[k] + lift[k]));
+        base.iter().copied().chain(up).map(turn).collect()
+    };
+    let flat = [[0.0, 0.0, 0.0], [7.0, 0.0, 0.0]];
+    let bent = [[0.0, 0.0, 0.0], [1.0, 0.5, 0.0], [3.0, 0.0, 0.0]];
+    let lift = [0.3, 10.0, 3.0];
+    for (base, weights) in [
+        (&flat[..], None),
+        (&bent[..], None),
+        (&bent[..], Some(vec![1.0, 0.7, 1.0, 1.0, 0.7, 1.0])),
+    ] {
+        let wall = net(2, rows(lift, base), weights);
+        for tol in [1e-6, 1e-9] {
+            let past = wall.extruded_past(ParamAxis::U, tol).unwrap();
+            assert!(past.is_finite() && past > 1e3, "{past}");
+            // the section there, by its control points
+            let p = |i: usize, j: usize| Vec3::from_array(*wall.points().get(i, j).unwrap());
+            let d0 = p(1, 0) - p(0, 0);
+            for t in [-past, 1.0 + past] {
+                for j in 0..base.len() {
+                    let off = (p(1, j) - p(0, j) - d0) * t;
+                    assert!(off.length() <= tol, "{t} {j}: {off:?}");
+                }
+            }
+        }
+        // no wider than its legs: a tolerance of any size gives a length short of the meeting
+        let far = wall.extruded_past(ParamAxis::U, f64::INFINITY).unwrap();
+        assert!(far.is_finite() && far > 1e9, "{far}");
+        assert_eq!(wall.extruded_past(ParamAxis::U, 1e-17), None);
+    }
+    // a wall that doubles back is only what an exact one is
+    let back = [[0.0, 0.0, 0.0], [3.0, 0.5, 0.0], [2.0, 1.0, 0.0]];
+    let wall = net(2, rows(lift, &back), None);
+    assert_eq!(wall.extruded_past(ParamAxis::U, 1e-6), None);
 }
 
 /// A ruled net's rulings pair its two rows (or, failing that, its two columns) point by

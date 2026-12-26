@@ -1305,9 +1305,7 @@ point follow_f2_3_nurbs
   param surface follow
   param t 10.0
   pin {"area":17830.03804125172,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135669.2605516269}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_end_face_stops","node":4,"outcome":"blend_end_face_stops","rank":0,"volume":null}
-  twin scx PF7203 verdict right=analytic
+  expect match
   equivalence required the exact NURBS inputs are the same solid as the analytic ones, so Fillet2 must give the same body on both
 
 point follow_f2_9
@@ -1344,9 +1342,7 @@ point follow_f2_9_nurbs
   param surface follow
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_end_face_stops","node":4,"outcome":"blend_end_face_stops","rank":0,"volume":null}
-  twin scx PF7203 verdict right=analytic
+  expect ahead
   twin pin pin-nurbs-nose-round-end-refused verdict right=analytic
   equivalence required the exact NURBS inputs are the same solid as the analytic ones, so Fillet2 must give the same body on both
 

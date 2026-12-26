@@ -31,8 +31,8 @@
 )]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chain, Chamfer, InsertError, Size, TraceEnd, TurnChoice, blend_with,
-    trace_across_seams,
+    BlendAsk, BlendOptions, Blended, Chain, Chamfer, InsertError, Size, TraceEnd, TurnChoice,
+    blend_with, trace_across_seams,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -50,6 +50,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
+
+use super::small_turn::{Joint, named};
 
 /// What the chain's chamfer `d` and the window's take together: `(d, removed)`.
 const REMOVED: [(f64, f64); 6] = [
@@ -233,7 +235,7 @@ fn chamfered_in(
     d: f64,
     order: [usize; 4],
 ) -> Result<Brep, InsertError> {
-    chamfered_under(b, (s, top), d, order, Proofs::Prove)
+    chamfered_under(b, (s, top), d, order, Proofs::Prove).map(|x| x.done.body)
 }
 
 /// `out` is `b` less the two chamfers of `d`: one solid whose lost volume is [`REMOVED`]'s, to
@@ -253,7 +255,7 @@ fn chamfered_under(
     d: f64,
     order: [usize; 4],
     proofs: Proofs,
-) -> Result<Brep, InsertError> {
+) -> Result<Blended, InsertError> {
     let (a, _) = wall();
     let on = |t: f64| [BACK[0] + a[0] * t, BACK[1] + a[1] * t, top];
     // the chain's links: with the slope, with the round and with the groove
@@ -283,7 +285,7 @@ fn chamfered_under(
         Stop::new(),
     );
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    blend_with(b, &[ask], &opts, &mut cx).map(|x| x.done.body)
+    blend_with(b, &[ask], &opts, &mut cx)
 }
 
 /// The four edges in every order. The planner walks a chain the way its first given link is
@@ -304,9 +306,9 @@ fn a_chain_and_a_window_whose_bands_are_apart_are_chamfered_together_in_any_orde
             // the blend's faces: the chain's in three, cut where its foot rolls over the
             // wall's seams (row PF2260), and one at the window, as many as the pin's answer (27
             // faces, the 18823 s1p65-top5p1 and s1p85-top4p95 d0p4 cases); and one more at each
-            // joint of the chain the chamfer turns at ([`turns`])
+            // joint of the chain where the chamfer keeps an edge ([`turns`])
             let most = Document::default().resolution().approx().mm();
-            let turned = turns(0.4).iter().filter(|&&t| t > most).count();
+            let turned = turns(0.4).iter().filter(|j| j.stays(most)).count();
             let want = b.faces().count() + 4 + turned;
             assert_eq!(out.faces().count(), want, "{order:?}");
         }
@@ -314,7 +316,8 @@ fn a_chain_and_a_window_whose_bands_are_apart_are_chamfered_together_in_any_orde
         for (body, on) in [(&b, "analytic"), (&nets, "nets")] {
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let what = format!("{s} {top} {on} {proofs:?}");
-                let out = chamfered_under(body, (s, top), 0.4, [0, 1, 2, 3], proofs);
+                let out =
+                    chamfered_under(body, (s, top), 0.4, [0, 1, 2, 3], proofs).map(|x| x.done.body);
                 // the two windows whose bands stand within 0.0072 of the chain's: the window's
                 // chamfer, between flat walls written as nets, runs past its end face there and
                 // is not cut by it (its rail's crossing is proved on a net for a round only)
@@ -687,6 +690,7 @@ fn the_kept_sheet_s_free_edges_lie_on_the_faces_named() {
             }
             // both ends have an end face: no section end
             scx_blend::Lies::Section(v) => panic!("{e:?} on a section end at {v:?}"),
+            scx_blend::Lies::Along(s) => panic!("{e:?} along the edge {s:?}, with no step"),
         }
     }
     assert_eq!(past, 1);
@@ -822,12 +826,10 @@ fn round_length() -> f64 {
     fmath::atan2(3.5, -(16.0_f64 - 3.5 * 3.5).sqrt()) - std::f64::consts::FRAC_PI_2
 }
 
-/// How far the chain's chamfer `d` opens at its two joints, groove to round and round to slope:
-/// the most its normal turns from one side of the joint to the other, over the width there, times
-/// that width. The edge's bend jumps at a joint, and with it how fast the section square to the
+/// How the chain's chamfer `d` moves at its two joints, groove to round and round to slope. The edge's bend jumps at a joint, and with it how fast the section square to the
 /// edge turns, so the foot on the curved faces sets off in another direction. Each foot stands its
 /// distance along the faces in the section's plane, that length integrated face by face.
-fn turns(d: f64) -> [f64; 2] {
+fn turns(d: f64) -> [Joint; 2] {
     let h = 0.5_f64.sqrt();
     // a direction of the profile's plane, and the direction the three faces run in
     let flat = |t: [f64; 2]| Vec3::new(t[0], -h * t[1], h * t[1]);
@@ -835,13 +837,17 @@ fn turns(d: f64) -> [f64; 2] {
     let (a, _) = wall();
     let normal = Vec3::new(a[1], -a[0], 0.0);
     let start = Vec3::new(BACK[0], BACK[1], 0.0);
-    let feet = |along: f64| -> [Vec3; 2] {
+    // the edge's point and its direction
+    let edge = |along: f64| {
         let (c, t) = profile(along);
         let q = flat(c) + Vec3::new(0.0, -10.0, 5.0);
         let p = q - run * (normal.dot(q - start) / normal.dot(run));
         let slope = flat(t);
         let edge = slope - run * (normal.dot(slope) / normal.dot(run));
-        let edge = edge * (1.0 / edge.length());
+        (p, edge * (1.0 / edge.length()))
+    };
+    let feet = |along: f64| -> [Vec3; 2] {
+        let (p, edge) = edge(along);
         // the section square to the edge: its point on the faces at `at`, and its length's rate
         let on = |at: f64| {
             let q = flat(profile(at).0) + Vec3::new(0.0, -10.0, 5.0);
@@ -890,21 +896,42 @@ fn turns(d: f64) -> [f64; 2] {
             let (a, b) = (feet(joint + h), feet(joint + 2.0 * h));
             [0, 1].map(|k| ((a[k] - at[k]) * 4.0 - (b[k] - at[k])) * (0.5 / h))
         };
-        let (below, above) = (speeds(-3e-4), speeds(3e-4));
-        let across = at[1] - at[0];
-        let turn = (0..=20)
-            .map(|k| {
-                let v = f64::from(k) / 20.0;
-                let [m, n] = [below, above].map(|s| across.cross(s[0] * (1.0 - v) + s[1] * v));
-                m.cross(n).length() / (m.length() * n.length())
-            })
-            .fold(0.0, f64::max);
-        turn * across.length()
+        let bend = |h: f64| {
+            let ((p, t), (q, u)) = (edge(joint), edge(joint + h));
+            (p - q).length() / t.cross(u).length()
+        };
+        Joint {
+            across: at[1] - at[0],
+            below: speeds(-3e-4),
+            above: speeds(3e-4),
+            own: bend(-1e-5).min(bend(1e-5)),
+        }
     })
 }
 
-/// The chamfer turns at both joints by more than the 5e-6 mm it is built to at every size: real
-/// edges of the body, not seams. The figures are the same calculation's in another program, by
+/// Row `PF7141`: where the chain's chamfer runs over both its joints with no edge there, each of
+/// its faces is the chamfer of one link and names that edge alone, and so is the window's; in both
+/// modes, the edges given either way.
+#[test]
+fn a_chain_s_chamfer_faces_name_a_link_each() {
+    let (s, top) = (1.85, 5.1);
+    let b = part(s, top);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+            let what = format!("{proofs:?} {order:?}");
+            let out = chamfered_under(&b, (s, top), 0.2274, order, proofs).unwrap();
+            let of = named(&out, &what);
+            assert!(of.iter().all(|x| x.len() == 1), "{what}: {of:?}");
+            let mut of: Vec<EdgeId> = of.into_iter().flatten().collect();
+            of.sort_unstable();
+            of.dedup();
+            assert_eq!(of.len(), 4, "{what}: {of:?}");
+            assert_eq!(out.done.body.faces().count(), 26, "{what}");
+        }
+    }
+}
+
+/// The chamfer turns at both joints by more than the 5e-6 mm it is built to at every size. The figures are the same calculation's in another program, by
 /// another integrator.
 #[test]
 fn the_chain_s_chamfer_turns_at_both_its_joints() {
@@ -914,7 +941,7 @@ fn the_chain_s_chamfer_turns_at_both_its_joints() {
         (0.3, [2.805e-5, 7.86e-5]),
         (0.4, [6.977e-5, 1.764e-4]),
     ] {
-        let got = turns(d);
+        let got = turns(d).map(|j| j.opens());
         let near = |k: usize| (got[k] - want[k]).abs() <= 2e-2 * want[k];
         assert!(near(0) && near(1), "{d}: {got:?}");
     }
@@ -934,7 +961,8 @@ fn the_chain_s_chamfer_turns_at_both_its_joints() {
 /// their join, each rolling over onto the round, and their two pieces meet at the join's
 /// section (row `PF4478`; scx refused it, the pin builds it as one geometry for the chain).
 /// The held chamfer turns at the chain's two joints ([`turns`]), and each is an edge between two
-/// of its faces (row `PF6113`; row `PF7141` is to fit it smooth where the turn is small).
+/// of its faces (row `PF6113`) unless the chamfer can bend over it no tighter than its edge does
+/// (row `PF7141`): over both at 0.2274, so the body has the pin's 26 faces there.
 /// The removed volumes are the distances' ([`REMOVED`], row `PF1992`), not the pin's.
 #[test]
 fn the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds() {
@@ -944,10 +972,14 @@ fn the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_
         for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
             let out = chamfered_in(&b, s, top, d, order).unwrap_or_else(|e| panic!("{d}: {e:?}"));
             takes_off(&b, &out, d, &format!("{d} {order:?}"));
-            // the pin's 26 faces, and one more at each joint of the chain the chamfer turns at
+            // the pin's 26 faces, and one more at each joint of the chain that keeps its edge
             let most = Document::default().resolution().approx().mm();
-            let turned = turns(d).iter().filter(|&&t| t > most).count();
-            assert_eq!(out.faces().count(), 26 + turned, "{d} {order:?}");
+            let kept = turns(d).map(|j| j.stays(most));
+            if d == 0.2274 {
+                assert_eq!(kept, [false; 2]);
+            }
+            let more = kept.iter().filter(|&&k| k).count();
+            assert_eq!(out.faces().count(), 26 + more, "{d} {order:?}");
         }
     }
 }

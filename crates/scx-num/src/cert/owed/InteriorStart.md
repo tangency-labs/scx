@@ -7,3 +7,6 @@ extents. A point that converges seeds the march; a pair where none does is passe
 Owed: everything `BoundaryCurve` owes, and that no pair passed over holds a curve or a
 touch (a meeting the local solve did not reach from the middles), and that no curve a seed
 marched runs where the surfaces only come within the coincidence without meeting.
+A certified survey under Sample owes it too, for a part beside a proved crossing that is too small
+to halve and that no ball proved to hold the crossing's four arms alone covers (row PF7255): that
+nothing but those arms is in it. Prove refuses there.

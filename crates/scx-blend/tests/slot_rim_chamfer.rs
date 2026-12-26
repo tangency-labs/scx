@@ -178,6 +178,19 @@ fn a_slot_through_a_rounded_waist_chamfers_its_rim_with_the_along_volume() {
         p.y < -1.0 && (u * u + w * w - 1.0).abs() < 1e-6
     });
     assert_eq!(rim.len(), 3);
+    // the rim's third vertex is the slot wall's own seam's: an edge with the wall on both sides
+    let wall_seam = body.edges().any(|e| {
+        let on: Vec<_> = e.fins().map(|f| f.face).collect();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        let at_tip = |t: f64| {
+            let p = curve.point(t);
+            p.y < -1.0 && (p.x + 16.0 - EA).abs() < 1e-6 && (p.z - 18.8).abs() < 1e-6
+        };
+        matches!(on[..], [a, b] if a == b) && (at_tip(interval.min()) || at_tip(interval.max()))
+    });
+    assert!(wall_seam, "the slot wall's seam ends on the rim");
     let ask = BlendAsk {
         edges: rim,
         size: Size::Chamfer(Chamfer::Equal(mm(5.0))),
@@ -194,9 +207,10 @@ fn a_slot_through_a_rounded_waist_chamfers_its_rim_with_the_along_volume() {
     // The arc's link, run on past its joints B (the rim over the disc/arc seams, where the
     // law's surface turns up to 0.394 deg across its section, `chamfer_g1_seam`), is split at
     // each by the joint's section (row PF6113, t2 1221zzNF): a face, three edges and two
-    // vertices more at each, 17/46/29
+    // vertices more at each, 17/46/29. The two links parted at the slot wall's seam are one face
+    // since row PF6007: a face, two edges and a vertex fewer, 16/44/28
     assert_eq!(counts(&body), (9, 27, 18));
-    assert_eq!(counts(b), (17, 46, 29));
+    assert_eq!(counts(b), (16, 44, 28));
     let got = vol(b);
     assert!(
         (got - TRUTH_CHAMFERED).abs() <= 2e-3,

@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use super::neighbour::side_across;
-use super::{FOCAL, Run, TraceEnd, Tracer, Valley, curvature_toward, placeholder};
+use super::{AfterExit, FOCAL, Run, TraceEnd, Tracer, Valley, curvature_toward, placeholder};
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
@@ -1090,6 +1090,7 @@ fn march_piece(
         extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
         proved: [None, None],
         settles: false,
+        passes_side: [false; 2],
         unrolled: [None, None],
         swapped: [None, None],
         // the kept support is the run's; the round's is not a face's own surface ruled past it
@@ -1122,11 +1123,16 @@ fn march_piece(
         entry: None,
         past: [false, false],
         grown: None,
+        stretch: super::Stretch::Edge,
         flat_past: [[None; 2]; 2],
         ring_rail: ring.then_some(swap),
         planned: None,
         far_edge: [None; 2],
-        free_end: free,
+        after_exit: if free {
+            AfterExit::Marches
+        } else {
+            AfterExit::RollsOn
+        },
         creased: None,
     };
 
@@ -1376,11 +1382,13 @@ fn march_piece(
             sampled: tracer.sampled,
             exits: tracer.exits,
             exit_past_end: None,
+            joined: run.joined,
             wedge_unkept,
             met_along: [None; 2],
             fold: None,
             rim: tracer.rim,
             on_meeting: tracer.on_meeting,
+            unrolled: tracer.unrolled,
             proofs: tracer.proofs,
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(last),

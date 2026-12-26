@@ -68,7 +68,6 @@
 mod host;
 mod host_seam;
 mod pieces;
-pub(crate) use host::carried;
 
 use std::sync::Arc;
 

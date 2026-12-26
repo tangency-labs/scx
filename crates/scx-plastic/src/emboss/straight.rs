@@ -36,6 +36,9 @@ use scx_surface::{Definition, Surface};
 
 use super::opening::walk;
 
+/// Edges one after another, each with the face across it and whether it is walked from its start.
+pub(super) type Chain<'b> = Vec<(Edge<'b>, FaceId, bool)>;
+
 /// One side of an opening's section, on the plane `z = 0` of its frame.
 #[derive(Debug, Clone)]
 enum Part {
@@ -119,6 +122,30 @@ pub(super) fn drift(s: &Surface, way: Vec3, reach: f64) -> Option<f64> {
         _ => return None,
     };
     bound.is_finite().then_some(bound)
+}
+
+/// Whether `s` is ruled by lines that leave a flat wall of normal `n`: over `reach` one rises more than `zone`.
+/// The side of a rounded edge is not: it is ruled along the wall, or not at all.
+///
+/// A net is read only where it has two controls along the ruling, and by its first row: one of a higher degree there is
+/// not seen to leave the wall, though it may (PF9381).
+pub(super) fn leaves(s: &Surface, n: Vec3, reach: f64, zone: f64) -> bool {
+    let rises = |v: Vec3| v.dot(n).abs() * reach > zone * v.length();
+    match s {
+        Surface::Plane(p) => n.cross(p.frame().z().into()).length() * reach > zone,
+        Surface::Cylinder(c) => rises(c.frame().z().into()),
+        Surface::Cone(c) => rises(c.frame().z().into()),
+        Surface::Nurbs(net) => [ParamAxis::V, ParamAxis::U]
+            .into_iter()
+            .filter(|&axis| counts(net, axis).0 == 2)
+            .filter_map(|axis| ruling(net, axis))
+            .any(rises),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Extrusion(e) => rises(e.along()),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 fn held(v: Vec3) -> Vec3<Ivl> {
@@ -218,6 +245,41 @@ impl Section {
         let mut parts = Vec::new();
         for (e, by, ahead) in walk(body, rim)? {
             parts.extend(images(body, e, by, ahead, &frame, zone)?);
+        }
+        Some(Self { frame, parts })
+    }
+
+    /// The section across `way` of an opening that runs out through the wall's ends: each of `chains` a stretch
+    /// of its rim from one end to another, and between them it is closed past the ends, by the step to there
+    /// from the chain's last point.
+    pub(super) fn open(
+        body: &Brep,
+        chains: &[(Chain<'_>, Vec3)],
+        (way, x): (Vec3, Vec3),
+        zone: f64,
+    ) -> Option<Self> {
+        let ends = |&(e, _, ahead): &(Edge<'_>, FaceId, bool)| {
+            let (a, b) = (e.start().point(), e.end().point());
+            if ahead { [a, b] } else { [b, a] }
+        };
+        let frame = Frame::new(ends(chains.first()?.0.first()?)[0], way, x)?;
+        let (x, y) = (Vec3::from(frame.x()), Vec3::from(frame.y()));
+        let flat = |p: Point3| {
+            let w = p - frame.origin();
+            Point2::new(w.dot(x), w.dot(y))
+        };
+        let mut parts = Vec::new();
+        for (k, (chain, past)) in chains.iter().enumerate() {
+            for &(e, by, ahead) in chain {
+                parts.extend(images(body, e, by, ahead, &frame, zone)?);
+            }
+            let (next, _) = chains.get((k + 1) % chains.len())?;
+            let (from, to) = (ends(chain.last()?)[1], ends(next.first()?)[0]);
+            let corners = [from, from + *past, to + *past, to].map(flat);
+            parts.extend(corners.windows(2).filter_map(|w| match w {
+                [a, b] => Some(Part::Line([*a, *b])),
+                _ => None,
+            }));
         }
         Some(Self { frame, parts })
     }
