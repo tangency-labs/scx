@@ -399,11 +399,15 @@ fn a_length_is_in_millimetres_whatever_the_file_is_in() {
     }
 }
 
-/// A property without a general one is an attribute where it is named, on a part, and says one
-/// text; the part number a writer gives a second time, a validation property and a material are
-/// not, and neither is anything that only looks alike.
+/// A property without an association, as older files write an attribute, is read under its own name
+/// with each value it has, on whatever an attribute may be on. What another reader looks for by its
+/// name is not, and neither is one with no name, no value or no reading of what it is on.
 #[test]
-fn a_property_alone_is_read_on_a_part_with_one_text() {
+fn a_property_alone_is_read_with_its_name_and_values() {
+    let item = |at: u64, name: &str, target: u64, item: &str| {
+        let text = "DESCRIPTIVE_REPRESENTATION_ITEM('','')";
+        alone(at, name, target, "").replace(text, item)
+    };
     let entities = alone(100, "coating", PART, "ZnNi")
         + &alone(110, "finish", 13, "Ra 1.6")
         // Its own number again: read as the part number.
@@ -411,27 +415,48 @@ fn a_property_alone_is_read_on_a_part_with_one_text() {
         + &alone(130, "material property", PART, "1.4301")
         + &alone(140, "attribute validation property", PART, "3")
         + &alone(150, "semantic text", PART, "Deburr")
-        + &alone(160, "", PART, "x")
+        + &alone(160, " ", PART, "x")
         // On an occurrence, and on a face's aspect.
-        + "#40=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#12,#12,$);\n#41=SHAPE_ASPECT('','',#13,.T.);\n"
-        + &alone(170, "a", 40, "x")
-        + &alone(180, "a", 41, "x")
-        // Two texts, a number, and no value at all.
+        + "#40=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#12,#12,$);\n#41=SHAPE_ASPECT('','',#13,.T.);\n\
+           #42=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#41,#99,#30);\n"
+        + &alone(170, "bin", 40, "A4")
+        + &alone(180, "ink", 41, "red")
+        // Numbers, a length in the file's inches, and yes or no.
+        + &item(200, "cost", PART, "REAL_REPRESENTATION_ITEM('',1.5)")
+        + &item(210, "teeth", PART, "INTEGER_REPRESENTATION_ITEM('',17)")
+        + &item(220, "gap", 41, "MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.),#1)")
+        + &item(230, "spare", 40, "(BOOLEAN_REPRESENTATION_ITEM() GENERIC_EXPRESSION() \
+            REPRESENTATION_ITEM('') SIMPLE_BOOLEAN_EXPRESSION() BOOLEAN_LITERAL(.T.))")
+        // Two texts of one property, no value at all, geometry, and a property of a product.
         + "#190=PROPERTY_DEFINITION('two','',#12);\n#191=REPRESENTATION('',(#102,#112),#5);\n\
            #192=PROPERTY_DEFINITION_REPRESENTATION(#190,#191);\n\
-           #193=PROPERTY_DEFINITION('one','',#12);\n#194=REPRESENTATION('',(#195),#5);\n\
-           #195=REAL_REPRESENTATION_ITEM('',1.);\n#196=PROPERTY_DEFINITION_REPRESENTATION(#193,#194);\n\
-           #197=PROPERTY_DEFINITION('none','',#12);\n";
-    let read = whole(&file(MM, &entities));
+           #197=PROPERTY_DEFINITION('none','',#12);\n"
+        + &item(240, "centre", PART, "CARTESIAN_POINT('',(0.,0.,0.))")
+        + &alone(250, "owner", 10, "x");
+    let read = whole(&file(INCH, &entities));
     let found: Vec<(u64, &str, &Value, &On)> = read
         .iter()
         .map(|a| (a.entity, &*a.name, &a.value, &a.on))
         .collect();
+    let face = On::Shape {
+        definition: Some(PART),
+        aspect: 41,
+        items: [Item::Face(30)].into(),
+    };
+    let gap = measure(Quantity::Length, 50.8, Unit::Millimetre);
     assert_eq!(
         found,
         [
             (100, "coating", &is("ZnNi"), &On::Part(PART)),
             (110, "finish", &is("Ra 1.6"), &On::Part(PART)),
+            (170, "bin", &is("A4"), &On::Occurrence(40)),
+            (180, "ink", &is("red"), &face),
+            (190, "two", &is("ZnNi"), &On::Part(PART)),
+            (190, "two", &is("Ra 1.6"), &On::Part(PART)),
+            (200, "cost", &Value::Real(1.5), &On::Part(PART)),
+            (210, "teeth", &Value::Integer(17), &On::Part(PART)),
+            (220, "gap", &gap, &face),
+            (230, "spare", &Value::Boolean(true), &On::Occurrence(40)),
         ]
     );
     // A `part_number` that is not the product's id says something the part does not.
@@ -440,6 +465,122 @@ fn a_property_alone_is_read_on_a_part_with_one_text() {
         (&*other[0].name, &other[0].value),
         ("part_number", &is("4711"))
     );
+}
+
+/// What another reader gives of a property alone is not given again: a material's name and density,
+/// beside which a hardness is, the values the practices name for a check, the class of a part's
+/// general tolerances and what a document says of itself.
+#[test]
+fn a_value_another_reader_gives_is_no_attribute_of_a_property_alone() {
+    let steel = "#40=( DERIVED_UNIT((#41,#42)) );\n#41=DERIVED_UNIT_ELEMENT(#43,1.);\n\
+         #42=DERIVED_UNIT_ELEMENT(#44,-3.);\n\
+         #43=( MASS_UNIT() NAMED_UNIT(*) SI_UNIT(.KILO.,.GRAM.) );\n\
+         #44=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.) );\n\
+         #50=PROPERTY_DEFINITION('material property','',#12);\n\
+         #51=REPRESENTATION('',(#52,#53,#54),#5);\n\
+         #52=DESCRIPTIVE_REPRESENTATION_ITEM('1.4301','X5CrNi18-10');\n\
+         #53=MEASURE_REPRESENTATION_ITEM('density',NUMERIC_MEASURE(7900.),#40);\n\
+         #54=REAL_REPRESENTATION_ITEM('hardness',215.);\n\
+         #55=PROPERTY_DEFINITION_REPRESENTATION(#50,#51);\n";
+    let number = |at: u64, name: &str| {
+        alone(at, name, PART, "4").replace(
+            "DESCRIPTIVE_REPRESENTATION_ITEM('','4')",
+            "MEASURE_REPRESENTATION_ITEM('number of children',COUNT_MEASURE(4.),$)",
+        )
+    };
+    let entities = steel.to_owned()
+        + &number(100, "geometric validation property")
+        + &number(110, "Assembly Validation Property")
+        + &number(120, "attribute validation property")
+        + &number(130, "tessellated validation property")
+        + &number(140, "composite validation property")
+        + &number(150, "pmi validation property")
+        + &alone(160, "general", 13, "medium").replace(
+            "REPRESENTATION('',(#162)",
+            "REPRESENTATION('default tolerances',(#162)",
+        )
+        + &alone(170, "document property", PART, "STEP AP242")
+        // Named as the writer likes, and said to be a check in the description.
+        + &number(180, "volume of #20")
+            .replace("'volume of #20',''", "'volume of #20','geometric validation property'")
+        + &number(190, "number of views")
+            .replace("'number of views',''", "'number of views','PMI validation property'");
+    let ex = file(MM, &entities);
+    let read = whole(&ex);
+    let found: Vec<_> = read.iter().map(|a| (a.entity, a.item, &a.value)).collect();
+    assert_eq!(found, [(50, 54, &Value::Real(215.0))]);
+    let material = &scx_step::material::read(&ex)[0];
+    assert_eq!(material.name.as_deref(), Some("X5CrNi18-10"));
+    assert!((material.density.unwrap() - 7.9).abs() < 1e-12);
+}
+
+/// The STEP files of the repository's tests have properties without a general one (what a file
+/// states of its geometry, a part number given a second time), and none of them is an attribute:
+/// each is read already.
+#[test]
+fn no_property_of_the_test_files_is_read_a_second_time() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let mut folders = vec![
+        crates.join("scx-step/tests/data"),
+        crates.join("scx-difftest/tests/data"),
+    ];
+    let (mut files, mut named) = (0, 0);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|x| x != "step") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Some of the files are there because they do not parse.
+            let Ok(parsed) = scx_p21::parse(&text) else {
+                continue;
+            };
+            files += 1;
+            let of = |e: &scx_p21::exchange::Instance| {
+                let name = e.record("PROPERTY_DEFINITION")?.first()?.as_str()?;
+                (!name.is_empty()).then_some(())
+            };
+            let ex = &parsed.exchange;
+            named += ex.instances().filter_map(|(_, e)| of(e)).count();
+            assert_eq!(all(ex), Read::default(), "{path:?}");
+        }
+    }
+    // As many as there were when this was written, so that it does not pass on nothing.
+    assert!(files >= 140 && named >= 79, "{files} files, {named} named");
+}
+
+/// Properties alone that share one long list, or one name, are looked through in time, and give no
+/// more values than the file has entities.
+#[test]
+fn properties_alone_that_share_a_list_do_not_multiply() {
+    const N: u64 = 20_000;
+    let items: Vec<String> = (0..N).map(|k| format!("#{}", 200_000 + k)).collect();
+    let mut entities = format!("#90=REPRESENTATION('',({}),#5);\n", items.join(","));
+    entities.extend((0..N).map(|k| {
+        format!(
+            "#{}=REAL_REPRESENTATION_ITEM('',{k}.);\n#{}=PROPERTY_DEFINITION('n{k}','',#12);\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#90);\n",
+            200_000 + k,
+            300_000 + k,
+            400_000 + k,
+            300_000 + k
+        )
+    }));
+    let ex = file(MM, &entities);
+    let limits = Limits {
+        attributes: usize::MAX,
+        ..Limits::default()
+    };
+    let read = read(&ex, &limits);
+    assert!(read.attributes.len() <= ex.len());
+    assert!(read.left_out.iter().any(|l| l.reason == Reason::Shared));
 }
 
 /// What an attribute can be on: a part, an occurrence (itself or by its shape), one further down

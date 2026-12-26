@@ -100,6 +100,21 @@ pub(crate) fn layer_representations(ex: &Exchange, assume: Option<Units>) -> BTr
     all
 }
 
+/// What of the file's records (entity ids) [`read`](super::read()) takes or names as not read, as
+/// [`taken`] has it. Empty for a file with no table that it follows, or whose product structure
+/// does not read.
+pub(crate) fn taken_records(ex: &Exchange) -> BTreeSet<u64> {
+    if !any_table(ex) {
+        return BTreeSet::new();
+    }
+    let graph = Graph::new(ex);
+    if graph.followed().next().is_none() {
+        return BTreeSet::new();
+    }
+    let border = border(ex, &graph, None);
+    taken(ex, &graph, border)
+}
+
 /// Where the parts' shapes end and the layers' begin, as the import has it: what is read as a
 /// layer's is what the import leaves out, no more and no less.
 #[derive(Default)]

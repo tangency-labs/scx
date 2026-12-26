@@ -48,7 +48,7 @@ use scx_p21::P21Error;
 
 pub(crate) use graph::no_material;
 pub use orientation::{Basis, Orientation, Rosette};
-pub(crate) use parts::{layer_representations, without_layers};
+pub(crate) use parts::{layer_representations, taken_records, without_layers};
 pub use read::read;
 pub use shape::{BaseSurface, Outline, Segment, Shape, ShapeKind};
 

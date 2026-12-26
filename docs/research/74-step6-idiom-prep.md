@@ -16446,16 +16446,20 @@ an import.
   the 17 NIST AP242 files that is 611: 367 attributes, 56 notes, 184 of one part past the limit
   (stc_06 has 440 on one part) and 4 on a geometric set the writing program keeps for itself, which
   section 6.3 of the practice tells other systems to ignore.
-- **A `PROPERTY_DEFINITION` alone** is an attribute only where it is named, on a part, and says one
-  text. The practice names the general property as what tells an attribute from other properties
-  (section 5.3), so a looser rule would return validation figures and shape properties. One that is
-  not an attribute by this rule, or has a name another reader looks for, is not listed either.
+- **A `PROPERTY_DEFINITION` alone** is an attribute where it is named and says a value (a text, a
+  number, a measure) of a part, an occurrence, an aspect or a PMI record (#427; before it had to be
+  one text of a part). The practice names the general property as what tells an attribute from other
+  properties (section 5.3), so the names of the practices' checks and of what another reader takes
+  are none, and a value another reader gives (a material's, a ply's, a general tolerance's class) is
+  not given twice. A check is told by the description too: NIST's `nist_stc_09` names 331 of them
+  `volume of #4613` and the like, described as `geometric validation property`. One that is not an
+  attribute by this rule is not listed either.
 - **What another reader takes** is told by the property's own whole name, as those readers tell it:
   `geometric validation property`, `pmi validation property`, `semantic text`. A name that only ends
   like these, or stands on the general property alone, is a user's.
 - **A unit** is an entity of a unit type. A value that names another entity for its unit is listed.
 - **A material** is left to `material::read` only where that gives all the property's values, which
-  the reader itself says (`material::given`). One on a face, in an aspect without a representation,
+  the reader itself says (`material::Given`). One on a face, in an aspect without a representation,
   with a value that is neither a name nor a density, or with another name or density than the one
   its target keeps stays an attribute. Aspects may share one long list of solids, so
   `material::read` takes up to four items for each entity of the file from these lists; a material

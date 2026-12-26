@@ -14,9 +14,9 @@
 //! **Every entity of AP242, Editions 1 to 4, stands in one of them**, so that none is silent
 //! unless a line here says so (`every_entity_of_ap242_stands_somewhere`).
 
-/// The kinds no reader of this crate takes (and the tessellated kinds, of which the read says
-/// which it took), under the name their group is reported by, in the
-/// order they are reported.
+/// The kinds no reader of this crate takes (and the tessellated kinds and the point clouds read
+/// with them, of which the read says which it took), under the name their group is reported by, in
+/// the order they are reported.
 pub(super) const GROUPS: &[(&str, &[&str])] = &[
     (
         "surfaces",
@@ -1204,11 +1204,9 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
             "POINT_CLOUD_DATASET_WITH_INTENSITIES",
             "POINT_CLOUD_DATASET_WITH_NORMALS",
             "POINT_CLOUD_SUPERDATASET",
-            "SCANNED_DATA_ITEM",
             "SCANNER_BASIC_PROPERTIES",
             "SCANNER_PROPERTY",
             "SCAN_3D_MODEL",
-            "SCAN_DATA_SHAPE_REPRESENTATION",
             "TRIANGULATED_POINT_CLOUD_DATASET",
         ],
     ),
@@ -2303,6 +2301,8 @@ pub(super) const KNOWN: &[&str] = &[
     "REPRESENTATION_MAP",
     "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
     "ROUNDNESS_TOLERANCE",
+    "SCANNED_DATA_ITEM",
+    "SCAN_DATA_SHAPE_REPRESENTATION",
     "SEAM_CURVE",
     "SEAM_EDGE",
     "SECURITY_CLASSIFICATION_LEVEL",

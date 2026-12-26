@@ -13,6 +13,12 @@
 //!   [`TessellatedError::Unsupported`]. A shell's or solid's tessellated edges and vertices
 //!   repeat points of its faces and are not read. What a callout is drawn with is no mesh:
 //!   [`crate::callouts`] reads it.
+//! - **Point clouds** are read beside them: `POINT_CLOUD_DATASET` and its kinds with normals,
+//!   colours and intensities, `POINT_CLOUD_SUPERDATASET` and `SCAN_3D_MODEL`. They are no
+//!   tessellated items to the schema, but are listed, styled and placed as a point set is, and are
+//!   one here ([`TessellatedPoints`] has what they give each point). A
+//!   `TRIANGULATED_POINT_CLOUD_DATASET` is [`TessellatedError::Unsupported`], and what took a scan
+//!   is not read.
 //! - **[`TessellatedMesh`]** is the result: the file's points and triangles, the face of each
 //!   triangle, whether they weld into a closed mesh, and the polylines and lone points.
 //!   [`Reader`] reads one by its entity id. [`import`](crate::import) gives them
@@ -24,7 +30,7 @@
 //!
 //! A file's counts and indices are untrusted: each is checked against the file's own counts,
 //! and all the items of a read share one budget of points and triangles, asked before memory
-//! is taken.
+//! is taken. Point clouds have one of their own, so that a cloud takes no mesh its points.
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,6 +45,7 @@ use scx_p21::{Exchange, Instance, Param};
 use crate::ReadOptions;
 use crate::composite::layer_representations;
 
+mod cloud;
 pub(crate) mod facets;
 mod held;
 mod item;
@@ -75,6 +82,9 @@ pub const MAX_CORNERS: usize = MAX_VERTICES;
 /// Most items the solids, shells, wires and sets of one file list, all together: as many as it
 /// may have points. An item counts for each time it is reached.
 pub const MAX_ITEMS: usize = MAX_VERTICES;
+/// Most points the point clouds of one file have, all together: as many as it may have points of
+/// coordinates lists. A cloud counts for each item that has it.
+pub const MAX_CLOUD_POINTS: usize = MAX_VERTICES;
 /// Coordinates at or past this magnitude (mm) are refused (the pin's bound).
 pub(crate) const MAX_COORDINATE: f64 = 1e9;
 
@@ -97,7 +107,8 @@ pub enum TessellatedError {
         what: Malformed,
     },
     /// The item has more of something than the budget of the read still has
-    /// ([`MAX_VERTICES`], [`MAX_TRIANGLES`], [`MAX_CORNERS`], [`MAX_ITEMS`]). None were read.
+    /// ([`MAX_VERTICES`], [`MAX_TRIANGLES`], [`MAX_CORNERS`], [`MAX_ITEMS`],
+    /// [`MAX_CLOUD_POINTS`]). None were read.
     TooMany {
         /// The item, or the `COORDINATES_LIST` or set of it.
         entity: u64,
@@ -132,7 +143,7 @@ pub enum TessellatedError {
 /// What a read's budget counts ([`TessellatedError::TooMany`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Counted {
-    /// The points of coordinates lists.
+    /// The points of coordinates lists, or those of point clouds.
     Points,
     /// Triangles.
     Triangles,
@@ -152,11 +163,17 @@ pub enum Malformed {
     Count,
     /// A list is missing.
     List,
-    /// The coordinates are not as many as `npoints`.
+    /// The coordinates are not as many as `npoints`, or those of a cloud of a
+    /// `POINT_CLOUD_SUPERDATASET` as `pts_per_sublist`.
     PointCount,
     /// A coordinate is not three finite numbers below the cap, or a repositioned item is put where
     /// a corner of the box around its coordinates list is past that.
     Coordinate,
+    /// The normals, colours or intensities of a point cloud are not as many as its points.
+    PointDataCount,
+    /// A normal of a point cloud is not three finite numbers, a colour not three integers from 0 to
+    /// 255, or an intensity no finite number.
+    PointData,
     /// The normals are neither none, one nor `pnmax`.
     NormalCount,
     /// `pnindex` is neither empty (with `pnmax = npoints`) nor `pnmax` long.
@@ -169,7 +186,8 @@ pub enum Malformed {
     Triangle,
     /// A triangle strip or fan is not a list of three indices or more.
     Strip,
-    /// A polyline is not a list of two indices or more, or a curve or point set is empty.
+    /// A polyline is not a list of two indices or more, or a curve or point set or a
+    /// point cloud is empty.
     Run,
     /// An item of a shell, solid, wire or set is not an entity of the file.
     Item,
@@ -187,6 +205,10 @@ impl fmt::Display for Malformed {
             Self::List => "a list is missing",
             Self::PointCount => "the coordinates are not as many as the point count",
             Self::Coordinate => "a coordinate is not three finite numbers below the cap",
+            Self::PointDataCount => {
+                "the normals, colours or intensities are not as many as the points"
+            }
+            Self::PointData => "a normal, colour or intensity of a point does not read",
             Self::NormalCount => "the normals are neither none, one nor the stated count",
             Self::IndexCount => "the normal indices are not as many as stated",
             Self::Index => "an index names no point",
@@ -303,12 +325,16 @@ pub struct Tessellated {
     pub mesh: Result<TriMesh, TessellatedError>,
 }
 
-/// Whether an entity type is a tessellated item (not a representation of them).
+/// Whether an entity type is a tessellated item or a point cloud or scan, which are read with them
+/// (not a representation of them).
 #[must_use]
 pub fn is_name(name: &str) -> bool {
     // No schema's name is as long: one a file makes up is not searched for each reference to it.
     name.len() <= 256
-        && (name.contains("TESSELLATED") || name.contains("TRIANGULATED"))
+        && (name.contains("TESSELLATED")
+            || name.contains("TRIANGULATED")
+            || name.starts_with("POINT_CLOUD_")
+            || name == "SCAN_3D_MODEL")
         && !name.contains("REPRESENTATION")
 }
 

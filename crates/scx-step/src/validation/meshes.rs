@@ -496,7 +496,10 @@ impl<'a> Meshes<'a> {
         let mut placed: BTreeMap<usize, Vec<&PlacedMesh>> = BTreeMap::new();
         // Construction geometry is no part of a shape, nor what only it places.
         let of_shapes = tree.into_iter().flat_map(|tree| &tree.meshes);
-        for p in of_shapes.filter(|p| !p.construction) {
+        let read: BTreeMap<u64, &ImportedMesh> = meshes.iter().map(|m| (m.entity, m)).collect();
+        // What a file states of a part's tessellated geometry is not of a point cloud beside it.
+        let scanned = |p: &PlacedMesh| read.get(&p.mesh).is_some_and(|m| m.kind.is_scanned());
+        for p in of_shapes.filter(|p| !p.construction && !scanned(p)) {
             placed.entry(p.instance).or_default().push(p);
         }
         let mut lacking: BTreeMap<usize, Vec<&LackingShape>> = BTreeMap::new();
@@ -504,7 +507,7 @@ impl<'a> Meshes<'a> {
             lacking.entry(shape.instance).or_default().push(shape);
         }
         Self {
-            read: meshes.iter().map(|m| (m.entity, m)).collect(),
+            read,
             placed,
             lacking,
             own: BTreeMap::new(),
