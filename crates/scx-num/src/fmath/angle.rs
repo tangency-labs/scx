@@ -1,23 +1,27 @@
 // Written for solidcorex. Apache-2.0.
-//! The fast paths of `atan` and `atan2`: one table step and one division, with a rounding test.
-//! `inverse` has the functions that take over where the test fails.
+//! The fast paths of `atan`, `atan2`, `asin` and `acos`: one table step and one division (two, and
+//! one square root, for `asin` and `acos`), with a rounding test. `inverse` has the functions that
+//! take over where the test fails.
 //!
-//! All from [`turned`] to [`atan2`] follows a version with a proof (research note 70, section 4.4,
+//! All from [`turned`] to [`acos`] follows a version with a proof (research note 70, section 4.4,
 //! says where it is and what it covers): a value that the fast path returns is the double nearest
 //! to the true angle.
 //!
-//! [`two_prod_err`] has two uses here. In `q d`, `q` is above `2^-61` and at most 1, and `d` and the
+//! [`two_prod_err`] has four uses here. In `q d`, `q` is above `2^-61` and at most 1, and `d` and the
 //! product are in `[2^-501, 2^501]`. In `off gh`, `gh` is in `[1/2, 1]`, and `off` is `+0` or its size
-//! is in `(2^-61, 2^-6)`. So all factors but a zero are in its range, and for `+0` both of its forms
-//! give `+0`.
+//! is in `(2^-61, 2^-6)`. The two squares of [`other_leg`] have a factor in `[2^-53, 1]`. So all
+//! factors but a zero are in its range, and for `+0` both of its forms give `+0`.
 //!
 //! Speed: MEASURED 2026-12-26, off the repository, in the same way as for `exp` (the module docs of
 //! `fmath`), before and after: `atan` 34 ns and 17 ns, `atan2` 41 ns and 28 ns (wasm32: 45 ns and
 //! 19 ns, 57 ns and 27 ns). The slowest call seen takes 31 µs, as before.
+//!
+//! Speed of `asin` and `acos`, measured in the same way for `[-1, 1]`: 52 ns and 29 ns, 36 ns
+//! and 30 ns (wasm32: 65 ns and 31 ns, 50 ns and 32 ns). The slowest call seen: 34 µs, as before.
 
 use super::atan_table::ATAN_PARTS;
 use super::dd::at;
-use super::inverse::{atan_rare, atan2_rare};
+use super::inverse::{acos_rare, asin_rare, atan_rare, atan2_rare};
 use crate::eft::{fast_two_sum, two_prod_err};
 
 /// `1.5 2^46`: a double of at most 1 plus this is rounded to a multiple of 1/64, whose number is
@@ -35,6 +39,11 @@ const HALF_LOW: f64 = f64::from_bits(0x3ca1_a626_3314_5c07);
 /// `1 + 129 2^-14`: the factor of the low part in the rounding tests. It allows an error of
 /// `127 2^-68` of the result, a little less than `2^-61`.
 const CLEAR: f64 = f64::from_bits(0x3ff0_2040_0000_0000);
+const ONE: f64 = 1.0;
+/// `2^-27`: the least argument of the fast path of `asin`. Below it, `acos` takes `pi/2 - x`.
+const TINY: f64 = 7.450_580_596_923_828e-9;
+/// The largest double below `sqrt(1/2)`.
+const DIAGONAL: f64 = f64::from_bits(0x3fe6_a09e_667f_3bcc);
 
 /// `high + low + sign atan(n/d)` as a pair, for `n <= d`: `high + low` is 0, `pi/2` or `pi`,
 /// `sign` is 1 or -1, and it is 1 if `high` is 0.
@@ -132,6 +141,101 @@ pub(super) fn atan2(y: f64, x: f64) -> f64 {
         }
     }
     atan2_rare(y, x)
+}
+
+/// `c = sqrt(u - z^2)` as `s` and `m`: it is near `s (1 + m)`, and `m` is near `(c^2 - s^2)/(2 s^2)`.
+///
+/// `1 - a^2` has two such forms: `u = 1`, `z = a`, and `u = 2 v`, `z = v` for `v = 1 - a`, which
+/// is exact from 1/2.
+#[inline]
+fn other_leg(u: f64, z: f64) -> (f64, f64) {
+    let p = z * z;
+    let (h, e) = fast_two_sum(u, -p);
+    let s = h.sqrt();
+    let s2 = s * s;
+    let errors = two_prod_err(z, z, p) + two_prod_err(s, s, s2);
+    // The division starts last: earlier, it would hold up the one in `ratio`.
+    (s, 0.5 * (((h - s2) + (e - errors)) / s2))
+}
+
+/// `a/c` for `c = sqrt(1 - a^2)`, as [`ratio`], for `a <= DIAGONAL`.
+#[inline]
+fn flat(a: f64) -> (f64, f64) {
+    let (s, m) = other_leg(1.0, a);
+    let (q, rest) = ratio(a, s);
+    (q, rest - q * m)
+}
+
+/// `c/a` for `c = sqrt(1 - a^2)`, as [`ratio`], for `a` above `DIAGONAL`.
+#[inline]
+fn steep(a: f64) -> (f64, f64) {
+    let v = 1.0 - a;
+    let (s, m) = other_leg(v + v, v);
+    let (q, rest) = ratio(s, a);
+    (q, rest + q * m)
+}
+
+/// The arcsine, correctly rounded, as [`atan`].
+#[inline]
+#[expect(
+    clippy::manual_range_contains,
+    reason = "the two comparisons stay as in the copy that is proved"
+)]
+pub(super) fn asin(x: f64) -> f64 {
+    let a = x.abs();
+    if TINY <= a && a < 1.0 {
+        let (h, l) = if a <= DIAGONAL {
+            let (q, rest) = flat(a);
+            placed(q, rest, 0.0, 0.0, 1.0)
+        } else {
+            let (q, rest) = steep(a);
+            placed(q, rest, QUARTER_HIGH, QUARTER_LOW, -1.0)
+        };
+        if h + l * CLEAR == h {
+            return h.copysign(x);
+        }
+    }
+    asin_rare(x)
+}
+
+/// `acos(x)` as a pair, for `a = |x|` from `TINY` and below 1.
+#[inline]
+fn obtuse_or_acute(x: f64, a: f64) -> (f64, f64) {
+    // Not by a branch: the signs of the arguments have no pattern, and a wrong guess costs time.
+    let sign = ONE.copysign(x);
+    if a <= DIAGONAL {
+        let (q, rest) = flat(a);
+        placed(q, rest, QUARTER_HIGH, QUARTER_LOW, -sign)
+    } else {
+        let (q, rest) = steep(a);
+        let high = if x < 0.0 { HALF_HIGH } else { 0.0 };
+        let low = if x < 0.0 { HALF_LOW } else { 0.0 };
+        placed(q, rest, high, low, sign)
+    }
+}
+
+/// `pi/2 - x` as a pair. For `|x| < TINY` it is within `2^-82` of `acos(x)`.
+#[inline]
+fn before_quarter(x: f64) -> (f64, f64) {
+    let (h, e) = fast_two_sum(QUARTER_HIGH, -x);
+    fast_two_sum(h, e + QUARTER_LOW)
+}
+
+/// The arccosine, correctly rounded, as [`atan`].
+#[inline]
+pub(super) fn acos(x: f64) -> f64 {
+    let a = x.abs();
+    if a < 1.0 {
+        let (h, l) = if a < TINY {
+            before_quarter(x)
+        } else {
+            obtuse_or_acute(x, a)
+        };
+        if h + l * CLEAR == h {
+            return h;
+        }
+    }
+    acos_rare(x)
 }
 
 #[cfg(test)]
@@ -335,6 +439,132 @@ mod tests {
         c2.report("atan2, worst cases");
         assert!(c1.left > 400, "atan: {} of {}", c1.left, c1.taken);
         assert!(c2.left > 300, "atan2: {} of {}", c2.left, c2.taken);
+    }
+
+    /// `asin` and `acos` of `x` and `-x` against [`asin_rare`] and [`acos_rare`], bit for bit. The
+    /// first is `asin` before the fast path, and the second is `acos` without the fast path that it
+    /// had. Where [`Counts::add`] says so, also as in [`one`].
+    fn sines(x: f64, asins: &mut Counts, acoses: &mut Counts) {
+        let a = x.abs();
+        let inside = (TINY..1.0).contains(&a);
+        for x in [x, -x] {
+            let (got, want) = (asin(x), asin_rare(x));
+            assert_eq!(got.to_bits(), want.to_bits(), "asin({x:e})");
+            let left = inside.then(|| {
+                let (h, l) = if a <= DIAGONAL {
+                    let (q, rest) = flat(a);
+                    placed(q, rest, 0.0, 0.0, 1.0)
+                } else {
+                    let (q, rest) = steep(a);
+                    placed(q, rest, QUARTER_HIGH, QUARTER_LOW, -1.0)
+                };
+                h + l * CLEAR != h
+            });
+            if asins.add(left) {
+                let last = accurate::asin(x);
+                assert_eq!(got.to_bits(), last.to_bits(), "accurate::asin({x:e})");
+                let want = mp::asin(x).expect("a finite input");
+                assert_eq!(got.to_bits(), want.to_bits(), "mp::asin({x:e})");
+            }
+            let (got, want) = (acos(x), acos_rare(x));
+            assert_eq!(got.to_bits(), want.to_bits(), "acos({x:e})");
+            let left = (a < 1.0).then(|| {
+                let (h, l) = if inside {
+                    obtuse_or_acute(x, a)
+                } else {
+                    before_quarter(x)
+                };
+                h + l * CLEAR != h
+            });
+            if acoses.add(left) {
+                let last = accurate::acos(x);
+                assert_eq!(got.to_bits(), last.to_bits(), "accurate::acos({x:e})");
+                let want = mp::acos(x).expect("a finite input");
+                assert_eq!(got.to_bits(), want.to_bits(), "mp::acos({x:e})");
+            }
+        }
+    }
+
+    /// As [`run`], for `asin` and `acos`.
+    fn run_sines(n: u64) {
+        let (mut c1, mut c2) = (Counts::default(), Counts::default());
+        let mut r = Rng::new(0x2195_ac05);
+        for i in 0..n {
+            let x = match i % 4 {
+                0 => uniform(&mut r, 0.0, 1.0),
+                // Near 1, where acos(x) is about sqrt(2 (1 - x)).
+                1 => 1.0 - log_uniform(&mut r, -54.0, 0.0).abs(),
+                // Near the limit between the two forms.
+                2 => ulps(DIAGONAL, (r.next_u64() % 4097) as i64 - 2048),
+                _ => log_uniform(&mut r, -60.0, 0.0),
+            };
+            sines(x, &mut c1, &mut c2);
+        }
+        c1.report("asin");
+        c2.report("acos");
+        assert!(c1.left < c1.taken / 50 + 10, "asin: {} left", c1.left);
+        assert!(c2.left < c2.taken / 50 + 10, "acos: {} left", c2.left);
+        // The ratio of the two sides at each table point and at the limits between two points.
+        for j in 1..=128 {
+            let t = f64::from(j) / 128.0;
+            let c = (1.0 + t * t).sqrt();
+            for i in -3..=3 {
+                sines(ulps(t / c, i), &mut c1, &mut c2);
+                sines(ulps(1.0 / c, i), &mut c1, &mut c2);
+            }
+        }
+        // The limits of the fast paths, and 1/2, from which 1 - x is exact.
+        for x in [1.0, DIAGONAL, TINY, 0.5, pow2(-54), f64::MIN_POSITIVE] {
+            for i in -200..=200 {
+                sines(ulps(x, i), &mut c1, &mut c2);
+            }
+        }
+        for name in ["asin", "acos"] {
+            for x in hard_cases(name) {
+                sines(x, &mut c1, &mut c2);
+            }
+        }
+        for x in [0.0, 5e-324, 2.0, f64::MAX, f64::INFINITY, f64::NAN] {
+            sines(x, &mut c1, &mut c2);
+        }
+        assert_eq!(asin(-0.0).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(asin(1.0).to_bits(), QUARTER_HIGH.to_bits());
+        assert_eq!(acos(1.0).to_bits(), 0);
+        assert_eq!(acos(-1.0).to_bits(), HALF_HIGH.to_bits());
+    }
+
+    #[test]
+    fn the_fast_paths_of_asin_and_acos_change_no_bit() {
+        run_sines(count(20_000));
+    }
+
+    #[test]
+    #[ignore = "minutes; for release builds"]
+    fn the_fast_paths_of_asin_and_acos_change_no_bit_long() {
+        run_sines(count(100_000_000));
+    }
+
+    /// The vendored worst cases of `asin` and `acos`, and their negatives. The fast path leaves 83 of
+    /// the cases of `asin` and 357 of `acos`, and all of them but two of `acos` are within `2^-80`
+    /// of a midpoint of two doubles, so they go to the last phase, at 512 bits.
+    #[test]
+    fn the_worst_cases_of_asin_and_acos_reach_the_last_phase() {
+        let run = |text: &str| {
+            let (mut c1, mut c2) = (Counts::default(), Counts::default());
+            for line in text.lines() {
+                if !line.is_empty() && !line.starts_with('#') {
+                    let x = parse_hex(line.trim()).expect("a hex float");
+                    sines(x, &mut c1, &mut c2);
+                }
+            }
+            (c1, c2)
+        };
+        let (c, _) = run(include_str!("../../tests/data/core-math/asin.wc"));
+        c.report("asin, worst cases and their negatives");
+        assert!(c.left > 100, "asin: {} of {}", c.left, c.taken);
+        let (_, c) = run(include_str!("../../tests/data/core-math/acos.wc"));
+        c.report("acos, worst cases and their negatives");
+        assert!(c.left > 100, "acos: {} of {}", c.left, c.taken);
     }
 
     /// `ATAN_PARTS` against the table of `inverse`, and against `1/(1 + c^2)` = `4096/(4096 + i^2)`.

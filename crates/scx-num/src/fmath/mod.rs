@@ -21,7 +21,7 @@
 //! the halfway points (`hypot`, `cbrt`, `powf`, `powi`) and rounds those exactly. On the
 //! inputs below the multi-precision path ran for under 0.04% of calls, the tighter
 //! double-double for under 2%.
-//! `cos`, `acos`, `atan`, `atan2` and `cbrt` keep a plain-double fast path ahead of the
+//! `cos`, `asin`, `acos`, `atan`, `atan2` and `cbrt` keep a plain-double fast path ahead of the
 //! double-double, tested the same way. `docs/research/70-fmath-correct-rounding.md` holds the design
 //! and each bound's proof.
 //!
@@ -291,14 +291,14 @@ pub fn tan(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn asin(x: f64) -> f64 {
-    inverse::asin(x)
+    angle::asin(x)
 }
 
 /// The arccosine, in `[0, pi]`; NaN outside `[-1, 1]`.
 #[inline]
 #[must_use]
 pub fn acos(x: f64) -> f64 {
-    inverse::acos(x)
+    angle::acos(x)
 }
 
 /// The arctangent, in `[-pi/2, pi/2]`.

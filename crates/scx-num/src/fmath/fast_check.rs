@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The check that keeps each Ziv fast path (`cos`, `acos`, `cbrt`) from changing a result:
+//! The check that keeps each Ziv fast path from changing a result:
 //! the function against its double-double path alone, bit for bit, on seeded random
 //! inputs dense at the hard places, and on published hard cases when given.
 //!

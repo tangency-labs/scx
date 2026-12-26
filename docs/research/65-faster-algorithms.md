@@ -269,8 +269,8 @@ pin 761,284), the edge groups within 2.3%. New `num_ic` cases `num/cos`, `num/ac
 - *`acos`: a lean mirror of the double-double formulas against a new polynomial.* An `asin` series
   near 1 needs many terms, and fitting minimax polynomials needs tools (Sollya, mpmath) not
   available here. The lean mirror reuses the table and the arguments for its formulas, and drops
-  the renormalisations. The check found two errors in a first version, and both are fixed and
-  recorded in `fast_acos`'s doc. One was a root of `1 - x^2`'s high part alone, which left a
+  the renormalisations. (12-26: another fast path took its place, note 70 §4.4.) The check found
+  two errors in a first version, and both are fixed. One was a root of `1 - x^2`'s high part alone, which left a
   second-order term of `2^-59` near `|x| = 1`. The other was an unnormalised low part, which the
   series, seeing only the high part, would have lost.
 - *Which functions.* These three are the ones the closed forms call. `sin`, `tan`, `asin` and the
