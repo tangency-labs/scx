@@ -1753,18 +1753,73 @@ fn section_controls(
 
 // ------------------------------------------------------------------- the series solve
 
-/// The surface of `s` (widened to hold its corrected wall) and its first partials as series, at the feet's series `u`, `v`; `None`
-/// where the box leaves the home piece or the kind has no formula over a ring.
-fn surface_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<[Vec3<Ser>; 3]> {
+/// The direction of a cylinder's normal at the foot. The u partial
+/// is a positive multiple of c Y - s X, and the v partial is Z, with
+/// the cylinder sense included. Cancel the positive speed before
+/// normalising, retaining the actual rounded frame in the cross.
+struct CylinderSeries {
+    c: Ser,
+    s: Ser,
+    a: Vec3<Ivl>,
+    b: Vec3<Ivl>,
+    nn: Ser,
+}
+
+fn cylinder_series(k: &crate::Cylinder, home: Home, u: Ser) -> CylinderSeries {
+    let arc = k.arcs();
+    let piece = arc.piece(home.at.x, Approach::Above);
+    let (c, s) = arc.cos_sin(u, piece);
+    let (cm, sm) = arc.cos_sin(Ivl::from(u.value().mid()), piece);
+    let f = k.axes();
+    let [x, y, z] = [f.x, f.y, f.z].map(|a| a.map(Ivl::from));
+    let (a, b) = (y.cross(z), z.cross(x));
+    let (one, two) = (Ivl::from(1.0), Ivl::from(2.0));
+    // The arc rotates a fixed pair by a unit pair. Its squared
+    // length is constant. Only the frame errors vary with angle.
+    let nn = Ser::constant(cm.sqr() + sm.sqr())
+        + Ser::constant(a.dot(a) - one) * c * c
+        + Ser::constant(b.dot(b) - one) * s * s
+        + Ser::constant(two * a.dot(b)) * c * s;
+    CylinderSeries { c, s, a, b, nn }
+}
+
+/// Point and signed unit normal on a support, as series at the foot's `u`, `v`.
+/// The box must stay in the home piece, also on a corrected wall.
+fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<Ser>, Vec3<Ser>)> {
+    let sign = s.side().sign();
     let (corrected, s) = (s.corrected(), s.surface());
     if !home.holds(s, u.value(), v.value()) {
         return None;
     }
     let near = home.at;
+    let oriented = |[p, su, sv]: [Vec3<Ser>; 3]| {
+        let n = su.cross(sv);
+        let k = Ser::lift(sign) / n.dot(n).sqrt();
+        (p, n * k)
+    };
     let (du, dv) = (D1::variable(u, 0), D1::variable(v, 1));
     let p: [D1<Ser>; 3] = match s {
-        Surface::Plane(k) => k.eval(du, dv, near).to_array(),
-        Surface::Cylinder(k) => k.eval(du, dv, near).to_array(),
+        Surface::Plane(k) => {
+            // The two partials of o + u x + v y are exactly x and y. Enclose
+            // their signed unit cross once in intervals even for a rounded
+            // frame. Every positive-order normal coefficient is exactly zero.
+            let x = k.frame().x().as_vec().map(Ivl::from);
+            let y = k.frame().y().as_vec().map(Ivl::from);
+            let n = x.cross(y);
+            let normal = n * (Ivl::from(sign) / n.dot(n).sqrt());
+            let order = u.order().min(v.order());
+            return Some((
+                k.eval(u, v, near).to_vec(),
+                normal.map(|d| Ser::constant(d).to_order(order)),
+            ));
+        }
+        Surface::Cylinder(k) => {
+            let CylinderSeries { c, s, a, b, nn } = cylinder_series(k, home, u);
+            let p = k.axes().at_in((c, s), Ser::lift(k.radius().mm()), v);
+            let n = a.map(Ser::constant) * c + b.map(Ser::constant) * s;
+            let normal = n * (Ser::lift(sign) / nn.sqrt());
+            return Some((p.to_vec(), normal.map(|d| d.to_order(v.order()))));
+        }
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
@@ -1772,17 +1827,17 @@ fn surface_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<[Vec
             let off = Off::of(s, corrected, near, home.sides).ok()?;
             taylor::point(n, near, home.sides, off.as_ref(), u, v)?
         }
-        Surface::Procedural(p) => return Some(procedural_series(p, near, u, v)),
+        Surface::Procedural(p) => return Some(oriented(procedural_series(p, near, u, v))),
     };
     let [x, y, z] = p;
-    Some([
+    Some(oriented([
         Vec3::new(x.f, y.f, z.f),
         Vec3::new(x.u, y.u, z.u),
         Vec3::new(x.v, y.v, z.v),
-    ])
+    ]))
 }
 
-/// [`surface_series`] on a procedural surface (rows PF1739, PF1757): its definition
+/// Point and partials on a procedural surface (rows PF1739, PF1757): its definition
 /// ([`crate::Procedural::eval`]) run on the feet's series `u`, `v` directly, in duals
 /// ([`crate::procedural::dual::D1`]) for the first partials. Each operation of the
 /// definition is the point formula on the series ([`Ser`]'s ring and its functions of one
@@ -1906,18 +1961,9 @@ fn offset_series(s: &super::Support, home: Home, u: Ser, v: Ser, r: Ser) -> Opti
     if sign * k.sense().sign() >= 0.0 {
         return None;
     }
-    let arc = k.arcs();
-    let piece = arc.piece(home.at.x, Approach::Above);
-    let (c, s) = arc.cos_sin(u, piece);
-    let (cm, sm) = arc.cos_sin(Ivl::from(u.value().mid()), piece);
+    let CylinderSeries { c, s, a, b, nn } = cylinder_series(k, home, u);
     let f = k.axes();
     let [x, y, z] = [f.x, f.y, f.z].map(|a| a.map(Ivl::from));
-    let (a, b) = (y.cross(z), z.cross(x));
-    let (one, two) = (Ivl::from(1.0), Ivl::from(2.0));
-    let nn = Ser::constant(cm.sqr() + sm.sqr())
-        + Ser::constant(a.dot(a) - one) * c * c
-        + Ser::constant(b.dot(b) - one) * s * s
-        + Ser::constant(two * a.dot(b)) * c * s;
     let along = Ser::lift(sign) * r / nn.sqrt();
     let radius = Ser::lift(k.radius().mm());
     let axis = |of: Vec3<Ivl>, n: Vec3<Ivl>| {
@@ -1941,14 +1987,8 @@ fn system_series(
     let [s1, s2] = blend.supports();
     let [u1, v1, u2, v2] = *x;
     let [h1, h2] = homes;
-    let foot = |s: &super::Support, home, u, v| -> Option<(Vec3<Ser>, Vec3<Ser>)> {
-        let [p, su, sv] = surface_series(s, home, u, v)?;
-        let n = su.cross(sv);
-        let k = Ser::lift(s.side().sign()) / n.dot(n).sqrt();
-        Some((p, n * k))
-    };
-    let (p1, m1) = foot(s1, h1, u1, v1).ok_or(Unenclosed::Other)?;
-    let (p2, m2) = foot(s2, h2, u2, v2).ok_or(Unenclosed::Other)?;
+    let (p1, m1) = foot_series(s1, h1, u1, v1).ok_or(Unenclosed::Other)?;
+    let (p2, m2) = foot_series(s2, h2, u2, v2).ok_or(Unenclosed::Other)?;
     // the spine's series to the feet's order: no coefficient past it is read
     let n = x.iter().map(Ser::order).max().unwrap_or(K);
     let (c, d, t) = *spine;

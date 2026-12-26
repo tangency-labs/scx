@@ -58,6 +58,89 @@ fn edge_rail() -> Curve2 {
     Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap())
 }
 
+#[test]
+fn cylinder_foot_normals_follow_the_angle_at_every_order() {
+    use super::{Home, K, Ser, foot_series};
+
+    for z in [Vec3::new(0., 0., 1.), Vec3::new(2., -3., 4.)] {
+        let frame = frame(Point3::new(5., -3., 7.), z);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let cylinder = Cylinder::new(frame, mm(2.), sense).unwrap();
+            for side in [Side::Front, Side::Back] {
+                let support =
+                    Support::new(Arc::new(Surface::Cylinder(cylinder)), side, edge_rail());
+                for t in [-1.5, 0.5, 4., 7., 11.] {
+                    let home = Home {
+                        at: Point2::new(t, 0.),
+                        sides: ABOVE,
+                        on_line: [false; 2],
+                    };
+                    let mut co = [Ivl::from(0.); K];
+                    co[0] = Ivl::new(t - 0.001, t + 0.001);
+                    co[1] = Ivl::from(1.);
+                    let u = Ser::of(co);
+                    for order in 1..=K {
+                        let v = Ser::of([Ivl::new(-1., 1.); K]).to_order(order);
+                        let (p, m) = foot_series(&support, home, u, v).unwrap();
+                        assert_eq!(p, cylinder.eval(u, v, home.at).to_vec());
+                        for at in [co[0].lo, t, co[0].hi] {
+                            let arc = cylinder.arcs().trig::<K>(at, Approach::Above);
+                            let mut fact = 1.;
+                            for j in 0..order {
+                                let (c, s) = arc.nth(j);
+                                let radial = frame.x().as_vec() * c + frame.y().as_vec() * s;
+                                let want = radial * (sense.sign() * side.sign() / fact);
+                                for (x, y) in m.to_array().into_iter().zip(want.to_array()) {
+                                    assert_eq!(x.order(), order);
+                                    let range = x.at(j);
+                                    assert!(
+                                        range.is_finite() && range.lo <= y && y <= range.hi,
+                                        "{sense:?} {side:?} {t} {at} {j}: {range:?} vs {y}"
+                                    );
+                                }
+                                fact *= (j + 1) as f64;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_plane_foot_has_a_constant_signed_normal_at_every_order() {
+    use super::{Home, K, Ser, foot_series};
+
+    let home = Home {
+        at: Point2::new(0.0, 0.0),
+        sides: ABOVE,
+        on_line: [false; 2],
+    };
+    for z in [Vec3::new(0.0, 0.0, 1.0), Vec3::new(2.0, -3.0, 4.0)] {
+        let plane = Plane::new(frame(Point3::new(5.0, -3.0, 7.0), z));
+        let normal = plane.frame().z().as_vec();
+        for side in [Side::Front, Side::Back] {
+            let s = Support::new(Arc::new(Surface::Plane(plane)), side, edge_rail());
+            for order in 1..=K {
+                let u = Ser::of([Ivl::new(-0.5, 1.0); K]).to_order(order);
+                let v = Ser::of([Ivl::new(-2.0, -1.0); K]);
+                let (p, m) = foot_series(&s, home, u, v).unwrap();
+                assert_eq!(p, plane.eval(u, v, home.at).to_vec());
+                for (x, want) in m.to_array().into_iter().zip(normal.to_array()) {
+                    assert_eq!(x.order(), order);
+                    let a = x.value();
+                    let d = want * side.sign();
+                    assert!(a.lo <= d && d <= a.hi && a.hi - a.lo < 1e-12);
+                    for k in 1..order {
+                        assert_eq!(x.at(k), Ivl::from(0.0));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The round of the edge between `z = 0` and `y = 0` with the spine `spine`: its surface is
 /// the cylinder of radius `r` about the line `(x, r, r)`.
 fn square(r: f64, section: Section, spine: impl Into<Spine>) -> Blend {
