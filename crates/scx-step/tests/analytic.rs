@@ -3472,6 +3472,81 @@ fn sewing_leaves_the_reference_on_its_open_edge_past_the_limit_or_between_two_pa
     }
 }
 
+/// A half disc of radius 1 in the notch of radius 1.001 of a plate: the two arcs are the file's
+/// whole allowance apart, so on a small budget the stitch leaves the pair open and undecided. Both
+/// edges say so, each beside how far its ends were moved.
+#[test]
+fn an_undecided_join_names_both_edges_and_says_how_far_they_moved() {
+    use scx_step::{EdgeReference, RepairStage};
+    let mut w = W::default();
+    let mut arc = |r: f64, w: &mut W| {
+        let ends = [[r, 0.0, 0.0], [-r, 0.0, 0.0]].map(|p| (w.vertex(p), p));
+        let c = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+        let e = w.add(format!(
+            "EDGE_CURVE('',#{},#{},#{c},.T.)",
+            ends[0].0, ends[1].0
+        ));
+        (e, ends)
+    };
+    let (inner, [a, b]) = arc(1.0, &mut w);
+    let (outer, [c, d]) = arc(1.001, &mut w);
+    let base = w.line_edge(b, a, true);
+    let disc = vec![w.oe(inner, true), w.oe(base, true)];
+    let corners = [
+        [2.0, 0.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [-2.0, 2.0, 0.0],
+        [-2.0, 0.0, 0.0],
+    ];
+    let mut path = vec![c];
+    path.extend(corners.map(|p| (w.vertex(p), p)));
+    path.push(d);
+    let mut plate = vec![w.oe(outer, false)];
+    for pair in path.windows(2) {
+        let e = w.line_edge(pair[0], pair[1], true);
+        plate.push(w.oe(e, true));
+    }
+    let faces = [disc, plate].map(|uses| {
+        let bound = w.bound(&uses, true, true);
+        let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        w.face(&[bound], plane, true)
+    });
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let ex = w.file_in(&[model], SEW_LIMIT, false);
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new().with_budget(1000), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let read = import(&ex, &ReadOptions::default().closing_gaps(), &mut cx).unwrap();
+    assert!(read.unbuilt.is_empty(), "{:?}", read.unbuilt);
+    let [b] = read.built.as_slice() else {
+        panic!("{}", read.built.len());
+    };
+    let report = b.stitch.as_ref().unwrap();
+    assert!(report.joined.is_empty());
+    assert_eq!(report.undecided(), 1);
+    let moved = 0.001;
+    for entity in [inner, outer] {
+        let rows: Vec<_> = b
+            .edge_repairs
+            .iter()
+            .filter(|r| r.stage == RepairStage::Sew && r.entity == entity)
+            .collect();
+        let [row] = rows.as_slice() else {
+            panic!("{rows:?}")
+        };
+        assert_eq!(row.reference, EdgeReference::Undecided);
+        let edge = b.body.edge(row.result.unwrap()).unwrap();
+        assert_eq!(edge.fins().len(), 1);
+        // the ends of the two arcs are joined, so each arc has moved at an end
+        assert!(
+            (row.deviation.unwrap().mm() - moved).abs() < 1e-9,
+            "{row:?}"
+        );
+    }
+}
+
 /// Two sheets 0.0009 mm apart along one line or arc, in a plane turned in space and up to
 /// 10 m from the origin, in millimetres and in inches. The bound stated for each edge is no
 /// less than its ends moved, worked out here from the two edges' end points; the arc the

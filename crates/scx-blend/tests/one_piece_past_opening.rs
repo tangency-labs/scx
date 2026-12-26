@@ -332,14 +332,10 @@ fn a_leaning_flat_wall_of_a_spline_copy_is_the_ordinary_blends_with_promotion_of
     }
 }
 
-/// The wall of an opening 20000 wide, leaning 10 degrees, on a net beside one of the edge's faces on
-/// its own, promotion off. A millionth of the width is 0.020: a net bulging 0.004 off its plane inside
-/// a flat border, its tangent at the pick unmoved, is no flat wall by that much, and is refused by
-/// name; the flat one is the ordinary blend's.
-#[test]
-fn a_wall_beside_a_very_wide_opening_is_flat_to_the_resolution() {
-    let (w, r) = (20000.0, 0.014_f64);
-    let (t, d) = (fmath::tan(10.0_f64.to_radians()), 0.5 * r);
+/// A block with an opening 20000 wide and `d` deep across its top edge, the walls leaning out by `t`:
+/// with the wall at x = 30, the top's one face and the front's.
+fn very_wide_opening(t: f64, d: f64) -> (Brep, FaceId, [Vec<FaceId>; 2]) {
+    let w = 20000.0;
     let f = frame([30.0, 0.0, 20.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
     let wide = [
         [d * t, -d],
@@ -366,9 +362,21 @@ fn a_wall_beside_a_very_wide_opening_is_flat_to_the_resolution() {
     // the opening stops short of the back, so the top is one face past it, spline or not
     let top = face(&|p| (p.z - 20.0).abs() < 1e-9);
     let front = face(&|p| p.y.abs() < 1e-9);
-    let truth = 0.5 * r * r * (30.0 + t * r / 3.0);
     assert_eq!((top.len(), front.len()), (1, 1));
-    for side in [top, front] {
+    (body, wall, [top, front])
+}
+
+/// The wall of an opening 20000 wide, leaning 10 degrees, on a net beside one of the edge's faces on
+/// its own, promotion off. A millionth of the width is 0.020: a net bulging 0.004 off its plane inside
+/// a flat border, its tangent at the pick unmoved, is no flat wall by that much, and is refused by
+/// name; the flat one is the ordinary blend's.
+#[test]
+fn a_wall_beside_a_very_wide_opening_is_flat_to_the_resolution() {
+    let r = 0.014_f64;
+    let t = fmath::tan(10.0_f64.to_radians());
+    let (body, wall, sides) = very_wide_opening(t, 0.5 * r);
+    let truth = 0.5 * r * r * (30.0 + t * r / 3.0);
+    for side in sides {
         let nets = [vec![wall], side].concat();
         let flat = scx_bodyq::nurbs_twin_of(&body, &nets).unwrap().body;
         for proofs in MODES {
@@ -433,6 +441,40 @@ fn a_tiny_round_from_a_shallow_slot_ends_on_the_wide_openings_wall() {
                 out.vertices().any(|v| v.point().distance(at) < 1e-9),
                 "{what}: no corner at {at:?}"
             );
+        }
+    }
+}
+
+/// The same wall square to the edge: the flat net's blend ends right on it. A net bulging 0.004, out or
+/// in, is less than a millionth of the width off its plane, and the blend does not end square on it as
+/// if it were flat: it is refused by name, past the opening's depth.
+#[test]
+fn a_square_wall_that_bulges_beside_a_very_wide_opening_ends_no_blend_square() {
+    let r = 0.014_f64;
+    let (body, wall, sides) = very_wide_opening(0.0, 0.5 * r);
+    let truth = 0.5 * r * r * 30.0;
+    for side in sides {
+        let nets = [vec![wall], side].concat();
+        let flat = scx_bodyq::nurbs_twin_of(&body, &nets).unwrap().body;
+        for proofs in MODES {
+            let off = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(true);
+            let done = blended_under(&flat, &[LEFT], r, &off)
+                .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+            sound(&format!("{proofs:?}"), &done.done.body);
+            let v = vol(&flat) - vol(&done.done.body);
+            assert!((v - truth).abs() < 1e-7, "{proofs:?}: {v} vs {truth}");
+            for by in [0.016, -0.016] {
+                match blended_under(&bulged(&flat, wall, by), &[LEFT], r, &off) {
+                    Err(InsertError::Geom {
+                        cause: GeomError::PastSideEdge { fits, .. },
+                        ..
+                    }) => assert!((fits - 0.5 * r).abs() < 1e-9, "{fits}"),
+                    Err(e) => panic!("{by} {proofs:?}: {e:?}"),
+                    Ok(_) => panic!("{by} {proofs:?}: built"),
+                }
+            }
         }
     }
 }
