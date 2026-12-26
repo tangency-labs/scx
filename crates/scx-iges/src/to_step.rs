@@ -48,7 +48,7 @@ use scx_step::write::Colour;
 use scx_step::{Import, ReadOptions};
 
 use crate::error::{IgesError, Malformed};
-use crate::file::{Entity, File, MAX_ENTITIES};
+use crate::file::{Entity, File, MAX_ENTITIES, UnitNote, same_scale};
 
 mod assembly;
 
@@ -1919,6 +1919,10 @@ pub struct Translated {
     /// Trim loop gaps left open (wider than [`MAX_TRIM_GAP`], or on a curve that cannot be
     /// moved onto its vertex).
     pub open_gaps: usize,
+    /// Millimetres per unit of the file, as used: the file's own, or the caller's.
+    pub unit_mm: f64,
+    /// What was unclear about that unit; empty when the file states it plainly.
+    pub unit_notes: Vec<UnitNote>,
 }
 
 /// Restates an IGES file as a STEP exchange, as the pin's `iges_to_step` does: B-rep solids
@@ -1929,17 +1933,50 @@ pub struct Translated {
 ///
 /// # Errors
 ///
-/// [`IgesError::Exchange`] when the writer refuses an instance; a malformed or over-limit
-/// assembly structure (before any geometry is read); otherwise the first entity skipped, or
-/// [`IgesError::NoGeometry`], when nothing reads.
+/// [`IgesError::UnresolvedUnit`] when the file gives no known scale (retry with
+/// [`to_step_with_scale`]); [`IgesError::Exchange`] when the writer refuses an instance; a
+/// malformed or over-limit assembly structure (before any geometry is read); otherwise the
+/// first entity skipped, or [`IgesError::NoGeometry`], when nothing reads.
 pub fn to_step(f: &File) -> Result<Translated, IgesError> {
-    let tol = (f.global.resolution * f.global.unit_mm)
-        .clamp(1e-6, 0.05)
-        .max(1e-5);
+    convert(f, None)
+}
+
+/// Like [`to_step`], supplying millimetres per model unit when the file's scale is unknown.
+/// A recognised unit takes precedence, and [`Translated::unit_notes`] says so if the two
+/// differ. The file stays in its original units.
+///
+/// # Errors
+///
+/// [`IgesError::InvalidUnitScale`] for a non-positive or non-finite scale. Otherwise as
+/// [`to_step`], except that the supplied scale resolves [`IgesError::UnresolvedUnit`].
+pub fn to_step_with_scale(f: &File, mm_per_unit: f64) -> Result<Translated, IgesError> {
+    if !mm_per_unit.is_finite() || mm_per_unit <= 0.0 {
+        return Err(IgesError::InvalidUnitScale);
+    }
+    convert(f, Some(mm_per_unit))
+}
+
+fn convert(f: &File, fallback: Option<f64>) -> Result<Translated, IgesError> {
+    let (unit, unit_notes) = match (f.global.unit(), fallback) {
+        (Some((mm, note)), given) => {
+            let unused = given
+                .filter(|&given_mm| !same_scale(given_mm, mm))
+                .map(|given_mm| UnitNote::ScaleUnused { given_mm });
+            (mm, note.into_iter().chain(unused).collect())
+        }
+        (None, Some(mm)) => (mm, Vec::new()),
+        (None, None) => {
+            return Err(IgesError::UnresolvedUnit {
+                flag: f.global.unit_flag.clone(),
+                name: f.global.unit_name.clone(),
+            });
+        }
+    };
+    let tol = (f.global.resolution * unit).clamp(1e-6, 0.05).max(1e-5);
     let tol = if tol.is_finite() { tol } else { 1e-5 };
     let mut t = Tr {
         f,
-        unit: f.global.unit_mm,
+        unit,
         tol,
         skipped: Vec::new(),
         surf_cache: BTreeMap::new(),
@@ -2011,6 +2048,8 @@ pub fn to_step(f: &File) -> Result<Translated, IgesError> {
         items,
         skipped: t.skipped,
         open_gaps: t.open_gaps,
+        unit_mm: unit,
+        unit_notes,
     })
 }
 
