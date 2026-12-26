@@ -1934,18 +1934,44 @@ fn uv_scale(face: Face<'_>) -> [f64; 2] {
     s.map(|x| if x.is_finite() && x > 0.0 { x } else { 1.0 })
 }
 
-/// Can the wave meet the horizontal line anywhere but their joint?
-/// `AngleWave`'s u is strictly monotone. Bisect off a neighbourhood of
-/// the joint narrower in u than the zone. Over the entire remainder
-/// the height enclosure must exclude the line, even for a grazing hit.
+/// A returning cut may leave the level rim at a shallow angle, even
+/// tangentially. Exclude any second hit beyond the joint's u zone.
+/// As in `one_way`, a single advancing run need not clear its own joint:
+/// while still within the rim's height zone, prove the cut moves
+/// strictly away. The whole remaining span must clear the padded rim.
 fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zone: f64) -> bool {
     let mut t = far;
     for _ in 0..52 {
         t = f64::midpoint(t, joint);
-        if (curve.point(t).x - rim.x).abs() * scale <= zone {
-            let height = curve.enclose_over(t.min(far), t.max(far)).y;
-            return height.hi < rim.y || height.lo > rim.y;
+        if (curve.point(t).x - rim.x).abs() * scale > zone {
+            continue;
         }
+        let height = |a: f64| curve.enclose_over(a.min(far), a.max(far)).y - Ivl::from(rim.y);
+        let gap = height(t);
+        if gap.lo > zone || gap.hi < -zone {
+            return true;
+        }
+        if gap.lo <= 0. && gap.hi >= 0. {
+            return false;
+        }
+        let mut end = far;
+        for _ in 0..52 {
+            let start = f64::midpoint(t, end);
+            let tail = height(start);
+            if tail.lo <= zone && tail.hi >= -zone {
+                break;
+            }
+            end = start;
+        }
+        let tail = height(end);
+        if tail.lo <= zone && tail.hi >= -zone {
+            return false;
+        }
+        let jet = Curve2::enclose_jet_over(curve, t.min(end), t.max(end));
+        return jet.d.first().is_some_and(|d| {
+            let slope = d.y * Ivl::from((far - joint).signum());
+            (gap.lo > 0. && slope.lo > 0.) || (gap.hi < 0. && slope.hi < 0.)
+        });
     }
     false
 }
@@ -2517,6 +2543,23 @@ mod tests {
         let zone = Resolution::DEFAULT.zone().mm();
         for far in [-1., 1.] {
             assert!(cut_ends_at(&wave, 0., far, wave.point(0.), 1.1, zone));
+            // A shallow departure is one advancing run. Returning
+            // within the zone at the other end is not, even without a hit.
+            let shallow = Curve2::AngleWave(
+                AngleWave2::new(Arcs::turn(TAU), 0., Sense::Forward, 0., 0., 0.001).unwrap(),
+            );
+            let rim = shallow.point(0.);
+            assert!(cut_ends_at(&shallow, 0., far, rim, 1.1, zone));
+            let almost = far * (PI - zone / 0.002);
+            assert!(!cut_ends_at(&shallow, 0., almost, rim, 1.1, zone));
+            assert!(!cut_ends_at(
+                &shallow,
+                0.,
+                far * zone * 100.,
+                rim,
+                1.1,
+                zone
+            ));
             // cos(t) reaches this rim again at -t, well past the joint.
             let t = -far * 0.001;
             assert!(!cut_ends_at(&wave, t, far, wave.point(t), 1.1, zone));
