@@ -45,6 +45,8 @@ pub mod axial;
 mod closed_walk;
 mod coincide;
 mod compact;
+mod cover;
+mod difference;
 mod field;
 mod flat;
 mod form_runs;
@@ -54,19 +56,23 @@ mod lens;
 mod local;
 mod loops;
 mod march;
+mod spindle_arc;
+mod spindle_edge;
 pub(crate) use march::node_direction;
+mod near;
 mod net;
 mod patch;
 mod pieces;
 mod plane;
 mod region;
+mod restated;
 mod rim_curves;
 mod rim_point;
 mod rims;
 mod ring_pair;
 mod same_place;
 mod sampled;
-pub(crate) use sampled::PIN_SPAN_TURN;
+pub(crate) use sampled::{PIN_SPAN_TURN, record};
 mod shared;
 mod solve;
 mod tacnode;
@@ -77,6 +83,7 @@ mod tube;
 mod valley;
 mod zeros;
 
+pub use difference::{SpindlePair, Touch as SpindleTouch};
 pub use implicit::Implicit;
 pub use loops::{Critical, CriticalKind, Loops, Plan, SURVEY_WORK, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
@@ -87,7 +94,7 @@ pub use sampled::{
 };
 pub use traced::{
     Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface,
-    Reading, Rim, SharedRegion, Strip, Touch, Traced, WallSpans,
+    Reading, Rim, SharedRegion, Strip, Touch, Traced, WallSpans, Withheld,
 };
 pub use zeros::{
     Interrupted, RimSide, Stall, StallWhy, ZeroChain, ZeroRim, ZeroTrace, trace_zeros,
@@ -95,25 +102,28 @@ pub use zeros::{
 };
 
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceError};
 
+use crate::analytic::{self, Contact};
 use crate::error::{Refusal, SingularKind, SsiError};
+pub use cover::{ball_cover, image_slack};
+use loops::Judged;
 use march::Rule;
 pub(crate) use march::solve4;
 use pieces::{CellStore, Keep, SideId, turned};
 use tacnode::Tacnode;
-use touch_end::{TouchEnd, touch_end};
+use touch_end::{AtRim, TouchEnd, touch_end};
 pub use touch_end::{ball_box, height_hessian, height_hessian_over, tangency};
 pub use tube::{TouchingLoop, touching_loop};
 
@@ -442,11 +452,22 @@ pub fn intersect_within_under(
 /// ring tori of one size on parallel axes with level centres (the `ring_pair` module, PF2205). The
 /// form holds the whole curves, so such a pair is answered over any extents, a crease's
 /// coincident strip included; asked at the tolerances [`intersect`] reads (`res`, `within`).
-/// Decided from the surfaces alone.
+/// Decided from the surfaces, and from the extents only where a pair is the form's to its numbers'
+/// rounding at one crossing of its axes and not at the other (PF7390): any smaller extents are
+/// then answered so too.
 #[must_use]
-pub fn in_closed_form(a: &Surface, b: &Surface, res: Resolution, within: Length) -> bool {
+pub fn in_closed_form(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    res: Resolution,
+    within: Length,
+) -> bool {
     let bar = within.mm().min(res.approx().mm());
-    tube::tangent(a, b, res.approx().mm(), bar).is_some() || ring_pair::tangent(a, b)
+    let stored = tube::stored(a, b);
+    tube::tangent(a, ae, b, be, (res.approx().mm(), stored), bar).is_some()
+        || ring_pair::tangent(a, b, stored, bar)
 }
 
 /// [`intersect`], and where that refuses two NURBS patches, the pin's boundary-curve step (row
@@ -460,7 +481,7 @@ pub fn in_closed_form(a: &Surface, b: &Surface, res: Resolution, within: Length)
 /// - whether the surfaces cross or touch along a curve ([`Branch::contact`]) is read at one
 ///   point of it;
 /// - the [`Certificate`] of a side that lies along the other patch bounds its distance from
-///   the surfaces, [`CurveBound::ToIntersection`] too, not from their intersection.
+///   the surfaces ([`CurveBound::ToSurfaces`]), not from their intersection.
 ///
 /// The caller must record the [`Owed`] with whatever it builds on the answer, an empty one
 /// included; one with no place to record it calls [`intersect`].
@@ -610,6 +631,18 @@ pub fn intersect_crossing(
     )
 }
 
+/// How far off the other surface a surface's side may stand, along its whole length, and be the
+/// curve the two cross in (a stretch of `rims`, row PF7452).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideReach {
+    /// Half the coincidence: past it the section beside the side is traced.
+    Half,
+    /// The whole coincidence: the side is on both surfaces to there, and stands for the section
+    /// beside it. What lies between the two is then left thinner than the coincidence, for a
+    /// caller whose result has no such part on its own.
+    Whole,
+}
+
 /// [`intersect_crossing`] under the caller's `proofs`: the decision site
 /// [`DecisionSite::MarchCert`] in the Boolean (row PF3302, research 105 §8.1). Under [`Proofs::Sample`] the
 /// march takes each span by the pin's span test instead of its proof (the march's `Rule`; the
@@ -617,7 +650,9 @@ pub fn intersect_crossing(
 /// marked: a caller records `Basis::Decided` owing [`Owed::MarchCert`] on what it builds from
 /// it, the face pair included where nothing is left of it. Under [`Proofs::Prove`] and
 /// [`Proofs::Defer`] (a decision runs as under Prove there) it is [`intersect_crossing`]'s
-/// answer, unmarked, bit for bit.
+/// answer, unmarked, bit for bit. `sides` is how near the other surface a side has to be to
+/// stand for the section beside it, for the sampled march alone: the proved one asks
+/// [`SideReach::Half`], as [`intersect_crossing`] does.
 ///
 /// # Errors
 ///
@@ -635,6 +670,7 @@ pub fn intersect_crossing_under(
     within: Length,
     sampled: bool,
     proofs: Proofs,
+    sides: SideReach,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Decision<(Traced, Option<Owed>)>, Refusal> {
@@ -648,7 +684,7 @@ pub fn intersect_crossing_under(
             (res, within),
             sampled,
             None,
-            rule,
+            rule.with_sides(sides),
             budget,
             stop,
         )
@@ -682,6 +718,7 @@ pub fn intersect_crossing_kept<'s>(
     within: Length,
     sampled: bool,
     proofs: Proofs,
+    sides: SideReach,
     kept: &mut KeptCells<'s>,
     budget: &mut Budget,
     stop: &Stop,
@@ -696,13 +733,143 @@ pub fn intersect_crossing_kept<'s>(
             (res, within),
             sampled,
             Some(&mut **store),
-            rule,
+            rule.with_sides(sides),
             budget,
             stop,
         )
         .map_err(Refusal::from)
     };
     march_cert(proofs, &mut (budget, &mut kept.store), ask)
+}
+
+/// Where two parts of spindle tori meet (rows PF7135, PF7136): `a` and `b` are the nets the two
+/// faces are read through and `pair` the tori they are recorded on, in the same order. It is the
+/// one general method for such a pair, at any angle and for any radii and centres: the zero set,
+/// over one part, of the difference of the two tori's forms, which stays as well known as the
+/// numbers it is made of however near the two are. The side traced depends on the two
+/// definitions alone, so either order of the operands gives the same bits mirrored.
+///
+/// `None` where the two are one torus: there is no crossing to trace, and the caller reads the
+/// two as one surface. A refusal is final; no other method is tried after it.
+///
+/// # Errors
+///
+/// As [`intersect_crossing_under`], for this method's own causes.
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_spindles(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    pair: &SpindlePair,
+    acc: [Accuracy; 2],
+    crossings: &[RimCrossing],
+    res: Resolution,
+    within: Length,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Decision<Option<Traced>>, Refusal> {
+    let ask = |rule: Rule, budget: &mut Budget| {
+        spindles_by(
+            [a, b],
+            [ae, be],
+            pair,
+            acc,
+            crossings,
+            (res, within),
+            rule,
+            budget,
+            stop,
+        )
+        .map_err(Refusal::from)
+    };
+    march_cert(proofs, budget, ask)
+}
+
+/// [`intersect_spindles`] with the march's `rule` for the branches it proves.
+#[allow(clippy::too_many_arguments)]
+fn spindles_by(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    pair: &SpindlePair,
+    acc: [Accuracy; 2],
+    crossings: &[RimCrossing],
+    (res, within): (Resolution, Length),
+    rule: Rule,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
+    if let Some(operand) = [a, b]
+        .iter()
+        .position(|s| matches!(s, Surface::Procedural(_)))
+    {
+        return Err(SsiError::Procedural { operand });
+    }
+    if !pair.in_order() {
+        let turned: Vec<RimCrossing> = crossings
+            .iter()
+            .map(|c| match *c {
+                RimCrossing::Through { side, uv } => RimCrossing::Through { side: 1 - side, uv },
+                // The form finds its own nodes.
+                c @ RimCrossing::Node { .. } => c,
+            })
+            .collect();
+        let [acc_a, acc_b] = acc;
+        let traced = spindles_by(
+            [b, a],
+            [be, ae],
+            &pair.turned(),
+            [acc_b, acc_a],
+            &turned,
+            (res, within),
+            rule,
+            budget,
+            stop,
+        )?;
+        return match traced {
+            None => Ok(None),
+            Some(t) => t.turned().map(Some).ok_or_else(|| SsiError::Uncertified {
+                at: a.point(ae.mid()),
+            }),
+        };
+    }
+    let (ae, be) = (
+        &pieces::kept_onto_knots(None, a, ae, acc[0]),
+        &pieces::kept_onto_knots(None, b, be, acc[1]),
+    );
+    let bar = within.mm().min(res.approx().mm());
+    let mut here = |a: &Surface, b: &Surface, pair: &SpindlePair| {
+        let survey = Survey::new(a, ae, b, be, acc, res, budget, stop)?;
+        let found = survey.candidates();
+        let t = field::trace_spindles(
+            found,
+            [a, b],
+            [ae, be],
+            pair,
+            (found.floor(), within.mm()),
+            crossings,
+            rule,
+            budget,
+            stop,
+        )?;
+        Ok(t.map(|t| {
+            if rule.compacts() {
+                compact::compacted(t, [a, b], bar, None, budget, stop)
+            } else {
+                t
+            }
+        }))
+    };
+    let local =
+        local::Local::of(a, ae, b, be, &[]).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
+    match local {
+        Some((l, (la, ra), (lb, rb))) => here(&la, &lb, &pair.framed(l.shift(), [ra, rb]))
+            .map_err(|e| l.error(e))?
+            .map(|t| l.traced(t))
+            .transpose(),
+        None => here(a, b, pair),
+    }
 }
 
 /// The one fork of the decision site [`DecisionSite::MarchCert`] (rows PF3302, PF3784): `ask`
@@ -747,8 +914,73 @@ fn crossing_by(
     )
 }
 
-/// [`intersect`], or [`intersect_sampled`] when `sampled`, in the pair's own frame.
+/// `s`, kept as `id`, moved into the frame `l`: kept with the store for the pair's other asks and
+/// later pairs in the same frame (row PF3625).
+fn moved_into(
+    store: Option<&mut CellStore>,
+    id: SideId,
+    l: &local::Local,
+    s: &Surface,
+) -> Option<local::Asked> {
+    match store {
+        Some(st) => st.moved.entry(id).or_insert_with(|| l.asked(s)).clone(),
+        None => l.asked(s),
+    }
+}
+
+/// [`moved_in`]'s answer, owing [`Owed::BesideTangent`] where it is tangent curves alone for a wall
+/// along a plane that may meet the plane beside them (PF7402): a tangent curve claims to be near both
+/// surfaces, not that no crossing is beyond the coincidence from it ([`CurveBound::ToSurfaces`]), and
+/// the wall's own heights tell where one may be ([`analytic::beside_tangents`]). What the tracing owes
+/// too stays beside it ([`Traced::may_meet_beside`]).
+///
+/// [`CurveBound::ToSurfaces`]: traced::CurveBound::ToSurfaces
 fn moved(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    gaps: Option<[f64; 2]>,
+    crossings: &[RimCrossing],
+    res: Resolution,
+    within: Length,
+    sampled: bool,
+    refuses_loose: bool,
+    store: Option<&mut CellStore>,
+    rule: Rule,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Traced, Option<Owed>), SsiError> {
+    let (mut t, owed) = moved_in(
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        gaps,
+        crossings,
+        res,
+        within,
+        sampled,
+        refuses_loose,
+        store,
+        rule,
+        budget,
+        stop,
+    )?;
+    let tangent = |b: &Branch| b.contact() == Contact::Tangent;
+    if !t.branches.is_empty() && t.coincident.is_empty() && t.branches.iter().all(tangent) {
+        let tol = coincident(res, acc[0], acc[1]);
+        if analytic::beside_tangents([a, b], [ae, be], tol, &t.branches).is_some() {
+            t.may_meet_beside();
+        }
+    }
+    Ok((t, owed))
+}
+
+/// [`intersect`], or [`intersect_sampled`] when `sampled`, in the pair's own frame.
+fn moved_in(
     a: &Surface,
     ae: &Extent2d,
     b: &Surface,
@@ -775,22 +1007,77 @@ fn moved(
         at: std::ptr::from_ref(s).addr(),
         frame,
     };
-    // Each surface's move into the frame is kept with the store for the pair's other asks
-    // and later pairs in the same frame (row PF3625).
-    let mut moved_in = |l: &local::Local, s: &Surface| -> Option<Arc<Surface>> {
-        match store.as_deref_mut() {
-            Some(st) => st
-                .moved
-                .entry(id(s, l.bits()))
-                .or_insert_with(|| l.surface(s).map(|(s, _)| Arc::new(s)))
-                .clone(),
-            None => l.surface(s).map(|(s, _)| Arc::new(s)),
+    let into = |store: &mut Option<&mut CellStore>, l: &local::Local| {
+        let [a, b] = [a, b].map(|s| moved_into(store.as_deref_mut(), id(s, l.bits()), l, s));
+        Some([a?, b?])
+    };
+    let exact = |[la, lb]: &[local::Asked; 2]| la.off == 0.0 && lb.off == 0.0;
+    let first = local::Local::of(a, ae, b, be, &[]).and_then(|l| Some((l, into(&mut store, &l)?)));
+    // Both surfaces move into the frame exactly, so what is proved in it is proved of the
+    // surfaces given (row PF7345): into the first where they do, else into the finest they do.
+    // But where a side kept a point stands off its stored place, both surfaces' displacements are
+    // in what is asked and answered (row PF7605): in the accuracies, in the gaps the definitions
+    // are proved with, and in every bound of the answer (`restated`). An accuracy that cannot hold
+    // its own declines that move.
+    let kept = first.as_ref().and_then(|(l, at)| {
+        let [la, lb] = at;
+        let off = if exact(at) {
+            [0.0; 2]
+        } else if la.pole || lb.pole {
+            [la.off, lb.off]
+        } else {
+            return None;
+        };
+        let wide = restated::accuracies(acc, off)?;
+        Some((*l, at.clone().map(|x| x.surface), off, wide))
+    });
+    let local = match (kept, first) {
+        (Some(kept), _) => Some(kept),
+        (None, None) => None,
+        // perf: each stored number of a surface is read once for its room, and moved once more, for
+        // a pair the first frame rounds; per ask with no store.
+        (None, Some(_)) => {
+            let mut room = |s: &Surface| match store.as_deref_mut() {
+                Some(st) => *(st.rooms)
+                    .entry(std::ptr::from_ref(s).addr())
+                    .or_insert_with(|| local::Room::of(s)),
+                None => local::Room::of(s),
+            };
+            let rooms = room(a).zip(room(b));
+            let l = rooms.and_then(|(ra, rb)| local::Local::of(a, ae, b, be, &[ra, rb]));
+            l.and_then(|l| {
+                let at = into(&mut store, &l)?;
+                exact(&at).then(|| (l, at.map(|x| x.surface), [0.0; 2], acc))
+            })
         }
     };
-    let local =
-        local::Local::of(a, ae, b, be).and_then(|l| Some((l, moved_in(&l, a)?, moved_in(&l, b)?)));
-    let frame = local.as_ref().map_or([0; 3], |(l, _, _)| l.bits());
+    let frame = local.as_ref().map_or([0; 3], |(l, ..)| l.bits());
+    let (acc, gaps) = match &local {
+        Some((_, _, off, wide)) => {
+            let [oa, ob] = *off;
+            let with = |[ga, gb]: [f64; 2]| {
+                if *off == [0.0; 2] {
+                    [ga, gb]
+                } else {
+                    [round_up(ga + oa), round_up(gb + ob)]
+                }
+            };
+            (*wide, gaps.map(with))
+        }
+        None => (acc, gaps),
+    };
+    // A stated point goes into the frame with the surfaces it is on; a crossing given by its uv is
+    // the same there.
+    let crossings: Vec<RimCrossing> = (crossings.iter())
+        .map(|&c| match (c, &local) {
+            (RimCrossing::Node { at }, Some((l, ..))) => RimCrossing::Node { at: l.point_in(at) },
+            _ => c,
+        })
+        .collect();
     let mut keep: Keep<'_> = store.map(|st| (st, [id(a, frame), id(b, frame)]));
+    let stored = tube::stored(a, b);
+    // The stated node whose arms the march could not match with the curves that end there.
+    let mut unmatched: Option<Point3> = None;
     let mut here = |a: &Surface, b: &Surface| {
         // A rim stretch with a touch on it is answered by the along reading, decided before
         // the survey from the sides alone (row PF3007, `rim_curves::rim_stretch`): never
@@ -802,7 +1089,7 @@ fn moved(
         // sampled pair pays the closed forms' images and that test (PF3007's declared cost).
         let mut kept = None;
         if sampled {
-            match rim_curves::rim_stretch([a, b], [ae, be], acc, res, rule, budget, stop)? {
+            match rim_curves::rim_stretch([a, b], [ae, be], acc, gaps, res, rule, budget, stop)? {
                 Ok(Ok((t, owed))) => return Ok((t, Some(owed))),
                 Ok(Err(at)) => {
                     return Err(SsiError::Unresolved {
@@ -815,13 +1102,16 @@ fn moved(
         }
         let keep = keep.take();
         match intersect_here(
-            a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
+            a, ae, b, be, stored, acc, gaps, &crossings, res, within, keep, rule, budget, stop,
         ) {
             Ok(t) => Ok((t, None)),
             // A crossing found and not placed is not asked of the readings below, which may
             // answer without it, or as a touch (row PF7015).
             Err(e @ (SsiError::Budget(_) | SsiError::Stopped | SsiError::Refuted { .. })) => Err(e),
             Err(e) if sampled => {
+                if let SsiError::NodeArms { at } = e {
+                    unmatched = Some(at);
+                }
                 // The pin's order: two NURBS patches traced against an implicit form fitted to
                 // one of them (`intersect_bodies` with its forms), then the curves along the
                 // sides with the marcher's, then its tangent curve pass where the march refused
@@ -832,6 +1122,7 @@ fn moved(
                         | SsiError::Singular { .. }
                         | SsiError::Unresolved { .. }
                         | SsiError::Stalled { .. }
+                        | SsiError::NodeArms { .. }
                 );
                 // A fitted form is sampled (a side proved planar is the field side up front, row
                 // PF2114, and never comes here).
@@ -862,15 +1153,38 @@ fn moved(
                     Some(algebraic::Formed::Refuted(r)) => (None, Some(r)),
                     None => (None, None),
                 };
+                let tol = coincident(res, acc[0], acc[1]).mm();
+                let joined = |start: &rim_curves::Start,
+                              branches: &[Branch],
+                              budget: &mut Budget| {
+                    rim_curves::joined([a, b], [ae, be], (res, tol), start, branches, budget, stop)
+                };
                 let fitted = match fitted {
-                    Some(t) if !(t.branches.is_empty() && t.coincident.is_empty()) => {
+                    Some(t) if !t.coincident.is_empty() => {
                         return Ok((t, Some(Owed::FittedForm)));
+                    }
+                    // An answer with a curve is held to the sides' starts: a form fitted to a
+                    // patch may give one of two curves (row PF7637).
+                    Some(t) if !t.branches.is_empty() => {
+                        let left =
+                            rim_curves::starts([a, b], [ae, be], acc, res, kept, budget, stop)?;
+                        return rim_curves::held(t, &left, tol, joined, budget, stop)?
+                            .map(|t| (t, Some(Owed::FittedForm)))
+                            .ok_or(e);
                     }
                     pointed => pointed,
                 };
                 let touches = fitted.as_ref().is_some_and(|t| !t.touches.is_empty());
-                let left = match rim_curves::trace([a, b], [ae, be], acc, res, kept, budget, stop)?
-                {
+                let left = match rim_curves::trace(
+                    [a, b],
+                    [ae, be],
+                    acc,
+                    gaps,
+                    res,
+                    kept,
+                    budget,
+                    stop,
+                )? {
                     Ok((t, _)) if touches && t.branches.is_empty() && t.coincident.is_empty() => {
                         rim_curves::Left::new()
                     }
@@ -896,34 +1210,32 @@ fn moved(
                 if let Some(r) = refuted {
                     return Err(r.error());
                 }
-                // A start the sides found is a meeting of the surfaces: an answer below with
-                // no curve or region, and no touch at each of them, has lost one, and the pair
-                // keeps its refusal (row PF7324: a crossing a quarter of the resolution off a
-                // flat patch's side, whose march from the start stalled, was answered as no
+                // An answer below that has lost a start the sides found is none, and the pair
+                // keeps its refusal (rows PF7324, PF7637: a crossing a quarter of the resolution
+                // off a flat patch's side, whose march from the start stalled, was answered as no
                 // intersection).
-                let tol = coincident(res, acc[0], acc[1]).mm();
-                let loses = |t: &Traced| rim_curves::loses(t, &left, tol);
+                let held = |t: Traced, budget: &mut Budget| {
+                    rim_curves::held(t, &left, tol, joined, budget, stop)
+                };
                 if let Some(t) = fitted {
-                    return if loses(&t) {
-                        Err(e)
-                    } else {
-                        Ok((t, Some(Owed::FittedForm)))
-                    };
+                    return held(t, budget)?
+                        .map(|t| (t, Some(Owed::FittedForm)))
+                        .ok_or(e);
                 }
                 if tangent
                     && let Some((t, owed)) =
                         tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
-                    && !loses(&t)
+                    && let Some(t) = held(t, budget)?
                 {
                     return Ok((t, Some(owed)));
                 }
                 // Last, where pairs of pieces were left undecided: the pin's interior start
                 // points (`find_interior_curves_from_node_pairs`), each such pair searched from
                 // its middles and the march seeded where the search lands (rows PF3638, PF4230).
-                if matches!(e, SsiError::Unresolved { .. })
+                if matches!(e, SsiError::Unresolved { .. } | SsiError::NodeArms { .. })
                     && let Some((t, owed)) =
                         searched([a, b], [ae, be], acc, res, within, rule, budget, stop)?
-                    && !loses(&t)
+                    && let Some(t) = held(t, budget)?
                 {
                     return Ok((t, Some(owed)));
                 }
@@ -944,21 +1256,130 @@ fn moved(
             t
         }
     };
-    if let Some((l, la, lb)) = local {
+    if let Some((l, [la, lb], off, _)) = local {
+        let s = [&*la, &*lb];
         let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
-        Ok((l.traced(compacted(t, [&*la, &*lb], budget))?, owed))
+        // held to its arms where it was read, before its bounds are restated
+        if let Some(at) = unmatched {
+            by_arms(&t, at, &crossings, s, [ae, be], res, budget, stop).map_err(|e| l.error(e))?;
+        }
+        let t = compacted(t, s, budget);
+        let t = restated::restated(t, s, off, budget, stop)?;
+        Ok((l.traced(t)?, owed))
     } else {
         let (t, owed) = here(a, b)?;
+        if let Some(at) = unmatched {
+            by_arms(&t, at, &crossings, [a, b], [ae, be], res, budget, stop)?;
+        }
         Ok((compacted(t, [a, b], budget), owed))
     }
 }
 
-/// [`intersect`] in the frame the surfaces are given in.
+/// Whether `t`, read after the pair was refused with the arms of the stated node at `at` still owed, may
+/// be answered, that node and every other stated one with a disc being held to it:
+/// only where its curves cross the rim of the node's proved disc once by each arm that leads into
+/// the extents ([`march::by_each_arm`]), and have as many ends inside the disc as the surfaces' own are
+/// proved to have there ([`all_ends`]). One that misses an arm, has two curves by one, or leaves out a
+/// piece between two sides, does not account for the crossings refused; nor is one taken where
+/// that count is not proved.
+// perf: the node's proof and its arms again, only after such a refusal.
+///
+/// # Errors
+///
+/// The refusal, [`SsiError::NodeArms`], where it does not; [`SsiError::Budget`] and
+/// [`SsiError::Stopped`].
+fn by_arms(
+    t: &Traced,
+    at: Point3,
+    crossings: &[RimCrossing],
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), SsiError> {
+    let zone = res.zone().mm();
+    let mut met = false;
+    for c in crossings {
+        let &RimCrossing::Node { at: stated } = c else {
+            continue;
+        };
+        let Some(end) = touch_end::stated_node(s, e, stated, zone, budget, stop)? else {
+            continue;
+        };
+        let named = (end.point - at).length() <= zone;
+        if end.held == 0.0 && !named {
+            continue;
+        }
+        let rims: Option<Vec<Vec<AtRim>>> = (t.branches.iter())
+            .map(|b| b.crosses(end.point, end.held))
+            .collect();
+        let whole = rims.is_some_and(|rims| {
+            all_ends(t, &end, &rims, zone)
+                && march::by_each_arm(s, e, &end, &rims.concat(), zone, budget, stop)
+        });
+        if !whole {
+            return Err(SsiError::NodeArms { at: end.point });
+        }
+        met |= named;
+    }
+    if met {
+        return Ok(());
+    }
+    Err(SsiError::NodeArms { at })
+}
+
+/// Whether the curves of `t`, whose crossings of the rim of the stated end `end`'s disc are `rims`,
+/// have all the ends inside the disc that the surfaces' own have, and no others
+/// ([`TouchEnd::crossed`]). Each is on a side, no two of them at one place (each is known to the
+/// resolution `zone`, so two at one place are within twice that). A curve from outside the disc may end
+/// at the node only where the surfaces' curves have no end on a side there: at the node nothing says
+/// which of those ends it stands for, nor that it stands for one at all, and a piece between two sides
+/// would go missing behind two such. The march, which cuts its curves at the sides before it carries
+/// them on ([`march`]), counts them there. No reading that comes here is told of the node.
+fn all_ends(t: &Traced, end: &TouchEnd, rims: &[Vec<AtRim>], zone: f64) -> bool {
+    if end.chart.is_none() {
+        return false;
+    }
+    let near = march::NEAR * zone;
+    let mut on_sides = Vec::new();
+    for (b, rim) in t.branches.iter().zip(rims) {
+        let Ends::Open { start, end: last } = b.ends else {
+            continue;
+        };
+        let ps = b.curve.points();
+        let (Some(&[x, y, z]), Some(&[p, q, r])) = (ps.first(), ps.last()) else {
+            return false;
+        };
+        for (to, p) in [(start, Point3::new(x, y, z)), (last, Point3::new(p, q, r))] {
+            let far = (p - end.point).length();
+            if far > end.held {
+                continue;
+            }
+            match to {
+                End::Node(_) if end.crossed == 0 && far <= near && !rim.is_empty() => {}
+                End::Rim(_)
+                    if on_sides
+                        .iter()
+                        .all(|o: &Point3| (*o - p).length() > 2.0 * zone) =>
+                {
+                    on_sides.push(p);
+                }
+                End::Node(_) | End::Rim(_) => return false,
+            }
+        }
+    }
+    on_sides.len() == end.crossed
+}
+
+/// [`intersect`] in the frame the surfaces are given in; `stored` is the rounding of the
+/// numbers they were first given in ([`tube::stored`]).
 fn intersect_here(
     a: &Surface,
     ae: &Extent2d,
     b: &Surface,
     be: &Extent2d,
+    stored: f64,
     acc: [Accuracy; 2],
     gaps: Option<[f64; 2]>,
     crossings: &[RimCrossing],
@@ -984,13 +1405,14 @@ fn intersect_here(
     let bar = within.mm().min(res.approx().mm());
     // Two ring tori of one size on parallel axes, centres level (PF2205): the closed form,
     // its four tangent nodes refuse the general method.
-    if ring_pair::tangent(a, b)
-        && let Some(t) = ring_pair::closed(a, ae, b, be, bar)?
+    if ring_pair::tangent(a, b, stored, bar)
+        && let Some(t) = ring_pair::closed(a, ae, b, be, stored, bar)?
     {
         return Ok(t);
     }
-    let closed = || tube::closed(a, ae, b, be, res.approx().mm(), bar);
-    match tube::tangent(a, b, res.approx().mm(), bar) {
+    let near = (res.approx().mm(), stored);
+    let closed = || tube::closed(a, ae, b, be, near, bar);
+    match tube::tangent(a, ae, b, be, near, bar) {
         Some(true) => match closed()? {
             Some(t) => Ok(t),
             None => traced_here(
@@ -1011,9 +1433,55 @@ fn intersect_here(
     }
 }
 
+/// [`traced_over`] the extents without the strips that are a knot line to the pair
+/// ([`field::off_rounding`]), where the answer has a representative for all they may hold
+/// ([`field::represented`]), else over the extents as they are (row PF8496).
+fn traced_here(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    gaps: Option<[f64; 2]>,
+    crossings: &[RimCrossing],
+    res: Resolution,
+    within: Length,
+    mut keep: Keep<'_>,
+    rule: Rule,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    let [ca, cb] = if in_turn(a, ae, b, be, rule) {
+        let [cb, ca] = field::off_rounding([b, a], [be, ae], tol);
+        [ca, cb]
+    } else {
+        field::off_rounding([a, b], [ae, be], tol)
+    };
+    if ca != *ae || cb != *be {
+        let kept = keep.as_mut().map(|(st, ids)| (&mut **st, *ids));
+        let t = traced_over(
+            a, &ca, b, &cb, acc, gaps, crossings, res, within, kept, rule, budget, stop,
+        )?;
+        if field::represented([a, b], [ae, be], [&ca, &cb], &t, tol) {
+            return Ok(t);
+        }
+    }
+    traced_over(
+        a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
+    )
+}
+
+/// Whether [`traced_over`] takes the operands in the other order than given.
+fn in_turn(a: &Surface, ae: &Extent2d, b: &Surface, be: &Extent2d, rule: Rule) -> bool {
+    let nurbs = matches!((a, b), (Surface::Nurbs(_), Surface::Nurbs(_)));
+    (rule.by_leaves() || nurbs || field::field_side([a, b], [ae, be], 0.0).is_none())
+        && key(b, be) < key(a, ae)
+}
+
 /// [`intersect_here`] by the general method: the field path, shared rims, or the survey's
 /// plans traced, which also run where the field path cannot resolve a square.
-fn traced_here(
+fn traced_over(
     a: &Surface,
     ae: &Extent2d,
     b: &Surface,
@@ -1037,14 +1505,14 @@ fn traced_here(
     let nurbs = matches!((a, b), (Surface::Nurbs(_), Surface::Nurbs(_)));
     // The room check's sampled march (`Rule::by_leaves`) takes every pair in the march's one
     // order, as a NURBS pair.
-    let swap = (rule.by_leaves() || nurbs || field::field_side([a, b], [ae, be], 0.0).is_none())
-        && key(b, be) < key(a, ae);
+    let swap = in_turn(a, ae, b, be, rule);
     let [acc_a, acc_b] = acc;
     let (a, ae, b, be, acc) = if swap {
         (b, be, a, ae, [acc_b, acc_a])
     } else {
         (a, ae, b, be, acc)
     };
+    let tol = coincident(res, acc[0], acc[1]).mm();
     let gaps = gaps.map(|[ga, gb]| if swap { [gb, ga] } else { [ga, gb] });
     let crossings: Vec<RimCrossing> = crossings
         .iter()
@@ -1061,11 +1529,40 @@ fn traced_here(
     // Two NURBS patches on opposite sides of the plane of a rim each has in it meet only along
     // those rims, when the proof of the pin's boundary plane test closes (row PF693): the
     // route is taken from the nets, before the survey, as the pin asks it first.
-    let tol = coincident(res, acc[0], acc[1]).mm();
     let planes = keep.as_mut().map(|(st, ids)| (&mut **st, *ids));
     if let Some(t) = plane::boundary_plane([a, b], [ae, be], tol, swap, planes, budget, stop)? {
         return Ok(t);
     }
+    let side = if rule.by_leaves() {
+        None
+    } else {
+        field::field_side([a, b], [ae, be], tol)
+    };
+    // Against a sheet so small that it is a plane only within its points' rounding, the net side
+    // is asked over the part of it that can come near the sheet (row PF7345, [`near`]): the plane's
+    // zeros over the rest are none of the sheet's. The part's own sides stand clear of the sheet,
+    // so a curve on the sheet ends where it ended.
+    // perf: the same answer over fewer squares; other forms are traced over the whole extent.
+    let part = match &side {
+        Some((f, form)) if form.by_rounding() => {
+            let (net, sheet) = if *f == 0 {
+                ((b, be), (a, ae))
+            } else {
+                ((a, ae), (b, be))
+            };
+            match near::near(net, sheet, tol, budget, stop)? {
+                near::Near::Apart => return Ok(Traced::default()),
+                near::Near::Part(uv) => Some((1 - f, uv)),
+                near::Near::Whole => None,
+            }
+        }
+        _ => None,
+    };
+    let (ae, be) = match &part {
+        Some((0, uv)) => (uv, be),
+        Some((_, uv)) => (ae, uv),
+        None => (ae, be),
+    };
     let survey = Survey::new_kept(
         a,
         ae,
@@ -1091,21 +1588,16 @@ fn traced_here(
         );
     }
     let found = survey.candidates();
-    // The nodes the caller states, each taken only where the two surfaces are proved to touch,
-    // crossing, within the resolution of it, which is then the node's own reach. Any other is
-    // left out and the pair answered as if it were not stated. Decided before any trace.
+    // The nodes the caller states, each taken only where the two surfaces are proved to touch
+    // there, crossing, at the resolution ([`touch_end::stated_node`]). Any other is left out and
+    // the pair answered as if it were not stated. Decided before any trace.
     let mut given: Vec<TouchEnd> = Vec::new();
     for c in &crossings {
         let &RimCrossing::Node { at } = c else {
             continue;
         };
-        let floor = found.floor();
-        if let Some((t, touch_end::Contact::Crossing)) =
-            touch_end([a, b], [ae, be], at, 0.0, floor, budget, stop)?
-            && (t.point - at).length() <= floor
-        {
-            given.push(t);
-        }
+        let node = touch_end::stated_node([a, b], [ae, be], at, found.floor(), budget, stop)?;
+        given.extend(node);
     }
     let field = match given.first() {
         Some(t) => Err(SsiError::Unresolved {
@@ -1116,6 +1608,7 @@ fn traced_here(
             found,
             [a, b],
             [ae, be],
+            side,
             (found.floor(), within.mm()),
             &crossings,
             rule,
@@ -1124,6 +1617,24 @@ fn traced_here(
         ),
     };
     match field {
+        // The trace answers in places it can name. Where the next parameter of a net stands
+        // farther off than the coincidence, a crossing between two of them is on neither, and
+        // finding none proves nothing (row PF7345).
+        // perf: one reading of each net for a pair the survey left open and the trace found
+        // nothing in.
+        Ok(Some(t))
+            if t.branches.is_empty()
+                && t.nodes.is_empty()
+                && t.touches.is_empty()
+                && t.coincident.is_empty()
+                && !found.pairs().is_empty()
+                && [(a, ae), (b, be)].into_iter().any(|(s, e)| match s {
+                    Surface::Nurbs(n) => net::grain(n, e).is_none_or(|g| g > tol),
+                    _ => false,
+                }) =>
+        {
+            return Err(pieces::whole_pair(a, ae, b, be));
+        }
         // A pcurve of a branch over a NURBS patch is a B-spline, which turns.
         Ok(Some(t)) if swap => {
             return t.turned().ok_or_else(|| SsiError::Uncertified {
@@ -1149,6 +1660,7 @@ fn traced_here(
         // contact, or none, keeps the refusal.
         Err(e @ SsiError::Unresolved { at, size }) => {
             let tacnode = Tacnode::of(a, b, tol).filter(|t| t.holds(at, size.mm()));
+            let mut parting = false;
             let ends: Vec<TouchEnd> = if !given.is_empty() {
                 given
             } else if crosses_at(a, ae, b, be, at, budget, stop) {
@@ -1162,7 +1674,18 @@ fn traced_here(
                 vec![end]
             } else {
                 let res = found.floor();
-                match touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop)? {
+                let found = touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop)?;
+                // Two curves that leave a side of an extent along one line (row PF8568): the
+                // Sample arm of `Owed::RimParting`. Prove keeps the refusal.
+                let parted = match &found {
+                    Some((t, touch_end::Contact::Undecided)) if rule.samples() => {
+                        touch_end::parting([a, b], [ae, be], t, tol, budget, stop)?
+                    }
+                    _ => None,
+                };
+                parting = parted.is_some();
+                match found {
+                    _ if let Some(t) = parted => vec![t],
                     Some((t, touch_end::Contact::Crossing)) => vec![t],
                     // A NURBS pair the march traced whole before its planar side had a form
                     // (row PF2114) is marched as it was, touch and all: the march reads a
@@ -1176,8 +1699,9 @@ fn traced_here(
             // contact a touch end the half-branches stop at, as the pin's march stops at it
             // (`step_on_torus_cylinder_tacnode`, `TacnodeStep::StopAtContact`). Prove keeps the
             // survey's plans, each pair's critical points proved.
-            let by_leaves =
-                rule.samples() && tacnode.is_some_and(|c| ends.iter().any(|t| t.point == c.star()));
+            let by_leaves = parting
+                || rule.samples()
+                    && tacnode.is_some_and(|c| ends.iter().any(|t| t.point == c.star()));
             // Operands the field path took swapped into the march's order (`swap`) are marched
             // so and turned back.
             let marched = if key(b, be) < key(a, ae) {
@@ -1243,6 +1767,17 @@ fn traced_here(
                     budget,
                     stop,
                 )
+            };
+            // Both curves of a parting end at the one node there, or the pair is refused.
+            let marched = match (marched, ends.first()) {
+                (Ok(mut t), Some(end)) if parting => {
+                    if !touch_end::both_part(&t, end, tol) {
+                        return Err(e);
+                    }
+                    t.owe(Owed::RimParting);
+                    Ok(t)
+                }
+                (m, _) => m,
             };
             // A tacnode's contact on a rim of either face (a vertex of both; row PF5124): the
             // face pair may hold none of the four half-branches, which then leave across the
@@ -1349,7 +1884,13 @@ fn leaves_marched(
         touches: m.grazed,
         coincident: Vec::new(),
         owed: sampled_seeds(m.owed, rule, false, found),
+        also: Vec::new(),
+        beside: false,
+        start_unheld: false,
+        arm_unread: m.arm_unread,
+        found_end: m.found_end,
         strips: Vec::new(),
+        by_fits: false,
     })
 }
 
@@ -1383,7 +1924,10 @@ fn kept(
     e: SsiError,
 ) -> Result<Traced, SsiError> {
     match marched {
-        Err(cut @ (SsiError::Stopped | SsiError::Budget(_))) => Err(cut),
+        // which curves end at a stated node is not decided: said as such
+        Err(cut @ (SsiError::Stopped | SsiError::Budget(_) | SsiError::NodeArms { .. })) => {
+            Err(cut)
+        }
         Err(_) => Err(e),
         Ok(t) if crossing && t.branches.is_empty() => Err(e),
         ok => ok,
@@ -1413,6 +1957,114 @@ fn crosses_at(
     match (normal(a, ae), normal(b, be)) {
         (Some(na), Some(nb)) => !na.is_parallel_to(*nb, 5.0f64.to_radians()),
         _ => false,
+    }
+}
+
+/// The parts a side of a patch is cut into where [`cross_inside`] looks for a crossing.
+const CROSS_GRID: u16 = 8;
+
+/// Whether one patch is seen on sampled points to pass through the other away from the other's
+/// sides: along a row or a column of a grid over the one, two places stand more than `tol` off
+/// the other surface on opposite sides of it with nothing between them but places within `tol` of
+/// it, each over the inside of its extent, and so does the place between them where the side
+/// changes, found by halving. A sample only, either way: `false` says that no two places show a
+/// crossing (one narrower than the grid shows none), and a side read at two feet far apart may
+/// change with no crossing between them, so `true` is a reason to keep a refusal and proves no curve.
+///
+/// perf: a foot per grid point (162 in all) and up to 40 halvings for each two places that part,
+/// until one shows a crossing; only under Sample, where the search of undecided pairs answers nothing.
+fn cross_inside(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    for (from, to) in [(0, 1), (1, 0)] {
+        let (Some((&p, &pe)), Some((&q, &qe))) =
+            (s.get(from).zip(e.get(from)), s.get(to).zip(e.get(to)))
+        else {
+            continue;
+        };
+        // How far `p`'s point at `uv` stands off `q` along `q`'s normal at its foot; `None` over
+        // a side of `q`'s extent, or where there is no foot or normal.
+        let mut off = |uv: Point2| -> Result<Option<f64>, SsiError> {
+            budget.charge(1)?;
+            stop.check()?;
+            let at = p.point(uv);
+            let foot = match q.invert(at, None, Some(qe), budget, stop) {
+                Ok(inv) => inv.into_foot().at,
+                Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+                Err(SurfaceError::Stopped) => return Err(SsiError::Stopped),
+                Err(_) => return Ok(None),
+            };
+            let inside = qe.x_min() < foot.x
+                && foot.x < qe.x_max()
+                && qe.y_min() < foot.y
+                && foot.y < qe.y_max();
+            Ok(q.normal(foot, [Approach::Above; 2])
+                .filter(|_| inside)
+                .map(|n| (at - q.point(foot)).dot(*n)))
+        };
+        let node = |i: u16, j: u16| {
+            let f = |k: u16| f64::from(k) / f64::from(CROSS_GRID);
+            Point2::new(
+                pe.x_min() + f(i) * (pe.x_max() - pe.x_min()),
+                pe.y_min() + f(j) * (pe.y_max() - pe.y_min()),
+            )
+        };
+        // The last place off the other surface on each column, and on the row: a place within
+        // `tol` of it is on neither side and is passed over (a crossing on a grid line).
+        let mut columns: [Option<(Point2, f64)>; CROSS_GRID as usize + 1] = Default::default();
+        for i in 0..=CROSS_GRID {
+            let mut row: Option<(Point2, f64)> = None;
+            for (j, column) in (0..=CROSS_GRID).zip(&mut columns) {
+                let at = node(i, j);
+                let Some(now) = off(at)? else {
+                    (*column, row) = (None, None);
+                    continue;
+                };
+                if now.abs() <= tol {
+                    continue;
+                }
+                for (from, was) in [*column, row].into_iter().flatten() {
+                    if (was > 0.0) == (now > 0.0) {
+                        continue;
+                    }
+                    let (mut lo, mut hi) = (from, at);
+                    for _ in 0..40 {
+                        let mid = lo + (hi - lo) * 0.5;
+                        match off(mid)? {
+                            Some(d) if d.abs() <= tol => return Ok(true),
+                            Some(d) if (d > 0.0) == (was > 0.0) => lo = mid,
+                            Some(_) => hi = mid,
+                            None => break,
+                        }
+                    }
+                }
+                (*column, row) = (Some((at, now)), Some((at, now)));
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the search of a pair's undecided pieces ([`searched`]) that landed on nothing is an
+/// answer: no curve and no touch. Under a sampled `rule` it is, a sampled one
+/// (`Owed::InteriorStart`), unless a crossing is `seen` on a grid. Under the certified
+/// rule (Prove, Defer) that no start was found excludes no curve, so the pair's own refusal
+/// stands, unless the one patch is proved to keep to one side of the other
+/// ([`Candidates::one_sided`]).
+fn empty_stands(
+    rule: Rule,
+    seen: impl FnOnce(&mut Budget) -> Result<bool, SsiError>,
+    one_sided: impl FnOnce(&mut Budget) -> Result<bool, SsiError>,
+    budget: &mut Budget,
+) -> Result<bool, SsiError> {
+    if rule.samples() {
+        Ok(!seen(budget)?)
+    } else {
+        one_sided(budget)
     }
 }
 
@@ -1488,6 +2140,11 @@ fn surveyed(
 /// no valley is sought either, unless the answer is only read ([`Rule::by_leaves`]): the pin's search of its leaf pairs away from the curves found
 /// (`find_interior_curves_from_node_pairs`, `AdvSurfaceIntersector::find_interior_curves`)
 /// solves each pair from its middles and has no critical-point survey (row PF4518).
+///
+/// # Errors
+///
+/// A refusal of a pair some of whose squares were left to a stated end is [`SsiError::NodeArms`] at it
+/// ([`touch_end::owing`]).
 fn settled(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
@@ -1495,6 +2152,44 @@ fn settled(
     swap: bool,
     search: bool,
     touch: &[TouchEnd],
+    aim: Option<Length>,
+    gaps: Option<[f64; 2]>,
+    rule: Rule,
+    rims: &[(Curve, Extent1d)],
+    known: Option<&mut Known<'_>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Traced, bool), SsiError> {
+    let mut ends = touch.to_vec();
+    settled_to(
+        [a, b],
+        [ae, be],
+        survey,
+        swap,
+        search,
+        touch,
+        &mut ends,
+        aim,
+        gaps,
+        rule,
+        rims,
+        known,
+        budget,
+        stop,
+    )
+    .map_err(|e| touch_end::owing(e, ends.iter().filter(|t| t.owes)))
+}
+
+/// [`settled`], `ends` the touch ends as the survey leaves them: `touch` at first, then those it meets
+/// itself, and each that squares were left to marked so ([`TouchEnd::owes`]).
+fn settled_to(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    survey: &Survey,
+    swap: bool,
+    search: bool,
+    touch: &[TouchEnd],
+    ends: &mut Vec<TouchEnd>,
     aim: Option<Length>,
     gaps: Option<[f64; 2]>,
     rule: Rule,
@@ -1574,8 +2269,24 @@ fn settled(
     // through a tangent crossing, a double root its seed solve cannot isolate, refused the
     // NURBS pair outright, where the pin reports the crossing and traces the branches
     // through it).
-    let mut ends: Vec<TouchEnd> = touch.to_vec();
-    let (plans, aside) = if search && rule.samples() {
+    //
+    // The named site `Owed::NodeNotCrossing` again, for a touch the surfaces only come near each
+    // other at (row PF7890: a plane 5e-7 off the edge a twisted wall leans out from, whose curves
+    // pass the point 0.02 off on either side and were joined there). Prove arm: the contact as
+    // proved, an end. Sample arm: a touch a curve goes by ([`TouchEnd::is_passed_by`]) is none, and
+    // the curves are walked from the seeds past it, as the pin's trace, which has no crossing nodes,
+    // walks them.
+    let mut missed: Option<Point3> = None;
+    let mut is_end = |t: &TouchEnd| {
+        let past = rule.samples() && t.is_passed_by([a, b], [ae, be], tol);
+        if past {
+            missed.get_or_insert(t.point);
+        }
+        !past
+    };
+    ends.retain(&mut is_end);
+    let mut unread: Vec<(Point3, f64)> = Vec::new();
+    let (mut plans, aside) = if search && rule.samples() {
         // The Sample arm (row PF4337): every pair is set aside and searched from its middles,
         // as the pin searches its leaf pairs (`find_interior_curves_from_node_pairs`) once its
         // boundary curves are traced; no plan is proved.
@@ -1588,14 +2299,14 @@ fn settled(
         // the survey with that error (the answer never depends on the budget).
         let mut ended: Option<SsiError> = None;
         let planned = {
-            let mut node = |at: Point3, size: f64, budget: &mut Budget| {
+            let mut node = |pair: &PiecePair, at: Point3, size: f64, budget: &mut Budget| {
                 // A refusal beside a proved corner end, where the nets are proved within the
                 // resolution of each other (row PF2542).
                 if ends
                     .iter()
                     .any(|o| touch_end::covered([a, b], o, at, size, res))
                 {
-                    return true;
+                    return Judged::Node(loops::Held::Whole);
                 }
                 // The pin's torus/cylinder tacnode (#30927): a square about its contact is
                 // the contact's, a touch end the four half-branches arrive at ([`tacnode`]).
@@ -1608,24 +2319,47 @@ fn settled(
                             {
                                 ends.push(t);
                             }
-                            return true;
+                            return Judged::Node(loops::Held::Whole);
                         }
                         Ok(None) => {}
                         Err(e) => {
                             ended.get_or_insert(e);
-                            return false;
+                            return Judged::Refused;
                         }
                     }
                 }
+                // A square over a stated node's disc is the node's once its pair is, which then owes
+                // the march's finding each of its arms ([`TouchEnd::takes`]).
+                let (uv, space) = ([pair.a.uv, pair.b.uv], [pair.a.bbox, pair.b.bbox]);
+                for t in &mut *ends {
+                    match t.takes([a, b], uv, space, at, size) {
+                        Judged::Refused => {}
+                        Judged::Node(_) => {
+                            t.owes = true;
+                            return Judged::Node(loops::Held::Whole);
+                        }
+                        Judged::Halve => return Judged::Halve,
+                    }
+                }
                 match touch_end([a, b], [ae, be], at, size, res, budget, stop) {
-                    Ok(Some((t, touch_end::Contact::Crossing))) => {
+                    Ok(Some((t, touch_end::Contact::Crossing))) if is_end(&t) => {
                         if !ends
                             .iter()
                             .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
                         {
                             ends.push(t);
                         }
-                        true
+                        // A smooth node holds its reach alone (row PF7767); a corner of both
+                        // nets has its own arms, and holds the pair.
+                        let held = if touch_end::arms([a, b], &t).is_empty() {
+                            loops::Held::node(&t, pair, tol)
+                        } else {
+                            loops::Held::Whole
+                        };
+                        if let loops::Held::Ball(at, r) = held {
+                            unread.push((at, r));
+                        }
+                        Judged::Node(held)
                     }
                     // A refusal beside a corner end the survey has not met yet: that corner,
                     // found from the knots, proved and kept as the node is when the survey
@@ -1639,13 +2373,13 @@ fn settled(
                             {
                                 ends.push(t);
                             }
-                            true
+                            Judged::Node(loops::Held::Whole)
                         }
-                        None => false,
+                        None => Judged::Refused,
                     },
                     Err(e) => {
                         ended.get_or_insert(e);
-                        false
+                        Judged::Refused
                     }
                 }
             };
@@ -1668,6 +2402,8 @@ fn settled(
     // perf: up to eight local solves a pair on the extents' sides, only where the survey
     // refused and the sampled search answers (PF6453).
     let mut starts: Vec<Seed> = Vec::new();
+    // What the rest of the pairs a crossing node holds has: asked of the answer below.
+    let about: Vec<Plan> = plans.extract_if(.., |p| p.about).collect();
     if search && rule.samples() && known.is_none() {
         for pair in &aside {
             budget.charge(1)?;
@@ -1691,6 +2427,7 @@ fn settled(
             }
             if let Some((t, touch_end::Contact::Crossing)) =
                 touch_end([a, b], [ae, be], at, tol, found.floor(), budget, stop)?
+                && is_end(&t)
             {
                 ends.push(t);
             }
@@ -1762,12 +2499,20 @@ fn settled(
     if let Some(at) = untraced {
         return Err(SsiError::Untraced { at });
     }
+    let undecided = |at: Point3| SsiError::Unresolved {
+        at,
+        size: Length::from_mm(tol),
+    };
     if seeds.is_empty()
         && nodes.is_empty()
         && aside.is_empty()
         && inner_pairs.is_empty()
         && touch.is_empty()
     {
+        // The curves beside a touch left out are walked from their seeds: with none they are lost.
+        if let Some(at) = missed {
+            return Err(undecided(at));
+        }
         return Ok((
             Traced {
                 touches,
@@ -1779,22 +2524,31 @@ fn settled(
     }
     // The search's rim seeds are the pin's start points; the survey's are proved.
     let traced_by = if search { rule.at_starts() } else { rule };
-    let marched = |seeds: &[Seed], budget: &mut Budget| {
-        if seeds.is_empty() && nodes.is_empty() {
-            return Ok(march::Marched {
-                branches: Vec::new(),
-                nodes: Vec::new(),
-                grazed: Vec::new(),
-                owed: None,
-                fruitless: Vec::new(),
-            });
+    let nothing = || march::Marched {
+        branches: Vec::new(),
+        nodes: Vec::new(),
+        grazed: Vec::new(),
+        owed: None,
+        arm_unread: false,
+        found_end: false,
+        by_each: Vec::new(),
+        ways: Vec::new(),
+        fruitless: Vec::new(),
+    };
+    let marched = |seeds: &[Seed],
+                   nodes: &[&Critical],
+                   from: Option<march::Going<'_>>,
+                   keep: bool,
+                   budget: &mut Budget| {
+        if seeds.is_empty() && nodes.is_empty() && from.is_none() {
+            return Ok((nothing(), None));
         }
         let floor = found.floor();
-        march::march(
+        march::search(
             [a, b],
             [ae, be],
             seeds,
-            &nodes,
+            nodes,
             &[],
             touch,
             tol,
@@ -1803,19 +2557,123 @@ fn settled(
             gaps,
             swap,
             traced_by,
+            from,
+            keep,
             budget,
             stop,
         )
     };
-    let undecided = |at: Point3| SsiError::Unresolved {
-        at,
-        size: Length::from_mm(tol),
-    };
-    let mut m = marched(&seeds, budget)?;
+    // A node away from the nets' rims is counted by its four arms, below. One within its reach
+    // of a rim is not: some of its arms leave there at once, and each other must be on the
+    // answer (row PF7767: a node on a window's edge answered with one of its two branches). A
+    // tacnode's contact on a rim is not reached by the march: its branches there are the faces'
+    // sides (row PF5124).
+    let inside = |t: &TouchEnd| off_rims([a, b], [ae, be], t);
+    let rim_tacnode = |t: &TouchEnd| tacnode.is_some_and(|c| c.star() == t.point) && !inside(t);
+    // perf: per such node a few Newton solves an arm and a proof for one that leaves.
+    let by_rim: Vec<(TouchEnd, Option<Vec<march::ArmSight>>)> = touch
+        .iter()
+        .filter(|t| !inside(t) && !rim_tacnode(t))
+        .map(|t| (*t, march::arms_of([a, b], [ae, be], t, tol)))
+        .collect();
+    let (mut m, mut walked) = marched(
+        &seeds,
+        &nodes,
+        None,
+        !by_rim.is_empty() || !about.is_empty(),
+        budget,
+    )?;
+    // The search goes on, its curves kept, from each start found off all of them, as the pin's
+    // `find_interior_curves_from_node_pairs` does: what the rest of a pair that a crossing node
+    // holds has, and the places found on the node's arms (row PF7767: one of a node's two
+    // branches had every seed in the pairs passed over for the node). At most one start an arm a
+    // round.
+    // perf: a distance to the branches per seed about the node, and per place on an arm.
+    let mut states = arms_held([a, b], &m, &by_rim, tol, known.as_deref_mut(), budget, stop)?;
+    let mut further: Vec<&Critical> = Vec::new();
+    // Whether a start about a node was left as the node's own: owed whatever is marched after.
+    let mut passed_beside = false;
+    for round in 0..=4 * by_rim.len() {
+        let settled: Vec<Point3> = touch
+            .iter()
+            .filter(|t| {
+                let state = states.iter().find(|(o, _)| o.point == t.point);
+                state.is_none_or(|(_, s)| *s == march::Unmet::default())
+            })
+            .map(|t| t.point)
+            .collect();
+        let mut lacking = if round == 0 {
+            m.lacks([a, b], &about, &touches, touch, &settled, tol, budget, stop)?
+        } else {
+            march::Lacking::default()
+        };
+        for c in core::mem::take(&mut lacking.points) {
+            match c.kind {
+                CriticalKind::Singular(kind) => {
+                    return Err(SsiError::Singular { at: c.point, kind });
+                }
+                CriticalKind::Valley { flat: true } => {
+                    let kind = SingularKind::DegenerateForm;
+                    return Err(SsiError::Singular { at: c.point, kind });
+                }
+                CriticalKind::Valley { flat: false } => {
+                    return Err(SsiError::Untraced { at: c.point });
+                }
+                CriticalKind::Touch => {
+                    lenses.push(c.lens());
+                    touches.push(Touch {
+                        point: c.point,
+                        uv: if swap { [c.uv[1], c.uv[0]] } else { c.uv },
+                    });
+                }
+                // A curve found that runs through a node is not cut at it: the node's other
+                // branch has no end there.
+                _ => match rim_curves::on_branch(c.point, &m.branches, tol, budget, stop) {
+                    Ok(false) => further.push(c),
+                    Ok(true) | Err(rims::Cut::Undecided) => return Err(undecided(c.point)),
+                    Err(rims::Cut::End(e)) => return Err(e),
+                },
+            }
+        }
+        let lost: Vec<Seed> = (states.iter().flat_map(|(_, s)| &s.lost))
+            .map(|&(point, uv)| Seed::found(point, uv, Site::Interior))
+            .collect();
+        let on_arms: Vec<Point3> = lost.iter().map(|s| s.point).collect();
+        lacking.seeds.extend(lost);
+        if lacking.seeds.is_empty() && further.is_empty() {
+            passed_beside = !lacking.beside.is_empty();
+            break;
+        }
+        lacking.seeds.append(&mut lacking.beside);
+        // The farthest from the nodes first: a walk can stall where two branches are close, and
+        // a start there lies on the curve a farther one of its arm has given.
+        let clear = |s: &Seed| {
+            let far = touch.iter().map(|t| (t.point - s.point).length());
+            far.fold(f64::INFINITY, f64::min)
+        };
+        lacking.seeds.sort_by(|x, y| clear(y).total_cmp(&clear(x)));
+        let was = states;
+        let from = march::Going {
+            walked: walked.take().unwrap_or_default(),
+            marched: core::mem::replace(&mut m, nothing()),
+            held: &lacking.held,
+            within: &lacking.within,
+            lost: &on_arms,
+            unread: &unread,
+        };
+        (m, walked) = marched(&lacking.seeds, &further, Some(from), true, budget)?;
+        seeds.append(&mut lacking.seeds);
+        nodes.append(&mut further);
+        states = arms_held([a, b], &m, &by_rim, tol, known.as_deref_mut(), budget, stop)?;
+        if states == was {
+            break;
+        }
+    }
     // The pin's order (`find_interior_curves_from_node_pairs`, after the boundary traces):
     // each pair set aside, unless a curve found so far (or a rim found before) passes its
     // boxes, is searched from its middles; a point that converges off every curve found seeds
     // the march again.
+    let mut remarched = false;
     for pair in aside.iter().chain(&inner_pairs) {
         budget.charge(1)?;
         stop.check()?;
@@ -1847,7 +2705,13 @@ fn settled(
             }
         }
         seeds.push(Seed::found(point, uv, Site::Interior));
-        m = marched(&seeds, budget)?;
+        (m, _) = marched(&seeds, &nodes, None, false, budget)?;
+        remarched = true;
+    }
+    // So with the curves beside a touch left out, whatever pairs were searched: no start landed on
+    // one, or none gave a curve.
+    if let Some(at) = missed.filter(|_| m.branches.is_empty()) {
+        return Err(undecided(at));
     }
     // A proved crossing node has branches through it, which the march reaches from the
     // seeds of the other pairs (row PF1102). One it reached by none has lost them: every
@@ -1857,11 +2721,6 @@ fn settled(
     // keeps it for a given node, never an answer without the branches.
     // perf: SD48, where this fires the pair is surveyed again on the sampled route, and the
     // survey's interval enclosures of nearly tangent faces cost up to 2.8x the pin's op.
-    let inside = |t: &TouchEnd| off_rims([a, b], [ae, be], t);
-    // A tacnode's contact on a rim of either face (a vertex of both, where the face pair
-    // holds only some of its half-branches, which leave across the rims at once) is not
-    // reached by the march: its branches there are the faces' sides (row PF5124).
-    let rim_tacnode = |t: &TouchEnd| tacnode.is_some_and(|c| c.star() == t.point) && !inside(t);
     if let Some(t) = touch.iter().find(|t| !m.reaches(t) && !rim_tacnode(t)) {
         return Err(SsiError::Unresolved {
             at: t.point,
@@ -1886,6 +2745,15 @@ fn settled(
             size: Length::from_mm(t.err),
         });
     }
+    // The arms of a node by a rim: a place of one on no branch is a branch lost. One neither met,
+    // nor proved to leave, nor found to run on is owed.
+    if remarched {
+        states = arms_held([a, b], &m, &by_rim, tol, known, budget, stop)?;
+    }
+    if passed_beside {
+        m.owe_found_end();
+    }
+    m.settle_arms(&states)?;
     // A thin lens's touch inside a traced loop: the loop left the pair whose proof bounds
     // the lens's depth, so it is answered as traced (module docs of `loops`).
     let mut touches: Vec<Touch> = touches
@@ -1922,20 +2790,45 @@ fn settled(
             size: Length::from_mm(tol),
         });
     }
-    Ok((
-        Traced {
-            branches: m.branches,
-            nodes: m.nodes,
-            touches,
-            coincident: Vec::new(),
-            owed: sampled_seeds(m.owed, rule, search, found)
-                .into_iter()
-                .chain((!sampled_nodes.is_empty()).then_some(Owed::SampledNode))
-                .min(),
-            strips: Vec::new(),
-        },
-        searched,
-    ))
+    let mut traced = m.traced(touches, None);
+    // Each site its own debt, beside the march's.
+    let sites = [
+        sampled_seeds(None, rule, search, found),
+        (!sampled_nodes.is_empty()).then_some(Owed::SampledNode),
+        missed.map(|_| Owed::NodeNotCrossing),
+    ];
+    for owed in sites.into_iter().flatten() {
+        traced.owe(owed);
+    }
+    Ok((traced, searched))
+}
+
+/// What the answer `m` lacks of the arms of each node in `by_rim` ([`march::Marched::unmet`]); a
+/// node whose form gives no arms is not read.
+fn arms_held(
+    surfaces: [&Surface; 2],
+    m: &march::Marched,
+    by_rim: &[(TouchEnd, Option<Vec<march::ArmSight>>)],
+    tol: f64,
+    mut known: Option<&mut Known<'_>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(TouchEnd, march::Unmet)>, SsiError> {
+    by_rim
+        .iter()
+        .map(|(t, arms)| {
+            let state = match arms {
+                Some(arms) => {
+                    m.unmet(surfaces, t, arms, tol, known.as_deref_mut(), budget, stop)?
+                }
+                None => march::Unmet {
+                    unread: true,
+                    ..march::Unmet::default()
+                },
+            };
+            Ok((*t, state))
+        })
+        .collect()
 }
 
 /// Whether a start the search of [`settled`] lands on (its point, and its parameters in the
@@ -1989,7 +2882,9 @@ fn surrounds(b: &Branch, uv: Point2) -> bool {
 /// this is asked under: the sides are met and the pairs searched as that arm meets and searches
 /// them (row PF4388; under it the survey proves no plan and every pair is searched from its
 /// middles, the pin's route, [`settled`]). `None` where no pair was undecided (the refusal came from elsewhere)
-/// or the survey or the march refuses: the caller keeps its refusal. Operands in the march's one
+/// or the survey or the march refuses: the caller keeps its refusal. So does it where the search finds
+/// nothing and that is no answer ([`empty_stands`]; row PF4788: a NURBS ball centred on a
+/// cylinder's wall, whose cut was lost and the uncut cylinder answered). Operands in the march's one
 /// order ([`key`]), turned back.
 ///
 /// # Errors
@@ -2020,7 +2915,7 @@ fn searched(
         // The sides that lie along the other patch: the pin's boundary curves, near which it
         // passes over the pairs it searches (row PF3638).
         let rims = rim_curves::rim_stretches([a, b], [ae, be], acc, res, rule, budget, stop)?;
-        settled(
+        let (t, searched) = settled(
             [a, b],
             [ae, be],
             &survey,
@@ -2034,14 +2929,29 @@ fn searched(
             None,
             budget,
             stop,
-        )
-        .map(|(t, searched)| searched.then_some(t))
+        )?;
+        if !searched {
+            return Ok(None);
+        }
+        let none = t.branches.is_empty() && t.touches.is_empty() && t.nodes.is_empty();
+        if none
+            && !empty_stands(
+                rule,
+                |budget| cross_inside([a, b], [ae, be], tol, budget, stop),
+                |budget| survey.candidates().one_sided(budget, stop),
+                budget,
+            )?
+        {
+            return Ok(None);
+        }
+        Ok(Some(t))
     });
     match answer {
         Err(cut @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(cut),
         Err(_) => Ok(None),
         // Owed whatever was found, no curve included: no solve landing is no proof that the pairs
         // searched hold none. The lesser kind where the march also owes (a sampled node, PF3963).
+        // What else it owes stays in its own debts.
         Ok(t) => Ok(t.map(|t| {
             let owed = t
                 .owed

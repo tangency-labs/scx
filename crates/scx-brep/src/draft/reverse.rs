@@ -322,7 +322,8 @@ fn remade_bound(rec: Option<&Arc<Recorded>>) -> Option<Arc<Recorded>> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. } => Some(Arc::clone(rec)),
+        | Basis::Decided { .. }
+        | Basis::Several(_) => Some(Arc::clone(rec)),
     }
 }
 

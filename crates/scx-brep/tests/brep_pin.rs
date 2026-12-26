@@ -64,8 +64,9 @@ fn close(got: Option<f64>, want: f64) -> bool {
 /// The pin's `transform_scales_each_tolerance_wr507`. A block records a wide bound on one
 /// edge and one vertex and a narrow one (three times the resolution) on another edge. A
 /// mirror and a rotation keep every bound; a scaling by 2 doubles each, and gives every
-/// other entity twice the resolution; a scaling by 1/4 quarters the wide bounds and drops
-/// the narrow one, now inside the resolution. A face's accuracy is its uses' pcurve bounds
+/// other entity twice the resolution; a scaling by 1/4 quarters the wide bounds and the
+/// narrow one, now inside the resolution. The pin drops that one: an edge keeps it here, for
+/// the volume closes its faces by it (row PF8011). A face's accuracy is its uses' pcurve bounds
 /// only (research 98, as the pin's face tolerance never takes its edges'), less those its
 /// edge's own record already holds ((a1e)), so no face using the wide edge reports the wide
 /// bound.
@@ -95,10 +96,10 @@ fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
     let k2 = Affine::uniform_scaling(Point3::new(0.5, 0.5, 0.5), 2.0).unwrap();
     let k4 = Affine::uniform_scaling(Point3::new(0.5, 0.5, 0.5), 0.25).unwrap();
     let cases: [Case; 4] = [
-        ("mirror", mirror, 1.0, Some(narrow), None),
-        ("rotate", turn, 1.0, Some(narrow), None),
-        ("scale 2", k2, 2.0, Some(2.0 * narrow), Some(2.0 * zone)),
-        ("scale 1/4", k4, 0.25, None, None),
+        ("mirror", mirror, 1.0, narrow, None),
+        ("rotate", turn, 1.0, narrow, None),
+        ("scale 2", k2, 2.0, 2.0 * narrow, Some(2.0 * zone)),
+        ("scale 1/4", k4, 0.25, 0.25 * narrow, None),
     ];
     for (name, map, k, narrow_after, rest) in cases {
         let m = moved(&b, &map);
@@ -107,10 +108,10 @@ fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
             "{name}: wide edge"
         );
         assert!(close(vertex_acc(&m, v), k * wide), "{name}: vertex");
-        match narrow_after {
-            Some(n) => assert!(close(edge_acc(&m, narrow_edge), n), "{name}: narrow edge"),
-            None => assert_eq!(edge_acc(&m, narrow_edge), None, "{name}: narrow edge"),
-        }
+        assert!(
+            close(edge_acc(&m, narrow_edge), narrow_after),
+            "{name}: narrow edge"
+        );
         for e in m
             .edges()
             .filter(|e| e.id() != wide_edge && e.id() != narrow_edge)
@@ -262,7 +263,7 @@ fn a_face_takes_its_pcurve_bounds_not_its_edges_records() {
 }
 
 /// (name, map, ratio, the narrow edge's bound after, every other entity's bound after)
-type Case = (&'static str, Affine, f64, Option<f64>, Option<f64>);
+type Case = (&'static str, Affine, f64, f64, Option<f64>);
 
 fn holds(b: Extent3d, p: Point3) -> bool {
     let (lo, hi) = (b.min(), b.max());

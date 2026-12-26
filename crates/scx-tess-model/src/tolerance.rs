@@ -30,8 +30,8 @@ pub struct MeshTolerance {
     /// The farthest a facet or an edge segment may stand off the surface or curve it stands
     /// for (mm). Never finer than a millionth of the body.
     pub chord: f64,
-    /// The most a facet may turn (radians, at least one degree) where its turn sags above
-    /// [`DISPLAY_ANGLE_FLOOR`] of `chord`; `None`: `chord` alone.
+    /// The most a facet may turn (radians, at least one degree), widened at a small radius to
+    /// the turn that sags [`DISPLAY_ANGLE_FLOOR`] of `chord`; `None`: `chord` alone.
     pub angle: Option<f64>,
 }
 
@@ -77,8 +77,8 @@ impl MeshTolerance {
     }
 
     /// The spec for a body of size `size` and resolution `resolution`: the chord, raised to
-    /// a millionth of `size`; the angle, raised to [`MIN_DISPLAY_ANGLE`], binding where its
-    /// turn sags above [`DISPLAY_ANGLE_FLOOR`] of that chord.
+    /// a millionth of `size`; the angle, raised to [`MIN_DISPLAY_ANGLE`], widened
+    /// where its turn sags less than [`DISPLAY_ANGLE_FLOOR`] of that chord.
     ///
     /// # Errors
     ///

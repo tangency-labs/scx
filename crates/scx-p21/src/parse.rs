@@ -8,7 +8,8 @@
 // Changes: the parser only; the data model is `crate::exchange` and the text tokens
 // `crate::text`. The limits and their arithmetic (`MAX_BYTES`, `BYTES_PER_PARAM`,
 // `BYTES_PER_RECORD`, `MAX_COUNT`, `MAX_DEPTH`, `MAX_COMPLEX_PARTS`, `PEAK_PER_BYTE`,
-// `Limits::for_bytes`, `Limits::at_density`, `Limits::for_text`, `check_memory`) are kept, the
+// `Limits::for_bytes`, `Limits::at_density`, `Limits::for_text`, `check_memory`) are kept
+// (but `BYTES_PER_PARAM` is 2, the pin's 4: a file of two-byte parameters is read), the
 // limits a public options value (`Limits`, `Limits::with_memory`) in place of `parse_with`,
 // `parse_with_max_bytes` and `parse_with_budget`; the lexer's rules are kept: keywords read in
 // upper case, the lenient numbers (`1.`, `1.E-3`, `e`), a number with no digit or an integer
@@ -32,9 +33,14 @@
 // the section and end keywords may not hold `-`; a complex instance needs a part (§5.5, the
 // pin read `#1=();`); an id defined again in a later DATA section is reported; errors and
 // warnings are typed.
-// New helpers: `at_most_max_count`, `id_of`, `Lexer::peek_at`; `Limits::default` and
+// New helpers: `at_most_max_count`, `id_of`, `Lexer::peek_at`, `Lexer::push` (how a list grows,
+// so that dense text stays within `PEAK_PER_BYTE`); `Limits::default` and
 // `Unwatched`'s `read` and `stop` (the `Progress` that never stops) take the place of the pin's
-// constant limits and `Option<&dyn Progress>`.
+// constant limits and `Option<&dyn Progress>`. A file without its end is read as far as its
+// records are whole where the caller asks (`ParseOptions`, `parse_as`, `number_of`,
+// `Lexer::fail_at_end`, `Lexer::missing_end`, `Lexer::at_end`, `Lexer::may_end`,
+// `Lexer::is_cut_short`, `Lexer::whole_so_far`, `missing`, `names`); the pin refuses it, as
+// `parse` does.
 //! Reading an exchange structure (ISO 10303-21:2016 §5 to §11).
 //!
 //! Input is hostile: the text's size, the instance, record and parameter counts, the
@@ -46,21 +52,24 @@
 //! keywords and enumerations in lower case read in upper case (§6.3 allows only capitals), a
 //! real may omit the digits after its point or before it (`1.`, `.5`) or write its exponent
 //! as `e` (§6.4.2), and an integer token beyond `i64` is refused rather than read as a real.
+//!
+//! A text without its end is refused, unless the caller asks for the records it holds whole
+//! ([`ParseOptions::taking_cut_off`]): the exchange then says so ([`Exchange::ends_early`]).
 
 use std::collections::HashSet;
 
 use scx_num::hash::FixedState;
 
 use crate::error::{Counted, Limit, P21Error, Refusal, Syntax, Warning};
-use crate::exchange::{DataSection, Exchange, Header, Instance, Param, Record};
+use crate::exchange::{DataSection, EndsEarly, Exchange, Header, Instance, Param, Record};
 use crate::text;
 
 /// The longest text read by default, in bytes.
 pub const MAX_BYTES: usize = 512 << 20;
 
-/// The fewest bytes a parameter takes in a file (`1,`): the counts follow the text's size at
-/// this density.
-const BYTES_PER_PARAM: usize = 4;
+/// The fewest bytes a parameter takes in a file: one character and its comma (`1,`), or the two
+/// parentheses of a list. No text that follows the grammar holds more.
+const BYTES_PER_PARAM: usize = 2;
 
 /// The fewest bytes an instance or record takes in a file of real data.
 const BYTES_PER_RECORD: usize = 16;
@@ -84,8 +93,16 @@ const MAX_DEPTH: usize = 64;
 /// The most parts of one complex instance.
 const MAX_COMPLEX_PARTS: usize = 64;
 
-/// The memory a parse takes at its peak, per byte of text, at most.
+/// What a parse's memory is estimated at before it starts, per byte of text: at its peak, for the
+/// data. No limit an allocator is held to.
+///
+/// A text of nothing but short parameters comes closest: `Lexer::push` keeps the storage of its
+/// lists within this. A HEADER can take more, its records not being counted: of nothing but
+/// records like `A();` a little more, of nothing but lines that are skipped about twice this.
 pub const PEAK_PER_BYTE: usize = 32;
+
+/// Twice a parameter's storage for the fewest bytes of text it takes: what `Lexer::push` allows.
+const _: () = assert!(2 * size_of::<Param>() <= PEAK_PER_BYTE * BYTES_PER_PARAM);
 
 /// How many instances are read between two questions to the [`Progress`].
 const PROGRESS_EVERY: usize = 4096;
@@ -105,7 +122,8 @@ pub struct Limits {
     pub records: usize,
     /// The most parameters, header and data, at every depth.
     pub params: usize,
-    /// The memory the caller can spare for the reading, in bytes: a text whose reading would
+    /// The memory the caller can spare for the reading, in bytes, held against an estimate made
+    /// before the parse ([`PEAK_PER_BYTE`]) and not while it runs: a text whose reading would
     /// take more ([`PEAK_PER_BYTE`] times its length) is refused before anything is read.
     pub memory: usize,
 }
@@ -205,6 +223,52 @@ pub fn parse(text: &str) -> Result<Parsed, P21Error> {
 
 /// Read `text` under `limits`, telling `progress` how far it is.
 pub fn parse_with(text: &str, limits: Limits, progress: &dyn Progress) -> Result<Parsed, P21Error> {
+    parse_as(text, &ParseOptions::default().within(limits), progress)
+}
+
+/// What the caller decides about a parse. The default is [`parse`]'s.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParseOptions {
+    /// What the parse refuses beyond.
+    pub limits: Limits,
+    /// Take the whole records of a text that ends before `END-ISO-10303-21;` (a download that
+    /// stopped, a disk that filled up), in place of refusing it. Only the end may be missing:
+    /// a syntax error that no further text could mend is refused as ever, also where it stands
+    /// last, and so is a text that ends before its first whole instance.
+    /// [`Exchange::ends_early`] says that the text ended early and how much of what its records
+    /// name is missing; whether that is still a part is the caller's to decide. A whole text
+    /// reads the same with the option and without.
+    ///
+    /// After `END-ISO-10303-21;` no record can be missing: a signature or comment the text ends
+    /// within is then ignored ([`Warning::TextAfterEnd`]) and the text does not end early.
+    pub cut_off: bool,
+}
+
+impl ParseOptions {
+    /// These options, refusing beyond `limits`.
+    #[must_use]
+    pub const fn within(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// These options, taking the whole records of a text without its end
+    /// ([`Self::cut_off`]).
+    #[must_use]
+    pub const fn taking_cut_off(mut self) -> Self {
+        self.cut_off = true;
+        self
+    }
+}
+
+/// Read `text` as `options` say, telling `progress` how far it is.
+pub fn parse_as(
+    text: &str,
+    options: &ParseOptions,
+    progress: &dyn Progress,
+) -> Result<Parsed, P21Error> {
+    let limits = options.limits;
     if text.len() > limits.bytes {
         return Err(Limit::TooLarge {
             bytes: text.len(),
@@ -226,8 +290,22 @@ pub fn parse_with(text: &str, limits: Limits, progress: &dyn Progress) -> Result
         instances: 0,
         warnings: Vec::new(),
         progress,
+        cut_off: options.cut_off,
+        mendable: false,
+        ended: None,
+        given: &[],
     };
-    let exchange = lx.exchange()?;
+    let mut exchange = lx.exchange()?;
+    if let Some(line) = lx.ended {
+        let (references, records) = missing(&exchange, lx.given);
+        let early = EndsEarly {
+            line,
+            references,
+            records,
+        };
+        exchange.ends_early = Some(early);
+        lx.warnings.push(Warning::EndsEarly(early));
+    }
     Ok(Parsed {
         exchange,
         warnings: lx.warnings,
@@ -245,11 +323,141 @@ struct Lexer<'a> {
     instances: usize,
     warnings: Vec<Warning>,
     progress: &'a dyn Progress,
+    /// Whether a text without its end is read as far as its records are whole.
+    cut_off: bool,
+    /// Whether the last refusal met is the end of the text's doing: more text could have mended
+    /// it. Every refusal says so where it is made ([`Lexer::fail`], [`Lexer::fail_at_end`],
+    /// [`Lexer::missing_end`]).
+    mendable: bool,
+    /// The line the text ended early on, once it did: before its end keyword.
+    ended: Option<usize>,
+    /// The whole entries of the REFERENCE section read last, also of one the text ended in.
+    given: &'a [u8],
+}
+
+/// How many references of `ex` name an instance that neither it has nor a REFERENCE section
+/// names (its own, or the entries `given` whole of one the text ended in), and how many
+/// different instances those are. All that was read is looked at: the header, the ANCHOR
+/// section, the DATA sections' parameters and instances. A SIGNATURE section holds no
+/// references, and none is read before the end keyword.
+fn missing(ex: &Exchange, given: &[u8]) -> (usize, usize) {
+    let mut have = HashSet::with_hasher(FixedState);
+    have.extend(ex.instances().map(|(id, _)| id));
+    // A name of the REFERENCE section stands for an instance of another file.
+    have.extend(ex.reference.iter().flat_map(|r| names(r.as_bytes())));
+    have.extend(names(given));
+    let mut references = 0_usize;
+    let mut gone = HashSet::with_hasher(FixedState);
+    let mut refer = |id: u64| {
+        if !have.contains(&id) {
+            references += 1;
+            gone.insert(id);
+        }
+    };
+    let anchor = ex.anchor.iter().flat_map(|a| names(a.as_bytes()));
+    anchor.for_each(&mut refer);
+    let header = ex.header.records.iter().flat_map(|r| &r.params);
+    let sections = ex
+        .sections
+        .iter()
+        .filter_map(|s| s.params.as_ref())
+        .flatten();
+    let instances = ex
+        .instances()
+        .flat_map(|(_, e)| e.records())
+        .flat_map(|r| &r.params);
+    // The parser nests no deeper than `MAX_DEPTH`; a list of the values still to look at needs
+    // no recursion at all.
+    let mut open: Vec<&Param> = Vec::new();
+    for param in header.chain(sections).chain(instances) {
+        open.push(param);
+        while let Some(p) = open.pop() {
+            match p {
+                Param::Ref(id) => refer(*id),
+                Param::List(items) => open.extend(items),
+                Param::Typed { value, .. } => open.push(value),
+                _ => {}
+            }
+        }
+    }
+    (references, gone.len())
+}
+
+/// The instance names (`#12`) in the text of an ANCHOR or REFERENCE section, but for what
+/// [`Lexer::raw_section`] passes over: strings, binaries, resources (`<...>`) and comments.
+fn names(section: &[u8]) -> impl Iterator<Item = u64> {
+    /// What of `s` stands after the first `end`.
+    fn after<'s>(s: &'s [u8], end: &[u8]) -> &'s [u8] {
+        let at = s.windows(end.len()).position(|w| w == end);
+        at.and_then(|at| s.get(at + end.len()..)).unwrap_or(&[])
+    }
+    let mut rest = section;
+    core::iter::from_fn(move || {
+        while let Some((&c, left)) = rest.split_first() {
+            rest = match (c, left) {
+                (b'\'' | b'"', _) => after(left, &[c]),
+                (b'<', _) => after(left, b">"),
+                (b'/', [b'*', comment @ ..]) => after(comment, b"*/"),
+                (b'#', _) => {
+                    let digits = left.iter().take_while(|c| c.is_ascii_digit()).count();
+                    let (name, left) = left.split_at_checked(digits).unwrap_or((left, &[]));
+                    rest = left;
+                    if let Some(id) = id_of(name) {
+                        return Some(id);
+                    }
+                    continue;
+                }
+                _ => left,
+            };
+        }
+        None
+    })
 }
 
 /// An instance name's digits as an id.
 fn id_of(digits: &[u8]) -> Option<u64> {
     core::str::from_utf8(digits).ok()?.parse().ok()
+}
+
+/// The number `t` is, of the characters a number is written in (§6.4.1, §6.4.2).
+fn number_of(t: &str) -> Result<Param, Syntax> {
+    // A number has a digit before its exponent; a lone `.` or `+.` would otherwise read
+    // as 0 through the `1.` fix-up below.
+    let mantissa = t.split(['E', 'e']).next().unwrap_or("");
+    if !mantissa.bytes().any(|c| c.is_ascii_digit()) {
+        return Err(Syntax::BadNumber(t.to_string()));
+    }
+    if !t.contains(['.', 'E', 'e']) {
+        return match t.parse::<i64>() {
+            Ok(i) => Ok(Param::Int(i)),
+            // An integer is a count or an index: one beyond i64 is refused, not rounded
+            // into a real.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    core::num::IntErrorKind::PosOverflow | core::num::IntErrorKind::NegOverflow
+                ) =>
+            {
+                Err(Syntax::IntegerOutOfRange(t.to_string()))
+            }
+            Err(_) => Err(Syntax::BadNumber(t.to_string())),
+        };
+    }
+    // `1.` and `1.E-3` are Part 21; Rust's reader wants a digit after the point.
+    let fixed;
+    let x = if t.ends_with('.') || t.contains(".E") || t.contains(".e") {
+        fixed = {
+            let f = t.replace(".E", ".0E").replace(".e", ".0e");
+            if f.ends_with('.') { f + "0" } else { f }
+        };
+        fixed.parse::<f64>()
+    } else {
+        t.parse::<f64>()
+    };
+    match x {
+        Ok(x) => Ok(Param::Real(x)),
+        Err(_) => Err(Syntax::BadNumber(t.to_string())),
+    }
 }
 
 impl Lexer<'_> {
@@ -272,8 +480,52 @@ impl Lexer<'_> {
         n + 1
     }
 
+    /// Refuses the text for `cause`, which nothing after it could mend.
     fn fail<T>(&mut self, cause: Syntax) -> Result<T, P21Error> {
+        self.fail_at_end(false, cause)
+    }
+
+    /// Refuses the text for `cause`; `mendable` says whether only its end is wrong.
+    fn fail_at_end<T>(&mut self, mendable: bool, cause: Syntax) -> Result<T, P21Error> {
+        self.mendable = mendable;
         Err(P21Error::syntax(self.line(), cause))
+    }
+
+    /// Refuses the text because it ends here, between two records or sections.
+    fn missing_end<T>(&mut self) -> Result<T, P21Error> {
+        self.mendable = true;
+        Err(Refusal::MissingEnd.into())
+    }
+
+    /// Whether nothing is left, or only a `/` that may begin a comment, so that any token may
+    /// still follow.
+    fn at_end(&self) -> bool {
+        matches!(self.s.get(self.i..), Some(b"" | b"/"))
+    }
+
+    /// Whether a text the caller takes cut short ends here, in place of a record or parameter:
+    /// it is then none too many ([`Limits`]).
+    fn may_end(&self) -> bool {
+        self.cut_off && self.at_end()
+    }
+
+    /// Whether the text's end is all that is wrong where `e` was met, and the caller takes a
+    /// text cut short ([`ParseOptions::cut_off`]).
+    fn is_cut_short(&self, e: &P21Error) -> bool {
+        self.cut_off && self.mendable && matches!(e, P21Error::Refused(_))
+    }
+
+    /// `read`, or `None` where the text ended within it and the caller takes the records before
+    /// that ([`ParseOptions::cut_off`]).
+    fn whole_so_far<T>(&mut self, read: Result<T, P21Error>) -> Result<Option<T>, P21Error> {
+        match read {
+            Err(e) if self.is_cut_short(&e) => {
+                self.i = self.s.len();
+                self.ended = Some(self.line());
+                Ok(None)
+            }
+            read => read.map(Some),
+        }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -293,7 +545,7 @@ impl Lexer<'_> {
                     let rest = self.s.get(self.i + 2..).unwrap_or(&[]);
                     match rest.windows(2).position(|w| w == b"*/") {
                         Some(p) => self.i += p + 4,
-                        None => return self.fail(Syntax::UnterminatedComment),
+                        None => return self.fail_at_end(true, Syntax::UnterminatedComment),
                     }
                 }
                 _ => return Ok(()),
@@ -315,7 +567,7 @@ impl Lexer<'_> {
         if self.eat(c)? {
             Ok(())
         } else {
-            self.fail(Syntax::Expected(char::from(c)))
+            self.fail_at_end(self.at_end(), Syntax::Expected(char::from(c)))
         }
     }
 
@@ -340,7 +592,9 @@ impl Lexer<'_> {
         }
         if self.i == first {
             self.i = st;
-            return self.fail(Syntax::ExpectedKeyword);
+            // A `!` begins a user-defined name.
+            let mendable = self.at_end() || self.s.get(st..) == Some(b"!");
+            return self.fail_at_end(mendable, Syntax::ExpectedKeyword);
         }
         let k = self.s.get(st..self.i).unwrap_or(&[]);
         Ok(String::from_utf8_lossy(k).to_ascii_uppercase())
@@ -357,7 +611,7 @@ impl Lexer<'_> {
             self.i += 1;
         }
         if self.i == st {
-            return self.fail(Syntax::ExpectedKeyword);
+            return self.fail_at_end(self.at_end(), Syntax::ExpectedKeyword);
         }
         let k = self.s.get(st..self.i).unwrap_or(&[]);
         Ok(String::from_utf8_lossy(k).to_ascii_uppercase())
@@ -373,42 +627,15 @@ impl Lexer<'_> {
             self.i += 1;
         }
         let t = core::str::from_utf8(self.s.get(st..self.i).unwrap_or(&[])).unwrap_or("");
-        // A number has a digit before its exponent; a lone `.` or `+.` would otherwise read
-        // as 0 through the `1.` fix-up below.
-        let mantissa = t.split(['E', 'e']).next().unwrap_or("");
-        if !mantissa.bytes().any(|c| c.is_ascii_digit()) {
-            return self.fail(Syntax::BadNumber(t.to_string()));
-        }
-        if !t.contains(['.', 'E', 'e']) {
-            return match t.parse::<i64>() {
-                Ok(i) => Ok(Param::Int(i)),
-                // An integer is a count or an index: one beyond i64 is refused, not rounded
-                // into a real.
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        core::num::IntErrorKind::PosOverflow | core::num::IntErrorKind::NegOverflow
-                    ) =>
-                {
-                    self.fail(Syntax::IntegerOutOfRange(t.to_string()))
-                }
-                Err(_) => self.fail(Syntax::BadNumber(t.to_string())),
-            };
-        }
-        // `1.` and `1.E-3` are Part 21; Rust's reader wants a digit after the point.
-        let fixed;
-        let x = if t.ends_with('.') || t.contains(".E") || t.contains(".e") {
-            fixed = {
-                let f = t.replace(".E", ".0E").replace(".e", ".0e");
-                if f.ends_with('.') { f + "0" } else { f }
-            };
-            fixed.parse::<f64>()
-        } else {
-            t.parse::<f64>()
-        };
-        match x {
-            Ok(x) => Ok(Param::Real(x)),
-            Err(_) => self.fail(Syntax::BadNumber(t.to_string())),
+        match number_of(t) {
+            Ok(x) => Ok(x),
+            // Cut short where a digit, or a point and a digit, makes it a number.
+            Err(cause) => {
+                let mendable = self.peek().is_none()
+                    && (number_of(&format!("{t}0")).is_ok()
+                        || number_of(&format!("{t}.0")).is_ok());
+                self.fail_at_end(mendable, cause)
+            }
         }
     }
 
@@ -419,7 +646,7 @@ impl Lexer<'_> {
         let mut from = self.i;
         loop {
             match self.peek() {
-                None => return self.fail(Syntax::UnterminatedString),
+                None => return self.fail_at_end(true, Syntax::UnterminatedString),
                 Some(b'\'') if self.peek_at(1) == Some(b'\'') => {
                     raw.extend_from_slice(self.s.get(from..=self.i).unwrap_or(&[]));
                     self.i += 2;
@@ -469,7 +696,8 @@ impl Lexer<'_> {
         }
         let v = String::from_utf8_lossy(self.s.get(st..self.i).unwrap_or(&[])).to_ascii_uppercase();
         if self.peek() != Some(b'.') || !text::enumeration_ok(&v) {
-            return self.fail(Syntax::BadEnumeration);
+            let mendable = self.peek().is_none() && text::enumeration_ok(&v);
+            return self.fail_at_end(mendable, Syntax::BadEnumeration);
         }
         self.i += 1;
         Ok(Param::Enum(v))
@@ -483,7 +711,8 @@ impl Lexer<'_> {
         }
         let v = String::from_utf8_lossy(self.s.get(st..self.i).unwrap_or(&[])).to_ascii_uppercase();
         if self.peek() != Some(b'"') {
-            return self.fail(Syntax::Expected('"'));
+            let mendable = v.is_empty() || text::binary_ok(&v);
+            return self.fail_at_end(mendable, Syntax::Expected('"'));
         }
         if !text::binary_ok(&v) {
             return self.fail(Syntax::BadBinary(v));
@@ -498,10 +727,11 @@ impl Lexer<'_> {
         while self.peek().is_some_and(|c| c.is_ascii_digit()) {
             self.i += 1;
         }
-        match id_of(self.s.get(st..self.i).unwrap_or(&[])) {
-            Some(id) => Ok(id),
-            None => self.fail(Syntax::BadReference),
+        if let Some(id) = id_of(self.s.get(st..self.i).unwrap_or(&[])) {
+            return Ok(id);
         }
+        let mendable = self.i == st && self.peek().is_none();
+        self.fail_at_end(mendable, Syntax::BadReference)
     }
 
     /// Whether the byte at or after `j`, past blanks and `/* */` comments, can follow a
@@ -538,12 +768,20 @@ impl Lexer<'_> {
 
     fn param(&mut self, depth: usize) -> Result<Param, P21Error> {
         if depth > MAX_DEPTH {
-            return self.fail(Syntax::NestedTooDeeply { limit: MAX_DEPTH });
+            // Of a list this deep only its end may still come.
+            return self.fail_at_end(self.at_end(), Syntax::NestedTooDeeply { limit: MAX_DEPTH });
         }
-        self.count_param()?;
+        // Only the option looks for the end first: without it a limit is met before a comment
+        // that has no end.
+        if self.cut_off {
+            self.ws()?;
+        }
+        if !self.may_end() {
+            self.count_param()?;
+        }
         self.ws()?;
         let Some(c) = self.peek() else {
-            return self.fail(Syntax::UnexpectedEnd);
+            return self.fail_at_end(true, Syntax::UnexpectedEnd);
         };
         match c {
             b'$' => {
@@ -579,22 +817,30 @@ impl Lexer<'_> {
             }
             c if c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.') => self.number(),
             c if c.is_ascii_alphabetic() || c == b'_' || c == b'!' => {
-                let name = self.keyword()?;
-                self.expect(b'(')?;
-                if self.eat(b')')? {
-                    return self.fail(Syntax::TypedArity(name));
-                }
-                let value = self.param(depth + 1)?;
-                if !self.eat(b')')? {
-                    return self.fail(Syntax::TypedArity(name));
-                }
-                Ok(Param::Typed {
-                    name,
-                    value: Box::new(value),
-                })
+                let read = self.typed(depth);
+                // At the deepest level its value is past the limit, whatever follows.
+                self.mendable &= depth < MAX_DEPTH;
+                read
             }
-            c => self.fail(Syntax::Unexpected(char::from(c))),
+            c => self.fail_at_end(self.at_end(), Syntax::Unexpected(char::from(c))),
         }
+    }
+
+    /// A typed parameter (§5.5 `TYPED_PARAMETER`).
+    fn typed(&mut self, depth: usize) -> Result<Param, P21Error> {
+        let name = self.keyword()?;
+        self.expect(b'(')?;
+        if self.eat(b')')? {
+            return self.fail(Syntax::TypedArity(name));
+        }
+        let value = self.param(depth + 1)?;
+        if !self.eat(b')')? {
+            return self.fail_at_end(self.at_end(), Syntax::TypedArity(name));
+        }
+        Ok(Param::Typed {
+            name,
+            value: Box::new(value),
+        })
     }
 
     /// Parameters after an opening `(` up to and including the `)`.
@@ -604,17 +850,31 @@ impl Lexer<'_> {
             return Ok(v);
         }
         loop {
-            v.push(self.param(depth)?);
-            if self.eat(b',')? {
-                continue;
+            let p = self.param(depth)?;
+            let more = self.eat(b',')?;
+            self.push(&mut v, p, more);
+            if !more {
+                self.expect(b')')?;
+                return Ok(v);
             }
-            self.expect(b')')?;
-            return Ok(v);
         }
     }
 
+    /// Adds `p` to the list `v`, with `more` to follow or none. A full list doubles, but takes no
+    /// more room than the text left can fill, and one that ends takes room for `p` alone. So a
+    /// list read has room for at most twice what it holds, and the old and new storage of one
+    /// that grows for no more than twice what the whole text can hold.
+    fn push(&self, v: &mut Vec<Param>, p: Param, more: bool) {
+        if v.len() == v.capacity() {
+            let left = self.s.len().saturating_sub(self.i) / BYTES_PER_PARAM;
+            let room = if more { v.len().max(3).min(left) } else { 0 };
+            v.reserve_exact(room + 1);
+        }
+        v.push(p);
+    }
+
     fn record(&mut self) -> Result<Record, P21Error> {
-        if self.records >= self.limits.records {
+        if self.records >= self.limits.records && !self.may_end() {
             return Err(Limit::TooMany {
                 what: Counted::Records,
                 limit: self.limits.records,
@@ -630,7 +890,7 @@ impl Lexer<'_> {
             self.count_param()?;
             self.ws()?;
             if self.peek() != Some(b'(') {
-                return self.fail(Syntax::Expected('('));
+                return self.fail_at_end(self.at_end(), Syntax::Expected('('));
             }
             let styles = self.param(1)?;
             self.expect(b')')?;
@@ -666,7 +926,7 @@ impl Lexer<'_> {
             self.ws()?;
             let start = self.i;
             if self.peek().is_none() {
-                return Err(Refusal::MissingEnd.into());
+                return self.missing_end();
             }
             // A header without its `ENDSEC;` must not read the DATA section as header
             // records to skip.
@@ -738,9 +998,12 @@ impl Lexer<'_> {
             let mut parts = Vec::new();
             while !self.eat(b')')? {
                 if parts.len() >= MAX_COMPLEX_PARTS {
-                    return self.fail(Syntax::TooManyParts {
-                        limit: MAX_COMPLEX_PARTS,
-                    });
+                    return self.fail_at_end(
+                        self.at_end(),
+                        Syntax::TooManyParts {
+                            limit: MAX_COMPLEX_PARTS,
+                        },
+                    );
                 }
                 parts.push(self.record()?);
             }
@@ -748,6 +1011,7 @@ impl Lexer<'_> {
             if parts.is_empty() {
                 return self.fail(Syntax::ExpectedKeyword);
             }
+            parts.shrink_to_fit();
             Instance::Complex(parts)
         } else {
             Instance::Simple(self.record()?)
@@ -755,6 +1019,27 @@ impl Lexer<'_> {
         self.expect(b';')?;
         self.count()?;
         Ok((id, instance))
+    }
+
+    /// The next instance of a DATA section, or `None` for the `ENDSEC;` that ends it.
+    fn data_entry(&mut self) -> Result<Option<(u64, Instance)>, P21Error> {
+        self.ws()?;
+        match self.peek() {
+            Some(b'#') => {
+                self.i += 1;
+                self.instance().map(Some)
+            }
+            None => self.missing_end(),
+            Some(_) => {
+                let k = self.section_keyword()?;
+                if k != "ENDSEC" {
+                    let mendable = self.peek().is_none() && "ENDSEC".starts_with(&k);
+                    return self.fail_at_end(mendable, Syntax::UnexpectedKeyword(k));
+                }
+                self.expect(b';')?;
+                Ok(None)
+            }
+        }
     }
 
     /// A DATA section after `DATA` (§11.1).
@@ -767,21 +1052,10 @@ impl Lexer<'_> {
         self.expect(b';')?;
         let mut instances = Vec::new();
         loop {
-            self.ws()?;
-            match self.peek() {
-                Some(b'#') => {
-                    self.i += 1;
-                    instances.push(self.instance()?);
-                }
-                None => return Err(Refusal::MissingEnd.into()),
-                Some(_) => {
-                    let k = self.section_keyword()?;
-                    if k != "ENDSEC" {
-                        return self.fail(Syntax::UnexpectedKeyword(k));
-                    }
-                    self.expect(b';')?;
-                    break;
-                }
+            let read = self.data_entry();
+            match self.whole_so_far(read)? {
+                Some(Some(instance)) => instances.push(instance),
+                Some(None) | None => break,
             }
         }
         let (section, repeated) = DataSection::new(params, instances);
@@ -797,7 +1071,8 @@ impl Lexer<'_> {
     fn raw_section(&mut self, name: &str) -> Result<String, P21Error> {
         self.expect(b';')?;
         let st = self.i;
-        let unterminated = |lx: &mut Self| lx.fail(Syntax::UnterminatedSection(name.to_string()));
+        let unterminated =
+            |lx: &mut Self| lx.fail_at_end(true, Syntax::UnterminatedSection(name.to_string()));
         loop {
             self.ws()?;
             let Some(c) = self.peek() else {
@@ -837,9 +1112,54 @@ impl Lexer<'_> {
                         return Ok(String::from_utf8_lossy(body).into_owned());
                     }
                 }
+                b';' => {
+                    self.i += 1;
+                    if name == "REFERENCE" {
+                        self.given = self.s.get(st..self.i).unwrap_or(&[]);
+                    }
+                }
                 _ => self.i += 1,
             }
         }
+    }
+
+    /// One section into `ex` (`header`: whether the HEADER section is read); whether another
+    /// may follow, so `false` once `END-ISO-10303-21;` is read.
+    fn section(&mut self, ex: &mut Exchange, header: &mut bool) -> Result<bool, P21Error> {
+        self.ws()?;
+        if self.peek().is_none() {
+            return self.missing_end();
+        }
+        let kw = self.section_keyword()?;
+        match kw.as_str() {
+            "HEADER" if !*header => {
+                self.expect(b';')?;
+                ex.header = self.header()?;
+                *header = true;
+            }
+            "DATA" => {
+                let section = self.data()?;
+                ex.sections.push(section);
+            }
+            "ANCHOR" => ex.anchor = Some(self.raw_section("ANCHOR")?),
+            "REFERENCE" => {
+                // A second section takes the place of the first.
+                self.given = &[];
+                ex.reference = Some(self.raw_section("REFERENCE")?);
+            }
+            "END-ISO-10303-21" => {
+                self.expect(b';')?;
+                return Ok(false);
+            }
+            _ => {
+                let sections = ["DATA", "ANCHOR", "REFERENCE", "END-ISO-10303-21"];
+                let begins = sections.iter().any(|s| s.starts_with(&kw))
+                    || !*header && "HEADER".starts_with(&kw);
+                let mendable = self.peek().is_none() && begins;
+                return self.fail_at_end(mendable, Syntax::UnexpectedKeyword(kw));
+            }
+        }
+        Ok(true)
     }
 
     fn exchange(&mut self) -> Result<Exchange, P21Error> {
@@ -851,54 +1171,55 @@ impl Lexer<'_> {
         }
         let mut ex = Exchange::default();
         let mut header = false;
-        loop {
-            self.ws()?;
-            if self.peek().is_none() {
-                return Err(Refusal::MissingEnd.into());
+        while self.ended.is_none() {
+            let read = self.section(&mut ex, &mut header);
+            if self.whole_so_far(read)? == Some(false) {
+                break;
             }
-            let kw = self.section_keyword()?;
-            match kw.as_str() {
-                "HEADER" if !header => {
-                    self.expect(b';')?;
-                    ex.header = self.header()?;
-                    header = true;
-                }
-                "DATA" => ex.sections.push(self.data()?),
-                "ANCHOR" => ex.anchor = Some(self.raw_section("ANCHOR")?),
-                "REFERENCE" => ex.reference = Some(self.raw_section("REFERENCE")?),
-                "END-ISO-10303-21" => {
-                    self.expect(b';')?;
-                    break;
-                }
-                _ => return self.fail(Syntax::UnexpectedKeyword(kw)),
-            }
+        }
+        // Nothing whole came before the end: there is nothing to take.
+        if self.ended.is_some() && ex.is_empty() {
+            return Err(Refusal::MissingEnd.into());
         }
         // Instance names are unique across the exchange (§11.1): a name defined again in a later
         // section is kept, as read, and reported.
-        if ex.sections.len() > 1 {
-            let mut seen = HashSet::with_hasher(FixedState);
-            for (id, _) in ex.instances() {
-                if !seen.insert(id) {
-                    self.warnings.push(Warning::DuplicateId { id });
-                }
+        self.warnings.extend(
+            ex.sections
+                .fill()
+                .into_iter()
+                .map(|id| Warning::DuplicateId { id }),
+        );
+        loop {
+            match self.signature() {
+                Ok(Some(text)) => ex.signatures.push(text),
+                Ok(None) => break,
+                // Every record is read, so the text did not end early: what it ends within is
+                // text after the end.
+                Err(e) if self.is_cut_short(&e) => break,
+                Err(e) => return Err(e),
             }
         }
-        // Signature sections follow the end keyword (§14).
-        loop {
-            self.ws()?;
-            if self.peek().is_none() {
-                return Ok(ex);
-            }
-            let at = self.i;
-            if self.section_keyword().as_deref() == Ok("SIGNATURE") {
-                ex.signatures.push(self.raw_section("SIGNATURE")?);
-                continue;
-            }
-            self.i = at;
+        if self.peek().is_some() {
             let line = self.line();
             self.warnings.push(Warning::TextAfterEnd { line });
-            return Ok(ex);
         }
+        Ok(ex)
+    }
+
+    /// The next SIGNATURE section after the end keyword (§14), or `None` where the text ends or
+    /// goes on with something else. That, or a section that does not read, is left unread.
+    fn signature(&mut self) -> Result<Option<String>, P21Error> {
+        self.ws()?;
+        let at = self.i;
+        if self.section_keyword().as_deref() == Ok("SIGNATURE") {
+            let read = self.raw_section("SIGNATURE");
+            if read.is_err() {
+                self.i = at;
+            }
+            return read.map(Some);
+        }
+        self.i = at;
+        Ok(None)
     }
 }
 

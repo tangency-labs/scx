@@ -5,7 +5,7 @@
 //! blend (unequal rounds with none asked are mitred, as the pin mitres them: row `PF933`,
 //! `unequal_turn.rs`): each round stops at its setback `s_x`, `s_y`, the sharp edge at its own
 //! `s_z`, and the hole (two sections, the parabola on the top, the creased spring across the
-//! sharp edge, as two sides) is filled.
+//! sharp edge) is filled, the sharp edge a side as a round of radius 0 is (row `PF8521`).
 //!
 //! The setbacks are read off by hand. Round x's least is round y's radius (its rail on the
 //! top), and its rail on the face `y = 10` meets the sharp edge at `r_x` from the vertex; so
@@ -44,7 +44,6 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
-use scx_surface::certificate::SpanBound;
 use scx_testkit::bodies::made;
 
 fn mm(x: f64) -> Length {
@@ -167,21 +166,17 @@ fn filled(r: [f64; 2], s: [f64; 3], opts: &BlendOptions) {
     let a = run(&body, &asks, opts).unwrap();
     let out = &a.done.body;
     sound(out);
-    // the block's six faces, the two rounds and the fill's five faces (two sections, the
-    // parabola and the crease's two halves)
-    assert_eq!(out.faces().len(), 13, "{r:?}");
+    // the block's six faces, the two rounds and the fill's six faces (the two rounds, the sharp
+    // edge as a round of radius 0, and a part a face: row `PF8521`)
+    assert_eq!(out.faces().len(), 14, "{r:?}");
     assert_eq!(a.made.len(), 2);
-    let [fill] = a.fills.as_slice() else {
-        panic!("{:?}", a.fills);
+    let fills = a.fills();
+    let [fill] = fills.as_slice() else {
+        panic!("{:?}", a.fills());
     };
-    assert_eq!(fill.faces().len(), 5);
-    assert_eq!(fill.sides().len(), 5);
-    for b in fill.sides() {
-        match b {
-            SpanBound::Bounded(l) => assert!(l.mm() < 1e-9, "{r:?}: {b:?}"),
-            SpanBound::Unbounded => panic!("{r:?}: unbounded"),
-        }
-    }
+    assert_eq!(fill.faces().len(), 6);
+    // its own springs, no bound of a distance from the hole's
+    assert!(fill.sides().is_empty());
     // the sharp edge now ends at its setback
     let [_, _, z] = corner_edges(&body);
     let e = out.edge(z).unwrap();
@@ -202,7 +197,7 @@ fn filled(r: [f64; 2], s: [f64; 3], opts: &BlendOptions) {
         scx_record::encode(out).unwrap(),
         scx_record::encode(&b.done.body).unwrap()
     );
-    assert_eq!(a.fills, b.fills);
+    assert_eq!(a.fills(), b.fills());
 }
 
 #[test]

@@ -30,7 +30,8 @@
 //!
 //! A pair the closed forms do not reach (NURBS, a slanted pcurve on a round face, an
 //! overlay the certified crossings cannot settle) is answered as [`Unsettled`], never
-//! guessed.
+//! guessed, unless the two faces are proved farther apart than the coincidence
+//! ([`faces_contact`]): boxes that meet say nothing of the faces in them.
 
 use core::f64::consts::{PI, TAU};
 
@@ -43,9 +44,9 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Loop, Region, RegionBooleanError, RegionOp, Segment, boolean};
-use scx_surface::{CREASE, Cone, Plane, Surface, plane_bound};
+use scx_surface::{Aim, CREASE, Cone, Plane, Short, Surface, plane_bound};
 
-use crate::contact::faces_within;
+use crate::contact::{ContactError, faces_contact, faces_within};
 use crate::error::{BodyqDefect, BodyqError};
 use crate::geom::coincidence;
 use crate::reads::outward_normal;
@@ -233,7 +234,8 @@ impl core::fmt::Display for FlushDoubt {
 /// the faces overlap).
 ///
 /// The coincidence and the overlay's resolution are the coarser of the two bodies'. Work is [`faces_within`]'s walk, a
-/// unit per pair of atoms the overlays cross, and nothing for a pair the closed forms reject.
+/// unit per pair of atoms the overlays cross, nothing for a pair the closed forms reject, and
+/// [`faces_contact`]'s search for a pair they do not settle, up to a set number of units each.
 ///
 /// # Errors
 ///
@@ -263,7 +265,9 @@ pub fn flush_contact(
         let chart = match one_surface(a, fa, b, fb, within)? {
             Same::No => continue,
             Same::Doubt(why) => {
-                out.unsettled.push(doubt(why));
+                if !apart(a, ia, b, ib, within, budget, stop)? {
+                    out.unsettled.push(doubt(why));
+                }
                 continue;
             }
             Same::Yes(chart) => chart,
@@ -280,10 +284,53 @@ pub fn flush_contact(
                     area,
                 });
             }
-            Err(why) => out.unsettled.push(doubt(why)),
+            Err(why) => {
+                if !apart(a, ia, b, ib, within, budget, stop)? {
+                    out.unsettled.push(doubt(why));
+                }
+            }
         }
     }
     Ok(out)
+}
+
+/// The most units one pair's proof of standing apart may take ([`apart`]). The search's cells
+/// shrink with the gap where two walls run side by side: a call with two cubic walls 4 by 10 a gap
+/// of 0.1 apart takes 61,000 units, 249,000 at 0.01, 2.3 million at 0.001, over 20 million at 1e-4.
+/// Past this the pair is unsettled, which is what every such pair was before it was asked.
+const MOST_APART: u64 = 1 << 18;
+
+/// Whether face `ia` of `a` and face `ib` of `b`, within their edges, are proved farther
+/// apart than `within`. A search that ends without that proof answers no, one that took
+/// [`MOST_APART`] units or met a face it cannot read among them: only the caller's budget and
+/// `stop` end the query.
+// perf: up to `MOST_APART` units for each pair the closed forms do not settle.
+fn apart(
+    a: &Brep,
+    ia: FaceId,
+    b: &Brep,
+    ib: FaceId,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let aim = Aim::Decide {
+        allowance: within,
+        width: within,
+    };
+    let mut own = Budget::new(MOST_APART.min(budget.remaining()));
+    let found = faces_contact(a, &[ia], b, &[ib], aim, &mut own, stop);
+    // (a search the caller's budget cut short is past it here)
+    budget.charge(own.used())?;
+    match found {
+        Ok(found) => Ok(found.gap.lower() > within),
+        Err(ContactError::Short { reached, why }) => match why {
+            Short::Stopped => Err(BodyqError::Cancelled),
+            _ => Ok(reached.gap.lower() > within),
+        },
+        Err(ContactError::Query(BodyqError::Refused(_) | BodyqError::Unsupported(_))) => Ok(false),
+        Err(ContactError::Query(e)) => Err(e),
+    }
 }
 
 /// Whether two faces' surfaces are one surface turned over.

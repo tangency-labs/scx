@@ -105,12 +105,12 @@ use crate::carry_on::{stopped, stops};
 use crate::chain::{Reading, decide_sides, read};
 use crate::flat::{Halt, read_as, whole_plane};
 use crate::{
-    Bend, BlendAsk, EdgeRoll, InsertError, MadeBlend, MadeFace, MadeFill, Overflow, Plan, RollWhy,
-    TraceError,
+    Bend, BlendAsk, EdgeRoll, InsertError, MadeBlend, MadeCorner, MadeFace, Overflow, Plan,
+    RollWhy, TraceError,
 };
 
 /// What [`roll`] answers: the body, its changes, the made faces and fills (none).
-type Rolled = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);
+type Rolled = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeCorner>);
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -357,6 +357,12 @@ pub(crate) struct Touch {
     /// but the round is built on those readings, which is geometry promotion (PF6194): with it
     /// disabled [`roll`] refuses the round.
     pub(crate) promoted: bool,
+    /// How far the surfaces the round is built on are from the faces' own, at most, together: nets
+    /// read as planes, and an end net continued. Counted by [`crate::outline`] only.
+    pub(crate) carried: f64,
+    /// The nets among a straight edge's two faces, each with a point and the natural unit normal
+    /// of the plane the section is read on (row `PF7782`). Read by [`crate::outline`] only.
+    pub(crate) nets: Vec<(FaceId, Point3, Vec3)>,
     pub(crate) off: FaceId,
     pub(crate) onto: FaceId,
     /// The far edge the ball touches.
@@ -403,6 +409,11 @@ pub(crate) struct Touch {
     /// line.
     pub(crate) kept_centre: Option<Point2>,
     pub(crate) kept_side: Side,
+    /// A chamfer (row `PF7858`): the section region is the triangle `P F Q`, its cut the chord
+    /// `F Q`; no ball, so `c` and `r` are read by nothing.
+    pub(crate) chord: bool,
+    /// The chamfer's side of the face it passes, where [`Self::chord`].
+    pub(crate) off_side: Option<Side>,
 }
 
 /// A round rolled past the face's far rim (row `PF5931`, [`Touch::rolled`]).
@@ -414,6 +425,10 @@ pub(crate) struct RolledPast {
     pub(crate) w: Point2,
     /// The ball's side of the face rolled off.
     pub(crate) off_side: Side,
+    /// Where `x` is within the resolution of the rim (row `PF8630`), how far past the face
+    /// rolled off, away from the ball, the section region goes: `P' F (arc) W W'` in place of
+    /// `P F (arc) X Q`, `P'` and `W'` that far past `P` and `W`.
+    pub(crate) past: Option<f64>,
 }
 
 /// An end face of a line edge's strip where some end is not a plane square to the edge (the
@@ -424,6 +439,8 @@ pub(crate) struct RolledPast {
 pub(crate) struct EndCut {
     /// The end face's surface.
     pub(crate) by: Surface,
+    /// How far `by` is from the end face's own surface, at most: a net read as its plane.
+    pub(crate) read: f64,
     /// Whether the strip is in front of the surface (the side its normal points to): the
     /// end face's outward normal at the strip's end points against the surface's.
     pub(crate) front: bool,
@@ -579,7 +596,10 @@ pub(crate) fn end_cut(
     } else {
         None
     };
-    let by = plane.map_or_else(|| face.surface().clone(), Surface::Plane);
+    let (by, read) = plane.map_or_else(
+        || (face.surface().clone(), 0.0),
+        |(p, off)| (Surface::Plane(p), off),
+    );
     // the face's outward normal is the surface's turned where the face's front is solid
     // ([`outward_at`]), so the strip, behind the outward normal, is in front of the surface
     // exactly there
@@ -602,7 +622,12 @@ pub(crate) fn end_cut(
         }
         _ => return Ok(None),
     };
-    Ok(Some(EndCut { by, front, reach }))
+    Ok(Some(EndCut {
+        by,
+        read,
+        front,
+        reach,
+    }))
 }
 
 /// The plane through `at` with normal `n`, pointing into the strip, as a cut: an end that is no
@@ -618,6 +643,7 @@ pub(crate) fn plane_cut(at: Point3, n: Vec3) -> Option<EndCut> {
     let frame = Frame::toward_first(at, n, &axes)?;
     Some(EndCut {
         by: Surface::Plane(Plane::new(frame)),
+        read: 0.0,
         front: true,
         reach: Reach::Plane(n),
     })
@@ -791,18 +817,18 @@ fn open_arc(
             .collect();
         beside.sort_unstable();
         beside.dedup();
-        let mut at_plane: Vec<(FaceId, Plane)> = Vec::new();
+        let mut at_plane: Vec<(FaceId, (Plane, f64))> = Vec::new();
         for f in &beside {
             let p = match whole_plane(body, *f, tol, budget, stop) {
                 Ok(p) => p,
                 Err(h) => return Some(Err(h)),
             };
             at_plane.extend(
-                p.filter(|p| Vec3::from(p.frame().z()).dot(a).abs() <= 1e-9)
+                p.filter(|(p, _)| Vec3::from(p.frame().z()).dot(a).abs() <= 1e-9)
                     .map(|p| (*f, p)),
             );
         }
-        let [(g, plane)] = at_plane.as_slice() else {
+        let [(g, (plane, plane_off))] = at_plane.as_slice() else {
             return None;
         };
         promoted |= is_net(body, *g);
@@ -830,6 +856,7 @@ fn open_arc(
             // plane's turned where the face's front is solid ([`end_cut`])
             let cut = EndCut {
                 by: Surface::Plane(*plane),
+                read: *plane_off,
                 front: body.face(*g)?.shell(FaceSide::Front).region().is_solid(),
                 reach: Reach::Plane(n),
             };
@@ -1354,6 +1381,8 @@ fn taken(
         kept,
         kept_as: s_kept,
         promoted,
+        carried: 0.0,
+        nets: Vec::new(),
         off,
         onto,
         far,
@@ -1376,6 +1405,8 @@ fn taken(
         r,
         kept_centre,
         kept_side: side_k,
+        chord: false,
+        off_side: None,
     }))
 }
 
@@ -1384,8 +1415,19 @@ fn taken(
 /// between the kept face and a surface tangent to the ball along the edge); with it, the
 /// ball's foot on the kept face, its rail there.
 pub(crate) fn kept_support(t: &Touch, res: Resolution) -> Option<(Support, Curve)> {
-    let s_kept = &t.kept_as;
-    let f3 = t.sect.lift(t.f);
+    support_at(t, &t.kept_as, t.kept_side, t.f, res)
+}
+
+/// The support `on`, the blend on its side `side`, its rail through the section's point `at`;
+/// with that rail.
+pub(crate) fn support_at(
+    t: &Touch,
+    on: &Surface,
+    side: Side,
+    at: Point2,
+    res: Resolution,
+) -> Option<(Support, Curve)> {
+    let f3 = t.sect.lift(at);
     let rail_k = match &t.spine {
         Curve::Line(l) => {
             let du = l.direction();
@@ -1397,23 +1439,37 @@ pub(crate) fn kept_support(t: &Touch, res: Resolution) -> Option<(Support, Curve
             let a: Vec3 = t.sect.frame.y().into();
             let o = t.sect.frame.origin();
             let x0: Vec3 = c.frame().x().into();
-            let fr = Frame::new(o + a * t.f.y, a, x0)?;
-            Curve::Circle(Circle::new(fr, Length::from_mm(t.f.x), c.sense()).ok()?)
+            let fr = Frame::new(o + a * at.y, a, x0)?;
+            Curve::Circle(Circle::new(fr, Length::from_mm(at.x), c.sense()).ok()?)
         }
         _ => return None,
     };
     let support = Support::new(
-        Arc::new(s_kept.clone()),
-        t.kept_side,
-        pcurve_of(&rail_k, s_kept, t.over, res).ok()?,
+        Arc::new(on.clone()),
+        side,
+        pcurve_of(&rail_k, on, t.over, res).ok()?,
     );
     Some((support, rail_k))
 }
 
 /// Whether `s` is the round of touch `t`: the torus about the axis through the ball's centre
-/// `C` (circle edge), or the cylinder of radius `r` along the edge through `C` (line edge).
+/// `C` (circle edge), or the cylinder of radius `r` along the edge through `C` (line edge); of a
+/// chamfer's ([`Touch::chord`]) the plane or cone its chord sweeps, the one face of the region
+/// through both its ends that is not square to the edge.
 pub(crate) fn is_round(t: &Touch, s: &Surface, tol: f64) -> Option<ExactRound> {
     let du: Vec3 = t.sect.frame.z().into();
+    if t.chord {
+        return match *s {
+            Surface::Cone(c) if t.sect.circle => Some(ExactRound::Cone(c)),
+            Surface::Plane(p) if !t.sect.circle => {
+                let n: Vec3 = p.frame().z().into();
+                let off = |x: Point2| (t.sect.lift(x) - p.frame().origin()).dot(n).abs();
+                (n.dot(du).abs() <= 1e-9 && off(t.f) <= tol && off(t.q) <= tol)
+                    .then_some(ExactRound::Plane(p))
+            }
+            _ => None,
+        };
+    }
     match *s {
         Surface::Torus(tor) if t.sect.circle => {
             let a: Vec3 = t.sect.frame.y().into();
@@ -1742,7 +1798,7 @@ fn region(
 }
 
 /// What a refused step of a region answers: nothing, or the budget's or the stop's own cause.
-fn refused<T>(kind: ErrorKind, cx: &Cx<'_>) -> Result<Option<T>, InsertError> {
+pub(crate) fn refused<T>(kind: ErrorKind, cx: &Cx<'_>) -> Result<Option<T>, InsertError> {
     if stops(kind) {
         Err(stopped(kind, cx))
     } else {
@@ -1833,6 +1889,39 @@ pub(crate) fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
             },
         ),
     };
+    if t.chord {
+        let (a, b) = if ccw { (t.f, t.q) } else { (t.q, t.f) };
+        let segs = vec![
+            Segment::line(t.p, a),
+            Segment::line(a, b),
+            Segment::line(b, t.p),
+        ];
+        return Region::new(segs, Vec::new(), res).ok();
+    }
+    // row `PF8630`: a side `X Q` shorter than the resolution is none, and at `W` the arc runs along
+    // the face rolled off, so the region closes past that face instead
+    if let Some(RolledPast {
+        w, past: Some(d), ..
+    }) = t.rolled
+    {
+        let [p1, w1] = [t.p, w].map(|u| Point2::new(u.x + d, u.y));
+        let segs = if ccw {
+            vec![
+                kept(p1, t.f),
+                Segment::arc(t.c, t.f, w, short(t.f, w)),
+                Segment::line(w, w1),
+                Segment::line(w1, p1),
+            ]
+        } else {
+            vec![
+                Segment::line(p1, w1),
+                Segment::line(w1, w),
+                Segment::arc(t.c, w, t.f, short(w, t.f)),
+                kept(t.f, p1),
+            ]
+        };
+        return Region::new(segs, Vec::new(), res).ok();
+    }
     let segs = match (t.rolled.map(|x| x.x), ccw) {
         (None, true) => vec![
             kept(t.p, t.f),
@@ -2228,7 +2317,7 @@ fn inside_section(t: &Touch) -> Point2 {
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn cut_ends<'c>(
+pub(crate) fn cut_ends<'c>(
     mut swept: Brep,
     cuts: impl Iterator<Item = &'c EndCut>,
     inside: Point3,
@@ -2486,6 +2575,7 @@ mod tests {
             (
                 EndCut {
                     by,
+                    read: 0.0,
                     front: false,
                     reach,
                 },
@@ -2661,6 +2751,7 @@ mod tests {
         let end = ArcEnd {
             cut: EndCut {
                 by: Surface::Plane(Plane::new(Frame::WORLD)),
+                read: 0.0,
                 front: false,
                 reach: Reach::Plane(Vec3::X),
             },

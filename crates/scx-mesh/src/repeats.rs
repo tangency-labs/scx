@@ -5,9 +5,9 @@
 // Changes: the soup is welded first ([`weld`]'s indexing, which the pin's caller did), so a
 // repeat is found among welded vertices, as the pin's was among its indices; the pin's
 // heap sort with a cancel poll is `sort_unstable` (a repeat pass is `O(n log n)` integer
-// work, no polling needed); the oppositely wound repeat is [`MeshRefusal::Winding`] and the
-// conflicting corner normals [`MeshRefusal::RepeatedNormals`] where the pin gave
-// `SolidError::InvalidInput` texts; the exact volume sign is `TripleProducts`, a zero is
+// work, no polling needed); the oppositely wound repeat, which the pin refuses, is a fin and
+// goes as in [`weld`]; the conflicting corner normals are [`MeshRefusal::RepeatedNormals`]
+// where the pin gave a `SolidError::InvalidInput` text; the exact volume sign is `TripleProducts`, a zero is
 // [`MeshRefusal::NoVolume`] where the pin gave `MeshVolumeSignUncertain`.
 //! A soup with repeated triangles, welded and reduced ([`weld_without_repeats`]).
 //!
@@ -17,12 +17,13 @@
 //! reduced. [`weld_without_repeats`] takes the repeats out first, keeping the earliest of
 //! each, and says how many it took; the rest of the mesh is as [`weld`] makes it.
 //!
-//! - **What is a repeat.** Two triangles of one vertex set. They must run their vertices the
-//!   same way round (a rotation of the same cycle): a reversed twin is
-//!   [`MeshRefusal::Winding`], as it is for [`weld`], and not a repeat. Given corner
-//!   normals, each corner of the repeat must carry the normal of the same vertex in the
-//!   kept triangle, exactly; else [`MeshRefusal::RepeatedNormals`].
-//! - **What is kept.** The first triangle of each set in soup order, with its own normals;
+//! - **Fins first.** A triangle and its reversed twin are no repeat but a fin: the pair goes,
+//!   as it does in [`weld`], and [`TriMesh::fins`] names it. The pin's mesh reduction refuses
+//!   the pair; its reconstruction takes it out, and one soup is one mesh here.
+//! - **What is a repeat.** Two of the triangles left on one vertex set. They run their vertices
+//!   the same way round (a rotation of the same cycle). Given corner normals, each corner of
+//!   the repeat must carry the normal of the same vertex in the kept triangle, exactly; else [`MeshRefusal::RepeatedNormals`].
+//! - **What is kept.** The first triangle left of each set in soup order, with its own normals;
 //!   the others go, and the triangles that remain keep their order and winding.
 //! - **Orientation.** Taking a repeat out can close a mesh whose winding the soup left
 //!   inward (a tetrahedron written inside out with one face doubled). Reduction through
@@ -37,6 +38,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{Corner, MeshError, MeshRefusal};
+use crate::fins::{Gone, by_vertices, same_vertices};
 use crate::mesh::{TriMesh, TriangleId, VertexId};
 use crate::reduce::{Reduced, Report, Target, reduce};
 use crate::weld::{Weld, indexed};
@@ -49,7 +51,8 @@ pub struct Unrepeated {
     /// The corner normals of [`Unrepeated::mesh`]'s triangles, when normals were given: each
     /// kept triangle's own.
     pub normals: Option<Vec<[Vec3; 3]>>,
-    /// How many triangles were taken out (the soup's count less the mesh's).
+    /// How many triangles were taken out, repeats and both of each fin (the soup's count less
+    /// the mesh's).
     pub removed: usize,
     /// Whether the mesh closes: it has a triangle and every edge is used twice.
     pub closed: bool,
@@ -63,9 +66,8 @@ pub struct Unrepeated {
 ///
 /// [`MeshRefusal::NormalsCount`] for normals not one triple per triangle,
 /// [`MeshRefusal::NormalNotFinite`] for a coordinate that is not finite; those of
-/// [`weld`](crate::weld); [`MeshRefusal::Winding`] for a triangle that repeats an earlier
-/// one wound the other way, and [`MeshRefusal::RepeatedNormals`] for one whose corner
-/// normals differ from the earlier one's; then the manifold check's, on what is left.
+/// [`weld`](crate::weld); [`MeshRefusal::RepeatedNormals`] for a triangle that repeats an
+/// earlier one with other corner normals; then the manifold check's, on what is left.
 pub fn weld_without_repeats(
     soup: &[[Point3; 3]],
     normals: Option<&[[Vec3; 3]]>,
@@ -76,48 +78,30 @@ pub fn weld_without_repeats(
         check_normals(soup.len(), n)?;
     }
     let (positions, triangles) = indexed(soup, how, *doc)?;
-    // Each triangle by its sorted vertices, then by index: a set's first is its earliest.
-    let mut keyed: Vec<([u32; 3], u32)> = Vec::with_capacity(triangles.len());
-    for (t, tri) in (0_u32..).zip(&triangles) {
-        let mut key = tri.map(|v| v.0);
-        key.sort_unstable();
-        keyed.push((key, t));
-    }
-    keyed.sort_unstable();
-    let mut keep = vec![true; triangles.len()];
-    let mut removed = 0_usize;
-    for set in keyed.chunk_by(|a, b| a.0 == b.0) {
-        let Some((&(_, first), rest)) = set.split_first() else {
+    let mut gone = Gone::none(triangles.len());
+    for set in by_vertices(&triangles).chunk_by(same_vertices) {
+        gone.cancel(&triangles, set);
+        let mut left = set.iter().map(|k| k.3);
+        let Some(first) = left.find(|&t| gone.stays(t as usize)) else {
             continue;
         };
-        for &(_, other) in rest {
-            check_repeat(&triangles, normals, first, other)?;
-            if let Some(slot) = keep.get_mut(other as usize) {
-                *slot = false;
+        for other in left {
+            if gone.stays(other as usize) {
+                check_repeat(&triangles, normals, first, other)?;
+                gone.take(other);
             }
-            removed += 1;
         }
     }
-    let (triangles, normals) = if removed == 0 {
-        (triangles, normals.map(<[_]>::to_vec))
-    } else {
-        let kept = |i: usize| keep.get(i).copied().unwrap_or(false);
-        let tris: Vec<_> = triangles
-            .iter()
+    gone.fins.sort_unstable();
+    let removed = gone.gone.iter().filter(|&&g| g).count();
+    let normals = normals.map(|n| {
+        n.iter()
             .enumerate()
-            .filter(|&(i, _)| kept(i))
-            .map(|(_, t)| *t)
-            .collect();
-        let nrm = normals.map(|n| {
-            n.iter()
-                .enumerate()
-                .filter(|&(i, _)| kept(i))
-                .map(|(_, c)| *c)
-                .collect()
-        });
-        (tris, nrm)
-    };
-    let mesh = TriMesh::checked(positions, triangles, Length::ZERO)?;
+            .filter(|&(i, _)| gone.stays(i))
+            .map(|(_, c)| *c)
+            .collect()
+    });
+    let mesh = TriMesh::of_soup(positions, triangles, gone, Length::ZERO)?;
     let closed = !mesh.triangles().is_empty() && mesh.check_closed().is_ok();
     Ok(Unrepeated {
         mesh,

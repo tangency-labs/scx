@@ -22,6 +22,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
 
 use crate::id::{EdgeId, FaceId, ShellId};
+use crate::meeting::Meetings;
 use crate::proof::ContractProof;
 use crate::record::FaceSide;
 use crate::table::Id;
@@ -40,6 +41,8 @@ pub(crate) struct BodyCells {
     /// What a body contract proved of this body
     /// ([`Brep::contract_proof`](crate::Brep::contract_proof)).
     proof: OnceLock<ContractProof>,
+    /// The curves its edges' faces meet in ([`Brep::edge_meeting`](crate::Brep::edge_meeting)).
+    meetings: Meetings,
 }
 
 /// A base body's boxes, and the faces (sorted) whose box may differ in the new body: every
@@ -60,6 +63,7 @@ impl fmt::Debug for BodyCells {
             .field("content", &self.content.get().is_some())
             .field("seed", &self.seed.lock().is_ok_and(|s| s.is_some()))
             .field("proof", &self.proof.get().is_some())
+            .field("meetings", &self.meetings.lock().map_or(0, |m| m.len()))
             .finish()
     }
 }
@@ -104,6 +108,11 @@ impl BodyCells {
     /// The proof's cell.
     pub(crate) const fn proof(&self) -> &OnceLock<ContractProof> {
         &self.proof
+    }
+
+    /// The edges' meetings.
+    pub(crate) const fn meetings(&self) -> &Meetings {
+        &self.meetings
     }
 
     /// Whether nothing is filled.

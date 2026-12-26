@@ -17,20 +17,27 @@
 mod common;
 
 use core::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use common::{
     Report, at, draw, draw_with, hidden_length, merged, mm, p, point, settings_with, unit, v, view,
     visible_length,
 };
 use scx_bodyq::{PointClass, classify_point};
+use scx_brep::iso_face::{box_loops, iso_sheet};
 use scx_brep::{Brep, Document, EdgeShape, RegionId, UvSide};
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve};
 use scx_hlr::{Cover, Drawing, DrawnLine, SilhouetteCurve, Source, View, Visibility};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::invert::Inversion;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{Extrusion, Offset, Procedural, Surface};
 use scx_testkit::bodies::made::{self, Hole};
 
 /// How far a span's length may lie from its closed form, in mm of arc: each of its two ends is
@@ -175,7 +182,7 @@ fn edge_circles<'a>(
     bodies: &[(&Brep, Frame)],
     d: &'a Drawing,
     body: usize,
-) -> Vec<(&'a DrawnLine, scx_curve::Circle)> {
+) -> Vec<(&'a DrawnLine, Circle)> {
     d.lines
         .iter()
         .filter(|l| l.body == body)
@@ -643,12 +650,7 @@ fn a_sphere_with_an_inner_loop_keeps_its_interior_and_its_outline() {
 fn an_edge_no_face_uses_is_drawn_like_any_other() {
     let doc = Document::default();
     let line = Curve::Line(scx_curve::Line::new(p(-2.0, 5.0, 1.0), v(1.0, 0.0, 0.0)).unwrap());
-    let wire = made::wire(
-        &line,
-        scx_num::extent1d::Extent1d::new(0.0, 8.0).unwrap(),
-        &doc,
-    )
-    .unwrap();
+    let wire = made::wire(&line, Extent1d::new(0.0, 8.0).unwrap(), &doc).unwrap();
     let alone = [(&wire, Frame::WORLD)];
     let d = draw(&alone, &view(v(0.0, 1.0, 0.0)));
     assert_eq!(d.lines.len(), 1, "{d:#?}");
@@ -1614,5 +1616,80 @@ fn an_edge_on_rim_hidden_in_part_keeps_its_gap() {
             "{what}"
         );
         assert!(near(hidden[0].1, -10.0) && near(hidden[0].2, 0.0), "{what}");
+    }
+}
+
+/// PF8904: a quarter wall over an arc held as a rational curve, offset by 1 mm to either side, is
+/// drawn like the same wall over a true circle's arc: as many lines, as many left open, seen and
+/// hidden over the same lengths. Seen almost along the wall, where a rim passes behind it moves by
+/// far more than the fitted walls differ.
+#[test]
+fn an_offset_wall_over_a_rational_arc_is_drawn_like_a_circle_s() {
+    let res = Document::default().resolution();
+    let half = 0.5_f64.sqrt();
+    let rational = NurbsCurve::<3>::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[5.1, 0.3, 0.0], [5.1, 5.3, 0.0], [0.1, 5.3, 0.0]],
+        Some(vec![1.0, half, 1.0]),
+    )
+    .unwrap();
+    assert!(rational.numerators_off(0.0, 1.0) > 0.0);
+    let circle = Circle::new(at(p(0.1, 0.3, 0.0)), mm(5.0), Sense::Forward).unwrap();
+    let wall = |g: &Curve, range: (f64, f64), d: f64| -> Brep {
+        let range = Extent1d::new(range.0, range.1).unwrap();
+        let up = Extent1d::new(0.0, 10.0).unwrap();
+        let e = Procedural::new(Extrusion::new(g, range, v(0.0, 0.0, 1.0), up).unwrap()).unwrap();
+        let over = Extent2d::from_intervals(
+            match e.domain().u {
+                ParamDomain::Bounded(u) => u,
+                _ => panic!("an open wall"),
+            },
+            up,
+        );
+        let base = Surface::Procedural(Arc::new(e));
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        let o = Offset::new(base, mm(d), over, res.approx().mm(), budget, &stop).unwrap();
+        let o = Procedural::new(o).unwrap();
+        let net = o.net_over(&over).unwrap().0.clone();
+        let s = Surface::Procedural(Arc::new(o));
+        let loops = box_loops(&over).unwrap();
+        iso_sheet(&s, &net, loops, true, budget, Document::default())
+            .unwrap()
+            .0
+    };
+    let lengths = |body: &Brep, d: Vec3| {
+        let scene = [(body, Frame::WORLD)];
+        let drawing = draw(&scene, &view(d));
+        let r = Report::of(&drawing);
+        let mut sums = [0.0; 2];
+        for line in &drawing.lines {
+            for s in &line.spans {
+                let hidden = matches!(s.visibility, Visibility::Hidden { .. });
+                let at = |i: i32| {
+                    point(
+                        &scene,
+                        line,
+                        s.t.min() + s.t.length() * f64::from(i) / 200.0,
+                    )
+                };
+                sums[usize::from(hidden)] +=
+                    (0..200).map(|i| at(i).distance(at(i + 1))).sum::<f64>();
+            }
+        }
+        let known = (r.lines, r.uncertain, r.pending_total(), r.unsupported);
+        (known, sums)
+    };
+    for d in [1.0, -1.0] {
+        let ours = wall(&Curve::Nurbs(Arc::new(rational.clone())), (0.0, 1.0), d);
+        let theirs = wall(&Curve::Circle(circle), (0.0, 0.5 * PI), d);
+        for sight in common::views().into_iter().take(4) {
+            let ((n, a), (m, b)) = (lengths(&ours, sight), lengths(&theirs, sight));
+            println!("{d} {sight:?}: {n:?} {a:?} {m:?} {b:?}");
+            assert_eq!(n.1, 0, "{d} {sight:?}");
+            assert_eq!(n, m, "{d} {sight:?}");
+            for k in 0..2 {
+                assert!((a[k] - b[k]).abs() < 0.05, "{d} {sight:?}: {a:?} {b:?}");
+            }
+        }
     }
 }

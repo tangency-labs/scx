@@ -1,8 +1,20 @@
+13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0 built sampled pin=built owed=BandCutSections differs=1e-6
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#17 built sampled pin=built owed=TraceMargin
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#20 built sampled pin=built owed=TraceMargin
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#23 built sampled pin=built owed=TraceMargin
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#29 built sampled pin=built owed=TraceMargin
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#32 built sampled pin=built owed=TraceMargin
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#35 built sampled pin=built owed=TraceMargin
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#38 built sampled pin=built owed=TraceMargin
 13730-fillet-g2-round-of-a-cylinder-rim-just-short-of-the-full-width-r9-99#3 built truth pin=refused -
+14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6 built sampled pin=built owed=BandCutSections differs=1e-3
+16936-fillet-groove-rounds-after-hip-rounds-on-a-tapered-decagon-r1#5 built sampled pin=built owed=TraceMargin
 16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5#7 built sampled pin=built owed=SideFaceTurn
 17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2#5 built sampled pin=built owed=PinRetry
 17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6#5 built sampled pin=built owed=PinRetry
-20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 built sampled pin=built owed=PinRetry
-20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 built sampled pin=built owed=PinRetry
+19949-fillet-stem-foot-over-narrow-corner-rounds-r8#5 built sampled pin=built owed=TraceMargin
+20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#5 built sampled pin=built owed=TraceMargin
+20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#5 built sampled pin=built owed=TraceMargin
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#8 built sampled pin=built owed=SideFaceTurn
-22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1#5 built truth pin=built -
+3366-shell-of-a-tapered-vase-with-a-3-mm-chamfered-rim-wall-2#3 built sampled pin=built owed=BandCutSections
+4047-fillet-wall-edge-ending-on-a-cylinder-at-6-deg-r1#5 built sampled pin=built owed=TraceMargin

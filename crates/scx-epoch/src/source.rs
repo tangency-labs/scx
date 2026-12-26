@@ -51,6 +51,7 @@ pub const KERNEL_CRATES: &[&str] = &[
     "scx-plastic",
     "scx-prismatic",
     "scx-profile",
+    "scx-qif",
     "scx-record",
     "scx-repair",
     "scx-rig",

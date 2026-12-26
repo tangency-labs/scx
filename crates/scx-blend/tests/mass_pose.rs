@@ -16,7 +16,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, SetBack, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeLaw, SetBack, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
@@ -29,7 +29,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::SurfaceKind;
-use scx_surface::blend::Section;
+use scx_surface::blend::{LawRound, Measure, Section};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -57,6 +57,7 @@ fn at(o: Point3, z: Vec3, x: Vec3) -> Frame {
     Frame::new(o, z, x).unwrap()
 }
 const X: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+const Y: Vec3 = Vec3::new(0.0, 1.0, 0.0);
 const Z: Vec3 = Vec3::new(0.0, 0.0, 1.0);
 
 fn block(o: Point3, s: [f64; 3]) -> Brep {
@@ -194,6 +195,37 @@ fn d_prism(proofs: Proofs) -> Brep {
     round(proofs, &flat_disc(), &edges, None)
 }
 
+/// A rod of radius 10 along x with a V-groove cut across its top, its walls at 45 degrees and
+/// its root 8 up, both rims chamfered `s`: the chamfers meet in a short mitre at each of the
+/// groove's two tips.
+fn grooved_rod(proofs: Proofs, s: f64) -> Brep {
+    let rod = cylinder(p(-40.0, 0.0, 0.0), X, Y, 10.0, 80.0);
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    // the square prism standing on its edge, the root
+    let frame = at(p(0.0, -15.0, 8.0), Vec3::new(h, 0.0, h), Y);
+    let prism = cx(|c| scx_make::block(&frame, [30.0, 40.0, 40.0].map(mm), c))
+        .unwrap()
+        .body;
+    let body = op(&rod, &prism, BooleanOp::Subtract);
+    // each rim at the top of the rod, on y = 0
+    let ids: Vec<EdgeId> = [1.0, -1.0]
+        .iter()
+        .map(|&side| edge_at(&body, p(2.0 * side, 0.0, 10.0)))
+        .collect();
+    assert_ne!(ids[0], ids[1]);
+    let ask = BlendAsk {
+        edges: ids,
+        size: Size::Chamfer(Chamfer::Equal(mm(s))),
+        section: Section::Chord,
+    };
+    under(proofs, |c| {
+        blend_with(&body, &[ask], &BlendOptions::default(), c)
+    })
+    .unwrap()
+    .done
+    .body
+}
+
 /// The largest error stated over 24 poses of `b`, each pose's volume held to the first's within
 /// the errors the two state, and so about points 1000 mm off.
 fn held(b: &Brep, what: &str) -> f64 {
@@ -216,13 +248,19 @@ fn held(b: &Brep, what: &str) -> f64 {
         );
         most = most.max(d);
     }
-    for q in [p(1e3, 0.0, 0.0), p(0.0, 1e3, 0.0), p(0.0, 0.0, 1e3)] {
-        let (w, d) = vol(b, Some(q));
-        assert!(
-            (w - v).abs() <= d + e,
-            "{what}, about {q:?}: {:e} from its own point's, stated {d:e} and {e:e}",
-            w - v
-        );
+    // the volume's flux is along z: a point moved along x or y reads the same sums, so each
+    // axis in turn is put on z and the point moved along that
+    for (k, axes) in [[X, Y, Z], [Y, Z, X], [Z, X, Y]].into_iter().enumerate() {
+        let [x, y, z] = axes;
+        let turned = moved(b, &Affine::from_axes(x, y, z, p(0.0, 0.0, 0.0)));
+        for h in [-1e3, 1e3] {
+            let (w, d) = vol(&turned, Some(p(0.0, 0.0, h)));
+            assert!(
+                (w - v).abs() <= d + e,
+                "{what}, turn {k}, about {h}: {:e} from its own point's, stated {d:e} and {e:e}",
+                w - v
+            );
+        }
     }
     most
 }
@@ -234,6 +272,7 @@ fn a_rounded_body_s_volume_holds_over_its_poses() {
             ("disc corner", disc_corner(proofs)),
             ("tee round", tee_round(proofs)),
             ("D prism", d_prism(proofs)),
+            ("grooved rod", grooved_rod(proofs, 0.3)),
         ] {
             held(&b, &format!("{what}, {proofs:?}"));
         }
@@ -320,6 +359,7 @@ fn a_rounded_body_s_edges_record_their_gaps() {
             ("disc corner", disc_corner(proofs)),
             ("tee round", tee_round(proofs)),
             ("D prism", d_prism(proofs)),
+            ("grooved rod", grooved_rod(proofs, 0.3)),
         ] {
             for e in b.edges() {
                 let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -353,5 +393,79 @@ fn a_rounded_body_s_edges_record_their_gaps() {
                 }
             }
         }
+    }
+}
+
+/// A 70 x 70 x 20 block with a 50 x 50 pocket 10 deep, the pocket's four floor edges rounded one
+/// after another at a radius that grows from 4 at the corners to 6 half way along.
+fn pocket(proofs: Proofs) -> Brep {
+    let b = block(p(-35.0, -35.0, 0.0), [70.0, 70.0, 20.0]);
+    let b = op(
+        &b,
+        &block(p(-25.0, -25.0, 10.0), [50.0, 50.0, 20.0]),
+        BooleanOp::Subtract,
+    );
+    [
+        p(0.0, 25.0, 10.0),
+        p(-25.0, 0.0, 10.0),
+        p(0.0, -25.0, 10.0),
+        p(25.0, 0.0, 10.0),
+    ]
+    .iter()
+    .fold(b, |b, &q| {
+        let e = edge_at(&b, q);
+        let from = b.edge(e).unwrap().start().id();
+        // Bernstein values: 6 at the middle
+        let r = [4.0, 8.0, 4.0].map(mm);
+        let law = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &r, from).unwrap();
+        let ask = BlendAsk {
+            edges: vec![e],
+            size: Size::law(law),
+            section: Section::Circle,
+        };
+        under(proofs, |c| {
+            blend_with(&b, &[ask], &BlendOptions::default(), c)
+        })
+        .unwrap()
+        .done
+        .body
+    })
+}
+
+/// An edge's record stays on it when its body is turned or scaled, at any size (row PF8011): the
+/// volume closes the faces onto an edge only where a record says there is a gap. A turn makes a
+/// certificate on a varying round's face a plain length, and one inside the zone was then
+/// dropped: the volume of such a body moved by up to 3.9e-3 mm^3 for a point 1000 mm away, against
+/// 8e-7 stated.
+#[test]
+fn a_turned_or_scaled_body_keeps_its_edges_records() {
+    let turn = Affine::rotation(p(3.0, -2.0, 1.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let scale = |k: f64| Affine::uniform_scaling(Point3::ORIGIN, k).unwrap();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let mut unproved = 0;
+        for (what, b) in [("pocket", pocket(proofs)), ("tee round", tee_round(proofs))] {
+            for (k, a) in [(1.0, turn), (0.5, scale(0.5)), (0.5, scale(0.5) * turn)] {
+                let m = moved(&b, &a);
+                for e in b.edges() {
+                    let Some(had) = e.accuracy() else { continue };
+                    let has = m.edge(e.id()).unwrap().accuracy();
+                    let least = had.acc.length().mm() * k * (1.0 - 1e-12);
+                    assert!(
+                        has.is_some_and(|r| r.acc.length().mm() >= least),
+                        "{what}, {proofs:?}, x{k}: {:?} had {had:?}, has {has:?}",
+                        e.id()
+                    );
+                    unproved += usize::from(
+                        matches!(had.basis, Basis::Certified(_))
+                            && has.is_some_and(|r| matches!(r.basis, Basis::Unproven(_))),
+                    );
+                }
+                held(&m, &format!("{what}, {proofs:?}, x{k}"));
+            }
+        }
+        assert!(
+            proofs != Proofs::Prove || unproved > 0,
+            "no certificate the turn does not follow: the case is lost"
+        );
     }
 }

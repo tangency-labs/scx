@@ -10,7 +10,7 @@
 //!
 //! Every link holds one piece today: the chain does not join any yet.
 
-use scx_brep::EdgeId;
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 
 /// The edges a link runs over, first to last: never none, and none twice.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -29,6 +29,14 @@ impl From<EdgeId> for EdgePieces {
 }
 
 impl EdgePieces {
+    /// Two edges a seam parted, in the order given ([`crate::link_edge::JoinedEdge`]).
+    pub(crate) fn pair([lead, next]: [EdgeId; 2]) -> Self {
+        Self {
+            lead,
+            rest: vec![next],
+        }
+    }
+
     /// The first edge: what refusals and records call the link. Not the edge to read a curve,
     /// an end or a use from ([`EdgePieces::sole`]).
     #[must_use]
@@ -70,6 +78,53 @@ impl EdgePieces {
         core::iter::once(self.lead).chain(self.rest.iter().copied())
     }
 
+    /// The two vertices the stretch ends at. Of one edge, its start and its end; of several, the
+    /// first edge's vertex the second does not share, then the last one's that the edge before it
+    /// does not. A vertex between two of them is no end. `None` where `body` lacks one of the edges
+    /// or two that follow each other do not share exactly one vertex (a ring of two shares both).
+    pub(crate) fn ends(&self, body: &Brep) -> Option<[VertexId; 2]> {
+        let mut at = body.edge(self.lead)?.ends();
+        let mut before = at;
+        for (k, &e) in self.rest.iter().enumerate() {
+            let [a, b] = body.edge(e)?.ends();
+            let far = match (before.contains(&a), before.contains(&b)) {
+                (true, false) => b,
+                (false, true) => a,
+                _ => return None,
+            };
+            let joint = if far == b { a } else { b };
+            let [s, t] = before;
+            if s == t {
+                return None;
+            }
+            if k == 0 {
+                at = [if s == joint { t } else { s }, far];
+            } else if at[1] == joint {
+                at[1] = far;
+            } else {
+                // it leaves from the vertex the edge before it came in by
+                return None;
+            }
+            before = [a, b];
+        }
+        Some(at)
+    }
+
+    /// The first edge, or the last: of one edge, that one.
+    pub(crate) fn at_end(&self, last: bool) -> EdgeId {
+        match self.rest.last() {
+            Some(&e) if last => e,
+            _ => self.lead,
+        }
+    }
+
+    /// The faces beside them, each edge's in its fins' order: one face once per edge it borders.
+    pub(crate) fn faces<'a>(&'a self, body: &'a Brep) -> impl Iterator<Item = FaceId> + 'a {
+        self.iter()
+            .filter_map(|e| body.edge(e))
+            .flat_map(|e| e.fins().map(|f| f.face))
+    }
+
     /// The edge, for a reader of its curve, its ends or its uses that knows only links of one
     /// piece.
     pub(crate) fn sole(&self) -> EdgeId {
@@ -83,6 +138,8 @@ impl EdgePieces {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
     use super::*;
 
     #[test]
@@ -99,6 +156,43 @@ mod tests {
         assert_eq!(many.lead(), a);
         assert_eq!(many.iter().collect::<Vec<_>>(), [a, b, c]);
         assert!([a, b, c].iter().all(|e| many.covers(*e)) && !many.covers(other));
+    }
+
+    /// Along a block's edges, each way: the outer ends, never a vertex between two pieces. A
+    /// ring, a branch and two edges apart have no two ends.
+    #[test]
+    fn the_ends_of_a_stretch_are_its_outer_ones() {
+        let doc = scx_brep::Document::default();
+        let one = scx_num::units::Length::from_mm(1.0);
+        let body = scx_testkit::bodies::made::block(&scx_num::frame::Frame::WORLD, [one; 3], &doc)
+            .unwrap()
+            .body;
+        let ends = |e: EdgeId| body.edge(e).unwrap().ends();
+        let others = |v: VertexId, but: EdgeId| -> Vec<EdgeId> {
+            let at = body.vertex(v).unwrap();
+            at.edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&e| e != but)
+                .collect()
+        };
+        let over = |all: &[EdgeId]| EdgePieces {
+            lead: all[0],
+            rest: all[1..].to_vec(),
+        };
+        let far = |e: EdgeId, v: VertexId| ends(e).into_iter().find(|&w| w != v).unwrap();
+        let b = body.edges().next().unwrap().id();
+        let [v, w] = ends(b);
+        assert_eq!(over(&[b]).ends(&body), Some([v, w]));
+        let (a, c) = (others(v, b)[0], others(w, b)[0]);
+        assert_eq!(over(&[a, b]).ends(&body), Some([far(a, v), w]));
+        assert_eq!(over(&[b, a]).ends(&body), Some([w, far(a, v)]));
+        assert_eq!(over(&[a, b, c]).ends(&body), Some([far(a, v), far(c, w)]));
+        assert_eq!(over(&[c, b, a]).ends(&body), Some([far(c, w), far(a, v)]));
+        // a branch: the third leaves from the vertex the first two share
+        assert_eq!(over(&[a, b, others(v, b)[1]]).ends(&body), None);
+        // apart, and one edge twice: both its ends are shared, as a ring's of two
+        assert_eq!(over(&[a, c]).ends(&body), None);
+        assert_eq!(over(&[b, b]).ends(&body), None);
     }
 
     #[test]

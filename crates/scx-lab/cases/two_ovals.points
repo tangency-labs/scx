@@ -1,11 +1,11 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point tapered
-  note Both ovals tapered 5 degrees. The volume is right; the Full check leaves the order of the faces round an edge undecided.
-  row PF7883
+  note Both ovals tapered 5 degrees. The Full check decides the order of the faces round every edge.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -15,14 +15,13 @@ point tapered
   param sketch one
   param walls each
   pin {"area":3192.238443121596,"edges":35,"faces":15,"outcome":"valid","rank":4,"vertices":22,"volume":10224.06474261598}
-  expect known
-  scx {"area":3192.23842567929,"edges":37,"faces":15,"outcome":"invalid","rank":1,"vertices":24,"volume":10224.064765725445}
+  expect match
 
 point tapered_nurbs
-  note NURBS twin of tapered: Both ovals tapered 5 degrees. The volume is right; the Full check leaves the order of the faces round an edge undecided.
-  row PF7883
+  note NURBS twin of tapered: Both ovals tapered 5 degrees. The Full check decides the order of the faces round every edge.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -32,14 +31,15 @@ point tapered_nurbs
   param sketch one
   param walls each
   pin {"area":3192.238442508976,"edges":35,"faces":15,"outcome":"valid","rank":4,"vertices":22,"volume":10224.064742615976}
-  expect known
-  scx {"area":3192.238425679289,"edges":39,"faces":16,"outcome":"invalid","rank":1,"vertices":25,"volume":10224.064765725436}
+  expect match
+  twin scx PF4787 patches right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the merged patch counts differ, and where the split lies has not been localized
 
 point tapered_a
-  note The tall oval alone, tapered: the Full check leaves 7 undecided.
-  row PF7883
+  note The tall oval alone, tapered.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -49,14 +49,13 @@ point tapered_a
   param sketch one
   param walls each
   pin {"area":1644.1919347199814,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":4373.392981372061}
-  expect known
-  scx {"area":1644.1919164216827,"edges":18,"faces":8,"outcome":"invalid","rank":1,"vertices":12,"volume":4373.392982773659}
+  expect match
 
 point tapered_a_nurbs
-  note NURBS twin of tapered_a: The tall oval alone, tapered: the Full check leaves 7 undecided.
-  row PF7883
+  note NURBS twin of tapered_a: The tall oval alone, tapered.
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -66,14 +65,13 @@ point tapered_a_nurbs
   param sketch one
   param walls each
   pin {"area":1644.1919347199814,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":4373.392981372061}
-  expect known
-  scx {"area":1644.1919164216827,"edges":18,"faces":8,"outcome":"invalid","rank":1,"vertices":12,"volume":4373.392982773659}
+  expect match
 
 point tapered_b
   note The wide oval alone, tapered.
-  row PF7883
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -83,14 +81,13 @@ point tapered_b
   param sketch one
   param walls each
   pin {"area":2507.9394756097554,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":7898.058051953337}
-  expect known
-  scx {"area":2507.939471398834,"edges":18,"faces":8,"outcome":"invalid","rank":1,"vertices":12,"volume":7898.058080952725}
+  expect match
 
 point tapered_b_nurbs
   note NURBS twin of tapered_b: The wide oval alone, tapered.
-  row PF7883
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -100,14 +97,13 @@ point tapered_b_nurbs
   param sketch one
   param walls each
   pin {"area":2507.9394756097554,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":7898.058051953337}
-  expect known
-  scx {"area":2507.939471398834,"edges":18,"faces":8,"outcome":"invalid","rank":1,"vertices":12,"volume":7898.058080952725}
+  expect match
 
 point tapered_two
   note Tapered, a sketch each: no seam on the crossing.
-  row PF7883
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -117,14 +113,13 @@ point tapered_two
   param sketch two
   param walls each
   pin {"area":3192.238440521762,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10224.064742434708}
-  expect known
-  scx {"area":3192.238428215859,"edges":28,"faces":11,"outcome":"invalid","rank":1,"vertices":19,"volume":10224.064765725449}
+  expect match
 
 point tapered_two_nurbs
   note NURBS twin of tapered_two: Tapered, a sketch each: no seam on the crossing.
-  row PF7883
   mode sample
   param cap whole
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -134,14 +129,15 @@ point tapered_two_nurbs
   param sketch two
   param walls each
   pin {"area":3192.238439195509,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10224.064742434703}
-  expect known
-  scx {"area":3192.2384282158587,"edges":30,"faces":12,"outcome":"invalid","rank":1,"vertices":20,"volume":10224.064765725445}
+  expect match
+  twin scx PF4787 patches right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the merged patch counts differ, and where the split lies has not been localized
 
 point leaned_out
   note Leaning out 5 degrees.
-  row PF7883
   mode sample
   param cap whole
+  param corner extend
   param draft -5.0
   param ha 10.0
   param hb 20.0
@@ -151,14 +147,13 @@ point leaned_out
   param sketch one
   param walls each
   pin {"area":3763.8535490026834,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":13594.531728850374}
-  expect known
-  scx {"area":3763.8535572573096,"edges":34,"faces":13,"outcome":"invalid","rank":1,"vertices":23,"volume":13594.531863160832}
+  expect match
 
 point leaned_out_nurbs
   note NURBS twin of leaned_out: Leaning out 5 degrees.
-  row PF7883
   mode sample
   param cap whole
+  param corner extend
   param draft -5.0
   param ha 10.0
   param hb 20.0
@@ -168,14 +163,15 @@ point leaned_out_nurbs
   param sketch one
   param walls each
   pin {"area":3763.8535490026816,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":13594.531728850363}
-  expect known
-  scx {"area":3763.853557257309,"edges":36,"faces":14,"outcome":"invalid","rank":1,"vertices":24,"volume":13594.531863160828}
+  expect match
+  twin scx PF4787 patches right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the merged patch counts differ, and where the split lies has not been localized
 
 point leaned_out_level
-  note Leaning out 5 degrees, level tops: the join of the two tapered walls is refused.
-  row PF7882
+  note Leaning out 5 degrees, level tops. Integrated: 16293.975584.
   mode sample
   param cap whole
+  param corner extend
   param draft -5.0
   param ha 20.0
   param hb 20.0
@@ -185,14 +181,13 @@ point leaned_out_level
   param sketch one
   param walls each
   pin {"area":3991.8330022634527,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":16293.97555006987}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point leaned_out_level_nurbs
-  note NURBS twin of leaned_out_level: Leaning out 5 degrees, level tops: the join of the two tapered walls is refused.
-  row PF7882
+  note NURBS twin of leaned_out_level: Leaning out 5 degrees, level tops. Integrated: 16293.975584.
   mode sample
   param cap whole
+  param corner extend
   param draft -5.0
   param ha 20.0
   param hb 20.0
@@ -202,13 +197,15 @@ point leaned_out_level_nurbs
   param sketch one
   param walls each
   pin {"area":3991.8330022634527,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":16293.975550069872}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
+  twin scx PF4787 patches right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
 point straight
   note No taper, a wall per drawn piece. Integrated: 11845.9059.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -224,6 +221,7 @@ point straight_nurbs
   note NURBS twin of straight: No taper, a wall per drawn piece. Integrated: 11845.9059.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -239,9 +237,9 @@ point straight_nurbs
 
 point one_wall
   note No taper, one wall an oval, both seams on the crossing. Integrated: 11845.9059.
-  row PF7702
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -251,14 +249,13 @@ point one_wall
   param sketch one
   param walls one
   pin {"area":3460.766720380844,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11845.905918222777}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point one_wall_nurbs
   note NURBS twin of one_wall: No taper, one wall an oval, both seams on the crossing. Integrated: 11845.9059.
-  row PF7702
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -268,14 +265,15 @@ point one_wall_nurbs
   param sketch one
   param walls one
   pin {"area":3460.7665214106055,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11845.90591822278}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
+  twin scx PF4787 faces:5/6 right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
 point one_wall_level
   note One wall an oval, level tops. Integrated: 14267.0339.
-  row PF7702
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 20.0
   param hb 20.0
@@ -285,14 +283,13 @@ point one_wall_level
   param sketch one
   param walls one
   pin {"area":3676.486914035644,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":14267.033875676176}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point one_wall_level_nurbs
   note NURBS twin of one_wall_level: One wall an oval, level tops. Integrated: 14267.0339.
-  row PF7702
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 20.0
   param hb 20.0
@@ -302,14 +299,15 @@ point one_wall_level_nurbs
   param sketch one
   param walls one
   pin {"area":3676.486914035644,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":14267.033875676178}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
+  twin scx PF4787 faces:4/6 right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
 point one_wall_above
   note One wall an oval, the tall one standing out above.
-  row PF7702
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 25.0
   param hb 20.0
@@ -319,14 +317,13 @@ point one_wall_above
   param sketch one
   param walls one
   pin {"area":4073.122903767909,"edges":10,"faces":6,"outcome":"valid","rank":4,"vertices":6,"volume":16623.22836586852}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point one_wall_above_nurbs
   note NURBS twin of one_wall_above: One wall an oval, the tall one standing out above.
-  row PF7702
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 25.0
   param hb 20.0
@@ -336,8 +333,8 @@ point one_wall_above_nurbs
   param sketch one
   param walls one
   pin {"area":4073.122815120666,"edges":12,"faces":7,"outcome":"valid","rank":4,"vertices":7,"volume":16623.22836586852}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
+  twin scx PF4787 faces:6/7 right=analytic
   twin pin PF6548 faces:6/7 right=undecided
   equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
@@ -345,6 +342,7 @@ point one_wall_two
   note One wall an oval, the seams off the crossing.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -353,13 +351,14 @@ point one_wall_two
   param show both
   param sketch two
   param walls one
-  pin {"area":3460.7667203808455,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":11845.90591822278}
+  pin {"area":3460.7667203808446,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":11845.90591822278}
   expect match
 
 point one_wall_two_nurbs
   note NURBS twin of one_wall_two: One wall an oval, the seams off the crossing.
   mode sample
   param cap whole
+  param corner extend
   param draft 0.0
   param ha 10.0
   param hb 20.0
@@ -368,7 +367,7 @@ point one_wall_two_nurbs
   param show both
   param sketch two
   param walls one
-  pin {"area":3460.7665682909033,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":11845.905918222776}
+  pin {"area":3460.766568290903,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":11845.905918222774}
   expect match
   twin scx PF4787 faces:5/6 right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
@@ -378,6 +377,7 @@ point corner_cut
   row PF7703
   mode sample
   param cap cut
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -395,6 +395,7 @@ point corner_cut_nurbs
   row PF7703
   mode sample
   param cap cut
+  param corner extend
   param draft 5.0
   param ha 10.0
   param hb 20.0
@@ -406,3 +407,71 @@ point corner_cut_nurbs
   pin {"area":null,"kind":"pin","name":"DraftCornerRefused","node":1,"outcome":"DraftCornerRefused","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"Seam","node":1,"outcome":"Seam","rank":0,"volume":null}
+
+point corner_tangent_a
+  note The tall oval alone, cut along the wide one's top, its corner closed by SolidCraft's rule: walls ruled to where the offsets cross.
+  mode sample
+  param cap cut
+  param corner tangent
+  param draft 5.0
+  param ha 10.0
+  param hb 20.0
+  param lower 1.0
+  param nurbs off
+  param show a
+  param sketch one
+  param walls each
+  pin {"area":1629.8869972195,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":4323.8635120379195}
+  expect match
+
+point corner_tangent_a_nurbs
+  note NURBS twin of corner_tangent_a: The tall oval alone, cut along the wide one's top, its corner closed by SolidCraft's rule: walls ruled to where the offsets cross.
+  mode sample
+  param cap cut
+  param corner tangent
+  param draft 5.0
+  param ha 10.0
+  param hb 20.0
+  param lower 1.0
+  param nurbs on
+  param show a
+  param sketch one
+  param walls each
+  pin {"area":1629.8869972195,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":4323.8635120379195}
+  expect match
+
+point corner_tangent
+  note The user's join, built in Sample and refused under Prove: the cut oval's ruled top wall lies within 0.00012 mm of the wide oval's drafted one.
+  row PF7703
+  mode sample
+  param cap cut
+  param corner tangent
+  param draft 5.0
+  param ha 10.0
+  param hb 20.0
+  param lower 1.0
+  param nurbs off
+  param show both
+  param sketch one
+  param walls each
+  pin {"area":3133.3473015052414,"edges":52,"faces":21,"outcome":"valid","rank":4,"vertices":33,"volume":10033.204238952008}
+  expect match
+
+point corner_tangent_nurbs
+  note NURBS twin of corner_tangent: The user's join, built in Sample and refused under Prove: the cut oval's ruled top wall lies within 0.00012 mm of the wide oval's drafted one.
+  row PF7703
+  mode sample
+  param cap cut
+  param corner tangent
+  param draft 5.0
+  param ha 10.0
+  param hb 20.0
+  param lower 1.0
+  param nurbs on
+  param show both
+  param sketch one
+  param walls each
+  pin {"area":3133.347301483276,"edges":52,"faces":21,"outcome":"valid","rank":4,"vertices":33,"volume":10033.204238952005}
+  expect match
+  twin scx PF4787 patches right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the merged patch counts differ (17 and 18), and where the split lies has not been localized

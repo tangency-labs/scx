@@ -616,44 +616,88 @@ impl PathMotion {
         self.legs.get(i.saturating_sub(1))
     }
 
+    /// The motion's affine map at `u`, in any [`Trig`] scalar: where it takes the start point,
+    /// and what it makes of each of the three unit vectors, so that a profile point `g` goes to
+    /// the first plus the vectors by `g - start`'s coordinates (the definition is affine in `g`,
+    /// module docs). `None` where a range of `u` spans a joint, or for a motion reversed: the
+    /// caller cuts at the joints and runs the motion forward.
+    fn frame_at<T: Trig>(&self, u: T, side: Approach) -> Option<(Point3<T>, [Vec3<T>; 3])> {
+        let (lo, hi) = u.ends();
+        if self.flip || !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+            return None;
+        }
+        let at = if lo == hi { side } else { Approach::Above };
+        let leg = self.leg_at(lo, at)?;
+        // the last leg runs on past the path's end
+        let i = self.legs.partition_point(|l| l.start <= leg.start);
+        if self.legs.get(i).is_some_and(|next| hi > next.start) {
+            return None;
+        }
+        let (p, w) = self.carried_on(leg, u, [Vec3::X, Vec3::Y, Vec3::Z].map(|e| e.map(T::lift)));
+        if self.place == Affine::IDENTITY {
+            return Some((p, w));
+        }
+        let [x, y, z] = [
+            self.place.x_axis(),
+            self.place.y_axis(),
+            self.place.z_axis(),
+        ];
+        let turned =
+            |v: Vec3<T>| x.map(T::lift) * v.x + y.map(T::lift) * v.y + z.map(T::lift) * v.z;
+        Some((placed(&self.place, p), w.map(turned)))
+    }
+
     /// The definition on one leg, at the arc length `a`.
     fn on<T: Trig>(&self, leg: &Leg, a: T, g: Point3<T>) -> Point3<T> {
+        let (p, [w]) = self.carried_on(leg, a, [g - self.start.map(T::lift)]);
+        p + w
+    }
+
+    /// On one leg at the arc length `a`: where the motion takes the start point, and the
+    /// vectors `ws` (from the start point) as it carries them.
+    fn carried_on<T: Trig, const N: usize>(
+        &self,
+        leg: &Leg,
+        a: T,
+        ws: [Vec3<T>; N],
+    ) -> (Point3<T>, [Vec3<T>; N]) {
         let l = T::lift;
         let total = self.path.length();
         let f = a / l(total);
         let one = l(1.0);
         // The profile turned about the twist's axis and scaled, where it is drawn.
-        let w = g - self.start.map(l);
         // No twist turns nothing: the rotation by the angle 0 is skipped, not enclosed.
-        let w = if self.twist == 0.0 {
-            w
+        let ws = if self.twist == 0.0 {
+            ws
         } else {
             let (st, ct) = (l(self.twist) * f).sin_cos();
-            rotate(self.axis.as_vec().map(l), st, ct, w)
+            ws.map(|w| rotate(self.axis.as_vec().map(l), st, ct, w))
         };
         // Scaled square to the axis, its part along the axis kept (the stations' law,
         // `scx_make`'s, and the pin's `controlled_stations`, PF5849): a profile tilted from
         // the start keeps its lean; one square to the axis has no part along it. The twist
         // keeps that part too, so the order of the two does not matter.
         let k = one + l(self.end_scale - 1.0) * f;
-        let w = if self.end_scale == 1.0 {
-            w
+        let ws = if self.end_scale == 1.0 {
+            ws
         } else {
             let n = self.axis.as_vec().map(l);
-            let along = n * n.dot(w);
-            along + (w - along) * k
+            ws.map(|w| {
+                let along = n * n.dot(w);
+                along + (w - along) * k
+            })
         };
         let s = a - l(leg.start);
         let mend = leg.mend.map(l) * (one - s / l(leg.length));
         match leg.form {
             Form::Line { from, dir } => {
-                let w = match self.carry {
+                let ws = ws.map(|w| match self.carry {
                     // Carried to the leg's start; a line turns it no further.
                     Carry::Minimising => apply(&leg.before, w),
                     Carry::Parallel { .. } | Carry::ParallelAboutNormal { .. } => w,
                     Carry::Upright { along } => upright(&self.upright0, dir.map(l), along, w),
-                };
-                from.map(l) + dir.map(l) * s + mend + w
+                });
+                (from.map(l) + dir.map(l) * s + mend, ws)
             }
             Form::Screw {
                 foot,
@@ -669,20 +713,20 @@ impl PathMotion {
                 let r = r0 * cp + n.cross(r0) * sp;
                 let p = foot.map(l) + r + n * (l(rise) * phi);
                 let t = (n.cross(r) + n * l(rise)) / l(c);
-                let w = match self.carry {
+                let ws = match self.carry {
                     Carry::Minimising => {
-                        let w = rotate(n, sp, cp, apply(&leg.before, w));
+                        let ws = ws.map(|w| rotate(n, sp, cp, apply(&leg.before, w)));
                         if rise == 0.0 {
-                            w
+                            ws
                         } else {
                             let (ss, cs) = (l(-rise / c) * phi).sin_cos();
-                            rotate(t, ss, cs, w)
+                            ws.map(|w| rotate(t, ss, cs, w))
                         }
                     }
-                    Carry::Parallel { .. } | Carry::ParallelAboutNormal { .. } => w,
-                    Carry::Upright { along } => upright(&self.upright0, t, along, w),
+                    Carry::Parallel { .. } | Carry::ParallelAboutNormal { .. } => ws,
+                    Carry::Upright { along } => ws.map(|w| upright(&self.upright0, t, along, w)),
                 };
-                p + mend + w
+                (p + mend, ws)
             }
         }
     }
@@ -817,6 +861,8 @@ struct Source<'a> {
     breaks: [Vec<f64>; 2],
     /// The `u` breaks where the surface is only continuous ([`SurfaceFn::kinks`]).
     kinks: Vec<f64>,
+    /// The motion's frames over the stretches of `u` the rows have asked for ([`rows`]).
+    framed: rows::Kept,
 }
 
 impl<'a> Source<'a> {
@@ -836,6 +882,7 @@ impl<'a> Source<'a> {
             over,
             breaks: [inside(joints, u), inside(profile_breaks(profile), v)],
             kinks: inside(kinks, u),
+            framed: rows::Kept::default(),
         }
     }
 }
@@ -911,6 +958,13 @@ impl SurfaceFn<3> for Source<'_> {
         }
     }
 
+    /// The definition's box jet run to order 2: the coefficients of order 3's, which are worked
+    /// out from no higher ones.
+    // perf: under half the products of the order 3 jet (row PF7143)
+    fn partials2_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 2> {
+        BoxJet::partials(&self.eval(BoxJet::<3>::variable(u, 0), BoxJet::<3>::variable(v, 1)))
+    }
+
     /// The definition's box jet run to total order 4 for a path's motion (research 75
     /// §13.79b): `F - S`'s Taylor form about a box's centre then cancels the fit's low-order
     /// terms, where the order-3 enclosures over the box keep the profile's spread across it
@@ -934,7 +988,10 @@ impl SurfaceFn<3> for Source<'_> {
 
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
         let (lo, hi) = v.ends();
-        let g = self.profile.point(v, lo + (hi - lo) / 2.0);
+        // The generator's piece is the middle's. Between two neighbouring floats the middle can
+        // round to `hi`, a break's next piece: `lo`'s is the one that holds the range.
+        let mid = lo + (hi - lo) / 2.0;
+        let g = self.profile.point(v, if mid < hi { mid } else { lo });
         let p = match self.motion {
             Motion::Path(m) => m.eval(u, g, Approach::Above),
             Motion::Screw(m) => m.eval(u, g),
@@ -1028,7 +1085,7 @@ pub(super) fn net_bound(
     // the certificate a fit of this definition takes (row PF4175), decided from the
     // definition and the net's degree
     if rows::applies(profile, motion, net.degree(ParamAxis::U)) {
-        approximate::net_bound_by_pieces(&source, net, within, budget, stop)
+        approximate::net_judged_by_pieces(&source, net, within, budget, stop)
     } else {
         approximate::net_bound(&source, net, within, budget, stop)
     }
@@ -1081,9 +1138,9 @@ pub(super) fn fit_over(
         degrees: (along, across),
     };
     let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
-    // The certificate is decided from the definition before any fit: a polynomial profile on
-    // a path is bounded by its control rows ([`rows`], row PF4175), anything else by the
-    // interval branch and bound.
+    // The certificate is decided from the definition before any fit: a polynomial profile or a
+    // conic on a path is bounded by its control rows ([`rows`], rows PF4175 and PF8132),
+    // anything else by the interval branch and bound.
     let fit = if rows::applies(profile, motion, along) {
         approximate_by_pieces(&source, &aim, budget, stop)
     } else {

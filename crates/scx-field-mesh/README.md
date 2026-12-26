@@ -1,4 +1,40 @@
-# SCX field meshing
+# scx-field-mesh
+
+Turns a field from [scx-field](../scx-field/README.md) into triangles, with a report of what the
+mesh does and does not show.
+
+## What it handles
+
+- Any field with bounds, inside a box you give.
+- Meshes at one cell size, and adaptive meshes with larger triangles where the surface allows.
+- A list of the cells that could not be settled.
+- For signed-distance fields, bounds on the distance between mesh and surface, both ways.
+- Audits of a finished mesh: closed, free of contact with itself, and which way each shell faces.
+
+## Main entry points
+
+- `mesh`, `mesh_refined`, `mesh_adaptive`, `mesh_with_bounds`.
+- `mesh_with_budget` and the other `_with_budget` forms, for a shared work limit.
+- `Settings`: the cell size and the cell limit. `Coarsening`: the limits of an adaptive mesh.
+- `Mesh`, `AdaptiveMesh`, `BoundedMesh`.
+- `Mesh::is_closed_preview`, `Mesh::self_contact`, `Mesh::shell_orientations`.
+- `MeshError`.
+
+A mesh made here is for viewing. To get a body from a field, see
+[scx-hybrid](../scx-hybrid/README.md).
+
+`examples/mesh_bench.rs` times the extraction, and `examples/audit_obj.rs` audits an OBJ file:
+
+```sh
+cargo run --release -p scx-field-mesh --example mesh_bench
+```
+
+## How it fits
+
+- Builds on [scx-num](../scx-num/README.md) and [scx-field](../scx-field/README.md).
+- Used by [scx-hybrid](../scx-hybrid/README.md).
+
+## How a mesh is made
 
 Pass a padded domain, maximum cell diagonal (mm), and a node budget to
 `mesh`. The octree skips cells whose conservative intervals exclude zero.
@@ -39,31 +75,6 @@ cells visible. Exhausting the shared counter aborts the operation with
 `MeshError::Field(Error::Limit)`. Cancellation returns
 `MeshError::Field(Error::Cancelled)`. Neither returns a partial mesh.
 Standalone contact and orientation audits retain their own pair limits.
-
-## Reproducing the checks
-
-From the workspace root run
-
-```sh
-cargo test --locked -p scx-field-mesh -- --nocapture
-cargo xtask layers
-cargo run --locked --release -p scx-field-mesh --example mesh_bench
-```
-
-The benchmark measures extraction including allocation, excluding the
-closure and error audits, after one warmup. It reports the median of 11
-runs for a sphere of radius 1 mm in a 3 mm cube. The tests separately
-report observed maximum vertex error and exercise all eight sharp box
-corners, nested shell winding, hidden surfaces and malformed geometry.
-
-On a shared Xeon Platinum 8573C cloud machine with concurrent builds and
-Rust 1.100.0, four release invocations gave these ranges of medians.
-Contention makes these indicative timings unsuitable as regression gates.
-
-| Cell diagonal limit (mm) | Triangles | Nodes visited | Max measured vertex error (mm) | One-way upper bound rounded up (mm) | Median range (ms) |
-| --- | --- | --- | --- | --- | --- |
-| 0.36 | 1068 | 1353 | 0.010515 | 0.152742 | 1.84–10.22 |
-| 0.18 | 4284 | 5641 | 0.002988 | 0.078394 | 34.97–47.58 |
 
 ## Two-way coverage
 
@@ -142,7 +153,7 @@ assert!(preview.mesh().triangles.len() < preview.original_triangles());
 At level one, dual vertices in sibling cells can merge along an existing
 triangle edge. Higher levels admit edges within successively larger octree
 ancestors. A contraction keeps a fitted dual position and updates every
-incident triangle, including neighbors in a different ancestor. Fine and
+incident triangle, including neighbours in a different ancestor. Fine and
 coarse patches share the same vertex indices. Processing order follows
 octree traversal, with ties in distance resolved by vertex index.
 
@@ -187,17 +198,12 @@ boxes for the mesh-to-field direction. In the other direction it adds
 the displacement bound to the original leaf coverage with outward rounding.
 This inherits the domain and interval assumptions of `mesh_with_bounds`.
 
-The example settings above reduce the sphere from 1,068 to 340 triangles.
-A centered box with half sizes [0.8, 0.6, 0.4] mm goes from 572 to 212
-triangles and retains all eight fitted corners. Reproduce from the root
-with `cargo test --locked -p scx-field-mesh --lib adaptive -- --nocapture`.
-
 ## Optional mixed-cell screening
 
 Use `mesh_screened_with_budget` to ask for local evidence in addition to
 the preview checks. A field opts in through `Field::axis_regular_with`.
 The default supplies no evidence and the screen leaves mixed cells
-unresolved. The other extraction paths retain their existing behavior.
+unresolved. The other extraction paths retain their existing behaviour.
 This is a diagnostic path with no automatic refinement or conversion.
 
 For a mixed cell the screen checks both of the following.
@@ -214,7 +220,7 @@ For a mixed cell the screen checks both of the following.
 
 A sphere qualifies in an octant, including its boundary planes. A box
 qualifies when all but at most one slab contain the cell strictly and the
-remaining axis stays on one side of its center. The evaluator also
+remaining axis stays on one side of its centre. The evaluator also
 propagates interval partial derivatives for supported scalar arithmetic
 and can exclude a competing Boolean branch by sign. A sign reduction never
 supplies a derivative to a later arithmetic operation. General transforms,
@@ -226,18 +232,6 @@ uses the same contract to return ordered one-root brackets or an explicit
 unresolved result. Inconclusive segments split only at a proved nonzero
 point. It visits at most 4,096 segments. No partial list survives a failure.
 These brackets do not change the positions fitted by the preview.
-
-### Reproduce the missing cavities
-
-Run `cargo test -p scx-field-eval --lib roots::` and
-`cargo test -p scx-hybrid --test field_screen`. Start with the unit sphere
-in a 3 mm cube at 0.36 mm diagonal tolerance. Subtract a sphere of radius
-1/128 mm at (61/64, 0, 0) or (61/64, 1/16, 1/16) mm. The former gives
-three roots at x = 121/128, 123/128 and 1 mm on the positive X grid edge.
-The latter misses every grid edge. The ordinary preview returns the same
-1,068 triangles and vertices as the uncut sphere. Both pass the standalone
-contact audit. The additional screen preserves these display triangles
-but reports four and one unresolved cells respectively.
 
 Keep contact, vertex-link and shell-orientation audits independent. A
 successful local screen does not establish homeomorphism of fitted

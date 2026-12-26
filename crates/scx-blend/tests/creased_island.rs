@@ -22,7 +22,8 @@
 )]
 
 use scx_blend::{
-    BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend, sides,
+    BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceEnd, TraceError, blend, plan,
+    sides,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -152,6 +153,38 @@ fn floor_loop(body: &Brep) -> Vec<EdgeId> {
     edges
 }
 
+/// How far apart the two links joined at each vertex of the floor loop end on the floor, as
+/// planned.
+fn floor_gaps(body: &Brep, asks: &[BlendAsk]) -> Vec<(Point3, f64)> {
+    let tol = body.resolution().approx();
+    let plan = plan(body, asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let runs = plan.chains()[0].trace().unwrap().runs();
+    let floor = runs[0]
+        .faces()
+        .into_iter()
+        .find(|f| runs.iter().all(|r| r.faces().contains(f)))
+        .unwrap();
+    let mut ends = Vec::new();
+    for r in runs {
+        let j = usize::from(r.faces()[1] == floor);
+        let s = &r.blend().supports()[j];
+        for (end, t) in r.ends()[j].into_iter().zip(r.rails()[j]) {
+            let TraceEnd::Join { vertex } = end else {
+                panic!("{end:?}");
+            };
+            ends.push((vertex, s.surface().point(s.rail().point(t))));
+        }
+    }
+    let mut gaps = Vec::new();
+    for (k, (v, p)) in ends.iter().enumerate() {
+        if let Some((_, q)) = ends[..k].iter().find(|(w, _)| w == v) {
+            gaps.push((body.vertex(*v).unwrap().point(), p.distance(*q)));
+        }
+    }
+    assert_eq!(gaps.len(), 8);
+    gaps
+}
+
 /// The island's side edges: where its walls' lines and arcs meet, along x.
 fn side_edges(body: &Brep) -> Vec<EdgeId> {
     let edges: Vec<_> = body
@@ -256,7 +289,19 @@ fn a_crease_just_past_the_chamfer_s_resolution_stays_sharp() {
         section: Section::Chord,
     }];
     // at two of the four Joins the side edge leans toward the second link, which owns the
-    // section
+    // section. The link round the arc then runs on 0.0125 past its own end to that section,
+    // where its wall, the arc's cylinder run on, has curved back: its rail on the floor ends
+    // 0.0125^2 / (2 * 1.5) * (1.8 / 1.5) = 6.2e-5 off the other link's, more than the round's
+    // tolerance, and the rib between them is refused. It is so at the four joints of the lines
+    // at z = +-4, where the arc's link does not own the section, and at no other. This test
+    // holds that the fold past the bound is not read smooth
+    for (at, gap) in floor_gaps(&part, &asks) {
+        if at.z.abs() > 3.9 {
+            assert!((gap - 6.2e-5).abs() < 2e-6, "{at:?}: {gap}");
+        } else {
+            assert!(gap < 1e-8, "{at:?}: {gap}");
+        }
+    }
     let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
     assert!(matches!(err, InsertError::Rib { .. }), "{err:?}");
 }

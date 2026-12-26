@@ -29,7 +29,7 @@
 
 use std::sync::Arc;
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Warning};
 use scx_curve::Curve;
 use scx_num::math::Affine;
 
@@ -70,6 +70,15 @@ pub enum StationFaces {
     Capped(LoftCapped),
     /// [`StationEnds::Joined`]: the walls, closed on themselves.
     Joined(LoftSheet),
+}
+
+impl crate::Record for StationFaces {
+    fn warnings(&self) -> &[Warning] {
+        match self {
+            Self::Open(faces) | Self::Joined(faces) => &faces.warnings,
+            Self::Capped(faces) => &faces.warnings,
+        }
+    }
 }
 
 /// `profile` swept through `stations`, ended by `ends` (the [module](self)'s construction):

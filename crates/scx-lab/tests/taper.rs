@@ -734,6 +734,38 @@ fn a_spline_polygon_closes_its_lines_with_a_fitted_spline() {
     assert!(bare.pieces().is_none());
 }
 
+/// The closed spline (PF7687, `acid_2_spline_tray`'s outline): one cubic a span, the same solid
+/// whichever way the points run, points on one line making no region.
+#[test]
+fn a_closed_spline_is_the_smooth_loop_through_its_points() {
+    let script = r#"
+        describe("tray", "a closed spline extruded");
+        let turn = choice("turn", "ccw", ["ccw", "cw"]);
+        let p = [[60.0, 0.0], [42.0, 30.0], [0.0, 40.0], [-42.0, 30.0],
+                 [-60.0, 0.0], [-42.0, -28.0], [0.0, -35.0], [42.0, -28.0]];
+        if turn == "cw" { p.reverse(); }
+        let d = tapered(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), closed_spline(p), 2.0, 0.0);
+        expect(d, #{ check: "clean" });
+        show(d);
+    "#;
+    // the outline's area worked out apart from the kernel: the periodic second derivatives over
+    // the chord lengths solved, x dy - y dx integrated along the eight spans by Simpson's rule
+    let area = 7_371.152_744_127_4;
+    for turn in ["ccw", "cw"] {
+        let m = sample(script, &at(&[("turn", Value::Text(turn.into()))]));
+        volume_near(&m, area * 2.0);
+        // the caps and one wall: the spans are one curve
+        assert_eq!(m.counts.map(|c| c[0]), Some(3));
+    }
+    let through = vec![[60.0, 0.0], [42.0, 30.0], [0.0, 40.0], [-42.0, 30.0]];
+    assert_eq!(
+        Profile::ClosedSpline { through }.pieces().map(|p| p.len()),
+        Some(4)
+    );
+    let through = vec![[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]];
+    assert!(Profile::ClosedSpline { through }.pieces().is_none());
+}
+
 /// PF7162: Fillet1 on the NURBS twin of the body with raised halves (every surface its net). The
 /// end faces' nets end at the break, so the round's cut at the far end runs on the net
 /// continued past its side, from a tangent end: taken from a trace it kept a knee tighter than

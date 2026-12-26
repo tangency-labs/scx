@@ -183,12 +183,17 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", corner_at: []"),
     ("opts", ", wall_foot: Stop"),
     ("opts", ", voids: Open"),
+    ("opts", ", mixed_patch: Current"),
+    // a round saved without the choice ends as every round then did (`SurfaceExtension::saved`)
+    ("opts", ", surface_extension: FollowUnlessLevel"),
     (
         "spec",
         ", faces: FaceModes { planar: Shaped, curved: Shaped }",
     ),
     ("opts", ", closed_models: Solids"),
     ("opts", ", mixed_chamfers: FillFirst"),
+    ("opts", ", chamfers_meet: Ridge"),
+    ("opts", ", edge_extensions: []"),
 ];
 
 /// How a case's replay landed.
@@ -560,8 +565,8 @@ impl Loaded {
     #[allow(clippy::too_many_lines)]
     fn blend_args(&self, o: &Value) -> Read<(Vec<scx_blend::BlendAsk>, scx_blend::BlendOptions)> {
         use scx_blend::{
-            BlendAsk, BlendOptions, Chamfer, ChamferCorner, EdgeOverflow, EdgeTurn, MixedChamfers,
-            Order2Fill, SetBack, Size, TakenWhole, TurnChoice,
+            BlendAsk, BlendOptions, Chamfer, ChamferCorner, ChamfersMeet, EdgeOverflow, EdgeTurn,
+            MixedChamfers, Order2Fill, SetBack, Size, TakenWhole, TurnChoice,
         };
         use scx_surface::blend::{NetFit, Rho, Section};
         let mut asks = Vec::new();
@@ -605,7 +610,11 @@ impl Loaded {
             });
         }
         let p = get(o, "opts");
-        let mut opts = BlendOptions::default();
+        let mut opts = BlendOptions {
+            surface_extension: scx_blend::SurfaceExtension::saved(None),
+            ..BlendOptions::default()
+        };
+        // a record names no surface extension: it reads as a round saved without one
         for s in get(p, "setbacks")
             .as_array()
             .ok_or("setbacks: not a list")?
@@ -641,6 +650,14 @@ impl Loaded {
                 word(get(p, "mixed_chamfers"), "mixed_chamfers")?,
                 &[MixedChamfers::FillFirst, MixedChamfers::Flat],
                 "mixed_chamfers",
+            )?;
+        }
+        // a call recorded before the choice (row PF8849) has no such option: the default
+        if !is_null(get(p, "chamfers_meet")) {
+            opts.chamfers_meet = by_debug(
+                word(get(p, "chamfers_meet"), "chamfers_meet")?,
+                &[ChamfersMeet::Ridge, ChamfersMeet::OnePlane],
+                "chamfers_meet",
             )?;
         }
         let turns = [

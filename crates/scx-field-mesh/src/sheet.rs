@@ -225,6 +225,7 @@ pub fn height_sheet_along(
 /// The graphs can intersect. Check their separation before closing a solid.
 ///
 /// The cell limit counts both fields on every pass, up to 262144 combined.
+/// Both visit the same grid, so a limit of `n` leaves `n / 2` cells per field.
 /// Each mesh records only its own visits. Both fields draw from one budget.
 ///
 /// # Errors

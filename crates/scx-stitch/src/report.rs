@@ -15,11 +15,14 @@ use std::borrow::Cow;
 pub enum Want {
     /// The sheets joined where they meet, open edges left open and reported.
     Sheets,
-    /// A closed, oriented body: refused when an edge is left open.
+    /// A closed, oriented body: refused when an edge is left open. A sheet joined to a
+    /// solid's edges makes the space it closes off with the solid's faces material, and the
+    /// faces that leaves inside go ([`StitchReport::inside`]).
     Solid,
     /// As [`Want::Solid`] when the joins close every sheet (no edge left open, no wire or
-    /// lone vertex, no sheet already a solid), otherwise as [`Want::Sheets`]: a repair that
-    /// cannot know beforehand whether its sew closes the body.
+    /// lone vertex), otherwise as [`Want::Sheets`]: a repair that cannot know beforehand
+    /// whether its sew closes the body. With a solid among the sheets, each space a sheet
+    /// closes off with it is made material as for [`Want::Solid`], whatever else is left open.
     Closed,
 }
 
@@ -79,6 +82,10 @@ pub struct StitchReport {
     /// face whose every curve edge is open and proved within coincidence of its other edges
     /// all along it (the pin's `remove_laminar_slivers`). It is in no result.
     pub removed: Vec<(Operand, FaceId)>,
+    /// Each face taken out since a sheet joined to a solid's edges put it inside the material
+    /// (the pin's `remove_faces`), by sheet then id: the caps under a blend, the face under a
+    /// cover. It is in no result.
+    pub inside: Vec<(Operand, FaceId)>,
 }
 
 impl StitchReport {

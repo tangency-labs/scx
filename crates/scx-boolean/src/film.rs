@@ -18,6 +18,14 @@
 //!   piece itself, its trim included ([`SheetCover`]); the film is the larger. One way alone
 //!   would miss a spike narrower than the bound.
 //!
+//! **Whether there is one.** The bound is only from above, and may stand far over a film of
+//! nothing (PF8353: 9.8e-6 proved of one ellipse's wall parted at other edges, 1e-15 apart). So
+//! it says how thick a film may be, never that there is one: that is read at points inside the
+//! pieces ([`stand_apart`]) and where the guard asks. Nets that stand apart at none of them by
+//! more than the feet's rounding are taken as in contact, as any two faces of one place. That
+//! no film is there is then sampled, not proved: where the bound is over the rounding the
+//! result owes it ([`scx_num::cert::Owed::FilmReadApart`], [`NetFilms::open`]).
+//!
 //! A film answers only for its own pieces ([`NetFilms`]): asked at an edge, a point or a
 //! piece, never for a pair of faces. What is not proved stays as thick as it may be, and the
 //! guard refuses it as before.
@@ -28,8 +36,10 @@ use scx_brep::{EdgeId, Face, FaceId, UseGeom, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{CoverError, SheetCover, Surface};
 
 use crate::cells::{Labels, Rule};
@@ -48,11 +58,24 @@ struct NetFilm {
     faces: [FaceId; 2],
     /// Their matched pieces.
     pieces: [FaceId; 2],
-    /// The points the guard asks the pair at ([`crate::guard::coincident_at`]) proved inside
-    /// `a`'s piece.
+    /// The points the guard asks the pair at ([`crate::guard::coincident_at`]) in `a`'s
+    /// piece or on its rim that a box of the cover holds ([`SheetCover::holds`]).
     points: Vec<Point3>,
     /// The largest distance of either piece from the other, proved.
     bound: f64,
+    /// Whether the pieces were read apart somewhere inside them ([`stand_apart`]).
+    apart: bool,
+    /// Whether the bound is over the feet's rounding: more than contact is not ruled out.
+    loose: bool,
+}
+
+/// What is proved of the film a place of a pair is on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct NetRead {
+    /// How thick it is at most, over all the pair's matched pieces.
+    pub(crate) bound: f64,
+    /// Whether the pair was read apart inside any of them: a film, not a contact.
+    pub(crate) apart: bool,
 }
 
 /// The films proved between matched pieces of coincident NURBS faces (module docs).
@@ -62,6 +85,9 @@ pub(crate) struct NetFilms {
     /// For each pair with a film, the edges both its faces have a piece of one place on, all
     /// of it matched, for the pieces using that edge: elsewhere the pair may part unproved.
     edges: BTreeMap<[FaceId; 2], BTreeSet<EdgeId>>,
+    /// The pairs that may hold a film the build leaves out ([`crate::guard::leaves_out`]) with
+    /// no more than an upper bound to say how thick: over the feet's rounding on some piece.
+    open: BTreeSet<[FaceId; 2]>,
     /// The draft edge of each stage-4 lying piece ([`Imprint::lying`]), where a film is held.
     lying: Vec<Option<EdgeId>>,
 }
@@ -69,20 +95,26 @@ pub(crate) struct NetFilms {
 impl NetFilms {
     /// The film of `faces` along the lying piece `i` of [`FaceFace::lying`]: the largest of the pair's films, where
     /// every piece the pair could stand apart between there is matched.
-    pub(crate) fn at_lying(&self, faces: [FaceId; 2], i: usize) -> Option<f64> {
+    pub(crate) fn at_lying(&self, faces: [FaceId; 2], i: usize) -> Option<NetRead> {
         let e = (*self.lying.get(i)?)?;
         self.edges
             .get(&faces)
             .is_some_and(|es| es.contains(&e))
-            .then(|| self.largest(faces))
+            .then(|| self.of(faces))
     }
 
     /// The film of `faces` at `p`, one of the points the guard asks the pair at.
-    pub(crate) fn at_point(&self, faces: [FaceId; 2], p: Point3) -> Option<f64> {
+    pub(crate) fn at_point(&self, faces: [FaceId; 2], p: Point3) -> Option<NetRead> {
         self.films
             .iter()
             .any(|f| f.faces == faces && f.points.contains(&p))
-            .then(|| self.largest(faces))
+            .then(|| self.of(faces))
+    }
+
+    /// The pairs that may hold a film left out, whatever the guard read of them: each is said by
+    /// a removal recorded over all it shares, or owed.
+    pub(crate) fn open(&self) -> impl Iterator<Item = [FaceId; 2]> + '_ {
+        self.open.iter().copied()
     }
 
     /// The film between the piece `f` of one operand and the other's face `g`.
@@ -97,12 +129,31 @@ impl NetFilms {
             .map(|x| x.bound)
     }
 
+    /// The film between the piece `f` of one operand and the piece it is matched with.
+    pub(crate) fn own(&self, side: Side, f: FaceId) -> Option<f64> {
+        let own = match side {
+            Side::A => 0,
+            Side::B => 1,
+        };
+        self.films
+            .iter()
+            .find(|x| x.pieces.get(own) == Some(&f))
+            .map(|x| x.bound)
+    }
+
     /// The largest film of the pair's matched pieces: what its kept edges are recorded off by.
-    fn largest(&self, faces: [FaceId; 2]) -> f64 {
+    fn of(&self, faces: [FaceId; 2]) -> NetRead {
+        let none = NetRead {
+            bound: 0.0,
+            apart: false,
+        };
         self.films
             .iter()
             .filter(|f| f.faces == faces)
-            .fold(0.0, |m, f| m.max(f.bound))
+            .fold(none, |m, f| NetRead {
+                bound: m.bound.max(f.bound),
+                apart: m.apart || f.apart,
+            })
     }
 }
 
@@ -142,7 +193,19 @@ pub(crate) fn net_films(
         {
             continue;
         }
+        let before = out.films.len();
         pair_films(ops, m, cls, c, &mut out, budget, stop)?;
+        let loose = out.films.iter().skip(before).any(|f| f.loose);
+        let mut ways = ff.coincident.iter().filter(|x| x.faces == c.faces);
+        if loose
+            && ways.try_fold(false, |any, x| {
+                Ok::<_, BooleanError>(
+                    any || crate::guard::leaves_out(ops, x.faces, x.same, rule, labels)?,
+                )
+            })?
+        {
+            out.open.insert(c.faces);
+        }
     }
     if !out.films.is_empty() {
         out.lying.clone_from(&m.lying);
@@ -161,6 +224,10 @@ fn pair_films(
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     let [fa, fb] = c.faces;
+    let (Some(whole_a), Some(whole_b)) = (ops.a.face(fa), ops.b.face(fb)) else {
+        return Ok(());
+    };
+    let whole = [whole_a, whole_b];
     let read = |side: Side, of: FaceId, on: FaceId| -> Vec<FaceId> {
         let all = m.pieces.get(&(side, of)).into_iter().flatten();
         all.copied()
@@ -200,19 +267,31 @@ fn pair_films(
         let [Some(a), Some(b)] = pieces.map(|p| m.draft.face(p)) else {
             return Ok(());
         };
-        let Some(bound) = apart([(a, fa), (b, fb)], zone, budget, stop)? else {
+        let Some(covers) = apart([(a, fa), (b, fb)], zone, budget, stop)? else {
             return Ok(());
         };
+        // Near the rim the trim's test does not tell in from out: only a point a box of the
+        // cover holds is proved, and any other is left unanswered.
         let points = crate::guard::coincident_at(c, false)
             .into_iter()
-            .filter(|&uv| a.contains_uv(uv) == Some(UvSide::Inside))
+            .filter(|&uv| {
+                a.contains_uv(uv).is_some_and(|x| x != UvSide::Outside) && covers.a.holds(uv)
+            })
             .map(|uv| a.surface().point(uv))
             .collect();
+        // One piece read apart makes the pair a film: the rest need no reading.
+        let open =
+            found.iter().any(|f: &NetFilm| f.apart) || stand_apart([a, b], whole, budget, stop)?;
+        let bound = covers.bound();
+        let middle = enclosure(a).map(|uv| a.surface().point(uv.mid()));
+        let loose = middle.is_none_or(|p| bound > crate::guard::feet_rounding(whole, p));
         found.push(NetFilm {
             faces: c.faces,
             pieces,
             points,
             bound,
+            apart: open,
+            loose,
         });
     }
     // An edge both faces have an unmatched piece on: the pair may stand apart beside it by
@@ -273,14 +352,30 @@ pub(crate) fn rim(f: Piece<'_>, turned: bool) -> Option<Rim> {
     (!out.is_empty()).then_some(out)
 }
 
-/// The largest distance of either piece from the other, each with its operand's face, proved
-/// at most `aim`; tightened once both ways are proved. `None` where one is not.
-pub(crate) fn apart(
-    pieces: [(Piece<'_>, FaceId); 2],
+/// Two matched pieces, each covered against the other.
+#[derive(Debug)]
+pub(crate) struct Covers<'a> {
+    /// `a`'s piece against `b`'s.
+    pub(crate) a: SheetCover<'a>,
+    /// `b`'s against `a`'s.
+    b: SheetCover<'a>,
+}
+
+impl Covers<'_> {
+    /// The largest distance of either piece from the other, proved.
+    pub(crate) fn bound(&self) -> f64 {
+        self.a.bound().max(self.b.bound())
+    }
+}
+
+/// The two pieces, each with its operand's face, proved at most `aim` from each other both
+/// ways; tightened once both are proved. `None` where one is not.
+pub(crate) fn apart<'a>(
+    pieces: [(Piece<'a>, FaceId); 2],
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<f64>, BooleanError> {
+) -> Result<Option<Covers<'a>>, BooleanError> {
     let [a, b] = pieces;
     if [a.0, b.0].into_iter().any(|f| !can_be_covered(f, aim)) {
         return Ok(None);
@@ -324,7 +419,6 @@ pub(crate) fn apart(
         };
         covers.push(cover);
     }
-    let mut most: f64 = 0.0;
     for (cover, (own, partner)) in covers.iter_mut().zip(&mut sides) {
         cover
             .tighten(
@@ -335,9 +429,82 @@ pub(crate) fn apart(
                 stop,
             )
             .map_err(cover_error)?;
-        most = most.max(cover.bound());
     }
-    Ok(Some(most))
+    let mut covers = covers.into_iter();
+    Ok(covers
+        .next()
+        .zip(covers.next())
+        .map(|(a, b)| Covers { a, b }))
+}
+
+/// Whether the piece of `a` stands off the piece of `b`'s net anywhere it is read, by more
+/// than the feet's rounding ([`crate::guard::feet_rounding`]), along its own normal.
+///
+/// It is read inside every span of `a`'s net at one point more than the degree each way, so
+/// two walls that touch along their rims and open between are read apart. That it does stand
+/// off is read; that it does not is a sample, no proof: `b`'s own knots are not read, and a
+/// point outside the trim is not, so a bump of `b`'s between the points passes as contact. No
+/// more than the pieces' proved bound is so passed over, and the result owes the proof that
+/// nothing is ([`NetFilms::open`]).
+// perf: one foot per point until one stands apart, on a pair whose cover is proved: 6 to a span
+// of an extruded conic, 8 of a cubic; all of them only for two walls in contact.
+pub(crate) fn stand_apart(
+    [a, b]: [Piece<'_>; 2],
+    faces: [Face<'_>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Surface::Nurbs(net), Some(uv), Some(window)) = (a.surface(), enclosure(a), enclosure(b))
+    else {
+        return Ok(false);
+    };
+    let along = |axis: ParamAxis, lo: f64, hi: f64| -> Vec<f64> {
+        let mut cuts = vec![lo];
+        cuts.extend(net.knots(axis).iter().filter(|&&k| k > lo && k < hi));
+        cuts.push(hi);
+        cuts.dedup();
+        let count = net.degree(axis) + 1;
+        let share = 1.0 / f64::from(u32::try_from(count).unwrap_or(u32::MAX));
+        (cuts.iter().zip(cuts.iter().skip(1)))
+            .flat_map(|(&k0, &k1)| {
+                (0..count).scan(0.5 * share, move |s, _| {
+                    let at = k0 + (k1 - k0) * *s;
+                    *s += share;
+                    Some(at)
+                })
+            })
+            .collect()
+    };
+    let us = along(ParamAxis::U, uv.x_min(), uv.x_max());
+    let vs = along(ParamAxis::V, uv.y_min(), uv.y_max());
+    for (&u, &v) in us.iter().flat_map(|u| vs.iter().map(move |v| (u, v))) {
+        stop.check()?;
+        let at = Point2::new(u, v);
+        if a.contains_uv(at) != Some(UvSide::Inside) {
+            continue;
+        }
+        let Some(n) = a.surface().normal(at, [Approach::Above; 2]) else {
+            continue;
+        };
+        let p = a.surface().point(at);
+        budget.charge(1)?;
+        let foot = (b.surface())
+            .invert(p, None, Some(&window), budget, stop)
+            .map_err(|e| {
+                BooleanError::of_surface(
+                    e,
+                    Side::B.operand(),
+                    faces[1].id(),
+                    NurbsSite::SurfaceFoot,
+                )
+            })?
+            .into_foot()
+            .point;
+        if (foot - p).dot(n.as_vec()).abs() > crate::guard::feet_rounding(faces, p) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a cover's boxes can follow the rim of `f` at all. A box over the rim is evidence
@@ -434,19 +601,28 @@ mod tests {
                 pieces: [pa, pb],
                 points: vec![here],
                 bound: 1e-7,
+                apart: true,
+                loose: true,
             }],
             edges: BTreeMap::from([(faces, BTreeSet::from([edges[0]]))]),
+            open: BTreeSet::new(),
             lying: vec![Some(edges[0]), Some(edges[1]), None],
         };
+        let read = Some(NetRead {
+            bound: 1e-7,
+            apart: true,
+        });
         assert_eq!(
             [0, 1, 2, 3].map(|i| films.at_lying(faces, i)),
-            [Some(1e-7), None, None, None]
+            [read, None, None, None]
         );
-        assert_eq!(films.at_point(faces, here), Some(1e-7));
+        assert_eq!(films.at_point(faces, here), read);
         assert_eq!(films.at_point(faces, Point3::ORIGIN), None);
         assert_eq!(films.of_piece(Side::A, pa, fb), Some(1e-7));
         assert_eq!(films.of_piece(Side::B, pb, fa), Some(1e-7));
         assert_eq!(films.of_piece(Side::A, other, fb), None);
+        assert_eq!(films.own(Side::A, pa), Some(1e-7));
+        assert_eq!(films.own(Side::A, pb), None);
         assert_eq!(films.of_piece(Side::A, pa, other), None);
     }
 }

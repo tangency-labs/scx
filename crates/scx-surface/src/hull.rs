@@ -19,7 +19,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::nurbs_invert::{Hb, Patch, halved, patches, split_at};
+use crate::nurbs_invert::{Hb, Patch, halved_at, off_half, patches, split_at};
 
 use crate::surface::Surface;
 
@@ -185,11 +185,16 @@ impl BezierPatch {
     }
 
     /// The two halves of the patch, split at the middle of its `u` range (`along_u`) or of
-    /// its `v` range.
+    /// its `v` range as computed: each half's hull holds the surface over the half's own `uv`.
     #[must_use]
     pub fn halves(&self, along_u: bool) -> (Self, Self) {
         let p = &self.patch;
-        let (a, b) = halved(&p.net, p.degrees, along_u);
+        let off = if along_u {
+            off_half(p.lo.x, p.hi.x)
+        } else {
+            off_half(p.lo.y, p.hi.y)
+        };
+        let (a, b) = halved_at(&p.net, p.degrees, along_u, off);
         let m = if along_u {
             Point2::new(0.5 * (p.lo.x + p.hi.x), p.hi.y)
         } else {
@@ -203,8 +208,9 @@ impl BezierPatch {
         (self.part(p.lo, m, a), self.part(n, p.hi, b))
     }
 
-    /// The part of the patch over its rectangle's overlap with `uv`; `None` where they do
-    /// not overlap in a rectangle of positive size.
+    /// The part of the patch over its rectangle's overlap with `uv`, the rounding of the cuts
+    /// in its bounds ([`split_at`]): its hull holds the surface over the exact overlap. `None`
+    /// where they do not overlap in a rectangle of positive size.
     #[must_use]
     pub fn clipped(&self, uv: &Extent2d) -> Option<Self> {
         let mut out = self.clone();
@@ -244,7 +250,7 @@ impl BezierPatch {
                 Point2::new(p.lo.x, t),
             )
         };
-        let (x, y) = split_at(&p.net, p.degrees, along_u, (t - a) / (b - a));
+        let (x, y) = split_at(&p.net, p.degrees, along_u, t, (a, b));
         (self.part(p.lo, lower_hi, x), self.part(upper_lo, p.hi, y))
     }
 
@@ -445,6 +451,177 @@ mod tests {
         Surface::Nurbs(Arc::new(
             NurbsSurface::new(ku, kv, net, Some(w)).unwrap_or_else(|e| panic!("{e}")),
         ))
+    }
+
+    /// The sheet `x = k (t - at)` over `lo..hi` in `u` (`along_u`) or in `v`, the other
+    /// parameter `y` from 0 to 1: a line of degree `d` whose control points are exact.
+    fn slope(along_u: bool, d: usize, (lo, hi): (f64, f64), at: f64, k: f64) -> Surface {
+        let ends = |d: usize, lo: f64, hi: f64| {
+            let knots = [vec![lo; d + 1], vec![hi; d + 1]].concat();
+            KnotVector::new(d, knots).unwrap_or_else(|e| panic!("{e}"))
+        };
+        let x = |i: usize| k * ((lo - at) + (hi - lo) * i as f64 / d as f64);
+        let (line, across) = (ends(d, lo, hi), ends(1, 0.0, 1.0));
+        let (rows, cols) = if along_u { (d + 1, 2) } else { (2, d + 1) };
+        let pts = (0..rows)
+            .flat_map(|i| (0..cols).map(move |j| if along_u { (i, j) } else { (j, i) }))
+            .map(|(i, j)| [x(i), j as f64, 0.0])
+            .collect();
+        let net = Net::new(rows, cols, pts).unwrap_or_else(|e| panic!("{e}"));
+        let (u, v) = if along_u {
+            (line, across)
+        } else {
+            (across, line)
+        };
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(u, v, net, None).unwrap_or_else(|e| panic!("{e}")),
+        ))
+    }
+
+    /// Row PF8274: a patch cut at a parameter near its end holds the surface at the cut. The
+    /// sheet `x = 2^20 (t - at)` over `0..3` is at the origin at `t = at`, so its distance from
+    /// there is nought over either part cut at `at`. The share `at / 3` is rounded, and its
+    /// error, not charged, was more than the bound of a point made from the near end.
+    #[test]
+    fn a_patch_cut_near_its_end_holds_the_surface_at_the_cut() {
+        let k = 1_048_576.0;
+        for along_u in [true, false] {
+            for d in [1, 3] {
+                for short in std::iter::successors(Some(0.25), |x| Some(0.5 * x)).take(28) {
+                    for at in [short, 3.0 - short] {
+                        let s = slope(along_u, d, (0.0, 3.0), at, k);
+                        for (a, b) in [(0.0, at), (at, 3.0)] {
+                            let uv = if along_u {
+                                Extent2d::from_bounds(a, 0.0, b, 1.0)
+                            } else {
+                                Extent2d::from_bounds(0.0, a, 1.0, b)
+                            }
+                            .unwrap_or_else(|| panic!("box"));
+                            let floor =
+                                s.distance_floor(Point3::new(0.0, 0.0, 0.0), Some(&uv), 0.0);
+                            assert_eq!(floor, Some(0.0), "{along_u} {d} {at} {a}..{b}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `2^n`, for an `n` of a normal number.
+    fn two_to(n: i64) -> f64 {
+        f64::from_bits(u64::try_from(1023 + n).unwrap_or_else(|e| panic!("{e}")) << 52)
+    }
+
+    /// The sheet of weights `w` at its two rows, `x` from 0 to 1 over `lo..hi` in `u`
+    /// (`along_u`) or in `v`, cut at `at`: the ranges of `x` over the two parts' hulls.
+    fn cut_ranges(
+        along_u: bool,
+        (lo, hi): (f64, f64),
+        w: [f64; 2],
+        at: f64,
+    ) -> [Option<(f64, f64)>; 2] {
+        let line = KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap_or_else(|e| panic!("{e}"));
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap_or_else(|e| panic!("{e}"));
+        let rows = [(0, 0), (0, 1), (1, 0), (1, 1)];
+        let of = |(i, j): (usize, usize)| if along_u { (i, j) } else { (j, i) };
+        let pts = rows
+            .map(of)
+            .map(|(i, j)| [i as f64, j as f64, 0.0])
+            .to_vec();
+        let ws = rows.map(of).map(|(i, _)| w[i]).to_vec();
+        let net = Net::new(2, 2, pts).unwrap_or_else(|e| panic!("{e}"));
+        let ws = Net::new(2, 2, ws).unwrap_or_else(|e| panic!("{e}"));
+        let (u, v) = if along_u {
+            (line, across)
+        } else {
+            (across, line)
+        };
+        let s = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(u, v, net, Some(ws)).unwrap_or_else(|e| panic!("{e}")),
+        ));
+        let patches = s.bezier_patches().unwrap_or_else(|| panic!("patches"));
+        assert_eq!(patches.len(), 1);
+        [(lo, at), (at, hi)].map(|(a, b)| {
+            let uv = if along_u {
+                Extent2d::from_bounds(a, 0.0, b, 1.0)
+            } else {
+                Extent2d::from_bounds(0.0, a, 1.0, b)
+            }
+            .unwrap_or_else(|| panic!("box"));
+            let part = patches[0].clipped(&uv).unwrap_or_else(|| panic!("part"));
+            let x = part.hull()?.range_along(Vec3::new(1.0, 0.0, 0.0));
+            Some((x.lo, x.hi))
+        })
+    }
+
+    /// t2 1264T: over `0..2^1000`, weights `2^-540` and `2^536`, the share of a cut at `2^-76`
+    /// is `2^-1076`, no number, and the two rows weigh the same there: `x` is 1/2. A hull of
+    /// either part holds that or is not given. The same with the ends exchanged.
+    #[test]
+    fn a_cut_whose_share_is_no_number_certifies_nothing_false() {
+        let (far, near) = (two_to(1000), two_to(-76));
+        let (light, heavy) = (two_to(-540), two_to(536));
+        for along_u in [true, false] {
+            for (ends, w, at) in [
+                ((0.0, far), [light, heavy], near),
+                ((-far, 0.0), [heavy, light], -near),
+            ] {
+                for part in cut_ranges(along_u, ends, w, at) {
+                    let holds = part.is_none_or(|(lo, hi)| lo <= 0.5 && 0.5 <= hi);
+                    assert!(holds, "{along_u} {at:e}: {part:?}");
+                }
+            }
+        }
+    }
+
+    /// t2 1264T: a range longer than the largest number is cut as any other. Over
+    /// `-2^1023..2^1023` with like weights `x` at 0 is 1/2, and at `-+2^1022` 1/4 and 3/4.
+    #[test]
+    fn a_range_longer_than_the_largest_number_is_cut_where_asked() {
+        let end = two_to(1023);
+        for along_u in [true, false] {
+            for (at, x) in [(0.0, 0.5), (-0.5 * end, 0.25), (0.5 * end, 0.75)] {
+                let [low, high] = cut_ranges(along_u, (-end, end), [1.0, 1.0], at)
+                    .map(|r| r.unwrap_or_else(|| panic!("{along_u} {at:e}: no hull")));
+                assert!(
+                    low.0 <= 0.0 && x <= low.1 && low.1 < x + 1e-12,
+                    "{at:e}: {low:?}"
+                );
+                assert!(
+                    x - 1e-12 < high.0 && high.0 <= x && 1.0 <= high.1,
+                    "{at:e}: {high:?}"
+                );
+            }
+        }
+    }
+
+    /// A half's hull holds the surface over the half's own `uv`, where the middle of the range
+    /// is rounded too: over three steps of the numbers there the middle is a sixth of the
+    /// range off.
+    #[test]
+    fn a_half_holds_the_surface_over_its_own_box() {
+        let step = 1.0 / 4_294_967_296.0;
+        let lo = 1_048_576.0;
+        let hi = lo + 3.0 * step;
+        let at = 0.5 * (lo + hi);
+        for along_u in [true, false] {
+            let s = slope(along_u, 1, (lo, hi), at, 1.0 / step);
+            let patches = s.bezier_patches().unwrap_or_else(|| panic!("patches"));
+            assert_eq!(patches.len(), 1);
+            for patch in &patches {
+                let (a, b) = patch.halves(along_u);
+                for half in [a, b] {
+                    let uv = half.uv().unwrap_or_else(|| panic!("uv"));
+                    let hull = half.hull().unwrap_or_else(|| panic!("hull"));
+                    let x = hull.range_along(Vec3::new(1.0, 0.0, 0.0));
+                    let pick = |q: Point2| if along_u { q.x } else { q.y };
+                    for t in [pick(uv.min()), pick(uv.max())] {
+                        let truth = (t - at) / step;
+                        assert!(x.lo <= truth && truth <= x.hi, "{along_u} {t}: {x:?}");
+                    }
+                }
+            }
+        }
     }
 
     fn hull_bits(h: &Hull) -> Vec<u64> {

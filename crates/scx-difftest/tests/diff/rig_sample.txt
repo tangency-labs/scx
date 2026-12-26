@@ -1,0 +1,2 @@
+fillets/t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall failed #1 blend_dropping blend_corner_solve rig=fail
+fillets/t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 blend_dropping failed blend_corner_solve pin=built

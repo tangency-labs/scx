@@ -216,10 +216,8 @@ fn a_cover_sewn_onto_an_open_cube_closes_it() {
 }
 
 /// The biquadratic cover on the whole cube, its top still under it: the top goes and the cover
-/// closes the other five faces, as the pin answers (6 faces, 1100). scx leaves the cube as it is
-/// with the cover joined on, and refuses `Want::Solid`.
+/// closes the other five faces, as the pin answers (6 faces, 1100; row PF6547).
 #[test]
-#[ignore = "PF6547: a cover on a whole cube does not take the place of the face under it"]
 fn a_cover_on_a_whole_cube_takes_its_tops_place() {
     for want in [Want::Solid, Want::Closed] {
         let s = stitch(

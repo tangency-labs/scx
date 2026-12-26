@@ -789,13 +789,81 @@ where
     F: FnMut([f64; N]) -> Result<Linearised<N>, E>,
     [[f64; N]; N]: Invert,
 {
+    newton_back(start, settle, 0, |y| Ok(at(y)?.map(|(f, j)| (f, j, 0))))
+}
+
+/// The halvings of one step of [`newton_in_systems`] whose end has no value: to a millionth of it.
+const NEWTON_HALVINGS: u32 = 20;
+
+/// [`newton_until`] where `at` also names the system of equations it linearises at each
+/// iterate (row PF5703, t2 1218zzHD: a held chamfer's station picks the distances' or the
+/// taper's equations per iterate). The settling test compares a step and a residual only with
+/// the previous ones of the same system: at a change the new system's first correction and
+/// residual may well exceed the old system's last, and the test would return the iterate
+/// before taking that correction. Every change restarts the test (t2 1218zzHO: residuals of
+/// unlike systems say nothing about settling); the allowance of [`NEWTON_STEPS`] steps and the
+/// zero step's stop bound it, as they bound one system's. With one system throughout, and a value
+/// at every iterate, it is [`newton_until`], step for step.
+///
+/// An iterate `at` has no value at ends a step too long, from a start the Jacobian is nearly
+/// singular at (row `PF1992`: a held chamfer's foot carried 400 mm round a cylinder of radius 10,
+/// where the plane's section has no length to it): the step is halved until its end has one, at
+/// most [`NEWTON_HALVINGS`] times. `None` where `start` itself has none.
+///
+/// # Errors
+///
+/// Those of `at`.
+pub fn newton_in_systems<E, F, const N: usize>(
+    start: [f64; N],
+    settle: Settle,
+    at: F,
+) -> Result<Option<[f64; N]>, E>
+where
+    F: FnMut([f64; N]) -> Result<Option<([f64; N], [[f64; N]; N], u8)>, E>,
+    [[f64; N]; N]: Invert,
+{
+    newton_back(start, settle, NEWTON_HALVINGS, at)
+}
+
+/// [`newton_in_systems`], a step halved at most `halvings` times.
+fn newton_back<E, F, const N: usize>(
+    start: [f64; N],
+    settle: Settle,
+    halvings: u32,
+    mut at: F,
+) -> Result<Option<[f64; N]>, E>
+where
+    F: FnMut([f64; N]) -> Result<Option<([f64; N], [[f64; N]; N], u8)>, E>,
+    [[f64; N]; N]: Invert,
+{
     let mut y = start;
     let mut last = f64::INFINITY;
     let mut last_f = f64::INFINITY;
+    let mut system = None;
+    // the iterate before `y`
+    let mut from = None;
     for _ in 0..NEWTON_STEPS {
-        let Some((f, j)) = at(y)? else {
+        let mut read = at(y)?;
+        if let Some(from) = from {
+            let from: [f64; N] = from;
+            for _ in 0..halvings {
+                if read.is_some() {
+                    break;
+                }
+                for (to, back) in y.iter_mut().zip(from) {
+                    *to = 0.5 * (*to + back);
+                }
+                read = at(y)?;
+            }
+        }
+        let Some((f, j, now)) = read else {
             return Ok(None);
         };
+        if system.is_some_and(|was| was != now) {
+            last = f64::INFINITY;
+            last_f = f64::INFINITY;
+        }
+        system = Some(now);
         let Some(c) = j.inverse_of_columns() else {
             return Ok(None);
         };
@@ -819,6 +887,7 @@ where
         if size == 0.0 || (size >= last && stalls) {
             return Ok(Some(y));
         }
+        from = Some(y);
         y = next;
         last = size;
         last_f = size_f;
@@ -1377,5 +1446,49 @@ mod tests {
             panic!("a singular matrix is refused");
         };
         assert_eq!(by_inverse, by_solve);
+    }
+
+    /// Row PF1992: a step past where `F` has a value is halved until its end has one. `F = x - 3`
+    /// with a slope read a hundred times too small at 0 only, no value past 10: the first step
+    /// ends at 300, the fifth half of it at 9.375, and Newton goes on from there. A start with no
+    /// value has no root, and [`newton_until`] halves nothing.
+    #[test]
+    fn newton_in_systems_halves_a_step_whose_end_has_no_value() {
+        type Tagged = Option<([f64; 1], [[f64; 1]; 1], u8)>;
+        let at = |[x]: [f64; 1]| -> Result<Linearised<1>> {
+            let slope = if x == 0.0 { 0.01 } else { 1.0 };
+            Ok((x <= 10.0).then_some(([x - 3.0], [[slope]])))
+        };
+        let tagged = |y| -> Result<Tagged> { Ok(at(y)?.map(|(f, j)| (f, j, 1))) };
+        for settle in [Settle::Step, Settle::Residual] {
+            let root = newton_in_systems([0.0], settle, tagged).unwrap();
+            assert_eq!(root, Some([3.0]), "{settle:?}");
+            assert_eq!(newton_in_systems([11.0], settle, tagged).unwrap(), None);
+            assert_eq!(newton_until([0.0], settle, at).unwrap(), None);
+        }
+    }
+
+    /// t2 1218zzHO's counterexample (row PF5703): identity columns, residual `(-1, 0)` at `x`
+    /// = 0 to 4 under systems 1, 2, 1, 2, 1, then system 2 with residual `(x - 7, 0)` from `x`
+    /// = 5. Every change of system restarts the settling test, so the fifth change's step of 2
+    /// (against the other system's 1) is taken and Newton reaches the root 7, not the iterate
+    /// 5 before it.
+    #[test]
+    fn newton_in_systems_restarts_its_settling_test_at_every_change_of_system() {
+        type Tagged = Option<([f64; 2], [[f64; 2]; 2], u8)>;
+        let at = |y: [f64; 2]| -> Result<Tagged> {
+            let x = y[0];
+            let id = [[1.0, 0.0], [0.0, 1.0]];
+            Ok(Some(if x < 4.5 {
+                let tag = [1, 2, 1, 2, 1][x.round() as usize];
+                ([-1.0, 0.0], id, tag)
+            } else {
+                ([x - 7.0, 0.0], id, 2)
+            }))
+        };
+        for settle in [Settle::Step, Settle::Residual] {
+            let root = newton_in_systems([0.0, 0.0], settle, at).unwrap();
+            assert_eq!(root, Some([7.0, 0.0]), "{settle:?}");
+        }
     }
 }

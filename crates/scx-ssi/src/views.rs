@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::Basis;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::math::EFF_ZERO_RAD;
@@ -83,7 +83,7 @@ pub struct Views {
     /// where it took none ([`Traced::owed`](crate::general::Traced::owed): `Owed::ScxRetry`
     /// where a crossing run was written by the dense cubic after the march's proof of it
     /// refused, row PF1216). There is no `cx` here: the caller that holds one notes it.
-    pub owed: Option<Owed>,
+    pub owed: Option<Basis>,
 }
 
 /// The 3D curves seen as `a` along `a_dir` and as `b` along `b_dir`: where `a` extruded
@@ -160,8 +160,8 @@ pub fn curves_from_views(
         return Err(ViewsError::DoNotMeet);
     }
     Ok(Views {
+        owed: traced.basis(),
         branches: traced.branches,
-        owed: traced.owed,
     })
 }
 

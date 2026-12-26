@@ -8,12 +8,14 @@
 //! the cause has one.
 
 use scx_blend::{InsertError, PlanError, TraceError};
-use scx_brep::{EdgeId, FaceId};
+use scx_brep::{EdgeId, FaceId, Located, Locus, VertexId};
+use scx_local::{GapCause, LocalDefect, LocalError, LocalRefusal, ReplaceRefusal};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_offset::{OffsetError, OffsetFacesError, OffsetSurfaceError};
 use scx_ssi::SsiError;
+use scx_surface::SurfaceError;
 
 fn edge() -> EdgeId {
     EdgeId::from_raw(3)
@@ -86,4 +88,74 @@ fn a_face_with_no_offset_names_the_surface_s_cause() {
     assert_eq!(faces.name(), cause.name());
     let e = OffsetError::Faces(faces);
     assert_eq!((e.kind(), e.name()), (cause.kind(), cause.name()));
+}
+
+/// Faces that could not be put on their offsets say why and where: the gap's own cause, and
+/// every face, edge and vertex the refusal holds.
+#[test]
+fn faces_not_put_on_their_offsets_say_why_and_where() {
+    let faces = vec![FaceId::from_raw(4), FaceId::from_raw(9)];
+    let (vertex, face) = (VertexId::from_raw(6), FaceId::from_raw(11));
+    let e = OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+        ReplaceRefusal::GapDoesNotClose {
+            faces: faces.clone(),
+            cause: GapCause::OffSurface { vertex, face },
+        },
+    )));
+    assert_eq!(
+        e.loci(),
+        [
+            Locus::Entity(faces[0].into()),
+            Locus::Entity(faces[1].into()),
+            Locus::Entity(vertex.into()),
+            Locus::Entity(face.into()),
+        ]
+    );
+    let said = e.to_string();
+    for part in [
+        "do not meet",
+        "v6's new place is off",
+        "face f11",
+        "(at f4, f9, v6, f11)",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    // a side that could not be continued says whose it is
+    let cause = SurfaceError::SideNotAtFormEnd { at: 0.5, end: 1.0 };
+    let words = cause.to_string();
+    let e = OffsetError::Local(LocalError::Defect(LocalDefect::Extension { face, cause }));
+    assert_eq!(e.loci(), [Locus::Entity(face.into())]);
+    let said = e.to_string();
+    assert!(said.contains("f11: ") && said.contains(&words), "{said}");
+    // a cause that names no place ends with its own words
+    let e = OffsetError::Local(LocalError::Refused(LocalRefusal::EveryFace));
+    assert!(e.to_string().ends_with("nothing would be left"), "{e}");
+}
+
+/// A refusal that names hundreds of faces says the first eight and how many more there are, each
+/// face once; its places hold them all.
+#[test]
+fn a_refusal_of_many_faces_says_the_first_and_a_count() {
+    let said = |n: u32| {
+        let faces: Vec<FaceId> = (1..=n).map(FaceId::from_raw).collect();
+        // the cause's face is one of the faces, so it is a place twice
+        let cause = GapCause::FaceCloses { face: faces[0] };
+        let e = OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+            ReplaceRefusal::GapDoesNotClose { faces, cause },
+        )));
+        (e.loci().len(), e.to_string())
+    };
+    let (places, eight) = said(8);
+    assert_eq!(places, 9);
+    assert!(
+        eight.ends_with("(at f1, f2, f3, f4, f5, f6, f7, f8)"),
+        "{eight}"
+    );
+    let (places, many) = said(300);
+    assert_eq!(places, 301);
+    assert!(
+        many.ends_with("(at f1, f2, f3, f4, f5, f6, f7, f8 and 292 more)"),
+        "{many}"
+    );
+    assert!(many.len() < 300, "{many}");
 }

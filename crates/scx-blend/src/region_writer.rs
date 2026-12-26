@@ -27,6 +27,7 @@ use scx_num::cert::Recorded;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -68,6 +69,27 @@ pub(crate) struct RegionFace {
 /// A use placed in the draft: its edge, the edge's interval, the way the loop runs it, its
 /// pcurve and its record.
 type Placed = (EdgeId, Extent1d, Sense, Curve2, Option<Arc<Recorded>>);
+
+/// A use's pcurve and record: `given` with its own `bound`, else the exact writer's form
+/// with its gap ([`crate::insert::form_bound`]); `None` where the curve has no form there.
+fn placed(
+    given: Option<Curve2>,
+    bound: Option<Arc<Recorded>>,
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    res: Resolution,
+) -> Option<(Curve2, Option<Arc<Recorded>>)> {
+    if let Some(pc) = given {
+        return Some((pc, bound));
+    }
+    let pc = pcurve_of(curve, surface, over, res).ok()?;
+    let bound = match bound {
+        Some(b) => Some(b),
+        None => crate::insert::form_bound(surface, &pc, curve, over, res).ok()?,
+    };
+    Some((pc, bound))
+}
 
 /// Why a [`closed_region`] is not written: a region valid input can fail to make (a
 /// crease's curved-law region, [`crate::CreaseError::Region`]).
@@ -210,16 +232,13 @@ fn solid(
         for u in f.uses {
             let (id, over, curve) = ids.get(u.edge).ok_or(RegionError::Index)?;
             let (id, over) = (*id, *over);
-            let pcurve = match u.pcurve {
-                Some(c) => c,
-                None => {
-                    pcurve_of(curve, &f.surface, over, res).map_err(|_| RegionError::Pcurve {
-                        face: i,
-                        edge: u.edge,
-                    })?
-                }
-            };
-            uses.push((id, over, u.sense, pcurve, u.bound));
+            let (pcurve, bound) = placed(u.pcurve, u.bound, curve, &f.surface, over, res).ok_or(
+                RegionError::Pcurve {
+                    face: i,
+                    edge: u.edge,
+                },
+            )?;
+            uses.push((id, over, u.sense, pcurve, bound));
         }
         let turn = RegionError::Turn { face: i };
         let (uses, at) = counter_clockwise(uses).ok_or_else(|| turn.clone())?;
@@ -318,16 +337,12 @@ pub(crate) fn open_sheet(
         let mut uses: Vec<Placed> = Vec::with_capacity(face.uses.len());
         for u in face.uses {
             let (id, over, curve) = ids.get(u.edge).ok_or(RegionError::Index)?;
-            let pcurve = match u.pcurve {
-                Some(c) => c,
-                None => pcurve_of(curve, &face.surface, *over, res).map_err(|_| {
-                    RegionError::Pcurve {
-                        face: i,
-                        edge: u.edge,
-                    }
-                })?,
-            };
-            uses.push((*id, *over, u.sense, pcurve, u.bound));
+            let (pcurve, bound) = placed(u.pcurve, u.bound, curve, &face.surface, *over, res)
+                .ok_or(RegionError::Pcurve {
+                    face: i,
+                    edge: u.edge,
+                })?;
+            uses.push((*id, *over, u.sense, pcurve, bound));
         }
         let (uses, _) = counter_clockwise(uses).ok_or(RegionError::Turn { face: i })?;
         let records = uses

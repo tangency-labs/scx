@@ -19,7 +19,8 @@
 //! **Decided from geometry, in closed form.** It holds where all of these do (the pin's
 //! conditions, in its order):
 //! - the round is of one size (a constant ball, chord width or chamfer offsets) between two
-//!   planes along a straight edge, and `E` is a line: the rail is then a line, and `R` is its
+//!   planes along a straight edge, or a plane and the cylinder its other rail rolled onto, and
+//!   `E` is a line: the rail is then a line, and `R` is its
 //!   crossing with `E`'s line, the two lines' nearest points, which must meet within the
 //!   body's tolerance;
 //! - `R` lies past `W` along `E` by more than the tolerance;
@@ -134,7 +135,10 @@ pub(crate) fn turned_back(
     let blend = run.blend();
     if matches!(blend.size(), scx_surface::blend::Size::Law(_))
         || !matches!(blend.spine().single(), Some(Curve::Line(_)))
-        || !run.faces().iter().all(|&f| plane(f).is_some())
+        || !run
+            .faces()
+            .iter()
+            .all(|&f| plane(f).is_some() || rolls_on_cylinder(body, f))
     {
         return Ok(None);
     }
@@ -149,6 +153,16 @@ pub(crate) fn turned_back(
         }
     }
     Ok(None)
+}
+
+/// Whether `f` is a cylinder, the face a rail beside a plane rolled onto over a smooth edge (the
+/// first round of a corner, solidcore's `contact_beside_rolled_rail`, #38653). The run's own spine
+/// and rails are of the ball between the plane and this face: a spine that is one line runs along
+/// it, and the other rail's line is the contact there, which solidcore finds again from the two
+/// offset profiles.
+fn rolls_on_cylinder(body: &Brep, f: FaceId) -> bool {
+    body.face(f)
+        .is_some_and(|x| matches!(x.surface(), Surface::Cylinder(_)))
 }
 
 /// The sine of the kernel's angle tolerance (the pin's `ANG_TOL_DEG`, 0.5 degrees), within
@@ -310,25 +324,7 @@ fn at_rail(
         return None;
     }
     // N at W: between P and a face other than S, one at least, none running on along E
-    let mut stops = false;
-    for n in body.vertex(far)?.edges() {
-        if n.id() == e || n.start().id() == n.end().id() {
-            continue;
-        }
-        let on_p = n.fins().any(|f| f.face == p_face);
-        let on_s = n.fins().any(|f| f.face == s_face);
-        if !on_p || on_s {
-            continue;
-        }
-        let Some(tn) = crate::runout::leaving(body, n.id(), far) else {
-            continue;
-        };
-        if !leaves_off_e(u, tn) {
-            return None;
-        }
-        stops = true;
-    }
-    if !stops {
+    if !stops_at(body, e, far, (s_face, p_face), u)? {
         return None;
     }
     // the cap edge from R to W on S: no boundary edge of S crosses it
@@ -549,6 +545,38 @@ const OFF_E_COS: f64 = core::f64::consts::FRAC_1_SQRT_2;
 /// leave off `E`: the comparison fails.
 pub(crate) fn leaves_off_e(te: Vec3, tn: Vec3) -> bool {
     te.dot(tn) < OFF_E_COS * te.length() * tn.length()
+}
+
+/// Whether end face `p_face` stops at `far`, the far vertex of its side edge `e` with support
+/// `s_face`, which arrives there along `u`: an open edge at `far` between `p_face` and a face
+/// other than `s_face` leaves, and each such edge leaves off `e` ([`leaves_off_e`]). `None`
+/// where `far` is no vertex of `body`.
+pub(crate) fn stops_at(
+    body: &Brep,
+    e: EdgeId,
+    far: VertexId,
+    (s_face, p_face): (FaceId, FaceId),
+    u: Vec3,
+) -> Option<bool> {
+    let mut stops = false;
+    for n in body.vertex(far)?.edges() {
+        if n.id() == e || n.start().id() == n.end().id() {
+            continue;
+        }
+        let on_p = n.fins().any(|f| f.face == p_face);
+        let on_s = n.fins().any(|f| f.face == s_face);
+        if !on_p || on_s {
+            continue;
+        }
+        let Some(tn) = crate::runout::leaving(body, n.id(), far) else {
+            continue;
+        };
+        if !leaves_off_e(u, tn) {
+            return Some(false);
+        }
+        stops = true;
+    }
+    Some(stops)
 }
 
 /// A cylinder's axis, through `origin` along the unit `axis`, and its `radius`.

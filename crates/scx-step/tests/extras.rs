@@ -235,3 +235,26 @@ fn healing_leaves_a_clean_body_as_built() {
         (p.faces.clone(), p.edges.clone(), p.vertices.clone())
     );
 }
+
+/// An invisible representation hides its items whatever kind of shape representation it is; a
+/// draughting model is a view, and what it shows is not hidden with it.
+#[test]
+fn an_invisible_representation_of_any_kind_hides_its_items() {
+    let hidden = |rep: &str| {
+        let data = format!("#60={rep};#70=INVISIBILITY((#60));");
+        presentation(&exchange(&data)).invisible
+    };
+    for rep in [
+        "SHAPE_REPRESENTATION('',(#13),#100)",
+        "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS('',(#13),#100,(0.1))",
+        "(REPRESENTATION('',(#13),#100)SHAPE_REPRESENTATION()TESSELLATED_SHAPE_REPRESENTATION())",
+    ] {
+        assert_eq!(hidden(rep), BTreeSet::from([13]), "{rep}");
+    }
+    for rep in [
+        "DRAUGHTING_MODEL('',(#13),#100)",
+        "(CHARACTERIZED_OBJECT(*,*)CHARACTERIZED_REPRESENTATION()DRAUGHTING_MODEL()REPRESENTATION('',(#13),#100))",
+    ] {
+        assert_eq!(hidden(rep), BTreeSet::from([60]), "{rep}");
+    }
+}

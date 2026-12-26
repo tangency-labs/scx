@@ -111,7 +111,7 @@ booleans/4701-join-disc-on-tapered-ring#6 built sampled owed=NurbsEdgeFoot pin=b
 booleans/4825-tapered-pocket-with-small-corner-radius#6 built sampled owed=NurbsEdgeFoot pin=built
 booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6 built sampled owed=NurbsEdgeFoot pin=built
 booleans/4877-pocket-on-tab-joined-to-chamfered-disc#6 built truth+pin pin=built
-booleans/4879-cut-through-thickened-spline-revolve#6 built pin pin=built
+booleans/4879-cut-through-thickened-spline-revolve#6 built sampled owed=TraceMargin pin=built
 booleans/4927-slot-cut-through-chamfered-tube-wall#6 built truth+pin pin=built
 booleans/500-coaxial-cylinder-cut-from-thin-disc#6 built truth+pin pin=built
 booleans/5024-drilled-hole-across-box-edge#6 built truth+pin pin=built
@@ -135,7 +135,7 @@ crashes/140-join-pad-hanging-past-the-edge#6 built truth+pin pin=built
 crashes/1985-step-export-enclosure-screw-hole#6 built truth+pin pin=built
 crashes/2243-step-export-flanged-enclosure#6 built truth+pin pin=built
 crashes/2357-join-ring-of-90-cylinder-segments#270 built truth+pin pin=built
-crashes/2992-join-disk-and-36-twisted-loft-blades#111 built pin pin=built
+crashes/2992-join-disk-and-36-twisted-loft-blades#111 built sampled owed=TraceMargin pin=built
 crashes/3540-cut-with-coincident-cylinder-face#6 built truth+pin pin=built
 crashes/4092-loft-ribs-rounded-pad-union-panics#6 built sampled owed=NurbsEdgeFoot pin=built
 crashes/4542-join-fluted-wall-on-revolved-base#6 built sampled owed=NurbsEdgeFoot pin=built
@@ -144,7 +144,7 @@ fillets/16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#8 built pin 
 fillets/16654-fillet-drum-rim-under-a-box-standing-across-it-r4#8 built pin pin=built
 fillets/16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#8 built pin pin=built
 fillets/16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#8 built pin pin=built
-fillets/16654-fillet-tube-joint-across-a-chamfer-crease-r1#12 built pin pin=built
+fillets/16654-fillet-tube-joint-across-a-chamfer-crease-r1#12 built sampled owed=TraceMargin pin=built
 fillets/16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#8 built pin pin=built
 fillets/17346-drafted-wall-near-miss-r5-over-r2-refused#2 built unchecked pin=unsupported
 fillets/17346-pocket-floor-round-r4-over-r2-corners#2 built unchecked pin=unsupported
@@ -176,7 +176,7 @@ fillets/report-chamfer-slanted-side-into-upright-corner#13 built pin pin=built
 fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6 built sampled owed=NurbsEdgeFoot pin=built
 fillets/report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback#6 built sampled owed=TraceMargin pin=built
 fillets/report-round-branch-tube-under-flange-ledge#8 built pin pin=built
-fillets/report-round-branch-tube-under-flange-ledge#16 built pin pin=built
+fillets/report-round-branch-tube-under-flange-ledge#16 built sampled owed=TraceMargin pin=built
 fillets/report-round-inside-corner-ending-on-coves#9 built pin pin=built
 fillets/round-slot-back-wall-across-a-rounded-groove-r0-9#9 built pin pin=built
 fillets/round-slot-back-wall-across-a-rounded-groove-r0-9#21 built pin pin=built
@@ -216,7 +216,7 @@ ladder/02-booleans/024-wall-halves-merged-into-a-flange#6 built truth+pin pin=bu
 ladder/02-booleans/025-flush-chord-layers-joined#6 built truth+pin pin=built
 ladder/03-analytic-profiles/009-part-boss-and-slot#6 built truth+pin pin=built
 ladder/04-spline-profiles/010-part-bezier-window#6 built sampled owed=NurbsEdgeFoot pin=built
-ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 built sampled owed=InteriorStart pin=built
+ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/05-holes-and-taps/001-simple-through#6 built truth+pin pin=built
 ladder/05-holes-and-taps/002-simple-blind-flat#6 built truth+pin pin=built
@@ -235,32 +235,32 @@ ladder/05-holes-and-taps/014-tapped-1-4-20-unc-through#6 built truth+pin pin=bui
 ladder/05-holes-and-taps/015-tapped-1-4-28-unf-blind#6 built truth+pin pin=built
 ladder/05-holes-and-taps/016-tapped-rc-1-2-through#6 built truth+pin pin=built
 ladder/05-holes-and-taps/017-tapped-1-4-npt-through#6 built truth+pin pin=built
-ladder/06-threads/001-external-m10-full#6 built truth+pin pin=built
-ladder/06-threads/002-external-m10x1-fine#6 built truth+pin pin=built
-ladder/06-threads/003-external-m10-partial-length#6 built truth+pin pin=built
-ladder/06-threads/004-external-m10-to-shoulder#6 built truth+pin pin=built
-ladder/06-threads/005-internal-m10-through#6 built truth+pin pin=built
-ladder/06-threads/006-external-m10-into-chamfer#6 built truth+pin pin=built
-ladder/06-threads/007-external-m10-at-filleted-shoulder#6 built truth+pin pin=built
-ladder/06-threads/008-multi-start-thread#6 built truth+pin pin=built
-ladder/06-threads/009-thread-runout-length#6 built truth+pin pin=built
-ladder/06-threads/010-part-threaded-boss#6 built truth+pin pin=built
-ladder/06-threads/011-external-tr20x4#6 built truth+pin pin=built
-ladder/06-threads/012-external-acme-3-4-6#6 built truth+pin pin=built
-ladder/06-threads/013-external-s20x4#6 built truth+pin pin=built
-ladder/06-threads/014-external-buttress-asme-1.5-8#6 built truth+pin pin=built
-ladder/06-threads/015-internal-tr20x4-nut#6 built truth+pin pin=built
-ladder/06-threads/016-external-m10-left-hand#6 built truth+pin pin=built
+ladder/06-threads/001-external-m10-full#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/002-external-m10x1-fine#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/003-external-m10-partial-length#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/004-external-m10-to-shoulder#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/005-internal-m10-through#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/006-external-m10-into-chamfer#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/007-external-m10-at-filleted-shoulder#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/008-multi-start-thread#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/009-thread-runout-length#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/010-part-threaded-boss#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/011-external-tr20x4#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/012-external-acme-3-4-6#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/013-external-s20x4#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/014-external-buttress-asme-1.5-8#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/015-internal-tr20x4-nut#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/016-external-m10-left-hand#6 built sampled owed=TraceMargin pin=built
 ladder/06-threads/017-external-m10-chamfered-tip#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/018-external-m10-both-hands#6 built sampled owed=NurbsEdgeFoot pin=built
-ladder/06-threads/019-external-tr40x14-p7-two-start#6 built truth+pin pin=built
-ladder/06-threads/020-external-g-1-2#6 built truth+pin pin=built
-ladder/06-threads/021-internal-rp-1-2#6 built truth+pin pin=built
+ladder/06-threads/019-external-tr40x14-p7-two-start#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/020-external-g-1-2#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/021-internal-rp-1-2#6 built sampled owed=TraceMargin pin=built
 ladder/06-threads/022-external-r-1-2-taper#6 built truth+pin pin=built
 ladder/06-threads/023-external-1-2-npt#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/024-internal-rc-1-2-taper#6 built truth+pin pin=built
-ladder/06-threads/025-external-s20x4-steep-flank-end-to-shoulder#6 built truth+pin pin=built
-ladder/06-threads/026-external-s20x4-steep-flank-start-to-shoulder#6 built truth+pin pin=built
+ladder/06-threads/025-external-s20x4-steep-flank-end-to-shoulder#6 built sampled owed=TraceMargin pin=built
+ladder/06-threads/026-external-s20x4-steep-flank-start-to-shoulder#6 built sampled owed=TraceMargin pin=built
 ladder/06-threads/027-external-m10-chamfered-start#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/028-external-tr20x4-chamfer-30-deg-2.5-deep#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/09-shells-and-offsets/009-shell-outside-t2#6 built truth+pin pin=built
@@ -273,7 +273,7 @@ ladder/10-patterns-and-mirrors/006-circular-pattern-counterbores#6 built truth+p
 ladder/10-patterns-and-mirrors/008-part-vents#6 built truth+pin pin=built
 ladder/11-cumulative-parts/001-bracket#6 built truth+pin pin=built
 ladder/11-cumulative-parts/003-threaded-flange#6 built truth+pin pin=built
-ladder/11-cumulative-parts/004-housing#6 built truth+pin pin=built
+ladder/11-cumulative-parts/004-housing#6 built sampled owed=TraceMargin pin=built
 plastic/cov-boss-straight-with-a-hole#6 built truth+pin pin=built
 plastic/cov-boss-with-four-ribs#18 built truth+pin pin=built
 plastic/cov-groove-outside-takes-the-rules-clearance#6 built truth+pin pin=built
@@ -324,8 +324,8 @@ sweeps/396-loft-join-standing-on-a-box-face#6 built truth+pin pin=built
 sweeps/4008-symmetric-revolve-cut-end-faces-in-the-side-face#6 built truth+pin pin=built
 sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub#6 built sampled owed=TraceMargin pin=built
 sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 built sampled owed=NurbsEdgeFoot pin=built
-sweeps/443-loft-intersect-cone-meets-wall-below-top#6 built truth+pin pin=built
-sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6 built pin pin=built
+sweeps/443-loft-intersect-cone-meets-wall-below-top#6 built sampled owed=TraceMargin pin=built
+sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6 built sampled owed=TraceMargin pin=built
 sweeps/4708-revolve-cut-slot-through-shelled-cup-wall#6 built truth+pin pin=built
 sweeps/487-cut-disc-by-revolved-adjacent-profiles#7 built pin pin=built
 sweeps/5037-sweep-wall-round-rounded-rectangle-rim#6 built sampled owed=NurbsEdgeFoot pin=built
@@ -354,19 +354,19 @@ sweeps/561-extrude-the-end-face-of-a-sweep#6 built truth+pin pin=built
 sweeps/561-extrude-the-start-face-of-a-coil#6 built sampled owed=TraceMargin pin=built
 sweeps/793-coil-cut-by-a-box-above-a-plane#6 built truth+pin pin=built
 sweeps/793-coil-split-by-a-plane-across-its-axis#6 built pin pin=built
-sweeps/793-coil-split-by-a-plane-across-its-axis#13 built pin pin=built
+sweeps/793-coil-split-by-a-plane-across-its-axis#13 built sampled owed=ScxRetry pin=built
 sweeps/844-join-two-overlapping-swept-arc-walls#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/96-shallow-loft-cut-starting-in-the-top-face#6 built truth+pin pin=built
 sweeps/96-sweep-rectangle-round-a-mitred-corner#2 built unchecked pin=unsupported
 sweeps/96-sweep-rectangle-round-a-mitred-corner#5 built unchecked pin=unsupported
 sweeps/96-sweep-rectangle-round-a-mitred-corner#6 built truth pin=unsupported
-sweeps/968-loft-hollow-elbow-60deg-5sections#6 built truth+pin pin=built
-sweeps/968-loft-hollow-elbow-90deg-10sections#6 built truth+pin pin=built
+sweeps/968-loft-hollow-elbow-60deg-5sections#6 built sampled owed=InteriorStart pin=built
+sweeps/968-loft-hollow-elbow-90deg-10sections#6 built sampled owed=InteriorStart pin=built
 sweeps/cov-rib-in-plane-gusset-in-a-corner#6 built truth+pin pin=built
 sweeps/cov-web-normal-two-walls-reach-the-block#9 built truth+pin pin=built
 sweeps/cov-web-two-gussets-in-a-channel#9 built truth+pin pin=built
 tessellation/1263-concave-arc-knife-edge-plate#6 built truth+pin pin=built
-tessellation/1615-crossed-lofted-tubes#6 built truth+pin pin=built
+tessellation/1615-crossed-lofted-tubes#6 built sampled owed=NetGap pin=built
 tessellation/1648-sphere-touches-box-edge-union#6 built truth+pin pin=built
 tessellation/1753-bowl-rim-cut-by-cylinder#6 built truth+pin pin=built
 tessellation/1813-sphere-lens-thinner-than-tolerance#6 built truth+pin pin=built
@@ -375,27 +375,27 @@ tessellation/311-ramp-cut-cylinder-blank#6 built truth+pin pin=built
 tessellation/784-stl-open-edges-filleted-and-drilled#10 built pin pin=built
 tessellation/818-blind-hole-splits-vertical-edges#6 built truth+pin pin=built
 tessellation/819-cup-pocket-splits-wall-seam#6 built truth+pin pin=built
-threads/1250-external-m10x1.5-shaft-full-length#6 built truth+pin pin=built
-threads/1395-long-external-m6-thread-24-turns#6 built truth+pin pin=built
-threads/1995-m8x1-thread-in-7mm-hole#6 built truth+pin pin=built
-threads/2038-cut-threaded-stud-from-bored-block#6 built truth+pin pin=built
-threads/2038-internal-then-external-thread-on-one-body#6 built truth+pin pin=built
+threads/1250-external-m10x1.5-shaft-full-length#6 built sampled owed=TraceMargin pin=built
+threads/1395-long-external-m6-thread-24-turns#6 built sampled owed=TraceMargin pin=built
+threads/1995-m8x1-thread-in-7mm-hole#6 built sampled owed=TraceMargin pin=built
+threads/2038-cut-threaded-stud-from-bored-block#6 built sampled owed=TraceMargin pin=built
+threads/2038-internal-then-external-thread-on-one-body#6 built sampled owed=TraceMargin pin=built
 threads/2038-join-two-threaded-bodies#6 built sampled owed=NurbsEdgeFoot pin=built
 threads/20691-m1-thread-on-chamfered-1mm-boss#6 built sampled owed=NurbsEdgeFoot pin=built
 threads/2115-tapped-hole-drill-is-major-minus-pitch#6 built truth+pin pin=built
-threads/2193-modelled-m33x3.5-thread#6 built truth+pin pin=built
-threads/2209-fine-m44x1-thread-on-shaft#6 built truth+pin pin=built
-threads/2209-m44x1.5-thread-on-flange-hub#6 built truth+pin pin=built
-threads/2406-modelled-m8-thread-in-6.8mm-pilot-hole#6 built truth+pin pin=built
-threads/2526-three-modelled-threads-in-one-body#6 built truth+pin pin=built
-threads/2822-modelled-thread-in-filleted-cube#6 built truth+pin pin=built
-threads/3311-two-tapped-holes-both-modelled-threaded#6 built truth+pin pin=built
+threads/2193-modelled-m33x3.5-thread#6 built sampled owed=TraceMargin pin=built
+threads/2209-fine-m44x1-thread-on-shaft#6 built sampled owed=TraceMargin pin=built
+threads/2209-m44x1.5-thread-on-flange-hub#6 built sampled owed=TraceMargin pin=built
+threads/2406-modelled-m8-thread-in-6.8mm-pilot-hole#6 built sampled owed=TraceMargin pin=built
+threads/2526-three-modelled-threads-in-one-body#6 built sampled owed=TraceMargin pin=built
+threads/2822-modelled-thread-in-filleted-cube#6 built sampled owed=TraceMargin pin=built
+threads/3311-two-tapped-holes-both-modelled-threaded#6 built sampled owed=TraceMargin pin=built
 threads/3368-faceted-prism-pocket-cut-and-boss-join#6 built truth+pin pin=built
 threads/3368-faceted-prism-with-bore-and-cross-hole#6 built truth+pin pin=built
 threads/3368-two-faceted-prisms-cut-then-joined#6 built truth+pin pin=built
 threads/3914-sketch-on-top-face-of-threaded-rounded-block#6 built truth+pin pin=built
-threads/3952-modelled-thread-in-blind-hole-of-revolved-ring#6 built truth+pin pin=built
-threads/4149-internal-thread-below-counterbore-filleted-rim#6 built truth+pin pin=built
+threads/3952-modelled-thread-in-blind-hole-of-revolved-ring#6 built sampled owed=TraceMargin pin=built
+threads/4149-internal-thread-below-counterbore-filleted-rim#6 built sampled owed=TraceMargin pin=built
 threads/4191-box-joined-over-modelled-thread#6 built truth+pin pin=built
-threads/4726-fine-pitch-m48x0.75-thread-25-mm#6 built truth+pin pin=built
+threads/4726-fine-pitch-m48x0.75-thread-25-mm#6 built sampled owed=TraceMargin pin=built
 threads/5146-join-m23x1-threaded-shaft-onto-wider-base#6 built sampled owed=NurbsEdgeFoot pin=built

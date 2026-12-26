@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Step 1: the boundary entity a point lies on, if any.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, UvSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceSide, ShellId, UvSide, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
@@ -24,13 +24,15 @@ pub(crate) fn on_entity(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Entity>, BodyqError> {
-    on_kinds(body, p, true, budget, stop)
+    on_kinds(body, None, p, true, budget, stop)
 }
 
-/// [`on_entity`], its face asked for only where `faces`: else `None` for a point on a face
+/// [`on_entity`], read of the faces of the shell `only` alone (every face when `None`), and its
+/// face asked for only where `faces`: else `None` for a point on a face
 /// alone, and no face's foot is searched.
 pub(crate) fn on_kinds(
     body: &Brep,
+    only: Option<ShellId>,
     p: Point3,
     faces: bool,
     budget: &mut Budget,
@@ -43,6 +45,13 @@ pub(crate) fn on_kinds(
     let mut edges: Vec<EdgeId> = Vec::new();
     for face in body.faces_meeting(pt) {
         stop.check()?;
+        if only.is_some_and(|s| {
+            FaceSide::BOTH
+                .into_iter()
+                .all(|side| face.shell(side).id() != s)
+        }) {
+            continue;
+        }
         if face
             .bounding_box()
             .is_some_and(|b| !b.contains_point(p, 0.0))

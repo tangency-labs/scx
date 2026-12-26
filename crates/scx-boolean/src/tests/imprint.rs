@@ -576,3 +576,50 @@ fn a_wall_ending_inside_a_face_imprints_a_slit() {
         );
     }
 }
+
+/// A crossing of two solids that neither face can be split along is refused where the caller says
+/// so (PF8419): here all but one of a corner's six sections are taken away. Dropped, it left both
+/// blocks whole. With one alone taken away, the two beside it are each kept on one of their faces,
+/// and nothing is refused here. A sheet that ends inside the block's faces has its sections end
+/// there too, truly: they are dropped and nothing is refused.
+#[test]
+fn a_crossing_lost_from_both_solids_is_refused() {
+    use crate::error::BooleanUnsupported;
+    let doc = Document::default();
+    let a = unit(doc);
+    let imprinted = |b: &Brep, keep: usize, dangling: Dangling| {
+        let ops = Operands { a: &a, b };
+        let mut budget = Budget::unlimited();
+        let mut i = run(&a, b).unwrap();
+        let mut f = face_face(ops, &mut i, &mut budget, &Stop::new()).unwrap();
+        f.sections.truncate(keep);
+        let proofs = Proofs::Prove;
+        imprint(
+            ops,
+            &i,
+            &f,
+            doc,
+            proofs,
+            dangling,
+            &mut budget,
+            &Stop::new(),
+        )
+    };
+    let corner = cuboid([0.5; 3], [1.5; 3], doc);
+    for (keep, pieces) in [(6, [1, 1, 1, 2, 2, 2]), (5, [1, 1, 1, 1, 2, 2])] {
+        let m = imprinted(&corner, keep, Dangling::Refused).unwrap();
+        assert_eq!(counts(&m, Side::A), pieces);
+    }
+    let lost = imprinted(&corner, 1, Dangling::Dropped).unwrap();
+    assert_eq!(counts(&lost, Side::A), [1; 6]);
+    assert_eq!(counts(&lost, Side::B), [1; 6]);
+    assert!(matches!(
+        imprinted(&corner, 1, Dangling::Refused),
+        Err(BooleanError::Unsupported(
+            BooleanUnsupported::OpenSection { .. }
+        ))
+    ));
+    let sheet = sheet_of([0.5, 0.25, 0.5], [1.5, 0.75, 1.5], 2, 0.5);
+    let ended = imprinted(&sheet, 6, Dangling::Refused).unwrap();
+    assert_eq!(counts(&ended, Side::A), [1; 6]);
+}

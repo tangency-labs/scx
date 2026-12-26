@@ -46,6 +46,54 @@ pub(super) fn cylinder(c: CylinderFace, p: Point3) -> Ivl {
     radial.sub_ulp(Ivl::from(c.radius.mm()))
 }
 
+// The entire supporting sphere is a superset of any trim. Preserve
+// exact coordinate-axis distances, including the centre and both poles.
+pub(super) fn sphere(s: &scx_surface::Sphere, p: Point3) -> Ivl {
+    let c = s.frame().origin();
+    let r = s.radius().mm();
+    let mut nonzero = p
+        .to_array()
+        .into_iter()
+        .zip(c.to_array())
+        .filter(|(a, b)| a != b);
+    let (x, y) = nonzero.next().unwrap_or((0., 0.));
+    if nonzero.next().is_none() {
+        let d = Ivl::difference(x.max(y), x.min(y));
+        if d.lo == d.hi {
+            return Ivl::difference(d.lo, r);
+        }
+    }
+    norm(offset(p, c)).sub_ulp(Ivl::from(r))
+}
+
+// A great-circle arc can itself attain the minimum over the complete
+// sphere. The kernel already compared its foot with both endpoints.
+// Never assume that a removed pole or the rest of that circle is present.
+pub(super) fn radial_edge(
+    face: scx_brep::Face<'_>,
+    s: &scx_surface::Sphere,
+    p: Point3,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, scx_field::Error> {
+    for use_ in face.uses() {
+        scx_field::charge(budget, stop, 1)?;
+        let edge = use_.edge();
+        if let scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(circle),
+            interval,
+        } = edge.shape()
+            && edge.geometry().accuracy.is_none()
+            && circle.frame().origin() == s.frame().origin()
+            && circle.radius() == s.radius()
+            && circle.covers_radial_foot(p, interval)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // Account for the rim's recorded deviation and the coincidence zone.
 // Recompute an upper endpoint for distance to the *other* witness from
 // its coordinates, also retaining the kernel's distance if larger.

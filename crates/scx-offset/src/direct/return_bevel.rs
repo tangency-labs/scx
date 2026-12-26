@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Return a bevel across the rim of a spherical recess. The extra
+//! Return a bevel or a straight end across a spherical recess. The extra
 //! material is a trapezoidal prism between the stationary sides,
 //! less the ball. At the intersection of the sides it becomes a
 //! triangular prism and the bevel disappears (row PF6506: also where
@@ -8,6 +8,7 @@
 //! its ridge, and short of that it is the local edit's.
 use super::{Brep, Cx, Done, FaceId, Moved, OffsetError, Surface, Vec3};
 use crate::thin::outward_plane;
+use scx_brep::op::{Closure, Mm, UsedUp};
 use scx_brep::{FaceSide, Origin, Origins};
 use scx_num::{frame::Frame, units::Length, vector2d::Point2, vector3d::Point3};
 use scx_planar::{Region, Segment};
@@ -18,7 +19,8 @@ struct Patch {
     span: scx_make::Span,
     boundary: Vec<Segment>,
     ball: (Frame, Length),
-    closes: bool,
+    /// Where the bevel closes, if it does.
+    closed: Option<(UsedUp, f64)>,
 }
 
 /// Allow just roundoff at contact. Bound the displacement along
@@ -32,16 +34,23 @@ fn closes_at(d: f64, limit: f64, da: f64, dc: f64, zone: f64) -> bool {
 /// off its face: in front of a plane whose whole circle on the sphere bounds `g`. The
 /// face, in the material behind that wall, has none of the sphere in front of it. Then the
 /// face reaches farthest toward `q` on its boundary.
-fn opens_at(b: &Brep, g: scx_brep::Face<'_>, q: Point3, zone: f64) -> bool {
+fn opens_at(
+    b: &Brep,
+    g: scx_brep::Face<'_>,
+    q: Point3,
+    zone: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<bool> {
     let Surface::Sphere(s) = g.surface() else {
-        return false;
+        return Some(false);
     };
     if g.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.) {
-        return false;
+        return Some(false);
     }
     // The arcs of each wall's circle on the ball: whole when they go once round.
     let mut round = std::collections::BTreeMap::new();
     for u in g.uses() {
+        tick()?;
         let e = u.edge();
         if let scx_brep::EdgeShape::Curve {
             curve: scx_curve::Curve::Circle(_),
@@ -52,12 +61,17 @@ fn opens_at(b: &Brep, g: scx_brep::Face<'_>, q: Point3, zone: f64) -> bool {
             *round.entry(wall).or_insert(0.) += interval.max() - interval.min();
         }
     }
-    round.into_iter().any(|(wall, arc)| {
-        arc >= core::f64::consts::TAU * (1. - EPS)
+    for (wall, arc) in round {
+        tick()?;
+        if arc >= core::f64::consts::TAU * (1. - EPS)
             && b.face(wall)
                 .and_then(outward_plane)
                 .is_some_and(|(at, v)| (q - at).dot(v) > zone)
-    })
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn plan(
@@ -72,17 +86,28 @@ fn plan(
     let face = b.face(id)?;
     // A recess wholly inside the bevel leaves a ring in it. Its other
     // boundary is one loop.
-    let ring = |l: &scx_brep::Loop<'_>| {
-        l.uses().all(|u| {
-            u.edge().fins().filter(|f| f.face != id).all(|f| {
-                matches!(
-                    b.face(f.face).map(scx_brep::Face::surface),
-                    Some(Surface::Sphere(_))
-                )
-            })
-        })
-    };
-    if face.loops().filter(|l| !ring(l)).count() != 1 {
+    let mut outside = false;
+    for lp in face.loops() {
+        tick()?;
+        let mut ring = true;
+        for u in lp.uses() {
+            tick()?;
+            if u.edge().fins().any(|f| {
+                f.face != id
+                    && !matches!(
+                        b.face(f.face).map(scx_brep::Face::surface),
+                        Some(Surface::Sphere(_))
+                    )
+            }) {
+                ring = false;
+                break;
+            }
+        }
+        if !ring && core::mem::replace(&mut outside, true) {
+            return None;
+        }
+    }
+    if !outside {
         return None;
     }
     let mut circle = false;
@@ -117,9 +142,9 @@ fn plan(
         let (a, v) = outward_plane(g)?;
         let c = v.dot(n);
         if c.abs() <= EPS {
-            caps.push((a, v));
+            caps.push((a, v, w));
         } else if c > EPS && v.cross(n).length() > EPS {
-            sides.push((a, v));
+            sides.push((a, v, w));
         } else {
             return None;
         }
@@ -128,7 +153,26 @@ fn plan(
         return None;
     }
     let ball = ball?;
-    let &[(base, z), (top, other)] = caps.as_slice() else {
+    // A recess crossing the outside edge of a planar end can
+    // become an isolated window as the end advances. The same
+    // sweep applies, with two parallel rails and no ridge.
+    let straight = caps.len() == 4 && sides.is_empty();
+    if straight {
+        if face.loops().len() != 1 {
+            return None;
+        }
+        let z = caps.first()?.1;
+        let y = z.cross(n);
+        caps.retain(|&(a, v, w)| {
+            if v.dot(z).abs() <= EPS && v.cross(y).length() <= EPS {
+                sides.push((a, v, w));
+                false
+            } else {
+                true
+            }
+        });
+    }
+    let &[(base, z, _), (top, other, _)] = caps.as_slice() else {
         return None;
     };
     if (z + other).length() > EPS || b.lumps().take(2).count() != 1 {
@@ -142,13 +186,18 @@ fn plan(
         return None;
     }
     let (mut l, mut r) = (None, None);
-    for (a, v) in sides {
+    let mut met = Vec::new();
+    for (a, v, w) in sides {
+        met.push(w);
         tick()?;
         let t = v.dot(y);
         if v.dot(z).abs() > EPS || t.abs() <= EPS {
             return None;
         }
-        let line = ((a - p).dot(v) / t, -v.dot(n) / t);
+        let line = (
+            (a - p).dot(v) / t,
+            if straight { 0. } else { -v.dot(n) / t },
+        );
         let slot = if t < 0. { &mut l } else { &mut r };
         if let Some((at, slope)) = *slot {
             // A cut through a rail can leave two planar neighbours
@@ -164,10 +213,24 @@ fn plan(
     if c - a <= zone {
         return None;
     }
-    let limit = (c - a) / (da - dc);
-    if !limit.is_finite() || limit <= zone {
-        return None;
+    if straight {
+        // Bound the error in treating the rails as parallel over
+        // the swept rectangle. Nothing here depends on the size
+        // of the rest of the solid or needs its spatial index.
+        let reach = p.max_dimension() + a.abs().max(c.abs()) + lo.abs().max(hi.abs()) + d;
+        if !reach.is_finite() || EPS * reach > zone {
+            return None;
+        }
     }
+    let ridge = if straight {
+        None
+    } else {
+        let limit = (c - a) / (da - dc);
+        if !limit.is_finite() || limit <= zone {
+            return None;
+        }
+        Some(limit)
+    };
     // Keep small retrims on the local path. In the moving plane the
     // clipped rectangle changes topology at a sphere tangency to
     // its interior, a rail, or a corner. Squared distance along each
@@ -176,11 +239,21 @@ fn plan(
     // rectangle and its arcs stay on the same sphere. Retrimming
     // those supports thus sweeps exactly the prism minus the ball.
     // Choose once, before constructing either result.
-    let closes = closes_at(d, limit, da, dc, zone);
+    let reached = ridge.filter(|&limit| closes_at(d, limit, da, dc, zone));
+    let closes = reached.is_some();
     if !closes {
         let q = frame.to_local(ball.0.origin());
         let r = ball.1.mm();
-        let mut event = false;
+        // An oblique notch can cross a chart pole before it clears
+        // a rail. Even just inside the stock the pole can make the
+        // joined trim hard to certify. Use the sweep for poles on
+        // the removed side or within one cap height of the cut.
+        // This only chooses the construction, never the tolerance.
+        let axis = ball.0.z().as_vec();
+        let height = (r + q.x).max(0.);
+        let mut event = straight
+            && q.x + r * axis.dot(n).abs() >= -height - zone
+            && [n, y, z].iter().all(|&v| axis.cross(v).length() > EPS);
         for (dy, slope) in [(0., 0.), (a - q.y, da), (c - q.y, dc)] {
             for dz in [0., lo - q.z, hi - q.z] {
                 let distance = |x: f64| Vec3::new(x - q.x, dy + slope * x, dz).length();
@@ -215,6 +288,7 @@ fn plan(
         if local.contains(&g.id()) {
             continue;
         }
+        super::end::charge_trim(g, tick)?;
         if g.bounding_box()
             .is_some_and(|bx| bx.span_along(p, n)[1] < -zone)
         {
@@ -225,7 +299,7 @@ fn plan(
             Surface::Plane(_) => true,
             Surface::Sphere(s) => {
                 let pole = s.frame().origin() + n * s.radius().mm();
-                (pole - p).dot(n) < -zone || opens_at(b, g, pole, zone)
+                (pole - p).dot(n) < -zone || opens_at(b, g, pole, zone, tick)?
             }
             _ => false,
         };
@@ -246,7 +320,7 @@ fn plan(
             }
         }
     }
-    let x = if closes { limit } else { d };
+    let x = reached.unwrap_or(d);
     let mut points = vec![Point2::new(0., a), Point2::new(x, a + x * da)];
     if !closes {
         points.push(Point2::new(x, c + x * dc));
@@ -257,12 +331,22 @@ fn plan(
         .zip(points.iter().cycle().skip(1))
         .map(|(&a, &b)| Segment::line(a, b))
         .collect();
+    let closed = reached.map(|limit| {
+        let at = p + n * limit + y * (a + limit * da) + z * (0.5 * (lo + hi));
+        let used = UsedUp {
+            face: id,
+            at: [at.x, at.y, at.z].map(Mm::new),
+            met,
+            asked: Some(Mm::new(d)),
+        };
+        (used, limit.min(d))
+    });
     Some(Patch {
         frame,
         span: scx_make::Span::new(Length::from_mm(lo), Length::from_mm(hi)),
         boundary,
         ball,
-        closes,
+        closed,
     })
 }
 
@@ -300,7 +384,7 @@ pub(super) fn restore(
     let patch = combine(&prism.body, &sphere.body, scx_boolean::BooleanOp::Subtract)?;
     let mut made: Done<Moved> = combine(b, &patch.body, scx_boolean::BooleanOp::Union)?.kind();
     made.report = patch.report.kind().then(made.report);
-    if !a.closes {
+    if a.closed.is_none() {
         for (g, src) in &mut made.changes.faces.created {
             if src.iter().any(|o| matches!(o, Origin::Operand(..)))
                 && made
@@ -323,9 +407,11 @@ pub(super) fn restore(
         return Err(invalid());
     }
     made = super::support_chart(made, id, request, cx, &mut budget)?;
-    cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+    cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+    let zone = b.resolution().zone().mm();
     made.report = scx_brep::op::Report {
         work: budget.used(),
+        closed: Closure::events(b, a.closed.into_iter().collect(), zone),
         ..made.report
     };
     Ok(Some(made))
@@ -378,12 +464,25 @@ mod tests {
             uses.filter(|u| u.edge().fins().any(|f| f.face != id))
                 .count()
         };
-        let read = |b: &Brep, id, q| opens_at(b, b.face(id).unwrap(), q, 1e-5);
+        let read =
+            |b: &Brep, id, q| opens_at(b, b.face(id).unwrap(), q, 1e-5, &mut || Some(())).unwrap();
         // out of y = 20 by 1: the seam is on the +x side, clear of the wall
         let (b, id) = recessed([10., 18., 10.]);
         assert_eq!(rim(&b, id), 1);
         assert!(read(&b, id, Point3::new(10., 21., 10.)));
         assert!(!read(&b, id, Point3::new(10., 15., 10.)));
+        let face = b.face(id).unwrap();
+        let mut visits = face.uses().count();
+        let at = Point3::new(10., 21., 10.);
+        // Even after scanning the arcs, reading the wall costs work.
+        assert_eq!(
+            opens_at(&b, face, at, 1e-5, &mut || {
+                visits = visits.checked_sub(1)?;
+                Some(())
+            }),
+            None
+        );
+        assert_eq!(visits, 0);
         // out of x = 20 by 1: the seam crosses the rim twice
         let (b, id) = recessed([18., 10., 10.]);
         assert_eq!(rim(&b, id), 2);

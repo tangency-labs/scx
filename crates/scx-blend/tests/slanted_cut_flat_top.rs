@@ -9,22 +9,39 @@
 //! lies below the flat all the way round: the flat's own rim is gone and the band is one ring,
 //! cut by the flat's plane. Every size from there on was refused.
 //!
-//! The volumes are integrals apart from any kernel: over the normal planes of the ball's centre
-//! curve (the whole ellipse where the wall and the cut, each moved in by the ball's radius,
-//! meet), what lies past the ball, or past its chord, and under the flat's plane; and the
-//! crease's own band by its chords along the crease inside that body. A chamfer's ball is the
-//! one its size gives at the wall edge's middle, `x = 0`, `y > 0`.
+//! The volumes are integrals apart from any kernel. For a round: over the normal planes of the
+//! ball's centre curve (the whole ellipse where the wall and the cut, each moved in by the ball's
+//! radius, meet), what lies past the ball and under the flat's plane; and the crease's own band by
+//! its chords along the crease inside that body.
+//!
+//! A chamfer's feet stand its distance `d` along each face from the edge, everywhere on the edge
+//! (D59, D70 = B, row `PF1992`). So over the planes square to the whole ellipse: the region between
+//! the edge, the point `d` along the cut's line, the point where the wall's section is `d` long,
+//! and their chord, clipped by the flat's plane and by the crease's chamfer; its area is summed
+//! along the edge, each piece weighted by `1 - k . r` (`k` the edge's curvature, `r` the way to
+//! the piece's centre, Pappus). What the crease's plane leaves of the body is an integral over
+//! `z` of cut discs. 4000 and 16000 planes agree to 1e-5. The same sum over the ball's planes gives
+//! the volumes that stood here while the size was read at the edge's middle alone.
+//!
+//! In a chamfer's plane at the back (`x = 0`, `y < 0`) the wall's section is its ruling, so the
+//! flat's rim is gone from `d = 3.1376` at `h` 25, `t` 0.3: the edge is 2.9484 over the flat there,
+//! over the cosine of 20 degrees.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, InsertError, Size, blend,
-    blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, InsertError, KeepError, Size,
+    blend, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, Origin};
-use scx_num::budget::Stop;
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, Origin, RegionId, ShellRecord,
+    VertexRecord,
+};
+use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -38,6 +55,8 @@ const MODES: [Proofs; 2] = [Proofs::Sample, Proofs::Prove];
 #[derive(Clone, Copy, PartialEq)]
 enum Post {
     Cone,
+    /// The cone narrowing 28 degrees.
+    Steep,
     Cylinder,
 }
 
@@ -56,13 +75,14 @@ fn slanted(post: Post, h: f64, t: f64, seam: f64) -> Slanted {
         [0.0, 0.0, 1.0],
         [fmath::cos(turn), fmath::sin(turn), 0.0],
     );
-    let tan = fmath::tan(20f64.to_radians());
+    let lean: f64 = if post == Post::Steep { 28.0 } else { 20.0 };
+    let tan = fmath::tan(lean.to_radians());
     let (top, radius, k) = match post {
-        Post::Cone => (25.0, 20.0, tan),
+        Post::Cone | Post::Steep => (25.0, 20.0, tan),
         Post::Cylinder => (40.0, 10.0, 0.0),
     };
     let whole = with_cx(|cx| match post {
-        Post::Cone => {
+        Post::Cone | Post::Steep => {
             scx_make::cone(&up, [mm(20.0), mm(20.0 - 25.0 * tan)], mm(25.0), cx)
                 .unwrap()
                 .body
@@ -98,6 +118,34 @@ impl Slanted {
     fn around(&self) -> Vec<EdgeId> {
         chain(&self.body, &edges_at(&self.body, &[self.wall, self.crease]))
     }
+
+    /// Every edge of the slanted face and of the flat top, and those of the flat's own rim.
+    fn all_round(&self) -> (Vec<EdgeId>, Vec<EdgeId>) {
+        let [_, cy, top] = self.crease;
+        let [_, wy, wz] = self.wall;
+        let fall = (top - wz) / (wy - cy);
+        let on = |at: &dyn Fn(Point3) -> bool| -> Vec<EdgeId> {
+            (self.body.edges())
+                .filter(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        [interval.min(), interval.mid(), interval.max()]
+                            .iter()
+                            .all(|t| at(curve.point(*t)))
+                    }
+                    EdgeShape::Collapsed => false,
+                })
+                .map(scx_brep::Edge::id)
+                .collect()
+        };
+        let mut all = on(&|p| (p.z - top + fall * (p.y - cy)).abs() < 1e-7);
+        let own: Vec<EdgeId> = on(&|p| (p.z - top).abs() < 1e-7)
+            .into_iter()
+            .filter(|e| !all.contains(e))
+            .collect();
+        assert!(!own.is_empty());
+        all.extend(&own);
+        (all, own)
+    }
 }
 
 fn run(
@@ -116,6 +164,19 @@ fn run(
         section,
     };
     blend(b, &[ask], &mut cx)
+}
+
+/// Each of `edges` in an ask of its own.
+fn apart_at(b: &Brep, edges: &[EdgeId], (size, section): (Size, Section)) -> Blended {
+    let asks: Vec<BlendAsk> = edges
+        .iter()
+        .map(|&e| BlendAsk {
+            edges: vec![e],
+            size: size.clone(),
+            section,
+        })
+        .collect();
+    with_cx(|cx| blend(b, &asks, cx)).unwrap()
 }
 
 /// Each of `edges` in an ask of its own, at the same round of `r`, under `opts`.
@@ -168,8 +229,9 @@ fn the_same_body_either_side_of_the_rims_end() {
         for (how, truth) in [
             (ball(3.3), 18_965.878_95),
             (ball(3.35), 18_964.931_01),
-            (flat(1.66), 18_904.921_71),
-            (flat(1.68), 18_902.322_36),
+            (flat(1.66), 18_937.048_75),
+            (flat(3.1), 18_785.264_93),
+            (flat(3.18), 18_773.483_93),
         ] {
             let name = format!("seam {seam} {how:?}");
             let out = built(&name, &s.body, s.around(), how, Proofs::Sample);
@@ -180,28 +242,29 @@ fn the_same_body_either_side_of_the_rims_end() {
 }
 
 /// Past it, both edges: the ring, and whether some of the flat is left between it and the crease's
-/// band (none at chamfer 4.5 and `h` 25, nor from round 2 at `h` 22).
+/// band (none at `h` 22, at chamfer 4.5 or from round 2). At `h` 23, `t` 0.8 a chamfer of 3 leaves the
+/// flat's rim, which goes at 5.54.
 #[test]
 fn both_edges_past_the_rims_end() {
     for (post, h, t, how, truth, flat_left) in [
-        (Post::Cone, 25.0, 0.3, flat(4.5), 17_951.643_16, false),
+        (Post::Cone, 25.0, 0.3, flat(4.5), 18_519.261_23, true),
         (Post::Cone, 25.0, 0.3, ball(4.5), 18_936.355_43, true),
         (Post::Cone, 25.0, 0.3, ball(8.0), 18_745.202_92, true),
         (Post::Cone, 25.0, 0.3, ball(11.0), 18_437.257_07, true),
         (Post::Cone, 22.0, 0.3, ball(2.0), 17_934.349_56, false),
         (Post::Cone, 22.0, 0.3, ball(8.0), 17_500.344_10, false),
-        (Post::Cone, 22.0, 0.3, flat(4.5), 16_578.366_38, false),
+        (Post::Cone, 22.0, 0.3, flat(4.5), 17_297.921_86, false),
         (Post::Cone, 23.0, 0.3, ball(2.0), 18_367.689_74, true),
         (Post::Cone, 23.0, 0.3, ball(6.0), 18_154.494_11, false),
         (Post::Cone, 26.0, 0.3, ball(4.5), 19_129.414_06, true),
         (Post::Cone, 27.0, 0.3, ball(6.0), 19_213.454_50, true),
         (Post::Cone, 21.0, 0.5, ball(2.0), 17_266.214_87, true),
         (Post::Cone, 21.0, 0.8, ball(3.5), 16_619.685_37, true),
-        (Post::Cone, 23.0, 0.8, flat(3.0), 14_910.483_1, false),
+        (Post::Cone, 23.0, 0.8, flat(3.0), 17_298.162_47, true),
         (Post::Cone, 25.0, 0.1, ball(2.0), 19_187.209_46, true),
         (Post::Cone, 25.0, 0.8, ball(6.0), 18_128.448_79, true),
         (Post::Cylinder, 40.0, 0.3, ball(4.0), 12_255.759_14, true),
-        (Post::Cylinder, 40.0, 0.3, flat(4.0), 11_724.726_13, true),
+        (Post::Cylinder, 40.0, 0.3, flat(4.0), 12_030.946_07, true),
     ] {
         let s = slanted(post, h, t, 0.0);
         let name = format!("h {h} t {t} {how:?}");
@@ -215,6 +278,36 @@ fn both_edges_past_the_rims_end() {
             near(&name, &out, truth, 1e-3);
             let top = if post == Post::Cone { 25.0 } else { 40.0 };
             assert_eq!(has_flat(&out, top), flat_left, "{name}");
+        }
+    }
+}
+
+/// The flat top left as a sliver 0.04 wide and 1.5 long, on a cone narrowing 28 degrees: the band
+/// takes all of it. Sized at one station the chamfer 0.5 took off 98 mm3 where 5.41 are due, with
+/// no word (rows `PF7434`, `PF1992`). The volumes are the body left as a height over the base, each
+/// height read off the band's own line through the point, and under the crease's plane.
+#[test]
+fn a_sliver_of_flat_top_goes_with_the_band() {
+    let s = slanted(Post::Steep, 23.0, 0.3, 0.0);
+    near("the body", &s.body, 14_795.382_825, 1e-3);
+    // not by the tangent chain: the flat's own rim leaves the corners less than 10 degrees off
+    let on_cut = |p: Point3| (p.z - 23.0 + 0.3 * p.y).abs() < 1e-7;
+    let edges: Vec<EdgeId> = (s.body.edges())
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.mid(), interval.max()].map(|t| on_cut(curve.point(t)))
+                    == [true; 3]
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    for (d, truth) in [(0.5, 14_789.972_200), (1.0, 14_773.961_129)] {
+        for proofs in MODES {
+            let name = format!("{d} {proofs:?}");
+            let out = built(&name, &s.body, edges.clone(), flat(d), proofs);
+            near(&name, &out, truth, 1e-3);
+            assert!(!has_flat(&out, 25.0), "{name}");
         }
     }
 }
@@ -242,16 +335,35 @@ fn the_ring_with_its_seam_at_the_creases_end() {
     }
 }
 
+/// The wall's seam beside a crossing (row `PF7321`): the ring's band and the crease's cross on the
+/// slanted face at an azimuth of 224.8 degrees, 0.04 mm from this seam. The march from the crossing
+/// stopped there and the size was refused `blend_whole_rim` in both modes, where it built with the
+/// seam at 0. The body is the same one, so its volume is the integral of
+/// [`both_edges_past_the_rims_end`].
+#[test]
+fn the_ring_with_its_seam_beside_a_crossing() {
+    let s = slanted(Post::Cone, 23.0, 0.3, 225.0);
+    for proofs in MODES {
+        let out = built("seam 225", &s.body, s.around(), ball(2.0), proofs);
+        near("seam 225", &out, 18_367.689_747, 3e-4);
+        assert!(has_flat(&out, 25.0));
+    }
+}
+
 /// The ring is one closed edge whatever the wall's seam is near: the crease's old ends parted the
 /// rim, and with the seam just past one of them (181, 350 degrees) a link shorter than the rail's
 /// own step round the wall was refused `blend_trim`, as was a cylinder's at `h` 41.
 #[test]
 fn the_ring_at_every_seam() {
-    for seam in [0.0, 1.0, 10.0, 90.0, 181.0, 190.0, 270.0, 350.0, 359.0] {
+    for seam in [
+        0.0, 1.0, 10.0, 90.0, 181.0, 189.0, 190.0, 195.0, 270.0, 350.0, 359.0,
+    ] {
         let s = slanted(Post::Cone, 25.0, 0.3, seam);
         let name = format!("seam {seam}");
-        let out = built(&name, &s.body, s.around(), flat(4.5), Proofs::Sample);
-        near(&name, &out, 17_951.643_16, 1e-3);
+        let made = run(&s.body, s.around(), flat(4.5), Proofs::Sample);
+        let out = made.unwrap_or_else(|e| panic!("{name}: {e:?}")).done.body;
+        near(&name, &out, 18_519.261_23, 1e-3);
+        sound(&name, &out);
     }
     let s = slanted(Post::Cylinder, 41.0, 0.3, 0.0);
     let out = built("cylinder", &s.body, s.around(), ball(6.0), Proofs::Sample);
@@ -391,7 +503,7 @@ fn a_corner_pick_keeps_the_corners_path() {
         Err(_) => {}
         Ok(made) => {
             sound("setback", &made.done.body);
-            assert_ne!(made.fills.len(), 0, "the pick was dropped");
+            assert_ne!(made.fills().len(), 0, "the pick was dropped");
         }
     }
 }
@@ -403,9 +515,9 @@ fn a_corner_pick_keeps_the_corners_path() {
 #[test]
 fn chamfers_whose_rails_cross_twice_when_run_on() {
     for (h, d, truth) in [
-        (27.0, 2.31, 19_174.563_9),
-        (27.0, 2.4, 19_165.957_1),
-        (26.9, 2.4, 19_154.731_4),
+        (27.0, 2.31, 19_195.876_36),
+        (27.0, 2.4, 19_190.518_23),
+        (26.9, 2.4, 19_181.509_18),
     ] {
         let s = slanted(Post::Cone, h, 0.3, 0.0);
         let out = built("run on", &s.body, s.around(), flat(d), Proofs::Sample);
@@ -431,10 +543,10 @@ fn past_the_slanted_face_is_refused_by_size() {
     let (rim, turn) = (s.wall[1], fmath::cos(fmath::atan(0.3)));
     let most = rim / (2.0 * turn);
     assert!((most - 6.388).abs() < 5e-4, "{most}");
-    // under it the ball passes the tightest bend of the ellipse, where planes square to the edge
+    // under it the round's ball passes the tightest bend of the ellipse, where planes square to the edge
     // stop cutting the band one to one, and the band is traced on the ball's centre ellipse (row
     // PF7256). Volumes by the integral
-    for (how, truth) in [(flat(6.0), 17_088.498_0), (ball(12.0), 18_304.105_9)] {
+    for (how, truth) in [(flat(6.0), 18_109.939_72), (ball(12.0), 18_304.105_9)] {
         for proofs in MODES {
             let out = built("large", &s.body, s.around(), how.clone(), proofs);
             let v = vol(&out);
@@ -540,4 +652,378 @@ fn separate_asks_name_their_own_edges() {
         }
     }
     assert_ne!(of_crease, 0);
+}
+
+/// The flat's own rim picked with the other two, as the tangent chain picks it where it leaves the
+/// corners within ten degrees (row `PF8677`): its band is cut off the ring's body, down to a sliver
+/// of 1e-4 mm3 on the cone of 28 degrees at `h` 23. That was refused `blend_unrolled`, and larger
+/// flats `blend_corner`. The volumes are the body left as a height over the base, under the ring's
+/// chord, the crease's plane and the cone from `d` in along the flat to `d` down the wall.
+#[test]
+fn the_flats_own_rim_picked_too() {
+    for (post, h, d, truth) in [
+        (Post::Steep, 23.0, 0.1, 14_795.164_615),
+        (Post::Steep, 23.0, 0.5, 14_789.972_088),
+        (Post::Steep, 23.0, 1.0, 14_773.961_015),
+        (Post::Steep, 23.0, 3.0, 14_610.783_447),
+        (Post::Cone, 22.6, 3.0, 17_924.154_077),
+        (Post::Cone, 23.0, 3.0, 18_084.337_736),
+        (Post::Cone, 23.0, 5.0, 17_591.553_711),
+        (Post::Cylinder, 37.6, 1.0, 11_776.638_879),
+        (Post::Cylinder, 38.0, 3.0, 11_660.970_041),
+        (Post::Cylinder, 40.0, 5.0, 11_674.782_547),
+    ] {
+        let s = slanted(post, h, 0.3, 30.0);
+        let (picks, own) = s.all_round();
+        for proofs in MODES {
+            let name = format!("h {h} chamfer {d}");
+            let out = built(&name, &s.body, picks.clone(), flat(d), proofs);
+            near(&name, &out, truth, 1e-3);
+        }
+        // the rim's own ask is the one its band names
+        let apart = apart_at(&s.body, &picks, flat(d));
+        let of_own: Vec<usize> = (apart.made.iter())
+            .filter(|m| own.contains(&m.edge()))
+            .map(scx_blend::MadeFace::ask)
+            .collect();
+        assert!(!of_own.is_empty(), "h {h} chamfer {d}");
+        assert!(
+            of_own.iter().all(|&a| own.contains(&picks[a])),
+            "{of_own:?}"
+        );
+        near("apart", &apart.done.body, truth, 1e-3);
+    }
+}
+
+/// Where each of the three bands ends: the height of the body left, at points about the axis, on
+/// the ray through the crease's old end and round the circle that crosses the mitre of the wall's
+/// band and the flat rim's, with the crease picked and left out, at both of its ends. A volume says
+/// what was taken and not where. The heights are the least of the flat, the wall's chord, the
+/// crease's plane and the rim's cone there, each by its own closed form or Newton's method; beside
+/// every change of band stands a point of each.
+#[test]
+fn a_section_through_each_corner_shows_where_the_bands_end() {
+    /// Radius, azimuth in degrees, the height with the crease picked and with it left out.
+    type Row = [f64; 4];
+    let cases: [(Post, f64, f64, &[Row]); 3] = [
+        (
+            Post::Cylinder,
+            37.6,
+            1.0,
+            &[
+                [8.7, -53.130, 39.687_997, 39.687_997],
+                [8.95, -53.130, 39.729_944, 39.747_997],
+                [9.3, -53.130, 39.546_376, 39.546_376],
+                [8.3, -75.0, 39.855_753, 40.0],
+                [9.65, -75.0, 39.35, 39.35],
+                [9.65, -58.0, 39.35, 39.35],
+                [9.65, -54.0, 39.291_607, 39.291_607],
+                [9.65, -20.0, 37.915_647, 37.915_647],
+            ],
+        ),
+        (
+            Post::Cylinder,
+            38.0,
+            3.0,
+            &[
+                [5.0, -41.810, 38.999_994, 38.999_994],
+                [6.7, -41.810, 39.236_798, 39.339_992],
+                [7.5, -41.810, 39.032_481, 39.032_481],
+                [8.95, -75.0, 38.05, 38.05],
+                [8.95, -51.0, 38.05, 38.05],
+                [8.95, -46.0, 37.957_617, 37.957_617],
+                [8.95, -20.0, 36.889_961, 36.889_961],
+            ],
+        ),
+        (
+            Post::Cone,
+            23.0,
+            3.0,
+            &[
+                [5.0, -37.704, 23.917_373, 23.917_373],
+                [7.4, -37.704, 24.245_468, 24.357_713],
+                [8.6, -37.704, 24.072_347, 24.072_347],
+                [9.851, -75.0, 23.634_416, 23.634_416],
+                [9.851, -51.0, 23.634_416, 23.634_416],
+                [9.851, -46.0, 23.561_854, 23.561_854],
+                [9.851, -20.0, 22.781_264, 22.781_264],
+            ],
+        ),
+    ];
+    for (post, h, d, rows) in cases {
+        let s = slanted(post, h, 0.3, 30.0);
+        let (picks, _) = s.all_round();
+        let crease = edges_at(&s.body, &[s.crease]);
+        let left_out: Vec<EdgeId> = (picks.iter().copied())
+            .filter(|e| !crease.contains(e))
+            .collect();
+        assert_eq!(left_out.len() + 1, picks.len());
+        for proofs in MODES {
+            for (column, edges) in [(2, &picks), (3, &left_out)] {
+                let name = format!("h {h} chamfer {d} column {column}");
+                let out = built(&name, &s.body, edges.clone(), flat(d), proofs);
+                for row in rows {
+                    let turn = row[1].to_radians();
+                    for side in [1.0, -1.0] {
+                        let (x, y) = (side * row[0] * fmath::cos(turn), row[0] * fmath::sin(turn));
+                        for (off, solid) in [(-2e-4, true), (2e-4, false)] {
+                            let p = Point3::new(x, y, row[column] + off);
+                            let is = holds(&out, p);
+                            assert_eq!(is, solid, "{name} {proofs:?} {row:?} side {side}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether `p` is in the material of `b`.
+fn holds(b: &Brep, p: Point3) -> bool {
+    let mut budget = Budget::unlimited();
+    match scx_bodyq::classify_point(b, p, &mut budget, &Stop::new()).unwrap() {
+        scx_bodyq::PointClass::In(r) => b.region(r).unwrap().is_solid(),
+        on => panic!("{p:?}: {on:?}"),
+    }
+}
+
+/// The body's other solids are not the picks': the cone's tool runs on past its band's feet, and a
+/// block of its own in its way went with no word (0.6 clear of the post, below the prism that was
+/// checked). It stays, faces and all, there and right over the flat.
+#[test]
+fn a_solid_beside_the_post_goes_through_untouched() {
+    let s = slanted(Post::Cylinder, 37.6, 0.3, 30.0);
+    let (_, own) = s.all_round();
+    for (lo, hi) in [
+        ([10.6, -0.2, 38.65], [10.8, 0.2, 38.85]),
+        ([-1.0, -9.0, 40.5], [1.0, -8.0, 41.5]),
+    ] {
+        let block = block(lo, hi);
+        let body = union(&s.body, &block);
+        assert_eq!(body.lumps().count(), 2);
+        let two = Slanted { body, ..s };
+        let (picks, rim) = two.all_round();
+        assert_eq!(rim.len(), own.len());
+        let beside: Vec<FaceId> = (two.body.faces())
+            .filter(|f| {
+                let b = f.bounding_box().unwrap();
+                (b.min().z > hi[2] - 1.5) && (b.max().z < hi[2] + 1e-3) && {
+                    let m = b.mid();
+                    (0..3).all(|i| {
+                        let m = [m.x, m.y, m.z][i];
+                        m > lo[i] - 1e-3 && m < hi[i] + 1e-3
+                    })
+                }
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(beside.len(), 6);
+        for proofs in MODES {
+            let name = format!("beside {lo:?} {proofs:?}");
+            let made = run(&two.body, picks.clone(), flat(1.0), proofs)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let out = &made.done.body;
+            sound(&name, out);
+            assert_eq!(out.lumps().count(), 2, "{name}");
+            near(&name, out, 11_776.638_879 + vol(&block), 1e-3);
+            for &f in &beside {
+                let now: Vec<FaceId> = (out.faces().map(scx_brep::Face::id))
+                    .filter(|&g| {
+                        let from = made.done.changes.faces.origins(g);
+                        from.map_or(g == f, |os| os.contains(Origin::Face(f)))
+                    })
+                    .collect();
+                assert_eq!(now.len(), 1, "{name}: {f:?} is {now:?}");
+                assert!(made.made.iter().all(|m| m.face() != now[0]), "{name}");
+            }
+        }
+    }
+}
+
+/// `b` and beside it, apart from it, what is in space with no solid.
+fn with(b: &Brep, loose: &Brep) -> Brep {
+    scx_brep::compound(&[b, loose], &Document::default())
+        .unwrap()
+        .0
+}
+
+/// A vertex in space.
+fn point(at: [f64; 3]) -> Brep {
+    let mut d = Draft::new();
+    let v = d
+        .add_vertex(VertexRecord::new(Point3::new(at[0], at[1], at[2])))
+        .unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.lone_vertices.push(v);
+    d.add_shell(shell).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// A straight wire of 2 along x.
+fn wire(at: [f64; 3]) -> Brep {
+    let mut d = Draft::new();
+    let from = Point3::new(at[0], at[1], at[2]);
+    let ends = [0.0, 2.0].map(|x| {
+        d.add_vertex(VertexRecord::new(from + Vec3::new(x, 0.0, 0.0)))
+            .unwrap()
+    });
+    let e = d
+        .add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: Curve::Line(Line::new(from, Vec3::X).unwrap()),
+                interval: Extent1d::new(0.0, 2.0).unwrap(),
+            },
+            ends,
+        ))
+        .unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.wires.push(e);
+    d.add_shell(shell).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// One face of a cube of 2, alone.
+fn sheet(at: [f64; 3]) -> Brep {
+    let cube = block(at, at.map(|x| x + 2.0));
+    let gone: Vec<FaceId> = cube.faces().skip(1).map(scx_brep::Face::id).collect();
+    cube.without_faces(&gone, &Document::default()).unwrap()
+}
+
+/// How many faces have no solid, wires and lone vertices `b` has.
+fn in_space(b: &Brep) -> [usize; 3] {
+    let sheets = b.faces().filter(|f| {
+        !scx_brep::FaceSide::BOTH
+            .iter()
+            .any(|&s| f.shell(s).region().is_solid())
+    });
+    let count = |of: &dyn Fn(scx_brep::Shell<'_>) -> usize| b.shells().map(of).sum();
+    [
+        sheets.count(),
+        count(&|s| s.wires().count()),
+        count(&|s| s.lone_vertices().count()),
+    ]
+}
+
+/// What is in the body with no solid, a vertex, a wire or a sheet, stays as it is or the picks are
+/// refused by name; it went with no word where a block in the cone's way was set aside, which only a
+/// solid can be. Clear of the cuts it stays, with the block beside it too where that is in no cut's
+/// way (the flat's own rim left out), as the ring built without the rim has always kept it. A vertex
+/// or a wire over the flat, in the way itself, went with no word there too.
+#[test]
+fn what_is_in_space_stays_or_is_refused_by_name() {
+    let s = slanted(Post::Cylinder, 37.6, 0.3, 30.0);
+    let beside = union(&s.body, &block([10.6, -0.2, 38.65], [10.8, 0.2, 38.85]));
+    let (far, over) = ([70.0, 0.0, 0.0], [0.0, -9.0, 41.0]);
+    for (kind, thing) in [(0, sheet as fn([f64; 3]) -> Brep), (1, wire), (2, point)] {
+        for (post, at, own, kept) in [
+            (&s.body, far, true, true),
+            (&beside, far, true, false),
+            (&s.body, over, true, false),
+            (&s.body, far, false, true),
+            (&beside, far, false, true),
+            (&s.body, over, false, false),
+        ] {
+            let two = Slanted {
+                body: with(post, &thing(at)),
+                ..s
+            };
+            let was = in_space(&two.body);
+            assert_eq!(was[kind], 1, "{was:?}");
+            for proofs in MODES {
+                let picks = if own { two.all_round().0 } else { two.around() };
+                let name = format!("kind {kind} at {at:?} own rim {own} {proofs:?}");
+                match run(&two.body, picks, flat(1.0), proofs) {
+                    Ok(made) => {
+                        assert!(kept, "{name}");
+                        let out = &made.done.body;
+                        assert_eq!(in_space(out), was, "{name}");
+                        assert_eq!(out.lumps().count(), post.lumps().count(), "{name}");
+                    }
+                    Err(InsertError::WholeRim {
+                        cause: KeepError::Loose,
+                        ..
+                    }) => assert!(!kept, "{name}"),
+                    // a face over the flat, the rim not picked: the corners' own path answers
+                    Err(e) => assert!(!kept && !own && kind == 0, "{name}: {e:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// A solid that touches the post at one vertex is kept with it, alone and with a block set aside: no
+/// solid is lost and the band takes what it takes off the post alone.
+#[test]
+fn a_solid_touching_at_a_vertex_goes_with_the_post() {
+    let s = slanted(Post::Cylinder, 37.6, 0.3, 30.0);
+    let foot = (s.body.vertices())
+        .map(scx_brep::Vertex::point)
+        .find(|p| p.z == 0.0)
+        .unwrap();
+    // the seam's foot, at 30 degrees: the block's own corner there lies outside the wall's tangent
+    let touching = block([foot.x, foot.y, -2.0], [foot.x + 2.0, foot.y + 2.0, 0.0]);
+    let loose = block([10.6, -0.2, 38.65], [10.8, 0.2, 38.85]);
+    let doc = Document::default();
+    for others in [vec![&touching], vec![&touching, &loose]] {
+        let all: Vec<&Brep> = [&s.body].into_iter().chain(others).collect();
+        let two = Slanted {
+            body: scx_brep::compound(&all, &doc).unwrap().0,
+            ..s
+        };
+        assert_eq!(two.body.region_contacts().len(), 1);
+        for proofs in MODES {
+            let name = format!("{} solids {proofs:?}", all.len());
+            let made = run(&two.body, two.all_round().0, flat(1.0), proofs)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let out = &made.done.body;
+            assert_eq!(out.lumps().count(), all.len(), "{name}");
+            let beside: f64 = all.iter().skip(1).map(|b| vol(b)).sum();
+            near(&name, out, 11_776.638_879 + beside, 1e-3);
+        }
+    }
+}
+
+/// A block on the post's own wall, in what the cone's tool takes past its band and under the prism:
+/// refused naming a face of it. Lower down it is clear, and the band takes what it takes off the
+/// post alone.
+#[test]
+fn a_block_on_the_wall_beside_the_flats_rim_is_refused_or_clear() {
+    let s = slanted(Post::Cylinder, 37.6, 0.3, 30.0);
+    let on_wall = |z: [f64; 2]| Slanted {
+        body: union(&s.body, &block([-0.2, -10.8, z[0]], [0.2, -9.5, z[1]])),
+        ..s
+    };
+    for proofs in MODES {
+        let near_rim = on_wall([38.65, 38.85]);
+        let refused = run(&near_rim.body, near_rim.all_round().0, flat(1.0), proofs);
+        let Err(InsertError::WholeRim {
+            cause: KeepError::Beside { face },
+            ..
+        }) = refused
+        else {
+            panic!("{proofs:?}: {:?}", refused.map(|m| vol(&m.done.body)));
+        };
+        let b = near_rim.body.face(face).unwrap().bounding_box().unwrap();
+        assert!(b.min().z > 38.6 && b.max().z < 38.9, "{b:?}");
+
+        let low = on_wall([38.0, 38.3]);
+        let out = built("low", &low.body, low.all_round().0, flat(1.0), proofs);
+        let (taken, alone) = (vol(&low.body) - vol(&out), vol(&s.body) - 11_776.638_879);
+        assert!((taken - alone).abs() < 1e-3, "{taken}, not {alone}");
+    }
+}
+
+/// Where the bands take the whole slanted face, all three picks are refused naming the size at which
+/// they just leave some of it, and here that size builds. It speaks of the slanted face alone: a
+/// smaller size may still be refused for a mitre elsewhere.
+#[test]
+fn the_size_named_with_the_flats_own_rim_builds() {
+    let s = slanted(Post::Cone, 27.0, 0.3, 30.0);
+    let (picks, _) = s.all_round();
+    let refused = run(&s.body, picks.clone(), flat(4.0), Proofs::Sample);
+    let Err(InsertError::TooLarge { fits, .. }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!((fits - 2.476).abs() < 0.01, "{fits}");
+    built("the size named", &s.body, picks, flat(fits), Proofs::Sample);
 }

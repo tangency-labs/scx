@@ -171,6 +171,9 @@ fn a_weak_saddle_on_the_rim_is_traced_through_its_node() {
         }
         // Points along the branch lie on the cylinder within its bound.
         let bound = br.certificate.curve.to_surfaces().mm();
+        // The node squares' edges are not all proved (row PF7363): a piece lost at one is in
+        // their group's box, wider than the tolerance here, and the bound stated holds the box.
+        assert!(bound > Resolution::DEFAULT.approx().mm(), "{bound}");
         for k in 0..=16 {
             let s = d.min() + (d.max() - d.min()) * f64::from(k) / 16.0;
             let q = Point3::from(

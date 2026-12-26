@@ -192,6 +192,11 @@ pub enum ReadCause {
     /// Where the caller states the writer ([`WrittenBy`](crate::WrittenBy)), only a lead past
     /// the spine's start is. Refused, so a cache replays the operation. [`ErrorKind::Refused`].
     FirstLeadOnly,
+    /// A support's leads (`Support::leads`) spelled as format versions 21 to 31 wrote them, with
+    /// no side of the seam each face lies on (`RolledOff::fin`, row `PF5695`), read alone, with
+    /// no blend whose spine tells it (`Blend::with_lead_sides`): the length along a led section
+    /// is signed by that side. No body or blend is refused so. [`ErrorKind::Refused`].
+    UnsidedLead,
     /// A support is said to stand for an analytic surface it is not proved to be over the scope
     /// recorded, within the accuracy recorded and the one of the model read into (row
     /// `PF6347`): [`StandIn::proved`]'s cause. The blend's exact class would be read from the
@@ -245,6 +250,7 @@ impl ReadCause {
             | Self::BadInterval
             | Self::UnledChords
             | Self::FirstLeadOnly
+            | Self::UnsidedLead
             | Self::BadAccuracy
             | Self::BadRemoved
             | Self::BadReads { .. }
@@ -298,6 +304,7 @@ impl ReadCause {
             Self::BadInterval => "bad_interval",
             Self::UnledChords => "unled_chords",
             Self::FirstLeadOnly => "first_lead_only",
+            Self::UnsidedLead => "unsided_lead",
             Self::StandIn(_) => "bad_stand_in",
             Self::BadAccuracy => "bad_accuracy",
             Self::BadRemoved => "bad_removed",
@@ -348,6 +355,9 @@ impl fmt::Display for ReadCause {
             ),
             Self::FirstLeadOnly => {
                 f.write_str("a led support of format version 23 recorded its first lead alone")
+            }
+            Self::UnsidedLead => {
+                f.write_str("a support read with no spine recorded no side of its lead's seam")
             }
             Self::BadAccuracy => f.write_str("a recorded accuracy is negative"),
             Self::BadRemoved => f.write_str(
@@ -449,6 +459,15 @@ pub enum WriteCause {
         /// The enum ([`Tag::RECORD`](crate::Tag::RECORD) of its kinds).
         record: &'static str,
     },
+    /// A list past the format's own cap for it, which a reader refuses
+    /// ([`ReadCause::TooMany`]): written, the record could not be read back (row `PF5695`, a
+    /// support's chain of leads past `limit`). [`ErrorKind::Exhausted`], as the reader's.
+    TooMany {
+        /// The entries.
+        count: usize,
+        /// The cap.
+        limit: u32,
+    },
 }
 
 impl WriteCause {
@@ -457,7 +476,7 @@ impl WriteCause {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::NonFinite => ErrorKind::Refused,
-            Self::TooLong { .. } => ErrorKind::Exhausted,
+            Self::TooLong { .. } | Self::TooMany { .. } => ErrorKind::Exhausted,
             Self::MixedRational { .. } => ErrorKind::Defect,
             Self::NoRecord { .. } => ErrorKind::Unsupported,
         }
@@ -471,6 +490,7 @@ impl WriteCause {
             Self::TooLong { .. } => "too_long",
             Self::MixedRational { .. } => "mixed_rational",
             Self::NoRecord { .. } => "no_record",
+            Self::TooMany { .. } => "too_many",
         }
     }
 }
@@ -485,6 +505,9 @@ impl fmt::Display for WriteCause {
                 "a rational {record} keeps neither its points nor its homogeneous points exactly"
             ),
             Self::NoRecord { record } => write!(f, "this {record} kind has no record"),
+            Self::TooMany { count, limit } => {
+                write!(f, "{count} entries are over the format's cap of {limit}")
+            }
         }
     }
 }
@@ -516,6 +539,7 @@ impl scx_brep::Located for ReadCause {
             | Self::BadInterval
             | Self::UnledChords
             | Self::FirstLeadOnly
+            | Self::UnsidedLead
             | Self::StandIn(..)
             | Self::BadAccuracy
             | Self::BadRemoved

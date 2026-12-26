@@ -112,7 +112,11 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
             else {
                 return None;
             };
-            if runs.insert(g.id(), v).is_some() || g.geometry().accuracy.is_some() {
+            // a length inside the resolution says no more than none (row PF8011)
+            if runs.insert(g.id(), v).is_some()
+                || g.accuracy()
+                    .is_some_and(|r| r.beyond(b.resolution().zone()))
+            {
                 return None;
             }
             let ray = if g.ends()[0] == v {
@@ -553,7 +557,7 @@ pub(super) fn over(
         cx,
         budget,
     )?;
-    if !first.done.report.is_clean() || !first.fills.is_empty() {
+    if !first.done.report.is_clean() || first.corners.iter().any(crate::MadeCorner::is_filled) {
         return Err(lost());
     }
     let [wall] = first.made.as_slice() else {
@@ -602,7 +606,7 @@ pub(super) fn over(
         });
     }
     let last = roll(support, &asks, opts, cx, budget)?;
-    if !last.done.report.is_clean() || !last.fills.is_empty() {
+    if !last.done.report.is_clean() || last.corners.iter().any(crate::MadeCorner::is_filled) {
         return Err(lost());
     }
     let Some(id) = one(last.done.changes.faces.kept(wall.face).into_iter()) else {

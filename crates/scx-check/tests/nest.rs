@@ -21,7 +21,9 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, RegionId, ShellId, VertexId};
-use scx_check::{Breach, Contacts, ContractError, contract, contract_since};
+use scx_check::{
+    Breach, Contacts, ContractError, Finding, Scope, Undecided, check, contract, contract_since,
+};
 use scx_curve::ParamShift;
 use scx_num::budget::Stop;
 use scx_num::extent2d::Extent2d;
@@ -40,6 +42,27 @@ fn run<T>(b: &Brep, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 
 fn full(b: &Brep) -> Result<(), ContractError> {
     run(b, |cx| contract(b, cx, Contacts::Refused)).map(|_| ())
+}
+
+/// What the Full check says of the shells' sides, proved and open.
+fn sides(b: &Brep) -> (Vec<Finding>, Vec<Undecided>) {
+    let found = run(b, |cx| check(b, cx, Scope::Full)).unwrap();
+    let side = |f: &Finding| {
+        matches!(
+            f,
+            Finding::InsideOut { .. } | Finding::ShellMisplaced { .. }
+        )
+    };
+    let open = |u: &Undecided| {
+        matches!(
+            u,
+            Undecided::InsideOut { .. } | Undecided::ShellMisplaced { .. }
+        )
+    };
+    (
+        found.list.into_iter().filter(side).collect(),
+        found.undecided.into_iter().filter(open).collect(),
+    )
 }
 
 fn scoped(b: &Brep, base: &Brep) -> Result<(), ContractError> {
@@ -179,6 +202,7 @@ fn a_cavity_in_place_is_proved() {
     for nurbs in [false, true] {
         let b = cavity(nurbs);
         full(&b).unwrap_or_else(|e| panic!("nurbs {nurbs}: {e:?}"));
+        assert_eq!(sides(&b), (vec![], vec![]), "nurbs {nurbs}");
     }
 }
 
@@ -196,6 +220,8 @@ fn a_cavity_outside_its_skin_is_refused() {
             other: p.skin,
         };
         assert_eq!(broken(full(&out)), want, "nurbs {nurbs}");
+        let misplaced = Finding::ShellMisplaced { shell: p.lining };
+        assert_eq!(sides(&out), (vec![misplaced], vec![]), "nurbs {nurbs}");
         full(&base).unwrap();
         let proved = run(&base, |cx| contract(&base, cx, Contacts::Refused)).unwrap();
         assert_eq!(
@@ -233,6 +259,11 @@ fn a_lump_in_the_outside_inside_another_is_refused() {
             },
             "nurbs {nurbs}"
         );
+        assert!(
+            matches!(sides(&b), (list, open) if open.is_empty()
+                && matches!(list[..], [Finding::ShellMisplaced { .. }])),
+            "nurbs {nurbs}"
+        );
     }
 }
 
@@ -258,5 +289,17 @@ fn shell_side_reads_one_shell() {
         assert_eq!(side(p.lining, far), Some(ShellSide::Unbounded));
         let corner = b.vertex(p.vertices[0]).unwrap().point();
         assert_eq!(side(p.lining, corner), None, "{nurbs}");
+        // A hair either side of the skin tells no side (PF8415), past the coincidence it does.
+        let out = b.bounding_box().unwrap();
+        let end = b
+            .faces()
+            .filter_map(|f| f.inner_point())
+            .find(|q| (q.x - out.max().x).abs() < 1e-3)
+            .unwrap();
+        for d in [2e-6, -2e-6] {
+            assert_eq!(side(p.skin, end + Vec3::X * d), None, "{nurbs} {d:e}");
+        }
+        let past = end + Vec3::X * 1e-4;
+        assert_eq!(side(p.skin, past), Some(ShellSide::Unbounded), "{nurbs}");
     }
 }

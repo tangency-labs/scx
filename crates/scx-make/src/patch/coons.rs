@@ -2,7 +2,10 @@
 //! The Coons patch of four curves and its net (module docs of `patch`).
 
 use scx_brep::op::Cx;
+use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
@@ -10,7 +13,8 @@ use scx_nurbs_surface::NurbsSurface;
 use scx_nurbs_surface::coons::{self, lerp};
 
 use super::{
-    ArcForm, CoonsFaces, H, PatchError, PatchSide, defect, held, looped, side_bound, target,
+    ArcForm, CoonsFaces, H, PatchError, PatchSide, defect, held, lift, looped, project, side_bound,
+    target, with_ends,
 };
 use crate::Made;
 use crate::face::{Bound, face};
@@ -99,7 +103,15 @@ fn patch(
         return Err(defect("four sides"));
     };
     let (b, r) = (&s0.work, &s1.work);
-    let (t, l) = (s2.back()?, s3.back()?);
+    let (mut t, mut l) = (s2.back()?, s3.back()?);
+    // Opposite arcs whose divisions differ by rounding alone are written on one.
+    let [g0, g1, g2, g3] = sides;
+    if let Some(c) = on_one_division(&(g0, b, s0.turned), &(g2, &t, !s2.turned))? {
+        t = c;
+    }
+    if let Some(c) = on_one_division(&(g1, r, s1.turned), &(g3, &l, !s3.turned))? {
+        l = c;
+    }
     let w = match wall {
         Some(tol) => plane_of(b, r, &t, &l, tol)?,
         None => None,
@@ -142,6 +154,83 @@ fn patch(
     })
 }
 
+/// How many ulps of its angles (of a whole turn at least) an arc's division carries by rounding:
+/// as many as [`scx_curve`]'s quarter arcs allow an end past a break.
+const ANGLE_ULPS: f64 = 64.0;
+
+/// `other`'s working curve written on `one`'s division, for two opposite sides that are arcs
+/// divided alike but for the rounding of their angles; `None` for any other pair, and where the
+/// two knot vectors are equal already.
+///
+/// An arc is divided at its circle's quarters. Two congruent arcs opposite each other (the ends
+/// of a cylinder's piece) are divided at the same shares, but each share is read from the arc's
+/// own angles, so they came out a few ulps apart, and the pair held both: a span `1.7e-16` wide,
+/// where the net has no direction to enclose (row PF7472). Where an arc is divided is no part of
+/// its shape. So `other` is made once more, as `one` turned and scaled onto the other circle,
+/// start on start: the same weights and, bit for bit, the same knots, each control point where
+/// that arc of the circle has it. No curve's knot is moved under it. The side's distance from
+/// the patch is proved against its own curve as every side's is ([`side_bound`]).
+///
+/// Each side is given with its working curve and whether that runs against the curve as given.
+fn on_one_division(
+    one: &(&PatchSide, &NurbsCurve<4>, bool),
+    other: &(&PatchSide, &NurbsCurve<4>, bool),
+) -> Result<Option<NurbsCurve<4>>, PatchError> {
+    let (a, b) = (one.1, other.1);
+    let (Curve::Circle(from), Curve::Circle(onto)) = (&one.0.curve, &other.0.curve) else {
+        return Ok(None);
+    };
+    let (ka, kb) = (a.knots(), b.knots());
+    if ka == kb || a.degree() != b.degree() || ka.len() != kb.len() {
+        return Ok(None);
+    }
+    let (over, under) = (one.0.interval, other.0.interval);
+    let sweep = over.max() - over.min();
+    let largest = [over.min(), over.max(), under.min(), under.max()]
+        .into_iter()
+        .fold(core::f64::consts::TAU, |m, t| m.max(t.abs()));
+    let near = ANGLE_ULPS * f64::EPSILON * largest;
+    let alike = (under.max() - under.min() - sweep).abs() <= near
+        && ka
+            .iter()
+            .zip(kb)
+            .all(|(x, y)| (x - y).abs() * sweep <= near);
+    if !alike {
+        return Ok(None);
+    }
+    // the directions out from the centre at the arc's start and on along it
+    let axes = |c: &Circle, over: Extent1d, turned: bool| {
+        let (x, y) = (c.frame().x().as_vec(), c.frame().y().as_vec());
+        let y = y * c.sense().sign();
+        let (at, way) = if turned {
+            (over.max(), -1.0)
+        } else {
+            (over.min(), 1.0)
+        };
+        let (sin, cos) = (fmath::sin(at), fmath::cos(at));
+        (x * cos + y * sin, (y * cos - x * sin) * way)
+    };
+    let (out, along) = axes(from, over, one.2);
+    let (new_out, new_along) = axes(onto, under, other.2);
+    let (o, new_o) = (from.frame().origin(), onto.frame().origin());
+    let scale = onto.radius().mm() / from.radius().mm();
+    let points = a
+        .points()
+        .iter()
+        .map(|&h| {
+            let v = project(h) - o;
+            let p = new_o + (new_out * v.dot(out) + new_along * v.dot(along)) * scale;
+            lift(p, h[3])
+        })
+        .collect();
+    let (Some(&start), Some(&end)) = (b.points().first(), b.points().last()) else {
+        return Err(defect("a curve without points"));
+    };
+    let c =
+        NurbsCurve::new(a.knot_vector().clone(), points, None).map_err(PatchError::Compatible)?;
+    with_ends(&c, start, end).map(Some)
+}
+
 /// The Greville abscissae of a knot vector ([`scx_nurbs_surface::coons::greville`]).
 fn greville(kv: &KnotVector) -> Result<Vec<f64>, PatchError> {
     coons::greville(kv).map_err(|_| defect("a Greville abscissa's knots"))
@@ -178,8 +267,8 @@ fn plane_of(
     let (Some(a), Some(v), Some(p), Some(x)) = (last(b), first(t), last(t), first(l)) else {
         return Err(defect("the sides' ends"));
     };
-    let o = super::project(p);
-    let n = (super::project(v) - o).cross(super::project(a) - o);
+    let o = project(p);
+    let n = (project(v) - o).cross(project(a) - o);
     let len = n.length();
     let h = move |q: H| {
         (n.x * (q[0] - q[3] * o.x) + n.y * (q[1] - q[3] * o.y) + n.z * (q[2] - q[3] * o.z)) / len

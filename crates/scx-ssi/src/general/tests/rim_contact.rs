@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Which starts found on the sides an answer without a curve may pass over (row PF7324): a
 //! point within the contact along a stretch, proved to run there from the stretch's end and to
-//! hold no meeting on the way ([`in_contact`]), and one an answer's touch is at ([`loses`]).
+//! hold no meeting on the way ([`in_contact`]), and one an answer's touch is at ([`held`]).
 //!
 //! The net is `z = f(t)`, straight in `y`, over the plane `z = 0`: its side `y = 0` is the
 //! graph of `f`, whose distance from the plane is `|f|`. Both lie 20 out along `x`, where a
@@ -18,10 +18,10 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Contact, Surface};
+use scx_surface::{Contact, Surface, end_reach};
 
 use super::super::loops::Side;
-use super::super::rim_curves::loses;
+use super::super::rim_curves::{Start, held};
 use super::super::rims::{RimPoint, StretchEnd, in_contact, ordered};
 use super::super::traced::{Touch, Traced};
 
@@ -88,6 +88,7 @@ fn is_passed_from(net: &(Surface, Extent2d), t: f64, end: Point2, from: Point3) 
             point,
             uv: ordered(own, [at, below(point)]),
             gap: Length::from_mm(point.z.abs()),
+            meets: false,
             contact: Contact::Tangent,
             on_both: false,
         };
@@ -102,7 +103,7 @@ fn is_passed_from(net: &(Surface, Extent2d), t: f64, end: Point2, from: Point3) 
                 ordered(own, [&net.1, &flat.1]),
             ),
             &p,
-            &[end],
+            &[(end, Length::from_mm(TOL))],
             Resolution::new(Length::from_mm(TOL)).unwrap(),
             Length::from_mm(TOL),
             &mut Budget::unlimited(),
@@ -121,6 +122,19 @@ fn a_side_that_leaves_a_stretch_smoothly_is_its_contact() {
     let net = sheet(&[], &[0.0, 0.0, 0.01 / 3.0, 0.01], 1.0);
     for t in [1e-3, 5e-3, 9.9e-3] {
         assert!(is_passed(&net, t, Point2::ORIGIN), "{t}");
+    }
+}
+
+/// The same side where the search stopped past the tolerance: it may end an overlap up to a 64th
+/// of the tolerance further off ([`end_reach`]), and so far the side is the contact, no further
+/// (row PF7882).
+#[test]
+fn a_side_is_a_contact_as_far_as_the_search_ends_an_overlap() {
+    let net = sheet(&[], &[0.0, 0.0, 0.01 / 3.0, 0.01], 1.0);
+    for (part, held) in [(1.0001, true), (1.01, true), (1.02, false), (1.5, false)] {
+        assert_eq!(part * TOL < end_reach(TOL), held);
+        let t = (part * TOL / 0.01).sqrt();
+        assert_eq!(is_passed(&net, t, Point2::ORIGIN), held, "{part}");
     }
 }
 
@@ -217,12 +231,36 @@ fn a_touch_at_one_start_does_not_answer_for_another() {
             .collect(),
         ..Traced::default()
     };
+    // With no curve in the answer, a start that is not shown to be a meeting is asked for alike.
+    let loses = |t: &Traced, left: &[Point3]| {
+        let [shown, unshown] = [true, false].map(|shown| {
+            let left: Vec<Start> = left
+                .iter()
+                .map(|&point| Start {
+                    point,
+                    shown,
+                    uv: [Point2::ORIGIN; 2],
+                })
+                .collect();
+            let kept = held(
+                t.clone(),
+                &left,
+                TOL,
+                |_, _, _| panic!("no curve to be joined to"),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            kept.unwrap().is_none()
+        });
+        assert_eq!(shown, unshown);
+        shown
+    };
     for left in [[a, b], [b, a]] {
         for at in [&[][..], &[a], &[b], &[far], &[a, far]] {
-            assert!(loses(&touching(at), &left, TOL), "{at:?}");
+            assert!(loses(&touching(at), &left), "{at:?}");
         }
-        assert!(!loses(&touching(&[a, b]), &left, TOL));
-        assert!(!loses(&touching(&[b, far, a]), &left, TOL));
+        assert!(!loses(&touching(&[a, b]), &left));
+        assert!(!loses(&touching(&[b, far, a]), &left));
     }
-    assert!(!loses(&touching(&[]), &[], TOL));
+    assert!(!loses(&touching(&[]), &[]));
 }

@@ -37,7 +37,11 @@
 //! second rail's point; each point of the row must stand `r` from the centre, in the plane of
 //! the centre and the two rail points (where those are further apart than the zone). So the
 //! round is checked against the ball tangent to the body's own faces, whatever they are; a
-//! chamfer has no truth here, and fails.
+//! chamfer of one offset has no truth here, and fails.
+//!
+//! **A held chamfer** (`Size::Chords`, row PF1992) has no ball and no offset. Its rails must lie
+//! on two faces beside it and each row must run straight between its rail points. How far from the
+//! edge the rails stand is not read here: the case's derived volume holds that.
 
 use scx_brep::{Brep, FaceId};
 use scx_num::budget::{Budget, Stop};
@@ -195,12 +199,17 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
             continue;
         };
         let chord = b.base().blend().section() == Section::Chord;
-        let r = match b.base().blend().size() {
+        let sized = b.base().blend().size();
+        let r = match sized {
             Size::Constant(r) if chord => Some(r.mm()),
             _ if chord => None,
             _ => r,
         };
-        let r = r.ok_or("forward: a closing round of more than one size has no truth here")?;
+        let r = if matches!(sized, Size::Chords(_)) {
+            None
+        } else {
+            Some(r.ok_or("forward: a closing round of more than one size has no truth here")?)
+        };
         let around = around(body, f.id());
         let dom = f.surface().domain();
         let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (dom.u, dom.v) else {
@@ -224,6 +233,10 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
                 v.min() + (v.max() - v.min()) * j as f64 / V as f64,
             );
             f.surface().point(uv)
+        };
+        let Some(r) = r else {
+            held(body, f.id(), &at, zone)?;
+            continue;
         };
         // the offsets the face's middle agrees with
         let mut best: Option<(Vec<Spine>, [Support; 2])> = None;
@@ -481,28 +494,23 @@ impl Spine {
     }
 }
 
-/// [`check`] of the round `face` by its rails' faces' own nearest points (module docs, "Other
-/// supports"): `at(i, j)` is the grid's point, `r` the ball's radius (`None` for a chamfer).
-fn footed(
+/// How far `p` is from its nearest point on `s`, and that point's parameters.
+fn near(s: &Surface, p: Point3) -> Option<(f64, Point2)> {
+    let foot = *s
+        .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+        .ok()?
+        .foot();
+    Some((foot.distance, foot.at))
+}
+
+/// The surfaces of the two faces beside `face` its rails lie on at its middle, `at` its grid.
+fn rail_faces(
     body: &Brep,
     face: FaceId,
     at: &dyn Fn(usize, usize) -> Point3,
-    r: Option<f64>,
-    zone: f64,
-) -> Result<(), String> {
-    let none = || format!("forward: face {face:?} has no two supports with a truth here around it");
-    let r = r.ok_or_else(none)?;
-    let near = |s: &Surface, p: Point3| {
-        let foot = *s
-            .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
-            .ok()?
-            .foot();
-        Some((foot.distance, foot.at))
-    };
+) -> Option<[Surface; 2]> {
     // the faces beside it, and the one each rail lies on
-    let Some(f) = body.face(face) else {
-        return Err(none());
-    };
+    let f = body.face(face)?;
     let mut beside: Vec<FaceId> = f
         .loops()
         .flat_map(|l| l.uses())
@@ -526,18 +534,66 @@ fn footed(
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
     };
-    let (Some((_, g1)), Some((_, g2))) = (on(at(U / 2, 0)), on(at(U / 2, V))) else {
-        return Err(none());
-    };
-    let (Some(s1), Some(s2)) = (
-        body.face(g1).map(|x| x.surface().clone()),
-        body.face(g2).map(|x| x.surface().clone()),
-    ) else {
-        return Err(none());
-    };
+    let ((_, g1), (_, g2)) = (on(at(U / 2, 0))?, on(at(U / 2, V))?);
     if g1 == g2 {
-        return Err(none());
+        return None;
     }
+    Some([
+        body.face(g1)?.surface().clone(),
+        body.face(g2)?.surface().clone(),
+    ])
+}
+
+/// [`check`] of a chamfer held at its distances (module docs, "A held chamfer").
+fn held(
+    body: &Brep,
+    face: FaceId,
+    at: &dyn Fn(usize, usize) -> Point3,
+    zone: f64,
+) -> Result<(), String> {
+    let none = || format!("forward: face {face:?} has no two faces its rails lie on");
+    let [s1, s2] = rail_faces(body, face, at).ok_or_else(none)?;
+    let (mut most, mut rail) = (0.0f64, 0.0f64);
+    for i in 0..=U {
+        let (a, b) = (at(i, 0), at(i, V));
+        let (Some((da, _)), Some((db, _))) = (near(&s1, a), near(&s2, b)) else {
+            return Err(none());
+        };
+        rail = rail.max(da).max(db);
+        let ab = b - a;
+        let long = ab.length_squared();
+        for j in 1..V {
+            let ap = at(i, j) - a;
+            let along = if long > 0.0 {
+                (ap.dot(ab) / long).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            most = most.max((ap - ab * along).length());
+        }
+    }
+    if most <= zone && rail <= zone {
+        Ok(())
+    } else {
+        Err(format!(
+            "forward: face {face:?} is {most:e} off its rails' chords, its rails {rail:e} off their \
+             faces"
+        ))
+    }
+}
+
+/// [`check`] of the round `face` by its rails' faces' own nearest points (module docs, "Other
+/// supports"): `at(i, j)` is the grid's point, `r` the ball's radius (`None` for a chamfer).
+fn footed(
+    body: &Brep,
+    face: FaceId,
+    at: &dyn Fn(usize, usize) -> Point3,
+    r: Option<f64>,
+    zone: f64,
+) -> Result<(), String> {
+    let none = || format!("forward: face {face:?} has no two supports with a truth here around it");
+    let r = r.ok_or_else(none)?;
+    let [s1, s2] = rail_faces(body, face, at).ok_or_else(none)?;
     let (mut most, mut rail) = (0.0f64, 0.0f64);
     for i in 0..=U {
         let (a, b) = (at(i, 0), at(i, V));

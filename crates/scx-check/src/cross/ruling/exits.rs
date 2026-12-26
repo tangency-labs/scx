@@ -94,9 +94,9 @@ fn arc(r: f64, z: f64) -> [[f64; 3]; 3] {
     [at(r, 0., z), at(r / fmath::cos(0.5), 0.5, z), at(r, 1., z)].map(Point3::to_array)
 }
 
-/// The wall of radius 5 about z, and a spline patch from the arc they
-/// share inwards, rising to `high`.
-fn sheets(rim: Rim, high: f64) -> Brep {
+/// The wall of radius 5 about z with its rim, the arc it shares with a
+/// patch to come and that arc's ends.
+fn wall(rim: Rim) -> (Sheets, ShellId, EdgeId, [VertexId; 2]) {
     use Sense::{Forward, Reversed};
     let doc = Document::default();
     let mut s = Sheets(Draft::new());
@@ -145,7 +145,15 @@ fn sheets(rim: Rim, high: f64) -> Brep {
     }
     let cylinder = Cylinder::new(Frame::WORLD, Length::from_mm(R), Forward).unwrap();
     s.face(Surface::Cylinder(cylinder), shell, uses, doc);
+    (s, shell, shared, [p0, p1])
+}
 
+/// The wall, and a spline patch from the arc they share inwards, rising
+/// to `high`.
+fn sheets(rim: Rim, high: f64) -> Brep {
+    use Sense::{Forward, Reversed};
+    let doc = Document::default();
+    let (mut s, shell, shared, [p0, p1]) = wall(rim);
     let (q0, q1) = (s.vertex(at(3., 0., high)), s.vertex(at(3., 1., high)));
     let (inner, outer, w) = (arc(3., high), arc(R, 0.), weights());
     let points = (0..3).flat_map(|i| [inner[i], outer[i]]).collect();
@@ -165,6 +173,86 @@ fn sheets(rim: Rim, high: f64) -> Brep {
     ];
     s.face(Surface::Nurbs(net.into()), shell, uses, doc);
     s.0.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The wall, and a patch that bulges a millimetre inwards from the arc
+/// they share and comes back to a tenth of the allowance from it, 0.35 of
+/// it up. There, in a last span 0.001 long, it turns and runs straight to
+/// 0.01 of the allowance outside the wall and `top` up. The face ends
+/// there, at the parameter 1; the net at `end`, its uses recorded to the
+/// allowance.
+fn turned_out(top: f64, end: f64) -> Brep {
+    use Sense::{Forward, Reversed};
+    let doc = Document::default();
+    let (mut s, shell, shared, [p0, p1]) = wall(Rim::Split(0.));
+    let (c, d) = (0.968, 0.969);
+    let (r, z) = (R - 0.1 * A, 0.35 * A);
+    let (dr, dz) = (0.11 * A / (1. - d), (top - z) / (1. - d));
+    let along = |t: f64| (r + dr * t, z + dz * t);
+    // The net to `end`: its last span is one straight piece from `d`.
+    let profile = |end: f64| {
+        let (r3, z3) = along(0.5 * (c - d));
+        [
+            (R, 0.),
+            (3., 0.),
+            (r3, z3 - 0.02 * A),
+            (r3, z3),
+            along(0.5 * (end - d)),
+            along(end - d),
+        ]
+    };
+    let across = |end: f64| KnotVector::new(2, vec![0., 0., 0., 0.5, c, d, end, end, end]).unwrap();
+    let net = |end: f64| {
+        let rows = profile(end).map(|(r, z)| arc(r, z));
+        let points = (0..3).flat_map(|i| rows.map(|row| row[i])).collect();
+        let w = weights().iter().flat_map(|&w| [w; 6]).collect();
+        let net = NurbsSurface::new(
+            bent(),
+            across(end),
+            Net::new(3, 6, points).unwrap(),
+            Some(Net::new(3, 6, w).unwrap()),
+        );
+        Surface::Nurbs(net.unwrap().into())
+    };
+    let (r1, z1) = along(1. - d);
+    let (q0, q1) = (s.vertex(at(r1, 0., z1)), s.vertex(at(r1, 1., z1)));
+    let mut side = |angle: f64, ends| {
+        let points = profile(1.).map(|(r, z)| at(r, angle, z).to_array());
+        let c = NurbsCurve::new(across(1.), points.to_vec(), None).unwrap();
+        s.edge(Curve::Nurbs(c.into()), (0., 1.), ends)
+    };
+    let (near, far) = (side(0., [p0, q0]), side(1., [p1, q1]));
+    let uses = vec![
+        (shared, Forward),
+        (far, Forward),
+        (s.arc(r1, z1, [q0, q1]), Reversed),
+        (near, Reversed),
+    ];
+    s.face(net(1.), shell, uses, doc);
+    let made = s.0.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let id = made.faces().nth(1).unwrap().id();
+    let mut draft = made.edit();
+    let face = draft.face_mut(id).unwrap();
+    face.surface = net(end);
+    for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+        u.bound = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(A)).unwrap(),
+            basis: Basis::Measured,
+        }));
+    }
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// A patch that crosses the wall only past the open end of its net, 1.17
+/// of the allowance from the arc they share. Its net's own patches stop
+/// 0.38 of it up, before it crosses.
+#[test]
+fn a_patch_that_crosses_past_the_end_of_its_net_is_not_cleared() {
+    for end in [1.1, 1., 0.97] {
+        assert!(!cleared(&turned_out(1.25 * A, end)), "{end}");
+    }
+    // Turned out only to 0.4 of it, it is cleared where the net holds it.
+    assert!(cleared(&turned_out(0.4 * A, 1.)));
 }
 
 fn cleared(b: &Brep) -> bool {

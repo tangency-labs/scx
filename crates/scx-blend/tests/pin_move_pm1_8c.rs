@@ -318,28 +318,32 @@ fn retried(b: &Brep) -> bool {
         .any(|w| w.kind == kind)
 }
 
-/// The two turns are for a plate's full round only: past it, on a cube or bar whose faces
-/// would become a point or a line (a corner of two short edges), as a chamfer, with the
-/// uprights at another radius, and on an L plate (a concave corner), the request stays refused.
+/// The two turns are for a plate's full round only: past it, with the uprights at
+/// another radius, and on an L plate (a concave corner), the request stays refused. A cube or bar,
+/// whose faces would become a point or a line, is the ball or the capsule (row `PF8765`).
 #[test]
 fn what_is_not_a_plate_s_full_round_stays_refused() {
     let plate = [40.0, 30.0, 6.0];
-    for (case, size, r) in [
-        ("plate r 3.01", plate, 3.01),
-        ("cube 6 r 3", [6.0, 6.0, 6.0], 3.0),
-        ("bar 6 x 6 x 40 r 3", [6.0, 6.0, 40.0], 3.0),
-    ] {
-        let b = block([0.0; 3], size);
-        assert!(round(&b, box_edges(&b, size), r).is_err(), "{case}");
-    }
     let b = block([0.0; 3], plate);
+    assert!(
+        round(&b, box_edges(&b, plate), 3.01).is_err(),
+        "plate r 3.01"
+    );
+    for (size, faces) in [([6.0, 6.0, 6.0], 1), ([6.0, 6.0, 40.0], 3)] {
+        let b = block([0.0; 3], size);
+        let out = round(&b, box_edges(&b, size), 3.0).unwrap();
+        assert_eq!(out.faces().count(), faces, "{size:?}");
+    }
     let edges = box_edges(&b, plate);
     let chamfer = BlendAsk {
         edges: edges.clone(),
         size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
         section: Section::Chord,
     };
-    assert!(run(&b, &[chamfer]).is_err(), "plate chamfer 3");
+    // the chamfer builds since the pin's #35064, each cut by its own plane: 7200 less
+    // `2 d^2 (L + W + H) - 6 d^3` (`chamfer_limits.rs`)
+    let cut = run(&b, &[chamfer]).unwrap();
+    assert!((vol(&cut) - 5994.0).abs() < 1e-6, "plate chamfer 3");
     // box_edges lists the uprights third in each group of three
     let (uprights, rest): (Vec<_>, Vec<_>) =
         edges.iter().enumerate().partition(|(i, _)| i % 3 == 2);
@@ -866,6 +870,144 @@ fn step_spandrel(r: f64) -> f64 {
     16.0 * r * r * (fmath::tan(t / 2.0) - t / 2.0)
 }
 
+/// Row PF7720: the same end where the step face, the cheek's side, is a net: alone, with every
+/// other face, or the one face that is none. The step face was cut only where its surface was a
+/// plane by kind, so on a net the side ran on to the slope and covered the part of the cap's
+/// plane below the web's front a second time: no volume, but twice that part's area
+/// (2.386 mm2 at 15). The area here is a closed form, no kernel's. The cut is the same with
+/// geometry promotion off, where no net may be read as a plane.
+#[test]
+fn a_smooth_end_across_a_sloped_step_cuts_a_net_step_face() {
+    let mut wrong = Vec::new();
+    for mirror_x in [false, true] {
+        let part = sloped_step_part(mirror_x);
+        let (before, skin) = (vol(&part), surface_area(&part));
+        let [x_mid, x_end] = if mirror_x { [12.0, 4.0] } else { [8.0, 16.0] };
+        let step: Vec<_> = part
+            .faces()
+            .filter(|f| {
+                f.uses()
+                    .flat_map(|u| part.edge(u.record().edge).unwrap().ends())
+                    .all(|v| (part.vertex(v).unwrap().point().x - x_end).abs() <= 1e-9)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(step.len(), 1);
+        let forms = [
+            ("made", part.clone()),
+            (
+                "every face",
+                scx_bodyq::nurbs_twin(&part, &[]).unwrap().body,
+            ),
+            (
+                "step face",
+                scx_bodyq::nurbs_twin_of(&part, &step).unwrap().body,
+            ),
+            (
+                "all but it",
+                scx_bodyq::nurbs_twin(&part, &step).unwrap().body,
+            ),
+        ];
+        for (form, b) in &forms {
+            let e = edge_at(b, [x_mid, 0.0, 0.0]);
+            let cases = [0.5, 5.0, 15.0, 60.0].map(|r| [(r, false), (r, true)]);
+            for (r, off) in cases.into_iter().flatten() {
+                let case = format!("mirror_x {mirror_x} {form} r {r} promotion off {off}");
+                let settings = Settings::new().with_geometry_promotion_disabled(off);
+                let doc = Document::default();
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let asked = [ask(vec![e], r, Section::Circle)];
+                let made = match blend(b, &asked, &mut cx).map(|d| d.done.body) {
+                    Ok(made) => made,
+                    Err(e) => {
+                        wrong.push(format!("{case}: {e:?}"));
+                        continue;
+                    }
+                };
+                let taken = before - vol(&made) - step_spandrel(r);
+                let area = surface_area(&made) - skin - step_skin(r);
+                let counts = [
+                    made.faces().len(),
+                    made.edges().len(),
+                    made.vertices().len(),
+                ];
+                let full = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+                let said = format!("{case}: volume {taken:.1e} area {area:.1e} {counts:?}");
+                println!("{said}");
+                // on nets the round's area is its net's: 1.5e-6 off at 60, of 38 mm2 without the
+                // cut there and of 2.7e-3 at 0.5
+                if taken.abs() > 1e-6 || area.abs() > 1e-5 || counts != [11, 26, 17] {
+                    wrong.push(said);
+                } else if !full.is_clean() {
+                    wrong.push(format!("{said} {full:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row PF7720: the step face a net bowed 3e-6, proved neither on the cap's plane nor off it. Prove
+/// refuses the round by name, where it once covered the plane twice; Sample cuts the face on the
+/// points tried on it and says that it decided so.
+#[test]
+fn a_sloped_step_face_not_told_from_the_cap_s_plane_is_named_and_owed() {
+    use scx_brep::op::WarningKind;
+    use scx_num::cert::{Owed, Proofs};
+    let part = sloped_step_part(false);
+    let (before, skin) = (vol(&part), surface_area(&part));
+    let twin = scx_bodyq::nurbs_twin(&part, &[]).unwrap().body;
+    let body = crate::net_walls_sized::bowed(twin, [16.0, -40.0, -50.0], [3e-6, 0.0, 0.0]);
+    let e = edge_at(&body, [8.0, 0.0, 0.0]);
+    for r in [5.0, 15.0] {
+        for (proofs, off) in [Proofs::Prove, Proofs::Sample]
+            .into_iter()
+            .flat_map(|p| [(p, false), (p, true)])
+        {
+            let case = format!("r {r} {proofs:?} promotion off {off}");
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(off);
+            let doc = Document::default();
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = blend(&body, &[ask(vec![e], r, Section::Circle)], &mut cx);
+            if proofs == Proofs::Prove {
+                let refused = matches!(got, Err(InsertError::StepFace { .. }));
+                assert!(refused, "{case}: {:?}", got.map(|b| b.done.report));
+                continue;
+            }
+            let made = got.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let decided = WarningKind::Decided {
+                owed: Owed::NetOwnPlane,
+            };
+            let warned = &made.done.report.warnings;
+            assert!(
+                warned.iter().any(|w| w.kind == decided),
+                "{case}: {warned:?}"
+            );
+            // the bow over the step face's 80 x 100
+            let taken = before - vol(&made.done.body) - step_spandrel(r);
+            assert!(taken.abs() <= 3e-6 * 8e3, "{case}: {taken}");
+            let area = surface_area(&made.done.body) - skin - step_skin(r);
+            assert!(area.abs() <= 1e-4, "{case}: {area}");
+        }
+    }
+}
+
+/// What the round of the sloped step adds to the part's area: its band for the two strips it
+/// takes, less its section on the far side; at the step it bares the section's part over the web
+/// (`y > 0`) and takes the rest off the cheek's side. The arc is centred `(d, -r)`, `d` the
+/// setback on the web's top.
+fn step_skin(r: f64) -> f64 {
+    let t = fmath::atan2(60.0, 80.0);
+    let d = r * fmath::tan(t / 2.0);
+    let section = step_spandrel(r) / 16.0;
+    let over = r * d - 0.5 * (d * (r * r - d * d).sqrt() + r * r * fmath::asin(d / r));
+    16.0 * (r * t - 2.0 * d) - section + over - (section - over)
+}
+
 /// Row PF1300: the concave twin of the sloped step (the cheek's slope rising), its edge over
 /// the slope rounded alone. At the step corner (16, 0, 0) the web's top runs straight on
 /// past the edge, and the round ends on the cheek's side x = 16, the squarer of its two end
@@ -1234,7 +1376,8 @@ fn a_stair_whose_riser_overhangs_the_wall_still_refuses_its_corner() {
 }
 
 /// The pin's `an_oversized_ledge_chain_keeps_its_refusal`: the chain at 12, past the riser's
-/// height and the slab's length.
+/// height and the slab's length, is too large, with the size that fits, as the pin says it.
+/// Row `PF7374`: that size and those under it build, at the closed form's volume.
 #[test]
 fn an_oversized_ledge_chain_keeps_its_refusal() {
     let b = stair_twin();
@@ -1243,17 +1386,17 @@ fn an_oversized_ledge_chain_keeps_its_refusal() {
         edge_at(&first, [5.0, 0.0, 0.0]),
         edge_at(&first, arc_middle()),
     ];
-    let got = round(&first, chain, 12.0).map(|b| vol(&b));
+    let got = round(&first, chain.clone(), 12.0).map(|b| vol(&b));
     assert!(
-        matches!(
-            got,
-            Err(InsertError::Unrolled {
-                why: scx_blend::RollWhy::Concave,
-                ..
-            })
-        ),
+        matches!(got, Err(InsertError::TooLarge { fits, .. }) if fits == 9.99),
         "{got:?}"
     );
+    for r in [5.0, 9.0, 9.99] {
+        let made = round(&first, chain.clone(), r).unwrap();
+        sound(&format!("chain {r}"), &made);
+        let want = rolled_volume(1.0, r);
+        assert!(rel(vol(&made), want) < 1e-9, "{r}: {} {want}", vol(&made));
+    }
 }
 
 /// The pin's `a_ledge_chain_whose_arc_overflows_away_from_the_cliff_keeps_its_refusal`: the

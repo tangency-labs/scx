@@ -309,10 +309,10 @@ fn a_cylinder_lying_on_a_cone_ruling_unites_at_one_edge() {
 
 #[test]
 fn a_cylinder_inside_a_cone_ruling_is_never_ordered_wrongly() {
-    // PF3355: the cylinder lies inside the cone along a ruling, so both faces are on the
-    // axis's side of their shared tangent plane, which cannot order them: whatever each
-    // operation builds, the full check finds no radial order wrong along the ruling (it is
-    // decided correctly or left undecided).
+    // PF3355, PF7645: the cylinder lies inside the cone along a ruling, so both faces are on the
+    // axis's side of their shared tangent plane and part by their curvatures: whatever each
+    // operation builds, the full check decides the radial order along the ruling and finds
+    // none wrong.
     let doc = Document::default();
     let (cone, c) = cylinder_by_a_cone_ruling(-1.0, doc);
     for (x, y) in [(&cone, &c), (&c, &cone)] {
@@ -330,6 +330,11 @@ fn a_cylinder_inside_a_cone_ruling_is_never_ordered_wrongly() {
                     .list
                     .iter()
                     .any(|f| matches!(f, scx_check::Finding::RadialOrder { .. })),
+                "{which:?}: {found:?}"
+            );
+            assert!(
+                !(found.undecided.iter())
+                    .any(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
                 "{which:?}: {found:?}"
             );
         }

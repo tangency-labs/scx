@@ -13,7 +13,8 @@
 //! edge out to that step ([`choose_step`]); the step stays inside a ball round the edge
 //! point that no other boundary of the faces enters ([`clearance`]). Where no such step
 //! exists inside the ball (a wall thinner than the band), the sections are moved onto the
-//! edge point and read as touching, by their curvatures ([`touch_reading`]). The fins are
+//! edge point and read as touching, by their curvatures ([`touch_reading`]): an order by
+//! convention, which proves no other order wrong ([`Stepped::touch`]). The fins are
 //! ordered by their points at that step. Every other edge, and every edge where one of
 //! those conditions fails, stays [`crate::findings::Why::Tangent`]. No recursion, and a
 //! fixed amount of work per fin.
@@ -63,7 +64,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Definition, NetProof, Surface};
 
 use super::{Edgewise, MAX_PIECES, NARROW};
-use crate::gaps::reach_mm;
+use crate::gaps::{allowance, reach_mm};
 
 /// A cylinder's axis may lean off the edge's direction by at most this sine (the pin's):
 /// its section then differs from the circle of its radius by `r (1 / cos a - 1) < 1e-18 r`,
@@ -1145,10 +1146,12 @@ fn curve_clearance(edge: Edge<'_>, p: Point3) -> Option<f64> {
     Some(best)
 }
 
-/// How far from `p` the boundaries of the fins' faces other than `edge` stay, each less its
-/// reach (its recorded accuracy, at least `zone`), and `edge`'s own vertices: the ball no
-/// other boundary of the faces enters (the pin's `clearance`); a collapsed edge by its
-/// vertex. `None` where a distance is not finite.
+/// How far from `p` the boundaries of the fins' faces other than `edge` stay, and `edge`'s own
+/// vertices: the ball no other boundary of the faces enters (the pin's `clearance`); a
+/// collapsed edge by its vertex. Each is taken less what it may lie off by: an edge its
+/// reach (its recorded accuracy, at least `zone`) or, where wider, what the gaps let the
+/// face's own trim lie off it ([`allowance`]; the pin takes the edge's reach alone, but a
+/// use's bound may be past it). `None` where a distance is not finite.
 pub(super) fn clearance(edge: Edge<'_>, p: Point3, zone: f64) -> Option<f64> {
     let reach = |r: Option<&Recorded>| reach_mm(r, zone);
     let vertex = |e: Edge<'_>| {
@@ -1171,10 +1174,12 @@ pub(super) fn clearance(edge: Edge<'_>, p: Point3, zone: f64) -> Option<f64> {
                 if e.id() == edge.id() {
                     continue;
                 }
-                // A collapsed edge (a ball's pole) is its vertex, read below (PF3112).
-                if !matches!(e.shape(), EdgeShape::Collapsed) {
-                    free = free.min(curve_clearance(e, p)? - reach(e.accuracy()));
-                }
+                let off = reach(e.accuracy()).max(allowance(other, zone));
+                // A collapsed edge (a ball's pole) is its vertex (PF3112), its trim about it.
+                free = free.min(match e.shape() {
+                    EdgeShape::Curve { .. } => curve_clearance(e, p)? - off,
+                    EdgeShape::Collapsed => e.start().point().distance(p) - off,
+                });
                 free = free.min(vertex(e));
             }
         }
@@ -1182,12 +1187,18 @@ pub(super) fn clearance(edge: Edge<'_>, p: Point3, zone: f64) -> Option<f64> {
     free.is_finite().then_some(free)
 }
 
+/// The farthest any trim of `w`'s edge may lie off it: a face goes on past that far from it.
+pub(super) fn own_reach(w: &Edgewise<'_>) -> f64 {
+    w.legs.iter().map(|leg| leg.lift).fold(0.0, f64::max)
+}
+
 /// The step the fins of a tied line edge are read at, and each section there: the first
 /// step `s0` is [`FIRST_STEP`] edge reaches (`reach`), and every step stays inside the
 /// ball [`clearance`] finds less the farthest foot. Where a section is an extruded curve,
 /// the circles are read first only to set the stretch (twice their step), the curves'
 /// bound `err` is taken over it ([`deviation`]), and the one read that decides is made with
-/// `err`, inside the stretch covered (see the module doc). `None` leaves the tie undecided.
+/// `err`, inside the stretch covered (see the module doc): whether the sections only touch is
+/// that read's answer. `None` leaves the tie undecided.
 pub(super) fn read(
     cuts: &[Cut],
     sizes: f64,
@@ -1195,7 +1206,7 @@ pub(super) fn read(
     free: f64,
     reach: f64,
     contact: Length,
-) -> Option<(Vec<Section>, f64)> {
+) -> Option<Stepped> {
     let sections: Vec<Section> = cuts.iter().map(|c| c.section).collect();
     let far = sections
         .iter()
@@ -1210,7 +1221,7 @@ pub(super) fn read(
     if !curves {
         return Some(first);
     }
-    let stretch = 2.0 * first.1;
+    let stretch = 2.0 * first.sigma;
     let (mut most, mut cover) = (off, cap);
     for cut in cuts {
         if let Some(curve) = &cut.curve {
@@ -1222,6 +1233,16 @@ pub(super) fn read(
     read_within(&sections, sizes, pairs, cover, reach, contact, 2.0 * most)
 }
 
+/// The sections as they are read, and where ([`read`]).
+pub(super) struct Stepped {
+    pub(super) sections: Vec<Section>,
+    pub(super) sigma: f64,
+    /// Whether they were read as touching ([`touch_reading`]): moved onto the edge, no tangent
+    /// pair shown past the contact tolerance apart. That orders a tie by convention; it proves
+    /// no order wrong.
+    pub(super) touch: bool,
+}
+
 /// [`read`] with the steps capped at `cap` and the pair bound `err`.
 fn read_within(
     sections: &[Section],
@@ -1231,7 +1252,7 @@ fn read_within(
     reach: f64,
     contact: Length,
     err: f64,
-) -> Option<(Vec<Section>, f64)> {
+) -> Option<Stepped> {
     if !cap.is_finite() {
         return None;
     }
@@ -1244,8 +1265,16 @@ fn read_within(
     let s_max = cap - contact.slack();
     let s0 = FIRST_STEP * reach;
     match choose_step(sections, pairs, s0, s_max, contact) {
-        Some(sigma) => Some((sections.to_vec(), sigma)),
-        None => touch_reading(sections, pairs, s0, s_max, contact).map(|moved| (moved, s0)),
+        Some(sigma) => Some(Stepped {
+            sections: sections.to_vec(),
+            sigma,
+            touch: false,
+        }),
+        None => touch_reading(sections, pairs, s0, s_max, contact).map(|sections| Stepped {
+            sections,
+            sigma: s0,
+            touch: true,
+        }),
     }
 }
 
@@ -1254,13 +1283,14 @@ fn read_within(
 /// line, a face is not a plane, a cylinder or a NURBS extrusion along it, a leaving
 /// direction or a section
 /// fails, or no step is read. `zone` is the body's resolution, `contact` its contact
-/// tolerance.
+/// tolerance. With them, whether the faces were read as touching ([`Stepped::touch`]): then the
+/// tied pairs' order proves no fault.
 pub(super) fn tie_angles(
     w: &Edgewise<'_>,
     edge: Edge<'_>,
     zone: f64,
     contact: Length,
-) -> Option<Vec<f64>> {
+) -> Option<(Vec<f64>, bool)> {
     let s = 0.5 * (w.lo + w.hi);
     let p = w.curve.point(s);
     let tan = w.curve.tangent_dir(s, Approach::Above)?.as_vec();
@@ -1308,8 +1338,13 @@ pub(super) fn tie_angles(
         })
         .collect();
     let free = clearance(edge, p, zone)?;
-    let reach = reach_mm(edge.accuracy(), zone);
-    let (sections, sigma) = read(&cuts, size, &sectors, free, reach, contact)?;
+    // The first step is past the edge's own trims too, which lie within the uses' reaches.
+    let reach = reach_mm(edge.accuracy(), zone).max(2.0 * own_reach(w) / FIRST_STEP);
+    let Stepped {
+        sections,
+        sigma,
+        touch,
+    } = read(&cuts, size, &sectors, free, reach, contact)?;
     let dirs = sections
         .iter()
         .map(|x| {
@@ -1317,13 +1352,13 @@ pub(super) fn tie_angles(
             (e1 * q.x + e2 * q.y).normalized().map(UnitVec3::as_vec)
         })
         .collect::<Option<Vec<Vec3>>>()?;
-    w.pairs
-        .iter()
+    let angles = (w.pairs.iter())
         .map(|q| {
             let (da, db) = (*dirs.get(q.a)?, *dirs.get(q.b)?);
             Some(fmath::atan2(da.cross(db).dot(tan), da.dot(db)))
         })
-        .collect()
+        .collect::<Option<Vec<f64>>>()?;
+    Some((angles, touch))
 }
 
 #[cfg(test)]
@@ -1331,6 +1366,127 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
+
+    /// A use bound of `mm`.
+    fn bound(mm: f64) -> std::sync::Arc<Recorded> {
+        std::sync::Arc::new(Recorded {
+            acc: scx_num::units::Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: scx_num::cert::Basis::Measured,
+        })
+    }
+
+    /// The ball is free of the trims themselves, not of the edges' curves alone: a strip 0.12
+    /// wide whose far trim is bowed 0.06 into it, within its use's own bound (its edge has no
+    /// record), leaves 0.06, not 0.12; and a pole's trim is about its point.
+    #[test]
+    fn a_trim_off_its_edge_by_its_own_bound_is_kept_out_of_the_ball() {
+        use scx_brep::{Document, UseGeom};
+        use scx_curve::Curve2;
+        use scx_nurbs::KnotVector;
+
+        let doc = Document::default();
+        let size = [10.0, 0.12, 10.0].map(Length::from_mm);
+        let block = scx_testkit::bodies::made::block(&scx_num::frame::Frame::WORLD, size, &doc);
+        let block = block.unwrap().body;
+        let zone = block.resolution().zone().mm();
+        let mid = |e: Edge<'_>| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                Some(curve.point(0.5 * (interval.min() + interval.max())))
+            }
+            EdgeShape::Collapsed => None,
+        };
+        let near = |b: &scx_brep::Brep, x: Point3| {
+            let found = b
+                .edges()
+                .find(|e| mid(*e).is_some_and(|m| m.distance(x) < 1e-6));
+            found.unwrap().id()
+        };
+        // any long edge of the block, and the one across the strip from it
+        let (mut own, mut far) = (None, None);
+        for e in block.edges() {
+            let m = mid(e).unwrap();
+            for f in block.edges() {
+                let d = m.distance(mid(f).unwrap());
+                if (d - 0.12).abs() < 1e-9 {
+                    (own, far) = (Some(m), Some(mid(f).unwrap()));
+                }
+            }
+        }
+        let (own, far) = (own.unwrap(), far.unwrap());
+        let edge = block.edge(near(&block, own)).unwrap();
+        let exact = clearance(edge, own, zone).unwrap();
+        assert!((exact - 0.12).abs() < 1e-4, "{exact}");
+
+        let far_id = near(&block, far);
+        let face = edge
+            .uses()
+            .map(scx_brep::Use::face)
+            .find(|f| f.loops().any(|l| l.uses().any(|u| u.edge().id() == far_id)))
+            .unwrap();
+        let toward = (own - far) * (0.06 / 0.12);
+        let Surface::Plane(plane) = face.surface() else {
+            panic!("a block's face");
+        };
+        let by = Vec2::new(
+            toward.dot(plane.frame().x().as_vec()),
+            toward.dot(plane.frame().y().as_vec()),
+        );
+        let mut d = block.edit();
+        for u in (d.face_mut(face.id()).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
+            if u.edge != far_id {
+                continue;
+            }
+            let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                panic!("a pcurve");
+            };
+            let (a, b) = (interval.min(), interval.max());
+            let m = 0.5 * (a + b);
+            let points = [curve.point(a), curve.point(m) + by, curve.point(b)];
+            let knots = KnotVector::new(1, vec![a, a, m, b, b]).unwrap();
+            let points = points.map(|q| [q.x, q.y]).to_vec();
+            let bowed = NurbsCurve::<2>::new(knots, points, None).unwrap();
+            *curve = Curve2::Nurbs(std::sync::Arc::new(bowed));
+            u.bound = Some(bound(0.0601));
+        }
+        let bowed = d.finish(&doc).unwrap().0;
+        let edge = bowed.edge(near(&bowed, own)).unwrap();
+        let free = clearance(edge, own, zone).unwrap();
+        assert!(free > 0.0598 && free <= 0.06, "{free}");
+
+        // a ball's north pole, seen from a place on the seam near it
+        let frame = scx_num::frame::Frame::WORLD;
+        let ball = scx_testkit::bodies::made::sphere(&frame, Length::from_mm(4.0), &doc);
+        let ball = ball.unwrap().body;
+        let seam = ball.edges().find(|e| mid(*e).is_some()).unwrap().id();
+        let pole = Point3::new(0.0, 0.0, 4.0);
+        let far = |b: &scx_brep::Brep| {
+            let seam = b.edge(seam).unwrap();
+            let EdgeShape::Curve { curve, interval } = seam.shape() else {
+                panic!("a seam");
+            };
+            let p = [interval.min(), interval.max()]
+                .map(|end| curve.point(0.9 * end + 0.1 * (interval.min() + interval.max() - end)))
+                .into_iter()
+                .find(|p| p.z > 0.0)
+                .unwrap();
+            (clearance(seam, p, zone).unwrap(), p.distance(pole))
+        };
+        let (free, dist) = far(&ball);
+        assert!((free - dist).abs() < 1e-4, "{free} {dist}");
+        let north = (ball.edges())
+            .find(|e| mid(*e).is_none() && e.start().point().distance(pole) < 1e-9)
+            .unwrap()
+            .id();
+        let mut d = ball.edit();
+        let face = ball.faces().next().unwrap().id();
+        for u in (d.face_mut(face).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
+            if u.edge == north {
+                u.bound = Some(bound(0.5));
+            }
+        }
+        let (free, dist) = far(&d.finish(&doc).unwrap().0);
+        assert!(free > dist - 0.501 && free <= dist - 0.5, "{free} {dist}");
+    }
 
     const L: f64 = 1e-5;
 
@@ -1887,7 +2043,9 @@ mod tests {
             .collect();
         let pairs = [(0, 1, true), (1, 2, false), (2, 3, true), (3, 0, false)]
             .map(|(a, b, tangent)| Sector { a, b, tangent });
-        let (sections, sigma) = read(&cuts, 70.0, &pairs, 29.0, L, Length::from_mm(1e-5)).unwrap();
+        let Stepped {
+            sections, sigma, ..
+        } = read(&cuts, 70.0, &pairs, 29.0, L, Length::from_mm(1e-5)).unwrap();
         let q: Vec<Vec2> = sections.iter().map(|x| x.point(sigma)).collect();
         assert!(q[0].y < 0.0 && q[3].y < 0.0 && q[1].y == 0.0 && q[2].y == 0.0);
         assert!(q[0].x > 0.0 && q[1].x > 0.0 && q[2].x < 0.0 && q[3].x < 0.0);

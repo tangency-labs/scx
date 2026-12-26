@@ -28,8 +28,17 @@
 //! `T` is not `T'` (a torus's hole), `T` meets that circle in `[lo, hi]` less gaps, each no
 //! wider than the hole's reach `g` makes it (`2 asin(g / d)` about `A` at distance `d`, `2 g`
 //! along a slide); when every gap is no wider than the motion, each gap point is reached
-//! from the arc before it, so `T` sweeps what `T'` does. A motion shorter than a gap is
+//! from the arc before it, so `T` sweeps what `T'` does. A turn shorter than a gap is
 //! refused ([`SweepSolidUnsupported::Gap`]).
+//!
+//! **A slide shorter than a gap** (solidcore#36449, #36739: a ring moved less than its hole).
+//! Where the gap `H` holds every point of `T'` nearer `B` than its wall, a disc at each
+//! height, a point `q` of the filled sweep is missed when the whole segment `[q - v, q]` lies
+//! in `H`; a disc is convex, so that is when both its ends do. So `S` is the filled sweep less
+//! `H ∩ (H + v)`. Slid by exactly the least width of `H`, what is missed is two pits that touch
+//! at a point, and so the solid there touches itself: it is built, with
+//! [`WarningKind::Pinched`] on the vertex. A gap about the axis with material inside it (a ring
+//! groove in a face), or under a lip of its wall, has no such rule and stays refused.
 //!
 //! The pieces' walls are revolves and an extrusion of `M`'s lines and arcs (planes,
 //! cylinders, cones, spheres and tori), and they meet only along `M`'s boundary on `P0` and
@@ -163,6 +172,8 @@ struct Hull {
     reach: f64,
     /// The farthest `x` of a gap (`M` less `T`'s section), 0 when there is none.
     gap: f64,
+    /// The gaps.
+    gaps: Vec<Region>,
     /// The right chain, from its lowest point to its highest, each piece rising.
     chain: Vec<Segment>,
 }
@@ -393,14 +404,18 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
         .map(|(i, _)| i)
         .ok_or_else(unsupported)?;
     let mut chain: Vec<Segment> = Vec::new();
+    let mut highest = f64::NEG_INFINITY;
     for &seg in pieces.iter().cycle().skip(first).take(pieces.len()) {
         if seg.start().y >= hi - zone {
             break;
         }
-        // Each piece must rise: the chain is then a function of height, every height
-        // meeting it once, and (the loop running counter-clockwise) the section's farthest
-        // point there.
-        if seg.end().y < seg.start().y - zone || seg.start().x < -zone || seg.end().x < -zone {
+        // The chain must rise: it is then a function of height, every height meeting it once,
+        // and (the loop running counter-clockwise) the section's farthest point there. It is
+        // held to the highest point before it, not piece by piece: many short falls, each under
+        // the zone, make a lip, and the slide of what is under it is not this route's (PF8290).
+        // The zone is an allowance: the slot under a lip less deep than that is left open.
+        highest = highest.max(seg.start().y);
+        if seg.end().y < highest - zone || seg.start().x < -zone || seg.end().x < -zone {
             return Err(unsupported());
         }
         chain.push(seg);
@@ -478,8 +493,105 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
         half,
         reach,
         gap,
+        gaps: gaps.into_iter().map(|g| g.region).collect(),
         chain,
     })
+}
+
+/// The heights a gap's right half (`x >= 0` in `frame`, `y` along `B`) reaches from and to, where
+/// it is a disc about `B` at every height between. `None` where that is not shown: the wall falls
+/// somewhere, by more in all than a level shelf's heights can be rounded apart, or the axis does
+/// not bound the gap all along.
+///
+/// A height is `(p - o) . y`, for the frame's origin `o` and direction `y`. Each term is rounded
+/// by a few units in the last place of `p` and `o` times its component of `y`, and `y`'s own
+/// rounding acts on the section alone. So a place far off across the axis lets nothing through.
+/// Where the heights are so large that this passes a hundredth of the zone, a hundredth is all
+/// that is let through.
+fn disc_at_every_height(
+    half: &Region,
+    frame: &Frame,
+    zone: f64,
+) -> Result<Option<[f64; 2]>, SweepSolidError> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    // The height along the axis, and the wall counter-clockwise: rising or level throughout, so
+    // each height meets it once. The falls are added up over the whole wall: many short ones,
+    // each under the zone, make a lip with the hollow on both its sides.
+    let (mut axis, mut falls, mut size) = (0.0, 0.0, 0.0_f64);
+    for seg in half.outer().segments() {
+        for piece in monotone(seg, 0.0)? {
+            let (a, b) = (piece.start(), piece.end());
+            lo = lo.min(a.y);
+            hi = hi.max(a.y);
+            size = size.max(a.x.abs()).max(a.y.abs());
+            if a.x <= zone && b.x <= zone && matches!(piece, Segment::Line { .. }) {
+                axis += a.y - b.y;
+            } else {
+                falls += (a.y - b.y).max(0.0);
+            }
+        }
+    }
+    let (o, y) = (frame.origin(), frame.y().as_vec());
+    let along = (o.x * y.x).abs() + (o.y * y.y).abs() + (o.z * y.z).abs();
+    let rounding = (64.0 * f64::EPSILON * (along + size)).min(zone / 100.0);
+    let disc = falls <= rounding && (axis - (hi - lo)).abs() <= zone;
+    Ok(disc.then_some([lo, hi]))
+}
+
+/// The solid of revolution about `B` of one of `hull`'s gaps ([`Hull::gaps`]), run on past
+/// `T'` where the gap opens in its end plane, so cutting it out leaves no face on that plane.
+/// `None` when the gap is not a disc about `B` at every height ([`disc_at_every_height`]).
+fn hollow(
+    gap: &Region,
+    hull: &Hull,
+    frame: &Frame,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, SweepSolidError> {
+    let res = cx.doc.resolution();
+    let zone = res.zone().mm();
+    let (Some(bottom), Some(top)) = (
+        hull.chain.first().map(|s| s.start().y),
+        hull.chain.last().map(|s| s.end().y),
+    ) else {
+        return Ok(None);
+    };
+    let past = hull.reach;
+    let right = rect([0.0, 2.0 * past], [bottom - past, top + past], res)?;
+    let halves = planar(
+        core::slice::from_ref(gap),
+        &[&right],
+        RegionOp::Intersect,
+        cx,
+    )?;
+    let [half] = halves.as_slice() else {
+        return Ok(None);
+    };
+    if !half.holes().is_empty() {
+        return Ok(None);
+    }
+    let Some([lo, hi]) = disc_at_every_height(half, frame, zone)? else {
+        return Ok(None);
+    };
+    let mut parts = vec![half.clone()];
+    for (end, open, y) in [
+        (top, hi >= top - zone, [top, top + past]),
+        (bottom, lo <= bottom + zone, [bottom - past, bottom]),
+    ] {
+        let mut wide: f64 = 0.0;
+        for p in half.outer().segments().iter().map(Segment::start) {
+            if (p.y - end).abs() <= zone {
+                wide = wide.max(p.x);
+            }
+        }
+        if open && wide > zone {
+            parts.push(rect([0.0, wide], y, res)?);
+        }
+    }
+    let joined = planar(&parts, &[], RegionOp::Union, cx)?;
+    let [region] = joined.as_slice() else {
+        return Ok(None);
+    };
+    Ok(Some(revolve(region, frame, Turn::Full, cx)?.body))
 }
 
 /// `region` with every segment mapped by [`mapped`].
@@ -927,7 +1039,7 @@ pub(crate) fn slide(
 ///
 /// # Errors
 ///
-/// As [`slide`]'s, [`SweepSolidUnsupported::Gap`] for a hole about the axis wider than the
+/// As [`slide`]'s, [`SweepSolidUnsupported::Gap`] for a groove about the axis wider than the
 /// slide among them.
 pub(crate) fn across(
     body: &Brep,
@@ -963,8 +1075,22 @@ fn square(
     })?;
     let hull = hull(body, &frame_b, cx)?;
     let len = v.length();
-    if 2.0 * hull.gap > len {
-        return Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Gap));
+    let end = Affine::translation(v);
+    // What the slide never reaches, a piece for each gap wider than it.
+    let mut missed: Vec<Brep> = Vec::new();
+    for gap in &hull.gaps {
+        let mut reach: f64 = 0.0;
+        for seg in gap.outer().segments() {
+            reach = reach.max(x_reach(seg)?);
+        }
+        if 2.0 * reach <= len {
+            continue;
+        }
+        let Some(hollow) = hollow(gap, &hull, &frame_b, cx)? else {
+            return Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Gap));
+        };
+        let on = moved(&hollow, &end, doc)?;
+        missed.push(boolean_all(&hollow, &[&on], BooleanOp::Intersect, cx)?.body);
     }
     // The band: M extruded along the slide. In a frame whose z is the slide and x is `e`,
     // y is minus `B`'s direction.
@@ -974,8 +1100,20 @@ fn square(
     let band_region = region_mapped(&hull.full, true, 0.0, doc.resolution())?;
     let band = extrude_walls(&band_region, &frame_s, [0.0, len], doc)?;
     let [back, front] = halves(&hull, &frame_b, cx)?;
-    let front = moved(&front, &Affine::translation(v), doc)?;
-    stitched(&[back, band, front], cx)
+    let front = moved(&front, &end, doc)?;
+    let filled = stitched(&[back, band, front], cx)?;
+    if missed.is_empty() {
+        return Ok(filled);
+    }
+    let missed: Vec<&Brep> = missed.iter().collect();
+    // Two pits left either side of the narrowest height of a ring's hole touch where the slide
+    // is as long as the hole is wide there: the solid is so, and said to be.
+    let done = boolean_all(&filled.body, &missed, BooleanOp::Subtract, cx)?.say_pinched(&[]);
+    Ok(Swept {
+        body: done.body,
+        warnings: done.report.warnings,
+        ..filled
+    })
 }
 
 /// [`sweep_solid`](crate::sweep_solid)'s slide by `v` (unit `dir`) along the axis of a body
@@ -1121,7 +1259,54 @@ pub(crate) fn along(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// A hollow of radius 1 to half its height and 4 above is a disc at every height where the
+    /// step is level, and is not where it falls by 2^-14, by less than the zone, or by a fiftieth
+    /// of it. Where the drum stands does not matter: at the origin, 2^27 off across the axis, 2^40
+    /// off along it (there a fall of a fiftieth of the zone is less than the heights' rounding),
+    /// or leaning.
+    #[test]
+    fn a_falling_step_is_no_disc_wherever_the_body_stands() {
+        let res = scx_brep::Document::default().resolution();
+        let zone = res.zone().mm();
+        let across = 134_217_728.0;
+        let up = across * 8192.0;
+        let upright = |o: [f64; 3]| Frame::new(Point3::from_array(o), -Vec3::Y, Vec3::X).unwrap();
+        let leaning = Frame::new(
+            Point3::new(70.0, -30.0, 20.0),
+            Vec3::new(0.0, -0.8, 0.6),
+            Vec3::X,
+        )
+        .unwrap();
+        for frame in [
+            upright([0.0; 3]),
+            upright([across, 0.0, 0.0]),
+            upright([0.0, 0.0, up]),
+            leaning,
+        ] {
+            for fall in [0.0, 1.0 / 16_384.0, zone / 2.0, zone / 50.0] {
+                let corners = [
+                    (0.0, 0.0),
+                    (1.0, 0.0),
+                    (1.0, 1.0),
+                    (1.125, 1.0 - fall),
+                    (4.0, 1.0 - fall),
+                    (4.0, 2.0),
+                    (0.0, 2.0),
+                ]
+                .map(|(x, y)| Point2::new(x, y));
+                let next = corners.iter().cycle().skip(1);
+                let sides = corners.iter().zip(next);
+                let sides = sides.map(|(a, b)| Segment::line(*a, *b)).collect();
+                let half = Region::new(sides, Vec::new(), res).unwrap();
+                let got = disc_at_every_height(&half, &frame, zone).unwrap();
+                let want = (fall == 0.0).then_some([0.0, 2.0]);
+                assert_eq!(got, want, "{fall} at {:?}", frame.origin());
+            }
+        }
+    }
 
     /// PF1260: a hull segment the turned route does not read is refused naming its kind, not
     /// as a defect.

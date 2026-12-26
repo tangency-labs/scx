@@ -53,9 +53,12 @@ pub struct Law {
     /// loop included, each edge taking its part ([`Law::part`]) in one blend (SolidCraft's
     /// decision 103). Else several edges are one tangent chain.
     pub along: bool,
-    /// Each picked edge takes the whole law by itself, from its own end nearest `start`, all in
-    /// one blend (PF7169).
+    /// Each tangent chain of the picked edges (a lone edge is one) takes the whole law by
+    /// itself, from its own end nearest its law's start, all in one blend (PF7169, PF8126).
     pub each: bool,
+    /// With `each`, the law of each selection's chains, one per selection the round was given
+    /// (PF8126); empty: every chain takes this law.
+    pub laws: Vec<Law>,
 }
 
 /// A clamped B-spline of the radius over `t` in `[0, 1]`: its degree, knots and control radii.
@@ -112,6 +115,7 @@ impl Law {
             start,
             along: false,
             each: false,
+            laws: Vec::new(),
         })
     }
 

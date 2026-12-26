@@ -184,6 +184,19 @@ mod provider_tests {
                 Err(point)
             );
             assert_eq!(budget.used(), 2);
+            // Evidence and roots answer a stop the same way.
+            assert_eq!(
+                e.axis_regular_with(cell, &mut Budget::unlimited(), &Stop::new()),
+                Err(point)
+            );
+            let edge = Aabb {
+                min: [0.; 3],
+                max: [1., 0., 0.],
+            };
+            assert_eq!(
+                crate::isolate_axis_edge(&e, edge, &mut Budget::unlimited(), &Stop::new()),
+                Err(point)
+            );
         }
         Ok(())
     }

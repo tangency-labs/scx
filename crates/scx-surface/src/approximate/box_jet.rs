@@ -85,6 +85,16 @@ impl<const W: usize> BoxJet<W> {
         Self { c }
     }
 
+    /// The jet of a function of `u` alone whose `i`-th Taylor coefficient over the box is
+    /// `c[i]`.
+    pub(crate) fn along_u(c: [Ivl; W]) -> Self {
+        let mut out = Self::constant(zero());
+        for (row, x) in out.c.iter_mut().zip(c) {
+            row[0] = x;
+        }
+        out
+    }
+
     /// The coefficient `(i, j)`: zero past the array, where `i + j > ORDER` holds too.
     fn at(&self, i: usize, j: usize) -> Ivl {
         self.c

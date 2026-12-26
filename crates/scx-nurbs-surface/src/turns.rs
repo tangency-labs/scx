@@ -30,11 +30,25 @@ impl NurbsSurface<3> {
             ParamAxis::V => ParamAxis::U,
         };
         let (kv, p) = (self.knots(axis), self.degree(axis));
+        // along a direction with a period the line may be a copy's, or the cut between two copies
+        // (row PF7502): there the last row is the first of the next copy
+        let own = match self.period(axis) {
+            None => knot,
+            Some(_) => match self.knot_lines(axis, knot.next_down(), knot.next_up()) {
+                Some(mut lines) => lines.find(|l| l.at == knot).map_or(knot, |l| l.own),
+                // which knot it is a copy of cannot be told: no turn is certified
+                None => return false,
+            },
+        };
+        let cut = self.period(axis).is_some()
+            && self.knot_vector(axis).is_clamped()
+            && own == self.knot_vector(axis).ends().1;
+        let knot = own;
         let m = kv.iter().filter(|&&x| x == knot).count();
         if m < p {
             return false;
         }
-        if m > p {
+        if m > p && !cut {
             return true;
         }
         let count = kv.len().saturating_sub(p + 1);
@@ -45,12 +59,14 @@ impl NurbsSurface<3> {
         else {
             return true;
         };
-        if i == 0 || i + 1 >= count {
+        if i == 0 || (i + 1 >= count && !cut) || count < 3 {
             return true;
         }
+        let next = if cut { 1 } else { i + 1 };
         let (ov, q) = (self.knots(other), self.degree(other));
-        let Ok(kk) = self.knot_vector(other).span(at, Approach::Above) else {
-            return true;
+        // the row's span on the copy `at` is on; where that cannot be told, no turn is certified
+        let Some(kk) = self.row_span(other, at, Approach::Above).map(|s| s.span) else {
+            return false;
         };
         let (Some(&a), Some(&b)) = (ov.get(kk), ov.get(kk + 1)) else {
             return true;
@@ -90,7 +106,7 @@ impl NurbsSurface<3> {
                     return true;
                 };
                 let j = kk + jj - q;
-                let (Some(pb), Some(po), Some(pa)) = (cp(i - 1, j), cp(i, j), cp(i + 1, j)) else {
+                let (Some(pb), Some(po), Some(pa)) = (cp(i - 1, j), cp(i, j), cp(next, j)) else {
                     return true;
                 };
                 before = add(before, nb, pb);
@@ -232,5 +248,72 @@ mod tests {
             vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
         );
         assert!(!smooth.turns_across(ParamAxis::U, 0.5, 0.5));
+        // the cut of a square tube turns, as its corners do on every copy; a tube's whose ends
+        // lie in one plane does not, though its corners do (row PF7502)
+        let tube = |ring: &[[f64; 2]]| {
+            let n = (ring.len() - 1) as f64;
+            let mut knots = vec![0.0];
+            knots.extend((0..ring.len()).map(|k| k as f64 / n));
+            knots.push(1.0);
+            let rows = ring
+                .iter()
+                .map(|&[x, y]| vec![[x, y, 0.0, 1.0], [x, y, 1.0, 1.0]]);
+            surface(rows.collect(), 1, knots)
+                .with_period(ParamAxis::U)
+                .unwrap()
+        };
+        let corner = tube(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]]);
+        let flat = tube(&[[0.5, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [0.5, 0.0]]);
+        for cut in [0.0, 1.0, 2.0, -1.0] {
+            assert!(corner.turns_across(ParamAxis::U, cut, 0.5), "{cut}");
+            assert!(!flat.turns_across(ParamAxis::U, cut, 0.5), "{cut}");
+            assert!(flat.turns_across(ParamAxis::U, cut + 0.25, 0.5), "{cut}");
+        }
+    }
+
+    /// A net with a period both ways whose line at `0.5` of `u` turns on the first of its two
+    /// spans of `v` only: every copy of `v` answers as the net's own does (row PF7502).
+    #[test]
+    fn a_turn_is_read_on_the_other_directions_copy_too() {
+        // rows of u, of which three stand on one line at every place of v but the first span's middle
+        let row = |x: f64, y: f64, bump: f64| -> Vec<[f64; 3]> {
+            [0.0, 1.0, 2.0, 1.0, 0.0]
+                .iter()
+                .enumerate()
+                .map(|(j, &z)| [x, if j == 1 { y + bump } else { y }, z])
+                .collect()
+        };
+        let rows = [
+            row(0.0, 5.0, 0.0),
+            row(-1.0, 0.0, 0.0),
+            row(0.0, 0.0, 0.5),
+            row(1.0, 0.0, 0.0),
+            row(0.0, 5.0, 0.0),
+        ];
+        let s = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 5, rows.concat()).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap()
+        .with_period(ParamAxis::V)
+        .unwrap();
+        for (s, axis) in [(s.clone(), ParamAxis::U), (s.swapped(), ParamAxis::V)] {
+            for lap in [0.0, 1.0, -1.0] {
+                for line in [0.5, 1.5, -0.5] {
+                    assert!(s.turns_across(axis, line, lap + 0.25), "{lap} {line}");
+                    assert!(!s.turns_across(axis, line, lap + 0.75), "{lap} {line}");
+                }
+            }
+            // too many periods out for the copy to be told: neither span is known to turn there
+            let far = (1_u64 << 50) as f64 + 1.0;
+            for at in [far + 0.25, far + 0.75, 0.75 - far, f64::NAN] {
+                assert!(!s.turns_across(axis, 0.5, at), "{at}");
+            }
+            assert!(!s.turns_across(axis, far + 0.5, 0.25));
+        }
     }
 }

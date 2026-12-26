@@ -292,6 +292,30 @@ impl Ivl {
         Self::new(cmin(self.lo, b.lo), cmax(self.hi, b.hi))
     }
 
+    /// Enclose the exact difference of two binary64 inputs. Keep exact results
+    /// as point intervals and widen only toward the residual otherwise.
+    /// Nonfinite input or overflow returns the whole line.
+    #[must_use]
+    pub fn difference(x: f64, y: f64) -> Self {
+        let (v, r) = crate::eft::two_sum(x, -y);
+        if !v.is_finite() || !r.is_finite() {
+            Self::whole()
+        } else if r == 0. {
+            Self::from(v)
+        } else if r < 0. {
+            Self::new(v.next_down(), v)
+        } else {
+            Self::new(v, v.next_up())
+        }
+    }
+
+    /// Enclose the smaller of a value in each interval. Selecting endpoints
+    /// involves no rounding. This is distinct from intersecting the intervals.
+    #[must_use]
+    pub fn pointwise_min(self, b: Self) -> Self {
+        Self::new(cmin(self.lo, b.lo), cmin(self.hi, b.hi))
+    }
+
     /// Both ends are finite and in order.
     #[must_use]
     pub fn is_finite(self) -> bool {
@@ -997,6 +1021,35 @@ mod tests {
         for x in [Ivl::new(1.0, f64::NAN), Ivl::new(2.0, 1.0), Ivl::whole()] {
             assert_eq!(x.square(), Ivl::whole());
         }
+    }
+
+    #[test]
+    fn a_difference_includes_its_low_bits() {
+        let big = crate::fmath::powi(2., 54);
+        assert_eq!(Ivl::difference(big, 1.), Ivl::new(big.next_down(), big));
+        assert_eq!(Ivl::difference(1., big), Ivl::new(-big, (-big).next_up()));
+        assert_eq!(Ivl::difference(big, 0.), Ivl::from(big));
+        assert_eq!(Ivl::difference(f64::MAX, -f64::MAX), Ivl::whole());
+        assert_eq!(
+            Ivl::difference(f64::MAX, -1.),
+            Ivl::new(f64::MAX, f64::INFINITY)
+        );
+        // Just below a power of two the neighbour is half as far away.
+        let small = crate::fmath::powi(2., -54);
+        assert_eq!(Ivl::difference(1., small), Ivl::new(1_f64.next_down(), 1.));
+        // Differences of subnormals are exact.
+        let min = f64::from_bits(1);
+        assert_eq!(Ivl::difference(3. * min, min), Ivl::from(2. * min));
+        assert_eq!(Ivl::difference(f64::INFINITY, 1.), Ivl::whole());
+        assert_eq!(Ivl::difference(f64::NAN, 1.), Ivl::whole());
+    }
+
+    #[test]
+    fn minimum_selects_endpoints_independently() {
+        let a = Ivl::new(-1., 4.);
+        assert_eq!(a.pointwise_min(Ivl::new(1., 2.)), Ivl::new(-1., 2.));
+        assert_eq!(a.pointwise_min(Ivl::from(f64::INFINITY)), a);
+        assert_eq!(a.pointwise_min(Ivl::new(8., 9.)), a);
     }
 
     #[test]

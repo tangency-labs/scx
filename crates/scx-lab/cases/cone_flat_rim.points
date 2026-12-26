@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point unblended_touch
   note No blend, the flat touching the rim at one point: 4 faces.
@@ -32,7 +32,7 @@ point unblended_inside
   param d 49.5
   param nurbs off
   param s 5.0
-  pin {"area":82663.61636840015,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":1596668.9030733027}
+  pin {"area":82663.61636840017,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":1596668.9030733027}
   expect match
 
 point unblended_inside_nurbs
@@ -56,7 +56,7 @@ point unblended_outside
   param d 50.5
   param nurbs off
   param s 5.0
-  pin {"area":82964.3060683082,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":1607402.7137241114}
+  pin {"area":82964.30606830821,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":1607402.7137241114}
   expect match
 
 point unblended_outside_nurbs
@@ -77,7 +77,7 @@ point touch_round_1
   param d 50.0
   param nurbs off
   param s 1.0
-  pin {"area":82755.35925742703,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1602037.2759624487}
+  pin {"area":82755.35925742706,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1602037.2759624487}
   expect truth 1602038.86547 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
 
 point touch_round_1_nurbs
@@ -101,7 +101,7 @@ point touch_round_5
   param d 50.0
   param nurbs off
   param s 5.0
-  pin {"area":82486.2748500005,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1601254.6411203365}
+  pin {"area":82486.27485000053,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1601254.6411203374}
   expect truth 1601342.76655 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
 
 point touch_round_5_nurbs
@@ -125,7 +125,7 @@ point touch_round_5_prove
   param d 50.0
   param nurbs off
   param s 5.0
-  pin {"area":82486.27484999974,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1601254.6411203365}
+  pin {"area":82486.27484999977,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1601254.6411203374}
   expect truth 1601342.76655 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
 
 point touch_round_5_prove_nurbs
@@ -149,7 +149,7 @@ point touch_round_20
   param d 50.0
   param nurbs off
   param s 20.0
-  pin {"area":81198.52394523555,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1587306.2036531083}
+  pin {"area":81198.52394523557,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1587306.203653108}
   expect truth 1590049.812246 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
 
 point touch_round_20_nurbs
@@ -255,4 +255,52 @@ point outside_round_10_nurbs
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect match
   twin scx PF7026 verdict right=analytic
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only
+
+point touch_round_quarter
+  note The exact touch, round 0.25: the two rounds meet in a sharp line (D97), 6 faces, the volume by integration. The two rounds' nets are 2e-6 apart at the touch, so their section passes it by.
+  row PF7109
+  mode sample
+  param blend round
+  param d 50.0
+  param nurbs off
+  param s 0.25
+  pin {"area":82801.45637166424,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1602065.9321018516}
+  expect truth 1602065.981851 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point touch_round_quarter_nurbs
+  note NURBS twin of touch_round_quarter: The exact touch, round 0.25: the two rounds meet in a sharp line (D97), 6 faces, the volume by integration. The two rounds' nets are 2e-6 apart at the touch, so their section passes it by.
+  mode sample
+  param blend round
+  param d 50.0
+  param nurbs on
+  param s 0.25
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  twin pin pin-round-at-a-cone-rim-s-touch-rolled verdict right=undecided
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only
+
+point touch_round_quarter_prove
+  note The exact touch, round 0.25, under Prove: as in Sample.
+  row PF7109
+  mode prove
+  param blend round
+  param d 50.0
+  param nurbs off
+  param s 0.25
+  pin {"area":82801.4563716636,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1602065.9321018516}
+  expect truth 1602065.981851 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point touch_round_quarter_prove_nurbs
+  note NURBS twin of touch_round_quarter_prove: The exact touch, round 0.25, under Prove: as in Sample.
+  mode prove
+  param blend round
+  param d 50.0
+  param nurbs on
+  param s 0.25
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  twin pin pin-round-at-a-cone-rim-s-touch-rolled verdict right=undecided
   equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only

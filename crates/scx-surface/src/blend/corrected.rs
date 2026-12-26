@@ -18,7 +18,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::Surface;
-use crate::patch::{Jet, Patch};
+use crate::patch::{Jet, OnCopy, Patch};
 
 /// How far a point may be moved, in units of half a unit in the last place of the net's
 /// largest value of the same coordinate. A point of a turned conic is a sum of four terms, five
@@ -315,6 +315,7 @@ impl<'s> Wall<'s> {
         let Some(d) = &self.off else {
             return Some(j);
         };
+        let [u, v] = self.patch.own([u, v]);
         let d = d.jet(u, v)?;
         let j = Jet {
             p: j.p + d.p,
@@ -331,13 +332,17 @@ impl<'s> Wall<'s> {
     pub(super) fn apart(&self, u: Ivl, v: Ivl) -> Result<Option<Jet>, Unread> {
         match &self.off {
             None => Ok(None),
-            Some(d) => d.jet(u, v).map(Some).ok_or(Unread),
+            Some(d) => {
+                let [u, v] = self.patch.own([u, v]);
+                d.jet(u, v).map(Some).ok_or(Unread)
+            }
         }
     }
 }
 
 /// The corrected wall less the stored one on one piece, by its homogeneous partials at a home
-/// point: a polynomial, so their Taylor form is exact over any box, the piece's or past it.
+/// point: a polynomial, so their Taylor form is exact over any box, the piece's or past it. The box
+/// is in the piece's own parameters ([`OnCopy::own`]).
 pub(super) struct Off {
     at: Point2,
     /// The degree in `v`.
@@ -361,12 +366,17 @@ impl Off {
         let (Surface::Nurbs(n), Some(net)) = (s, beside) else {
             return Ok(None);
         };
-        let [su, sv] = sides;
         let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
-        let spans = (ku.span(at.x, su), kv.span(at.y, sv));
-        let (Ok(i), Ok(j)) = spans else {
-            return Err(Unread);
-        };
+        let piece = OnCopy::of(n, at, sides).ok_or(Unread)?;
+        // the moves are the net's own rows'; the basis is its formula's, on the same rows
+        let row = |axis, x, side| n.row_span(axis, x, side).map(|s| s.span).ok_or(Unread);
+        let [side_u, side_v] = sides;
+        let (i, j) = (
+            row(ParamAxis::U, at.x, side_u)?,
+            row(ParamAxis::V, at.y, side_v)?,
+        );
+        // the form is exact about any point: about the home's place on the net's own copy
+        let at = piece.home(n, at);
         let (p, q) = (ku.degree(), kv.degree());
         let cols = n.points().rows().next().ok_or(Unread)?.len();
         let (i0, j0) = (
@@ -387,8 +397,22 @@ impl Off {
         if points.iter().all(|(_, _, m, _)| *m == [0.0; 3]) {
             return Ok(None);
         }
-        let read = |axis, span, x| n.basis_derivatives(axis, span, x).map_err(|_| Unread);
-        let (nu, nv) = (read(ParamAxis::U, i, at.x)?, read(ParamAxis::V, j, at.y)?);
+        let of = n.formula();
+        let [su, sv] = piece.spans;
+        // a line of a lower multiplicity a piece is cut at gives its end span rows of its own: then
+        // the moves are not read on the formula's basis
+        let same = |r: usize, c: usize| {
+            let at = (r + su).checked_sub(i).zip((c + sv).checked_sub(j));
+            at.is_some_and(|(x, y)| {
+                n.points().get(r, c) == of.points().get(x, y)
+                    && n.weights().map(|w| w.get(r, c)) == of.weights().map(|w| w.get(x, y))
+            })
+        };
+        if !core::ptr::eq(n.as_ref(), of) && !(i0..=i).all(|r| (j0..=j).all(|c| same(r, c))) {
+            return Err(Unread);
+        }
+        let read = |axis, span, x| of.basis_derivatives(axis, span, x).map_err(|_| Unread);
+        let (nu, nv) = (read(ParamAxis::U, su, at.x)?, read(ParamAxis::V, sv, at.y)?);
         let mut h = Vec::with_capacity(points.len());
         for a in &nu {
             for b in &nv {

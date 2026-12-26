@@ -201,6 +201,46 @@ fn a_spline_that_starts_a_rounding_before_a_knot_still_meets_at_its_end() {
     }
 }
 
+/// The same start a little farther before the knot, `1e-14` to `1e-12`: the end piece is longer
+/// than its rounding and too short to tell its directions, which are read on a longer piece of
+/// its own span (row `PF6126`: a window rim's round, whose rail started `9e-15` before its
+/// joint's knot, owed a meeting that its twin's, started after it, had proved). A smooth knot
+/// leaves the next piece's cone; a turn at the knot is still in it.
+#[test]
+fn a_spline_that_starts_just_before_a_knot_still_meets_at_its_end() {
+    for turned in [false, true] {
+        let f = home(turned);
+        // a leg along x up to the knot 0 at the origin, then one turned by `turn`
+        for turn in [0.0, 0.3] {
+            let to = [5.0 * fmath::cos(turn), 5.0 * fmath::sin(turn)];
+            let points: Vec<[f64; 3]> = (0..=6_i32)
+                .map(|k| {
+                    let s = f64::from(k - 3) / 3.0;
+                    let p = if k < 3 {
+                        at(&f, 5.0 * s, 0.0)
+                    } else {
+                        at(&f, s * to[0], s * to[1])
+                    };
+                    [p.x, p.y, p.z]
+                })
+                .collect();
+            let mut knots = vec![-1.0; 4];
+            knots.extend([0.0; 3]);
+            knots.extend([1.0; 4]);
+            let knots = KnotVector::new(3, knots).unwrap();
+            let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+            for off in [1e-15, 1e-14, 1e-13, 1e-12] {
+                let cone = c.tangent_cone(-off, 1.0).unwrap();
+                assert!(cone.half_angle < turn + 0.01, "{turn} {off:e}: {cone:?}");
+                // a line that comes to the origin from the other side meets it at its end alone
+                let l = line(&f, [0.0, -9.0], [0.0, 0.0]);
+                let got = places(&l, e(0.0, 1.0), &c, e(-off, 1.0)).unwrap();
+                assert!(matches!(got[..], [p] if p.ends), "{turn} {off:e}: {got:?}");
+            }
+        }
+    }
+}
+
 /// The two end tangents bound an arc's tangents only below half a turn. A longer arc with a
 /// hull piece of no length has no cone, as before they were used; nor has one within a seventh
 /// of a radian of half a turn, where the rule stops.

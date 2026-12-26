@@ -8,7 +8,10 @@ use super::{
     Surface, Turn, apply_turn, found, unsupported,
 };
 use crate::direct::stage;
+use scx_blend::MixedPatch;
+use scx_brep::op::Event;
 use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_nurbs_surface::ParamAxis;
 
@@ -41,17 +44,37 @@ fn rails(b: &Brep, id: FaceId) -> Option<[FaceId; 2]> {
     .then_some(pair)
 }
 
+/// The two faces a torus round rolls on: those across the circles its section's ends run on.
+fn contacts(b: &Brep, id: FaceId) -> Option<[FaceId; 2]> {
+    let f = b.face(id)?;
+    let along: std::collections::BTreeSet<_> = f
+        .uses()
+        .filter(|u| super::super::rules(f.surface(), u.edge().shape()))
+        .flat_map(|u| u.edge().fins())
+        .map(|g| g.face)
+        .filter(|&g| g != id)
+        .collect();
+    let mut along = along.into_iter();
+    let pair = [along.next()?, along.next()?];
+    along.next().is_none().then_some(pair)
+}
+
+/// A round on a curved wall: a torus where the wall stands square, else a rolling blend.
+fn bent(b: &Brep, id: FaceId) -> bool {
+    b.face(id)
+        .is_some_and(|f| matches!(f.surface(), Surface::Procedural(_) | Surface::Torus(_)))
+}
+
 fn round(b: &Brep, id: FaceId) -> Option<([FaceId; 2], Length)> {
     use super::super::{AskSize, Definition, Section, stored};
     match b.face(id)?.surface() {
         Surface::Cylinder(c) => Some((rails(b, id)?, c.radius())),
+        Surface::Torus(t) => Some((contacts(b, id)?, t.minor())),
         Surface::Procedural(p) => {
             let Definition::Blend(net) = p.definition() else {
                 return None;
             };
-            let (pair, AskSize::Radius(r), Section::Circle) =
-                stored(b, id, net.base().blend()).ok()??
-            else {
+            let (pair, AskSize::Radius(r), Section::Circle) = stored(b, id, net).ok()?? else {
                 return None;
             };
             Some((pair, r))
@@ -66,9 +89,8 @@ fn read(b: &Brep, patch: FaceId) -> Option<Corner> {
     {
         return None;
     }
-    let mut wall = None;
     let mut pole = false;
-    let mut rounds = Vec::new();
+    let mut beside = Vec::new();
     for u in f.uses() {
         if matches!(u.edge().shape(), EdgeShape::Collapsed) {
             if pole {
@@ -77,18 +99,26 @@ fn read(b: &Brep, patch: FaceId) -> Option<Corner> {
             pole = true;
             continue;
         }
-        let other = u.edge().fins().find(|g| g.face != patch)?.face;
-        match b.face(other)?.surface() {
-            Surface::Plane(_) => wall = Some(other),
-            Surface::Cylinder(_) | Surface::Procedural(_) => rounds.push((other, round(b, other)?)),
-            _ => return None,
-        }
+        beside.push(u.edge().fins().find(|g| g.face != patch)?.face);
     }
-    let wall = wall?;
-    let &[(a, (ra, r)), (d, (rb, t))] = rounds.as_slice() else {
+    if !pole {
+        return None;
+    }
+    // The wall is a plane, or the post a bent round runs about (PF8238).
+    let plane = |id: FaceId| {
+        b.face(id)
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    };
+    let wall = match beside.iter().find(|&&id| plane(id)) {
+        Some(&wall) => wall,
+        None => *beside.iter().find(|&&id| round(b, id).is_none())?,
+    };
+    beside.retain(|&id| id != wall);
+    let &[a, d] = beside.as_slice() else {
         return None;
     };
-    if !pole || r != t || a == d {
+    let ((ra, r), (rb, t)) = (round(b, a)?, round(b, d)?);
+    if r != t || a == d {
         return None;
     }
     let (first, last) = match (ra.contains(&wall), rb.contains(&wall)) {
@@ -96,8 +126,8 @@ fn read(b: &Brep, patch: FaceId) -> Option<Corner> {
         (false, true) => (d, a),
         _ => return None,
     };
-    // Only the opposite round may roll on a curved support.
-    if !matches!(b.face(first)?.surface(), Surface::Cylinder(_)) {
+    // Only one of the two may roll on a curved support, and a plane wall's own round may not.
+    if bent(b, first) && (plane(wall) || bent(b, last)) {
         return None;
     }
     ra.iter().any(|id| rb.contains(id)).then_some(Corner {
@@ -106,6 +136,46 @@ fn read(b: &Brep, patch: FaceId) -> Option<Corner> {
         first,
         last,
     })
+}
+
+/// The faces of the round `last`, itself first. A bent round is cut in two where its round
+/// wall is: at the wall's own seam, or where the wall is several faces of one surface. The
+/// pieces come off and go back together (PF8238).
+fn pieces(b: &Brep, last: FaceId) -> Vec<FaceId> {
+    let mut run = vec![last];
+    if !bent(b, last) {
+        return run;
+    }
+    let mut next = 0;
+    while let Some(&id) = run.get(next) {
+        next += 1;
+        let (Some(f), Some((pair, r))) = (b.face(id), round(b, id)) else {
+            continue;
+        };
+        for g in f.uses().flat_map(|u| u.edge().fins()).map(|g| g.face) {
+            if !run.contains(&g)
+                && bent(b, g)
+                && round(b, g).is_some_and(|(other, t)| t == r && same_walls(b, pair, other))
+            {
+                run.push(g);
+            }
+        }
+    }
+    run
+}
+
+/// Whether two blends roll on the same two walls, each wall one face or two of one surface.
+fn same_walls(b: &Brep, [p, q]: [FaceId; 2], [s, t]: [FaceId; 2]) -> bool {
+    let same = |f: FaceId, g: FaceId| {
+        f == g
+            || match (b.face(f), b.face(g)) {
+                (Some(f), Some(g)) => f.bounding_box().is_some_and(|over| {
+                    scx_surface::same_surface(f.surface(), g.surface(), &over, b.resolution())
+                }),
+                _ => false,
+            }
+    };
+    (same(p, s) && same(q, t)) || (same(p, t) && same(q, s))
 }
 
 // Do not try to certify a known pole as a continuation of its cylinder.
@@ -187,8 +257,10 @@ pub(crate) fn named_corner(b: &Brep, faces: &[FaceId]) -> Option<(Vec<FaceId>, V
         return None;
     };
     let c = read(b, patch)?;
-    let chosen: Vec<_> = [c.patch, c.first, c.last]
+    let chosen: Vec<_> = [c.patch]
         .into_iter()
+        .chain(pieces(b, c.first))
+        .chain(pieces(b, c.last))
         .filter(|id| faces.contains(id))
         .collect();
     if chosen.is_empty() {
@@ -468,6 +540,58 @@ pub(crate) fn same_patch(
     Ok(bound.is_finite() && bound.hi <= tol * 0.5)
 }
 
+/// Whether the two constructions of the patch differ on these rounds: on a cylinder and a
+/// torus they lay the same rib ([`MixedPatch`]).
+fn two_laws(body: &Brep, run: &[FaceId]) -> bool {
+    run.iter().any(|&id| {
+        body.face(id)
+            .is_some_and(|f| matches!(f.surface(), Surface::Procedural(_)))
+    })
+}
+
+/// The phase named on the trace before a corner is laid by the older construction (`PF8439`).
+const OLDER_CORNER: &str = "older corner";
+
+/// What a failure `e` of the older construction says of the recorded patch: it lays none here,
+/// so the patch is not its. A cancel, a limit run out and a defect say nothing of the patch and
+/// go on as they are, whatever step wrapped them.
+fn not_laid(e: OffsetError) -> Result<bool, OffsetError> {
+    match e.kind() {
+        ErrorKind::Refused | ErrorKind::Unsupported => Ok(false),
+        ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect => Err(e),
+    }
+}
+
+/// Whether the corner's patch, made again on the original supports by the construction `by`,
+/// is the recorded one.
+fn recreated(
+    body: &Brep,
+    c: &Corner,
+    carried: &[Carried],
+    sharp: &Done<scx_local::Deleted>,
+    by: MixedPatch,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let mut proof = cx.metered(budget, |cx| {
+        apply_turn(
+            body,
+            carried,
+            sharp.clone(),
+            (&[c.patch], by),
+            cx,
+            |_, _| Ok(None),
+        )
+    })?;
+    let lost = || unsupported(c.patch, BlendWhy::Chain);
+    let patch = c.restore(&mut proof).ok_or_else(lost)?;
+    let (Some(old), Some(new)) = (body.face(c.patch), proof.body.face(patch)) else {
+        return Err(lost());
+    };
+    let tol = body.resolution().zone().mm();
+    same_patch(old.surface(), new.surface(), tol, cx, budget)
+}
+
 pub(super) fn prepare(
     body: &Brep,
     selected: &[FaceId],
@@ -475,38 +599,45 @@ pub(super) fn prepare(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Turn>, OffsetError> {
-    if rounds.len() > 2
-        || rounds.iter().any(|r| {
-            !body.face(r.face).is_some_and(|f| {
-                matches!(f.surface(), Surface::Cylinder(_) | Surface::Procedural(_))
-            })
-        })
-    {
+    if rounds.iter().any(|r| {
+        !bent(body, r.face)
+            && !body
+                .face(r.face)
+                .is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_)))
+    }) {
         return Ok(None);
     }
-    let mut ends = rounds
-        .iter()
-        .filter_map(|c| body.face(c.face))
+    // The corner may be at the far end of a rolling blend in several pieces.
+    let near: std::collections::BTreeSet<_> =
+        rounds.iter().flat_map(|r| pieces(body, r.face)).collect();
+    let mut ends = near
+        .into_iter()
+        .filter_map(|id| body.face(id))
         .flat_map(scx_brep::Face::uses)
         .flat_map(|u| u.edge().fins())
         .filter_map(|g| read(body, g.face));
     let Some(c) = ends.next() else {
         return Ok(None);
     };
-    if ends.any(|other| other.patch != c.patch)
-        || [c.first, c.last, c.patch]
-            .iter()
-            .any(|id| selected.contains(id))
-        || rounds.iter().any(|x| x.face != c.first && x.face != c.last)
+    if ends.any(|other| other.patch != c.patch) {
+        return Ok(None);
+    }
+    let [first, last] = [c.first, c.last].map(|id| pieces(body, id));
+    let run: Vec<_> = first.iter().chain(&last).copied().collect();
+    if selected.contains(&c.patch)
+        || run.iter().any(|id| selected.contains(id))
+        || rounds.iter().any(|x| !run.contains(&x.face))
     {
         return Ok(None);
     }
-    let Some(pair) = rails(body, c.first) else {
+    let (Some((a, _)), Some((d, _))) = (round(body, c.first), round(body, c.last)) else {
         return Ok(None);
     };
-    let shared = if pair[0] == c.wall { pair[1] } else { pair[0] };
+    let Some(shared) = a.into_iter().find(|id| d.contains(id)) else {
+        return Ok(None);
+    };
     // A pick of the common support already proved both rails.
-    let mut carried = if matches!(rounds, [a, b] if a.face != b.face) {
+    let mut carried = if rounds.len() == run.len() {
         rounds.to_vec()
     } else {
         cx.metered(budget, |cx| {
@@ -519,28 +650,31 @@ pub(super) fn prepare(
             )
         })?
     };
-    carried.retain(|r| r.face == c.first || r.face == c.last);
-    if carried.len() != 2 {
+    carried.retain(|r| run.contains(&r.face));
+    if carried.len() != run.len() {
         return Ok(None);
     }
+    // The pieces are asked again as one, under the name of the first: the one at the corner.
+    carried.sort_by_key(|r| r.face != c.first && r.face != c.last);
     for r in &mut carried {
         r.linked = true;
     }
     // Once the two rails are identified this is the only construction.
     // Never fall back to dropping the spline or a single round.
     let lost = || unsupported(c.patch, BlendWhy::Chain);
-    // Remove the rolling blend and its pole together. Removing the
+    // Remove the bent round and its pole together. Removing the
     // cylinder first would intersect its supports with the spline at
     // the pole. With two cylinders start on the closing plane.
-    let (peel, left) = if c.rolling(body) {
-        (c.last, c.first)
+    let (mut peel, left) = if bent(body, c.last) {
+        (last, c.first)
     } else {
-        (c.first, c.last)
+        (first, c.last)
     };
+    peel.push(c.patch);
     let a = stage(
         cx,
         budget,
-        |cx| scx_local::delete_faces(body, &[peel, c.patch], cx).map_err(OffsetError::Local),
+        |cx| scx_local::delete_faces(body, &peel, cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
     let other = a.changes.faces.kept(left);
@@ -556,26 +690,19 @@ pub(super) fn prepare(
     let mut sharp = a.then(d);
     let before = budget.used();
     // A sculpted saddle may have the same topology. Recreate it on
-    // the original supports before allowing any edit.
-    let mut proof = cx.metered(budget, |cx| {
-        apply_turn(body, &carried, sharp.clone(), &[c.patch], cx, |_, _| {
-            Ok(None)
-        })
-    })?;
-    let Some(patch) = c.restore(&mut proof) else {
-        return Err(lost());
-    };
-    let (Some(old), Some(new)) = (body.face(c.patch), proof.body.face(patch)) else {
-        return Err(lost());
-    };
-    if !same_patch(
-        old.surface(),
-        new.surface(),
-        body.resolution().zone().mm(),
-        cx,
-        budget,
-    )? {
-        return Err(unsupported(c.patch, BlendWhy::NotExact));
+    // the original supports before allowing any edit: as today's
+    // construction lays it, else as the one before did (PF8439), so
+    // that a body recorded then moves too. The edit lays it as today's.
+    // perf: PF8439: a patch that is not today's costs a second round of
+    // the sharp body before it is moved or refused; today's costs none.
+    let mut known = recreated(body, &c, &carried, &sharp, MixedPatch::Current, cx, budget)?;
+    if !known && two_laws(body, &run) {
+        cx.trace.event(Event::Phase(OLDER_CORNER));
+        let older = MixedPatch::PlaneRib;
+        known = recreated(body, &c, &carried, &sharp, older, cx, budget).or_else(not_laid)?;
+    }
+    if !known {
+        return Err(unsupported(c.patch, BlendWhy::OtherPatch));
     }
     sharp.report = sharp.report.plus_work(budget.used() - before);
     Ok(Some(Turn {
@@ -693,7 +820,9 @@ pub(crate) fn same_roll(a: &Surface, b: &Surface, tol: f64) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{Budget, OffsetError, Surface, same_patch};
+    use super::{
+        BlendWhy, Budget, ErrorKind, OffsetError, Surface, not_laid, same_patch, unsupported,
+    };
     use scx_brep::{Document, op::PlainCx};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
@@ -726,5 +855,23 @@ mod tests {
             same_patch(&old, &old, tol, cx, &mut Budget::new(7)),
             Err(OffsetError::Exhausted)
         ));
+    }
+
+    // PF8439: only a refusal of the geometry says that the patch is not the older one's.
+    #[test]
+    fn a_failure_that_is_no_refusal_says_nothing_of_the_patch() {
+        let face = scx_brep::FaceId::from_raw(0);
+        assert!(!not_laid(unsupported(face, BlendWhy::Chain)).unwrap());
+        assert!(!not_laid(OffsetError::NotSolid).unwrap());
+        for (e, kind) in [
+            (OffsetError::Stopped, ErrorKind::Cancelled),
+            (OffsetError::Exhausted, ErrorKind::Exhausted),
+            (
+                OffsetError::Defect(crate::OffsetDefect::Geometry),
+                ErrorKind::Defect,
+            ),
+        ] {
+            assert_eq!(not_laid(e).unwrap_err().kind(), kind);
+        }
     }
 }

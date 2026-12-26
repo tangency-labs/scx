@@ -209,8 +209,9 @@ impl Coincidence {
 /// [`scx_num::rational::MAX_BITS`]), never a wrong `Some`.
 ///
 /// perf: the eight-plus-two candidate maps are disproved in floating point, by enclosures
-/// at the common grid's cell midpoints ([`raw_map_grid_disproved`]) and by up to four exact
-/// point evaluations each; the exact Bézier pieces are built only for a map that
+/// at a few points ([`raw_map_probes_apart`]) and at the common grid's cell midpoints
+/// ([`raw_map_grid_disproved`]), and by up to four exact point evaluations each where the
+/// enclosures at those points meet; the exact Bézier pieces are built only for a map that
 /// survives, and a span's cross product only where its corners agree. Where none certifies,
 /// the floating pieces are blossomed and Stage 2's proposals (up to 24) go through the same
 /// checks, as in the pin.
@@ -1789,14 +1790,14 @@ fn enclose_map(map: &ExactAffineMap) -> Option<[Ivl; 4]> {
 
 /// The pin's `fp_map_has_point_mismatch` (#31553), its witnesses proved: at four points of
 /// the overlap of `a`'s domain and `b`'s carried back by `map` (the pin's fractions of it),
-/// the two surfaces enclosed more than `tol` apart at one ([`points_apart`]). Exact identity
-/// on the overlap puts every pair within rounding, so one apart excludes whole identity (not
-/// partial: the caller defers the map, as for [`raw_map_has_point_mismatch`]). Unlike that
-/// witness it has no knot limit. `false` where nothing could be compared.
+/// the two surfaces enclosed apart at one ([`points_apart`]). The pin asks for more than its
+/// `tol` between two rounded points; enclosures with any gap are already a proof, so one such
+/// pair excludes whole identity (not partial: the caller defers the map, as for
+/// [`raw_map_has_point_mismatch`]). Unlike that witness it has no knot limit. `false` where nothing could be compared.
 ///
 /// perf: per candidate map, at most four pairs of interval de Boor evaluations of the raw
 /// nets.
-fn raw_map_probes_apart(a: &RawNet, b: &RawNet, map: &ExactAffineMap, tol: f64) -> bool {
+fn raw_map_probes_apart(a: &RawNet, b: &RawNet, map: &ExactAffineMap) -> bool {
     let Some(fp) = map.to_f64_map() else {
         return false;
     };
@@ -1820,7 +1821,7 @@ fn raw_map_probes_apart(a: &RawNet, b: &RawNet, map: &ExactAffineMap, tol: f64) 
             let v = v0 + fv * (v1 - v0);
             let su = au.mul_ulp(Ivl::from(u)).add_ulp(bu);
             let sv = av.mul_ulp(Ivl::from(v)).add_ulp(bv);
-            points_apart((a, b), map.swap_uv, (u, v), (su, sv), tol) == Some(true)
+            points_apart((a, b), map.swap_uv, (u, v), (su, sv), 0.0) == Some(true)
         })
 }
 
@@ -2615,6 +2616,15 @@ fn p8_restore_prefix<M, T>(
     }
 }
 
+/// A map put off until a later one certifies ([`p8_restore_prefix`]).
+enum Deferred {
+    /// The dihedral map of the domains (axes swapped, `u` turned, `v` turned), not built: its
+    /// corners or points were enclosed apart, which needs no exact map.
+    Dihedral([bool; 3]),
+    /// Any other, and a dihedral map its corners and points let through.
+    Map(Box<ExactAffineMap>),
+}
+
 /// The pin's `certify_bspline_coincidence_inner` as `base_coincidence_check` calls it (the
 /// structural shortcut allowed, `p8_whole_surface` given): Stage 0, the box disproof,
 /// Stage 1 and Stage 2 (the sub-patch maps [`propose::propose_subpatch_maps`] proposes, read
@@ -2686,72 +2696,83 @@ fn certify(
         |cand: &ExactAffineMap| tol.is_some_and(|tol| raw_map_grid_disproved(a, b, cand, tol));
     let corner_intervals =
         clamped_corner_intervals(a, a.domain).zip(clamped_corner_intervals(b, b.domain));
+    let dihedral = |[swap_uv, flip_u, flip_v]: [bool; 3]| {
+        ExactAffineMap::dihedral_domain(&dom_a_ex, &dom_b_ex, swap_uv, flip_u, flip_v)
+    };
+    // Whether enclosures at the corners or at a few points exclude full identity under a
+    // dihedral map (not partial identity, so the map is deferred). perf: asked before the map is
+    // built exactly, which the pin does first: unlike nets build none of the eight.
+    let dihedral_apart = |[swap, fu, fv]: [bool; 3]| {
+        corner_intervals
+            .as_ref()
+            .is_some_and(|(ca, cb)| dihedral_corner_mismatch(ca, cb, swap, fu, fv))
+            || raw_dihedral_fp_mismatch(a, b, swap, fu, fv)
+    };
     let mut deferred = Vec::new();
-    let mut try_exact =
-        |cand: &ExactAffineMap, direct: Option<(bool, bool, bool)>| -> Option<Coincidence> {
-            if let Some((swap, fu, fv)) = direct
-                && (corner_intervals
-                    .as_ref()
-                    .is_some_and(|(ca, cb)| dihedral_corner_mismatch(ca, cb, swap, fu, fv))
-                    || raw_dihedral_fp_mismatch(a, b, swap, fu, fv))
-            {
-                // This point excludes full identity, but not partial identity. Deferred before
-                // the grid disproof, as in the pin (read again, the grid disproves first).
-                deferred.push(cand.clone());
-                return None;
-            }
-            // The pin disproves on the grid before the exact points; here after them, a
-            // deferred map disproved on the grid if it is read again: the same maps skipped in
-            // the same order, the grid walked only for a map about to reach the exact pieces
-            // (perf).
-            // The pin's floating probes (`fp_map_has_point_mismatch`, #31553), enclosed here
-            // ([`raw_map_probes_apart`]): no knot limit, so a densely knotted net is deferred
-            // without its exact pieces.
-            if raw_map_has_point_mismatch(a, b, cand, &dom_a_ex, &dom_b_ex) == Some(true)
-                || tol.is_some_and(|tol| raw_map_probes_apart(a, b, cand, tol))
-            {
-                deferred.push(cand.clone());
-                return None;
-            }
-            if grid_disproves(cand) {
-                return None;
-            }
-            let cert = exact_cert(cand)?;
-            let full = cert.qualifies(whole_surface);
-            // Restore the original order if a later full match would otherwise hide an earlier
-            // partial one.
-            Some(p8_restore_prefix(cert, full, &deferred, |previous| {
-                if grid_disproves(previous) {
-                    return None;
+    let mut try_exact = |cand: &ExactAffineMap, deferred: &mut Vec<Deferred>| {
+        // Points of the two nets apart under the map exclude full identity: the map is
+        // deferred. perf: enclosures are asked first ([`raw_map_probes_apart`]) and exact points
+        // only where they meet, where the pin asks its exact points first; either defers the
+        // map, so the order changes no answer.
+        if raw_map_probes_apart(a, b, cand)
+            || raw_map_has_point_mismatch(a, b, cand, &dom_a_ex, &dom_b_ex) == Some(true)
+        {
+            deferred.push(Deferred::Map(Box::new(cand.clone())));
+            return None;
+        }
+        // The pin disproves on the grid before the points; here after them, a deferred map
+        // disproved on the grid if it is read again: the same maps skipped in the same order,
+        // the grid walked only for a map about to reach the exact pieces (perf).
+        if grid_disproves(cand) {
+            return None;
+        }
+        let cert = exact_cert(cand)?;
+        let full = cert.qualifies(whole_surface);
+        // Restore the original order if a later full match would otherwise hide an earlier
+        // partial one.
+        Some(p8_restore_prefix(cert, full, deferred, |previous| {
+            let built;
+            let previous = match previous {
+                Deferred::Map(m) => m,
+                Deferred::Dihedral(turns) => {
+                    built = dihedral(*turns)?;
+                    &built
                 }
-                exact_cert(previous)
-            }))
-        };
+            };
+            if grid_disproves(previous) {
+                return None;
+            }
+            exact_cert(previous)
+        }))
+    };
 
-    // Stage 1: Direct exact affine candidates in `Rational` (zero numerical inversion).
-    let mut seen_exact: Vec<ExactAffineMap> = Vec::new();
-    for swap_uv in [false, true] {
-        for flip_u in [false, true] {
-            for flip_v in [false, true] {
-                if let Some(m) =
-                    ExactAffineMap::dihedral_domain(&dom_a_ex, &dom_b_ex, swap_uv, flip_u, flip_v)
-                    && !seen_exact.contains(&m)
-                {
-                    seen_exact.push(m.clone());
-                    if let Some(cert) = try_exact(&m, Some((swap_uv, flip_u, flip_v))) {
-                        return Some(cert);
-                    }
-                }
-            }
+    // Stage 1: Direct exact affine candidates in `Rational` (zero numerical inversion). The
+    // eight dihedral maps differ from one another by the swap or by a slope's sign.
+    let turns = [false, true].into_iter().flat_map(|swap| {
+        [false, true]
+            .into_iter()
+            .flat_map(move |fu| [false, true].map(|fv| [swap, fu, fv]))
+    });
+    for t in turns.clone() {
+        if dihedral_apart(t) {
+            deferred.push(Deferred::Dihedral(t));
+        } else if let Some(m) = dihedral(t)
+            && let Some(cert) = try_exact(&m, &mut deferred)
+        {
+            return Some(cert);
         }
     }
+    let mut seen_exact: Vec<ExactAffineMap> = Vec::new();
     for swap_uv in [false, true] {
-        let m = ExactAffineMap::identity(swap_uv);
-        if !seen_exact.contains(&m) {
-            seen_exact.push(m.clone());
-            if let Some(cert) = try_exact(&m, None) {
+        let [b0, b1, b2, b3] = b.domain;
+        let onto = if swap_uv { [b2, b3, b0, b1] } else { b.domain };
+        // One domain on both sides: the identity is a dihedral map, tried above.
+        if a.domain != onto {
+            let m = ExactAffineMap::identity(swap_uv);
+            if let Some(cert) = try_exact(&m, &mut deferred) {
                 return Some(cert);
             }
+            seen_exact.push(m);
         }
     }
 
@@ -2769,7 +2790,11 @@ fn certify(
     if boxes_disjoint(&box_a, &box_b, pad) {
         return None;
     }
-    for map_fp in propose::propose_subpatch_maps(&pa, &pb, mag, pad) {
+    let proposed = propose::propose_subpatch_maps(&pa, &pb, mag, pad);
+    if !proposed.is_empty() {
+        seen_exact.extend(turns.filter_map(dihedral));
+    }
+    for map_fp in proposed {
         for m_ex in [
             propose::rationalized_map(&map_fp),
             propose::exact_map(&map_fp),
@@ -2779,7 +2804,7 @@ fn certify(
         {
             if !seen_exact.contains(&m_ex) {
                 seen_exact.push(m_ex.clone());
-                if let Some(cert) = try_exact(&m_ex, None) {
+                if let Some(cert) = try_exact(&m_ex, &mut deferred) {
                     return Some(cert);
                 }
             }

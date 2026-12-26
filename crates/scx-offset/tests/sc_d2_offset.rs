@@ -4,7 +4,7 @@
 //! scx shell test. The pin's tests bound a curve against the offset of `wr698`'s chamfer by
 //! its definition, the gap check of the loops of a shell over it (tangency-labs/solidcraft
 //! #20432, #31252); here the shell itself, inside and outside, is held to the full check and
-//! to the pin's volume (run on the pin at 22d4cd3e4c through its `shell`).
+//! to its volume by an integral with no kernel.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -29,12 +29,14 @@ fn wr698_chamfered() -> scx_brep::Brep {
 /// `blend_fillet_section_definition_box.rs::a_curve_on_a_chamfers_offset_is_bounded_from_its_definition`
 /// and `::a_curve_on_a_chamfers_offset_to_the_end_of_its_net_is_bounded_from_its_definition`:
 /// `wr698`'s chamfered body shelled closed, 0.5 inside and 0.5 outside, its wall's loops over
-/// the chamfer's offset bridged: each builds a sound solid of two shells holding the pin's
-/// volume.
+/// the chamfer's offset bridged: each builds a sound solid of two shells. Its volume is an
+/// integral with no kernel of the chamfer held 2 along both faces at every station (row
+/// `PF1992`), good to 5e-5. The pin's, 4125.929485 inside and 4348.082542 outside, are of the
+/// chamfer of one ball for the whole root; the same integral with that ball gives them to 2.4e-5.
 #[test]
 fn a_chamfered_root_shells_to_the_pins_wall() {
     let body = wr698_chamfered();
-    for (t, pin) in [(0.5, 4_125.929_485_187_792), (-0.5, 4_348.082_541_541_029)] {
+    for (t, truth) in [(0.5, 4_121.800_413_2), (-0.5, 4_343.930_937_6)] {
         let case = if t > 0.0 {
             "wall 0.5 inside"
         } else {
@@ -49,9 +51,6 @@ fn a_chamfered_root_shells_to_the_pins_wall() {
         };
         sound(case, &made);
         let v = vol(&made);
-        assert!(
-            (v - pin).abs() <= 1e-8 * pin,
-            "{case}: {v} against the pin's {pin}"
-        );
+        assert!((v - truth).abs() <= 5e-5, "{case}: {v} against {truth}");
     }
 }

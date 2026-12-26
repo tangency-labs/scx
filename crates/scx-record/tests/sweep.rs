@@ -855,7 +855,12 @@ fn a_parallel_carry_written_before_pf5873_keeps_its_meaning() {
             q.distance(Point3::new(4.0, 0.0, 10.0)) <= bound + 1e-12,
             "{what}: {q:?} {bound}"
         );
-        assert_eq!(&back, &legacy, "{what}");
+        // The record holds the net fitted then, and the reader proves it as stated: only the
+        // definition is today's (PF8132's certificate takes half the spans across).
+        let (Surface::Procedural(read), Surface::Procedural(built)) = (&back, &legacy) else {
+            panic!("{what}: not procedural")
+        };
+        assert_eq!(read.definition(), built.definition(), "{what}");
         assert_eq!(txt(&back), FORMAT_21_PARALLEL_TEXT, "{what}: text");
         assert_eq!(bin(&back), bytes, "{what}: bytes");
     }
@@ -871,4 +876,39 @@ fn a_parallel_carry_written_before_pf5873_keeps_its_meaning() {
     let want = Point3::new(0.0, 0.0, 0.0) + d + along + (w - along) * 0.5;
     let (q, bound) = end_point(&today);
     assert!(q.distance(want) <= bound + 1e-12, "{q:?} {want:?} {bound}");
+}
+
+/// Format version 22's body of a square swept parallel along a slanted line and twisted a
+/// quarter turn (its four walls procedural, their carry `parallel_start`, tag 3, row PF5873),
+/// written in text and binary by main f08d0fc324.
+const FORMAT_22_SWEEP_TEXT: &str = include_str!("data/body_v22_sweep_parallel_start.txt");
+const FORMAT_22_SWEEP_HEX: &str = include_str!("data/body_v22_sweep_parallel_start.hex");
+
+/// t2 1221zzOP: today's version keeps version 22's sweep carry readable. The body main wrote at
+/// format version 22 reads from its own text and bytes, headers and all, and writes the same
+/// record again under today's header.
+#[test]
+fn a_version_22_body_with_a_parallel_start_carry_still_reads() {
+    let text = FORMAT_22_SWEEP_TEXT;
+    let hex = FORMAT_22_SWEEP_HEX.trim();
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    assert!(text.starts_with("SCXB 22 "), "{}", &text[..12]);
+    assert_eq!(&bytes[4..6], &22_u16.to_le_bytes());
+    assert_eq!(text.matches("parallel_start").count(), 4);
+    let back = dec(&bytes).unwrap();
+    assert_eq!(encode(&back).unwrap(), common::current(&bytes), "binary");
+    let back = dec_text(text).unwrap();
+    assert_eq!(
+        write_text(&back).unwrap(),
+        common::current_text(text),
+        "text"
+    );
+    let walls = back
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .count();
+    assert_eq!(walls, 4);
 }

@@ -21,11 +21,14 @@
 //! - **Revolution** of a straight generator (row `PF1766`): the cone or cylinder read from its
 //!   definition ([`scx_surface::recognize_revolution`]), its axis the revolution's own.
 //!
+//! - **Blend** (row `PF8757`): a round's face is the net it carries, recognised as a NURBS one is,
+//!   where the operation promotes geometry (row `PF6194`); with promotion disabled it has no entry.
+//!
 //! A NURBS face proved a plane has no entry either: the flat pass puts it on its plane
 //! (`crate::flat`, rows BL60 and PF835).
 //!
 //! Every other face (an analytic one, which is its own quadric, a procedural one other than
-//! an offset or a revolved line) has no entry.
+//! an offset, a revolved line or a blend) has no entry.
 //!
 //! [`Blend::exact`]: scx_surface::blend::Blend::exact
 
@@ -36,7 +39,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Accuracy;
-use scx_surface::{StandIn, Surface, SurfaceError};
+use scx_surface::{Definition, StandIn, Surface, SurfaceError};
 
 use crate::PlanError;
 use crate::retried::Retried;
@@ -51,6 +54,7 @@ use crate::retried::Retried;
 pub(crate) fn of_edges(
     body: &Brep,
     edges: &[EdgeId],
+    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<BTreeMap<FaceId, StandIn>>, PlanError> {
@@ -72,6 +76,12 @@ pub(crate) fn of_edges(
             let Some(face) = body.face(fin.face) else {
                 continue;
             };
+            // the reading would choose the next round's geometry (row PF8757)
+            let blend = matches!(face.surface(), Surface::Procedural(p)
+                if matches!(p.definition(), Definition::Blend(_)));
+            if blend && !promotes {
+                continue;
+            }
             let read = stands_for(&face, acc, budget, stop)?;
             retried = retried.or(read.retried);
             match read.value {

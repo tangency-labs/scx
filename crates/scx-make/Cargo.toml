@@ -14,6 +14,7 @@ scx-algo = { path = "../scx-algo" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
+scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }
 scx-forms = { path = "../scx-forms" }
 scx-hlr = { path = "../scx-hlr" }
@@ -25,7 +26,6 @@ scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
-scx-check = { path = "../scx-check" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
 scx-ssi = { path = "../scx-ssi" }

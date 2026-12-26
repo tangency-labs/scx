@@ -16,8 +16,11 @@
 //! `cut_into`): no edge it shares with the moved face is concave beyond the pin's tangency,
 //! 2 degrees, on the moved face's side. A boss standing on a side that leans in also lies
 //! past the side's new surface, but its edges with the side are concave: it is material the
-//! draft keeps, and the replacement runs the side on to it. [`cut_into`] says how each such
-//! edge reads, and what the answer owes.
+//! draft keeps, and the replacement runs the side on to it. A smooth edge tells neither: the
+//! feature stays where its face there runs out past the side as it was ([`runs_out`]), as the
+//! round of a step's floor does (row `PF8493`: read as cut in, the round and the floor beyond
+//! it took the whole of the step with them). [`cut_into`] says how each such edge reads, and
+//! what the answer owes.
 
 use std::collections::BTreeMap;
 
@@ -29,6 +32,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
+
+use crate::run_out::{RunsOut, runs_out};
 
 /// The faces of `body` that share an edge with face `f` (not `f`), the pin's `neighbours`.
 fn neighbours(body: &Brep, f: FaceId) -> Vec<FaceId> {
@@ -90,8 +95,9 @@ fn planar_face_beyond_plane(
 /// How a feature reads at the moved face ([`cut_into`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CutIn {
-    /// Every edge between the moved face and the feature proved convex or tangent along its
-    /// length (within the pin's 2 degrees): cut in, owing nothing.
+    /// Every edge between the moved face and the feature proved convex along its length, or
+    /// tangent (within the pin's 2 degrees) with its face there proved to stay behind the
+    /// moved one ([`RunsOut::No`]): cut in, owing nothing.
     Proved,
     /// Cut in as the pin reads it, not proved: an edge's proof did not decide and the pin's
     /// radial-sector read there was made. `sampled`: a read found no sample concave (a
@@ -106,6 +112,10 @@ pub(crate) enum CutIn {
         sampled: bool,
         /// A sector read failed as the pin's fails.
         failed: bool,
+        /// A face smooth with the moved one, seen nowhere past its surface as it stands and
+        /// not proved to stay behind it ([`RunsOut::Unseen`]; a result taking the feature off
+        /// owes [`Owed::CutInSampled`](scx_num::cert::Owed::CutInSampled)).
+        unseen: bool,
     },
     /// An edge proved or read concave beyond 2 degrees (the feature stands out of the face),
     /// an edge neither proved nor read (what only scx cannot read: the feature stays), or no
@@ -116,8 +126,10 @@ pub(crate) enum CutIn {
 /// How one edge between the moved face and a feature reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EdgeRead {
-    /// Proved convex, or tangent, along all of it.
+    /// Proved convex along all of it.
     Cut,
+    /// Proved tangent along all of it: cut in unless its face runs out ([`runs_out`]).
+    Smooth,
     /// Not proved; the pin's sector read found no sample concave.
     Sampled,
     /// Not proved; the pin's sector read failed as the pin's fails, which it takes as cut in.
@@ -132,7 +144,8 @@ enum EdgeRead {
 /// proof refuses (an edge of one face or of more than two, a face with no normal field).
 ///
 /// Two ruled differences from the pin's five samples: a smooth tangent edge (`Tangent`)
-/// counts as cut in, as the pin's (its dots are zero, under `sin 2°`); a concave piece the
+/// counts as cut in, as the pin's (its dots are zero, under `sin 2°`), but where the face
+/// across it runs out past the moved face ([`runs_out`]); a concave piece the
 /// proof finds anywhere (`Concave`, `Mixed`) keeps the feature, also where it is narrow
 /// enough to fall between the pin's samples (scx keeps material it has proved concave).
 ///
@@ -142,7 +155,8 @@ enum EdgeRead {
 /// [`BodyqError::Defect`]: a spent budget or a stop never takes a feature off.
 fn proof_read(proof: Result<ConvexAlong, BodyqError>) -> Result<Option<EdgeRead>, BodyqError> {
     match proof {
-        Ok(ConvexAlong::Convex | ConvexAlong::Tangent) => Ok(Some(EdgeRead::Cut)),
+        Ok(ConvexAlong::Convex) => Ok(Some(EdgeRead::Cut)),
+        Ok(ConvexAlong::Tangent) => Ok(Some(EdgeRead::Smooth)),
         Ok(ConvexAlong::Concave | ConvexAlong::Mixed { .. }) => Ok(Some(EdgeRead::Stands)),
         Ok(_) | Err(BodyqError::Refused(_) | BodyqError::Unsupported(_)) => Ok(None),
         Err(e) => Err(e),
@@ -203,7 +217,7 @@ fn cut_into(
         return Ok(CutIn::Stands);
     };
     let tangent = crate::blends::PIN_TANGENCY_DEG.to_radians();
-    let (mut met, mut sampled, mut failed) = (false, false, false);
+    let (mut met, mut sampled, mut failed, mut unseen) = (false, false, false, false);
     for u in face.uses() {
         let e = u.edge();
         if !e.fins().any(|fin| feature.contains(&fin.face)) {
@@ -222,18 +236,34 @@ fn cut_into(
                 stop,
             ))?,
         };
+        // An edge proved convex settles its own side; a smooth one, and one read at samples
+        // (which take smooth for convex), only with the way its face goes on.
+        // perf: that face enclosed against the moved face's old surface, a unit a piece.
+        if matches!(read, EdgeRead::Smooth | EdgeRead::Sampled) {
+            for n in e.fins().filter(|n| feature.contains(&n.face)) {
+                match runs_out(body, moved, n.face, budget, stop)? {
+                    RunsOut::No => {}
+                    RunsOut::Yes => return Ok(CutIn::Stands),
+                    RunsOut::Unseen => unseen = true,
+                }
+            }
+        }
         match read {
-            EdgeRead::Cut => {}
+            EdgeRead::Cut | EdgeRead::Smooth => {}
             EdgeRead::Sampled => sampled = true,
             EdgeRead::Failed => failed = true,
             EdgeRead::Stands => return Ok(CutIn::Stands),
         }
         met = true;
     }
-    Ok(match (met, sampled || failed) {
+    Ok(match (met, sampled || failed || unseen) {
         (false, _) => CutIn::Stands,
         (true, false) => CutIn::Proved,
-        (true, true) => CutIn::Read { sampled, failed },
+        (true, true) => CutIn::Read {
+            sampled,
+            failed,
+            unseen,
+        },
     })
 }
 
@@ -420,6 +450,55 @@ mod tests {
         );
     }
 
+    /// A wall r 10 about the origin that runs smoothly into one r 3 inside it: the edge is
+    /// tangent, no point read of the small wall is past the large one, and two cylinders are
+    /// not enclosed against each other. The feature is cut in, and not called proved.
+    #[test]
+    fn a_smooth_wall_not_enclosed_is_cut_in_unproved() {
+        use scx_num::fmath::{cos, sin};
+        use scx_num::frame::Sense;
+        use scx_num::vector2d::Point2;
+        use scx_planar::{Region, Segment};
+        let d = Document::default();
+        let on = |c: Point2, r: f64, deg: f64| {
+            let a = deg.to_radians();
+            Point2::new(c.x + r * cos(a), c.y + r * sin(a))
+        };
+        let (big, small) = (Point2::new(0., 0.), on(Point2::new(0., 0.), 7., 30.));
+        let (from, joint, to) = (on(big, 10., -60.), on(big, 10., 30.), on(small, 3., 120.));
+        let outline = vec![
+            Segment::arc(big, from, joint, Sense::Forward),
+            Segment::arc(small, joint, to, Sense::Forward),
+            Segment::line(to, from),
+        ];
+        let region = Region::new(outline, vec![], d.resolution()).unwrap();
+        let span = scx_make::Span::new(mm(0.), mm(5.));
+        let made =
+            scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&d)).unwrap();
+        let wall = |r: f64| {
+            made.body
+                .faces()
+                .find(|f| {
+                    matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9)
+                })
+                .unwrap()
+                .id()
+        };
+        let got = cut_into(
+            &made.body,
+            wall(10.),
+            &[wall(3.)],
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let unproved = CutIn::Read {
+            sampled: false,
+            failed: false,
+            unseen: true,
+        };
+        assert_eq!(got, Ok(unproved));
+    }
+
     /// A budget spent, before the first edge or part-way through a feature, and a stop, end
     /// the read: never a feature taken off on them (t2 1221zzNP: a zero budget read the
     /// boss's concave joint as passed).
@@ -450,14 +529,14 @@ mod tests {
         );
     }
 
-    /// The proof's answers as the pin's predicate: tangent counts as cut in (the pin's dots
-    /// are zero); a concave piece anywhere keeps the feature; what does not decide goes to
+    /// The proof's answers as the pin's predicate: tangent is smooth (the pin's dots are
+    /// zero, and it takes that as cut in); a concave piece anywhere keeps the feature; what does not decide goes to
     /// the sector read; a stop, a spent budget or a defect goes up.
     #[test]
     fn the_proof_reads_as_the_pin_s_predicate() {
         let ok = |c| proof_read(Ok(c));
         assert_eq!(ok(ConvexAlong::Convex), Ok(Some(EdgeRead::Cut)));
-        assert_eq!(ok(ConvexAlong::Tangent), Ok(Some(EdgeRead::Cut)));
+        assert_eq!(ok(ConvexAlong::Tangent), Ok(Some(EdgeRead::Smooth)));
         assert_eq!(ok(ConvexAlong::Concave), Ok(Some(EdgeRead::Stands)));
         let mixed = ConvexAlong::Mixed {
             convex: 0.0,

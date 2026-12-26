@@ -2044,3 +2044,277 @@ fn a_nurbs_wall_whose_every_neighbour_moves_runs_on_ruled_past_both_ends() {
         assert_eq!(class(&done.body), Class::Solid);
     }
 }
+
+/// A cylindrical post with a conical chamfer. Move either wall
+/// transversely. By rotational symmetry the volume must be the same
+/// as when moving along the original seam's radial direction.
+#[test]
+fn eccentric_rims_keep_a_common_seam_vertex() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., 0.),
+        q(10., 0.),
+        q(10., 16.25),
+        q(9.25, 17.),
+        q(0., 17.),
+    ];
+    let sides = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let body = with_cx(|cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
+            .unwrap()
+            .body
+    });
+    let mut tested = 0;
+    for f in body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cone(_) | Surface::Cylinder(_)))
+    {
+        let id = f.id();
+        let shifted = |axis| {
+            let move_by = Affine::translation(axis * 0.12);
+            let support = f.surface().transformed(&move_by).unwrap().0;
+            replace(&body, &[(id, support)]).unwrap()
+        };
+        let reference = shifted(Vec3::X);
+        let moved = shifted(Vec3::Y);
+        close(vol(&reference.body), vol(&moved.body));
+        assert!(
+            body.faces()
+                .all(|g| moved.changes.faces.kept(g.id()) == [g.id()])
+        );
+        assert!(
+            body.edges()
+                .all(|e| moved.changes.edges.kept(e.id()) == [e.id()])
+        );
+        assert_eq!(moved.body.vertices().len(), body.vertices().len());
+        let back = replace(&moved.body, &[(id, f.surface().clone())]).unwrap();
+        close(vol(&body), vol(&back.body));
+        for b in [&moved.body, &back.body] {
+            let check = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+            assert!(check.is_clean());
+            assert_eq!(check.class, Class::Solid);
+        }
+        tested += 1;
+    }
+    assert_eq!(tested, 2);
+}
+
+/// PF8035: a post chamfered at both rims stands on its axis. Its round wall has a fixed seam at
+/// either end, a chamfer has one; each is moved sideways, across the seams too, from just past
+/// the resolution to half a millimetre. The volume hangs on how far, not on which way.
+#[test]
+fn a_wall_between_two_chamfers_moves_any_way_by_any_step() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., 0.),
+        q(9.25, 0.),
+        q(10., 0.75),
+        q(10., 16.25),
+        q(9.25, 17.),
+        q(0., 17.),
+    ];
+    let sides = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let body = with_cx(|cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
+            .unwrap()
+            .body
+    });
+    let walls: Vec<_> = body
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .map(|f| (f.id(), f.surface().clone()))
+        .collect();
+    assert_eq!(walls.len(), 3);
+    for (id, wall) in &walls {
+        for by in [2e-5, 3e-5, 0.5] {
+            let mut volumes = Vec::new();
+            for degrees in [0_f64, 37., 90., 250.] {
+                let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+                let to = Affine::translation(Vec3::new(c, s, 0.) * by);
+                let moved = replace(&body, &[(*id, wall.transformed(&to).unwrap().0)])
+                    .unwrap_or_else(|e| panic!("{id:?} {by} {degrees}: {e:?}"));
+                let back = replace(&moved.body, &[(*id, wall.clone())])
+                    .unwrap_or_else(|e| panic!("{id:?} {by} {degrees} back: {e:?}"));
+                close(vol(&back.body), vol(&body));
+                for b in [&moved.body, &back.body] {
+                    let check = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+                    assert!(check.is_clean(), "{id:?} {by} {degrees}: {check:?}");
+                    assert_eq!(b.vertices().len(), body.vertices().len());
+                }
+                volumes.push(vol(&moved.body));
+            }
+            for v in &volumes {
+                close(*v, volumes[0]);
+            }
+            // the walls of 0.5 mm, by an integral over the three of them
+            if by > 0.1 {
+                let want = if matches!(wall, Surface::Cylinder(_)) {
+                    5298.395413
+                } else {
+                    5302.321791
+                };
+                assert!((volumes[0] - want).abs() < 2e-6, "{} {want}", volumes[0]);
+            }
+        }
+    }
+}
+
+/// A leaning post of radius 10 from -8.5 to 8.5 along its axis,
+/// both rims chamfered by 0.75, has one cap and its chamfer scaled together about the post's
+/// middle. The chamfers' seams stand at an angle on their surfaces, as after a turn of the
+/// seam; the replacement carries that angle only between equal frames, and a scale leaves the
+/// frame as it was. The volume is the cylinder's and the two frusta's.
+#[test]
+fn a_cap_and_its_chamfer_scaled_together_keep_the_seam() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., -8.5),
+        q(9.25, -8.5),
+        q(10., -7.75),
+        q(10., 7.75),
+        q(9.25, 8.5),
+        q(0., 8.5),
+    ];
+    let sides = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let (s, c) = scx_num::fmath::sin_cos(0.025);
+    let axis = Vec3::new(s, 0., c);
+    let out = Vec3::new(axis.z, 0., -axis.x);
+    let body = with_cx(|cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, out.cross(axis), out).unwrap();
+        let made = scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx).unwrap();
+        let mut turned = made.body.edit();
+        for f in made.body.faces() {
+            if let Surface::Cone(c) = f.surface() {
+                let frame = c.frame().turned(-0.7).unwrap();
+                let cone = Cone::new(frame, c.radius(), c.half_angle(), c.sense()).unwrap();
+                turned.face_mut(f.id()).unwrap().surface = cone.into();
+                turned.write_pcurves(f.id(), cx.doc).unwrap();
+            }
+        }
+        turned.finish(cx.doc).map_err(|u| u.cause).unwrap().0
+    });
+    // half the post, its cap and chamfer scaled by `k`: the chamfer's cone passes radius 10
+    // at `foot`
+    let half = |k: f64| {
+        let (foot, top, r) = (17.75 * k - 10., 8.5 * k, 9.25 * k);
+        PI * (100. * foot + (top - foot) * (100. + 10. * r + r * r) / 3.)
+    };
+    close(vol(&body), 2. * half(1.));
+    let along = |f: &scx_brep::Face<'_>| {
+        let (sum, n) = f.uses().fold((0., 0.), |(s, n), u| {
+            (s + (u.start().point() - Point3::ORIGIN).dot(axis), n + 1.)
+        });
+        sum / n
+    };
+    for end in [-1., 1.] {
+        let mut picked: Vec<_> = body
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Cylinder(_)) && along(f) * end > 0.)
+            .map(|f| (f.id(), f.surface().clone()))
+            .collect();
+        assert_eq!(picked.len(), 2);
+        for k in [0.9875, 0.995, 0.998, 0.999, 1.001, 1.002, 1.005, 1.0125] {
+            let by = Affine::uniform_scaling(Point3::ORIGIN, k).unwrap();
+            picked.reverse();
+            let scaled: Vec<_> = picked
+                .iter()
+                .map(|(f, s)| (*f, s.transformed(&by).unwrap().0))
+                .collect();
+            let made = replace(&body, &scaled).unwrap_or_else(|e| panic!("{end} {k}: {e:?}"));
+            close(vol(&made.body), half(1.) + half(k));
+            let back = replace(&made.body, &picked).unwrap_or_else(|e| panic!("{end} {k}: {e:?}"));
+            close(vol(&back.body), vol(&body));
+            for b in [&made.body, &back.body] {
+                assert_eq!(b.vertices().len(), body.vertices().len());
+                let check = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+                assert!(check.is_clean(), "{end} {k}: {check:?}");
+                assert_eq!(check.class, Class::Solid);
+            }
+        }
+    }
+}
+
+/// Row `PF8422`: a ball leaning in a plate's top, the top put on its plane in another frame and the
+/// ball's rim given as the circle it is. The ball's seam is laid again on the rim, so nothing crosses
+/// the circle to place the rim's one vertex, which stays where it was.
+#[test]
+fn the_vertex_of_a_given_rim_on_a_leaning_ball_stays_on_it() {
+    let axis = Vec3::new(0.3, -0.4, 0.86);
+    let lean = Frame::new(Point3::ORIGIN, axis, Vec3::new(1.0, 0.2, 0.0)).unwrap();
+    let corner = Frame::new(
+        Point3::new(-10.0, -10.0, -10.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = with_cx(|cx| {
+        let plate = scx_make::block(&corner, [mm(20.0), mm(20.0), mm(10.0)], cx).unwrap();
+        let ball = scx_make::sphere(&lean, mm(5.0), cx).unwrap();
+        let op = scx_boolean::BooleanOp::Subtract;
+        scx_boolean::boolean(&plate.body, &ball.body, op, cx)
+            .unwrap()
+            .body
+    });
+    let rim = (b.edges())
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            ) && e.start().id() == e.end().id()
+        })
+        .unwrap();
+    let at = rim.start();
+    assert_eq!(at.edges().count(), 2, "the rim and the ball's seam");
+    let EdgeShape::Curve { curve, .. } = rim.shape() else {
+        unreachable!()
+    };
+    let top = (rim.fins().map(|f| f.face))
+        .find(|f| matches!(b.face(*f).unwrap().surface(), Surface::Plane(_)))
+        .unwrap();
+    let turned = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.6, 0.8, 0.0),
+    )
+    .unwrap();
+    let plane = Surface::Plane(Plane::new(turned));
+    let given = [(rim.id(), curve.clone())].into();
+    let done =
+        with_cx(|cx| scx_local::replace_faces_given(&b, &[(top, plane)], given, cx)).unwrap();
+    assert_eq!(class(&done.body), class(&b));
+    close(vol(&done.body), 4000.0 - 250.0 * PI / 3.0);
+    let near = |v: scx_brep::Vertex<'_, _>| (v.point() - at.point()).length() < 1e-9;
+    assert!(done.body.vertices().any(near), "the rim's vertex moved");
+}

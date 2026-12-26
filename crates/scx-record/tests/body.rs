@@ -24,8 +24,10 @@ use scx_testkit::bodies::Kind;
 
 mod common;
 
-use common::{body, dec, dec_text, doc, gapped, recorded, round_trip};
-use scx_num::cert::{Basis, Owed};
+use common::{
+    as_version, as_version_text, body, dec, dec_text, doc, gapped, recorded, round_trip, slots,
+};
+use scx_num::cert::{Basis, Debts, Owed, SeveralDebts};
 
 #[test]
 fn every_kind_round_trips_to_the_bit() {
@@ -105,6 +107,95 @@ fn sampled_records_round_trip_with_their_owed_proof() {
     let bad = text.replacen(" sampled rib_trace", " sampled rib", 1);
     let e = dec_text(&bad).unwrap_err();
     assert_eq!(e.cause, ReadCause::BadToken { expected: "owed" });
+}
+
+/// Row PF7569: a record that owes several proofs round-trips with all of them; a list that is not
+/// as the writer spells it (one proof, a proof twice, another order) is refused; and a record
+/// whose entities owe one proof each is version 28's to the byte but for its number, and a
+/// version 28 record reads the same.
+#[test]
+fn a_record_that_owes_several_proofs_keeps_them() {
+    let sampled = |owed| Basis::Sampled { owed };
+    let owing = |basis: Basis| {
+        let mut d = body(Kind::Cylinder, 0, 3).edit();
+        let e = d.edges().next().unwrap().id();
+        let v = d.vertices().next().unwrap().id();
+        d.edge_mut(e).unwrap().accuracy = recorded(1e-6, basis);
+        d.vertex_mut(v).unwrap().accuracy = recorded(2e-6, basis);
+        let done = d.finish(&doc());
+        done.unwrap_or_else(|u| panic!("{:?}", u.cause)).0
+    };
+    let net = Basis::Deferred {
+        owed: Owed::BlendNet,
+    };
+    let march = Basis::Decided {
+        owed: Owed::MarchCert,
+    };
+    let two = sampled(Owed::TraceAtSeam).join(sampled(Owed::RibTrace));
+    for basis in [two, two.join(net).join(march)] {
+        let b = owing(basis);
+        round_trip(&b, "several");
+        let back = dec_text(&write_text(&b).unwrap()).unwrap();
+        let v = back.vertices().next().unwrap();
+        assert_eq!(v.accuracy().unwrap().basis, basis);
+        // version 33 wrote the list first, and its records still open with every proof on it
+        let (bytes, text) = (encode(&b).unwrap(), write_text(&b).unwrap());
+        for old in [
+            dec(&as_version(&bytes, 33)).unwrap(),
+            dec_text(&as_version_text(&text, 33)).unwrap(),
+        ] {
+            assert_eq!(slots(&old), slots(&b));
+            assert_eq!(encode(&old).unwrap(), bytes);
+        }
+    }
+    // a set of one debt, or of none, set on a draft is that debt's own basis, or none: no record
+    // the reader refuses can be written
+    let rail = sampled(Owed::RailEnd);
+    assert_eq!(Debts::of(rail).basis(), Some(rail));
+    assert_eq!(SeveralDebts::new(Debts::of(rail)), None);
+    assert_eq!(SeveralDebts::new(Debts::default()), None);
+    for basis in [Debts::of(rail).basis(), Debts::default().basis()] {
+        let b = owing(basis.unwrap_or(Basis::Measured));
+        round_trip(&b, "one or none");
+        assert!(!write_text(&b).unwrap().contains("several"));
+    }
+    // the list in bytes: the basis tag 7, the count, then for each proof the tag 0 (Sampled) and
+    // its kind; one entry and none are refused
+    let bytes = encode(&owing(two)).unwrap();
+    let count = |n: u32| [&[7][..], &n.to_le_bytes()].concat();
+    let [rib, seam] = [Owed::RibTrace, Owed::TraceAtSeam].map(|o| [0, o.record_code()]);
+    let good = [&count(2)[..], &rib, &seam].concat();
+    let at = (bytes.windows(good.len()).position(|w| w == good)).unwrap();
+    for bad in [count(0), [&count(1)[..], &rib].concat()] {
+        let bytes = [&bytes[..at], &bad, &bytes[at + good.len()..]].concat();
+        assert_eq!(
+            dec(&bytes).unwrap_err().cause,
+            ReadCause::NonCanonical { record: "debts" },
+            "{bad:?}"
+        );
+    }
+    let text = write_text(&owing(two)).unwrap();
+    let list = "several 2 sampled rib_trace sampled trace_at_seam";
+    assert!(text.contains(list), "{text}");
+    for bad in [
+        "several 0",
+        "several 1 sampled rib_trace",
+        "several 2 sampled rib_trace sampled rib_trace",
+        "several 2 sampled trace_at_seam sampled rib_trace",
+    ] {
+        let e = dec_text(&text.replacen(list, bad, 1)).unwrap_err();
+        assert_eq!(
+            e.cause,
+            ReadCause::NonCanonical { record: "debts" },
+            "{bad}"
+        );
+    }
+    let one = write_text(&owing(march)).unwrap();
+    assert!(!one.contains("several"));
+    let now = format!("SCXB {} ", scx_record::FORMAT_VERSION);
+    let old = one.replacen(&now, "SCXB 28 ", 1);
+    assert_ne!(old, one);
+    assert_eq!(write_text(&dec_text(&old).unwrap()).unwrap(), one);
 }
 
 /// Research 99 §5 (fast mode): a Deferred record round-trips with its skipped proof
@@ -405,13 +496,18 @@ fn with_removed(base: &Brep) -> Brep {
         (Removal::Rounded, 0.75, 0.0),
         (Removal::Opened, 0.5, -0.0),
     ] {
-        d.note_removed(Removed { how, area, bound });
+        d.note_removed(Removed {
+            how,
+            area,
+            bound,
+            owed: None,
+        });
     }
     d.finish(&doc()).unwrap().0
 }
 
 /// A body's removed features (`Brep::removed`) round-trip to the bit in both encodings, in
-/// order, and are carried as a list after the vertex table (`removal area bound` per line).
+/// order, and are carried as a list after the vertex table (`removal area bound owed` per line).
 #[test]
 fn removed_features_round_trip_in_order() {
     for kind in [Kind::Block, Kind::Cylinder, Kind::Holed] {
@@ -424,11 +520,166 @@ fn removed_features_round_trip_in_order() {
         let text = write_text(&b).unwrap();
         assert!(
             text.ends_with(
-                "\n5\nopened 16 0.00016\nclosed 25.000000000000004 0.00025\n\
-                 collapsed 0 0.000000003\nrounded 0.75 0\nopened 0.5 -0\n0\ntrue\n0\n"
+                "\n5\nopened 16 0.00016 false\nclosed 25.000000000000004 0.00025 false\n\
+                 collapsed 0 0.000000003 false\nrounded 0.75 0 false\nopened 0.5 -0 false\n\
+                 0\ntrue\n0\n"
             ),
             "{text}"
         );
+    }
+}
+
+/// `text`'s removed features as a version before 35 wrote them: with no word on their debt.
+fn without_owed(text: &str) -> String {
+    let lines = text.lines().map(|l| {
+        let ways = ["opened ", "closed ", "collapsed ", "rounded "];
+        let old = l.strip_suffix(" false");
+        match old.or_else(|| l.strip_suffix(" true legacy_removed")) {
+            Some(old) if ways.iter().any(|w| l.starts_with(w)) => old,
+            _ => l,
+        }
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// As [`without_owed`], for the `n` records from `first` on in binary.
+fn drop_owed(bytes: &mut Vec<u8>, first: usize, n: usize) {
+    for i in 1..=n {
+        if bytes.remove(first + 17 * i) == 1 {
+            assert_eq!(bytes.remove(first + 17 * i), 102);
+        }
+    }
+}
+
+/// `b`'s removed features as a file that names no debt gives them back: the figures kept, unproved but
+/// for the one that is exact.
+fn legacy(b: &Brep) -> Vec<Removed> {
+    let old = b.removed().iter().map(|&r| Removed {
+        owed: (r.how != Removal::Rounded).then_some(Owed::LegacyRemoved),
+        ..r
+    });
+    old.collect()
+}
+
+/// PF7597: a film's estimate keeps its debt at the record in both encodings, beside the body's own
+/// note of a lens with no figure. A debt this reader does not know is refused where it stands.
+#[test]
+fn a_removed_feature_keeps_the_debt_of_its_figure() {
+    let film = Removed {
+        how: Removal::Opened,
+        area: 3.0,
+        bound: 4e-5,
+        owed: Some(Owed::FilmLocal),
+    };
+    let of = |owed| Basis::Sampled { owed };
+    let notes = [of(Owed::FilmLocal), of(Owed::LensBound)];
+    for notes in [&notes[..1], &notes[..]] {
+        let mut d = body(Kind::Block, 1, 1).edit();
+        d.note_removed(film);
+        for &n in notes {
+            d.note(n);
+        }
+        let b = d.finish(&doc()).unwrap().0;
+        round_trip(&b, "owed");
+        // An edit carries both too.
+        let edited = b.edit().finish(&doc()).unwrap().0;
+        let bytes = encode(&b).unwrap();
+        let text = write_text(&b).unwrap();
+        for back in [edited, dec(&bytes).unwrap(), dec_text(&text).unwrap()] {
+            assert_eq!(back.removed(), [film]);
+            assert_eq!(back.noted(), notes);
+        }
+        assert!(
+            text.contains("\nopened 3 0.00004 true film_local\n"),
+            "{text}"
+        );
+        let unknown = text.replacen("true film_local", "true no_such_debt", 1);
+        let e = dec_text(&unknown).unwrap_err();
+        assert_eq!(e.cause, ReadCause::BadToken { expected: "owed" });
+        // Before the sides' flag, the empty list of contacts and the notes, two bytes each.
+        let at = bytes.len() - 4 - 1 - 2 * notes.len() - 4 - 1;
+        assert_eq!(bytes[at], 49);
+        // No debt was given 112. When one is, take a code here that none has.
+        let unknown = 112;
+        assert_eq!(Owed::from_record_code(unknown), None);
+        let mut other = bytes.clone();
+        other[at] = unknown;
+        let e = dec(&other).unwrap_err();
+        let cause = ReadCause::BadTag {
+            record: "owed",
+            found: unknown,
+        };
+        assert_eq!((e.at, e.cause), (at, cause));
+    }
+}
+
+/// A record of version 33 or 34 names no debt: its features read with their figures, unproved but
+/// for the rounded one, and stay so when written again. No note is added, so no warning either.
+/// Version 32 is not this reader's.
+#[test]
+fn a_record_before_version_35_reads_as_unproved() {
+    let b = with_removed(&body(Kind::Block, 1, 1));
+    let (bytes, text) = (encode(&b).unwrap(), write_text(&b).unwrap());
+    let now = format!("SCXB {} ", scx_record::FORMAT_VERSION);
+    let spelled = |v: u16| {
+        let mut old = bytes.clone();
+        old[4..6].copy_from_slice(&v.to_le_bytes());
+        drop_owed(&mut old, bytes.len() - 4 - 1 - 4 - 5 * 18, 5);
+        let old_text = without_owed(&text).replacen(&now, &format!("SCXB {v} "), 1);
+        (old, old_text + "\n")
+    };
+    for v in [33, 34] {
+        let (old, old_text) = spelled(v);
+        for back in [dec(&old).unwrap(), dec_text(&old_text).unwrap()] {
+            assert_eq!(back.removed(), legacy(&b));
+            assert!(back.noted().is_empty());
+            round_trip(&back, &format!("version {v}"));
+            let again = dec(&encode(&back).unwrap()).unwrap();
+            assert_eq!(again.removed(), back.removed());
+        }
+    }
+    let (old, old_text) = spelled(32);
+    for e in [dec(&old).unwrap_err(), dec_text(&old_text).unwrap_err()] {
+        assert!(matches!(e.cause, ReadCause::BadVersion { .. }), "{e:?}");
+    }
+}
+
+/// A body version 34 wrote: the leaning wall's held chamfer, its leads with their sides (row `PF1992`),
+/// with a feature left out and a flat a round took whole. It reads from its own text and bytes, its
+/// leads as they are and its features unproved but for the flat, and written now it reads back the same.
+#[test]
+fn a_body_version_34_wrote_reads_with_its_leads_and_unproved() {
+    let text = include_str!("data/body_v34_held_lead.txt");
+    let bytes = include_bytes!("data/body_v34_held_lead.bin");
+    assert!(text.starts_with("SCXB 34 ") && text.contains("leads_sided"));
+    assert_eq!(bytes[4..6], 34_u16.to_le_bytes());
+    let gone = |how, area, bound, owed| Removed {
+        how,
+        area,
+        bound,
+        owed,
+    };
+    let want = [
+        gone(Removal::Opened, 0.5, 5e-6, Some(Owed::LegacyRemoved)),
+        gone(Removal::Rounded, 0.25, 0.0, None),
+    ];
+    let strip = Basis::Sampled {
+        owed: Owed::RimStripWidth,
+    };
+    let [a, b] = [dec(bytes).unwrap(), dec_text(text).unwrap()];
+    assert_eq!(encode(&a).unwrap(), encode(&b).unwrap());
+    for back in [&a, &b] {
+        assert_eq!(back.removed(), want);
+        assert_eq!(back.noted().last(), Some(&strip));
+        round_trip(back, "version 34");
+        // Nothing but the header and the debts is written otherwise.
+        let now = write_text(back).unwrap();
+        let old = without_owed(&now).replacen(
+            &format!("SCXB {} ", scx_record::FORMAT_VERSION),
+            "SCXB 34 ",
+            1,
+        );
+        assert_eq!(old + "\n", text);
     }
 }
 
@@ -439,11 +690,11 @@ fn a_record_of_version_18_reads_unchanged() {
     for kind in Kind::ALL {
         let b = body(kind, 1, 1);
         let bytes = encode(&b).unwrap();
-        let old = common::as_version(&bytes, 18);
+        let old = as_version(&bytes, 18);
         let back = dec(&old).unwrap();
         assert_eq!(encode(&back).unwrap(), bytes, "{}", kind.name());
         let text = write_text(&b).unwrap();
-        let back = dec_text(&common::as_version_text(&text, 18)).unwrap();
+        let back = dec_text(&as_version_text(&text, 18)).unwrap();
         assert_eq!(write_text(&back).unwrap(), text, "{} text", kind.name());
     }
 }
@@ -457,11 +708,11 @@ fn a_record_before_the_removed_list_reads_with_none() {
     let bytes = encode(&b).unwrap();
     assert!(bytes.ends_with(&[0, 0, 0, 0, 1, 0, 0, 0, 0]));
     for v in [1, 14] {
-        let back = dec(&common::as_version(&bytes, v)).unwrap();
+        let back = dec(&as_version(&bytes, v)).unwrap();
         assert!(back.removed().is_empty());
         assert_eq!(encode(&back).unwrap(), bytes, "version {v}");
         let text = write_text(&b).unwrap();
-        let back = dec_text(&common::as_version_text(&text, v)).unwrap();
+        let back = dec_text(&as_version_text(&text, v)).unwrap();
         assert_eq!(write_text(&back).unwrap(), text, "version {v} text");
     }
     // Version 15's list is not optional, and an older record does not take one.
@@ -503,9 +754,9 @@ fn a_removed_feature_that_bounds_nothing_is_refused() {
         "{e:?}"
     );
     let bytes = encode(&b).unwrap();
-    // The last record: tag, area, bound (1 + 8 + 8 bytes), before the empty list of notes,
+    // The last record: tag, area, bound (1 + 8 + 8 bytes) and the debt's flag, before the empty list of notes,
     // the sides' flag and the empty list of contacts.
-    let tag = bytes.len() - 4 - 1 - 4 - 17;
+    let tag = bytes.len() - 4 - 1 - 4 - 18;
     let mut x = bytes.clone();
     x[tag] = 4;
     assert_eq!(
@@ -518,7 +769,7 @@ fn a_removed_feature_that_bounds_nothing_is_refused() {
     let mut x = bytes.clone();
     x[tag + 1..tag + 9].copy_from_slice(&f64::NAN.to_le_bytes());
     assert_eq!(dec(&x).unwrap_err().cause, ReadCause::NonFinite);
-    let list = bytes.len() - 4 - 1 - 4 - 5 * 17 - 4;
+    let list = bytes.len() - 4 - 1 - 4 - 5 * 18 - 4;
     assert_eq!(bytes[list..list + 4], 5u32.to_le_bytes());
     for len in list..bytes.len() {
         assert!(dec(&bytes[..len]).is_err(), "truncated at {len}");
@@ -550,6 +801,7 @@ fn the_contact_a_removed_feature_names_round_trips() {
         how: Removal::Collapsed,
         area: 2.0,
         bound: 2e-5,
+        owed: None,
     };
     d.note_removed_along(neck, p0, [e0]);
     d.note_removed_along(neck, p1, [e1]);
@@ -582,13 +834,13 @@ fn the_contact_a_removed_feature_names_round_trips() {
     let (low, high) = (e0.min(e1), e0.max(e1));
     // Version 26 ends with the flag, version 25 before it: neither has the list.
     for (v, end) in [(26, "\ntrue"), (25, "")] {
-        let old = head.strip_suffix("\ntrue").unwrap().replacen(
+        let old = without_owed(head.strip_suffix("\ntrue").unwrap()).replacen(
             &format!("SCXB {} ", scx_record::FORMAT_VERSION),
             &format!("SCXB {v} "),
             1,
         );
         let old = dec_text(&format!("{old}{end}\n")).unwrap();
-        assert_eq!(old.removed(), b.removed(), "{v}");
+        assert_eq!(old.removed(), legacy(&b), "{v}");
         assert_eq!(old.removed_on(5), None, "{v}");
         assert!(old.sides_hold(), "{v}");
     }
@@ -639,13 +891,17 @@ fn the_contact_a_removed_feature_names_round_trips() {
     // The old layout, whose version has no list, in binary as in text; with the list left on it
     // is not that version's.
     for (v, end) in [(26_u16, list), (25, list - 1)] {
+        // The removed list ends before the flag and the empty list of notes.
+        let removed = list - 1 - 4 - 7 * 18;
         let mut old = bytes[..end].to_vec();
+        drop_owed(&mut old, removed, 7);
         old[4..6].copy_from_slice(&v.to_le_bytes());
         let old = dec(&old).unwrap();
-        assert_eq!(old.removed(), b.removed(), "{v}");
+        assert_eq!(old.removed(), legacy(&b), "{v}");
         assert_eq!(old.removed_on(5), None, "{v}");
         assert!(old.sides_hold(), "{v}");
         let mut left = bytes.clone();
+        drop_owed(&mut left, removed, 7);
         left[4..6].copy_from_slice(&v.to_le_bytes());
         assert_eq!(dec(&left).unwrap_err().cause, ReadCause::Trailing, "{v}");
     }
@@ -690,7 +946,7 @@ fn notes_round_trip_in_order() {
         let text = write_text(&b).unwrap();
         assert!(
             text.ends_with(&format!(
-                "opened 0.5 -0\n3\nsampled {}\ndecided {}\ndecided {}\ntrue\n0\n",
+                "opened 0.5 -0 false\n3\nsampled {}\ndecided {}\ndecided {}\ntrue\n0\n",
                 Owed::PinRetry.record_word(),
                 Owed::MarchCert.record_word(),
                 Owed::WallsOrder.record_word()
@@ -700,7 +956,7 @@ fn notes_round_trip_in_order() {
     }
     let b = body(Kind::Holed, 1, 1);
     let bytes = encode(&b).unwrap();
-    let back = dec(&common::as_version(&bytes, 17)).unwrap();
+    let back = dec(&as_version(&bytes, 17)).unwrap();
     assert!(back.noted().is_empty());
     assert_eq!(encode(&back).unwrap(), bytes);
     // version 18's list is not optional, and version 17 takes none
@@ -847,10 +1103,10 @@ fn a_claim_that_the_sides_hold_is_proved_on_read() {
     assert!(!dec(&old).unwrap().sides_hold());
     old[at] = 1;
     assert!(is_orientation(&invalid(dec(&old))));
-    let old_text = common::as_version_text(&claims_text, 25);
+    let old_text = as_version_text(&claims_text, 25);
     assert!(is_orientation(&invalid(dec_text(&old_text))));
     // The held body as version 25 wrote it reads, checked, holding its sides.
-    let back = dec(&common::as_version(&encode(&held).unwrap(), 25)).unwrap();
+    let back = dec(&as_version(&encode(&held).unwrap(), 25)).unwrap();
     assert!(back.sides_hold());
     let mut bad = bytes.clone();
     bad[at] = 2;
@@ -875,7 +1131,7 @@ fn a_claim_that_the_sides_hold_is_proved_on_read() {
 /// Records version 26 wrote (its own writer's output, `tests/data/body_v26_*`): a block with five
 /// removed features and three notes, its sides held, and the block set inside out, claiming
 /// nothing. Each encoding reads with its flag and names no contact. This version writes the
-/// same bytes after the version's, then the empty list of contacts.
+/// same bytes after the version's, but for the removed features' debts, then the empty list of contacts.
 #[test]
 fn a_record_of_version_26_reads_with_its_flag_and_no_contact() {
     let held: [&[u8]; 2] = [
@@ -896,13 +1152,19 @@ fn a_record_of_version_26_reads_with_its_flag_and_no_contact() {
             assert_eq!(b.removed().len(), if hold { 5 } else { 0 });
             assert_eq!(b.noted(), if hold { &NOTES[..] } else { &[] });
             assert!((0..b.removed().len()).all(|i| b.removed_on(i).is_none()));
-            let now = encode(&b).unwrap();
+            let mut now = encode(&b).unwrap();
+            if hold {
+                // Before the contacts, the flag and the three notes.
+                let first = now.len() - 4 - 1 - (4 + 3 * 2) - (5 * 18 + 4);
+                drop_owed(&mut now, first, 5);
+            }
             assert_eq!(now[..4], bytes[..4]);
             assert_eq!(now[4..6], scx_record::FORMAT_VERSION.to_le_bytes());
             assert_eq!(now[6..bytes.len()], bytes[6..]);
             assert_eq!(now[bytes.len()..], [0; 4]);
             let version = scx_record::FORMAT_VERSION;
-            assert_eq!(write_text(&b).unwrap(), format!("SCXB {version} {rest}0\n"));
+            let now = without_owed(&write_text(&b).unwrap());
+            assert_eq!(now, format!("SCXB {version} {rest}0"));
         }
     }
 }
@@ -935,8 +1197,8 @@ fn the_writer_decides_nothing_of_a_bodys_sides() {
     let at = flag(&claims);
     claims[at] = 1;
     let claims_text = with_flag(&write_text(&twin).unwrap(), "true");
-    let old = common::as_version(&claims, 25);
-    let old_text = common::as_version_text(&claims_text, 25);
+    let old = as_version(&claims, 25);
+    let old_text = as_version_text(&claims_text, 25);
     for (bytes, text) in [(claims, claims_text), (old, old_text)] {
         for back in read(&bytes, &text).into_iter().flatten() {
             assert!(is_orientation(&invalid(back)));

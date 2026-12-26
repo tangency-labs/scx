@@ -12,8 +12,8 @@
 //! ends. Where the law's slope changes the circles differ, and how they lie decides the
 //! corner, as the pin's `classify` does: along the edge, the middle of the circle after lies
 //!
-//! - within the approximation tolerance of the one before: the pieces meet on one circle
-//!   (`Matching`), one edge between them;
+//! - within the resolution of the one before: the two are one place, so the pieces meet on one
+//!   circle (`Matching`), one edge between them that records how far it stands off each;
 //! - ahead of it: the law dips (each cone's circle leans toward its larger balls, away from
 //!   the corner), the pieces end apart on their circles, and the corner ball's sphere fills
 //!   the zone between them, a face of its own (`Dip`; the pin's `sphere_zone`, here the
@@ -135,6 +135,7 @@ pub(crate) fn ends(all: &[Vec<BlendFace>], v: VertexId) -> Option<[At; 2]> {
 /// ([`touch`]); [`CornerError::Apart`] where the pieces' feet or
 /// corner balls stand apart by more than `reach`; [`CornerError::Shape`] where a circle's arc
 /// does not face the edge, or a peak's pieces have no crossing between the feet;
+/// [`CornerError::LawCornerPastEnd`] where that curve runs past a piece's other end;
 /// [`CornerError::Pcurve`] for a rib off its surface.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve(
@@ -186,7 +187,7 @@ pub(crate) fn solve(
         .ok_or(CornerError::Shape)?
         .as_vec();
     let mid = |s: &Side| s.arc.0.point(s.arc.1.mid());
-    let kind = classify(mid(&two) - mid(&one), along, res.approx().mm());
+    let kind = classify(mid(&two) - mid(&one), along, res.zone().mm());
     match kind {
         Kind::Matching => {
             let ribs = on_one(all, [&one, &two], res, budget, stop)?;
@@ -194,6 +195,9 @@ pub(crate) fn solve(
             Ok(None)
         }
         Kind::Dip => {
+            for s in [&one, &two] {
+                within_end(body, face(all, s.at)?, v, mid(s), res)?;
+            }
             let (centre, radius) = one.ball;
             // the seam opposite the arcs, the poles along the edge, far from them
             let frame = Frame::new(centre, along, centre - mid(&one)).ok_or(CornerError::Shape)?;
@@ -228,6 +232,9 @@ pub(crate) fn solve(
                 .all(|f| !matches!(f.surface, Surface::Procedural(_)))
             {
                 let (curve, over) = crossing(all, [a, b], feet, vertex, reach, res)?;
+                for at in [a, b] {
+                    within_end(body, face(all, at)?, v, curve.point(over.mid()), res)?;
+                }
                 for at in [a, b] {
                     rounded(all, at, v, 0, &curve, over, res, budget, stop)?;
                 }
@@ -271,6 +278,9 @@ pub(crate) fn solve(
             // a net's (row `PF1177`): marched, sampled as the pin's
             let seed = mid(&one) + (mid(&two) - mid(&one)) * 0.5;
             let x = net_crossing([fa, fb], feet, seed, reach, res, budget, stop)?;
+            for f in [fa, fb] {
+                within_end(body, f, v, x.curve.point(x.over.mid()), res)?;
+            }
             let acc = Accuracy::new(Length::from_mm(x.gap)).unwrap_or(Accuracy::ZERO);
             let sampled = Arc::new(Recorded {
                 acc,
@@ -304,7 +314,8 @@ pub(crate) fn solve(
 }
 
 /// The pin's `classify` of one corner: how far the circle after's middle lies ahead of the
-/// one before's (`gap`) along the edge (`along`), against `tol`.
+/// one before's (`gap`) along the edge (`along`), against `tol`, the resolution: a zone or a
+/// crossing narrower than it is no face and no edge of its own.
 pub(crate) fn classify(gap: Vec3, along: Vec3, tol: f64) -> Kind {
     let ahead = gap.dot(along);
     if ahead > tol {
@@ -374,13 +385,70 @@ pub(crate) fn net_kind(body: &Brep, plan: &Plan, v: VertexId, res: Resolution) -
         return None;
     };
     let (one, two) = (touch(body, plan, a, v)?, touch(body, plan, b, v)?);
-    Some(classify(two.mid - one.mid, one.toward, res.approx().mm()))
+    Some(classify(two.mid - one.mid, one.toward, res.zone().mm()))
 }
 
 fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
     all.get(at.0)
         .and_then(|f| f.get(at.1))
         .ok_or(CornerError::Faces)
+}
+
+/// That the curve the piece `f` ends on at the law corner `v` stays on the piece's side of the
+/// flat face at its edge's other end, read at the curve's middle `mid` alone. The curve bows along
+/// the edge by the law's slope times the radius; where that face is square to the edge the middle
+/// is the farthest, and past the face the curve crosses the round's own end there, so the round's
+/// face would cross itself (row `PF8951`). A middle past the face refuses at any end; one short of
+/// a slanted face does not show that the whole curve is.
+fn within_end(
+    body: &Brep,
+    f: &BlendFace,
+    v: VertexId,
+    mid: Point3,
+    res: Resolution,
+) -> Result<(), CornerError> {
+    let Some(edge) = body.edge(f.lead()) else {
+        return Err(CornerError::Faces);
+    };
+    let (a, b) = (edge.start(), edge.end());
+    let far = match (a.id() == v, b.id() == v) {
+        (true, false) => b,
+        (false, true) => a,
+        _ => return Ok(()),
+    };
+    let ends: Vec<_> = crate::past_opening::faces_at(body, far.id())
+        .into_iter()
+        .filter(|&g| f.rails.iter().all(|r| r.face != g))
+        .collect();
+    let [end] = ends[..] else {
+        return Ok(());
+    };
+    if !matches!(
+        body.face(end).map(scx_brep::Face::surface),
+        Some(Surface::Plane(_))
+    ) {
+        return Ok(());
+    }
+    let Some(out) = crate::cliff::outward_at(body, end, far.point()) else {
+        return Ok(());
+    };
+    // the end face may face the round (a wall it runs into): out of the edge, not of the part
+    let Some(vertex) = body.vertex(v).map(scx_brep::Vertex::point) else {
+        return Err(CornerError::Faces);
+    };
+    let side = if (vertex - far.point()).dot(out) > 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let past = (mid - far.point()).dot(out) * side;
+    if past > res.approx().mm() {
+        return Err(CornerError::LawCornerPastEnd {
+            edge: f.lead(),
+            past,
+        });
+    }
+    Ok(())
 }
 
 /// `rail`'s unit tangent at its face's end `k` ([`crate::FaceRail::end_point`]), pointing

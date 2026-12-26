@@ -375,7 +375,8 @@ impl Frame {
     /// unit and square to 8 roundings. Under a map whose matrix is exact (a
     /// scale by a power of two, a mirror in a coordinate plane, a quarter turn about a
     /// coordinate axis) these are exact, so the map and its inverse give the frame back to the
-    /// bit. Otherwise z is made again from `A x × A y` and normalised.
+    /// bit. A scale by any positive number keeps the axes to the bit: its matrix is that number
+    /// times the identity, exactly. Otherwise z is made again from `A x × A y` and normalised.
     #[must_use]
     pub fn transformed(&self, a: &Affine) -> Option<(Self, Sense)> {
         let ax = a.apply_vec(*self.x);
@@ -392,6 +393,19 @@ impl Frame {
             // z maps into the image plane (or the image is not finite).
             return None;
         };
+        // A positive multiple of the identity turns neither axis, and a matrix is one here only
+        // where every entry is exact. Dividing a scaled axis by its measured length can still
+        // change it by a rounding, enough to move a seam whose angle is carried only between
+        // equal frames.
+        let k = a.x_axis().x;
+        if k > 0.0
+            && a.x_axis() == Vec3::X * k
+            && a.y_axis() == Vec3::Y * k
+            && a.z_axis() == Vec3::Z * k
+            && origin.is_finite()
+        {
+            return Some((Self { origin, ..*self }, sense));
+        }
         if let Some(frame) = self.square_image(origin, ax, ay, az, sense) {
             return Some((frame, sense));
         }
@@ -753,6 +767,67 @@ mod tests {
             assert_eq!(back, Sense::Reversed, "each mirror reverses once more");
             assert!(near(*h.x(), *f.x(), 1e-13) && near(*h.z(), *f.z(), 1e-13));
         }
+    }
+
+    #[test]
+    fn a_positive_uniform_scale_keeps_the_directions_exact() {
+        let mut r = Rng::new(0xecee_0019);
+        for _ in 0..256 {
+            let f = random_frame(&mut r);
+            for k in [0.9875, 0.998, 1.002, 1.005, 3.0] {
+                let a = Affine::uniform_scaling(Point3::new(1., 2., 3.), k).unwrap();
+                let (g, sense) = f.transformed(&a).unwrap();
+                assert_eq!(sense, Sense::Forward);
+                assert_eq!(g.origin(), a.apply(f.origin()));
+                assert_eq!((g.x(), g.z()), (f.x(), f.z()));
+            }
+        }
+    }
+
+    /// A frame read back from a record keeps axes a few roundings off unit, and their scaled
+    /// images can be past what the square path takes: they are kept all the same. A matrix
+    /// one rounding from a scale is not one, and goes the general way.
+    #[test]
+    fn a_scale_keeps_axes_read_a_few_roundings_off_unit() {
+        let mut r = Rng::new(0xecee_0020);
+        let (mut read, mut off_square) = (0, 0);
+        for _ in 0..4096 {
+            let f = random_frame(&mut r);
+            let (x, z) = (f.x().as_vec(), f.z().as_vec());
+            let Ok(f) = Frame::from_axes(f.origin(), x * (1.0 + 3.0 * f64::EPSILON), z) else {
+                continue;
+            };
+            read += 1;
+            let a = Affine::uniform_scaling(Point3::ORIGIN, 1.002).unwrap();
+            let [ax, ay, az] = [f.x().as_vec(), f.y().as_vec(), f.z().as_vec()];
+            let [ax, ay, az] = [ax, ay, az].map(|v| a.apply_vec(v));
+            let square = f.square_image(a.apply(f.origin()), ax, ay, az, Sense::Forward);
+            off_square += u32::from(square.is_none());
+            let (g, _) = f.transformed(&a).unwrap();
+            assert_eq!((g.x(), g.z()), (f.x(), f.z()));
+        }
+        assert!(read > 1000 && off_square > 0, "{read} {off_square}");
+
+        let k = 1.002_f64;
+        let near = Affine::from_axes(
+            Vec3::X * k,
+            Vec3::Y * k.next_up(),
+            Vec3::Z * k,
+            Point3::ORIGIN,
+        );
+        let f = random_frame(&mut r);
+        let (g, _) = f.transformed(&near).unwrap();
+        let general = Frame::new(
+            near.apply(f.origin()),
+            near.apply_vec(f.x().as_vec())
+                .cross(near.apply_vec(f.y().as_vec())),
+            near.apply_vec(f.x().as_vec()),
+        );
+        let ax = near.apply_vec(f.x().as_vec());
+        let ay = near.apply_vec(f.y().as_vec());
+        let az = near.apply_vec(f.z().as_vec());
+        let square = f.square_image(near.apply(f.origin()), ax, ay, az, Sense::Forward);
+        assert_eq!(Some(g), square.or(general));
     }
 
     /// Property (FU1): under a map whose matrix is exact (a power-of-two scale, a mirror in a

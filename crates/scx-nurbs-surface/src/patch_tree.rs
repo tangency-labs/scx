@@ -4,8 +4,9 @@
 //!
 //! With every weight positive, the piece of a NURBS surface over the span pair `(su, sv)`
 //! lies in the convex hull of its `(p + 1) x (q + 1)` control points
-//! `P[su - p ..= su][sv - q ..= sv]`, so the box of those points holds it. The box is the
-//! least and greatest coordinate of the points stored, with no arithmetic. Each box comes
+//! `P[su - p ..= su][sv - q ..= sv]`, so the box of those points holds it. A rational
+//! surface's box holds its stored numerators over their weights as well
+//! ([`SpanBox::add_control`]), a polynomial one's is exact. Each box comes
 //! with the least and greatest weight of the same points (1 and 1 for a polynomial surface),
 //! which bounds how far a point computed from them can stray.
 //!
@@ -296,7 +297,14 @@ pub fn patch_box<const D: usize>(surface: &NurbsSurface<D>, su: usize, sv: usize
     for i in su.saturating_sub(p)..=su {
         for j in sv.saturating_sub(q)..=sv {
             if let Some(x) = surface.points().get(i, j) {
-                b.bbox.add_point(x);
+                match (surface.weighted_points(), surface.weights()) {
+                    (Some(h), Some(w)) => {
+                        if let (Some(h), Some(&w)) = (h.get(i, j), w.get(i, j)) {
+                            b.bbox.add_control(x, h, w);
+                        }
+                    }
+                    _ => b.bbox.add_point(x),
+                }
                 let w = surface
                     .weights()
                     .map_or(Some(1.0), |w| w.get(i, j).copied())

@@ -11,10 +11,11 @@ publish.workspace = true
 [dependencies]
 # scx-algo's box tree, scx-curve's curves, scx-nurbs's tangent side, scx-surface's
 # certified gaps; scx-mass's certified volume sign and scx-bodyq's point classification
-# orient a solid (ST3).
+# orient a solid (ST3), scx-check's crossing test the faces a filled space leaves (PF6547).
 scx-algo = { path = "../scx-algo" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-brep = { path = "../scx-brep" }
+scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }
 scx-mass = { path = "../scx-mass" }
 scx-num = { path = "../scx-num" }
@@ -22,7 +23,6 @@ scx-nurbs = { path = "../scx-nurbs" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
-scx-check = { path = "../scx-check" }
 # NURBS sheets for the radial joins (PF2215).
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-record = { path = "../scx-record" }

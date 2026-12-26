@@ -328,7 +328,7 @@ fn thickness(s: &NurbsSurface<3>, n: Vec3) -> Option<f64> {
 }
 
 /// The stored coefficients of `s`: `w P` and `w`, or its points and no weights.
-fn stored(s: &NurbsSurface<3>) -> (&Net<[f64; 3]>, Option<&Net<f64>>) {
+pub(super) fn stored(s: &NurbsSurface<3>) -> (&Net<[f64; 3]>, Option<&Net<f64>>) {
     (
         s.weighted_points().unwrap_or_else(|| s.points()),
         s.weights(),

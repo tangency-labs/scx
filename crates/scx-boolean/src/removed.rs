@@ -31,6 +31,7 @@ use crate::cells::{Labels, Membership, Rule, pick};
 use crate::classify::{Class, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::{Coincidence, FaceFace, Section};
+use crate::footprint::{Amount, Shared, film_volume};
 use crate::geom::{Operands, Side, surface_foot};
 use crate::guard::{Seat, feet_rounding, slab};
 
@@ -41,6 +42,8 @@ pub(crate) struct Film {
     pub(crate) faces: [FaceId; 2],
     /// How the result leaves it out.
     pub(crate) how: Removal,
+    /// The volume it holds ([`crate::footprint::film_volume`]).
+    pub(crate) volume: Amount,
     /// An upper bound on its area, in mm²: of the pair's shared region on `a`'s surface.
     pub(crate) area: f64,
     /// Where `a`'s face is planar and the film is left out this way on one side of the
@@ -61,6 +64,8 @@ pub(crate) struct Film {
 pub(crate) struct Dent {
     /// `a`'s face, then `b`'s.
     pub(crate) faces: [FaceId; 2],
+    /// The volume of its lumps ([`crate::footprint::film_volume`]).
+    pub(crate) volume: Amount,
     /// An upper bound on the pair's area, in mm².
     pub(crate) area: f64,
     /// For `b`'s surface at or past `a`'s along `a`'s normal (`s >= 0`), then behind it: the
@@ -212,10 +217,11 @@ pub(crate) fn films(
                 *slot = slot.or(dent(s, toward));
             }
         }
-        let area = match ask.area {
-            Area::Shared(c) => area(c, face_a),
-            Area::Bound(a) => a,
+        let shared = match ask.area {
+            Area::Shared(c) => shared_by(c, face_a),
+            Area::Bound(s) => s,
         };
+        let area = shared.area;
         let normal = match face_a.surface() {
             Surface::Plane(pl) => Some(pl.frame().z().as_vec()),
             _ => None,
@@ -225,6 +231,7 @@ pub(crate) fn films(
         if crossing == [true; 2] && owner.iter().any(Option::is_some) {
             dents.push(Dent {
                 faces: ask.faces,
+                volume: film_volume(ops, ask.faces, &shared, None),
                 area,
                 owner,
                 normal,
@@ -247,6 +254,7 @@ pub(crate) fn films(
                 out.push(Film {
                     faces: ask.faces,
                     how,
+                    volume: film_volume(ops, ask.faces, &shared, toward),
                     area,
                     toward,
                 });
@@ -261,33 +269,38 @@ pub(crate) fn films(
 /// summed (the film lies under the pieces of each side; PF2887: an opened bore's two pieces
 /// either side of its seam under one piece of a hole's end).
 fn lone_asks<'f>(lone: &[Lone], paired: &[[FaceId; 2]]) -> Vec<Ask<'f>> {
-    let mut asks: Vec<(Ask<'f>, [f64; 2])> = Vec::new();
+    let mut asks: Vec<(Ask<'f>, [Shared; 2])> = Vec::new();
     for l in lone.iter().filter(|l| !paired.contains(&l.faces)) {
         let at = l.at.iter().map(|&p| (None, Some(p)));
-        let i = usize::from(!l.of_a);
+        let add = |sums: &mut [Shared; 2]| {
+            if let Some(s) = sums.get_mut(usize::from(!l.of_a)) {
+                s.area += l.area;
+            }
+        };
         if let Some((ask, sums)) = asks.iter_mut().find(|(a, _)| a.faces == l.faces) {
             ask.at.extend(at);
-            if let Some(s) = sums.get_mut(i) {
-                *s += l.area;
-            }
+            add(sums);
             continue;
         }
-        let mut sums = [0.0; 2];
-        if let Some(s) = sums.get_mut(i) {
-            *s = l.area;
-        }
+        let mut sums = [Shared::default(), Shared::default()];
+        add(&mut sums);
         let ask = Ask {
             faces: l.faces,
             same: None,
             film: 0.0,
             at: at.collect(),
-            area: Area::Bound(0.0),
+            area: Area::Bound(Shared::default()),
         };
         asks.push((ask, sums));
     }
     asks.into_iter()
         .map(|(mut ask, [a, b])| {
-            ask.area = Area::Bound(a.max(b));
+            ask.area = Area::Bound(Shared {
+                area: a.area.max(b.area),
+                corners: Vec::new(),
+                // Each side's area is of its own face.
+                on_b: b.area > a.area,
+            });
             ask
         })
         .collect()
@@ -306,10 +319,10 @@ struct Ask<'f> {
 
 /// Where an [`Ask`]'s area comes from.
 enum Area<'f> {
-    /// A coincident pair's shared polygons ([`area`]).
+    /// A coincident pair's shared polygons ([`shared_by`]).
     Shared(&'f Coincidence),
     /// A bound already found.
-    Bound(f64),
+    Bound(Shared),
 }
 
 /// Where a pair is asked, in `a`'s uv: each shared polygon's corners and centroid, and each
@@ -374,27 +387,42 @@ fn offset(
 /// over its uv box ([`Surface::normal_over`], certified). A region given by points, or a
 /// polygon whose area element cannot be enclosed, counts the whole of `a`'s face over its uv
 /// box the same way; failing that the result is infinite (no bound is claimed).
-fn area(c: &Coincidence, face_a: Face<'_>) -> f64 {
+///
+/// perf: on a cone, a ball, a torus or a net [`CELLS`]`^2` normal enclosures for each polygon, and for
+/// each whole face counted that is no plane.
+///
+/// With it the pieces' corners, for what the walls beside it add across the
+/// film's thickness ([`film_volume`]).
+fn shared_by(c: &Coincidence, face_a: Face<'_>) -> Shared {
     let surface = face_a.surface();
-    let face_bound = || {
-        face_a
-            .uv_box()
-            .map_or(f64::INFINITY, |b| area_over(surface, b))
-    };
-    let mut total = 0.0;
-    for r in &c.shared {
-        let piece = match r {
-            SharedRegion::Polygon(o) => Extent2d::hull(o.on_a.iter().copied())
-                .and_then(|b| element(surface, b))
-                .map(|e| e * shoelace(&o.on_a)),
-            SharedRegion::InBothFaces(_) => None,
-        };
-        match piece {
-            Some(a) => total += a,
-            None => return face_bound(),
+    let whole = || {
+        let b = face_a.uv_cover();
+        Shared {
+            area: b.map_or(f64::INFINITY, |b| area_over_cells(surface, b)),
+            ..Shared::default()
         }
+    };
+    let mut total = Shared::default();
+    for r in &c.shared {
+        let SharedRegion::Polygon(o) = r else {
+            return whole();
+        };
+        let Some((b, e)) =
+            Extent2d::hull(o.on_a.iter().copied()).and_then(|b| Some((b, element(surface, b)?)))
+        else {
+            return whole();
+        };
+        let area = e * shoelace(&o.on_a);
+        // Where the area element varies its largest over a whole turn says far too much (PF7597): the
+        // cells of the box round the polygon, where they say less.
+        total.area += match surface {
+            Surface::Plane(_) | Surface::Cylinder(_) => area,
+            _ => area.min(area_over_cells(surface, b)),
+        };
+        total.corners.extend(o.on_a.iter().copied());
     }
-    total * (1.0 + gamma(4))
+    total.area *= 1.0 + gamma(4);
+    total
 }
 
 /// An upper bound on the area of `surface` over the uv box `b`: the box's area times the
@@ -495,9 +523,11 @@ pub(crate) struct StripCopy {
     /// filled where void ([`Removal::Closed`]); `None` where the standing copy bounds it as
     /// it is, so nothing goes.
     pub(crate) how: Option<Removal>,
-    /// An upper bound on the lump's area, in mm² (the smaller piece's over its uv box,
-    /// [`area_over`]).
-    pub(crate) area: f64,
+    /// An upper bound on the lump's area, in mm², on `a`'s face or on `b`'s, the other 0 (the
+    /// smaller piece's over its uv box, [`area_over`]).
+    pub(crate) areas: [f64; 2],
+    /// The most its sides stand apart, in mm ([`crate::classify::Classes::strip_gaps`]).
+    pub(crate) gap: f64,
 }
 
 /// The copy of each strip of `strips` that stands for it under `rule`, where the cells either
@@ -533,7 +563,10 @@ pub(crate) struct StripCopy {
 pub(crate) fn strip_copies(
     ops: Operands<'_>,
     draft: &scx_brep::Draft,
-    strips: &[[FaceId; 2]],
+    (strips, gaps): (
+        &[[FaceId; 2]],
+        &std::collections::BTreeMap<[FaceId; 2], f64>,
+    ),
     owner: &std::collections::BTreeMap<FaceId, (Side, FaceId)>,
     class: &std::collections::BTreeMap<FaceId, Class>,
     pieces: &std::collections::BTreeMap<(Side, FaceId), Vec<FaceId>>,
@@ -609,20 +642,18 @@ pub(crate) fn strip_copies(
             (true, true) => Some(Removal::Opened),
             (true, false) => Some(Removal::Closed),
         };
-        let area = [piece_a, piece_b]
-            .into_iter()
-            .map(|f| {
-                f.uv_box()
-                    .map_or(f64::INFINITY, |b| area_over(f.surface(), b))
-            })
-            .fold(f64::INFINITY, f64::min);
+        let areas = crate::footprint::smaller([piece_a, piece_b].map(|f| {
+            f.uv_cover()
+                .map_or(f64::INFINITY, |b| area_over(f.surface(), b))
+        }));
         out.push(StripCopy {
             pieces: [pa, pb],
             faces: [fa, fb],
             b_stands: !a_stands,
             with: toward,
             how,
-            area,
+            areas,
+            gap: *gaps.get(&[pa, pb]).ok_or_else(defect)?,
         });
     }
     Ok(out)
@@ -997,7 +1028,17 @@ pub(crate) fn lenses(
         let Some(read) = read_at(face_a, face_b, at, budget, stop)? else {
             continue;
         };
-        let s = read.s;
+        // PF7624: along a line the walls may stand clear at its middle and overlap at one end.
+        // The bounds hold the lens all along the line; only its depth is read at that end.
+        let s = match &along {
+            Some(sec)
+                if rods(face_a.surface(), face_b.surface())
+                    && !ff.dips.iter().any(|d| d.faces == faces) =>
+            {
+                overlap_at_ends([face_a, face_b], sec, &read, budget, stop)?.unwrap_or(read.s)
+            }
+            _ => read.s,
+        };
         let rounding = feet_rounding([face_a, face_b], at);
         if s.abs() <= rounding {
             continue;
@@ -1046,8 +1087,8 @@ pub(crate) fn lenses(
             Some(sigma * bend(face_b, read.uv[1], d)? - bend(face_a, read.uv[0], d)?)
         };
         // Walls that part along the line leave a lens only where they bend back towards each
-        // other across it: a rod leaning off a face stands clear of it at the line's middle, a
-        // gap that widens, whatever its rim dips (PF3522's rods, their dip recorded at its point).
+        // other across it: a rod leaning off a face, clear of it to both ends, leaves none, and one
+        // whose rim's dip is recorded at its point has it there (PF3522's rods).
         if let Some(sec) = &along {
             let Some(tangent) = sec.curve.tangent_dir(sec.t.mid(), Approach::Above) else {
                 continue;
@@ -1109,6 +1150,54 @@ pub(crate) fn lenses(
         });
     }
     Ok(out)
+}
+
+/// `b`'s offset from `a` at the end of the straight contact `sec` where the walls overlap most,
+/// where they stand clear of each other at its middle (`mid`, read there); `None` where they
+/// overlap at the middle or at neither end. They bend away from each other across the line the same
+/// way all along, as at the middle. A rod or a cone and a plane part along it by an offset that is
+/// linear, so an overlap clear of the middle is greatest at an end. Two skew rods' offset need not
+/// run one way: an end that overlaps shows that there is a lens, not how deep it is, and one that
+/// lies between the three places read is not found here.
+///
+/// perf: two normal curvatures per lens along a line, and four feet where its middle is clear.
+fn overlap_at_ends(
+    [face_a, face_b]: [Face<'_>; 2],
+    sec: &Along<'_>,
+    mid: &Read,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BooleanError> {
+    let (Curve::Line(_), Some(tangent)) = (
+        sec.curve,
+        sec.curve.tangent_dir(sec.t.mid(), Approach::Above),
+    ) else {
+        return Ok(None);
+    };
+    let across = mid.na.cross(tangent.as_vec());
+    let bend = |face: Face<'_>, uv: Point2| match face.surface() {
+        Surface::Plane(_) => Some(0.0),
+        surface => surface
+            .normal_curvature(uv, [Approach::Above; 2], across)
+            .map(|b| b.along),
+    };
+    let (Some(ka), Some(kb)) = (bend(face_a, mid.uv[0]), bend(face_b, mid.uv[1])) else {
+        return Ok(None);
+    };
+    let k = if mid.na.dot(mid.nb) > 0.0 { kb } else { -kb } - ka;
+    if mid.s * k < 0.0 {
+        return Ok(None);
+    }
+    let mut most: Option<f64> = None;
+    for t in [sec.t.min(), sec.t.max()] {
+        let Some(end) = read_at(face_a, face_b, sec.curve.point(t), budget, stop)? else {
+            continue;
+        };
+        if end.s * k < 0.0 && most.is_none_or(|s| end.s.abs() > s.abs()) {
+            most = Some(end.s);
+        }
+    }
+    Ok(most)
 }
 
 /// The pair's tangent sections and lying pieces that lie on `curve`, a line or a circle, all along

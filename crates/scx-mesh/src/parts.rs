@@ -59,8 +59,8 @@ use scx_brep::{Brep, Changes};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean_all};
-use scx_brep::op::{Cx, Outcome, Warning};
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean_all};
+use scx_brep::op::{Cx, Done, Outcome, Warning};
 use scx_make::{Made, PrismFaces, Span};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::frame::Frame;
@@ -263,7 +263,8 @@ pub(crate) fn parts_on(
             let why = search.first.unwrap_or(NotParts::NoShoulder);
             return Ok(Recognised::NotRecognised { why });
         };
-        let (body, warnings) = union(&pieces, cx, budget)?;
+        let bodies: Vec<&Brep> = pieces.iter().map(|e| &e.made.body).collect();
+        let (body, warnings) = combined(&bodies, BooleanOp::Union, cx, budget)?;
         let proof = prove_fit(mesh, &body, fit, cx.doc, budget, cx.stop)?;
         if let Proof::Exceeds { at_least } = proof {
             exceeds = Some(at_least);
@@ -892,36 +893,56 @@ fn join(parent: &mut [u32], a: u32, b: u32) {
     }
 }
 
-/// The pieces' prisms joined by the n-ary union, its work charged to `budget`, with what
-/// the union said (its warnings, row `PF4223`).
-fn union(
-    pieces: &[Piece],
+/// The bodies combined by the n-ary Boolean `op`, its work charged to `budget`, with what it said
+/// (its warnings, row `PF4223`).
+pub(crate) fn combined(
+    bodies: &[&Brep],
+    op: BooleanOp,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<(Brep, Vec<Warning>), MeshError> {
-    let Some((first, rest)) = pieces.split_first() else {
+    let Some((first, rest)) = bodies.split_first() else {
         return Err(MeshError::Defect(MeshDefect::SectionOffPlane));
     };
     if rest.is_empty() {
-        return Ok((first.made.body.clone(), Vec::new()));
+        return Ok(((*first).clone(), Vec::new()));
     }
-    let rest: Vec<&Brep> = rest.iter().map(|e| &e.made.body).collect();
+    let d = join_on(cx, budget, |step| boolean_all(first, rest, op, step))?
+        .map_err(MeshError::Boolean)?;
+    Ok((d.body, d.report.warnings))
+}
+
+/// A failed join may only rule out one form. Transfer what it spent before
+/// another form can try, leaving earlier failures in the scratch untouched.
+pub(crate) fn join_on(
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    join: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>,
+) -> Result<Result<Done<NoItems>, BooleanError>, MeshError> {
     let settings = cx.settings.with_budget(budget.remaining());
-    let done = {
-        let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
-        boolean_all(&first.made.body, &rest, BooleanOp::Union, &mut step)
-    };
-    match done {
-        Ok(d) => {
-            budget.charge(d.report.work).map_err(MeshError::Exhausted)?;
-            Ok((d.body, d.report.warnings))
-        }
-        Err(BooleanError::Exhausted { .. }) => Err(MeshError::Exhausted(Exhausted {
-            limit: budget.limit(),
-        })),
-        Err(BooleanError::Cancelled) => Err(MeshError::Stopped),
-        Err(e) => Err(MeshError::Boolean(e)),
+    let before = cx.scratch.unreported();
+    let overruns = cx.scratch.overruns();
+    let done = join(&mut Cx::new(
+        cx.doc, &settings, cx.scratch, cx.stop, cx.trace,
+    ));
+    let lost = cx.scratch.take_unreported(before);
+    budget.record(lost);
+    if let Ok(d) = &done {
+        budget.record(d.report.work);
     }
+    if matches!(done, Err(BooleanError::Cancelled)) {
+        return Err(MeshError::Stopped);
+    }
+    if matches!(done, Err(BooleanError::Exhausted { .. })) || cx.scratch.overruns() != overruns {
+        if budget.used() <= budget.limit() {
+            budget.record(budget.remaining().saturating_add(1));
+        }
+        return Err(MeshError::Exhausted(Exhausted {
+            limit: budget.limit(),
+        }));
+    }
+    budget.charge(0).map_err(MeshError::Exhausted)?;
+    Ok(done)
 }
 
 #[cfg(test)]
@@ -951,6 +972,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_missed_join_spends_before_the_next_form() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        cx.scratch.note_unreported(13);
+        // A's short edge meets a corner of B within resolution of both endpoints.
+        // A union or subtraction can refuse after real interference work.
+        let block = |lo: [f64; 3], hi: [f64; 3]| {
+            let frame = Frame::new(
+                Point3::from(lo),
+                Vec3::new(0., 0., 1.),
+                Vec3::new(1., 0., 0.),
+            )
+            .unwrap();
+            let size = [0, 1, 2].map(|i| Length::from_mm(hi[i] - lo[i]));
+            scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        };
+        let r = doc.resolution().zone().mm();
+        let a = block([0.; 3], [1., 1., 1.5 * r]);
+        let b = block([1., 1., 0.75 * r], [2., 2., 1.]);
+        for op in [BooleanOp::Union, BooleanOp::Subtract] {
+            let attempt = |step: &mut Cx<'_>| scx_boolean::boolean(&a, &b, op, step);
+            let mut standalone = PlainCx::new();
+            let mut step = standalone.cx(&doc);
+            let refusal = attempt(&mut step).unwrap_err();
+            let spent = step.scratch.unreported();
+            assert!(spent > 2);
+            let limit = spent + 5;
+            let mut budget = Budget::new(limit);
+            budget.record(3);
+            assert_eq!(
+                join_on(&mut cx, &mut budget, attempt).unwrap().unwrap_err(),
+                refusal
+            );
+            assert_eq!(budget.remaining(), 2);
+            assert_eq!(cx.scratch.unreported(), 13);
+            let next = combined(&[&a, &b], op, &mut cx, &mut budget);
+            assert!(matches!(next, Err(MeshError::Exhausted(e)) if e.limit == limit));
+            assert!(budget.used() > limit);
+            assert_eq!(cx.scratch.unreported(), 13);
+        }
+    }
+
     /// Two pieces a hair apart: the union closes the gap between them and the parts carry
     /// its warning (row `PF4223`; main kept only the union's body).
     #[test]
@@ -961,7 +1028,9 @@ mod tests {
             let mut plain = PlainCx::new();
             let mut cx = plain.cx(&doc);
             let mut budget = cx.budget();
-            let (body, warnings) = union(&pieces, &mut cx, &mut budget).unwrap();
+            let bodies: Vec<&Brep> = pieces.iter().map(|e| &e.made.body).collect();
+            let (body, warnings) =
+                combined(&bodies, BooleanOp::Union, &mut cx, &mut budget).unwrap();
             assert!(
                 warnings.iter().any(|w| matches!(
                     w.kind,

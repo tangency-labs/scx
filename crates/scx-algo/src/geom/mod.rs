@@ -60,6 +60,7 @@ pub mod plane_gap;
 pub mod polygon;
 pub mod polyline;
 pub mod segment_band;
+pub mod triangle;
 
 #[cfg(test)]
 mod tests;

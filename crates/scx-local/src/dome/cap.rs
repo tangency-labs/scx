@@ -20,9 +20,9 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
 use super::outline::{Outline, Piece};
-use super::spline::{self, Hom};
+use super::spline::{self, Hom, JoinFault};
 use super::star::dot;
-use super::{DomeDefect, DomeRefusal, Profile};
+use super::{DomeDefect, DomeRefusal, DomeUnsupported, Profile};
 use crate::error::{LocalDefect, LocalError};
 
 /// A meridian point `(x, y, w)`: `x` scales the outline about the centre, `y` is the height
@@ -280,7 +280,13 @@ fn run_curve_and_uses(pieces: &[&Piece]) -> Result<(NurbsCurve<3>, Vec<EdgeUse>)
         ));
         at += piece.length;
     }
-    let curve = spline::join(&moved).map_err(DomeDefect::Nurbs)?;
+    let curve = spline::join(&moved).map_err(|fault| match fault {
+        JoinFault::Nurbs(e) => LocalError::from(DomeDefect::Nurbs(e)),
+        JoinFault::Range { piece } => pieces.get(piece).map_or_else(
+            || DomeDefect::Absent.into(),
+            |p| DomeUnsupported::WeightRange { edge: p.edge }.into(),
+        ),
+    })?;
     Ok((curve, uses))
 }
 

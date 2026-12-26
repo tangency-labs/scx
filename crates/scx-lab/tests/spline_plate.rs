@@ -66,3 +66,32 @@ fn the_flat_top_is_pulled_up() {
 fn the_flat_top_is_joined() {
     holds(&[("side", "s")], 14_762.695_051_609);
 }
+
+/// PF7661: the wall over a contact line is one face, its straight ends with it, so the joined
+/// plate has a face for each side drawn, each cap and each round, by the case's own counts: 8, and
+/// 10 with both sides rounded.
+#[test]
+fn a_contact_line_with_its_straight_ends_is_one_wall() {
+    for at in [
+        &[("size", 2.0)][..],
+        &[("size", 3.0)],
+        &[("size", 2.0), ("s", 1.0)],
+        &[("size", 3.0), ("s", 1.0)],
+        &[("size", 2.0), ("s", 1.0), ("chord", 1.0)],
+        &[("size", 2.0), ("s", 1.0), ("both", 1.0)],
+    ] {
+        let point: Point = at
+            .iter()
+            .map(|&(k, v)| match k {
+                "s" => ("side".to_string(), Value::Text("s".to_string())),
+                "chord" => ("round".to_string(), Value::Text("chord".to_string())),
+                "both" => ("sides".to_string(), Value::Text("both".to_string())),
+                k => (k.to_string(), Value::Num(v)),
+            })
+            .collect();
+        let case = load(CASE, &point).unwrap_or_default();
+        for m in run(&case, &Mode::BOTH).modes {
+            assert!(m.not_made.is_none() && m.unmet.is_empty(), "{at:?}: {m:?}");
+        }
+    }
+}

@@ -28,7 +28,10 @@
 //! ([`flat_within`]), else the certified gap ([`curve_surface_gap`]) does, before it is read
 //! so. A run of near events holding such a span is one
 //! [`CurveSurfaceHit::Overlap`] from its first event to its last (a NURBS curve can lie on a
-//! surface over some spans and leave it over others). Every event near is the whole extent,
+//! surface over some spans and leave it over others). On a plane a span is in it as well where
+//! its Bézier heights are within the rounding of the coordinates ([`in_plane`]): the error
+//! bound is of the curve's own points, and a plane and a curve moved together part by the
+//! rounding of both. Every event near is the whole extent,
 //! as the analytic arms. An overlap is clipped by `se` where the curve meets the planes that
 //! hold `se`'s sides (each a degree-`p` polynomial per span, isolated the same way).
 //!
@@ -50,13 +53,14 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use super::strays::{Bends, Motion, Strip, part_strays};
 use super::{
-    Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Shape, SidePlane, Target, classify,
-    in_order,
+    Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, ROUNDING, Shape, SidePlane, Target,
+    Unresolved, classify, in_order,
 };
 use crate::certificate::{
     curve_spans, curve_spans_at, curve_spans_sharp, level, max_ratio, ordinary,
@@ -64,6 +68,7 @@ use crate::certificate::{
 use crate::error::SurfaceError;
 use crate::gap::{Aim, GapError, Short, curve_surface_gap};
 use crate::nurbs_invert::{Hb, up};
+use crate::parting::{Heights, rounding};
 use crate::surface::Surface;
 
 const EPS: f64 = f64::EPSILON;
@@ -176,6 +181,9 @@ pub(super) fn read(
     let mut beyond = Vec::with_capacity(spans.len());
     // Weights so small that the curve's own points, times them, have lost figures.
     let faint = n.weights().is_some_and(|w| w.iter().any(|w| *w < FAINT));
+    // On a plane, how far the curve's heights may be off by rounding, within the tolerance.
+    let off = matches!(target.shape, Shape::Plane)
+        .then(|| rounding(target.axes.z, target.axes.o, n.points()).min(tol));
     for span in &spans {
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(2).map_err(SurfaceError::Exhausted)?;
@@ -193,7 +201,7 @@ pub(super) fn read(
         beyond.push(false);
         let [x, y, z, h] = forms(&span.net)?;
         let g = equation(target.shape, &x, &y, &z, &h)?;
-        if zero_within(&g) {
+        if zero_within(&g) || in_plane(&span.net, off) {
             if !flat_within(target.shape, &g, &h, &span.net, tol)? {
                 prove_flat(c, span, s, tol, budget, stop)?;
             }
@@ -235,6 +243,30 @@ pub(super) fn read(
         }
         certify_far(c, target, span, &g, &mut mine, tol)?;
         events.extend(mine.into_iter().map(|(_, e)| e));
+    }
+    // Past a span in the plane, a root or turn is no place of the curve where all of it from the
+    // knot to there is within the rounding of the plane: only where it leaves the plane slowly.
+    // The run on the plane ends at the knot (PF7486). Any other event stays.
+    if let Some(off) = off {
+        let lies = |k: Option<usize>| k.and_then(|k| flat.get(k)).copied().unwrap_or(false);
+        for (i, span) in spans.iter().enumerate().filter(|&(i, _)| !lies(Some(i))) {
+            for (beside, back) in [(i.checked_sub(1), false), (i.checked_add(1), true)] {
+                if !lies(beside) {
+                    continue;
+                }
+                let Some(heights) = Heights::new(&span.net, back) else {
+                    continue;
+                };
+                let knot = if back { span.hi } else { span.lo };
+                // `t` is read to its rounding, a part of the span
+                let slack = 4.0 * EPS * span.lo.abs().max(span.hi.abs());
+                events.retain(|e| {
+                    let past = ((e.t - knot).abs() + slack) / (span.hi - span.lo);
+                    let inside = span.lo < e.t && e.t < span.hi;
+                    !(inside && heights.within(past.min(1.0), off))
+                });
+            }
+        }
     }
     // The interior knots, and those where the curve turns at a kink: the one-sided slopes
     // of `g / H^d` (the slope polynomial's end coefficients) of opposite signs.
@@ -371,7 +403,7 @@ pub(super) fn isolate(
             }
         } else if let Some((t, contact)) = classify(run, false) {
             let point = c.point(t);
-            if let Some(uv) = target.uv_near(point, se, tol) {
+            if let Some(uv) = uv_near(target, point, t, se, tol)? {
                 hits.push(CurveSurfaceHit::Point {
                     t,
                     uv,
@@ -384,7 +416,7 @@ pub(super) fn isolate(
             if let Some(r) = passed_crossing(c, target, run).filter(|&r| r != t) {
                 let at = c.point(r);
                 if (at - point).length() > tol
-                    && let Some(uv) = target.uv_near(at, se, tol)
+                    && let Some(uv) = uv_near(target, at, r, se, tol)?
                 {
                     hits.push(CurveSurfaceHit::Point {
                         t: r,
@@ -794,6 +826,15 @@ fn beyond_plane(net: &[Hb], m: f64) -> bool {
     side(1.0) || side(-1.0)
 }
 
+/// Whether a span lies in the target plane to `off`, the rounding of the two: every Bézier
+/// height within it. No for any other surface (no `off`).
+///
+/// PF7486: a spline wall flush over a span and turned with the plane stood 2e-15 to each side of
+/// it there, was read as crossing it once inside the span, and the pieces took two answers.
+fn in_plane(net: &[Hb], off: Option<f64>) -> bool {
+    off.is_some_and(|off| Heights::new(net, false).is_some_and(|h| h.within(1.0, off)))
+}
+
 /// Whether every coefficient of `f` is within its error bound of zero: the exact form may
 /// be zero.
 fn zero_within(f: &Bounded) -> bool {
@@ -1001,6 +1042,25 @@ fn merge_ends(hits: &mut Vec<CurveSurfaceHit>, ce: &Extent1d) {
         }
         hits.remove(j);
     }
+}
+
+/// [`Target::uv_near`] of the curve's point `p` at `t`, whose own rounding goes with its place in
+/// the model.
+fn uv_near(
+    target: &Target,
+    p: Point3,
+    t: f64,
+    se: &Extent2d,
+    tol: f64,
+) -> Result<Option<Point2>, SurfaceError> {
+    let placed = || {
+        let (l, err) = target.axes.local_within(p);
+        let own = ROUNDING * (p.x.abs() + p.y.abs() + p.z.abs());
+        (l, err.map(|e| e + own))
+    };
+    target
+        .uv_near(p, &placed, se, tol, tol)
+        .map_err(|Unresolved| SurfaceError::Undecided { t })
 }
 
 /// The pieces of `[a, b]` whose uv lies in `se`, sorted by `t` (as the analytic clip): cut

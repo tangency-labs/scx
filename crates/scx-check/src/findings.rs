@@ -10,8 +10,8 @@
 //!
 //! **What `check` adds to what a finished body already has.** `Draft::finish` proves the
 //! records consistent and the ends, uses and pcurves within their own samples, and
-//! [`contract`](crate::contract) proves closed, oriented and manifold-edge. `check` repeats
-//! none of that. It adds, through the pass `contract` shares ([`pinched`](crate::structure)):
+//! [`contract`](crate::contract) proves closed, oriented and manifold-edge. Of that `check`
+//! repeats only the orientation, under [`Scope::Full`] (finish estimates it). It adds, through the pass `contract` shares ([`pinched`](crate::structure)):
 //!
 //! - [`Finding::VertexNotManifold`]: the faces round a vertex are in more than one piece;
 //! - [`Finding::NotSolid`]: a solid region's shell has a face with material on both sides;
@@ -86,7 +86,9 @@
 //!
 //! - [`Finding::SurfaceFlaw`]: the surface is a point or a curve, has an internal pole or a
 //!   degenerate control row, or its net doubles back. These are the pin's sampled tests,
-//!   not proved bounds, and say so in their `basis`.
+//!   not proved bounds, and say so in their `basis`. An offset surface whose sides run
+//!   together, or cross, no farther from a seam edge of its face than that edge records has
+//!   none there (`PF7493`).
 //!
 //! and by the nesting of each face's loops ([`crate::nest_loops`], the pin's face test 37):
 //!
@@ -99,8 +101,14 @@
 //!
 //! - [`Finding::FaceFolds`]: a face covers one disc wider than the zone
 //!   twice, by two sheets turned opposite ways, inside its trims. Proved;
-//!   [`Undecided::FaceFolds`] where the search settles neither that nor its absence. A curved face
+//!   [`Undecided::FaceFolds`] where the search settles neither that nor its absence, or for a
+//!   blend's face [`Owed::BlendFaceFold`] in [`Findings::unchecked`]. A curved face
 //!   with neither is one whose search ended with none found, no proof that it does not fold.
+//!
+//! by the walls drawn to a point between their ends ([`crate::pinched_walls`], `PF7679`, not in the pin):
+//!
+//! - [`Finding::FacePinched`]: a slice right round the wall is one point, with wall on both sides
+//!   and no vertex there. Asked of walls whose slices are one shape scaled.
 //!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the edges a face uses twice
 //! ([`crate::slits`], `PF3668`, not in the pin):
@@ -121,6 +129,11 @@
 //!
 //! - [`Finding::CurveShape`]: a test of `scx_curve::ShapeCheck` is proved to fail.
 //!   [`Undecided::CurveShape`] where none is proved to fail and one is not decided.
+//!
+//! and, under [`Scope::Full`], by the way each shell faces ([`crate::outward`], `PF9299`):
+//!
+//! - [`Finding::InsideOut`]: a certified ray shows the shell turned the wrong way for its region;
+//! - [`Finding::ShellMisplaced`]: a shell is proved on the wrong side of another of its region.
 
 use std::collections::BTreeSet;
 
@@ -142,7 +155,7 @@ use scx_ssi::general::March;
 use scx_surface::{Bracket, Flaw};
 
 use crate::clearance;
-use crate::cross;
+use crate::cross::{self, Touching};
 use crate::curves;
 use crate::error::CheckError;
 use crate::fold;
@@ -150,6 +163,8 @@ use crate::gaps::{self, Found};
 use crate::health;
 use crate::loops;
 use crate::nest_loops;
+use crate::outward;
+use crate::pinched_walls;
 use crate::radial;
 use crate::slits;
 use crate::structure::{Class, classify, odd_surfaces, pinched};
@@ -182,11 +197,14 @@ pub enum Scope {
     /// a face's own edges crossing ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`], `PF776`)
     /// the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`) and of the edges'
     /// NURBS curves ([`Finding::CurveShape`], `PF1882`), a NURBS face folding over
-    /// itself ([`Finding::FaceFolds`], `PF3003`), and an edge a face uses twice that is a
-    /// slit, not a seam ([`Finding::Slit`], `PF3668`).
+    /// itself ([`Finding::FaceFolds`], `PF3003`) or drawn to a point ([`Finding::FacePinched`],
+    /// `PF7679`), an edge a face uses twice that is a
+    /// slit, not a seam ([`Finding::Slit`], `PF3668`), and a shell that faces the wrong way
+    /// ([`Finding::InsideOut`]) or lies on the wrong side of another
+    /// ([`Finding::ShellMisplaced`], `PF9299`).
     Full,
     /// A result checked after each feature (PF2573, ruled 12-09 `PF2570 CHECK SCOPE`): every
-    /// test of [`Scope::Full`] but the face pairs, so no [`Finding::FacesCross`] or
+    /// test of [`Scope::Full`] but the face pairs and the shells' sides, so no [`Finding::FacesCross`] or
     /// [`Finding::ShellsTouch`] is asked and no pair is left undecided
     /// ([`Undecided::SsiRefused`], [`Undecided::FacesCross`], [`Undecided::FacesTangent`]).
     ///
@@ -201,8 +219,9 @@ pub enum Scope {
     /// and the surface, trim and curve shape tests. The ratio limit
     /// ([`Finding::WideVertex`], [`Finding::WideEdge`]) is held as under [`Scope::Full`].
     ///
-    /// What it leaves to [`Scope::Full`]: whether two faces of the body cross, and whether
-    /// two shells touch. Those cost 91% to 99.9% of [`Scope::Full`] on result bodies (12-09
+    /// What it leaves to [`Scope::Full`]: whether two faces of the body cross, whether
+    /// two shells touch, and the certified side of each shell (`Draft::finish` estimates it).
+    /// The first two cost 91% to 99.9% of [`Scope::Full`] on result bodies (12-09
     /// census, PF2570: [`Scope::Full`] 42x to 1510x the pin's `All` on the loft-shell results,
     /// this scope 0.2x to 16x), so a caller that must know them (an export, an explicit
     /// validation, a test about crossing) asks [`Scope::Full`].
@@ -246,6 +265,20 @@ pub enum Finding {
     },
     /// The shell bounds a solid region and has a face with material on its other side too.
     NotSolid {
+        /// The shell.
+        shell: ShellId,
+    },
+    /// Under [`Scope::Full`]: the shell faces the wrong way (`PF9299`, [`crate::outward`]). It
+    /// bounds the outside and shows another region to infinity, or it is of a solid or a void
+    /// all of whose shells show that region itself. Proved by a ray from outside the shell.
+    InsideOut {
+        /// The shell.
+        shell: ShellId,
+    },
+    /// Under [`Scope::Full`]: the shell is proved to lie on the wrong side of another shell of
+    /// its region (`PF9299`, [`crate::outward`]): a cavity outside its solid's skin, a lump
+    /// inside another.
+    ShellMisplaced {
         /// The shell.
         shell: ShellId,
     },
@@ -473,6 +506,16 @@ pub enum Finding {
         /// surface there.
         at: [Point2; 2],
     },
+    /// Under [`Scope::Full`] and [`Scope::Feature`]: the NURBS face is drawn to one point between
+    /// its ends and comes out the other side, and so are the faces beside it, right round (row
+    /// `PF7679`, [`crate::pinched_walls`]): the wall is two cones on one tip there, not one sheet. One
+    /// finding for each such face and place.
+    FacePinched {
+        /// The face.
+        face: FaceId,
+        /// The point.
+        at: Point3,
+    },
     /// Under [`Scope::Full`] and [`Scope::Feature`]: the face uses `edge` twice, no other face
     /// uses it (four fins or more are a contact, the radial pass's), and the two
     /// pcurves are not a period apart, a slit, not a seam (row `PF3668`, [`crate::slits`]):
@@ -529,8 +572,10 @@ pub enum Finding {
     /// Two consecutive faces round the edge pass through each other along it (74 §3.3,
     /// `CF2c`): the angle between the directions they leave the edge in crosses zero inside
     /// `at`, a bracket on the edge's parameter, while it is clear of zero at the middle.
-    /// `fins` is `None` when the order is already wrong at the middle (`at` is then that
-    /// point).
+    /// `fins` is `None` when the order was found wrong without such a change: `at` is then one
+    /// place where it is wrong. That is the middle where the order is one all along the
+    /// edge or was read there, not always where the faces were seen apart; and it may be off
+    /// the middle where faces tangent along the edge change their order along it.
     RadialOrder {
         /// The edge.
         edge: EdgeId,
@@ -625,7 +670,9 @@ impl Undecided {
             | Self::FacesCross { why, .. }
             | Self::ShellsTouch { why, .. }
             | Self::LoopsCross { why, .. }
-            | Self::RadialOrder { why, .. } => *why == Why::Exhausted,
+            | Self::RadialOrder { why, .. }
+            | Self::InsideOut { why, .. }
+            | Self::ShellMisplaced { why, .. } => *why == Why::Exhausted,
             _ => false,
         }
     }
@@ -928,10 +975,25 @@ pub enum Undecided {
     /// As [`Finding::FaceFolds`], undecided: the search proved neither that two sheets of the
     /// face lie over each other nor that one of its orientations is nowhere wider than the
     /// zone. A face drawn to a point between two wide halves turned opposite ways ends here, and a curved
-    /// face whose search is not over at its work limit.
+    /// face whose search is not over at its work limit. A blend's face is not listed here: it
+    /// owes [`Owed::BlendFaceFold`] in [`Findings::unchecked`].
     FaceFolds {
         /// The face.
         face: FaceId,
+    },
+    /// As [`Finding::InsideOut`], undecided: the budget ran out.
+    InsideOut {
+        /// The shell.
+        shell: ShellId,
+        /// Why.
+        why: Why,
+    },
+    /// As [`Finding::ShellMisplaced`], undecided: the budget ran out.
+    ShellMisplaced {
+        /// The shell.
+        shell: ShellId,
+        /// Why.
+        why: Why,
     },
     /// As [`Finding::CurveShape`], undecided.
     CurveShape {
@@ -957,7 +1019,9 @@ fn charged<R>(cx: &mut Cx<'_>, f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> R) ->
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub struct Spent {
-    /// The units charged.
+    /// The units charged. Not a budget that suffices: each pair of faces is granted its share of
+    /// what is left, so a check given this many units can leave pairs undecided that this one
+    /// settled.
     pub work: u64,
 }
 
@@ -1015,9 +1079,17 @@ pub struct Findings {
     /// [`Proofs::Sample`](scx_num::cert::Proofs::Sample) lists so each face of a pair it asked
     /// and could not settle (row `PF4322`), where Prove and Defer leave it in
     /// [`Findings::undecided`].
+    /// Each face of a wall and a plane read as touching along tangent curves alone, where a meeting
+    /// beside them is not ruled out, is listed in every mode and every scope that asks the pair,
+    /// owing [`Owed::BesideTangent`] (row `PF7402`).
     /// Each edge whose curve's or trims' radius reading was passed as a true knee
     /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
     /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
+    /// In every mode, each blend's face whose search for folds was left open owes
+    /// [`Owed::BlendFaceFold`] (row PF7199), and so does each that [`check_edit`] and
+    /// [`check_since`] did not ask, the edit having left it as it was (row PF9283). Under
+    /// [`Scope::Full`] each shell too thin for a ray to tell which way it faces, or which side of
+    /// another it lies on, owes [`Owed::ShellFacing`] (row PF9299).
     pub unchecked: Vec<(Entity, Owed)>,
     /// Whether a question ran out of its share of the budget that `undecided` does not say it
     /// of ([`Findings::ran_short`]).
@@ -1069,7 +1141,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     charged(cx, |cx, budget| {
         let (class, _) = classify(body);
-        let crossed = cross::run(body, false, budget, cx.stop)?;
+        let crossed = cross::run(body, Touching::Unasked, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1083,7 +1155,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1112,7 +1184,7 @@ pub fn faces_cross_new(
             .into_iter()
             .filter(|(a, b)| !(kept.contains(a) && kept.contains(b)))
             .collect();
-        let crossed = cross::run_pairs(body, &pairs, false, budget, cx.stop)?;
+        let crossed = cross::run_pairs(body, &pairs, Touching::Unasked, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1126,7 +1198,7 @@ pub fn faces_cross_new(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1193,7 +1265,7 @@ pub fn faces_cross_since(
     charged(cx, |cx, budget| {
         let (class, _) = classify(body);
         let pairs = pairs_since(body, base);
-        let crossed = cross::run_pairs(body, &pairs, true, budget, cx.stop)?;
+        let crossed = cross::run_pairs(body, &pairs, Touching::ShellsApart, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1207,7 +1279,7 @@ pub fn faces_cross_since(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1249,7 +1321,7 @@ pub fn faces_cross_of_capped(
         let crossed = cross::run_pairs_capped(
             body,
             &pairs,
-            false,
+            Touching::Unasked,
             March::PROVED,
             gaps::Lifts::SEARCHED,
             cap,
@@ -1269,7 +1341,7 @@ pub fn faces_cross_of_capped(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1303,8 +1375,15 @@ pub fn faces_cross_lifted(
             .into_iter()
             .filter(|&(a, b)| keep(a, b))
             .collect();
-        let crossed =
-            cross::run_pairs_lifted(body, &pairs, false, March::PROVED, lifts, budget, cx.stop)?;
+        let crossed = cross::run_pairs_lifted(
+            body,
+            &pairs,
+            Touching::Unasked,
+            March::PROVED,
+            lifts,
+            budget,
+            cx.stop,
+        )?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1318,7 +1397,7 @@ pub fn faces_cross_lifted(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })?;
@@ -1355,7 +1434,7 @@ pub fn faces_cross_except(
             .into_iter()
             .filter(|&(a, b)| !decided.contains(&(a, b)) && !decided.contains(&(b, a)))
             .collect();
-        let crossed = cross::run_pairs(body, &pairs, false, budget, cx.stop)?;
+        let crossed = cross::run_pairs(body, &pairs, Touching::Unasked, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1369,7 +1448,7 @@ pub fn faces_cross_except(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1447,12 +1526,45 @@ pub fn faces_cross_pairs_marched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
+    pairs_asked(body, pairs, Touching::Unasked, march, budget, stop)
+}
+
+/// The findings and the undecided of the given pairs, each in [`faces_cross`]'s order.
+fn pairs_asked(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    touch: Touching,
+    march: March,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
     stop.check().map_err(|_| CheckError::Cancelled)?;
-    let crossed = cross::run_pairs_marched(body, pairs, false, march, budget, stop)?;
+    let crossed = cross::run_pairs_marched(body, pairs, touch, march, budget, stop)?;
     let (mut list, mut undecided) = (crossed.list, crossed.undecided);
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);
     Ok((list, undecided))
+}
+
+/// [`faces_cross_pairs`], and of each pair that shares no edge and does not cross, whether it
+/// touches where no vertex the two share holds it, whatever their shells: the test [`check`]
+/// makes of shells apart ([`Finding::ShellsTouch`], [`Undecided::ShellsTouch`]). For a caller
+/// joining bodies, to which faces that meet only on the boundary of one tell that one runs into
+/// the other (a sheet down through an edge of a solid, row `PF6547`).
+///
+/// A pair that shares an edge is asked only whether it crosses: a contact of the two elsewhere,
+/// along another edge of one of them, is not looked for.
+///
+/// # Errors
+///
+/// As [`faces_cross_pairs`].
+pub fn faces_touch_pairs(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
+    pairs_asked(body, pairs, Touching::Any, March::PROVED, budget, stop)
 }
 
 /// Checks `body` over `scope`. Reads only: the body and the document are as they were. In
@@ -1504,9 +1616,11 @@ fn own_deferrals(body: &Brep, only: Option<&[EdgeId]>) -> Vec<(Entity, Owed)> {
         if only.is_some_and(|only| !only.contains(&e.id())) {
             continue;
         }
-        if let Some(owed) = e.accuracy().and_then(|r| r.basis.deferred()) {
-            out.push((Entity::Edge(e.id()), owed));
-        }
+        let owed = e
+            .accuracy()
+            .into_iter()
+            .flat_map(|r| r.basis.debts().deferred());
+        out.extend(owed.map(|owed| (Entity::Edge(e.id()), owed)));
         ends.insert(e.start().id());
         ends.insert(e.end().id());
     }
@@ -1514,9 +1628,11 @@ fn own_deferrals(body: &Brep, only: Option<&[EdgeId]>) -> Vec<(Entity, Owed)> {
         if only.is_some() && !ends.contains(&v.id()) {
             continue;
         }
-        if let Some(owed) = v.accuracy().and_then(|r| r.basis.deferred()) {
-            out.push((Entity::Vertex(v.id()), owed));
-        }
+        let owed = v
+            .accuracy()
+            .into_iter()
+            .flat_map(|r| r.basis.debts().deferred());
+        out.extend(owed.map(|owed| (Entity::Vertex(v.id()), owed)));
     }
     out
 }
@@ -1531,6 +1647,13 @@ fn owed_pairs(unasked: &[FacePair]) -> Vec<(Entity, Owed)> {
     };
     let faces: BTreeSet<FaceId> = unasked.iter().flat_map(|&(a, b)| [a, b]).collect();
     faces.into_iter().map(|f| (Entity::Face(f), owed)).collect()
+}
+
+/// What the crossing test's answers owe ([`Findings::unchecked`]), each once, in order.
+fn listed(mut owed: Vec<(Entity, Owed)>) -> Vec<(Entity, Owed)> {
+    owed.sort();
+    owed.dedup();
+    owed
 }
 
 /// Each face of a pair the crossing test asked and could not settle, owing
@@ -1910,8 +2033,16 @@ pub fn check_proved(
 /// uses differ from `base`'s. Those are everything an edge's gaps read, so every other edge
 /// would get `base`'s answer, and is taken as `base` passed it. The ratio limit
 /// ([`Finding::WideEdge`], [`Finding::WideVertex`]) is still read of every edge and vertex.
+///
+/// Fold checks ([`Finding::FaceFolds`]) are scoped to [`faces_since`]: a face is asked only where
+/// it is one of these, as its surface and trims are all a fold reads. Every other face is taken as
+/// `base` passed it: a fold `base` had, and a stored net's face `base`'s check left undecided, are
+/// not listed again, so a `base` nobody checked is not vouched for. A blend's face is listed as
+/// owing [`Owed::BlendFaceFold`] unasked, as the body keeps no record of what `base`'s check left
+/// open. [`check_feature`] and [`Scope::Full`] ask every face.
+///
 /// A `base` of another resolution scopes nothing. [`check_edit`] is the same check without
-/// the face pairs: [`check`]'s questions, the gaps scoped.
+/// the face pairs: [`check`]'s questions, the gaps and the folds scoped.
 ///
 /// For a caller that holds the body each feature started from: the operation does not check
 /// its own result, the caller asks, with the proofs the operation returned.
@@ -1932,6 +2063,7 @@ pub fn check_since(
         Some(Edit {
             base,
             pairs: Some(cross),
+            every_fold: false,
         }),
         cx,
         scope,
@@ -1939,16 +2071,16 @@ pub fn check_since(
 }
 
 /// [`check`] of `body`, the result of an edit of `base` (the body the feature started from),
-/// asking what [`check`] asks under `scope` and no more, with the gaps scoped as
+/// asking what [`check`] asks under `scope` and no more, with the gaps and the folds scoped as
 /// [`check_since`] scopes them (row `PF2822`): under [`Scope::Feature`] an edge's gaps are
-/// asked only where [`Brep::edges_since`] lists it, and every other edge is taken as `base`
-/// passed it. No face pair is asked under [`Scope::Feature`], as [`check`] asks none; that is
-/// what sets it apart from [`check_since`], which also asks the pairs the edit could have
-/// changed. Under every other scope it is [`check`]. Reads only.
+/// asked only where [`Brep::edges_since`] lists it, a face's folds only where [`faces_since`]
+/// does, and every other edge and face is taken as `base` passed it. No face pair is asked under
+/// [`Scope::Feature`], as [`check`] asks none; that is what sets it apart from [`check_since`],
+/// which also asks the pairs the edit could have changed. Under every other scope it is [`check`]. Reads only.
 ///
-/// The findings are [`check`]'s under `scope`, less the gaps `base` already had on edges the
-/// edit left as they were (the caller checked `base` at its own feature). Nothing is carried
-/// between calls: what is reused is found by comparing `body` with `base` record by record
+/// The findings are [`check`]'s under `scope`, less the gaps and the folds `base` already had on
+/// edges and faces the edit left as they were (the caller checked `base` at its own feature).
+/// Nothing is carried between calls: what is reused is found by comparing `body` with `base` record by record
 /// ([`Brep::changed_since`]), so the caller holds only `base`. A `base` of another resolution
 /// scopes nothing, and the result is [`check`]'s.
 ///
@@ -1966,7 +2098,17 @@ pub fn check_edit(
     cx: &mut Cx<'_>,
     scope: Scope,
 ) -> Result<Findings, CheckError> {
-    checked(body, &[], Some(Edit { base, pairs: None }), cx, scope)
+    checked(
+        body,
+        &[],
+        Some(Edit {
+            base,
+            pairs: None,
+            every_fold: false,
+        }),
+        cx,
+        scope,
+    )
 }
 
 /// The check of a feature's result, `body`, built from `base` with the operation's cross
@@ -2014,7 +2156,12 @@ pub fn check_feature(
     match scope {
         FeatureScope::Full => check(body, cx, Scope::Full),
         FeatureScope::FullExceptOwedPairs => {
-            let mut found = check_since(body, base, cross, cx, Scope::Feature)?;
+            let edit = Edit {
+                base,
+                pairs: Some(cross),
+                every_fold: true,
+            };
+            let mut found = checked(body, &[], Some(edit), cx, Scope::Feature)?;
             // The body's whole owed list, as `Scope::Full` lists it (PF3765 review F2):
             // `check_since` lists deferrals only on the edges the feature changed (PF2822),
             // so the ones carried on untouched edges and their ends are relisted here.
@@ -2063,6 +2210,8 @@ impl FeatureScope {
 struct Edit<'a> {
     base: &'a Brep,
     pairs: Option<&'a [CrossProof]>,
+    /// Whether every face is asked for folds: [`check_feature`]'s owed list is the whole body's.
+    every_fold: bool,
 }
 
 /// Two faces of one body, the lower id first.
@@ -2269,8 +2418,11 @@ fn checked(
                 unchecked.dedup();
             }
             if let Some(pairs) = pairs {
-                let crossed = cross::run_pairs(body, &pairs, true, budget, cx.stop)?;
+                let crossed =
+                    cross::run_pairs(body, &pairs, Touching::ShellsApart, budget, cx.stop)?;
                 list.extend(crossed.list);
+                // a doubt the intersector's answer states is owed in every mode (PF7402)
+                unchecked.extend(crossed.owed);
                 // Under Proofs::Sample a pair the crossing test could not settle is owed, not
                 // undecided (row PF4322, ruled 12-15); a proved crossing stays a finding.
                 if samples {
@@ -2283,9 +2435,16 @@ fn checked(
                 }
                 vanishing_touches = crossed.touches;
             }
-            let folds = fold::run(body, budget, cx.stop)?;
+            // `since` is of an edit, under `Scope::Feature` alone
+            let moved = since
+                .as_ref()
+                .filter(|_| edit.is_some_and(|e| !e.every_fold))
+                .map(|(_, records)| crate::touched_faces(body, records));
+            let folds = fold::run(body, moved.as_deref(), budget, cx.stop)?;
             list.extend(folds.list);
             undecided.extend(folds.undecided);
+            unchecked.extend(folds.unchecked);
+            list.extend(pinched_walls::run(body, budget, cx.stop)?);
             list.extend(slits::run(body, budget, cx.stop)?);
             let looped = loops::run(body, budget, cx.stop)?;
             list.extend(looped.list);
@@ -2328,6 +2487,16 @@ fn checked(
                     .map(|&(e, owed)| (Entity::Edge(e), owed)),
             );
         }
+        // Last, on what the rest leaves of the budget: no other answer changes for it.
+        if scope == Scope::Full {
+            let turned = outward::run(body, budget, cx)?;
+            short |= turned.undecided.iter().any(Undecided::ran_short);
+            list.extend(turned.list);
+            undecided.extend(turned.undecided);
+            unchecked.extend(
+                (turned.unchecked.into_iter()).map(|s| (Entity::Shell(s), Owed::ShellFacing)),
+            );
+        }
         // a knee passed on a sampled crossing's record leaves that edge unproved (PF3845)
         unchecked.extend(crate::knee::sampled_knees(body, &knees));
         unchecked.sort();
@@ -2368,6 +2537,7 @@ impl scx_brep::Located for Finding {
             Self::OddEuler { face, .. }
             | Self::LoopNotNested { face, .. }
             | Self::FaceFolds { face, .. }
+            | Self::FacePinched { face, .. }
             | Self::SurfaceFlaw { face, .. } => face.loci(),
             Self::TubeNotClear {
                 entity, reaches, ..
@@ -2389,7 +2559,9 @@ impl scx_brep::Located for Finding {
                 face, a, b, ends, ..
             } => [face.loci(), a.loci(), b.loci(), ends.loci()].concat(),
             Self::RadialOrder { edge, fins, .. } => [edge.loci(), fins.loci()].concat(),
-            Self::NotSolid { .. } => Vec::new(),
+            Self::NotSolid { .. } | Self::InsideOut { .. } | Self::ShellMisplaced { .. } => {
+                Vec::new()
+            }
         }
     }
 }

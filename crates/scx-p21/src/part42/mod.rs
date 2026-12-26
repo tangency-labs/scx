@@ -7,6 +7,7 @@
 //! curves and surfaces from this data, with the checks that need a geometric quantity, is the
 //! kernel's.
 
+mod end_knots;
 pub mod geom;
 pub mod read;
 pub mod write;

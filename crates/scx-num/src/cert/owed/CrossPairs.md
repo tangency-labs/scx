@@ -19,6 +19,9 @@ and nothing about the pair is reported as checked. A proved crossing stays a fin
 mode; Prove and Defer leave an unsettled pair undecided as before. That reader is a mode reader
 in `scx_check`'s `checked` (site lint L3), not a second fork; its test is
 scx-boolean's `interference::a_crevice_pair_the_check_cannot_settle_is_owed_under_sample_only`.
+A blend's room check owes it too, in every mode (`scx_blend`'s `room::breaks`, row PF7422): a
+round run on past its edge's end grows a wall beside it, and a pair of that wall and a face near
+it that the crossing test could not settle is noted on the wall, which is not proved clear.
 Owed: the face-pair part of `Scope::Full` (`scx_check::faces_cross`) on the pairs of the
 listed faces, after which the body is proved not to cross itself as `Scope::Full` proves it.
 Twin: scx-check::check_feature::a_deferred_feature_check_owes_the_untouched_pairs

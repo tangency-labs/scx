@@ -1718,3 +1718,282 @@ fn a_largest_distance_proved_at_an_end_is_the_search_s() {
     }
     assert!(proved > 400 && left > 100, "{proved} proved, {left} left");
 }
+
+/// Row PF7507: the rounds of two hole rims (radius 3, rounded by 2) end on circles of radius 5
+/// in the plate's top, and where the circles cross each touches the other's torus, exactly on
+/// the side of that round's tube range (a quarter turn, ending at the top). Both touches are
+/// found at every spacing, at the origin and a million millimetres off: the last bit of the tube
+/// angle does not drop one. Where the range ends `1e-6` round the tube short of the circle there
+/// is none.
+#[test]
+fn a_circle_touching_a_torus_on_its_tube_side_is_found() {
+    let down = |x: f64, z: f64| {
+        let z_axis = Vec3::new(0.0, 0.0, -1.0);
+        Frame::new(Point3::new(x, 10.0, z), z_axis, Vec3::new(1.0, 0.0, 0.0)).unwrap()
+    };
+    let tol = 1e-5;
+    let touches = |circle: f64, torus_at: f64, side: f64| {
+        let c = Circle::new(down(circle, 10.0), len(5.0), Sense::Forward).unwrap();
+        let s = Torus::new(down(torus_at, 8.0), len(5.0), len(2.0), Sense::Forward).unwrap();
+        intersect_curve(
+            &c.into(),
+            &Extent1d::new(0.0, TAU).unwrap(),
+            &s.into(),
+            &Extent2d::from_bounds(0.0, 0.5, 1.0, side).unwrap(),
+            zone(tol),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let far = f64::from(1 << 20);
+    for (i, off) in (801..1000).flat_map(|i| [(i, 0.0), (i, far)]) {
+        let d = f64::from(i) / 100.0;
+        let half = (25.0 - d * d / 4.0).sqrt();
+        let (a, b) = (off + 15.0 - d / 2.0, off + 15.0 + d / 2.0);
+        for (circle, torus_at) in [(a, b), (b, a)] {
+            let mut ys: Vec<f64> = touches(circle, torus_at, 0.75)
+                .iter()
+                .map(|h| match h {
+                    CurveSurfaceHit::Point { point, uv, .. } => {
+                        assert!(
+                            (point.x - off - 15.0).abs() < 1e-3 && uv.y <= 0.75,
+                            "{d}: {h:?}"
+                        );
+                        point.y - 10.0
+                    }
+                    CurveSurfaceHit::Overlap { .. } => panic!("{d}: {h:?}"),
+                })
+                .collect();
+            ys.sort_by(f64::total_cmp);
+            assert_eq!(ys.len(), 2, "{d}: {ys:?}");
+            assert!(
+                (ys[0] + half).abs() < 1e-3 && (ys[1] - half).abs() < 1e-3,
+                "{d}: {ys:?}"
+            );
+            let short = 0.75 - 1e-6 / (TAU * 2.0);
+            assert!(touches(circle, torus_at, short).is_empty(), "{d}");
+        }
+    }
+}
+
+/// Review 1265B of row PF7507: the outer equator of a torus (radii 5 and 2) lies on it all round.
+/// Where the tube range starts at the equator the circle is on that side, and is an overlap;
+/// where it starts `1.8e-5` above, farther than the tolerance, the circle is clear of the
+/// patch. So is a circle `8e-6` outside the torus where the range starts `7.9e-6` above (review
+/// 1266R): each is within the tolerance, the two together are not. The same at the origin and
+/// `2^30` mm off, where the rounding of the place alone is more than the tolerance.
+#[test]
+fn a_circle_past_a_torus_s_tube_side_is_clear_of_it_wherever_it_stands() {
+    for off in [0.0, f64::from(1 << 30)] {
+        let at = Frame::new(Point3::new(off, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let s = Surface::from(Torus::new(at, len(5.0), len(2.0), Sense::Forward).unwrap());
+        let hits = |r: f64, from: f64| {
+            let c = Curve::from(Circle::new(at, len(r), Sense::Forward).unwrap());
+            intersect_curve(
+                &c,
+                &Extent1d::new(0.0, TAU).unwrap(),
+                &s,
+                &Extent2d::from_bounds(0.0, from, 1.0, 0.125).unwrap(),
+                zone(1e-5),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        for (r, from) in [(7.0, 1.6e-6), (7.000_008, 7e-7)] {
+            let clear = hits(r, from);
+            assert!(clear.is_empty(), "{off}, {r}: {clear:?}");
+        }
+        for r in [7.0, 7.000_008] {
+            let on = hits(r, 0.0);
+            assert!(
+                matches!(on.as_slice(), [CurveSurfaceHit::Overlap { t }] if t.length() > TAU - 1e-9),
+                "{off}, {r}: {on:?}"
+            );
+        }
+    }
+}
+
+/// Review 1268Y of row PF7507: a circle of the torus's outer equator's radius, `8e-6` off its
+/// axis, and a tube range that starts `7.9e-6` above the equator: part of the circle is within
+/// the tolerance of the patch and part is not. `2^30` mm off, where the side is not told from
+/// the equator, that is undecided whichever way the circle's own frame turns (its middle point
+/// is near or far by it), never the whole turn or none. A range that starts within a hair of the
+/// equator has the whole circle within the tolerance, both ways.
+#[test]
+fn a_circle_partly_near_a_torus_s_tube_side_is_not_decided_by_its_middle() {
+    let off = f64::from(1 << 30);
+    let at = Frame::new(Point3::new(off, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let s = Surface::from(Torus::new(at, len(5.0), len(2.0), Sense::Forward).unwrap());
+    for x in [Vec3::X, Vec3::Y, -Vec3::X, -Vec3::Y] {
+        let turned = Frame::new(Point3::new(off, 8e-6, 0.0), Vec3::Z, x).unwrap();
+        let c = Curve::from(Circle::new(turned, len(7.0), Sense::Forward).unwrap());
+        let hits = |from: f64| {
+            intersect_curve(
+                &c,
+                &Extent1d::new(0.0, TAU).unwrap(),
+                &s,
+                &Extent2d::from_bounds(0.0, from, 1.0, 0.125).unwrap(),
+                zone(1e-5),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        let part = hits(7e-7);
+        assert!(
+            matches!(part, Err(SurfaceError::Undecided { .. })),
+            "{x:?}: {part:?}"
+        );
+        let on = hits(1e-9).unwrap();
+        assert!(
+            matches!(on.as_slice(), [CurveSurfaceHit::Overlap { t }] if t.length() > TAU - 1e-9),
+            "{x:?}: {on:?}"
+        );
+    }
+}
+
+/// Review 1270R of row PF7507: circles in the plane that rests on a torus's crest (radii 5 and 2),
+/// `2e-5` off its axis, and the tube range from the outer equator to the crest. The crest's height
+/// does not tell its two sides apart: the part of the circle farther than 5 from the axis is on
+/// the patch, the rest is past its rim. `2^30` mm off, where the rim is not told from what is
+/// `3e-5` past it: the circle of radius 5 goes `2e-5` past, part of that within the tolerance and
+/// part not, so it is undecided; the one of radius 5.000015 goes `5e-6` past and is an overlap
+/// all round. At the origin each is cut where it crosses the rim. All whichever way the
+/// circle's own frame turns.
+#[test]
+fn a_circle_about_a_torus_s_crest_is_read_by_the_side_of_the_crest_it_is_on() {
+    let hits = |off: f64, r: f64, x: Vec3| {
+        let at = Frame::new(Point3::new(off, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let s = Surface::from(Torus::new(at, len(5.0), len(2.0), Sense::Forward).unwrap());
+        let turned = Frame::new(Point3::new(off, 2e-5, 2.0), Vec3::Z, x).unwrap();
+        let c = Curve::from(Circle::new(turned, len(r), Sense::Forward).unwrap());
+        let hits = intersect_curve(
+            &c,
+            &Extent1d::new(0.0, TAU).unwrap(),
+            &s,
+            &Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25).unwrap(),
+            zone(1e-5),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        (c, hits)
+    };
+    let far = f64::from(1 << 30);
+    for x in [Vec3::Y, -Vec3::Y, Vec3::X, -Vec3::X] {
+        let (_, part) = hits(far, 5.0, x);
+        assert!(
+            matches!(part, Err(SurfaceError::Undecided { .. })),
+            "{x:?}: {part:?}"
+        );
+        let (_, on) = hits(far, 5.000_015, x);
+        let on = on.unwrap();
+        assert!(
+            matches!(on.as_slice(), [CurveSurfaceHit::Overlap { t }] if t.length() > TAU - 1e-9),
+            "{x:?}: {on:?}"
+        );
+        for r in [5.0, 5.000_015] {
+            let (c, on) = hits(0.0, r, x);
+            let on = on.unwrap();
+            let [CurveSurfaceHit::Overlap { t }] = on.as_slice() else {
+                panic!("{r} {x:?}: {on:?}");
+            };
+            // rho^2 = r^2 + 2 r d sin + d^2 is 25 at the ends and more between.
+            let sin = (25.0 - r * r - 4e-10) / (2.0 * r * 2e-5);
+            assert!(
+                (t.length() - (PI - 2.0 * fmath::asin(sin))).abs() < 1e-6,
+                "{r} {x:?}: {t:?}"
+            );
+            let mid = c.point(0.5 * (t.min() + t.max()));
+            assert!(mid.y > 5.0 && mid.x.abs() < 1e-5, "{r} {x:?}: {mid:?}");
+        }
+    }
+}
+
+/// Review 1272S of row PF7507: a line along x that rests on a torus's crest (radii 5 and 2),
+/// from `1.6e-5` inside the rim at 5 from the axis to `2.6e-5` outside, and the tube range from the
+/// outer equator to the crest. `2^38` mm off the model's numbers are 6e-5 apart, so both ends
+/// round to one point; the line's own numbers still tell that it goes over the rim, farther from
+/// the patch than the tolerance. It is undecided there, either way along; near the origin the
+/// part outside the rim is the overlap.
+#[test]
+fn a_line_over_a_torus_s_rim_is_cut_there_where_the_place_hides_its_motion() {
+    let hits = |off: f64, way: f64| {
+        let at = Frame::new(Point3::new(off, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let s = Surface::from(Torus::new(at, len(5.0), len(2.0), Sense::Forward).unwrap());
+        let from = Point3::new(off + 5.0, 0.0, 2.0);
+        let c = Curve::from(Line::new(from, Vec3::X * way).unwrap());
+        let mut over = [-1.6e-5 * way, 2.6e-5 * way];
+        over.sort_by(f64::total_cmp);
+        intersect_curve(
+            &c,
+            &Extent1d::new(over[0], over[1]).unwrap(),
+            &s,
+            &Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25).unwrap(),
+            zone(1e-5),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    for way in [1.0, -1.0] {
+        let far = hits(f64::from(1 << 19) * f64::from(1 << 19), way);
+        assert!(
+            matches!(far, Err(SurfaceError::Undecided { .. })),
+            "{way}: {far:?}"
+        );
+        let near = hits(0.0, way).unwrap();
+        let [CurveSurfaceHit::Overlap { t }] = near.as_slice() else {
+            panic!("{way}: {near:?}");
+        };
+        let mut out = [t.min() * way, t.max() * way];
+        out.sort_by(f64::total_cmp);
+        assert!(
+            out[0].abs() < 1e-12 && (out[1] - 2.6e-5).abs() < 1e-12,
+            "{way}: {t:?}"
+        );
+    }
+}
+
+/// Review 1275J of row PF7507: a torus's (radii 5 and 2) own meridian circle over a radian that
+/// goes over the crest, where the patch ends. In the ordinary turn, and one turn either way, the
+/// part up to the crest is the overlap. Some `2^40` along, the doubles are 2.4e-4 apart and none
+/// stands for the crest to the tolerance: undecided, on either side of zero, never an end `7.8e-5`
+/// off the patch.
+#[test]
+fn a_meridian_is_cut_at_a_torus_s_rim_only_where_its_angle_can_say_it() {
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let s = Surface::from(Torus::new(at, len(5.0), len(2.0), Sense::Forward).unwrap());
+    let round = Frame::new(Point3::new(5.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    let c = Curve::from(Circle::new(round, len(2.0), Sense::Forward).unwrap());
+    let hits = |turns: f64| {
+        let from = turns * TAU;
+        intersect_curve(
+            &c,
+            &Extent1d::new(from + 1.0, from + 2.0).unwrap(),
+            &s,
+            &Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25).unwrap(),
+            zone(1e-5),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    for turns in [0.0, 1.0, -1.0] {
+        let on = hits(turns).unwrap();
+        let [CurveSurfaceHit::Overlap { t }] = on.as_slice() else {
+            panic!("{turns}: {on:?}");
+        };
+        let from = turns * TAU;
+        assert!(
+            t.min() == from + 1.0 && (t.max() - from - 0.5 * PI).abs() < 1e-12,
+            "{turns}: {t:?}"
+        );
+    }
+    let many = (f64::from(1 << 20) * f64::from(1 << 20) / TAU).round();
+    for turns in [many, -many] {
+        let far = hits(turns);
+        assert!(
+            matches!(far, Err(SurfaceError::Undecided { .. })),
+            "{turns}: {far:?}"
+        );
+    }
+}

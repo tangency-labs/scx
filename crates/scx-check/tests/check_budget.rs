@@ -108,3 +108,178 @@ fn a_stop_set_while_the_check_runs_cancels_it() {
     });
     assert_eq!(cancelled, CheckError::Cancelled);
 }
+
+/// A post of radius 10 and height 17, with a 0.75 chamfer tilted by
+/// 0.001 radians after placing the post obliquely. The cylinder ends
+/// below 16.27 along its axis. The loose chart box reaches past 21,
+/// across the top cap. Checking the extension used up the pair share.
+#[test]
+fn a_charted_cylinder_stops_short_of_the_cap() {
+    let doc = Document::default();
+    let body = scx_record::read_text(
+        include_str!("data/tilted_chamfer.scx.txt"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let wall = body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap();
+    assert!(wall.uv_box().unwrap().y_max() > 17.);
+    assert!(wall.uv_enclosure().unwrap().y_max() < 16.27);
+    let (found, charged) = run(&body, &doc, &Settings::new(), &Stop::new());
+    let found = found.unwrap();
+    assert!(found.is_clean(), "{found:?}");
+    assert_eq!(found.class, scx_check::Class::Solid);
+    assert_eq!(charged, found.spent.work);
+}
+
+#[test]
+fn a_charted_extent_replays_its_search_and_never_caches_an_interruption() {
+    use scx_curve::CurveError;
+    let doc = Document::default();
+    let read = || {
+        scx_record::read_text(
+            include_str!("data/tilted_chamfer.scx.txt"),
+            &doc,
+            scx_record::Limits::default(),
+        )
+        .unwrap()
+    };
+    let body = read();
+    let cylinder = body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let stop = Stop::new();
+    let cancelled = Stop::new();
+    cancelled.set();
+    let wall = body.face(cylinder).unwrap();
+    let mut all = Budget::unlimited();
+    let expected = wall.uv_enclosure_within(&mut all, &stop).unwrap();
+    assert!(expected.unwrap().y_max() < 16.27);
+    let work = all.used();
+    assert!(work > 1);
+    // Saturation of an unlimited caller's counter must not turn
+    // a real search into a free read for the next caller.
+    let fresh = read();
+    let f = fresh.face(cylinder).unwrap();
+    let mut saturated = Budget::unlimited();
+    saturated.record(u64::MAX);
+    assert_eq!(
+        f.uv_enclosure_within(&mut saturated, &stop).unwrap(),
+        expected
+    );
+    let mut retry = Budget::new(work);
+    assert_eq!(f.uv_enclosure_within(&mut retry, &stop).unwrap(), expected);
+    assert_eq!(retry.used(), work);
+    for warm in [false, true] {
+        for grant in [0, work / 2, work - 1, work] {
+            let fresh = read();
+            let f = fresh.face(cylinder).unwrap();
+            if warm {
+                assert_eq!(f.uv_enclosure(), expected);
+            }
+            let mut budget = Budget::new(grant);
+            assert!(matches!(
+                f.uv_enclosure_within(&mut budget, &cancelled),
+                Err(CurveError::Stopped)
+            ));
+            assert_eq!(budget.used(), 0);
+            let got = f.uv_enclosure_within(&mut budget, &stop);
+            if grant < work {
+                assert!(matches!(got, Err(CurveError::Exhausted(_))));
+                assert_eq!(budget.used(), grant + 1);
+            } else {
+                assert_eq!(got.unwrap(), expected);
+                assert_eq!(budget.used(), work);
+            }
+            let mut retry = Budget::new(work);
+            assert_eq!(f.uv_enclosure_within(&mut retry, &stop).unwrap(), expected);
+            assert_eq!(retry.used(), work);
+        }
+    }
+}
+
+/// The post of [`a_charted_cylinder_stops_short_of_the_cap`], read anew: no cell filled.
+fn post(doc: &Document) -> Brep {
+    scx_record::read_text(
+        include_str!("data/tilted_chamfer.scx.txt"),
+        doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap()
+}
+
+/// Several pairs of one check ask the same wall for its enclosure, and each is charged the
+/// search, whoever ran it: a check of a body just read and one of a body whose faces were all
+/// asked before spend the same and leave the same pairs open for the same cause, at every
+/// limit. None short of what a clean check needs is clean.
+#[test]
+fn a_check_ends_at_the_same_unit_on_a_body_read_before() {
+    let doc = Document::default();
+    let full = run(&post(&doc), &doc, &Settings::new(), &Stop::new())
+        .0
+        .unwrap()
+        .spent
+        .work;
+    for limit in [0, 1, 30, full / 50, full / 8, full / 3, full - 1, full] {
+        let settings = Settings::new().with_budget(limit);
+        let (cold, warm) = (post(&doc), post(&doc));
+        for f in warm.faces() {
+            let _ = f.uv_enclosure();
+        }
+        let first = run(&cold, &doc, &settings, &Stop::new());
+        assert_eq!(first, run(&warm, &doc, &settings, &Stop::new()), "{limit}");
+        assert_eq!(first, run(&cold, &doc, &settings, &Stop::new()), "{limit}");
+        if limit < full / 2 {
+            assert!(!first.0.is_ok_and(|f| f.is_clean()), "{limit}");
+        }
+    }
+}
+
+/// Two threads that ask one face at once each pay the whole search, whichever of them stores it,
+/// and one that is a unit short is out of budget beside one that is not.
+#[test]
+fn two_readers_at_once_are_charged_alike() {
+    let doc = Document::default();
+    let wall = |b: &Brep| {
+        b.faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+            .unwrap()
+            .id()
+    };
+    let body = post(&doc);
+    let mut all = Budget::unlimited();
+    let expected = body
+        .face(wall(&body))
+        .unwrap()
+        .uv_enclosure_within(&mut all, &Stop::new())
+        .unwrap();
+    let work = all.used();
+    for _ in 0..20 {
+        let body = post(&doc);
+        let (at, stop, start) = (wall(&body), Stop::new(), std::sync::Barrier::new(3));
+        std::thread::scope(|s| {
+            for grant in [work, work - 1, work] {
+                let (body, stop, start) = (&body, &stop, &start);
+                s.spawn(move || {
+                    let mut budget = Budget::new(grant);
+                    start.wait();
+                    let got = body
+                        .face(at)
+                        .unwrap()
+                        .uv_enclosure_within(&mut budget, stop);
+                    assert_eq!(budget.used(), work);
+                    if grant < work {
+                        assert!(matches!(got, Err(scx_curve::CurveError::Exhausted(_))));
+                    } else {
+                        assert_eq!(got.unwrap(), expected);
+                    }
+                });
+            }
+        });
+    }
+}

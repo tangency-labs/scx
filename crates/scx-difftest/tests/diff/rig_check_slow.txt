@@ -17,6 +17,7 @@ fillets/every-hole-top-rim-r1-curvature PF2126: the result's Full check took 37 
 fillets/report-fillet-curvature-three-edges-at-bar-corner PF2126: the result's Full check took 127 s
 fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues PF2126: the result's Full check took 130 s
 fillets/report-round-branch-tube-under-flange-ledge PF2126: the result's Full check took 100 s
+fillets/38397-floor-round-a-hair-under-the-upright-ones PF2126: the result's Full check took 311 s
 ladder/06-threads/002-external-m10x1-fine PF2126: the result's Full check took 96 s
 ladder/06-threads/008-multi-start-thread PF2126: the result's Full check took 55 s
 ladder/06-threads/018-external-m10-both-hands PF2126: the result's Full check took 228 s

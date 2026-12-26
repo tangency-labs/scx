@@ -138,8 +138,9 @@ fn joined_at([ra, rb]: [f64; 2], [sa, sb]: [f64; 2], opts: &BlendOptions) {
     // the prism's seven faces, the two rounds and the fill's four faces
     assert_eq!(out.faces().len(), 13, "{ra} {rb}");
     assert_eq!(got.made.len(), 2);
-    let [fill] = got.fills.as_slice() else {
-        panic!("{:?}", got.fills);
+    let fills = got.fills();
+    let [fill] = fills.as_slice() else {
+        panic!("{:?}", got.fills());
     };
     assert_eq!(fill.faces().len(), 4);
     assert_eq!(fill.sides().len(), 4);
@@ -162,7 +163,7 @@ fn joined_at([ra, rb]: [f64; 2], [sa, sb]: [f64; 2], opts: &BlendOptions) {
         scx_record::encode(out).unwrap(),
         scx_record::encode(&again.done.body).unwrap()
     );
-    assert_eq!(got.fills, again.fills);
+    assert_eq!(got.fills(), again.fills());
 }
 
 #[test]

@@ -526,13 +526,14 @@ fn a_sampled_nets_debt_reaches_the_result_with_no_slot_for_it() {
         let taken = ask(&full, &block, BooleanOp::Subtract);
         assert_eq!(owes(&taken), [false, true], "{proofs:?}");
         // the retries stay. The march's own decision under Sample goes on one edge whatever
-        // that owes, as every decision does (`Brep::owe`), and the body keeps the retry's note.
-        let retry = |m: Marks| m.sampled == Some(Owed::PinRetry);
+        // that owes, as every decision does (`Brep::owe`), beside the retry there (row PF7569),
+        // and the body keeps the retry's note.
+        let retry = |m: Marks| m.0.sampled().any(|o| o == Owed::PinRetry);
         let on: Vec<Marks> = taken.body.edges().map(Marks::of_edge).collect();
-        let decided = (on.iter()).filter(|m| m.decided == Some(Owed::MarchCert));
+        let decided = (on.iter()).filter(|m| m.0.decided().any(|o| o == Owed::MarchCert));
         let over = usize::from(proofs == Proofs::Sample);
         assert_eq!(decided.count(), over, "{proofs:?} {on:?}");
-        assert_eq!(on.iter().filter(|&&m| retry(m)).count(), 4 - over, "{on:?}");
+        assert_eq!(on.iter().filter(|&&m| retry(m)).count(), 4, "{on:?}");
         assert!(taken.body.vertices().all(|v| retry(Marks::of_vertex(v))));
         if proofs == Proofs::Sample {
             let note = Basis::Sampled {

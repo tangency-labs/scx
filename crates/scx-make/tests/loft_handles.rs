@@ -453,6 +453,105 @@ fn a_profile_is_read_at_a_fraction_and_back() {
     assert_eq!(profile_fraction(&[], p2(0.0, 0.0), None), Ok(None));
 }
 
+/// Lines that are not joined, each from `(0, k)` to `(10, k)`: the end of one and the start of the
+/// next are different places, and each is named by a number that reads back as it, with its own
+/// distance. Held to one line, a point past its end is that end.
+#[test]
+fn the_ends_at_an_open_joint_are_told_apart() {
+    for n in [2_u32, 3, 7, 49, 100] {
+        let line = |k: u32| {
+            let y = f64::from(k);
+            Segment::line(p2(0.0, y), p2(10.0, y))
+        };
+        let lines: Vec<Segment> = (0..n).map(line).collect();
+        for k in 0..n {
+            let y = f64::from(k);
+            for (from, on) in [
+                (p2(0.0, y), p2(0.0, y)),
+                (p2(10.0, y), p2(10.0, y)),
+                (p2(11.0, y), p2(10.0, y)),
+            ] {
+                for hint in [None, Some(k as usize)] {
+                    let (f, gap) = profile_fraction(&lines, from, hint).unwrap().unwrap();
+                    let back = profile_point(&lines, f).unwrap();
+                    assert!(back.distance(on) < 1e-12, "{n} {k}: {back:?} for {from:?}");
+                    assert!((gap - from.distance(on)).abs() < 1e-12, "{n} {k}: {gap}");
+                }
+            }
+        }
+    }
+}
+
+/// Two lines that miss each other by 2^-16 at a joint 2^32 out, the last two of 128: that miss is
+/// far less than the lines' own rounding allows for, and still each end is named on its own line,
+/// with the distance of the point its number reads as. With the second line started at the very
+/// end of the first, the joint's one number stands for both.
+#[test]
+fn a_small_gap_far_out_is_still_a_gap() {
+    let far = f64::from(1_u32 << 31) * 2.0;
+    let profile = |miss: f64| {
+        let mut lines: Vec<Segment> = (0..126)
+            .map(|k| Segment::line(p2(0.0, -1e3 - f64::from(k)), p2(10.0, -1e3 - f64::from(k))))
+            .collect();
+        lines.push(Segment::line(p2(0.0, 0.0), p2(far, 0.0)));
+        lines.push(Segment::line(p2(far, miss), p2(far + 1.0, miss)));
+        lines
+    };
+    let miss = 1.0 / 65_536.0;
+    let open = profile(miss);
+    for (from, segment) in [(p2(far, 0.0), 126_u32), (p2(far, miss), 127)] {
+        for hint in [None, Some(segment as usize)] {
+            let (f, gap) = profile_fraction(&open, from, hint).unwrap().unwrap();
+            assert!(
+                (f * 128.0).floor() == f64::from(segment),
+                "{f} for {segment}"
+            );
+            let back = profile_point(&open, f).unwrap();
+            assert!(back.y == from.y, "{back:?} for {from:?}");
+            assert!(gap == back.distance(from) && gap < 1e-3, "{gap}");
+        }
+    }
+    let joined = profile(0.0);
+    for hint in [None, Some(126), Some(127)] {
+        let found = profile_fraction(&joined, p2(far, 0.0), hint);
+        assert_eq!(found, Ok(Some((127.0 / 128.0, 0.0))));
+    }
+}
+
+/// Among 20,000 lines the last number before the joint at 17,000 is 2^-38 of a line short of it,
+/// more than is answered for: the end of the line before is refused where the next starts
+/// elsewhere, and is the joint where it starts there.
+#[test]
+fn an_end_no_number_holds_is_refused() {
+    let lines = |step: f64| -> Vec<Segment> {
+        (0..20_000)
+            .map(|k| {
+                let (x, y) = (f64::from(k % 2) * 1e3, step * f64::from(k % 3));
+                Segment::line(p2(x, y), p2(1e3 - x, y))
+            })
+            .collect()
+    };
+    let end = |lines: &[Segment]| lines[16_999].end();
+    let open = lines(1.0);
+    let found = profile_fraction(&open, end(&open), Some(16_999));
+    assert!(
+        matches!(
+            found,
+            Err(LoftError::Refused(LoftRefusal::PointNotHeld {
+                section: 0,
+                segment: 16_999
+            }))
+        ),
+        "{found:?}"
+    );
+    let shut = lines(0.0);
+    let (f, gap) = profile_fraction(&shut, end(&shut), Some(16_999))
+        .unwrap()
+        .unwrap();
+    assert!(gap == 0.0, "{gap}");
+    assert_eq!(profile_point(&shut, f), Ok(end(&shut)));
+}
+
 /// The same squares with no connector pair every point with its like. A connector from the
 /// first square's first corner to the other's third folds the walls, so the pairing is refused
 /// as the loft is (the pin refuses it too, `WallsFold { section: 0 }`, since #27055).

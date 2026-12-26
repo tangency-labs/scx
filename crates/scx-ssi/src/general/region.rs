@@ -62,7 +62,7 @@ use crate::SsiError;
 /// The most Newton steps to a foot near a known one.
 const FOOT_STEPS: usize = 12;
 
-/// The even steps along a side at whose inner ends [`may_share`] reads it.
+/// The even steps along a side at whose inner ends [`sides_say`] reads it.
 const GATE_STEPS: u8 = 8;
 
 /// Where on a piece, in its own parameters, its points are read against the other patch.
@@ -417,48 +417,75 @@ impl<'s> Region<'s> {
     }
 }
 
-/// Whether some point of a side of one patch lies inside the other and reads there as one place
-/// with it ([`is_coincident_at`]): the pair may share a region, and its sides are worth reading
-/// before the general search ([`super::rim_curves::rim_stretch`], row PF6628).
+/// What the sides of a pair say of it before any search ([`sides_say`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SidesSay {
+    /// Nothing that decides where to begin.
+    Nothing,
+    /// A side of one patch runs along a side of the other with the normals parallel: the
+    /// patches may touch all along it.
+    Tangent,
+    /// Some point of a side of one patch lies inside the other and reads there as one place
+    /// with it ([`is_coincident_at`]): the pair may share a region.
+    MayShare,
+}
+
+/// What the sides say where they are read at a few points: whether they are worth reading in
+/// full before the general search ([`super::rim_curves::rim_stretch`], rows PF6628, PF8168).
 ///
 /// A region both patches cover is bounded by their sides, and unless the patches cover the same
 /// place whole, a side of one runs inside the other round it. Each side is read at
 /// [`GATE_STEPS`] even steps, inside its ends; a region no such point falls on goes to the
-/// search as before.
+/// search as before. Where two of a side's points in a row are on a side of the other patch
+/// instead, with parallel normals, the two sides may be one tangent line.
 // perf: per pair, two boxes and a point per step of each side; a foot (Newton's method) only for
-// the points inside the other's box, and the bends only for those on the other patch.
-pub(super) fn may_share(s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> bool {
+// the points inside the other's box, the bends only for those on the other patch, and two
+// normals for those on its sides.
+pub(super) fn sides_say(s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> SidesSay {
     let ([a, b], [ea, eb]) = (s, e);
     let (Some(ba), Some(bb)) = (a.box_over(*ea), b.box_over(*eb)) else {
-        return false;
+        return SidesSay::Nothing;
     };
     if ba.are_disjoint(&bb, tol) {
-        return false;
+        return SidesSay::Nothing;
     }
-    [(0, a, ea, b, eb, bb), (1, b, eb, a, ea, ba)]
-        .into_iter()
-        .any(|(k, this, this_e, other, other_e, there)| {
-            (1..GATE_STEPS).any(|i| {
-                let f = f64::from(i) / f64::from(GATE_STEPS);
-                [[0.0, f], [1.0, f], [f, 0.0], [f, 1.0]]
-                    .into_iter()
-                    .any(|[x, y]| {
-                        let uv = this_e.evaluate(x, y);
-                        let p = this.point(uv);
-                        if !there.contains_point(p, tol) {
-                            return false;
-                        }
-                        let Some(at) = foot(other, other_e, other_e.mid(), p) else {
-                            return false;
-                        };
-                        let rim = EFF_ZERO_SQRT * other_e.max_dimension();
-                        !at.held
-                            && !other_e.is_point_on_boundary(at.uv, rim).0
-                            && (other.point(at.uv) - p).length() <= tol
-                            && is_coincident_at(s, ordered(k, [uv, at.uv]))
-                    })
-            })
-        })
+    let mut say = SidesSay::Nothing;
+    for (k, this, this_e, other, other_e, there) in [(0, a, ea, b, eb, bb), (1, b, eb, a, ea, ba)] {
+        // For each side, whether its last point was on a side of the other patch, tangent.
+        let mut before = [false; 4];
+        for i in 1..GATE_STEPS {
+            let f = f64::from(i) / f64::from(GATE_STEPS);
+            let at = [[0.0, f], [1.0, f], [f, 0.0], [f, 1.0]];
+            for ([x, y], before) in at.into_iter().zip(&mut before) {
+                let was = std::mem::replace(before, false);
+                let uv = this_e.evaluate(x, y);
+                let p = this.point(uv);
+                if !there.contains_point(p, tol) {
+                    continue;
+                }
+                let Some(at) = foot(other, other_e, other_e.mid(), p) else {
+                    continue;
+                };
+                if (other.point(at.uv) - p).length() > tol {
+                    continue;
+                }
+                let rim = EFF_ZERO_SQRT * other_e.max_dimension();
+                let on = ordered(k, [uv, at.uv]);
+                if at.held || other_e.is_point_on_boundary(at.uv, rim).0 {
+                    let tangent = normal(a, on[0])
+                        .zip(normal(b, on[1]))
+                        .is_some_and(|(p, q)| are_parallel(p, q));
+                    *before = tangent;
+                    if tangent && was {
+                        say = SidesSay::Tangent;
+                    }
+                } else if is_coincident_at(s, on) {
+                    return SidesSay::MayShare;
+                }
+            }
+        }
+    }
+    say
 }
 
 /// The points of a patch the region is walked over: even steps between its sides.
@@ -997,15 +1024,15 @@ fn one_shape(s: [&Surface; 2], uv: [Point2; 2], tol: f64, angle: f64) -> bool {
 }
 
 /// A point of a patch nearest another point, near where it was looked for.
-struct Foot {
-    uv: Point2,
+pub(super) struct Foot {
+    pub(super) uv: Point2,
     /// Whether it is on a side with the other point beyond that: no perpendicular foot.
-    held: bool,
+    pub(super) held: bool,
 }
 
 /// The foot of `p` on `s` over `e`, by Newton's method from `near` (Gauss-Newton's step where
 /// Newton's matrix is not positive definite); `None` where it does not settle.
-fn foot(s: &Surface, e: &Extent2d, near: Point2, p: Point3) -> Option<Foot> {
+pub(super) fn foot(s: &Surface, e: &Extent2d, near: Point2, p: Point3) -> Option<Foot> {
     let size = e.max_dimension();
     let mut uv = near;
     for _ in 0..FOOT_STEPS {

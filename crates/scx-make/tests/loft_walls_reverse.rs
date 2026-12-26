@@ -223,8 +223,9 @@ fn walls_alone_that_cross_have_the_same_name() {
     for (from, count) in [(0, 8), (0, 3), (1, 3)] {
         let e = sheet(from, count);
         assert!(crossed(&e), "{from} {count}: {e:?}");
-        // Only the bottom itself was looked at.
-        assert!(e.to_string().contains("flat wall"), "{e}");
+        // Closed, the walls beside the bottom are proved to cross (PF7906). Of an open one only the
+        // bottom itself is looked at.
+        assert_eq!(e.to_string().contains("flat wall"), count < 8, "{e}");
     }
 }
 

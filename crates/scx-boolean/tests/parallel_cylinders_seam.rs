@@ -601,3 +601,65 @@ fn a_union_keeps_a_hair_leaning_lens_on_a_seam_as_one_solid() {
     }
     assert!(bad.is_empty(), "{} failures: {bad:#?}", bad.len());
 }
+
+/// The pin's #35326 (tangency-labs/solidcraft#35263,
+/// `two_parallel_cylinders_overlapping_by_2e_5_join_and_intersect_across_scales`): two equal
+/// cylinders with common caps whose axes stand `2 r - 2e-5` apart, at radii 5 to 5000, at the
+/// origin and 100 m away, the seam of one in the lens (`x`) or neither's (`y`), in either
+/// order. The lens is twice the coincidence deep, so both operations build it: the closed form
+/// within 1e-5 of it, as the pin's test has (the axes' distance far out is rounded to 3e-11,
+/// 2e-6 of the lens).
+///
+/// Left out, as in the pin's test: the common part at radius 5000 with the seam in the lens.
+/// It builds, but the volume's enclosure keeps zero, so the contract cannot tell the shell's
+/// sign (`SignUndecided`). The pin's own answer there is invalid at the origin.
+#[test]
+fn a_lens_twice_the_coincidence_deep_is_built_at_every_scale() {
+    let doc = Document::default();
+    let mut failed = Vec::new();
+    for (r, h) in [(5.0, 20.0), (50.0, 200.0), (500.0, 2e3), (5e3, 2e4)] {
+        let d = 2.0 * r - 2.0 * COINCIDENCE;
+        let shared = lens(r, r, d) * h;
+        for base in [[0.0; 3], [1e5, -2e5, 5e4]] {
+            let base = Point3::from(base);
+            let rod = |by: Vec3| {
+                let f = Frame::new(base + by, Vec3::Z, Vec3::X).unwrap();
+                made::cylinder(&f, Length::from_mm(r), Length::from_mm(h), &doc)
+                    .unwrap()
+                    .body
+            };
+            let a = rod(Vec3::ZERO);
+            for along in [Vec3::X, Vec3::Y] {
+                let b = rod(along * d);
+                for (op, want) in [
+                    (BooleanOp::Union, 2.0 * PI * r * r * h - shared),
+                    (BooleanOp::Intersect, shared),
+                ] {
+                    if r > 1e3 && along == Vec3::X && op == BooleanOp::Intersect {
+                        continue;
+                    }
+                    for (order, p, q) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+                        let at = format!("r {r}, base {base:?}, along {along:?}, {op:?} ({order})");
+                        match run(p, q, op, Contacts::Refused) {
+                            Ok(Ok(done)) => {
+                                let got = vol(&done.body);
+                                if (got - want).abs() > 1e-5 * want {
+                                    failed.push(format!("{at}: volume {got}, want {want}"));
+                                }
+                            }
+                            other => {
+                                failed.push(format!("{at}: {other:?}").chars().take(400).collect());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{}:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}

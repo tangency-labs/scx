@@ -389,7 +389,8 @@ fn scaled_use(
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => b,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => b,
     };
     let acc = Accuracy::new(acc).ok_or(())?;
     Ok(Some(Arc::new(Recorded { acc, basis })))
@@ -416,7 +417,7 @@ fn widened(
         Some(Basis::Certified(c) | Basis::Unproven(c)) => {
             Basis::Unproven(Cert { bound: total, ..c })
         }
-        Some(b @ (Basis::Sampled { .. } | Basis::Deferred { .. } | Basis::Decided { .. })) => b,
+        Some(b) if b.owes().is_some() => b,
         _ => Basis::Measured,
     };
     Ok(Some(Arc::new(Recorded { acc, basis })))

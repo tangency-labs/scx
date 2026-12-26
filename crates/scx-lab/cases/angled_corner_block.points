@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin d917cbe37f
 
 point design
   note The SolidCraft design (the defaults). Integrated from the design's own numbers, apart from either kernel: 71393.3.
@@ -9,6 +9,7 @@ point design
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -16,6 +17,9 @@ point design
   param nurbs off
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10407.312690362676,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71393.27896148287}
   expect match
 
@@ -27,6 +31,7 @@ point design_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -34,6 +39,9 @@ point design_nurbs
   param nurbs on
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10407.312618242613,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71393.27896148278}
   expect match
 
@@ -45,6 +53,7 @@ point no_blends
   param cut none
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -52,6 +61,9 @@ point no_blends
   param nurbs off
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10453.898499449073,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":71526.27136083393}
   expect match
 
@@ -63,6 +75,7 @@ point no_blends_nurbs
   param cut none
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -70,6 +83,9 @@ point no_blends_nurbs
   param nurbs on
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10453.898519711496,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":71526.271360834}
   expect match
 
@@ -81,6 +97,7 @@ point corner_only
   param cut none
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -88,6 +105,9 @@ point corner_only
   param nurbs off
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10421.841164336336,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":71460.37198466128}
   expect match
 
@@ -99,6 +119,7 @@ point corner_only_nurbs
   param cut none
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -106,6 +127,9 @@ point corner_only_nurbs
   param nurbs on
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10421.841168847504,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":71460.37198466132}
   expect match
 
@@ -117,6 +141,7 @@ point cut_chamfer
   param cut chamfer
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -124,6 +149,9 @@ point cut_chamfer
   param nurbs off
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10289.885376139375,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":69875.7523013029}
   expect match
 
@@ -135,6 +163,7 @@ point cut_chamfer_nurbs
   param cut chamfer
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -142,6 +171,9 @@ point cut_chamfer_nurbs
   param nurbs on
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10289.88530546731,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":69875.75230130284}
   expect match
 
@@ -153,6 +185,7 @@ point corner_chamfer
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -160,6 +193,9 @@ point corner_chamfer
   param nurbs off
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10424.32717653651,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71446.36671447656}
   expect match
 
@@ -171,6 +207,7 @@ point corner_chamfer_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -178,6 +215,9 @@ point corner_chamfer_nurbs
   param nurbs on
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10424.327134376115,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71446.36671447655}
   expect match
 
@@ -189,6 +229,7 @@ point hole_inside_chamfer
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 20.0
@@ -196,6 +237,9 @@ point hole_inside_chamfer
   param nurbs off
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":11579.638311503988,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64063.237363194086}
   expect match
 
@@ -207,6 +251,7 @@ point hole_inside_chamfer_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 20.0
@@ -214,7 +259,10 @@ point hole_inside_chamfer_nurbs
   param nurbs on
   param side none
   param side_size 2.0
-  pin {"area":11579.638515157758,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64063.23736319399}
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":11579.63851515776,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64063.23736319399}
   expect match
 
 point hole_inside_round
@@ -225,6 +273,7 @@ point hole_inside_round
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 20.0
@@ -232,6 +281,9 @@ point hole_inside_round
   param nurbs off
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":11587.636394382693,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64080.12226111244}
   expect match
 
@@ -243,6 +295,7 @@ point hole_inside_round_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 20.0
@@ -250,7 +303,10 @@ point hole_inside_round_nurbs
   param nurbs on
   param side none
   param side_size 2.0
-  pin {"area":11587.636598036457,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64080.12226111238}
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":11587.636598036457,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64080.122261112374}
   expect match
 
 point cut_45
@@ -261,6 +317,7 @@ point cut_45
   param cut round
   param cut_angle 45.0
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -268,6 +325,9 @@ point cut_45
   param nurbs off
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10505.995194166675,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":72263.01353889517}
   expect match
 
@@ -279,6 +339,7 @@ point cut_45_nurbs
   param cut round
   param cut_angle 45.0
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -286,6 +347,9 @@ point cut_45_nurbs
   param nurbs on
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10505.995177627663,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":72263.01353889516}
   expect match
 
@@ -297,6 +361,7 @@ point side_round
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -304,17 +369,21 @@ point side_round
   param nurbs off
   param side round
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10401.679701513696,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71388.23302522696}
   expect match
 
 point side_round_nurbs
-  note NURBS twin of side_round: The two vertical edges where the hole breaks out through the corner's round, rounded 2. The pin builds the analytic form and refuses this one since bce254529d.
+  note NURBS twin of side_round: The two vertical edges where the hole breaks out through the corner's round, rounded 2. The pin refused this form at bce254529d alone.
   mode sample
   param corner round
   param corner_size 15.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -322,20 +391,22 @@ point side_round_nurbs
   param nurbs on
   param side round
   param side_size 2.0
-  pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
-  expect ahead
-  twin pin breakout-round-on-nurbs-faces-refused verdict right=analytic
-  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input: the pin builds it from the analytic faces and scx from both, so a refusal of the images is no answer
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10401.679597482926,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71388.23302522692}
+  expect match
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input: both kernels build it from either
 
 point rim_chamfer_0_25
-  note The bore's rim chamfered 0.25. NOT a passing answer: scx removes 1.436135 where the truth is 0.371003 (the pin 0.371528); it only matches within the points' allowance of 7 mm3. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
-  row PF6697
+  note the bore's rim chamfered 0.25: 0.371003 removed; the pin removes 0.371528. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   mode sample
   param corner round
   param corner_size 15.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -343,19 +414,21 @@ point rim_chamfer_0_25
   param nurbs off
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10406.623961662981,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71392.90743337483}
-  expect match
-  wrong scx
+  expect truth 71392.907958 tol 0.0001 bug chamfer-open-chain-one-offset
 
 point rim_chamfer_0_25_nurbs
-  note NURBS twin of rim_chamfer_0_25: The bore's rim chamfered 0.25. NOT a passing answer: scx removes 1.436135 where the truth is 0.371003 (the pin 0.371528); it only matches within the points' allowance of 7 mm3. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
-  row PF6697
+  note NURBS twin of rim_chamfer_0_25: the bore's rim chamfered 0.25: 0.371003 removed; the pin removes 0.371528. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   mode sample
   param corner round
   param corner_size 15.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -363,19 +436,21 @@ point rim_chamfer_0_25_nurbs
   param nurbs on
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10406.62388670984,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71392.90743337473}
-  expect match
-  wrong scx
+  expect truth 71392.907958 tol 0.0001 bug chamfer-open-chain-one-offset
 
 point rim_chamfer_0_5
-  note The bore's rim chamfered 0.5: scx removes 6.253822 where the truth is 1.521704 (the pin 1.526278). Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
-  row PF6697
+  note the bore's rim chamfered 0.5: 1.521704 removed. The pin removes 1.526278, and refuses the NURBS images. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   mode sample
   param corner round
   param corner_size 15.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -383,20 +458,21 @@ point rim_chamfer_0_5
   param nurbs off
   param side none
   param side_size 2.0
-  pin {"area":10405.863485417738,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71391.75268307893}
-  expect known
-  scx {"area":10403.779363426394,"edges":37,"faces":15,"outcome":"warned","rank":3,"vertices":24,"volume":71387.02513958646}
-  wrong scx pin
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10405.86348541774,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71391.75268307893}
+  expect truth 71391.757257 tol 0.0001 bug chamfer-open-chain-one-offset
 
 point rim_chamfer_0_5_nurbs
-  note NURBS twin of rim_chamfer_0_5: the bore's rim chamfered 0.5. Here the pin refuses (BlendFailed). With nurbs off scx removes 6.253822 and the pin 1.526278, where the truth is 1.521704. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
-  row PF6697
+  note NURBS twin of rim_chamfer_0_5: the bore's rim chamfered 0.5: 1.521704 removed. The pin removes 1.526278, and refuses the NURBS images. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   mode sample
   param corner round
   param corner_size 15.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -404,22 +480,23 @@ point rim_chamfer_0_5_nurbs
   param nurbs on
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":10403.779362156603,"edges":37,"faces":15,"outcome":"warned","rank":3,"vertices":24,"volume":71387.02513696752}
-  wrong scx
+  expect truth 71391.757257 tol 0.0001 bug chamfer-open-chain-one-offset
   twin pin chamfer-open-chain-one-offset verdict right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid; the pin refuses it with nurbs on
 
 point rim_chamfer_1
-  note The bore's rim chamfered 1: scx removes 27.070406 where the truth is 6.388563, volume 71386.890398; the pin refuses. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
-  row PF6697
+  note the bore's rim chamfered 1: 6.388563 removed. The pin refuses. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   mode sample
   param corner round
   param corner_size 15.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -427,20 +504,21 @@ point rim_chamfer_1
   param nurbs off
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":10398.85341651446,"edges":37,"faces":15,"outcome":"warned","rank":3,"vertices":24,"volume":71366.20855566587}
-  wrong scx
+  expect truth 71386.890398 tol 0.0001 bug chamfer-open-chain-one-offset
 
 point rim_chamfer_1_nurbs
-  note NURBS twin of rim_chamfer_1: the bore's rim chamfered 1. Here scx refuses (blend_too_large) and so does the pin (TooLarge). With nurbs off scx removes 27.070406 where the truth is 6.388563, volume 71386.890398, and the pin refuses. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
-  row PF6697
+  note NURBS twin of rim_chamfer_1: the bore's rim chamfered 1: 6.388563 removed. The pin refuses. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   mode sample
   param corner round
   param corner_size 15.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -448,21 +526,23 @@ point rim_chamfer_1_nurbs
   param nurbs on
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}
-  twin scx PF6697 verdict right=undecided
-  equivalence required the images are the same faces, so the chamfer is one solid; scx builds a wrong one with nurbs off and refuses with nurbs on
+  expect truth 71386.890398 tol 0.0001 bug chamfer-open-chain-one-offset
+  twin scx PF8219 shape right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid. Past the edge's end the NURBS edge's own polynomial carries the run on, 7.7e-5 mm off at the end cut
 
 point rim_chamfer_1_corner_10
-  note The corner rounded 10, the bore's rim chamfered 1. Both kernels are WRONG here, alike: the pin removes 4.558334 and scx 4.558606 where the truth is 8.785122, volume 71450.002010. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
-  row PF6697
+  note the corner rounded 10, the bore's rim chamfered 1: 8.785122 removed; the pin removes 4.558334. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   mode sample
   param corner round
   param corner_size 10.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -470,19 +550,21 @@ point rim_chamfer_1_corner_10
   param nurbs off
   param side none
   param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10433.874829938632,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71454.22879706162}
-  expect match
-  wrong scx pin
+  expect truth 71450.00201 tol 0.0001 bug chamfer-open-chain-one-offset
 
 point rim_chamfer_1_corner_10_nurbs
-  note NURBS twin of rim_chamfer_1_corner_10: The corner rounded 10, the bore's rim chamfered 1. Both kernels are WRONG here, alike: the pin removes 4.558334 and scx 4.558606 where the truth is 8.785122, volume 71450.002010. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
-  row PF6697
+  note NURBS twin of rim_chamfer_1_corner_10: the corner rounded 10, the bore's rim chamfered 1: 8.785122 removed; the pin removes 4.558334. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   mode sample
   param corner round
   param corner_size 10.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole chamfer
   param hole_d 18.0
   param hole_pos 0.0
@@ -490,9 +572,57 @@ point rim_chamfer_1_corner_10_nurbs
   param nurbs on
   param side none
   param side_size 2.0
-  pin {"area":10433.874809306575,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71454.22879706134}
-  expect match
-  wrong scx pin
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10433.874809306575,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71454.22879706133}
+  expect truth 71450.00201 tol 0.0001 bug chamfer-open-chain-one-offset
+
+point side_chamfer_2_cut_chamfer_6
+  note Each foot of the chamfer 2 along its face's section (ruling D59), run on past its ends, the rim's round 1 over it: 71243.5898, an integral without a kernel. The pin holds the straight distance 2, its own law, whose integral is 71243.4654.
+  row PF8623
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 6.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side chamfer
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10378.602504992647,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":71243.46515054256}
+  expect truth 71243.5898 tol 0.0005 bug chamfer-section-chord-setback
+
+point side_chamfer_2_cut_chamfer_6_nurbs
+  note NURBS twin of side_chamfer_2_cut_chamfer_6: Each foot of the chamfer 2 along its face's section (ruling D59), run on past its ends, the rim's round 1 over it: 71243.5898, an integral without a kernel. The pin holds the straight distance 2, its own law, whose integral is 71243.4654.
+  row PF8623
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 6.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side chamfer
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10378.602505235174,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":71243.46515054246}
+  expect truth 71243.5898 tol 0.0005 bug chamfer-section-chord-setback
 
 point side_round_1_65_cut_15_rim_round_1_25
   note The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.564070 by an integral without a kernel (tests/angled_corner_block.rs).
@@ -503,6 +633,7 @@ point side_round_1_65_cut_15_rim_round_1_25
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -510,6 +641,9 @@ point side_round_1_65_cut_15_rim_round_1_25
   param nurbs off
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10401.837294469982,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.26094373658}
   expect match
 
@@ -522,6 +656,7 @@ point side_round_1_65_cut_15_rim_round_1_25_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -529,6 +664,9 @@ point side_round_1_65_cut_15_rim_round_1_25_nurbs
   param nurbs on
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10401.837204496898,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.2609437365}
   expect match
 
@@ -541,6 +679,7 @@ point side_round_1_65_cut_15_rim_round_1_3
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -548,6 +687,9 @@ point side_round_1_65_cut_15_rim_round_1_3
   param nurbs off
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10401.798272068534,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.21161461943}
   expect match
 
@@ -560,6 +702,7 @@ point side_round_1_65_cut_15_rim_round_1_3_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -567,18 +710,21 @@ point side_round_1_65_cut_15_rim_round_1_3_nurbs
   param nurbs on
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10401.79818211881,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.21161461937}
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_4
-  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_roll_on); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
-  row PF7374
+  note The bore's rim round runs over the breakout rounds beside it: both build it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
   mode sample
   param corner round
   param corner_size 15.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -586,19 +732,21 @@ point side_round_1_65_cut_15_rim_round_1_4
   param nurbs off
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10401.719196573931,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613187}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
+  expect match
 
 point side_round_1_65_cut_15_rim_round_1_4_nurbs
-  note NURBS twin of side_round_1_65_cut_15_rim_round_1_4: The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_roll_on); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
-  row PF7374
+  note NURBS twin of side_round_1_65_cut_15_rim_round_1_4: The bore's rim round runs over the breakout rounds beside it: both build it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
   mode sample
   param corner round
   param corner_size 15.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -606,19 +754,21 @@ point side_round_1_65_cut_15_rim_round_1_4_nurbs
   param nurbs on
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10401.719106626122,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613178}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
+  expect match
 
 point side_round_1_65_cut_15_rim_round_1_5
-  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_roll_on); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.834740).
-  row PF7374
+  note The bore's rim round runs over the breakout rounds beside it: both build it, at the volume of an integral without a kernel (the rim's round removes 0.834740).
   mode sample
   param corner round
   param corner_size 15.0
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -626,12 +776,14 @@ point side_round_1_65_cut_15_rim_round_1_5
   param nurbs off
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10401.638723705348,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71388.99027354333}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
+  expect match
 
 point side_round_1_65_cut_15_rim_round_1_5_nurbs
-  note NURBS twin of side_round_1_65_cut_15_rim_round_1_5: The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_station); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.834740).
+  note NURBS twin of side_round_1_65_cut_15_rim_round_1_5: The bore's rim round runs over the breakout rounds beside it. Both kernels build it, at the volume of an integral without a kernel (the rim's round removes 0.834740).
   row PF7374
   mode sample
   param corner round
@@ -639,6 +791,7 @@ point side_round_1_65_cut_15_rim_round_1_5_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -646,9 +799,11 @@ point side_round_1_65_cut_15_rim_round_1_5_nurbs
   param nurbs on
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10401.638633755858,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71388.99027354328}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_station","node":8,"outcome":"trace_station","rank":0,"volume":null}
+  expect match
 
 point side_round_1_65_cut_10_rim_round_0_8
   note The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.324573 by an integral without a kernel (tests/angled_corner_block.rs).
@@ -659,6 +814,7 @@ point side_round_1_65_cut_10_rim_round_0_8
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -666,6 +822,9 @@ point side_round_1_65_cut_10_rim_round_0_8
   param nurbs off
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10408.76817972935,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71430.02189314959}
   expect match
 
@@ -678,6 +837,7 @@ point side_round_1_65_cut_10_rim_round_0_8_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -685,6 +845,9 @@ point side_round_1_65_cut_10_rim_round_0_8_nurbs
   param nurbs on
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10408.768124032613,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71430.02189314955}
   expect match
 
@@ -697,6 +860,7 @@ point side_round_1_65_cut_10_rim_round_1_3
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -704,6 +868,9 @@ point side_round_1_65_cut_10_rim_round_1_3
   param nurbs off
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10408.242049893308,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.46959089844}
   expect match
 
@@ -716,6 +883,7 @@ point side_round_1_65_cut_10_rim_round_1_3_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -723,11 +891,14 @@ point side_round_1_65_cut_10_rim_round_1_3_nurbs
   param nurbs on
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10408.24199873332,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.46959089843}
   expect match
 
 point side_round_1_65_cut_10_rim_round_1_5
-  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_station); solidcore builds it, its volume not checked against an integral.
+  note The bore's rim round runs over the breakout rounds beside it. Both kernels build it, at the volume of an integral without a kernel (the rim's round removes 1.176969).
   row PF7374
   mode sample
   param corner round
@@ -735,6 +906,7 @@ point side_round_1_65_cut_10_rim_round_1_5
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -742,12 +914,14 @@ point side_round_1_65_cut_10_rim_round_1_5
   param nurbs off
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10408.027502905446,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.16950132701}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_station","node":8,"outcome":"trace_station","rank":0,"volume":null}
+  expect match
 
 point side_round_1_65_cut_10_rim_round_1_5_nurbs
-  note NURBS twin of side_round_1_65_cut_10_rim_round_1_5: The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_station); solidcore builds it, its volume not checked against an integral.
+  note NURBS twin of side_round_1_65_cut_10_rim_round_1_5: The bore's rim round runs over the breakout rounds beside it. Both kernels build it, at the volume of an integral without a kernel (the rim's round removes 1.176969).
   row PF7374
   mode sample
   param corner round
@@ -755,6 +929,7 @@ point side_round_1_65_cut_10_rim_round_1_5_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 10.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -762,6 +937,288 @@ point side_round_1_65_cut_10_rim_round_1_5_nurbs
   param nurbs on
   param side round
   param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
   pin {"area":10408.027451199821,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.169501327}
+  expect match
+
+point side_round_1_65_cut_15_rim_round_1_33
+  note The bore's rim round runs over the breakout rounds beside it. Both kernels build it, at the volume of an integral without a kernel (the rim's round removes 0.644132).
+  row PF7374
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.33
+  param nurbs off
+  param side round
+  param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10401.774694945165,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.18088499253}
+  expect match
+
+point side_round_1_65_cut_15_rim_round_1_33_nurbs
+  note NURBS twin of side_round_1_65_cut_15_rim_round_1_33: The bore's rim round runs over the breakout rounds beside it. Both kernels build it, at the volume of an integral without a kernel (the rim's round removes 0.644132).
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.33
+  param nurbs on
+  param side round
+  param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10401.774604898774,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.18088499249}
+  expect match
+
+point side_round_1_65_cut_15_rim_round_1_35
+  note The bore's rim round runs over the breakout rounds beside it. Both kernels build it, at the volume of an integral without a kernel (the rim's round removes 0.665092).
+  row PF7374
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.35
+  param nurbs off
+  param side round
+  param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10401.758907739388,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.15992168646}
+  expect match
+
+point side_round_1_65_cut_15_rim_round_1_35_nurbs
+  note NURBS twin of side_round_1_65_cut_15_rim_round_1_35: The bore's rim round runs over the breakout rounds beside it. Both kernels build it, at the volume of an integral without a kernel (the rim's round removes 0.665092).
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat none
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.35
+  param nurbs on
+  param side round
+  param side_size 1.65
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10401.758817711854,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.15992168643}
+  expect match
+
+point side_round_corner_10
+  note The ball touches the bore and the flat side past the corner round's tangent line, so the corner's radius does not matter. Truth 71443.421179: the round run on past its ends, an integral without a kernel.
+  row PF8896
+  mode sample
+  param corner round
+  param corner_size 10.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side round
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10420.84442059231,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71443.42117859908}
+  expect match
+
+point side_round_corner_10_8125
+  note The ball touches the bore and the flat side past the corner round's tangent line, so the corner's radius does not matter. Truth 71443.421179: the round run on past its ends, an integral without a kernel.
+  row PF8622
+  mode sample
+  param corner round
+  param corner_size 10.8125
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side round
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10420.844427260201,"edges":34,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":71443.42117859908}
+  expect match
+
+point side_round_corner_10_8125_nurbs
+  note NURBS twin of side_round_corner_10_8125: The ball touches the bore and the flat side past the corner round's tangent line, so the corner's radius does not matter. Truth 71443.421179: the round run on past its ends, an integral without a kernel.
+  row PF8622
+  mode sample
+  param corner round
+  param corner_size 10.8125
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side round
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+  twin pin PF8622 verdict right=analytic
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input
+
+point side_round_corner_10_nurbs
+  note NURBS twin of side_round_corner_10: The ball touches the bore and the flat side past the corner round's tangent line, so the corner's radius does not matter. Truth 71443.421179: the round run on past its ends, an integral without a kernel.
+  row PF8896
+  mode sample
+  param corner round
+  param corner_size 10.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat none
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side round
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+  twin pin PF8896 verdict right=analytic
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input
+
+point top_round_with_cut
+  note The cuts' top edges rounded 6 and the edge between them 3, in one blend: the smaller round runs on along their mitre. Integrated without a kernel: 70392.422011.
+  mode sample
+  param corner none
+  param corner_size 15.0
+  param cut round
+  param cut_angle 15.0
+  param cut_size 3.0
+  param flat none
+  param hole none
+  param hole_d 2.0
+  param hole_pos 25.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  param together yes
+  param top round
+  param top_size 6.0
+  pin {"area":10497.56175832037,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":70392.42201054303}
+  expect match
+
+point top_round_with_cut_nurbs
+  note NURBS twin of top_round_with_cut: The cuts' top edges rounded 6 and the edge between them 3, in one blend: the smaller round runs on along their mitre. Integrated without a kernel: 70392.422011.
+  row PF8757
+  mode sample
+  param corner none
+  param corner_size 15.0
+  param cut round
+  param cut_angle 15.0
+  param cut_size 3.0
+  param flat none
+  param hole none
+  param hole_d 2.0
+  param hole_pos 25.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  param together yes
+  param top round
+  param top_size 6.0
+  pin {"area":10495.014753047026,"edges":45,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":70381.99522218131}
+  pin_wrong unequal-corner-on-nets-filled truth 70392.422011
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_station","node":8,"outcome":"trace_station","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":5,"outcome":"trace_roll_on","rank":0,"volume":null}
+  twin scx PF8757 verdict right=analytic
+  twin pin PF8757 patches,volume,shape right=analytic
+  equivalence required the same solid, its faces and curves stored as NURBS
+
+point flat_ridge
+  note PF8849: both edges of the corner's 15 chamfer chamfered 15 again, meeting in a ridge.
+  mode sample
+  param corner chamfer
+  param corner_size 15.0
+  param cut none
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat ridge
+  param hole none
+  param hole_d 18.0
+  param hole_pos 25.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":11197.707620355439,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":59394.72985888138}
+  expect match
+
+point flat_ridge_nurbs
+  note NURBS twin of flat_ridge: PF8849: both edges of the corner's 15 chamfer chamfered 15 again, meeting in a ridge.
+  mode sample
+  param corner chamfer
+  param corner_size 15.0
+  param cut none
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat ridge
+  param hole none
+  param hole_d 18.0
+  param hole_pos 25.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":11197.70781322708,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":59394.729858881285}
+  expect match

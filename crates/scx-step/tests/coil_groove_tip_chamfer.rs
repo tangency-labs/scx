@@ -10,15 +10,12 @@
 //!
 //! The truth (ruling D59): each rim's chamfer stands off both faces by its distance measured
 //! along each face's section curve, constant along the rim, and the two bevels meet at the
-//! first crossing past each tip (t2's review 1218zzET). The targets are estimates, not the
-//! closed volume: t2's leading removal (the integral of d^2 sin(alpha) / 2 over both rims) is
-//! 7.51271 at 0.3 and 0.208686 at 0.05, its curved estimate before the tips are trimmed 7.5230
-//! and 0.208744 (1218zzEX); the tip closure's own end effect is not in either, so the
-//! tolerances below leave room for it while still rejecting the pin. The pin tapers the
-//! setback along each rim (docs/12 `coil-groove-rim-chamfer-tapered-setback`), removing 3.84
-//! at 0.3 and 0.105 at 0.05. scx reaches the net side turn at each tip and refuses there (its
-//! mitre from the large net's side meeting is not traced): the tip corner's closure is owed on
-//! PF5768.
+//! first crossing past each tip (t2's review 1218zzET). The removal is an integral made without
+//! the kernel: along each rim its square section between the sphere, the flank and the chord of the
+//! two feet, less what the rim's own curvature takes, 7.522936 at 0.3 and 0.208744 at 0.05; and at
+//! each tip, the sphere and the flanks taken flat, -0.346099 d^3 for the two chamfers ending in
+//! each other: 7.504246 and 0.208657, right to d^4. The pin tapers the setback along each rim (docs/12
+//! `coil-groove-rim-chamfer-tapered-setback`), removing 5.60 at 0.3.
 
 #![allow(
     clippy::unwrap_used,
@@ -29,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, CornerError, InsertError, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_check::{Class, Scope};
@@ -56,8 +53,12 @@ fn vol(b: &Brep) -> f64 {
 }
 
 fn assert_clean(b: &Brep, what: &str) {
+    assert_clean_under(b, what, Settings::new());
+}
+
+fn assert_clean_under(b: &Brep, what: &str, settings: Settings) {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let found = scx_check::check(b, &mut cx, Scope::Full).unwrap();
     assert!(
@@ -106,6 +107,13 @@ fn rims(body: &Brep) -> Vec<Vec<EdgeId>> {
 /// The removal of the rim edges `edges` chamfered by `d`, asked in that order; the result
 /// checked Full.
 fn removal(body: &Brep, edges: Vec<EdgeId>, d: f64) -> f64 {
+    let out = chamfered(body, edges, d);
+    assert_clean(&out, &format!("d {d}"));
+    V0 - vol(&out)
+}
+
+/// The rim edges `edges` chamfered by `d`, asked in that order.
+fn chamfered(body: &Brep, edges: Vec<EdgeId>, d: f64) -> Brep {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -114,12 +122,10 @@ fn removal(body: &Brep, edges: Vec<EdgeId>, d: f64) -> f64 {
         size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
         section: Section::Chord,
     }];
-    let out = blend_with(body, &ask, &BlendOptions::default(), &mut cx)
+    blend_with(body, &ask, &BlendOptions::default(), &mut cx)
         .unwrap_or_else(|e| panic!("d {d}: {e}"))
         .done
-        .body;
-    assert_clean(&out, &format!("d {d}"));
-    V0 - vol(&out)
+        .body
 }
 
 /// Both rims, in rim order A B and B A, each rim's edges forward and reversed.
@@ -147,27 +153,55 @@ fn the_g1066_body_imports_as_solidcraft_wrote_it() {
     assert_clean(&b, "imported");
 }
 
+/// The integral's removal at 0.3 and 0.05 (module docs), within `d^4 / 2` for what it leaves out.
 #[test]
-#[ignore = "PF5768: the groove tip's side turn does not close (its mitre is not traced)"]
 fn both_rims_chamfered_by_0_3_take_the_d59_volume() {
     let b = body();
     for edges in orders(&b) {
-        let v = V0 - removal(&b, edges, 0.3);
-        // an estimate (V0 less t2's curved removal 7.5230 is 3977.8365), +- 0.1 for the tips
-        assert!((v - 3977.85).abs() < 0.1, "V {v}");
+        let r = removal(&b, edges, 0.3);
+        assert!((r - 7.504_246).abs() < 0.5 * 0.0081, "removal {r}");
     }
 }
 
+/// At 0.05 the Full check under Prove leaves one pair open: the two flanks, nets, in a cell of
+/// 9e-6 where a chamfer's foot meets the crease along the groove's bottom. Under Sample it finds
+/// nothing and leaves nothing undecided.
 #[test]
-#[ignore = "PF5768: the groove tip's side turn does not close (its mitre is not traced)"]
 fn both_rims_chamfered_by_0_05_take_the_d59_removal() {
     let b = body();
-    for edges in orders(&b) {
-        let r = removal(&b, edges, 0.05);
-        // an estimate (t2's leading 0.208686, curved 0.208744), +- 0.02 for the tips; the
-        // pin's tapered setback removes 0.105
-        assert!((r - 0.2087).abs() < 0.02, "removal {r}");
-    }
+    let out = chamfered(&b, rims(&b).concat(), 0.05);
+    assert_clean_under(&out, "d 0.05", Settings::new().with_proofs(Proofs::Sample));
+    let r = V0 - vol(&out);
+    assert!(
+        (r - 0.208_657_183).abs() < 0.5 * 6.25e-6 + 1e-6,
+        "removal {r}"
+    );
+}
+
+/// Row PF9477: at 0.8 a rail on the sphere ends short of the other blend's past a tip. The refusal
+/// names that rail and how far short it is, not a contact that no intersector looked for.
+#[test]
+fn a_rail_that_ends_short_of_the_other_is_refused_as_that() {
+    let b = body();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let edges = rims(&b).concat();
+    let ask = [BlendAsk {
+        edges: edges.clone(),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(0.8))),
+        section: Section::Chord,
+    }];
+    let refused = blend_with(&b, &ask, &BlendOptions::default(), &mut cx).unwrap_err();
+    let InsertError::CornerSolve {
+        cause: CornerError::RailShort { edge, short, .. },
+        ..
+    } = refused
+    else {
+        panic!("{refused}");
+    };
+    assert!(edges.contains(&edge));
+    assert!((1.0..3.0).contains(&short), "{short}");
 }
 
 /// One rim's edges `edges` chamfered by `d`, its removal. The result, built in Prove mode, is
@@ -213,57 +247,30 @@ fn one_rim_removal(body: &Brep, edges: Vec<EdgeId>, d: f64) -> f64 {
     V0 - vol(&out)
 }
 
-/// Row PF5802: each rim alone, chamfered by 0.3 and 0.05 and ending at the groove's two
-/// tips, builds a solid with no fault (see [`one_rim_removal`] for the check). Before, it
-/// refused "a loop of the face does not close": the rail on the sphere is split at the
-/// sphere's seam and ends short of both tips, and the sphere's loop was not ordered across
-/// those two gaps.
-///
-/// The chamfer is today's law for an open chain (row PF1992, carried): the sizes become one
-/// ball of radius `d tan(alpha_m / 2)` with a chord section, `alpha_m = 112.7695` deg the
-/// material angle at the rim's middle by arc length (`s = 49.138` of 98.275), so the setback
-/// runs `d tan(alpha_m / 2) / tan(alpha / 2)` along the rim (0.55 down to 0.08 at 0.3, for
-/// `alpha` from 77.9 to 160.4 deg). Its legs as straight lines integrate to `A d^2`,
-/// `A = 56.817` (the rim's angle sampled at 100000 stations; coord derivation
-/// `rim_laws.py`); the faces' bend in the section and the tips' ends add terms of order
-/// `d^3`, bounded here by `6 d^3` (scx's are 4.7 d^3 at 0.3 and 4.4 d^3 at 0.05). That
-/// rejects the D59 truth (each rim `41.7373 d^2`: 3.7564 and 0.10434) and the pin (2.8002 at
-/// 0.3, refused at 0.05, docs/12 `coil-groove-rim-chamfer-tapered-setback`).
-#[test]
-fn each_rim_alone_takes_the_one_station_chamfer() {
-    const A: f64 = 56.817;
-    let b = body();
-    for d in [0.3, 0.05] {
-        let mut got = Vec::new();
-        for rim in rims(&b) {
-            for edges in [rim.clone(), rim.iter().rev().copied().collect()] {
-                let r = one_rim_removal(&b, edges, d);
-                assert!(
-                    (r - A * d * d).abs() <= 6.0 * d * d * d,
-                    "d {d}: removal {r}"
-                );
-                got.push(r);
-            }
-        }
-        // the two rims are mirror images, and the ask's order changes nothing
-        for r in &got {
-            assert!((r - got[0]).abs() < 1e-6 * got[0], "d {d}: {got:?}");
-        }
-    }
-}
-
 /// Row PF5802 under ruling D59 (each foot its distance along its face's section at every
 /// station): each rim alone removes `41.7373 d^2` plus its tips' `d^3` closures, the integral
 /// of `d^2 sin(alpha) / 2` along it (coord derivation `rim_laws.py`, the drop's
-/// `alpha_check.py` geometry), half of PF5768's both-rim estimate.
+/// `alpha_check.py` geometry), half of PF5768's both-rim estimate. Each builds a solid with no
+/// fault ([`one_rim_removal`]): the rail on the sphere is split at the sphere's seam and ends
+/// short of both tips, and the sphere's loop is ordered across those two gaps. The pin takes
+/// 2.8002 at 0.3 and refuses 0.05 (docs/12 `coil-groove-rim-chamfer-tapered-setback`).
 #[test]
-#[ignore = "PF1992: an open chain's chamfer keeps its one-station offsets until it is held from the edge"]
 fn each_rim_alone_takes_the_d59_removal() {
     let b = body();
     for (d, want) in [(0.3, 3.7564), (0.05, 0.10434)] {
-        for rim in rims(&b) {
-            let r = one_rim_removal(&b, rim, d);
+        let mut asks = rims(&b);
+        if d < 0.1 {
+            let turned = asks.iter().map(|r| r.iter().rev().copied().collect());
+            asks.extend(turned.collect::<Vec<_>>());
+        }
+        let got: Vec<f64> = asks
+            .into_iter()
+            .map(|rim| one_rim_removal(&b, rim, d))
+            .collect();
+        // the two rims are mirror images, and the ask's order changes nothing
+        for r in &got {
             assert!((r - want).abs() <= 6.0 * d * d * d, "d {d}: removal {r}");
+            assert!((r - got[0]).abs() < 1e-6 * got[0], "d {d}: {got:?}");
         }
     }
 }

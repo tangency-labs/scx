@@ -149,6 +149,13 @@ pub enum FitError {
         /// The parameter.
         t: f64,
     },
+    /// A joint of the source ([`CurveFn::joints`](super::CurveFn::joints)) that is not finite,
+    /// not above the one before it, or asks for its knot no times or more than `degree - 1`
+    /// times (once on degree 1).
+    Joint {
+        /// The joint's index.
+        index: usize,
+    },
     /// The two reaches of the end directions have no unique least-squares value (the fit's two
     /// end legs are not independent of the other control points).
     Reaches,
@@ -270,6 +277,7 @@ impl FitError {
             | Self::EndAgainst
             | Self::Domain { .. }
             | Self::SourceNotFinite { .. }
+            | Self::Joint { .. }
             | Self::Reaches
             | Self::HermiteDegree { .. }
             | Self::NearDegree { .. }
@@ -314,6 +322,7 @@ impl FitError {
             Self::EndAgainst => "end_against",
             Self::Domain { .. } => "domain",
             Self::SourceNotFinite { .. } => "source_not_finite",
+            Self::Joint { .. } => "joint",
             Self::Reaches => "reaches",
             Self::HermiteDegree { .. } => "hermite_degree",
             Self::NearDegree { .. } => "near_degree",
@@ -388,6 +397,11 @@ impl fmt::Display for FitError {
             Self::Overflow { index } => {
                 write!(f, "control point {index} of the solved fit is not finite")
             }
+            Self::Joint { index } => write!(
+                f,
+                "joint {index} of the source is not finite, not above the one before it, or \
+                 repeats its knot a number of times the degree does not allow"
+            ),
             Self::ZeroLength => f.write_str("the data points all coincide"),
             Self::ParameterCount { count, points } => {
                 write!(f, "{count} parameters for {points} points")

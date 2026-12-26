@@ -22,11 +22,12 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{Section, Support};
+use scx_surface::blend::Section;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -334,7 +335,25 @@ fn a_rim_chamfer_led_past_both_joints_reads_back_with_both_leads() {
 #[test]
 fn a_rim_chamfer_of_version_23_that_lost_a_lead_is_refused() {
     use crate::toilet_rim_chamfer::held_nets;
-    use scx_record::{ReadCause, Record, TextWriter, Writer};
+    use scx_record::{ReadCause, Record, Sink, TextWriter, WriteError, Writer};
+    use scx_surface::blend::{RolledOff, Side};
+    fn put_unsided<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
+        lead.surface.put(w)?;
+        lead.seam.put(w)?;
+        for x in [lead.span[0], lead.span[1], lead.seed.x, lead.seed.y] {
+            w.f64(x)?;
+        }
+        // one bound at most: the spine parameter, and whether the lead holds above it
+        let past = lead.on[0]
+            .map(|t| (t, true))
+            .or_else(|| lead.on[1].map(|t| (t, false)));
+        w.bool(past.is_some());
+        if let Some((joint, after)) = past {
+            w.f64(joint)?;
+            w.bool(after);
+        }
+        Ok(())
+    }
     fn bin<T: Record>(v: &T) -> Vec<u8> {
         let mut w = Writer::new();
         v.put(&mut w).unwrap();
@@ -353,22 +372,25 @@ fn a_rim_chamfer_of_version_23_that_lost_a_lead_is_refused() {
     for net in held_nets(&made) {
         for s in net.blend().supports() {
             let Some(lead) = s.lead() else { continue };
-            let one =
-                Support::new(s.shared().clone(), s.side(), s.rail().clone()).led_by(lead.clone());
-            // the list of one, its count dropped and its tag the old one
-            let (now, mut old) = (bin(s), bin(&one));
-            let tag = bin(s.surface()).len();
-            let count = tag + 1 + bin(s.rail()).len();
-            old[tag] -= 2;
-            old.drain(count..count + 4);
+            // the first lead alone behind the old tag, no count and no side of its seam
+            let (tag, word) = match s.side() {
+                Side::Front => (2, "front_led"),
+                Side::Back => (3, "back_led"),
+            };
+            let mut w = Writer::new();
+            put_unsided(&mut w, lead).unwrap();
+            let now = bin(s);
+            let old = [bin(s.surface()), vec![tag], bin(s.rail()), w.finish()].concat();
             // every face the support is written with; none left where an earlier net shared it
             let mut found = 0;
             while let Some(at) = bytes.windows(now.len()).position(|w| w == now) {
                 bytes.splice(at..at + now.len(), old.iter().copied());
                 found += 1;
             }
-            let rail = txt(s.rail());
-            let old = txt(&one).replacen(&format!("_leads {rail} 1 "), &format!("_led {rail} "), 1);
+            let mut w = TextWriter::new();
+            put_unsided(&mut w, lead).unwrap();
+            let tail = w.finish();
+            let old = [&txt(s.surface()), word, &txt(s.rail()), tail.trim_end()].join(" ");
             assert_eq!(words.matches(&txt(s)).count(), found);
             words = words.replace(&txt(s), &old);
             lost += s.leads().len() - 1;
@@ -386,5 +408,48 @@ fn a_rim_chamfer_of_version_23_that_lost_a_lead_is_refused() {
         scx_record::read_text(&words, &doc, limits).unwrap_err(),
     ] {
         assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{e:?}");
+    }
+}
+
+/// Row `PF6126`: the rim chamfers above with every face of the holed block on its exact NURBS
+/// form and no promotion back, Full clean at the same truths. The round's link starts and ends
+/// where its foot stands on the seam it rolled over; there the sampled rail's rate was read off
+/// the section's plane, twice its slope, and the rail's trim hooked (`TrimShape`, at hx 14 no
+/// corner). Not here: hx 11, d 8.1, refused on NURBS faces before this row and after it.
+#[test]
+fn a_rim_chamfer_past_the_tangent_line_is_the_same_on_nurbs_faces() {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let settings = Settings::new()
+        .with_proofs(Proofs::Sample)
+        .with_geometry_promotion_disabled(true);
+    for (hx, d, truth) in [
+        (12.0, 1.0, 23_127.081_833),
+        (12.0, 4.0, 22_827.407_640),
+        (12.0, 8.1, 21_589.527_179),
+        (13.0, 8.1, 21_565.863_141),
+        (14.0, 8.1, 21_547.561_275),
+    ] {
+        let (b, rim) = holed(hx);
+        let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap();
+        assert!(twin.kept.is_empty(), "hx {hx} d {d}: {:?}", twin.kept);
+        let ask = BlendAsk {
+            edges: rim,
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        };
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = blend_with(&twin.body, &[ask], &BlendOptions::default(), &mut cx)
+            .unwrap_or_else(|e| panic!("hx {hx} d {d}: {e:?}"))
+            .done
+            .body;
+        let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "hx {hx} d {d}: {report:?}");
+        assert!(report.is_clean(), "hx {hx} d {d}: {report:?}");
+        let v = vol(&made);
+        assert!(
+            (v - truth).abs() < 1e-3,
+            "hx {hx} d {d}: {v} against {truth}"
+        );
     }
 }

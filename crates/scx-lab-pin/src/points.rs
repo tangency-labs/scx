@@ -461,6 +461,8 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
         row,
         signature: None,
         mode: base.mode,
+        // the twin costs what its point does, or more
+        full_only: base.full_only,
         values: twin_values(&base.values).unwrap_or_else(|| base.values.clone()),
         pin: t.pin[1].clone(),
         // the twin's own body is not judged by the base's entry
@@ -590,6 +592,7 @@ mod tests {
             row: None,
             signature: None,
             mode: Mode::Sample,
+            full_only: false,
             values,
             pin: clean(22859.578987),
             expect: Expect::Truth(Truth {

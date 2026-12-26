@@ -33,6 +33,7 @@ fn noted(body: &Brep, area: f64) -> Brep {
         how: Removal::Opened,
         area,
         bound: area * 1e-5,
+        owed: None,
     });
     d.finish(&doc()).unwrap().0
 }

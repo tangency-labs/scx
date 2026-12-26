@@ -260,7 +260,7 @@ fn wrapped(d: &LocalDefect) -> Option<ErrorKind> {
     Some(match d {
         LocalDefect::Make(e) => e.kind(),
         LocalDefect::Curve(e) => e.kind(),
-        LocalDefect::Surface(e) => e.kind(),
+        LocalDefect::Surface(e) | LocalDefect::Extension { cause: e, .. } => e.kind(),
         LocalDefect::Tangency(e) | LocalDefect::Corner(e) => e.kind(),
         LocalDefect::NetEdit(e) => e.kind(),
         LocalDefect::Field(e) => e.kind(),
@@ -427,10 +427,19 @@ fn past(
     };
     match tried {
         Ok(Some(done)) => {
-            if let CutIn::Read { sampled, failed } = *read {
+            if let CutIn::Read {
+                sampled,
+                failed,
+                unseen,
+            } = *read
+            {
                 // Taken off on the pin's sector read, not a proof.
                 if sampled {
                     cx.scratch.owe(Owed::SectorSampled, None);
+                }
+                // A smooth face of it was enclosed on neither side of the old wall.
+                if unseen {
+                    cx.scratch.owe(Owed::CutInSampled, None);
                 }
                 // A read that failed as the pin's fails, taken as passed (RD row to be
                 // assigned).

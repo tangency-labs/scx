@@ -243,3 +243,44 @@ fn a_span_reversed_or_not_finite_is_unresolved() {
         }
     }
 }
+
+/// PF8132: two edges that run together end to end, parameterised apart and either way round,
+/// are proved in one walk. The twisted star's 48 pairs charged 10 million units (and 11 of the
+/// comparison's 12 seconds) while each way searched the whole other curve for its feet.
+#[test]
+fn two_edges_running_together_are_proved_in_one_walk() {
+    let bezier = |poles: Vec<[f64; 3]>| {
+        let n = poles.len() - 1;
+        let knots = [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
+        let c = KnotVector::new(n, knots).and_then(|k| NurbsCurve::new(k, poles, None));
+        let Ok(c) = c else {
+            panic!("the curve: {c:?}");
+        };
+        Curve::Nurbs(Arc::new(c))
+    };
+    let poles = [
+        [0.0, 0.0, 0.0],
+        [10.0, 30.0, 5.0],
+        [30.0, -10.0, 20.0],
+        [40.0, 20.0, 40.0],
+    ];
+    let one = bezier(poles.to_vec());
+    // the same curve a quarter of the reach aside, as the quartic it also is
+    let Ok(raised) = scx_nurbs::bezier::elevate(&poles, 1) else {
+        panic!("the quartic");
+    };
+    let aside: Vec<[f64; 3]> = raised
+        .iter()
+        .map(|&[x, y, z]| [x, y + 0.25 * REACH, z])
+        .collect();
+    let back: Vec<[f64; 3]> = aside.iter().rev().copied().collect();
+    for other in [bezier(aside), bezier(back)] {
+        let (a, b) = (
+            Track::curve(1, &one, 0.0, 1.0),
+            Track::curve(2, &other, 0.0, 1.0),
+        );
+        let mut budget = Budget::new(scx_lab::gap::WORK);
+        assert_eq!(gap(&a, &b, REACH, &mut budget, &Stop::new()), Gap::Within);
+        assert!(budget.used() < 1000, "{} units", budget.used());
+    }
+}

@@ -16,6 +16,7 @@
 //!   lens). Main refused the rim ones `Defect(Build)` in place.
 //! - Union, the touch on or by the block's rim edge: refused by name (`ThinnerThanResolution`,
 //!   PF3939's clipped neck), not built with Full findings.
+//! - The block's side parted by a seam beside the touch: as the whole side (PF8415, PF8416).
 //! - Subtraction and intersection, the touch on the block's face or clipped off it with the
 //!   lens reaching across its rim: the lens left out is named `FeatureRemoved` (`Closed`, the
 //!   dimple filled; `Opened`, the lens dropped) and recorded; a face beside the lens, nothing.
@@ -31,7 +32,7 @@ use core::f64::consts::PI;
 
 use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Removal, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Entity};
 use scx_check::{Contacts, Finding, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -138,6 +139,27 @@ fn across_block(pl: &Place, x0: f64, off: f64, doc: Document) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     );
     block(&f, [mm(1.0), mm(0.6), mm(0.6)], &doc).unwrap().body
+}
+
+/// The block `x[0] <= x <= x[1]`, 16 wide about `y = 0` and 4 high about `z = 0` where it holds the
+/// ring, 4 x 4 where it stands beside it.
+fn side_block(pl: &Place, x: [f64; 2], doc: Document) -> Brep {
+    let wide = if x[1] - x[0] > 2.0 { 16.0 } else { 4.0 };
+    let f = pl.frame(Point3::new(x[0], -0.5 * wide, -2.0), Vec3::Z, Vec3::X);
+    block(&f, [mm(x[1] - x[0]), mm(wide), mm(4.0)], &doc)
+        .unwrap()
+        .body
+}
+
+/// `body` with every face parted by the plane of `at`.
+fn parted(body: &Brep, at: &Frame, doc: Document) -> Brep {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let by = scx_surface::Surface::Plane(scx_surface::Plane::new(*at));
+    let faces: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+    scx_boolean::split_faces(body, &faces, &[scx_boolean::Tool::Surface(&by)], &mut cx)
+        .unwrap()
+        .body
 }
 
 fn volume(b: &Brep) -> f64 {
@@ -254,6 +276,127 @@ fn a_torus_and_a_block_overlapping_under_the_resolution_build_held_at_the_touch(
                 assert!((v - (vt - cap)).abs() <= cap + 1e-12 * vt, "{tag}: {v}");
             }
         }
+    }
+}
+
+/// PF8415, PF8416: a block whose side is parted by a seam within the lens about the touch, and
+/// the ring outside it or inside: read as the whole side is, the seam no rim. Outside, two solids
+/// meeting at the touch (refused `ThinnerThanResolution` before); inside, the block less the ring
+/// holds its lining at the touch (the contract's nesting read a point of the lining `2e-6` past
+/// the side as outside the block's skin, `NotNested`).
+///
+/// The seam is cut where it passes the ring within the coincidence, so both shells hold a vertex
+/// there, on edges of both (t2 1276L), beside the touch's own vertex inside the ring's face. The
+/// report says each once; Full, which passes a point inside a face, names the seam's alone. A seam
+/// through the touch has the one vertex. The lens's own warning and record stay beside them; at depth 0
+/// the touches are the same and nothing was removed. A seam far from the touch is not cut there.
+///
+/// Volumes: what is held is the two whole bodies, side by side (union), or the block less the whole
+/// ring (subtraction). The exact answers differ by the lens: the union has it once, not twice, and
+/// the exact cut keeps it, as it stands past the side. That difference, at most 9e-11 mm3, is under
+/// the rounding of the volume read here, so a union's one record is held against the lens itself;
+/// a subtraction is held to say what it says with an unparted side (today nothing).
+#[test]
+fn a_seam_beside_a_torus_touch_is_no_rim() {
+    let doc = Document::default();
+    for pl in places() {
+        let tor = ring(&pl, doc);
+        let vt = volume(&tor);
+        for off in [1e-3, -1e-3, 3e-6, 0.0, 4e-3, 0.5] {
+            for d in [0.0, DEPTHS[1], DEPTHS[0]] {
+                let cap = lens(d, SMALL, BIG + SMALL);
+                let tag = format!("{} seam {off:e} {d:e}", pl.name);
+                let along = pl.frame(Point3::new(0.0, off, 0.0), Vec3::Y, Vec3::X);
+                let part = |b: &Brep| parted(b, &along, doc);
+                let x = BIG + SMALL - d;
+                let whole = [[x, x + 1.0], [-8.0, x]].map(|x| side_block(&pl, x, doc));
+                let [out, around] = whole.each_ref().map(part);
+                let [out_whole, around_whole] = &whole;
+                let [both, cut] = [vt + 16.0, (x + 8.0) * 16.0 * 4.0 - vt];
+                for (a, b, op, count, want, [wa, wb]) in [
+                    (&tor, &out, BooleanOp::Union, 2, both, [&tor, out_whole]),
+                    (&out, &tor, BooleanOp::Union, 2, both, [out_whole, &tor]),
+                    (
+                        &around,
+                        &tor,
+                        BooleanOp::Subtract,
+                        1,
+                        cut,
+                        [around_whole, &tor],
+                    ),
+                ] {
+                    let tag = format!("{tag} {op:?}");
+                    let done = run(a, b, op, doc, &tag);
+                    assert_eq!(solids(&done.body), count, "{tag}");
+                    let touch = pl.p(Point3::new(BIG + SMALL, 0.0, 0.0));
+                    let at_seam = pl.p(Point3::new(BIG + SMALL, off, 0.0));
+                    let cut = off < 0.1;
+                    let touches: &[Point3] = if cut && off.abs() > 1e-5 {
+                        &[touch, at_seam]
+                    } else {
+                        &[touch]
+                    };
+                    pinched_at(&done, touches, cut, doc, &tag);
+                    let v = volume(&done.body);
+                    assert!((v - want).abs() <= 1e-12 * want, "{tag}: {v} not {want}");
+                    // What an unparted side says of the lens, and no more.
+                    let plain = run(wa, wb, op, doc, &tag);
+                    assert_eq!(lost(&done), lost(&plain), "{tag}");
+                    if d > 0.0 && op == BooleanOp::Union {
+                        held(&done, v, want - cap, cap, &tag);
+                        assert_eq!(done.body.removed().len(), 1, "{tag}");
+                    }
+                    if d == 0.0 {
+                        assert_eq!(lost(&done), (vec![], 0), "{tag}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The kinds of loss `d` warns, each once, and how many it records.
+fn lost(d: &Done<NoItems>) -> (Vec<Removal>, usize) {
+    let mut how: Vec<Removal> = (d.report.warnings.iter())
+        .filter_map(|w| match w.kind {
+            WarningKind::FeatureRemoved { how } => Some(how),
+            _ => None,
+        })
+        .collect();
+    how.dedup();
+    (how, d.body.removed().len())
+}
+
+/// The result touches itself at `touches`, each within 2e-5, and nowhere else: the report has one
+/// [`WarningKind::Pinched`] for each, on its vertex, with its point. With `seam` the last of them is
+/// on edges of both, and Full's one finding names that vertex; else Full finds nothing.
+fn pinched_at(d: &Done<NoItems>, touches: &[Point3], seam: bool, doc: Document, tag: &str) {
+    let mut said: Vec<_> = (d.report.warnings.iter())
+        .filter_map(|w| match (w.kind, w.entity) {
+            (WarningKind::Pinched { at: [x, y, z] }, Entity::Vertex(v)) => {
+                Some((v, Point3::new(x.mm(), y.mm(), z.mm())))
+            }
+            (WarningKind::Pinched { .. }, e) => panic!("{tag}: pinched at {e:?}"),
+            _ => None,
+        })
+        .collect();
+    let all = format!("{tag}: {said:?}");
+    let mut last = None;
+    for near in touches {
+        let i = (said.iter().position(|(_, p)| p.distance(*near) < 2e-5)).expect(&all);
+        let (v, p) = said.remove(i);
+        assert_eq!(d.body.vertex(v).unwrap().point(), p, "{all}");
+        last = Some(v);
+    }
+    assert!(said.is_empty(), "{all}, {} wanted", touches.len());
+    let found = findings(&d.body, doc, tag);
+    if seam {
+        let [Finding::VertexNotManifold { vertex, pieces: 2 }] = found.as_slice() else {
+            panic!("{tag}: {found:?}");
+        };
+        assert_eq!(Some(*vertex), last, "{tag}");
+    } else {
+        assert!(found.is_empty(), "{tag}: {found:?}");
     }
 }
 

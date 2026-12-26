@@ -45,7 +45,7 @@ use scx_brep::Brep;
 use scx_brep::op::Cx;
 use scx_make::{MakeError, Span, Unsupported, prism};
 use scx_mass::{RelAccuracy, volume};
-use scx_num::budget::{Budget, Exhausted};
+use scx_num::budget::Budget;
 use scx_num::fmath::{atan2, cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -294,22 +294,10 @@ pub(crate) fn crossed_on(
                 }
                 Err(e) => return Err(MeshError::Make(Box::new(e))),
             };
-            let settings = cx.settings.with_budget(budget.remaining());
-            let done = {
-                let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
-                boolean(&body, &tool.body, BooleanOp::Subtract, &mut step)
-            };
-            match done {
-                Ok(d) => {
-                    budget.charge(d.report.work).map_err(MeshError::Exhausted)?;
-                    body = d.body;
-                }
-                Err(BooleanError::Exhausted { .. }) => {
-                    return Err(MeshError::Exhausted(Exhausted {
-                        limit: budget.limit(),
-                    }));
-                }
-                Err(BooleanError::Cancelled) => return Err(MeshError::Stopped),
+            match crate::parts::join_on(cx, budget, |step| {
+                boolean(&body, &tool.body, BooleanOp::Subtract, step)
+            })? {
+                Ok(d) => body = d.body,
                 Err(e) => return not(NotCrossed::Join(e)),
             }
         }

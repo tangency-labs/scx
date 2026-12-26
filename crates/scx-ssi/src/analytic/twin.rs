@@ -27,7 +27,10 @@
 //!   bound): a body joined with itself turned. The second's angle is the first's up to a turn
 //!   and a sign, `v` the same or reversed, so the overlap is a rectangle in both `uv`; a
 //!   turn's `u` is a rational parameter of its angle, so the two `u` agree at the rectangle's
-//!   sides and part by a few degrees between.
+//!   sides and part by a few degrees between. A NURBS net proved a revolution is read as one,
+//!   its own row giving the angle (row PF6060): the net of a turned body and its copy. Two whose
+//!   generators have different ends are compared over the stretch both hold, and are answered
+//!   where their windows add nothing past it ([`only_there`]).
 //!
 //! - **screws of one line** ([`one_screwed_line`], PF1577): two sweeps by one screw (the
 //!   motions' records equal) whose generators are lines on one carrier, as the walls two
@@ -65,11 +68,14 @@
 
 use std::sync::Arc;
 
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{
-    Definition, Generator, Motion, Procedural, Revolution, Surface, revolution_twin,
+    Definition, Generator, Motion, Procedural, Revolution, RevolutionTwin, Surface, Turning, climb,
+    revolution_twin, turning,
 };
 
 use super::overlap::{Map1, Span1, one_net, spans};
@@ -228,51 +234,91 @@ pub(super) fn one_line(
 
 /// Two revolutions that are one surface wherever each starts its turn, over `ae` and `be`,
 /// within `tol` of each other (PF7134, module docs): a rectangle for each stretch of angle and
-/// of generator both patches reach, a side of no width where one direction only touches.
+/// of generator both patches reach, a side of no width where one direction only touches. Each is
+/// a record or a NURBS net proved one ([`scx_surface::turning`], row PF6060), whose distance from
+/// it comes off the tolerance.
 /// `None` where they are not that pair, or the patches neither overlap nor touch along a side
 /// (the general method answers those).
+///
+/// **Generators of different ends.** The nets of two trimmed faces of one surface are cut at each
+/// face's own `v`. Where the two are not one over their whole ranges they are compared over the
+/// stretch of `v` both hold, and the map between them is used there only: each window is clipped
+/// to that stretch. The answer is of the whole windows, so what a window holds past the stretch
+/// is proved to add nothing ([`only_there`]); where that is not proved, `None`.
 // perf: a definition match per procedural pair; two dot products more for two revolutions, and
-// their control nets read once where their axes are one.
+// their control nets read once where their axes are one. One pass over each net of a pair of
+// surfaces that are records or nets of degree 2 one way; a second reading of two nets of
+// different ends over the stretch they share, and one pass over each generator where a window
+// reaches past it.
 pub(super) fn one_turned(
-    x: &Procedural,
+    x: &Surface,
     ae: &Extent2d,
-    y: &Procedural,
+    y: &Surface,
     be: &Extent2d,
     tol: f64,
 ) -> Option<Intersection> {
-    let (Definition::Revolution(ra), Definition::Revolution(rb)) = (x.definition(), y.definition())
-    else {
-        return None;
+    let one = |ra: &Turning<'_>, rb: &Turning<'_>| {
+        // what the two readings leave of the tolerance
+        let tol = tol - ra.gap - rb.gap;
+        (tol > 0.0)
+            .then(|| revolution_twin(&ra.revolution, &rb.revolution, tol))?
+            .map(|t| (t, tol - t.gap))
     };
-    let t = revolution_twin(ra, rb, tol)?;
-    let left = tol - t.gap;
+    // each patch's window: the turning parameter's, the generator's
+    let window = |r: &Turning<'_>, e: &Extent2d| {
+        let (u, v) = ([e.min().x, e.max().x], [e.min().y, e.max().y]);
+        match r.axis {
+            ParamAxis::U => (u, v),
+            ParamAxis::V => (v, u),
+        }
+    };
+    let (ra, rb) = (turning(x)?, turning(y)?);
+    let ((ua, va), (ub, vb)) = (window(&ra, ae), window(&rb, be));
+    let (ra, rb, (t, left), [va, vb]) = if let Some(t) = one(&ra, &rb) {
+        (ra, rb, t, [va, vb])
+    } else {
+        // over the stretch both hold, they are one where they keep the surface's own parameter
+        let (a, b) = (ra.revolution.range(), rb.revolution.range());
+        let both = Extent1d::new(a.min().max(b.min()), a.max().min(b.max()))
+            .filter(|v| a != b && v.length() > 0.0)?;
+        let cut = [ra.over(both)?, rb.over(both)?];
+        let (t, left) = one(&cut[0], &cut[1])?;
+        if !only_there([(&ra, va), (&rb, vb)], &cut, both, &t, left) {
+            return None;
+        }
+        let held = |v: [f64; 2]| {
+            let v = [v[0].max(both.min()), v[1].min(both.max())];
+            (v[0] <= v[1]).then_some(v)
+        };
+        let [ra, rb] = cut;
+        (ra, rb, (t, left), [held(va)?, held(vb)?])
+    };
     // the generator's stretch both patches hold, or the row where their ends meet
-    let ends = [be.min().y, be.max().y].map(|v| t.v_on_a(v));
+    let ends = vb.map(|v| t.v_on_a(v));
     let (w0, w1) = (
-        ae.min().y.max(ends[0].min(ends[1])),
-        ae.max().y.min(ends[0].max(ends[1])),
+        va[0].max(ends[0].min(ends[1])),
+        va[1].min(ends[0].max(ends[1])),
     );
     let rows = if w0 < w1 {
         [w0, w1]
     } else {
-        let at = |v: f64| x.point(Point2::new(ae.min().x, v));
+        let at = |v: f64| x.point(ra.uv(ua[0], v));
         let near = (at(w0) - at(w1)).length();
         if near.is_nan() || near > left {
             return None;
         }
-        let w = (0.5 * (w0 + w1)).clamp(ae.min().y, ae.max().y);
+        let w = (0.5 * (w0 + w1)).clamp(va[0], va[1]);
         [w, w]
     };
     // the angles both hold
-    let turn = scx_curve::arcs::Arcs::turn(CONIC_TURN);
-    let angles = |e: &Extent2d| [turn.angle(e.min().x), turn.angle(e.max().x)];
+    let angles = |r: &Turning<'_>, u: [f64; 2]| u.map(|u| r.angle(u));
     let map = Map1 {
         s: t.turn,
         shift: t.shift,
         turns: true,
     };
     let touch = left / t.reach;
-    let mut around = spans(angles(ae), angles(be), map, touch, f64::INFINITY)?;
+    let mut around = spans(angles(&ra, ua), angles(&rb, ub), map, touch, f64::INFINITY)?;
     // Copies an exact part of a turn apart overlap by a rounding beside their true pieces: a
     // piece no wider than the tolerance goes where a wide one covers all of it on both.
     let wide = |s: &Span1| s.width() > touch;
@@ -286,27 +332,27 @@ pub(super) fn one_turned(
         return None;
     }
     // (a patch's own side to the bit)
-    let u = |e: &Extent2d, angle: f64| {
-        let [lo, hi] = angles(e);
+    let on = |r: &Turning<'_>, u: [f64; 2], angle: f64| {
+        let [lo, hi] = angles(r, u);
         if angle <= lo {
-            e.min().x
+            u[0]
         } else if angle >= hi {
-            e.max().x
+            u[1]
         } else {
-            turn.parameter(angle).clamp(e.min().x, e.max().x)
+            r.parameter(angle).clamp(u[0], u[1])
         }
     };
-    let v_b = rows.map(|v| t.v_on_b(v).clamp(be.min().y, be.max().y));
-    let corners = |[u0, u1]: [f64; 2], [v0, v1]: [f64; 2]| {
+    let v_b = rows.map(|v| t.v_on_b(v).clamp(vb[0], vb[1]));
+    let corners = |r: &Turning<'_>, [u0, u1]: [f64; 2], [v0, v1]: [f64; 2]| {
         [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
-            .map(|(u, v)| Point2::new(u, v))
+            .map(|(u, v)| r.uv(u, v))
             .to_vec()
     };
     let pieces: Vec<Overlap> = around
         .iter()
         .map(|s| Overlap {
-            on_a: corners(s.a.map(|t| u(ae, t)), rows),
-            on_b: corners(s.b.map(|t| u(be, t)), v_b),
+            on_a: corners(&ra, s.a.map(|t| on(&ra, ua, t)), rows),
+            on_b: corners(&rb, s.b.map(|t| on(&rb, ub, t)), v_b),
         })
         .collect();
     // The twin's bound is on uv paired exactly; these are rounded, and a net may run far
@@ -316,6 +362,58 @@ pub(super) fn one_turned(
         .iter()
         .all(|p| p.on_a.iter().zip(&p.on_b).all(one))
         .then_some(Intersection::Coincident(pieces))
+}
+
+/// Whether two revolutions, `t` one surface over the stretch `both` of their generators (`cut`,
+/// which leaves `left` of the tolerance), meet nowhere else within their windows of `v`, but for
+/// places within `left` of the end the stretch gives them both. `whole` is each one's reading
+/// before the cut, with its window.
+///
+/// Nothing past the stretch, nothing to prove. Else, at each end of the stretch one of the two at
+/// most runs on, and each generator, over its window and the stretch, climbs its axis all the way
+/// ([`climb`]), the two the same way along one axis as `t` pairs them: over a stretch no higher
+/// than the gaps they may agree and yet be walked one up and one down (review 1247F), and both
+/// then run on to one side. What runs on then stands past the stretch's end in height and all of the other
+/// before it, up to `slack`: how far the readings, the axes and the two ends may stand apart. A
+/// place on both is within `slack` in height of that end, so within `slack / least` of it.
+fn only_there(
+    whole: [(&Turning<'_>, [f64; 2]); 2],
+    cut: &[Turning<'_>; 2],
+    both: Extent1d,
+    t: &RevolutionTwin,
+    left: f64,
+) -> bool {
+    // over the generator's own range: a window may stand a rounding past it
+    let whole = whole.map(|(r, v)| {
+        let range = r.revolution.range();
+        (r, [v[0].max(range.min()), v[1].min(range.max())])
+    });
+    let [a, mut b] = whole.map(|(_, v)| [v[0] < both.min(), v[1] > both.max()]);
+    if a == [false; 2] && b == [false; 2] {
+        return true;
+    }
+    let backwards = t.v_on_a(both.min()) > t.v_on_a(both.max());
+    if backwards {
+        b.reverse();
+    }
+    if a.iter().zip(b).any(|(&a, b)| a && b) {
+        return false;
+    }
+    let [ka, kb] = whole.map(|(r, v)| {
+        let r = r.over(Extent1d::new(v[0].min(both.min()), v[1].max(both.max()))?)?;
+        Some((climb(&r.revolution)?, r.gap))
+    });
+    let (Some((ka, ga)), Some((kb, gb))) = (ka, kb) else {
+        return false;
+    };
+    // the second's sense along the first's axis, as the first's parameter grows
+    let paired = kb.sense * t.turn * if backwards { -1.0 } else { 1.0 };
+    if ka.sense * paired <= 0.0 {
+        return false;
+    }
+    let slack = ga + gb + cut[0].gap + cut[1].gap + t.gap + t.tilt * kb.far;
+    // (twice: the products' own rounding)
+    2.0 * slack <= left * ka.least.min(kb.least)
 }
 
 /// A sweep of a line by a screw: the screw, the generator's carrier `o + t d`.

@@ -10,27 +10,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, Face, Finished};
-use scx_curve::{Circle, Curve, CurveError, Ellipse};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, EdgeUse, Face, Finished, LoopRecord, UseGeom};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Ellipse};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::Held;
 use super::flat::Flat;
 use super::{
-    Band, Distances, Plan, RING_PIECES, Stretch, anchored, arc_between, keeps_out, misses_boxes,
-    nearest_run, net_apart, outside_trim, planning, surface_pieces, within,
+    Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, held_toward,
+    keeps_out, misses_boxes, nearest_run, net_apart, net_keeps_off, on_seam, only_joints,
+    outside_trim, planning, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError};
 
@@ -282,7 +285,7 @@ fn a_turned_face_and_its_edges_are_held_tight_in_its_frame() {
             assert!(held.contains(&tight, p, 0.0), "{p:?}");
             assert!(held.world(held.point(p)).distance(p) < 1e-12);
         }
-        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
             panic!("an edge with no curve")
         };
         let c = held.curve(curve, interval.min(), interval.max()).unwrap();
@@ -335,6 +338,35 @@ fn a_cylinder_along_an_axis_is_held_in_world_coordinates_whatever_its_seam() {
         .unwrap()
         .id();
     assert!(!Held::of(&b, &[side]).is_world());
+}
+
+/// A turned cylinder's side held as a net gives the frame of its axis, and one along a world axis
+/// the world's, as the cylinder itself does; so does a turned block's flat net (row PF7739).
+#[test]
+fn a_net_of_a_cylinder_or_a_plane_gives_the_frame_it_would() {
+    let nets = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    // A point 5 along `z`: the frame's image of it lies on one of its axes.
+    let on_axis = |held: &Held, z: Vec3| {
+        let p = held.vec(z * 5.0);
+        let far = p.x.abs().max(p.y.abs()).max(p.z.abs());
+        (far - 5.0).abs() < 1e-9
+    };
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let lean = Vec3::new(s, s, 0.0);
+    let b = nets(&cylinder_side(lean, Vec3::new(0.0, 0.0, 1.0)));
+    let all: Vec<_> = b.faces().map(Face::id).collect();
+    let held = Held::of(&b, &all);
+    assert!(!held.is_world() && on_axis(&held, lean));
+    let up = nets(&cylinder_side(
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    ));
+    let all: Vec<_> = up.faces().map(Face::id).collect();
+    assert!(Held::of(&up, &all).is_world());
+    let b = nets(&turned_block(core::f64::consts::FRAC_PI_4));
+    let top: Vec<_> = b.faces().map(Face::id).take(1).collect();
+    let held = Held::of(&b, &top);
+    assert!(!held.is_world() && on_axis(&held, Vec3::new(0.0, 0.0, 1.0)));
 }
 
 fn about(o: [f64; 3], z: Vec3) -> Frame {
@@ -1530,8 +1562,7 @@ fn clamped_circle(cut: f64) -> Curve {
 
 /// A stretch of two fifths of a closed section, from .8 to .2 of a turn, holds the one from .85
 /// to .95 and shares nothing with the one from .4 to .6, wherever the section is cut and
-/// whichever way it and the edges run. Two that share an end are apart on a circle; a net's
-/// section may cross itself for all its parameters say, so there it is not shown.
+/// whichever way it and the edges run. Two that share an end are apart.
 #[test]
 fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
     let doc = Document::default();
@@ -1559,7 +1590,6 @@ fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
     sections.extend([0.0, 0.9, 0.5, 0.3].map(|t| clamped_circle(angle(t))));
     let (long, inside, across, next) = ([0.8, 1.2], [0.85, 0.95], [0.4, 0.6], [0.2, 0.3]);
     for c in sections.iter().flat_map(|c| [c.clone(), c.reversed()]) {
-        let conic = matches!(c, Curve::Circle(_));
         for turned in [false, true] {
             let mut stretch = |[a, b]: [f64; 2]| {
                 let (from, to) = if turned {
@@ -1574,12 +1604,12 @@ fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
                 let edge = run.build(&mut work).unwrap().unwrap();
                 assert!(edge.0.point(edge.1.mid()).distance(middle) < 1.0);
                 let ends = if against { [to, from] } else { [from, to] };
-                Stretch::of(&mut work, face, &c, edge, ends).unwrap()
+                Stretch::of(&mut work, face, &c, ends).unwrap()
             };
             let [l, i, a, n] = [long, inside, across, next].map(&mut stretch);
-            for (s, o, want) in [(&l, &i, false), (&l, &a, true), (&l, &n, conic)] {
-                assert_eq!(s.clear_of(o, &work.held).unwrap(), want, "{c:?} {turned}");
-                assert_eq!(o.clear_of(s, &work.held).unwrap(), want, "{c:?} {turned}");
+            for (s, o, want) in [(&l, &i, false), (&l, &a, true), (&l, &n, true)] {
+                assert_eq!(s.clear_of(o), want, "{c:?} {turned}");
+                assert_eq!(o.clear_of(s), want, "{c:?} {turned}");
             }
         }
     }
@@ -1592,11 +1622,15 @@ fn cap_separation_is_strict_through_contact_and_respects_the_band() {
         let other = Frame::new(Point3::new(0., 0., height), -Vec3::Z, Vec3::X).unwrap();
         super::cap_misses_plane(&Frame::WORLD, 10., &cap, false, &other, tol).is_some()
     };
-    // The test direction is 2Z and its support is 20.
+    // The cap is the ball's part from 8 up to 10: a plane in it or on its base meets it, one
+    // below it or past the ball does not, by twice the band.
     assert!(!apart(9., 0.));
-    assert!(!apart(12., 0.));
-    assert!(!apart(12.000001, 1e-6));
-    assert!(apart(12.001, 1e-6));
+    assert!(!apart(8., 0.));
+    assert!(apart(7.999, 1e-6));
+    assert!(!apart(7.999_999, 1e-6));
+    assert!(apart(12., 0.));
+    assert!(apart(10.001, 1e-6));
+    assert!(!apart(10.000_001, 1e-6));
     let contact = Frame::new(Point3::new(6., 0., 0.), Vec3::X, Vec3::Y).unwrap();
     assert!(super::cap_misses_plane(&Frame::WORLD, 10., &cap, false, &contact, 0.).is_none());
     // Intersecting perpendicular cuts cannot separate on the diagonal.
@@ -1732,4 +1766,651 @@ fn a_cap_starts_as_low_as_its_rim_states() {
     let stated = d.finish(&doc).unwrap().0;
     assert!(super::apart_on_ball(&stated, &[top], side, 1e-5).is_none());
     assert!(super::apart_on_ball(&stated, &[side], top, 1e-5).is_none());
+}
+
+/// A net of degree one both ways that peaks at its middle point, a pyramid 2 x 2 x 1: no
+/// segment of it runs straight from rim to rim, and its rim's box, flat, does not hold it. The
+/// box of a face on it does.
+#[test]
+fn a_degree_one_net_that_bends_inside_is_not_bounded_by_its_rim() {
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let points = (0..9)
+        .map(|k| {
+            [
+                f64::from(k / 3),
+                f64::from(k % 3),
+                f64::from(u8::from(k == 4)),
+            ]
+        })
+        .collect();
+    let points = Net::new(3, 3, points).unwrap();
+    let net = NurbsSurface::new(kv.clone(), kv, points, None).unwrap();
+    assert!(!super::ruled(&Surface::Nurbs(Arc::new(net.clone()))));
+    let sheet = scx_make::nurbs_sheet(net, None, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body;
+    let face = sheet.faces().next().unwrap().id();
+    let b = super::gap_box(&sheet, Held::WORLD, face).unwrap();
+    assert!(b.z_max() >= 1.0, "{b:?}");
+    for z in [Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.3, -0.2, 1.0)] {
+        let z = *z.normalized().unwrap();
+        let x = *z.cross(Vec3::X).normalized().unwrap();
+        let held = Held::along([x, z.cross(x), z]);
+        let b = super::gap_box(&sheet, held, face).unwrap();
+        let peak = Point3::new(1.0, 1.0, 1.0);
+        assert!(held.contains(&b, peak, 0.0), "{z:?}: {b:?}");
+    }
+}
+
+/// A pcurve that runs on past its net's last knot is held where it goes, on the continuation: the
+/// box over its loop is not cut off at the knot.
+#[test]
+fn a_loop_past_its_nets_last_knot_is_covered_to_where_it_runs() {
+    let (s, over) = ring_net(0);
+    let end = over.y_max();
+    let on = 0.02 * over.y_length();
+    // out over the end and back, its middle control twice as far as the curve goes
+    let mid = over.x_min() + 0.3 * over.x_length();
+    let bow = |to: f64| [[mid, end - on], [mid + 0.05, to], [mid + 0.1, end - on]];
+    let boxed = |points: &[[f64; 2]]| {
+        let c = bezier2(points);
+        let ivl = Extent1d::new(0.0, 1.0).unwrap();
+        super::pcurve_box(&c, ivl, &s).unwrap()
+    };
+    let past = boxed(&bow(end + 3.0 * on));
+    assert!(past.y_max() >= end + on && past.y_max() <= end + 2.0 * on + 1e-9);
+    // a curve that turns just short of the end, its control past it, is not taken over it
+    let short = boxed(&bow(end + 0.9 * on));
+    assert!(short.y_max() >= end - 0.05 * on - 1e-12);
+    assert!(short.y_max() <= end + super::ROOT_EPSILON * over.y_length());
+
+    let body = turned_block(0.0);
+    let mut lp = body.faces().next().unwrap().record().loops[0].clone();
+    lp.uses.truncate(1);
+    lp.uses[0].geom = UseGeom::Pcurve {
+        curve: bezier2(&bow(end + 3.0 * on)),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    };
+    let cover = super::loop_cover(&body, Held::WORLD, &s, &lp).unwrap();
+    let out = s.point(Point2::new(mid + 0.05, end + on));
+    let last = s.point(Point2::new(mid + 0.05, end));
+    assert!(out.distance(last) > 1e-3);
+    assert!(cover.contains_point(out, 0.0), "{out:?} {cover:?}");
+}
+
+/// A rim that comes near a ball's pole, its control polygon far past it: the box keeps to the
+/// ball's range within the root of the rounding, and the ball over it has one.
+#[test]
+fn a_loose_rim_near_a_pole_is_covered_within_the_balls_range() {
+    let ball = Surface::Sphere(Sphere::new(upright(), mm(10.0), Sense::Forward).unwrap());
+    let ivl = Extent1d::new(0.0, 1.0).unwrap();
+    let c = bezier2(&[[0.1, 0.1], [0.3, 1.85], [0.5, 0.1]]);
+    let top = c.point(0.5).y;
+    // the latitude runs from 0 to 1
+    assert!(top < 1.0 && top > 0.97 && c.enclose_over(0.0, 1.0).y.hi > 1.8);
+    let uv = super::pcurve_box(&c, ivl, &ball).unwrap();
+    assert!(uv.y_max() >= top && uv.y_max() <= 1.0 + super::ROOT_EPSILON);
+    assert!(ball.box_over(uv).is_some());
+}
+
+/// The polynomial curve over 0 to 1 with these control points in uv.
+fn bezier2(points: &[[f64; 2]]) -> Curve2 {
+    let p = points.len() - 1;
+    let knots = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+    let knots = KnotVector::new(p, knots).unwrap();
+    Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+    ))
+}
+
+/// The angle, less than a half turn, between the ends of each piece `s` turns through about `z`
+/// over `breaks`.
+fn pieces_about_z(s: &Surface, turn: ParamAxis, across: f64, breaks: &[f64]) -> Vec<f64> {
+    let at = |t: f64| {
+        let p = s.point(match turn {
+            ParamAxis::U => Point2::new(t, across),
+            ParamAxis::V => Point2::new(across, t),
+        });
+        Vec3::new(p.x, p.y, 0.0)
+    };
+    let angle = |a: f64, b: f64| {
+        let (p, q) = (at(a), at(b));
+        fmath::atan2(p.cross(q).length(), p.dot(q))
+    };
+    let pairs = breaks.iter().zip(breaks.iter().skip(1));
+    pairs.map(|(a, b)| angle(*a, *b)).collect()
+}
+
+/// A net of part of a turn is continued past each end by half the rest of the turn, or up to an
+/// end piece of 170 degrees where that is less; a whole turn is not, and a flat net does not turn.
+#[test]
+fn a_net_s_turn_is_continued_neither_over_itself_nor_past_a_half_turn() {
+    use core::f64::consts::TAU;
+    let wall = Surface::Cylinder(Cylinder::new(upright(), mm(5.0), Sense::Forward).unwrap());
+    // whole quarters, a piece each: the 170 degrees halved between the ends of the one piece, an
+    // end piece's own 80, half the rest of the turn, and none
+    for (quarters, want) in [(1.0, 40.0_f64), (2.0, 80.0), (3.0, 45.0), (4.0, 0.0)] {
+        // `u` is a length along the wall
+        let over = Extent2d::from_bounds(0.0, 0.0, 0.25 * quarters * TAU * 5.0, 20.0).unwrap();
+        let net = wall.to_nurbs(&over).unwrap();
+        let s = Surface::Nurbs(Arc::new(net.clone()));
+        let (axis, to) = super::turn_ends(&s, &net, 1.0e3).unwrap();
+        assert_eq!(axis, ParamAxis::U);
+        let d = net.domain();
+        if want == 0.0 {
+            assert_eq!(to, d.x_interval());
+            continue;
+        }
+        let want = want.to_radians();
+        let grown = scx_surface::extend(&s, Extent2d::from_intervals(to, d.y_interval()));
+        let grown = grown.unwrap().surface;
+        for ends in [[to.min(), d.min().x], [d.max().x, to.max()]] {
+            let by = pieces_about_z(&grown, axis, 0.0, &ends)[0];
+            assert!(
+                by <= want && by > want - 1e-6,
+                "{quarters}: {by} for {want}"
+            );
+        }
+        // asked for less than there is room for, it takes that
+        let (_, to) = super::turn_ends(&s, &net, 0.01).unwrap();
+        let by = 0.01 * d.x_interval().length();
+        assert!((d.min().x - to.min() - by).abs() < 1e-12);
+        assert!((to.max() - d.max().x - by).abs() < 1e-12);
+    }
+    let flat = Surface::Plane(Plane::new(upright()));
+    let flat = flat.to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 4.0, 3.0).unwrap());
+    let flat = flat.unwrap();
+    assert!(super::turn_ends(&Surface::Nurbs(Arc::new(flat.clone())), &flat, 2.0).is_none());
+}
+
+/// Three quarters of a turn from `a`, a quarter every `step`, height 10 along the other
+/// parameter; `swapped`, turning along `v`.
+fn three_quarters(a: f64, step: f64, swapped: bool) -> NurbsSurface<3> {
+    let k = |i: f64| a + i * step;
+    let u = [0., 0., 0., 1., 1., 2., 2., 3., 3., 3.].map(k).to_vec();
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let around = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+    ];
+    let points = around
+        .iter()
+        .flat_map(|p| [[p[0], p[1], 0.0], [p[0], p[1], 10.0]]);
+    let weights = (0..7).flat_map(|i| [if i % 2 == 0 { 1.0 } else { h }; 2]);
+    let net = NurbsSurface::new(
+        KnotVector::new(2, u).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(7, 2, points.collect()).unwrap(),
+        Some(Net::new(7, 2, weights.collect()).unwrap()),
+    )
+    .unwrap();
+    if swapped { net.swapped() } else { net }
+}
+
+/// Parameters so far from zero (2^52 and a million) that they stand 1 apart: the end of the room, 2.83 past the
+/// net's, is no parameter and the nearest one, 3, is past it, so both ends would run over each
+/// other. The ends taken are parameters inside the room, whatever the scale, on either axis;
+/// where none stands inside it the net keeps its range.
+#[test]
+fn a_turn_is_continued_to_parameters_inside_its_room() {
+    use core::f64::consts::TAU;
+    let far = 4_503_599_627_370_496.0 + 1.0e6;
+    let cases = [
+        (0.0, 1.0),
+        (far, 1.0),
+        (far, 2.0),
+        (far, 4.0),
+        (far, 32.0),
+        (far, 128.0),
+        (-far, 4.0),
+    ];
+    for (a, step) in cases {
+        for swapped in [false, true] {
+            let net = three_quarters(a, step, swapped);
+            let s = Surface::Nurbs(Arc::new(net.clone()));
+            let (axis, to) = super::turn_ends(&s, &net, 2.0).unwrap();
+            assert_eq!(axis, if swapped { ParamAxis::V } else { ParamAxis::U });
+            let (own, across) = (net.domain().x_interval(), net.domain().y_interval());
+            let (own, across) = if swapped {
+                (across, own)
+            } else {
+                (own, across)
+            };
+            let over = if swapped {
+                Extent2d::from_intervals(across, to)
+            } else {
+                Extent2d::from_intervals(to, across)
+            };
+            let grown = scx_surface::extend(&s, over).unwrap().surface;
+            let breaks = [to.min(), a + step, a + 2.0 * step, to.max()];
+            let turned: f64 = pieces_about_z(&grown, axis, 0.5, &breaks).iter().sum();
+            assert!(turned <= TAU, "{a} {step} {swapped}: {turned}");
+            assert!(to.min() <= own.min() && to.max() >= own.max());
+            if step >= 4.0 || a == 0.0 {
+                assert!(turned > 0.76 * TAU, "{a} {step} {swapped}: {turned}");
+            }
+            if a == far && step == 4.0 {
+                assert_eq!([own.min() - to.min(), to.max() - own.max()], [2.0; 2]);
+            }
+        }
+    }
+}
+
+/// A net keeps the part of its continuation its uses reach, on all four sides at once: a
+/// millionth of its range past one end, a good part of it past the others. A side run past by
+/// less than the parameter allowance is left where it is.
+#[test]
+fn a_continued_net_keeps_what_its_uses_reach_on_every_side() {
+    let net = three_quarters(0.0, 1.0, false);
+    let own = Surface::Nurbs(Arc::new(net));
+    let along = |a: Point2, b: Point2| {
+        let line = scx_curve::Line2::through(a, b).unwrap();
+        let geom = UseGeom::Pcurve {
+            curve: Curve2::Line(line),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        LoopRecord::new(vec![EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Forward,
+            geom,
+        )])
+    };
+    let kept = |a: [f64; 2], b: [f64; 2]| {
+        let uses = [along(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))];
+        let kept = super::continued_to_uses(&uses, &own).unwrap();
+        let Surface::Nurbs(n) = &kept else { panic!() };
+        // the same points where the net already was
+        for uv in [[0.0, 0.0], [1.3, 0.4], [3.0, 1.0]] {
+            let uv = Point2::new(uv[0], uv[1]);
+            assert!(kept.point(uv).distance(own.point(uv)) < 1e-13);
+        }
+        let d = n.domain();
+        [d.min().x, d.min().y, d.max().x, d.max().y]
+    };
+    let near = |got: [f64; 4], want: [f64; 4]| {
+        assert!(
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-12),
+            "{got:?}"
+        );
+    };
+    near(
+        kept([-3e-6, -0.2], [3.2, 1.0 + 1e-6]),
+        [-3e-6, -0.2, 3.2, 1.0 + 1e-6],
+    );
+    assert_eq!(
+        kept([-1e-10, 0.0], [3.0 + 1e-10, 1.0]),
+        [0.0, 0.0, 3.0, 1.0]
+    );
+}
+
+/// A wall up `z` from 0 to 10 over the circle of radius 2 about `(5, 0)`, a net that repeats
+/// every 1 in `u`, whose cut stands at the angle `cut` (radians) round the circle.
+fn closed_wall(cut: f64) -> NurbsSurface<3> {
+    let knots = |t: &[f64], p| KnotVector::new(p, t.to_vec()).unwrap();
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for k in 0..9 {
+        let a = cut + f64::from(k % 8) * std::f64::consts::FRAC_PI_4;
+        let (r, w) = if k % 2 == 0 { (2.0, 1.0) } else { (2.0 / h, h) };
+        for z in [0.0, 10.0] {
+            points.push([5.0 + r * fmath::cos(a), r * fmath::sin(a), z]);
+            weights.push(w);
+        }
+    }
+    let u = [
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    NurbsSurface::new(
+        knots(&u, 2),
+        knots(&[0.0, 0.0, 1.0, 1.0], 1),
+        Net::new(9, 2, points).unwrap(),
+        Some(Net::new(9, 2, weights).unwrap()),
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap()
+}
+
+/// A trim that runs over the cut of a closed net has its nearest part past the cut: a hole
+/// that touches the wall there, or clears it by less than the tolerance, is never shown clear,
+/// wherever the net is cut (1253W on row PF7689: the box cut to the domain dropped that part).
+#[test]
+fn a_trim_over_the_cut_of_a_closed_wall_is_read_past_it() {
+    let clear = |net: &NurbsSurface<3>, trim: [f64; 2], r: f64, from: f64| {
+        let over = Extent2d::from_bounds(trim[0], 0.0, trim[1], 1.0).unwrap();
+        let tube = Tube {
+            o: Point3::new(0.0, 0.0, from),
+            a: Vec3::new(0.0, 0.0, 1.0),
+            radius: r,
+            t0: -1.0 - from,
+            t1: 11.0 - from,
+        };
+        let reach = Ivl::from(r) + Ivl::from(1e-6);
+        net_keeps_off(net, over, &tube, reach, 1e-6, &mut || Ok(())).unwrap()
+    };
+    // The same part of the wall, three quarters of a turn about the point (3, 0) nearest the
+    // axis: over the cut at (7, 0), and clear of a cut a quarter turn before it.
+    let pi = std::f64::consts::PI;
+    let over_cut = (closed_wall(0.0), [0.875, 1.625]);
+    let beside = (closed_wall(1.5 * pi), [0.125, 0.875]);
+    for (net, trim) in [&over_cut, &beside] {
+        for from in [0.0, 3e4] {
+            for r in [3.0 - 5e-7, 3.0, 3.001] {
+                assert!(!clear(net, *trim, r, from), "{trim:?}, r {r}, from {from}");
+            }
+            assert!(clear(net, *trim, 2.9, from), "{trim:?}, from {from}");
+        }
+    }
+    // Far from the axis and clear of the cut, the trim alone is read; up to the cut or past
+    // it, the whole turn.
+    let net = &over_cut.0;
+    assert!(clear(net, [0.8, 0.95], 3.2, 0.0));
+    assert!(!clear(net, [0.8, 1.0], 3.2, 0.0));
+    assert!(!clear(net, [0.8, 1.05], 3.2, 0.0));
+    // A trim past the end of a net that does not repeat is not read at all.
+    let open = net.clone().opened([true, false]);
+    assert!(clear(&open, [0.8, 1.0], 3.2, 0.0));
+    assert!(!clear(&open, [0.8, 1.05], 2.0, 0.0));
+}
+
+/// A face whose loop runs over its closed net's cut by less than the uv box's allowance there is
+/// read past the cut (1264P on row PF7689). The net's knots run from -2^34 to about 0.1, where the
+/// first knot and the period fall short of the last knot by the period's rounding and the
+/// allowance is 0.034; the loop runs over the cut by 1/128, where the polygon's first side has
+/// come from (4, 0) to 3.875 from the hole's axis, all of its last side 4 or more. Both sides run
+/// at one speed, so the trim's edges are lines.
+#[test]
+fn a_face_a_little_over_a_far_nets_cut_is_read_past_it() {
+    let first = -17_179_869_184.0; // -2^34
+    // 0.1 to a 2^-18, the spacing of numbers at the first knot, and 2^-22 more.
+    let last = 26_215.0 / 262_144.0 + 1.0 / 4_194_304.0;
+    let round = [
+        [4.0, 0.0],
+        [2.0, 0.0],
+        [2.0, -8.0],
+        [8.0, -8.0],
+        [8.0, 0.0],
+        [4.0, 0.0],
+    ];
+    let points = round
+        .iter()
+        .flat_map(|p| [0.0, 10.0].map(|z| [p[0], p[1], z]))
+        .collect();
+    let u = [
+        first,
+        first,
+        first + 0.125,
+        -3.0,
+        -2.0,
+        last - 0.25,
+        last,
+        last,
+    ];
+    let net = NurbsSurface::new(
+        KnotVector::new(1, u.to_vec()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(6, 2, points).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap();
+    assert!(first + net.period(ParamAxis::U).unwrap() < last);
+
+    let clear = |end: f64, r: f64| wall_clear(&net, ParamAxis::U, [-0.1, end], r);
+    let past = last + 1.0 / 128.0;
+    let (boxed, off) = clear(past, 3.95);
+    assert!(boxed < last, "the uv box is cut at {boxed}");
+    assert!(!off);
+    // Short of the cut only the last side is read; up to it, or between its two places, the
+    // whole turn.
+    assert!(clear(0.05, 3.95).1);
+    for end in [boxed, 0.5 * (boxed + last), last] {
+        assert!(!clear(end, 3.95).1, "{end}");
+    }
+    assert!(clear(past, 1.9).1);
+}
+
+/// The largest parameter along `axis` of the uv box of a face laid on `net`, and whether the net is
+/// shown clear of a bore of radius `r` about the z axis there. The face is a block's side, laid
+/// over `far..=near` along `axis` (`near` the end nearer the bore) and a quarter to three quarters
+/// the other way: the net stands in the plane y = 0, its other direction straight up, ten high.
+fn wall_clear(
+    net: &NurbsSurface<3>,
+    axis: ParamAxis,
+    [far, near]: [f64; 2],
+    r: f64,
+) -> (f64, bool) {
+    let doc = Document::default();
+    let order = |along: f64, up: f64| match axis {
+        ParamAxis::U => [along, up],
+        ParamAxis::V => [up, along],
+    };
+    let wall = Surface::Nurbs(Arc::new(net.clone()));
+    let [fx, nx] = [far, near].map(|t| wall.point(Point2::from_array(order(t, 0.25))).x);
+    // The net's normal, out of the block, is +y led along u and -y along v.
+    let behind = match axis {
+        ParamAxis::U => -1.0,
+        ParamAxis::V => 0.0,
+    };
+    let frame = Frame::new(Point3::new(nx, behind, 2.5), Vec3::Z, Vec3::X).unwrap();
+    let size = [mm(fx - nx), mm(1.0), mm(5.0)];
+    let made = scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc)).unwrap();
+    let body = made.body;
+    let on_line = |f: &Face<'_, Finished>| f.uses().all(|u| u.start().point().y.abs() < 1e-9);
+    let side = body.faces().find(on_line).unwrap();
+    let id = side.id();
+    let laid: Vec<UseGeom> = side
+        .uses()
+        .map(|u| {
+            let e = u.edge();
+            let [p, q] = [e.start(), e.end()].map(|v| {
+                let x = v.point();
+                let along = if x.x - nx < fx - x.x { near } else { far };
+                order(along, x.z / 10.0)
+            });
+            let EdgeShape::Curve { interval: ivl, .. } = e.shape() else {
+                panic!("a block's edges are lines")
+            };
+            let (a, b) = (ivl.min(), ivl.max());
+            let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+            let c = NurbsCurve::new(knots, vec![p, q], None).unwrap();
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(Arc::new(c)),
+                interval: *ivl,
+            }
+        })
+        .collect();
+    let mut d = body.into_draft();
+    let f = d.face_mut(id).unwrap();
+    f.surface = wall;
+    for (u, geom) in f.loops[0].uses.iter_mut().zip(laid) {
+        u.geom = geom;
+    }
+    let body = d.finish_unoriented(&doc).map_err(|u| u.cause).unwrap().0;
+    let face = body.face(id).unwrap();
+    let about = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let hole = scx_make::cylinder(&about, mm(r), mm(10.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let faces: Vec<_> = hole
+        .faces()
+        .map(|f| (f, Held::WORLD.corners(&f.bounding_box().unwrap())))
+        .collect();
+    let (res, stop) = (doc.resolution(), Stop::new());
+    let mut budget = Budget::unlimited();
+    let at = (res, res.xsect().mm());
+    let mut work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+    let most = face.uv_box().unwrap().max();
+    let boxed = match axis {
+        ParamAxis::U => most.x,
+        ParamAxis::V => most.y,
+    };
+    let off = super::net_off_tube(&mut work, face, net, &faces).unwrap();
+    (boxed, off)
+}
+
+/// A wall on an open net that runs on a little past the net's end is not shown clear (1280S on row
+/// PF7689). The wall leans to the bore as it goes: 2e-6 clear at the net's end, and 6e-6 short of
+/// clear where the face ends, 8e-6 past it. The uv box is cut to the net, and shows only the first.
+#[test]
+fn a_wall_run_past_its_nets_open_end_is_not_shown_clear() {
+    let r = 5.0;
+    let least = r + Document::default().resolution().xsect().mm();
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let at = |along: f64, up: f64| [least + 2e-6 + (1.0 - along), 0.0, 10.0 * up];
+        let points = match axis {
+            ParamAxis::U => vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)],
+            ParamAxis::V => vec![at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0)],
+        };
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(2, 2, points).unwrap();
+        let net = NurbsSurface::new(line(), line(), net, None).unwrap();
+        // The block's faces carry no error of their own; up to the end the wall is clear, and past it
+        // by a rounding, as a loop written on the end may be.
+        for near in [0.95, 1.0, 1.0 + 2.0 * f64::EPSILON] {
+            assert!(wall_clear(&net, axis, [0.9, near], r).1, "{axis:?} {near}");
+        }
+        let (boxed, off) = wall_clear(&net, axis, [0.9, 1.0 + 8e-6], r);
+        assert_eq!(boxed, 1.0, "{axis:?}: the uv box is cut to the net");
+        assert!(!off, "{axis:?}");
+    }
+}
+
+/// The straight piece from `p` to `q`.
+fn straight(p: [f64; 3], q: [f64; 3], contact: Contact) -> IntersectionCurve {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    IntersectionCurve {
+        curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, vec![p, q], None).unwrap())),
+        span: Extent1d::new(0.0, 1.0).unwrap(),
+        contact,
+        near: mm(0.0),
+        on_surfaces: None,
+        pcurves: [None, None],
+    }
+}
+
+/// Two pieces are joined at a cut only where nothing else goes on from it, whichever order the
+/// pieces come in (1253W on row PF7689).
+#[test]
+fn a_section_goes_on_over_a_cut_by_its_only_continuation() {
+    let (o, at) = ([0.0; 3], [1.0, 0.0, 0.0]);
+    let ends = [Point3::new(0.5, 0.0, 0.0), Point3::new(1.5, 0.0, 0.0)];
+    let joined = |pieces: &[&IntersectionCurve], ends: [Point3; 2]| {
+        let pieces: Vec<IntersectionCurve> = pieces.iter().map(|p| (*p).clone()).collect();
+        let mut near = |pc: &IntersectionCurve, p: Point3| {
+            let foot = pc.curve.invert_within(
+                p,
+                Some(&pc.span),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )?;
+            Ok(foot.foot().distance <= 1e-6)
+        };
+        only_joints(&pieces, ends, 1e-6, &mut near)
+            .unwrap()
+            .into_iter()
+            .map(|(pair, cut)| (pair.map(|pc| pc.curve.point(0.5)), cut))
+            .collect::<Vec<_>>()
+    };
+    let joint = |pieces: &[&IntersectionCurve]| joined(pieces, ends);
+    let cross = Contact::Transversal;
+    let a = straight(o, at, cross);
+    let b = straight(at, [2.0, 0.0, 0.0], cross);
+    let want = vec![(ends, Point3::new(1.0, 0.0, 0.0))];
+    assert_eq!(joint(&[&a, &b]), want);
+    assert_eq!(joint(&[&b, &a]), want);
+    // Another piece leaving the cut, running into it, running through it, or touching it.
+    let others = [
+        straight(at, [1.0, 1.0, 0.0], cross),
+        straight([1.0, 1.0, 0.0], at, cross),
+        straight([1.0, -1.0, 0.0], [1.0, 1.0, 0.0], cross),
+        straight([1.0, -1.0, 0.0], [1.0, 1.0, 0.0], Contact::Tangent),
+    ];
+    for c in &others {
+        for order in [[&a, &b, c], [&a, c, &b], [c, &a, &b], [&b, c, &a]] {
+            assert_eq!(joint(&order), vec![]);
+        }
+    }
+    // One further off does not count.
+    let far = straight([1.0, 0.1, 0.0], [1.0, 1.0, 0.0], cross);
+    assert_eq!(joint(&[&far, &a, &b]), want);
+    // An end on two pieces, on none but a tangent one, and two pieces that start at the cut.
+    assert_eq!(joint(&[&a, &b, &b]), vec![]);
+    let touching = straight(at, [2.0, 0.0, 0.0], Contact::Tangent);
+    assert_eq!(joint(&[&a, &touching]), vec![]);
+    // A loop cut twice goes on at each cut; a third piece at either leaves no way.
+    let bent = |mid: [f64; 3]| {
+        let mut pc = straight(o, at, cross);
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let points = vec![[2.0, 0.0, 0.0], mid, o];
+        pc.curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        pc
+    };
+    let to = [2.0, 0.0, 0.0];
+    let long = straight(o, to, cross);
+    let round = bent([1.0, 1.0, 0.0]);
+    let over = [Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)];
+    let cuts = |pieces: &[&IntersectionCurve]| -> Vec<Point3> {
+        let found = joined(pieces, over);
+        found.into_iter().map(|(_, cut)| cut).collect()
+    };
+    let (far_cut, near_cut) = (Point3::from_array(to), Point3::from_array(o));
+    assert_eq!(cuts(&[&long, &round]), vec![far_cut, near_cut]);
+    assert_eq!(cuts(&[&round, &long]), vec![far_cut, near_cut]);
+    let third = straight(o, [-1.0, 0.0, 0.0], cross);
+    assert_eq!(cuts(&[&long, &round, &third]), vec![]);
+    assert_eq!(cuts(&[&third, &round, &long]), vec![]);
+    let back = straight(at, o, cross);
+    assert_eq!(joint(&[&back, &b]), vec![]);
+}
+
+/// A ball's seam is the meridian its turns start at, and no other line on it.
+#[test]
+fn a_cut_is_on_a_balls_seam_only_at_the_start_of_its_turn() {
+    let ball = Surface::Sphere(Sphere::new(upright(), mm(5.0), Sense::Forward).unwrap());
+    let (base, period) = match ball.domain().u {
+        scx_num::domain::ParamDomain::Periodic { base, period, .. } => (base, period),
+        d => panic!("{d:?}"),
+    };
+    for (turn, want) in [(0.0, true), (1e-3, false), (0.5, false), (1.0, true)] {
+        let uv = Point2::new(base + turn * period, 0.1);
+        assert_eq!(on_seam(&ball, uv, ball.point(uv), 1e-6), want, "{turn}");
+    }
+}
+
+/// A piece far along a bore is boxed about the bore's own axis (1290H on row PF7689): a point of the
+/// cylinder is never shown clear of it, however far out, the cylinder where it was made, moved or
+/// tilted; one a radius off it is.
+#[test]
+fn a_point_of_a_far_cylinder_is_not_shown_clear_of_it() {
+    let zs = [Vec3::new(0.6, 0.8, 0.0), Vec3::new(1.0, 2.0, 3.0), Vec3::Z];
+    let origins = [Point3::ORIGIN, Point3::new(3e5, -2e5, 1e5)];
+    for (z, o) in zs.iter().flat_map(|z| origins.map(|o| (*z, o))) {
+        for (hint, h) in [
+            (Vec3::new(0.8, -0.6, 0.0), 1e6),
+            (Vec3::new(0.3, 0.5, -0.7), -7.3e5),
+            (Vec3::new(-0.2, 0.1, 0.9), 12.0),
+        ] {
+            let f = Frame::new(o, z, hint).unwrap();
+            let c = Surface::Cylinder(Cylinder::new(f, mm(1.0), Sense::Forward).unwrap());
+            for turn in 0..16 {
+                let a = f64::from(turn) * 0.4;
+                let out = f.x().as_vec() * fmath::cos(a) + f.y().as_vec() * fmath::sin(a);
+                let clear = |r: f64| {
+                    let p = o + f.z().as_vec() * h + out * r;
+                    let held = held_toward(&f, p).unwrap();
+                    let b = held.hull([p]).unwrap().expanded(1e-5).unwrap();
+                    misses_boxes(&c, held, &[b], 2e-5)
+                };
+                assert!(!clear(1.0), "{z:?} {o:?} {h} turn {turn}");
+                assert!(clear(2.0), "{z:?} {o:?} {h} turn {turn}");
+            }
+        }
+    }
 }

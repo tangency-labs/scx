@@ -185,14 +185,24 @@ fn the_convex_round_wraps_around_the_concave_one() {
             scx_record::encode(&again.done.body).unwrap()
         );
         // every face is named by the one ask; three by the asked edges, the wrap by the arc
-        // the concave pass made, which the input body does not have
+        // the concave pass made, which the input body does not have, or, where a rail leaves its
+        // face past the corner (at r 2) and the ball is rolled round it (row `PF7525`), by the
+        // convex edge the arc runs on from
         let asked = three(&body);
         assert_eq!(got.made.len(), 4, "r {r}");
         assert!(got.made.iter().all(|m| m.ask() == 0));
         let (of_input, made): (Vec<_>, Vec<_>) =
             got.made.iter().partition(|m| asked.contains(&m.edge()));
-        assert_eq!(of_input.len(), 3, "r {r}");
-        assert!(body.edge(made[0].edge()).is_none());
+        for e in asked {
+            assert!(of_input.iter().any(|m| m.edge() == e), "r {r}");
+        }
+        if let [arc] = made.as_slice() {
+            assert!(body.edge(arc.edge()).is_none(), "r {r}");
+        } else {
+            assert!(made.is_empty(), "r {r}");
+            let of_k = of_input.iter().filter(|m| m.edge() == asked[0]).count();
+            assert_eq!(of_k, 1, "r {r}: the arc is a convex edge's");
+        }
     }
 }
 

@@ -365,7 +365,7 @@ fn named_back(stitched: &mut Stitched, names: &mut EdgeNames, held: &[Option<Hel
     for sp in &mut r.split {
         sp.from.1 = edge(sp.from.0, sp.from.1);
     }
-    for (op, f) in &mut r.removed {
+    for (op, f) in r.removed.iter_mut().chain(&mut r.inside) {
         *f = face(*op, *f);
     }
     for (op, e) in names.values_mut() {

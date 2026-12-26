@@ -1,0 +1,27 @@
+// Written for solidcorex. Apache-2.0.
+//! Composite parts: the laminate tables, plies, cores and fibre directions of files written here
+//! from the figures of the CAx-IF recommended practice "Composite Materials" 4.4. No file of
+//! another program was at hand: these show that the reader follows the practice's text and
+//! figures, not that it reads what others write.
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+mod composite {
+    mod file;
+    mod findings;
+    mod land;
+    mod mesh;
+    mod numbers;
+    mod read;
+    mod review;
+    mod validation;
+    mod write;
+    mod write_land;
+}

@@ -481,7 +481,7 @@ impl Section {
         let (shape, changes) = draft
             .finish(cx.doc)
             .map_err(|u| OffsetError::Defect(crate::OffsetDefect::Finish(u.cause)))?;
-        cx.metered(&mut budget, |cx| crate::join::gate(&shape, cx))?;
+        cx.metered(&mut budget, |cx| crate::join::gate_moved(&shape, cx))?;
         Ok(Done::new(shape, changes, Report::empty(0)))
     }
 }

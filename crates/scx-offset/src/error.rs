@@ -6,6 +6,7 @@ use core::fmt;
 
 use scx_blend::InsertError;
 use scx_boolean::BooleanError;
+use scx_brep::op::Done;
 use scx_brep::{
     EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull, TransformError,
     VertexId,
@@ -270,6 +271,14 @@ pub enum TopologyCause {
         /// The face.
         face: FaceId,
     },
+    /// Possible interference: a moved face may pass another whole on its way, which the edit
+    /// would leave where it was. Read by heights, so the other may as well stand clear.
+    MayPass {
+        /// The moved face.
+        face: FaceId,
+        /// The one it may pass.
+        passed: FaceId,
+    },
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).
@@ -331,6 +340,41 @@ pub enum OffsetUnsupported {
         /// Why.
         why: BlendWhy,
     },
+    /// A hole through a round beside a moved face: the round follows the face with the hole filled
+    /// and drilled again after the move (`crate::bend_holes`, row `PF9349`), and this hole does
+    /// not go back.
+    Hole {
+        /// The hole's faces, of the input, in id order.
+        faces: Vec<FaceId>,
+        /// Why.
+        why: HoleWhy,
+    },
+}
+
+/// Why a hole through a round does not go back after a move ([`OffsetUnsupported::Hole`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HoleWhy {
+    /// The faces it opens on do not run on over its openings.
+    Fill,
+    /// Its walls do not make a solid to drill with.
+    Tool,
+    /// The Boolean that drills it is refused.
+    Drill,
+    /// Drilled as far past its ends as the move takes the round and its own half width, it still
+    /// ends inside the material.
+    Short,
+    /// Drilled so far, it goes through a second wall too.
+    SecondWall,
+    /// The moved body has no material left where it was.
+    Gone,
+    /// Another solid of the body stands in the drill's way and is not told from the hole's own, or
+    /// touches it, or one lies in a hollow of the other, or the body holds a sheet, a wire or a vertex
+    /// in space that setting the solid aside would lose. Or, whatever its solids, one of these lies
+    /// in the drill's way, whole or in part.
+    OtherSolid,
+    /// The drill would take away a whole hollow or loose piece past the hole's end.
+    Swallows,
 }
 
 /// Why an asked NURBS face's offset has no stand-in ([`OffsetUnsupported::Net`]).
@@ -366,6 +410,11 @@ pub enum BlendWhy {
     /// - a smooth round (G2 or higher): it parts from its supports so slowly beside its rails
     ///   that the check can't tell a moved net from one that crosses them (row `PF918`).
     NotExact,
+    /// The face is the patch of a corner between two rounds that bend opposite ways, and
+    /// the kernel could not reproduce it from them, by today's construction or the one before
+    /// (row `PF8439`): it may be shaped by hand or made by a still older version. The edit would
+    /// replace it. With the rounds taken off and made again the edit has a patch it knows.
+    OtherPatch,
     /// The blend meets another blend (a chain or a corner), and they are not a chain of rounds
     /// that all follow the asked faces.
     Chain,
@@ -390,9 +439,21 @@ pub enum BlendWhy {
     /// it does not come off the body, move with a moved support, or go back on the drafted
     /// or moved one, whole.
     Standing,
+    /// The face is a round to the body's resolution, but its rail `edge` is not tangent
+    /// closely enough to read it as one, so it can be neither made again nor moved as an
+    /// ordinary face (that would slide it off its supports, row `PF7932`).
+    NotTangent {
+        /// The rail.
+        edge: EdgeId,
+    },
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
+    /// The face is a net that runs on smoothly into the moved face and into another one, as a
+    /// round between them does, and it is not read as a round of one radius. Moved as an
+    /// ordinary face it would be cut where the moved face now passes, and touch it no more
+    /// (row `PF8350`).
+    Unread,
 }
 
 /// How two loops of a face of the offset meet without crossing ([`OffsetError::WallsTouch`]).
@@ -452,6 +513,13 @@ pub enum ShellWhy {
     /// be taken off that offset on their own.
     LandedCut {
         /// The floor that lands.
+        face: FaceId,
+    },
+    /// Open faces beside each other are one ball in pieces, each held as a net or a sphere of its own,
+    /// and this one could not be put on the sphere of the others (row `PF7670`): opened apart, the
+    /// cavity would end on each alone, a sound solid with a wrong volume.
+    SplitBall {
+        /// The piece.
         face: FaceId,
     },
 }
@@ -563,12 +631,44 @@ impl fmt::Display for OffsetUnsupported {
         f.write_str(match self {
             Self::Join { .. } => "the join of an edge is not built",
             Self::Kind { .. } => "a face is procedural, which the intersection does not read yet",
-            Self::Net { .. } => "a NURBS face's offset has no certified net",
+            Self::Net { .. } => "a NURBS face's offset folds or is not fitted within the tolerance",
             Self::TopologyChanges { .. } => "the offsets change the body's topology",
             Self::Apex { .. } => "a cone's apex under a round join is not built",
+            Self::Shell(ShellWhy::SplitBall { .. }) => {
+                "the open pieces of a ball could not be put on one ball"
+            }
             Self::Shell(_) => "this shell is not built yet",
             Self::Sheet(_) => "this sheet is not built yet",
+            Self::Blend {
+                why: BlendWhy::OtherPatch,
+                ..
+            } => {
+                "could not reproduce the patch where two rounds meet, so the edit would replace it with another shape; remove the rounds, make them again, and repeat the edit"
+            }
             Self::Blend { .. } => "a blend cannot be carried through the offset",
+            Self::Hole { why, .. } => match why {
+                HoleWhy::Fill => {
+                    "a hole through a round beside the moved face could not be closed to move the round"
+                }
+                HoleWhy::Tool | HoleWhy::Drill => {
+                    "a hole through a round beside the moved face could not be drilled again after the move"
+                }
+                HoleWhy::Short => {
+                    "a hole through a round beside the moved face would end inside the moved part"
+                }
+                HoleWhy::SecondWall => {
+                    "a hole through a round beside the moved face would go through a second wall of the moved part"
+                }
+                HoleWhy::OtherSolid => {
+                    "a hole through a round beside the moved face cannot be drilled again clear of the body's other parts"
+                }
+                HoleWhy::Swallows => {
+                    "a hole through a round beside the moved face would take away a hollow or a loose piece whole"
+                }
+                HoleWhy::Gone => {
+                    "the move leaves nothing of a hole through a round beside the moved face"
+                }
+            },
         })
     }
 }
@@ -926,6 +1026,7 @@ impl OffsetError {
                 "offset_unsupported_topology_change"
             }
             Self::Unsupported(OffsetUnsupported::Apex { .. }) => "offset_unsupported_apex",
+            Self::Unsupported(OffsetUnsupported::Hole { .. }) => "offset_unsupported_hole",
             Self::Unsupported(OffsetUnsupported::Shell(_)) => "offset_unsupported_shell",
             Self::Unsupported(OffsetUnsupported::Sheet(_)) => "offset_unsupported_sheet",
             Self::Unsupported(OffsetUnsupported::Blend { .. }) => "offset_unsupported_blend",
@@ -972,6 +1073,68 @@ impl OffsetError {
     }
 }
 
+impl OffsetError {
+    /// A move's error as the offset's: a move that leaves nothing is [`Self::NoSolid`].
+    pub(crate) fn of_move(e: LocalError) -> Self {
+        match e {
+            LocalError::Refused(scx_local::LocalRefusal::Move(
+                scx_local::MoveRefusal::NoSolid { .. },
+            )) => Self::NoSolid,
+            e => Self::Local(e),
+        }
+    }
+}
+
+/// `made`, or [`OffsetError::NoSolid`] where it has no face left: what an operation of this crate
+/// hands out is never a body of nothing.
+pub(crate) fn something_left<K>(made: Done<K>) -> Result<Done<K>, OffsetError> {
+    if made.body.faces().next().is_none() {
+        return Err(OffsetError::NoSolid);
+    }
+    Ok(made)
+}
+
+/// The most places a sentence names; [`Located::loci`](scx_brep::Located::loci) holds them all.
+const PLACES_SAID: usize = 8;
+
+/// Writes the entities and points of `loci` after a sentence, in their order: the first
+/// [`PLACES_SAID`], each once, and how many more there are; nothing for none. Past those named an
+/// entity counts once and a point as often as it is listed.
+fn places(f: &mut fmt::Formatter<'_>, loci: &[scx_brep::Locus]) -> fmt::Result {
+    let mut said: Vec<scx_brep::Locus> = Vec::new();
+    // the entities past the places said, each once (points past them are few and all counted)
+    let (mut more, mut seen) = (0_usize, std::collections::BTreeSet::new());
+    for &at in loci {
+        if said.contains(&at) {
+            continue;
+        }
+        if said.len() == PLACES_SAID {
+            let new = match at {
+                scx_brep::Locus::Entity(e) => seen.insert(e),
+                _ => true,
+            };
+            more += usize::from(new);
+            continue;
+        }
+        f.write_str(if said.is_empty() { " (at " } else { ", " })?;
+        match at {
+            scx_brep::Locus::Entity(e) => write!(f, "{e}")?,
+            scx_brep::Locus::Point(p) => write!(f, "[{}, {}, {}]", p.x, p.y, p.z)?,
+            // a kind of place with no words here yet
+            _ => f.write_str("a place")?,
+        }
+        said.push(at);
+    }
+    if more > 0 {
+        write!(f, " and {more} more")?;
+    }
+    if said.is_empty() {
+        Ok(())
+    } else {
+        f.write_str(")")
+    }
+}
+
 impl fmt::Display for OffsetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -999,7 +1162,10 @@ impl fmt::Display for OffsetError {
                     _ => "the search could not settle it",
                 }
             ),
-            Self::Local(_) => f.write_str("the faces could not be put on their offsets"),
+            Self::Local(e) => {
+                write!(f, "the faces could not be put on their offsets: {e}")?;
+                places(f, &scx_brep::Located::loci(e))
+            }
             Self::Stopped => f.write_str("stopped"),
             Self::WallTooThin {
                 room, asked, limit, ..
@@ -1117,15 +1283,17 @@ impl std::error::Error for OffsetError {
 impl scx_brep::Located for BlendWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::RunsOn { edge } => edge.loci(),
+            Self::RunsOn { edge } | Self::NotTangent { edge } => edge.loci(),
             Self::Distance
             | Self::NotExact
+            | Self::OtherPatch
             | Self::Chain
             | Self::Supports
             | Self::Size
             | Self::NoEdge
             | Self::Standing
-            | Self::NoSection => Vec::new(),
+            | Self::NoSection
+            | Self::Unread => Vec::new(),
         }
     }
 }
@@ -1202,7 +1370,7 @@ impl scx_brep::Located for OffsetUnsupported {
         match self {
             Self::Join { edge, .. } => edge.loci(),
             Self::Kind { face } | Self::Net { face, .. } | Self::Apex { face } => face.loci(),
-            Self::TopologyChanges { faces, .. } => faces.loci(),
+            Self::TopologyChanges { faces, .. } | Self::Hole { faces, .. } => faces.loci(),
             Self::Shell(c0) => c0.loci(),
             Self::Sheet(c0) => c0.loci(),
             Self::Blend { face, why } => [face.loci(), why.loci()].concat(),
@@ -1228,9 +1396,10 @@ impl scx_brep::Located for SheetWhy {
 impl scx_brep::Located for ShellWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::RimSplits { face } | Self::OpeningLost { face } | Self::LandedCut { face } => {
-                face.loci()
-            }
+            Self::RimSplits { face }
+            | Self::OpeningLost { face }
+            | Self::LandedCut { face }
+            | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),
         }

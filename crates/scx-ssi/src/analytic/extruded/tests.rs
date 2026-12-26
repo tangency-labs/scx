@@ -530,6 +530,305 @@ fn a_ruled_net_grown_along_its_sweep_is_cut_as_its_extrusion() {
     assert!(matches!(got, Closed::General), "{got:?}");
 }
 
+/// Row PF8537: an arch written as a ruled net, its far row's end `1e-7` high, cut near its top by a
+/// plane along the sweep. The line is within its figure of both surfaces, and the net's own
+/// section at the far row is about twice that from it: the figure is claimed of the surfaces only.
+#[test]
+fn a_line_along_a_bent_sweep_claims_its_distance_from_the_surfaces_only() {
+    let (c, ..) = leaning_arc();
+    let bend = 1e-7;
+    let mut pts = ruled_points(&c, Vec3::new(0.0, 4.0, 0.0));
+    pts[5][2] += bend;
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        c.knot_vector().clone(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(3, 2, pts).unwrap(),
+        None,
+    )
+    .unwrap();
+    let h = 1.99;
+    let floor = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap(),
+    ));
+    let got = one_curve(intersect(
+        &Surface::Nurbs(Arc::new(net)),
+        &rect(0.0, 0.0, 1.0, 1.0),
+        &floor,
+        &rect(-10.0, -10.0, 10.0, 10.0),
+        acc(1e-6),
+        res(1e-6),
+    ));
+    assert!(matches!(got.curve, Curve::Line(_)), "{got:?}");
+    assert_eq!(got.on_surfaces, Some(got.near));
+    // The far row is `z = 4 u - (2 - bend) u^2`, `x = 2 - 2 u^2`.
+    let k = 2.0 - bend;
+    let u = (4.0 - (16.0 - 4.0 * k * h).sqrt()) / (2.0 * k);
+    let off = (2.0 - 2.0 * u * u - got.curve.point(got.span.max()).x).abs();
+    let near = got.near.mm();
+    assert!((bend..1e-6).contains(&near), "{near:e}");
+    assert!(off > 1.5 * near, "{off:e} {near:e}");
+}
+
+/// Row PF8537: a square whose last corner is `2^-39 sqrt(2)` short of its first is closed by moving
+/// the cut's last point onto its first, and the figures pay for that beside the net's own offset,
+/// `2^-44` at one corner: the last side as written is some ten times that offset off its wall.
+#[test]
+fn a_cut_closed_onto_its_first_point_states_how_far_that_moves_it() {
+    let gap = 1.0 / f64::from(1_u32 << 20) / f64::from(1_u32 << 19);
+    let dent = gap / 32.0;
+    let c = NurbsCurve::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [gap, gap, 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let mut pts = ruled_points(&c, Vec3::new(0.0, 0.0, 8.0));
+    pts[5][0] += dent;
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        c.knot_vector().clone(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(5, 2, pts).unwrap(),
+        None,
+    )
+    .unwrap();
+    // The wall over the last side.
+    let wall = Vec3::new(1.0 - gap, gap, 0.0);
+    let wall = wall * (1.0 / wall.length());
+    for lean in [0.0_f64, 60.0] {
+        let (sin, cos) = scx_num::fmath::sin_cos(lean.to_radians());
+        let n = Vec3::new(sin, 0.0, cos);
+        let p0 = Point3::new(0.0, 0.0, 4.0);
+        let got = one_curve(intersect(
+            &Surface::Nurbs(Arc::new(net.clone())),
+            &rect(0.0, 0.0, 4.0, 1.0),
+            &Surface::Plane(Plane::new(Frame::new(p0, n, Vec3::Y).unwrap())),
+            &rect(-10.0, -10.0, 10.0, 10.0),
+            acc(1e-5),
+            res(1e-5),
+        ));
+        let Curve::Nurbs(curve) = &got.curve else {
+            panic!("{got:?}")
+        };
+        assert_eq!(curve.points().first(), curve.points().last());
+        let (mut each, mut far) = (0.0_f64, 0.0_f64);
+        for k in 0..=64 {
+            // The last side, whichever way the curve runs.
+            let s = f64::from(k) / 64.0;
+            let t = if got.span.min() < 0.0 {
+                got.span.min() + s
+            } else {
+                got.span.max() - s
+            };
+            let p = got.curve.point(t);
+            let a = (p - Point3::new(0.0, 1.0, 0.0)).dot(wall);
+            let b = (p - p0).dot(n);
+            each = each.max(a.abs()).max(b.abs());
+            let m = wall.dot(n);
+            let d = (a * a + b * b - 2.0 * a * b * m).max(0.0).sqrt();
+            far = far.max(d / wall.cross(n).length());
+        }
+        let (walls, near) = (got.on_surfaces.unwrap().mm(), got.near.mm());
+        assert!(each > 8.0 * dent, "{lean}: {each:e}");
+        assert!(each <= walls && walls < 1e-11, "{lean}: {each:e} {walls:e}");
+        assert!(far <= near && near < 1e-10, "{lean}: {far:e} {near:e}");
+    }
+}
+
+/// Row PF8537: a net asked past its knots runs on there, and stands farther from the extrusion it is
+/// read as than any of its own rows. `(u, d u v, v)`, its knots to 1, cut at `v = 2`: the section is
+/// `(u, 2 d u, 2)`, twice as far from the curve as the net's far corner is.
+#[test]
+fn a_net_asked_past_its_knots_states_how_far_it_runs_from_its_sweep() {
+    let d = 1.0 / f64::from(1_u32 << 20);
+    // Degree two along `u`, so that only `v` can be read as the sweep, whichever comes first.
+    let net = |slope: f64, turned: bool| {
+        let two = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let three = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let low = [0.0, 0.5, 1.0].map(|x| [x, 0.0, 0.0]);
+        let high = [0.0, 0.5, 1.0].map(|x| [x, slope * x, 1.0]);
+        let net = if turned {
+            let pts = scx_nurbs_surface::Net::new(2, 3, [low, high].concat()).unwrap();
+            scx_nurbs_surface::NurbsSurface::new(two, three, pts, None)
+        } else {
+            let pts = low.iter().zip(&high).flat_map(|(a, b)| [*a, *b]).collect();
+            let pts = scx_nurbs_surface::Net::new(3, 2, pts).unwrap();
+            scx_nurbs_surface::NurbsSurface::new(three, two, pts, None)
+        };
+        Surface::Nurbs(Arc::new(net.unwrap()))
+    };
+    let (up, turned) = (net(d, false), net(d, true));
+    let plane = |h: f64| {
+        let at = Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap();
+        Surface::Plane(Plane::new(at))
+    };
+    let pe = rect(-10.0, -10.0, 10.0, 10.0);
+    for (wall, over, h) in [
+        (&up, rect(0.0, 0.0, 1.0, 2.25), 2.0),
+        (&turned, rect(0.0, 0.0, 2.25, 1.0), 2.0),
+        (&up, rect(0.0, -1.25, 1.0, 1.0), -1.0),
+        (&turned, rect(-1.25, 0.0, 1.0, 1.0), -1.0),
+    ] {
+        let floor = plane(h);
+        for first in [false, true] {
+            let (tol, fine) = (acc(1e-5), res(1e-5));
+            let got = one_curve(if first {
+                intersect(&floor, &pe, wall, &over, tol, fine)
+            } else {
+                intersect(wall, &over, &floor, &pe, tol, fine)
+            });
+            let mut far = 0.0_f64;
+            for t in [got.span.min(), got.span.max()] {
+                let p = got.curve.point(t);
+                far = far.max((p.y - d * h * p.x).abs() / scx_num::fmath::hypot(d * h, 1.0));
+            }
+            let (walls, near) = (got.on_surfaces.unwrap(), got.near);
+            assert!(far > 0.9 * d, "{h} {first}: {far:e}");
+            assert!(
+                far <= walls.mm() && far <= near.mm(),
+                "{h}: {far:e} {got:?}"
+            );
+            assert!(near.mm() < 8.0 * d, "{near:?}");
+        }
+    }
+    // A slope that is past the tolerance out there, though not at the knots, is no extrusion.
+    let steep = net(8e-6, false);
+    let over = rect(0.0, 0.0, 1.0, 2.25);
+    let got = intersect(&steep, &over, &plane(2.0), &pe, acc(1e-5), res(1e-5));
+    assert!(matches!(got, Closed::General), "{got:?}");
+}
+
+/// Row PF8537: a net's stored numerators are divided by its weights to be read, and far past its knots
+/// the rounding of that is a distance. Here the top row reads `2^-36` along `y` and is stored `4/3` of it, so four
+/// million lengths up the wall stands `2.03e-5` from the section the reading gives. No closed form
+/// answers; near the knots the same net is cut as before.
+#[test]
+fn a_net_asked_far_past_its_knots_is_not_read_by_its_rounded_points() {
+    let cell = f64::from(1_u32 << 16);
+    let step = 1.0 / f64::from(1_u32 << 18) / f64::from(1_u32 << 18);
+    let nick = 1.0 / f64::from(1_u32 << 30) / f64::from(1_u32 << 30);
+    let xs = [(1.0, 1.0), (0.5, 0.5), (0.0, nick)];
+    let rows = xs.map(|(b, t)| {
+        let top = [t, cell + step, 1.0 / f64::from(1_u32 << 15)];
+        [[b, cell, 0.0], top]
+    });
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(3, 2, rows.concat()).unwrap(),
+        Some(scx_nurbs_surface::Net::new(3, 2, vec![3.0; 6]).unwrap()),
+    )
+    .unwrap();
+    // The control is what it says: read back, the top row is one step up; stored, it is 4/3 of one.
+    let (y, q) = (
+        rows[0][1][1],
+        net.weighted_points().unwrap().get(0, 1).unwrap()[1],
+    );
+    assert_eq!(q - 3.0 * cell, 4.0 * step);
+    assert_eq!(q / 3.0, y);
+    // The plane along that wall, through what is stored at `v = 2^22`: four steps in three off the
+    // sweep as read, `6.1e-5`. The sweep tells nothing there, so no other form of its rulings is asked
+    // and the whole wall is left open.
+    let up = 4.0 / 3.0 * step * f64::from(1_u32 << 22);
+    let beside =
+        Plane::new(Frame::new(Point3::new(0.0, cell + up, 0.0), Vec3::Y, Vec3::X).unwrap());
+    let long = rect(0.0, 0.0, 1.0, f64::from(1_u32 << 23));
+    let room = rect(-1e4, -1e4, 1e4, 1e4);
+    let open = super::may_meet(&net, &long, &beside, &room, 1e-5);
+    assert!(!open.is_empty());
+    assert!(super::is_along(&net, &long, &beside, 1e-5));
+    let wall = Surface::Nurbs(Arc::new(net));
+    let pe = rect(-10.0, -cell - 10.0, 10.0, cell + 10.0);
+    let cut = |h: f64, v: f64| {
+        let at = Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap();
+        let floor = Surface::Plane(Plane::new(at));
+        intersect(
+            &wall,
+            &rect(0.0, 0.0, 1.0, v),
+            &floor,
+            &pe,
+            acc(1e-5),
+            res(1e-5),
+        )
+    };
+    let far = cut(128.0, f64::from(1_u32 << 23));
+    assert!(matches!(far, Closed::General), "{far:?}");
+    let near = one_curve(cut(1.0 / f64::from(1_u32 << 16), 1.0));
+    // The stored wall is `y = Y + (4/3) step v`; the figure holds of it.
+    let miss = (near.curve.point(near.span.mid()).y - cell - 2.0 / 3.0 * step).abs();
+    assert!(miss <= near.on_surfaces.unwrap().mm(), "{miss:e} {near:?}");
+}
+
+/// Row PF8537: at `z = 2^35` a net's rows read `3` and `5` steps of `2^-17` up and are stored `8/3` and
+/// `16/3`, so the sweep read as exact stops two steps under a plane that the stored wall passes by
+/// `5/3`. That pair is not told apart, whichever comes first.
+#[test]
+fn a_net_whose_rounding_reaches_the_plane_is_not_told_apart_from_it() {
+    let (big, step) = (f64::from(1_u32 << 31) * 16.0, 1.0 / f64::from(1_u32 << 17));
+    let rows = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]
+        .map(|[x, y]| [[x, y, big + 3.0 * step], [x, y, big + 1.0 + 5.0 * step]]);
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(3, 2, rows.concat()).unwrap(),
+        Some(scx_nurbs_surface::Net::new(3, 2, vec![3.0; 6]).unwrap()),
+    )
+    .unwrap();
+    // The control is what it says: the numerators are 8 and 16 steps up, and read back 3 and 5.
+    let q = |j: usize| net.weighted_points().unwrap().get(0, j).unwrap()[2];
+    assert_eq!(q(0) - 3.0 * big, 8.0 * step);
+    assert_eq!(q(1) - 3.0 * (big + 1.0), 16.0 * step);
+    assert_eq!([q(0) / 3.0, q(1) / 3.0], [rows[0][0][2], rows[0][1][2]]);
+    let wall = Surface::Nurbs(Arc::new(net));
+    let at = Point3::new(0.0, 0.0, big + 6.0 + 17.0 * step);
+    let floor = Surface::Plane(Plane::new(Frame::new(at, Vec3::Z, Vec3::X).unwrap()));
+    let (over, pe) = (rect(0.0, 0.0, 1.0, 6.0), rect(-10.0, -10.0, 10.0, 10.0));
+    let (tol, fine) = (acc(1e-5), res(1e-5));
+    let first = intersect(&wall, &over, &floor, &pe, tol, fine);
+    let second = intersect(&floor, &pe, &wall, &over, tol, fine);
+    assert!(matches!(first, Closed::General), "{first:?}");
+    assert!(matches!(second, Closed::General), "{second:?}");
+}
+
+/// Row PF8537: weights near the least double round the numerators the curve is evaluated from. The
+/// height `0.5 + 2^-25` is lost at the first end, and the figures say how far that puts it off.
+#[test]
+fn a_cut_whose_weights_lose_its_height_states_how_far_off_the_plane_it_is() {
+    let two = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let dent = 1.0 / f64::from(1_u32 << 17) / f64::from(1_u32 << 17);
+    let h = 0.5 + 1.0 / f64::from(1_u32 << 25);
+    let small = f64::MIN_POSITIVE / f64::from(1_u32 << 28);
+    let pts = vec![[0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, dent, 1.0]];
+    let weights = vec![small, small, 1024.0 * small, 1024.0 * small];
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        two(),
+        two(),
+        scx_nurbs_surface::Net::new(2, 2, pts).unwrap(),
+        Some(scx_nurbs_surface::Net::new(2, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let floor = Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap();
+    let got = one_curve(intersect(
+        &Surface::Nurbs(Arc::new(net)),
+        &rect(0.0, 0.0, 1.0, 1.0),
+        &Surface::Plane(Plane::new(floor)),
+        &rect(-10.0, -10.0, 10.0, 10.0),
+        acc(1e-5),
+        res(1e-5),
+    ));
+    let off = [got.span.min(), got.span.max()].map(|t| (got.curve.point(t).z - h).abs());
+    let off = off[0].max(off[1]);
+    let walls = got.on_surfaces.unwrap().mm();
+    assert!(off > 100.0 * dent, "{off:e}");
+    assert!(off <= walls && walls <= got.near.mm(), "{off:e} {got:?}");
+    assert!(got.near.mm() < 4.0 * off, "{off:e} {got:?}");
+}
+
 fn ruled_points(c: &NurbsCurve<3>, d: Vec3) -> Vec<[f64; 3]> {
     c.points()
         .iter()

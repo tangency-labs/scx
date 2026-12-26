@@ -22,8 +22,8 @@ use scx_brep::op::{Cx, NoTrace, Outcome, Removal, Scratch, Settings, WarningKind
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_make::{
-    Motion, Route, Span, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, block,
-    cone, cylinder, extrude, sphere, sweep_solid, torus,
+    Motion, Route, Span, SweepSolidError, SweepSolidRefusal, Swept, block, cone, cylinder, extrude,
+    sphere, sweep_solid,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -393,24 +393,6 @@ fn a_still_or_unbounded_motion_is_refused() {
         );
         assert_eq!(e.name(), "sweep_solid_motion");
     }
-}
-
-#[test]
-fn a_torus_slid_short_of_its_hole_is_not_swept_yet() {
-    // Slid square to its axis by less than its hole: the revolved route (CO25) refuses it.
-    let body = torus(
-        &Frame::WORLD,
-        mm(3.0),
-        mm(1.0),
-        &mut PlainCx::new().cx(&doc()),
-    )
-    .unwrap()
-    .body;
-    let e = sweep(&body, Vec3::new(1.0, 0.0, 0.0)).unwrap_err();
-    assert!(
-        matches!(e, SweepSolidError::Unsupported(SweepSolidUnsupported::Gap)),
-        "{e:?}"
-    );
 }
 
 /// The union of two overlapping balls (radius 2, centres 2.5 apart on x) slid along z and

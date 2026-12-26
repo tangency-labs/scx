@@ -118,15 +118,93 @@ pub(super) struct Chart {
     smooth: f64,
 }
 
+/// The uv box of depths `[lo, hi]` along `radial` from `s0` by `inward`, and `t` over `t`.
+fn uv_box(
+    radial: ParamAxis,
+    (s0, inward): (f64, f64),
+    (lo, hi): (f64, f64),
+    (t0, t1): (f64, f64),
+) -> Option<Extent2d> {
+    let (a, b) = (s0 + inward * lo, s0 + inward * hi);
+    let (s_lo, s_hi) = (a.min(b), a.max(b));
+    match radial {
+        ParamAxis::U => Extent2d::from_bounds(s_lo, t0, s_hi, t1),
+        ParamAxis::V => Extent2d::from_bounds(t0, s_lo, t1, s_hi),
+    }
+}
+
+/// The side of a face's box that is collapsed to a vertex: its radial parameter along
+/// `radial`, from the side `s0` inward by `inward` (+-1), `depth` the whole box's, and its
+/// other parameter over `along`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PoleSide {
+    pub(super) radial: ParamAxis,
+    s0: f64,
+    inward: f64,
+    pub(super) depth: f64,
+    pub(super) along: (f64, f64),
+}
+
+impl PoleSide {
+    /// The unit square's side `u = 0`.
+    #[cfg(test)]
+    pub(super) fn unit() -> Self {
+        Self {
+            radial: ParamAxis::U,
+            s0: 0.0,
+            inward: 1.0,
+            depth: 1.0,
+            along: (0.0, 1.0),
+        }
+    }
+
+    /// The uv box of radial depths `s` and `t` over `t`.
+    pub(super) fn uv(&self, s: (f64, f64), t: (f64, f64)) -> Option<Extent2d> {
+        uv_box(self.radial, (self.s0, self.inward), s, t)
+    }
+
+    /// The radial first partial of `j`, inward.
+    pub(super) fn inward_of(&self, j: &Jet) -> Vec3<Ivl> {
+        let d = match self.radial {
+            ParamAxis::U => j.su,
+            ParamAxis::V => j.sv,
+        };
+        if self.inward > 0.0 { d } else { -d }
+    }
+}
+
+/// The side of face `f`'s box `uv` collapsed to `vertex`; `None` where its loop passes no
+/// collapsed use there, or passes it off the box's sides.
+pub(super) fn pole_side(f: Face<'_>, uv: Extent2d, vertex: VertexId) -> Option<PoleSide> {
+    let radial = match super::corner::collapsed_along(f, vertex)? {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    };
+    let foot = super::corner::foot(f, vertex)?;
+    let (s_foot, lo, hi, along) = match radial {
+        ParamAxis::U => (foot.x, uv.x_min(), uv.x_max(), (uv.y_min(), uv.y_max())),
+        ParamAxis::V => (foot.y, uv.y_min(), uv.y_max(), (uv.x_min(), uv.x_max())),
+    };
+    let (s0, inward) = if s_foot == lo {
+        (lo, 1.0)
+    } else if s_foot == hi {
+        (hi, -1.0)
+    } else {
+        return None;
+    };
+    Some(PoleSide {
+        radial,
+        s0,
+        inward,
+        depth: hi - lo,
+        along,
+    })
+}
+
 impl Chart {
     /// The uv box of radial depths `[lo, hi]` and `t` over `t`.
-    fn uv(&self, (lo, hi): (f64, f64), (t0, t1): (f64, f64)) -> Option<Extent2d> {
-        let (a, b) = (self.s0 + self.inward * lo, self.s0 + self.inward * hi);
-        let (s_lo, s_hi) = (a.min(b), a.max(b));
-        match self.radial {
-            ParamAxis::U => Extent2d::from_bounds(s_lo, t0, s_hi, t1),
-            ParamAxis::V => Extent2d::from_bounds(t0, s_lo, t1, s_hi),
-        }
+    fn uv(&self, s: (f64, f64), t: (f64, f64)) -> Option<Extent2d> {
+        uv_box(self.radial, (self.s0, self.inward), s, t)
     }
 
     /// The face's neighbourhood of the vertex this chart decides.
@@ -164,25 +242,16 @@ pub(super) fn chart(
     let Surface::Nurbs(n) = s else {
         return None;
     };
-    let along = super::corner::collapsed_along(f, vertex)?;
-    let radial = match along {
-        ParamAxis::U => ParamAxis::V,
-        ParamAxis::V => ParamAxis::U,
-    };
+    let PoleSide {
+        radial,
+        s0,
+        inward,
+        depth: whole,
+        along: t_range,
+    } = pole_side(f, uv, vertex)?;
     let pick = |p: scx_num::vector2d::Point2| match radial {
         ParamAxis::U => (p.x, p.y),
         ParamAxis::V => (p.y, p.x),
-    };
-    let foot = super::corner::foot(f, vertex)?;
-    let (s_foot, _) = pick(foot);
-    let ((lo_s, t_lo), (hi_s, t_hi)) = (pick(uv.min()), pick(uv.max()));
-    let t_range = (t_lo, t_hi);
-    let (s0, inward) = if s_foot == lo_s {
-        (lo_s, 1.0)
-    } else if s_foot == hi_s {
-        (hi_s, -1.0)
-    } else {
-        return None;
     };
     // The joint: a shared edge's use into the vertex, a straight pcurve at one `t`.
     let mut joint = None;
@@ -219,7 +288,7 @@ pub(super) fn chart(
     }
     let (joint, reach) = joint?;
     let smooth = smooth_depth(n, radial, s0, inward);
-    let depth = reach.min(smooth).min(hi_s - lo_s);
+    let depth = reach.min(smooth).min(whole);
     (depth.is_finite() && depth > 0.0).then_some(Chart {
         radial,
         s0,
@@ -285,7 +354,7 @@ struct Frame {
 }
 
 /// One enclosure's charge: the stop checked, one unit of the budget spent.
-fn tick(budget: &mut Budget, stop: &Stop) -> Result<(), Open> {
+pub(super) fn tick(budget: &mut Budget, stop: &Stop) -> Result<(), Open> {
     stop.check().map_err(|_| Open::Cancelled)?;
     budget.charge(1).map_err(|_| Open::Exhausted)
 }
@@ -911,7 +980,7 @@ const SIGN_DEPTH: usize = 24;
 const LINE_PIECES: u32 = 16;
 
 /// The dot product of `v` with the enclosed vector `w`.
-fn dot(v: [f64; 3], w: Vec3<Ivl>) -> Ivl {
+pub(super) fn dot(v: [f64; 3], w: Vec3<Ivl>) -> Ivl {
     let [a, b, c] = v.map(|x| Ivl::new(x, x));
     a * w.x + b * w.y + c * w.z
 }

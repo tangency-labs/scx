@@ -145,9 +145,15 @@ impl Torus {
     #[must_use]
     pub fn eval<T: Ring>(&self, u: T, v: T, near: Point2) -> Point3<T> {
         let cs = TURN.cos_sin(u, TURN.piece(near.x, Approach::Above));
-        let (cw, sw) = TURN.cos_sin(v, TURN.piece(near.y, Approach::Above));
+        let (radius, height) = self.meridian(v, near.y);
+        self.axes().at_in(cs, radius, height)
+    }
+
+    /// Signed radius and axial height on the arc containing `near`.
+    pub(crate) fn meridian<T: Ring>(&self, v: T, near: f64) -> (T, T) {
+        let (cw, sw) = TURN.cos_sin(v, TURN.piece(near, Approach::Above));
         let r = T::lift(self.minor);
-        self.axes().at_in(cs, T::lift(self.major) + r * cw, r * sw)
+        (T::lift(self.major) + r * cw, r * sw)
     }
 
     /// The point at each of `uv`, into `out`: `out[i]` is `point(uv[i])`, bit for bit (a NaN
@@ -217,9 +223,19 @@ impl Torus {
     /// direction, and [`SurfaceError::OutsideDomain`] for one that leaves the domain (either direction longer than a turn past the rounding of its ends).
     /// [`SurfaceError::Nurbs`] only on overflow, for sizes near the largest double.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
+        self.image_about(over, 0.0)
+    }
+
+    /// [`Torus::to_nurbs`], an end of `over` past a quarter arc's end on that arc where it stays
+    /// within the angle `apart` of the surface at the same uv ([`Dir::new`]).
+    pub(crate) fn image_about(
+        &self,
+        over: &Extent2d,
+        apart: f64,
+    ) -> Result<NurbsSurface<3>, SurfaceError> {
         let [ru, rv] = Self::REACHES;
-        let u = Dir::new(ParamAxis::U, over.x_interval(), ru)?;
-        let v = Dir::new(ParamAxis::V, over.y_interval(), rv)?;
+        let u = Dir::new(ParamAxis::U, over.x_interval(), ru, apart)?;
+        let v = Dir::new(ParamAxis::V, over.y_interval(), rv, apart)?;
         self.image(u, v)
     }
 

@@ -9,8 +9,9 @@ use scx_num::extent3d::Extent3d;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 
-use super::crossing::self_crossing;
+use super::crossing::{beside_sides, self_crossing};
 use super::{Flaw, Health, NET_TOL, base_health, net_points, nurbs_health};
 use crate::Surface;
 use crate::procedural::{Definition, Extrusion, Generator, Offset, Procedural, Revolution};
@@ -77,6 +78,23 @@ fn offset(o: &Offset) -> Vec<Flaw> {
         flaws.extend(self_crossing(s, 2.0 * o.bound(), NET_TOL));
     }
     flaws
+}
+
+/// How far the crossings of an offset surface with itself lie from the images of its domain's
+/// two sides across `axis`, the lower and the upper: an upper bound over every crossing there
+/// is, each point of one measured to the side's point at the same parameter along it.
+/// For a crossing [`procedural_health`] names beside a seam whose sides the offset laps, this
+/// says whether it stays within what the seam's edge states (row `PF7493`).
+///
+/// `None` where the crossings are not all proved to lie beside those sides, for an offset whose
+/// net has no proved bound ([`OffsetProof::Deferred`](crate::OffsetProof::Deferred)) or whose base is not proved smooth, and
+/// for a surface that is not an offset.
+#[must_use]
+pub fn crossings_beside(p: &Procedural, axis: ParamAxis) -> Option<[f64; 2]> {
+    match p.definition() {
+        Definition::Offset(o) => beside_sides(o, axis, NET_TOL),
+        _ => None,
+    }
 }
 
 fn tangent(n: &NurbsCurve<3>, t: f64, side: Approach) -> Option<Vec3> {
@@ -166,13 +184,17 @@ mod tests {
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent2d::Extent2d;
     use scx_num::frame::Frame;
+    use scx_num::math::Affine;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-    use super::{Flaw, procedural_health, tangent};
+    use super::{Flaw, crossings_beside, procedural_health, tangent};
     use crate::Surface;
-    use crate::procedural::{Extrusion, InVolume, Offset, Procedural, Revolution};
+    use crate::approximate::Ended;
+    use crate::procedural::{
+        Extrusion, InVolume, Offset, OffsetProof, OffsetWritten, Procedural, Revolution,
+    };
     use crate::volume_map::{Bend, VolumeMap};
 
     fn quadratic(pts: [[f64; 3]; 3]) -> Arc<NurbsCurve<3>> {
@@ -315,6 +337,148 @@ mod tests {
             let p = Procedural::new(offset(&base, d)).unwrap();
             let h = procedural_health(&p);
             assert!(h.is_healthy(), "{d}: {h:?}");
+        }
+    }
+
+    #[test]
+    fn a_step_back_within_the_closure_tolerance_is_bounded() {
+        // the rounded square loop ending 5e-7 past its start, along the tangent both ends
+        // have: closed within the search's tolerance, its partials one to one across the
+        // seam, and its two ends run over each other by the step
+        const STEP: f64 = 5e-7;
+        let base = extruded(&[
+            [2.0, 0.0],
+            [2.0, 2.0],
+            [-2.0, 2.0],
+            [-2.0, -2.0],
+            [2.0, -2.0],
+            [2.0, STEP],
+        ]);
+        for d in [0.3, -0.3] {
+            let p = Procedural::new(offset(&base, d)).unwrap();
+            // the crossing lies half the step from each side; the bound is the step at most
+            let depths = crossings_beside(&p, ParamAxis::U).unwrap();
+            for depth in depths {
+                assert!(
+                    (0.499 * STEP..1.01 * STEP).contains(&depth),
+                    "{d}: {depths:?}"
+                );
+            }
+        }
+    }
+
+    /// A dumbbell with its waist `waist` either side of the middle and a slight corner where it
+    /// starts and ends, at the bottom, extruded.
+    fn dumbbell(waist: f64) -> Surface {
+        const TILT: f64 = 1.4e-3;
+        // the middle of the waist's span: 1/48 of each point beside it, 23/48 of each on it
+        let w = (waist - 0.125) * 24.0 / 23.0;
+        extruded(&[
+            [0.0, -4.0],
+            [2.0, -4.0 + TILT],
+            [3.0, -3.0],
+            [3.0, -1.5],
+            [w, -0.8],
+            [w, 0.8],
+            [3.0, 1.5],
+            [3.0, 3.0],
+            [1.5, 4.0],
+            [-1.5, 4.0],
+            [-3.0, 3.0],
+            [-3.0, 1.5],
+            [-w, 0.8],
+            [-w, -0.8],
+            [-3.0, -1.5],
+            [-3.0, -3.0],
+            [-2.0, -4.0 + TILT],
+            [0.0, -4.0],
+        ])
+    }
+
+    #[test]
+    fn a_deferred_nets_estimate_bounds_no_crossing() {
+        // moved in by 0.1, the narrow dumbbell's waist passes through itself; the net it
+        // carries is the wide one's, whose waist stays open, stated as close as that one is
+        let wide = offset(&dumbbell(0.5), -0.1);
+        assert_eq!(wide.proof(), OffsetProof::Certified);
+        let written = OffsetWritten {
+            place: Affine::IDENTITY,
+            aim: 1e-3,
+            stated: wide.bound(),
+            ended: Ended::Within,
+            deferred: true,
+        };
+        let net = wide.net().clone();
+        let wide = Procedural::new(wide).unwrap();
+        assert!(crossings_beside(&wide, ParamAxis::U).is_some());
+        let made = Offset::from_written(
+            dumbbell(0.05),
+            Length::from_mm(-0.1),
+            net,
+            written,
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(matches!(made.proof(), OffsetProof::Deferred { .. }));
+        let p = Procedural::new(made).unwrap();
+        // the right side of the waist, by the definition, stands left of the middle
+        let right = p.point(Point2::new(3.5 / 15.0, 0.5));
+        assert!((right.x + 0.05).abs() < 1e-9, "{right:?}");
+        assert_eq!(crossings_beside(&p, ParamAxis::U), None);
+    }
+
+    #[test]
+    fn a_corner_at_the_ends_rounding_is_not_smooth() {
+        // a line that turns by 1e-3 at a knot 1e-12 before its end, nearer than the fit cuts:
+        // its offset jumps back there, and the partials either side say nothing of it
+        let line = |inner: f64, turn: f64| {
+            let u = KnotVector::new(1, vec![0.0, 0.0, inner, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let run = 4.0 * (1.0 - inner);
+            let profile = [[-4.0 * inner, 0.0], [0.0, 0.0], [run, turn * run]];
+            let points = profile
+                .iter()
+                .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+                .collect();
+            let net = Net::new(3, 2, points).unwrap();
+            Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+        };
+        for d in [0.1, -0.1] {
+            for inner in [1.0 - 1e-12, 0.5] {
+                let p = Procedural::new(offset(&line(inner, 1e-3), d)).unwrap();
+                assert_eq!(crossings_beside(&p, ParamAxis::U), None, "{d} {inner}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_domain_over_a_copys_end_is_not_smooth() {
+        // a rounded square loop, a slight corner where it closes, read from half way round to
+        // half way round: the corner is inside the domain, and moved inward it laps there
+        let Surface::Nurbs(n) = extruded(&[
+            [2.0, 0.0],
+            [2.001, 2.0],
+            [-2.0, 2.0],
+            [-2.0, -2.0],
+            [2.001, -2.0],
+            [2.0, 0.0],
+        ]) else {
+            panic!("a net")
+        };
+        let closed = NurbsSurface::clone(&n).with_period(ParamAxis::U).unwrap();
+        for d in [0.1, -0.1] {
+            let made = Offset::new(
+                Surface::Nurbs(Arc::new(closed.clone())),
+                Length::from_mm(d),
+                Extent2d::from_bounds(0.5, 0.0, 1.5, 1.0).unwrap(),
+                1e-3,
+                &mut Budget::new(50_000_000),
+                &Stop::new(),
+            )
+            .unwrap();
+            let p = Procedural::new(made).unwrap();
+            assert_eq!(crossings_beside(&p, ParamAxis::U), None, "{d}");
         }
     }
 

@@ -217,6 +217,15 @@
 //! box, so the line meets the surface there at most twice, both within the box, and the
 //! touch is the seed. Anything else keeps the refusal.
 //!
+//! A touch whose offset has a proved sign is not where the line meets the surface: it dips past
+//! by the offset and comes back, or stays short. Its crossings are then the seeds (row PF6772),
+//! each bracketed as below (one whose bracket still straddles a bound of the pieces where no
+//! halving proves more, all of it within the coincidence, is at that bound), as a dip is its two crossings and not one contact: two ring tori of
+//! tube 0.25, one's rim 5.7e-10 past the other between crossings 1.4e-4 apart, one of them the
+//! corner of both windows, where the arc along it ends. Two within the coincidence are one seed
+//! ([`Seed::same_as`]). Where a side's sign is not proved, or neither holds one, the touch is
+//! the seed.
+//!
 //! The touch's box runs past the pair's pieces onto both surfaces' own continuations (the
 //! NURBS piece's polynomial, an analytic kind's formula), not clipped at their sides: a line
 //! grazing a surface right at its piece's side (a round's rail nearly tangent to a loft face
@@ -259,10 +268,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::interior;
-use super::march::Rule;
+use super::march::{self, Rule};
 use super::patch::{ByBox, Expansions, Jet, Jet1, Near, Patch, dot, lift, mid};
 use super::pieces::{Candidates, Keep, OFF_MIDDLE, PiecePair};
 use super::solve::{self, Enclosed, Solving, System, meets};
+use super::touch_end::TouchEnd;
 use crate::error::{SingularKind, SsiError};
 
 /// The pairs of two surfaces' pieces with what is needed to prove them loop-free and seed
@@ -279,13 +289,66 @@ pub struct Survey<'s> {
     work: u64,
 }
 
-/// A judge of a pair the critical solve cannot resolve, at the refusal's point and size,
-/// charging the budget it is given: whether the pair holds a proved crossing node
-/// ([`Survey::plans_with`]).
+/// A judge of a pair the critical solve cannot resolve, given the part of it refused, the
+/// refusal's point and size, charging the budget it is given: what of the pair is a proved
+/// crossing node's, or that it is to be halved first ([`Survey::plans_with`], [`Judged`]).
 pub(super) type Classify<'c> = &'c mut Judge<'c>;
 
 /// The judge behind a [`Classify`], borrowed again for each pair.
-pub(super) type Judge<'c> = dyn FnMut(Point3, f64, &mut Budget) -> bool + 'c;
+pub(super) type Judge<'c> = dyn FnMut(&PiecePair, Point3, f64, &mut Budget) -> Judged + 'c;
+
+/// What a [`Judge`] says of a pair the critical solve cannot resolve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Judged {
+    /// No proved crossing node is there: the refusal stands.
+    Refused,
+    /// A proved node is there, and what of the pair it holds is passed over.
+    Node(Held),
+    /// The square is a stated node's, the pair more than it answers for: its halves are examined.
+    Halve,
+}
+
+/// What of a refused pair is a proved crossing node's ([`Judged::Node`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Held {
+    /// The whole pair: a corner end or a tacnode, whose own regions the refusal lies in.
+    Whole,
+    /// The ball of this middle and radius about the node, and no more of the pair.
+    Ball(Point3, f64),
+}
+
+impl Held {
+    /// What the crossing node `t` holds of the pair `p`: the reach of a node's bound at the
+    /// coincidence `tol` ([`march::node_reach`]), where the surfaces are too near each other for
+    /// a seed to be told from the node, but no more than an eighth of the smaller piece (a strip
+    /// narrower than the reach has both arms' ends in it), and no less than the seeds the march takes for the node's own ([`march::NEAR`]).
+    pub(super) fn node(t: &TouchEnd, p: &PiecePair, tol: f64) -> Self {
+        let (_, cap) = march::node_reach(tol, t.point.max_dimension());
+        let part = 0.125 * p.a.bbox.max_length().min(p.b.bbox.max_length());
+        Self::Ball(t.point, cap.min(part).max(march::NEAR * t.err))
+    }
+
+    /// Whether all of `p` is the node's.
+    fn holds(self, p: &PiecePair) -> bool {
+        match self {
+            Self::Whole => true,
+            Self::Ball(at, r) => [&p.a.bbox, &p.b.bbox]
+                .into_iter()
+                .all(|b| b.max_distance_to_point(at) <= r),
+        }
+    }
+
+    /// Whether `p` lies about the node: both pieces within half its radius, so that a pair too
+    /// small to halve is always held or clear of it.
+    fn meets(self, p: &PiecePair) -> bool {
+        match self {
+            Self::Whole => false,
+            Self::Ball(at, r) => [&p.a.bbox, &p.b.bbox]
+                .into_iter()
+                .all(|b| b.min_distance_to_point(at) <= 0.5 * r),
+        }
+    }
+}
 
 /// One pair of pieces, settled: why it holds no loop (or which points a loop must surround)
 /// and the seeds on its edges.
@@ -297,6 +360,9 @@ pub struct Plan {
     pub loops: Loops,
     /// The points where the intersection crosses the pieces' edges, in order (module docs).
     pub seeds: Vec<Seed>,
+    /// Whether the pair is part of one a crossing node held ([`Held`]): what it finds is asked
+    /// of the answer, and marched only where the answer lacks it.
+    pub about: bool,
 }
 
 /// Why a pair holds no closed loop, or where its loops can be.
@@ -476,8 +542,10 @@ pub(super) enum Seeding {
     /// ([`interior::start`]) instead, after the march of the proved seeds and unless a curve
     /// found so far runs through the pair (`settled`, the pin's order, row PF4331). A curve
     /// that crosses a rim keeps its proved seed, and a loop around a critical point its
-    /// ray's; a loop that crosses inner edges only is found where some pair's local solve
-    /// lands on it, which is not proved, so an answer seeded so owes `Owed::InteriorStart`.
+    /// ray's, or where the ray meets nothing in the pair, those of its pair's inner edges, which
+    /// a loop leaving the pair crosses (row PF9670); any other loop that crosses inner edges only
+    /// is found where some pair's local solve lands on it, which is not proved, so an answer
+    /// seeded so owes `Owed::InteriorStart`.
     Sampled,
 }
 
@@ -589,8 +657,10 @@ impl<'s> Survey<'s> {
 
     /// [`Survey::plans`], with each pair whose critical solve refuses [`SsiError::Unresolved`]
     /// (and that halving does not prove apart) offered to `node` at the refusal's point and
-    /// size: where `node` takes it (a proved crossing node, row PF1102), the pair is passed
-    /// over and the march meets the node from the pairs around it. Each pair is seeded as
+    /// size: where `node` takes it (a proved crossing node, row PF1102), what the node holds of
+    /// the pair ([`Held`]) is passed over and the march meets the node from around it. The rest
+    /// of the pair is halved down to the node and planned apart ([`Plan::about`]): a branch
+    /// whose every seed lay in the pair was lost with it (row PF7767). Each pair is seeded as
     /// `seeding` says (row PF3757).
     ///
     /// # Errors
@@ -654,7 +724,12 @@ impl<'s> Survey<'s> {
                 // up to two coincidences from it (row PF6573).
                 let mut kept: Vec<Seed> = Vec::with_capacity(plan.seeds.len());
                 for s in plan.seeds {
-                    let mut known = out.iter().flat_map(|p| &p.seeds).chain(&kept);
+                    // Nor for one of a pair a node held, which may not be marched.
+                    let mut known = out
+                        .iter()
+                        .filter(|p| plan.about || !p.about)
+                        .flat_map(|p| &p.seeds)
+                        .chain(&kept);
                     if !known.any(|o| o.same_as(&s, tol)) {
                         kept.push(s);
                     }
@@ -662,12 +737,15 @@ impl<'s> Survey<'s> {
                 plan.seeds = kept;
                 if let Loops::Critical { points, .. } = &mut plan.loops {
                     points.retain(|c| {
-                        !out.iter().any(|p| match &p.loops {
-                            Loops::Critical { points, .. } => points.iter().any(|o| {
-                                meets(&o.enclosure, &c.enclosure)
-                                    || within_tol(o.point, c.point, tol)
-                            }),
-                            _ => false,
+                        !out.iter().any(|p| {
+                            (plan.about || !p.about)
+                                && match &p.loops {
+                                    Loops::Critical { points, .. } => points.iter().any(|o| {
+                                        meets(&o.enclosure, &c.enclosure)
+                                            || within_tol(o.point, c.point, tol)
+                                    }),
+                                    _ => false,
+                                }
                         })
                     });
                 }
@@ -824,11 +902,25 @@ impl<'s> Survey<'s> {
         let mut own = Budget::new(left.min(budget.remaining()));
         let capped = own.limit() == left;
         let mut out = Vec::new();
-        let mut stack = vec![*pair];
-        while let Some(p) = stack.pop() {
-            let parts = self.part(&p, node.as_deref_mut(), seeding, &mut out, &mut own, stop);
+        let mut stack = vec![(*pair, false)];
+        let mut held: Vec<Held> = Vec::new();
+        while let Some((p, mut about)) = stack.pop() {
+            let node = node.as_deref_mut();
+            let made = out.len();
+            let known = about.then_some(held.as_slice());
+            let parts = self.part(&p, node, known, seeding, &mut out, &mut own, stop);
+            for plan in out.iter_mut().skip(made) {
+                plan.about = about;
+            }
+            let parts = parts.map(|(parts, new)| {
+                if let Some(h) = new {
+                    held.push(h);
+                    about = true;
+                }
+                parts
+            });
             match parts {
-                Ok(parts) => stack.extend(parts.into_iter().rev()),
+                Ok(parts) => stack.extend(parts.into_iter().rev().map(|p| (p, about))),
                 Err(SsiError::Budget(_)) if capped => {
                     budget.charge(left)?;
                     return Err(p.ceiling());
@@ -845,45 +937,112 @@ impl<'s> Survey<'s> {
     }
 
     /// One part `p` of a pair [`Survey::examined`] takes: its plan put in `out` where it has
-    /// one, else the parts to examine in its place, in order.
+    /// one, else the parts to examine in its place, in order, with what a node just proved in it
+    /// holds. `held` is given for a part of a pair a node held already.
     fn part(
         &self,
         p: &PiecePair,
         node: Option<&mut Judge<'_>>,
+        held: Option<&[Held]>,
         seeding: Seeding,
         out: &mut Vec<Plan>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Vec<PiecePair>, SsiError> {
+    ) -> Result<(Vec<PiecePair>, Option<Held>), SsiError> {
         budget.charge(1)?;
         stop.check()?;
+        let alone = |parts: Vec<PiecePair>| Ok((parts, None));
+        if let Some(held) = held {
+            if held.iter().any(|h| h.holds(p)) {
+                return alone(Vec::new());
+            }
+            // A part about the node has no plan of its own: it is halved to the node.
+            if held.iter().any(|h| h.meets(p)) {
+                return alone(self.split(p, larger(p), budget, stop)?);
+            }
+        }
         // Pieces of very different sizes are evened before the plan (row PF1546).
         if let Some(children) = self.evened(p, budget, stop)? {
-            return Ok(children);
+            return alone(children);
         }
         match self.plan(p, seeding, budget, stop) {
             Ok(Ok(Some(plan))) => out.push(plan),
             // Proved apart by halving before the critical solve: no plan.
             Ok(Ok(None)) => {}
-            Ok(Err(which)) => return self.split(p, which, budget, stop),
+            Ok(Err(which)) => return alone(self.split(p, which, budget, stop)?),
             // A solve that reached the resolution (a critical set that is not isolated,
             // such as a line where the tangent planes are parallel): no smaller pair
             // isolates it, so the pair is refused unless halving proves it apart.
             Err(e @ SsiError::Unresolved { .. }) => match self.apart_or(p, e, budget, stop) {
                 Err(e @ SsiError::Unresolved { at, size }) => {
-                    let holds = node.is_some_and(|n| n(at, size.mm(), budget));
+                    let mut node = node;
+                    let judged = (node.as_deref_mut())
+                        .map_or(Judged::Refused, |n| n(p, at, size.mm(), budget));
                     // The judge answers no when the work ran out in it: that is what ended the
                     // part, not the refusal.
                     budget.charge(0)?;
-                    if !holds {
-                        return Err(e);
+                    match judged {
+                        Judged::Refused => return Err(e),
+                        // perf: SD row asked (PF7767), the rest of a pair a node holds is halved to
+                        // the node and planned, where it was passed over unread.
+                        Judged::Node(h) if !h.holds(p) => {
+                            let parts = self.split(p, larger(p), budget, stop)?;
+                            return Ok((parts, Some(h)));
+                        }
+                        Judged::Node(_) => {}
+                        Judged::Halve => {
+                            return alone(self.halved_to(
+                                p,
+                                node,
+                                (at, size.mm()),
+                                budget,
+                                stop,
+                            )?);
+                        }
                     }
                 }
                 r => r?,
             },
             Err(e) => return Err(e),
         }
-        Ok(Vec::new())
+        alone(Vec::new())
+    }
+
+    /// The parts of `p`, whose undecided square of middle `at` and size `size` is a stated node's
+    /// ([`Judged::Halve`]), in order: the larger piece halved, and each half that holds the square
+    /// again, until the node answers for it. The halves beside it are parts as they are.
+    // perf: a judge's test a level, 17 levels for a round of 0.25; the critical solve is asked only of
+    // the parts returned, not of each half on the way (0.1G each there).
+    ///
+    /// # Errors
+    ///
+    /// As [`Survey::split`], [`SsiError::Unresolved`] where the resolution is reached first.
+    fn halved_to(
+        &self,
+        p: &PiecePair,
+        mut node: Option<&mut Judge<'_>>,
+        (at, size): (Point3, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<PiecePair>, SsiError> {
+        let halves = |q: &PiecePair, budget: &mut Budget| {
+            let wider = q.b.bbox.max_length() > q.a.bbox.max_length();
+            self.split(q, usize::from(wider), budget, stop)
+        };
+        let mut out = Vec::new();
+        let mut left = halves(p, budget)?;
+        left.reverse();
+        while let Some(q) = left.pop() {
+            let holds = [&q.a, &q.b].iter().all(|x| x.bbox.contains_point(at, 0.0));
+            let on = holds
+                && (node.as_deref_mut()).is_some_and(|n| n(&q, at, size, budget) == Judged::Halve);
+            if on {
+                left.extend(halves(&q, budget)?.into_iter().rev());
+            } else {
+                out.push(q);
+            }
+        }
+        Ok(out)
     }
 
     /// The plan of one pair (`None` when halving proves it apart before the critical
@@ -919,6 +1078,7 @@ impl<'s> Survey<'s> {
                     pair: *p,
                     loops,
                     seeds: Vec::new(),
+                    about: false,
                 })));
             }
             for c in points.iter_mut() {
@@ -941,11 +1101,22 @@ impl<'s> Survey<'s> {
         // middles) is not taken here: `settled` searches the plans' pairs
         // one at a time after the march of these seeds, passing over those a curve found runs
         // through, as the pin's `find_interior_curves_from_node_pairs` does (row PF4331).
+        //
+        // A loop around a critical point that the point's ray does not meet leaves the pair, so
+        // it crosses an edge of one of its pieces: there the inner edges are solved too, as under
+        // [`Seeding::Proved`]. No local solve from the pieces' middles need land on such a loop: a
+        // lens two rods share across a knot line, a millimetre wide in pieces of twenty, was
+        // answered as no intersection (row PF9670).
+        // perf: eight edge solves for such a pair, those the Prove arm makes for every pair.
+        let leaves = matches!(&loops, Loops::Critical { points, .. }
+            if points.iter().any(|c| c.may_surround() && c.ray.is_empty()));
+        let seeding = if leaves { Seeding::Proved } else { seeding };
         let seeds = self.edges(p, &pa, &pb, &nodes, seeding, budget, stop)?;
         Ok(Ok(Some(Plan {
             pair: *p,
             loops,
             seeds,
+            about: false,
         })))
     }
 
@@ -1896,6 +2067,7 @@ impl<'s> Survey<'s> {
                     .filter_map(|(e, at)| Some((node_on_edge(e, surface, along_u, fixed)?, *at)))
                     .collect();
                 let mut at_node: Vec<[Ivl; 3]> = Vec::new();
+                let mut parted: Vec<([Ivl; 3], Vec<[Ivl; 3]>)> = Vec::new();
                 let touch = |x: &[Ivl; 3], budget: &mut Budget| {
                     // A box at the resolution whose line lies within `NEAR` coincidences of a
                     // node the critical solve proved on the edge (row PF3656: a saddle's node
@@ -1905,7 +2077,7 @@ impl<'s> Survey<'s> {
                     // for the box and no seed is taken from it. A crossing there is within
                     // `NEAR` coincidences of the node, where the march takes an end as at it
                     // ([`super::march::NEAR`]).
-                    let reach = super::march::NEAR * tol;
+                    let reach = march::NEAR * tol;
                     let near = |at: Point3| {
                         sys.curve_jet(x[0])
                             .is_some_and(|c| within_of(c.p, at, reach))
@@ -1924,7 +2096,13 @@ impl<'s> Survey<'s> {
                             region: sys.node_region(n, x, *at, reach),
                         }));
                     }
-                    sys.floor_box(x, &start, floor, [tol, size], budget, stop)
+                    let decided = sys.floor_box(x, &start, floor, [tol, size], budget, stop)?;
+                    Ok(decided.map(|d| {
+                        if !d.crossings.is_empty() {
+                            parted.push((d.at.root, d.crossings));
+                        }
+                        d.at
+                    }))
                 };
                 let found = solve::roots_deciding(&sys, start, floor, budget, stop, touch)?;
                 for r in found {
@@ -1932,8 +2110,20 @@ impl<'s> Survey<'s> {
                     if at_node.iter().any(|n| meets(n, &r.root)) {
                         continue;
                     }
-                    let s = sys.seed(&r, surface, Site::Edge { surface, side });
-                    out.extend(s);
+                    let site = Site::Edge { surface, side };
+                    // A touch the line dips past is its crossings (module docs, "Edge touches").
+                    let crossings = parted
+                        .iter()
+                        .filter(|(at, _)| *at == r.root)
+                        .flat_map(|(_, c)| c);
+                    let before = out.len();
+                    out.extend(crossings.filter_map(|&root| {
+                        let region = r.region;
+                        sys.seed(&ProvedRoot { root, region }, surface, site)
+                    }));
+                    if out.len() == before {
+                        out.extend(sys.seed(&r, surface, site));
+                    }
                 }
             }
         }
@@ -2724,6 +2914,25 @@ enum Beside {
     Past,
     /// The one root there, enclosed inside the piece.
     Inside([Ivl; 3]),
+    /// The one root there, enclosed across a bound of the piece: no halving parts the two.
+    Across([Ivl; 3]),
+}
+
+/// A floor box of an edge's solve, decided ([`Iso::floor_box`]).
+#[derive(Debug, PartialEq)]
+struct Decided {
+    /// The root it is taken as, with the region its solve skips.
+    at: ProvedRoot<3>,
+    /// The crossings `at` stands between (module docs, "Edge touches"); none where it is the
+    /// place itself.
+    crossings: Vec<[Ivl; 3]>,
+}
+
+impl From<ProvedRoot<3>> for Decided {
+    fn from(at: ProvedRoot<3>) -> Self {
+        let crossings = Vec::new();
+        Self { at, crossings }
+    }
 }
 
 /// A line of constant `v` (`along_u`) or `u` on one patch, against another: three equations
@@ -2779,11 +2988,11 @@ impl Iso<'_> {
         [tol, size]: [f64; 2],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<ProvedRoot<3>>, SsiError> {
+    ) -> Result<Option<Decided>, SsiError> {
         if self.transversal(x)
             && let Some(r) = self.at_bound(x, start, (tol * size).sqrt())
         {
-            return Ok(Some(r));
+            return Ok(Some(r.into()));
         }
         self.touch(x, start, floor, [tol, size], budget, stop)
     }
@@ -2805,7 +3014,7 @@ impl Iso<'_> {
         [tol, size]: [f64; 2],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<ProvedRoot<3>>, SsiError> {
+    ) -> Result<Option<Decided>, SsiError> {
         // The box about `x`'s middle whose sides reach a touch's reach in space,
         // `sqrt(tol size)` (as a flat contact's, module docs): a line within `tol` of a
         // surface it is tangent to stays so that far, so the stalled boxes of the double root
@@ -2859,7 +3068,10 @@ impl Iso<'_> {
         }
         let root = [t, s, u];
         if meets(&root, start) {
-            return Ok(Some(ProvedRoot { root, region: near }));
+            return Ok(Some(Decided {
+                at: ProvedRoot { root, region: near },
+                crossings: self.crossings_beside(r.root, near[0], start, tol, budget)?,
+            }));
         }
         // The touch lies past `start`: of the line's two roots it stands for, at most one on
         // each side of it, `start` holds those its bounds read inside.
@@ -2874,15 +3086,15 @@ impl Iso<'_> {
                 // at a bound is: the edge's touch at that bound when its image lies within
                 // the edge's reach of the bound's (module docs, "Edge touches"; row PF2475,
                 // 12-09 ruling). Only this case: a decided bracket is never read so.
-                Beside::Undecided if inside.is_none() => {
-                    return Ok(self.at_bound(&root, start, reach).map(|at| ProvedRoot {
-                        root: at.root,
-                        region: near,
+                Beside::Undecided | Beside::Across(_) if inside.is_none() => {
+                    return Ok(self.at_bound(&root, start, reach).map(|at| {
+                        let root = at.root;
+                        ProvedRoot { root, region: near }.into()
                     }));
                 }
                 // Undecided beside a root found, or both inside around a touch past
                 // `start`: not a case the argument covers.
-                Beside::Undecided | Beside::Inside(_) => return Ok(None),
+                Beside::Undecided | Beside::Across(_) | Beside::Inside(_) => return Ok(None),
             }
         }
         // None inside: the touch as it is, past `start`, decides the box empty.
@@ -2890,7 +3102,37 @@ impl Iso<'_> {
             Some(found) => found,
             None => root,
         };
-        Ok(Some(ProvedRoot { root, region: near }))
+        Ok(Some(ProvedRoot { root, region: near }.into()))
+    }
+
+    /// The line's crossings either side of `touch` over its box `over`, those `start` holds
+    /// (module docs, "Edge touches"); none where a side is not decided.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`].
+    fn crossings_beside(
+        &self,
+        touch: [Ivl; 4],
+        over: Ivl,
+        start: &[Ivl; 3],
+        tol: f64,
+        budget: &mut Budget,
+    ) -> Result<Vec<[Ivl; 3]>, SsiError> {
+        let mut out = Vec::new();
+        for far in [over.lo, over.hi] {
+            match self.root_beside(touch, far, start, budget)? {
+                Beside::Past => {}
+                Beside::Inside(root) => out.push(root),
+                // At the bound it straddles, where the whole bracket is one place.
+                Beside::Across(root) => match self.clipped(&root, start, tol) {
+                    Some(root) => out.push(root),
+                    None => return Ok(Vec::new()),
+                },
+                Beside::Undecided => return Ok(Vec::new()),
+            }
+        }
+        Ok(out)
     }
 
     /// A floor box `x` that reaches a bound of `start`, read against it by its certified
@@ -3027,7 +3269,8 @@ impl Iso<'_> {
     /// the touch's proves exactly one root there, and the same sign proves none.
     /// The root is bracketed by halving the parameter at proved signs of `lambda` until the
     /// bracket and its feet lie inside `start` or miss it: halving by a stated bound, not a
-    /// retry. Each halving costs one unit of the budget.
+    /// retry. Where no further sign is proved the bracket is answered across the bound
+    /// ([`Beside::Across`]). Each halving costs one unit of the budget.
     ///
     /// # Errors
     ///
@@ -3076,15 +3319,36 @@ impl Iso<'_> {
                 }
             }
             let m = 0.5 * (a + b);
-            if m == a || m == b {
-                return Ok(Beside::Undecided);
-            }
-            match at(m) {
-                None => return Ok(Beside::Undecided),
+            let sign = if m == a || m == b { None } else { at(m) };
+            match sign {
+                None => {
+                    return Ok(self
+                        .foot(bracket, from)
+                        .map_or(Beside::Undecided, |f| Beside::Across([bracket, f[0], f[1]])));
+                }
                 Some(x) if x == own => a = m,
                 Some(_) => b = m,
             }
         }
+    }
+
+    /// `root` cut to `start`, which it meets, where all of it is within `tol` in space.
+    fn clipped(&self, root: &[Ivl; 3], start: &[Ivl; 3], tol: f64) -> Option<[Ivl; 3]> {
+        let (c, o) = (
+            self.curve_jet(root[0])?.p,
+            self.other.jet1(root[1], root[2])?.p,
+        );
+        let all = hull3(c, o);
+        let wide = Vec3::new(
+            Ivl::from(all.x.hi) - Ivl::from(all.x.lo),
+            Ivl::from(all.y.hi) - Ivl::from(all.y.lo),
+            Ivl::from(all.z.hi) - Ivl::from(all.z.lo),
+        );
+        let mut cut = *root;
+        for (w, b) in cut.iter_mut().zip(start) {
+            *w = Ivl::new(w.lo.max(b.lo), w.hi.min(b.hi));
+        }
+        (wide.norm().hi <= tol).then_some(cut)
     }
 
     /// The feet `(s, t, lambda)` on the other surface of the line's points `tau`, `S(tau) -
@@ -3303,10 +3567,19 @@ impl<'s> System<4> for IsoTouch<'_, 's> {
     /// solve meets the floor at its first undecided box instead of walking the stretch box
     /// by box (PF1535). `lambda` is decided by the zero and Krawczyk tests as the box
     /// shrinks about it.
+    ///
+    /// The partials are the surfaces' own, not the columns, whose terms in `lambda` say
+    /// nothing of the points' box (PF8675). Near a ball's pole the normal goes to nothing and
+    /// `lambda` runs to the gap over it, `5e4` against a radius of 1: read by the columns, the
+    /// solve halved `v` alone, for ever, its box `1.5e-5` long in the line's own direction.
+    // perf: the other surface's first partials once more per halving.
     fn halve(&self, x: &[Ivl; 4], e: &Enclosed<4>) -> Option<[[Ivl; 4]; 2]> {
-        solve::halve_by(x, |i, side| {
-            let rows = e.columns.get(i)?.get(..3)?;
-            (i < 3).then(|| solve::reach(side, rows))
+        let o = self.iso.other.jet1(x[1], x[2])?;
+        solve::halve_by(x, |i, side| match i {
+            0 => Some(solve::reach(side, e.columns.first()?.get(..3)?)),
+            1 => Some(solve::reach(side, &[o.su.x, o.su.y, o.su.z])),
+            2 => Some(solve::reach(side, &[o.sv.x, o.sv.y, o.sv.z])),
+            _ => None,
         })
     }
 }
@@ -3441,6 +3714,7 @@ mod tests {
         let mut budget = Budget::new(4096);
         sys.touch(&x, &start, 1e-5, [1e-5, 2.0], &mut budget, &Stop::new())
             .unwrap()
+            .map(|d| d.at)
     }
 
     #[test]
@@ -3481,6 +3755,51 @@ mod tests {
         let mut budget = Budget::new(4096);
         sys.touch(&x, &start, 1e-5, [1e-5, 2.0], &mut budget, &Stop::new())
             .unwrap()
+            .map(|d| d.at)
+    }
+
+    /// Where the flat sheet's middle line at height `z` crosses [`arched`] about `x = 0`, the
+    /// arched piece starting at `u = from`, asked from a floor box about the middle.
+    fn crossings(z: f64, from: f64) -> Vec<[Ivl; 3]> {
+        let (line, arch) = (flat(z), arched());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let sys = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        let start = [Ivl::new(0.0, 1.0), Ivl::new(from, 1.0), Ivl::new(0.0, 1.0)];
+        let mid = Ivl::new(0.5 - 2e-6, 0.5 + 1e-6);
+        let mut budget = Budget::new(4096);
+        let got = sys.touch(
+            &[mid; 3],
+            &start,
+            1e-5,
+            [1e-5, 2.0],
+            &mut budget,
+            &Stop::new(),
+        );
+        got.unwrap().unwrap().crossings
+    }
+
+    /// Row PF6772: a line 1e-8 past the arch meets it at `u = 0.5 -/+ h`, 3.7e-4 apart, and each
+    /// is a seed, also where the piece starts at one of them (the corner of two windows). One
+    /// that stays 1e-8 short of it, or touches it, has no crossing: the touch is the seed.
+    #[test]
+    fn a_line_that_dips_past_a_surface_is_its_two_crossings() {
+        let h = (1e-8_f64 / 0.3).sqrt() / 2.0;
+        for from in [0.0, 0.5 - h] {
+            let got = crossings(-0.3 + 1e-8, from);
+            assert_eq!(got.len(), 2, "{got:?}");
+            for ([tau, s, _], at) in got.iter().zip([0.5 - h, 0.5 + h]) {
+                let r = 1e-12;
+                assert!(tau.lo <= at + r && at - r <= tau.hi, "{at}: {tau:?}");
+                assert!(s.lo <= at + r && at - r <= s.hi && s.lo >= from, "{s:?}");
+            }
+        }
+        assert!(crossings(-0.3 - 1e-8, 0.0).is_empty());
+        assert!(crossings(-0.3, 0.0).is_empty());
     }
 
     #[test]
@@ -3560,7 +3879,8 @@ mod tests {
         let r = sys
             .floor_box(&x, &start, 1e-5, [1e-5, 2.0], &mut budget, &Stop::new())
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .at;
         assert_eq!(budget.used(), 0, "no touch solve");
         assert_eq!(r.root[1], Ivl::from(u - w), "{r:?}");
         assert_eq!(r.region, x);
@@ -3602,8 +3922,46 @@ mod tests {
             .unwrap();
         assert!(budget.used() > 0, "the touch solve ran");
         assert_eq!(got, touch);
-        let r = got.unwrap();
+        let r = got.unwrap().at;
         assert!(r.root[0].lo <= 0.5 && 0.5 <= r.root[0].hi, "{r:?}");
+    }
+
+    #[test]
+    fn a_touch_beside_a_balls_pole_is_halved_where_its_box_is_longest() {
+        // PF8675: a swept tube's rim, 3e-6 off the ball about its end, beside the ball's pole.
+        // The ball's normal is nearly nothing there, so `lambda` runs to 5e4, and the columns it
+        // is in made `v`, 1e-8 long in space, look the longest side: the solve halved it for
+        // ever, the line's 5e-6 left as it was. The box is halved across the line.
+        use scx_num::frame::{Frame, Sense};
+        use scx_surface::Sphere;
+        let ball = Sphere::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let (line, ball) = (flat(-1.0 - 3e-6), Surface::Sphere(ball));
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        // one quarter arc each way, from the pole: a patch reads its arcs at its middle
+        let piece = Extent2d::from_bounds(0.0, 0.0, 0.25, 0.5).unwrap();
+        let iso = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&ball, &piece).unwrap(),
+        );
+        let sys = IsoTouch {
+            iso: &iso,
+            near: [Expansions::new(iso.curve), Expansions::new(iso.other)],
+        };
+        let about = |m: f64, w: f64| Ivl::new(m - 0.5 * w, m + 0.5 * w);
+        let x = [
+            about(0.5, 2.6e-6),
+            about(0.2, 3.8e-4),
+            about(6.0e-6, 4.5e-9),
+            Ivl::new(-5e4, 5e4),
+        ];
+        let [lo, hi] = sys.halve(&x, &sys.over(&x).unwrap()).unwrap();
+        assert_eq!((lo[0].hi, hi[0].lo), (x[0].mid(), x[0].mid()));
+        assert_eq!(
+            (lo[1..].to_vec(), hi[1..].to_vec()),
+            (x[1..].to_vec(), x[1..].to_vec())
+        );
     }
 
     #[test]
