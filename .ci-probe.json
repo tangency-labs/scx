@@ -1,0 +1,1 @@
+{"words": ["SCX_DIFFTEST_PROOFS=sample", "test", "-p", "scx-difftest", "-E", "test(/_progress$/)"]}
