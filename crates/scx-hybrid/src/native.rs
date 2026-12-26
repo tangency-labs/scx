@@ -45,7 +45,7 @@ pub struct BrepSolid {
     // both forms of pruning for this snapshot.
     boxes: Option<Vec<Extent3d>>,
     index: Option<index::FaceIndex>,
-    round_domains: bool,
+    round_domains: Vec<bool>,
     legacy_limit: Option<u64>,
     bounds: Aabb,
     primitive: Option<Primitive>,
@@ -150,7 +150,7 @@ impl BrepSolid {
             .faces()
             .map(Face::bounding_box)
             .collect::<Option<Vec<_>>>();
-        let round_domains = body.faces().all(within_latitudes);
+        let round_domains = body.faces().map(within_latitudes).collect();
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
             boxes,
@@ -252,7 +252,8 @@ impl BrepSolid {
                     return Ok(false);
                 }
             }
-            if exterior && self.round_domains && round_support(face.surface()) {
+            if exterior && self.round_domains.get(i) == Some(&true) && round_support(face.surface())
+            {
                 continue;
             }
             if let scx_surface::Surface::Sphere(s) = face.surface() {

@@ -274,8 +274,9 @@ set as the exterior foot. To reach it the set crosses the searched rim.
 
 Use this argument only for a strictly exterior foot with a nonempty rim.
 A horn torus does not qualify. At registration the snapshot checks the
-trim curves against the cone apex and the sphere poles. If any check
-fails the shortcut stays disabled for that snapshot. The earlier
+trim curves against the cone apex and the sphere poles. A failed check
+disables only that face. Flags follow the live face order, including
+when the body has gaps in its face identifiers. The earlier
 support bounds and stationary checks remain available.
 
 An edge search is a separate obligation. The nearest point on an entire
@@ -286,7 +287,13 @@ arc or if the spline interval extends beyond the searched knot range.
 This applies to competing faces too. It cannot repair an edge query
 already marked exact by the underlying kernel.
 
-### Reproducible probe comparison
+The spline edge check duplicates a current structural invariant.
+A bounded curve interval outside the knot range is already rejected
+by scx-brep at finish, even for a one-ulp overrun. This is distinct
+from a face trim whose UV coordinates continue beyond the supporting
+spline's open end.
+
+### Reproducible probe comparison at b023dbbed
 
 The 55 public STEP Tools files listed in the ImplicitCAM manifest at
 `5aa4c06` were verified by byte count and SHA-256. The runner in #600

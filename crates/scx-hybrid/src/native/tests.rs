@@ -567,10 +567,14 @@ fn a_far_conical_wall_cannot_hide_a_sphere_seam() -> Result<(), Error> {
             Err(Error::Cancelled)
         );
     }
-    // With no enclosure, retain the conservative result. Neither the
-    // existence of a box tree nor the order of traversal is needed here.
+    // Even without box pruning, a failed pole check on the sphere
+    // no longer prevents the cone from using its own meridian.
     assert!(solid.index.is_none());
     solid.boxes = None;
+    let got = solid.query([1., 0., 8.], &mut Budget::unlimited(), &stop)?;
+    assert!((got - (5_f64.sqrt() - 2.)).abs() < 1e-12);
+    // Without either exclusion the conservative result must remain.
+    solid.round_domains.fill(false);
     assert_eq!(
         solid.query([1., 0., 8.], &mut Budget::unlimited(), &stop),
         Err(Error::Unknown)
@@ -709,5 +713,58 @@ fn ring_shortcut_excludes_a_horn() -> Result<(), Error> {
         .map_err(|_| Error::Invalid)?;
     assert!(round_support(&Surface::Torus(ring)));
     assert!(!round_support(&Surface::Torus(horn)));
+    Ok(())
+}
+
+#[test]
+fn removed_azimuth_on_a_quarter_ball_and_a_quarter_ring() -> Result<(), Error> {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment, Sense};
+    use scx_surface::Surface;
+    let doc = Document::default();
+    let pt = Point2::new;
+    for major in [0., 5.] {
+        let c = pt(major, 0.);
+        let bottom = pt(major, -2.);
+        let top = pt(major, 2.);
+        let edges = if major == 0. {
+            vec![
+                Segment::arc(c, bottom, top, Sense::Forward),
+                Segment::line(top, bottom),
+            ]
+        } else {
+            vec![Segment::circle(c, 2., Sense::Forward)]
+        };
+        let disk = Region::new(edges, Vec::new(), doc.resolution()).map_err(|_| Error::Invalid)?;
+        let turn = scx_make::Turn::Partial {
+            from: 0.,
+            to: core::f64::consts::FRAC_PI_2,
+        };
+        let made = scx_make::revolve(&disk, &Frame::WORLD, turn, &mut PlainCx::new().cx(&doc))
+            .map_err(|_| Error::Defect)?;
+        let solid = BrepSolid::metered_only(made.body)?;
+        let wall = solid
+            .body
+            .faces()
+            .find(|f| match f.surface() {
+                Surface::Sphere(_) => major == 0.,
+                Surface::Torus(_) => major == 5.,
+                _ => false,
+            })
+            .ok_or(Error::Defect)?;
+        let stop = Stop::new();
+        let mut work = Budget::unlimited();
+        // The quarter turn about +y goes toward -z. Orthogonally
+        // project into its plane, then project radially to its rim.
+        for [x, y, z] in [[3., 0.5, 1.], [1.5, 2., 0.75], [2., -1., 0.5]] {
+            let p = Point3::new(major + x, y, z);
+            let foot = face_uv(&solid.body, wall.id(), p, &mut work, &stop).map_err(query_error)?;
+            assert_eq!(foot.side, Some(UvSide::Outside));
+            assert!(!solid.nearest(p, &mut work, &stop)?.exact);
+            let want = hypot(hypot(x, y) - 2., z);
+            let got = solid.query(p.to_array(), &mut work, &stop)?;
+            assert!((got - want).abs() < 1e-12, "{major} {p:?} {got} {want}");
+        }
+    }
     Ok(())
 }
