@@ -32,7 +32,8 @@ pub enum BetweenError {
         /// The face.
         face: FaceId,
     },
-    /// The two sides share an edge: [`crate::blend`] rounds it.
+    /// The two sides cross in an edge they share: [`crate::blend`] rounds it. An edge where they
+    /// only touch is no such edge.
     SharedEdge {
         /// The edge.
         edge: EdgeId,
@@ -151,7 +152,8 @@ pub enum BetweenError {
         /// The angle between them, radians.
         angle: f64,
     },
-    /// The walls cross or touch, to the body's resolution, and share no edge there.
+    /// The walls cross and share no edge there; or they touch, and part from each other so slowly
+    /// that at the body's resolution they are one as far as this ball's contacts.
     WallsCross,
     /// A wall ends, across the gap, on a face that is not a plane square to its axis.
     EndNotSquare {
@@ -274,7 +276,7 @@ impl fmt::Display for BetweenError {
             Self::BothSides { .. } => write!(f, "one face is on both sides of the round"),
             Self::SharedEdge { .. } => write!(
                 f,
-                "the two sides share an edge: round that edge instead of the space between them"
+                "the two sides cross in an edge: round that edge instead of the space between them"
             ),
             Self::NotSolid { .. } => {
                 write!(f, "a face of the round's sides does not bound one solid")
@@ -347,7 +349,10 @@ impl fmt::Display for BetweenError {
                 "the axes of the two sides lean {} degrees to each other",
                 angle.to_degrees()
             ),
-            Self::WallsCross => write!(f, "the two sides cross or touch"),
+            Self::WallsCross => write!(
+                f,
+                "the two sides cross, or lie on each other as far as the ball reaches"
+            ),
             Self::EndNotSquare { .. } => write!(
                 f,
                 "a side ends, across the gap, on a face that is not flat and square to it"

@@ -49,14 +49,14 @@ const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 /// The centre of the ball of radius `r` in front, the first wall's axis at the origin and the
 /// second's at `(d, 0)`.
-fn centre([a, b]: [f64; 2], d: f64, r: f64) -> [f64; 2] {
+pub(crate) fn centre([a, b]: [f64; 2], d: f64, r: f64) -> [f64; 2] {
     let x = ((a + r) * (a + r) - (b + r) * (b + r) + d * d) / (2.0 * d);
     [x, ((a + r) * (a + r) - x * x).sqrt()]
 }
 
 /// The area of the filling square to the axes: on each side the triangle of the three centres
 /// less the sectors of both walls and of the ball, whose angles are the triangle's.
-fn section_area([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
+pub(crate) fn section_area([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
     balls
         .iter()
         .map(|&r| {
@@ -130,7 +130,7 @@ pub(crate) fn ask_near(sides: [Vec<FaceId>; 2], r: f64, near: Point3) -> Between
 }
 
 /// The asks for a round of `front` in front of the plane y = 0 and one of `back` behind it.
-fn both(sides: &[Vec<FaceId>; 2], front: f64, back: f64) -> Vec<BetweenAsk> {
+pub(crate) fn both(sides: &[Vec<FaceId>; 2], front: f64, back: f64) -> Vec<BetweenAsk> {
     vec![
         ask_near(sides.clone(), front, p3(20.0, 5.0, 3.0)),
         ask_near(sides.clone(), back, p3(20.0, -5.0, 3.0)),
@@ -142,7 +142,7 @@ pub(crate) fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, Betwe
 }
 
 /// The refusal of `asks` on `b`, which is left as it was.
-fn refused(b: &Brep, asks: &[BetweenAsk]) -> BetweenError {
+pub(crate) fn refused(b: &Brep, asks: &[BetweenAsk]) -> BetweenError {
     let before = scx_record::write_text(b).unwrap();
     let e = run(b, asks).unwrap_err();
     assert_eq!(before, scx_record::write_text(b).unwrap());
@@ -152,7 +152,7 @@ fn refused(b: &Brep, asks: &[BetweenAsk]) -> BetweenError {
 
 /// The round `m` is one face, a cylinder of radius `r`, tangent to a wall of each side along
 /// a whole edge.
-fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
+pub(crate) fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
     let face = b.face(m.face()).unwrap();
     let Surface::Cylinder(c) = face.surface() else {
         panic!("{what}: {:?}", face.surface());
@@ -1308,6 +1308,17 @@ fn asks_that_say_nothing_are_refused() {
     assert_eq!(e, BetweenError::AskedTwice { asks: [0, 2] });
     let e = refused(&b, &[ask(sides.clone(), 10.0), ask(sides.clone(), 9.0)]);
     assert_eq!(e, BetweenError::AskedTwice { asks: [0, 1] });
+    // sizes for the rounds no other ask names differ, but only where one is left for them
+    let every = [ask(sides.clone(), 11.0), ask(sides.clone(), 12.0)];
+    let e = refused(&b, &[&every[..], &[near(10.0, 5.0)]].concat());
+    assert_eq!(e, BetweenError::AskedTwice { asks: [0, 1] });
+    let named = [near(10.0, 5.0), near(8.0, -5.0)];
+    let out = run(&b, &[&every[..], &named].concat()).unwrap();
+    assert_eq!(
+        out.made.iter().map(MadeBetween::ask).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert_eq!(vol(out.body()), vol(run(&b, &named).unwrap().body()));
 
     let chamfer = BetweenAsk {
         size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
