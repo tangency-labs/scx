@@ -16,8 +16,8 @@ mod area;
 
 use std::f64::consts::TAU;
 
-use scx_brep::Brep;
 use scx_brep::op::Cx;
+use scx_brep::{Brep, pinched};
 use scx_make::{
     MakeError, Orientation, Path, PathFrame, Piece, Shape, Span, Turn, block, cone, cylinder,
     extrude_arcs_joined, revolve_arcs_joined, sphere, sweep_joined, torus, wedge,
@@ -76,6 +76,10 @@ enum Primitive {
     /// The box from the frame's origin that is so long in x at the end of its y.
     Wedge(Frame, [f64; 3], f64),
 }
+
+/// How far, relative to where they are, the numbers of an area on its axis may put it beside it: what
+/// turning and scaling them rounds.
+const ROUNDED: f64 = 1e-12;
 
 /// The solid `#id` in millimetres, its placement made a frame.
 ///
@@ -188,7 +192,7 @@ pub(crate) fn plan(
 ///
 /// [`BuildError::Malformed`] as [`read()`], and for an axis that leaves the plane along an area as
 /// large as the one it turns ([`Area::off_plane`]); the faults of the curves round a swept area and
-/// of that ([`Area::region`]); and [`BuildError::Solid`] with the constructor's refusal: a size within
+/// of that ([`Area::region`]); [`BuildError::RingCloses`]; and [`BuildError::Solid`] with the constructor's refusal: a size within
 /// the document's resolution, an area on both sides of the axis it turns about.
 pub(crate) fn build(
     ex: &Exchange,
@@ -199,7 +203,17 @@ pub(crate) fn build(
     let plan = read(ex, body.entity, &body.context)?;
     let (context, mut notes) = (&body.context, Vec::new());
     let made = match plan {
-        Plan::Primitive(of) => cx.metered(work, |cx| primitive(of, cx)),
+        Plan::Primitive(of) => {
+            if let Primitive::Torus(_, [major, minor]) = of {
+                let (hole, zone) = (major - minor, cx.doc.resolution().zone().mm());
+                // `torus` makes one of these a horn torus.
+                if hole <= zone {
+                    let entity = body.entity;
+                    return Err(BuildError::RingCloses { entity, hole, zone });
+                }
+            }
+            cx.metered(work, |cx| primitive(of, cx))
+        }
         Plan::Extruded(area, by) => {
             let region = area.region(ex, context, cx, work)?;
             cx.metered(work, |cx| extruded(&region, &area.frame, by, cx))
@@ -224,7 +238,21 @@ pub(crate) fn build(
             if by > zone {
                 notes.push(Note::TurnClosed { solid, written, by });
             }
-            cx.metered(work, |cx| revolved(&region, &area.frame, angle, cx))
+            let made = cx.metered(work, |cx| revolved(&region, &area.frame, angle, cx));
+            if let Ok(made) = &made {
+                let rounded =
+                    ROUNDED * ((area.frame.origin() - Point3::ORIGIN).length() + reach.far);
+                for at in pinches(made) {
+                    let height = (at - area.frame.origin()).dot(area.frame.y().as_vec());
+                    let hole = Area::hole(&region, height, zone);
+                    if hole > rounded {
+                        let entity = solid;
+                        return Err(BuildError::RingCloses { entity, hole, zone });
+                    }
+                    notes.push(Note::PinchedOnAxis { solid, at });
+                }
+            }
+            made
         }
     };
     made.map(|made| (made, notes)).map_err(|cause| {
@@ -236,6 +264,12 @@ pub(crate) fn build(
             cause: Box::new(cause),
         }
     })
+}
+
+/// The points at which `body` touches itself alone.
+fn pinches(body: &Brep) -> impl Iterator<Item = Point3> + '_ {
+    let at = |of: scx_brep::Pinch| Some(body.vertex(of.vertex)?.point());
+    pinched(body).into_iter().filter_map(at)
 }
 
 /// The region of the plane of `frame` moved by `by`.

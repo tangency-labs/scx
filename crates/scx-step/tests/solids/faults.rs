@@ -106,6 +106,48 @@ fn a_size_too_small_for_a_body() {
     assert_eq!(unbuilt.why.name(), "size");
 }
 
+/// A ring whose hole the document does not tell from none is refused with how wide it is, however
+/// the file gives it, and no other body with it. One a little wider is a ring.
+#[test]
+fn a_ring_that_closes() {
+    let turned = |x: f64, radius: f64| {
+        let record = format!(
+            "REVOLVED_AREA_SOLID('',#50,#61,6.283185307179586);
+#50=CURVE_BOUNDED_SURFACE('',#51,(#52),.F.);
+#51=PLANE('',#30);
+#52=OUTER_BOUNDARY_CURVE('',(#53),.F.);
+#53=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#54);
+#54=CIRCLE('',#55,{radius:?});
+#55=AXIS2_PLACEMENT_3D('',#56,$,$);
+#56=CARTESIAN_POINT('',({x:?},7.,0.));
+#60=DIRECTION('',(0.,1.,0.));
+#61=AXIS1_PLACEMENT('',#32,#60)"
+        );
+        beside(&record)
+    };
+    let torus = |major: f64, minor: f64| beside(&format!("TORUS('',#31,{major:?},{minor:?})"));
+    for (major, minor) in [(10.0, 9.9999999), (10.0, 9.999995), (0.1, 0.0999999)] {
+        for text in [torus(major, minor), turned(major, minor)] {
+            assert_eq!(unbuilt(&text), "step_ring_closes", "{major}, {minor}");
+            let why = &read(&text).unbuilt[0].why;
+            let BuildError::RingCloses { entity, hole, zone } = *why else {
+                panic!("{why:?}");
+            };
+            assert_eq!((entity, zone), (40, 1e-5));
+            near(hole, major - minor, 1e-6, "hole");
+            assert!(why.to_string().contains("solid #40"), "{why}");
+        }
+    }
+    for text in [torus(10.0, 9.9999), turned(10.0, 9.9999)] {
+        let got = read(&text);
+        assert_eq!(got.built.len(), 2, "{:?}", got.unbuilt);
+        for b in &got.built {
+            assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+            assert!(b.notes.is_empty(), "{:?}", b.notes);
+        }
+    }
+}
+
 /// Every way to build a file's bodies gives the same solid, and the same refusal.
 #[test]
 fn no_option_makes_another_of_it() {

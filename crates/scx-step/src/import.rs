@@ -15,6 +15,7 @@ use scx_make::MakeError;
 use scx_mass::MassError;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
+use scx_num::vector3d::Point3;
 use scx_p21::P21Error;
 use scx_planar::CurveRegionsError;
 use scx_ssi::SsiError;
@@ -264,6 +265,17 @@ pub enum BuildError {
         /// Why.
         cause: AreaFault,
     },
+    /// A ring (a `TORUS`, an area turned about an axis beside it) whose hole is no wider than what
+    /// the document tells apart: its constructor would close the hole to a point, and the body
+    /// touch itself there, which the file does not say.
+    RingCloses {
+        /// The solid.
+        entity: u64,
+        /// The radius of the hole, mm.
+        hole: f64,
+        /// The document's zone, mm: the hole is to be wider.
+        zone: f64,
+    },
     /// The import check failed to run.
     Check(CheckError),
     /// The body has more entities than a table holds.
@@ -297,6 +309,7 @@ impl BuildError {
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
             | Self::Folded { .. }
+            | Self::RingCloses { .. }
             | Self::Unfinished(_)
             | Self::PastPatch { .. }
             | Self::GapPastBody { .. } => ErrorKind::Refused,
@@ -343,6 +356,7 @@ impl BuildError {
             Self::Mass { cause, .. } => cause.name(),
             Self::Solid { cause, .. } => cause.name(),
             Self::Area { cause, .. } => cause.name(),
+            Self::RingCloses { .. } => "step_ring_closes",
             Self::Check(e) => e.name(),
             Self::TableFull(e) => e.name(),
             Self::Stitch(e) => e.name(),
@@ -425,6 +439,11 @@ impl fmt::Display for BuildError {
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
             Self::Solid { entity, cause } => write!(f, "solid #{entity}: {cause}"),
             Self::Area { entity, cause } => write!(f, "area #{entity}: {cause}"),
+            Self::RingCloses { entity, hole, zone } => write!(
+                f,
+                "solid #{entity} is a ring round a hole of radius {hole:e} mm, not over the \
+                 {zone:e} mm the document tells apart"
+            ),
             Self::Check(e) => write!(f, "{e}"),
             Self::TableFull(e) => write!(f, "{e}"),
             Self::Cancelled => f.write_str("STEP import cancelled"),
@@ -872,6 +891,16 @@ pub enum Note {
         /// The widest that slit would be, mm.
         by: f64,
     },
+    /// The area of a solid of revolution meets its axis at a point alone, as a triangle turned
+    /// about its corner: two cones, or the two sides of a ring with no hole, meet there at one
+    /// point. The solid is as the file says it and touches itself there, which its check finds
+    /// too (`vertex_not_manifold`). One each point.
+    PinchedOnAxis {
+        /// The solid.
+        solid: u64,
+        /// Where, mm.
+        at: Point3,
+    },
     /// The face is narrower than the document's zone (a sliver, the pin's `slivers`): it is
     /// left out, its short edges' vertices made one and each pair of its long edges, certified
     /// within the zone of each other, made one edge, so the faces either side of it meet.
@@ -1240,6 +1269,7 @@ impl scx_brep::Located for BuildError {
             | Self::Folded { .. }
             | Self::Solid { .. }
             | Self::Area { .. }
+            | Self::RingCloses { .. }
             | Self::Check(..)
             | Self::TableFull(..)
             | Self::Exhausted(..)

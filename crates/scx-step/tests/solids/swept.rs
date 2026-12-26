@@ -5,8 +5,9 @@
 use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_check::Finding;
 use scx_num::error::ErrorKind;
-use scx_num::fmath::{asinh, cos, hypot, sin};
+use scx_num::fmath::{asinh, cos, hypot, powi, sin};
 use scx_step::{BuildError, Note};
 
 use super::*;
@@ -645,6 +646,107 @@ fn what_is_corrected_is_said() {
             }
             notes => panic!("{short}: {notes:?}"),
         }
+    }
+}
+
+/// The body of the polygon `corners` of `place` turned about y by `angle`.
+fn turned_polygon(place: Place, unit: Unit, corners: &[[f64; 2]], angle: f64) -> Import {
+    let mut d = Draft::new(place);
+    let mut round = corners.to_vec();
+    round.push(corners[0]);
+    let curve = d.polyline(&round);
+    let of = d.in_curve(curve);
+    let text = place.records() + &d.revolved(REVOLVED, of, Y, angle);
+    read(&part(unit, "#40", &text))
+}
+
+/// An area that meets its axis at a corner alone is two cones that meet at one point: built as the
+/// file has it, and said, with where. Neither where a side lies on the axis, nor for a part of a
+/// turn, nor of an area a corner of which is a little off the axis: that is a ring.
+#[test]
+fn an_area_turned_about_its_corner() {
+    let pinched = [[0.0, 0.0], [5.0, -3.0], [5.0, 3.0]];
+    for (place, unit) in [(PLAIN, Unit::Mm), (TURNED, Unit::Mm), (TURNED, Unit::Inch)] {
+        let got = turned_polygon(place, unit, &pinched, TAU);
+        let [b] = &got.built[..] else {
+            panic!("{:?}", got.unbuilt);
+        };
+        // Pappus: an area of 15, its centroid 10 / 3 from the axis.
+        let volume = 100.0 * PI * powi(unit.mm(), 3);
+        near(measure(&b.body).volume, volume, volume, "two cones");
+        let [Note::PinchedOnAxis { solid: 40, at }] = b.notes[..] else {
+            panic!("{:?}", b.notes);
+        };
+        let [x, y, z] = place.at.map(|c| c * unit.mm());
+        assert!((at - Point3::new(x, y, z)).length() < 1e-9, "{at:?}");
+        let [Finding::VertexNotManifold { pieces: 2, .. }] = b.findings.list[..] else {
+            panic!("{:?}", b.findings.list);
+        };
+    }
+    let beside = [[0.0, 0.0], [5.0, 0.0], [0.0, 3.0]];
+    for (corners, angle, volume) in [(beside, TAU, 25.0 * PI), (pinched, FRAC_PI_2, 25.0 * PI)] {
+        let got = turned_polygon(PLAIN, Unit::Mm, &corners, angle);
+        let [b] = &got.built[..] else {
+            panic!("{:?}", got.unbuilt);
+        };
+        near(measure(&b.body).volume, volume, volume, "no pinch");
+        assert!(b.notes.is_empty(), "{:?}", b.notes);
+        assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    }
+    // At two corners: said of each.
+    let twice = [
+        [0.0, 0.0],
+        [5.0, -1.0],
+        [5.0, 11.0],
+        [0.0, 10.0],
+        [3.0, 5.0],
+    ];
+    let got = turned_polygon(PLAIN, Unit::Mm, &twice, TAU);
+    let [b] = &got.built[..] else {
+        panic!("{:?}", got.unbuilt);
+    };
+    let volume = 760.0 / 3.0 * PI;
+    near(measure(&b.body).volume, volume, volume, "round a hollow");
+    let mut heights = b.notes.iter().map(|n| match n {
+        Note::PinchedOnAxis { solid: 40, at } => at.y,
+        n => panic!("{n:?}"),
+    });
+    let mut heights = [heights.next(), heights.next(), heights.next()];
+    heights.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(heights, [None, Some(0.0), Some(10.0)]);
+    assert_eq!(b.findings.list.len(), 2, "{:?}", b.findings.list);
+    let off = [[1e-7, 0.0], [5.0, -3.0], [5.0, 3.0]];
+    let got = turned_polygon(PLAIN, Unit::Mm, &off, TAU);
+    assert!(got.built.is_empty());
+    assert_eq!(got.unbuilt[0].why.name(), "step_ring_closes");
+}
+
+/// A disc that touches its axis is a ring with no hole, drawn whole or in two arcs: said as well.
+#[test]
+fn a_disc_that_touches_its_axis() {
+    for whole in [true, false] {
+        let mut d = Draft::new(TURNED);
+        let circle = d.circle([5.0, 2.0], 5.0);
+        let parts = if whole {
+            vec![(circle, true)]
+        } else {
+            let half = [(0.5 * PI, 1.5 * PI), (1.5 * PI, 2.5 * PI)];
+            half.map(|(a, b)| (d.arc(circle, a, b), true)).to_vec()
+        };
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &parts);
+        let of = d.area(&[outer]);
+        let text = TURNED.records() + &d.revolved(REVOLVED, of, Y, TAU);
+        let got = read(&part(Unit::Mm, "#40", &text));
+        let [b] = &got.built[..] else {
+            panic!("{:?}", got.unbuilt);
+        };
+        let volume = 250.0 * PI * PI;
+        near(measure(&b.body).volume, volume, volume, "a horn torus");
+        let [Note::PinchedOnAxis { solid: 40, at }] = b.notes[..] else {
+            panic!("{whole}: {:?}", b.notes);
+        };
+        let [x, y, z] = TURNED.point([0.0, 2.0, 0.0]);
+        assert!((at - Point3::new(x, y, z)).length() < 1e-9, "{at:?}");
     }
 }
 
