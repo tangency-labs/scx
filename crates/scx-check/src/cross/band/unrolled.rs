@@ -87,15 +87,14 @@ pub(super) fn unrolled<'a>(
     if step != 0.0 {
         // The stated gap holds over the other parameter's domain; past an open end both run on.
         let on = hull_of(p, (t0, t1)).unwrap_or(at);
-        step = match grown(s, copies, on) {
-            Some(by) => (Ivl::from(step) * Ivl::from(by)).hi,
-            None => {
-                let mut sum = Ivl::from(step);
-                for of in [s, &laid] {
-                    sum = sum + Ivl::from(run_on(of, net, copies, at, on, &mut tick)?);
-                }
-                sum.hi
+        step = if let Some(by) = grown(s, copies, on) {
+            (Ivl::from(step) * Ivl::from(by)).hi
+        } else {
+            let mut sum = Ivl::from(step);
+            for of in [s, &laid] {
+                sum = sum + Ivl::from(run_on(of, net, copies, at, on, &mut tick)?);
             }
+            sum.hi
         };
         if !step.is_finite() {
             return None;
@@ -259,12 +258,11 @@ pub(super) fn over_cuts(
         }
         let gap = net.cut_gap(axis)?;
         if gap != 0.0 {
-            let gap = match grown(s, copies, at) {
-                Some(by) => Ivl::from(gap) * Ivl::from(by),
-                None => {
-                    let on = run_on(s, net, copies, at, at, &mut tick)?;
-                    Ivl::from(gap) + Ivl::from(2.0) * Ivl::from(on)
-                }
+            let gap = if let Some(by) = grown(s, copies, at) {
+                Ivl::from(gap) * Ivl::from(by)
+            } else {
+                let on = run_on(s, net, copies, at, at, &mut tick)?;
+                Ivl::from(gap) + Ivl::from(2.0) * Ivl::from(on)
             }
             .hi;
             let cuts = f64::from(c.1) - f64::from(c.0);

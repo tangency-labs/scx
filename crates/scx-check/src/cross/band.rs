@@ -4817,7 +4817,7 @@ mod tests {
             }
         }
         // with weights, what each side runs on by holds it
-        let weights = scx_nurbs_surface::Net::new(5, 2, vec![1.0, 2.0].repeat(5));
+        let weights = scx_nurbs_surface::Net::new(5, 2, [1.0, 2.0].repeat(5));
         let heavy = scx_nurbs_surface::NurbsSurface::new(
             net.knot_vector(ParamAxis::U).clone(),
             net.knot_vector(ParamAxis::V).clone(),
