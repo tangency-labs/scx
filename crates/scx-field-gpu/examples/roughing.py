@@ -48,11 +48,28 @@ class Grid:
                 or self.pitch <= 0 or self.step_down <= 0 or self.band < 0):
             raise ValueError("invalid preview coordinates, step or band")
 
-    def uniform(self, radius):
+    def square(self, radius):
         if type(radius) is not int or not 0 <= radius <= self.halo:
             raise ValueError("radius in samples must fit the halo")
-        return pack("<4I6fI4x", self.width, self.height, self.layers, self.halo,
-                    self.x, self.y, self.top, self.pitch, self.step_down, self.band, radius)
+        return (2*radius + 1)**2
+
+    def uniform(self, radius, start=0):
+        self.square(radius)
+        return pack("<4I6fII", self.width, self.height, self.layers, self.halo,
+                    self.x, self.y, self.top, self.pitch, self.step_down, self.band, radius, start)
+
+
+def slabs(grid, radius, sample):
+    """Flatten XYZ so even a single large layer splits. Only the tail pads."""
+    if sample:
+        for start in range(0, grid.count, 65536):
+            yield True, start, min(65536, grid.count - start)
+    # Bound footprint submissions by both centre count and loop iterations.
+    square = grid.square(radius)
+    step = min(65536, 64 * (2**24 // (64 * square)))
+    total = grid.width * grid.height
+    for start in range(0, total, step):
+        yield False, start, min(step, total - start)
 
 
 class Roughing:
@@ -74,45 +91,56 @@ class Roughing:
             size=self.size, usage=usage.STORAGE | usage.COPY_SRC | usage.COPY_DST)
         self.staging = device.create_buffer(size=self.size, usage=usage.MAP_READ | usage.COPY_DST)
 
-        def stage(name, width, height, depth=1):
+        def stage(name):
             pipeline = device.create_compute_pipeline(
                 layout="auto", compute={"module": module, "entry_point": name})
             group = device.create_bind_group(
                 layout=pipeline.get_bind_group_layout(0),
                 entries=[{"binding": i, "resource": {"buffer": buf}}
                          for i, buf in enumerate((self.uniform, self.columns, self.output), start=4)])
-            return pipeline, group, (width + 7) // 8, (height + 7) // 8, depth
+            return pipeline, group
 
-        self._sample = stage("sample_columns", w, h, grid.layers)
-        self._reduce = stage("footprint", grid.width, grid.height)
+        self._sample = stage("sample_columns")
+        self._reduce = stage("footprint")
 
-    def run(self, radius, *, refresh=False, budget=None, cancelled=None):
-        """Return row-major packed depths. Budget covers new field evaluations only."""
+    def run(self, radius, *, refresh=False, budget=None, footprint_budget=None, cancelled=None):
+        """Charge field points and optional footprint square visits separately."""
         def poll():
             if cancelled is not None and cancelled():
                 raise CancelledError()
 
         poll()
-        data = self._grid.uniform(radius)
+        grid = self._grid
+        square = grid.square(radius)
         sample = refresh or not self._resident
         if sample and budget is not None:
-            budget._admit(self._grid.count, self.work_per_point)
-        encoder = self.device.create_command_encoder()
+            budget._admit(grid.count, self.work_per_point)
+        if footprint_budget is not None:
+            footprint_budget._admit(grid.width * grid.height, square)
         if sample:
+            # Invalidate before any writes. A cancelled refresh must start over.
             self._resident = False
-            encoder.clear_buffer(self.columns)
-            encoder.clear_buffer(self.output, 0, 4)
-        stages = (self._sample, self._reduce) if sample else (self._reduce,)
-        for pipeline, group, x, y, z in stages:
+        queue = self.device.queue
+        for field, start, count in slabs(grid, radius, sample):
+            poll()
+            encoder = self.device.create_command_encoder()
+            if field and start == 0:
+                encoder.clear_buffer(self.columns)
+                encoder.clear_buffer(self.output, 0, 4)
+            pipeline, group = self._sample if field else self._reduce
             compute = encoder.begin_compute_pass()
             compute.set_pipeline(pipeline)
             compute.set_bind_group(0, group)
-            compute.dispatch_workgroups(x, y, z)
+            compute.dispatch_workgroups((count + 63) // 64)
             compute.end()
-        encoder.copy_buffer_to_buffer(self.output, 0, self.staging, 0, self.size)
-        poll()
-        self.device.queue.write_buffer(self.uniform, 0, data)
-        self.device.queue.submit([encoder.finish()])
+            last = not field and start + count == grid.width * grid.height
+            if last:
+                encoder.copy_buffer_to_buffer(self.output, 0, self.staging, 0, self.size)
+            queue.write_buffer(self.uniform, 0, grid.uniform(radius, start))
+            queue.submit([encoder.finish()])
+            if cancelled is not None and not last:
+                # At most one slab outstanding when a caller can cancel.
+                queue.on_submitted_work_done_sync()
         self.staging.map_sync(wgpu.MapMode.READ)
         try:
             poll()

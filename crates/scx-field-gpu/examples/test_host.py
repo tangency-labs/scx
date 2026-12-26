@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock
 
 from host import Budget, Exhausted, Preview, Unsupported
-from roughing import Grid, Roughing
+from roughing import Grid, Roughing, slabs
 
 
 class Admission(unittest.TestCase):
@@ -85,6 +85,39 @@ class CutterGrid(unittest.TestCase):
         for invalid in [-1, 0.5, 2]:
             with self.assertRaises(ValueError):
                 self.grid.uniform(invalid)
+
+    def test_slab_coverage(self):
+        for grid in [replace(self.grid, width=257, height=257, layers=3),
+                     replace(self.grid, width=201, height=211, halo=32),
+                     replace(self.grid, width=1, height=1, layers=65535)]:
+            for sample in (False, True):
+                seen = [0, 0]
+                for field, start, count in slabs(grid, grid.halo, sample):
+                    self.assertEqual(start, seen[field])
+                    self.assertEqual(start % 64, 0)
+                    self.assertTrue(1 <= count <= 65536)
+                    if not field:
+                        self.assertLessEqual(count * grid.square(grid.halo), 2**24)
+                    seen[field] += count
+                self.assertEqual(seen, [grid.width * grid.height, grid.count if sample else 0])
+
+    def test_cancel_waits_for_only_one_slab_and_discards_residency(self):
+        host = Roughing.__new__(Roughing)
+        host.device = Mock()
+        host._grid = replace(self.grid, width=257, height=257)
+        host.work_per_point = 3
+        host._resident = True
+        host._sample = (Mock(), Mock())
+        host.columns, host.output, host.uniform = Mock(), Mock(), Mock()
+        budget = Budget(host._grid.count * 3)
+        queue = host.device.queue
+        with self.assertRaises(CancelledError):
+            host.run(1, refresh=True, budget=budget,
+                     cancelled=lambda: queue.on_submitted_work_done_sync.called)
+        queue.submit.assert_called_once()
+        queue.on_submitted_work_done_sync.assert_called_once()
+        self.assertFalse(host._resident)
+        self.assertEqual(budget.used, budget.limit)
 
     def test_reject_unrepresentable_inputs(self):
         for args in [dict(width=0), dict(layers=65536), dict(halo=-1), dict(pitch=0),

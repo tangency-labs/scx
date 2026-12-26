@@ -4,7 +4,7 @@ from argparse import ArgumentParser
 from array import array
 from base64 import b64encode
 from concurrent.futures import CancelledError
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
 from statistics import median
@@ -15,7 +15,7 @@ from time import perf_counter
 from wgpu.utils import get_default_device
 
 from host import Budget, Exhausted, Preview, Unsupported
-from roughing import Grid, Roughing
+from roughing import Grid, Roughing, slabs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scx-field-eval" / "examples"))
 from query import query
@@ -96,12 +96,56 @@ def check_edges(device, preview):
         word = host.run(radius, budget=fresh)[0]
         if (word & 65535, word >> 16) != pair:
             raise RuntimeError("unexpected boundary or halo result")
-    # Negative X is outside sqrt's domain only in the halo. Reject even
-    # with a zero-radius footprint that never reads that column.
+    # Division by zero occurs only in the first slab's first halo row.
+    # Keep the failure across slabs even when the disk skips that row.
     scalar = check_output([preview, "--scalar"], text=True)
-    bad = Roughing(device, scalar, Grid(5, 3, 2, 1, 0, 1, 1, 0.25, 1, 0))
+    bad = Roughing(device, scalar, Grid(32768, 4, 1, 1, 1, .25, .25, .25, 1, 0))
     expect(Unsupported, lambda: bad.run(0))
     expect(Unsupported, lambda: bad.run(0))
+
+    # A single layer can exceed a slab. Cancel a refresh after its first
+    # submission. A radius change now needs a fresh reservation and a full retry.
+    wide = Grid(257, 257, 3, 1, -11, -11, 13, 1/16, 1, 0)
+    host = Roughing(device, check_output([preview, "--bench"], text=True), wide)
+    original = host.run(1)
+    stop = iter((False, False, True))
+    expect(CancelledError, lambda: host.run(1, refresh=True, cancelled=lambda: next(stop)))
+    expect(Exhausted, lambda: host.run(0, budget=Budget(0)))
+    footprint = Budget(wide.width * wide.height * 9)
+    retry = host.run(1, footprint_budget=footprint, cancelled=lambda: False)
+    if original != retry or footprint.used != footprint.limit:
+        raise RuntimeError("incomplete slab retry or footprint charge")
+    expect(Exhausted, lambda: host.run(0, footprint_budget=footprint))
+    if host.run(1, budget=Budget(0)) != original:
+        raise RuntimeError("radius reuse changed the result")
+
+
+def decimal_check(device, shader, worker, path, x):
+    """Measure rather than assume agreement when the shader rounds the grid."""
+    grid = Grid(17, 17, 161, 2, x, .7, 4.1, .1, .025, 2**-16)
+
+    def pairs(g):
+        host = Roughing(device, shader, g)
+        _, near, inside = reference(worker, path, g)
+        for radius in range(g.halo + 1):
+            cpu = disk(g, near, inside, radius)
+            yield from zip(cpu, host.run(radius), strict=True)
+
+    raw = pairs(replace(grid, band=0))
+    banded = pairs(grid)
+    total = changed = caught = band_changes = ambiguous = 0
+    for (cpu, gpu), (cpu_band, gpu_band) in zip(raw, banded, strict=True):
+        total += 1
+        band_changes += cpu_band != gpu_band
+        lo, hi = gpu_band & 65535, gpu_band >> 16
+        ambiguous += lo != hi
+        if cpu != gpu:
+            changed += 1
+            # Count coverage only when both raw pairs fit in the GPU band.
+            caught += lo < hi and all(lo <= (word & 65535) and (word >> 16) <= hi
+                                      for word in (cpu, gpu))
+    print(f"0.1 mm pitch, x={x}: {total} pairs, {changed} raw differences, "
+          f"{caught} covered, {ambiguous} GPU ambiguities, {band_changes} banded differences")
 
 
 def milliseconds(fn):
@@ -143,9 +187,15 @@ def check(device, preview, worker, graph_path):
 
     print(f"{GRID.count} sites, {budget.used} field work units")
     print(f"direct points: {20*GRID.count} bytes, {milliseconds(direct):.3f} ms")
-    print(f"radius 6: {48+host.size} bytes, "
+    jobs = len(list(slabs(GRID, 6, True)))
+    print(f"radius 6: {jobs} submissions, {48*jobs+host.size} bytes, "
           f"{milliseconds(lambda: host.run(6, refresh=True)):.3f} ms full, "
           f"{milliseconds(lambda: host.run(6)):.3f} ms reusing columns")
+    print(f"radius 6, polling: "
+          f"{milliseconds(lambda: host.run(6, refresh=True, cancelled=lambda: False)):.3f} ms")
+    # On the second grid, move just off the wall while retaining the same f32 origin.
+    for x in (.7, .70000001):
+        decimal_check(device, shader, worker, graph_path, x)
     return maps
 
 
