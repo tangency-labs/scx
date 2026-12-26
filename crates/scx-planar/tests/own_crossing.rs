@@ -160,3 +160,61 @@ fn a_side_that_runs_back_over_itself_in_a_thin_loop_is_refused() {
         "{got:?}"
     );
 }
+
+/// The same plate with the top side's handles at `(-e, 5 + up)` and `(10 + e, 5 + up)`.
+fn plate(e: f64, up: f64) -> Vec<Segment> {
+    vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 5.0)),
+        Segment::cubic(
+            p(10.0, 5.0),
+            p(-e, 5.0 + up),
+            p(10.0 + e, 5.0 + up),
+            p(0.0, 5.0),
+        ),
+        Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
+    ]
+}
+
+/// Thin loops of other lengths. The side is `x = 5 + (40 + 6 e) s^3 - 1.5 e s`, so its loop reaches
+/// `(40 + 6 e) (2 / 3^1.5) h^3` along the plate to each side of its crossing, `h^2 = 1.5 e / (40 + 6 e)`,
+/// and `3 up h^2` across it, which is less than the resolution of 1e-5 mm in each row.
+#[test]
+fn a_thin_loop_is_judged_by_its_length() {
+    for (e, up, along) in [
+        (5.0, 0.00003, 0.9449),
+        (1.0, 0.0001, 0.1043),
+        (0.1, 0.0003, 0.003_509),
+        (0.01, 0.001, 0.000_111_7),
+        (0.003, 0.001, 0.000_018_37),
+    ] {
+        let h2: f64 = 1.5 * e / (40.0 + 6.0 * e);
+        let reach = 1.5 * e * h2.sqrt() * 2.0 / 27.0_f64.sqrt();
+        assert!((reach - along).abs() < 1e-3 * along, "{e}: {reach}");
+        assert!(3.0 * up * h2 < 1e-5, "{e}");
+        let got = drawn(plate(e, up)).unwrap_err();
+        assert!(touches_itself(&got, LoopId::Outer, 2), "{e}: {got:?}");
+    }
+}
+
+/// A loop no point of which is further than the resolution from its crossing, 3.5e-6 mm at most, is
+/// one point to a region, which is built as before.
+#[test]
+fn a_loop_within_the_resolution_all_round_is_built() {
+    let region = drawn(plate(0.001, 0.0001)).unwrap();
+    assert!((region.area() - 50.0).abs() < 1e-3, "{}", region.area());
+}
+
+/// A curve with its handles 167 m out whose ends pass each other 0.001 mm apart, short of meeting: it would cross
+/// itself at -1.0e-9 and 1 + 1.0e-9 of its length. No loop, so an open chain of it is built.
+#[test]
+fn a_curve_that_would_cross_itself_just_past_its_ends_is_built() {
+    let curve = Segment::cubic(
+        p(0.000_382_420_438_608_981_67, 0.000_322_109_599_351_134_8),
+        p(127_473.483_268_992_01, 107_369.869_594_381_3),
+        p(-127_473.912_747_451_48, -107_369.359_699_588_24),
+        p(-0.000_382_421_727_044_292_53, -0.000_322_108_069_666_835_65),
+    );
+    let got = Polycurve::new(vec![curve], Resolution::default());
+    assert!(got.is_ok(), "{got:?}");
+}
