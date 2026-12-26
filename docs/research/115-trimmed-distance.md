@@ -29,7 +29,7 @@ gives (S − p) · Sᵤ and (S − p) · Sᵥ. A closed UV cell is resolved if a
 one of these tests succeeds.
 
 - An interval lower bound on distance exceeds the radius.
-- Either derivative interval excludes zero.
+- Either derivative interval excludes zero and the crease check below passes.
 - The entire cell is proved outside by the face's pcurve enclosures.
 
 A centre sample cannot stand in for the last test. Subdivide unresolved
@@ -45,15 +45,22 @@ the degree. A knot of multiplicity equal to the degree keeps the surface
 continuous but may give a crease.
 
 At a retained local minimum on such a knot the one-sided derivatives of
-squared distance in that direction must satisfy D₋ ≤ 0 ≤ D₊. Consequently
-their hull must contain zero even if neither derivative vanishes. This
-applies independently along the two axes at a crossing. To include both
-sides, extend each cell endpoint on a crease one representable number
-across the knot **for the jet alone**. The knot then lies strictly inside
-the jet box, so the enclosure visits both spans. No further knot can lie
-strictly between the endpoint and that neighbour. Test the trim on the
-original cell. Each jet piece costs ⌈((p + 1)(q + 1))² / 256⌉ units, the
-Bernstein pair count in multiples of a bicubic piece, rounded up.
+squared distance in that direction must satisfy D₋ ≤ 0 ≤ D₊. If a cell's
+slope is strictly positive, descent is toward its lower end. A crease
+at its upper end cannot hold a minimum because D₋ is positive there.
+At a lower crease check that the adjoining slope is also strictly
+positive. Reverse the ends and signs for a strictly negative slope.
+A range containing zero cannot exclude a minimum in this direction.
+
+The neighbouring strip extends one representable step across the knot.
+No further knot can lie strictly inside it. Along a transverse crease
+the two pieces agree on the same curve, so the tangential derivative
+agrees too. This holds separately for each one-sided derivative at a
+crossing. The cell therefore needs at most three pieces, its own and
+one per direction. Only the original cell enters the trim test. Each
+jet piece costs ⌈((p + 1)(q + 1))² / 256⌉ units, the Bernstein pair count
+in multiples of a bicubic piece, rounded up.
+
 For a sphere the initial cell is the face's UV cover in a bounded longitude
 window. On a coordinate axis through the centre the only possible interior
 minimum is the nearer pole. Strict exclusion of that latitude by the cover
@@ -280,6 +287,18 @@ is still exactly −1/32 mm. The body-query tests also cover a V-shaped
 crease, a crossing of two rational creases and a degree (7, 2) peak, each
 with and without a hole over the closest point.
 
+On the unit square with z = |2u − 1| the point (1/2, 1/2, 2) sees a
+ridge in squared distance at u = 1/2. A joined slope range over both
+sides contains zero. With a 2.5 mm radius the previous check at
+`1460d1048` stayed inconclusive after 174 units. The directional test
+excludes both spans in 12 units, also with u and v exchanged.
+The same surface viewed from (1/2, 1/2, −1/8) still retains the trough
+minimum unless the hole removes it. On a flat degree-one unit square
+with eight equal spans per axis, query (−1, −1, 1) and radius 4 mm, the
+cost of exclusion falls from 507 to 143 units. Both versions spend
+23 on setup. The old one reads 484 pieces and the new one reads 64
+cells and 56 neighbouring strips.
+
 A separate experiment compared signed queries against 41ae8df60. For
 four more saddle variants take degree (p, 2), m equal clamped spans in u
 with internal multiplicity p, and one span in v. In both caps use rows
@@ -295,17 +314,23 @@ of the longest original box side. Pick the zero-based anchor by the
 floor of the same index's base-7 value times the number of anchors.
 Allow 50 million units per query. Both runs used the same coordinates.
 
-| Input | Answered before / 256 | Answered after / 256 | Work before | Work after |
-| --- | ---: | ---: | ---: | ---: |
-| Degree one test | 177 | 256 | 117035 | 134693 |
-| p = 2, m = 2 | 182 | 256 | 120687 | 141467 |
-| p = 4, m = 1 | 182 | 256 | 133899 | 163953 |
-| p = 7, m = 1 | 182 | 256 | 151411 | 193479 |
-| p = 7, m = 2 | 182 | 256 | 153711 | 195233 |
-| AP203 moon_buggy | 148 | 166 | 418112 | 454161 |
-| AP203 bull | 237 | 237 | 48159 | 48159 |
-| AP203 filler | 160 | 160 | 143098 | 143098 |
-| AP203 piston | 140 | 140 | 182965 | 182965 |
+The first crease implementation (`1460d1048`) joined the slope ranges.
+Replaying all 2,304 probes with the directional test preserved every
+answer and undecided reason. Work fell for 250 probes and rose for
+none. Total work went from 1,657,208 to 1,653,928 units. These counts
+measure charged work, without a timing comparison.
+
+| Input | Answered before / 256 | Answered after / 256 | Work before | Work, joined | Work, directional |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Degree one test | 177 | 256 | 117035 | 134693 | 134229 |
+| p = 2, m = 2 | 182 | 256 | 120687 | 141467 | 140982 |
+| p = 4, m = 1 | 182 | 256 | 133899 | 163953 | 163953 |
+| p = 7, m = 1 | 182 | 256 | 151411 | 193479 | 193479 |
+| p = 7, m = 2 | 182 | 256 | 153711 | 195233 | 193851 |
+| AP203 moon_buggy | 148 | 166 | 418112 | 454161 | 453212 |
+| AP203 bull | 237 | 237 | 48159 | 48159 | 48159 |
+| AP203 filler | 160 | 160 | 143098 | 143098 | 143098 |
+| AP203 piston | 140 | 140 | 182965 | 182965 | 182965 |
 
 The last four inputs are from the [STEP Tools AP203 samples](https://www.steptools.com/docs/stpfiles/ap203/index.html),
 each named file with extension `.stp`. These counts apply to this branch's
