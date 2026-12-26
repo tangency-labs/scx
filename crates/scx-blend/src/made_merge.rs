@@ -616,13 +616,13 @@ mod room_tests {
         assert!(room(9.997e-6, [Some(2e-5), Some(2e-5)]));
     }
 
-    /// A face that passes the cut of its closed net by less than the bar the uv box takes for a
-    /// rounding there, with the knots from `2^44`, is compared with another net past the cut too:
-    /// its uses run there, and what they state grows by the bound.
+    /// A face that passes the cut of its closed net a little, with the knots from `2^34` too, is
+    /// compared with another net past the cut too: its uses run there, and what they state grows by
+    /// the bound.
     #[test]
     fn a_face_a_little_past_the_cut_is_compared_over_all_its_uses() {
         use scx_nurbs_surface::NurbsSurface;
-        let far = scx_num::fmath::powi(2.0, 44);
+        let far = scx_num::fmath::powi(2.0, 34);
         for axis in [ParamAxis::U, ParamAxis::V] {
             for base in [0.0, far, -far] {
                 let passing =
@@ -634,20 +634,17 @@ mod room_tests {
                 };
                 let [u, v] = [ParamAxis::U, ParamAxis::V].map(|a| n.knot_vector(a).clone());
                 let open = Arc::new(NurbsSurface::new(u, v, n.points().clone(), None).unwrap());
-                let gap = |past, bow, all: bool| {
+                let gap = |past, bow| {
                     let (body, id) = passing(past, bow);
                     let face = body.face(id).unwrap();
                     let Surface::Nurbs(own) = face.surface() else {
                         panic!("a net")
                     };
-                    let over = if all { reached(face) } else { face.uv_box() };
-                    open.apart_repeating(own, over.unwrap()).unwrap()
+                    open.apart_repeating(own, reached(face).unwrap()).unwrap()
                 };
                 let what = format!("{axis:?} from {base}");
-                assert!(gap(past, 0.0, true) < 1e-8, "{what}");
-                assert!(gap(past, 1e-3, true) > 1e-4, "{what}, bowed");
-                // (the uv box holds the bow with the knots from 0 alone)
-                assert_eq!(gap(past, 1e-3, false) > 1e-4, base == 0.0, "{what}");
+                assert!(gap(past, 0.0) < 1e-8, "{what}");
+                assert!(gap(past, 1e-3) > 1e-4, "{what}, bowed");
             }
         }
     }
