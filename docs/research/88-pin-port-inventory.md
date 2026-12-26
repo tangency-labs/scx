@@ -167892,7 +167892,7 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 ## PF9129 and PF9256 as built (2026-12-25): a round keeps its far edge between curved ends, and one rolled past always says so
 
 A round wider than the side beside it, asked to keep that side's far edge (`EdgeOverflow::KeepEdges`, the default), rolled past it and said
-nothing where the edge's ends are curved (row PF9129) or where a side goes on past the edge's end (row PF9256).
+nothing where the edge's ends are curved (row PF9129) or where a side goes on past the edge's end (row PF9256; kept since row PF9187).
 
 - `outline/open_ends.rs`: the kept round's strip runs on past an end that is a plane or a hollow curved face facing out along the
   edge, into clear air, and the end face cuts it. An end that bulges, one that turns out past the edge, and a strip another face stands in are left to
@@ -167914,9 +167914,7 @@ nothing where the edge's ends are curved (row PF9129) or where a side goes on pa
   taken past it carries `NotHonoured::EdgeRolledPast`. A far edge that is itself picked is passed over there and hides none past the other face (a step
   0.5 high before a wall, both its edges picked, which PF9073 builds). Keeping stays a preference, never a refusal; `RollPast` says nothing.
 - `used_up` does not take a top whole for a round asked to keep an edge the top reaches.
-- An edge 10 long, a top 10 wide, 20 high, round of 11, asked to keep: the side in line with the edge past its end (arc of 30, or straight), and the arc
-  turned in by 5 degrees, give 259.516519 with the warning. That arc on planes gave 410.946156 before, with no warning. Asked to roll past, planes
-  still give 410.946156 there and nets 259.516519: not cured here.
+- Beside a side the edge runs on into smoothly the round keeps the edge and ends square (row PF9187), so this route is not asked there.
 - Rolled past with the warning, not kept, on nets alone: ball bites, conical bites and bores that lean. The bound above does not come within the
   tolerance in 256 pieces: it adds up pieces no one line crosses together. The same bites stored keep the edge.
 - With promotion off, nets of upright bites keep the edge as with it on. Where the edge is not kept beside a curved net, no other route builds the round then

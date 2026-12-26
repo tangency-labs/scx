@@ -1628,14 +1628,13 @@ fn a_round_that_does_not_keep_the_far_edge_says_so() {
 }
 
 /// A round of 11 on an edge 10 long of a top 10 wide, where the side goes on past the edge's end in
-/// line with it, straight or as an arc of 30: it rolls past the top's far edge, ending square at the
-/// edge's end, and says so. Asked to roll past it is the same round and says nothing. Row PF9256: it said
-/// nothing in either case.
+/// line with it, straight or as an arc of 30: it keeps the top's far edge (row PF9187), or rolls past it where
+/// asked to, ending square at the edge's end, and has nothing to say in either case. Row PF9256: asked to
+/// keep the edge it rolled past, and nothing said so.
 #[test]
-fn a_round_beside_a_side_that_goes_on_says_it_rolls_past() {
+fn a_round_beside_a_side_that_goes_on_in_line_does_as_asked() {
     let far = [30.0 * fmath::cos(0.2) - 30.0, 10.0 + 30.0 * fmath::sin(0.2)];
     let straight = [0.0, 16.0];
-    let want = arc_over(11.0, false, &|_| 10.0);
     let mut cases = Cases::default();
     for (what, to, side) in [
         ("arc", far, arc([-30.0, 10.0], 30.0, 0.2, -0.2)),
@@ -1653,10 +1652,11 @@ fn a_round_beside_a_side_that_goes_on_says_it_rolls_past() {
         for (form, b) in [("planes", &b), ("nets", &nets)] {
             let e = edge_at(b, [0.0, 5.0, 20.0]);
             for law in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+                let want = arc_over(11.0, law == EdgeOverflow::KeepEdges, &|_| 10.0);
                 for proofs in [Proofs::Sample, Proofs::Prove] {
                     let said = law_round(b, e, 11.0, law, proofs).and_then(|(took, past)| {
                         let said = format!("took {took}, wanted {want}, rolled past {past}");
-                        if (took - want).abs() < 1e-5 && past == (law == EdgeOverflow::KeepEdges) {
+                        if (took - want).abs() < 1e-5 && !past {
                             Ok(said)
                         } else {
                             Err(said)
