@@ -305,8 +305,13 @@ pub(crate) fn covering(
 /// Whether the wall over `side` whose plane passes the end `v` of `pick`, its unit normal `out` out of its
 /// material, stops short of the blend of `ask` (row `PF9065`): the blend's contact line on `side` meets
 /// the wall's foot, but on the edge's other face the wall's plane reaches its contact line only past the wall
-/// that ends this one, a wall facing away from `v` along the edge (`back`), or past the foot's end. A wall whose
-/// side of the edge ends before any wall turns it away is not short: it ends a window's blend on its plane.
+/// that ends this one, or past the foot's end.
+///
+/// Only a return ends a wall: the face that adjoins the foot's end at a re-entrant turn and faces away from `v`
+/// along the edge (`back`). Its plane, carried on, is what cuts the section, so the face itself need not
+/// come near the blend, however little of it there is. A foot that runs out at the part's far face, with no return there,
+/// ends nothing: the wall's plane closes the blend as it closes a plain mitre (row `PF9696`). A stop
+/// at that foot's end would put a step into a window's blend at the slightest draft.
 ///
 /// The section lies in the triangle of the edge and its two contact lines and holds both, so no part of it stays
 /// on the plane further along than the farther of the two.

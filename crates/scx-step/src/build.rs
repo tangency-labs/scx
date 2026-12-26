@@ -42,7 +42,7 @@ use crate::geom::{self, NotMade};
 use crate::import::{
     AsSurfaces, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
-use crate::read::read_with;
+use crate::read::{Whole, read_with};
 use crate::skeleton::{Loop, boolean, get, reference, refs, wrong};
 use crate::tessellated::Reads;
 use crate::{
@@ -1037,7 +1037,9 @@ pub fn import(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> core::result::Result<Import, StepError> {
-    let (mut read, holders) = read_with(ex, opts, None)?;
+    let Whole {
+        mut read, holding, ..
+    } = read_with(ex, opts, None)?;
     let mut raised = Vec::new();
     let mut all = |bodies: &[ImportedBody]| {
         let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
@@ -1068,9 +1070,9 @@ pub fn import(
     let mut meshes = Vec::new();
     if !read.meshes.is_empty() {
         let mut reads = Reads::new(ex, cx.doc, cx.stop);
-        if reads.fail(&read.meshes, &holders) {
+        if reads.fail(&read.meshes, &holding) {
             // What was left out for a solid or set that does not read is listed and placed too.
-            read = read_with(ex, opts, Some(&mut reads))?.0;
+            read = read_with(ex, opts, Some(&mut reads))?.read;
         }
         meshes = reads.of(&read.meshes);
     }

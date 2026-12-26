@@ -2750,10 +2750,24 @@ pub(super) const HELPERS: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
+    use super::super::editions::ENTITIES;
     use super::*;
 
-    /// The entity names of AP242, Editions 1 to 4, one a line (`tests/data/NOTICE`).
-    const AP242: &str = include_str!("../../tests/data/ap242_entity_names.txt");
+    /// The kinds of these lists that AP242 has in no edition: of other schemas, or of a draft of it.
+    const NOT_AP242: &[&str] = &[
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM",
+        "COMMON_DATUM_LIST",
+        "COMPOSITE_ASSEMBLY_DEFINITION",
+        "DOCUMENT_WITH_CLASS",
+        "MECHANISM",
+        "PERCENTAGE_LAMINATE_DEFINITION",
+        "PERCENTAGE_PLY_LAMINATE_TABLE",
+        "PLY_LAMINATE_DEFINITION",
+        "REPOSITIONED_TESSELLATED_GEOMETRIC_SET",
+        "RIB",
+        "SURFACE_CURVE_SWEPT_FACE_SOLID",
+        "THICKNESS_LAMINATE_DEFINITION",
+    ];
 
     /// All kinds of the lists.
     fn all() -> Vec<&'static str> {
@@ -2780,7 +2794,8 @@ mod tests {
     #[test]
     fn every_entity_of_ap242_stands_somewhere() {
         let all = all();
-        let names: Vec<&str> = AP242.lines().collect();
+        let names = ENTITIES.lines().filter_map(|l| l.split(' ').next());
+        let names: Vec<&str> = names.collect();
         assert_eq!(names.len(), 2417);
         assert!(names.is_sorted());
         let missing: Vec<_> = names
@@ -2788,6 +2803,12 @@ mod tests {
             .filter(|n| all.binary_search(n).is_err())
             .collect();
         assert!(missing.is_empty(), "{missing:?}");
+        let others: Vec<_> = all
+            .iter()
+            .filter(|n| names.binary_search(n).is_err())
+            .copied()
+            .collect();
+        assert_eq!(others, NOT_AP242);
     }
 
     /// No group's name stands twice, [`POINTERS`] names groups, and [`ABOUT`] kinds of the others.

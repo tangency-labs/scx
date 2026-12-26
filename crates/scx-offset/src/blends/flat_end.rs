@@ -2,16 +2,18 @@
 //! The flat ends of the blends that follow a move ([`scx_blend::flat_ends`], row `PF9454`): each
 //! comes off with its blend, is made again with it, and tells how the blend's end was made.
 //!
-//! A round with a flat end is asked again with [`SurfaceExtension::Tangent`], every other with
-//! [`SurfaceExtension::Follow`]. Where a round's edge had no end that the choice decides and has
+//! Each round is asked again with the choice its ends show ([`scx_blend::ends_shown`], row
+//! `PF9455`), and where an end can have been made with another that parts from it after the move,
+//! the result says so on the round. Where a round's edge had no end that the choice decides and has
 //! one after the move (the log it stood on, now cut flush with it), the body tells neither: the
 //! end follows the face and the result says so on the round.
 
 use super::{
     BTreeMap, BTreeSet, BlendWhy, BodyqError, Brep, Carried, Cx, Done, EdgeId, FaceId, Length,
-    OffsetError, Origin, Section, Surface, Warning, WarningKind, made_between, rules, unsupported,
+    NotHonoured, OffsetError, Origin, Section, Surface, Warning, WarningKind, made_between, rules,
+    unsupported,
 };
-use scx_blend::{BlendAsk, Blended, FlatEnd, SurfaceExtension};
+use scx_blend::{BlendAsk, Blended, EdgeExtension, EndsShown, FlatEnd};
 use scx_brep::{Entity, Origins};
 
 /// The flat ends of the blend `c` of `body`.
@@ -111,10 +113,10 @@ pub(super) fn include(
 }
 
 /// What a blend that follows showed of its end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Shown {
-    /// The choice its end was made by.
-    Made(SurfaceExtension),
+    /// The choices its ends can have been made by.
+    Made(EndsShown),
     /// No end the choice decides.
     Nothing,
 }
@@ -125,20 +127,29 @@ pub(super) fn shown<K>(
     body: &Brep,
     sharp: &Done<K>,
     c: &Carried,
+    carried: &[Carried],
     cx: &Cx<'_>,
 ) -> Result<Option<Shown>, OffsetError> {
     if c.section == Section::Chord || c.supports[0] == c.supports[1] {
         return Ok(None);
     }
-    if !of(body, c, cx)?.is_empty() {
-        return Ok(Some(Shown::Made(SurfaceExtension::Tangent)));
-    }
-    for e in made_between(body, &sharp.body, &sharp.changes, c.supports) {
-        if by_choice(&sharp.body, e, cx)? {
-            return Ok(Some(Shown::Made(SurfaceExtension::Follow)));
-        }
-    }
-    Ok(Some(Shown::Nothing))
+    let flats: Vec<FaceId> = of(body, c, cx)?.iter().map(|x| x.face).collect();
+    let [a, b] = c.supports;
+    let others: Vec<FaceId> = (carried.iter())
+        .filter(|o| o.face != c.face && (o.supports == [a, b] || o.supports == [b, a]))
+        .map(|o| o.face)
+        .collect();
+    let ask = BlendAsk {
+        edges: made_between(body, &sharp.body, &sharp.changes, c.supports)
+            .into_iter()
+            .collect(),
+        size: c.size.clone(),
+        section: c.section,
+    };
+    let round = (body, c.face, flats.as_slice());
+    let shown = scx_blend::ends_shown(round, &others, (&sharp.body, &ask), cx)
+        .map_err(OffsetError::Reblend)?;
+    Ok(Some(shown.map_or(Shown::Nothing, Shown::Made)))
 }
 
 /// [`scx_blend::ends_by_choice`] of `e`.
@@ -148,8 +159,10 @@ pub(super) fn by_choice(body: &Brep, e: EdgeId, cx: &Cx<'_>) -> Result<bool, Off
 
 /// The choice the rounds made again are asked with.
 pub(super) struct Ends {
-    /// [`scx_blend::BlendOptions::surface_extension`].
-    pub(super) extension: SurfaceExtension,
+    /// [`scx_blend::BlendOptions::edge_extensions`]; an edge not listed follows the face.
+    pub(super) listed: Vec<EdgeExtension>,
+    /// The warnings of the rounds whose choice is not told and matters now.
+    parted: Vec<Warning>,
     /// The edges whose end the choice decides now and did not before, each with the round it is of.
     untold: Vec<(EdgeId, FaceId)>,
 }
@@ -160,8 +173,7 @@ impl Ends {
     ///
     /// # Errors
     ///
-    /// [`BlendWhy::Supports`] where rounds made by either choice are asked together: one blend
-    /// has one choice.
+    /// [`BlendWhy::Supports`] where one edge is of two rounds that no one choice made.
     pub(super) fn of<'a>(
         moved: &Brep,
         asks: &[BlendAsk],
@@ -169,30 +181,52 @@ impl Ends {
         (carried, shown): (&[Carried], &[Option<Shown>]),
         cx: &Cx<'_>,
     ) -> Result<Self, OffsetError> {
-        let mut choice: Option<SurfaceExtension> = None;
+        let (mut listed, mut parted) = (Vec::new(), Vec::new());
         let mut untold = Vec::new();
-        for &e in asks.iter().flat_map(|a| &a.edges) {
+        for (ask, &e) in asks
+            .iter()
+            .flat_map(|a| a.edges.iter().map(move |e| (a, e)))
+        {
+            let mut both: Option<(EndsShown, FaceId)> = None;
             let of = |f: &FaceId| carried.iter().position(|c| c.face == *f);
             for (i, &face) in whose(e)
                 .into_iter()
                 .flatten()
                 .filter_map(|f| Some((of(f)?, f)))
             {
-                let one = match shown.get(i) {
-                    Some(Some(Shown::Made(x))) => *x,
+                match shown.get(i) {
+                    Some(Some(Shown::Made(x))) => {
+                        let one = match &both {
+                            None => x.clone(),
+                            Some((y, _)) => {
+                                (y.and(x)).ok_or_else(|| unsupported(face, BlendWhy::Supports))?
+                            }
+                        };
+                        both = Some((one, face));
+                    }
                     Some(Some(Shown::Nothing)) if by_choice(moved, e, cx)? => {
                         untold.push((e, face));
-                        SurfaceExtension::Follow
                     }
-                    _ => continue,
-                };
-                if choice.replace(one).is_some_and(|x| x != one) {
-                    return Err(unsupported(face, BlendWhy::Supports));
+                    _ => {}
                 }
             }
+            let Some((ends, face)) = both else { continue };
+            let one = BlendAsk {
+                edges: vec![e],
+                ..ask.clone()
+            };
+            let kept = ends.on(moved, &one, cx).map_err(OffsetError::Reblend)?;
+            listed.extend(kept.listed);
+            parted.extend(kept.untold.into_iter().map(|(_, vertex)| Warning {
+                entity: Entity::Face(face),
+                kind: WarningKind::PickNotHonoured {
+                    why: NotHonoured::EndChoiceNotTold { vertex },
+                },
+            }));
         }
         Ok(Self {
-            extension: choice.unwrap_or(SurfaceExtension::Follow),
+            listed,
+            parted,
             untold,
         })
     }
@@ -206,7 +240,7 @@ impl Ends {
         cx: &Cx<'_>,
     ) -> Result<Vec<Warning>, OffsetError> {
         if self.untold.is_empty() {
-            return Ok(Vec::new());
+            return Ok(self.parted.clone());
         }
         let edges: BTreeSet<EdgeId> = self.untold.iter().map(|&(e, _)| e).collect();
         let found = scx_blend::ends_that_follow(moved, made, &edges, &mut cx.budget(), cx.stop)
@@ -220,6 +254,7 @@ impl Ends {
                     kind: WarningKind::PickNotHonoured { why },
                 })
             })
+            .chain(self.parted.iter().copied())
             .collect())
     }
 }

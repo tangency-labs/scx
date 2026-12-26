@@ -62,6 +62,110 @@ the mesh API directly. The field registration still accepts one shell.
 
 The mesh oracle treats each input triangle as source geometry. Its tests include a concave shell, a through-hole, a shared-edge ray, an oblique face translated by 2⁴⁰, stale revisions and finite work limits. Each query visits at most one pass over the faces. No speed claim is made for that scan.
 
+## Indexed shell queries
+
+**Read.** `ShellIndex` owns an immutable mesh and builds the existing SCX
+box tree above 32 faces. `BoxTree::visit_pruned` orders siblings by a hint and
+checks each child when entered. Only the order uses rounded point distances.
+A box remains eligible if the positive X ray could meet it, including equality
+at each projected edge. A second reason to keep a box is a possible nearest
+point. A single axis gap rounded down must strictly exceed the best distance
+upper bound before a box can be excluded on distance. Equality retains ties.
+Both exclusions are required to prune. In particular, a point just inside
+the left wall of a cube still needs the far right wall for its sign.
+
+**Measured.** Run `cargo test -p scx-hybrid --test triangle -- --nocapture`.
+The 896-triangle unit cube used 247,812 scan units and 28,729 index units
+across 343 queries. All signed intervals and optional normals agreed with the
+scan, and every interval enclosed the analytic distance. The scan charges
+each visited triangle and can finish early on the boundary. The index charges
+each node and item box tested, including a rejected box. These are work counts
+for queries only. They exclude construction and do not measure elapsed time.
+The indexed and direct results also agreed on all 150 probes of a concave
+224-triangle shell translated by 2⁴⁰ mm on each axis. The work limit regression
+checks success at the measured cost and exhaustion one unit below it.
+
+A skipped face is proved farther than the best upper end. The scan's own enclosure of that
+face can still reach lower by rounding, so near a tie the index may give a tighter lower end,
+or a normal where the scan gives none. A triangle's distance overflows from about 10¹⁵⁴ mm.
+Past 10⁶⁰ mm the index takes the scan, and so refuses where the scan does.
+
+## Indexed native witnesses
+
+**Read.** A finished, immutable `BrepSolid` with more than 16 faces builds
+the same SCX box tree when every trimmed face has a conservative box.
+Each box joins the face's own box with those of its edges and their end
+vertices, each grown by its accuracy record and the model resolution.
+A vertex may stand outside its face's own box. A node contains at least one boundary point. Its outward radius
+about the query therefore bounds the nearest distance from above. Update
+the upper bound on every retained box. Skip a box only when a downward
+rounded separating-axis gap strictly exceeds this bound. The gap test is
+shared with mesh queries in `scx_num::extent3d::Extent3d::separation_lower`.
+
+Pass retained face IDs through the kernel's canonical order. Accept a
+shortlist only when the returned distance and an outward radius to its
+witness both clear all the omitted boxes. Retry a missing or insufficient
+witness on the complete list with the remaining budget. Propagate kernel
+errors. The exactness checks on uncertain witnesses and the solid membership
+classifier can still visit the entire body. The tree does not turn a
+numerical inversion into a distance certificate.
+
+**Measured.** Run `cargo test -p scx-hybrid --lib indexed_ -- --nocapture`.
+On 16 separated blocks (96 faces), all 180 numerical witnesses, including
+their entity IDs and exactness flags, matched the full scan. Work fell from
+91,776 to 9,362 units including box visits. The test checks cancellation and
+each smaller budget on one point. On eight cylinders, 28 probes gave the
+same witnesses or errors and the same signed results or refusals. Both paths
+resolved 20 signed distances. These are deterministic work counts for these
+fixtures. The threshold is a heuristic. Overlapping boxes can cost more
+than a scan and the work remains linear in the worst case.
+
+A box is skipped only when its gap clears the bound by more than the rounding of a computed
+distance at that place, so a query far from the body ties as the full scan does. A face
+left out is not inverted, so it cannot refuse the query either.
+
+A trim may run past the open end of a net. Finishing a body checks at sampled places that it
+does so by no more than its recorded accuracy and the zone, and `Face::bounding_box` is grown
+by that much. Nothing bounds an excursion between those places.
+
+## Spherical meridians
+
+**Read.** A numerical inverse on a sphere can land at the periodic seam.
+The face classifies that foot as near the rim. The boundary search visits
+the seam, but an upper estimate alone cannot rule out a closer point in
+the face interior.
+
+Let c and r be the centre and radius of the supporting sphere. At p
+different from c its unique nearest point lies on the ray from c to p.
+When a circular edge shares that centre and radius, p lies exactly in its
+plane and the ray crosses the open arc, the edge attains that same
+minimum. No interior point can beat it. This argument applies separately
+to each unresolved spherical face. Region classification still determines
+the sign and other surfaces can still prevent an answer.
+
+`Circle::covers_radial_foot` checks signed coordinate axes, encloses the
+coordinate differences and bounds the angle with interval atan2. It
+accepts an angle only when the full enclosure lies strictly between the
+trim ends and includes the numerical inversion on the same turn. It tries
+the principal interval and the two adjacent turns. An uncertain endpoint,
+a tilt, the centre and a box crossing the angle cut decline this evidence.
+The hybrid adapter charges for every edge use tested and skips edges with
+a recorded accuracy. The witness remains numerical. No whole-sphere
+distance is substituted for a point on a removed cap.
+
+**Measured.** The two STEP edits in #504 gave 47 signed distances on 54
+local probes before this change. The seven other probes at x = 19, y = 2
+lay on the seam of the spherical cutter. All 54 now returned distances,
+within 2 × 10⁻¹⁵ mm of the local radial reference. The cavity and recess
+respectively used 30 and 24 probes. These points lie nearest the retained
+wall. The radial reference is invalid beyond a trimmed cap.
+
+Run `cargo test -p scx-hybrid --test meridian` for the same offsets on
+a block with an enclosed void and an open recess after STEP readback.
+The library test `clipped_spherical_wall_cannot_supply_its_missing_pole`
+also checks the discarded cap. The curve regression checks a subnormal
+plane offset, reversed sense and an uncertain trim endpoint.
+
 ## Remaining limits
 
 **Inferred.** A freeform field may require fitted patches with a common trim network, independent checks for missing components and an error budget for each patch and seam. This prototype delegates fitting to the existing recognizers and exposes their faceted fallback. Only one embedded outward triangle shell is admitted. The kernel manifold contract checks structure, orientation and nesting. It is not a general intersection audit of every fitted surface pair.

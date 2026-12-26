@@ -248,16 +248,28 @@ impl Imported {
 /// [`ImportedBody::context`], and an assumption is in [`ImportReport::assumed`]. A body whose
 /// entities are not what its kind needs is skipped with its reason; the rest are read.
 pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
-    Ok(read_with(ex, opts, None)?.0)
+    Ok(read_with(ex, opts, None)?.read)
 }
 
-/// [`read`], and the tessellated solids, shells, wires and sets that others are left out of the
-/// meshes for. Of these, those that did not read with `reads`, where given, are taken for none.
+/// What [`read_with`] finds.
+pub(crate) struct Whole {
+    pub read: Imported,
+    /// The tessellated solids, shells, wires and sets that others are left out of the meshes for.
+    pub holding: BTreeSet<u64>,
+    /// What the read took of the file.
+    pub taken: unused::Taken,
+    /// The file's product structure, the layers of composite parts among its definitions.
+    pub structure: product::ProductStructure,
+}
+
+/// [`read`], and what it is made from. Of the tessellated solids, shells, wires and sets that
+/// others are left out of the meshes for, those that did not read with `reads`, where given, are
+/// taken for none.
 pub(crate) fn read_with(
     ex: &Exchange,
     opts: &ReadOptions,
     reads: Option<&mut Reads<'_>>,
-) -> Result<(Imported, BTreeSet<u64>), StepError> {
+) -> Result<Whole, StepError> {
     if opts.assume_units.is_some_and(|u| !units::assumable(u)) {
         return Err(StepError::BadAssumedUnits);
     }
@@ -741,9 +753,6 @@ pub(crate) fn read_with(
         let bodies = sketched.len();
         warnings.push(ImportWarning::ConstructionBodies { bodies });
     }
-    let taken = bodies.iter().chain(&layers).chain(&construction);
-    let taken = taken.map(|b| b.entity);
-    let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
     // A set of curves that is placed nowhere, or holds what is not read, is reported, though its
     // curves are made.
     let placed = tree.curves.iter().map(|c| c.entity);
@@ -752,8 +761,6 @@ pub(crate) fn read_with(
     let sets_used: BTreeSet<u64> = placed.chain(not_read).collect();
     let all_read = |set: &u64| curves::is_all_read(ex, *set);
     listed.extend(sets_used.into_iter().filter(all_read));
-    let mut read = tessellated::parts(ex, &meshes);
-    read.extend(marks);
     // A tessellated item is used where it is a mesh of the read, not by being listed. The
     // mapped items that lead to one of the others are used, but not all they lead to.
     let items = tree.construction.iter();
@@ -761,18 +768,20 @@ pub(crate) fn read_with(
         listed.insert(i.entity);
         mapped.extend(i.mapped_by.iter().copied());
     }
+    let read = bodies.iter().chain(&layers).chain(&construction);
+    let read = read.map(|b| b.entity);
     let files = tree.parts.iter().flat_map(|p| &p.external_files);
-    let layered = without.map_or_default(|w| w.taken);
-    warnings.extend(unused::warnings(
-        ex,
-        &taken,
-        files.map(|f| f.document).chain(managed),
-        &read,
-        layered,
-        &listed,
-        &mapped,
-    ));
-    let imported = Imported {
+    let mut taken = unused::Taken {
+        bodies: read.chain(skipped.iter().map(|s| s.entity)).collect(),
+        files: files.map(|f| f.document).chain(managed).collect(),
+        meshes: tessellated::parts(ex, &meshes),
+        layers: without.map_or_default(|w| w.taken),
+        listed,
+        mapped,
+    };
+    taken.meshes.extend(marks);
+    warnings.extend(unused::warnings(ex, &taken));
+    let read = Imported {
         bodies,
         layers,
         construction,
@@ -787,7 +796,12 @@ pub(crate) fn read_with(
             raised: Vec::new(),
         },
     };
-    Ok((imported, holding))
+    Ok(Whole {
+        read,
+        holding,
+        taken,
+        structure: whole,
+    })
 }
 
 /// Numbers the bodies of the entities `last` after all others, in all of `lists`, and puts each list

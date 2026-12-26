@@ -2869,7 +2869,18 @@ impl Blend {
             });
         }
         let dx = dxe.map(Ivl::mid);
-        let probe = Ivl::new(t - 0.5 * PROBE, t + 0.5 * PROBE);
+        // no station is read past an end with no speed, and over a box across one the spine's
+        // direction is no enclosure of its lead's: the rate read there went as `0.5 / |t - t0|`,
+        // and the march crept toward the end by the same share of the way each step, to a stall
+        // (row PF9545)
+        let mut probe = Ivl::new(t - 0.5 * PROBE, t + 0.5 * PROBE);
+        if let Some(lead) = self.lead_at(t) {
+            if lead.sense() > 0.0 {
+                probe.lo = probe.lo.max(lead.t0());
+            } else {
+                probe.hi = probe.hi.min(lead.t0());
+            }
+        }
         let radius: [f64; 4] =
             core::array::from_fn(|i| sweep(0.5 * PROBE * at4(dx, i).abs(), at4(x, i)));
         let contraction = station::contraction_over(self, probe, x, radius, ov.held);

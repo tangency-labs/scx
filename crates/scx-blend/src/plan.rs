@@ -419,7 +419,7 @@ impl fmt::Display for Overflow {
                 "the round is wider than its face all across the first foot of the rail",
             ),
             Self::Unsettled { cause, .. } => {
-                write!(f, "the leaves of a run are not certified: {cause}")
+                write!(f, "where a run leaves its faces is not found: {cause}")
             }
             Self::End { .. } => {
                 f.write_str("the section a blend ends on does not lie on its end face")
@@ -2923,6 +2923,8 @@ pub struct Plan {
     ledges: Vec<(VertexId, EdgeId, crate::free_cap::Ledge)>,
     /// Row `PF6136`: what the ends of the plan's rounds carry on past a face that stops at their wall.
     extension: SurfaceExtension,
+    /// Row `PF9455`: that of single ends ([`crate::BlendOptions::edge_extensions`]).
+    listed: Vec<crate::EdgeExtension>,
     /// The asks that are chamfers, by index: the choice is a round's ([`Self::follows`]).
     chamfers: Vec<usize>,
     /// Row `PF6638`: what held back the plan across seams this one was kept over
@@ -2988,10 +2990,11 @@ impl Plan {
     }
 
     /// What a further plan of the same blend is read under: `proofs`, and this plan's choice.
-    pub(crate) const fn reads(&self, proofs: Proofs) -> Reads {
+    pub(crate) const fn reads(&self, proofs: Proofs) -> Reads<'_> {
         Reads {
             proofs,
             extension: self.extension,
+            listed: self.listed.as_slice(),
         }
     }
 
@@ -3001,14 +3004,15 @@ impl Plan {
         crate::corner::planned_of(self, e).is_some_and(|c| self.chamfers.contains(&c.ask()))
     }
 
-    /// Whether the round of `e` was asked to end on the face carried on, one level at the wall or not.
-    pub(crate) fn follows(&self, e: EdgeId) -> bool {
-        self.extension.follows() && !self.chamfered(e)
+    /// Whether the round of `e` was asked to end at `v` on the face carried on, one level at the wall
+    /// or not.
+    pub(crate) fn follows(&self, e: EdgeId, v: VertexId) -> bool {
+        self.extension(e, v).is_some_and(SurfaceExtension::follows) && !self.chamfered(e)
     }
 
-    /// What the ends of this plan's rounds carry on ([`crate::BlendOptions::surface_extension`]).
-    pub(crate) const fn extension(&self) -> SurfaceExtension {
-        self.extension
+    /// What the round of `e` carries on at `v` ([`crate::BlendOptions::surface_extension`]).
+    pub(crate) fn extension(&self, e: EdgeId, v: VertexId) -> Option<SurfaceExtension> {
+        crate::corner::extension_at(self.extension, &self.listed, e, v)
     }
 
     /// The ledge class of the round of `e` ending at `v` ([`crate::free_cap::ledges`]).
@@ -3226,19 +3230,22 @@ pub(crate) enum Character {
 
 /// The caller's choices a plan is read under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Reads {
+pub struct Reads<'a> {
     /// Proved, sampled or deferred reads.
     pub proofs: Proofs,
     /// What a round's end carries on ([`crate::BlendOptions::surface_extension`]).
     pub extension: SurfaceExtension,
+    /// That of single ends ([`crate::BlendOptions::edge_extensions`]): none, or every round's.
+    pub listed: &'a [crate::EdgeExtension],
 }
 
 /// Reads of these proofs under the default [`SurfaceExtension`].
-impl From<Proofs> for Reads {
+impl From<Proofs> for Reads<'_> {
     fn from(proofs: Proofs) -> Self {
         Self {
             proofs,
             extension: SurfaceExtension::default(),
+            listed: &[],
         }
     }
 }
@@ -3289,7 +3296,7 @@ pub fn plan_under(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3319,7 +3326,7 @@ pub(crate) fn plan_as(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3354,7 +3361,7 @@ pub(crate) fn plan_after(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3390,7 +3397,7 @@ pub(crate) fn plan_beside(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3419,7 +3426,7 @@ pub(crate) fn plan_past(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3448,7 +3455,7 @@ pub(crate) fn plan_walls(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3480,7 +3487,7 @@ pub(crate) fn plan_continuing(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3510,7 +3517,7 @@ pub(crate) fn plan_whole_round(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3619,7 +3626,7 @@ pub(crate) fn plan_across_seams_after(
     before: &Plan,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3659,7 +3666,7 @@ pub(crate) fn plan_run_out(
     ends: RunOut<'_>,
     budget: &mut Budget,
     stop: &Stop,
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3691,7 +3698,7 @@ fn plan_ends(
     past: TracePast,
     before: Option<&Plan>,
     (earlier, laid): (Earlier<'_>, &[FaceId]),
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
@@ -3727,11 +3734,15 @@ fn plan_body(
     past: TracePast,
     before: Option<&Plan>,
     (earlier, laid): (Earlier<'_>, &[FaceId]),
-    reads: Reads,
+    reads: Reads<'_>,
     promotes: bool,
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
-    let Reads { proofs, extension } = reads;
+    let Reads {
+        proofs,
+        extension,
+        listed,
+    } = reads;
     // The asked edges in first-appearance order, each with its ask and convexity.
     let mut order = Vec::new();
     let mut ask_of = BTreeMap::new();
@@ -5091,6 +5102,7 @@ fn plan_body(
         retried,
         ledges: Vec::new(),
         extension,
+        listed: listed.to_vec(),
         chamfers: (asks.iter().enumerate())
             .filter(|(_, a)| a.section == Section::Chord)
             .map(|(i, _)| i)
@@ -5102,6 +5114,14 @@ fn plan_body(
         touch_owed,
         rolls_owed,
     };
+    // an end whose choice a pass before this one lost is refused, never given another's (row PF9455)
+    let lost = plan.corners().iter().find_map(|c| match c.blended() {
+        &[e] if plan.extension(e, c.vertex()).is_none() && !plan.chamfered(e) => Some(e),
+        _ => None,
+    });
+    if let Some(edge) = lost {
+        return Err(PlanError::EndChoice { edge });
+    }
     // the ledge classes read once, from the plan's own caps (row PF6272)
     plan.ledges = crate::free_cap::ledges(body, &plan, budget, stop).map_err(|e| match e {
         scx_surface::SurfaceError::Exhausted(x) => PlanError::Exhausted(x),
@@ -7257,7 +7277,15 @@ pub(crate) fn run_on_fin(
     } else {
         r.span
     };
-    Ok(Some(Fin { depth, length }))
+    // `o` over the run's tangent, to the third order: where it comes back to `e` continued
+    let [o1, o2, o3] = r.o;
+    let across = r.along * length + r.d * (length * (o1 + length * (o2 + length * o3)));
+    Ok(Some(Fin {
+        depth,
+        length,
+        across,
+        slope: first.abs(),
+    }))
 }
 
 /// Each fin a blend of `asks` takes off `body` where a round runs on past an end of its edge
@@ -7332,8 +7360,14 @@ pub(crate) struct RunOnFin {
 pub(crate) struct Fin {
     /// How deep it is, square to `e` continued, in mm.
     pub(crate) depth: f64,
-    /// How far past the vertex it runs, along `e`'s tangent, in mm.
+    /// How far past the vertex it runs, along `e`'s tangent, in mm: to where `o` comes back to
+    /// `e` continued by the second order of the two, or over the span read, if that is shorter.
     pub(crate) length: f64,
+    /// From the vertex to `o` at that length, by `o`'s first three orders.
+    pub(crate) across: Vec3,
+    /// The slope `o` leaves `e` continued at. It comes back at that slope only where both are
+    /// parabolas and the span reaches so far.
+    pub(crate) slope: f64,
 }
 
 /// The highest order [`run_on_leaves`] reads an edge's height to: a G4 round's edge, the

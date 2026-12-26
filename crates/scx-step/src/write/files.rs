@@ -17,10 +17,11 @@ use super::composite::Composite;
 use super::drawn::{DrawnCause, Piece};
 use super::ids::{Share, share};
 use super::mesh::Mesh;
+use super::nets::{self, Given};
 use super::pmi::first;
 use super::{
     Element, IdPlace, Ids, Need, Omitted, OnUnwritable, Part, Plan, WriteError, WriteOptions,
-    Written, plan, plan_with, product_name, r, reached, refs, s, write, write_with,
+    Written, plan_with, product_name, r, reached, refs, s, write_with,
 };
 use crate::external::join::walked;
 use crate::external::{ExternalFile, Location, device};
@@ -179,8 +180,8 @@ pub struct PartFile {
     pub part: usize,
     /// The file's name.
     pub name: String,
-    /// The file: the part alone, in its own frame, as [`write()`] writes it. The part is index 0
-    /// of its lists.
+    /// The file: the part alone, in its own frame, as [`write()`](super::write()) writes it. The
+    /// part is index 0 of its lists.
     pub written: Written,
 }
 
@@ -234,11 +235,14 @@ pub struct PartPlan {
 ///
 /// So is a mesh ([`WriteOptions::meshes`]). It is in the file of its part, or in the structure file
 /// where the part has none, and each file has the limits of [`write()`] for its own meshes.
+/// A net of unused records ([`WriteOptions::nets`]) goes into one file: that of the part all its
+/// anchors are of, else the structure file. That one lists a net on items of several files, which
+/// none can have.
 ///
 /// # Errors
 ///
-/// As [`write()`], a body's or a PMI record's fault naming the part in `parts`; and
-/// [`WriteError::FileName`]. Nothing is given unless every file writes.
+/// As [`write()`](super::write()), a body's or a PMI record's fault naming the part in `parts`;
+/// and [`WriteError::FileName`]. Nothing is given unless every file writes.
 pub fn write_files(
     parts: &[Part<'_>],
     root: usize,
@@ -251,7 +255,17 @@ pub fn write_files(
     for (&part, &name) in &split.external {
         let (alone, own) = split.alone(part, name);
         let held = split.held(Some(part));
-        let mut written = write(&alone, 0, &own, cx).map_err(|e| held.of_part(e, part))?;
+        let mut written = write_with(
+            &alone,
+            0,
+            &BTreeMap::new(),
+            &Composite::default(),
+            &own,
+            split.nets(part),
+            &first,
+            cx,
+        )
+        .map_err(|e| held.of_part(e, part))?;
         held.place_all(&mut written);
         written.omitted.extend(split.left_views(part));
         files.push(PartFile {
@@ -268,6 +282,7 @@ pub fn write_files(
         &split.external,
         &Composite::default(),
         &own,
+        &split.shared_nets,
         &first,
         cx,
     )
@@ -297,7 +312,16 @@ pub fn plan_files(
     for (&part, &name) in &split.external {
         let (alone, own) = split.alone(part, name);
         let held = split.held(Some(part));
-        let mut plan = plan(&alone, 0, &own, cx).map_err(|e| held.of_part(e, part))?;
+        let mut plan = plan_with(
+            &alone,
+            0,
+            &BTreeMap::new(),
+            &Composite::default(),
+            &own,
+            split.nets(part),
+            cx,
+        )
+        .map_err(|e| held.of_part(e, part))?;
         held.place(&mut plan.needing, &mut plan.omitted);
         plan.omitted.extend(split.left_views(part));
         plans.push(PartPlan { part, plan });
@@ -310,6 +334,7 @@ pub fn plan_files(
         &split.external,
         &Composite::default(),
         &own,
+        &split.shared_nets,
         cx,
     )
     .map_err(|e| held.in_place(e))?;
@@ -324,7 +349,7 @@ pub fn plan_files(
 struct Split<'a, 'b> {
     parts: &'b [Part<'a>],
     names: &'b FileNames,
-    /// The options but for the identifiers, which are in `shared` and `ids`, and the meshes.
+    /// The options but for the identifiers, which are in `shared` and `ids`, the meshes and the nets.
     opts: WriteOptions,
     /// The meshes of all files.
     meshes: &'b [Mesh],
@@ -339,6 +364,11 @@ struct Split<'a, 'b> {
     shared: Share,
     /// Those of the parts' files.
     ids: BTreeMap<usize, Share>,
+    /// The nets of the structure file.
+    shared_nets: Given<'b>,
+    /// Those of the parts' files.
+    nets: BTreeMap<usize, Given<'b>>,
+    no_nets: Given<'b>,
 }
 
 impl<'a, 'b> Split<'a, 'b> {
@@ -389,12 +419,15 @@ impl<'a, 'b> Split<'a, 'b> {
             }
             views.insert(d.part, d.views.len());
         }
-        let (shared, ids) = share(&opts.ids, &external.keys().copied().collect());
+        let own = external.keys().copied().collect();
+        let (shared, ids) = share(&opts.ids, &own);
         let mut drawn = BTreeMap::<_, Vec<usize>>::new();
         for (k, m) in opts.meshes.iter().enumerate() {
             let file = Some(m.part).filter(|pi| external.contains_key(pi));
             drawn.entry(file).or_default().push(k);
         }
+        let of_mesh = |mesh: usize| Some(opts.meshes.get(mesh)?.part);
+        let (shared_nets, nets) = nets::share(&opts.nets, &own, &drawn, of_mesh);
         Ok(Self {
             parts,
             names,
@@ -411,6 +444,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 meshes: Vec::new(),
                 ids: Ids::default(),
                 drawn: opts.drawn.clone(),
+                nets: Vec::new(),
             },
             meshes: &opts.meshes,
             drawn,
@@ -418,6 +452,9 @@ impl<'a, 'b> Split<'a, 'b> {
             views,
             shared,
             ids,
+            shared_nets,
+            nets,
+            no_nets: Given::default(),
         })
     }
 
@@ -430,6 +467,11 @@ impl<'a, 'b> Split<'a, 'b> {
             },
             meshes: self.drawn.get(&file).map_or(&[], Vec::as_slice),
         }
+    }
+
+    /// The nets of the file of the part `pi`.
+    fn nets(&self, pi: usize) -> &Given<'b> {
+        self.nets.get(&pi).unwrap_or(&self.no_nets)
     }
 
     /// The options of the file `name`, which has `held`.

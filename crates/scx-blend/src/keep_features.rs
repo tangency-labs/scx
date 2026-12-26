@@ -175,7 +175,7 @@ use scx_surface::Surface;
 use crate::corner::BlendOptions;
 use crate::edge_reach::{Found, Framed, Piece};
 use crate::flat::line_of;
-use crate::insert::{blend_step, reported};
+use crate::insert::{reported, step_within};
 use crate::plan::{Bend, Character};
 use crate::retried::Retried;
 use crate::{BlendAsk, Blended, InsertError, MadeFace, Size, TraceError};
@@ -4846,7 +4846,7 @@ pub(crate) fn blend_kept(
         done,
         mut made,
         corners: mut shaped,
-    } = blend_step(&deleted.body, asks, opts, cx)?;
+    } = step_within(&deleted.body, asks, opts, cx)?;
     let mut work = done.report.work;
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
     let mut at = done.body;

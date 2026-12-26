@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::EdgeId;
+use scx_brep::{EdgeId, VertexId};
 use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::protocol::Ap242Edition;
@@ -391,17 +391,17 @@ impl<'a> Held<'a> {
 }
 
 /// What the file will have for an identifier to stand on.
-struct There<'a, 'p> {
+pub(super) struct There<'a, 'p> {
     parts: &'a [Part<'p>],
     records: &'a BTreeMap<usize, pmi::Held<'a>>,
     /// The PMI records written, by part.
     written: BTreeSet<(usize, RecordKey)>,
-    /// The edges that can have an entity, of each body an identifier has been on an edge of.
+    /// What can have an entity, of each body that has been asked for an edge or a vertex.
     edges: BTreeMap<(usize, usize), Named>,
 }
 
 impl<'a, 'p> There<'a, 'p> {
-    fn new(parts: &'a [Part<'p>], records: &'a BTreeMap<usize, pmi::Held<'a>>) -> Self {
+    pub fn new(parts: &'a [Part<'p>], records: &'a BTreeMap<usize, pmi::Held<'a>>) -> Self {
         let written = records
             .iter()
             .flat_map(|(part, held)| held.records.all().map(|r| (*part, record_key(r))))
@@ -415,13 +415,26 @@ impl<'a, 'p> There<'a, 'p> {
     }
 
     /// The part `part`, if the root reaches it.
-    fn part(&self, part: usize) -> Option<&'a Part<'p>> {
+    pub fn part(&self, part: usize) -> Option<&'a Part<'p>> {
         self.parts
             .get(part)
             .filter(|_| self.records.contains_key(&part))
     }
 
-    fn has(&mut self, target: &Target) -> Result<(), IdCause> {
+    /// The edges and vertices of body `body` of part `part` that can have an entity.
+    fn drawn(&mut self, part: usize, body: usize) -> Option<&Named> {
+        let b = self.part(part)?.bodies.get(body)?.body;
+        let known = self.edges.entry((part, body));
+        Some(known.or_insert_with(|| writable(b)))
+    }
+
+    /// Whether the vertex `v` of body `body` of part `part` can have an entity.
+    pub fn vertex(&mut self, part: usize, body: usize, v: VertexId) -> bool {
+        let drawn = self.drawn(part, body);
+        drawn.is_some_and(|d| d.vertices.contains(&v))
+    }
+
+    pub fn has(&mut self, target: &Target) -> Result<(), IdCause> {
         let there = match *target {
             Target::Product { part } | Target::Version { part } => self.part(part).is_some(),
             Target::Occurrence { part, child } => {
@@ -449,12 +462,10 @@ impl<'a, 'p> There<'a, 'p> {
                     }
                     (_, None) => false,
                     (Item::Face(f), Some(b)) => b.body.face(*f).is_some(),
-                    (Item::Edge(e), Some(b)) => self
-                        .edges
-                        .entry((part, on.body))
-                        .or_insert_with(|| writable(b.body))
-                        .edges
-                        .contains(e),
+                    (Item::Edge(e), Some(_)) => {
+                        let drawn = self.drawn(part, on.body);
+                        drawn.is_some_and(|d| d.edges.contains(e))
+                    }
                 }
             }
             Target::Record { part, record } => {
@@ -569,9 +580,9 @@ fn walk(to: &[Vec<usize>], start: usize, seen: &mut [bool], mut leave: impl FnMu
 }
 
 /// A record as a key: its list and its index in it.
-type RecordKey = (u8, usize);
+pub(super) type RecordKey = (u8, usize);
 
-const fn record_key(record: Record) -> RecordKey {
+pub(super) const fn record_key(record: Record) -> RecordKey {
     match record {
         Record::Datum(k) => (0, k),
         Record::Dimension(k) => (1, k),
@@ -631,7 +642,7 @@ impl Entities {
             .extend(of.into_iter().map(|(r, id)| ((part, record_key(r)), id)));
     }
 
-    fn get(&self, t: &Target) -> Vec<u64> {
+    pub(super) fn get(&self, t: &Target) -> Vec<u64> {
         match *t {
             Target::Product { part } => self.products.get(&part).copied().into_iter().collect(),
             Target::Version { part } => self.versions.get(&part).copied().into_iter().collect(),

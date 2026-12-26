@@ -50,7 +50,9 @@
 //! validation is given so), a placement among construction geometry (every such list has its
 //! origin's), a plain `PRODUCT_DEFINITION_RELATIONSHIP` (a usage of several types names it too),
 //! and the links whose two ends are told or read by themselves.
+pub(crate) mod editions;
 mod kinds;
+pub(crate) mod subjects;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -202,7 +204,7 @@ const IDENTIFIERS: [&str; 3] = [
 
 /// The group of an unused record: a named one, or its kind's own name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Group<'a> {
+pub(crate) enum Group<'a> {
     /// Bodies no product's representation lists.
     Bodies,
     /// What a constructive geometry representation lists.
@@ -214,7 +216,7 @@ enum Group<'a> {
 }
 
 impl<'a> Group<'a> {
-    fn name(self) -> &'a str {
+    pub(crate) fn name(self) -> &'a str {
         match self {
             Self::Bodies => "bodies",
             Self::Construction => "construction geometry",
@@ -224,43 +226,31 @@ impl<'a> Group<'a> {
     }
 }
 
-/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped,
-/// `files` the documents it gave as a part's external files, or found those by, `meshes` its
-/// meshes with all they have, and the marks of the alternative shapes, `layers` what the
-/// composite read takes or names of the laminate tables (`Parted::taken`), `listed` the
-/// construction geometry it gives and `mapped` the mapped items it comes by, of which what else
-/// they place is not used by that: the named groups in the tables' order, then the other kinds by
-/// their first record; at most
-/// [`MAX_UNUSED`], and the totals where there are more.
-pub(crate) fn warnings(
-    ex: &Exchange,
-    taken: &BTreeSet<u64>,
-    files: impl Iterator<Item = u64>,
-    meshes: &BTreeSet<u64>,
-    layers: BTreeSet<u64>,
-    listed: &BTreeSet<u64>,
-    mapped: &BTreeSet<u64>,
-) -> Vec<ImportWarning> {
-    let mut kinds = Kinds::new(ex);
-    kinds.layers = layers;
-    kinds.read.extend(files);
-    let used = kinds.used(taken, listed);
-    let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
-    for (id, e) in ex.in_id_order().iter() {
-        if meshes.contains(&id) {
-            continue;
-        }
-        // Left out before the outermost are looked for: a record that is not reported must not
-        // hide one that is. Construction geometry a body is made of too is not read as
-        // construction geometry.
-        if !listed.contains(&id)
-            && !mapped.contains(&id)
-            && let Some(group) = kinds.group(id, e, taken)
-            && (group == Group::Construction || !used.contains(&id))
-        {
-            unused.push((id, group));
-        }
-    }
+/// What a read took of a file, by entity id.
+#[derive(Debug, Default)]
+pub(crate) struct Taken {
+    /// The bodies it took or skipped.
+    pub bodies: BTreeSet<u64>,
+    /// The documents it gave as a part's external files, or found those by.
+    pub files: Vec<u64>,
+    /// Its meshes with all they have, and the marks of the alternative shapes.
+    pub meshes: BTreeSet<u64>,
+    /// What the composite read takes or names of the laminate tables (`Parted::taken`).
+    pub layers: BTreeSet<u64>,
+    /// The construction geometry it gives, and the sets of curves it reads whole.
+    pub listed: BTreeSet<u64>,
+    /// The mapped items that construction geometry comes by. What else they place is not used by
+    /// that.
+    pub mapped: BTreeSet<u64>,
+}
+
+/// The warnings of what `ex` holds unused beside `taken`: the named groups in the tables' order,
+/// then the other kinds by their first record; at most [`MAX_UNUSED`], and the totals where there
+/// are more.
+pub(crate) fn warnings(ex: &Exchange, taken: &Taken) -> Vec<ImportWarning> {
+    let mut kinds = Kinds::new(ex, taken);
+    let used = kinds.used();
+    let unused = kinds.unused(&used);
     let held = kinds.held(&unused, &used);
     // Each group's number of records and the first of them.
     let mut groups: BTreeMap<Group<'_>, (usize, u64)> = BTreeMap::new();
@@ -309,8 +299,9 @@ struct Traits {
 }
 
 /// What tells whether a record of a file is used.
-struct Kinds<'a> {
+pub(crate) struct Kinds<'a> {
     ex: &'a Exchange,
+    taken: &'a Taken,
     /// Every kind the tables name: `None` a known one.
     table: HashMap<&'static str, Option<usize>, FixedState>,
     /// The groups of [`GROUPS`] that are [`POINTERS`], by index.
@@ -328,8 +319,6 @@ struct Kinds<'a> {
     /// the qualifiers of a dimension's values, the general properties that the attribute reader
     /// takes ([`attributes::taken`]), and the identifiers of documents ([`IDENTIFIERS`]).
     read: BTreeSet<u64>,
-    /// The laminate tables that are read, their layers and what gives those.
-    layers: BTreeSet<u64>,
     /// The general properties of notes.
     of_notes: BTreeSet<u64>,
     /// The [`Traits`] of the records a reference was followed to, by entity id. A record many
@@ -344,7 +333,7 @@ struct Kinds<'a> {
 }
 
 impl<'a> Kinds<'a> {
-    fn new(ex: &'a Exchange) -> Self {
+    pub(crate) fn new(ex: &'a Exchange, taken: &'a Taken) -> Self {
         let mut table = HashMap::with_hasher(FixedState);
         table.extend(KNOWN.iter().chain(HELPERS).map(|k| (*k, None)));
         let mut pointers = BTreeSet::new();
@@ -360,6 +349,7 @@ impl<'a> Kinds<'a> {
         geometry.extend(CURVES.iter().chain(&SURFACES).chain(&THROUGH).copied());
         let mut kinds = Self {
             ex,
+            taken,
             table,
             pointers,
             about,
@@ -367,7 +357,6 @@ impl<'a> Kinds<'a> {
             placed: BTreeMap::new(),
             mapped: BTreeSet::new(),
             read: dimension_qualifiers(ex),
-            layers: BTreeSet::new(),
             of_notes: BTreeSet::new(),
             traits: HashMap::with_hasher(FixedState),
             #[cfg(test)]
@@ -376,6 +365,7 @@ impl<'a> Kinds<'a> {
             scanned: 0,
         };
         kinds.read.extend(standard_documents(ex));
+        kinds.read.extend(&taken.files);
         kinds.place();
         for line in plane_lines(ex) {
             kinds.placed.remove(&line);
@@ -469,13 +459,34 @@ impl<'a> Kinds<'a> {
         !items.is_empty() && items.iter().all(document)
     }
 
+    /// Every unused record with its group, in id order. `used` is what the bodies are made of
+    /// ([`Self::used`]).
+    pub(crate) fn unused(&self, used: &HashSet<u64, FixedState>) -> Vec<(u64, Group<'a>)> {
+        let mut unused = Vec::new();
+        for (id, e) in self.ex.in_id_order().iter() {
+            let taken = [&self.taken.meshes, &self.taken.listed, &self.taken.mapped];
+            if taken.iter().any(|t| t.contains(&id)) {
+                continue;
+            }
+            // Left out before the outermost are looked for: a record that is not reported must
+            // not hide one that is. Construction geometry a body is made of too is not read as
+            // construction geometry.
+            if let Some(group) = self.group(id, e)
+                && (group == Group::Construction || !used.contains(&id))
+            {
+                unused.push((id, group));
+            }
+        }
+        unused
+    }
+
     /// The group `#id` is unused in, by itself: `None` where a reader takes it, or it only
     /// serves others.
-    fn group(&self, id: u64, e: &'a Instance, taken: &BTreeSet<u64>) -> Option<Group<'a>> {
+    fn group(&self, id: u64, e: &'a Instance) -> Option<Group<'a>> {
         if e.records().iter().any(|r| body_kind(&r.name).is_some()) {
-            return (!taken.contains(&id)).then_some(Group::Bodies);
+            return (!self.taken.bodies.contains(&id)).then_some(Group::Bodies);
         }
-        if self.layers.contains(&id) {
+        if self.taken.layers.contains(&id) {
             return None;
         }
         if let Some(placed) = self.placed.get(&id) {
@@ -567,7 +578,7 @@ impl<'a> Kinds<'a> {
     /// What a body is made of (`used`) belongs to the body. Only construction geometry holds
     /// through it, as a face listed so holds its plane; a set that names a body's face does not
     /// hold the plane of it that is listed as construction geometry.
-    fn held(
+    pub(crate) fn held(
         &mut self,
         unused: &[(u64, Group<'a>)],
         used: &HashSet<u64, FixedState>,
@@ -581,13 +592,19 @@ impl<'a> Kinds<'a> {
         self.walk(outside.into_iter().rev(), used).0
     }
 
-    /// What the construction geometry `listed` is made of and, where the file lists geometry by
-    /// itself that may be among it, the bodies `taken`.
-    fn used(&mut self, taken: &BTreeSet<u64>, listed: &BTreeSet<u64>) -> HashSet<u64, FixedState> {
+    /// What the construction geometry listed is made of and, where the file lists geometry by
+    /// itself that may be among it, the bodies taken.
+    pub(crate) fn used(&mut self) -> HashSet<u64, FixedState> {
         let among = !self.placed.is_empty();
-        let taken = taken.iter().filter(|_| among);
+        let taken = self.taken;
+        let bodies = taken.bodies.iter().filter(|_| among);
+        self.made_of(bodies.chain(&taken.listed).copied())
+    }
+
+    /// What `items` are made of.
+    pub(crate) fn made_of(&mut self, items: impl Iterator<Item = u64>) -> HashSet<u64, FixedState> {
         let none = HashSet::with_hasher(FixedState);
-        let (held, _) = self.walk(taken.chain(listed).map(|id| (*id, true)), &none);
+        let (held, _) = self.walk(items.map(|id| (id, true)), &none);
         held.into_keys().collect()
     }
 
@@ -662,14 +679,15 @@ fn is_construction(item: &Instance) -> bool {
 }
 
 /// The entity ids a parameter refers to, at any depth.
-fn refs(p: &Param) -> impl Iterator<Item = u64> {
-    let mut open = vec![p];
+pub(crate) fn refs(p: &Param) -> impl Iterator<Item = u64> {
+    let mut first = Some(p);
+    let mut open = Vec::new();
     core::iter::from_fn(move || {
-        while let Some(p) = open.pop() {
+        while let Some(p) = first.take().or_else(|| open.pop()) {
             match p {
                 Param::Ref(id) => return Some(*id),
                 Param::List(l) => open.extend(l.iter().rev()),
-                Param::Typed { value, .. } => open.push(value),
+                Param::Typed { value, .. } => open.push(&**value),
                 _ => {}
             }
         }
@@ -703,7 +721,8 @@ mod tests {
         }
         text += "ENDSEC;\nEND-ISO-10303-21;\n";
         let ex = scx_p21::parse(&text).unwrap().exchange;
-        let kinds = Kinds::new(&ex);
+        let taken = Taken::default();
+        let kinds = Kinds::new(&ex, &taken);
         let named = |group: &str| GROUPS.iter().position(|(name, _)| *name == group);
         let table = |group: &str| Group::Table(named(group).unwrap());
         let placed: Vec<_> = kinds.placed.iter().map(|(id, g)| (*id, *g)).collect();
@@ -737,27 +756,15 @@ mod tests {
         }
         text += "ENDSEC;\nEND-ISO-10303-21;\n";
         let ex = scx_p21::parse(&text).unwrap().exchange;
-        let none = BTreeSet::new();
-        let mut kinds = Kinds::new(&ex);
-        let unused: Vec<_> = ex
-            .in_id_order()
-            .iter()
-            .filter_map(|(id, e)| Some((id, kinds.group(id, e, &none)?)))
-            .collect();
-        let used = kinds.used(&none, &none);
+        let taken = Taken::default();
+        let mut kinds = Kinds::new(&ex, &taken);
+        let used = kinds.used();
+        let unused = kinds.unused(&used);
         let held = kinds.held(&unused, &used);
         // The effectivity is of the assignments' own group; the others are of none of theirs.
         assert_eq!(held.keys().copied().collect::<Vec<_>>(), [4]);
         assert_eq!(kinds.classified, 4);
-        let said = warnings(
-            &ex,
-            &none,
-            core::iter::empty(),
-            &none,
-            BTreeSet::new(),
-            &none,
-            &none,
-        );
+        let said = warnings(&ex, &taken);
         let kind = |name: &str| ImportWarning::Unused {
             what: name.to_owned(),
             count: 1,

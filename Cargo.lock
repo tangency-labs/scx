@@ -591,11 +591,13 @@ dependencies = [
 name = "scx-hybrid"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-blend",
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-check",
+ "scx-curve",
  "scx-field",
  "scx-field-eval",
  "scx-field-mesh",

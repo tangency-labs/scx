@@ -2961,7 +2961,7 @@ fn built(
             // chosen before any blend, nothing yet judged the undrilled part: a round deeper than
             // its face, say, is that part's own blend, so all of it is asked
             if parted {
-                crate::insert::blend_step(&filled, &[ask], &whole, cx)
+                crate::insert::step_within(&filled, &[ask], &whole, cx)
             } else {
                 crate::insert::blend_seams_narrowing(&filled, &[ask], opts, cx)
             }

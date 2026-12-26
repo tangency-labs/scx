@@ -34,7 +34,7 @@ use scx_surface::blend::Section;
 use crate::carry_on::{Wedge, concave_edge, stopped, stops, wedge_read};
 use crate::flat::Flats;
 use crate::insert::Blended;
-use crate::{BlendAsk, InsertError, Overflow, Plan, Size, SurfaceExtension};
+use crate::{BlendAsk, BlendOptions, InsertError, Overflow, Plan, Size, SurfaceExtension};
 
 /// The plane a blend ends on at one end of its edge.
 struct End {
@@ -393,7 +393,7 @@ pub(crate) fn noted(
     body: &Brep,
     asks: &[BlendAsk],
     mut made: Blended,
-    (spent, extension): (u64, SurfaceExtension),
+    (spent, opts): (u64, &BlendOptions),
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
@@ -407,7 +407,13 @@ pub(crate) fn noted(
     {
         // a chamfer ends on a curved wall carried on, and a round where it is asked to or said to
         // (`EndFollowsFace`)
-        let follows = extension.follows()
+        let asked_to = |v| {
+            let listed = &opts.edge_extensions;
+            crate::corner::extension_at(opts.surface_extension, listed, e, v)
+                .is_some_and(SurfaceExtension::follows)
+        };
+        // the contacts are read edge by edge: one end asked to follow is enough
+        let follows = (body.edge(e)).is_some_and(|x| x.ends().into_iter().any(asked_to))
             || ask.section == Section::Chord
             || made.done.report.warnings.iter().any(|w| {
                 let on_face = matches!(

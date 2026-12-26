@@ -665,7 +665,8 @@
 //! its true points can lie from it is none of the face's, as a flat net's line is read past its
 //! rim (a housing's corner ball, an eighth of its sphere, against the plane faces
 //! the sphere runs on through). The net keeps what it owes: nothing here says which side of it
-//! is out.
+//! is out. The plane face may be a net proved flat too (a body written as nets, row `PF9540`):
+//! its distance joins the ball's.
 //!
 //! **Two nets of one ball** (row `PF8328`). Two balls of one size on one centre, their poles apart, are
 //! joined with a face of each beside the other: where one is a net, or both are, the general method is
@@ -1893,6 +1894,10 @@ fn crossing_planes(
 /// ball's net on a plane"; row `PF7719`). `None` for any other pair, a net with no side drawn to
 /// one point among them: it is asked as before.
 ///
+/// The plane face may be a net proved flat (row `PF9540`), `e` off its plane at most: the foot on
+/// the plane of a common point is within `d + e` of the sphere, and the point `e` from its foot.
+/// So the reading below is taken with `d + e` for `d`, and `e` more.
+///
 /// Only where the surfaces lie is read, never the sphere's side, so what the reading owes is no
 /// bar: each kind of it is a strip, span or piece whose sign is not proved, over which the distance is
 /// ([`scx_surface::recognize::Recognized::owed`]). A common point is in the plane, `h` from the centre, and within `d` of the sphere of
@@ -1904,7 +1909,8 @@ fn crossing_planes(
 /// A cut so shallow that the closed form takes it for a touch is no answer here: its circle would
 /// go unjudged.
 // perf: PF7719: one recognition (kinds up to the cylinder) a pair of a plane and a net with a
-// side drawn to one point, in place of the pair's trace where the net is a ball.
+// side drawn to one point, in place of the pair's trace where the net is a ball. PF9540: of two
+// nets one of which is drawn to a point too, and a second reading of the other where that is a ball.
 fn ball_section(
     faces: [(Face<'_>, Extent2d); 2],
     allowed: f64,
@@ -1914,9 +1920,10 @@ fn ball_section(
     budget: &mut Budget,
 ) -> Option<(Intersection, [Surface; 2], f64)> {
     let [(a, ea), (b, eb)] = faces;
-    let (plane, on_plane, ball, first) = match (a.surface(), b.surface()) {
-        (Surface::Plane(p), Surface::Nurbs(_)) => (p, ea, b, true),
-        (Surface::Nurbs(_), Surface::Plane(p)) => (p, eb, a, false),
+    let (flat, on_flat, ball, first) = match (a.surface(), b.surface()) {
+        (Surface::Plane(_), Surface::Nurbs(_)) => (a, ea, b, true),
+        (Surface::Nurbs(_), Surface::Nurbs(_)) if drawn_to_a_point(b) => (a, ea, b, true),
+        (Surface::Nurbs(_), Surface::Plane(_) | Surface::Nurbs(_)) => (b, eb, a, false),
         _ => return None,
     };
     let net = ball.surface();
@@ -1937,24 +1944,33 @@ fn ball_section(
     if found.deviation > within.length() {
         return None;
     }
+    let (Surface::Plane(plane), lies) =
+        as_proved(flat, RecognizeKinds::Plane, allowed, stop, budget)?
+    else {
+        return None;
+    };
+    let on_plane = plane_box(flat.surface(), &Surface::Plane(plane), on_flat)?;
+    // Both nets' distances: a common point's foot on the plane is within the two of the sphere.
+    let off = (Ivl::from(off) + Ivl::from(lies)).hi;
     let answered = |x: Intersection| {
-        let flat = Surface::Plane(*plane);
+        let flat = Surface::Plane(plane);
         let round = found.surface.clone();
         let on = if first { [flat, round] } else { [round, flat] };
         Some((x, on, off))
     };
-    let step = match ring(plane, sphere, off) {
-        Ring::About(outer) if outer <= 0.5 * allowed => {
+    let past = |x: f64| (Ivl::from(x) + Ivl::from(lies)).hi;
+    let step = match ring(&plane, sphere, off) {
+        Ring::About(outer) if past(outer) <= 0.5 * allowed => {
             return answered(Intersection::Pieces {
                 curves: Vec::new(),
                 points: Vec::new(),
             });
         }
-        Ring::Within(step) if step <= allowed * WITHIN => step,
+        Ring::Within(step) if past(step) <= allowed * WITHIN => past(step),
         _ => return None,
     };
     let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0)?;
-    let flat = Surface::Plane(*plane);
+    let flat = Surface::Plane(plane);
     let on_plane = grown_plane(on_plane, allowed);
     let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
     let solved = if first {

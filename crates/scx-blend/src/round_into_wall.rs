@@ -2770,9 +2770,15 @@ fn carried(
             corner: c.corner,
         });
     }
+    let now = opts.edge_extensions.iter().map(|x| x.edge);
+    let now: BTreeSet<EdgeId> = now.collect();
+    let now = now
+        .into_iter()
+        .flat_map(|e| images(e).into_iter().map(move |p| (p, e)));
     let opts = BlendOptions {
         setbacks,
         corner_at,
+        edge_extensions: opts.extensions_on(body, without, now),
         ..opts.clone()
     };
     Some((out, opts))

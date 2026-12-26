@@ -1723,6 +1723,14 @@ pub enum NotHonoured {
         /// The vertex of the end.
         vertex: VertexId,
     },
+    /// The pick is a round made again after an edit beside it, and its body does not tell with
+    /// which `SurfaceExtension` its end at `vertex` was made: more than one gives the end it had, and
+    /// they part now. It went back with one choice for the whole round where one gives all its ends
+    /// (row `PF9455`).
+    EndChoiceNotTold {
+        /// The vertex of the end.
+        vertex: VertexId,
+    },
     /// The distance asked along a face the pick (a lone chamfered edge) borders is longer than
     /// that face: the chamfer ends at the face's far edge `edge` instead, which stays where it
     /// is, and keeps its distance on the other face, so its slope is not the one the distances

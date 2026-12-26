@@ -13,8 +13,9 @@
 //! It is settled before the first instance, since the second states the protocol's year. So
 //! whatever came with a later edition is reported to [`Needs::add`] first, with the first edition
 //! that holds it, and is written only where [`Taken::holds`] that edition. An edition can also
-//! drop an entity (the fourth has no `SEAM_EDGE` any more); none that the writer uses, so the
-//! first edition says enough.
+//! drop an entity (the fourth has no `SEAM_EDGE` any more): none that the writer uses, so the
+//! first edition says enough, but for the nets of a file that was read ([`super::nets`]), which
+//! ask for the last one too.
 //!
 //! **What the file says**: the object identifier after the schema's name in `FILE_SCHEMA`, and
 //! the year of its `APPLICATION_PROTOCOL_DEFINITION`. The schema's name is the same in every
@@ -35,6 +36,7 @@ use scx_p21::protocol::Ap242Edition;
 
 use super::drawn::Piece;
 use super::error::IdPlace;
+use super::nets::NetPlace;
 use crate::pmi::Record;
 
 /// The schema's name, shared by every edition.
@@ -92,6 +94,11 @@ pub enum Element {
     Id {
         /// Which of those handed in.
         at: IdPlace,
+    },
+    /// A net of unused records ([`WriteOptions::nets`](super::WriteOptions::nets)).
+    Net {
+        /// Which of those handed in.
+        at: NetPlace,
     },
     /// A laminate table of the composite parts, with its layers
     /// ([`Composite::tables`](super::composite::Composite::tables)).

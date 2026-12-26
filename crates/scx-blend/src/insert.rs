@@ -1060,6 +1060,14 @@ pub enum InsertError {
         /// Why.
         why: CornerPickWhy,
     },
+    /// An entry of [`BlendOptions::edge_extensions`] (row `PF9455`) that the blend cannot resolve: the
+    /// caller's to fix, refused before anything is built.
+    EndPick {
+        /// The edge listed.
+        edge: EdgeId,
+        /// Why.
+        why: crate::EndPickWhy,
+    },
     /// A setback asked at `vertex`, a corner whose rounds are of both convexities, which the
     /// blend does not set back ([`corner::mixed_setback`], row `PF5803`; the pin's
     /// `CornerRefused`): it sets back only a corner where every edge is rounded and they are
@@ -1688,6 +1696,7 @@ impl InsertError {
             | Self::FlatPicked { .. }
             // a corner style picked where it does not resolve (row PF5508)
             | Self::CornerPick { .. }
+            | Self::EndPick { .. }
             | Self::SeamUndecided { .. }
             | Self::StepFace { .. }
             | Self::AtPole { .. } => ErrorKind::Unsupported,
@@ -1781,6 +1790,7 @@ impl InsertError {
             Self::MixedOfFourEdges { .. } => "blend_mixed_of_four_edges",
             Self::TurnRefused { .. } => "blend_turn_refused",
             Self::CornerPick { why, .. } => why.code(),
+            Self::EndPick { why, .. } => why.code(),
             Self::MixedSetback { .. } => "blend_mixed_setback",
             Self::Crowded { .. } => "blend_crowded",
             Self::ViaSetback { .. } => "blend_via_setback",
@@ -1909,6 +1919,7 @@ impl InsertError {
             } => Some("PF9477"),
             Self::TurnRefused { .. } => Some("PT8b"),
             Self::CornerPick { .. } => Some("PF5508"),
+            Self::EndPick { .. } => Some("PF9455"),
             Self::Geom {
                 cause: GeomError::NeedsFitter { .. },
                 ..
@@ -2012,6 +2023,7 @@ impl fmt::Display for InsertError {
                 after_roll(f, rolled.as_deref())
             }
             Self::TurnRefused { why, .. } => write!(f, "at the vertex: {why}"),
+            Self::EndPick { why, .. } => write!(f, "the end asked of the edge's round: {why}"),
             Self::CornerPick { why, .. } => {
                 write!(f, "the corner style asked at the vertex: {why}")
             }
@@ -2238,7 +2250,10 @@ impl fmt::Display for InsertError {
                 "the NURBS faces at the corner at the vertex are not put on their planes, cylinders or spheres: {cause} (row BL60)"
             ),
             Self::Unbounded { .. } => {
-                write!(f, "the rail of the edge on the face has no certified bound")
+                write!(
+                    f,
+                    "how far the rail of the edge stands off the face is not found"
+                )
             }
             Self::AtSeam { .. } => write!(
                 f,
@@ -2665,8 +2680,10 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let resolved = opts.ends_resolved(body, asks)?;
+    let opts = resolved.as_ref().unwrap_or(opts);
     let before = cx.scratch.charged();
-    let mut made = blend_step(body, asks, opts, cx)?;
+    let mut made = step_within(body, asks, opts, cx)?;
     // a foot passed and not kept (row PF7858) is said, whatever route built the blend; the
     // read is the operation's own, so a budget that ends in it does not drop what it would say
     let mut budget = cx.budget();
@@ -2686,7 +2703,7 @@ pub fn blend_with(
     }
     let made = crate::cut_edges::noted(body, asks, made, spent + read, cx)?;
     let spent = cx.scratch.charged().saturating_sub(before);
-    crate::turned_wall::noted(body, asks, made, (spent, opts.surface_extension), cx)
+    crate::turned_wall::noted(body, asks, made, (spent, opts), cx)
 }
 
 /// [`blend_with`] as a step of another operation, whose body is not the one the user blended (a
@@ -2702,16 +2719,32 @@ pub fn blend_step(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let resolved = opts.ends_resolved(body, asks)?;
+    step_within(body, asks, resolved.as_ref().unwrap_or(opts), cx)
+}
+
+/// [`blend_step`] inside a blend, whose list of ends ([`BlendOptions::edge_extensions`]) is resolved
+/// already and may name edges other passes blend.
+pub(crate) fn step_within(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let mut done = blend_unplaced(body, asks, opts, cx)?;
     done.corners = made_corner::as_asked(body, asks, done.corners, cx)?;
     // a cavity or a loose solid the blend took or filled whole (row `PF7378`)
     done.done.report.work += crate::nested::placed(body, &done, cx)?;
     // an end asked to go straight on from a face that follows it instead says so on its edge
     // (row PF6136)
-    match opts.surface_extension {
-        crate::SurfaceExtension::Tangent => crate::end_notes::said(body, asks, done, cx),
-        crate::SurfaceExtension::Follow | crate::SurfaceExtension::FollowUnlessLevel => Ok(done),
+    let straight = crate::SurfaceExtension::Tangent;
+    let listed = &opts.edge_extensions;
+    if (listed.is_empty() && opts.surface_extension == straight)
+        || listed.iter().any(|x| x.extension == straight)
+    {
+        return crate::end_notes::said(body, asks, opts, done, cx);
     }
+    Ok(done)
 }
 
 /// [`blend_step`] before the shells it left alone are asked for their place, and before what
@@ -2734,6 +2767,7 @@ pub(crate) fn blend_unplaced(
         Some(clean) => cx.metered(&mut left, |cx| {
             let on_it = BlendOptions {
                 edge_turns: clean.turns.clone(),
+                edge_extensions: clean.extensions.clone(),
                 setbacks: clean.setbacks(&opts.setbacks),
                 ..opts.clone()
             };
@@ -3547,7 +3581,7 @@ fn concave_named(
         named_fit: crate::NamedFit::Estimated,
         ..opts.clone()
     };
-    match blend_step(body, &each, &opts, cx) {
+    match step_within(body, &each, &opts, cx) {
         Ok(_) if began.spent(cx) => of_operation(named, cx),
         Ok(_) => named,
         Err(e) if began.halted(&e, cx) => of_operation(e, cx),
@@ -5079,11 +5113,11 @@ pub(crate) fn blend_asked(
             crate::mixed::chamfer_pair::faces_at(body, asks, size, &mut cx.budget(), cx.stop)
                 .map_err(chamfer_pair_halted)?;
         if !beside.is_empty()
-            && let Some(clean) =
-                crate::own_splits::beside(body, asks, &opts.edge_turns, &beside, cx)
+            && let Some(clean) = crate::own_splits::beside(body, asks, opts, &beside, cx)
         {
             let opts = BlendOptions {
                 edge_turns: clean.turns,
+                edge_extensions: clean.extensions,
                 ..opts.clone()
             };
             let Blended {
@@ -5309,6 +5343,7 @@ pub(crate) fn blend_asked(
         &clean.asks,
         &BlendOptions {
             edge_turns: clean.turns,
+            edge_extensions: clean.extensions,
             ..opts.clone()
         },
         cx,
@@ -6116,6 +6151,7 @@ fn carries_on(e: &InsertError) -> bool {
                     | PlanError::Twice { .. }
                     | PlanError::NoVertex { .. }
                     | PlanError::SweptNotRound { .. }
+                    | PlanError::EndChoice { .. }
             )
     );
     let held = matches!(e, InsertError::EndFaces { held: true, .. });
@@ -7361,6 +7397,7 @@ fn in_turns(
         }
         let mut own = BlendOptions {
             edge_turns: rules,
+            edge_extensions: opts.extensions_on(body, &at, of.iter().copied()),
             ..opts.clone()
         };
         if let Later::Feet(n) = later {
@@ -11590,7 +11627,7 @@ fn across_seams(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    reads: crate::plan::Reads,
+    reads: crate::plan::Reads<'_>,
     promotes: bool,
 ) -> Result<Plan, InsertError> {
     let unsettled = |p: &Plan| {
@@ -12601,8 +12638,10 @@ fn overflow_first(
     } else {
         // the corners the lead made at a corner of `body` keep its style (row PF5961)
         let inherited = Inherited::new(opts, &done.changes);
+        let now = of.iter().map(|&(p, e, _)| (p, e));
         let opts = BlendOptions {
             edge_turns: turns,
+            edge_extensions: opts.extensions_on(body, &done.body, now),
             ..inherited.opts.clone()
         };
         let earlier = Earlier {
@@ -14255,8 +14294,11 @@ fn saddle_passes(
         (done.body, done.changes, done.report.work)
     } else {
         let inherited = Inherited::new(opts, &done.changes);
+        // an arc between two rounds ends neither, and has no choice of its own
+        let now = origin.iter().map(|&(p, e, _)| (p, e));
         let opts = BlendOptions {
             edge_turns: turns,
+            edge_extensions: opts.extensions_on(body, &done.body, now),
             ..inherited.opts.clone()
         };
         let then = cx
@@ -14807,7 +14849,7 @@ fn passes(
                 match crate::crease_sheet::sheet_trim(
                     body,
                     asks,
-                    opts.surface_extension,
+                    opts.reads(cx.settings.proofs),
                     budget,
                     cx,
                 )? {
@@ -37753,6 +37795,7 @@ impl scx_brep::Located for InsertError {
             | Self::RunOutDefect { edge, .. }
             | Self::BallEnds { edge, .. }
             | Self::CrossingPasses { edge, .. }
+            | Self::EndPick { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::RimRemoval { face, cause }
             | Self::FlatCorner { face, cause }
@@ -37806,6 +37849,7 @@ impl InsertError {
             | Self::FaceUsedUp { edge, .. }
             | Self::BallEnds { edge, .. }
             | Self::CrossingPasses { edge, .. }
+            | Self::EndPick { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::OverOpening { wall, .. } => wall.loci(),
             Self::RunsIntoUnpicked {
@@ -37937,6 +37981,7 @@ fn plan_own(e: &PlanError) -> Vec<scx_brep::Locus> {
         PlanError::Twice { edge } | PlanError::NoBend { edge } | PlanError::Read { edge, .. } => {
             edge.loci()
         }
+        PlanError::EndChoice { edge } => edge.loci(),
         PlanError::NoVertex { vertex } => vertex.loci(),
         PlanError::IntoThePart { edge, vertex, .. } => [edge.loci(), vertex.loci()].concat(),
         PlanError::Trace { .. }

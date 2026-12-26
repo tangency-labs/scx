@@ -23,9 +23,10 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Size, SurfaceExtension, blend_with, delete_faces_past_later_round,
+    BlendAsk, BlendOptions, EdgeExtension, EndPickWhy, InsertError, Size, SurfaceExtension,
+    blend_with, delete_faces_past_later_round,
 };
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId, Origin};
 use scx_check::{Class, Scope};
@@ -41,7 +42,7 @@ use scx_offset::{Join, direct, draft_faces, offset_faces, shell};
 use scx_surface::Plane;
 use scx_surface::blend::Section;
 
-use SurfaceExtension::{Follow, Tangent};
+use SurfaceExtension::{Follow, FollowUnlessLevel, Tangent};
 
 const LOG: f64 = 20.0;
 const LONG: f64 = 100.0;
@@ -808,6 +809,174 @@ fn a_shell_open_at_the_end_is_refused_outside() {
     }
 }
 
+/// Rounds of `r` in one call, the blend's choice `all`, each edge listed with its own.
+fn rounded_each(
+    b: &Brep,
+    (at, r): (&[[f64; 3]], f64),
+    all: SurfaceExtension,
+    listed: &[([f64; 3], SurfaceExtension)],
+) -> Result<Brep, InsertError> {
+    let opts = BlendOptions {
+        surface_extension: all,
+        edge_extensions: (listed.iter())
+            .map(|&(q, x)| EdgeExtension::new(edge_at(b, q), x))
+            .collect(),
+        ..BlendOptions::default()
+    };
+    let ask = BlendAsk {
+        edges: at.iter().map(|&q| edge_at(b, q)).collect(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend_with(b, &[ask], &opts, cx).map(|x| x.done.body))
+}
+
+/// Two uprights in one call, one flat and one following: each end its own, and still so after the
+/// side moved (row `PF9455`).
+#[test]
+fn two_rounds_of_one_call_end_each_by_its_own_choice() {
+    let sharp = on_log(LONG, HALF, TOP);
+    let (left, right) = ([0.0, HALF, 30.0], [LONG, HALF, 30.0]);
+    let mut missed = Vec::new();
+    for r in [1.0, 4.0, 9.0] {
+        for (all, listed) in [
+            (Tangent, vec![(right, Follow)]),
+            (Follow, vec![(left, Tangent)]),
+            (FollowUnlessLevel, vec![(left, Tangent), (right, Follow)]),
+        ] {
+            let both = |w: f64| taken(r, w, TOP, Tangent) + taken(r, w, TOP, Follow);
+            let b = rounded_each(&sharp, (&[left, right], r), all, &listed).unwrap();
+            let what = format!("r {r} {all:?}");
+            missed.extend(off(&b, mass(&sharp) - both(HALF)).map(|m| format!("{what}: {m}")));
+            let side = face_at(&b, [50.0, HALF, 30.0]);
+            for d in [2.0, -2.0] {
+                let want = mass(&on_log(LONG, HALF + d, TOP)) - both(HALF + d);
+                match with_cx(|cx| offset_faces(&b, &[(side, mm(d))], Join::Extend, cx)) {
+                    Ok(x) => {
+                        missed.extend(off(&x.body, want).map(|m| format!("{what} by {d}: {m}")));
+                    }
+                    Err(e) => missed.push(format!("{what} by {d}: {e:?}")),
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// An upright picked in two pieces, its side as wide as the round: the pieces are joined first (row `PF9244`), and
+/// the joined edge ends on the log by the choice of the piece that stood there (row `PF9455`), whichever is
+/// picked first. The block stands on the log or hangs from it, so that the piece on the log is once the one that
+/// keeps its id and once the one that goes into the other.
+#[test]
+fn two_choices_on_the_pieces_of_a_line_go_to_its_own_ends() {
+    let mut missed = Vec::new();
+    for (r, up) in [(4.0, 1.0), (4.0, -1.0), (9.0, 1.0), (9.0, -1.0)] {
+        let from = [0.0, -HALF, f64::min(0.0, up * TOP)];
+        let sharp = join(
+            &log(r),
+            &block(from, [r, 2.0 * HALF, TOP]),
+            BooleanOp::Union,
+        );
+        let whole = edge_at(&sharp, [r, HALF, up * 30.0]);
+        let edge = sharp.edge(whole).unwrap();
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            panic!("no curve");
+        };
+        for at in [0.3, 0.6] {
+            let mid = interval.min() + at * interval.length();
+            let cut = with_cx(|cx| scx_local::split_edge(&sharp, whole, mid, cx)).unwrap();
+            let cut = cut.done.body;
+            let ends = [17.5, 39.5].map(|z| edge_at(&cut, [r, HALF, up * z]));
+            assert_ne!(ends[0], ends[1]);
+            for (on_log, other) in [(Tangent, Follow), (Follow, Tangent)] {
+                let want = mass(&sharp) - taken(r, HALF, TOP, on_log);
+                for picks in [ends, [ends[1], ends[0]]] {
+                    let opts = BlendOptions {
+                        surface_extension: other,
+                        edge_extensions: vec![
+                            EdgeExtension::new(ends[0], on_log),
+                            EdgeExtension::new(ends[1], other),
+                        ],
+                        ..BlendOptions::default()
+                    };
+                    let ask = BlendAsk {
+                        edges: picks.to_vec(),
+                        size: Size::Radius(mm(r)),
+                        section: Section::Circle,
+                    };
+                    let what =
+                        format!("r {r} up {up} cut at {at}, {on_log:?} on the log, {picks:?}");
+                    match with_cx(|cx| blend_with(&cut, &[ask], &opts, cx)) {
+                        Ok(x) => {
+                            missed.extend(off(&x.done.body, want).map(|m| format!("{what}: {m}")));
+                        }
+                        Err(e) => missed.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// A round made earlier with `Follow` is made again with a new one that meets it at the top corner:
+/// it keeps its end, which the new one's choice for the whole call took from it.
+#[test]
+fn an_earlier_round_keeps_its_end_beside_a_new_one() {
+    let sharp = on_log(LONG, HALF, TOP);
+    let (old, new) = ([LONG, HALF, 30.0], [LONG, 0.0, TOP]);
+    for r in [2.0, 6.0] {
+        let one = rounded_each(&sharp, (&[old, new], r), Tangent, &[]).unwrap();
+        let own = rounded_each(&sharp, (&[old, new], r), Tangent, &[(old, Follow)]).unwrap();
+        let apart = taken(r, HALF, TOP, Tangent) - taken(r, HALF, TOP, Follow);
+        assert!(apart.abs() > 1e-4, "{r}: {apart}");
+        assert_eq!(off(&own, mass(&one) + apart), None, "{r}");
+    }
+}
+
+#[test]
+fn a_listed_end_that_is_no_end_of_the_blend_is_refused() {
+    let sharp = on_log(LONG, HALF, TOP);
+    let (left, right) = ([0.0, HALF, 30.0], [LONG, HALF, 30.0]);
+    let why = |at: &[[f64; 3]], listed: &[_]| match rounded_each(&sharp, (at, 4.0), Tangent, listed)
+    {
+        Err(InsertError::EndPick { why, .. }) => why,
+        x => panic!("{x:?}"),
+    };
+    let twice = [(right, Follow), (right, Tangent)];
+    assert_eq!(why(&[right], &twice), EndPickWhy::Twice);
+    assert_eq!(why(&[right], &[(left, Follow)]), EndPickWhy::NotBlended);
+    let (edge, elsewhere) = (edge_at(&sharp, right), edge_at(&sharp, left));
+    let vertex = sharp.edge(elsewhere).unwrap().ends()[0];
+    for (x, want) in [
+        (
+            EdgeExtension::new(EdgeId::from_raw(9999), Follow),
+            EndPickWhy::NoEdge,
+        ),
+        (
+            EdgeExtension {
+                vertex: Some(vertex),
+                ..EdgeExtension::new(edge, Follow)
+            },
+            EndPickWhy::NotItsEnd,
+        ),
+    ] {
+        let opts = BlendOptions {
+            edge_extensions: vec![x],
+            ..BlendOptions::default()
+        };
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(4.0)),
+            section: Section::Circle,
+        };
+        match with_cx(|cx| blend_with(&sharp, &[ask], &opts, cx)) {
+            Err(InsertError::EndPick { why, .. }) => assert_eq!(why, want),
+            x => panic!("{x:?}"),
+        }
+    }
+}
+
 /// Shelled past the round's radius: the hollow has no round, and no flat of it.
 #[test]
 fn a_hollow_past_the_round_has_no_flat_end() {
@@ -823,4 +992,268 @@ fn a_hollow_past_the_round_has_no_flat_end() {
     let over = 2.0 * w * t - (w * foot + big * big * (w / big).asin());
     let hollow = (LONG - 4.0) * (PI * big * big + over);
     assert_eq!(off(&out, mass(&b) - hollow), None);
+}
+
+/// The block from `z` up into a second log above it, whose lowest line runs along the wall's top at
+/// `TOP`: the wall's upright edges end level there.
+fn under_a_log(long: f64, z: f64) -> Brep {
+    let b = block([0.0, -HALF, z], [long, 2.0 * HALF, TOP + 10.0 - z]);
+    let above = with_cx(|cx| {
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let f = Frame::new(p([0.0, HALF, TOP + LOG]), x, y).unwrap();
+        scx_make::cylinder(&f, mm(LOG), mm(long), cx).unwrap().body
+    });
+    join(&above, &b, BooleanOp::Union)
+}
+
+/// `block` between a log under it and one over it, its wall at `y = wall`.
+fn between_logs(long: f64, wall: f64) -> Brep {
+    let above = with_cx(|cx| {
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let f = Frame::new(p([0.0, HALF, TOP + LOG]), x, y).unwrap();
+        scx_make::cylinder(&f, mm(LOG), mm(long), cx).unwrap().body
+    });
+    join(&on_log(long, wall, TOP + 10.0), &above, BooleanOp::Union)
+}
+
+/// The ends of the moved round named for a choice the body does not tell, by their face.
+fn untold(all: &[Warning]) -> Vec<Entity> {
+    let is = |w: &&Warning| {
+        let WarningKind::PickNotHonoured { why } = w.kind else {
+            return false;
+        };
+        matches!(why, NotHonoured::EndChoiceNotTold { .. })
+    };
+    all.iter().filter(is).map(|w| w.entity).collect()
+}
+
+/// One upright between two logs, `Follow` below and `Tangent` at the level upper end, is the body
+/// that `FollowUnlessLevel` makes of it. Its side moved, the upper end is level no more and the two
+/// part: the round goes back by the one rule that gives both ends, and names the upper one. Its end
+/// moved, both ends stay as they are and nothing is said.
+#[test]
+fn a_round_of_two_choices_that_look_like_one_is_named() {
+    let sharp = between_logs(LONG, HALF);
+    let at = [LONG, HALF, 30.0];
+    let edge = edge_at(&sharp, at);
+    let top = sharp.edge(edge).unwrap().ends();
+    let high = |v: &scx_brep::VertexId| sharp.vertex(*v).unwrap().point().z;
+    let top = top.into_iter().max_by(|a, b| high(a).total_cmp(&high(b)));
+    let by_vertex = |b: &Brep, r: f64, (edge, vertex)| {
+        let opts = BlendOptions {
+            surface_extension: Follow,
+            edge_extensions: vec![EdgeExtension {
+                edge,
+                extension: Tangent,
+                vertex,
+            }],
+            ..BlendOptions::default()
+        };
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        with_cx(|cx| blend_with(b, &[ask], &opts, cx).unwrap().done.body)
+    };
+    let tool = block([-5.0, -50.0, -50.0], [LONG + 10.0, 100.0, 80.0]);
+    let split = with_cx(|cx| {
+        let parts = imprint(&sharp, &tool, Imprint::EdgesAndFaces, cx);
+        parts.unwrap().body
+    });
+    let (low, up) = ([LONG, HALF, 25.0], [LONG, HALF, 35.0]);
+    let thin = between_logs(LONG, HALF - 1.0);
+    let mut missed = Vec::new();
+    for (r, told) in [(4.0, 298_463.220_028_456), (9.0, 298_164.857_993_051)] {
+        let gone = taken(r, HALF, TOP, Follow);
+        // what either choice leaves after the move
+        let left = |law| {
+            let over = taken(r, -1.0, LOG, law);
+            mass(&thin) - taken(r, HALF - 1.0, TOP, Follow) - over
+        };
+        assert!(
+            (left(Tangent) - told).abs() < 1e-5,
+            "{r}: {}",
+            left(Tangent)
+        );
+        assert!(left(Tangent) - left(Follow) > 0.1, "{r}");
+        let joined = rounded_each(&split, (&[low, up], r), Follow, &[(up, Tangent)]).unwrap();
+        for (how, b) in [
+            ("vertex", by_vertex(&sharp, r, (edge, top))),
+            ("joined", joined),
+        ] {
+            missed.extend(off(&b, mass(&sharp) - gone).map(|m| format!("{how} {r}: {m}")));
+            let round = face_at(&b, on_round(r, LONG, HALF, 30.0));
+            let ends = [25.0, 35.0].map(|z| face_at(&b, [LONG, 0.0, z]));
+            let sides = [25.0, 35.0].map(|z| face_at(&b, [50.0, HALF, z]));
+            let asked = |[a, b]: [FaceId; 2], d: f64| {
+                let mut all = vec![(a, mm(d)), (b, mm(d))];
+                all.dedup();
+                all
+            };
+            let mass_on = mass(&between_logs(LONG + 2.0, HALF)) - gone;
+            for (ask, want, names) in [
+                (asked(sides, -1.0), left(Follow), vec![Entity::Face(round)]),
+                (asked(ends, 2.0), mass_on, vec![]),
+            ] {
+                for mode in [EACH[0], EACH[1]] {
+                    let what = format!("{how} {r} {mode:?} {}", names.len());
+                    match under(mode, |cx| offset_faces(&b, &ask, Join::Extend, cx)) {
+                        Ok(x) => {
+                            missed.extend(off(&x.body, want).map(|m| format!("{what}: {m}")));
+                            if untold(&x.report.warnings) != names {
+                                missed.push(format!("{what}: {:?}", x.report.warnings));
+                            }
+                        }
+                        Err(e) => missed.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+            // the round put back after a move by its rule goes on to build as the sharp part does
+            let again = by_vertex(&thin, r, {
+                let e = edge_at(&thin, [LONG, HALF - 1.0, 30.0]);
+                let z = |v: &scx_brep::VertexId| thin.vertex(*v).unwrap().point().z;
+                let ends = thin.edge(e).unwrap().ends().into_iter();
+                (e, ends.max_by(|a, b| z(a).total_cmp(&z(b))))
+            });
+            missed.extend(off(&again, left(Tangent)).map(|m| format!("{how} {r} thin: {m}")));
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// A spent budget is no answer about the ends: it is passed up, not read as a choice left open.
+#[test]
+fn a_spent_budget_is_not_an_open_choice() {
+    let sharp = on_log(LONG, HALF, TOP);
+    let at = [LONG, HALF, 30.0];
+    let b = rounded(&sharp, &[at], 4.0, Tangent);
+    let round = face_at(&b, on_round(4.0, LONG, HALF, 30.0));
+    let ask = BlendAsk {
+        edges: vec![edge_at(&sharp, at)],
+        size: Size::Radius(mm(4.0)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let whole = settings.budget;
+    for (budget, want) in [(1, Some(ErrorKind::Exhausted)), (whole, None)] {
+        settings.budget = budget;
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = scx_blend::ends_shown((&b, round, &[]), &[], (&sharp, &ask), &cx);
+        assert_eq!(got.err().map(|e| e.kind()), want, "{budget}");
+    }
+}
+
+/// What a round of `r` takes off over the level line of the upper log, up to it: nothing flat.
+fn over_level(r: f64) -> f64 {
+    taken(r, 0.0, LOG, Follow)
+}
+
+/// Two pieces of one upright edge, each with its own choice, are joined into one edge whose ends keep
+/// them; and the one round that leaves, which no single choice makes, keeps both ends in a move.
+#[test]
+fn a_joined_edge_ends_as_each_of_its_pieces() {
+    let whole = between_logs(LONG, HALF);
+    let tool = block([-5.0, -50.0, -50.0], [LONG + 10.0, 100.0, 80.0]);
+    let split = with_cx(|cx| {
+        imprint(&whole, &tool, Imprint::EdgesAndFaces, cx)
+            .unwrap()
+            .body
+    });
+    let (low, high) = ([LONG, HALF, 25.0], [LONG, HALF, 35.0]);
+    assert_ne!(edge_at(&split, low), edge_at(&split, high));
+    let r = 4.0;
+    let mut missed = Vec::new();
+    for (laws, gone) in [
+        ([Follow, Tangent], taken(r, HALF, TOP, Follow)),
+        (
+            [Tangent, Follow],
+            taken(r, HALF, TOP, Tangent) + over_level(r),
+        ),
+    ] {
+        let listed = [(low, laws[0]), (high, laws[1])];
+        let b = rounded_each(&split, (&[low, high], r), FollowUnlessLevel, &listed).unwrap();
+        missed.extend(off(&b, mass(&whole) - gone).map(|m| format!("{laws:?}: {m}")));
+        // the end is one face or two, as the split went
+        let ends = [25.0, 35.0].map(|z| face_at(&b, [LONG, 0.0, z]));
+        let asked = if ends[0] == ends[1] {
+            vec![(ends[0], mm(2.0))]
+        } else {
+            ends.map(|f| (f, mm(2.0))).to_vec()
+        };
+        match with_cx(|cx| offset_faces(&b, &asked, Join::Extend, cx)) {
+            Ok(x) => {
+                let want = mass(&between_logs(LONG + 2.0, HALF)) - gone;
+                missed.extend(off(&x.body, want).map(|m| format!("{laws:?} moved: {m}")));
+            }
+            Err(e) => missed.push(format!("{laws:?} moved: {e:?}")),
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// A round flat on its level end and carried on over its tilted one can only be `FollowUnlessLevel`:
+/// after a move both ends are as they were. Read as `Tangent` its tilted end went back flat.
+#[test]
+fn a_round_flat_only_where_it_is_level_stays_so() {
+    let body = |long: f64| between_logs(long, HALF);
+    let at = [LONG, HALF, 30.0];
+    let mut missed = Vec::new();
+    for r in [4.0, 9.0] {
+        let b = rounded(&body(LONG), &[at], r, FollowUnlessLevel);
+        let gone = taken(r, HALF, TOP, Follow);
+        missed.extend(off(&b, mass(&body(LONG)) - gone).map(|m| format!("{r}: {m}")));
+        let end = face_at(&b, [LONG, 0.0, 30.0]);
+        for d in [2.0, -2.0] {
+            let want = mass(&body(LONG + d)) - gone;
+            match with_cx(|cx| offset_faces(&b, &[(end, mm(d))], Join::Extend, cx)) {
+                Ok(x) => {
+                    missed.extend(off(&x.body, want).map(|m| format!("{r} by {d}: {m}")));
+                    let pick = |w: &Warning| matches!(w.kind, WarningKind::PickNotHonoured { .. });
+                    if x.report.warnings.iter().any(pick) {
+                        missed.push(format!("{r} by {d}: {:?}", x.report.warnings));
+                    }
+                }
+                Err(e) => missed.push(format!("{r} by {d}: {e:?}")),
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// A round whose one end is flat and level is `Tangent`'s or `FollowUnlessLevel`'s. While the end stays
+/// level both give one body and nothing is said; tilted, they part: it goes back flat, and the result
+/// names the round.
+#[test]
+fn a_choice_the_body_does_not_tell_is_said_where_it_matters() {
+    let sharp = under_a_log(LONG, 20.0);
+    let b = rounded(&sharp, &[[LONG, HALF, 30.0]], 4.0, Tangent);
+    let round = face_at(&b, on_round(4.0, LONG, HALF, 30.0));
+    let named = |q: [f64; 3], d: f64| {
+        let f = face_at(&b, q);
+        let x = with_cx(|cx| offset_faces(&b, &[(f, mm(d))], Join::Extend, cx).unwrap());
+        let is = |w: &&Warning| {
+            matches!(
+                w.kind,
+                WarningKind::PickNotHonoured {
+                    why: NotHonoured::EndChoiceNotTold { .. }
+                }
+            )
+        };
+        let on: Vec<Entity> = x
+            .report
+            .warnings
+            .iter()
+            .filter(is)
+            .map(|w| w.entity)
+            .collect();
+        (off(&x.body, mass(&x.body)), on)
+    };
+    assert_eq!(named([LONG, 0.0, 30.0], 2.0), (None, vec![]));
+    assert_eq!(
+        named([50.0, HALF, 30.0], -1.0),
+        (None, vec![Entity::Face(round)])
+    );
 }

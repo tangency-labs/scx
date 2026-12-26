@@ -1934,13 +1934,125 @@ fn uv_scale(face: Face<'_>) -> [f64; 2] {
     s.map(|x| if x.is_finite() && x > 0.0 { x } else { 1.0 })
 }
 
+/// A returning cut may leave the level rim at a shallow angle, even
+/// tangentially. Exclude any second hit beyond the joint's u zone.
+/// As in `one_way`, a single advancing run need not clear its own joint:
+/// while still within the rim's height zone, prove the cut moves
+/// strictly away. The whole remaining span must clear the padded rim.
+fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zone: f64) -> bool {
+    let mut t = far;
+    for _ in 0..52 {
+        t = f64::midpoint(t, joint);
+        if (curve.point(t).x - rim.x).abs() * scale > zone {
+            continue;
+        }
+        // Beside the joint a second hit is one with it only where the cut stays within the
+        // zone of the rim between the two, or does not turn there at all.
+        let (lo, hi) = (t.min(joint), t.max(joint));
+        let beside = curve.enclose_over(lo, hi).y - Ivl::from(rim.y);
+        let turns = || {
+            let jet = Curve2::enclose_jet_over(curve, lo, hi);
+            jet.d.first().is_none_or(|d| d.y.lo <= 0. && d.y.hi >= 0.)
+        };
+        if (beside.lo < -zone || beside.hi > zone) && turns() {
+            return false;
+        }
+        let height = |a: f64| curve.enclose_over(a.min(far), a.max(far)).y - Ivl::from(rim.y);
+        let gap = height(t);
+        if gap.lo > zone || gap.hi < -zone {
+            return true;
+        }
+        if gap.lo <= 0. && gap.hi >= 0. {
+            return false;
+        }
+        let mut end = far;
+        for _ in 0..52 {
+            let start = f64::midpoint(t, end);
+            let tail = height(start);
+            if tail.lo <= zone && tail.hi >= -zone {
+                break;
+            }
+            end = start;
+        }
+        let tail = height(end);
+        if tail.lo <= zone && tail.hi >= -zone {
+            return false;
+        }
+        let jet = Curve2::enclose_jet_over(curve, t.min(end), t.max(end));
+        return jet.d.first().is_some_and(|d| {
+            let slope = d.y * Ivl::from((far - joint).signum());
+            (gap.lo > 0. && slope.lo > 0.) || (gap.hi < 0. && slope.hi < 0.)
+        });
+    }
+    false
+}
+
+/// Whether a side that advances in `u` from its end at `joint` to `far` meets the ruling `u = at`
+/// at their joint only. The joint is as wide as the zone, so the side may start past the ruling
+/// and cross it: once, for its `u` is strictly monotone, but on a steep side far from the joint
+/// in height. All of it up to where it is proved past the ruling stays within the zone of its end.
+fn leaves_ruling(curve: &Curve2, joint: f64, far: f64, at: f64, zone: f64) -> bool {
+    let up = curve.point(far).x > at;
+    let past = |t: f64| {
+        let u = curve.enclose_over(t, t).x;
+        if up { u.lo > at } else { u.hi < at }
+    };
+    if past(joint) {
+        return true;
+    }
+    if !past(far) {
+        return false;
+    }
+    // The crossing lies between the two; 64 halvings leave nothing of a turn.
+    let (mut near, mut t) = (joint, far);
+    for _ in 0..64 {
+        let m = f64::midpoint(near, t);
+        if past(m) {
+            t = m;
+        } else {
+            near = m;
+        }
+    }
+    let height = curve.enclose_over(joint.min(t), joint.max(t)).y - Ivl::from(curve.point(joint).y);
+    height.lo >= -zone && height.hi <= zone
+}
+
+/// Two cuts advancing in the same direction can overlap by the
+/// joint's u tolerance. Even that short overlap can cross far from
+/// the joint in height. Confine any such crossing to the joint.
+fn advancing_joint(
+    a: &scx_curve::AngleWave2,
+    end: f64,
+    b: &scx_curve::AngleWave2,
+    ts: [f64; 2],
+    zone: f64,
+) -> bool {
+    if a.arcs() != b.arcs() {
+        return false;
+    }
+    // Map the incoming end onto the outgoing section. Both advance
+    // in u, so any common angle lies between this end and ts[0].
+    let angle = Ivl::from(a.start()) + Ivl::from(a.sense().sign()) * Ivl::from(end);
+    let t = (angle - Ivl::from(b.start())) * Ivl::from(b.sense().sign());
+    if (ts[1] > ts[0] && t.hi <= ts[0]) || (ts[1] < ts[0] && t.lo >= ts[0]) {
+        return true;
+    }
+    let height = b.point_over(t.hull(Ivl::from(ts[0]))).y - Ivl::from(b.point(ts[0]).y);
+    height.lo >= -zone && height.hi <= zone
+}
+
 /// A cylinder cut at its seam, often the wall between two tilted caps.
 /// Try one box per use before subdividing. With the loop closed in this
 /// chart and the seam present there are no shifted copies to meet. Each
 /// neighbouring pair must advance along a common direction, and the two
 /// pairs of opposite sides must have disjoint padded boxes.
+///
+/// A partial turn with a level rim is read too. One held by four oblique cuts is left to the
+/// general check, which reads it for less (row `PF9519`).
 fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
-    struct Side {
+    struct Side<'a> {
+        curve: &'a Curve2,
+        ts: [f64; 2],
         edge: EdgeId,
         at_min: f64,
         start: Point2,
@@ -1972,6 +2084,8 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
         let [lo, hi] = ab.map(|t| curve.point(t));
         let (start, end) = if rev { (hi, lo) } else { (lo, hi) };
         Some(Side {
+            curve,
+            ts: if rev { [ab[1], ab[0]] } else { ab },
             edge,
             at_min: lo.x,
             start,
@@ -1983,17 +2097,76 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
     let [Some(a), Some(b), Some(c), Some(d)] = &sides else {
         return false;
     };
-    let seam = |p: &Side, q: &Side| {
+    let seam = |p: &Side<'_>, q: &Side<'_>| {
         p.edge == q.edge && ((p.at_min - q.at_min).abs() - period).abs() * sc[0] <= zone
     };
     let apart = |p: Bx, q: Bx| p.x1 < q.x0 || q.x1 < p.x0 || p.y1 < q.y0 || q.y1 < p.y0;
-    (seam(a, c) || seam(b, d))
-        && apart(a.bx, c.bx)
-        && apart(b.bx, d.bx)
-        && [(a, b), (b, c), (c, d), (d, a)].into_iter().all(|(p, q)| {
-            let gap = p.end - q.start;
-            p.mask & q.mask != 0 && gap.x.abs() * sc[0] <= zone && gap.y.abs() * sc[1] <= zone
-        })
+    let pairs = [(a, b), (b, c), (c, d), (d, a)];
+    if !pairs.iter().all(|(p, q)| {
+        let gap = p.end - q.start;
+        gap.x.abs() * sc[0] <= zone && gap.y.abs() * sc[1] <= zone
+    }) {
+        return false;
+    }
+    if seam(a, c) || seam(b, d) {
+        return apart(a.bx, c.bx)
+            && apart(b.bx, d.bx)
+            && pairs.iter().all(|(p, q)| p.mask & q.mask != 0);
+    }
+    // A partial turn cut by four planes, one along the axis in a ruling. Exclude periodic copies,
+    // opposite sides and neighbours away from their common end.
+    let lo = |p: &Side<'_>| p.start.x.min(p.end.x);
+    let hi = |p: &Side<'_>| p.start.x.max(p.end.x);
+    let apart_u = |p: &Side<'_>, q: &Side<'_>| (lo(p) - hi(q)).max(lo(q) - hi(p)) * sc[0] > zone;
+    let level = |p: &Side<'_>| {
+        matches!(p.curve, Curve2::AngleLine(l)
+        if l.axis() == scx_curve::AngleAxis::U && l.rate() == 0.0)
+    };
+    let wave = |p: &Side<'_>| matches!(p.curve, Curve2::AngleWave(_));
+    let ruling = |p: &Side<'_>| matches!(p.curve, Curve2::Line(l) if l.direction().x == 0.0);
+    let flank = |p: &Side<'_>| wave(p) || ruling(p);
+    let min = lo(a).min(lo(b)).min(lo(c)).min(lo(d));
+    let max = hi(a).max(hi(b)).max(hi(c)).max(hi(d));
+    if (period - (max - min)) * sc[0] <= zone {
+        return false;
+    }
+    let [r, s, u, v] = if level(a) {
+        [a, c, b, d]
+    } else if level(b) {
+        [b, d, a, c]
+    } else if level(c) {
+        [c, a, b, d]
+    } else {
+        [d, b, a, c]
+    };
+    if !(level(r) && flank(u) && flank(v) && apart_u(u, v)) {
+        return false;
+    }
+    if level(s) {
+        if (r.start.y - s.start.y).abs() <= zone {
+            return false;
+        }
+    } else if !wave(s) || !apart(r.bx, s.bx) {
+        return false;
+    }
+    pairs.iter().all(|(p, q)| {
+        if ruling(p) {
+            leaves_ruling(q.curve, q.ts[0], q.ts[1], p.end.x, zone)
+        } else if ruling(q) {
+            leaves_ruling(p.curve, p.ts[1], p.ts[0], q.start.x, zone)
+        } else if level(p) {
+            cut_ends_at(q.curve, q.ts[0], q.ts[1], p.end, sc[0], zone)
+        } else if level(q) {
+            cut_ends_at(p.curve, p.ts[1], p.ts[0], q.start, sc[0], zone)
+        } else {
+            // Two cuts that turn back at their joint go to the general check.
+            let (Curve2::AngleWave(x), Curve2::AngleWave(y)) = (p.curve, q.curve) else {
+                return false;
+            };
+            (p.end.x - p.start.x) * (q.end.x - q.start.x) > 0.0
+                && advancing_joint(x, p.ts[1], y, q.ts, zone)
+        }
+    })
 }
 
 /// Whether face `face`'s loops stand apart in its uv, and each clear of itself, read
@@ -2035,6 +2208,7 @@ pub(crate) fn uv_boxes_apart(
         && zone < 0.5 * period * sc[0]
         && band_apart(face, sc, period, zone)
     {
+        stop.check()?;
         return Ok(BoxVerdict::Apart);
     }
     let boxed = |edge, curve, a, b, rev, off| piece(edge, curve, [a, b], rev, off, sc, pad);
@@ -2341,6 +2515,278 @@ mod tests {
     use crate::extend::ExtendRefusal;
     use crate::replace::{ReplaceRefusal, Verdict};
 
+    #[test]
+    fn advancing_cuts_can_cross_below_their_joint() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let arcs = Arcs::turn(TAU);
+        let zone = Resolution::DEFAULT.zone().mm();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for sign in [-1., 1.] {
+                let ts = [0., sign * sense.sign()];
+                let joins = |overlap: f64, slope: f64| {
+                    let a =
+                        AngleWave2::new(arcs, sign * overlap, Sense::Forward, 0., 0., sign * slope)
+                            .unwrap();
+                    let b = AngleWave2::new(arcs, 0., sense, 0., 0., -ts[1] * slope).unwrap();
+                    advancing_joint(&a, 0., &b, ts, zone)
+                };
+                // The two sines meet halfway through the overlap,
+                // about 20 zones below their equal endpoint heights.
+                assert!(!joins(0.4 * zone, 100.));
+                assert!(joins(0.4 * zone, 1.));
+                assert!(joins(0., 100.));
+                assert!(joins(-0.4 * zone, 100.));
+            }
+        }
+    }
+
+    /// The loop on the cylinder of radius `r` whose side `i` runs from corner `i` to the next: at
+    /// the height `mean + x cos a + y sin a`, the angle `a` from `ends[i][0]` to `ends[i][1]`, or
+    /// up the ruling where there is no wave. None where the face's own checks refuse it.
+    fn round_loop(r: f64, sides: &[(Option<[f64; 3]>, [f64; 2])]) -> Option<Brep> {
+        use scx_curve::{AngleWave2, Ellipse, arcs::Arcs};
+        use scx_num::units::Length;
+
+        let high = |w: [f64; 3], a: f64| w[0] + w[1] * fmath::cos(a) + w[2] * fmath::sin(a);
+        let n = sides.len();
+        let corners: Vec<(f64, f64)> = (0..n)
+            .map(|i| match sides[i] {
+                (Some(w), [a, _]) => (a, high(w, a)),
+                (None, [a, _]) => {
+                    let (w, ends) = sides[(i + n - 1) % n];
+                    (a, high(w.unwrap(), ends[1]))
+                }
+            })
+            .collect();
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let on = |(a, z): (f64, f64)| Point3::new(r * fmath::cos(a), r * fmath::sin(a), z);
+        let vs: Vec<_> = corners
+            .iter()
+            .map(|&c| d.add_vertex(VertexRecord::new(on(c))).unwrap())
+            .collect();
+        let arcs = Arcs::turn(TAU * r);
+        // The chart's `u` at an angle, which is not `r a` between its quarter turns.
+        let level = AngleWave2::new(arcs, 0., Sense::Forward, 0., 0., 0.).unwrap();
+        let mut uses = Vec::new();
+        for (i, &(w, [from, to])) in sides.iter().enumerate() {
+            let j = (i + 1) % n;
+            let (curve, pcurve, interval, up) = if let Some([mean, x, y]) = w {
+                // The edge is the section's own ellipse, its long way at the angle `top`.
+                let (amp, top) = (fmath::hypot(x, y), fmath::atan2(y, x));
+                let (s, c) = fmath::sin_cos(top);
+                let long = Vec3::new(r * c, r * s, amp);
+                let normal = long.cross(Vec3::new(-s, c, 0.));
+                let frame = Frame::new(Point3::new(0., 0., mean), normal, long).unwrap();
+                let radii = [fmath::hypot(r, amp), r].map(Length::from_mm);
+                let ellipse = Ellipse::new(frame, radii[0], radii[1], Sense::Forward).unwrap();
+                let wave = AngleWave2::new(arcs, top, Sense::Forward, mean, amp, 0.).unwrap();
+                let (a, b) = (from.min(to) - top, from.max(to) - top);
+                let interval = Extent1d::new(a, b).unwrap();
+                (
+                    Curve::Ellipse(ellipse),
+                    Curve2::AngleWave(wave),
+                    interval,
+                    from < to,
+                )
+            } else {
+                let (z, rise) = (corners[i].1, corners[j].1 - corners[i].1);
+                let line = Line::new(on(corners[i]), Vec3::Z * rise).unwrap();
+                let flat =
+                    Line2::new(Point2::new(level.point(from).x, z), Vec2::new(0., rise)).unwrap();
+                let unit = Extent1d::new(0., 1.).unwrap();
+                (Curve::Line(line), Curve2::Line(flat), unit, true)
+            };
+            let shape = EdgeShape::Curve { curve, interval };
+            let (ends, sense) = if up {
+                ([vs[i], vs[j]], Sense::Forward)
+            } else {
+                ([vs[j], vs[i]], Sense::Reversed)
+            };
+            let e = d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+            let curve = pcurve;
+            uses.push(EdgeUse::new(e, sense, UseGeom::Pcurve { curve, interval }));
+        }
+        let wall = scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward);
+        d.add_face(FaceRecord::new(
+            Surface::Cylinder(wall.unwrap()),
+            [shell, shell],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+        d.finish_unoriented(&Document::default()).ok().map(|b| b.0)
+    }
+
+    fn round_verdict(body: &Brep) -> BoxVerdict {
+        let face = body.faces().next().unwrap();
+        uv_boxes_apart(face, body.resolution().zone().mm(), &Stop::new()).unwrap()
+    }
+
+    /// Whether the general check passes two waves `out` and `back` that part at the angle `joint`
+    /// and are closed by a ruling at the angle `far`. A ruling shorter than the zone makes no face.
+    fn returns(r: f64, [out, back]: [[f64; 3]; 2], joint: f64, far: f64) -> bool {
+        let sides = [
+            (Some(out), [joint, far]),
+            (None, [far, far]),
+            (Some(back), [far, joint]),
+        ];
+        round_loop(r, &sides).is_some_and(|b| round_verdict(&b) == BoxVerdict::Apart)
+    }
+
+    /// From PR #584, which asked it of a shortcut for such cuts, gone since (row PF9519).
+    #[test]
+    fn returning_oblique_cuts_must_separate_away_from_the_joint() {
+        // Their separation is 0.001 sin t. It increases from the
+        // joint, then comes back within a zone just before pi.
+        for sign in [-1., 1.] {
+            let goes = |t: f64| returns(1., [[0., 0., 0.002], [0., 0., 0.001]], 0., sign * t);
+            assert!(goes(1.));
+            assert!(goes(PI - 0.025));
+            assert!(!goes(PI - 0.001));
+            assert!(!goes(0.001));
+            assert!(goes(0.011));
+        }
+    }
+
+    /// Two cuts that part at their joint and come back almost a whole turn on, on cylinders from
+    /// 0.01 to 1000 in radius: apart until their heights are a zone from each other again.
+    #[test]
+    fn two_oblique_cuts_stay_apart_for_most_of_a_turn() {
+        let zone = Resolution::DEFAULT.zone().mm();
+        for r in [0.01, 1., 1000.] {
+            for way in [-1., 1.] {
+                // The gap is `r (cos 0.3 - cos(t + 0.3))`: none at 0, and none again 0.6 short of
+                // the whole turn, where it closes at `r sin 0.3` a radian.
+                let (s, c) = fmath::sin_cos(0.3);
+                let cuts = [[0., 2. * r, 0.], [r * c, (2. - c) * r, way * r * s]];
+                let goes = |t: f64| returns(r, cuts, 0., way * t);
+                let back = TAU - 0.6;
+                let near = zone / (r * s);
+                assert!(goes(1.) && goes(4.), "{r} {way}");
+                assert!(goes(back - 1.1 * near), "{r} {way}");
+                assert!(!goes(back - 0.9 * near), "{r} {way}: within the zone");
+                assert!(!goes(back + 0.1), "{r} {way}: across");
+            }
+        }
+    }
+
+    #[test]
+    fn two_oblique_cuts_must_not_cross_again_after_the_joint() {
+        let zone = Resolution::DEFAULT.zone().mm();
+        // The heights are 2 cos t and cos t + cos e. The crossings are at -e and +e.
+        for e in [0.1_f64, 0.01, 1e-4, zone / 4.] {
+            for sign in [-1., 1.] {
+                let goes =
+                    |far: f64| returns(1., [[0., 2., 0.], [fmath::cos(e), 1., 0.]], e * sign, far);
+                assert!(!goes(-sign), "{e} {sign}: across");
+                // Cuts that part more flatly than this stay beside each other too long for it.
+                assert!(e < 0.01 || goes(sign), "{e} {sign}");
+            }
+        }
+    }
+
+    /// Four cuts with opposite sides' boxes apart and every joint's two cuts parting strictly until
+    /// they are zones apart in height. The first two come back all the same: at the angles 0.8 and
+    /// 1.3955 both are 0.001383 high, 9.15e-6 from each other, on a cylinder 1.56e-5 in radius.
+    #[test]
+    fn cuts_far_apart_in_height_can_stand_within_the_zone() {
+        let high = |w: [f64; 3], a: f64| w[0] + w[1] * fmath::cos(a) + w[2] * fmath::sin(a);
+        let (p, q, t) = (2.42_f64, 3.11_f64, 3.4_f64);
+        let first = [0.01, -0.01, -0.0023];
+        let second = [0.0074, -0.0074, -0.0048];
+        let top = high(first, p);
+        let rise = (top - high(second, q)) / (fmath::sin(t) - fmath::sin(q));
+        let sides = [
+            (Some(first), [p, 0.]),
+            (Some(second), [0., q]),
+            (Some([top - rise * fmath::sin(t), 0., rise]), [q, t]),
+            (Some([top, 0., 0.]), [t, p]),
+        ];
+        let body = round_loop(1.56e-5, &sides).unwrap();
+        assert_eq!(round_verdict(&body), BoxVerdict::NearItself);
+    }
+
+    /// The side starts 0.4 of the zone past the ruling and crosses it there: 40 zones lower on a
+    /// slope of 100, within the zone on a slope of 1. One that starts at the ruling or short of it
+    /// has nothing to cross.
+    #[test]
+    fn a_steep_side_past_a_ruling_does_not_end_at_their_joint() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for far in [-1., 1.] {
+                let goes = |over: f64, slope: f64| {
+                    let wave = Curve2::AngleWave(
+                        AngleWave2::new(Arcs::turn(TAU), 0., sense, 0., 0., slope).unwrap(),
+                    );
+                    let at = over * zone * far * sense.sign();
+                    leaves_ruling(&wave, 0., far, at, zone)
+                };
+                assert!(!goes(0.4, 100.) && !goes(0.4, -100.));
+                assert!(goes(0.4, 1.) && goes(0.4, -1.));
+                assert!(goes(-0.4, 100.) && goes(0., 100.));
+            }
+        }
+    }
+
+    /// Both hits lie within the zone of the joint, 6e-6 apart. Between them the cut rises
+    /// `amp e^2 / 2` over the rim: one joint while that is within the zone, a lens past it.
+    #[test]
+    fn a_cut_that_turns_beside_its_joint_stays_within_the_zone_of_the_rim() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let zone = Resolution::DEFAULT.zone().mm();
+        let e = 0.3 * zone;
+        for (amp, one) in [(1e3, true), (1e5, true), (3e6, false), (1e9, false)] {
+            for sign in [-1., 1.] {
+                let wave = Curve2::AngleWave(
+                    AngleWave2::new(Arcs::turn(TAU), 0., Sense::Forward, 0., sign * amp, 0.)
+                        .unwrap(),
+                );
+                for far in [-1., 1.] {
+                    let joint = -e * far;
+                    let read = cut_ends_at(&wave, joint, far, wave.point(joint), 1.1, zone);
+                    assert_eq!(read, one, "amp {amp}, sign {sign}, far {far}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_rim_can_touch_the_cut_but_not_meet_it_again() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let wave = Curve2::AngleWave(
+            AngleWave2::new(Arcs::turn(TAU), 0., Sense::Forward, 0., 1., 0.).unwrap(),
+        );
+        let zone = Resolution::DEFAULT.zone().mm();
+        for far in [-1., 1.] {
+            assert!(cut_ends_at(&wave, 0., far, wave.point(0.), 1.1, zone));
+            // A shallow departure is one advancing run. Returning
+            // within the zone at the other end is not, even without a hit.
+            let shallow = Curve2::AngleWave(
+                AngleWave2::new(Arcs::turn(TAU), 0., Sense::Forward, 0., 0., 0.001).unwrap(),
+            );
+            let rim = shallow.point(0.);
+            assert!(cut_ends_at(&shallow, 0., far, rim, 1.1, zone));
+            let almost = far * (PI - zone / 0.002);
+            assert!(!cut_ends_at(&shallow, 0., almost, rim, 1.1, zone));
+            assert!(!cut_ends_at(
+                &shallow,
+                0.,
+                far * zone * 100.,
+                rim,
+                1.1,
+                zone
+            ));
+            // cos(t) reaches this rim again at -t, well past the joint.
+            let t = -far * 0.001;
+            assert!(!cut_ends_at(&wave, t, far, wave.point(t), 1.1, zone));
+        }
+    }
+
     /// A sheet face of the plane `z = 0` (its uv the xy) bounded by one loop of straight
     /// edges through `corners` in order, each edge's pcurve its exact line.
     fn polygon(corners: &[(f64, f64)]) -> Brep {
@@ -2643,6 +3089,9 @@ mod tests {
                 uv_boxes_apart(wall, zone, &Stop::new()),
                 Ok(BoxVerdict::Apart)
             );
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(uv_boxes_apart(wall, zone, &stop), Err(Stopped));
         }
     }
 
