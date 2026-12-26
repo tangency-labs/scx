@@ -5187,7 +5187,7 @@ fn on_face(
     // split where each crosses it. One that passes as close outside, the section off it, meets
     // nothing: a place on it there would be on neither body's edge.
     let past = if let (Curve::Line(l), Surface::Cylinder(k)) = (curve, fc.surface()) {
-        crate::own_crossing::seam_past(ops.of(side), ed, l, k, reach)
+        crate::own_crossing::seam_past(ops.of(side), ed, (l, *interval), k, reach)
     } else {
         None
     };

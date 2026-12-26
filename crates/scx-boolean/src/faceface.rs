@@ -13355,12 +13355,12 @@ fn seam_inside(
     // Between its two crossings a cylinder's seam (#698) is inside the other wall, and one that
     // clears the section is outside, though the whole stretch stays within the reach of it.
     if let (Curve::Line(l), Surface::Cylinder(k)) = (e, s) {
-        return match crate::own_crossing::seam_past(ops.of(side), ed, l, k, reach) {
+        let EdgeShape::Curve { interval, .. } = ed.shape() else {
+            return false;
+        };
+        return match crate::own_crossing::seam_past(ops.of(side), ed, (l, *interval), k, reach) {
             Some(SeamPast::Clear) => true,
             Some(SeamPast::Cuts) => {
-                let EdgeShape::Curve { interval, .. } = ed.shape() else {
-                    return false;
-                };
                 proved_cylinder_crossings(l, *interval, k, t.mid(), reach).is_some_and(|[a, b]| {
                     let slack = reach / l.direction().length();
                     a - slack <= t.min() && t.max() <= b + slack
@@ -13814,6 +13814,30 @@ fn line_cylinder_roots(o: Point3, d: Vec3, c: Point3, z: Vec3, r: f64) -> Option
         t0,
         r,
     )
+}
+
+/// Whether the whole line `l` is proved outside the cylinder `k`: the least of `|w + t d|^2 - r^2` over
+/// it, square to the axis ([`line_cylinder_roots`]), is positive with its rounding. A line along the
+/// axis is not decided.
+pub(crate) fn line_outside_cylinder(l: &scx_curve::Line, k: &scx_surface::Cylinder) -> bool {
+    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
+    let (c, z) = (k.frame().origin(), k.frame().z().as_vec());
+    let (zi, d) = (z.map(Ivl::from), l.direction());
+    let square = |v: Vec3<Ivl>| {
+        let k = dot(zi, v) / dot(zi, zi);
+        v - zi.map(|x| x * k)
+    };
+    let di = square(d.map(Ivl::from));
+    // about the nearest point, as a float: any value keeps the bound true, a near one keeps it narrow
+    let flat = |v: Vec3| v - z * (z.dot(v) / z.dot(z));
+    let t0 = -flat(d).dot(flat(l.origin() - c)) / flat(d).dot(flat(d));
+    let a = dot(di, di);
+    if !t0.is_finite() || !a.is_positive() {
+        return false;
+    }
+    let w = square(l.origin().map(Ivl::from) - c.map(Ivl::from)) + di.map(|x| x * Ivl::from(t0));
+    let (b, r) = (dot(di, w), Ivl::from(k.radius().mm()));
+    (dot(w, w) - r * r - b * b / a).is_positive()
 }
 
 /// The two roots of `|w + t d|^2 = r^2`, solved about `t0` ([`line_sphere_roots`]).

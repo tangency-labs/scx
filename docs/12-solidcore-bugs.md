@@ -6794,15 +6794,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: right at every one of these seams, within 1e-4 of the integral.
 - Row: none for the pin's refusal (scx right). Evidence: scx-boolean `tests/crossed_cylinders.rs`.
 
-### `flat-zero-end-small-round-refused`
-
-**solidcore refuses a small round whose radius runs to zero with a flat slope.**
-- Input (PF9975): the cube 100, one edge rounded by the cubic law with radii p, p, 0, 0.
-- Truth: the round takes `100 (1 - pi/4) p^2 13/35` by cross sections.
-- solidcore (pin e5dbdcde30, run): p 1 and 2 refused, `NotSolidBecause(Invalid)`; p 10, 20 and 30 build a valid body.
-- scx: builds all five, Full clean, the volume of the integral.
-- Row: none (scx right). Evidence: scx-blend `tests/law.rs`.
-
 ### `rotated-boxes-crossing-rounds-refused`
 
 **solidcore refuses to round the edges where two cubes joined at a turn meet (CornerUnsupported), at the turn where their edges cross and at turns a hair off it. The 20 edges between the cubes are lines between planes; where the join merges each pair of crossings into one vertex (off 0 to 1e-4) the rounds meet at setback corners, each of four rounds and the cube edges through the crossing, and are well defined; scx builds them.**
