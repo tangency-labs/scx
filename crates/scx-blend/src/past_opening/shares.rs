@@ -4,9 +4,10 @@
 //!
 //! An edge nobody picked goes with the picks whose blend reaches it, never with one that only
 //! stands in the same ask, and whatever the order of the asks. The walk from an edge a pick was
-//! found on goes through edges inside the columns only, each a tangent continuation of the one
-//! before it, and stops at every other such edge. Where the walks of several picks reach one edge, those
-//! picks must ask the same of it: one size, and the same setback and turn rule along the edge.
+//! found on takes tangent continuations only, each added edge with its middle inside a column (one
+//! point, not the whole edge), and stops at every other edge a pick was found on. Where the walks of
+//! several picks reach one edge, those picks must ask the same of it: one size, and the same setback
+//! and turn rule along the edge.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -521,8 +522,8 @@ mod tests {
         (body, edges, columns)
     }
 
-    /// A pick runs on only by a tangent way that lies in the columns all along: not round the
-    /// rest of the rim and back to an edge that meets it square, though that edge is in a column
+    /// A pick runs on only by a tangent way whose every added edge has its middle inside a column: not
+    /// round the rest of the rim and back to an edge that meets it square, though that edge is in a column
     /// and shares its corner. In both turnings of the body, whichever way round, and over any
     /// number of columns.
     #[test]

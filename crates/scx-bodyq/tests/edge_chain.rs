@@ -10,12 +10,12 @@ use crate::along_common::{between, deg, doc, extrude_polygon, stadium};
 use scx_bodyq::{
     BodyqError, BodyqRefusal, ChainAngles, ChainWalk, EdgeChain, curve_chain, tangent_edge_chain,
 };
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, EdgeId, Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_testkit::bodies::made::block;
+use scx_testkit::bodies::made::{block, cylinder};
 
 /// SolidCraft's smooth-edge angle, the caller's: half a degree.
 const ANGLE: f64 = 0.5 * std::f64::consts::PI / 180.0;
@@ -177,4 +177,48 @@ fn bad_picks_and_angles_are_refused() {
     assert_eq!(chain(&body, &[], &[], ANGLE), EdgeChain::default());
     // a pick given twice is taken once
     assert_eq!(chain(&body, &[e, e], &[], ANGLE).edges.len(), 4);
+}
+
+/// A walk from an edge the body does not have is refused, not read as an edge with nothing past it.
+#[test]
+fn a_walk_from_no_edge_is_refused() {
+    let (body, _) = stadium();
+    let gone = EdgeId::from_raw(999);
+    let mut walk = ChainWalk::new(&body, &[], ChainAngles::one(ANGLE)).unwrap();
+    let got = walk.on_from(
+        gone,
+        &BTreeSet::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    let entity = Entity::Edge(gone);
+    assert_eq!(
+        got,
+        Err(BodyqError::Refused(BodyqRefusal::NoEntity { entity }))
+    );
+}
+
+/// A closed rim meets itself at its one vertex, tangent there: it does not go on into itself,
+/// whether or not the caller names it as seen. The meeting is counted all the same.
+#[test]
+fn a_closed_rim_does_not_go_on_into_itself() {
+    let mm = Length::from_mm;
+    let c = cylinder(&Frame::WORLD, mm(5.0), mm(10.0), &doc()).unwrap();
+    let body = &c.body;
+    let closed: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| e.start().id() == e.end().id())
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(closed.len(), 2);
+    for e in closed {
+        for seen in [BTreeSet::new(), BTreeSet::from([e])] {
+            let mut walk = ChainWalk::new(body, &[], ChainAngles::one(ANGLE)).unwrap();
+            let on = walk
+                .on_from(e, &seen, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+            assert_eq!(on, EdgeChain::default(), "seen {seen:?}");
+            assert!(walk.read() > 0);
+        }
+    }
 }

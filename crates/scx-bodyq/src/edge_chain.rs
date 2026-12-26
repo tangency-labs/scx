@@ -122,15 +122,20 @@ fn angle_ok(angle: f64) -> Result<(), BodyqError> {
     }
 }
 
+/// The refusal of an edge the body does not have.
+const fn no_edge(e: EdgeId) -> BodyqError {
+    BodyqError::Refused(BodyqRefusal::NoEntity {
+        entity: Entity::Edge(e),
+    })
+}
+
 /// `ids`, each once in the order given, each refused when `body` does not have it.
 fn picked(body: &Brep, ids: &[EdgeId]) -> Result<Vec<EdgeId>, BodyqError> {
     let mut out: Vec<EdgeId> = Vec::with_capacity(ids.len());
     let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     for &e in ids {
         if body.edge(e).is_none() {
-            return Err(BodyqError::Refused(BodyqRefusal::NoEntity {
-                entity: Entity::Edge(e),
-            }));
+            return Err(no_edge(e));
         }
         if seen.insert(e) {
             out.push(e);
@@ -277,12 +282,12 @@ impl<'a> ChainWalk<'a> {
         self.read
     }
 
-    /// The edges that continue `e` itself, none of them in `seen`, in the order met; with those
-    /// that are neither smooth nor proved not (or whose convexity is not read).
+    /// The edges that continue `e` itself, none of them `e` or in `seen`, in the order met; with
+    /// those that are neither smooth nor proved not (or whose convexity is not read).
     ///
     /// # Errors
     ///
-    /// Exhausted or Cancelled.
+    /// Refused for an edge the body does not have; Exhausted or Cancelled.
     pub fn on_from(
         &mut self,
         e: EdgeId,
@@ -291,11 +296,15 @@ impl<'a> ChainWalk<'a> {
         stop: &Stop,
     ) -> Result<EdgeChain, BodyqError> {
         let (body, angles) = (self.body, self.angles);
+        if body.edge(e).is_none() {
+            return Err(no_edge(e));
+        }
         let mut out = EdgeChain::default();
         for v in ends(body, e) {
             for f in at_vertex(body, v) {
                 self.read = self.read.saturating_add(1);
-                if seen.contains(&f) || out.edges.contains(&f) || self.skip.contains(&f) {
+                // a closed edge meets itself at its one vertex, and would go on into itself
+                if f == e || seen.contains(&f) || out.edges.contains(&f) || self.skip.contains(&f) {
                     continue;
                 }
                 stop.check()?;

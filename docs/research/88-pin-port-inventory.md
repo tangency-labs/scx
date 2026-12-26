@@ -170849,8 +170849,8 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   setback or turn rule it then took. `past_opening/shares.rs` now walks from each found edge apart,
   stops at the others, and reads every claim before it gives an edge away: it goes with each pick
   that reaches it, and is refused by name where they do not ask one size, setback and turn rule of it.
-  The walk goes through edges inside the columns only (`scx_bodyq::ChainWalk`, the chain an edge at
-  a time): the first form walked freely and dropped the edges outside afterwards, so an edge that
+  Every added edge along the tangent way has its middle inside a column (`scx_bodyq::ChainWalk`, the
+  chain an edge at a time); that is read at the one point, not along the whole edge. The first form walked freely and dropped the edges outside afterwards, so an edge that
   meets the pick square was taken when the tangent way to it went round the rest of the rim. The
   wrong claim reaches a call: both pieces of one edge of a block across an upright bore, picked with
   an edge of the other face, were refused (`PastPartedEdge`) for the pieces of an edge nobody picked.
