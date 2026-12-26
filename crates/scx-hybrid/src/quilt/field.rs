@@ -261,6 +261,48 @@ impl Build<'_> {
         }
     }
 
+    // Equal pairs of coefficients share a weighted sum of basis products.
+    // Group on both bit patterns, preserving first occurrence order. Choose
+    // the row form instead when the grouped graph would have more nodes.
+    fn both(&mut self, x: &[Id], y: &[Id], nets: &[Vec<f64>; 2]) -> Result<[Id; 2], Error> {
+        let [top, base] = nets;
+        let mut lookup = std::collections::BTreeMap::new();
+        let mut indices = Vec::with_capacity(top.len());
+        let mut groups = Vec::new();
+        for (&a, &b) in top.iter().zip(base) {
+            charge(self.work, self.stop, 1)?;
+            let key = [a.to_bits(), b.to_bits()];
+            let index = lookup.entry(key).or_insert_with(|| {
+                groups.push(([a, b], None));
+                groups.len() - 1
+            });
+            indices.push(*index);
+        }
+        // With C cells, G groups and R rows, grouped heights cost
+        // 2C + 5G - 2 nodes, compared with 6C + 2R - 2 by rows.
+        if 5 * groups.len() >= 4 * top.len() + 2 * x.len() {
+            return Ok([self.height(x, y, top)?, self.height(x, y, base)?]);
+        }
+        for (&u, row) in x.iter().zip(indices.chunks_exact(y.len())) {
+            for (&v, &i) in y.iter().zip(row) {
+                let (_, weight) = groups.get_mut(i).ok_or(Error::Defect)?;
+                *weight = Some(self.product_sum(*weight, u, v)?);
+            }
+        }
+        let mut totals = [None; 2];
+        for (pair, weight) in groups {
+            let w = weight.ok_or(Error::Defect)?;
+            for (sum, h) in totals.iter_mut().zip(pair) {
+                let z = self.node(Constant(h))?;
+                *sum = Some(self.product_sum(*sum, w, z)?);
+            }
+        }
+        let [Some(high), Some(low)] = totals else {
+            return Err(Error::Defect);
+        };
+        Ok([high, low])
+    }
+
     fn height(&mut self, x: &[Id], y: &[Id], net: &[f64]) -> Result<Id, Error> {
         let mut total = None;
         for (&u, row) in x.iter().zip(net.chunks_exact(y.len())) {
@@ -317,7 +359,7 @@ pub fn graph_between_caps(
         Cap::read(s, axis, budget, stop)?,
         Cap::read(t, axis, budget, stop)?,
     ];
-    let ([top, base], height_error) = heights(&caps, budget, stop)?;
+    let (nets, height_error) = heights(&caps, budget, stop)?;
     let [nx, ny] = caps[0].shape;
     let [xs, ys] = caps[0].footprint;
     let mut b = Build {
@@ -329,8 +371,7 @@ pub fn graph_between_caps(
     let (u, ux) = b.basis(x, xs, nx)?;
     let (v, vy) = b.basis(y, ys, ny)?;
     let sides = b.node(Intersection(ux, vy))?;
-    let high = b.height(&u, &v, &top)?;
-    let low = b.height(&u, &v, &base)?;
+    let [high, low] = b.both(&u, &v, &nets)?;
     let above = b.node(Sub(h, high))?;
     let below = b.node(Sub(low, h))?;
     let caps = b.node(Intersection(above, below))?;

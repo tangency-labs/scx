@@ -257,13 +257,81 @@ fn reject_uneven_grids_weighting_contact_and_crossing() -> Result<(), Error> {
 #[test]
 fn valid_pair_can_exceed_the_graph_node_limit() -> Result<(), Error> {
     let mut grid = vec![0.];
-    grid.extend((0..128).map(|i| f64::from(i) + 0.5));
-    grid.push(128.);
+    grid.extend((0..192).map(|i| f64::from(i) + 0.5));
+    grid.push(192.);
     let a = surface(Axis::Z, &grid, &grid, false, false)?;
     let b = below(&a, Axis::Z)?;
     assert_eq!(
         graph_between_caps([&a, &b], Axis::Z, &mut Budget::unlimited(), &Stop::new()),
         Err(Error::Limit)
     );
+    Ok(())
+}
+
+#[test]
+fn repeated_pairs_fit_the_preview_limit_without_losing_lower_detail() -> Result<(), Error> {
+    let mut grid = vec![0.];
+    grid.extend((0..16).map(|i| f64::from(i) + 0.5));
+    grid.push(16.);
+    let axis = Axis::Z;
+    let a = surface(axis, &grid, &grid, false, false)?;
+    let a = a
+        .with_points(a.points().map(|&[x, y, _]| [x, y, 1. + x * y / 1024.]))
+        .map_err(|_| Error::Defect)?;
+    let b = below(&a, axis)?;
+    // Break a symmetry in only one net. Using top alone as the key
+    // would incorrectly assign one bottom corner to the other.
+    let b = b
+        .with_points(
+            b.points()
+                .map(|&[x, y, h]| [x, y, if x == 0. && y == 16. { h + 0.125 } else { h }]),
+        )
+        .map_err(|_| Error::Defect)?;
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let g = graph_between_caps([&a, &b], axis, &mut work, &stop)?;
+    assert!(g.graph.nodes.len() <= 2048, "{} nodes", g.graph.nodes.len());
+    let used = work.used();
+    assert_eq!(
+        graph_between_caps([&b, &a], axis, &mut Budget::new(used), &stop)?,
+        g
+    );
+    assert_eq!(
+        graph_between_caps([&a, &b], axis, &mut Budget::new(used - 1), &stop),
+        Err(Error::Limit)
+    );
+    let eval = Evaluator::new(&g.graph, None)?;
+    for (p, expected) in [
+        ([0., 16., 0.], 0.375),
+        ([16., 0., 0.], 0.25),
+        ([8., 8., 1.5], 0.4375),
+    ] {
+        let actual = eval.sample_with(p, &mut work, &stop)?;
+        assert!((actual - expected).abs() < 1e-12);
+    }
+    Ok(())
+}
+
+#[test]
+fn unique_pairs_keep_the_smaller_row_graph() -> Result<(), Error> {
+    let mut grid = vec![0.];
+    grid.extend((0..16).map(|i| f64::from(i) + 0.5));
+    grid.push(16.);
+    let axis = Axis::Z;
+    let a = surface(axis, &grid, &grid, false, false)?;
+    let a = a
+        .with_points(
+            a.points()
+                .map(|&[x, y, _]| [x, y, 1. + (x + 64. * y) / 1024.]),
+        )
+        .map_err(|_| Error::Defect)?;
+    let b = below(&a, axis)?;
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let g = graph_between_caps([&a, &b], axis, &mut work, &stop)?;
+    assert_eq!(g.graph.nodes.len(), 2420);
+    let eval = Evaluator::new(&g.graph, None)?;
+    let sample = eval.sample_with([4., 8., 2.], &mut work, &stop)?;
+    assert!((sample - (1. - 516. / 1024.)).abs() < 1e-12);
     Ok(())
 }

@@ -370,6 +370,14 @@ It assumes the four side walls and cannot recover trims or holes.
 See [note 114](../../docs/research/114-graph-quilt.md) for the construction
 and the four-file-pair check with Open CASCADE.
 
+The converter groups identical pairs of control heights when that
+reduces graph size. Symmetry leaves only 170 or 171 distinct pairs in
+the four Z examples. On their 18 × 18 grid, grouping fits the 2,048-node
+GPU preview limit with at most 192 pairs. With 193 to 266 it still saves
+nodes but exceeds the limit. With more pairs the converter keeps the
+2,420-node row graph and the preview refuses it.
+To compare preview samples with the binary64 reader, see note 114.
+
 ## Probe and edit a STEP solid
 
 The `step_field` example binds the original solid as an external field

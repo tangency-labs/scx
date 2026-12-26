@@ -344,14 +344,57 @@ paths for the outputs.
 Run `python crates/scx-hybrid/examples/verify_fields.py . --gmsh` in
 the workspace if the outputs are there, or replace the dot by their
 directory. The independent scalar reader also works without Gmsh.
-Each 18 × 18 pair emitted 2,420 nodes and 21,769 bytes at a cost of
-3,153 units, one initial check plus one per knot, control and node.
+Before sharing weights each 18 × 18 pair emitted 2,420 nodes and
+21,769 bytes at a cost of 3,153 units, one initial check plus one per
+knot, control and node.
 There were 7,168 matching signs across these four solids with Gmsh
 5.0.0 and Open CASCADE, including both sides of each cap and wall
 at 0.001 mm coordinate offsets from the ideal equations. The smallest
 sampled absolute scalar exceeded 0.00078. These are sample checks only.
 The Rust comparison with direct surface evaluation uses a separate
 3 × 2 span fixture with unequal domains and checks 7,650 values.
+
+## Shared weights and the GPU preview limit
+
+The row graph above exceeded the GPU preview compiler's 2,048-node
+limit. The compiler returned `Limit` for the 0.75 mm layer. Repeated
+control heights allow a smaller representation without quantizing a
+coefficient. Group cells by the pair of binary64 bit patterns (top,
+bottom). Sum their tensor weights once, then multiply that sum by
+each of the two coefficients. Assign groups in first occurrence order.
+Matching only the top would lose detail on an asymmetric bottom.
+
+For C cells, R rows and G distinct pairs the grouped heights take C
+basis products, C−G additions and 6G−2 nodes for both weighted sums,
+including constants. Row evaluation takes 6C+2R−2 nodes. Keep the
+row path whenever it is no larger. The lookup costs one work unit per
+cell regardless of the path, with O(C log(G+1)) time for the ordered
+map and O(C) memory. The two forms agree in real arithmetic.
+Reassociation can change rounded values.
+
+| Z example | Pairs | Nodes | SCFG bytes | Build work | Largest sampled GPU absolute difference |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| solid | 170 | 1,938 | 17,431 | 2,995 | 4.64e−7 |
+| layer | 171 | 1,943 | 17,476 | 3,000 | 4.64e−7 |
+| thin | 171 | 1,943 | 17,476 | 3,000 | 5.68e−7 |
+| taper | 170 | 1,938 | 17,431 | 2,995 | 5.68e−7 |
+
+For each of the four files generated above the STEP bytes stayed
+identical. Gmsh membership matched the new graphs on all 7,168 probes.
+An RTX 4090 with driver 621.01, Vulkan and wgpu-py 0.33.0 also gave the
+expected signs on all of them. The last column rounds up the largest
+difference from the independent binary64 graph reader at the actual
+binary32 inputs. The GPU result is a preview. These finite checks
+neither certify a neighbourhood of a zero nor imply a speedup.
+
+Build the preview example and give the optional Python check its path
+and the directory of the four graphs. Run from the workspace root.
+Adjust the path for the target directory and platform.
+
+```text
+cargo build -p scx-field-gpu --example preview
+python crates/scx-hybrid/examples/verify_preview.py target/debug/examples/preview .
+```
 
 ## Limits
 
