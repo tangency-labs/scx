@@ -14,12 +14,15 @@
 
 use core::f64::consts::{FRAC_PI_2, TAU};
 use std::collections::VecDeque;
+use std::sync::Arc;
 
+use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
+use scx_num::math::UnitVec3;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -27,7 +30,7 @@ use scx_nurbs_surface::bezier::{Hb, patches_within};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::{extend, extend_by_margin};
-use crate::Surface;
+use crate::{Surface, Torus};
 
 /// The times a part's patches are halved both ways before it is left unproved. A quadratic of
 /// positive weights turns under half a turn and needs none; a patch that holds the axis is never
@@ -70,8 +73,8 @@ const LEAST_ROW: f64 = 4.0;
 /// The pin stops at a quarter of the open turn (`analytic_extended_sides`). Half is what a net
 /// with a period is given ([`super::grown_by_sides`]): the two sides then meet and no part of the
 /// surface is out of reach. A direction with a period is left to that rule. A sphere has no one
-/// axis and is continued as by [`extend_by_margin`]; so is every other kind. A torus's turn round
-/// its tube is not bounded here.
+/// axis and is continued as by [`extend_by_margin`]; so is every other kind. A torus is bounded round
+/// its tube too, by the length of its meridian ([`short_of_its_tube`], row PF9549).
 ///
 /// perf: the patches of the face and of each grown side; where a side is stopped, its patches 30
 /// times.
@@ -105,6 +108,10 @@ pub fn extend_short_of_itself(
     let Some(short) = about.stopped(fb, to) else {
         return (s.clone(), fb);
     };
+    let short = match known {
+        Surface::Torus(t) => short_of_its_tube(net, t, [fb, short], within),
+        _ => short,
+    };
     if short == to {
         return (grown, to);
     }
@@ -112,6 +119,87 @@ pub fn extend_short_of_itself(
         Ok(made) => (made.surface, short),
         Err(_) => (s.clone(), fb),
     }
+}
+
+/// The box `to`, `fb` grown over `net`, which is the torus `t`, each side drawn in to where the net
+/// past it goes round the tube by at most half of what the face leaves open. Grown past that from
+/// both sides the net came round onto itself, and a rim's place on it was found on the wrong turn.
+///
+/// The turn is read off the length of the net's meridian in the middle of the face, over the tube's
+/// radius: a proved bracket, which counts each time round. A net whose lines are no meridians, or
+/// whose length is not had, is left as it is.
+///
+/// perf: the meridian's length over the face and over each grown side; [`HALVINGS`] more where a
+/// side is stopped.
+fn short_of_its_tube(
+    net: &NurbsSurface<3>,
+    t: &Torus,
+    [fb, to]: [Extent2d; 2],
+    within: Accuracy,
+) -> Extent2d {
+    let off = 4.0 * within.length().mm() / t.minor().mm();
+    let (o, z, r) = (t.frame().origin(), t.frame().z().as_vec(), t.minor().mm());
+    let mut out = [to.x_min(), to.x_max(), to.y_min(), to.y_max()];
+    let runs = [
+        (ParamAxis::V, fb.y_interval().mid(), fb.x_interval(), 0),
+        (ParamAxis::U, fb.x_interval().mid(), fb.y_interval(), 2),
+    ];
+    for (held, at, own, first) in runs {
+        let along = match held {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        if net.period(along).is_some() {
+            continue;
+        }
+        let Ok(line) = net.iso(held, at) else {
+            continue;
+        };
+        let line = Curve::Nurbs(Arc::new(line));
+        let radial = |p: f64| {
+            let d = line.point(p) - o;
+            (d - z * d.dot(z)).normalized()
+        };
+        let (Some(a), Some(m), Some(b)) = (radial(own.min()), radial(own.mid()), radial(own.max()))
+        else {
+            continue;
+        };
+        // a meridian stays in its half-plane, but for how far the net may stand off the torus; a
+        // line round the axis leaves it by the face's own width
+        let meridian = |q: UnitVec3| {
+            a.as_vec().cross(q.as_vec()).length() < off && a.as_vec().dot(q.as_vec()) > 0.0
+        };
+        if !meridian(m) || !meridian(b) {
+            continue;
+        }
+        let turn = |lo: f64, hi: f64| {
+            let range = Extent1d::new(lo, hi)?;
+            let len = line.length_bracket(range, 1.0e-3 * r).ok()?;
+            Some(len.upper / r)
+        };
+        let Some(had) = turn(own.min(), own.max()) else {
+            continue;
+        };
+        let half = 0.5 * (TAU - had).max(0.0);
+        for (side, end) in [own.min(), own.max()].into_iter().zip(&mut out[first..]) {
+            let fits = |t: f64| turn(side.min(t), side.max(t)).is_some_and(|by| by <= half);
+            if *end == side || fits(*end) {
+                continue;
+            }
+            let (mut kept, mut lost) = (side, *end);
+            for _ in 0..HALVINGS {
+                let t = 0.5 * (kept + lost);
+                if fits(t) {
+                    kept = t;
+                } else {
+                    lost = t;
+                }
+            }
+            *end = kept;
+        }
+    }
+    let [u0, u1, v0, v1] = out;
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(to)
 }
 
 /// A net about an axis it goes round.

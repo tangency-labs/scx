@@ -3099,6 +3099,30 @@ fn a_torus_s_net_is_not_continued_round_over_itself() {
     }
 }
 
+/// Row PF9549: a torus's net 200 degrees round its tube, asked for a margin of twice the tube's
+/// radius at both sides: it goes round the tube no more than once.
+#[test]
+fn a_torus_s_net_is_not_continued_round_its_tube_over_itself() {
+    use core::f64::consts::TAU;
+    let torus = Torus::new(frame(), mm(5.0), mm(2.0), Sense::Forward).unwrap();
+    let known = Surface::Torus(torus);
+    let turn = known.domain().u.period().unwrap();
+    let tube = known.domain().v.period().unwrap();
+    let fb = boxed(0.0, 0.0, 0.25 * turn, tube * 200.0 / 360.0);
+    let n = Arc::new(torus.to_nurbs(&fb).unwrap());
+    let (fb, s) = (n.domain(), Surface::Nurbs(n));
+    let (grown, to) = extend_short_of_itself(&s, fb, 4.0, &known, zone());
+    assert!(to.y_min() < fb.y_min() && to.y_max() > fb.y_max());
+    let steps = 4000;
+    let at = |i: i32| {
+        let v = to.y_min() + (to.y_max() - to.y_min()) * f64::from(i) / f64::from(steps);
+        grown.point(Point2::new(fb.mid().x, v))
+    };
+    let round: f64 = (0..steps).map(|i| at(i).distance(at(i + 1))).sum::<f64>() / 2.0;
+    // both sides are stopped, each at half of what was open, a thousandth of a radian short
+    assert!(round < TAU + 1e-6 && round > TAU - 5e-3, "{round}");
+}
+
 /// A cylinder's net from end to end that records no period is grown along the axis and not
 /// round it, where it would lie over itself; from a face short of its ends it is grown to them
 /// (row PF7739, the pin's `SideExtension::Closed`). Three quarters of it closes nowhere and is grown

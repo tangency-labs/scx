@@ -180,6 +180,31 @@ fn a_ball_goes_on_as_a_ball_only_where_it_may_be_read_as_one() {
     }
 }
 
+/// A ring half sunk in the cube's side, on its net, lifted 1: both its rims run off the net, and
+/// read as a torus it goes on round its tube, once.
+#[test]
+fn a_ring_goes_on_round_its_tube_once() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at = Frame::new(Point3::new(0., 10.5, 0.), Vec3::Y, Vec3::X).unwrap();
+    let ring = scx_make::torus(&at, mm(5.), mm(2.5), cx).unwrap().body;
+    let on = boolean(&cube(cx), &ring, BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let wall = on
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Torus(_)))
+        .unwrap()
+        .id();
+    let body = on_nets(&on, cx);
+    let done = direct::move_faces(&body, &[wall], Motion::Translate(Vec3::Y), cx).unwrap();
+    // twice the tube's half width round the ring, from 1.5 below its middle to its top
+    let up = |h: f64| h * (6.25 - h * h).sqrt() + 6.25 * scx_num::fmath::asin(h / 2.5);
+    let off = (valid(&done.body, cx) - 8000. - 10. * PI * (up(2.5) - up(-1.5))).abs();
+    assert!(off < 1e-6, "{off}");
+}
+
 /// Given the moved net as it is, which ends short of the mouth, there is only the far crossing to
 /// take: it is refused by name.
 #[test]
