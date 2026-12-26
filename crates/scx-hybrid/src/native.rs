@@ -44,6 +44,9 @@ pub struct BrepSolid {
     // Same immutable iteration order as faces. Missing enclosures disable
     // both forms of pruning for this snapshot.
     boxes: Option<Vec<Extent3d>>,
+    // Face positions and uncut trim covers for the few nets with
+    // positive continuation travel. Same order as faces and boxes.
+    continued: Vec<(usize, scx_num::extent2d::Extent2d)>,
     index: Option<index::FaceIndex>,
     legacy_limit: Option<u64>,
     bounds: Aabb,
@@ -150,11 +153,15 @@ impl BrepSolid {
         // well within that allowance. Include its full travel again for
         // every box used for field bounds and candidate exclusion.
         let mut pad = 0.0_f64;
+        let mut continued = Vec::new();
         let limit = body.resolution().zone().mm() / 1024.;
-        for face in body.faces() {
+        for (pos, face) in body.faces().enumerate() {
             let travel = continuation(face).ok_or(Error::Unsupported)?;
             if travel > limit {
                 return Err(Error::Unsupported);
+            }
+            if travel > 0. {
+                continued.push((pos, face.net_reach().ok_or(Error::Unsupported)?));
             }
             pad = pad.max(travel);
         }
@@ -180,6 +187,7 @@ impl BrepSolid {
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
             boxes,
+            continued,
             primitive: Primitive::recognize(&body),
             body,
             faces,
@@ -229,16 +237,64 @@ impl BrepSolid {
         if !hit.point.is_finite() || distance < 0.0 {
             return Err(Error::Unknown);
         }
+        let exact = hit.exact
+            || self.primitive.as_ref().is_some_and(|shape| {
+                shape.matches_projection(p.to_array(), hit.point.to_array(), distance)
+            })
+            || self.boundary_minima_checked(p, &search, budget, stop)?;
         Ok(Witness {
             member: hit.member,
             point: hit.point,
             distance: hit.distance,
-            exact: hit.exact
-                || self.primitive.as_ref().is_some_and(|shape| {
-                    shape.matches_projection(p.to_array(), hit.point.to_array(), distance)
-                })
-                || self.boundary_minima_checked(p, &search, budget, stop)?,
+            exact: exact
+                && self
+                    .unresolved_continuation(p, &hit, budget, stop)?
+                    .is_none(),
         })
+    }
+
+    // Both the kernel and boundary verification accept an Inside foot
+    // without a rim search. Inversion stops at the natural end, so such
+    // a foot can miss a closer point on the continuation. This matters
+    // even when a different face supplied the winning witness.
+    fn unresolved_continuation(
+        &self,
+        p: Point3,
+        hit: &scx_bodyq::Nearest,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<FaceId>, Error> {
+        if self.continued.is_empty() || p == hit.point {
+            return Ok(None);
+        }
+        let limit = support::upper(p, hit, self.body.resolution().zone().mm(), 0.);
+        for &(pos, reach) in &self.continued {
+            scx_field::charge(budget, stop, 1)?;
+            if let (Some(boxes), Some(limit)) = (&self.boxes, limit) {
+                let gap = boxes.get(pos).ok_or(Error::Defect)?.separation_lower(p);
+                if gap.is_finite() && gap > limit {
+                    continue;
+                }
+            }
+            let id = *self.faces.get(pos).ok_or(Error::Defect)?;
+            let foot = face_uv(&self.body, id, p, budget, stop).map_err(query_error)?;
+            if foot.side != Some(UvSide::Inside) {
+                continue;
+            }
+            let face = self.body.face(id).ok_or(Error::Defect)?;
+            let scx_surface::Surface::Nurbs(net) = face.surface() else {
+                return Err(Error::Defect);
+            };
+            let d = net.domain();
+            if (reach.x_min() < d.x_min() && foot.uv.x <= d.x_min())
+                || (reach.x_max() > d.x_max() && foot.uv.x >= d.x_max())
+                || (reach.y_min() < d.y_min() && foot.uv.y <= d.y_min())
+                || (reach.y_max() > d.y_max() && foot.uv.y >= d.y_max())
+            {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     // closest_to_point checked the trim edges for each visited face

@@ -72,6 +72,14 @@ returns `Error::Unsupported` at registration. Even
 [passing every face to the kernel](../../docs/research/113-field-body-round-trip.md#why-retaining-an-overrun-face-does-not-suffice)
 can miss the nearest point on a larger continuation.
 
+Even an admitted continuation lies outside the inversion search.
+Before accepting a nonzero global distance, check the continued faces
+whose padded boxes could still compete. A foot inside the trim at an
+end that the trim may cross can be a clamped projection. Keep the
+witness as an upper estimate and return `Unknown` for signed distance,
+even if a different face supplied that witness. This check charges
+one unit per continued face plus any required inversions.
+
 For interior exclusion the spline walk checks the end polynomial
 on separate cells past the knots, including at corners and on both
 sides of a crease. It cannot discard these cells by clipping the
