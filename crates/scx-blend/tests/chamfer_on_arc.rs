@@ -585,3 +585,61 @@ fn a_rail_just_past_the_resolution_is_an_arc_at_any_distance_from_the_origin() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A round ends on a slightly skew plane. A chamfer across the end
+/// of the arc meets the tangent boundary of the cylinder and floor.
+/// A square cut can double back along that ruling or start a second
+/// strip shorter than the body's resolution.
+#[test]
+fn a_chord_ending_on_a_tangent_ruling_keeps_one_boundary() {
+    let dx = 0.1_f64;
+    let square = (144. + dx * (23. - dx)).sqrt() - 12.;
+    for dy in [0.1, square - 0.0045, square, square + 0.0045] {
+        let mut points = Vec::new();
+        for z in [-9., 9.] {
+            for (x, y) in [
+                (-11.5, -12.),
+                (11.5, -12.),
+                (11.5, 12.),
+                (-11.5 + dx, 12. + dy),
+            ] {
+                points.push(Point3::new(x, y, z));
+            }
+        }
+        let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            rings.push(vec![i, j, j + 4, i + 4]);
+        }
+        let b = with_cx(|cx| scx_make::polyhedron(&points, &rings, cx))
+            .unwrap()
+            .body;
+        let edges = edges_where(&b, |p| p.z < -8.99 && p.x < -10.);
+        assert_eq!(edges.len(), 1);
+        let round = BlendAsk {
+            edges,
+            size: Size::Radius(mm(0.35)),
+            section: Section::Circle,
+        };
+        let r = with_cx(|cx| blend(&b, &[round], cx)).unwrap().done.body;
+        let edges = edges_where(&r, |p| p.z < -8.5 && p.x < -10. && p.y > 11.);
+        assert_eq!(edges.len(), 1);
+        let bevel = BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(mm(0.04))),
+            section: Section::Chord,
+        };
+        let h = with_cx(|cx| blend(&r, &[bevel], cx)).unwrap().done.body;
+        let check = with_cx(|cx| scx_check::check(&h, cx, Scope::Full)).unwrap();
+        assert!(check.is_clean(), "dy {dy}: {check:?}");
+        assert_eq!(check.class, Class::Solid);
+        with_cx(|cx| scx_check::contract(&h, cx, Contacts::Manifold)).unwrap();
+        let cylinder = h
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        assert_eq!(cylinder.uses().count(), 4);
+        assert_eq!(h.faces().len(), r.faces().len() + 3);
+        assert!(vol(&h) < vol(&r));
+    }
+}
