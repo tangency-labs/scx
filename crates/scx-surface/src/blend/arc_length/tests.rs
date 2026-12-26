@@ -457,6 +457,28 @@ fn a_span_of_hardly_any_parameter_counts_by_its_length() {
     }
 }
 
+/// An edge cut off at a knot whose end lies a rounding off it, on either side: the knot is the
+/// edge's end, and the map has no piece from the one to the other, whose derivatives would be past
+/// any bound. The slopes are those of the quarters on both sides.
+#[test]
+fn a_knot_a_rounding_off_an_end_of_the_edge_is_that_end() {
+    let c = half_circle();
+    let whole = ArcLengthMap::for_edge(&c, [0.0, 0.5], LAW_RUN_ON).unwrap();
+    for off in [-4e-13, -8e-16, 0.0, 8e-16, 4e-13] {
+        let end = 0.5 + off;
+        for interval in [[0.0, end], [end, 1.0]] {
+            let map = ArcLengthMap::for_edge(&c, interval, LAW_RUN_ON).unwrap();
+            let nodes: Vec<f64> = map.node_parameters().collect();
+            assert!(nodes.contains(&end), "{off:e}");
+            assert!(nodes.windows(2).all(|w| w[1] - w[0] > 1e-6), "{off:e}");
+        }
+        let map = ArcLengthMap::for_edge(&c, [0.0, end], LAW_RUN_ON).unwrap();
+        for t in [0.1, 0.25, 0.4, 0.6] {
+            assert!((map.map(t) - whole.map(t)).abs() < 1e-11, "{off:e} {t}");
+        }
+    }
+}
+
 /// A span of a few floats over which the speed changes by more than the table holds has no
 /// place to read it at: no map, and named so.
 #[test]

@@ -176,6 +176,16 @@ impl Source<'_> {
         })
     }
 
+    /// The node at an end of the edge, its slopes those beside the knots it stands for.
+    fn node_over(&self, end: &EdgeEnd) -> Option<Node> {
+        Some(Node {
+            t: end.at,
+            s: 0.0,
+            below: self.slopes(end.from, Approach::Below)?,
+            above: self.slopes(end.to, Approach::Above)?,
+        })
+    }
+
     /// The arc length from `a` to `b` (Gauss-Legendre); `None` where an evaluation fails.
     fn length(&self, a: f64, b: f64) -> Option<f64> {
         let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
@@ -260,17 +270,23 @@ impl ArcLengthMap {
         let (a, b) = (t0 - reach, t1 + reach);
         // the breakpoints: the table's ends, the edge's ends and every knot between, however
         // near another (the pin merges knots a rounding apart; a span that short may hold any
-        // share of the length)
+        // share of the length), but for the knots that are an end of the edge ([`EdgeEnd`])
         let knots = match curve {
             Curve::Nurbs(n) => n.knots(),
             _ => &[],
         };
+        let ends = EdgeEnd::both(curve, [t0, t1], knots);
+        let own = |t: f64| ends.iter().any(|e| e.from <= t && t <= e.to);
         let mut cuts: Vec<f64> = [a, t0, t1, b]
             .into_iter()
-            .chain(knots.iter().copied().filter(|&t| t > a && t < b))
+            .chain(knots.iter().copied().filter(|&t| t > a && t < b && !own(t)))
             .collect();
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
+        let node = |t: f64| match ends.iter().find(|e| e.at == t) {
+            Some(e) => source.node_over(e),
+            None => source.node(t),
+        };
         // the nodes on the edge itself must all evaluate; past its ends the table starts after
         // the last node before it that does not, and stops at the first past it
         let mut nodes: Vec<Node> = Vec::new();
@@ -282,7 +298,7 @@ impl ArcLengthMap {
             let pieces = if narrow(lo, hi) { 1 } else { PIECES_PER_SPAN };
             for i in 0..pieces {
                 let t = lo + (hi - lo) * (i as f64) / (pieces as f64);
-                match source.node(t) {
+                match node(t) {
                     Some(n) => nodes.push(n),
                     None if t < t0 => nodes.clear(),
                     None if t <= t1 => return Ok(Err(Unmapped::NoSpeed)),
@@ -290,7 +306,7 @@ impl ArcLengthMap {
                 }
             }
             if hi == b {
-                match source.node(b) {
+                match node(b) {
                     Some(n) => nodes.push(n),
                     None if b <= t1 => return Ok(Err(Unmapped::NoSpeed)),
                     None => {}
@@ -838,6 +854,46 @@ fn hermite(n0: Node, n1: Node, t: f64) -> [f64; 3] {
 /// ([`LEAST_PIECE_ULPS`]).
 fn narrow(a: f64, b: f64) -> bool {
     b - a < LEAST_PIECE_ULPS * f64::EPSILON * a.abs().max(b.abs())
+}
+
+/// An end of the edge, and the curve's knots from `from` to `to` about it that are that end: the
+/// length from each to the end is proved within what the table is held to anyway, [`TABLE_FIT`] of
+/// the edge's length. An edge cut off at a knot has the knot a rounding off its end, and a piece of
+/// the table from the one to the other would have derivatives past any bound: the rounding of its
+/// lengths is divided by its width once an order.
+#[derive(Debug, Clone, Copy)]
+struct EdgeEnd {
+    at: f64,
+    from: f64,
+    to: f64,
+}
+
+impl EdgeEnd {
+    /// The two ends of the edge over `[t0, t1]`, `knots` ascending.
+    fn both(curve: &Curve, [t0, t1]: [f64; 2], knots: &[f64]) -> [Self; 2] {
+        // no longer than the edge: two chords of it
+        let [p, m, q] = [t0, f64::midpoint(t0, t1), t1].map(|t| curve.point(t));
+        let fit = TABLE_FIT * (1.0 + (m - p).length() + (q - m).length());
+        [t0, t1].map(|at| {
+            let is_end = |&t: &f64| {
+                let over = Ivl::new(t.min(at), t.max(at));
+                let [d] = curve.enclose_derivs_continued::<1>(over).d;
+                let width = Ivl::from(over.hi) - Ivl::from(over.lo);
+                (d.dot(d).sqrt() * width).hi <= fit
+            };
+            let (below, above) = knots.split_at(knots.partition_point(|&t| t < at));
+            Self {
+                at,
+                from: *below
+                    .iter()
+                    .rev()
+                    .take_while(|t| is_end(t))
+                    .last()
+                    .unwrap_or(&at),
+                to: *above.iter().take_while(|t| is_end(t)).last().unwrap_or(&at),
+            }
+        })
+    }
 }
 
 /// Whether the curve's speed is proved constant over every piece between the breaks `cuts`, to
