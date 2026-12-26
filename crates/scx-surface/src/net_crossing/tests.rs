@@ -213,3 +213,122 @@ fn a_root_past_an_interval_is_proved_and_is_none_of_it() {
     assert_eq!(at.t, end);
     assert!(at.point.distance(Point3::new(-2.0, 0.0, 0.0)) <= at.bound);
 }
+
+/// The square tube of side 1, period 4 and height 2 about the `z` axis, cut at a corner; its
+/// height along `u` where `swapped`.
+fn tube(swapped: bool) -> NurbsSurface<3> {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, ParamAxis};
+    let ring = [
+        [-0.5, -0.5],
+        [0.5, -0.5],
+        [0.5, 0.5],
+        [-0.5, 0.5],
+        [-0.5, -0.5],
+    ];
+    let pts = (ring.iter()).flat_map(|&[x, y]| [[x, y, -1.0], [x, y, 1.0]]);
+    let round = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let up = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+    let net = NurbsSurface::new(round, up, Net::new(5, 2, pts.collect()).unwrap(), None)
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    if swapped { net.swapped() } else { net }
+}
+
+/// Row `PF9189`: a line a hair outside the corner a closed net is cut at meets it nowhere there,
+/// though the end piece carried on past the cut meets the line.
+#[test]
+fn a_line_past_the_corner_at_the_cut_does_not_cross_there() {
+    for swapped in [false, true] {
+        let net = tube(swapped);
+        let at = |u: f64| {
+            if swapped {
+                Point2::new(0.0, u)
+            } else {
+                Point2::new(u, 0.0)
+            }
+        };
+        // (the line's place and way, the start past the cut)
+        for (o, d, u) in [
+            ([-1.5, -0.505], [1.0, 0.0], 4.004),
+            ([-0.505, -1.5], [0.0, 1.0], -0.004),
+        ] {
+            let line = Curve::Line(
+                Line::new(Point3::new(o[0], o[1], 0.0), Vec3::new(d[0], d[1], 0.0)).unwrap(),
+            );
+            let got = net_root(&line, &net, 1.0, at(u));
+            assert_eq!(got, None);
+        }
+    }
+}
+
+/// A tube of period 4 and height 2, straight between the corners of its section, whose first row
+/// is at `x = d` and whose last, the same corner a turn on, is at `x = -d`; its height along `u`
+/// where `swapped`.
+fn stepped(d: f64, swapped: bool) -> NurbsSurface<3> {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, ParamAxis};
+    let ring = [
+        [d, 0.0],
+        [1.0 + d, 0.0],
+        [0.0, 1.0],
+        [-1.0 - d, 0.0],
+        [-d, 0.0],
+    ];
+    let pts = (ring.iter()).flat_map(|&[x, y]| [[x, y, -1.0], [x, y, 1.0]]);
+    let round = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let up = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+    let net = NurbsSurface::new(round, up, Net::new(5, 2, pts.collect()).unwrap(), None)
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    if swapped { net.swapped() } else { net }
+}
+
+/// Row `PF9189`: a line through the step a closed net makes at its cut meets it nowhere, however
+/// small the step is. Where the two sides lie over each other instead it meets each once, and a
+/// root names one of them; where the ends meet there is one, over the cut.
+#[test]
+fn a_line_through_the_step_at_a_cut_has_no_root() {
+    let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let line = Curve::Line(line);
+    for swapped in [false, true] {
+        for turn in [0.0, 4.0, -8.0] {
+            let cut = 4.0 + turn;
+            let root = |d: f64, u: f64| {
+                let uv = if swapped {
+                    Point2::new(0.0, u)
+                } else {
+                    Point2::new(u, 0.0)
+                };
+                let r = net_root(&line, &stepped(d, swapped), 0.0, uv)?;
+                let on = if swapped {
+                    r.uv_box.y_interval()
+                } else {
+                    r.uv_box.x_interval()
+                };
+                assert!(r.t_box.min() <= 0.0 && 0.0 <= r.t_box.max());
+                Some([on.min(), on.max()])
+            };
+            for u in [cut, cut - 1e-4, cut + 1e-4, cut - 1e-10, cut + 1e-10] {
+                let what = format!("{swapped} {cut} {u}");
+                assert_eq!(root(1e-10, u), None, "{what}");
+                let [lo, hi] = root(0.0, u).unwrap();
+                assert!(lo <= cut && cut <= hi, "{what}: {lo} {hi}");
+                if let Some([lo, hi]) = root(-1e-10, u) {
+                    let holds = |x: f64| lo - 1e-14 <= x && x <= hi + 1e-14;
+                    assert!(hi < cut || cut < lo, "{what}: {lo} {hi}");
+                    assert!(
+                        holds(cut - 1e-10) != holds(cut + 1e-10),
+                        "{what}: {lo} {hi}"
+                    );
+                }
+            }
+            // started on a side, the root on it is proved
+            for u in [cut - 1e-10, cut + 1e-10] {
+                assert!(root(-1e-10, u).is_some(), "{swapped} {cut} {u}");
+            }
+        }
+    }
+}

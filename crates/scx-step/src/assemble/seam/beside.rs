@@ -14,11 +14,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, VertexId};
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, Torus};
 
+use super::apple::Spindle;
+use super::folded::rounding;
 use super::outside::same_sphere;
 use super::told::Told;
 use super::{Work, poles, reversed, revolution, slit};
@@ -31,6 +34,8 @@ pub(super) struct Seen {
     pub(super) shell: usize,
     pub(super) surface: Surface,
     pub(super) loops: Vec<Vec<(EdgeId, Sense)>>,
+    /// The part of a spindle torus its spline is.
+    spindle: Option<Spindle>,
 }
 
 /// The faces before the seam pass, by their index in the assembly's, and the faces each edge
@@ -59,7 +64,7 @@ pub(super) type Bands = BTreeMap<usize, BTreeSet<EdgeId>>;
 impl Neighbours {
     /// The neighbours of `faces`, two spheres being one within `reach`, the walls `bands` among
     /// them.
-    fn of(faces: &[FaceIn], reach: f64, bands: Bands) -> Self {
+    fn of(faces: &[FaceIn], spindles: &BTreeMap<u64, Spindle>, reach: f64, bands: Bands) -> Self {
         let mut users: BTreeMap<EdgeId, Vec<(usize, Sense)>> = BTreeMap::new();
         for (fi, f) in faces.iter().enumerate() {
             for &(e, s) in f.loops.iter().flatten() {
@@ -73,6 +78,7 @@ impl Neighbours {
                 shell: f.shell,
                 surface: f.surface.clone(),
                 loops: f.loops.clone(),
+                spindle: spindles.get(&f.entity).copied(),
             })
             .collect();
         let mut out = Self {
@@ -177,7 +183,7 @@ impl Neighbours {
             .faces
             .iter()
             .enumerate()
-            .filter(|(_, f)| whole(&f.surface))
+            .filter(|(_, f)| whole(&f.surface, f.spindle.as_ref(), reach))
         {
             if agree.contains_key(&start) {
                 continue;
@@ -258,14 +264,17 @@ impl<'a> Rounded<'a> {
     }
 }
 
-/// Whether `surface` is closed all round or may be: a sphere, a torus or a revolution.
-fn whole(surface: &Surface) -> bool {
-    matches!(surface, Surface::Sphere(_) | Surface::Torus(_)) || revolution(surface).is_some()
+/// Whether `surface` is closed all round or may be: a sphere, a torus, a revolution, or the part
+/// `spindle` of a spindle torus ([`Spindle::closed`]).
+fn whole(surface: &Surface, spindle: Option<&Spindle>, reach: f64) -> bool {
+    matches!(surface, Surface::Sphere(_) | Surface::Torus(_))
+        || revolution(surface).is_some()
+        || spindle.is_some_and(|s| s.closed(reach))
 }
 
-/// Whether two faces are of one kind, on one sphere (within `reach`) or on tori, this one or
-/// another (two rings joined are each the torus less the disc inside the other), and look the
-/// same way. The way a face looks is its surface's normal and its flag together: one surface may
+/// Whether two faces are of one kind, on one sphere (within `reach`), on one part of
+/// one spindle torus ([`one_part`]), or on tori, this one or another (two rings joined are each the
+/// torus less the disc inside the other), and look the same way. The way a face looks is its surface's normal and its flag together: one surface may
 /// be written twice with its normal turned, and the flag with it (the pin compares the flags
 /// alone).
 fn is_kin(a: &Seen, b: &Seen, reach: f64) -> bool {
@@ -274,9 +283,18 @@ fn is_kin(a: &Seen, b: &Seen, reach: f64) -> bool {
             s.sense() == o.sense()
         }
         (Surface::Torus(t), Surface::Torus(o)) => t.sense() == o.sense(),
+        _ if one_part(a, b, reach) => true,
         _ => return false,
     };
     normals == (a.natural == b.natural)
+}
+
+/// Whether two faces are on the same closed part of one spindle torus as numbers.
+fn one_part(a: &Seen, b: &Seen, reach: f64) -> bool {
+    let (Some(p), Some(q)) = (&a.spindle, &b.spindle) else {
+        return false;
+    };
+    p.closed(reach) && p.is(q, rounding(p.minor.mm().min(q.minor.mm())))
 }
 
 /// Whether one of `loops` runs an edge twice, a seam. A slit among other loops (PF3202: a bore
@@ -299,14 +317,26 @@ pub(super) fn one_surface(a: &Surface, b: &Surface, reach: f64) -> bool {
     let (Surface::Torus(a), Surface::Torus(b)) = (a, b) else {
         return true;
     };
-    let radii = |t: &Torus| [t.major(), t.minor()].map(|r| Ivl::from(r.mm()));
-    let ([major_a, minor_a], [major_b, minor_b]) = (radii(a), radii(b));
-    let centre = |t: &Torus| t.frame().origin().to_vec().map(Ivl::from);
-    let axis = |t: &Torus| t.frame().z().as_vec().map(Ivl::from);
-    let (za, zb) = (axis(a), axis(b));
+    let ring = |t: &Torus| (*t.frame(), t.major(), t.minor());
+    one_ring(ring(a), ring(b), reach)
+}
+
+/// [`one_surface`] for two tori by their frames, major and minor radii, whatever part of either a
+/// face is on.
+pub(super) fn one_ring(
+    (a, major_a, minor_a): (Frame, Length, Length),
+    (b, major_b, minor_b): (Frame, Length, Length),
+    reach: f64,
+) -> bool {
+    let [major_a, minor_a, major_b, minor_b] =
+        [major_a, minor_a, major_b, minor_b].map(|r| Ivl::from(r.mm()));
+    let centre = |f: &Frame| f.origin().to_vec().map(Ivl::from);
+    let axis = |f: &Frame| f.z().as_vec().map(Ivl::from);
+    let (za, zb) = (axis(&a), axis(&b));
     let chord = (za - zb).norm().hi.min((za + zb).norm().hi);
-    let size = (major_a + minor_a).hi.max((major_b + minor_b).hi);
-    let off = (centre(a) - centre(b)).norm()
+    let wide = |major: Ivl, minor: Ivl| major.mag() + minor.hi;
+    let size = wide(major_a, minor_a).max(wide(major_b, minor_b)).next_up();
+    let off = (centre(&a) - centre(&b)).norm()
         + Ivl::from(chord) * Ivl::from(size)
         + Ivl::from((major_a - major_b).mag())
         + Ivl::from((minor_a - minor_b).mag());
@@ -334,11 +364,11 @@ impl Assembler<'_> {
         }
         let reach = self.allowance();
         let mut settled = self.part_joined_rims(work)?;
-        self.neighbours = Neighbours::of(&self.faces, reach, bands);
+        self.neighbours = Neighbours::of(&self.faces, &self.spindles, reach, bands);
         let runs = self.settle_sphere_runs();
         if !runs.is_empty() {
             let bands = core::mem::take(&mut self.neighbours.bands);
-            self.neighbours = Neighbours::of(&self.faces, reach, bands);
+            self.neighbours = Neighbours::of(&self.faces, &self.spindles, reach, bands);
         }
         settled.extend(runs);
         self.neighbours.settled.clone_from(&settled);
@@ -367,11 +397,17 @@ impl Assembler<'_> {
         }
         if turned {
             let bands = core::mem::take(&mut self.neighbours.bands);
-            self.neighbours = Neighbours::of(&self.faces, reach, bands);
+            self.neighbours = Neighbours::of(&self.faces, &self.spindles, reach, bands);
         }
         self.neighbours.settled = settled;
         self.neighbours.open = open;
         Ok(())
+    }
+
+    /// [`whole`] for the surface of `f`.
+    fn may_be_whole(&self, f: &FaceIn) -> bool {
+        let spindle = self.spindles.get(&f.entity);
+        whole(&f.surface, spindle, self.allowance())
     }
 
     /// Whether a face of the body may ask the faces beside it for its side: one on a surface that
@@ -379,7 +415,7 @@ impl Assembler<'_> {
     fn may_ask(&self) -> bool {
         self.faces
             .iter()
-            .any(|f| !f.loops.is_empty() && whole(&f.surface))
+            .any(|f| !f.loops.is_empty() && self.may_be_whole(f))
     }
 
     /// [`Self::turn_band_rim`] on every face of two rims or more with no seam, on a surface that
@@ -401,7 +437,7 @@ impl Assembler<'_> {
         let asking: BTreeSet<EdgeId> = self
             .faces
             .iter()
-            .filter(|f| whole(&f.surface))
+            .filter(|f| self.may_be_whole(f))
             .flat_map(|f| f.loops.iter().flatten().map(|&(e, _)| e))
             .collect();
         for fi in 0..self.faces.len() {
@@ -623,6 +659,7 @@ impl Assembler<'_> {
                 natural: true,
                 shell: g.shell,
                 surface: g.surface.clone(),
+                spindle: g.spindle,
                 loops: if g.natural {
                     g.loops.clone()
                 } else {

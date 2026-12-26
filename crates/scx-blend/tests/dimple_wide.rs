@@ -56,8 +56,13 @@ fn body(big: f64) -> Brep {
 /// [`body`] moved by the rotation `rot` (every frame's origin and axes), its sphere's own frame
 /// axes `pole` (z, x) before the rotation: the same sphere whatever its pole.
 fn body_in(big: f64, rot: fn(Vec3) -> Vec3, pole: [Vec3; 2]) -> Brep {
+    body_at(big, rot, pole, Vec3::new(0.0, 0.0, 0.0))
+}
+
+/// [`body_in`], moved by `by` after the rotation.
+fn body_at(big: f64, rot: fn(Vec3) -> Vec3, pole: [Vec3; 2], by: Vec3) -> Brep {
     let at = |o: [f64; 3], z: Vec3, x: Vec3| {
-        let o = rot(Vec3::new(o[0], o[1], o[2]));
+        let o = rot(Vec3::new(o[0], o[1], o[2])) + by;
         frame([o.x, o.y, o.z], rot(z), rot(x))
     };
     let cube = block(&at([0.0; 3], Vec3::Z, Vec3::X), [20.0; 3]);
@@ -509,4 +514,200 @@ fn the_rounds_on_the_nurbs_twin_run_their_walls_on() {
         );
         assert!((v - 2_812.454_585_731).abs() <= 1e-3, "{proofs:?}: {v}");
     }
+}
+
+/// `edges` of `b`'s NURBS twin rounded `r` with geometry promotion disabled, under `proofs`.
+fn rounded_on_nets(
+    proofs: Proofs,
+    b: &Brep,
+    edges: Vec<EdgeId>,
+    r: f64,
+) -> (Settings, Result<Blended, InsertError>) {
+    rounded_by(proofs, b, vec![(edges, r)])
+}
+
+/// [`rounded_on_nets`] with an ask for each of `asks`, its edges and radius.
+fn rounded_by(
+    proofs: Proofs,
+    b: &Brep,
+    asks: Vec<(Vec<EdgeId>, f64)>,
+) -> (Settings, Result<Blended, InsertError>) {
+    let twin = scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    let asks: Vec<BlendAsk> = (asks.into_iter())
+        .map(|(edges, r)| BlendAsk {
+            edges,
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        })
+        .collect();
+    let doc = Document::with_resolution(twin.resolution());
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend_with(&twin, &asks, &BlendOptions::default(), &mut cx);
+    (settings, out)
+}
+
+/// The rounds of `edges`, a closed ring on the dimple, on `b`'s NURBS twin at `r`: as many faces
+/// and edges as on `b` itself (`faces`), so no step beside a corner is left a face of its own,
+/// the volume `volume`, and no finding by the Full check, in both modes, nothing undecided in
+/// Sample. In Prove the check leaves one pair undecided, the dimple's net with a round tangent to
+/// it along its rail, at a place on the net: the pair row `PF6007` leaves open where no rail
+/// leaves the rim (`the_rounds_on_the_nurbs_twin_run_their_walls_on`). `ball` is the dimple's
+/// centre and radius.
+fn ring_on_nets(
+    tag: &str,
+    b: &Brep,
+    edges: &[EdgeId],
+    ball: (Point3, f64),
+    (r, faces, volume): (f64, usize, f64),
+) {
+    let exact = blended(b, edges.to_vec(), r, Section::Circle)
+        .unwrap_or_else(|e| panic!("{tag}, r {r}, analytic: {e:?}"))
+        .done
+        .body;
+    assert_eq!(exact.faces().count(), faces, "{tag}, r {r}, analytic");
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let tag = format!("{tag}, r {r}, {proofs:?}");
+        let (settings, out) = rounded_on_nets(proofs, b, edges.to_vec(), r);
+        let out = out.unwrap_or_else(|e| panic!("{tag}: {e:?}")).done.body;
+        let (undecided, v) = undecided_and_volume(&out, &settings);
+        assert_eq!(out.faces().count(), faces, "{tag}");
+        assert_eq!(out.edges().count(), exact.edges().count(), "{tag}");
+        assert!((v - volume).abs() <= 1e-3, "{tag}: {v} against {volume}");
+        let tangent = |u: &Undecided| {
+            let Undecided::SsiRefused {
+                a,
+                b,
+                cause: scx_ssi::SsiError::Untraced { at, .. },
+                ..
+            } = u
+            else {
+                return false;
+            };
+            (at.distance(ball.0) - ball.1).abs() <= 1e-6
+                && out.edges().any(|e| {
+                    let on: Vec<_> = e.fins().map(|f| f.face).collect();
+                    on.contains(a) && on.contains(b)
+                })
+        };
+        let known = usize::from(matches!(proofs, Proofs::Prove));
+        assert!(
+            undecided.len() <= known && undecided.iter().all(tangent),
+            "{tag}: {undecided:?}"
+        );
+    }
+}
+
+/// The volumes of the R 9.2 dimple's four rounds, by radius: the pin's, and an integral of the
+/// turned region written for row `PF7501` agrees to 1e-8.
+const WIDE: [(f64, f64); 2] = [(1.5, 2_880.108_427_503), (2.0, 2_863.735_053_023)];
+
+/// Rounds wide enough that their rails leave the dimple across its rim, every face a net (row
+/// `PF7501`): the sheet of the four rounds and their corners, traced past the rim, is trimmed by
+/// the slope. The analytic body's 17 faces, in both modes.
+#[test]
+fn a_ring_of_rounds_on_nets_is_trimmed_at_the_slope() {
+    let b = body(9.2);
+    let edges = break_edges(&b);
+    let ball = (Point3::new(10.0, 5.0, 15.0), 9.2);
+    for (r, volume) in WIDE {
+        ring_on_nets("as built", &b, &edges, ball, (r, 17, volume));
+    }
+}
+
+/// The same part turned (x to y, y to z, z to x), and moved 2000 along x.
+#[test]
+fn a_ring_of_rounds_on_nets_is_the_same_turned_and_far_out() {
+    let turned = body_in(9.2, |v| Vec3::new(v.z, v.x, v.y), [Vec3::Z, Vec3::X]);
+    let far = body_at(9.2, |v| v, [Vec3::Z, Vec3::X], Vec3::new(2000.0, 0.0, 0.0));
+    let at = [Point3::new(15.0, 10.0, 5.0), Point3::new(2010.0, 5.0, 15.0)];
+    for ((tag, b), at) in [("turned", turned), ("far out", far)].into_iter().zip(at) {
+        let (r, volume) = WIDE[0];
+        ring_on_nets(tag, &b, &break_edges(&b), (at, 9.2), (r, 17, volume));
+    }
+}
+
+/// The wedge with a notch open at the far side, clear of the slope: its two walls and its floor
+/// meet the dimple in a ring of three edges.
+fn three_sided() -> Brep {
+    let at = |o: [f64; 3]| frame(o, Vec3::Z, Vec3::X);
+    let whole = block(&at([0.0; 3]), [20.0; 3]);
+    let h = 20.0 * 2.0_f64.sqrt();
+    let n = 0.5_f64.sqrt();
+    let slope = frame([-20.0, h, h], Vec3::new(0.0, n, -n), Vec3::X);
+    let wedge = op(
+        &whole,
+        &block(&slope, [60.0, 80.0, 60.0]),
+        BooleanOp::Intersect,
+    );
+    let ball = scx_make::sphere(
+        &at([10.0, 5.0, 15.0]),
+        mm(9.3),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let notch = block(&at([6.0, 10.5, -1.0]), [20.0, 11.0, 10.5]);
+    op(
+        &op(&wedge, &ball, BooleanOp::Subtract),
+        &notch,
+        BooleanOp::Subtract,
+    )
+}
+
+/// A ring of three rounds is taken as one of four is (row `PF7501`): the analytic body's faces
+/// and volume.
+#[test]
+fn a_ring_of_three_rounds_on_nets_is_trimmed_at_the_slope() {
+    let b = three_sided();
+    let edges = break_edges(&b);
+    assert_eq!(edges.len(), 3);
+    let r = 1.5;
+    let exact = blended(&b, edges.clone(), r, Section::Circle).unwrap();
+    let faces = exact.done.body.faces().count();
+    let volume = clean_volume(&exact.done.body);
+    let ball = (Point3::new(10.0, 5.0, 15.0), 9.3);
+    ring_on_nets("three", &b, &edges, ball, (r, faces, volume));
+}
+
+/// The ring asked for in two parts of one radius is the ring; of two radii it is not taken: it
+/// stays refused by the net its rounds end on, as before row `PF7501`.
+#[test]
+fn a_ring_of_two_radii_on_nets_is_not_taken() {
+    let b = body(9.2);
+    let edges = break_edges(&b);
+    let (one, rest) = edges.split_at(1);
+    let of = |r: f64| {
+        let asks = vec![(one.to_vec(), 1.5), (rest.to_vec(), r)];
+        rounded_by(Proofs::Sample, &b, asks)
+    };
+    let (settings, out) = of(1.5);
+    let out = out.unwrap().done.body;
+    let (undecided, v) = undecided_and_volume(&out, &settings);
+    assert!(undecided.is_empty(), "{undecided:?}");
+    assert_eq!(out.faces().count(), 17);
+    assert!((v - 2_880.108_427_503).abs() <= 1e-3, "{v}");
+    let err = format!("{:?}", of(1.6).1.err().unwrap());
+    assert!(err.contains("why: NotPlane"), "{err}");
+}
+
+/// One edge of the ring alone is no ring. On nets the two whose rails leave the dimple across its
+/// rim stay refused, by the net their end is read from; the two between them, whose rails stay on
+/// it, are built.
+#[test]
+fn one_edge_of_the_ring_alone_on_nets_is_no_ring() {
+    let b = body(9.2);
+    let mut refused = 0;
+    for e in break_edges(&b) {
+        let (_, out) = rounded_on_nets(Proofs::Prove, &b, vec![e], 1.5);
+        if let Err(err) = out {
+            let err = format!("{err:?}");
+            assert!(err.contains("why: NotPlane"), "{e:?}: {err}");
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 2);
 }

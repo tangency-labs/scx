@@ -407,7 +407,9 @@ pub(super) fn restore(
         return Err(invalid());
     }
     made = super::support_chart(made, id, request, cx, &mut budget)?;
-    cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+    cx.metered(&mut budget, |cx| {
+        crate::join::gate_moved(&mut made.body, cx)
+    })?;
     let zone = b.resolution().zone().mm();
     made.report = scx_brep::op::Report {
         work: budget.used(),

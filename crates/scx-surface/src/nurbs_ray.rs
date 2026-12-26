@@ -104,7 +104,8 @@ struct Ray<'a> {
 /// # Errors
 ///
 /// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop` is
-/// set; neither returns a partial answer.
+/// set, and [`SurfaceError::Undecided`] for a meeting whose parameter in `se` is not at its point;
+/// none returns a partial answer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ray_hits_sampled(
     _licence: &Licence<'_>,
@@ -126,7 +127,7 @@ pub(crate) fn ray_hits_sampled(
     // each hit's parameters moved back into `se`; a crossing at the seam found from both
     // parts is one (the run below).
     // perf: one walk per part, only for a box across a closed net's seam.
-    let parts = crate::nurbs_hits::seam_parts(n, se);
+    let parts = crate::nurbs_hits::seam_parts(n, se, tol);
     let tree = n.patch_tree();
     let mut hits: Vec<Hit> = Vec::new();
     for part in parts
@@ -153,6 +154,9 @@ pub(crate) fn ray_hits_sampled(
         if parts.is_some() {
             for h in hits.iter_mut().skip(from) {
                 h.1 = crate::nurbs_hits::seam_home(n, se, h.1);
+                if !crate::nurbs_hits::stands_at(n, h.1, h.2, tol) {
+                    return Err(SurfaceError::Undecided { t: h.0 });
+                }
             }
         }
     }

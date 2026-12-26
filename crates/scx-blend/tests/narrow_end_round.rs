@@ -9,23 +9,31 @@
 //! `run t / deep` past the edge's end, `(run / deep) int_0^deep A(t) dt` beside the bevel. The
 //! narrow end past it keeps its corner whole.
 //!
-//! Row `PF8295`: with concave edges asked too. Row `PF8578`: with a corner at the edge's far end.
+//! Row `PF8295`: with concave edges asked too. Rows `PF8578` and `PF8811`: with a corner at the
+//! edge's far end.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, RollWhy, Size, blend_with};
 use scx_bodyq::nurbs_twin;
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceSide, RegionId, ShellRecord,
+    VertexRecord,
+};
 use scx_check::Scope;
+use scx_curve::{Curve, Line};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
@@ -91,7 +99,7 @@ fn long(b: &Brep, y: f64) -> EdgeId {
         .filter(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => {
                 let p = curve.point(interval.mid());
-                (p.y - y).abs() < 1e-9 && p.z.abs() < 1e-9
+                (p.y - y).abs() < 1e-9 && p.z.abs() < 1e-9 && p.x > -60.0
             }
             EdgeShape::Collapsed => false,
         })
@@ -164,9 +172,8 @@ enum Ask {
     Chamfer(f64, f64),
 }
 
-/// `body` blended along its long bottom edges at `ys`, clean under a full check, takes `want`
-/// along each.
-fn takes(body: &Brep, ys: &[f64], ask: Ask, want: f64, proofs: Proofs) -> Brep {
+/// `ask` along `body`'s long bottom edges at `ys`.
+fn along(body: &Brep, ys: &[f64], ask: Ask) -> BlendAsk {
     let edges: Vec<EdgeId> = ys.iter().map(|y| long(body, *y)).collect();
     let (size, section) = match ask {
         Ask::Round(r) => (Size::Radius(mm(r)), Section::Circle),
@@ -184,11 +191,17 @@ fn takes(body: &Brep, ys: &[f64], ask: Ask, want: f64, proofs: Proofs) -> Brep {
             (Size::Chamfer(size), Section::Chord)
         }
     };
-    let asked = BlendAsk {
+    BlendAsk {
         edges,
         size,
         section,
-    };
+    }
+}
+
+/// `body` blended along its long bottom edges at `ys`, clean under a full check, takes `want`
+/// along each.
+fn takes(body: &Brep, ys: &[f64], ask: Ask, want: f64, proofs: Proofs) -> Brep {
+    let asked = along(body, ys, ask);
     let done = within(proofs, true, |cx| {
         blend_with(body, &[asked], &BlendOptions::default(), cx)
     })
@@ -679,11 +692,11 @@ fn flange_foot(b: &Brep) -> EdgeId {
 /// other vertex. The corner lies 60 from the bevel, so whatever it takes, the bevel's end takes
 /// what it takes beside [`tab`]: `int_0^3 A(t) dt` more than the same request on the part with no
 /// bevel. A request that the passes part builds so; one whose corner keeps both bends in one
-/// build is refused by name. It was cut on the bevel's plane carried on: `(d - 3)^3 / 6` too much
-/// a chamfer of `d`, 0.0105 to 0.578 a round. A chamfer beside a round goes second, along the
+/// build is blended on the part filled to the bevel's foot (row `PF8811`). It was cut on the bevel's
+/// plane carried on: `(d - 3)^3 / 6` too much a chamfer of `d`, 0.0105 to 0.578 a round. A chamfer beside a round goes second, along the
 /// round: it builds where its rail stays on the faces past the bevel, and is refused where not.
 #[test]
-fn a_blend_past_a_bevel_is_refused_where_its_corner_keeps_a_concave_edge_in_one_build() {
+fn a_blend_past_a_bevel_stops_at_its_foot_beside_a_concave_edge_in_one_build() {
     let sized = |edge: EdgeId, ask: Ask| {
         let (size, section) = match ask {
             Ask::Round(r) => (Size::Radius(mm(r)), Section::Circle),
@@ -716,10 +729,10 @@ fn a_blend_past_a_bevel_is_refused_where_its_corner_keeps_a_concave_edge_in_one_
                 let turned = Ask::Chamfer(u, u);
                 // long edge, with the flange's edge, upright, whether refused past the bevel
                 let mut asked = vec![
-                    (Ask::Round(d), false, Ask::Round(u), true),
+                    (Ask::Round(d), false, Ask::Round(u), false),
                     (Ask::Round(d), true, Ask::Round(u), false),
                     (cut, false, turned, false),
-                    (cut, true, turned, true),
+                    (cut, true, turned, false),
                 ];
                 if u == 2.0 {
                     asked.push((cut, false, Ask::Round(u), d > 4.0 || tail < 10.0));
@@ -765,11 +778,10 @@ fn a_blend_past_a_bevel_is_refused_where_its_corner_keeps_a_concave_edge_in_one_
 
 /// Row `PF8578`: the same without a concave edge. [`tab`]'s long edge meets the front's bottom
 /// edge and its upright at a corner of three rounds, 60 from the bevel. Where the corner is a
-/// setback, of two or three unlike sizes, the round of 4 is refused: the trim that stops it at the
-/// bevel's foot has no such corner, and the build that has one took 0.010483 mm^3 too much. The
-/// passes a pair of one size takes build it.
+/// setback, of two or three unlike sizes, the round of 4 stops at the bevel's foot all the same: on
+/// the part filled to it (row `PF8811`). Cut on the bevel's plane it took 0.010483 mm^3 too much.
 #[test]
-fn a_round_past_a_bevel_is_refused_where_its_far_corner_is_a_setback() {
+fn a_round_past_a_bevel_stops_at_its_foot_where_its_far_corner_is_a_setback() {
     let front = |b: &Brep| {
         let found = b.edges().find(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => {
@@ -785,13 +797,13 @@ fn a_round_past_a_bevel_is_refused_where_its_far_corner_is_a_setback() {
     let square = tab(&[[0.0, 0.0]]);
     let l = Ask::Round(4.0);
     let past = takes_beside(&bevel, l) - takes_beside(&[[0.0, 0.0]], l);
-    for (f, u, refused) in [
-        (2.0, 3.0, true),
-        (5.0, 3.0, true),
-        (3.0, 5.0, true),
-        (2.0, 2.0, false),
-        (3.0, 3.0, false),
-        (6.0, 6.0, false),
+    for (f, u) in [
+        (2.0, 3.0),
+        (5.0, 3.0),
+        (3.0, 5.0),
+        (2.0, 2.0),
+        (3.0, 3.0),
+        (6.0, 6.0),
     ] {
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let what = format!("front {f}, upright {u}, {proofs:?}");
@@ -811,20 +823,6 @@ fn a_round_past_a_bevel_is_refused_where_its_far_corner_is_a_setback() {
                 })
             };
             let made = run(&body);
-            if refused {
-                assert!(
-                    matches!(
-                        made,
-                        Err(InsertError::Unrolled {
-                            why: RollWhy::NarrowEnd { .. },
-                            ..
-                        })
-                    ),
-                    "{what}: {:?}",
-                    made.map(|o| vol(&body) - vol(&o.done.body))
-                );
-                continue;
-            }
             let made = made.unwrap_or_else(|e| panic!("{what}: {e}")).done.body;
             let plain = run(&square)
                 .unwrap_or_else(|e| panic!("{what}: {e}"))
@@ -836,4 +834,735 @@ fn a_round_past_a_bevel_is_refused_where_its_far_corner_is_a_setback() {
             assert!((got - past).abs() <= 1e-7, "{what}: took {got}, not {past}");
         }
     }
+}
+
+/// Row `PF8811`: the corner at the front of [`tab`], its long bottom edge, the front's bottom edge
+/// and the upright, asked in one request with sizes `l`, `f` and `u`; at both corners of the front
+/// where `both`.
+fn front_corner(body: &Brep, [l, f, u]: [Ask; 3], both: bool) -> Vec<BlendAsk> {
+    let front = body.edges().find(|e| match e.shape() {
+        EdgeShape::Curve { curve, interval } => {
+            let p = curve.point(interval.mid());
+            p.x.abs() < 1e-9 && p.y.abs() < 1e-9 && p.z.abs() < 1e-9
+        }
+        EdgeShape::Collapsed => false,
+    });
+    let mut picks = vec![
+        (long(body, -10.0), l),
+        (front.unwrap().id(), f),
+        (upright(body, 0.0, -10.0), u),
+    ];
+    if both {
+        picks.extend([(long(body, 10.0), l), (upright(body, 0.0, 10.0), u)]);
+    }
+    picks
+        .into_iter()
+        .map(|(edge, ask)| {
+            let (size, section) = match ask {
+                Ask::Round(r) => (Size::Radius(mm(r)), Section::Circle),
+                Ask::Chamfer(d, _) => (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord),
+            };
+            BlendAsk {
+                edges: vec![edge],
+                size,
+                section,
+            }
+        })
+        .collect()
+}
+
+/// The part past the bevel, its sides the blend runs along, the sizes, whether at both corners, nets.
+type Case<'a> = (&'a [[f64; 2]], &'a [[f64; 2]], [Ask; 3], bool, bool);
+
+/// Row `PF8811`: three rounds or three chamfers at a corner, of one size, two or three, whose long
+/// edge ends on a bevel at its far end. The corner lies 60 from the bevel, so the bevel's end takes
+/// what one edge's blend takes there, `int A(t) dt` beside the sides up to its cap, whatever the
+/// corner. The bevel is the body's own face still. On planes and on their nets.
+#[test]
+fn a_corner_of_three_leaves_the_blend_at_the_bevels_foot() {
+    let (r, c) = (Ask::Round, |d| Ask::Chamfer(d, d));
+    let foot = [[0.0, 0.0], [3.0, 3.0]];
+    let tail = [foot[0], foot[1], [13.0, 3.0]];
+    let short = [foot[0], foot[1], [5.0, 3.0]];
+    let steep = [[0.0, 0.0], [1.0, 3.0], [11.0, 3.0]];
+    // the sides past the bevel cap the blend flush: square to the edge, and leaning on out
+    let shoulder = [foot[0], foot[1], [3.0, 4.5], [8.0, 4.5]];
+    let lean = [foot[0], foot[1], [3.3, 6.0], [8.0, 6.0]];
+    let cases: &[Case<'_>] = &[
+        (&tail, &foot, [r(4.0); 3], false, false),
+        (&short, &foot, [r(5.018); 3], false, false),
+        (&tail, &foot, [r(6.0); 3], true, false),
+        (&tail, &foot, [c(4.0); 3], false, false),
+        (&short, &foot, [c(6.0); 3], true, false),
+        (&tail, &foot, [r(4.0), r(4.0), r(2.0)], false, false),
+        (&short, &foot, [r(5.018), r(2.0), r(5.018)], false, false),
+        (&tail, &foot, [r(4.0), r(4.0), r(3.0)], false, false),
+        (&tail, &foot, [r(5.018), r(4.0), r(3.0)], false, false),
+        (&tail, &foot, [c(4.0), c(2.0), c(4.0)], false, false),
+        (&short, &foot, [c(5.018), c(4.0), c(3.0)], false, false),
+        (&steep, &steep[..2], [r(4.0); 3], false, false),
+        (&shoulder, &foot, [r(6.0); 3], false, false),
+        (&lean, &lean[..3], [r(6.0); 3], false, false),
+        (&lean, &lean[..3], [c(4.0); 3], true, false),
+        (&tail, &foot, [r(4.0); 3], false, true),
+        (&shoulder, &foot, [c(6.0); 3], true, true),
+    ];
+    let mut wrong = Vec::new();
+    for &(past, along, sizes, both, nets) in cases {
+        let part = |past: &[[f64; 2]]| {
+            let b = tab(past);
+            if nets {
+                nurbs_twin(&b, &[]).unwrap().body
+            } else {
+                b
+            }
+        };
+        let (body, square) = (part(past), part(&[[0.0, 0.0]]));
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("{past:?}, {sizes:?}, both {both}, nets {nets}, {proofs:?}");
+            let run = |b: &Brep| {
+                let asks = front_corner(b, sizes, both);
+                within(proofs, true, |cx| {
+                    blend_with(b, &asks, &BlendOptions::default(), cx)
+                })
+            };
+            let (made, plain) = match (run(&body), run(&square)) {
+                (Ok(a), Ok(b)) => (a, b.done.body),
+                (a, b) => {
+                    wrong.push(format!("{what}: {:?} {:?}", a.err(), b.err()));
+                    continue;
+                }
+            };
+            if !nets {
+                told_as_asked(&body, &front_corner(&body, sizes, both), &made, &what);
+            }
+            let out = &made.done.body;
+            let full = within(proofs, true, |cx| scx_check::check(out, cx, Scope::Full)).unwrap();
+            if !full.list.is_empty() {
+                wrong.push(format!("{what}: {full:?}"));
+            }
+            let ends = if both { 2.0 } else { 1.0 };
+            let want =
+                ends * (takes_beside(along, sizes[0]) - takes_beside(&[[0.0, 0.0]], sizes[0]));
+            let got = (vol(&body) - vol(out)) - (vol(&square) - vol(&plain));
+            if (got - want).abs() > 1e-7 {
+                wrong.push(format!("{what}: took {got}, not {want}"));
+            }
+            for f in body.faces() {
+                let now = made.done.changes.faces.kept(f.id());
+                if !now.iter().any(|&g| out.face(g).is_some()) {
+                    wrong.push(format!("{what}: {:?} is gone", f.id()));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF8811`: what is still not built there is refused by name: rounds of unlike sizes set back
+/// at a corner with a concave edge (the pin refuses them too).
+#[test]
+fn unlike_rounds_beside_a_concave_edge_past_a_bevel_are_refused() {
+    let body = flanged(&[[0.0, 0.0], [3.0, 3.0], [13.0, 3.0]]);
+    let round = |edge: EdgeId, r: f64| BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let asks = [
+            round(long(&body, -10.0), 4.0),
+            round(flange_foot(&body), 2.0),
+            round(upright(&body, 0.0, -10.0), 2.0),
+        ];
+        let made = within(proofs, true, |cx| {
+            blend_with(&body, &asks, &BlendOptions::default(), cx)
+        });
+        assert!(
+            matches!(
+                made,
+                Err(InsertError::Unrolled {
+                    why: RollWhy::NarrowEnd { .. },
+                    ..
+                })
+            ),
+            "{proofs:?}: {:?}",
+            made.map(|o| vol(&body) - vol(&o.done.body))
+        );
+    }
+}
+
+/// `body` and the block between the corners `lo` and `hi` as one body.
+fn with_block(body: &Brep, lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    let doc = Document::default();
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let corners = [
+        p(lo[0], lo[1]),
+        p(hi[0], lo[1]),
+        p(hi[0], hi[1]),
+        p(lo[0], hi[1]),
+    ];
+    let segs = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = Span::new(mm(lo[2]), mm(hi[2]));
+    let block = extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc)).unwrap();
+    let (op, mut cx) = (BooleanOp::Union, PlainCx::new());
+    boolean(body, &block.body, op, &mut cx.cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// `body`'s front corner blended with `size` thrice, under `proofs`.
+fn cornered(body: &Brep, size: Ask, proofs: Proofs) -> Result<Blended, InsertError> {
+    let asks = front_corner(body, [size; 3], false);
+    within(proofs, true, |cx| {
+        blend_with(body, &asks, &BlendOptions::default(), cx)
+    })
+}
+
+/// Row `PF8811`: a separate solid beside the bevel, clear of the part, is kept as it was, each of
+/// its faces told as itself, whether the blend's section passes over it past the bevel (`z = 0.2`)
+/// or it stands above that. The part beside it is the one blended with nothing there.
+#[test]
+fn a_loose_solid_beside_the_bevel_is_kept_as_it_was() {
+    let part = tab(TAB);
+    for z in [0.2, 5.0] {
+        let body = with_block(&part, [-62.5, -9.6, z], [-62.0, -9.1, z + 0.5]);
+        let of_part = |f: &scx_brep::Face<'_>| {
+            let b = f.bounding_box().unwrap();
+            b.max().x - b.min().x > 0.6
+                || b.max().y - b.min().y > 0.6
+                || b.max().z - b.min().z > 0.6
+        };
+        let cube: Vec<FaceId> = body
+            .faces()
+            .filter(|f| !of_part(f))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(cube.len(), 6);
+        for size in [Ask::Round(4.0), Ask::Chamfer(4.0, 4.0)] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("z {z}, {size:?}, {proofs:?}");
+                let made = cornered(&body, size, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let alone = cornered(&part, size, proofs).unwrap();
+                let out = &made.done.body;
+                let [got, want] = [vol(out), vol(&alone.done.body) + 0.125];
+                assert!((got - want).abs() < 1e-7, "{what}: {got}, not {want}");
+                assert_eq!(out.faces().count(), alone.done.body.faces().count() + 6);
+                for &f in &cube {
+                    let now = made.done.changes.faces.kept(f);
+                    let [g] = *now.as_slice() else {
+                        panic!("{what}: {f:?} went to {now:?}");
+                    };
+                    let [was, is] = [body.face(f).unwrap(), out.face(g).unwrap()];
+                    assert_eq!(was.surface(), is.surface(), "{what}: {f:?}");
+                    assert_eq!(was.bounding_box(), is.bounding_box(), "{what}: {f:?}");
+                }
+                told_as_asked(&body, &front_corner(&body, [size; 3], false), &made, &what);
+                let full = within(proofs, true, |cx| scx_check::check(out, cx, Scope::Full));
+                assert!(full.unwrap().list.is_empty(), "{what}");
+            }
+        }
+    }
+}
+
+/// A block between two corners.
+type Block = [[f64; 3]; 2];
+
+/// Row `PF8811`: an arm of the same solid between the bevel and its foot, off the bevel or from
+/// the narrow end round to it, or one that stands flush on the side the blend would run on along,
+/// beside a cap square to the edge and one that leans: refused by name, or the part blended as
+/// without it.
+#[test]
+fn an_arm_of_the_part_beside_the_bevel_is_not_blended_away() {
+    let square = [[0.0, 0.0], [3.0, 3.0], [13.0, 3.0]];
+    let lean = [[0.0, 0.0], [3.0, 3.0], [3.3, 6.0], [13.0, 6.0]];
+    let arms: &[(&str, bool, &[Block])] = &[
+        (
+            "off the bevel",
+            true,
+            &[[[-62.0, -9.6, 5.0], [-61.5, -6.0, 6.0]]],
+        ),
+        (
+            "off the bevel, low",
+            true,
+            &[[[-62.0, -9.6, 0.5], [-61.5, -6.0, 1.0]]],
+        ),
+        (
+            "round",
+            true,
+            &[
+                [[-69.0, -9.6, 0.5], [-68.5, 0.0, 1.0]],
+                [[-69.0, -9.6, 0.5], [-61.5, -9.1, 1.0]],
+            ],
+        ),
+        (
+            "flush, at the edge",
+            false,
+            &[
+                [[-70.0, -12.0, 0.0], [-69.0, 0.0, 1.0]],
+                [[-70.0, -12.0, 0.0], [-61.0, -10.0, 1.0]],
+            ],
+        ),
+        (
+            "flush, off the edge",
+            false,
+            &[
+                [[-70.0, -12.0, 1.0], [-69.0, 0.0, 3.0]],
+                [[-70.0, -12.0, 1.0], [-61.0, -10.0, 3.0]],
+            ],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for past in [&square[..], &lean[..]] {
+        let part = tab(past);
+        for &(arm, inside, blocks) in arms {
+            let body = blocks
+                .iter()
+                .fold(part.clone(), |b, [lo, hi]| with_block(&b, *lo, *hi));
+            for size in [Ask::Round(4.0), Ask::Chamfer(4.0, 4.0)] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("{past:?}, {arm}, {size:?}, {proofs:?}");
+                    let narrow = |e: &InsertError| {
+                        matches!(
+                            e,
+                            InsertError::Unrolled {
+                                why: RollWhy::NarrowEnd { .. },
+                                ..
+                            }
+                        )
+                    };
+                    let took =
+                        cornered(&body, size, proofs).map(|o| vol(&body) - vol(&o.done.body));
+                    match took {
+                        Err(e) if narrow(&e) => {}
+                        Ok(got) if !inside => {
+                            let alone = cornered(&part, size, proofs).unwrap();
+                            let want = vol(&part) - vol(&alone.done.body);
+                            if (got - want).abs() > 1e-7 {
+                                wrong.push(format!("{what}: took {got}, not {want}"));
+                            }
+                        }
+                        other => wrong.push(format!("{what}: {other:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF8811`: past an end face square to the edge and narrower than the blend, the blend runs
+/// out there beside a corner of three unlike ones set back at the edge's far end, on one long edge
+/// or on both, of one size or of two, whichever is picked first: each long edge takes `60 A(0)` as
+/// it does with nothing past `x = -60`.
+#[test]
+fn leaves_at_a_square_step_run_out_beside_a_distant_setback_in_either_order() {
+    let (step, plain) = (
+        tab(&[[0.0, 0.0], [0.0, 3.0], [10.0, 3.0]]),
+        tab(&[[0.0, 0.0]]),
+    );
+    let (r, c) = (Ask::Round, |d| Ask::Chamfer(d, d));
+    let mut wrong = Vec::new();
+    for sizes in [[r(4.0), r(3.0), r(2.0)], [c(4.0), c(3.0), c(2.0)]] {
+        // the second long edge's, a chamfer beside chamfers and a round beside rounds
+        let like = |d: f64| match sizes[0] {
+            Ask::Round(_) => r(d),
+            Ask::Chamfer(..) => c(d),
+        };
+        for other in [None, Some(like(4.0)), Some(like(2.0)), Some(like(5.0))] {
+            for back in [false, true] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("{sizes:?}, {other:?}, back {back}, {proofs:?}");
+                    let took = |b: &Brep| {
+                        let mut asks = front_corner(b, sizes, false);
+                        if let Some(o) = other {
+                            let mut second = front_corner(b, [o; 3], true);
+                            asks.push(second.remove(3));
+                        }
+                        if back {
+                            asks.reverse();
+                        }
+                        within(proofs, true, |cx| {
+                            blend_with(b, &asks, &BlendOptions::default(), cx)
+                        })
+                        .map(|o| vol(b) - vol(&o.done.body))
+                    };
+                    let (a, b) = (took(&step), took(&plain));
+                    match (a, b) {
+                        (Ok(a), Ok(b)) if (a - b).abs() < 1e-7 => {}
+                        (a, b) => wrong.push(format!("{what}: {a:?}, not {b:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A vertex in space.
+fn point(at: Point3) -> Brep {
+    let mut d = Draft::new();
+    let v = d.add_vertex(VertexRecord::new(at)).unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.lone_vertices.push(v);
+    d.add_shell(shell).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// A straight wire of 0.5 along x.
+fn wire(at: Point3) -> Brep {
+    let mut d = Draft::new();
+    let ends = [0.0, 0.5].map(|x| d.add_vertex(VertexRecord::new(at + Vec3::X * x)).unwrap());
+    let shape = EdgeShape::Curve {
+        curve: Curve::Line(Line::new(at, Vec3::X).unwrap()),
+        interval: Extent1d::new(0.0, 0.5).unwrap(),
+    };
+    let e = d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.wires.push(e);
+    d.add_shell(shell).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// One face of a cube of 0.5, alone.
+fn sheet(at: Point3) -> Brep {
+    let doc = Document::default();
+    let p = |x: f64, y: f64| Point2::new(at.x + x, at.y + y);
+    let c = [p(0.0, 0.0), p(0.5, 0.0), p(0.5, 0.5), p(0.0, 0.5)];
+    let sides = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let span = Span::new(mm(at.z), mm(at.z + 0.5));
+    let cube = extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc)).unwrap();
+    let gone: Vec<FaceId> = cube.body.faces().skip(1).map(scx_brep::Face::id).collect();
+    cube.body.without_faces(&gone, &doc).unwrap()
+}
+
+/// Where the faces with no solid, the wires and the lone vertices of `b` are, by their boxes' corners.
+fn in_space(b: &Brep) -> [Vec<[Point3; 2]>; 3] {
+    let at = |b: scx_num::extent3d::Extent3d| [b.min(), b.max()];
+    let sheets = b
+        .faces()
+        .filter(|f| {
+            !FaceSide::BOTH
+                .iter()
+                .any(|&s| f.shell(s).region().is_solid())
+        })
+        .map(|f| at(f.bounding_box().unwrap()));
+    let wires = b.shells().flat_map(scx_brep::Shell::wires);
+    let points = b.shells().flat_map(scx_brep::Shell::lone_vertices);
+    [
+        sheets.collect(),
+        wires.map(|e| at(e.bounding_box().unwrap())).collect(),
+        points.map(|v| [v.point(); 2]).collect(),
+    ]
+}
+
+/// Row `PF8811`: a sheet, a wire or a lone vertex in the body stays where it was, or the blend is
+/// refused by name: beside a solid that is set aside (a solid's part of a body has none of them) and
+/// in the fill itself, beside the bevel. Clear of the fill, with no solid to set aside, the blend is
+/// the part's alone.
+#[test]
+fn what_is_in_space_with_no_solid_stays_or_the_blend_is_refused() {
+    let part = tab(TAB);
+    let cube = |z: f64| with_block(&part, [-62.5, -9.6, z], [-62.0, -9.1, z + 0.5]);
+    let (far, beside) = (
+        Point3::new(100.0, 100.0, 100.0),
+        Point3::new(-62.5, -9.6, 0.2),
+    );
+    let mut wrong = Vec::new();
+    for (kind, thing) in [(0, sheet as fn(Point3) -> Brep), (1, wire), (2, point)] {
+        for (name, solids, at, stays) in [
+            ("alone, far", part.clone(), far, true),
+            ("alone, in the fill", part.clone(), beside, false),
+            ("cube low", cube(0.2), far, false),
+            ("cube high", cube(5.0), far, false),
+        ] {
+            let doc = Document::default();
+            let body = scx_brep::compound(&[&solids, &thing(at)], &doc).unwrap().0;
+            let was = in_space(&body);
+            assert_eq!(was[kind].len(), 1, "{was:?}");
+            for size in [Ask::Round(4.0), Ask::Chamfer(4.0, 4.0)] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("kind {kind}, {name}, {size:?}, {proofs:?}");
+                    match cornered(&body, size, proofs) {
+                        Ok(made) => {
+                            let alone = cornered(&solids, size, proofs).unwrap().done.body;
+                            let (out, now) = (&made.done.body, in_space(&made.done.body));
+                            let off = vol(out) - vol(&alone);
+                            if !stays || now != was || off.abs() > 1e-7 {
+                                wrong
+                                    .push(format!("{what}: built, {off} more, {was:?} to {now:?}"));
+                            }
+                        }
+                        Err(InsertError::Unrolled {
+                            why: RollWhy::NarrowEnd { .. },
+                            ..
+                        }) if !stays => {}
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `body`'s long bottom edges at `ys` blended with `ask`, under `proofs`.
+fn trimmed(body: &Brep, ys: &[f64], ask: Ask, proofs: Proofs) -> Result<Blended, InsertError> {
+    let asked = along(body, ys, ask);
+    within(proofs, true, |cx| {
+        blend_with(body, &[asked], &BlendOptions::default(), cx)
+    })
+}
+
+fn in_the_way(e: &InsertError) -> bool {
+    matches!(e, InsertError::InTheWay { .. })
+}
+
+/// The sizes `PF9243`'s rows are blended at: up to the bevel's 3 across, and past it.
+const SIZES: [Ask; 7] = [
+    Ask::Round(2.5),
+    Ask::Round(4.0),
+    Ask::Round(5.018),
+    Ask::Round(6.0),
+    Ask::Chamfer(2.5, 2.5),
+    Ask::Chamfer(4.0, 4.0),
+    Ask::Chamfer(6.0, 6.0),
+];
+
+/// Row `PF9243`: the long edges alone, which the crease trim cuts, past a bevel with a separate
+/// cube beside it: in the blend's section there (`z = 0.2`), or above it. The tab loses what it
+/// loses with nothing there, and the cube stays, each face told as itself; so on planes, on nets,
+/// and with a second cube beside the first.
+#[test]
+fn the_long_edges_blend_alone_leaves_a_loose_solid_beside_the_bevel() {
+    let lo = |z: f64| [-62.5, -9.6, z];
+    let hi = |z: f64| [-62.0, -9.1, z + 0.5];
+    let cube = |z: f64| with_block(&tab(TAB), lo(z), hi(z));
+    let two = with_block(&cube(0.2), [-61.8, -9.6, 0.2], [-61.3, -9.1, 0.7]);
+    let mut wrong = Vec::new();
+    for (name, body, cubes) in [
+        ("low", cube(0.2), 1),
+        ("high", cube(5.0), 1),
+        ("two", two, 2),
+    ] {
+        for (form, body) in [
+            ("planes", body.clone()),
+            ("nets", nurbs_twin(&body, &[]).unwrap().body),
+        ] {
+            let loose: Vec<FaceId> = body
+                .faces()
+                .filter(|f| {
+                    let b = f.bounding_box().unwrap();
+                    let d = b.max() - b.min();
+                    d.x < 0.6 && d.y < 0.6 && d.z < 0.6
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(loose.len(), 6 * cubes);
+            for ys in [ONE, BOTH] {
+                for ask in SIZES {
+                    for proofs in [Proofs::Sample, Proofs::Prove] {
+                        let what = format!("{name}, {form}, {ys:?}, {ask:?}, {proofs:?}");
+                        let made = match trimmed(&body, ys, ask, proofs) {
+                            Ok(made) => made,
+                            Err(e) => {
+                                wrong.push(format!("{what}: {e}"));
+                                continue;
+                            }
+                        };
+                        let out = &made.done.body;
+                        let want = takes_beside(&TAB[..2], ask) * ys.len() as f64;
+                        let got = vol(&body) - vol(out);
+                        if (got - want).abs() > 1e-7 {
+                            wrong.push(format!("{what}: took {got}, not {want}"));
+                        }
+                        // a net kept as a face is written as the plane it is: its box to a rounding
+                        let stays = |f: &FaceId| {
+                            let now = made.done.changes.faces.kept(*f);
+                            let at = |b: &Brep, f| b.face(f).and_then(scx_brep::Face::bounding_box);
+                            let [g] = *now.as_slice() else {
+                                return false;
+                            };
+                            let (Some(a), Some(b)) = (at(&body, *f), at(out, g)) else {
+                                return false;
+                            };
+                            a.min().distance(b.min()) < 1e-7 && a.max().distance(b.max()) < 1e-7
+                        };
+                        if !loose.iter().all(stays) {
+                            wrong
+                                .push(format!("{what}: a cube's faces are not told as themselves"));
+                        }
+                        let full =
+                            within(proofs, true, |cx| scx_check::check(out, cx, Scope::Full));
+                        let full = full.unwrap();
+                        if !full.list.is_empty() {
+                            wrong.push(format!("{what}: {full:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF9243`: an arm of the tab itself off the bevel. In the section of the blend that runs on
+/// there it is refused by name; above that, or flush on the side the section runs along, the tab
+/// is blended as without it. solidcore cuts the arm (`bug:arm-past-a-bevel-blended-away`).
+#[test]
+fn an_arm_in_the_long_edges_blend_past_the_bevel_is_refused_by_name() {
+    let arms: &[(&str, bool, &[Block])] = &[
+        ("in it", true, &[[[-62.0, -9.6, 0.5], [-61.5, -6.0, 1.0]]]),
+        (
+            "above it",
+            false,
+            &[[[-62.0, -9.6, 7.0], [-61.5, -6.0, 8.0]]],
+        ),
+        (
+            "flush",
+            false,
+            &[
+                [[-65.0, -12.0, 1.0], [-64.0, 0.0, 3.0]],
+                [[-65.0, -12.0, 1.0], [-61.0, -10.0, 3.0]],
+            ],
+        ),
+    ];
+    let part = tab(TAB);
+    let mut wrong = Vec::new();
+    for &(arm, stands, blocks) in arms {
+        let body = blocks
+            .iter()
+            .fold(part.clone(), |b, [lo, hi]| with_block(&b, *lo, *hi));
+        for (form, body) in [
+            ("planes", body.clone()),
+            ("nets", nurbs_twin(&body, &[]).unwrap().body),
+        ] {
+            for ys in [ONE, BOTH] {
+                for ask in SIZES {
+                    for proofs in [Proofs::Sample, Proofs::Prove] {
+                        let what = format!("{arm}, {form}, {ys:?}, {ask:?}, {proofs:?}");
+                        let want = takes_beside(&TAB[..2], ask) * ys.len() as f64;
+                        // no wider than the bevel, the blend ends on it, short of the arm
+                        let stands =
+                            stands && !matches!(ask, Ask::Round(d) | Ask::Chamfer(d, _) if d < 3.0);
+                        match trimmed(&body, ys, ask, proofs) {
+                            Err(e) if stands && in_the_way(&e) => {}
+                            Ok(made) if !stands => {
+                                let got = vol(&body) - vol(&made.done.body);
+                                if (got - want).abs() > 1e-7 {
+                                    wrong.push(format!("{what}: took {got}, not {want}"));
+                                }
+                            }
+                            Ok(made) => {
+                                let got = vol(&body) - vol(&made.done.body);
+                                wrong.push(format!("{what}: built, took {got}, alone {want}"));
+                            }
+                            Err(e) => wrong.push(format!("{what}: {e}")),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF9243` (t2's review 1301J): the same arm in the section, with a groove of radius 0.35
+/// along y through the bevel, far above the blend: inside the bevel's face, or across its top edge,
+/// whose outline then has an arc. The arm is refused whatever bounds the bevel elsewhere, and
+/// without it the tab loses what it loses with no groove.
+#[test]
+fn an_arm_past_a_bevel_with_a_curved_edge_is_refused_by_name() {
+    let mut wrong = Vec::new();
+    for h in [19.0, 20.0, 20.2] {
+        let at = Frame::new(Point3::new(-61.8, -13.0, h), Vec3::Y, Vec3::X).unwrap();
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let bar = scx_make::cylinder(&at, mm(0.35), mm(10.0), &mut plain.cx(&doc)).unwrap();
+        let cut = BooleanOp::Subtract;
+        let grooved = boolean(&tab(TAB), &bar.body, cut, &mut plain.cx(&doc)).unwrap();
+        let grooved = grooved.body;
+        let armed = with_block(&grooved, [-62.0, -9.6, 0.5], [-61.5, -6.0, 1.0]);
+        for (stands, body) in [(false, grooved), (true, armed)] {
+            for (form, body) in [
+                ("planes", body.clone()),
+                ("nets", nurbs_twin(&body, &[]).unwrap().body),
+            ] {
+                for ask in [
+                    Ask::Round(4.0),
+                    Ask::Round(6.0),
+                    Ask::Chamfer(4.0, 4.0),
+                    Ask::Chamfer(6.0, 6.0),
+                ] {
+                    for proofs in [Proofs::Sample, Proofs::Prove] {
+                        let what = format!("{h}, arm {stands}, {form}, {ask:?}, {proofs:?}");
+                        let want = takes_beside(&TAB[..2], ask);
+                        match trimmed(&body, ONE, ask, proofs) {
+                            Err(e) if stands && in_the_way(&e) => {}
+                            Ok(made) => {
+                                let got = vol(&body) - vol(&made.done.body);
+                                if stands || (got - want).abs() > 1e-7 {
+                                    wrong.push(format!("{what}: took {got}, alone {want}"));
+                                }
+                            }
+                            Err(e) => wrong.push(format!("{what}: {e}")),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF9243`: a sheet, a wire or a lone vertex in the body with the long edge blended alone:
+/// it stays where it was, or, with a solid in the blend's section past the bevel to set aside, or a
+/// sheet standing there itself, the blend is refused by name. A vertex there bounds nothing and stays.
+/// With a wire anywhere in the body no Boolean is made (its defect, on main too).
+#[test]
+fn what_is_loose_in_space_stays_beside_the_long_edges_blend_or_it_is_refused() {
+    let part = tab(TAB);
+    let cube = with_block(&part, [-62.5, -9.6, 0.2], [-62.0, -9.1, 0.7]);
+    let far = Point3::new(100.0, 100.0, 100.0);
+    let beside = |z: f64| Point3::new(-62.5, -9.6, z);
+    let mut wrong = Vec::new();
+    for (kind, thing) in [(0, sheet as fn(Point3) -> Brep), (1, wire), (2, point)] {
+        for (name, solids, at, stays) in [
+            ("alone, far", &part, far, true),
+            ("alone, above the section", &part, beside(7.0), true),
+            ("alone, in the section", &part, beside(0.2), kind == 2),
+            ("a cube in the section", &cube, far, false),
+        ] {
+            let doc = Document::default();
+            let body = scx_brep::compound(&[solids, &thing(at)], &doc).unwrap().0;
+            let was = in_space(&body);
+            assert_eq!(was[kind].len(), 1, "{was:?}");
+            for ask in [Ask::Round(4.0), Ask::Chamfer(4.0, 4.0)] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("kind {kind}, {name}, {ask:?}, {proofs:?}");
+                    match trimmed(&body, ONE, ask, proofs) {
+                        Ok(made) => {
+                            let now = in_space(&made.done.body);
+                            let off = vol(&body) - vol(&made.done.body);
+                            let off = off - takes_beside(&TAB[..2], ask);
+                            if !stays || now != was || off.abs() > 1e-7 {
+                                wrong
+                                    .push(format!("{what}: built, {off} more, {was:?} to {now:?}"));
+                            }
+                        }
+                        Err(e) if !stays && in_the_way(&e) => {}
+                        Err(InsertError::Crease { .. }) if kind == 1 => {}
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

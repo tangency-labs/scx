@@ -67,7 +67,7 @@
 17991-fillet-head-bottom-round-then-neck-underside-round-r8#8 built truth pin=built -
 17991-fillet-neck-underside-round-then-head-bottom-round-r8#5 built - pin=built -
 17991-fillet-neck-underside-round-then-head-bottom-round-r8#8 built truth pin=refused -
-18376-fillet-top-edge-of-a-spline-outline-after-a-notch-at-its-start-r1#5 built - pin=built -
+18376-fillet-top-edge-of-a-spline-outline-after-a-notch-at-its-start-r1#5 built sampled pin=built owed=TraceAtSeam
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-25-r0-47#9 built truth pin=built -
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47#9 built truth pin=built -
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-sketched-tilt-62-r0-47#6 built sampled pin=built owed=SideFaceTurn

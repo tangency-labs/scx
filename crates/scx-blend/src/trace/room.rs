@@ -37,6 +37,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQRT;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -334,7 +335,9 @@ pub(crate) struct EndCut {
 
 impl EndCut {
     /// The cut by `planes`, oriented away from `inner`, a point on the run's inside; `None`
-    /// where there is no plane (the run is then kept by its room alone).
+    /// where there is no plane, or where the side of any of them `inner` lies on isn't told by its
+    /// enclosed distance (the run is then kept by its room alone). A plane left out on its own would
+    /// let a section count as past that is still short of it.
     pub(crate) fn new(planes: &[Frame], inner: Point3) -> Option<Self> {
         if planes.is_empty() {
             return None;
@@ -343,26 +346,80 @@ impl EndCut {
             .iter()
             .map(|f| {
                 let z = f.z().as_vec();
-                let n = if z.dot(inner - f.origin()) > 0.0 {
+                let side = off(inner, (f.origin(), z));
+                let n = if side.is_positive() {
                     -z
-                } else {
+                } else if side.hi < 0.0 {
                     z
+                } else {
+                    return None;
                 };
-                (f.origin(), n)
+                Some((f.origin(), n))
             })
-            .collect();
+            .collect::<Option<_>>()?;
         Some(Self { outs })
     }
 
     /// Whether the section on the feet `p` and `q` lies wholly past every plane: both feet
     /// past each by more than their chord (a round's arc is at most a half turn, inside the
-    /// circle on its chord; a chamfer is its chord).
+    /// circle on its chord; a chamfer is its chord). The distances and the chord are enclosed: a
+    /// plane's origin may lie far off along it, where a distance read plainly loses its sign.
     pub(crate) fn past(&self, p: Point3, q: Point3) -> bool {
-        let w = (q - p).length();
+        let w = length(from(q, p)).hi;
         self.outs
             .iter()
-            .all(|&(o, n)| (p - o).dot(n) > w && (q - o).dot(n) > w)
+            .all(|&plane| [p, q].iter().all(|&x| off(x, plane).lo > w))
     }
+
+    /// Whether a ball's section, the arc about `centre` between its feet, lies wholly past every
+    /// plane (row `PF9238`): it is inside the triangle of its feet and the point their two tangents
+    /// meet at. Everything is read relative to the centre and enclosed, so nothing of the arc's
+    /// height is lost far from the origin. With the feet at `a` and `b` from the centre, `ra` and
+    /// `rb` long, `m = rb a + ra b` runs along the bisector, and a radius `r` puts the tangents'
+    /// point at `2 r ra rb m / |m|^2`; `r` stands for every radius between the two.
+    /// [`EndCut::past`], by the chord alone, where the two radii differ, where the feet are near a
+    /// half turn apart, which have no such point, and where the triangle isn't proved past.
+    ///
+    /// This only sizes how far a run is carried on. It proves nothing of the end built there: the
+    /// station's solve and the plane that stands for an end wall have errors of their own.
+    pub(crate) fn arc_past(&self, centre: Point3, [p, q]: [Point3; 2]) -> bool {
+        let (a, b) = (from(p, centre), from(q, centre));
+        let (ra, rb) = (length(a), length(b));
+        let r = ra.hull(rb);
+        let round = r.is_finite() && r.hi - r.lo <= EFF_ZERO_SQRT * r.lo;
+        let ([ax, ay, az], [bx, by, bz]) = (a, b);
+        let m = [ax * rb + bx * ra, ay * rb + by * ra, az * rb + bz * ra];
+        let [mx, my, mz] = m;
+        let m2 = mx.square() + my.square() + mz.square();
+        let clear = |&(o, normal): &(Point3, Vec3)| {
+            let n = [normal.x, normal.y, normal.z].map(Ivl::from);
+            let c = off(centre, (o, normal));
+            (ra * c + r * dot(a, n)).is_positive()
+                && (rb * c + r * dot(b, n)).is_positive()
+                && (m2 * c + Ivl::from(2.0) * r * ra * rb * dot(m, n)).is_positive()
+        };
+        (round && m2.is_positive() && self.outs.iter().all(clear)) || self.past(p, q)
+    }
+}
+
+/// `x - o`, enclosed.
+fn from(x: Point3, o: Point3) -> [Ivl; 3] {
+    [(x.x, o.x), (x.y, o.y), (x.z, o.z)].map(|(x, o)| Ivl::difference(x, o))
+}
+
+/// The dot product of `a` and `b`, enclosed.
+fn dot([ax, ay, az]: [Ivl; 3], [bx, by, bz]: [Ivl; 3]) -> Ivl {
+    ax * bx + ay * by + az * bz
+}
+
+/// How far `x` lies off the plane through `o` toward its normal `n`, enclosed.
+fn off(x: Point3, (o, n): (Point3, Vec3)) -> Ivl {
+    dot(from(x, o), [n.x, n.y, n.z].map(Ivl::from))
+}
+
+/// The length of `v`, enclosed.
+fn length([x, y, z]: [Ivl; 3]) -> Ivl {
+    (x.square() + y.square() + z.square()).sqrt()
 }
 
 /// Each of `blend`'s supports' domains grown as the pin grows its base surfaces' before a
@@ -961,6 +1018,106 @@ mod tests {
             assert!(!cut.past(Point3::new(0.0, 0.0, -4.5), Point3::new(2.0, 0.0, -4.5)));
         }
         assert!(EndCut::new(&[], Point3::new(0.0, 0.0, 0.0)).is_none());
+    }
+
+    /// Row `PF9238`: feet a hair short of a half turn apart, both past a plane that the arc between
+    /// them reaches 0.002 back over, are not past it; nor is that lost 2^30 from the origin, where
+    /// the arc's middle, formed there, rounds onto the centre. Past it by more than their chord
+    /// they are.
+    #[test]
+    fn an_arc_that_reaches_back_over_a_plane_is_not_past_it_far_from_the_origin() {
+        let h = scx_num::fmath::powi(0.5, 22);
+        for far in [0.0, scx_num::fmath::powi(2.0, 30)] {
+            let at = |x: f64, y: f64, z: f64| Point3::new(far + x, y, z);
+            let cut = |x: f64| {
+                let (n, up) = (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+                EndCut::new(
+                    &[Frame::new(at(x, 0.0, 0.0), n, up).unwrap()],
+                    at(5.0, 0.0, 0.0),
+                )
+                .unwrap()
+            };
+            let (p, q) = (at(h, 0.01, 0.0), at(0.0, -0.01, h));
+            for feet in [[p, q], [q, p]] {
+                assert!(!cut(0.005).arc_past(at(0.0, 0.0, 0.0), feet), "{far}");
+                assert!(cut(0.03).arc_past(at(0.0, 0.0, 0.0), feet), "{far}");
+            }
+        }
+    }
+
+    /// Row `PF9238`: a quarter turn of radius 1 is past a plane its feet and its tangents' point
+    /// are past, though its chord is longer than a foot's distance; not past one its middle reaches
+    /// over, and with feet at two radii only the chord counts.
+    #[test]
+    fn a_quarter_turn_is_past_a_plane_its_tangents_point_is_past() {
+        for far in [0.0, scx_num::fmath::powi(2.0, 30)] {
+            let at = |x: f64, y: f64| Point3::new(far + x, y, 0.0);
+            let cut = |x: f64, y: f64, n: Vec3, inner: Point3| {
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                EndCut::new(&[Frame::new(at(x, y), n, up).unwrap()], inner).unwrap()
+            };
+            let (c, p, q) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+            let side = cut(-0.25, 0.0, Vec3::new(1.0, 0.0, 0.0), at(-5.0, 0.0));
+            // across the bisector, `d` from the centre: the arc's middle is 1 from it
+            let across = |d: f64| {
+                let s = d * core::f64::consts::FRAC_1_SQRT_2;
+                cut(s, s, Vec3::new(1.0, 1.0, 0.0), at(5.0, 5.0))
+            };
+            for feet in [[p, q], [q, p]] {
+                assert!(
+                    side.arc_past(c, feet) && !side.past(feet[0], feet[1]),
+                    "{far}"
+                );
+                assert!(!across(0.8).arc_past(c, feet), "{far}");
+                assert!(across(1.5).arc_past(c, feet), "{far}");
+            }
+            assert!(!side.arc_past(c, [p, at(0.0, 1.5)]), "{far}");
+        }
+    }
+
+    /// Row `PF9238`: feet 0.00005 and 0.00002 inside a plane through the origin are not past it,
+    /// wherever on the plane its own origin lies: 2^43 off, a distance read plainly comes out
+    /// 0.00098 past. Moved 0.017 past it they are, by more than their chord.
+    #[test]
+    fn a_section_inside_a_plane_is_not_past_it_wherever_the_planes_origin_lies() {
+        let n = Vec3::new(1.0, 1.0, -1.0);
+        for h in [0.0, scx_num::fmath::powi(2.0, 43)] {
+            let plane = Frame::new(Point3::new(-h, 0.0, -h), n, Vec3::new(1.0, -1.0, 0.0)).unwrap();
+            let cut = EndCut::new(&[plane], Point3::new(-5.0, -5.0, 5.0)).unwrap();
+            let (p, q) = (
+                Point3::new(0.0, 0.000_86, 0.000_95),
+                Point3::new(0.0, 0.000_91, 0.000_95),
+            );
+            let c = Point3::new(-0.000_025, 0.000_885, 0.000_95);
+            let on = n * 0.01;
+            for [a, b] in [[p, q], [q, p]] {
+                assert!(!cut.past(a, b) && !cut.arc_past(c, [a, b]), "{h}");
+                assert!(cut.past(a + on, b + on), "{h}");
+                assert!(cut.arc_past(c + on, [a + on, b + on]), "{h}");
+            }
+        }
+    }
+
+    /// Row `PF9238`: a run's inside point 0.00005 off a plane through the origin orients it, and feet
+    /// on the inside with it are not past. With the plane's own origin 2^43 off along it the side
+    /// isn't told, so there is no cut by it, nor by it and a plane that is told.
+    #[test]
+    fn a_plane_whose_inside_is_not_told_leaves_no_cut() {
+        let inner = Point3::new(0.0, 0.000_86, 0.000_95);
+        let n = Vec3::new(1.0, 1.0, -1.0);
+        let plane =
+            |h: f64| Frame::new(Point3::new(-h, 0.0, -h), n, Vec3::new(1.0, -1.0, 0.0)).unwrap();
+        let cut = EndCut::new(&[plane(0.0)], inner).unwrap();
+        let (p, q) = (Point3::new(0.0, -0.05, 0.0), Point3::new(0.001, -0.05, 0.0));
+        let c = Point3::new(0.0005, -0.0505, 0.0);
+        assert!(!cut.past(p, q) && !cut.arc_past(c, [p, q]));
+        let on = n * 0.05;
+        assert!(cut.past(p + on, q + on) && cut.arc_past(c + on, [p + on, q + on]));
+        let far = plane(scx_num::fmath::powi(2.0, 43));
+        assert!(EndCut::new(&[far], inner).is_none());
+        assert!(EndCut::new(&[plane(0.0), far], inner).is_none());
+        // on the plane itself neither side is the inside
+        assert!(EndCut::new(&[plane(0.0)], Point3::new(1.0, -1.0, 0.0)).is_none());
     }
 
     /// Row PF1992: a flat patch is carried on over the whole reach asked, twice its height, and

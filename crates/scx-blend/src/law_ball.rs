@@ -265,7 +265,7 @@ pub(crate) fn solve(
     for &x in &at {
         let f = face_at(all, x)?;
         let axis = cone_axis(f).ok_or(CornerError::Faces)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         let supports = [f.rails[0].face, f.rails[1].face];
         let [f0, f1] = supports.map(|s| foot(body, s, c));
         let (Some(f0), Some(f1)) = (f0, f1) else {

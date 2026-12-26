@@ -38,6 +38,8 @@ pub(super) enum Rule {
     Bore(Point3, Vec3),
     /// Along this way: the side of an opening of another section.
     Along(Vec3),
+    /// On the cone of this apex about this axis.
+    Cone(Point3, Vec3),
 }
 
 /// An edge of the wall.
@@ -173,6 +175,7 @@ impl Side<'_> {
             }
             let along = match self.rule {
                 Rule::Bore(_, a) | Rule::Along(a) => Some(a),
+                Rule::Cone(apex, _) => Some(p - apex),
                 Rule::Square(Some(n)) => Some(n),
                 Rule::Square(None) => match by.first() {
                     Some(r) => outward_normal_near(self.body, r.wall, p, budget, stop)?,
@@ -221,7 +224,7 @@ impl Side<'_> {
             // The rim goes round the bore once, one way: an edge has the turn from its start to its end
             // that its middle is in. Where two edges with one face across meet, rounding can put `at` just
             // outside both: the nearest is taken.
-            Rule::Bore(foot, axis) => self
+            Rule::Bore(foot, axis) | Rule::Cone(foot, axis) => self
                 .of
                 .iter()
                 .filter_map(|&(e, _)| {

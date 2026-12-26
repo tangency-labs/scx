@@ -448,6 +448,87 @@ fn rectangle_nets_of_one_turned_plane_share_their_side() {
     }
 }
 
+/// Row PF9014: a rational net is the quotient of its stored products, not its points. Two unit
+/// squares at `x = 1.0001`, one of weight `w` throughout: at `w = 2^-1064` the products keep ten bits
+/// and that square stands at `x = 1`, `1e-4` off, so the two are no one plane, whichever of them is
+/// read as the plane and whichever is held to it. With no weights, with `1/8` and with `0.7`, whose
+/// products are rounded in their last bit, they are.
+#[test]
+fn squares_whose_products_leave_their_points_are_no_one_plane() {
+    let x = 1.0001;
+    let level = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let square = |weights: Option<[f64; 4]>| {
+        let points = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]].map(|[y, z]| [x, y, z]);
+        let weights = weights.map(|w| Net::new(2, 2, w.to_vec()).unwrap());
+        let points = Net::new(2, 2, points.to_vec()).unwrap();
+        let n = NurbsSurface::new(level(), level(), points, weights).unwrap();
+        (Surface::Nurbs(Arc::new(n)), rect(0.0, 0.0, 1.0, 1.0))
+    };
+    let plain = square(None);
+    let one = |s: &Patch| {
+        [(s, &plain), (&plain, s)]
+            .map(|(a, b)| matches!(ask(a, b), Ok(Answer::Closed(Intersection::Coincident(_)))))
+    };
+    for w in [0.125, 0.7, 1.0, 3.0] {
+        assert_eq!(one(&square(Some([w; 4]))), [true; 2], "weight {w}");
+    }
+    // a box past the knots by a rounding changes nothing
+    let (s, _) = square(Some([0.7; 4]));
+    let past = (s, rect(-f64::EPSILON, 0.0, 1.0 + f64::EPSILON, 1.0));
+    assert_eq!(one(&past), [true; 2], "past the knots by a rounding");
+    let tiny = f64::from_bits(1 << 10);
+    let at = square(Some([tiny; 4])).0.point(Point2::new(0.0, 0.0)).x;
+    assert!((at - 1.0).abs() < 1e-12, "{at}");
+    assert_eq!(one(&square(Some([tiny; 4]))), [false; 2], "weight 2^-1064");
+    // unequal, so only the plain one can be read as the plane
+    let uneven = [tiny, tiny, 2.0 * tiny, 2.0 * tiny];
+    assert_eq!(
+        one(&square(Some(uneven))),
+        [false; 2],
+        "2^-1064 and 2^-1063"
+    );
+}
+
+/// Row PF9014: a unit rectangle net is read as a plane over the extent asked, not over its knots
+/// alone. One with its last corner `1e-10` off the plane `z = 0` is `1e-10 u v`: that plane on its own
+/// knots, ten times the coincidence off it at `(10, 10)`. One of t2 1297D's kind, its points in a plane
+/// that leans by `h = 2^-32` and its weights `2^32` of the least number, has the products 0, 0, 0 and
+/// one unit for heights and is `h u v`, `92 h` off its points' plane there. The other net is quadratic
+/// one way, so that only the first can be read as the plane.
+#[test]
+fn a_rectangle_net_run_on_past_its_knots_is_no_plane() {
+    let knots = |degree: usize, to: f64| {
+        let ends = [vec![0.0; degree + 1], vec![to; degree + 1]].concat();
+        KnotVector::new(degree, ends).unwrap()
+    };
+    let one = |lean: f64, lift: f64, weight: Option<f64>, to: f64| {
+        let on = |x: f64, y: f64| [x, y, lean * (x + y)];
+        let [x, y, z] = on(1.0, 1.0);
+        let points = vec![on(0.0, 0.0), on(0.0, 1.0), on(1.0, 0.0), [x, y, z + lift]];
+        let points = Net::new(2, 2, points).unwrap();
+        let weights = weight.map(|w| Net::new(2, 2, vec![w; 4]).unwrap());
+        let n = NurbsSurface::new(knots(1, 1.0), knots(1, 1.0), points, weights).unwrap();
+        let own = (Surface::Nurbs(Arc::new(n)), rect(0.0, 0.0, to, to));
+        let at = [0.0, 0.5 * to, to];
+        let points = at.iter().flat_map(|&x| [on(x, 0.0), on(x, to)]).collect();
+        let points = Net::new(3, 2, points).unwrap();
+        let far = NurbsSurface::new(knots(2, to), knots(1, to), points, None).unwrap();
+        let far = (Surface::Nurbs(Arc::new(far)), rect(0.0, 0.0, to, to));
+        [ask(&own, &far), ask(&far, &own)]
+            .map(|x| matches!(x, Ok(Answer::Closed(Intersection::Coincident(_)))))
+    };
+    assert_eq!(one(0.0, 0.0, None, 10.0), [true; 2], "level, run on");
+    assert_eq!(one(0.0, 1e-10, None, 1.0), [true; 2], "skew, its own knots");
+    assert_eq!(one(0.0, 1e-10, None, 10.0), [false; 2], "skew, run on");
+    let (lean, tiny) = (0.375 * fmath::powi(2.0, -32), f64::from_bits(1 << 32));
+    assert_eq!(one(lean, 0.0, None, 10.0), [true; 2], "leaning, run on");
+    assert_eq!(
+        one(lean, 0.0, Some(tiny), 10.0),
+        [false; 2],
+        "rounded, run on"
+    );
+}
+
 /// The unit sphere about `c` as its exact NURBS image, over its whole uv (poles on `z`).
 fn exact_sphere(c: [f64; 3]) -> Patch {
     let s = Sphere::new(

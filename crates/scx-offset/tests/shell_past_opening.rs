@@ -166,3 +166,32 @@ fn crossed_cylinders_shell_past_the_wall_where_their_edge_dips_below_the_open_fa
         assert_eq!(solid, 1, "wall {t}");
     }
 }
+
+/// The same part turned about x by the angle of 3-4-5: a boss crosses the notch's mouth, and the
+/// cavity in it lies in the notch's grown cylinder, a wall off the notch's own face, so nothing is
+/// missing there and the shell is the same.
+#[test]
+fn crossed_cylinders_shell_the_same_when_turned() {
+    let (body, bottom) = part();
+    let doc = Document::with_resolution(body.resolution());
+    let turn = scx_num::math::Affine::from_axes(
+        Vec3::X,
+        Vec3::new(0.0, 0.8, -0.6),
+        Vec3::new(0.0, 0.6, 0.8),
+        Point3::ORIGIN,
+    );
+    let mut d = body.edit();
+    d.transform(&turn, &doc).unwrap();
+    let turned = d.finish(&doc).map(|(b, _)| b).unwrap();
+    // between 0.126 and 0.5 the turned part is refused before this is asked (a loop crossing itself)
+    for t in [0.05, 0.1, 0.124, 0.62] {
+        let expected = vol(&body) - vol(&cavity(t));
+        let done = with_cx(|cx| shell(&turned, &[bottom], mm(-t), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("wall {t}: {e}"));
+        let v = vol(&done.body);
+        assert!(
+            (v - expected).abs() <= 1e-9 * expected,
+            "wall {t}: {v} against {expected}"
+        );
+    }
+}

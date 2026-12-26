@@ -90,17 +90,10 @@ fn a_blocks_corner_on_a_balls_equator_rounds_to_the_rolling_balls_volume() {
         let got = vol(&made);
         // the pin's answers are 0.242, 1.448 and 3.360 over
         assert!((got - want).abs() < 1e-4, "r {r}: {got} against {want}");
-        // At r 4 the check does not decide one pair, the round of an arc (a canal's envelope)
-        // and the corner's torus beside it: open, not clean. No other radius leaves one.
+        // every pair is decided, the round of an arc (a canal's envelope) against the corner's
+        // torus beside it at r 4 since row PF7444
         let open = undecided(&format!("r {r}"), &made);
-        if r == 4.0 {
-            assert!(
-                matches!(open[..], [[Surface::Procedural(_), Surface::Torus(_)]]),
-                "r {r}: {open:?}"
-            );
-        } else {
-            assert!(open.is_empty(), "r {r}: {open:?}");
-        }
+        assert!(open.is_empty(), "r {r}: {open:?}");
     }
 }
 

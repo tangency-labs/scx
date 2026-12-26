@@ -129,6 +129,7 @@ mod flat_corner;
 mod flat_end;
 mod foot;
 mod free_cap;
+mod gap_under;
 mod geom;
 mod groove_net;
 mod groove_rim;
@@ -148,6 +149,7 @@ mod law_split;
 mod law_turn;
 mod leave;
 mod link_edge;
+mod low_step;
 mod made_corner;
 mod made_merge;
 mod meridian;
@@ -195,6 +197,7 @@ mod run_on;
 mod runout;
 mod saddle_mitre;
 mod seam_pieces;
+mod set_aside;
 mod setback;
 mod short_box;
 mod short_seam;
@@ -242,8 +245,8 @@ pub use corner::{
     BlendOptions, ChamferCorner, ChamfersMeet, CornerAt, CornerChoice, CornerError, CornerEvent,
     CornerRoute, CrossingMiss, EdgeExtension, EdgeOverflow, EdgeSetback, EdgeTurn, EndPickWhy,
     Fallback, LeastSetback, LeastSetbackError, MixedChamfers, MixedPatch, NamedFit, Order2Fill,
-    SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SurfaceExtension, SweptRefusal, TakenWhole,
-    TurnChoice, TurnKind, WallFoot, classify, least_setback, patch_sphere, setbacks,
+    SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SmallTurns, SurfaceExtension, SweptRefusal,
+    TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback, patch_sphere, setbacks,
     vertex_least_setback,
 };
 pub use crease::CreaseError;

@@ -17,8 +17,6 @@
 324-fillet-over-hole-cut-by-overlong-cylinder#3 built sampled pin=built owed=TraceMargin
 324-fillet-over-hole-overlap#3 built sampled pin=built owed=TraceMargin
 3779-chamfer-all-spline-spans#3 built sampled pin=built owed=BandCutSections
-36240-round-a-rib-s-top-edge-at-a-boss-seam-r1#4 built sampled pin=built owed=TraceMargin
-36240-round-a-rib-s-top-edge-at-a-boss-seam-r2#4 built sampled pin=built owed=TraceMargin
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 built sampled pin=built owed=TraceMargin
 4143-fillet-notch-rim-on-bspline-ramp#3 built truth pin=built -
 5158-fillet-adjacent-plate-edges-as-thick-as-plate#3 built sampled pin=built owed=TraceMargin

@@ -38,6 +38,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{RimError, RimOff, rim};
 
 use crate::TraceError;
+use crate::pieces::EdgePieces;
 
 /// The part of the tolerance the rim's own errors may move a foot by.
 const SHARE: f64 = 0.125;
@@ -151,6 +152,27 @@ fn turns_feet(
         })
         .flatten()
         .fold(0.0, f64::max)
+}
+
+/// Whether [`held`] writes a rim for one of `edges`, whose faces keep their side, at `depth` (mm):
+/// each is asked on its own curve, as an edge alone is.
+pub(crate) fn is_asked(body: &Brep, edges: &EdgePieces, depth: f64) -> Result<bool, TraceError> {
+    for e in edges.iter() {
+        let (curve, over) = super::curve_of(body, e)?;
+        let Curve::Nurbs(n) = curve else { continue };
+        if as_deep_as_it_bends(curve, n.knots(), over, depth)
+            || turns_feet(
+                &crate::wedge::Sides::of(body, e)?,
+                curve,
+                n.knots(),
+                over,
+                depth,
+            ) > TURN
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// [`held`], written anew, and how far it was measured from the faces' own meeting.

@@ -110,7 +110,7 @@ errors. The exactness checks on uncertain witnesses and the solid membership
 classifier can still visit the entire body. The tree does not turn a
 numerical inversion into a distance certificate.
 
-**Measured.** Run `cargo test -p scx-hybrid --lib indexed_ -- --nocapture`.
+**Measured.** Run `cargo test -p scx-hybrid --lib indexed -- --nocapture`.
 On 16 separated blocks (96 faces), all 180 numerical witnesses, including
 their entity IDs and exactness flags, matched the full scan. Work fell from
 91,776 to 9,362 units including box visits. The test checks cancellation and
@@ -118,7 +118,95 @@ each smaller budget on one point. On eight cylinders, 28 probes gave the
 same witnesses or errors and the same signed results or refusals. Both paths
 resolved 20 signed distances. These are deterministic work counts for these
 fixtures. The threshold is a heuristic. Overlapping boxes can cost more
-than a scan and the work remains linear in the worst case.
+than a scan and the tree can visit every box.
+
+### Reusing the candidate list for uncertain witnesses
+
+Let U be the final upper bound in the tree walk. Each rejected node had
+separation strictly greater than its cutoff at rejection, which was at
+least U. Descendant boxes can only have greater or equal separation along
+that axis. The distance check for an uncertain witness uses a larger
+radius R, the outward-rounded maximum of the returned distance and the
+distance to the returned point, plus the coincidence zone. The face
+boxes already include the recorded rim accuracy.
+
+If R ≤ U, every omitted face would pass the same strict rejection test
+in the verification scan. The winning face came from the retained set.
+Visit that set in face ID order so the first inconclusive check or error
+still wins. If R is unavailable or exceeds U, scan the full list. A full
+retry in the initial search also discards the shortlist.
+
+**Measured.** The test `bore_rims_match_full_verification_and_direct_search`
+extrudes a 64 × 64 × 7 mm plate with 64 through holes of radius 1 mm
+at 8 mm pitch. Each probe is 1 mm above the top and 0.5 mm from a bore
+axis. All 64 initial witnesses needed verification. All final witnesses,
+including entity IDs, matched the full search and the distances agreed
+with √1.25 mm to within 1e-12 mm.
+
+| Search on 70 faces | Initial work | Verification work | Total |
+| --- | ---: | ---: | ---: |
+| All faces | 30,976 | 4,864 | 35,840 |
+| Indexed search, full verification | 17,054 | 4,864 | 21,918 |
+| Indexed search, reuse candidates | 17,054 | 1,376 | 18,430 |
+
+These count charged work units. Sorting retained IDs and looking up
+their box positions take time within that work. Membership classification
+still uses the complete solid.
+
+Reinserting the first face leaves a gap in the live IDs. On that plate
+50 probes at a bore seam and between adjacent bores included one-ulp
+and half-zone offsets. Both paths agreed on all witnesses and signed
+outcomes, with 26 signed distances and 24 upper estimates that remained
+undecided. The tests also check the cutoff at equality and one float
+above, cancellation and exhaustion at each verification charge on one rim.
+
+### Scope of spline boxes
+
+The kernel encloses the surface over `Face::uv_box` before adding the
+rim accuracy and resolution. A bounded spline axis can clip that UV
+box even when the face continues onto the extension of its end piece.
+The snapshot checks that `Face::net_reach` is available and contained
+in the UV box used for enclosure. That read keeps a cut where every
+trim proves it stops at the knot. Otherwise it restores the uncut side.
+Failure to prove coverage returns `Unsupported` at registration. Even a
+full scan uses the kernel's face boxes to decide whether its closest
+point is exact, and spatial bounds also depend on them.
+
+The regression replaces the top plane of a unit cube by the same
+bilinear surface ending at u = 0.999999. The trim still reaches u = 1.
+The ungrown surface box misses the last strip. On this unit plane the
+resolution of 0.00001 mm happens to cover that gap. The check requires
+coverage before padding. The same cap ending at u = 1 is admitted.
+
+### Why retaining an overrun face does not suffice
+
+Run `cargo test -p scx-hybrid --lib keeping_the_overrun_face`. On the
+70-face drilled plate above, take s = 2⁻²³ mm and query
+(64 − 16s, 32, 7 − 15s). The projection onto the top at z = 7 lies in
+the material between the bores and the outer wall. Its distance is 15s.
+The wall at x = 64 is the next closest face at 16s. The indexed plate
+with a planar top returns the top projection.
+
+Replace the top support by the same bilinear plane (u, v, 7) with its
+last u knot at 64 − 32s. The outer trim still reaches 64. The regression
+checks that the original projection lies inside that trim and that the
+continued surface evaluates there to the original point.
+
+With all 70 face IDs supplied, `scx_bodyq::closest_to_point` returns the
+wall at 16s with `exact = true`. Its call through `face_uv` and
+`geom::surface_foot` passes the clipped UV box to inversion. The spline
+search in `scx_surface::nurbs_invert::nearest` searches the net's natural
+domain. It stops at the last knot, giving a top candidate at √481 s
+because the horizontal and vertical offsets are 16s and 15s. The
+candidate is inside the trim, so the kernel treats that face as solved.
+Both true distances lie within the default coincidence zone. This test
+checks the unsigned witness independently of sign classification.
+
+Always retaining the face, widening the tree box or scanning every face
+would still use that same inversion. The adapter would accept the wall
+without a second pass. Registration therefore keeps returning
+`Unsupported` for the entire snapshot until the search covers the
+continuation and the spatial bounds can enclose it.
 
 A box is skipped only when its gap clears the bound by more than the rounding of a computed
 distance at that place, so a query far from the body ties as the full scan does. A face

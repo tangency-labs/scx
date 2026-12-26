@@ -3,12 +3,16 @@
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Document;
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
+use scx_check::Class;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
 
 use super::*;
 use crate::chain::across_seam_vertex;
@@ -198,5 +202,270 @@ fn a_spline_that_leaves_and_comes_back_over_a_gap_is_no_stretch() {
         assert_eq!(lift_onto(curve, [0.0, 1.0], [1.0 + gap, far]), apart);
         assert_eq!(lift_onto(curve, [0.0, 1.0 + gap], [1.0, far]), apart);
         assert_eq!(lift_onto(curve, [0.0, 1.0], [1.0, far]), Ok(0.0));
+    }
+}
+
+/// What [`crate::Chain::over_the_edge`] makes of the edge `pair` parts, every edge asked: the
+/// number of its links.
+fn links(body: &Brep, pair: [EdgeId; 2], size: f64, section: Section) -> usize {
+    let chain = (crate::Chain::new(body, &pair)).or_else(|_| {
+        let [a, b] = pair;
+        crate::Chain::new(body, &[b, a])
+    });
+    let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+    chain
+        .unwrap()
+        .over_the_edge(body, (size, section), |_| true, &mut budget, &stop)
+        .unwrap()
+        .links()
+        .len()
+}
+
+/// `body` with `edges` rounded, or chamfered, by `size`: the class of what is built, its volume
+/// and its number of faces.
+fn filled(
+    body: &Brep,
+    edges: Vec<EdgeId>,
+    size: f64,
+    section: Section,
+    proofs: Proofs,
+) -> Result<(Class, f64, usize), String> {
+    let d = Length::from_mm(size);
+    let size = match section {
+        Section::Chord => crate::Size::Chamfer(crate::Chamfer::Equal(d)),
+        _ => crate::Size::Radius(d),
+    };
+    let ask = crate::BlendAsk {
+        edges,
+        size,
+        section,
+    };
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = crate::blend(body, &[ask], &mut cx)
+        .map_err(|e| format!("{e:?}"))?
+        .done
+        .body;
+    let class = scx_check::check(&got, &mut cx, scx_check::Scope::Full)
+        .unwrap()
+        .class;
+    Ok((class, volume_of(&got), got.faces().count()))
+}
+
+fn volume_of(body: &Brep) -> f64 {
+    let accuracy = scx_mass::RelAccuracy::new(1e-12).unwrap();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut budget = Budget::unlimited();
+    scx_mass::volume(body, accuracy, &mut scratch, &mut budget, &stop)
+        .unwrap()
+        .value
+}
+
+/// The sector from `from` to `to` (radians) of the disc of radius `r` about `foot`, square to z, swept along the line from there to `tip`.
+fn sector([from, to]: [f64; 2], r: f64, [foot, tip]: [Point3; 2]) -> Brep {
+    let doc = Document::default();
+    let at = |t: f64| Point2::new(r * fmath::cos(t), r * fmath::sin(t));
+    let o = Point2::ORIGIN;
+    let outline = vec![
+        Segment::line(o, at(from)),
+        Segment::arc(o, at(from), at(to), Sense::Forward),
+        Segment::line(at(to), o),
+    ];
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let line = [scx_make::Piece::Line {
+        from: foot,
+        to: tip,
+    }];
+    scx_make::sweep(
+        &region,
+        &Frame::new(foot, Vec3::Z, Vec3::X).unwrap(),
+        &scx_make::Path::new(&line, doc.resolution()).unwrap(),
+        &scx_make::PathFrame::Shaped(scx_make::Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+fn joined(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    let doc = Document::default();
+    boolean(a, b, op, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// A cylinder of radius 1 below `z = 0`, its seam at `u = 0`, and standing on it the sector of its
+/// disc for `u` from -0.08 to 0.8, sheared along `y` as it rises (`(cos u, sin u + z, z)`, one
+/// patch). The walls' normals on the shared arc are along `(cos u, sin u, 0)` and `(cos u, sin u,
+/// -sin u)`: the edge there turns inward past `u = 0`, outward before it, and the walls are tangent
+/// at the seam.
+fn sheared_above() -> Brep {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let down = Frame::new(Point3::ORIGIN, -Vec3::Z, Vec3::X).unwrap();
+    let below = scx_testkit::bodies::made::cylinder(&down, mm(1.0), mm(1.0), &doc)
+        .unwrap()
+        .body;
+    let leaning = [Point3::ORIGIN, Point3::new(0.0, 1.0, 1.0)];
+    joined(
+        &below,
+        &sector([-0.08, 0.8], 1.0, leaning),
+        BooleanOp::Union,
+    )
+}
+
+/// t2's control on the two proofs of side (row `PF7118`): each edge the seam parts keeps its own
+/// side, one the other's opposite, and the walls are tangent where they meet, at the seam. Neither
+/// outer end is tangent and the seam is in one corner's reach, but the two stay two links.
+#[test]
+fn two_edges_that_turn_opposite_ways_at_the_seam_stay_two_links() {
+    let body = sheared_above();
+    let &[pair] = parted(&body).as_slice() else {
+        panic!("one parted rim")
+    };
+    let edge = LinkEdge::of(&body, &EdgePieces::pair(pair)).unwrap();
+    assert!(crate::chain::in_a_corners_reach(&body, &edge, 0.05).unwrap());
+    let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+    // each edge's proof by itself: held, and closed at one end, the seam's
+    for e in edge.edges() {
+        let kept = crate::wedge::keeps_side(&body, e, &mut budget, &stop);
+        assert_eq!(kept, Ok(true));
+    }
+    for section in [Section::Circle, Section::Chord] {
+        assert_eq!(links(&body, pair, 0.05, section), 2, "{section:?}");
+    }
+    // rounded alone: a fill past the seam and a cut before it, each closed to a point there. The
+    // section where the walls turn by `d` (`tan d = sin u`) is `r^2 (tan(d / 2) - d / 2)`, over the
+    // arc 6.556e-6. The sector's side leans with it and cuts some 2 parts in 100 off the wide end
+    let (class, v, _) =
+        filled(&body, pair.to_vec(), 0.05, Section::Circle, Proofs::Sample).unwrap();
+    let added = v - volume_of(&body);
+    assert_eq!(class, Class::Solid);
+    assert!((added - 6.556e-6).abs() < 3e-7, "{added}");
+}
+
+/// Two spindles (the arc of radius 109/6 through `(0, -10)`, `(3, 0)` and `(0, 10)` turned about
+/// its chord), on `z` and leaning 45 degrees from it towards `x`, the first's seam `seam` degrees
+/// from the `x` side: the lab's `spindles`. They cross in two valleys between `(0, 3, 0)` and `(0,
+/// -3, 0)`, where they are tangent; the first's seam ends on the one at `x > 0`.
+fn spindles(seam: f64) -> Brep {
+    let doc = Document::default();
+    let spindle = |axis: Vec3, across: Vec3| {
+        let [low, high] = [Point2::new(0.0, -10.0), Point2::new(0.0, 10.0)];
+        let centre = Point2::new(-91.0 / 6.0, 0.0);
+        let outline = vec![
+            Segment::line(high, low),
+            Segment::arc(centre, low, high, Sense::Forward),
+        ];
+        let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, across.cross(axis), across).unwrap();
+        let turn = scx_make::Turn::Full;
+        scx_make::revolve(&region, &frame, turn, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let (s, c) = fmath::sin_cos(seam.to_radians());
+    let r = core::f64::consts::FRAC_1_SQRT_2;
+    let upright = spindle(Vec3::Z, Vec3::new(c, s, 0.0));
+    let leaning = spindle(Vec3::new(r, 0.0, r), Vec3::new(r, 0.0, -r));
+    joined(&upright, &leaning, BooleanOp::Union)
+}
+
+/// The length of `e` along 16 chords.
+fn chords(body: &Brep, e: EdgeId) -> f64 {
+    let (curve, [a, b]) = curve_of(body, e).unwrap();
+    let at = |i: u8| curve.point(a + (b - a) * f64::from(i) / 16.0);
+    (0..16).map(|i| (at(i + 1) - at(i)).length()).sum()
+}
+
+/// The pair of `body` whose seam's vertex is nearest `p`, and its shorter edge along 16 chords.
+fn parted_beside(body: &Brep, p: Point3) -> ([EdgeId; 2], f64) {
+    let read = |pair: [EdgeId; 2]| {
+        let edge = LinkEdge::of(body, &EdgePieces::pair(pair)).unwrap();
+        let [long, short] = edge.edges().map(|e| chords(body, e));
+        let joint = body.edge(edge.edges()[0]).unwrap().ends()[1];
+        let off = (body.vertex(joint).unwrap().point() - p).length();
+        (off, pair, long.min(short))
+    };
+    let mut all: Vec<_> = parted(body).into_iter().map(read).collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (all[0].1, all[0].2)
+}
+
+/// The veto on tangent ends by itself (row `PF7118`): the valley's seam within one radius of the
+/// point its two walls are tangent at, where the corner's reach alone would join the two edges.
+/// They stay two links. The same valley cut off square 2 from the middle ends where its walls
+/// cross: there the two are one link up to twice the size, and two past it.
+#[test]
+fn a_valley_that_ends_tangent_stays_two_links_and_one_cut_short_does_not() {
+    let r = 0.5;
+    let body = spindles(87.0);
+    let (pair, short) = parted_beside(&body, Point3::new(0.0, 3.0, 0.0));
+    let edge = LinkEdge::of(&body, &EdgePieces::pair(pair)).unwrap();
+    assert!(short < r, "{short}");
+    assert!(crate::chain::in_a_corners_reach(&body, &edge, r).unwrap());
+    assert_eq!(links(&body, pair, r, Section::Circle), 2);
+
+    let slab = scx_testkit::bodies::made::block(
+        &Frame::new(Point3::new(-20.0, -2.0, -20.0), Vec3::Z, Vec3::X).unwrap(),
+        [40.0, 4.0, 40.0].map(Length::from_mm),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    for (seam, count) in [(36.0, 2), (38.0, 1)] {
+        let cut = joined(&spindles(seam), &slab, BooleanOp::Intersect);
+        // the end of the valley at x > 0, z > 0 on the cut
+        let (pair, short) = parted_beside(&cut, Point3::new(1.6202, 2.0, 3.9115));
+        assert_eq!(short <= 2.0 * r, count == 1, "{seam}: {short}");
+        assert_eq!(links(&cut, pair, r, Section::Circle), count, "{seam}");
+    }
+}
+
+/// The valleys with a seam close to their tangent end, rounded: the solid is right wherever the
+/// seam is. The fill, by an integral over the ball's centres with no kernel in it (its section in
+/// the plane square to their curve): 0.4464541014 in the two valleys the spindles make 22.5
+/// degrees off their axes and 0.0222103299 in the two they make 67.5 degrees off.
+#[test]
+fn valleys_with_a_seam_beside_their_tangent_end_are_filled_right() {
+    for seam in [0.0, 84.0, 87.0] {
+        let body = spindles(seam);
+        let of_two = |e: &scx_brep::Edge<'_>| match e.fins().collect::<Vec<_>>()[..] {
+            [f, g] => f.face != g.face,
+            _ => false,
+        };
+        let valleys: Vec<EdgeId> = (body.edges().filter(of_two))
+            .map(scx_brep::Edge::id)
+            .collect();
+        let truth = volume_of(&body) + 0.446_454_101_4 + 0.022_210_329_9;
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let (class, v, _) =
+                filled(&body, valleys.clone(), 0.5, Section::Circle, proofs).unwrap();
+            assert_eq!(class, Class::Solid, "{seam} {proofs:?}");
+            assert!((v - truth).abs() < 5e-6, "{seam} {proofs:?}: {v} {truth}");
+        }
+    }
+}
+
+/// The rim of the leaning rod whose seam parts it 0.21 or 0.25 from the corner, blended by 0.11:
+/// one link and two, the two sides of the length a pair is joined up to.
+#[test]
+fn a_parted_rim_is_one_link_up_to_twice_the_size() {
+    for (turn, count) in [(90.0, 1), (74.0, 1), (70.0, 2), (0.0, 2)] {
+        let body = rods(turn);
+        let counts: Vec<usize> = parted(&body)
+            .into_iter()
+            // on the rod's end
+            .filter(|p| {
+                p.iter().all(|e| {
+                    let (curve, [a, b]) = curve_of(&body, *e).unwrap();
+                    (curve.point(0.5 * (a + b)).x - 3.0).abs() < 1e-6
+                })
+            })
+            .flat_map(|p| [Section::Circle, Section::Chord].map(|s| links(&body, p, 0.11, s)))
+            .collect();
+        // the thick rod's own seam parts its rim there far from both corners: always two
+        assert_eq!(counts, [2, 2, count, count], "{turn}");
     }
 }

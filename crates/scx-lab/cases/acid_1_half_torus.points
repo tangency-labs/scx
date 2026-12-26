@@ -1,21 +1,23 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc
 
-point notch_rounds
-  note The smallest body scx refused before PF7686: notch and rim rounds, void closed. Derived volume 4350.647, allowance 0.3 (the round's run round the notch is left out).
+point final
+  note The full acid test, all 8 stages: notch, boss, rounds, shell 0.6, twelve bores, the cut at z 4 with both sides kept, moved 10000 along x. Derived volume 4343.759, allowance 0.3 (the round's run round the notch is left out); the side over z 4 is 1778.707, exact. The move rounds a coordinate by 2e-12: no allowance for it.
   mode sample
-  param boss none
+  param boss seam
+  param last move
   param notch yes
   param nurbs off
   param rounds yes
   param wall 0.6
-  pin {"area":14502.15354704362,"edges":38,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":4350.598107474313}
+  pin {"area":15055.411619915112,"edges":128,"faces":50,"outcome":"valid","rank":4,"vertices":85,"volume":4343.710317417887}
   expect match
 
 point boss_notch_rounds
   note The acid test's stage 5: boss, notch and rounds, open at the boss's end. Derived volume 4355.072, allowance 0.3 (the round's run round the notch is left out).
   mode sample
   param boss seam
+  param last shell
   param notch yes
   param nurbs off
   param rounds yes
@@ -23,10 +25,23 @@ point boss_notch_rounds
   pin {"area":14518.22279349478,"edges":44,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":4355.023040726889}
   expect match
 
+point notch_rounds
+  note The smallest body scx refused before PF7686: notch and rim rounds, void closed. Derived volume 4350.647, allowance 0.3 (the round's run round the notch is left out).
+  mode sample
+  param boss none
+  param last shell
+  param notch yes
+  param nurbs off
+  param rounds yes
+  param wall 0.6
+  pin {"area":14502.15354704362,"edges":38,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":4350.598107474313}
+  expect match
+
 point boss_45_notch_rounds
   note As boss_notch_rounds with the boss turned 45 degrees off the plane y 0: its place plays no part. Derived volume 4355.072, allowance 0.3.
   mode sample
   param boss 45_deg
+  param last shell
   param notch yes
   param nurbs off
   param rounds yes
@@ -38,6 +53,7 @@ point rounds
   note Control: the rim rounds and no notch, void closed. Derived volume 4350.694.
   mode sample
   param boss none
+  param last shell
   param notch no
   param nurbs off
   param rounds yes
@@ -49,6 +65,7 @@ point rounds_nurbs
   note NURBS twin of rounds. With nurbs on: Both kernels build it. Of the body with nurbs off: Control: the rim rounds and no notch, void closed. Derived volume 4350.694.
   mode sample
   param boss none
+  param last shell
   param notch no
   param nurbs on
   param rounds yes
@@ -61,6 +78,7 @@ point boss_rounds
   note Control: boss and rim rounds, no notch. Derived volume 4355.119.
   mode sample
   param boss seam
+  param last shell
   param notch no
   param nurbs off
   param rounds yes
@@ -72,6 +90,7 @@ point boss_rounds_nurbs
   note NURBS twin of boss_rounds. With nurbs on: Both kernels build it. Of the body with nurbs off: Control: boss and rim rounds, no notch. Derived volume 4355.119.
   mode sample
   param boss seam
+  param last shell
   param notch no
   param nurbs on
   param rounds yes
@@ -84,6 +103,7 @@ point boss_notch
   note Control: boss and notch, no rounds. Derived volume 4412.237.
   mode sample
   param boss seam
+  param last shell
   param notch yes
   param nurbs off
   param rounds no
@@ -95,6 +115,7 @@ point boss_notch_nurbs
   note NURBS twin of boss_notch. With nurbs on: Both kernels build it. Of the body with nurbs off: Control: boss and notch, no rounds. Derived volume 4412.237.
   mode sample
   param boss seam
+  param last shell
   param notch yes
   param nurbs on
   param rounds no
@@ -107,6 +128,7 @@ point bare
   note Control: the half torus alone, void closed. Derived volume 4407.859.
   mode sample
   param boss none
+  param last shell
   param notch no
   param nurbs off
   param rounds no
@@ -118,6 +140,7 @@ point bare_nurbs
   note NURBS twin of bare. With nurbs on: Both kernels build it. Of the body with nurbs off: Control: the half torus alone, void closed. Derived volume 4407.859.
   mode sample
   param boss none
+  param last shell
   param notch no
   param nurbs on
   param rounds no
@@ -130,6 +153,7 @@ point boss_only
   note Control: the half torus and the boss, open at its end. Derived volume 4412.284.
   mode sample
   param boss seam
+  param last shell
   param notch no
   param nurbs off
   param rounds no
@@ -141,6 +165,7 @@ point boss_only_nurbs
   note NURBS twin of boss_only. With nurbs on: Both kernels build it. Of the body with nurbs off: Control: the half torus and the boss, open at its end. Derived volume 4412.284.
   mode sample
   param boss seam
+  param last shell
   param notch no
   param nurbs on
   param rounds no

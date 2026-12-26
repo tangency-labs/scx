@@ -368,6 +368,10 @@ pub(super) enum Depth {
         /// How far the circles as given may stand from the surfaces' own cuts: the rounding
         /// of placing them in the plane, and a snap's move of the meridians.
         moved: f64,
+        /// How far later readings of the pair, off copies of it, may round: a lens under the zone by
+        /// less is a crossing. Half the zone at most: a thinner lens is a touch however far out the pair
+        /// stands (`f64::min` with half the zone, in [`Depth::under`]).
+        copies: f64,
     },
     /// Within the search reach the caller's `tol` carries, as before PF6232: the sloped
     /// walls of [`parallel_walls`](super::quadric), whose lens tapers to the zone at an end
@@ -384,10 +388,15 @@ impl Depth {
     /// or `d - |r1 - r2|`, `d` the length of the centres' difference: the difference rounds
     /// each coordinate by a unit in the last place of the centres' sizes, the length by
     /// three more of `d`, and the sum by two of its terms, all within `gamma(8)` of `scale`.
-    /// `moved` is added whole. For [`Depth::Reach`], where it is within `tol`.
+    /// `moved` is added whole, and `copies` up to half the zone. For [`Depth::Reach`], where it is
+    /// within `tol`.
     pub(super) fn under(self, depth: f64, scale: f64, tol: f64) -> bool {
         match self {
-            Self::Zone { zone, moved } => depth + gamma(8) * scale + moved < zone,
+            Self::Zone {
+                zone,
+                moved,
+                copies,
+            } => depth + gamma(8) * scale + moved < zone - copies.min(0.5 * zone),
             Self::Reach => depth <= tol,
         }
     }
@@ -396,7 +405,9 @@ impl Depth {
 /// Two circles in a plane: coincident, apart, a touch, or two crossings on their radical
 /// line (the half-chord by Heron's product of the gaps, after the pin's WR-79). Two meridians
 /// and two parallel cylinders' cross-sections alike. A gap up to `tol` is a touch; a lens
-/// between crossing circles is one only where `depth` proves it thinner than the zone.
+/// between crossing circles is one only where `depth` proves it thinner than the zone. `None`
+/// too where neither is proved: a depth within its own rounding, not proved under the zone,
+/// is no two crossings.
 pub(super) fn circles(
     c1: Point2,
     r1: f64,
@@ -460,6 +471,9 @@ pub(super) fn circles(
         } else {
             0.5 * (d - r2 - r1)
         });
+    }
+    if out.min(inn) <= gamma(8) * scale {
+        return None;
     }
     let x = 0.5 * (d + (r1 - r2) * (r1 + r2) / d);
     let half = (out * (d + r1 + r2) * (d - r1 + r2) * (d + r1 - r2)).sqrt() / (2.0 * d);
@@ -1240,7 +1254,11 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
 /// their meeting are its own ([`shared`], [`circles`]).
 pub(super) fn balls_cross([r1, r2]: [f64; 2], d: f64, tol: f64, zone: f64) -> bool {
     let (c1, c2) = (Point2::new(0.0, 0.0), Point2::new(0.0, d));
-    let depth = Depth::Zone { zone, moved: 0.0 };
+    let depth = Depth::Zone {
+        zone,
+        moved: 0.0,
+        copies: 0.0,
+    };
     let met = circles(c1, r1, c2, r2, tol, tol, depth);
     matches!(met, Some(Meet::Points(at)) if at.len() == 2 && at.iter().any(|(q, _)| q.x > tol))
 }
@@ -1306,6 +1324,7 @@ pub(super) fn coaxial_lens(
     let depth = Depth::Zone {
         zone,
         moved: on.delta,
+        copies: 0.0,
     };
     let Some(found) = meet(&ma, &mb, tol, tol + on.delta, depth) else {
         return Closed::General;

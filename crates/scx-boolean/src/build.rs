@@ -52,6 +52,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -60,14 +61,18 @@ use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Aim, Closed, GapError, Short, Surface, curve_surface_gap};
+use scx_surface::{
+    Aim, Closed, GapError, Growth, Short, Surface, SurfaceError, curve_surface_gap, extend,
+};
 
 use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
 use crate::classify::{Class, Classes, Joins, material_back};
+use crate::contact::size_of;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
-use crate::faceface::{FaceFace, one_run, poles};
+use crate::faceface::{FaceFace, flat_within, one_run, poles};
 use crate::footprint::lump_volume;
 use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
@@ -2181,20 +2186,20 @@ fn selected(
     // ([`crate::rejoin`] reads some again). With no such edge it is recorded alone.
     // perf: a pass over the kept faces and the edges for each neck.
     let reach = ops.a.resolution().zone().mm();
+    let pieces = |side: Side, of: FaceId| -> BTreeSet<FaceId> {
+        let own = kept.iter().filter(|(_, k)| (k.side, k.of) == (side, of));
+        let taken = absorbed.iter().filter(|(_, x)| (x.1, x.2) == (side, of));
+        (own.map(|(&f, _)| f))
+            .chain(taken.map(|(_, x)| x.0))
+            .map(|mut f| {
+                while let Some(&g) = collapsed.get(&f) {
+                    f = g;
+                }
+                f
+            })
+            .collect()
+    };
     for (r, line, [fa, fb]) in necks {
-        let pieces = |side: Side, of: FaceId| -> BTreeSet<FaceId> {
-            let own = kept.iter().filter(|(_, k)| (k.side, k.of) == (side, of));
-            let taken = absorbed.iter().filter(|(_, x)| (x.1, x.2) == (side, of));
-            (own.map(|(&f, _)| f))
-                .chain(taken.map(|(_, x)| x.0))
-                .map(|mut f| {
-                    while let Some(&g) = collapsed.get(&f) {
-                        f = g;
-                    }
-                    f
-                })
-                .collect()
-        };
         let sides = [pieces(Side::A, fa), pieces(Side::B, fb)];
         let along: Vec<EdgeId> = m
             .draft
@@ -2214,12 +2219,17 @@ fn selected(
     // PF8475: two thin ends of the material left meeting at one point are each taken back to a
     // vertex of their own. All face and edge joins are final here.
     if !cellular && crate::mouth::Pinch::of(rule).is_some_and(|p| !p.unites()) {
+        let mouths: Vec<_> = (ff.opened.iter())
+            .map(|&[a, b]| [pieces(Side::A, a), pieces(Side::B, b)])
+            .collect();
         cusp::open(
             &mut m.draft,
             &kept,
+            &mouths,
             &m.ends_raised,
             reach,
             &mut warnings,
+            budget,
             stop,
         )?;
     }
@@ -2643,6 +2653,10 @@ fn merge(
     let mut set = Joins::new(kept.keys().copied());
     let facing = facing_partings(ops, m, kept, crossings, budget, stop)?;
     let mut same_surface: BTreeMap<(Side, FaceId, Side, FaceId), bool> = BTreeMap::new();
+    // Pairs of flat nets that meet, and the surface each group they joined goes on.
+    let mut nets: Vec<[FaceId; 2]> = Vec::new();
+    let mut grown: BTreeMap<FaceId, Surface> = BTreeMap::new();
+    let zone = ops.a.resolution().zone().mm();
     let edges: Vec<EdgeId> = m.draft.edges().map(scx_brep::Edge::id).collect();
     for e in edges {
         let Some(view) = m.draft.edge(e) else {
@@ -2739,18 +2753,34 @@ fn merge(
                 } else {
                     (v0, s1)
                 };
-                plane.holds(net, ops.a.resolution().zone()) && one_side() && {
+                let zone = ops.a.resolution().zone();
+                // as far as the face runs, past the net's knots too: there it may leave the plane
+                let lies = || (flat.net_reach()).is_some_and(|r| plane.holds_over(net, &r, zone));
+                plane.holds(net, zone) && one_side() && lies() && {
                     stop.check()?;
                     budget.charge(1)?;
                     takes_boundary(m, flat, on, doc)
                 }
             }
-            // Two different nets of one plane (row PF2291: scx-ssi answers such a pair
-            // coincident since PF2277) stay as the operands had them: the merged face would be
-            // written on the survivor's net, which need not reach the other's loops (a loft's
-            // cap inside a wall's face), and no net is made to hold both. As before PF2277,
-            // when the pair had no closed form.
-            (Surface::Nurbs(_), Surface::Nurbs(_)) => false,
+            // Two different nets, one in each operand, both flat: asked once every other pair
+            // is joined, as the merged face's net has to run on over the whole group
+            // ([`net_over`], PF7546). Curved nets stay apart, as in the pin (`is_topological`
+            // takes a surface that is no analytic one only where it is planar). perf: the
+            // control points of both nets, for a pair in line at the edge.
+            (Surface::Nurbs(n0), Surface::Nurbs(n1)) => {
+                if k0.side != k1.side && one_side() {
+                    let flat = |n: &NurbsSurface<3>, f: scx_brep::Face<'_, _>| {
+                        let u = f.uses().find(|u| u.record().edge == e);
+                        u.and_then(|u| use_mid(u.geom()))
+                            .and_then(|uv| f.surface().normal(uv, [Approach::Above; 2]))
+                            .is_some_and(|m| flat_within(n, *m, zone))
+                    };
+                    if flat(n0, v0) && flat(n1, v1) {
+                        nets.push([f0.face, f1.face]);
+                    }
+                }
+                false
+            }
             // Coincident surfaces have parallel normals where they meet, so the normals, read
             // first, also spare the surface test for faces at an angle. Two procedural
             // records on one surface (twin walls on collinear pieces of a line, PF1560) stay
@@ -2777,28 +2807,37 @@ fn merge(
             set.join(f0.face, f1.face);
         }
     }
+    for [f, g] in nets {
+        stop.check()?;
+        let roots = [set.root(f), set.root(g)];
+        if roots[0] == roots[1] {
+            continue;
+        }
+        let group: Vec<FaceId> = kept
+            .keys()
+            .copied()
+            .filter(|&x| roots.contains(&set.root(x)))
+            .collect();
+        let survivor = survivor_of(m, kept, &group).ok_or_else(defect)?;
+        if let Some(on) = net_over(ops, m, kept, &group, survivor, zone, doc, budget, stop)? {
+            set.join(f, g);
+            grown.insert(survivor, on);
+        }
+    }
     let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
     for &f in kept.keys() {
         groups.entry(set.root(f)).or_default().push(f);
     }
     let mut absorbed = Absorbed::new();
     let mut joined = Vec::new();
-    let zone = ops.a.resolution().zone().mm();
     for faces in groups.into_values().filter(|g| g.len() > 1) {
         stop.check()?;
-        // A plane before a NURBS face lying in it, then a face of `a`, then the first.
-        let survivor = faces
-            .iter()
-            .copied()
-            .min_by_key(|f| {
-                let plane = m
-                    .draft
-                    .face(*f)
-                    .is_some_and(|v| matches!(v.surface(), Surface::Plane(_)));
-                let of_a = kept.get(f).is_some_and(|k| k.side == Side::A);
-                (!plane, !of_a)
-            })
-            .ok_or_else(defect)?;
+        let survivor = survivor_of(m, kept, &faces).ok_or_else(defect)?;
+        if let Some(on) = grown.remove(&survivor) {
+            m.draft
+                .edit_face(survivor, |r| r.surface = on)
+                .ok_or_else(defect)?;
+        }
         if !m.bridged.is_empty() {
             joined.push(joined_of(m, &faces, survivor));
         }
@@ -2827,6 +2866,757 @@ fn merge(
             .ok_or_else(defect)?;
     }
     Ok((absorbed, joined))
+}
+
+/// The face of the group `faces`, in order of id, whose surface the merged face goes on: a plane
+/// before a NURBS face lying in it, then a face of `a`, then the first.
+fn survivor_of(m: &Imprint, kept: &BTreeMap<FaceId, Kept>, faces: &[FaceId]) -> Option<FaceId> {
+    faces.iter().copied().min_by_key(|f| {
+        let plane = m
+            .draft
+            .face(*f)
+            .is_some_and(|v| matches!(v.surface(), Surface::Plane(_)));
+        let of_a = kept.get(f).is_some_and(|k| k.side == Side::A);
+        (!plane, !of_a)
+    })
+}
+
+/// A surface run on over a group of faces, and how far at most each face that was not on it is
+/// from it ([`net_over`]).
+type RunOn = (Surface, Vec<(FaceId, f64)>);
+
+/// The surface of `survivor` run on over every face of `faces` (PF7546), as the pin extends the
+/// covering surface (`cover_other_coincident_face`): each face's own surface, over the whole of
+/// its uv box, is proved to lie within `tol` of it (the zone, as a net beside a plane is held to
+/// it, PF687) with its material on the same side
+/// ([`Surface::continued_along`]), and its loops can be written on it. `None` where one is not,
+/// and the faces then stay as the operands had them.
+///
+/// The surfaces are compared as they are: no plane is read off a net, so the answer is the same
+/// with geometry promotion off (PF6194). A plane is the survivor only where the group already
+/// had one, which it has beside a net under promotion alone.
+// perf: one proof (a box per pair of spans), two where a bilinear net grew, and one writing of the
+// loops per face of a group that two flat nets join; no other merge pays for it.
+#[allow(clippy::too_many_arguments)]
+fn net_over(
+    ops: Operands<'_>,
+    m: &Imprint,
+    kept: &BTreeMap<FaceId, Kept>,
+    faces: &[FaceId],
+    survivor: FaceId,
+    tol: f64,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, BooleanError> {
+    let own = m.draft.face(survivor).ok_or_else(defect)?.surface();
+    let back = |f: FaceId| kept.get(&f).map(|k| k.back);
+    let mut run_on = |from: &Surface| -> Result<Option<RunOn>, BooleanError> {
+        let mut on = from.clone();
+        let mut moved = Vec::new();
+        for &f in faces {
+            let v = m.draft.face(f).ok_or_else(defect)?;
+            if v.surface() == from && back(f) == back(survivor) {
+                continue;
+            }
+            let Some(region) = v.uv_box() else {
+                return Ok(None);
+            };
+            let facing = if back(f) == back(survivor) {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            on = match on.continued_facing(v.surface(), &region, facing, tol, budget, stop) {
+                Ok(Some(c)) => {
+                    moved.push((f, c.apart));
+                    c.surface
+                }
+                Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
+                Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
+                // not proved
+                Ok(None) | Err(_) => return Ok(None),
+            };
+        }
+        Ok(Some((on, moved)))
+    };
+    let Some((mut on, mut moved)) = run_on(own)? else {
+        return Ok(None);
+    };
+    // A net of one bilinear span is written as one again, as it was given: the spans the growth
+    // added say nothing, and the reading of the result's nets as planes ([`crate::analytics`])
+    // takes a net of one span alone. It is a net of its own, so every face is proved on it.
+    if let Some(one) = one_span(own, &on) {
+        let Some(whole) = run_on(&one)? else {
+            return Ok(None);
+        };
+        (on, moved) = whole;
+    }
+    // A hundred or two ulps of the farthest coordinate, the records' own rounding, as the blend's
+    // merge onto a net allows (`made_merge::net_cover`), and never more than a thousandth of the
+    // zone: far from the origin that rounding passes the zone, and such a shift is a real one.
+    let rounding = (192.0 * f64::EPSILON * ops.size()).min(1e-3 * tol);
+    for &(f, by) in &moved {
+        let sizes = [rounding, tol];
+        // beside a shallow wall, or at a shallow line of two, even a rounding goes far
+        if by > 0.0
+            && !(net_edges_stay(m, faces, f, &on, by, sizes, budget, stop)?
+                && net_corners_stay(m, faces, f, &on, by, sizes, budget)?)
+        {
+            return Ok(None);
+        }
+    }
+    for &f in faces {
+        budget.charge(1)?;
+        let v = m.draft.face(f).ok_or_else(defect)?;
+        // a side of one net that is a point is none of the net it would go on
+        let pole =
+            matches!(on, Surface::Nurbs(_)) && v.uses().any(|u| is_collapsed(m, u.record().edge));
+        if pole || !takes_boundary(m, v, &on, doc) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(on))
+}
+
+/// Whether no edge of the face `f` moves past `tol` where `f` goes onto the flat net `on`, at most
+/// `by` away: [`edge_stays`] at every face beside `f` but those of the group `faces`, which go onto
+/// `on` too.
+#[allow(clippy::too_many_arguments)]
+fn net_edges_stay(
+    m: &Imprint,
+    faces: &[FaceId],
+    f: FaceId,
+    on: &Surface,
+    by: f64,
+    [rounding, tol]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let face = m.draft.face(f).ok_or_else(defect)?;
+    for u in face.uses() {
+        let edge = m.draft.edge(u.record().edge).ok_or_else(defect)?;
+        for (x, fin) in edge.uses().zip(edge.fins()) {
+            if faces.contains(&fin.face) {
+                continue;
+            }
+            let x = x.ok_or_else(defect)?;
+            let beside = m.draft.face(fin.face).ok_or_else(defect)?;
+            let along = ((beside.surface(), beside.uv_box()), &x.record().geom);
+            if !edge_stays(on, along, by, [rounding, tol], budget, stop)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether no corner of the face `f` moves past `tol` where `f` goes onto the flat net `on`, at most
+/// `by` away ([`corner_stays`]): at each vertex of `f`, for every two uses there of faces outside
+/// the group `faces`. Each wall alone may stand steep on `on` and the line the two meet in lie
+/// almost along it, and the corner goes along that line ([`net_edges_stay`] does not see it).
+///
+/// The walls at the two ends of one sector of the group's faces make the corner of the merged face
+/// there, so they place it together. Two others do that only by the edges between them, each asked
+/// with the two walls it parts.
+// perf: one scan of the draft's edges, then one box for each use at a vertex.
+fn net_corners_stay(
+    m: &Imprint,
+    faces: &[FaceId],
+    f: FaceId,
+    on: &Surface,
+    by: f64,
+    [rounding, tol]: [f64; 2],
+    budget: &mut Budget,
+) -> Result<bool, BooleanError> {
+    let Some(n) = flat_normal(on, rounding) else {
+        return Ok(false);
+    };
+    let face = m.draft.face(f).ok_or_else(defect)?;
+    let mut walls: BTreeMap<VertexId, Vec<Beside<'_>>> = BTreeMap::new();
+    for u in face.uses() {
+        walls.entry(u.start().ok_or_else(defect)?.id()).or_default();
+    }
+    let mut sectors: BTreeMap<VertexId, Vec<BTreeSet<EdgeId>>> = BTreeMap::new();
+    for &g in faces {
+        for lp in m.draft.face(g).ok_or_else(defect)?.loops() {
+            let uses: Vec<_> = lp.uses().collect();
+            for (into, out) in uses.iter().cycle().skip(uses.len().max(1) - 1).zip(&uses) {
+                budget.charge(1)?;
+                let v = out.start().ok_or_else(defect)?.id();
+                if walls.contains_key(&v) {
+                    let mut sector = BTreeSet::from([into.record().edge, out.record().edge]);
+                    let of_v = sectors.entry(v).or_default();
+                    of_v.retain(|s| {
+                        let apart = s.is_disjoint(&sector);
+                        if !apart {
+                            sector.extend(s);
+                        }
+                        apart
+                    });
+                    of_v.push(sector);
+                }
+            }
+        }
+    }
+    for edge in m.draft.edges() {
+        budget.charge(1)?;
+        let ends = [edge.start(), edge.end()].map(|v| v.map(scx_brep::Vertex::id));
+        for (last, v) in ends.into_iter().enumerate() {
+            let Some(at) = walls.get_mut(&v.ok_or_else(defect)?) else {
+                continue;
+            };
+            for (x, fin) in edge.uses().zip(edge.fins()) {
+                if faces.contains(&fin.face) {
+                    continue;
+                }
+                let x = x.ok_or_else(defect)?;
+                let beside = m.draft.face(fin.face).ok_or_else(defect)?;
+                let UseGeom::Pcurve { curve, interval } = &x.record().geom else {
+                    return Ok(false);
+                };
+                let t = if last == 1 {
+                    interval.max()
+                } else {
+                    interval.min()
+                };
+                let along = match edge.shape().ok_or_else(defect)? {
+                    EdgeShape::Curve { curve, .. } => Some((curve, t, last == 1)),
+                    EdgeShape::Collapsed => None,
+                };
+                at.push(Beside {
+                    wall: ((beside.surface(), beside.uv_box()), curve.point(t)),
+                    face: fin.face,
+                    edge: edge.id(),
+                    along,
+                    of_group: edge.fins().any(|x| faces.contains(&x.face)),
+                });
+            }
+        }
+    }
+    let high = [by, rounding];
+    for (v, at) in &walls {
+        let about: Vec<_> = at
+            .iter()
+            .map(|w| wall_normal(&w.wall, [rounding, tol]))
+            .collect();
+        let sectors = sectors.get(v).map_or(&[][..], Vec::as_slice);
+        for (i, (a, p)) in at.iter().zip(&about).enumerate() {
+            for (b, q) in at.iter().zip(&about).skip(i + 1) {
+                budget.charge(1)?;
+                let (Some(p), Some(q)) = (p, q) else {
+                    return Ok(false);
+                };
+                // two edges of one face that end at one place of its surface: one wall, no line
+                let holds = |n: &Normals, w: &Beside<'_>| n.over.contains_point(w.wall.1, 0.0);
+                if a.face == b.face && holds(p, b) && holds(q, a) {
+                    continue;
+                }
+                if !corner_stays(n, [p, q], a.meets(b, at, sectors), high, tol) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// A use of a face outside the group at a vertex of it.
+struct Beside<'a> {
+    /// The face, and the vertex's image on it.
+    wall: (On<'a>, Point2),
+    face: FaceId,
+    edge: EdgeId,
+    /// The edge's end there; `None` for a collapsed edge.
+    along: Option<End<'a>>,
+    /// Whether the edge bounds a face of the group too.
+    of_group: bool,
+}
+
+/// An edge's end: its curve, the parameter there and whether the edge ends there.
+type End<'a> = (&'a Curve, f64, bool);
+
+/// What two walls at a vertex have to do with each other, where no line of theirs is steep.
+#[derive(Clone, Copy)]
+enum Meet<'a> {
+    /// They share an edge that starts or ends at the vertex and bounds no face of the group.
+    Edge(End<'a>),
+    /// They place no corner of the merged face as a pair: two uses of one face, or two walls with
+    /// others between them, or with an edge between them that is asked by itself.
+    Apart,
+    /// They bound the merged face on the two sides of the vertex, and nothing else says where
+    /// they meet.
+    Corner,
+}
+
+impl<'a> Beside<'a> {
+    /// How this use meets `other` among the uses `at` their vertex, round which the group's faces
+    /// fill `sectors`, each by its edges.
+    fn meets(&self, other: &Self, at: &[Self], sectors: &[BTreeSet<EdgeId>]) -> Meet<'a> {
+        let shared = |a: &Self, b: &Self| a.edge == b.edge && !a.of_group;
+        if shared(self, other) {
+            return self.along.map_or(Meet::Corner, Meet::Edge);
+        }
+        let by_an_edge = || {
+            let of = |f: FaceId| at.iter().filter(move |w| w.face == f);
+            of(self.face).any(|a| of(other.face).any(|b| shared(a, b)))
+        };
+        let one_sector = || {
+            sectors
+                .iter()
+                .any(|s| s.contains(&self.edge) && s.contains(&other.edge))
+        };
+        if self.face == other.face || !one_sector() || by_an_edge() {
+            Meet::Apart
+        } else {
+            Meet::Corner
+        }
+    }
+}
+
+/// A face's surface and the box of the face on it.
+type On<'a> = (&'a Surface, Option<Extent2d>);
+
+/// The normals of a wall over every way of twice `tol` from its point ([`normal_about`]).
+fn wall_normal((on, uv): &(On<'_>, Point2), [rounding, tol]: [f64; 2]) -> Option<Normals> {
+    normal_about(
+        on.0,
+        &read_inside(*on, *uv, rounding)?,
+        exactly2(*uv),
+        [2.0 * tol, rounding],
+    )
+}
+
+/// Whether the corner of two walls, each by its [`wall_normal`], with a flat of normal `n` stays
+/// within `tol` where the flat goes `by` away, itself flat to `rounding`.
+///
+/// The corner goes along the line the walls, run on, meet in: the height falls along it by the
+/// projection of `n` on its unit direction, which is bounded over boxes of both walls that hold
+/// every way of twice `tol` from the corner. What is left out of the walls ([`read_inside`]) moves
+/// the corner by its own length over the sine of the angle between them, which has to be within
+/// `rounding`.
+///
+/// Two walls that run on in each other (the two sides of a wall's seam, a round and what it is
+/// tangent to), so that over that way they part by less than a thousandth of `tol`, meet in no such
+/// line. The edge they share is then the line, run on. Two that share none place the corner
+/// together or not ([`Meet`]), and where they do it is not proved.
+///
+/// A wall that runs on in the flat itself smoothly has no steep line here, and is a no: a sine of
+/// 5e-10 is no sign of a tangent join, as a plane at that angle crosses the flat, and there a shift
+/// of 1e-13 moves the corner by 2e-4.
+fn corner_stays(
+    n: Vec3,
+    [p, q]: [&Normals; 2],
+    meet: Meet<'_>,
+    [by, rounding]: [f64; 2],
+    tol: f64,
+) -> bool {
+    let way = 2.0 * tol;
+    let n = exactly(n);
+    // twice for the flat's own thickness, once for what of the walls is left out
+    let high = Ivl::from(by) + Ivl::from(3.0 * rounding);
+    let falls =
+        |d: Vec3<Ivl>| (Ivl::from(tol) * Ivl::from(n.dot(d).mig())).lo >= (high * d.norm()).hi;
+    let d = p.normal.cross(q.normal);
+    let both = p.normal.norm() * q.normal.norm();
+    let left_out = (Ivl::from(p.left_out) + Ivl::from(q.left_out)) * both;
+    if falls(d) && left_out.hi <= (Ivl::from(rounding) * d.norm()).lo {
+        return true;
+    }
+    if (Ivl::from(way) * d.norm()).hi > (Ivl::from(1e-3 * tol) * both).lo {
+        return false;
+    }
+    let (curve, t, ends) = match meet {
+        Meet::Edge(end) => end,
+        Meet::Apart => return true,
+        Meet::Corner => return false,
+    };
+    let side = if ends {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let Some(speed) = curve.jet::<1>(t, side).d.first().map(|d| d.length()) else {
+        return false;
+    };
+    let Some((e, step)) = widened(Ivl::from(t), 2.0 * way / speed) else {
+        return false;
+    };
+    let (before, after) = (Ivl::new(e.min(), t), Ivl::new(t, e.max()));
+    let (inside, past) = if ends {
+        (before, after)
+    } else {
+        (after, before)
+    };
+    [
+        curve.enclose_derivs_over::<1>(inside),
+        curve.enclose_derivs_continued::<1>(past),
+    ]
+    .iter()
+    .all(|j| {
+        let [c] = j.d;
+        (Ivl::from(step) * c.norm()).lo >= way && falls(c)
+    })
+}
+
+/// The normal of `on` where it is flat to `rounding`.
+fn flat_normal(on: &Surface, rounding: f64) -> Option<Vec3> {
+    match on {
+        Surface::Plane(p) => Some(*p.frame().z()),
+        Surface::Nurbs(net) => on
+            .normal(net.domain().evaluate(0.5, 0.5), [Approach::Above; 2])
+            .map(|n| *n)
+            .filter(|n| flat_within(net, *n, rounding)),
+        _ => None,
+    }
+}
+
+fn exactly(v: Vec3) -> Vec3<Ivl> {
+    Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z))
+}
+
+fn exactly2(p: Point2) -> Point2<Ivl> {
+    Point2::new(Ivl::from(p.x), Ivl::from(p.y))
+}
+
+/// The net `s` is, or is exactly ([`scx_surface::Procedural::exact_net`]).
+fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
+    match s {
+        Surface::Nurbs(n) => Some(n),
+        Surface::Procedural(p) => p.exact_net(),
+        _ => None,
+    }
+}
+
+/// How a face is read at a point of its boundary: from its own side.
+struct ReadInside {
+    /// The box of the face on its surface.
+    whole: Option<Extent2d>,
+    /// The same without what looks like a sliver at its ends; [`left_out`] proves that it is one.
+    own: Option<Extent2d>,
+    /// The point, in `own`.
+    at: Point2,
+    /// The side of `at` the face lies on, in each direction.
+    from: [Approach; 2],
+}
+
+/// The reading of `face`, a box on `s`, at its boundary point `at`.
+///
+/// A face that ends at a crease of its net ends within the rounding of the knot, not on it: the
+/// last few ulps of its box can lie on the next span, which is another wall, and no span to run on
+/// (its polynomial, run on over a billion times its length, encloses nothing). So a stretch of the
+/// box past its last knot that by the partials here is shorter than `rounding` is left out. That is
+/// a guess, as the partials of a span can change along it: whoever reads the wall without the
+/// stretch asks [`left_out`] for its length.
+///
+/// `None` where the surface has no partials there, or the box of a face on a closed net passes the
+/// net's cut at all: only one side of the cut would be read.
+fn read_inside((s, face): On<'_>, at: Point2, rounding: f64) -> Option<ReadInside> {
+    let Some(net) = net_of(s) else {
+        let Some(own) = face else {
+            return Some(ReadInside {
+                whole: None,
+                own: None,
+                at,
+                from: [Approach::Above; 2],
+            });
+        };
+        return Some(ReadInside::of(own, own, at));
+    };
+    // the longer of its two sides' partials, along each direction
+    let (below, above) = (
+        s.jet::<1>(at, [Approach::Below; 2]),
+        s.jet::<1>(at, [Approach::Above; 2]),
+    );
+    let speed = |i, j| Some(below.get(i, j)?.length().max(above.get(i, j)?.length()));
+    let d = net.domain();
+    let face = face.unwrap_or(d);
+    let own = |axis, f: Extent1d, d: Extent1d, speed: f64| {
+        let sliver = |a: f64, b: f64| (b - a) * speed <= rounding;
+        let (lo, hi) = (f.min().max(d.min()), f.max().min(d.max()));
+        if net.period(axis).is_some() && (f.min() < lo || hi < f.max()) {
+            return None;
+        }
+        let knots = net.knot_vector(axis).knots();
+        let last = knots.iter().rev().filter(|&&k| k < hi);
+        let first = knots.iter().filter(|&&k| k > lo);
+        let to = last.take_while(|&&k| sliver(k, hi)).last().unwrap_or(&hi);
+        let from = first.take_while(|&&k| sliver(lo, k)).last().unwrap_or(&lo);
+        Some((Extent1d::new(lo, hi)?, Extent1d::new(*from, *to)?))
+    };
+    let u = own(
+        ParamAxis::U,
+        face.x_interval(),
+        d.x_interval(),
+        speed(1, 0)?,
+    )?;
+    let v = own(
+        ParamAxis::V,
+        face.y_interval(),
+        d.y_interval(),
+        speed(0, 1)?,
+    )?;
+    let whole = Extent2d::from_intervals(u.0, v.0);
+    Some(ReadInside::of(
+        whole,
+        Extent2d::from_intervals(u.1, v.1),
+        at,
+    ))
+}
+
+impl ReadInside {
+    fn of(whole: Extent2d, own: Extent2d, at: Point2) -> Self {
+        let side = |e: Extent1d, t: f64| {
+            let t = t.clamp(e.min(), e.max());
+            let below = t - e.min() > e.max() - t;
+            (
+                t,
+                if below {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                },
+            )
+        };
+        let ((x, u), (y, v)) = (side(own.x_interval(), at.x), side(own.y_interval(), at.y));
+        Self {
+            whole: Some(whole),
+            own: Some(own),
+            at: Point2::new(x, y),
+            from: [u, v],
+        }
+    }
+}
+
+/// `s` over the parameters `over` and maybe more, run on where they pass the end of `own`, the box
+/// of the face on it ([`read_inside`]). Of a net only the face's own piece about them (`room` more
+/// each way) is run on, by its own polynomial: past a crease of the net another wall stands. The
+/// caller's bound over `over` is what shows that the piece does not fold there, where
+/// [`Surface::grown_over`] would prove it of the whole net, however long. `None` where it has no
+/// such continuation.
+fn run_on_about(s: &Surface, own: Option<Extent2d>, over: Extent2d, room: Vec2) -> Option<Surface> {
+    if let (Some(net), Some(own)) = (net_of(s), own) {
+        if over.is_contained_by(&own, 0.0) {
+            return Some(s.clone());
+        }
+        let near = over.expanded_vec(room)?;
+        let (u, v) = (
+            near.x_interval().intersect(own.x_interval())?,
+            near.y_interval().intersect(own.y_interval())?,
+        );
+        let piece = net.restrict(&Extent2d::from_intervals(u, v)).ok()?;
+        let to = piece.domain().union(over);
+        return Some(extend(&Surface::Nurbs(Arc::new(piece)), to).ok()?.surface);
+    }
+    if let Ok(Growth::Over { surface, .. }) = s.grown_over(over) {
+        Some(surface)
+    } else {
+        None
+    }
+}
+
+/// A box of a wall's normals `S_u x S_v`, and how long what [`read_inside`] left out of the wall is
+/// at most.
+struct Normals {
+    /// The parameters they are over.
+    over: Extent2d,
+    normal: Vec3<Ivl>,
+    left_out: f64,
+}
+
+/// A bound on how far apart, over the parameters `over`, the wall `s` of `read` and the one its
+/// part `read.own` runs on as can lie: over each stretch left out that `over` meets, as wide as
+/// `over` across it, the longest way over the stretch on the wall and the longest on the one run on
+/// (`run_on`, its partials over `over`), for both directions together. 0 where `over` meets none;
+/// `None` where the wall has no enclosure there.
+// perf: nothing but for a net's face that ends in a sliver at the point asked about.
+fn left_out(
+    s: &Surface,
+    read: &ReadInside,
+    over: Extent2d,
+    room: Vec2,
+    run_on: (Vec3<Ivl>, Vec3<Ivl>),
+) -> Option<f64> {
+    let (Some(whole), Some(own), Some(net)) = (read.whole, read.own, net_of(s)) else {
+        return Some(0.0);
+    };
+    let domain = net.domain();
+    let mut sum = Ivl::from(0.0);
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let on_u = axis == ParamAxis::U;
+        let along = |e: Extent2d| if on_u { e.x_interval() } else { e.y_interval() };
+        let with = |strip: Extent1d, e: Extent2d| {
+            if on_u {
+                Extent2d::from_intervals(strip, e.y_interval())
+            } else {
+                Extent2d::from_intervals(e.x_interval(), strip)
+            }
+        };
+        let (w, o, asked) = (along(whole), along(own), along(over));
+        for (a, b) in [(w.min(), o.min()), (o.max(), w.max())] {
+            if a >= b || asked.max() < a || b < asked.min() {
+                continue;
+            }
+            let strip = Extent1d::new(a, b)?;
+            let across = with(strip, over);
+            // the strip on its own span, run on across it alone: a piece cut as narrow as the strip
+            // has no partials left but rounding
+            let spans = with(along(domain), whole);
+            let (su, sv) = run_on_about(s, Some(spans), across, room)?.partials_over(across)?;
+            let (d, e) = if on_u { (su, run_on.0) } else { (sv, run_on.1) };
+            sum = sum + (Ivl::from(b) - Ivl::from(a)) * (d.norm() + e.norm());
+        }
+    }
+    Some(sum.hi)
+}
+
+/// `p` with `room` more at each end, both ends rounded outward, and the room there really is from
+/// the nearer end of `p`, rounded down. Far from the origin of the parameters `room` can be less
+/// than half the step between two numbers, and an end moved by it in plain rounding stays where it
+/// was: nothing about `p` would be read, and all of `room` be trusted (review 1299S).
+fn widened(p: Ivl, room: f64) -> Option<(Extent1d, f64)> {
+    let e = Extent1d::new((p.lo - room).next_down(), (p.hi + room).next_up())?;
+    let below = Ivl::from(p.lo) - Ivl::from(e.min());
+    let above = Ivl::from(e.max()) - Ivl::from(p.hi);
+    Some((e, below.lo.min(above.lo)))
+}
+
+/// The normal `S_u x S_v` of `s` over a box of its parameters that holds `p` and every way on `s`
+/// of length `way` from there, on `s` run on where the box passes the face's end
+/// ([`run_on_about`]); `read` is a point in `p`. `None` where that is not proved, or what was left
+/// out of the face there ([`left_out`]) is not proved to be within `rounding`.
+fn normal_about(
+    s: &Surface,
+    read: &ReadInside,
+    p: Point2<Ivl>,
+    [way, rounding]: [f64; 2],
+) -> Option<Normals> {
+    let jet = s.jet::<1>(read.at, read.from);
+    let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
+    // `w = su du + sv dv` gives `|du| <= |w| |sv| / |su x sv|`: the room for the way by the
+    // partials at `at`, doubled, and held to the box's own below
+    let room = Vec2::new(sv.length(), su.length()) * (2.0 * way / su.cross(sv).length());
+    let ((u, u_room), (v, v_room)) = (widened(p.x, room.x)?, widened(p.y, room.y)?);
+    let box_ = Extent2d::from_intervals(u, v);
+    let (su, sv) = run_on_about(s, read.own, box_, room)?.partials_over(box_)?;
+    let normal = su.cross(sv);
+    let holds = |room: f64, other: Vec3<Ivl>| {
+        (Ivl::from(room) * normal.norm()).lo >= (Ivl::from(way) * other.norm()).hi
+    };
+    if !(holds(u_room, sv) && holds(v_room, su)) {
+        return None;
+    }
+    let left_out = left_out(s, read, box_, room, (su, sv))?;
+    (left_out <= rounding).then_some(Normals {
+        over: box_,
+        normal,
+        left_out,
+    })
+}
+
+/// Pieces of one edge [`edge_stays`] reads before it gives up. An edge a face leaves at one angle
+/// takes one, or one for each stretch over which a curved wall turns; running out is a no.
+const EDGE_PIECES: u64 = 256;
+
+/// Whether the whole of an edge, `image` on the surface `beside`, stays within `tol` where the face
+/// it bounds goes onto the flat `on`, at most `by` away.
+///
+/// The edge goes to where `beside` meets `on`. From a point of it, on the way straight up `beside`
+/// towards `on`, the height off `on` falls by the sine of the angle between the two for each unit
+/// of the way: where that sine is nowhere under `by / tol` as far as the way can go, it is no
+/// longer than `tol`. One angle does not speak for an edge (a twisted wall square enough at its
+/// middle can lie almost along `on` at an end), so the sine is bounded over boxes of `beside`'s
+/// parameters that hold the whole edge, its ends too, and every way of twice `tol` from it (the
+/// image itself lies within the zone of the edge). A box past the end of `beside` is read on
+/// `beside` run on ([`run_on_about`]), as it is where the two then meet.
+///
+/// No, where that is not proved: beside a face that runs on in `on` smoothly, one whose partials
+/// have no enclosure, and at a pole.
+fn edge_stays(
+    on: &Surface,
+    (beside, image): (On<'_>, &UseGeom),
+    by: f64,
+    [rounding, tol]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(n), UseGeom::Pcurve { curve, interval }) = (flat_normal(on, rounding), image) else {
+        return Ok(false);
+    };
+    let n = exactly(n);
+    // `on` is within `rounding` of one plane, on either side of it, and as much of `beside` may be
+    // left out ([`read_inside`])
+    let high = Ivl::from(by) + Ivl::from(3.0 * rounding);
+    let steep = |normal: Vec3<Ivl>| {
+        (Ivl::from(tol) * n.cross(normal).norm()).lo >= (high * normal.norm()).hi
+    };
+    let mut own = Budget::new(EDGE_PIECES);
+    let mut left = vec![(interval.min(), interval.max())];
+    while let Some((a, b)) = left.pop() {
+        stop.check().map_err(|_| BooleanError::Cancelled)?;
+        budget.charge(1)?;
+        if own.charge(1).is_err() {
+            return Ok(false);
+        }
+        let mid = 0.5 * (a + b);
+        let Some(read) = read_inside(beside, curve.point(mid), rounding) else {
+            return Ok(false);
+        };
+        let jet = beside.0.jet::<1>(read.at, read.from);
+        let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+            return Ok(false);
+        };
+        let at = su.cross(sv);
+        // no shorter piece says more of this point
+        if !steep(exactly(at)) {
+            return Ok(false);
+        }
+        let p = curve.enclose_over(a, b);
+        let about = normal_about(beside.0, &read, p, [2.0 * tol, rounding]);
+        if about.is_some_and(|a| steep(a.normal)) {
+            continue;
+        }
+        if !(a < mid && mid < b) {
+            return Ok(false);
+        }
+        left.extend([(a, mid), (mid, b)]);
+    }
+    Ok(true)
+}
+
+/// How far past the domain it needs [`one_span`]'s net goes, as a share of its length: past the
+/// rounding of a face's image on it, so that a face that ends at the net's own side is inside and
+/// the net does not grow again. It places a side of a net no face reaches, and decides nothing.
+const PAST_FACES: f64 = 1e-6;
+
+/// The bilinear net of one span over the domain of `grown` and a hair past it ([`PAST_FACES`]),
+/// where `grown` continues the net `own` and that is of this form itself; `None` for any other, and
+/// where nothing grew.
+fn one_span(own: &Surface, grown: &Surface) -> Option<Surface> {
+    let (Surface::Nurbs(own), Surface::Nurbs(net)) = (own, grown) else {
+        return None;
+    };
+    let single = |n: &NurbsSurface<3>| (n.points().nrows(), n.points().ncols()) == (2, 2);
+    if own.is_rational() || !single(own) || single(net) {
+        return None;
+    }
+    let d = net.domain();
+    let (u, v) = (
+        d.x_interval().expanded_relative(PAST_FACES)?,
+        d.y_interval().expanded_relative(PAST_FACES)?,
+    );
+    let knots = |i: Extent1d| KnotVector::new(1, vec![i.min(), i.min(), i.max(), i.max()]).ok();
+    let corners = [
+        (u.min(), v.min()),
+        (u.min(), v.max()),
+        (u.max(), v.min()),
+        (u.max(), v.max()),
+    ]
+    .map(|(u, v)| grown.point(Point2::new(u, v)))
+    .map(|p| [p.x, p.y, p.z]);
+    let points = Net::new(2, 2, corners.to_vec()).ok()?;
+    let one = NurbsSurface::new(knots(u)?, knots(v)?, points, None).ok()?;
+    Some(Surface::Nurbs(Arc::new(one)))
 }
 
 /// The lines that part two crossing walls at one place of the document (PF6253): each parts a
@@ -3079,12 +3869,7 @@ fn corners_stay(body: &Brep, f: scx_brep::Face<'_>, other: &scx_surface::Plane, 
 /// Whether the plane face over `ke` on `k` lies within `tol` of `other` (strictly, as the
 /// closed form reads it, Brett's 12-10 ruling clause (e)): its box's corners bound its
 /// height off `other`, which is affine.
-fn box_on(
-    k: &scx_surface::Plane,
-    ke: &scx_num::extent2d::Extent2d,
-    other: &scx_surface::Plane,
-    tol: f64,
-) -> bool {
+fn box_on(k: &scx_surface::Plane, ke: &Extent2d, other: &scx_surface::Plane, tol: f64) -> bool {
     let (n, o) = (*other.frame().z(), other.frame().origin());
     [
         (ke.x_min(), ke.y_min()),
@@ -3096,15 +3881,15 @@ fn box_on(
     .all(|&(u, v)| n.dot(k.point(Point2::new(u, v)) - o).abs() < tol)
 }
 
-/// Whether the loops of the flat NURBS face `f` can be written on `plane`, without the
-/// collapsed edges a plane has no pole for ([`spliced`] drops them too). An edge may stand
-/// off the patch by its own accuracy, so past the plane's reach though the patch is not: the
+/// Whether the loops of the flat face `f` can be written on `on`, a plane or a flat net, without
+/// the collapsed edges it has no pole for ([`spliced`] drops them too). An edge may stand
+/// off the patch by its own accuracy, so past the surface's reach though the patch is not: the
 /// faces then stay apart, as a face with a seam does (an edge used both ways, which would be
 /// a slit in the plane).
 fn takes_boundary(
     m: &Imprint,
     f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
-    plane: &Surface,
+    on: &Surface,
     doc: Document,
 ) -> bool {
     let loops: Vec<Vec<(EdgeId, Sense)>> = f
@@ -3121,7 +3906,7 @@ fn takes_boundary(
         .collect();
     let mut seen = BTreeSet::new();
     loops.iter().flatten().all(|&(e, _)| seen.insert(e))
-        && m.draft.exact_loops(plane, &loops, &doc).is_ok()
+        && m.draft.exact_loops(on, &loops, &doc).is_ok()
 }
 
 /// The middle of a use's pcurve.
@@ -4807,16 +5592,8 @@ const fn period(c: &Curve) -> Option<f64> {
 /// most at the end of a curve that has one (PF1769): `i1` shifted by `shift`, a rounding of
 /// the join's own tolerance, would otherwise end a rounding past a NURBS curve's knot range.
 pub(crate) fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> Option<Extent1d> {
-    let shift = i0.max() - i1.min();
+    let shift = runs_into(curve, i0, i1, slack)?;
     let period = period(curve);
-    let fits = shift.abs() <= 1e-12 * (1.0 + i0.max().abs()) + slack
-        || period.is_some_and(|p| {
-            let k = (shift / p).round();
-            k != 0.0 && (shift - k * p).abs() <= 1e-12 * (1.0 + p) + slack
-        });
-    if !fits {
-        return None;
-    }
     let end = i1.max() + shift;
     if period.is_some_and(|p| end - i0.min() > p * (1.0 + 1e-12)) {
         return None;
@@ -4828,13 +5605,24 @@ pub(crate) fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> O
     Extent1d::new(i0.min(), end)
 }
 
+/// What to add to `i1` for it to start where `i0` ends, whole periods and `slack` as in
+/// [`run_on`]; `None` where it starts elsewhere.
+fn runs_into(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> Option<f64> {
+    let shift = i0.max() - i1.min();
+    let fits = shift.abs() <= 1e-12 * (1.0 + i0.max().abs()) + slack
+        || period(curve).is_some_and(|p| {
+            let k = (shift / p).round();
+            k != 0.0 && (shift - k * p).abs() <= 1e-12 * (1.0 + p) + slack
+        });
+    fits.then_some(shift)
+}
+
 /// Whether `b` is the circle `a` written in another frame, each within `reach` of the
-/// other: `Some((at, slack))`, `b`'s parameter `t` being
-/// `a`'s `t + at`, and `slack` the angle `reach` spans on `a`. Their frames' normals must lie
+/// other: `Some(at)`, `b`'s parameter `t` being `a`'s `t + at`. Their frames' normals must lie
 /// on one side (as the bound this test replaced read them; PF3005 open: whether the senses
 /// should sign them), and the circles be one within `reach` ([`same_circle`], the kernel's
 /// one closed-form test).
-fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, reach: f64) -> Option<(f64, f64)> {
+fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, reach: f64) -> Option<f64> {
     let (fa, fb) = (a.frame(), b.frame());
     let sa = a.sense().sign();
     let ra = a.radius().mm();
@@ -4845,7 +5633,7 @@ fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, reach: f64) -> Optio
     // `b`'s start on `a`: its x axis in `a`'s (x, sense y).
     let x = fb.x().as_vec();
     let at = fmath::atan2(x.dot(fa.y().as_vec()) * sa, x.dot(fa.x().as_vec()));
-    Some((at, reach / ra))
+    Some(at)
 }
 
 /// How two edges become one: `keep` absorbs `gone`, over `interval` from `ends[0]` to
@@ -4941,6 +5729,148 @@ pub(crate) fn backwards(curve: &Curve, i: Extent1d) -> Option<(Curve, Extent1d)>
     Some((back, Extent1d::new(-i.max(), -i.min())?))
 }
 
+/// What the rounding of [`turn_between`] can add to a turn: each sine and cosine within an ulp of
+/// one, and the products and their sum.
+const TURN_ROUNDING: f64 = 4.0 * f64::EPSILON;
+
+/// What a turn between two frames ([`turn_to`]) can be off by, their axes counted: 8 roundings
+/// for the directions, 4 for the frames' turn as [`one_circle`] reads it, and 12 for each frame,
+/// whose axes may be off unit length and square by [`AXIS_TOLERANCE`](scx_num::frame::AXIS_TOLERANCE).
+const FRAMES_ROUNDING: f64 = 36.0 * f64::EPSILON;
+
+/// The turn from the direction at angle `a` to that at `b`, to `(-pi, pi]`, within
+/// [`TURN_ROUNDING`]. It is read off the two directions: `b - a` less a multiple of the stored
+/// `TAU`, which is 2.4e-16 short of a whole turn, is off by that much for every turn.
+fn turn_between(a: f64, b: f64) -> f64 {
+    turn_to([a, 0.0], [b, 0.0])
+}
+
+/// [`turn_between`] two directions, each given by an angle and the turn of the frame it is read
+/// in. The two are never added: beside an angle many turns on, a frame's turn is lost in the sum.
+fn turn_to(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let [(sa, ca), (sb, cb)] = [a, b].map(|[t, at]| {
+        let ((s, c), (sf, cf)) = (fmath::sin_cos(t), fmath::sin_cos(at));
+        if at == 0.0 {
+            (s, c)
+        } else {
+            (s * cf + c * sf, c * cf - s * sf)
+        }
+    });
+    fmath::atan2(ca * sb - sa * cb, ca * cb + sa * sb)
+}
+
+/// The angle `t` read `turns` whole turns on: the same direction, within [`TURN_ROUNDING`] and an
+/// ulp of the angle read.
+fn turned_on(t: f64, turns: f64) -> f64 {
+    if turns == 0.0 {
+        return t;
+    }
+    let to = t + turns * TAU;
+    let off = turn_between(t, to);
+    if off.abs() <= TURN_ROUNDING {
+        to
+    } else {
+        to - off
+    }
+}
+
+/// A circle's run whose two ends are one vertex, as one whole turn.
+///
+/// Each piece's angles were read off its own copies of the places, so the pieces round a rim add
+/// up to a turn but for a rounding, over it or under. The two outer ends are one place, as the
+/// inner ones are where the pieces join, so they are held to the same limit: the turn between
+/// them, along the arc, is within `reach`, and shorter than either piece (`least`). The run then
+/// ends where it starts. No join moves an outer end to meet the next piece ([`trims_run_on`],
+/// [`circles_run_on`]), so what is read here is this vertex's gap alone, and no sum of others'.
+///
+/// A run that is one turn as [`run_on`] reads it stays as it is, and so does one short of a turn
+/// by more than `reach`. `None` for one past a turn by more.
+fn closed_run(c: &scx_curve::Circle, run: Extent1d, least: f64, reach: f64) -> Option<Extent1d> {
+    let off = run.length() - TAU;
+    if off.abs() <= TAU * 1e-12 {
+        return Some(run);
+    }
+    let gap = turn_between(run.min(), run.max()).abs() + TURN_ROUNDING;
+    if off.abs() < least && gap < least && gap * c.radius().mm() <= reach {
+        return Extent1d::new(run.min(), turned_on(run.min(), 1.0));
+    }
+    (off < 0.0).then_some(run)
+}
+
+/// A run of two pieces of a circle: [`closed_run`] where its ends are one vertex, and else as it
+/// is, if it is no longer than a turn.
+fn within_a_turn(
+    c: &scx_curve::Circle,
+    run: Extent1d,
+    closed: bool,
+    least: f64,
+    reach: f64,
+) -> Option<Extent1d> {
+    if closed {
+        return closed_run(c, run, least, reach);
+    }
+    (run.length() <= TAU * (1.0 + 1e-12)).then_some(run)
+}
+
+/// Two trims of one circle, `a` running into their vertex at `at` and `b` out of it to the vertex
+/// at `outer`, as one.
+///
+/// Each trim's angle at the vertex was read off its own copy of the place, so far from the
+/// origin the two differ by more than [`run_on`] allows an angle, though the vertex is one. The
+/// trims run on where the turn between their ends' directions ([`turn_between`]), along the arc
+/// and its rounding included, is within the rounding of copies there ([`rounding_of_copies`], of
+/// the vertex and the circle's centre) and within the `zone`. The rule reads a distance, so it is
+/// the same at every place, seam and frame. The circle is wider than the zone, so the gap is a
+/// small angle, and each trim is longer than the gap.
+///
+/// `a`'s outer end stays, and so does `b`'s but where whole turns are added to it. That moves it
+/// by a rounding, and a chain of joins can add those up, so the end returned is held to its own
+/// vertex, which no join moves: within the rounding of copies there and the zone, or the two
+/// trims stay apart. Where the outer ends are one vertex (`closed`) the run is one whole turn
+/// ([`closed_run`], row PF9750), within the same limit read there. The limits are this rule's alone: where [`run_on`] takes the two, it is not
+/// asked.
+fn trims_run_on(
+    c: &scx_curve::Circle,
+    a: Extent1d,
+    b: Extent1d,
+    [at, outer]: [Point3; 2],
+    closed: bool,
+    zone: Length,
+) -> Option<Extent1d> {
+    let reach = |p: Point3| {
+        rounding_of_copies(size_of(&[p, c.frame().origin()]))
+            .mm()
+            .min(zone.mm())
+    };
+    let r = c.radius();
+    let gap = turn_between(a.max(), b.min()).abs() + TURN_ROUNDING;
+    if r <= zone || gap * r.mm() > reach(at) || gap >= a.length() || gap >= b.length() {
+        return None;
+    }
+    let turns = ((a.max() - b.min()) / TAU).round();
+    let run = Extent1d::new(a.min(), turned_on(b.max(), turns))?;
+    let run = within_a_turn(c, run, closed, a.length().min(b.length()), reach(outer))?;
+    let kept = run.max() == b.max() || c.point(run.max()).distance(outer) <= reach(outer);
+    kept.then_some(run)
+}
+
+/// The faces that the edge with the fins `keep` bounds, each with whether it runs forward there,
+/// where the edge with the fins `gone` bounds the same ones the same way, read [`backwards`] if
+/// `turned`.
+pub(crate) fn same_sides(
+    keep: impl Iterator<Item = Fin>,
+    gone: impl Iterator<Item = Fin>,
+    turned: bool,
+) -> Option<Vec<(FaceId, bool)>> {
+    let mut kept: Vec<_> = keep.map(|f| (f.face, f.sense == Sense::Forward)).collect();
+    let mut other: Vec<_> = gone
+        .map(|f| (f.face, (f.sense == Sense::Forward) != turned))
+        .collect();
+    kept.sort();
+    other.sort();
+    (!kept.is_empty() && kept == other).then_some(kept)
+}
+
 /// How `e0` and `e1` become one at `v`, if they run on there.
 ///
 /// Which way an edge is stored says nothing about the solid: a section line runs along the
@@ -4979,19 +5909,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         gone_ends = gone.ends();
         (cg, ig)
     };
-    let mut fa: Vec<_> = keep
-        .fins()
-        .map(|f| (f.face, f.sense == Sense::Forward))
-        .collect();
-    let mut fb: Vec<_> = gone
-        .fins()
-        .map(|f| (f.face, (f.sense == Sense::Forward) != turned))
-        .collect();
-    fa.sort();
-    fb.sort();
-    if fa != fb || fa.is_empty() {
-        return None;
-    }
+    let fa = same_sides(keep.fins(), gone.fins(), turned)?;
     // `first` runs into `v`, `second` out of it.
     let (first, second) = if runs_in { (keep, gone) } else { (gone, keep) };
     let ((c0, i0), (c1, i1), ends) = if runs_in {
@@ -5027,7 +5945,17 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         );
     let (curve, interval) = if c0 == c1 {
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
-        (c0.clone(), run_on(c0, *i0, *i1, 0.0)?)
+        (
+            c0.clone(),
+            run_on(c0, *i0, *i1, 0.0).or_else(|| match c0 {
+                Curve::Circle(c) => {
+                    let outer = m.draft.vertex(ends[1])?.point();
+                    let zone = ops.a.resolution().zone();
+                    trims_run_on(c, *i0, *i1, [at, outer], ends[0] == ends[1], zone)
+                }
+                _ => None,
+            })?,
+        )
     } else if let (Curve::Circle(k0), Curve::Circle(k1)) = (c0, c1) {
         // One circle written in two frames (a profile's two arcs, each turned or cut with
         // its own start; MR1r): the second's interval read in the first's frame runs on.
@@ -5036,6 +5964,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         (i, accuracy) = circles_run_on(
             (k0, *i0, first.accuracy()),
             (k1, *i1, second.accuracy()),
+            (m.draft.vertex(ends[1])?.point(), ends[0] == ends[1]),
             reach,
             rounding_of_copies(ops.size()).mm(),
         )?;
@@ -5090,8 +6019,14 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 }
 
 /// The two pieces of circle `a` (running into their vertex) and `b` (out of it) as one piece of
-/// `a`'s circle, where they are one circle within `reach` ([`one_circle`]): its interval, and
-/// what the joined edge claims.
+/// `a`'s circle, where they are one circle within `reach` ([`one_circle`]) and the gap between their
+/// ends at that vertex, along the arc, is within `reach` too, its rounding ([`FRAMES_ROUNDING`])
+/// included: its interval, and what the joined edge claims.
+///
+/// Each outer end stays where its own piece has it, and the end returned is held to its vertex,
+/// `outer`; where it can't be stored that near, the pieces stay apart. The gap at the shared vertex, up to `reach`
+/// along the arc, is not added to the far end, where the gaps of a chain would add up. Where the
+/// outer ends are one vertex (`closed`) the run is one whole turn ([`closed_run`], row PF9750).
 ///
 /// Pieces of one record join with it. Pieces of two records join only where the joined edge can
 /// claim both (PF6511: a foot round's rail kept a vertex under Sample wherever its pieces owed
@@ -5105,10 +6040,11 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 fn circles_run_on(
     (a, ia, ra): (&scx_curve::Circle, Extent1d, Option<&Recorded>),
     (b, ib, rb): (&scx_curve::Circle, Extent1d, Option<&Recorded>),
+    (outer, closed): (Point3, bool),
     reach: f64,
     rounding: f64,
 ) -> Option<(Extent1d, Option<Arc<Recorded>>)> {
-    let (at, slack) = one_circle(a, b, reach)?;
+    let at = one_circle(a, b, reach)?;
     let accuracy = joined_accuracy(ra, rb);
     if ra != rb {
         let owes = accuracy.as_ref().is_some_and(|r| r.basis.owes().is_some());
@@ -5116,8 +6052,28 @@ fn circles_run_on(
             return None;
         }
     }
-    let ib = Extent1d::new(ib.min() + at, ib.max() + at)?;
-    let run = run_on(&Curve::Circle(*a), ia, ib, slack)?;
+    // Both ends of `b` are read on `a` as directions, from `b`'s own angles. The gap at the shared
+    // vertex is a length along the arc, with what its reading can be off by: an angle allowed at
+    // every radius joined ends 1.8e-5 apart on a circle 2 km in radius.
+    let gap = turn_to([ia.max(), 0.0], [ib.min(), at]);
+    if (gap.abs() + FRAMES_ROUNDING) * a.radius().mm() > reach {
+        return None;
+    }
+    let near = ia.max() + (gap + ib.length());
+    let off = turn_to([near, 0.0], [ib.max(), at]);
+    let end = if off.abs() <= 2.0 * TURN_ROUNDING {
+        near
+    } else {
+        near + off
+    };
+    let run = Extent1d::new(ia.min(), end)?;
+    let run = within_a_turn(a, run, closed, ia.length().min(ib.length()), reach)?;
+    // The end as it is stored, rounded and closed: no farther from its vertex than the reach, or
+    // than `b`'s own end was.
+    let own = b.point(ib.max()).distance(outer);
+    if a.point(run.max()).distance(outer) > reach.max(own) {
+        return None;
+    }
     Some((run, accuracy))
 }
 
@@ -5559,11 +6515,12 @@ mod loop_sense_tests {
 
 #[cfg(test)]
 mod circle_join_tests {
-    use super::circles_run_on;
+    use super::{circles_run_on, trims_run_on};
     use scx_curve::Circle;
     use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
+    use scx_num::tol::rounding_of_copies;
     use scx_num::units::{Accuracy, Length};
     use scx_num::vector3d::{Point3, Vec3};
 
@@ -5573,6 +6530,295 @@ mod circle_join_tests {
 
     const REACH: f64 = 1e-5;
     const ROUNDING: f64 = 1e-13;
+
+    /// Two trims of the circle of radius `r` about `centre` that meet at its angle 0: one from
+    /// `start` to 0, the other from `gap` (a length along the arc) to `end`, `turns` whole turns on.
+    fn met(
+        centre: Point3,
+        r: f64,
+        [start, end]: [f64; 2],
+        gap: f64,
+        turns: f64,
+    ) -> Option<Extent1d> {
+        let frame = Frame::new(centre, Vec3::Z, Vec3::X).unwrap();
+        let c = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+        let turns = turns * core::f64::consts::TAU;
+        trims_run_on(
+            &c,
+            Extent1d::new(start, 0.0).unwrap(),
+            Extent1d::new(gap / r + turns, end + turns).unwrap(),
+            [c.point(0.0), c.point(end + turns)],
+            false,
+            ZONE,
+        )
+    }
+
+    const ZONE: Length = Length::from_mm(1e-5);
+    /// Both a power of two, so the rounding of copies there is exact.
+    const FAR: Point3 = Point3::new(1048576.0, -1048576.0, 524288.0);
+
+    /// Row PF9599: the trims of a far circle run on up to the rounding of copies between them,
+    /// along the arc, and no farther, whichever way they miss, at any radius and any whole turn.
+    /// Their outer ends stay.
+    #[test]
+    fn far_trims_run_on_within_the_rounding_of_copies() {
+        for r in [0.05, 1.0, 50.0] {
+            let copies = rounding_of_copies(1048576.0 + r).mm();
+            for way in [-1.0, 1.0] {
+                for turns in [-1.0, 0.0, 1.0] {
+                    let run = |k: f64| met(FAR, r, [-1.0, 1.0], way * k * copies, turns);
+                    let i = run(0.9).unwrap();
+                    assert_eq!(i.min(), -1.0);
+                    assert!((i.max() - 1.0).abs() <= 4e-15, "{r} {way} {turns}: {i:?}");
+                    assert_eq!(run(1.1), None, "{r} {way} {turns}");
+                }
+            }
+        }
+        // Near the origin the same gap is no rounding.
+        let copies = rounding_of_copies(1048577.0).mm();
+        let near = Point3::new(1000.0, -1000.0, 500.0);
+        assert_eq!(met(near, 1.0, [-1.0, 1.0], 0.9 * copies, 0.0), None);
+    }
+
+    /// So far out that the rounding passes the zone, the zone is the limit; a circle no wider
+    /// than it has no arc to tell the ends apart by.
+    #[test]
+    fn far_trims_run_on_only_within_the_zone() {
+        let out = Point3::new(1e10, 0.0, 0.0);
+        assert!(rounding_of_copies(1e10).mm() > 3.0 * ZONE.mm());
+        assert!(met(out, 1.0, [-1.0, 1.0], 0.9e-5, 0.0).is_some());
+        assert_eq!(met(out, 1.0, [-1.0, 1.0], 1.1e-5, 0.0), None);
+        assert!(met(out, 1.1e-5, [-1.0, 2.0], 0.5e-5, 0.0).is_some());
+        assert_eq!(met(out, 0.9e-5, [-1.0, 2.0], 0.5e-5, 0.0), None);
+    }
+
+    /// A trim no longer than the gap would go or turn round, so the vertex stays; so it does
+    /// where the two together pass a whole turn.
+    #[test]
+    fn far_trims_shorter_than_their_gap_or_past_a_turn_stay() {
+        let gap = 0.5 * rounding_of_copies(1048577.0).mm();
+        for way in [-1.0, 1.0] {
+            let run = |start, end| met(FAR, 1.0, [start, end], way * gap, 0.0);
+            assert!(run(-2.0 * gap, 1.0).is_some());
+            assert_eq!(run(-0.9 * gap, 1.0), None);
+            assert!(run(-1.0, 2.5 * gap).is_some());
+            assert_eq!(run(-1.0, (way + 0.9) * gap), None);
+        }
+        assert!(met(FAR, 1.0, [-1.0, 5.2], gap, 0.0).is_some());
+        assert_eq!(met(FAR, 1.0, [-1.0, 5.5], gap, 0.0), None);
+    }
+
+    /// t2's case (review 1317C): 2^34 whole turns apart, so far out that the zone is the limit. The
+    /// two inner ends are 1.17e-5 apart, past the zone, and the angles less that many times the
+    /// stored `TAU` read 0.92e-5. The trims stay apart. Half as far apart they join, and the outer
+    /// end keeps its direction, where that multiple would turn it by 4.2e-6.
+    #[test]
+    fn far_trims_many_turns_apart_are_read_by_their_directions() {
+        use core::f64::consts::TAU;
+        let frame = Frame::new(Point3::new(0.0, 0.0, 1e10), Vec3::Z, Vec3::X).unwrap();
+        let turns = 17_179_869_184.0 * TAU;
+        let run = |r: f64| {
+            let c = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            let b = Extent1d::new(turns.next_down(), turns + 1.0).unwrap();
+            let apart = c.point(0.0).distance(c.point(b.min()));
+            let ends = [c.point(0.0), c.point(b.max())];
+            let run = trims_run_on(&c, Extent1d::new(-1.0, 0.0).unwrap(), b, ends, false, ZONE);
+            (apart, run, c, b)
+        };
+        let (apart, joined, ..) = run(0.6);
+        assert!(apart > 1.16e-5 && apart < 1.17e-5, "{apart:e}");
+        assert_eq!(joined, None);
+        let (_, joined, c, b) = run(0.3);
+        let i = joined.unwrap();
+        assert_eq!(i.min(), -1.0);
+        assert!(c.point(i.max()).distance(c.point(b.max())) <= 1e-15);
+        assert!((i.max() - 1.0).abs() > 4e-6);
+    }
+
+    /// Three trims in a chain over the angle's cut, joined from either end: the outer ends keep
+    /// their directions, and neither order passes a limit the other keeps.
+    #[test]
+    fn a_chain_of_far_trims_joins_the_same_from_either_end() {
+        use core::f64::consts::TAU;
+        let frame = Frame::new(FAR, Vec3::Z, Vec3::X).unwrap();
+        let c = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let copies = rounding_of_copies(1048577.0).mm();
+        let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        for k in [-0.9, -0.4, 0.4, 0.9, 1.1] {
+            let gap = k * copies;
+            // The second is read a turn on, the third two turns back.
+            let trims = [
+                of(4.0, 6.0),
+                of(6.0 + gap - TAU, 1.0),
+                of(1.0 + gap + TAU, 3.0 + TAU),
+            ];
+            let join = |a: Extent1d, b: Extent1d| {
+                trims_run_on(&c, a, b, [c.point(a.max()), c.point(b.max())], false, ZONE)
+            };
+            let [p, q, s] = trims;
+            let first = join(p, q).and_then(|pq| join(pq, s));
+            let last = join(q, s).and_then(|qs| join(p, qs));
+            for i in [first, last] {
+                assert_eq!(i.is_some(), k.abs() < 1.0, "{k}");
+                if let Some(i) = i {
+                    assert_eq!(i.min(), 4.0);
+                    assert!((i.max() - (3.0 + TAU)).abs() <= 4e-15, "{k}: {i:?}");
+                }
+            }
+        }
+    }
+
+    /// The end a join turns on is held to its own vertex: where that stands off by more than the
+    /// rounding of copies the trims stay apart. An end that is not turned is not moved.
+    #[test]
+    fn a_far_trims_end_turned_on_stays_at_its_vertex() {
+        use core::f64::consts::TAU;
+        let frame = Frame::new(FAR, Vec3::Z, Vec3::X).unwrap();
+        let c = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let copies = rounding_of_copies(1048577.0).mm();
+        for (turns, off, joins) in [(TAU, 0.8, true), (TAU, 1.2, false), (0.0, 1.2, true)] {
+            let outer = c.point(1.0) + Vec3::Z * (off * copies);
+            let a = Extent1d::new(-1.0, 0.0).unwrap();
+            let b = Extent1d::new(turns + 0.5 * copies, turns + 1.0).unwrap();
+            let run = trims_run_on(&c, a, b, [c.point(0.0), outer], false, ZONE);
+            assert_eq!(run.is_some(), joins, "{turns} {off}");
+        }
+    }
+
+    /// Row PF9750: the last two trims of a far rim, whose outer ends are one vertex, close it: one
+    /// whole turn, whether their angles pass it by the rounding of copies or fall short of it.
+    /// Past the turn by more they stay apart, as they do where the ends are two vertices.
+    #[test]
+    fn the_last_two_trims_of_a_far_rim_are_one_turn() {
+        use core::f64::consts::TAU;
+        let frame = Frame::new(FAR, Vec3::Z, Vec3::X).unwrap();
+        for r in [0.05, 1.0, 50.0] {
+            let c = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            let copies = rounding_of_copies(1048576.0 + r).mm() / r;
+            let run = |over: f64, closed: bool| {
+                let a = Extent1d::new(0.5, 2.0).unwrap();
+                let b = Extent1d::new(2.0 + 0.5 * copies, 0.5 + TAU + over * copies).unwrap();
+                let ends = [c.point(2.0), c.point(0.5)];
+                trims_run_on(&c, a, b, ends, closed, ZONE)
+            };
+            for over in [-0.9, 0.9] {
+                let i = run(over, true).unwrap();
+                assert_eq!((i.min(), i.length()), (0.5, TAU), "{r} {over}");
+            }
+            assert_eq!(run(1.1, true), None, "{r}");
+            assert_eq!(run(0.9, false), None, "{r}");
+        }
+    }
+
+    /// Row PF9750, one circle written in two frames: the last two pieces close the rim within the
+    /// pair's own `reach`. In a chain no piece's end moves to meet the next, so gaps just under
+    /// the reach at every vertex are read each at its own, and never add up.
+    #[test]
+    fn pieces_of_two_frames_close_a_rim_and_keep_their_ends() {
+        use core::f64::consts::{FRAC_PI_2, TAU};
+        let (c, d) = (circle(0.0, false), circle(0.0, true));
+        let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        // On `d`, a quarter turn on, the angles are a quarter less.
+        let join = |a: Extent1d, b: Extent1d, closed: bool| {
+            circles_run_on(
+                (&c, a, None),
+                (&d, of(b.min() - FRAC_PI_2, b.max() - FRAC_PI_2), None),
+                (d.point(b.max() - FRAC_PI_2), closed),
+                REACH,
+                ROUNDING,
+            )
+            .map(|(i, _)| i)
+        };
+        // `REACH` along an arc of radius 10.
+        let g = 0.9 * REACH / 10.0;
+        for way in [-1.0, 1.0] {
+            let gap = way * g;
+            // Every piece starts `gap` past the end of the one before.
+            let i = join(of(0.0, 1.0), of(1.0 + gap, 2.0), false).unwrap();
+            assert!((i.max() - 2.0).abs() <= 1e-14, "{i:?}");
+            let i = join(i, of(2.0 + gap, 3.0), false).unwrap();
+            assert!((i.max() - 3.0).abs() <= 1e-14, "{i:?}");
+            let i = join(i, of(3.0 + gap, TAU + gap), true).unwrap();
+            assert_eq!((i.min(), i.max()), (0.0, TAU));
+        }
+        let over = of(2.0, TAU + 1.2 * REACH / 10.0);
+        assert_eq!(join(of(0.0, 2.0), over, true), None);
+    }
+
+    /// t2's case (review 1318Y): the second piece is written 2^34 turns on, in a frame turned by
+    /// 4.2e-6 against that, which is lost beside its angles. Its end is read where it is, and the
+    /// two join either way round. With the frame turned the other way they are 8.4e-5 apart, and
+    /// where the end can't be stored within the reach of its vertex they stay two.
+    #[test]
+    fn pieces_many_turns_apart_in_two_frames_are_read_by_their_directions() {
+        use core::f64::consts::TAU;
+        let turns = 17_179_869_184.0 * TAU;
+        let phase = scx_num::fmath::atan2(scx_num::fmath::sin(turns), scx_num::fmath::cos(turns));
+        let turned = |by: f64| {
+            let x = Vec3::X * scx_num::fmath::cos(by) + Vec3::Y * scx_num::fmath::sin(by);
+            let f = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+            Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap()
+        };
+        let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let join = |(a, ia): (&Circle, Extent1d), (b, ib): (&Circle, Extent1d)| {
+            let outer = (b.point(ib.max()), false);
+            circles_run_on((a, ia, None), (b, ib, None), outer, REACH, ROUNDING).map(|(i, _)| i)
+        };
+        let (c, d) = (turned(0.0), turned(-phase));
+        let i = join((&c, of(-1.0, 0.0)), (&d, of(turns, turns + 1.0))).unwrap();
+        assert!(i.min() == -1.0 && (i.max() - 1.0).abs() <= 1e-14, "{i:?}");
+        let i = join((&d, of(turns, turns + 1.0)), (&c, of(1.0, 2.0))).unwrap();
+        assert!(d.point(i.max()).distance(c.point(2.0)) <= 1e-13, "{i:?}");
+        let far = turned(phase);
+        assert_eq!(
+            join((&c, of(-1.0, 0.0)), (&far, of(turns, turns + 1.0))),
+            None
+        );
+        let between = of(1.0, 2.000_005);
+        assert_eq!(join((&d, of(turns, turns + 1.0)), (&c, between)), None);
+    }
+
+    /// t2's case (review 1320M): the limit is a length, whatever the radius. On circles 2 and 10 km
+    /// in radius, in two frames a quarter turn apart, ends a little under the reach apart join, by a
+    /// gap or a lap, and ends a little over it, or 1.8e-5 apart, stay two, whichever piece runs in.
+    #[test]
+    fn pieces_of_a_wide_circle_join_by_a_length_not_an_angle() {
+        use core::f64::consts::FRAC_PI_2;
+        let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        for r in [10.0, 2e6, 1e7] {
+            let wide = |x: Vec3| {
+                let f = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+                Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+            };
+            let (c, d) = (wide(Vec3::X), wide(Vec3::Y));
+            for (gap, joins) in [
+                (0.0, true),
+                (0.98 * REACH, true),
+                (1.02 * REACH, false),
+                (1.8 * REACH, false),
+            ] {
+                for by in [gap, -gap] {
+                    // `d`'s angles are a quarter less than `c`'s.
+                    for (a, b, at) in [(&c, &d, -FRAC_PI_2), (&d, &c, FRAC_PI_2)] {
+                        let ib = of(at + by / r, at + 1.0);
+                        let outer = b.point(ib.max());
+                        let run = circles_run_on(
+                            (a, of(-1.0, 0.0), None),
+                            (b, ib, None),
+                            (outer, false),
+                            REACH,
+                            ROUNDING,
+                        );
+                        assert_eq!(run.is_some(), joins, "{r} {by:e}");
+                        if let Some((i, _)) = run {
+                            assert_eq!(i.min(), -1.0);
+                            assert!(a.point(i.max()).distance(outer) <= 3e-15 * r + 1e-14);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fn sampled(mm: f64, owed: Owed) -> Recorded {
         record(mm, Basis::Sampled { owed })
@@ -5616,6 +6862,7 @@ mod circle_join_tests {
         let (i, r) = circles_run_on(
             (&circle(0.0, false), quarter, a),
             (&circle(off, true), quarter, b),
+            (circle(off, true).point(quarter.max()), false),
             REACH,
             ROUNDING,
         )
@@ -5829,5 +7076,403 @@ mod corner_tests {
         assert!(stays(&wall(&[[2.0, 3.0], [0.0, 3.0]])));
         // 8.5 degrees: the corner would go 2.4e-5
         assert!(!stays(&wall(&[[4.0, 0.3], [4.0, 3.0], [0.0, 3.0]])));
+    }
+}
+
+/// [`edge_stays`]: the angle is held along the whole edge, both ends too (PF7546, t2 1280G).
+#[cfg(test)]
+mod edge_tests {
+    use super::{Budget, Meet, Stop, corner_stays, edge_stays, wall_normal};
+    use scx_brep::UseGeom;
+    use scx_curve::{Curve, Curve2, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    use std::sync::Arc;
+
+    const TOL: f64 = 1e-5;
+    const ROUNDING: f64 = 1e-12;
+    const SHIFT: f64 = 4e-6;
+
+    fn bilinear(at: [[f64; 3]; 4]) -> Surface {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let n = NurbsSurface::new(k(), k(), Net::new(2, 2, at.to_vec()).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    /// `(10 s, t, (c0 + (c1 - c0) s) t)`, by `s` then `t`, or the other way round, which turns its
+    /// normal round.
+    fn wall([c0, c1]: [f64; 2], turned: bool) -> Surface {
+        let [a, b, c, d] = [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, c0],
+            [10.0, 0.0, 0.0],
+            [10.0, 1.0, c1],
+        ];
+        bilinear(if turned { [a, c, b, d] } else { [a, b, c, d] })
+    }
+
+    /// The net `z = 4e-6` the face at `z = 0` goes onto, either side up.
+    fn on(turned: bool) -> Surface {
+        let at = |x: f64, y: f64| [x, y, SHIFT];
+        let [a, b, c, d] = [at(0.0, -5.0), at(0.0, 5.0), at(10.0, -5.0), at(10.0, 5.0)];
+        bilinear(if turned { [a, c, b, d] } else { [a, b, c, d] })
+    }
+
+    /// Whether the edge at `t = 0` of `wall`, `s` its `v` where `turned`, stays on `on(net)`.
+    fn stays(net: bool, wall: &Surface, turned: bool) -> bool {
+        let along = if turned {
+            Vec2::new(0.0, 1.0)
+        } else {
+            Vec2::new(1.0, 0.0)
+        };
+        let image = UseGeom::Pcurve {
+            curve: Curve2::Line(Line2::new(Point2::new(0.0, 0.0), along).unwrap()),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let mut budget = Budget::new(10_000);
+        let sizes = [ROUNDING, TOL];
+        edge_stays(
+            &on(net),
+            ((wall, None), &image),
+            SHIFT,
+            sizes,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_wall_whose_slope_changes_along_the_edge_does_not_take_a_shift() {
+        // where the twisted wall meets the net at s = 0: 4e-5 from the old edge
+        let met = wall([0.1, 0.9], false).point(Point2::new(0.0, 4e-5));
+        assert!(met.distance(Point3::new(0.0, 4e-5, SHIFT)) < 1e-15);
+        for net in [false, true] {
+            for turned in [false, true] {
+                let stays = |c: [f64; 2]| stays(net, &wall(c, turned), turned);
+                let what = format!("{net} {turned}");
+                // its slope at the middle, all along: the edge goes 8.9e-6
+                assert!(stays([0.5, 0.5]), "{what}");
+                assert!(!stays([0.1, 0.9]), "{what}");
+                assert!(!stays([0.9, 0.1]), "{what}");
+                // twisted, and steep enough at its worst end: 8.9e-6 there
+                assert!(stays([0.5, 0.9]), "{what}");
+                // the slope it has at an end, all along: 4e-5
+                assert!(!stays([0.1, 0.1]), "{what}");
+                // one that runs on in the net
+                assert!(!stays([0.0, 0.0]), "{what}");
+            }
+        }
+    }
+
+    /// `(10 s, t, z(s, t))` of degree 2 in both, `z` by its control heights, `s` then `t`.
+    fn bent(z: [[f64; 3]; 3], turned: bool) -> Surface {
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let at = |s: usize, t: usize| [5.0 * s as f64, 0.5 * t as f64, z[s][t]];
+        let points = (0..9)
+            .map(|i| (i / 3, i % 3))
+            .map(|(i, j)| if turned { at(j, i) } else { at(i, j) })
+            .collect();
+        let net = NurbsSurface::new(k(), k(), Net::new(3, 3, points).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(net))
+    }
+
+    #[test]
+    fn a_curved_wall_takes_a_shift_where_it_is_steep_along_the_whole_edge() {
+        for net in [false, true] {
+            for turned in [false, true] {
+                let what = format!("{net} {turned}");
+                // slope 0.5 at the edge, more above it
+                let row = [0.0, 0.25, 1.0];
+                assert!(stays(net, &bent([row; 3], turned), turned), "{what}");
+                // slopes 1, 0.02, 1 at s = 0, 0.5, 1: steep at both ends, not between
+                let end = [0.0, 0.5, 1.0];
+                let dips = bent([end, [0.0, -0.48, 1.0], end], turned);
+                assert!(!stays(net, &dips, turned), "{what}");
+            }
+        }
+    }
+
+    /// Whether the corner of two walls at their points `at` stays; `None` where one has no normals.
+    fn corner_of(on: Vec3, walls: [super::On<'_>; 2], at: [Point2; 2], by: f64) -> Option<bool> {
+        let [p, q] = [0, 1].map(|i| wall_normal(&(walls[i], at[i]), [ROUNDING, TOL]));
+        let (p, q) = (p?, q?);
+        let stays = corner_stays(on, [&p, &q], Meet::Corner, [by, ROUNDING], TOL);
+        let turned = corner_stays(on, [&q, &p], Meet::Corner, [by, ROUNDING], TOL);
+        assert_eq!(stays, turned);
+        Some(stays)
+    }
+
+    /// The corner at the origin of two walls through it with normals `a` and `b`, as nets.
+    fn corner(on: Vec3, a: [f64; 3], b: [f64; 3], by: f64) -> bool {
+        let wall = |n: [f64; 3]| {
+            let n = Vec3::new(n[0], n[1], n[2]);
+            let u = n.cross(Vec3::new(0.0, 0.0, 1.0));
+            let v = n.cross(u);
+            let at = |s: f64, t: f64| u * s + v * t;
+            let c = [at(0.0, 0.0), at(0.0, 5.0), at(5.0, 0.0), at(5.0, 5.0)];
+            bilinear(c.map(|p| [p.x, p.y, p.z]))
+        };
+        let (a, b) = (wall(a), wall(b));
+        corner_of(on, [(&a, None), (&b, None)], [Point2::new(0.0, 0.0); 2], by).unwrap()
+    }
+
+    #[test]
+    fn a_corner_on_a_shallow_line_of_two_steep_walls_does_not_take_a_shift() {
+        for up in [1.0, -1.0] {
+            let on = Vec3::new(0.0, 0.0, up);
+            // z = c x + y and z = c x - y meet in (1, 0, c)
+            let two = |c: f64, by: f64| {
+                let (a, b) = ([c, 1.0, -1.0], [c, -1.0, -1.0]);
+                let stays = corner(on, a, b, by);
+                assert_eq!(stays, corner(on, b, a, by));
+                stays
+            };
+            // 4e-5 and 8.9e-6
+            assert!(!two(0.1, SHIFT));
+            assert!(two(0.5, SHIFT));
+            // a shift within the rounding: 1e-4 and 1e-10
+            assert!(!two(1e-9, 1e-13));
+            assert!(two(1e-3, 1e-13));
+        }
+    }
+
+    /// A face that ends at a crease of its net, its box a few ulps past the knot, is read on its own
+    /// side of the crease: run on by its own plane there, whichever end the crease is at.
+    #[test]
+    fn a_wall_that_ends_at_a_crease_is_read_on_its_own_side() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let past = |t: f64| 4.0 * f64::EPSILON * t;
+        for c in [0.1, 0.5] {
+            for low in [false, true] {
+                let n = Vec3::new(c, 1.0, -1.0);
+                let u = n.cross(up);
+                let v = n.cross(u) * 5.0;
+                // the wall, the crease through the origin, and past it a wall square to the first
+                let mut rows = [u * -5.0, Vec3::ZERO, n * 5.0];
+                let mut box_ = [0.0, 0.5 + past(0.5)];
+                if low {
+                    rows.reverse();
+                    box_ = [0.5 - past(0.5), 1.0];
+                }
+                let points = rows
+                    .iter()
+                    .flat_map(|&p| [p, p + v])
+                    .map(|p| [p.x, p.y, p.z])
+                    .collect();
+                let bent = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+                let flat = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let net = Net::new(3, 2, points).unwrap();
+                let a = NurbsSurface::new(bent, flat, net, None).unwrap();
+                let a = Surface::Nurbs(Arc::new(a));
+                let face = Extent2d::from_bounds(box_[0], 0.0, box_[1], 1.0);
+                // the other wall of `a_corner_on_a_shallow_line_of_two_steep_walls...`
+                let (x, y) = (Vec3::new(1.0, 0.0, c), Vec3::new(0.0, 1.0, -1.0));
+                let at = |s: f64, t: f64| {
+                    let p = x * s + y * t;
+                    [p.x, p.y, p.z]
+                };
+                let b = bilinear([at(0.0, 0.0), at(0.0, 5.0), at(5.0, 0.0), at(5.0, 5.0)]);
+                let at = [Point2::new(0.5, 0.0), Point2::new(0.0, 0.0)];
+                let stays = corner_of(up, [(&a, face), (&b, None)], at, SHIFT);
+                assert_eq!(stays, Some(c > 0.2), "{c} {low}");
+            }
+        }
+    }
+
+    /// A wall whose last span is a millionth of its parameters and a micron long, and slows to
+    /// 1e-9 at its end: its speed there times its width is 2e-15, and it is still the wall. It
+    /// leaves the flat at a slope of 0.1 where the span before it leaves at 1, and the edge goes
+    /// 4.02e-5.
+    #[test]
+    fn a_short_last_span_that_slows_at_its_end_is_not_left_out() {
+        let h = 1.0 + 1e-6;
+        let rows = [
+            (-1.0, 1.0001),
+            (-0.5, 0.5001),
+            (0.0, 0.0001),
+            (0.001 - 1e-15, 1e-16),
+            (0.001, 0.0),
+        ];
+        for turned in [false, true] {
+            let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, h, h, h]).unwrap();
+            let l = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let at = |i: usize, j: usize| [rows[i].0, j as f64, rows[i].1];
+            let net = if turned {
+                let p = (0..10).map(|n| at(n % 5, n / 5)).collect();
+                NurbsSurface::new(l, k, Net::new(2, 5, p).unwrap(), None)
+            } else {
+                let p = (0..10).map(|n| at(n / 2, n % 2)).collect();
+                NurbsSurface::new(k, l, Net::new(5, 2, p).unwrap(), None)
+            };
+            let wall = Surface::Nurbs(Arc::new(net.unwrap()));
+            let uv = |u: f64, v: f64| {
+                if turned {
+                    Point2::new(v, u)
+                } else {
+                    Point2::new(u, v)
+                }
+            };
+            // where the wall meets the net: the last span, 4.02e-5 from its end
+            let end = wall.point(uv(h, 0.0));
+            let (mut lo, mut hi) = (1.0, h);
+            for _ in 0..80 {
+                let mid = 0.5 * (lo + hi);
+                if wall.point(uv(mid, 0.0)).z > SHIFT {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let moved = wall.point(uv(lo, 0.0)).distance(end);
+            assert!((4.0e-5..4.1e-5).contains(&moved), "{moved}");
+            let across = if turned {
+                Vec2::new(1.0, 0.0)
+            } else {
+                Vec2::new(0.0, 1.0)
+            };
+            let image = UseGeom::Pcurve {
+                curve: Curve2::Line(Line2::new(uv(h, 0.0), across).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            let square = bilinear([
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 1.0],
+            ]);
+            for net in [false, true] {
+                let (mut budget, stop) = (Budget::new(10_000), Stop::new());
+                let sizes = [ROUNDING, TOL];
+                let along = ((&wall, None), &image);
+                let stays = edge_stays(&on(net), along, SHIFT, sizes, &mut budget, &stop);
+                assert!(!stays.unwrap(), "{turned} {net}");
+            }
+            let at = [uv(h, 0.0), Point2::new(0.001, 0.0)];
+            let up = Vec3::new(0.0, 0.0, 1.0);
+            let stays = corner_of(up, [(&wall, None), (&square, None)], at, SHIFT);
+            assert_ne!(stays, Some(true), "{turned}");
+        }
+    }
+
+    /// `(x, x - 262144 x^2)` for `x = u - h` in `[-1/8, 1/8]`: it leaves the origin at a slope of 1
+    /// and turns back under 1e-6, so a flat 4e-6 up never meets it.
+    const TURNS_BACK: [(f64, f64); 3] = [(-0.125, -4096.125), (0.0, 4096.0), (0.125, -4095.875)];
+
+    /// 0, 2^40 and 2^44: at the last two, numbers stand 2.4e-4 and 3.9e-3 apart.
+    const FAR: [f64; 3] = [0.0, 1_099_511_627_776.0, 17_592_186_044_416.0];
+
+    fn far_knots(h: f64) -> KnotVector {
+        let (lo, hi) = (h - 0.125, h + 0.125);
+        KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).unwrap()
+    }
+
+    /// However far from the origin the parameters stand, what is proved of a wall is of the whole
+    /// way about its corner, though the way is less than half the step between two numbers there.
+    #[test]
+    fn a_wall_at_a_far_parameter_is_read_over_the_whole_way() {
+        for h in FAR {
+            for turned in [false, true] {
+                let l = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let at = |i: usize, j: usize| [TURNS_BACK[i].0, j as f64, TURNS_BACK[i].1];
+                let net = if turned {
+                    let p = (0..6).map(|n| at(n % 3, n / 3)).collect();
+                    NurbsSurface::new(l, far_knots(h), Net::new(2, 3, p).unwrap(), None)
+                } else {
+                    let p = (0..6).map(|n| at(n / 2, n % 2)).collect();
+                    NurbsSurface::new(far_knots(h), l, Net::new(3, 2, p).unwrap(), None)
+                };
+                let wall = Surface::Nurbs(Arc::new(net.unwrap()));
+                let o = if turned {
+                    Point2::new(0.5, h)
+                } else {
+                    Point2::new(h, 0.5)
+                };
+                assert!(wall.point(o).distance(Point3::new(0.0, 0.5, 0.0)) < 1e-9);
+                let square = bilinear([
+                    [-1.0, 0.5, -1.0],
+                    [-1.0, 0.5, 1.0],
+                    [1.0, 0.5, -1.0],
+                    [1.0, 0.5, 1.0],
+                ]);
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                let at = [o, Point2::new(0.5, 0.5)];
+                // both orders in `corner_of`
+                let stays = corner_of(up, [(&wall, None), (&square, None)], at, SHIFT);
+                assert_ne!(stays, Some(true), "{h} {turned}");
+            }
+        }
+    }
+
+    /// The same of the edge two walls share, where they run on in each other.
+    #[test]
+    fn a_shared_edge_at_a_far_parameter_is_read_over_the_whole_way() {
+        let plane = bilinear([
+            [-1.0, 0.0, -1.0],
+            [-1.0, 0.0, 1.0],
+            [1.0, 0.0, -1.0],
+            [1.0, 0.0, 1.0],
+        ]);
+        let wall = ((&plane, None), Point2::new(0.5, 0.5));
+        let n = wall_normal(&wall, [ROUNDING, TOL]).unwrap();
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        for h in FAR {
+            for ends in [false, true] {
+                let stays = |rows: [(f64, f64); 3]| {
+                    let p = rows.iter().map(|&(x, z)| [x, 0.0, z]).collect();
+                    let c = NurbsCurve::new(far_knots(h), p, None).unwrap();
+                    let c = Curve::Nurbs(Arc::new(c));
+                    let meet = Meet::Edge((&c, h, ends));
+                    corner_stays(up, [&n, &n], meet, [SHIFT, ROUNDING], TOL)
+                };
+                assert!(!stays(TURNS_BACK), "{h} {ends}");
+                let straight = [(-0.125, -0.125), (0.0, 0.0), (0.125, 0.125)];
+                assert!(stays(straight), "{h} {ends}");
+            }
+        }
+    }
+
+    /// A wall that leaves the flat by 5e-10 crosses it: a shift of 1e-13 moves the corner, and the
+    /// edge, by 2e-4, however near to a tangent join the sine looks.
+    #[test]
+    fn a_wall_almost_in_the_flat_does_not_take_a_rounding() {
+        let square = [0.0, 1.0, 0.0];
+        for up in [1.0, -1.0] {
+            let n = Vec3::new(0.0, 0.0, up);
+            assert!(!corner(n, [5e-10, 0.0, -1.0], square, 1e-13));
+            assert!(!corner(n, square, [5e-10, 0.0, -1.0], 1e-13));
+            assert!(corner(n, [1e-3, 0.0, -1.0], square, 1e-13));
+        }
+        for turned in [false, true] {
+            let stays = |c: f64| {
+                let along = if turned {
+                    Vec2::new(0.0, 1.0)
+                } else {
+                    Vec2::new(1.0, 0.0)
+                };
+                let image = UseGeom::Pcurve {
+                    curve: Curve2::Line(Line2::new(Point2::new(0.0, 0.0), along).unwrap()),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let wall = wall([c, c], turned);
+                let (mut budget, stop) = (Budget::new(10_000), Stop::new());
+                let sizes = [ROUNDING, TOL];
+                edge_stays(
+                    &on(false),
+                    ((&wall, None), &image),
+                    1e-13,
+                    sizes,
+                    &mut budget,
+                    &stop,
+                )
+                .unwrap()
+            };
+            assert!(!stays(5e-10) && stays(1e-3), "{turned}");
+        }
     }
 }

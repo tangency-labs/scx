@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Row `PF9472`: blends of exactly half the width of the face between them, and a hair
+//! Rows `PF9472`, `PF9473`: blends of exactly half the width of the face between them, and a hair
 //! to either side of it.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -132,6 +132,10 @@ fn takes(
     let asked: usize = calls.iter().map(Vec::len).sum();
     assert_eq!(m.named, asked, "{case} {u:?}");
     crate::sc::sound(case, &m.body);
+}
+
+fn twin(b: &Brep) -> Brep {
+    scx_bodyq::nurbs_twin(b, &[]).unwrap().body
 }
 
 const UNDER: [Under; 2] = [Under(Proofs::Prove, true), Under(Proofs::Sample, true)];
@@ -292,6 +296,82 @@ fn a_square_bar_s_long_edges_at_half_its_width_leave_a_rod_or_a_square() {
                     takes(&case, &b, core::slice::from_ref(&long), &size, u, want);
                 }
             }
+        }
+    }
+}
+
+/// Every edge of a cube and of a square bar at half the width: rounds leave the ball and the
+/// capsule, chamfers the rhombic dodecahedron (a quarter of the cube, twelve faces) and the same
+/// drawn out by 10 of the square on its corners.
+/// Each edge asked names a face: an application takes a blend that names none for one that did
+/// nothing (row `PF9473`).
+#[test]
+fn every_edge_at_half_the_width_leaves_the_ball_or_the_dodecahedron() {
+    use core::f64::consts::PI;
+    for (z, long) in [(20.0, 0.0), (30.0, 10.0)] {
+        for (at, p) in places() {
+            let b = prism(&[[0.0, 0.0], [20.0, 0.0], [20.0, z], [0.0, z]], 20.0, &p);
+            let all: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+            let ball = 4000.0 / 3.0 * PI + 100.0 * PI * long;
+            for u in UNDER {
+                let case = format!("{z} {at}");
+                let faces = if long > 0.0 { 3 } else { 1 };
+                let want = (400.0 * z - ball, 1e-6, faces);
+                takes(
+                    &case,
+                    &b,
+                    core::slice::from_ref(&all),
+                    &Size::Radius(mm(10.0)),
+                    u,
+                    want,
+                );
+                let size = Size::Chamfer(Chamfer::Equal(mm(10.0)));
+                let want = (400.0 * z - 2000.0 - 200.0 * long, 1e-6, 12);
+                takes(&case, &b, core::slice::from_ref(&all), &size, u, want);
+            }
+        }
+        // the same body on nets that are not read as planes: exact ones, as those of a tilted body
+        // are not to the last digit (refused there)
+        let p = Place::new([0.0; 3], 0.0, 0.0);
+        let b = prism(&[[0.0, 0.0], [20.0, 0.0], [20.0, z], [0.0, z]], 20.0, &p);
+        let ball = 4000.0 / 3.0 * PI + 100.0 * PI * long;
+        let net = twin(&b);
+        let all: Vec<EdgeId> = net.edges().map(scx_brep::Edge::id).collect();
+        let u = Under(Proofs::Prove, false);
+        let want = (400.0 * z - ball, 1e-6, if long > 0.0 { 3 } else { 1 });
+        takes("nets", &net, &[all], &Size::Radius(mm(10.0)), u, want);
+    }
+}
+
+/// The size a larger round is refused naming builds: 10 on the cube of 20, for 10.001 and 12.
+#[test]
+fn a_cube_s_round_past_half_its_side_names_the_ball_s() {
+    let p = Place::new([0.0; 3], 0.0, 0.0);
+    let b = prism(
+        &[[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+        20.0,
+        &p,
+    );
+    let all: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+    let ball = 8000.0 - 4000.0 / 3.0 * core::f64::consts::PI;
+    for u in UNDER {
+        for r in [10.001, 12.0] {
+            let Err(e) = blends(&b, core::slice::from_ref(&all), &Size::Radius(mm(r)), u) else {
+                panic!("{r} built");
+            };
+            let InsertError::TooLarge { fits, .. } = e else {
+                panic!("{r}: {e:?}");
+            };
+            assert!((fits - 10.0).abs() < 1e-9, "{r}: {fits}");
+            let size = Size::Radius(mm(fits));
+            takes(
+                "named",
+                &b,
+                core::slice::from_ref(&all),
+                &size,
+                u,
+                (ball, 1e-6, 1),
+            );
         }
     }
 }

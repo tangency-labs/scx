@@ -46,9 +46,9 @@
 //   top    10931.104571    10920.267388    10918.619372
 //   chain                  10919.541919    10917.831527
 //
-// Known: PF7546 (the NURBS form's join keeps faces the plain one does not). At size 3 on `s`
-// solidcore gives the straight end of the contact line a face of its own, 9 faces for 8. The join
-// on a curvature round, whose flat top touches the round with equal curvature, builds since PF7660.
+// The NURBS form's join has the plain one's faces (PF7546). At size 3 on `s` solidcore gives the
+// straight end of the contact line a face of its own, 9 faces for 8. The join on a curvature round,
+// whose flat top touches the round with equal curvature, builds since PF7660.
 
 describe("spline_plate", "A plate with a spline side, its top edge rounded, the flat top's outline pulled up and joined");
 

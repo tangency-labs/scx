@@ -1,5 +1,17 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc
+
+point final
+  note The full acid test, all 7 stages: five rings of 24 bores, seven bosses, shell 2, the cut at z 61 with both sides kept, and the upper one's mirror image in z 140: three bodies. Derived volume 323837.416: 110759.901 under the cut, 106538.757 over it and in its image, each held to 0.05. 907 faces on scx, 1003 on solidcore.
+  mode sample
+  runs full
+  param bosses yes
+  param half mirrored
+  param holes five_rings
+  param nurbs off
+  param wall 2.0
+  pin {"area":320026.97872782144,"edges":2816,"faces":1003,"outcome":"valid","rank":4,"vertices":1752,"volume":323837.4160302986}
+  expect match
 
 point one
   note Control: one bore. Derived volume 103844.003.

@@ -456,3 +456,83 @@ fn a_lone_nurbs_round_has_no_rails() {
     );
     assert_eq!(err.kind(), scx_num::error::ErrorKind::Exhausted);
 }
+
+#[test]
+fn adjacent_spheres_are_not_each_others_rounds() {
+    use scx_boolean::{BooleanOp, boolean};
+
+    let sphere = |z| {
+        let frame = Frame::new(Point3::new(0., 0., z), Vec3::Z, Vec3::X).unwrap();
+        with_cx(|cx| scx_make::sphere(&frame, mm(5.), cx))
+            .unwrap()
+            .body
+    };
+    let (a, b) = (sphere(0.), sphere(4.));
+    for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+        let solid = with_cx(|cx| boolean(&a, &b, op, cx)).unwrap().body;
+        assert_eq!(solid.faces().len(), 2);
+        for f in solid.faces() {
+            let NotAFillet::BallOffRound { edge } = why(&solid, f.id()) else {
+                panic!("a sphere on the far side is not a round");
+            };
+            assert!(solid.edge(edge).unwrap().fins().any(|g| g.face != f.id()));
+        }
+    }
+}
+
+/// Three balls that overlap, each beside the other two, and a post's cap of two spheres, the
+/// first beside the rim's round: every face gets an answer, the round is still found, and a
+/// sphere beside a sphere is no ball round.
+#[test]
+fn spheres_beside_spheres_and_a_round_are_each_answered() {
+    use scx_boolean::{BooleanOp, boolean};
+
+    let ball = |x, y| {
+        let frame = Frame::new(Point3::new(x, y, 0.), Vec3::Z, Vec3::X).unwrap();
+        with_cx(|cx| scx_make::sphere(&frame, mm(5.), cx))
+            .unwrap()
+            .body
+    };
+    let join = |a: &Brep, b: &Brep| with_cx(|cx| boolean(a, b, BooleanOp::Union, cx)).unwrap();
+    let two = join(&ball(0., 0.), &ball(6., 0.)).body;
+    let three = join(&two, &ball(3., 5.)).body;
+    assert_eq!(three.faces().len(), 3);
+    for f in three.faces() {
+        assert!(matches!(
+            why(&three, f.id()),
+            NotAFillet::BallOffRound { .. }
+        ));
+    }
+
+    // The capped post of `a_ring_between_a_post_and_its_spherical_cap_...`, a tighter sphere on
+    // its cap.
+    let o = p(0.0, 3.0);
+    let centre = p(3.0, 3.0 + 7.0_f64.sqrt());
+    let on_cap = o + (centre - o) * (5.0 / 4.0);
+    let (split, o2) = (p(1.4, 7.8), p(0.0, 5.0));
+    let top = p(0.0, 5.0 + (split - o2).length());
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(4.0, 0.0)),
+        Segment::line(p(4.0, 0.0), p(4.0, centre.y)),
+        Segment::arc(centre, p(4.0, centre.y), on_cap, Sense::Forward),
+        Segment::arc(o, on_cap, split, Sense::Forward),
+        Segment::arc(o2, split, top, Sense::Forward),
+        Segment::line(top, p(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let post = scx_make::revolve(
+        &region,
+        &upright(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let face = |i: usize| wall(&post.faces.walls[0][i]);
+    for cap in [face(3), face(4)] {
+        assert!(matches!(
+            why(&post.body, cap),
+            NotAFillet::BallOffRound { .. }
+        ));
+    }
+    assert_eq!(found(&post.body, face(2)).faces(), &[face(2)]);
+}

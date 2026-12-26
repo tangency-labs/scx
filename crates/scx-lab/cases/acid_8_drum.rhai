@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-// Acid test 8, stage 5 (PF7690). The shape is from the CAD acid tests of
+// Acid test 8, stages 1 to 7 (PF7690, PF9590); the point `final` is the whole test. The shape is from the CAD acid tests of
 // github.com/theironchef/cad-acid-tests (Apache-2.0), made here again from its plain dimensions.
 //
 // The shape: a drum r 50, 120 high.
@@ -9,6 +9,8 @@
 //   shell   closed, a wall of `wall` inside the faces. A bore grown by the wall runs into its
 //           neighbour's, so a whole ring makes one void all the way round. A boss's radius is
 //           the wall at 2, so the bosses stay solid.
+//   half    with a wall, the drum cut at z 61, one side of it or `both`; `mirrored`: both, and the
+//           upper side's mirror image in z 140 beside them.
 //
 // Truth: volumes after the shell, derived from the dimensions, no kernel in it. The void is the
 // cylinder r 48, 116 high, less the bores grown to r 5 from 28 outward; two neighbours overlap in
@@ -24,7 +26,8 @@
 //   five rings + bosses           217298.662   (the acid test's own stage 5)
 //   ring, the part under z 61      74875.659   (the ring less 59 of the drum with 57 of the void)
 //   no hole, the part under z 61   52037.341   (61 of the drum less 59 of the void)
-// Not in the lab yet: stage 7, the upper half mirrored in z 140.
+//   five rings + bosses, under z 61 110759.901   (the cut is 1 over the middle of the third ring)
+//   the same, over z 61           106538.757   (the two add to 217298.658)
 //
 // PF7690, repaired: where two bores grown by the wall are proved to overlap, scx splits all the bores
 // off the void at once. Before, the ring went hole by hole and took about twice the pin's time, and
@@ -36,7 +39,7 @@ let holes  = choice("holes", "one", ["none", "one", "two", "three", "every_secon
 let bosses = choice("bosses", "no", ["no", "yes"]);
 let wall   = param("wall", 2.0, #{ min: 0.0, max: 2.9, unit: "mm" });   // 0: no shell
 
-let half   = choice("half", "whole", ["whole", "upper", "lower"]);     // with a wall: one side of z 61
+let half   = choice("half", "whole", ["whole", "upper", "lower", "both", "mirrored"]);     // with a wall
 
 let up = [0.0, 0.0, 1.0];
 let x  = [1.0, 0.0, 0.0];
@@ -85,20 +88,44 @@ if wall > 0.0 {
     }
     show(out);
     if half != "whole" {
-        // stage 6: the drum cut through at z 61 opens the void; the test keeps both sides, the lab one at a time
+        // stage 6: the drum cut through at z 61 opens the void
         let cut = sheet(frame([-60.0, -60.0, 61.0], x, [0.0, 0.0, -1.0]), line(120.0), 120.0);
-        out = split(out, cut, [49.0, 0.0, if half == "upper" { 90.0 } else { 40.0 }]);
-        let below = switch `${half} ${holes} ${bosses} ${wall}` {
-            "lower none no 2.0" => 52037.341,
-            "lower ring no 2.0" => 74875.659,
-            _ => 0.0,    // not derived
-        };
-        if below > 0.0 {
-            expect(out, #{ check: "clean", solids: 1, volume: [below, 0.01] });
-        } else {
-            expect(out, #{ check: "clean", solids: 1 });
+        let sides = switch half { "upper" => ["upper"], "lower" => ["lower"], _ => ["lower", "upper"] };
+        let made = [];
+        for side in sides {
+            // a point in the drum's wall, between two rings
+            let part = split(out, cut, [49.0, 0.0, if side == "upper" { 90.0 } else { 30.0 }]);
+            let known = switch `${side} ${holes} ${bosses} ${wall}` {
+                "lower none no 2.0" => 52037.341,
+                "lower ring no 2.0" => 74875.659,
+                "lower five_rings yes 2.0" => 110759.901,
+                "upper five_rings yes 2.0" => 106538.757,
+                _ => 0.0,    // not derived
+            };
+            let tol = if holes == "five_rings" { 0.05 } else { 0.01 };
+            if known > 0.0 {
+                expect(part, #{ check: "clean", solids: 1, volume: [known, tol] });
+            } else {
+                expect(part, #{ check: "clean", solids: 1 });
+            }
+            made.push(part);
         }
-        show(out);
+        if half == "mirrored" {
+            let image = mirrored(made[1], [0.0, 0.0, 140.0], up);
+            if holes == "five_rings" && bosses == "yes" && wall == 2.0 {
+                expect(image, #{ check: "clean", solids: 1, volume: [106538.757, 0.05] });
+            } else {
+                expect(image, #{ check: "clean", solids: 1 });
+            }
+            made.push(image);
+        }
+        if made.len() > 1 {
+            let all = bodies(made);
+            expect(all, #{ check: "clean", solids: made.len() });
+            show(all);
+        } else {
+            show(made[0]);
+        }
     }
 }
 
@@ -109,6 +136,7 @@ gate(#{ });
 gate(#{ holes: "ring" });
 gate(#{ holes: "none", half: "lower" });
 gate(#{ holes: "five_rings", bosses: "yes" });
+gate(#{ holes: "five_rings", bosses: "yes", half: "mirrored" });
 gate(#{ holes: "two" });
 gate(#{ holes: "three" });
 gate(#{ holes: "every_second" });

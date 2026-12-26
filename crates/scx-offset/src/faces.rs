@@ -6,11 +6,12 @@ use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Face, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::units::Length;
 use scx_surface::Surface;
 
 use crate::error::{OffsetFacesError, OffsetSurfaceError, Part};
-use crate::surface::{SurfaceOffset, offset_over};
+use crate::surface::{Apex, SurfaceOffset, offset_with};
 
 /// One face's offset.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +36,7 @@ pub struct FaceOffset {
 /// `S_u x S_v`. Each surface is offset by kind over the face's box in uv (a cone's limit
 /// over the face's extent, the radii it reaches)
 /// ([`offset_surface`](crate::offset_surface)); the faces' edges and their neighbours are not touched.
+/// What an offset rests on without proof is [`Surface::offset_rests_on`]'s to say, of the face's surface.
 ///
 /// # Errors
 ///
@@ -51,6 +53,19 @@ pub fn offset_surfaces(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<FaceOffset>, OffsetFacesError> {
+    surfaces_with(body, asks, Apex::Carried, aim, budget, stop)
+}
+
+/// [`offset_surfaces`] with the [`Apex`] rule named: under [`Apex::Rim`] the caller makes the
+/// edge an apex moved off the axis leaves.
+pub(crate) fn surfaces_with(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    apex: Apex,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<FaceOffset>, OffsetFacesError> {
     let made = offsets_by(body, asks, stop, |face, along| {
         // A cone's limit is judged on the radii the face reaches, so it reads the face's
         // extent (research 81 §45); a fit covers the enclosure, which holds every pcurve.
@@ -58,7 +73,15 @@ pub fn offset_surfaces(
             Surface::Cone(_) => face.uv_extent(),
             _ => face.uv_box(),
         };
-        offset_over(face.surface(), along, reach, aim, budget, stop)
+        offset_with(
+            face.surface(),
+            along,
+            (reach, None),
+            apex,
+            (aim, None, Proofs::Prove),
+            budget,
+            stop,
+        )
     })?;
     Ok(made
         .into_iter()
@@ -95,13 +118,16 @@ pub(crate) fn offsets_naming_least_fold<T>(
     offsets_naming(body, asks, stop, true, make)
 }
 
-fn offsets_naming<T>(
-    body: &Brep,
+/// The faces of `asks`, each with its distance and that distance along the face's natural normal.
+///
+/// # Errors
+///
+/// [`OffsetFacesError`] for the first face not in `body`, asked twice or with material on both
+/// sides.
+pub(crate) fn asked_faces<'a>(
+    body: &'a Brep,
     asks: &[(FaceId, Length)],
-    stop: &Stop,
-    least: bool,
-    mut make: impl FnMut(Face<'_>, Length) -> Result<T, OffsetSurfaceError>,
-) -> Result<Vec<(FaceId, Length, Length, T)>, OffsetFacesError> {
+) -> Result<Vec<(Face<'a>, Length, Length)>, OffsetFacesError> {
     let mut seen = BTreeSet::new();
     let mut faces = Vec::with_capacity(asks.len());
     for &(id, distance) in asks {
@@ -117,6 +143,17 @@ fn offsets_naming<T>(
         };
         faces.push((face, distance, along));
     }
+    Ok(faces)
+}
+
+fn offsets_naming<T>(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    stop: &Stop,
+    least: bool,
+    mut make: impl FnMut(Face<'_>, Length) -> Result<T, OffsetSurfaceError>,
+) -> Result<Vec<(FaceId, Length, Length, T)>, OffsetFacesError> {
+    let faces = asked_faces(body, asks)?;
     let mut made = Vec::with_capacity(faces.len());
     for (i, &(face, distance, along)) in faces.iter().enumerate() {
         stop.check().map_err(|_| OffsetFacesError::Stopped)?;

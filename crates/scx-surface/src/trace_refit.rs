@@ -54,6 +54,7 @@ use scx_nurbs::short_runs::{
     CollapsedRun, SmoothedWindow, collapse_run, short_run, smooth_joints, smooth_window, up,
 };
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 
 use crate::Surface;
 use crate::no_width::{partial_bounds, partial_bounds_continued};
@@ -364,12 +365,9 @@ pub fn image_speed(s: &Surface, [u, v]: [[f64; 2]; 2]) -> Option<f64> {
     if !matches!(s, Surface::Nurbs(_)) {
         return speed_over(s, [[u0, u1], [v0, v1]]);
     }
-    let d = s.domain();
-    let parts =
-        |d: ParamDomain, lo: f64, hi: f64| d.wrapped(lo, hi).unwrap_or_else(|| vec![(lo, hi)]);
     let mut out = 0.0_f64;
-    for &(ua, ub) in &parts(d.u, u0, u1) {
-        for &(va, vb) in &parts(d.v, v0, v1) {
+    for &(ua, ub) in &s.parts_read(ParamAxis::U, u0, u1)? {
+        for &(va, vb) in &s.parts_read(ParamAxis::V, v0, v1)? {
             out = out.max(speed_over(s, [wide([ua, ub]), wide([va, vb])])?);
         }
     }

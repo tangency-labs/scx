@@ -66,6 +66,7 @@ use crate::insert::{Blended, InsertError, MadeFace};
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size};
 
+pub(crate) mod past_bevel;
 pub(crate) mod past_face;
 
 /// How far the column reaches past the floor below and the end face above, and the support
@@ -2288,6 +2289,15 @@ pub(crate) fn round_past_opening(
     let Columns::Made(columns) = columns(body, &plans, false, &mut meter, cx)? else {
         return Ok(None);
     };
+    // another solid in an opening is filled over and cut out again, made anew: set aside instead
+    // (row PF9243)
+    let boxes: Vec<_> = columns.iter().map(|c| c.col.bounding_box()).collect();
+    let set_aside = crate::set_aside::around(body, &picked, &boxes, true, cx, |part, cx| {
+        round_past_opening(part, asks, opts, cx)
+    })?;
+    if let Some(made) = set_aside {
+        return Ok(made);
+    }
     let made = Made {
         size: Size::Radius(Length::from_mm(radius)),
         section: Section::Circle,
@@ -2364,6 +2374,27 @@ pub(crate) fn round_over_opening(
         Columns::Inapplicable => return Ok(Over::NotPlanned),
         Columns::Failed => return Ok(Over::Planned(None)),
     };
+    // as in [`round_past_opening`]; one that stands in the fill itself left the plan above
+    let boxes: Vec<_> = columns.iter().map(|c| c.col.bounding_box()).collect();
+    let mut planned = true;
+    let set_aside = crate::set_aside::around(body, &picked, &boxes, true, cx, |part, cx| {
+        Ok(
+            match round_over_opening(part, asks, opts, failed, meter.used(), parted, cx)? {
+                Over::NotPlanned => {
+                    planned = false;
+                    None
+                }
+                Over::Planned(made) => made.map(|made| *made),
+            },
+        )
+    })?;
+    if let Some(made) = set_aside {
+        return Ok(if planned {
+            Over::Planned(made.map(Box::new))
+        } else {
+            Over::NotPlanned
+        });
+    }
     let made = Made {
         size,
         section,

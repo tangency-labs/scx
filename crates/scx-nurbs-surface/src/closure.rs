@@ -39,7 +39,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 
 use crate::surface::{check_knots, line_on};
-use crate::{Net, NurbsSurface, ParamAxis};
+use crate::{Net, NurbsSurface, ParamAxis, SideOrigin};
 
 /// The basis of every answer here: read at samples.
 pub const BASIS: Basis = Basis::Sampled {
@@ -843,8 +843,12 @@ impl NurbsSurface<3> {
             _ => None,
         };
         let v = self.knot_vector(ParamAxis::V).clone();
-        let moved =
-            Self::new(u, v, points, weights)?.with_periods_of([None, self.period(ParamAxis::V)]);
+        // the new seam is an inner line of the old net
+        let ([_, _, a2, a3], [_, _, b2, b3]) = (*above.side_origins(), *below.side_origins());
+        let unstated = SideOrigin::Unstated;
+        let sides = [unstated, unstated, a2.joined(b2), a3.joined(b3)];
+        let moved = Self::remade(u, v, points, weights, sides)?
+            .with_periods_of([None, self.period(ParamAxis::V)]);
         moved.with_period(axis)
     }
 
@@ -1098,8 +1102,15 @@ impl NurbsSurface<3> {
         };
         check_knots(&u, &v).ok()?;
         let [pu, pv] = self.periods();
+        // Whole lines, bit for bit: a side across them is each copy's own. The end lines may be the
+        // other end's, one curve with them to rounding.
+        let [u0, u1, v0, v1] = *self.side_origins();
+        let sides = match axis {
+            ParamAxis::U => [u0.joined(u1).older(), u0.joined(u1).older(), v0, v1],
+            ParamAxis::V => [u0, u1, v0.joined(v1).older(), v0.joined(v1).older()],
+        };
         Some(
-            Self::from_valid_parts(u, v, points, rational).with_periods_of(match axis {
+            Self::from_valid_parts(u, v, points, rational, sides).with_periods_of(match axis {
                 ParamAxis::U => [None, pv],
                 ParamAxis::V => [pu, None],
             }),

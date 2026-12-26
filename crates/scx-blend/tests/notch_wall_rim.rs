@@ -14,7 +14,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -22,7 +22,7 @@ use scx_check::{Class, Scope};
 use scx_make::{Path, PathFrame, Piece, Shape, Turn, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -30,6 +30,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
+
+use super::small_turn::named;
 
 fn lines(points: &[(f64, f64)]) -> Vec<Segment> {
     points
@@ -483,6 +485,56 @@ fn a_twisted_edge_cut_in_two_rounds_as_one_face() {
     let [(v0, f0), (v1, f1)] = side_edge_rounded(60.0);
     assert!((v0 - v1).abs() < 1e-9, "{v0} {v1}");
     assert_eq!((f0, f1), (7, 7));
+}
+
+/// Row `PF7141`: the same edge cut in three and chamfered 1 is one face, at the whole edge's
+/// volume, and it names all three pieces: a pick saved on an edge between two of them, by its two
+/// faces, finds the one face by either name. In both modes, the pieces given either way.
+#[test]
+fn a_twisted_edge_cut_in_three_is_chamfered_as_one_face_that_names_each_piece() {
+    let whole = twisted_square(60.0);
+    let edge = whole
+        .edges()
+        .find(|e| {
+            let ends = [e.start(), e.end()].map(|v| v.point().z);
+            (ends[0] - ends[1]).abs() > 9.0
+        })
+        .unwrap();
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        panic!("a curve");
+    };
+    let at = |share: f64| interval.min() + share * (interval.max() - interval.min());
+    let edge = edge.id();
+    let mut draft = whole.edit();
+    let (_, second) = draft.split_edge(edge, at(0.3)).unwrap();
+    let (_, third) = draft.split_edge(second, at(0.7)).unwrap();
+    let cut = draft.finish(&Document::default()).unwrap().0;
+    for (proofs, order) in [
+        (Proofs::Prove, [edge, second, third]),
+        (Proofs::Sample, [third, second, edge]),
+    ] {
+        let chamfered = |body: &Brep, edges: Vec<EdgeId>| {
+            let ask = BlendAsk {
+                edges,
+                size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
+                section: Section::Chord,
+            };
+            let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            blend_with(body, &[ask], &BlendOptions::default(), &mut cx).unwrap()
+        };
+        let (volume, faces) = sound(&chamfered(&whole, vec![edge]).done.body);
+        assert_eq!(faces, 7);
+        let what = format!("{proofs:?}");
+        let out = chamfered(&cut, order.to_vec());
+        let mut pieces = order.to_vec();
+        pieces.sort_unstable();
+        assert_eq!(named(&out, &what), [pieces], "{what}");
+        let (v, faces) = sound(&out.done.body);
+        assert_eq!(faces, 7, "{what}");
+        assert!((v - volume).abs() < 1e-5, "{what}: {v} {volume}");
+    }
 }
 
 /// Heights and distances from the axis of points on the notch wall's rim chain above the

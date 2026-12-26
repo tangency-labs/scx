@@ -106,3 +106,42 @@ fn a_flat_nut_groove_rounds_at_3_to_4_in_both_modes() {
         check(4.0, proofs, 5_136.839_211);
     }
 }
+
+/// Row `PF6070`: under Sample no edge of the rounded groove kinks beside its ends. At X the two
+/// nets touch, and their fits miss each other there by a hair, so that their crossing turns off
+/// onto the rails' branch just before it. The mitre's trace followed that turn: 25 degrees at
+/// r 4 and 8 at r 3.5, inside the last 0.02 mm. It keeps the branch it came in on.
+#[test]
+fn a_flat_nut_groove_s_mitres_run_straight_into_the_rails_crossing() {
+    for r in [3.0, 3.5, 4.0] {
+        let out = rounded(r, Proofs::Sample);
+        for e in out.edges() {
+            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let at = |w: f64| curve.point(interval.min() + interval.length() * w);
+            let length: f64 = (0..64)
+                .map(|i| at(f64::from(i) / 64.0).distance(at(f64::from(i + 1) / 64.0)))
+                .sum();
+            // the last 0.03 mm at either end, in 12 chords: a rib there bends under a degree
+            let share = (0.03 / length).min(0.5);
+            for end in [0.0, 1.0] {
+                let w = |i: u32| (end - share * f64::from(i) / 12.0).abs();
+                let chords: Vec<_> = (0..12)
+                    .map(|i| (at(w(i + 1)) - at(w(i))).normalized().unwrap().as_vec())
+                    .collect();
+                for a in &chords {
+                    for b in &chords {
+                        let turn = scx_num::fmath::atan2(a.cross(*b).length(), a.dot(*b));
+                        assert!(
+                            turn < 3.0_f64.to_radians(),
+                            "r {r}, {:?}, end {end}: turns {} degrees",
+                            e.id(),
+                            turn.to_degrees()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

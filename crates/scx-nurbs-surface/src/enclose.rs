@@ -53,14 +53,16 @@
 
 use core::hash::{Hash, Hasher};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
+use scx_num::eft::less_product;
 use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_nurbs::{Approach, KnotVector, MAX_ORDER, NurbsError};
 
-use crate::{EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
+use crate::surface::line_on;
+use crate::{CopySpan, EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
 /// The point the partials are enclosed about: the partials of `S - o`, whose order-0 entry
 /// is a box around `S - o` and whose others are `S`'s.
@@ -76,6 +78,11 @@ pub enum About<const D: usize> {
     /// point is not finite, [`About::Origin`].
     Middle,
 }
+
+/// The half width, in the parameters, of the narrowest box a foot on a surface is proved in
+/// (scx-surface `Search::foot_at`): what the sums' rounding is weighed against
+/// ([`NurbsSurface::far_out`]).
+const FOOT_BOX: f64 = 1e-9;
 
 /// The point interval 0.
 const IZ: Ivl = Ivl::new(0.0, 0.0);
@@ -169,34 +176,119 @@ impl<const D: usize> NurbsSurface<D> {
     /// `t` lies on one other copy (PF826): the partials there are the same, as the surface is.
     /// The range is rounded outward and taken to the cut where it passes it by a rounding only
     /// ([`ParamDomain::wrapped`](scx_num::domain::ParamDomain::wrapped)). A range on the domain, across a cut (the net need not cross
-    /// it smoothly, and a mean-value form over it would need it to), or of a direction with no
-    /// period, is as given.
+    /// it smoothly, and a mean-value form over it would need it to), of a direction with no
+    /// period, or that cannot be placed ([`NurbsSurface::own_parts`]), is as given.
     fn on_own_copy(&self, axis: ParamAxis, t: Ivl) -> Ivl {
-        if self.period(axis).is_none() || !t.is_finite() {
-            return t;
-        }
-        match self.param_domain(axis).wrapped(t.lo, t.hi).as_deref() {
-            Some(&[(lo, hi)]) if self.period(axis).is_some_and(|p| t.hi - t.lo < p) => {
-                Ivl::new(lo, hi)
-            }
+        let one = self.period(axis).filter(|&p| t.hi - t.lo < p);
+        match self.own_parts(axis, t).as_deref() {
+            Some(&[own]) if one.is_some() => own,
             _ => t,
         }
     }
 
-    /// The ranges of the domain whose points are, copy for copy, the points of `t` along
-    /// `axis` ([`ParamDomain::wrapped`](scx_num::domain::ParamDomain::wrapped)): along a
-    /// direction with a period, a range on one other copy moved onto the domain, one across
-    /// the cut as its two parts (the domain's end and its start), and one a period or more
-    /// wide as the whole domain. A range on the domain, not finite, or of a direction with no
-    /// period, is `t` alone.
-    fn copies(&self, axis: ParamAxis, t: Ivl) -> Vec<Ivl> {
-        if self.period(axis).is_none() || !t.is_finite() {
-            return vec![t];
+    /// The ranges of the net's own knots whose points are, copy for copy, the points of `t`
+    /// along `axis`: a range within the knots as it is; along a direction with a period, one on
+    /// another copy moved onto them, one across the cut as its parts on both sides, and one a
+    /// period or more wide as the whole of them, each rounded outward.
+    ///
+    /// `None` for a range that cannot be placed so: one not finite, one that leaves the knots of
+    /// a direction with no period, or of one whose period does not end on the last knot
+    /// ([`NurbsSurface::period_meets_knots`]), and one too many periods out for its copy to be
+    /// told ([`NurbsSurface::copies_met`]).
+    #[must_use]
+    pub fn own_parts(&self, axis: ParamAxis, t: Ivl) -> Option<Vec<Ivl>> {
+        let (a, b) = self.knot_vector(axis).ends();
+        if a <= t.lo && t.hi <= b {
+            return Some(vec![t]);
         }
-        match self.param_domain(axis).wrapped(t.lo, t.hi) {
-            Some(parts) => parts.into_iter().map(|(lo, hi)| Ivl::new(lo, hi)).collect(),
-            None => vec![t],
+        if !t.is_finite() || self.period(axis).is_none() || !self.period_meets_knots(axis) {
+            return None;
         }
+        self.copies_met(axis, t.lo, t.lo)?;
+        let parts = self.param_domain(axis).wrapped(t.lo, t.hi)?;
+        Some(parts.into_iter().map(|(lo, hi)| Ivl::new(lo, hi)).collect())
+    }
+
+    /// Whether `[lo, hi]` along `axis` is read as it is: within the net's own knots, along a
+    /// direction with no period, or an end no number.
+    #[inline]
+    #[must_use]
+    pub fn read_in_place(&self, axis: ParamAxis, lo: f64, hi: f64) -> bool {
+        let (a, b) = self.knot_vector(axis).ends();
+        (a <= lo && hi <= b) || self.period(axis).is_none() || !(lo.is_finite() && hi.is_finite())
+    }
+
+    /// The ranges of the net's own knots that hold every place [`NurbsSurface::home`] reads the
+    /// surface at for a parameter in `t`: for a bound of its values over `t`, or a search of it
+    /// there. [`NurbsSurface::own_parts`]' where it has them. Where the period does not meet the
+    /// last knot ([`NurbsSurface::period_meets_knots`]) the part of `t` on the knots as it is, and
+    /// what lies past them moved by the period, as a parameter there is read. That a place on one copy
+    /// is a place on another is not shown by them there; a proof that needs it takes
+    /// `own_parts`, which has none.
+    ///
+    /// `None` for a range not finite, one that leaves the knots of a direction with no period, and
+    /// one too many periods out for its copy to be told ([`NurbsSurface::copies_met`]).
+    #[must_use]
+    pub fn parts_read(&self, axis: ParamAxis, t: Ivl) -> Option<Vec<Ivl>> {
+        let own = self.own_parts(axis, t);
+        if own.is_some() || !t.is_finite() || self.period(axis).is_none() {
+            return own;
+        }
+        self.copies_met(axis, t.lo, t.lo)?;
+        let (a, b) = self.knot_vector(axis).ends();
+        let domain = self.param_domain(axis);
+        let mut out = Vec::new();
+        if t.lo <= b && a <= t.hi {
+            out.push(Ivl::new(t.lo.max(a), t.hi.min(b)));
+        }
+        for (lo, hi, past) in [(t.lo, t.hi.min(a), t.lo < a), (t.lo.max(b), t.hi, b < t.hi)] {
+            if past {
+                let moved = domain.wrapped(lo, hi).unwrap_or_else(|| vec![(lo, hi)]);
+                out.extend(
+                    (moved.into_iter()).map(|(lo, hi)| Ivl::new(lo.clamp(a, b), hi.clamp(a, b))),
+                );
+            }
+        }
+        Some(out)
+    }
+
+    /// The lines the piece `on` ([`NurbsSurface::row_span`], by this net's own knots) lies
+    /// between along `axis`, on the copy it is on: where [`NurbsSurface::knot_lines`] writes
+    /// them. `None` for a span that is not one.
+    #[must_use]
+    pub fn row_lines(&self, axis: ParamAxis, on: CopySpan) -> Option<[f64; 2]> {
+        let knots = self.knot_vector(axis).knots();
+        let (lo, hi) = (*knots.get(on.span)?, *knots.get(on.span + 1)?);
+        let Some(p) = self.period(axis).filter(|_| on.turns != 0.0) else {
+            return Some([lo, hi]);
+        };
+        let (a, b) = self.knot_vector(axis).ends();
+        // a copy's start is the end of the one below
+        let start = if lo == a {
+            line_on([a, b], p, b, on.turns - 1.0)
+        } else {
+            line_on([a, b], p, lo, on.turns)
+        };
+        Some([start, line_on([a, b], p, hi, on.turns)])
+    }
+
+    /// `t` along `axis`, a range of the copy the piece `on` is on, in the parameters the piece's
+    /// formula takes: moved back by whole periods, rounded outward, and an end written on one of
+    /// the piece's lines taken out to the knot itself, so that the boxes of a range cut at its
+    /// lines hold all of it between them.
+    #[must_use]
+    pub fn on_row(&self, axis: ParamAxis, on: CopySpan, t: Ivl) -> Option<Ivl> {
+        if on.turns == 0.0 {
+            return Some(t);
+        }
+        let [lo, hi] = self.row_lines(axis, on)?;
+        let knots = self.knot_vector(axis).knots();
+        let (a, b) = (*knots.get(on.span)?, *knots.get(on.span + 1)?);
+        let own = self.param_domain(axis).turned_back(t, on.turns);
+        Some(Ivl::new(
+            if t.lo == lo { own.lo.min(a) } else { own.lo },
+            if t.hi == hi { own.hi.max(b) } else { own.hi },
+        ))
     }
 
     /// The partials `S^(a,b)`, `a + b <= N`, at every point of the box `uv`, which along a
@@ -217,7 +309,7 @@ impl<const D: usize> NurbsSurface<D> {
     /// # Errors
     ///
     /// As [`NurbsSurface::partials_over`] with continuity 0: [`EnclosureCause::BoxOutside`]
-    /// only for a range of a direction with no period not inside the domain.
+    /// only for a range that cannot be placed on the domain ([`NurbsSurface::own_parts`]).
     pub fn partials_over_copies<const N: usize>(
         &self,
         uv: [Ivl; 2],
@@ -227,7 +319,7 @@ impl<const D: usize> NurbsSurface<D> {
         let parts = |axis: ParamAxis, t: Ivl| -> Result<Vec<(Ivl, usize)>> {
             let knots = self.knot_vector(axis);
             let mut out = Vec::new();
-            for r in self.copies(axis, t) {
+            for r in self.own_parts(axis, t).unwrap_or_else(|| vec![t]) {
                 out.extend(cuts(axis, knots, r, 0)?);
             }
             Ok(out)
@@ -267,6 +359,11 @@ impl<const D: usize> NurbsSurface<D> {
     /// inside the domain is enclosed as [`NurbsSurface::partials_over`] encloses it, and one
     /// inside one piece as [`NurbsSurface::partials_over_piece`] does.
     ///
+    /// The pieces are carried on along a direction with a period too, where the surface past an
+    /// end is not the piece but the net on another copy: this is for a caller that wants the
+    /// piece, or whose box is on the net's own knots. What the surface is over a box anywhere
+    /// is [`NurbsSurface::partials_over_lifted`].
+    ///
     /// # Errors
     ///
     /// As [`NurbsSurface::partials_over`], but never [`EnclosureCause::BoxOutside`].
@@ -296,6 +393,65 @@ impl<const D: usize> NurbsSurface<D> {
         let us = parts(ParamAxis::U, u)?;
         let vs = parts(ParamAxis::V, v)?;
         self.hull_of_parts(us.into_iter(), &vs.iter().copied(), about)
+    }
+
+    /// The partials, to order `N`, of the surface over a box anywhere, as a parameter there is
+    /// read: along a direction with a period, on the net's own knots, on both sides of the cut
+    /// where the box passes it ([`NurbsSurface::own_parts`]); past an end of one without, on the
+    /// end pieces continued ([`NurbsSurface::partials_over_continued`]). Row `PF9189`: the piece
+    /// carried on past a cut is not the surface there.
+    ///
+    /// Values only, as [`NurbsSurface::partials_over_copies`]: the surface on the cut's two sides
+    /// is one to within [`NurbsSurface::cut_gap`], with no continuity of the partials, so a
+    /// mean-value form over a box that passes a cut counts that gap.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsSurface::partials_over`] with continuity 0, [`EnclosureCause::BoxOutside`] only
+    /// for a range that leaves the knots of a direction with a period and cannot be placed on
+    /// them.
+    pub fn partials_over_lifted<const N: usize>(
+        &self,
+        uv: [Ivl; 2],
+        about: About<D>,
+    ) -> Result<SurfaceJet<[Ivl; D], N>> {
+        let on_knots = |axis: ParamAxis, t: Ivl| {
+            let (a, b) = self.knot_vector(axis).ends();
+            self.period(axis).is_none() || a <= t.lo && t.hi <= b
+        };
+        let [u, v] = uv;
+        if on_knots(ParamAxis::U, u) && on_knots(ParamAxis::V, v) {
+            return self.partials_over_continued::<N>(uv, 0, about);
+        }
+        let own = |axis: ParamAxis, t: Ivl| -> Result<Vec<Ivl>> {
+            check_range(axis, t)?;
+            if self.period(axis).is_none() {
+                return Ok(vec![t]);
+            }
+            self.own_parts(axis, t).ok_or_else(|| {
+                let d = self.knot_vector(axis).domain();
+                NurbsSurfaceError::Enclosure(EnclosureCause::BoxOutside {
+                    axis,
+                    range: [t.lo, t.hi],
+                    domain: [d.min(), d.max()],
+                })
+            })
+        };
+        let (us, vs) = (own(ParamAxis::U, u)?, own(ParamAxis::V, v)?);
+        let mut out: Option<SurfaceJet<[Ivl; D], N>> = None;
+        for &u in &us {
+            for &v in &vs {
+                let p = self.partials_over_continued::<N>([u, v], 0, about)?;
+                out = Some(match out {
+                    None => p,
+                    Some(h) => hull(&h, &p),
+                });
+            }
+        }
+        // Each direction has at least one part.
+        out.ok_or(NurbsSurfaceError::Defect {
+            why: "partials_over_lifted: a box with no part",
+        })
     }
 
     /// [`NurbsSurface::partials_over_piece`] after its checks.
@@ -473,7 +629,9 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// `H^(a,b)(m)` at `at` into `hm` (`lay.hm` long, zero), before any point is subtracted
     /// ([`NurbsSurface::homogeneous`]); `bases` (`lay.bases()` long, zero) is scratch. A
-    /// polynomial surface sums its weight at `(0, 0)` only for `middle`.
+    /// polynomial surface sums its weight at `(0, 0)` only for `middle`. With `near`, a point by
+    /// the piece, it is `H` less `near w`, each net entry taken from there before it is summed
+    /// ([`NurbsSurface::near`]).
     #[allow(
         clippy::too_many_arguments,
         reason = "the two halves of one enclosure share its scratch"
@@ -484,6 +642,7 @@ impl<const D: usize> NurbsSurface<D> {
         [um, vm]: [f64; 2],
         [flat_u, flat_v]: [bool; 2],
         middle: bool,
+        near: Option<[f64; D]>,
         lay: Layout,
         bases: &mut [Ivl],
         hm: &mut [Ivl],
@@ -511,10 +670,18 @@ impl<const D: usize> NurbsSurface<D> {
                 Some((wp, wn)) => (wp.get(row, col), wn.get(row, col).copied()),
                 None => (self.points().get(row, col), Some(1.0)),
             };
-            (
+            let (point, w) = (
                 point.copied().unwrap_or([f64::NAN; D]),
                 w.unwrap_or(f64::NAN),
-            )
+            );
+            let mut from = point.map(Ivl::from);
+            if let Some(c) = near {
+                for ((x, h), c) in from.iter_mut().zip(point).zip(c) {
+                    let (to, off) = less_product(h, c, w);
+                    *x = Ivl::from(to) + Ivl::new(-off, off);
+                }
+            }
+            (from, w)
         };
         // The point-wide direction first, where one is: its sum then runs over `N + 1` orders,
         // not `p + 1`. Chosen by the box alone, never by `N`, so a lower order gives the same
@@ -579,15 +746,15 @@ impl<const D: usize> NurbsSurface<D> {
                         let n = get(first.n, fa * (first.deg + 1) + f);
                         let (tx, tw) = ta.split_at_mut(D);
                         for ((te, &x), &x0) in tx.iter_mut().zip(&x).zip(&x0) {
-                            *te = *te + n * (Ivl::from(x) - Ivl::from(x0));
+                            *te = *te + n * (x - x0);
                         }
                         if let Some(te) = tw.first_mut() {
                             *te = *te + n * (Ivl::from(w) - Ivl::from(w0));
                         }
                     }
                 }
-                for (te, x) in t.iter_mut().zip(x0.into_iter().chain([w0])) {
-                    *te = *te + Ivl::from(x);
+                for (te, x) in t.iter_mut().zip(x0.into_iter().chain([Ivl::from(w0)])) {
+                    *te = *te + x;
                 }
             }
             for f in (0..=first.deg).filter(|_| base_f.is_none()) {
@@ -599,7 +766,12 @@ impl<const D: usize> NurbsSurface<D> {
                     let n = get(first.n, fa * (first.deg + 1) + f);
                     let (tx, tw) = ta.split_at_mut(D);
                     for (te, &x) in tx.iter_mut().zip(&point) {
-                        *te = *te + n.times_point(x);
+                        *te = *te
+                            + if x.lo == x.hi {
+                                n.times_point(x.lo)
+                            } else {
+                                n * x
+                            };
                     }
                     if w_too && let Some(te) = tw.first_mut() {
                         *te = *te + n.times_point(w);
@@ -643,6 +815,80 @@ impl<const D: usize> NurbsSurface<D> {
         }
     }
 
+    /// Whether the surface lies so far from the origin for its own size that `S - o` is enclosed
+    /// from its net less a point of its own ([`NurbsSurface::partials_over`] and its kin about
+    /// [`About::Point`]), and not from its net as stored (row `PF8543`).
+    ///
+    /// The plain sums round at the size of the coordinates, whatever `o`: `2^-52` of the largest
+    /// for each of their operations ([`NurbsSurface::roundings`]). A foot is proved in a box
+    /// [`FOOT_BOX`] each way, that parameter times the surface's speed in space, and that rounding
+    /// is in it twice: in Newton's foot, its middle, and in the image that must fall inside. Where
+    /// the two reach the box, no proof there closes but by luck. The speed is the net's extent
+    /// along the direction over the domain's width, the slower direction's. Nearer than that every
+    /// enclosure is the plain one, bit for bit.
+    #[must_use]
+    pub fn far_out(&self) -> bool {
+        *self.middles().far.get_or_init(|| {
+            let net = self.points();
+            let most = |m: f64, x: f64| m.max(x.abs());
+            let size = net.points().iter().flatten().copied().fold(0.0, most);
+            // along a direction, the farthest a point stands from the first of its row or column
+            let speed = |axis| {
+                let (knots, along_u) = (self.knot_vector(axis), axis == ParamAxis::U);
+                let mut extent = 0.0;
+                for (i, row) in net.rows().enumerate() {
+                    for (j, x) in row.iter().enumerate() {
+                        let first = if along_u {
+                            net.get(0, j)
+                        } else {
+                            net.get(i, 0)
+                        };
+                        for (x, f) in x.iter().zip(first.unwrap_or(x)) {
+                            extent = most(extent, x - f);
+                        }
+                    }
+                }
+                extent / knots.domain().length()
+            };
+            let slower = speed(ParamAxis::U).min(speed(ParamAxis::V));
+            let rounding = size * f64::EPSILON * self.roundings();
+            slower > 0.0 && rounding.is_finite() && 2.0 * rounding >= FOOT_BOX * slower
+        })
+    }
+
+    /// How many operations round at the size of the coordinates between the net as stored and
+    /// `S - o` about a point `o` by the surface, each of which widens an interval by an ulp each
+    /// way (and by up to half of one more, as its ends round to nearest first).
+    ///
+    /// One sum over the net takes `7 (p + q) + 4`. For each degree the basis functions take six:
+    /// a knot's difference and the denominator's, a reciprocal and a product for the quotient, a
+    /// product by the difference, and an addition. The two sums take a product each and
+    /// `p + 1` and `q + 1` additions. A polynomial net has that one sum. A rational net has two,
+    /// `w P` and `w`, the second taken `o` times, which is one operation more. The curve's own
+    /// point is the last.
+    fn roundings(&self) -> f64 {
+        let sum = 7 * (self.degree(ParamAxis::U) + self.degree(ParamAxis::V)) + 4;
+        let all = if self.is_rational() {
+            2 * sum + 2
+        } else {
+            sum + 1
+        };
+        all as f64
+    }
+
+    /// The piece's first control point, which its sums are taken about where the surface is
+    /// [`NurbsSurface::far_out`]; `None` elsewhere. [`less_product`] holds each stored entry less
+    /// `c w` to an ulp of the difference, and the sums of those round at the size of the piece.
+    /// The surface is the stored one either way.
+    fn near(&self, [ku, kv]: [usize; 2], lay: Layout) -> Option<[f64; D]> {
+        if !self.far_out() {
+            return None;
+        }
+        self.points()
+            .get(ku.checked_sub(lay.p)?, kv.checked_sub(lay.q)?)
+            .copied()
+    }
+
     /// `H^(a,b)(m)` at `at` into `hm` (`lay.hm` long, zero), less `o w` where `about` names
     /// a point `o`; `bases` (`lay.bases()` long, zero) is scratch. The orders summed are every
     /// one in a direction across a box, `N` in one `flat` (one point wide at `at`). The point
@@ -676,7 +922,12 @@ impl<const D: usize> NurbsSurface<D> {
         let rational = self.weighted_points().zip(self.weights());
         // A polynomial surface's weight sum is needed only for the middle's point.
         let middle = matches!(about, About::Middle);
+        let near = match about {
+            About::Point(_) => self.near(span, lay),
+            About::Origin | About::Middle => None,
+        };
         let key = MiddleKey {
+            near: near.is_some(),
             span,
             at: at.map(f64::to_bits),
             orders: [ou, ov],
@@ -685,7 +936,7 @@ impl<const D: usize> NurbsSurface<D> {
         };
         let middles = self.middles();
         if !middles.read(&key, hm) {
-            self.sums::<N>(span, at, flat, middle, lay, bases, hm);
+            self.sums::<N>(span, at, flat, middle, near, lay, bases, hm);
             middles.keep(key, hm);
         }
 
@@ -701,6 +952,14 @@ impl<const D: usize> NurbsSurface<D> {
             }
         };
         if let Some(o) = o {
+            // what is still to subtract: `o`, or `o` from the point the sums were taken about
+            let o: [Ivl; D] = match near {
+                Some(c) => core::array::from_fn(|e| match (o.get(e), c.get(e)) {
+                    (Some(&o), Some(&c)) => Ivl::from(o) - Ivl::from(c),
+                    _ => IZ,
+                }),
+                None => o.map(Ivl::from),
+            };
             if rational.is_some() {
                 // (A - o w): the homogeneous form of S - o, every partial summed.
                 for a in 0..=ou {
@@ -712,14 +971,14 @@ impl<const D: usize> NurbsSurface<D> {
                         let (hx, hw) = h.split_at_mut(D);
                         let w = hw.first().copied().unwrap_or_default();
                         for (he, &oe) in hx.iter_mut().zip(&o) {
-                            *he = *he - Ivl::from(oe) * w;
+                            *he = *he - oe * w;
                         }
                     }
                 }
             } else {
                 // A polynomial's weight is 1: S - o moves only the point.
                 for (he, &oe) in hm.iter_mut().zip(&o) {
-                    *he = *he - Ivl::from(oe);
+                    *he = *he - oe;
                 }
             }
         }
@@ -970,6 +1229,8 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
 #[derive(Debug, Default)]
 pub(crate) struct Middles<const D: usize> {
     held: Mutex<Held<D>>,
+    /// [`NurbsSurface::far_out`]'s answer, taken at its first ask.
+    far: OnceLock<bool>,
 }
 
 /// The tables a [`Middles`] holds: each key's start in one buffer, every table of a surface
@@ -1062,6 +1323,9 @@ const fn partials(n: usize) -> usize {
 /// What [`NurbsSurface::sums`] reads besides the net ([`Middles`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MiddleKey {
+    /// Whether the sums are taken about the piece's own first control point
+    /// ([`NurbsSurface::near`]).
+    near: bool,
     /// The piece's spans, u then v.
     span: [usize; 2],
     /// The middle's bits, u then v.
@@ -1088,6 +1352,7 @@ impl Hash for MiddleKey {
         let packed = u64::from(fu)
             | u64::from(fv) << 1
             | u64::from(self.weight) << 2
+            | u64::from(self.near) << 3
             | (ou as u64) << 8
             | (ov as u64) << 16;
         h.write_u64(packed);

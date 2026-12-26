@@ -21,6 +21,7 @@ use scx_check::{Finding, Findings, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made;
@@ -286,4 +287,112 @@ fn the_check_finds_the_cap_in_the_other_rod_at_a_finer_resolution() {
         (f.list.iter()).any(|x| matches!(x, Finding::FacesCross { .. })),
         "{f:?}"
     );
+}
+
+/// The body turned off every axis and moved to `far` along each.
+fn turned(b: &Brep, far: f64) -> Brep {
+    let (x, z) = (Vec3::new(0.8, -0.6, 0.0), Vec3::new(0.36, 0.48, 0.8));
+    let map = Affine::from_axes(x, z.cross(x), z, Point3::new(far, -0.7 * far, 1.3 * far));
+    let doc = Document::default();
+    let mut d = b.clone().into_draft();
+    d.transform(&map, &doc).unwrap();
+    d.finish(&doc).unwrap().0
+}
+
+/// Every operation on `a` and `b`, of volumes `va` and `vb`, keeps the lens of volume `shared`: one solid,
+/// nothing removed, nothing found, in both orders and both proof modes.
+fn kept((a, va): (&Brep, f64), (b, vb): (&Brep, f64), shared: f64, of: &str) {
+    for (p, q, op, left) in [
+        (a, b, BooleanOp::Union, va + vb - shared),
+        (b, a, BooleanOp::Union, va + vb - shared),
+        (a, b, BooleanOp::Subtract, va - shared),
+        (b, a, BooleanOp::Subtract, vb - shared),
+        (a, b, BooleanOp::Intersect, shared),
+        (b, a, BooleanOp::Intersect, shared),
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let tag = format!("{of}, {op:?}, {proofs:?}");
+            let body = run_under(p, q, op, proofs).body;
+            assert!(body.removed().is_empty(), "{tag}: {:?}", body.removed());
+            assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{tag}");
+            let v = volume(&body);
+            let slack = 1e-12 * (va + vb) + 1e-3 * shared;
+            assert!((v - left).abs() <= slack, "{tag}: {v} for {left}");
+            let f = full(&body);
+            assert!(f.list.is_empty(), "{tag}: {f:?}");
+        }
+    }
+}
+
+/// At the resolution itself the rods cross, as under a level cap, however the cap leans, wherever the seams
+/// stand and however the rods are turned: the lens is kept (PF7777).
+#[test]
+fn a_slanted_cap_at_the_resolution_keeps_the_lens() {
+    let d = 1e-5;
+    let vb = PI * R * R * TALL;
+    for (degrees, heading, turn, seam) in [
+        (5.0_f64, 0.0_f64, 1.0, 1.0),
+        (45.0, 90.0, 0.0, 1.0),
+        (-45.0, 0.0, 1.0, PI),
+        // a seam in the lens, beside its middle
+        (45.0, 0.0, 1.0, 3.1405),
+        (73.0, 40.0, 0.0, PI),
+        (85.0, 90.0, 0.0, 1.0),
+    ] {
+        let slope = degrees.to_radians().tan();
+        let (a, va) = capped_toward(slope, heading.to_radians(), turn);
+        let b = rod(2.0 * R - d, 0.0, TALL, seam);
+        // The cap over the middle of the lens, half its depth in from the rim.
+        let shared = lens(d) * (LEVEL + 0.5 * d * slope * heading.to_radians().cos());
+        let of = format!("{degrees} degrees towards {heading}, seams {turn} {seam}");
+        kept((&a, va), (&b, vb), shared, &of);
+        let (a, b) = (turned(&a, 20.0), turned(&b, 20.0));
+        kept((&a, va), (&b, vb), shared, &format!("{of}, turned"));
+    }
+}
+
+/// A metre from the origin the stored rods are sunk by the resolution only to the rounding of their
+/// coordinates, a few 1e-13 of either sign. Every reading of the pair allows for it, so the lens is kept there
+/// too, under a level cap as under a slanted one.
+#[test]
+fn rods_sunk_by_the_resolution_far_from_the_origin_keep_the_lens() {
+    let d = 1e-5;
+    let vb = PI * R * R * TALL;
+    for degrees in [0.0_f64, 17.0, 45.0] {
+        let slope = degrees.to_radians().tan();
+        let (a, va) = capped(slope, 0.0);
+        let shared = lens(d) * (LEVEL + 0.5 * d * slope);
+        for seam in [PI, 1.0] {
+            for far in [812.3, 1000.0] {
+                let b = turned(&rod(2.0 * R - d, 0.0, TALL, seam), far);
+                let of = format!("{degrees} degrees, seam {seam}, {far} out");
+                kept((&turned(&a, far), va), (&b, vb), shared, &of);
+            }
+        }
+    }
+}
+
+/// Under the resolution by 1e-13, less than the rounding of copies: one answer for the walls, the seams, the rims and
+/// the lens's own ends, whichever operation asks. The lens stands, or its end face alone goes.
+#[test]
+fn a_hair_under_the_resolution_every_operation_gives_one_answer() {
+    let d = 1e-5 - 1e-13;
+    let vb = PI * R * R * TALL;
+    for (degrees, turn, seam) in [
+        (0.0_f64, 0.0, PI),
+        (0.0, 1.0, 1.0),
+        (45.0, 0.0, PI),
+        (73.0, 1.0, PI),
+    ] {
+        let slope = degrees.to_radians().tan();
+        let (a, va) = capped(slope, turn);
+        let b = rod(2.0 * R - d, 0.0, TALL, seam);
+        let shared = lens(d) * (LEVEL + 0.5 * d * slope);
+        kept(
+            (&a, va),
+            (&b, vb),
+            shared,
+            &format!("{degrees} degrees, seams {turn} {seam}"),
+        );
+    }
 }

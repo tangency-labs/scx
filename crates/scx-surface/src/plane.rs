@@ -94,9 +94,15 @@ impl Plane {
         self.frame.z()
     }
 
-    /// Whether the whole patch `net` is proved to lie within `zone` of the plane: its weights
-    /// are positive, so it lies in the hull of its control points, and each of those is that
-    /// near (intervals). Ends at the first point that is not.
+    /// Whether the patch `net` over its own knots is proved to lie within `zone` of the plane, from
+    /// the numbers it is evaluated from. A net without weights lies in the hull of its control
+    /// points. A rational one is `sum B N / sum B w` of its stored products `N`, which are rounded,
+    /// so it need not lie in that hull: at a weight of `2^-1064` the products keep ten bits (row
+    /// `PF9014`). With every `w` positive its height is the average of the `(N - w o) . n / w`, so it
+    /// is within `zone` where each `|(N - w o) . n|` is within `w zone`. Both sides are enclosed, so
+    /// products too small to tell are declined. Ends at the first point that is not so near.
+    ///
+    /// It says nothing of a face that runs on past the knots: [`Plane::holds_over`] does.
     #[must_use]
     pub fn holds(&self, net: &NurbsSurface<3>, zone: Length) -> bool {
         // Room for the rounding of the normal's length.
@@ -107,10 +113,23 @@ impl Plane {
             let height = along(p[0], o.x, z.x) + along(p[1], o.y, z.y) + along(p[2], o.z, z.z);
             height.mag() * SLACK <= zone.mm()
         };
-        net.points().points().iter().all(near)
-            && net
-                .weights()
-                .is_none_or(|w| w.points().iter().all(|&w| w > 0.0))
+        // the same of a stored product `h` of weight `w`, both sides times `w`
+        let stored = |h: &[f64; 3], w: f64| {
+            let w = Ivl::from(w);
+            let along = |h: f64, o: f64, n: f64| (Ivl::from(h) - Ivl::from(o) * w) * Ivl::from(n);
+            let height = along(h[0], o.x, z.x) + along(h[1], o.y, z.y) + along(h[2], o.z, z.z);
+            // a height not enclosed is NaN or infinite, and fails
+            w.lo > 0.0
+                && (Ivl::from(height.mag()) * Ivl::from(SLACK)).hi <= (w * Ivl::from(zone.mm())).lo
+        };
+        match (net.weighted_points(), net.weights()) {
+            (Some(h), Some(w)) => {
+                let (h, w) = (h.points(), w.points());
+                h.len() == w.len() && h.iter().zip(w).all(|(h, &w)| stored(h, w))
+            }
+            (None, None) => net.points().points().iter().all(near),
+            _ => false,
+        }
     }
 
     /// The domain: no end in either direction.
@@ -241,5 +260,31 @@ mod tests {
                 assert!(!held(w, &inner), "bowed, its whole rim in the plane");
             }
         }
+    }
+
+    /// Row `PF9014`: a patch whose points are all in the plane `z = 1 + 2^-10`, its middle one of half
+    /// the weight. At a weight of `2^-1064` the products of the rim are exact and the middle's is
+    /// rounded to `z = 1`, so the patch sags by up to a ninth of `2^-10` inside its rim. At a weight
+    /// in the normal range every product is exact.
+    #[test]
+    fn a_plane_holds_no_patch_whose_products_leave_it() {
+        let z = 1.0 + scx_num::fmath::powi(2.0, -10);
+        let plane = Plane::new(Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap());
+        let holds = |w: f64| {
+            let flat = patch(&plane, 1.0, |_, _| 0.0);
+            let mut weights = vec![w; 9];
+            weights[4] = 0.5 * w;
+            let line = |axis| flat.knot_vector(axis).clone();
+            let net = NurbsSurface::new(
+                line(ParamAxis::U),
+                line(ParamAxis::V),
+                flat.points().clone(),
+                Some(Net::new(3, 3, weights).unwrap()),
+            )
+            .unwrap();
+            plane.holds(&net, Length::from_mm(1e-5))
+        };
+        assert!(holds(1.0) && holds(0.7));
+        assert!(!holds(f64::from_bits(1 << 10)));
     }
 }

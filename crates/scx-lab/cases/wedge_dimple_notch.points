@@ -162,7 +162,7 @@ point wide_round_1_5
   expect match
 
 point wide_round_1_5_nurbs
-  note NURBS twin of wide_round_1_5. Failure: scx refuses it; the crease trim cuts these rounds with a section turned about the ball's own centre, which a net does not give. The pin builds 2880.108428 mm3, 17 faces, the volume integrated from the rounds' sections (row PF7501).
+  note NURBS twin of wide_round_1_5: both build 2880.108428 mm3, 17 faces, the volume integrated from the rounds' sections. scx trims the four rounds and their corners, one sheet traced past the rim, by the slope (row PF7501; refused before).
   row PF7501
   mode sample
   param R 9.2
@@ -171,9 +171,7 @@ point wide_round_1_5_nurbs
   param nurbs on
   param r 1.5
   pin {"area":1871.3249341127016,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2880.108427501888}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF7501 verdict right=analytic
+  expect match
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
 
 point wide_round_2
@@ -189,7 +187,7 @@ point wide_round_2
   expect match
 
 point wide_round_2_nurbs
-  note NURBS twin of wide_round_2. Failure: scx refuses it; the crease trim cuts these rounds with a section turned about the ball's own centre, which a net does not give. The pin builds 2863.735053 mm3, 17 faces, the volume integrated from the rounds' sections (row PF7501).
+  note NURBS twin of wide_round_2: both build 2863.735053 mm3, 17 faces, the volume integrated from the rounds' sections. scx trims the four rounds and their corners, one sheet traced past the rim, by the slope (row PF7501; refused before).
   row PF7501
   mode sample
   param R 9.2
@@ -198,9 +196,7 @@ point wide_round_2_nurbs
   param nurbs on
   param r 2.0
   pin {"area":1865.0992988105218,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194544}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF7501 verdict right=analytic
+  expect match
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
 
 point wide_round_2_prove
@@ -216,8 +212,8 @@ point wide_round_2_prove
   expect match
 
 point wide_round_2_prove_nurbs
-  note NURBS twin of wide_round_2_prove. Failure: scx refuses it; the crease trim cuts these rounds with a section turned about the ball's own centre, which a net does not give. The pin builds 2863.735053 mm3, 17 faces, the volume integrated from the rounds' sections (row PF7501).
-  row PF7501
+  note NURBS twin of wide_round_2_prove: scx builds the solid the pin builds, 17 faces, 2863.735053 mm3 (row PF7501; refused before), and the check finds nothing wrong with it. Failure: under Prove the check leaves one pair undecided, the dimple's net with a round tangent to it (row PF6007); under Sample none.
+  row PF6007
   mode prove
   param R 9.2
   param blend round
@@ -226,8 +222,8 @@ point wide_round_2_prove_nurbs
   param r 2.0
   pin {"area":1865.0992988105218,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194544}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF7501 verdict right=analytic
+  scx {"area":1865.0992217560165,"edges":49,"faces":17,"outcome":"invalid","rank":1,"vertices":33,"volume":2863.735053020568}
+  twin scx PF6007 verdict right=analytic
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
 
 point wide_chamfer_1_5

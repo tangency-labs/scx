@@ -354,7 +354,7 @@ pub(super) fn solve(
     };
     let mut of = [None; 3];
     for &x in &at {
-        let e = face_at(all, x)?.sole();
+        let e = face_at(all, x)?.at_vertex(body, v);
         let k = ring
             .rounds
             .iter()
@@ -399,7 +399,7 @@ pub(super) fn solve(
     for (k, x) in [(0, x_w), (1, x_g), (2, x_y)] {
         let slot = slot_of(x)?;
         let f = face_at(all, x)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         let net = f.exact.is_none();
         let ends = [contact(f.rails[0].face, k)?, contact(f.rails[1].face, k)?];
         for (rail, want) in f.rails.iter_mut().zip(ends) {

@@ -267,10 +267,11 @@ fn nearly_equal_rods_touching_at_one_side_are_the_equal_pair() {
     }
 }
 
-/// Walls farther apart than two tolerances where they run alike are the general method's.
+/// Beyond two tolerances the crossing solver declines. The nodal
+/// solver runs first, so only off the tangent tee must tracing follow.
 #[test]
-fn rods_apart_by_more_than_two_tolerances_are_left_to_the_trace() {
-    for (dr, d) in [(2.01e-5, 0.0), (0.0, 2.01e-5), (1.5e-5, 1.5e-5), (0.5, 0.0)] {
+fn rods_apart_by_more_than_two_tolerances_are_left_to_the_trace_off_the_tee() {
+    for (dr, d) in [(2.01e-5, 0.0), (0.0, 2.01e-5), (1.5e-5, 1.4e-5), (0.5, 0.0)] {
         let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, 3.0, 10.0);
         let b = Rod {
             o: Point3::new(0.0, d, 0.0),
@@ -570,6 +571,41 @@ fn a_nodes_curves_say_how_far_they_stand_off_the_walls() {
                         "{d:e}: {off:e} off a wall, past {on:e}"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// With equal displacement and radius difference the same limit
+/// still excludes Pair, but the near tee has a bounded closed form.
+#[test]
+fn the_near_tee_outside_the_crossing_limit_has_both_lobes() {
+    let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, 3.0, 10.0);
+    let b = Rod {
+        o: Point3::new(0.0, 1.5e-5, 0.0),
+        r: 3.0 + 1.5e-5,
+        ..Rod::new(Point3::ORIGIN, 0.7, 0.0, 3.0, 10.0)
+    };
+    let whole = |rod: &Rod| {
+        let (s, e) = rod.surface();
+        Revolution::of(&s, &e).unwrap()
+    };
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        assert!(Pair::of(&whole(x), &whole(y), 1e-5).is_none());
+        let answer = solve(x, y);
+        let Some(Intersection::Pieces { curves, points }) = answer.as_solved() else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(curves.len(), 2);
+        assert_eq!(points.len(), 1);
+        for c in curves {
+            assert!(matches!(c.curve, Curve::Nurbs(_)));
+            let bound = c.near.mm();
+            assert!(bound > 0.0 && bound <= 1e-5);
+            for i in 0..=1024 {
+                let t = c.span.min() + (c.span.max() - c.span.min()) * f64::from(i) / 1024.;
+                let p = c.curve.point(t);
+                assert!(a.off(p).0.abs() <= bound && b.off(p).0.abs() <= bound);
             }
         }
     }

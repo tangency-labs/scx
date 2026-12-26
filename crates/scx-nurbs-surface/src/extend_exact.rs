@@ -84,7 +84,9 @@ mod uniform;
 
 pub use uniform::{rows_moved_within, square_to, uneven_by};
 
-use crate::{Boundary, ExtendCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
+use crate::{
+    Boundary, ExtendCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result, SideOrigin,
+};
 
 /// A homogeneous point `(w x, w y, w z, w)`.
 type H = [f64; 4];
@@ -167,6 +169,8 @@ pub struct SideRows {
     surface: NurbsSurface<3>,
     side: Boundary,
     local: Local,
+    /// What is left of what is known of the sides, seen from the side, once the net runs on past it.
+    sides: [SideOrigin<3>; 4],
 }
 
 impl SideRows {
@@ -228,6 +232,7 @@ impl SideRows {
             surface: surface.clone(),
             side,
             local,
+            sides: high.kept_sides(ParamAxis::U, [true, false]),
         })
     }
 
@@ -422,7 +427,8 @@ impl SideRows {
         if !knot_fixup_preserves(&grown.knots) || !knot_fixup_preserves(&grown.across) {
             return Ok(Growth::Unproved);
         }
-        let surface = from_high(&grown.surface()?, self.side).with_periods_of(self.along_periods());
+        let surface =
+            from_high(&grown.surface(self.sides)?, self.side).with_periods_of(self.along_periods());
         Ok(Growth::Grown(Box::new(SideExtension {
             surface,
             extension,
@@ -697,8 +703,8 @@ impl Local {
             .ok_or(MISSING)
     }
 
-    /// As a surface with the side at `u = u_max`.
-    fn surface(&self) -> Result<NurbsSurface<3>> {
+    /// As a surface with the side at `u = u_max`, `sides` known of its sides.
+    fn surface(&self, sides: [SideOrigin<3>; 4]) -> Result<NurbsSurface<3>> {
         let nu = self.rows.first().map_or(0, Vec::len);
         let nv = self.rows.len();
         let at = |i: usize, j: usize| -> Result<H> {
@@ -730,14 +736,10 @@ impl Local {
         if self.rational {
             let weighted = Net::new(nu, nv, points.iter().map(xyz).collect())?;
             let weights = Net::new(nu, nv, points.iter().map(|x| x[3]).collect())?;
-            NurbsSurface::from_homogeneous(u, v, weighted, weights)
+            NurbsSurface::remade_homogeneous(u, v, weighted, weights, sides)
         } else {
-            NurbsSurface::new(
-                u,
-                v,
-                Net::new(nu, nv, points.iter().map(xyz).collect())?,
-                None,
-            )
+            let points = Net::new(nu, nv, points.iter().map(xyz).collect())?;
+            NurbsSurface::remade(u, v, points, None, sides)
         }
     }
 

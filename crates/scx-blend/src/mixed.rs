@@ -777,7 +777,7 @@ fn finish(
     let at = ends_at(all, v);
     let mut ends = [None, None];
     for &x in &at {
-        let edge = face_at(all, x)?.sole();
+        let edge = face_at(all, x)?.at_vertex(body, v);
         if let Some(k) = m.blends.iter().position(|&b| b == edge)
             && let Some(slot) = ends.get_mut(k)
         {
@@ -793,7 +793,7 @@ fn finish(
     // each blend's rails trimmed: on T to X, on its wall to A (B1) or B (B2)
     for (x, wall, end) in [(x1, m.walls[0], m.a), (x2, m.walls[1], m.b)] {
         let f = face_at(all, x)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         for rail in &mut f.rails {
             let to = if rail.face == m.top {
                 m.x

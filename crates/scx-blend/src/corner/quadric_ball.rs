@@ -1407,7 +1407,7 @@ pub(super) fn solve(
     let mut ribs = Vec::with_capacity(at.len());
     for (slot, &x) in at.iter().enumerate() {
         let f = face_at(all, x)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         let net = f.exact.is_none();
         let ends = [foot(f.rails[0].face)?, foot(f.rails[1].face)?];
         for (rail, want) in f.rails.iter_mut().zip(ends) {

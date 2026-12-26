@@ -31,8 +31,8 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, RollWhy, Size, SurfaceExtension,
-    Voids, blend_with,
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, GeomError, InsertError, RollWhy, Size,
+    SurfaceExtension, Voids, blend_with,
 };
 use scx_bodyq::{PointClass, classify_point, faces_at};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
@@ -880,11 +880,11 @@ fn a_nose_is_followed_where_it_is_picked() {
         for r in [3.0, 9.0] {
             let want = over_corner(r, 0.0, r, |u| 30.0 - (big * big - (u - s).powi(2)).sqrt());
             let out = round_edge(Settings::new(), &b, e, r, SurfaceExtension::Follow);
-            // a net ends at its own edge: nothing to follow, refused by name
+            // the net carried on past its own edge is the nose carried on
             let netted = round_edge(twin_settings(), &twin, te, r, SurfaceExtension::Follow);
-            if !matches!(&netted, Err(InsertError::EndFaceStops { .. })) {
-                off.push(format!("twin, tilt {tilt} r {r}: {:?}", netted.err()));
-            }
+            off.extend(
+                against(&twin, netted, want).map(|m| format!("twin, tilt {tilt} r {r}: {m}")),
+            );
             // the wide one's loop on the nose stands open by a turn (row PF7203)
             if r == 9.0 && matches!(&out, Err(InsertError::EndTurnsRound { .. })) {
                 continue;
@@ -900,9 +900,9 @@ fn a_nose_is_followed_where_it_is_picked() {
                 off.extend(against(&twin, netted, flat).map(|m| format!("before, net {r}: {m}")));
             } else {
                 off.extend(against(&b, out, want).map(|m| format!("before, {tilt} r {r}: {m}")));
-                if !matches!(&netted, Err(InsertError::EndFaceStops { .. })) {
-                    off.push(format!("before, twin {tilt} r {r}: {:?}", netted.err()));
-                }
+                off.extend(
+                    against(&twin, netted, want).map(|m| format!("before, twin {tilt} r {r}: {m}")),
+                );
             }
         }
         // a hole in the nose keeps its place beside the round's end
@@ -931,6 +931,20 @@ fn chamfer_edge(
     d: f64,
     surface_extension: SurfaceExtension,
 ) -> Result<Brep, InsertError> {
+    chamfer_said(settings, b, e, d, surface_extension).map(|(out, said)| {
+        assert!(said.is_empty(), "{said:?}");
+        out
+    })
+}
+
+/// The chamfer, and what it warns of.
+fn chamfer_said(
+    settings: &Settings,
+    b: &Brep,
+    e: EdgeId,
+    d: f64,
+    surface_extension: SurfaceExtension,
+) -> Result<(Brep, Vec<WarningKind>), InsertError> {
     let ask = BlendAsk {
         edges: vec![e],
         size: Size::Chamfer(Chamfer::Equal(mm(d))),
@@ -951,9 +965,9 @@ fn chamfer_edge(
                 WarningKind::Decided { .. } | WarningKind::Sampled { .. }
             )
         };
-        let warnings: Vec<_> = m.done.report.warnings.iter().filter(|w| said(w)).collect();
-        assert!(warnings.is_empty(), "{warnings:?}");
-        m.done.body
+        let warnings = m.done.report.warnings.iter().filter(|w| said(w));
+        let kinds = warnings.map(|w| w.kind).collect();
+        (m.done.body, kinds)
     })
 }
 
@@ -1663,18 +1677,6 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
                 });
                 for (read, set) in [(true, Settings::new()), (false, twin_settings())] {
                     let out = round_edge(set, &b, e, r, law);
-                    // refused by name, never a flat end or the other one: a wide round that
-                    // follows, on the body joined first
-                    // at 16 on the joined body's nets the end's cut leaves a face whose loop is off its
-                    // edge, and the draft is refused as no body
-                    if faces == 6
-                        && r > 3.0
-                        && law == SurfaceExtension::Follow
-                        && matches!(&out, Err(e) if e.kind() == ErrorKind::Unsupported
-                            || r > 9.0 && e.kind() == ErrorKind::Defect)
-                    {
-                        continue;
-                    }
                     off.extend(
                         against(&b, out, want)
                             .map(|m| format!("{what} r {r} {law:?}, read {read}: {m}")),
@@ -1685,7 +1687,9 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
         // a chamfer ends on the log under either choice, however far its rail's trace runs past the
         // vertex: from 6 up it reached the block's lower edge, and the end was a flat one, 848.371365
         // taken at 9 for 866.708520 (row PF7884)
-        for d in [5.0, 6.0, 9.0, 16.0] {
+        // Joined first, the log is one net whose two ends face each other over the block: past the
+        // log's top, and nearer its other end, from 11 up (row PF8900)
+        for d in [5.0, 6.0, 9.0, 11.0, 16.0, 19.4] {
             let n = 20_000;
             let want: f64 = (0..n)
                 .map(|i| {
@@ -1703,11 +1707,6 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
                     twin_settings()
                 };
                 let out = chamfer_edge(&set.with_proofs(proofs), &b, e, d, law);
-                // at 16 on the joined body's nets, refused as the round there is
-                if faces == 6 && d > 9.0 && matches!(&out, Err(e) if e.kind() == ErrorKind::Defect)
-                {
-                    continue;
-                }
                 off.extend(
                     against(&b, out, want)
                         .map(|m| format!("{what} chamfer {d} {law:?}, read {read}: {m}")),
@@ -1726,6 +1725,12 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
 /// 29.99 with the wall 10 off. The nearer the wall to the axis, the nearer to square the log meets
 /// the edge, and a flat end is no more right for it. As solids the support is one face, and
 /// the answers are the same.
+///
+/// So they are where the solids are joined first and stored as nets then, the log one net that ends
+/// at the walls (row PF9053): from the log's top on, the side edge ran on by an angle its net does not
+/// go on by, and near the limit the net was carried on too short. There a chamfer closer to the limit
+/// than the net is known to is refused by name. A net is no cylinder to the rule that tells whether a
+/// blend still reaches both its faces past a wall turned out, so each says it is not told (row PF9124).
 #[test]
 fn a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it() {
     let p = |y: f64, z: f64| Point2::new(y, z);
@@ -1739,9 +1744,9 @@ fn a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it() {
     // the end's normal is 10 degrees off the edge with the wall 3.473 off the axis
     for (w, sizes) in [
         (10.0, &[16.0, 29.9, 29.99, 29.999_99, 31.0][..]),
-        (3.6, &[23.59, 24.6]),
+        (3.6, &[6.0, 23.0, 23.59, 24.6]),
         (3.4, &[23.39, 24.4]),
-        (2.0, &[21.99, 23.0]),
+        (2.0, &[21.5, 21.99, 23.0]),
         (0.01, &[20.0, 21.0]),
     ] {
         let block = along_x(vec![
@@ -1759,7 +1764,8 @@ fn a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it() {
             .unwrap()
             .body;
         let foot = (400.0 - w * w).sqrt();
-        for (what, b) in [("split", &split), ("one face", &whole)] {
+        let net = twin(&whole);
+        for (what, b) in [("split", &split), ("one face", &whole), ("one net", &net)] {
             let e = edge_at(b, [100.0, -w, 0.5 * (foot + 40.0)]);
             for &d in sizes {
                 let n = 200_000;
@@ -1771,9 +1777,16 @@ fn a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it() {
                     .sum();
                 for proofs in [Proofs::Prove, Proofs::Sample] {
                     let set = Settings::new().with_proofs(proofs);
-                    let out = chamfer_edge(&set, b, e, d, SurfaceExtension::Follow);
+                    let out = chamfer_said(&set, b, e, d, SurfaceExtension::Follow);
+                    let net = what == "one net";
                     let what = format!("{what}, wall {w}, chamfer {d} {proofs:?}");
-                    if d > w + 20.0 {
+                    // no cylinder ends it there, so what it reaches is not told (row PF9124)
+                    let out = out.map(|(out, said)| {
+                        let want = [WarningKind::BlendContactsUnread];
+                        assert_eq!(said, want[..usize::from(net)], "{what}");
+                        out
+                    });
+                    if d > w + 20.0 || what.starts_with("one net") && d > w + 20.0 - 2e-5 {
                         let refused = |k| matches!(k, ErrorKind::Refused | ErrorKind::Unsupported);
                         if !matches!(&out, Err(e) if refused(e.kind())) {
                             let took = out.map(|o| vol(b) - vol(&o));
@@ -1783,6 +1796,139 @@ fn a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it() {
                     }
                     off.extend(against(b, out, want).map(|m| format!("{what}: {m}")));
                 }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
+/// The block and log of [`a_block_and_log_of_nets_end_as_the_solids_do`], joined and stored as nets,
+/// a chamfer one zone short of the block's width (row PF8900): it comes round, over the log's net carried
+/// on, to that net's other end, where a net does not close. Refused naming a size, and that size builds;
+/// on the solids, whose log is a whole cylinder, it builds.
+#[test]
+fn a_chamfer_that_closes_a_net_on_itself_names_the_size_that_fits() {
+    let p = |y: f64, z: f64| Point2::new(y, z);
+    let block = along_x(vec![
+        Segment::line(p(-10.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 40.0)),
+        Segment::line(p(10.0, 40.0), p(-10.0, 40.0)),
+        Segment::line(p(-10.0, 40.0), p(-10.0, 0.0)),
+    ]);
+    let log = with_cx(|cx| {
+        scx_make::cylinder(&x_frame(), mm(20.0), mm(100.0), cx)
+            .unwrap()
+            .body
+    });
+    let solid = with_cx(|cx| boolean(&block, &log, BooleanOp::Union, cx).unwrap().body);
+    let net = scx_bodyq::nurbs_twin(&solid, &[]).unwrap().body;
+    let at = [100.0, -10.0, 0.5 * (300.0_f64.sqrt() + 40.0)];
+    let want = |d: f64| {
+        let n = 200_000;
+        (0..n)
+            .map(|i| {
+                let u = d * (f64::from(i) + 0.5) / f64::from(n);
+                (d - u) * (40.0 - (400.0 - (u - 10.0).powi(2)).sqrt()) * d / f64::from(n)
+            })
+            .sum::<f64>()
+    };
+    let wide = 19.999_99;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let set = Settings::new().with_proofs(proofs);
+        let cut =
+            |b: &Brep, d: f64| chamfer_edge(&set, b, edge_at(b, at), d, SurfaceExtension::Tangent);
+        assert_eq!(against(&solid, cut(&solid, wide), want(wide)), None);
+        let fits = match cut(&net, wide) {
+            Err(InsertError::Geom {
+                cause: GeomError::PastSideEdge { fits, .. },
+                ..
+            }) => fits,
+            other => panic!("{proofs:?}: {:?}", other.map(|o| vol(&net) - vol(&o))),
+        };
+        assert!(fits > 19.9 && fits < wide, "{proofs:?}: {fits}");
+        assert_eq!(against(&net, cut(&net, fits), want(fits)), None);
+    }
+}
+
+/// A bar 3 deep whose top is one net, the curve `(t + a t^2 (1 - 2t/3), 5 t^2 (t - 0.54)(t - 1.5))` with
+/// `a = 1.5 / 0.54^2`, `t` in 0..1, drawn along `y` (t2 1299C). A blend of 1.5 on its upright edge at the
+/// curve's start has a rail end at `(1.5, 0, 0)`, which the top holds at `t = 0.54`; carried on past its far
+/// end it comes there again, at 1.5. The blend ends on the top itself, as one of 1.2 does, also where a
+/// vertex splits the side edge at that place.
+#[test]
+fn a_blend_on_a_net_that_comes_back_past_its_far_end_ends_on_the_net() {
+    let t = 0.54;
+    let a = 1.5 / (t * t);
+    let x = move |u: f64| u + a * u * u * (1.0 - 2.0 * u / 3.0);
+    let z = move |u: f64| 5.0 * u * u * (u - t) * (u - 1.5);
+    let p = Point2::new;
+    let end = p(x(1.0), z(1.0));
+    let curve = [
+        p(0.0, 0.0),
+        p(0.25, 0.0),
+        p(0.5 + a / 6.0, 1.25 * t),
+        p(0.75 + a / 3.0, 5.0 * (3.0 * t / 4.0 - (t + 1.5) / 4.0)),
+        end,
+    ];
+    let back: Vec<Point2> = curve.iter().rev().copied().collect();
+    let segs = vec![
+        Segment::line(p(0.0, -10.0), p(end.x, -10.0)),
+        Segment::line(p(end.x, -10.0), end),
+        Segment::bezier(&back).unwrap(),
+        Segment::line(p(0.0, 0.0), p(0.0, -10.0)),
+    ];
+    let out = Vec3::new(0.0, -1.0, 0.0);
+    let at = Frame::new(Point3::ORIGIN, out, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let bar = with_cx(|cx| {
+        let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+        scx_make::extrude(&region, &at, Span::new(mm(-3.0), mm(0.0)), cx)
+            .unwrap()
+            .body
+    });
+    let whole = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
+    // the front side edge, cut where the rail of 1.5 comes to it
+    let split = {
+        let e = edge_at(&whole, [x(0.5), 0.0, z(0.5)]);
+        let EdgeShape::Curve { curve, interval } = whole.edge(e).unwrap().shape().clone() else {
+            panic!("no curve")
+        };
+        let past = |s: f64| curve.point(s).x > 1.5;
+        let (mut lo, mut hi) = (interval.min(), interval.max());
+        let up = past(hi);
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if past(mid) == up { hi = mid } else { lo = mid }
+        }
+        with_cx(|cx| scx_local::split_edge(&whole, e, lo, cx).unwrap().done.body)
+    };
+    // the top's height over a place `d` from the edge
+    let height = |d: f64| {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if x(mid) > d { hi = mid } else { lo = mid }
+        }
+        10.0 + z(lo)
+    };
+    let mut off = Vec::new();
+    for (what, b) in [("whole", &whole), ("split", &split)] {
+        let e = edge_at(b, [0.0, 0.0, -5.0]);
+        for d in [1.2, 1.5] {
+            let n = 20_000;
+            let cut: f64 = (0..n)
+                .map(|i| {
+                    let u = d * (f64::from(i) + 0.5) / f64::from(n);
+                    (d - u) * height(u) * d / f64::from(n)
+                })
+                .sum();
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let set = twin_settings().with_proofs(proofs);
+                let what = format!("{what}, {d} {proofs:?}");
+                let out = chamfer_edge(&set, b, e, d, SurfaceExtension::Follow);
+                off.extend(against(b, out, cut).map(|m| format!("{what}, chamfer: {m}")));
+                let out = round_edge(set, b, e, d, SurfaceExtension::Follow);
+                let want = over_corner(d, 0.0, d, height);
+                off.extend(against(b, out, want).map(|m| format!("{what}, round: {m}")));
             }
         }
     }

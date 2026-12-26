@@ -203,9 +203,10 @@ const B_CREASE: [f64; 9] = [
     0.000_5, 0.161_5, 0.282_5, 0.360_7, 0.394_1, 0.380_2, 0.315_8, 0.197_2, 0.020_0,
 ];
 
-/// Where two rails meet on one face: the six of the pieces' rails, and each rib's two feet
-/// (row PF6113).
-const JOINTS: usize = 10;
+/// Where two rails meet on one face: the five of the pieces' rails, and each rib's two feet
+/// (row PF6113). At the slot wall's seam the wall's rails meet, and the disc's rail runs on: the two
+/// links there are one face (row PF6007).
+const JOINTS: usize = 9;
 
 /// The chamfer across the wall's G1 seams is smooth there: its faces meet G1 and its rails on
 /// each face run on without a turn, at B (the rim over the disc/arc seam) and C (its outer foot
@@ -279,7 +280,8 @@ fn a_chamfer_across_g1_seams_with_a_curvature_jump_is_smooth_and_holds_the_along
         seams += 1;
         ribs += usize::from(rib.is_some());
     }
-    assert_eq!((seams, ribs), (7, 2));
+    // none at the slot wall's seam, which splits no blend (row PF6007)
+    assert_eq!((seams, ribs), (6, 2));
     // the rails on each face run on without a turn where two of them meet
     let rails: Vec<_> = b
         .edges()

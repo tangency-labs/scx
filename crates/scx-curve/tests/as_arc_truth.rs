@@ -179,3 +179,37 @@ fn the_proved_distance_holds_the_curve() {
     assert!(far > 1e-8 && far <= h, "{far} {h}");
     assert!(off.as_arc_within(ext(0.0, 1.0), 0.5 * far).is_none());
 }
+
+/// A quarter circle run by the square of its parameter (degree 4, no speed at its start) runs
+/// along the arc, which `as_arc_within` does not ask of it (row PF9133); the parabola of the same
+/// points runs along none.
+#[test]
+fn an_arc_run_by_a_square_runs_along_the_arc() {
+    let w = FRAC_1_SQRT_2;
+    let along = |w: f64| {
+        // `Q(u^2)` in Bernstein values of degree 4, `Q` by its homogeneous points `h`
+        let h = [[2.0, 0.0, 1.0], [2.0 * w, 2.0 * w, w], [0.0, 2.0, 1.0]];
+        let share = [
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0 / 3.0, 1.0 / 3.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let at = share.map(|s| [0, 1, 2].map(|k| s[0] * h[0][k] + s[1] * h[1][k] + s[2] * h[2][k]));
+        let points = at.map(|p| [p[0] / p[2], p[1] / p[2], 0.5]).to_vec();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let knots = KnotVector::new(4, knots).unwrap();
+        let n = NurbsCurve::new(knots, points, Some(at.map(|p| p[2]).to_vec())).unwrap();
+        Curve::Nurbs(Arc::new(n))
+    };
+    let c = along(w);
+    let (arc, over, h) = c.runs_along_arc(ext(0.0, 1.0), TOL).unwrap();
+    assert!((0.0..=TOL).contains(&h), "{h}");
+    close(arc.radius().mm(), 2.0);
+    close(over.length(), 0.5 * PI);
+    close((arc.point(over.min()) - c.point(0.0)).length(), 0.0);
+    close((arc.point(over.max()) - c.point(1.0)).length(), 0.0);
+    assert!(c.as_arc_within(ext(0.0, 1.0), TOL).is_none());
+    assert!(along(1.0).runs_along_arc(ext(0.0, 1.0), TOL).is_none());
+}

@@ -345,6 +345,10 @@ impl<const W: usize> Ring for BoxJet<W> {
 
 /// [`Jet2`](scx_num::jet::Jet2)'s (module docs).
 impl<const W: usize> Ranged for BoxJet<W> {
+    fn constant_in(x: Ivl) -> Option<Self> {
+        Some(Self::constant(x))
+    }
+
     fn ends(self) -> (f64, f64) {
         self.value().ends()
     }

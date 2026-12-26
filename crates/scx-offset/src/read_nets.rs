@@ -19,49 +19,21 @@
 //! (a chord section) asked itself, or a smooth (Gn) round asked with both its supports at its
 //! distance, whose offset is no such blend: it is read on its net, as the pin's `ProceduralBlend` is (rows `PF770`, `PF2002`).
 //!
-//! **After.** A face not asked whose net is the definition's closed form (a revolution or an
-//! extrusion of a line or conic, a screw with no approximation: the net is the definition to
-//! the rounding of its control data) is put back on its procedural surface. A fitted net (a
-//! sweep along a path, a screw's approximation, a surface in a volume, an offset, a draft
-//! wall) is within [`Procedural::bound`] of the definition, not on it: the face keeps the net,
-//! as the pin's B-spline does, and the operation owes [`Owed::FitNetRead`] (the proof that the
-//! result's faces on such a net lie within the resolution of the definition the caller made).
+//! The reading and the way back are [`scx_local::read_nets`], shared with a face's move (row `PF8753`).
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Changes, Entity, FaceId};
-use scx_num::cert::Owed;
+use scx_brep::op::Cx;
+use scx_brep::{Brep, FaceId, FinishCause};
+use scx_local::read_nets::{Pick, Read};
 use scx_num::units::Length;
-use scx_surface::{Definition, Motion, NetProof, Procedural, Surface};
+use scx_surface::{Definition, Surface};
 
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::{Gated, Passed};
 
-/// A body with procedural faces put on their nets, and what to put back.
-pub(crate) struct Read {
-    /// The body read.
-    pub(crate) body: Brep,
-    /// Each face read whose net is its definition's closed form, with its own surface.
-    back: Vec<(FaceId, Surface)>,
-    /// The faces read on fitted nets.
-    fitted: BTreeSet<FaceId>,
-    /// The read's changes: surfaces replaced, every id kept.
-    changes: Changes,
-}
-
-/// Whether `p`'s net is a fit of its definition rather than its closed form.
-fn fitted(p: &Procedural) -> bool {
-    match p.definition() {
-        Definition::Revolution(_) | Definition::Extrusion(_) | Definition::Blend(_) => false,
-        Definition::Sweep(s) => match s.motion() {
-            Motion::Screw(screw) => screw.approx() > 0.0,
-            // A path's sweep, and any motion added later: a fit.
-            _ => true,
-        },
-        _ => true,
-    }
+fn unfinished(cause: FinishCause) -> OffsetError {
+    OffsetError::Defect(OffsetDefect::Finish(cause))
 }
 
 /// The asked faces and their neighbours on procedural surfaces other than blends, put on
@@ -70,7 +42,7 @@ fn fitted(p: &Procedural) -> bool {
 pub(crate) fn read(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    cx: &mut Cx<'_>,
+    cx: &Cx<'_>,
 ) -> Result<Option<Read>, OffsetError> {
     let mut near: BTreeSet<FaceId> = BTreeSet::new();
     for &(id, _) in asks {
@@ -80,7 +52,7 @@ pub(crate) fn read(
             near.extend(u.edge().fins().map(|f| f.face));
         }
     }
-    let mut nets: Vec<(FaceId, Surface, bool)> = Vec::new();
+    let mut picks = Vec::new();
     for f in near {
         let Some(face) = body.face(f) else { continue };
         let Surface::Procedural(p) = face.surface() else {
@@ -89,9 +61,9 @@ pub(crate) fn read(
         // a chamfer is read only where it is asked itself, a smooth round only where it is
         // asked with both its supports at its distance (`crate::blends`; apart from them it
         // stays that route's `Distance` refusal)
-        let mut held = false;
+        let mut estimated = false;
         if let Definition::Blend(b) = p.definition() {
-            held = b.base().blend().held_along();
+            estimated = b.base().blend().held_along();
             let ask = |g: FaceId| asks.iter().find(|&&(a, _)| a == g).map(|&(_, d)| d);
             let read_it = ask(f).is_some()
                 && match b.base().blend().section() {
@@ -106,58 +78,14 @@ pub(crate) fn read(
                 continue;
             }
         }
-        // a held chamfer's sampled spans claim no bound, so its proof is never one to its aim
-        let certified = matches!(p.proof(), NetProof::Certified { .. });
-        let estimated = held && !certified;
-        if !certified && !estimated {
-            return Ok(None);
-        }
-        // The face's box is a rounded-out enclosure: a face running to the profile's ends
-        // has one a few ulps past the net's knots, cut back to the domain as every reader
-        // of a procedural face cuts it ([`scx_surface::one_period`], row `PF1737`).
-        let window = face
-            .uv_box()
-            .map(|uv| scx_surface::one_period(face.surface(), uv));
-        let Some((net, _)) = window.and_then(|uv| p.net_over(&uv)) else {
-            return Ok(None);
-        };
-        nets.push((f, Surface::Nurbs(Arc::clone(net)), estimated || fitted(p)));
+        picks.push(Pick { face: f, estimated });
     }
-    if nets.is_empty() {
-        return Ok(None);
-    }
-    let mut draft = body.edit();
-    let mut back = Vec::new();
-    let mut fit = BTreeSet::new();
-    for (f, net, is_fit) in nets {
-        let own = draft.edit_face(f, |r| std::mem::replace(&mut r.surface, net));
-        let Some(own) = own else { return Ok(None) };
-        if is_fit {
-            fit.insert(f);
-        } else {
-            back.push((f, own));
-        }
-    }
-    let (read, changes) = draft
-        .finish(cx.doc)
-        .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
-    // An edit of surfaces alone keeps every id.
-    let f = &changes.faces;
-    if !(f.removed.is_empty() && f.split.is_empty() && f.created.is_empty()) {
-        return Ok(None);
-    }
-    Ok(Some(Read {
-        body: read,
-        back,
-        fitted: fit,
-        changes,
-    }))
+    scx_local::read_nets::read(body, picks, cx).map_err(unfinished)
 }
 
-/// `made`, the offset of [`Read::body`], with the faces not asked put back on their own
-/// surfaces where their nets were closed forms, and [`Owed::FitNetRead`] recorded where a
-/// fitted net stays. The body `made`'s gate passed is kept, as the one before this step
-/// where it was `made`'s own ([`Passed::Before`]: the ids stand, some surfaces change).
+/// `made`, the offset of [`Read::body`], put back ([`Read::back`]). The body `made`'s gate
+/// passed is kept, as the one before this step where it was `made`'s own ([`Passed::Before`]:
+/// the ids stand, some surfaces change).
 pub(crate) fn back(
     read: Read,
     asks: &[(FaceId, Length)],
@@ -165,44 +93,11 @@ pub(crate) fn back(
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
     let Gated { done, passed } = made;
-    let mark = cx.scratch.owed_mark();
-    let asked = |f: FaceId| asks.iter().any(|&(a, _)| a == f);
-    let faces = &done.changes.faces;
-    let now = |f: FaceId| {
-        if faces.split_of(f).is_some() || faces.removed.binary_search(&f).is_ok() {
-            None
-        } else {
-            Some(f)
-        }
-    };
-    let mut draft = done.body.edit();
-    for (f, own) in read.back {
-        if asked(f) {
-            continue;
-        }
-        if let Some(g) = now(f) {
-            draft.edit_face(g, |r| r.surface = own);
-        }
-    }
-    let (body, changes) = draft
-        .finish(cx.doc)
-        .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
-    // sampled: a face on a fitted net is within its bound of the definition, not on it
-    // (Owed::FitNetRead; the pin's B-spline base is its net).
-    for &f in &read.fitted {
-        if done.body.face(f).is_some() {
-            cx.scratch.owe(Owed::FitNetRead, Some(Entity::Face(f)));
-        }
-    }
-    let changes = read
-        .changes
-        .then(done.changes, &done.body, |o| o)
-        .then(changes, &body, |o| o);
     let passed = passed.map(|p| match p {
-        Passed::Result => Passed::Before(done.body),
+        Passed::Result => Passed::Before(done.body.clone()),
         before @ Passed::Before(_) => before,
     });
-    let mut out = Done::new(body, changes, done.report);
-    out.settle(cx.scratch, mark);
-    Ok(Gated { done: out, passed })
+    let asked = |f: FaceId| asks.iter().any(|&(a, _)| a == f);
+    let done = read.back(asked, done, cx).map_err(unfinished)?;
+    Ok(Gated { done, passed })
 }

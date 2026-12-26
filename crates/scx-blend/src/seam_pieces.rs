@@ -1150,10 +1150,10 @@ const TOUCH_SINE: f64 = 0.034_899_496_702_500_97;
 ///
 /// **The half.** Every asked edge lies between the same two cylinder faces, is open, and is
 /// asked at one size and section; no vertex has more than two of them; the ends of the run
-/// (its vertices of one asked edge, or of two where the cylinders touch: both halves asked
-/// together) are two, and the cylinders touch at both (their radials at the vertex within
-/// [`TOUCH_SINE`] of one line), as two tubes do where the mitre's ellipse turns over. The pin
-/// reads a closed run (both halves) as no half; scx cuts it at the two touching vertices, so
+/// (its vertices of one asked edge, or of two where the cylinders touch and the crease turns over
+/// ([`folds_over`]): both halves asked together) are two, and the cylinders touch at both (their
+/// radials at the vertex within [`TOUCH_SINE`] of one line), as two tubes do where the mitre's
+/// ellipse turns over. The pin reads a closed run (both halves) as no half; scx cuts it at the two touching vertices, so
 /// both halves asked together are each one face too, as the pin's test asks
 /// (`a_mitred_elbows_halves_are_blended_and_deleted_as_one_face_each`).
 ///
@@ -1737,6 +1737,31 @@ fn cylinders_touch_at(a: (Point3, Vec3), b: (Point3, Vec3), p: Point3) -> bool {
     }
 }
 
+/// Whether the crease between cylinders about `a` and `b` turns over at `v`, where the edges `e` and
+/// `o` meet: the cross product of their radials passes through zero there, so it points one way a
+/// little inside `e` and the other way inside `o`. A chamfer's edge cut where it starts to narrow
+/// ([`crate::narrow_split`]) is cut near such a point, within [`TOUCH_SINE`] of it on a small
+/// chamfer, and turns over nowhere at the cut (row `PF9401`).
+fn folds_over(a: (Point3, Vec3), b: (Point3, Vec3), v: VertexId, [e, o]: [&Edge; 2]) -> bool {
+    let bend = |x: &Edge| {
+        let EdgeShape::Curve { curve, interval } = x.shape() else {
+            return None;
+        };
+        let part = if x.start().id() == v {
+            FOLD_STEP
+        } else {
+            1.0 - FOLD_STEP
+        };
+        let p = curve.point(interval.evaluate(part));
+        let radial = |(o, d): (Point3, Vec3)| (p - o) - d * (p - o).dot(d);
+        Some(radial(a).cross(radial(b)))
+    };
+    matches!((bend(e), bend(o)), (Some(x), Some(y)) if x.dot(y) < 0.0)
+}
+
+/// How far inside each edge [`folds_over`] reads it, as a share of the edge.
+const FOLD_STEP: f64 = 1e-2;
+
 /// The pin's `seam_pieces::tip_turns` (module docs of [`off_mitre_tips`], "The half").
 fn tip_turns(body: &Brep, edges: &[EdgeId]) -> Option<TipPlan> {
     let first = body.edge(*edges.first()?)?;
@@ -1769,9 +1794,16 @@ fn tip_turns(body: &Brep, edges: &[EdgeId]) -> Option<TipPlan> {
         body.vertex(v)
             .is_some_and(|x| cylinders_touch_at(af, ag, x.point()))
     };
+    let folds = |v: VertexId| {
+        let at: Vec<Edge> = (edges.iter())
+            .filter_map(|&e| body.edge(e))
+            .filter(|e| e.ends().contains(&v))
+            .collect();
+        matches!(at.as_slice(), [e, o] if folds_over(af, ag, v, [e, o]))
+    };
     let ends: Vec<VertexId> = count
         .iter()
-        .filter(|&&(v, n)| n == 1 || touch(v))
+        .filter(|&&(v, n)| n == 1 || (touch(v) && folds(v)))
         .map(|&(v, _)| v)
         .collect();
     let &[ta, tb] = ends.as_slice() else {

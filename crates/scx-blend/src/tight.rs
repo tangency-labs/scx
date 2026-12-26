@@ -397,7 +397,7 @@ pub(crate) fn solve(
             .ok_or(CornerError::Shape)?
             .as_vec();
         let f = corner::face_at(all, *x)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         for rail in &mut f.rails {
             let q = corner::trim_rail(body, &surface, rail, x.2, c, n, res, edge)?;
             if !(q.distance(u) <= reach || q.distance(p) <= reach) {

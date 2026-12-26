@@ -912,3 +912,102 @@ fn a_version_22_body_with_a_parallel_start_carry_still_reads() {
         .count();
     assert_eq!(walls, 4);
 }
+
+/// Row PF9289: a net form's bound stated under what the reader proves. Whatever is stated, the
+/// net is refused, or read with a bound that holds: never under the net's distance at any point,
+/// and one that grew on reading is certified only within the sweep's aim (one stated larger than the
+/// aim, and proved within, is kept as stated). What was read is written and read again to the bit.
+#[test]
+fn a_bound_stated_too_small_is_read_true_and_then_stays() {
+    use scx_surface::Carry;
+    let place = Affine::translation(Vec3::new(10.0, -3.0, 7.5));
+    // PR #553's flat wall: a line 12 long, square to the plane of the arc it is carried along
+    let flat = {
+        use scx_surface::PathMotion;
+        use scx_surface::frames::{Path, Piece};
+        let fine = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let arc = Piece::Arc {
+            centre: Point3::new(40.0, 0.0, 0.0),
+            axis: scx_num::vector3d::UnitVec3::checked(Vec3::Y).unwrap(),
+            start: Point3::ORIGIN,
+            angle: 0.7,
+        };
+        let m = PathMotion::new(Path::new(&[arc], fine).unwrap(), 0.0, 1.0, fine).unwrap();
+        let edge = Line::new(Point3::new(5.0, -6.0, 0.0), Vec3::new(0.0, 12.0, 0.0)).unwrap();
+        let s = Sweep::new(&Curve::Line(edge), turn(1.0), m).unwrap();
+        Surface::Procedural(Arc::new(Procedural::new(s).unwrap()))
+    };
+    let mut grew = 0;
+    for (what, s) in [
+        ("flat", flat),
+        ("cubic", cubic_sweep(2.5)),
+        ("cubic, placed", placed(&cubic_sweep(2.5), &[place])),
+        ("ring", path_sweep(Carry::Minimising, 0.0, 1.0)),
+        (
+            "ring, twisted and scaled",
+            path_sweep(Carry::Minimising, 1.0, 0.5),
+        ),
+    ] {
+        let text = txt(&s);
+        let mut parts = text.trim_end().rsplitn(3, ' ');
+        let ended = parts.next().unwrap();
+        let written: f64 = parts.next().unwrap().parse().unwrap();
+        let head = parts.next().unwrap();
+        // from a quarter over the bound written down to where the net is refused
+        let down = std::iter::successors(Some(written), |b| Some(b * 0.95)).take(120);
+        for stated in std::iter::once(1.25 * written).chain(down) {
+            let at = format!("{what}, {written:e} stated as {stated:e}");
+            let read = match from_txt::<Surface>(&format!("{head} {stated} {ended}\n")) {
+                Ok(read) => read,
+                Err(e) => {
+                    assert!(matches!(e.cause, ReadCause::Surface(_)), "{at}: {e:?}");
+                    assert!(stated < written, "{at}: {e:?}");
+                    // surely farther than stated, and so than anything smaller
+                    break;
+                }
+            };
+            let Surface::Procedural(p) = &read else {
+                panic!("{at}")
+            };
+            let Definition::Sweep(d) = p.definition() else {
+                panic!("{at}")
+            };
+            let Motion::Path(m) = d.motion() else {
+                panic!("{at}")
+            };
+            let aim = m.aim();
+            let net = Surface::Nurbs(Arc::new(p.net().clone()));
+            assert!(p.bound() >= stated, "{at}: {:e}", p.bound());
+            match p.proof() {
+                NetProof::Certified { bound } => {
+                    assert_eq!(bound, p.bound(), "{at}");
+                    // the aim limits what a bound grows to; one stated larger is kept as it is
+                    assert!(bound <= aim.max(stated), "{at}: {bound:e} past {aim:e}");
+                    grew += usize::from(bound > stated);
+                }
+                NetProof::Unproven { bound, .. } => assert!(bound > aim, "{at}: {bound:e}"),
+                other => panic!("{at}: {other:?}"),
+            }
+            let e = p.net().domain();
+            for (a, b) in (0..=24).flat_map(|a| (0..=24).map(move |b| (a, b))) {
+                let q = Point2::new(
+                    e.min().x + (e.max().x - e.min().x) * f64::from(a) / 24.0,
+                    e.min().y + (e.max().y - e.min().y) * f64::from(b) / 24.0,
+                );
+                let off = p.point(q).distance(net.point(q));
+                assert!(off <= p.bound() + 1e-12, "{at}: {off:e} at {q:?}");
+            }
+            assert_eq!(
+                from_txt::<Surface>(&txt(&read)).unwrap(),
+                read,
+                "{at}: text"
+            );
+            assert_eq!(
+                from_bin::<Surface>(&bin(&read)).unwrap(),
+                read,
+                "{at}: binary"
+            );
+        }
+    }
+    assert!(grew > 0, "no bound grew on reading");
+}

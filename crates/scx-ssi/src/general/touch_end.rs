@@ -62,7 +62,7 @@ use scx_surface::SurfaceError;
 use crate::error::SsiError;
 
 use super::cover::{Chart, chart_box};
-use super::loops::{Held, Judged};
+use super::loops::Judged;
 use super::march::PIN_ON_CURVE;
 use super::sampled::{Turn, turn};
 
@@ -194,7 +194,7 @@ impl TouchEnd {
         };
         let near = |x: &Extent3d| x.max_distance_to_point(self.point) <= self.held;
         if over(a, &ca, &ua) && over(b, &cb, &ub) && space.iter().all(near) {
-            Judged::Node(Held::Whole)
+            Judged::Node
         } else {
             Judged::Halve
         }
@@ -644,7 +644,8 @@ fn pieces(t: &Turn, bx: Extent2d, most: f64, least: f64) -> [u32; 2] {
 }
 
 /// [`height_hessian_over`] `bx` as the hull of its enclosures over `nu` by `nv` equal pieces, whose
-/// sides are shared to the bit; `None` where one has none.
+/// sides are shared to the bit, each cut where the surface's own pieces meet
+/// ([`Surface::jets_over`]); `None` where one has none.
 fn hessian_in_pieces(
     s: &Surface,
     bx: Extent2d,
@@ -666,14 +667,16 @@ fn hessian_in_pieces(
     for i in 0..nu {
         for j in 0..nv {
             let piece = Extent2d::from_bounds(u(i), v(j), u(i + 1), v(j + 1))?;
-            let h = height_hessian_over(s, piece, frame)?;
-            out = Some(match out {
-                Some([p, q, r]) => {
-                    let [x, y, z] = h;
-                    [p.hull(x), q.hull(y), r.hull(z)]
-                }
-                None => h,
-            });
+            for jet in s.jets_over(piece)? {
+                let h = height_hessian_of(&jet, frame)?;
+                out = Some(match out {
+                    Some([p, q, r]) => {
+                        let [x, y, z] = h;
+                        [p.hull(x), q.hull(y), r.hull(z)]
+                    }
+                    None => h,
+                });
+            }
         }
     }
     out
@@ -873,6 +876,17 @@ fn in_extent(s: &Surface, e: &Extent2d, uv: Point2) -> Option<Point2> {
     ))
 }
 
+/// `uv` on `s` moved by whole periods along each periodic direction of `s` to its place nearest
+/// the middle of `e`: the same point of the surface.
+pub(super) fn nearest(s: &Surface, e: &Extent2d, uv: Point2) -> Point2 {
+    let d = s.domain();
+    let along = |x: f64, mid: f64, axis: ParamDomain| {
+        axis.period().map_or(x, |p| x + p * ((mid - x) / p).round())
+    };
+    let mid = e.mid();
+    Point2::new(along(uv.x, mid.x, d.u), along(uv.y, mid.y, d.v))
+}
+
 /// The tangency's parameters `uv` on `s` as a point of the extent `e`: `uv` itself inside
 /// it or moved there by whole periods ([`in_extent`]), else `uv` clamped onto it where it lies past
 /// a side by no more than `past` allows; `None` past that. At [`Past::Slack`] that is the slack of
@@ -950,6 +964,86 @@ fn judged(m: [Ivl; 3]) -> Contact {
     } else {
         Contact::Undecided
     }
+}
+
+/// The uv boxes over which the intersection within `reach` of the crossing `t` is proved to be
+/// the crossing's own four arms and nothing else (row PF7255); `None` where it is not proved.
+///
+/// Over the common tangent plane at `t` the two heights differ by `f`: at most the gap there, its
+/// gradient at most the tangent of the planes' angle and what the crease knot lines in the boxes
+/// add to it ([`corner::creased`]), its Hessian the relative second form, enclosed over boxes proved
+/// to hold all of both sheets over the disc ([`chart_box`]). The boxes returned are the wider ones
+/// each sheet has one point over a place of the plane in, so what lies in them within `reach` is
+/// over the disc.
+///
+/// From some distance on, where the form outweighs the gap and the slope, every
+/// circle about `t` has four zeros of `f` ([`four_ways`]): four arcs, each a graph over the distance
+/// from `t`. Nearer than that a zero curve is no loop, since the form keeps a direction of either
+/// sign over the disc and a loop would hold an extreme of `f`, so it is one of the four going on.
+/// Where creases turn the slope by `j` in all, `f` may have an extreme, but no loop about it is wider
+/// than `2 j / l` along the direction of its sign, `l` the form's least part (its slope falls by `l`
+/// a length and only `j` takes it back): that is held within the resolution `res`.
+///
+/// The forms are enclosed over each box in pieces ([`pieces`]) and hulled: an enclosure is wider than
+/// the forms' own range in proportion to its box. None is tried where that would take the most pieces
+/// there are: the ball is then too wide for the form.
+pub(super) fn alone(
+    [a, b]: [&Surface; 2],
+    t: &TouchEnd,
+    reach: f64,
+    res: f64,
+) -> Option<[Extent2d; 2]> {
+    let (ta, tb) = (turn(a, t.uv[0])?, turn(b, t.uv[1])?);
+    let e1 = Vec3::from(ta.su.normalized()?);
+    let frame = [e1, ta.n.cross(e1), ta.n];
+    let one = Ivl::from(1.0);
+    let gap = Ivl::from((ta.p - tb.p).length()) + Ivl::from(rounding(t.point));
+    let sin = Ivl::from(ta.n.cross(tb.n).length() + 16.0 * f64::EPSILON);
+    let slope = sin / (one - sin * sin).sqrt();
+    let less = |x: [Ivl; 3], y: [Ivl; 3]| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
+    let part = |h: [Ivl; 3]| {
+        let [p, _, q] = along_its_axes(h);
+        Some(p.lo.min(-q.hi)).filter(|l| *l > 0.0)
+    };
+    // Where the circles start: the gap and the slope are then an eighth of the form's least part.
+    let starts = |l: f64, g: Ivl, m: Ivl| (4.0 * (g.hi / l).sqrt()).max(16.0 * m.hi / l);
+    // Over the end's reach, not nearer: a net's second partials over a box of 1e-11 mm are all
+    // rounding.
+    let at = |s: &Surface, uv| hessian_in_pieces(s, ball_box(s, uv, t.err)?, [1; 2], frame);
+    let (ha, hb) = (at(a, t.uv[0])?, at(b, t.uv[1])?);
+    let own = part(less(ha, hb))?;
+    let least = starts(own, gap, slope);
+    // The circles are about `a`'s foot: the parts' points are `reach` from the end at most.
+    let off = Ivl::from((ta.p - t.point).length()) + gap;
+    let wide = (Ivl::from(reach.max(2.0 * least)) + off).hi;
+    let [ca, cb] = [
+        chart_box(a, t.uv[0], wide, frame)?,
+        chart_box(b, t.uv[1], (Ivl::from(wide) + gap).hi, frame)?,
+    ];
+    // The size of a form over the unit circle, at most.
+    let most = |h: [Ivl; 3]| (h[0].mag() + h[1].mag()).max(h[1].mag() + h[2].mag());
+    let na = pieces(&ta, ca.holds, most(ha), own);
+    let nb = pieces(&tb, cb.holds, most(hb), own);
+    if na.iter().chain(&nb).any(|n| *n >= PIECES) {
+        return None;
+    }
+    // perf: `na` and `nb` pieces' enclosures a ball asked for, 1 to some 30 along the way a normal
+    // turns; a part it holds is spared the critical solve, hundreds of boxes there.
+    let ha = hessian_in_pieces(a, ca.holds, na, frame)?;
+    let hb = hessian_in_pieces(b, cb.holds, nb, frame)?;
+    let h = less(ha, hb);
+    // Each crease's jump is read once, not in parts: at a smooth joint it is rounding alone over any
+    // length ([`Surface::joint_fold`]), and a joint that turns by more than the bound below asks for is
+    // refused however finely it is read.
+    let creased = |s: &Surface, bx: Extent2d| corner::creased(s, bx, ta.n, f64::INFINITY);
+    let jump = Ivl::from(creased(a, ca.holds)?) + Ivl::from(creased(b, cb.holds)?);
+    // `b`'s foot may stand the gap aside of `a`'s, which moves its slope by its own form.
+    let m = slope + Ivl::from(most(hb)) * gap + jump;
+    let g = gap * (one + m);
+    let l = part(h)?;
+    let from = starts(l, g, m);
+    let small = 2.0 * jump.hi <= l * res;
+    (small && from <= wide && four_ways(h, g, m, from)).then_some([ca.over, cb.over])
 }
 
 /// The uv boxes on `a` and `b` of the one common tangency near the feet `uv`, proved by
@@ -1422,7 +1516,7 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
     use scx_surface::{Cone, Cylinder, Plane, Sphere};
 
     const RES: f64 = 1e-6;
@@ -1433,6 +1527,179 @@ mod tests {
 
     fn plane_extent() -> Extent2d {
         Extent2d::from_bounds(-5.0, -5.0, 5.0, 5.0).unwrap()
+    }
+
+    /// The net `z = x^2 - y^2 (1 - 2 y)` over `[-1, 1]^2` crosses the ground along
+    /// `x = +-y sqrt(1 - 2 y)`: four arms at the origin, the two over `y > 0` closing on each
+    /// other at `(0, 1/2)`. So a ball short of that holds four arms alone and one that reaches it
+    /// does not (row PF7255).
+    #[test]
+    fn a_crossing_is_alone_short_of_where_its_arms_close() {
+        let knots = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        // The cubic Bernstein coefficients of t, t^2 and t^3 over [-1, 1].
+        let (t1, t2, t3) = (
+            [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0],
+            [1.0, -1.0 / 3.0, -1.0 / 3.0, 1.0],
+            [-1.0, 1.0, -1.0, 1.0],
+        );
+        let mut points = Vec::new();
+        for (x, xx) in t1.iter().zip(t2) {
+            for (y, (yy, yyy)) in t1.iter().zip(t2.iter().zip(t3)) {
+                points.push([*x, *y, xx - yy + 2.0 * yyy]);
+            }
+        }
+        let net = NurbsSurface::new(knots(), knots(), Net::new(4, 4, points).unwrap(), None);
+        let (net, flat) = (Surface::Nurbs(Arc::new(net.unwrap())), ground());
+        let uv = [Point2::new(0.5, 0.5), Point2::ORIGIN];
+        let t = TouchEnd {
+            point: Point3::ORIGIN,
+            uv,
+            err: RES,
+            by: RES,
+            held: 0.0,
+            chart: None,
+            crossed: 0,
+            owes: false,
+            bend: None,
+            along: None,
+        };
+        let alone = |r: f64| alone([&net, &flat], &t, r, RES).is_some();
+        assert!(alone(1e-3) && alone(0.1));
+        assert!(!alone(0.5) && !alone(0.7));
+    }
+
+    /// `z = x^2 - y^2 + h(y)` over `-1 <= x, y <= 1`, `y = v - 1`, closed smoothly into a net of period 4 in
+    /// `v`. `h` is 0 but, with `teeth`, for two of them past `y = d = 1/64`: `8 d^2` at `2 d` and
+    /// `32 d^2` at `4 d`, straight between and to 0 at `d`, `3 d` and `5 d`. Each keeps the
+    /// surface off the ground all across, and between them it dips through at `x = +-3 d`: a loop.
+    fn toothed(teeth: bool) -> Surface {
+        let d = 1.0 / 64.0;
+        let h = [0.0, 8.0, 0.0, 32.0, 0.0].map(|h| if teeth { h * d * d } else { 0.0 });
+        let mut at = vec![(-1.0, 0.0)];
+        at.extend((1..).zip(h).map(|(k, h)| (f64::from(k) * d, h)));
+        at.push((1.0, 0.0));
+        // (y, z - x^2) along v, a piece's three, its last the next one's first
+        let mut row = vec![[-1.0, -1.0]];
+        let mut vs = vec![0.0; 3];
+        for w in at.windows(2) {
+            let &[(y0, h0), (y1, h1)] = w else { panic!() };
+            row.push([0.5 * (y0 + y1), 0.5 * (h0 + h1) - y0 * y1]);
+            row.push([y1, h1 - y1 * y1]);
+            vs.extend([y1 + 1.0; 2]);
+        }
+        row.extend([[1.5, -2.0], [0.0, -2.0], [-1.5, -2.0], [-1.0, -1.0]]);
+        vs.extend([3.0, 3.0, 4.0, 4.0, 4.0]);
+        let points = [(-1.0, 1.0), (0.0, -1.0), (1.0, 1.0)]
+            .iter()
+            .flat_map(|(x, xx)| row.iter().map(move |[y, z]| [*x, *y, xx + z]))
+            .collect();
+        let us = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, row.len(), points).unwrap();
+        let net = NurbsSurface::new(us, KnotVector::new(2, vs).unwrap(), net, None).unwrap();
+        Surface::Nurbs(Arc::new(net.with_period(ParamAxis::V).unwrap()))
+    }
+
+    fn crossing(uv: [Point2; 2]) -> TouchEnd {
+        TouchEnd {
+            point: Point3::ORIGIN,
+            uv,
+            err: RES,
+            by: RES,
+            held: 0.0,
+            chart: None,
+            crossed: 0,
+            owes: false,
+            bend: None,
+            along: None,
+        }
+    }
+
+    /// A loop inside the ball is not proved away on any copy of the net, in either order, and the
+    /// crossing without it is proved alone on each (review 1279E of row PF7255: on the next copy no
+    /// knot line was counted).
+    #[test]
+    fn a_loop_beside_a_crossing_is_seen_on_every_copy_of_a_net() {
+        let flat = ground();
+        for v in [-3.0, 1.0, 5.0] {
+            let uv = Point2::new(0.0, v);
+            for teeth in [false, true] {
+                let net = toothed(teeth);
+                for (s, uv) in [
+                    ([&net, &flat], [uv, Point2::ORIGIN]),
+                    ([&flat, &net], [Point2::ORIGIN, uv]),
+                ] {
+                    let proved = alone(s, &crossing(uv), 0.125, RES).is_some();
+                    assert_eq!(proved, !teeth, "{v} {teeth}");
+                }
+            }
+        }
+    }
+
+    /// The sectors about a crossing keep the same slope on every copy: that of the five turns of the
+    /// teeth (8, 16, 40, 64 and 32 times `d`) at least.
+    #[test]
+    fn a_node_s_slope_counts_the_creases_on_every_copy() {
+        let (net, flat) = (toothed(true), ground());
+        let e = Extent2d::from_bounds(-1.0, -10.0, 1.0, 10.0).unwrap();
+        let g = Extent2d::from_bounds(-5.0, -5.0, 5.0, 5.0).unwrap();
+        let slope = |v: f64| {
+            let end = crossing([Point2::new(0.0, v), Point2::ORIGIN]);
+            Sectors::of([&net, &flat], [&e, &g], &end, 0.125, 0.1).map(|s| s.slope)
+        };
+        let own = slope(1.0).unwrap();
+        assert!(own >= 160.0 / 64.0, "{own}");
+        for v in [-3.0, 5.0] {
+            assert!((slope(v).unwrap() - own).abs() < 1e-6 * own, "{v}");
+        }
+    }
+
+    /// The place where one copy meets the next is a crease: smooth here, and a ridge where the net
+    /// closes at an angle.
+    #[test]
+    fn the_join_of_two_copies_is_a_crease() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let over = |v: f64| Extent2d::from_bounds(0.2, v - 0.01, 0.4, v + 0.01).unwrap();
+        let smooth = toothed(false);
+        // a tent: y runs out to 1 and back on the other side of z = 0, closing at a right angle
+        let row = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [1.0, -1.0], [0.0, 0.0]];
+        let points = [0.0, 1.0]
+            .iter()
+            .flat_map(|x| row.map(|[y, z]| [*x, y, z]))
+            .collect();
+        let us = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let vs = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let ring = NurbsSurface::new(us, vs, Net::new(2, 5, points).unwrap(), None).unwrap();
+        let ring = Surface::Nurbs(Arc::new(ring.with_period(ParamAxis::V).unwrap()));
+        let toward = Vec3::new(0.0, 1.0, 0.0);
+        for v in [-4.0, 0.0, 4.0, 8.0] {
+            let jump = corner::creased(&smooth, over(v), up, f64::INFINITY).unwrap();
+            assert!(jump < 1e-9, "{v}: {jump}");
+            // over the plane across y each side's height leaves at 45 degrees: 2 between them
+            let jump = corner::creased(&ring, over(v), toward, 1e-3).unwrap();
+            assert!((2.0..2.0 + 1e-6).contains(&jump), "{v}: {jump}");
+        }
+    }
+
+    /// Where two of a cylinder's arcs meet its curvature is read as closely as anywhere: each arc
+    /// by itself, though their second partials differ there (row PF7255).
+    #[test]
+    fn a_curvature_across_two_arcs_is_the_cylinder_s() {
+        let s = roller(1.0);
+        for turn in 0..4 {
+            let uv = Point2::new(f64::from(turn) * core::f64::consts::FRAC_PI_2, 0.3);
+            let t = turn_of(&s, uv);
+            let bx = ball_box(&s, uv, 1e-5).unwrap();
+            let [h11, h12, h22] = hessian_in_pieces(&s, bx, [1; 2], t).unwrap();
+            let sum = h11 + h22;
+            assert!((sum.lo.abs() - 1.0).abs() < 1e-3 && (sum.hi.abs() - 1.0).abs() < 1e-3);
+            assert!(h12.mag() < 1e-3, "{h12:?}");
+        }
+    }
+
+    fn turn_of(s: &Surface, uv: Point2) -> [Vec3; 3] {
+        let t = turn(s, uv).unwrap();
+        let e1 = Vec3::from(t.su.normalized().unwrap());
+        [e1, t.n.cross(e1), t.n]
     }
 
     /// The cylinder of radius 1 along x, its axis at height `h`.

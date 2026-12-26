@@ -90,6 +90,27 @@ fn is(case: &str, b: &Brep, edges: &[EdgeId], r: f64, (want, faces): (f64, usize
             report.is_clean() && report.class == Class::Solid,
             "{case}: {report:?}"
         );
+        // the rounds name their faces under the asked edges (row PF9473), none only where they take
+        // a corner face whole, which is said; an edge whose round has no length left has none
+        let gone = |w: &scx_brep::op::Warning| {
+            matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. })
+        };
+        assert!(
+            !done.made.is_empty() || done.done.report.warnings.iter().any(gone),
+            "{case}: no face named"
+        );
+        for (i, e) in edges.iter().enumerate() {
+            let mine = done.made.iter().filter(|m| m.edge() == *e);
+            for m in mine {
+                assert_eq!((m.ask(), m.chain()), (0, i), "{case}");
+                let on = out.face(m.face()).unwrap().surface();
+                assert!(!matches!(on, Surface::Plane(_)), "{case}: {e:?}");
+            }
+        }
+        assert!(
+            done.made.iter().all(|m| edges.contains(&m.edge())),
+            "{case}"
+        );
     }
 }
 

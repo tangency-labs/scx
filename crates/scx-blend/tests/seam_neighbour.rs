@@ -555,8 +555,8 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
     // face may hold ([`turns`]): the edge's bend jumps there, and the foot on the curved side sets
     // off another way. At the last, where the second round ends on the top, it does not turn: the
     // top's chamfer is a plane along its straight edge and a net where the round's edge reaches
-    // onto that top, one normal all along the line they meet in. Row PF7141 is to make one face of
-    // each
+    // onto that top, one normal all along the line they meet in. Too much for one face to bend over
+    // at any of the three (row PF7141)
     let most = doc.resolution().approx().mm();
     let turned = turns(g, phi, 0.5);
     for (k, &(turn, at, wall)) in turned.iter().enumerate() {

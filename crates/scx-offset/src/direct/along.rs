@@ -243,7 +243,7 @@ fn finish(
         return Err(passes_end(id));
     }
     made.report.closed = passed(b, &[(id, by)], &made);
-    cx.metered(budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+    cx.metered(budget, |cx| crate::join::gate_moved(&mut made.body, cx))?;
     Ok(made)
 }
 

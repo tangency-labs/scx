@@ -138,8 +138,13 @@ impl Swath {
     /// [`Swath::along`] of the region `w`, which leans off the edge: how far, and where it
     /// reaches, read from its own faces and edges but its `caps` and what bounds them. `None`
     /// where one is not enclosed, or runs back or across.
-    // perf: per end net, 64 enclosures of each edge of the region, 64 boxes of each curved face and its normal over parts
-    // quartered until none leans more than the rails do
+    ///
+    /// Each piece is read along the swath's own axes, never in a box on the world's (row
+    /// `PF9155`): a side 4 long that leans from the world's axes fills a box as wide as it is
+    /// long, and the region then seemed to reach the end sheet where it does not.
+    // perf: per end net, 64 enclosures of each edge of the region and of its derivative, 64 of each
+    // curved face and its partials, and its normal over parts quartered until none leans more than
+    // the rails do
     pub(crate) fn of(&self, w: &Brep, caps: &[FaceId], near: f64) -> Option<Self> {
         let capped: Vec<EdgeId> = caps
             .iter()
@@ -149,9 +154,11 @@ impl Swath {
         let mut reach: Vec<(f64, [f64; 16])> = Vec::new();
         let mut lean: f64 = 0.0;
         let mut slack: f64 = 0.0;
+        let mut far: f64 = 0.0;
         let mut held = |[x, y, z]: [Ivl; 3]| {
             let to = WAYS.map(|[a, b]| (x * Ivl::from(a) + y * Ivl::from(b)).hi);
             let whole = z.is_finite() && to.iter().all(|r| r.is_finite());
+            far = far.max((x.square() + y.square()).sqrt().hi);
             reach.push((z.lo, to));
             whole.then_some(())
         };
@@ -160,8 +167,7 @@ impl Swath {
                 return None;
             };
             for (a, b) in fine(*interval) {
-                let p = curve.enclose_over(a, b);
-                held(self.local([p.x, p.y, p.z]))?;
+                held(self.run(curve, a, b))?;
             }
             if !capped.contains(&e.id()) {
                 lean = lean.max(leans(curve, *interval, &self.axes)?);
@@ -181,9 +187,12 @@ impl Swath {
                 continue;
             }
             for c in cells(uv)? {
-                let p = s.box_over(c)?;
-                let (l, h) = (p.min(), p.max());
-                held(self.local([Ivl::new(l.x, h.x), Ivl::new(l.y, h.y), Ivl::new(l.z, h.z)]))?;
+                let form = s.along_form(c)?;
+                let [x, y, z] = self.axes.map(|a| {
+                    let foot = dot([self.foot.x, self.foot.y, self.foot.z].map(Ivl::from), a);
+                    form.range_along(a).map(|r| r - foot)
+                });
+                held([x?, y?, z?])?;
             }
         }
         // what the region reaches up to a height only grows with it
@@ -195,15 +204,42 @@ impl Swath {
                 *r = *m;
             }
         }
+        // (a plane's points are no farther off than its edges', a thin side's by its thickness)
+        let radius = self.radius.min((far + slack) * (1.0 + ROOM));
         lean.is_finite().then_some(Self {
             lean,
             reach,
             slack,
             foot: self.foot,
             axes: self.axes,
-            radius: self.radius,
+            radius,
             back: self.back,
         })
+    }
+
+    /// The points of `c` over `[a, b]` from the foot along the axes: from its middle by its
+    /// derivative there, met with its box.
+    fn run(&self, c: &Curve, a: f64, b: f64) -> [Ivl; 3] {
+        let t = Ivl::new(a, b);
+        let mid = Ivl::from(t.mid());
+        let (p, m) = (c.enclose_over(a, b), c.point_over(mid));
+        let [d] = c.enclose_derivs_over::<1>(t).d;
+        let boxed = self.local([p.x, p.y, p.z]);
+        let from = self.local([m.x, m.y, m.z]);
+        let along = self.axes.map(|x| dot([d.x, d.y, d.z], x));
+        let [i, j, k] = from;
+        let [di, dj, dk] = along.map(|d| d * (t - mid));
+        let [bi, bj, bk] = boxed;
+        // (a derivative that is not enclosed leaves the box)
+        let met = |b: Ivl, near: Ivl| {
+            let (lo, hi) = (b.lo.max(near.lo), b.hi.min(near.hi));
+            if near.is_finite() && lo <= hi {
+                Ivl::new(lo, hi)
+            } else {
+                b
+            }
+        };
+        [met(bi, i + di), met(bj, j + dj), met(bk, k + dk)]
     }
 
     /// A point's place from the foot along the axes.

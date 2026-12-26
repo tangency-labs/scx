@@ -5261,20 +5261,21 @@ fn cubic_wall(bulge: f64) -> Brep {
 /// `(0, 5, 0)` send the body through BL11's two passes, where `K` and `A` fall in different
 /// passes. Built so with no 3x2, `A` was capped at `z = k` and the arc where `K`'s round meets
 /// the wall left sharp; the second pass now builds the pin's 3x2 corner on `K`'s finished
-/// round (`three_two::after`): each body is a clean solid of the pin's 47 faces within `1e-5`
-/// of the pin's volume (its probe at 303f928276). On the curved walls `Eu` is the traced
+/// round (`three_two::after`): each body is a clean solid of the pin's 47 faces. The pin's
+/// volumes (its probe at 303f928276) are within `3e-5`: its set-back patches are of the least
+/// degree it certifies, scx's of 9 (row `PF8801`). On the curved walls `Eu` is the traced
 /// meeting of the Bezier wall and the floor, continued past `fv0` by tracing it on (row
 /// `PF2004`'s route), and the convex round a rolling ball on the wall, its rails run past `w`.
 #[test]
 fn a_three_two_corner_split_across_the_mixed_passes_builds() {
-    // (the bulge, Eu's x at y = 2.796875, K, the pin's volume)
-    for (bulge, x, k, pin) in [
-        (0.0, 5.0, 0.3, 893.800_148_347_889),
-        (0.0, 5.0, 1.0, 894.794_249_938_729),
-        (0.8, 5.45, 0.3, 929.899_459_803_214),
-        (0.8, 5.45, 1.0, 931.005_309_612_686),
-        (2.0, 6.125, 0.3, 983.856_380_627_576),
-        (2.0, 6.125, 1.0, 985.128_114_087_056),
+    // (the bulge, Eu's x at y = 2.796875, K, the volume, the pin's)
+    for (bulge, x, k, want, pin) in [
+        (0.0, 5.0, 0.3, 893.800_806_957, 893.800_148_347_889),
+        (0.0, 5.0, 1.0, 894.771_973_736, 894.794_249_938_729),
+        (0.8, 5.45, 0.3, 929.900_117_946, 929.899_459_803_214),
+        (0.8, 5.45, 1.0, 930.983_028_827, 931.005_309_612_686),
+        (2.0, 6.125, 0.3, 983.857_039_912, 983.856_380_627_576),
+        (2.0, 6.125, 1.0, 985.105_851_078, 985.128_114_087_056),
     ] {
         let b = op(
             &bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]),
@@ -5306,8 +5307,8 @@ fn a_three_two_corner_split_across_the_mixed_passes_builds() {
         );
         let v = scx_volume(&done).unwrap();
         assert!(
-            (v - pin).abs() <= 1e-5 * pin,
-            "{bulge} {k}: {v} against the pin's {pin}"
+            (v - want).abs() <= 1e-6,
+            "{bulge} {k}: {v}, not {want}; the pin's {pin}"
         );
     }
 }
@@ -5353,10 +5354,11 @@ fn curved_t_step(cy: f64, r: f64) -> Brep {
 fn a_three_two_corner_split_across_the_mixed_passes_on_a_curved_t_builds() {
     // the wall's centre y, its radius, the pin's volume, and what its two rounds on the top
     // `z = 5` take where the wall reaches it, against the integral: that corner's shared face
-    // is flat, so the ball rolls round it (row PF6826); the pin fills it at the small radius
-    for (cy, r, pin, corner, ball) in [
-        (-5.0, 6.0, 874.919_135, 0.348_168, 0.331_445),
-        (-11.0, 12.0, 885.889_082, 0.352_805, 0.352_806),
+    // is flat, so the ball rolls round it (row PF6826); the pin fills it at the small radius.
+    // Last, what the set-back patches' degree 9 adds to the pin's least certified (row PF8801)
+    for (cy, r, pin, corner, ball, nine) in [
+        (-5.0, 6.0, 874.919_135, 0.348_168, 0.331_445, -0.009_239),
+        (-11.0, 12.0, 885.889_082, 0.352_805, 0.352_806, -0.009_712),
     ] {
         let b = curved_t_step(cy, r);
         let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
@@ -5378,7 +5380,7 @@ fn a_three_two_corner_split_across_the_mixed_passes_on_a_curved_t_builds() {
         assert!(f.is_clean(), "{cy} {r}: {f:?}");
         assert_eq!(done.faces().count(), 47, "{cy} {r}: the pin's face count");
         let v = scx_volume(&done).unwrap();
-        let want = pin + (corner - ball);
+        let want = pin + (corner - ball) + nine;
         assert!(
             (v - want).abs() <= 1e-6 * want,
             "{cy} {r}: {v} against {want}"

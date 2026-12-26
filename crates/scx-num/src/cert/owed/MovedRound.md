@@ -14,3 +14,4 @@ A constant circle is moved too where it runs over a crease of a wall's offset (r
 net once differentiable at a knot, whose offset's net is only continuous there), as the pin
 moves a round on every wall whose offset is no B-spline (`procedural_offset`,
 `replace_implicit_offsets`); owed the same.
+The pairs of the round and the faces across its edges are `Owed::MovedRoundBeside`'s.

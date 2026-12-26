@@ -171,7 +171,7 @@ fn first(len_arc: f64, len_nurbs: f64, c: f64, reversed: bool, nurbs_first: bool
         zone,
         &|x, out, d, within| b.chord_at(x, out, d, within),
         &|_, _| false,
-        &|x, r| b.lens_apart(x, r, None, zone),
+        &|x, r, tied| tied.then(|| b.lens_apart(x, r, None, zone)).flatten(),
         &|x, r, n| b.lines_lens(x, r, n),
     );
     match got {

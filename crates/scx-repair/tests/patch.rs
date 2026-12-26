@@ -344,6 +344,40 @@ fn a_short_budget_is_exhausted_and_a_stop_cancels() {
     );
 }
 
+/// At every budget a patch comes out as it does with work to spare, or says that the work ran
+/// out: a distance the budget cut short is no patch off its edges or its support (row `PF9063`).
+#[test]
+fn work_that_runs_out_is_never_a_fault_of_the_hole() {
+    type Ask<'a> = Box<dyn Fn(&mut Cx<'_>) -> Result<Patched, RepairError> + 'a>;
+    let d = doc();
+    let (solid, corner) = rounded(&d);
+    let b = without(&[(&solid, &[corner], Vec3::new(0.0, 0.0, 0.0))], &d);
+    // off its support by 1e-4, within the 1.2e-4 allowed
+    let near = without(&[(&solid, &[corner], Vec3::new(1e-4, 0.0, 0.0))], &d);
+    let near_open = open_edges(&near);
+    let within = Length::from_mm(1.2e-4);
+    let asks: [Ask<'_>; 2] = [
+        Box::new(|cx| patch_holes(&b, OnItemFailure::Stop, cx)),
+        Box::new(|cx| patch_on_face(&near, &near_open, &solid, corner, within, cx)),
+    ];
+    for (i, ask) in asks.iter().enumerate() {
+        let at = |limit: u64| {
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            ask(&mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace))
+        };
+        let whole = at(u64::MAX).unwrap().done.report.work;
+        assert!(whole > 0, "{i}");
+        for k in 0..=48 {
+            let limit = whole * k / 48;
+            if let Err(e) = at(limit) {
+                let out = matches!(e, RepairError::Exhausted { .. });
+                assert!(out, "{i} at {limit} of {whole}: {e:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn patching_is_deterministic() {
     let d = doc();

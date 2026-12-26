@@ -252,14 +252,25 @@ impl<const D: usize> NurbsSurface<D> {
     /// [`NurbsSurface::extrusion_axis`] and readers that judge the rulings themselves.
     #[must_use]
     pub fn ruling_pairs(&self) -> Option<Vec<[(usize, usize); 2]>> {
+        self.pairs_along(ParamAxis::U)
+            .or_else(|| self.pairs_along(ParamAxis::V))
+    }
+
+    /// [`Self::ruling_pairs`] of the rulings that run in the parameter `axis`.
+    fn pairs_along(&self, axis: ParamAxis) -> Option<Vec<[(usize, usize); 2]>> {
         let points = self.points();
-        if self.degree(ParamAxis::U) == 1 && points.nrows() == 2 {
-            Some((0..points.ncols()).map(|k| [(0, k), (1, k)]).collect())
-        } else if self.degree(ParamAxis::V) == 1 && points.ncols() == 2 {
-            Some((0..points.nrows()).map(|k| [(k, 0), (k, 1)]).collect())
-        } else {
-            None
-        }
+        let (across, along) = match axis {
+            ParamAxis::U => (points.nrows(), points.ncols()),
+            ParamAxis::V => (points.ncols(), points.nrows()),
+        };
+        (self.degree(axis) == 1 && across == 2).then(|| {
+            (0..along)
+                .map(|k| match axis {
+                    ParamAxis::U => [(0, k), (1, k)],
+                    ParamAxis::V => [(k, 0), (k, 1)],
+                })
+                .collect()
+        })
     }
 }
 
@@ -271,6 +282,86 @@ impl NurbsSurface<3> {
     /// pair to the second; `None` where the net is not one.
     #[must_use]
     pub fn extrusion_axis(&self) -> Option<Vec3> {
+        self.one_translation(&self.ruling_pairs()?)
+    }
+
+    /// How far past either side, in lengths of its domain, the surface carried on along the
+    /// parameter `axis` is still the extrusion it is between them; `None` where it is not one that
+    /// way, or for no length at all.
+    ///
+    /// Infinite where one translation takes every ruling's first control point to its second by
+    /// [`Self::extrusion_axis`]'s exact comparison, on the rulings that run that way (so each way
+    /// on its own for a net of two by two).
+    ///
+    /// Where the translations `d_i` differ (a turned net's, by its rounding) the rulings may meet
+    /// a finite way on. With `e` the most any differs from `d_0`, the section `reach` lengths past a
+    /// side is the first one, `C`, moved along `d_0`, but for at most `(1 + reach) e` at each point.
+    /// The length given holds for the other parameter in the net's own domain only, where no
+    /// control point counts negatively. It keeps two things there:
+    /// - that is at most `tol`, a length;
+    /// - the surface folds nowhere: no section does, closes up, or crosses another. Seen along the
+    ///   fixed `n`, square to `d_0` and to the way from `C`'s first control point to its last, every
+    ///   `d_i` keeps to one side of every leg `l` of every section's polygon: `n . (d_i x l) > 0`.
+    ///   For `C`'s leg `l_0` and `d_0` it is at least `m`; the others change it by at most
+    ///   `e |l_0| + 2 (1 + reach) e (|d_0| + e)`, kept to `m / 2`. A ruling's direction is a sum of
+    ///   the `d_i` and a section's tangent one of its legs, none counted negatively (the
+    ///   weights are positive, and equal along a ruling), so the surface's two partials keep
+    ///   `n . (S_a x S_b) > 0`. Two of its points are apart by some of the one and some of the
+    ///   other, so no two places give one point.
+    #[must_use]
+    pub fn extruded_past(&self, axis: ParamAxis, tol: f64) -> Option<f64> {
+        let pairs = self.pairs_along(axis)?;
+        if self.one_translation(&pairs).is_some() {
+            return Some(f64::INFINITY);
+        }
+        let points = self.weighted_points().unwrap_or_else(|| self.points());
+        let weights = self.weights();
+        // the way from one control point to another, each coordinate exact but for its reading
+        let way = |(i, j): (usize, usize), (k, l): (usize, usize)| -> Option<Vec3> {
+            let w = |i, j| weights.map_or(Some(1.0), |w| w.get(i, j).copied());
+            let (wa, wb) = (w(i, j)?, w(k, l)?);
+            if !(wa > 0.0 && wb > 0.0) {
+                return None;
+            }
+            let (wa, wb) = (X::of(wa), X::of(wb));
+            let both = wa.mul(&wb);
+            let [ax, ay, az] = *points.get(i, j)?;
+            let [bx, by, bz] = *points.get(k, l)?;
+            let [x, y, z] = [(ax, bx), (ay, by), (az, bz)].map(|(a, b)| {
+                let apart = X::of(b).mul(&wa).sub(&X::of(a).mul(&wb));
+                apart.quotient(&both)
+            });
+            Some(Vec3::new(x, y, z))
+        };
+        let (&[p0, q0], &[last, _]) = (pairs.first()?, pairs.last()?);
+        let d0 = way(p0, q0)?;
+        let n = d0.cross(way(p0, last)?).normalized()?.as_vec();
+        // what a reading of a way, and the sums on it, may lose of its length
+        let read = 16.0 * f64::EPSILON;
+        let mut e = 0.0_f64;
+        for &[p, q] in &pairs {
+            let one_weight = weights.is_none_or(|w| w.get(p.0, p.1) == w.get(q.0, q.1));
+            let d = way(p, q)?;
+            if !one_weight {
+                return None;
+            }
+            e = e.max((d - d0).length() + read * (d.length() + d0.length()));
+        }
+        let long = d0.length();
+        let mut span = tol / e;
+        for (&[p, _], &[q, _]) in pairs.iter().zip(pairs.iter().skip(1)) {
+            let leg = way(p, q)?;
+            let m = n.dot(d0.cross(leg)) - read * long * leg.length();
+            span = span.min((0.5 * m - e * leg.length()) / (2.0 * e * (long + e)));
+        }
+        let reach = span - 1.0;
+        (reach.is_finite() && reach > 0.0).then_some(reach)
+    }
+
+    /// The unit direction of the one translation that takes each of `pairs`' first control point
+    /// to its second, both of one weight: compared exactly, on the homogeneous points
+    /// ([`Self::extrusion_axis`]).
+    fn one_translation(&self, pairs: &[[(usize, usize); 2]]) -> Option<Vec3> {
         let points = self.weighted_points().unwrap_or_else(|| self.points());
         let weights = self.weights();
         let at = |(i, j): (usize, usize)| -> Option<([f64; 3], f64)> {
@@ -278,7 +369,7 @@ impl NurbsSurface<3> {
             Some((*points.get(i, j)?, w))
         };
         let mut reference: Option<([X; 3], f64)> = None;
-        for [p, q] in self.ruling_pairs()? {
+        for &[p, q] in pairs {
             let ((a, wa), (b, wb)) = (at(p)?, at(q)?);
             if wa != wb || !wa.is_finite() || wa <= 0.0 {
                 return None;

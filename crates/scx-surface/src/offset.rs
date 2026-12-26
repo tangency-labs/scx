@@ -509,7 +509,7 @@ fn revolved(
     }
     // `Surface::offset` holds no operation's context: proved (row PF2826 defers through
     // `offset_revolved` only where a caller notes the deferral).
-    let made = revolution_offset(r, dd, aim, Proofs::Prove, budget, stop)
+    let made = revolution_offset(r, dd, (aim, None), Proofs::Prove, budget, stop)
         .map_err(OffsetError::Revolved)?;
     Ok((made.surface, UvMap::IDENTITY))
 }

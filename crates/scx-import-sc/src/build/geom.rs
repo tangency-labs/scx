@@ -403,8 +403,13 @@ pub enum Why {
 
 /// A net as a face's surface: periodic where its ends are proved one curve and join smoothly,
 /// as an analytic kind is, so a seam or a rim run on across the cut is on it.
+///
+/// A rational net's record keeps its homogeneous points alone, so a pole comes back as points a
+/// rounding apart, and the record does not say whether such a side is a point or a very short edge.
+/// It is marked so ([`NurbsSurface::with_older_sides`], row `PF8525`), every number as written: an
+/// offset reads it as a pole by estimate, and owes `Owed::LegacyPole` for it.
 fn net(n: NurbsSurface<3>) -> Surface {
-    Surface::Nurbs(std::sync::Arc::new(n).with_smooth_periods())
+    Surface::Nurbs(std::sync::Arc::new(n.with_older_sides()).with_smooth_periods())
 }
 
 /// A face's surface as the kernel's, and how.
@@ -644,7 +649,9 @@ fn defined_offset(
             n = mapped(&n, axis, a, b.abs())?;
         }
     }
-    let base = Surface::Nurbs(std::sync::Arc::new(definition_surface(&o.base)?));
+    let base = Surface::Nurbs(std::sync::Arc::new(
+        definition_surface(&o.base)?.with_older_sides(),
+    ));
     let made = Offset::from_net(base, Length::from_mm(o.distance), n, o.bound, budget, stop)
         .and_then(Procedural::new)
         .map_err(B::Offset)?;
@@ -680,9 +687,10 @@ fn mapped(n: &NurbsSurface<3>, axis: ParamAxis, a: f64, b: f64) -> Result<NurbsS
             .map_err(|cause| B::NurbsSurface(NurbsSurfaceError::BadKnots { axis, cause }))
     };
     let (u, v) = (moved(ParamAxis::U)?, moved(ParamAxis::V)?);
+    let sides = *n.side_origins();
     match n.weighted_points().zip(n.weights()) {
-        Some((p, w)) => NurbsSurface::from_homogeneous(u, v, p.clone(), w.clone()),
-        None => NurbsSurface::new(u, v, n.points().clone(), None),
+        Some((p, w)) => NurbsSurface::remade_homogeneous(u, v, p.clone(), w.clone(), sides),
+        None => NurbsSurface::remade(u, v, n.points().clone(), None, sides),
     }
     .map_err(B::NurbsSurface)
 }

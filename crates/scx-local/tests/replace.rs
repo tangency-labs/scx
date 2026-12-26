@@ -5,7 +5,7 @@
 
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, VertexId};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_local::{
@@ -1238,12 +1238,10 @@ fn discs_overlap(r1: f64, r2: f64, d: f64) -> f64 {
 ///
 /// A notch 20 degrees from the seam leaves the seam on the rim (the arc between them is
 /// longer than what the notch took), so the body is built to that closed form. One 9 degrees
-/// from it grows over the seam's top end: the first try is refused (`SeamPassed`), and the
-/// wall is tried again with its seam turned clear of the notch, its new surface with it (the
-/// pin's `Attempt::SeamsTurnedClear`, row PF4886): built to the same closed form on either
-/// side of the seam, as the pin's #23976 hollows the notched cylinder at every angle.
+/// from it grows over the seam's top end, on either side: the end goes on to the notch's floor,
+/// the seam where it was (row PF9303), and nothing is tried twice.
 #[test]
-fn a_notch_grown_over_a_seams_end_builds_with_the_seam_turned_clear() {
+fn a_notch_grown_over_a_seams_end_takes_it_to_its_floor() {
     let want = PI * 81.0 * 50.0 - 10.0 * discs_overlap(9.0, 2.2, 10.0);
     for at in [20.0, 9.0, -9.0, 7.0, -11.0] {
         let b = notched(&[at]);
@@ -1251,6 +1249,16 @@ fn a_notch_grown_over_a_seams_end_builds_with_the_seam_turned_clear() {
             replace(&b, &offset_walls(&b)).unwrap_or_else(|e| panic!("notch at {at}: {e:?}"));
         close(vol(&done.body), want);
         assert_eq!(class(&done.body), Class::Solid, "notch at {at}");
+        let floor = |v: VertexId| (done.body.vertex(v).unwrap().point().z - 40.0).abs() < 1e-9;
+        let seams = done.body.edges().filter(|e| {
+            let on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            matches!(on.as_slice(), [f, g] if f == g) && e.ends().into_iter().any(floor)
+        });
+        assert_eq!(
+            seams.count(),
+            usize::from(at < 12.0 && at > -12.0),
+            "notch at {at}"
+        );
     }
 }
 

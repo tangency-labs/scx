@@ -302,6 +302,91 @@ fn parallel_cylinders_across_their_tangencies() {
     }
 }
 
+/// Moved along their own axes two cylinders keep their cross-section. Two that touch, from outside or one inside the
+/// other, or whose lens is far under the resolution, are one tangent line however far out they stand, though the rounding
+/// of copies there passes the resolution; where the axes' own distance is not read as well as that, there is no
+/// answer here (PF7777).
+#[test]
+fn cylinders_that_touch_are_one_line_however_far_along_their_axes() {
+    let acc = Accuracy::new(Length::from_mm(1e-7)).unwrap();
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let upright = |x: f64, z: f64, r: f64, from: f64| {
+        cylinder(
+            Frame::new(p(x, 0.0, z), Vec3::Z, Vec3::X).unwrap(),
+            r,
+            Sense::Forward,
+            [0.0, TAU],
+            [from, from + 4.0],
+        )
+    };
+    let solve = |a: &Side, b: &Side| {
+        analytic::intersect(&a.surface, &a.extent, &b.surface, &b.extent, [acc; 2], res)
+    };
+    let far = fmath::powi(2.0, 35);
+    for z in [0.0, 1300.0, 1e6, far] {
+        // the lens is `r1 + r2` less the distance, or the distance less `r1 - r2`
+        for (r1, r2, touch, inward) in [(2.0, 2.0, 4.0, -1.0), (2.0, 1.0, 1.0, 1.0)] {
+            for (depth, lines) in [
+                (0.0, 1),
+                (1e-9, 1),
+                (1e-6, 1),
+                // under the resolution by less than the rounding of copies at 1300
+                (1e-5 - 1e-13, 2),
+                (2e-5, 2),
+            ] {
+                if z == 0.0 && lines == 2 && depth < 1e-5 {
+                    continue;
+                }
+                let (a, b) = (
+                    upright(0.0, z, r1, 0.0),
+                    upright(touch + inward * depth, z, r2, 0.0),
+                );
+                for (one, two) in [(&a, &b), (&b, &a)] {
+                    let name = format!("{r1} {r2}, {depth} deep, {z} out");
+                    let (curves, points) = match solve(one, two) {
+                        // a crescent this thin may be answered by the band about each crossing, or one about
+                        // both, each between two lines (PF670)
+                        Closed::Solved(Intersection::Mixed { curves, .. })
+                            if lines == 2 && inward > 0.0 =>
+                        {
+                            assert!(matches!(curves.len(), 2 | 4), "{name}: {curves:?}");
+                            assert!(
+                                curves.iter().all(|c| c.contact == Contact::Transversal),
+                                "{name}"
+                            );
+                            continue;
+                        }
+                        other => pieces(&name, other),
+                    };
+                    assert!(points.is_empty(), "{name}");
+                    assert_eq!(curves.len(), lines, "{name}: {curves:?}");
+                    let want = [Contact::Tangent, Contact::Transversal][lines - 1];
+                    assert!(curves.iter().all(|c| c.contact == want), "{name}");
+                    if let [c, d] = &curves[..] {
+                        let at = |c: &IntersectionCurve| c.curve.point(c.span.min());
+                        // the chord of a lens of this depth, to the depth's share of the radius
+                        let bend = if inward > 0.0 {
+                            1.0 / r2 - 1.0 / r1
+                        } else {
+                            1.0 / r1 + 1.0 / r2
+                        };
+                        let chord = 2.0 * (2.0 * depth / bend).sqrt();
+                        let apart = (at(c).y - at(d).y).abs();
+                        assert!(
+                            (apart - chord).abs() < 1e-4 * chord,
+                            "{name}: {apart} for {chord}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // the same place on each axis, from origins 2^40 apart
+    let off = fmath::powi(2.0, 40);
+    let (a, b) = (upright(0.0, 0.0, 2.0, 0.0), upright(4.0, off, 2.0, -off));
+    assert!(matches!(solve(&a, &b), Closed::General));
+}
+
 /// A banded answer (PF670): `n` bands, each a coincident piece (up to four, cut at the walls'
 /// seams and turns) bounded by two lines along the axes, each line within half the tolerance (and its
 /// rounding) of both walls.

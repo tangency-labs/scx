@@ -10,12 +10,12 @@
 // cylinder's own bottom left on, `between(cyl, past)` would pick the flat's bottom edge as well.
 // The solid before the round is the same for every `drawn`, so the rounded one must be too. solidcore's follows the
 // cylinder's origin (docs/12 cylinder-spring-follows-its-origin): its edge there moves 0.03 mm for
-// 100 mm and its volume by up to 0.13 mm3 a corner, so the point drawn from 100 below expects the
-// pin's volume with the origin at the middle height of the corners' edges (z 8), 2334.004770101,
-// not the pin's from 1 or 100 below. The kernel's own test (scx-blend curved_setback
+// 100 mm and its volume by up to 0.13 mm3 a corner, 2334.004770101 with the
+// origin at the middle height of the corners' edges (z 8). The kernel's own test (scx-blend curved_setback
 // a_set_back_corner_does_not_follow_its_cylinder_s_origin) compares the drawings of one body.
 //
-// No closed form for the fill: over the free parameters a clean body is expected, no volume.
+// The patch is a free shape (row PF8801): scx's has one degree at every setback, solidcore's the
+// least it certifies. So a clean body smooth all round the corner is expected, no volume.
 
 describe("flat_disc_corner", "Disc with a flat, its rim, the flat's top edge and both uprights rounded, the two corners set back");
 
@@ -41,7 +41,8 @@ show(body);
 if blend != "none" {
     let edges = [between(cyl, past), between(cyl, above), between(above, past)];
     let out = round(body, edges, r, #{ setback: s });
-    expect(out, #{ check: "clean" });
+    let at = [c, sqrt(R * R - c * c), h];
+    expect(out, #{ check: "clean", smooth: #{ near: at, within: s + r, angle: 0.5 } });
     show(out);
 }
 

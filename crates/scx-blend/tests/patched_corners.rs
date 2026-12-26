@@ -314,12 +314,18 @@ fn a_cancelled_search_names_nothing() {
 }
 
 /// Too small a budget is told as that, whether it runs out on the setbacks asked (2.5 builds)
-/// or while they are raised (2.2 is refused within it), and never as sizes or as none.
+/// or while they are raised (2.2 and 2.3 are refused within it), and never as sizes or as none.
+/// At 1,500 to 3,000 units the work ends while the patch's distance from an edge is measured
+/// (row `PF9063`): that is no patch off its edges.
 #[test]
 fn a_search_out_of_budget_names_nothing() {
     let c = case(40.0, false);
-    for (asked, blend) in [(2.5, ErrorKind::Exhausted), (2.2, ErrorKind::Refused)] {
-        for limit in [4_000, 128_000] {
+    for (asked, blend, limits) in [
+        (2.5, ErrorKind::Exhausted, &[2_250, 4_000, 128_000][..]),
+        (2.3, ErrorKind::Refused, &[1_500, 3_000]),
+        (2.2, ErrorKind::Refused, &[4_000, 128_000]),
+    ] {
+        for &limit in limits {
             let doc = Document::default();
             let settings = Settings::new().with_budget(limit);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());

@@ -28,22 +28,24 @@
 use std::sync::Arc;
 
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
+
 use scx_curve::{Curve, Curve2, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::eft::two_sum;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, norm3_upper};
-use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
-use scx_num::tol::within_contact_tol;
+use scx_num::math::{Affine, EFF_ZERO, EFF_ZERO_SQRT};
+use scx_num::tol::{rounding_of_copies, within_contact_tol};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::bezier::{Patch as Piece, patch_at};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::Surface;
 use scx_surface::patch::Patch;
+use scx_surface::{Surface, UvMap};
 
 use crate::plan::Fin;
 
@@ -83,6 +85,9 @@ const ROOM: f64 = 1.0 + 1.0 / 32.0;
 /// runs along the whole rib (as a chord's sag does toward a tangent end) and the area and
 /// volume of the faces it bounds move by it times the rib's length.
 const FIT: f64 = TANGENT_SAG * TANGENT_SAG;
+
+/// The share of the tolerance under which a correction's step has settled ([`Pair::correct`]).
+const STILL: f64 = 1e-4;
 
 /// The share of the tolerance a chord toward a tangent end may sag. The face the rib
 /// bounds thins to nothing at that end, so the area it loses is the sag along the whole
@@ -449,10 +454,56 @@ impl Pair<'_> {
         self.correct_within(guess, q, t, true)
     }
 
+    /// The surfaces moved to a place near `q`, and where that place is: the frame
+    /// [`Pair::correct`] works in far from the origin. Where the two normals close up the Newton
+    /// step magnifies the rounding of the two points it subtracts, and past the length it stops
+    /// at the steps never settle. `None` where that rounding is below it, so nothing changes near
+    /// the origin, and where a surface has no exact move: a net, or a frame's origin whose
+    /// difference from the place is not a float.
+    ///
+    /// Exact for the two surfaces and for `q` itself. Any other point less the place can round.
+    fn beside(&self, q: Point3) -> Option<([Surface; 2], Point3)> {
+        let size = q.max_dimension();
+        if rounding_of_copies(size).mm() < STILL * self.tol {
+            return None;
+        }
+        // Whole steps of about a millionth of the largest coordinate; a coordinate a thousand
+        // times finer than that one stays, so a frame at a small one still moves exactly.
+        let step = fmath::powi(2.0, fmath::log2(size).floor() as i32 - 20);
+        let to = |x: f64| {
+            if x.abs() < size / 1024.0 {
+                0.0
+            } else {
+                (x / step).round() * step
+            }
+        };
+        let place = Point3::new(to(q.x), to(q.y), to(q.z));
+        let by = Affine::translation(Point3::ORIGIN - place);
+        let moved = |s: &Surface| {
+            let o = match s {
+                Surface::Plane(p) => p.frame().origin(),
+                Surface::Cylinder(c) => c.frame().origin(),
+                Surface::Cone(c) => c.frame().origin(),
+                Surface::Sphere(b) => b.frame().origin(),
+                Surface::Torus(t) => t.frame().origin(),
+                _ => return None,
+            };
+            let exact = |a: f64, b: f64| two_sum(a, -b).1 == 0.0;
+            if !(exact(o.x, place.x) && exact(o.y, place.y) && exact(o.z, place.z)) {
+                return None;
+            }
+            let (near, map) = s.transformed(&by).ok()?;
+            (map == UvMap::IDENTITY).then_some(near)
+        };
+        Some(([moved(self.s[0])?, moved(self.s[1])?], place))
+    }
+
     /// [`Pair::correct`], held inside the domains where `bounded`; else a point outside one
     /// is taken only within the tolerance of its side ([`Pair::by_side`]): a rib's end just
     /// past an open side (the pin's `surface_plane_curve`, #23575, takes an end within its
-    /// tolerance of an open side), not one on the surface's continuation well past it.
+    /// tolerance of an open side), not one on the surface's continuation well past it. Far from
+    /// the origin the steps are taken beside the place ([`Pair::beside`]); the point they come
+    /// to is read, and judged, on the surfaces as they stand.
     fn correct_within(
         &self,
         guess: [Point2; 2],
@@ -460,10 +511,15 @@ impl Pair<'_> {
         t: Vec3,
         bounded: bool,
     ) -> Option<State> {
+        let near = self.beside(q);
+        let (work, q) = match &near {
+            Some(([a, b], place)) => (Pair { s: [a, b], ..*self }, Point3::ORIGIN + (q - *place)),
+            None => (Pair { ..*self }, q),
+        };
         let mut x = [guess[0].x, guess[0].y, guess[1].x, guess[1].y];
         for _ in 0..24 {
             let uv = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
-            let (a, b) = (self.eval(0, uv[0])?, self.eval(1, uv[1])?);
+            let (a, b) = (work.eval(0, uv[0])?, work.eval(1, uv[1])?);
             let d = a.p - b.p;
             let rhs = [-d.x, -d.y, -d.z, -(a.p - q).dot(t)];
             let m = [
@@ -477,7 +533,7 @@ impl Pair<'_> {
                 *xi += di;
             }
             let moved = (a.su * dx[0] + a.sv * dx[1]).length();
-            if moved <= 1e-4 * self.tol && d.length() <= 1e-3 * self.tol {
+            if moved <= STILL * self.tol && d.length() <= 1e-3 * self.tol {
                 let uv = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
                 let st = self.state(uv)?;
                 let [a, b] = st.at;
@@ -733,6 +789,26 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Miss> {
+        // Far from the origin the whole walk is taken beside the end ([`Pair::beside`]): the gap
+        // there is read to the coordinates' rounding, and beside a tangency the cut goes off by
+        // the root of that. From there it can move again, where another coordinate of the end is
+        // still large ([`Pair::beside`] leaves one under a 1024th of the largest). Each move takes
+        // the largest to at most a 1024th of what it was, so they end. `cur`'s place less the
+        // end's can round; its feet are read afresh on the moved surfaces.
+        if let Some(([a, b], place)) = self.beside(end.p) {
+            let work = Pair {
+                s: [&a, &b],
+                ..*self
+            };
+            let here = |st: &State| {
+                let p = Point3::ORIGIN + (st.p - place);
+                work.state(st.uv).map(|at| State { p, ..at })
+            };
+            let (Some(cur), Some(end)) = (here(cur), here(end)) else {
+                return Ok(false);
+            };
+            return work.leads_to(&cur, &end, t, budget, stop);
+        }
         let [a, b] = end.at;
         let Some(angle) = cur.turn().map(Vec3::length) else {
             return Ok(false);
@@ -1137,6 +1213,36 @@ fn hermite<const N: usize>(
     (x, dx)
 }
 
+/// The two parts, cut at `share`, of the cubic from the first of `at` to the last, with the rates
+/// `rates` there over `w[2]`, each beside the cubic it replaces, through the middle one over
+/// `w[0]` and `w[1]`: their Bezier points.
+fn joined_parts<const N: usize>(
+    at: [[f64; N]; 3],
+    rates: [[f64; N]; 3],
+    w: [f64; 3],
+    share: f64,
+) -> [[[[f64; N]; 4]; 2]; 2] {
+    let [a, m, b] = at;
+    let [ra, rm, rb] = rates;
+    // `p + r d`, coordinate by coordinate
+    let along = |mut p: [f64; N], r: [f64; N], d: f64| {
+        for (x, y) in p.iter_mut().zip(r) {
+            *x += y * d;
+        }
+        p
+    };
+    let mix = |p: [f64; N], q: [f64; N]| along(p, along(q, p, -1.0), share);
+    let cubic = |p, rp, q, rq, w: f64| [p, along(p, rp, w / 3.0), along(q, rq, -w / 3.0), q];
+    let [p0, p1, p2, p3] = cubic(a, ra, b, rb, w[2]);
+    let (q0, q1, q2) = (mix(p0, p1), mix(p1, p2), mix(p2, p3));
+    let (r0, r1) = (mix(q0, q1), mix(q1, q2));
+    let cut = mix(r0, r1);
+    [
+        [[p0, q0, r0, cut], cubic(a, ra, m, rm, w[0])],
+        [[cut, r1, q2, p3], cubic(m, rm, b, rb, w[1])],
+    ]
+}
+
 /// Where along a cubic span its fit is read, as `y` in `[-1, 1]`: halfway, and at
 /// `y^2 = 1/5`, where the odd part of a residual that vanishes with its slope at both ends,
 /// `(1 - y^2)^2 y`, is largest (it is nothing halfway: review 1220zzLL).
@@ -1416,6 +1522,95 @@ struct Rib {
 }
 
 impl Rib {
+    /// Makes one cubic of the first two spans where the curve check would read the first as an
+    /// inner pole: its four poles (the last the second span's, the state's own is not kept,
+    /// [`cubic_rib`]) within [`INNER_POLE_ZONE`] of the start (row `PF9100`). A cut 2.0e-5 to
+    /// 2.13e-5 long on a net of several spans starts so, its first step a thirty-second of the
+    /// length, which the march may not lengthen there: a longer step reads other places and may
+    /// pass over a bow. This passes over nothing: the march is done, and the one cubic is taken
+    /// only where it stands within [`FIT`] of the tolerance from the two it replaces
+    /// ([`Self::start_moved`]) and from the cut ([`Pair::span`]).
+    fn join_short_start(&mut self, pair: &Pair<'_>) {
+        let (Some(&[a, m, b]), Some(&[[la, lm], [ln, lb]])) = (
+            self.states.first_chunk::<3>(),
+            self.leads.first_chunk::<2>(),
+        ) else {
+            return;
+        };
+        let reaches = (m.p + ln.t * ((b.p - m.p).length() / 3.0) - a.p).length();
+        if reaches >= INNER_POLE_ZONE || lm != ln {
+            return;
+        }
+        let fit = FIT * pair.tol;
+        let Some(gap) = pair.span(&a, &la, &b, &lb) else {
+            return;
+        };
+        let moved = Self::start_moved(pair, [&a, &m, &b], [&la, &lm, &lb]);
+        if gap <= fit && moved.is_some_and(|d| d <= fit) {
+            self.states.remove(1);
+            self.leads.splice(..2, [[la, lb]]);
+            self.gap = self.gap.max(gap);
+        }
+    }
+
+    /// The most the cubic from the first of `at` to the last stands from the two through the
+    /// middle one, at the same share of their lengths, and its pcurves' lifts from theirs, to the
+    /// rounding of the points: a piece's difference lies in the hull of its Bezier points'. A
+    /// lift moves by the surface's partials along that difference, somewhere between the two
+    /// pcurves, so they are enclosed over a box of both: a reading at any one place misses a
+    /// surface that runs faster beside it (review 1302B). What the surface steps by at a cut in
+    /// the box no partial counts, so it is added (review 1304D). `None` where a surface has no
+    /// enclosure there.
+    fn start_moved(pair: &Pair<'_>, at: [&State; 3], leads: [&Rate; 3]) -> Option<f64> {
+        let [a, m, b] = at;
+        let [la, lm, lb] = leads;
+        let (w0, w1) = ((m.p - a.p).length(), (b.p - m.p).length());
+        let w = [w0, w1, (b.p - a.p).length()];
+        let share = w0 / (w0 + w1);
+        let d3 = |v: Vec3| [v.x, v.y, v.z];
+        let from = |p: Point3| d3(p - a.p);
+        let mut most: f64 = 0.0;
+        let parts = joined_parts(
+            [from(a.p), from(m.p), from(b.p)],
+            [la.t, lm.t, lb.t].map(d3),
+            w,
+            share,
+        );
+        for (x, y) in parts.iter().flat_map(|[new, old]| new.iter().zip(old)) {
+            let d = Vec3::new(x[0] - y[0], x[1] - y[1], x[2] - y[2]).length();
+            most = d.is_finite().then(|| most.max(d))?;
+        }
+        for (k, surface) in pair.s.iter().enumerate() {
+            let uv = |st: &State| st.uv.get(k).map(|p| [p.x, p.y]);
+            let rate = |l: &Rate| l.uv.get(k).map(|p| [p.x, p.y]);
+            let parts = joined_parts(
+                [uv(a)?, uv(m)?, uv(b)?],
+                [rate(la)?, rate(lm)?, rate(lb)?],
+                w,
+                share,
+            );
+            // a blend's face is the net it is: a procedural surface has no enclosure of its own
+            let surface = surface.exact();
+            for [new, old] in &parts {
+                let points = new.iter().chain(old).map(|q| Point2::new(q[0], q[1]));
+                let over = Extent2d::hull(points)?;
+                let (jet, step) = (surface.jet1_over(over)?, surface.step_over(over)?);
+                for (x, y) in new.iter().zip(old) {
+                    let (du, dv) = (Ivl::from(x[0] - y[0]), Ivl::from(x[1] - y[1]));
+                    let along = |u: Ivl, v: Ivl| u * du + v * dv;
+                    let d = Vec3::new(
+                        along(jet.su.x, jet.sv.x),
+                        along(jet.su.y, jet.sv.y),
+                        along(jet.su.z, jet.sv.z),
+                    );
+                    let d = (d.norm() + Ivl::from(step)).hi;
+                    most = d.is_finite().then(|| most.max(d))?;
+                }
+            }
+        }
+        Some(most)
+    }
+
     /// [`close`]'s run from `from` pushed, each piece straight; `None` where a piece has no
     /// length.
     fn close_with(&mut self, from: State, run: Vec<(State, f64)>) -> Option<()> {
@@ -1549,7 +1744,8 @@ pub(crate) fn between_past_fin(
             let pair = pair.widened([&first, &last]);
             let (along, strip) =
                 heading(&pair, round, &first, &last, reach).ok_or(Miss::Declined)?;
-            let rib = march(&pair, first, last, along, Land::Regular, len, budget, stop)?;
+            let mut rib = march(&pair, first, last, along, Land::Regular, len, budget, stop)?;
+            rib.join_short_start(&pair);
             if strip.is_some_and(|s| !s.holds(a, &rib)) {
                 return Err(Miss::Declined);
             }
@@ -2588,7 +2784,7 @@ impl Strip {
 /// The section parameter of the round `a` over `round` (0 or 1), from the ends' parameters
 /// on it `f0` and `f1` (the second on the first's turn): a cylinder's first, a torus's
 /// second, and of any other the one across which the ends lie on the two sides of `round`.
-fn section_of(a: &Surface, round: &Extent2d, f0: Point2, f1: Point2) -> Option<usize> {
+pub(crate) fn section_of(a: &Surface, round: &Extent2d, f0: Point2, f1: Point2) -> Option<usize> {
     let across = |x: f64, y: f64, lo: f64, hi: f64| {
         let slack = 1e-6 * (hi - lo).abs().max(1.0);
         ((x - lo).abs() <= slack && (y - hi).abs() <= slack)
@@ -2797,7 +2993,7 @@ fn foot_run(
     Err(Miss::Declined)
 }
 /// `uv` on the turn of `to` of each periodic parameter of `s`.
-fn turned_to(s: &Surface, to: Point2, uv: Point2) -> Point2 {
+pub(crate) fn turned_to(s: &Surface, to: Point2, uv: Point2) -> Point2 {
     let d = s.domain();
     let turn = |p: Option<f64>, to: f64, x: f64| p.map_or(x, |p| x + p * ((to - x) / p).round());
     Point2::new(
@@ -4509,6 +4705,59 @@ mod tests {
         (p, [ua, ub])
     }
 
+    /// Two round walls under a tilted lid. The side point is transverse,
+    /// the ends on the lid are tangent. The cut must not stall just short
+    /// of the lid because adding the placement rounds the Newton residual.
+    #[test]
+    fn a_distant_cylinder_mitre_reaches_the_tangent_rail() {
+        let cylinder = |o, x, z, r| {
+            let f = Frame::from_axes(o, x, z).unwrap();
+            Surface::Cylinder(Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let a = cylinder(
+            Point3::new(630007.75, -220499.60790024215, 693008.1033949959),
+            Vec3::X,
+            Vec3::new(0., -0.9988313960820002, 0.04833055142332259),
+            2.25,
+        );
+        let b = cylinder(
+            Point3::new(630000., -220507.85373039357, 693008.6062385327),
+            Vec3::Y,
+            -Vec3::X,
+            2.1462696064186684,
+        );
+        let side = Point3::new(630010., -220510., 693008.6062385327);
+        let touch = Point3::new(630007.75, -220507.75, 693010.75);
+        let tol = 5e-6;
+        for ends in [[side, touch], [touch, side]] {
+            let m = between(
+                &a,
+                &b,
+                [None, None],
+                ends.map(|p| feet(&a, &b, p)),
+                tol,
+                2e-5,
+                None,
+                &mut Budget::new(1_000_000),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(m.tangent_end);
+            let knots = rib_knots(&m);
+            assert!((m.curve.point(knots[0]) - ends[0]).length() <= tol);
+            assert!((m.curve.point(*knots.last().unwrap()) - ends[1]).length() <= tol);
+            for span in knots.windows(2) {
+                for j in 0..=8 {
+                    let t = span[0] + (span[1] - span[0]) * f64::from(j) / 8.;
+                    let p = m.curve.point(t);
+                    for (s, on) in [&a, &b].into_iter().zip(&m.on) {
+                        assert!((s.point(on.point(t)) - p).length() <= tol);
+                    }
+                }
+            }
+        }
+    }
+
     /// The tilted plane `z = y / 2` cuts the cylinder `x^2 + y^2 = 4` in an ellipse: the
     /// march from the point at -60 degrees to the one at 60 runs through `x > 0`, every
     /// vertex and every chord's middle on both surfaces within the tolerance, its pcurves
@@ -6152,8 +6401,8 @@ mod tests {
         }
     }
 
-    /// The high bows marched to from their straight end: the last steps would land past them,
-    /// whatever the first is, so the spans are read between their nets' knots (row `PF8995`).
+    /// The high bows marched to from their straight end: the last steps land past them, whatever
+    /// the first is, and the span over a bow is read at its own pieces (row `PF8995`).
     #[test]
     fn a_landing_does_not_pass_over_a_bow_beside_the_end() {
         let off: Vec<_> = HIGH
@@ -6211,6 +6460,223 @@ mod tests {
                 &Stop::new(),
             );
             assert!(matches!(rib, Err(Miss::Declined)), "{wide:e}: {rib:?}");
+        }
+    }
+
+    /// Row `PF9100`, review 1302B: a flat wall whose parameter lines run 2,000 times as fast at half
+    /// the first span as at its ends and wherever the fit is read. One cubic for the first two spans
+    /// moves the pcurve by 1e-8 there and its lift by 2e-5; with no such peak it stays within the
+    /// fit. The joined pcurve's lift holds to the rib either way.
+    #[test]
+    fn a_short_join_must_hold_the_lift_between_readings() {
+        let h = 6.4e-7;
+        let f = |x: f64| -> (f64, f64) {
+            let (t, d) = if x <= 1. {
+                (x, 1.)
+            } else if x <= 2.5 {
+                ((2.5 - x) / 1.5, -1. / 1.5)
+            } else {
+                (0., 0.)
+            };
+            (2e-8 * t * t * (3. - 2. * t), 2e-8 * 6. * t * (1. - t) * d)
+        };
+        for peak in [1., 2000.] {
+            let s = |x: f64| if x == 0.5 { peak } else { 1. };
+            let mut p = Vec::new();
+            let mut k = vec![0.; 5];
+            for ab in [0., 0.4, 0.5, 0.6, 1., 2.5, 32.].windows(2) {
+                let (a, b) = (ab[0], ab[1]);
+                let w = b - a;
+                k.extend([b * h; 4]);
+                let (l, dl) = f(a);
+                let (r, dr) = f(b);
+                let q = [l, l + dl * w / 3., r - dr * w / 3., r];
+                for j in usize::from(a != 0.)..=4usize {
+                    let t = j as f64 / 4.;
+                    for v in [-1e-5, 1e-5] {
+                        let z = (1. - t) * s(a) * (v - q[j.min(3)])
+                            + t * s(b) * (v - q[j.saturating_sub(1)]);
+                        p.push([(a + t * w) * h, 0., z]);
+                    }
+                }
+            }
+            k.push(32. * h);
+            let net = NurbsSurface::new(
+                KnotVector::new(4, k).unwrap(),
+                KnotVector::new(1, vec![-1e-5, -1e-5, 1e-5, 1e-5]).unwrap(),
+                Net::new(p.len() / 2, 2, p).unwrap(),
+                None,
+            )
+            .unwrap();
+            let wall = Surface::Nurbs(Arc::new(net));
+            let flat = plane(Point3::ORIGIN, Vec3::new(0., 0., 1.));
+            let ends = [0., 32. * h].map(|x| (Point3::new(x, 0., 0.), [Point2::new(x, 0.); 2]));
+            let rib = between(
+                &wall,
+                &flat,
+                [None, None],
+                ends,
+                5e-6,
+                5e-6,
+                None,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let t = 0.5 * h;
+            let actual = (wall.point(rib.on[0].point(t)) - rib.curve.point(t)).length();
+            assert!(
+                actual <= FIT * 5e-6,
+                "peak {peak}, read {}, actual {actual}",
+                rib.gap
+            );
+        }
+    }
+
+    /// Row `PF9100`, review 1304D: a closed wall whose two end rows are 2e-5 apart, within what its
+    /// period's proof allows at that distance. The first two spans' pcurves stay above the cut, and
+    /// one cubic for both dips 1e-10 below it between the readings, where the lift is the other
+    /// end's: the spans stay. On equal end rows the same cubic is as good as the two, and is taken.
+    #[test]
+    fn a_short_join_does_not_step_over_a_cut() {
+        let h = 6.4e-7;
+        let far = 32_768.0;
+        // the pcurve along the wall at `x h`, and its rate
+        let f = |x: f64| {
+            if x == 1.0 {
+                1e-9
+            } else {
+                1e-8 * (x - 1.0) * (x - 1.0) - 1e-10
+            }
+        };
+        let rate = |x: f64| 2e-8 * (x - 1.0) / h;
+        for (step, left) in [(2e-5, 3), (0.0, 2)] {
+            let mut points = Vec::new();
+            for (a, b) in [(0.0, 1.0), (1.0, 2.5)] {
+                let w = (b - a) * h;
+                let bezier = [
+                    f(a),
+                    f(a) + rate(a) * w / 3.0,
+                    f(b) - rate(b) * w / 3.0,
+                    f(b),
+                ];
+                assert!(bezier.iter().all(|&v| v > 0.0), "{bezier:?}");
+                for (j, v) in bezier.into_iter().enumerate().skip(usize::from(a != 0.0)) {
+                    let x = a * h + j as f64 * w / 3.0;
+                    for (y, z) in [
+                        (0.0, 0.0),
+                        (0.0, 1.0),
+                        (1.0, 0.0),
+                        (0.0, step - 1.0),
+                        (0.0, step),
+                    ] {
+                        points.push([x, far + y, z - v]);
+                    }
+                }
+            }
+            let across = [
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                h,
+                h,
+                h,
+                2.5 * h,
+                2.5 * h,
+                2.5 * h,
+                2.5 * h,
+            ];
+            let net = NurbsSurface::new(
+                KnotVector::new(3, across.to_vec()).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
+                Net::new(7, 5, points).unwrap(),
+                None,
+            )
+            .unwrap()
+            .with_period(ParamAxis::V)
+            .unwrap();
+            let wall = Surface::Nurbs(Arc::new(net));
+            let flat = plane(Point3::new(0.0, far, 0.0), Vec3::Z);
+            let pair = Pair {
+                s: [&wall, &flat],
+                dom: [None, None],
+                tol: 5e-6,
+                fin: None,
+            };
+            let states = [0.0, 1.0, 2.5].map(|x| {
+                pair.state([Point2::new(x * h, f(x)), Point2::new(x * h, 0.0)])
+                    .unwrap()
+            });
+            let [a, m, b] = [0.0, 1.0, 2.5].map(|x| Rate {
+                t: Vec3::X,
+                uv: [Point2::new(1.0, rate(x)), Point2::new(1.0, 0.0)],
+            });
+            let mut rib = Rib {
+                states: states.to_vec(),
+                leads: vec![[a, m], [m, b]],
+                gap: 0.0,
+                retried: false,
+            };
+            rib.join_short_start(&pair);
+            // the one cubic's lift at the inner state, against the state
+            let off = (wall.point(Point2::new(h, -1e-10)) - Point3::new(h, far, 0.0)).length();
+            assert_eq!(rib.states.len(), left, "step {step}: the lift is {off} off");
+            assert!(
+                (off - step).abs() < 2e-9,
+                "step {step}: the lift is {off} off"
+            );
+        }
+    }
+
+    /// Row `PF9100`: on a net of two spans a cut 2.06e-5 long starts with a step of a
+    /// thirty-second, 6.4e-7, whose poles the curve check reads as one point. The first two spans
+    /// are made one: the curve passes, and it is on the cut (a circle of radius 1).
+    #[test]
+    fn a_short_start_on_a_net_of_two_spans_is_no_inner_pole() {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        // the half circle of radius 1 about the z axis by two quarters
+        let points = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0]];
+        let net = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+            KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+            Net::new(
+                5,
+                2,
+                points
+                    .iter()
+                    .flat_map(|q| [-1.0, 1.0].map(|z| [q[0], q[1], z]))
+                    .collect(),
+            )
+            .unwrap(),
+            Some(Net::new(5, 2, vec![1.0, 1.0, w, w, 1.0, 1.0, w, w, 1.0, 1.0]).unwrap()),
+        )
+        .unwrap();
+        let wall = Surface::Nurbs(Arc::new(net));
+        let flat = plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+        let len = 2.06e-5;
+        let ends = [0.4, 0.4 + len / 1.645].map(|u| {
+            let p = wall.point(Point2::new(u, 0.0));
+            (p, [Point2::new(u, 0.0), Point2::new(p.x, p.y)])
+        });
+        let long = (ends[1].0 - ends[0].0).length();
+        assert!((2.0e-5..2.13e-5).contains(&long), "{long:e}");
+        let rib = between(
+            &wall,
+            &flat,
+            [None, None],
+            ends,
+            5e-6,
+            5e-6,
+            None,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let k = rib_knots(&rib);
+        assert!(k[1] - k[0] > INNER_POLE_ZONE, "{k:?}");
+        for p in rib_points(&rib).into_iter().chain(rib_readings(&rib)) {
+            assert!((fmath::hypot(p.x, p.y) - 1.0).abs() <= 1e-9 && p.z.abs() <= 1e-9);
         }
     }
 
@@ -7153,5 +7619,63 @@ mod tests {
         }
         let (_, p, ended) = on(1.0, &patch, dom, 0.3, t);
         assert!(!ended && p.y < 0.4, "{p:?}");
+    }
+
+    /// Review 1322F: a place with a second coordinate under a 1024th of the first is moved to in
+    /// two exact moves, and the walk to a tangent end there takes both.
+    #[test]
+    fn a_far_place_is_moved_to_until_every_coordinate_is_small() {
+        let (far, less) = (fmath::powi(2.0, 30), fmath::powi(2.0, 19));
+        let q = Point3::new(far, less, 0.0);
+        let level = plane(q, Vec3::new(0.0, 0.0, 1.0));
+        let lean = plane(q, Vec3::new(0.0, 0.6, 0.8));
+        let of = |s| Pair {
+            s,
+            dom: [None, None],
+            tol: 5e-6,
+            fin: None,
+        };
+        let pair = of([&level, &lean]);
+        let ([a, b], first) = pair.beside(q).unwrap();
+        assert_eq!(first, Point3::new(far, 0.0, 0.0));
+        let left = Point3::ORIGIN + (q - first);
+        let moved = of([&a, &b]);
+        let ([a, b], second) = moved.beside(left).unwrap();
+        assert_eq!(second, Point3::new(0.0, less, 0.0));
+        let here = Point3::ORIGIN + (left - second);
+        assert_eq!(here, Point3::ORIGIN);
+        assert!(of([&a, &b]).beside(here).is_none());
+
+        // the planes meet along x: from 1 mm off, the cut leads to `q` one way only
+        let at = |x: f64| pair.state([Point2::new(x, 0.0); 2]).unwrap();
+        let (cur, end) = (at(1.0), at(0.0));
+        let back = Vec3::new(-1.0, 0.0, 0.0);
+        for (t, leads) in [(back, true), (-back, false)] {
+            let mut budget = Budget::new(1_000_000);
+            let got = pair.leads_to(&cur, &end, t, &mut budget, &Stop::new());
+            assert_eq!(got, Ok(leads), "{t:?}");
+        }
+    }
+
+    /// A frame's origin whose difference from the place is not a float leaves both surfaces
+    /// where they are, whichever of the two it is on.
+    #[test]
+    fn no_move_where_a_frames_origin_would_round() {
+        let far = fmath::powi(2.0, 30);
+        let q = Point3::new(far, 0.0, 0.0);
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let level = plane(q, up);
+        for (x, moves) in [(0.25, true), (1.0 / 3.0, false)] {
+            let other = plane(Point3::new(x, 0.0, 0.0), up);
+            for s in [[&level, &other], [&other, &level]] {
+                let pair = Pair {
+                    s,
+                    dom: [None, None],
+                    tol: 5e-6,
+                    fin: None,
+                };
+                assert_eq!(pair.beside(q).is_some(), moves, "{x}");
+            }
+        }
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -105,7 +105,16 @@ fn a_face_that_faces_the_other_way_or_stands_off_is_not_taken() {
     let wall = flat([0.0, 10.0], [0.0, 4.0]);
     let whole = uv(0.0, 0.0, 1.0, 1.0);
     // one direction turned round: the other side out
-    assert_eq!(along(&wall, &flat([10.23, 10.0], [0.5, 3.0]), &whole), None);
+    let turned = flat([10.23, 10.0], [0.5, 3.0]);
+    assert_eq!(along(&wall, &turned, &whole), None);
+    // asked for a face turned against the wall, it is the turned one that is taken
+    let against = |o: &Surface| {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        wall.continued_facing(o, &whole, Sense::Reversed, WITHIN, budget, stop)
+            .unwrap()
+    };
+    assert!(against(&turned).is_some());
+    assert_eq!(against(&flat([10.0, 10.23], [0.5, 3.0])), None);
     // tilted by 2e-11 over its own width: past the records' rounding at its far end only
     let mut far = at(10.23, 3.0);
     far[2] += 2e-11;

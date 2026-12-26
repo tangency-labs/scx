@@ -1046,6 +1046,7 @@ impl Writer<'_> {
                 walls: (!walls.is_empty()).then(|| walls.into()),
                 read: None,
                 displaced: false,
+                at_cut: false,
                 stretch: None,
             },
         })

@@ -108,7 +108,7 @@ pub(crate) fn judged(
         .chain()
         .links()
         .iter()
-        .map(crate::chain::Link::sole)
+        .flat_map(|l| l.pieces().iter())
         .collect();
     let concave = planned.bend() == crate::Bend::Concave;
     // the pin retries with the trim off only a blend that took it (`blend_session`,

@@ -27,7 +27,6 @@ use scx_brep::{
 };
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
@@ -645,7 +644,6 @@ impl Ask<'_, '_> {
         let record = t.remove_face(face).ok_or_else(defect)?;
         match written {
             Ok(_) => Ok(record),
-            Err(cause) if cause.kind() == ErrorKind::Exhausted => Err(Fail::Error(exhausted())),
             Err(cause) => {
                 let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
                 Err(super::pcurve_fail(self.stop, &edges, cause))

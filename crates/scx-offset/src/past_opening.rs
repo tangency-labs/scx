@@ -45,7 +45,7 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::{ConvexAlong, convex_along};
-use scx_boolean::{BooleanError, BooleanOp, boolean, manifold};
+use scx_boolean::{BooleanError, BooleanOp, boolean, manifold, uncontacted};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, Origin};
 use scx_curve::Curve;
@@ -370,10 +370,11 @@ fn sides(body: &Brep, p: Plane, cx: &mut Cx<'_>) -> Result<Option<[Side; 2]>, Of
             BooleanOp::Subtract
         };
         let part = match boolean(body, &cutter, o, cx) {
-            Ok(done) => done.body,
+            Ok(done) if uncontacted(&done).is_ok() => done.body,
+            Ok(_) => return Ok(None),
             Err(e) => return halted(&e).map_or(Ok(None), Err),
         };
-        if manifold(&part).is_err() || part.faces().len() == 0 {
+        if part.faces().len() == 0 {
             return Ok(None);
         }
         let open: BTreeSet<FaceId> = part
@@ -482,7 +483,7 @@ pub(crate) fn shell_past_opening(
         Ok(done) => done,
         Err(e) => return halted(&e).map_or(Ok(None), Err),
     };
-    if manifold(&done.body).is_err() {
+    if uncontacted(&done).is_err() {
         return Ok(None);
     }
     let changes = operands_as(done.changes, |_| vec![Origin::Free]);

@@ -4,6 +4,7 @@
 
 mod about_axis;
 mod across_axis;
+mod angle_sides;
 mod any_curve;
 mod approximate_exact;
 mod arcs_on_planes;
@@ -49,6 +50,7 @@ mod path_plane;
 mod pcurve_nurbs_iso;
 mod pcurve_off_cone;
 mod pcurve_tp;
+mod period_spans;
 mod phased_row;
 mod pin_move_2b;
 mod plane_patch_tp;
@@ -73,6 +75,7 @@ mod sheet_gap;
 mod skinned;
 mod sphere_near_pole;
 mod src_b_truth;
+mod stored_boxes;
 mod surface_shape;
 mod sweep_along;
 mod swept_quadric;

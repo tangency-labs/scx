@@ -532,9 +532,8 @@ impl<const D: usize> NurbsCurve<D> {
     /// roundoff in a distance search local on a translated curve.
     /// At a knot only the piece selected by `side` contributes.
     ///
-    /// A rational curve is read from its control points and weights, as its interval jet is.
-    /// The stored homogeneous points are rounded, so the stored curve may lie elsewhere, by at
-    /// most [`NurbsCurve::numerators_off`].
+    /// A rational curve is read from its stored homogeneous points, as [`NurbsCurve::point`] and
+    /// its interval jet are.
     #[must_use]
     pub fn point_enclosed_at(&self, u: f64, side: Approach) -> [Ivl; D] {
         if !u.is_finite() {
@@ -553,8 +552,8 @@ impl<const D: usize> NurbsCurve<D> {
     /// The farthest, bounded above, the stored curve `sum N_i H_i / sum N_i w_i` lies over
     /// `[lo, hi]` from the curve of its control points, `sum N_i w_i P_i / sum N_i w_i`: the
     /// stored homogeneous points `H_i` are `w_i P_i` rounded (or `P_i` is `H_i / w_i` rounded,
-    /// [`NurbsCurve::from_homogeneous`]). [`NurbsCurve::point`] reads the first, an interval jet
-    /// and [`NurbsCurve::point_enclosed_at`] the second. Zero for a polynomial curve and
+    /// [`NurbsCurve::from_homogeneous`]). [`NurbsCurve::point`] and every
+    /// enclosure read the first, the derivatives in `f64` ([`NurbsCurve::derivs`]) the second. Zero for a polynomial curve and
     /// wherever every product is exact.
     ///
     /// The difference is `sum N_i (H_i - w_i P_i) / sum N_i w_i`. On a piece itself the basis is
@@ -680,17 +679,17 @@ impl<const D: usize> NurbsCurve<D> {
             return Some(moved(c, o));
         };
         let mut w = zero;
-        // The distance chord uses the Cartesian jet on the piece.
-        // Its endpoint must use the same controls. The cached w_i P_i
-        // have already rounded at world scale. Instead accumulate
-        // N_i w_i (P_i - o), including the subtraction in the enclosure.
+        // The distance chord uses the jet on the piece, so its endpoint must be of the same
+        // curve, the stored numerators' (`jet_span`): N_i (H_i - w_i o), each difference enclosed
+        // by its own size.
         if local_sum {
-            let base = o?;
-            for ((&alpha, q), &weight) in n.iter().zip(points).zip(weights.get(local)?) {
+            let pairs = weighted.get(local.clone())?.iter().zip(points);
+            for ((&alpha, (h, q)), &weight) in n.iter().zip(pairs).zip(weights.get(local)?) {
                 let basis = alpha * T::lift(weight);
-                for ((x, &a), &b) in c.iter_mut().zip(q).zip(&base) {
-                    *x = *x + basis * (T::lift(a) - T::lift(b));
-                }
+                c = match numerators_about(h, weight, o) {
+                    Some((q, back)) => blend_by(c, times(alpha, back), q),
+                    None => blend_by(c, basis, about(q, 1.0, o)),
+                };
                 w = w + basis;
             }
             return Some(moved(c.map(|x| x / w), o));
@@ -771,7 +770,8 @@ impl<const D: usize> NurbsCurve<D> {
             }
             return Some((moved(c0, o), c));
         };
-        let weights = weights.get(local)?;
+        let weights = weights.get(local.clone())?;
+        let weighted = self.weighted_points()?.get(local)?;
         // d[k] = sum_j w[j] N^(k)[j], the derivatives of the weight function.
         let mut d0 = zero;
         for (&b, &w) in n0.iter().zip(weights) {
@@ -796,19 +796,21 @@ impl<const D: usize> NurbsCurve<D> {
         }
         // R^(k)[i] = (w[i] N^(k)[i] - sum_{j=1..=k} C(k, j) d[j] R^(k-j)[i]) / d[0], then
         // C^(k) = sum_i R^(k)[i] P[i].
-        for (i, (&w, q)) in weights.iter().zip(points).enumerate() {
-            let r0 = T::lift(w) * *n0.get(i)? / d0;
+        // Where `T` encloses, the stored numerators `H[i]` that [`NurbsCurve::point`] reads stand
+        // for `w[i] P[i]`, and `R` is taken without the weight (`numerators_about`).
+        for (i, ((&w, q), h)) in weights.iter().zip(points).zip(weighted).enumerate() {
+            let (q, by) = numerators_about(h, w, o).unwrap_or_else(|| (about(q, 1.0, o), w));
+            let r0 = times(*n0.get(i)?, by) / d0;
             let mut col = [zero; K];
             for (k, (row, brow)) in nd.iter().zip(&binomial).enumerate() {
                 let (done, rest) = col.split_at_mut(k);
-                let mut v = T::lift(w) * *row.get(i)?;
+                let mut v = times(*row.get(i)?, by);
                 let earlier = done.iter().rev().chain(core::iter::once(&r0));
                 for ((&b, &dj), &rk) in brow.iter().zip(&d).zip(earlier) {
                     v = v - T::lift(b) * dj * rk;
                 }
                 *rest.first_mut()? = v / d0;
             }
-            let q = about(q, 1.0, o);
             c0 = blend_by(c0, r0, q);
             for (ck, &rk) in c.iter_mut().zip(&col) {
                 *ck = blend_by(*ck, rk, q);
@@ -939,6 +941,45 @@ fn about<T: Ranged, const D: usize>(q: &[f64; D], w: f64, o: Option<[f64; D]>) -
     }
     r
 }
+
+/// The stored numerators `h` of a control point under the weight `w`, less `w o` (or themselves for
+/// no `o`), enclosed by their own size, with what takes them back to `w`'s scale (one, but for a
+/// weight below [`SMALL_WEIGHT`]); `None` for a ring of single numbers ([`Ranged::constant_in`]).
+///
+/// `C - o` is `sum N_i (H_i - w_i o) / sum N_i w_i`. The stored control points are not read: a
+/// curve scaled or refined keeps points and numerators that were each rounded on their own, so
+/// they can be any number of roundings from `H / w`.
+fn numerators_about<T: Ranged, const D: usize>(
+    h: &[f64; D],
+    w: f64,
+    o: Option<[f64; D]>,
+) -> Option<([T; D], f64)> {
+    let mut r = [T::constant_in(Ivl::new(0.0, 0.0))?; D];
+    let (by, back) = if w < SMALL_WEIGHT { TO_ONE } else { (1.0, 1.0) };
+    for (k, (x, &h)) in r.iter_mut().zip(h).enumerate() {
+        let off = match o.as_ref().and_then(|o| o.get(k)) {
+            Some(&o) => numerator_off(h * by, w * by, o).unwrap_or(Ivl::new(0.0, 0.0)),
+            None => Ivl::from(h * by),
+        };
+        *x = T::constant_in(off)?;
+    }
+    Some((r, back))
+}
+
+/// `by x`, `x` itself for one.
+fn times<T: Ranged>(x: T, by: f64) -> T {
+    if by == 1.0 { x } else { T::lift(by) * x }
+}
+
+/// Below this weight a product with it may underflow: [`numerators_about`] takes the weight and its
+/// numerators by [`TO_ONE`], a power of two: exactly wherever the scaled number is one a float holds, as the
+/// weight is below one still and each numerator below its control point, so neither overflows.
+const SMALL_WEIGHT: f64 = f64::from_bits((1023 - 600) << 52);
+/// `2^600` and `2^-600`.
+const TO_ONE: (f64, f64) = (
+    f64::from_bits((1023 + 600) << 52),
+    f64::from_bits((1023 - 600) << 52),
+);
 
 /// `c + alpha q` for `q` already moved ([`about`]): [`blend_about`]'s bits.
 fn blend_by<T: Ranged, const D: usize>(mut c: [T; D], alpha: T, q: [T; D]) -> [T; D] {
@@ -1361,6 +1402,16 @@ mod tests {
         out
     }
 
+    /// The curve as `c` stores it, in rationals.
+    fn exact_of(c: &NurbsCurve<3>) -> tk::Curve<3> {
+        let (p, ks) = (c.degree(), c.knots());
+        match (c.weighted_points(), c.weights()) {
+            (Some(h), Some(w)) => tk::Curve::from_homogeneous(p, ks, h, w),
+            _ => tk::Curve::new(p, ks, c.points(), None),
+        }
+        .unwrap()
+    }
+
     #[test]
     fn intervals_hold_the_exact_curve() {
         let mut rng = Rng::new(13);
@@ -1370,7 +1421,7 @@ mod tests {
             .filter(|d| d.degree < 9 || d.weights.is_none())
         {
             let c = ours(&data);
-            let exact = data.exact().unwrap();
+            let exact = exact_of(&c);
             for (i, ts) in intervals(&mut rng, &data) {
                 let point = i.lo == i.hi;
                 let got = SIDES.map(|(side, _)| {
@@ -1408,7 +1459,7 @@ mod tests {
         }
     }
 
-    /// [`NurbsCurve::point_enclosed_at`] holds the exact curve of the control points and
+    /// [`NurbsCurve::point_enclosed_at`] holds the exact curve of the stored numerators and
     /// weights (in rationals), clamped and unclamped, inside the domain, at every knot and
     /// past the ends, and inside the domain its width is the curve's size and a few roundings
     /// of its distance from the origin.
@@ -1437,7 +1488,8 @@ mod tests {
                 for q in &mut data.points {
                     *q = [q[0] + far, q[1] - 0.7 * far, q[2] + 0.1 * far];
                 }
-                let (c, exact) = (ours(&data), data.exact().unwrap());
+                let c = ours(&data);
+                let exact = exact_of(&c);
                 let (low, high) = c.knot_vector().ends();
                 for u in params(&mut rng, &data) {
                     for (side, s) in SIDES {

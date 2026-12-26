@@ -48,7 +48,7 @@
 
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, above, gamma};
-use scx_num::eft::two_prod;
+use scx_num::eft::{fma, two_prod};
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQ;
 use scx_nurbs::{Approach, MAX_DEGREE};
@@ -613,16 +613,32 @@ const fn along(axis: ParamAxis, row: usize, j: usize) -> (usize, usize) {
 
 /// `a b` as its rounded product and that product's error, exactly; `None` where the product is so
 /// large or so small that its error may not be a number of the format.
-fn product_and_error(a: f64, b: f64) -> Option<(f64, f64)> {
+pub(crate) fn product_and_error(a: f64, b: f64) -> Option<(f64, f64)> {
     let (p, e) = two_prod(a, b);
     let whole = a == 0.0 || b == 0.0 || (1e-280..=1e280).contains(&p.abs());
     whole.then_some((p, e))
 }
 
+/// How far a side's homogeneous coordinate `x` of weight `w` is from the product `a w`, where that is
+/// `a` to the pin's `gamma(32)` (`detect_pole`); `None` where it is farther, or where the numbers
+/// cannot tell. What is allowed past the rounding is of the point `x / w`, never of `x` alone, which a
+/// small weight makes any distance: `f64::MIN_POSITIVE` of the point, and what a product
+/// loses under the least normal number, `2^-52` of the point at most. A weight that is not normal has no
+/// such bound, and a product past the range is near nothing.
+pub(crate) fn near_product(x: f64, a: f64, w: f64) -> Option<f64> {
+    if !w.is_normal() {
+        return None;
+    }
+    let least = f64::from_bits(1);
+    let allowed = gamma(32) * (x.abs() + a.abs() * w) + f64::MIN_POSITIVE * w + least;
+    let miss = fma(-a, w, x).abs();
+    (allowed.is_finite() && miss <= allowed).then_some(miss)
+}
+
 /// Whether `a b = c d` as real numbers. `false` where a product is so large or so small that its
 /// rounding error may not be a number of the format.
 #[allow(clippy::float_cmp)] // the two parts of an exact product are compared as numbers
-fn same_product([a, b]: [f64; 2], [c, d]: [f64; 2]) -> bool {
+pub(crate) fn same_product([a, b]: [f64; 2], [c, d]: [f64; 2]) -> bool {
     // the rounded product and its error are one pair for one real number
     product_and_error(a, b)
         .zip(product_and_error(c, d))

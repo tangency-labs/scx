@@ -24,18 +24,25 @@ use scx_curve::{
     OnChart, Parabola, Parabola2, ParamShift,
 };
 use scx_num::Length;
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, FrameAxis, FrameError, Sense};
 use scx_num::hash::Rng;
 use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve, NurbsError};
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, WeightCause};
+use scx_nurbs_surface::{
+    Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin, WeightCause,
+};
 use scx_record::{
     ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, WriteCause, Writer,
 };
-use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, SurfaceError, Torus};
+use scx_surface::{
+    Cone, Cylinder, Offset, Plane, Procedural, ProceduralError, Sphere, Surface, SurfaceError,
+    Torus,
+};
 use scx_testkit::sample::{self, Knots, Spec, Weights};
 
 // ---- encoding helpers ------------------------------------------------------------------
@@ -1118,6 +1125,371 @@ fn a_period_not_positive_is_refused() {
     }
 }
 
+/// `n` as a record of format `version` holds it, its bytes read with that version named.
+fn read_as(version: u16, n: &NurbsSurface<3>) -> NurbsSurface<3> {
+    let bytes = bin(n);
+    let mut r = Reader::new(&bytes);
+    r.set_version(version);
+    let got = NurbsSurface::take(&mut r).unwrap();
+    r.finish().unwrap();
+    got
+}
+
+/// `n` from its homogeneous numbers alone: what a record before format 36 held of it.
+fn numbers(n: &NurbsSurface<3>) -> NurbsSurface<3> {
+    let knots = |a| n.knot_vector(a).clone();
+    NurbsSurface::from_homogeneous(
+        knots(ParamAxis::U),
+        knots(ParamAxis::V),
+        n.weighted_points().unwrap().clone(),
+        n.weights().unwrap().clone(),
+    )
+    .unwrap()
+}
+
+/// The ball about `(31.7, -84.3, 12.9)` of radius 7.3: a piece of its octant, the pole a side of it.
+fn piece_of_a_ball() -> (NurbsSurface<3>, Point3, f64) {
+    let (o, r) = ([31.7, -84.3, 12.9], 7.3);
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let (mut p, mut w) = (Vec::new(), Vec::new());
+    for ([x, y], wu) in [([1.0, 0.0], 1.0), ([1.0, 1.0], c), ([0.0, 1.0], 1.0)] {
+        for ([out, up], wv) in [([0.0, 1.0], 1.0), ([1.0, 1.0], c), ([1.0, 0.0], 1.0)] {
+            p.push([o[0] + r * x * out, o[1] + r * y * out, o[2] + r * up]);
+            w.push(wu * wv);
+        }
+    }
+    let (p, w) = (Net::new(3, 3, p).unwrap(), Net::new(3, 3, w).unwrap());
+    let octant = NurbsSurface::new(k(), k(), p, Some(w)).unwrap();
+    let uv = Extent2d::from_bounds(0.2, 0.0, 0.7, 0.8).unwrap();
+    (
+        octant.restrict(&uv).unwrap(),
+        Point3::new(o[0], o[1], o[2]),
+        r,
+    )
+}
+
+/// The sheet of row `PF7215` whose side `v = 0` is an edge under `1e-16` long, the numerators the rounded
+/// products of 0.1 with the weights 1 and 1.5: its own normal at that side's first corner is z, about
+/// one point it would be x.
+fn sheet_with_a_short_edge() -> NurbsSurface<3> {
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let h = vec![
+        [0.1, 0.0, 0.0],
+        [0.1, 1.0, 0.0],
+        [1.5 * 0.1, 0.0, 0.0],
+        [0.1, 0.0, 1.0],
+    ];
+    let w = Net::new(2, 2, vec![1.0, 1.0, 1.5, 1.0]).unwrap();
+    NurbsSurface::from_homogeneous(k(), k(), Net::new(2, 2, h).unwrap(), w).unwrap()
+}
+
+/// The offset of all of `n` by 0.25, nothing fitted.
+fn implicit(n: &NurbsSurface<3>) -> Result<Offset, ProceduralError> {
+    let base = Surface::Nurbs(Arc::new(n.clone()));
+    Offset::implicit(base, Length::from_mm(0.25), n.domain())
+}
+
+/// Row `PF7215`: a net says which of its sides is a point, and a record keeps the word, again and
+/// again, so the offset of a ball's piece stands over the pole after a save. The numbers alone do not
+/// say it: without the word the offset is refused by name.
+#[test]
+fn a_side_that_is_a_point_is_saved_as_one() {
+    let (piece, c, r) = piece_of_a_ball();
+    let at = piece.side_origins()[2].point().unwrap();
+    assert_eq!(at, [31.7, -84.3, 12.9 + 7.3]);
+    let mut n = piece.clone();
+    for _ in 0..3 {
+        let bytes = bin(&n);
+        n = from_bin(&bytes).unwrap();
+        assert_eq!((&n, bin(&n)), (&piece, bytes));
+        assert_eq!(n.side_origins(), piece.side_origins());
+        let text = txt(&n);
+        let t = from_txt::<NurbsSurface<3>>(&text).unwrap();
+        assert_eq!(t.side_origins(), piece.side_origins());
+        let o = implicit(&n).unwrap();
+        assert_eq!(o.rests_on(), None);
+        let o = Procedural::new(o).unwrap();
+        for u in [0.2, 0.45, 0.7] {
+            let p = o.point(Point2::new(u, 0.0));
+            assert!(
+                ((p.distance(c) - r).abs() - 0.25).abs() < 1e-9,
+                "{u}: {p:?}"
+            );
+        }
+    }
+    let plain = numbers(&piece);
+    let got = from_bin::<NurbsSurface<3>>(&bin(&plain)).unwrap();
+    assert_eq!(got.side_origins(), &[SideOrigin::Unstated; 4]);
+    assert!(matches!(
+        implicit(&got),
+        Err(ProceduralError::PoleUnstated {
+            side: Boundary::VMin
+        })
+    ));
+}
+
+/// Row `PF7215`: a record's word that a side is a point is dropped where the numbers contradict it, the
+/// net kept to the bit, and nothing is guessed in its place: another point, a point that is not finite, a
+/// side that is none.
+#[test]
+fn a_false_word_of_a_point_is_dropped() {
+    let (piece, _, _) = piece_of_a_ball();
+    let a = piece.side_origins()[2].point().unwrap();
+    let plain = numbers(&piece);
+    let up = [a[0], a[1], a[2].next_up()];
+    let none = &[SideOrigin::Unstated; 4];
+    for points in [
+        [None, None, Some(up), None],
+        [None, None, Some([f64::INFINITY; 3]), None],
+        [None, None, None, Some(a)],
+        [Some(a), None, None, None],
+    ] {
+        let n = plain.clone().with_stated_points(points);
+        assert_eq!((&n, n.side_origins()), (&plain, none), "{points:?}");
+    }
+    let n = plain
+        .clone()
+        .with_stated_points([Some(a), None, Some(a), None]);
+    assert_eq!((&n, n.side_origins()), (&piece, piece.side_origins()));
+    // and through the record's own text
+    let text = txt(&piece);
+    let line = text.lines().find(|l| l.contains("pole_points")).unwrap();
+    let z = format!("{:?}", a[2]);
+    assert!(line.contains(&z), "{line}");
+    let other = text.replace(line, &line.replace(&z, &format!("{:?}", up[2])));
+    let n = from_txt::<NurbsSurface<3>>(&other).unwrap();
+    assert_eq!((&n, n.side_origins()), (&plain, none));
+    assert!(matches!(
+        implicit(&n),
+        Err(ProceduralError::PoleUnstated { .. })
+    ));
+}
+
+/// Row `PF7215`: a net saved before format 36 opens with every number as it was, its side that is a point
+/// to rounding marked as read by the older rule, saved again as that, twice, and after a cut: never a
+/// stated point. So for a ball's piece, whose side is a point, and for a sheet whose side is a very short
+/// edge. The same numbers in a record of format 36 that says nothing are not guessed at.
+#[test]
+fn a_net_of_an_older_format_stays_an_estimate() {
+    let (ball, c, r) = piece_of_a_ball();
+    let older = [
+        SideOrigin::Unstated,
+        SideOrigin::Unstated,
+        SideOrigin::Older,
+        SideOrigin::Unstated,
+    ];
+    for n in [numbers(&ball), sheet_with_a_short_edge()] {
+        assert_eq!(read_as(36, &n).side_origins(), &[SideOrigin::Unstated; 4]);
+        for version in [1, 19, 35] {
+            let mut got = read_as(version, &n);
+            for _ in 0..3 {
+                assert_eq!((&got, got.side_origins()), (&n, &older), "{version}");
+                assert!(got.pole_factors().is_empty(), "no proof of a pole");
+                let o = implicit(&got).unwrap();
+                assert_eq!(o.rests_on(), Some(Owed::LegacyPole));
+                got = from_bin(&bin(&got)).unwrap();
+            }
+            let d = got.domain();
+            let at = d.x_min() + 0.4 * (d.x_max() - d.x_min());
+            let part = Extent2d::from_bounds(d.x_min(), d.y_min(), at, d.y_max()).unwrap();
+            let cut = got.restrict(&part).unwrap();
+            let by_line = n.split_rounded(ParamAxis::U, at).unwrap().0;
+            assert_eq!(cut, by_line, "no pole is written");
+            let again = from_bin::<NurbsSurface<3>>(&bin(&cut)).unwrap();
+            assert_eq!(again.side_origins(), &older);
+        }
+    }
+    let o = Procedural::new(implicit(&read_as(35, &numbers(&ball))).unwrap()).unwrap();
+    let p = o.point(Point2::new(0.45, 0.0));
+    assert!(((p.distance(c) - r).abs() - 0.25).abs() < 1e-9, "{p:?}");
+}
+
+/// Rows `PF7215`, `PF8721`: a net with a side of one point, cut, given a knot or raised along that side
+/// or across it, twice too, is saved and read back, every bit. The side is of equal points (an octant of
+/// a ball off the origin), or of proportional homogeneous points alone.
+#[test]
+fn an_edited_net_with_a_pole_is_saved() {
+    use ParamAxis::{U, V};
+    let k = |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+    let r = core::f64::consts::FRAC_1_SQRT_2;
+    let circle = [([1.0, 0.0], 1.0), ([1.0, 1.0], r), ([0.0, 1.0], 1.0)];
+    let (mut p, mut w) = (Vec::new(), Vec::new());
+    for ([x, y], wu) in circle {
+        for ([out, up], wv) in circle {
+            p.push([10.1 + 2.3 * x * out, 3.3 + 2.3 * y * out, 0.7 + 2.3 * up]);
+            w.push(wu * wv);
+        }
+    }
+    let (p, w) = (Net::new(3, 3, p).unwrap(), Net::new(3, 3, w).unwrap());
+    let octant = NurbsSurface::new(k(2), k(2), p, Some(w)).unwrap();
+    let x = 1.875 + f64::EPSILON;
+    let h = vec![
+        [0.0, 0.0, x],
+        [0.0, 3.0, 2.0 * x],
+        [0.0, 0.0, 2.0 * x],
+        [3.0, 3.0, 2.0 * x],
+    ];
+    let (h, w) = (
+        Net::new(2, 2, h).unwrap(),
+        Net::new(2, 2, vec![1.5, 3.0, 3.0, 3.0]).unwrap(),
+    );
+    let proportional = NurbsSurface::from_homogeneous(k(1), k(1), h, w).unwrap();
+    for s in [octant, proportional] {
+        for axis in [U, V] {
+            let (low, high) = s.split(axis, 0.3).unwrap();
+            for n in [
+                low.split(U, 0.17).unwrap().1,
+                high.split(V, 0.7).unwrap().0,
+                low,
+                high,
+                s.insert_knot(axis, 0.3, 1).unwrap(),
+                s.elevate(axis, 1).unwrap(),
+            ] {
+                round_trip(&Surface::Nurbs(Arc::new(n)));
+            }
+        }
+    }
+}
+
+/// Row `PF8721`: the halves of a cut are saved and read back, every bit, and with them the one
+/// curve they share, where one of them cannot be written again with its pole: nets with a side `v =
+/// 0` of one point, all weights 1.5, their homogeneous points at the height `X = 1.875 + e`, `e =
+/// 2^-52`, whose quotient times 1.5 is `X + e`: with an edge `u = 1` whose quotients alone are
+/// equal, with `u = 1` one point too, and with one coordinate at `u = 1` under the range the kept
+/// products are bounded in; and one of other weights whose pole is one point as cut at 3/4 and not as
+/// cut at 1/2 first. At a scale of `2^40` a rounding of the height is `2.4e-4`. By both
+/// cuts, either way up.
+#[test]
+fn the_halves_of_a_cut_beside_a_pole_are_saved_with_one_curve() {
+    use ParamAxis::{U, V};
+    let k = |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+    let nets = |scale: f64| {
+        let e = f64::EPSILON;
+        let (x, y) = ((1.875 + e) * scale, (1.875 + 2.0 * e) * scale);
+        let weighted = |du: usize, dv: usize, h: Vec<[f64; 3]>, ws: Vec<f64>| {
+            let ws = Net::new(du + 1, dv + 1, ws).unwrap();
+            let h = Net::new(du + 1, dv + 1, h).unwrap();
+            NurbsSurface::from_homogeneous(k(du), k(dv), h, ws).unwrap()
+        };
+        let net = |du, dv, h: Vec<_>| {
+            let ws = vec![1.5; h.len()];
+            weighted(du, dv, h, ws)
+        };
+        let edge = |last: f64| {
+            let rows = [
+                [[0.0, 0.0, x], [1.5, 0.0, x], [0.0, 1.5, x]],
+                [[0.0, 0.0, x], [1.5, 1.5, x], [0.0, 3.0, x]],
+                [[0.0, 0.0, x], [0.0, 0.0, x], [0.0, 0.0, last]],
+            ];
+            net(2, 2, rows.concat())
+        };
+        let far = net(
+            1,
+            1,
+            vec![
+                [0.0, 0.0, x],
+                [1.5, 0.0, x],
+                [0.0, 0.0, x],
+                [1e-285, 1.5, x],
+            ],
+        );
+        let before = weighted(
+            1,
+            1,
+            vec![
+                [0.05, 0.0, 0.0],
+                [1.5, 0.0, x],
+                [0.1 * 1.75, 0.0, 0.0],
+                [0.0, 1.5, x],
+            ],
+            vec![0.5, 1.5, 1.75, 1.5],
+        );
+        [
+            ("edge", edge(y)),
+            ("point", edge(x)),
+            ("range", far),
+            ("cut before", before),
+        ]
+    };
+    let bits = |s: &NurbsSurface<3>, axis: ParamAxis, last: bool| {
+        let Surface::Nurbs(s) =
+            from_bin::<Surface>(&bin(&Surface::Nurbs(Arc::new(s.clone())))).unwrap()
+        else {
+            panic!("a net")
+        };
+        let (h, w) = (s.weighted_points().unwrap(), s.weights().unwrap());
+        let (rows, cols) = (h.nrows(), h.ncols());
+        let mut out = Vec::new();
+        for i in 0..rows {
+            for j in 0..cols {
+                let (k, end) = match axis {
+                    U => (i, rows - 1),
+                    V => (j, cols - 1),
+                };
+                if k == if last { end } else { 0 } {
+                    let [x, y, z] = *h.get(i, j).unwrap();
+                    out.push([x, y, z, *w.get(i, j).unwrap()].map(f64::to_bits));
+                }
+            }
+        }
+        out
+    };
+    let whole = |a: f64, b: f64, axis: ParamAxis| match axis {
+        U => Extent2d::from_bounds(a, 0.0, b, 1.0).unwrap(),
+        V => Extent2d::from_bounds(0.0, a, 1.0, b).unwrap(),
+    };
+    for scale in [1.0, 1_099_511_627_776.0] {
+        for (what, s) in nets(scale) {
+            for (s, u) in [(s.clone(), U), (s.swapped(), V)] {
+                for (how, (low, high)) in [
+                    ("split", s.split(u, 0.5).unwrap()),
+                    (
+                        "direct",
+                        (
+                            s.restrict_direct(&whole(0.0, 0.5, u)).unwrap(),
+                            s.restrict_direct(&whole(0.5, 1.0, u)).unwrap(),
+                        ),
+                    ),
+                ] {
+                    for n in [&low, &high] {
+                        round_trip(&Surface::Nurbs(Arc::new(n.clone())));
+                    }
+                    let (l, h) = (bits(&low, u, true), bits(&high, u, false));
+                    assert_eq!(l, h, "{what}, {scale}, {u:?}, {how}");
+                }
+                // and cut again beyond that line, on either side, or the other way: each piece on its own
+                for (v, [start, t, end]) in [
+                    ([0.0, 0.5], [0.0, 0.5, 1.0]),
+                    ([0.5, 1.0], [0.0, 0.5, 1.0]),
+                    ([0.0, 1.0], [0.0, 0.5, 0.75]),
+                    ([0.0, 1.0], [0.5, 0.75, 1.0]),
+                ] {
+                    let window = |a: f64, b: f64| match u {
+                        U => Extent2d::from_bounds(a, v[0], b, v[1]).unwrap(),
+                        V => Extent2d::from_bounds(v[0], a, v[1], b).unwrap(),
+                    };
+                    let (a, b) = (window(start, t), window(t, end));
+                    for (how, low, high) in [
+                        ("restrict", s.restrict(&a), s.restrict(&b)),
+                        ("direct", s.restrict_direct(&a), s.restrict_direct(&b)),
+                    ] {
+                        let (low, high) = (low.unwrap(), high.unwrap());
+                        for n in [&low, &high] {
+                            round_trip(&Surface::Nurbs(Arc::new(n.clone())));
+                        }
+                        let (l, h) = (bits(&low, u, true), bits(&high, u, false));
+                        assert_eq!(
+                            l, h,
+                            "{what}, {scale}, {u:?}, {start}, {t}, {end}, {v:?}, {how}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_value_no_constructor_builds_is_not_written() {
     // Every edit keeps one relation between `P` and `w P`; a mixed value cannot be built
@@ -1316,4 +1688,62 @@ fn a_canal_the_net_is_off_is_dropped_on_read_and_the_net_kept() {
     let back = from_txt::<NurbsSurface<3>>(&bad).unwrap();
     assert!(back.canal().is_none());
     assert_eq!(back, net);
+}
+
+/// Row `PF7215`: a cut that rounds the estimated side of an older record's net onto one point leaves it an
+/// estimate through a save too: both halves of a cut either way, the side at any of the four places.
+#[test]
+fn the_halves_of_an_older_net_are_saved_as_estimates() {
+    use ParamAxis::{U, V};
+    let k = |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+    let points = vec![
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0_f64.next_up(), 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+    ];
+    let net = NurbsSurface::new(k(1), k(2), Net::new(2, 3, points).unwrap(), None).unwrap();
+    let mut shown = 0;
+    for (at, side) in Boundary::ALL.into_iter().enumerate() {
+        let s = read_as(35, &net.unturned(side));
+        for axis in [U, V] {
+            let (lo, hi) = s.knot_vector(axis).ends();
+            let halves = |s: &NurbsSurface<3>| {
+                let (rounded, kept) = (
+                    s.split_rounded(axis, 0.5 * (lo + hi)).unwrap(),
+                    s.split(axis, 0.5 * (lo + hi)).unwrap(),
+                );
+                [rounded.0, rounded.1, kept.0, kept.1]
+            };
+            for (i, half) in halves(&s).into_iter().enumerate() {
+                let end = [Boundary::UMin, Boundary::VMin].contains(&side);
+                let has = side.along() == axis || (i % 2 == 0) == end;
+                let mut want = [SideOrigin::Unstated; 4];
+                if has {
+                    want[at] = SideOrigin::Older;
+                }
+                let mut half = half;
+                for _ in 0..3 {
+                    assert_eq!(half.side_origins(), &want, "{side:?}, {axis:?}, {i}");
+                    assert!(half.pole_factors().is_empty(), "{side:?}, {axis:?}, {i}");
+                    half = from_bin(&bin(&half)).unwrap();
+                }
+            }
+            // the same cut of the same numbers with nothing known of them
+            shown += halves(&numbers_of(&s))
+                .iter()
+                .map(|h| h.pole_factors().len())
+                .sum::<usize>();
+        }
+    }
+    assert!(shown > 0, "a half's own numbers are one point");
+}
+
+/// [`numbers`] of a polynomial net.
+fn numbers_of(n: &NurbsSurface<3>) -> NurbsSurface<3> {
+    let knots = |a| n.knot_vector(a).clone();
+    let points = n.points().clone();
+    NurbsSurface::new(knots(ParamAxis::U), knots(ParamAxis::V), points, None).unwrap()
 }

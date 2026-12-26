@@ -272,7 +272,7 @@ use super::march::{self, Rule};
 use super::patch::{ByBox, Expansions, Jet, Jet1, Near, Patch, dot, lift, mid};
 use super::pieces::{Candidates, Keep, OFF_MIDDLE, PiecePair};
 use super::solve::{self, Enclosed, Solving, System, meets};
-use super::touch_end::TouchEnd;
+use super::touch_end::{self, TouchEnd};
 use crate::error::{SingularKind, SsiError};
 
 /// The pairs of two surfaces' pieces with what is needed to prove them loop-free and seed
@@ -290,63 +290,218 @@ pub struct Survey<'s> {
 }
 
 /// A judge of a pair the critical solve cannot resolve, given the part of it refused, the
-/// refusal's point and size, charging the budget it is given: what of the pair is a proved
-/// crossing node's, or that it is to be halved first ([`Survey::plans_with`], [`Judged`]).
+/// refusal's point and size, charging the budget it is given: what stands there
+/// ([`Survey::plans_with`], [`Judged`]).
 pub(super) type Classify<'c> = &'c mut Judge<'c>;
 
 /// The judge behind a [`Classify`], borrowed again for each pair.
 pub(super) type Judge<'c> = dyn FnMut(&PiecePair, Point3, f64, &mut Budget) -> Judged + 'c;
 
 /// What a [`Judge`] says of a pair the critical solve cannot resolve.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Judged {
     /// No proved crossing node is there: the refusal stands.
     Refused,
-    /// A proved node is there, and what of the pair it holds is passed over.
-    Node(Held),
+    /// The pair is a proved node's: it is passed over. A crease corner of both nets, a tacnode's
+    /// contact, beside which the surfaces stay within the resolution of each other further than
+    /// any reach about the point, or a stated node that answers for the whole of it.
+    Node,
     /// The square is a stated node's, the pair more than it answers for: its halves are examined.
     Halve,
+    /// A proved crossing at a smooth tangency, which stands for the parts proved to hold its own
+    /// branches alone ([`Alone`]).
+    About(Box<TouchEnd>),
 }
 
-/// What of a refused pair is a proved crossing node's ([`Judged::Node`]).
+/// A part passed over beside a proved crossing without a proof that it holds nothing but the
+/// crossing's arms: it is too small to halve and no ball about the crossing that holds it is
+/// proved. Its refusal's point and size. The sampled arm owes that as
+/// `Owed::InteriorStart` does; Prove refuses it ([`Survey::plans_with`]'s caller).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Passed {
+    pub(super) at: Point3,
+    pub(super) size: Length,
+}
+
+/// What the survey left to the crossings it met: the one place that says what a crossing answers
+/// for ([`Survey::beside`]).
+#[derive(Debug, Default)]
+pub(super) struct LeftOut {
+    /// The first part passed over with no proof.
+    pub(super) passed: Option<Passed>,
+    /// The balls (middle and radius) whose parts were passed over: no seed was sought in one, so
+    /// an arc that leaves the extents there ends unseeded ([`march::search`]).
+    pub(super) unread: Vec<(Point3, f64)>,
+    /// The largest ball proved about each place of a crossing, where a part was left to one.
+    pub(super) proved: Vec<Proved>,
+}
+
+impl LeftOut {
+    /// Leaves the part `p` to the crossing `t`, by a proof that holds it.
+    fn leave(&mut self, p: &PiecePair, t: &Alone, surfaces: [&Surface; 2]) {
+        self.unread.push((t.end.point, t.far(p)));
+        let Some((reach, over)) = t.ball(t.place(p, surfaces)) else {
+            return;
+        };
+        let ball = Proved {
+            at: t.end.point,
+            reach,
+            over,
+        };
+        if !self.proved.contains(&ball) {
+            self.proved.push(ball);
+        }
+    }
+}
+
+/// A ball inside which the intersection is proved to be a crossing's four arms alone, and the uv
+/// boxes on the two surfaces it is proved over ([`touch_end::alone`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Held {
-    /// The whole pair: a corner end or a tacnode, whose own regions the refusal lies in.
-    Whole,
-    /// The ball of this middle and radius about the node, and no more of the pair.
-    Ball(Point3, f64),
+pub(super) struct Proved {
+    at: Point3,
+    reach: f64,
+    over: [Extent2d; 2],
 }
 
-impl Held {
-    /// What the crossing node `t` holds of the pair `p`: the reach of a node's bound at the
-    /// coincidence `tol` ([`march::node_reach`]), where the surfaces are too near each other for
-    /// a seed to be told from the node, but no more than an eighth of the smaller piece (a strip
-    /// narrower than the reach has both arms' ends in it), and no less than the seeds the march takes for the node's own ([`march::NEAR`]).
-    pub(super) fn node(t: &TouchEnd, p: &PiecePair, tol: f64) -> Self {
-        let (_, cap) = march::node_reach(tol, t.point.max_dimension());
-        let part = 0.125 * p.a.bbox.max_length().min(p.b.bbox.max_length());
-        Self::Ball(t.point, cap.min(part).max(march::NEAR * t.err))
+impl Proved {
+    /// Whether a meeting of the surfaces at `p`, at `uv` on them, is a point of the crossing's arms.
+    pub(super) fn holds(&self, p: Point3, uv: [Point2; 2]) -> bool {
+        (p - self.at).length() <= self.reach
+            && (self.over.iter().zip(uv)).all(|(e, q)| e.contains_point(q, 0.0))
+    }
+}
+
+/// A proved crossing on a pair, and the ball about it inside which the pair's intersection is
+/// proved to be the crossing's own four arms ([`touch_end::alone`]), so a part inside it holds
+/// nothing else.
+#[derive(Clone, Debug)]
+struct Alone {
+    end: TouchEnd,
+    /// The widest ball it answers for (row PF7767): the reach of a node's bound
+    /// ([`march::node_reach`]), where a seed is not told from the node, but at most an eighth of the
+    /// smaller piece (in a strip narrower than the reach both ends of an arm lie within it), and never
+    /// under what the march takes for the node's own ([`march::NEAR`]). A wider ball may be proved, but
+    /// the proof is of the surfaces' arms alone: a side of an extent may cut one of them in two in
+    /// it, and the march needs the starts there.
+    reach: f64,
+    /// The largest ball proved so far about each place the crossing has in uv, and the uv boxes on
+    /// the two surfaces it is proved over. A crossing on a periodic side's seam has a place at
+    /// both ends of a window one period long, and a part at either is held only by its own.
+    balls: Vec<([Point2; 2], f64, [Extent2d; 2])>,
+    /// Each place's own ball, of [`Self::reach`], asked for once: its uv boxes where it is
+    /// proved.
+    own: Vec<([Point2; 2], Option<[Extent2d; 2]>)>,
+}
+
+impl Alone {
+    /// The farthest point of either piece of `p` from the crossing.
+    fn far(&self, p: &PiecePair) -> f64 {
+        [&p.a.bbox, &p.b.bbox]
+            .iter()
+            .map(|b| b.max_distance_to_point(self.end.point) * (1.0 + 8.0 * f64::EPSILON))
+            .fold(0.0_f64, f64::max)
     }
 
-    /// Whether all of `p` is the node's.
-    fn holds(self, p: &PiecePair) -> bool {
-        match self {
-            Self::Whole => true,
-            Self::Ball(at, r) => [&p.a.bbox, &p.b.bbox]
-                .into_iter()
-                .all(|b| b.max_distance_to_point(at) <= r),
-        }
+    /// The crossing's parameters nearest the pieces of `p`.
+    fn place(&self, p: &PiecePair, [sa, sb]: [&Surface; 2]) -> [Point2; 2] {
+        [
+            touch_end::nearest(sa, &p.a.uv, self.end.uv[0]),
+            touch_end::nearest(sb, &p.b.uv, self.end.uv[1]),
+        ]
     }
 
-    /// Whether `p` lies about the node: both pieces within half its radius, so that a pair too
-    /// small to halve is always held or clear of it.
-    fn meets(self, p: &PiecePair) -> bool {
-        match self {
-            Self::Whole => false,
-            Self::Ball(at, r) => [&p.a.bbox, &p.b.bbox]
-                .into_iter()
-                .all(|b| b.min_distance_to_point(at) <= 0.5 * r),
+    /// The largest ball proved about the crossing's place `uv`.
+    fn ball(&self, uv: [Point2; 2]) -> Option<(f64, [Extent2d; 2])> {
+        let ball = self.balls.iter().find(|(at, ..)| *at == uv);
+        ball.map(|(_, r, boxes)| (*r, *boxes))
+    }
+
+    /// The uv boxes of the ball of [`Self::reach`] about the crossing's place `uv`, where it is
+    /// proved.
+    fn own_ball(
+        &mut self,
+        uv: [Point2; 2],
+        surfaces: [&Surface; 2],
+        res: f64,
+    ) -> Option<[Extent2d; 2]> {
+        if let Some((_, own)) = self.own.iter().find(|(at, _)| *at == uv) {
+            return *own;
         }
+        let own = self.prove(uv, self.reach, surfaces, res);
+        self.own.push((uv, own));
+        own
+    }
+
+    /// The uv boxes of the ball of radius `far` about the crossing's place `uv`, proved here.
+    fn prove(
+        &mut self,
+        uv: [Point2; 2],
+        far: f64,
+        surfaces: [&Surface; 2],
+        res: f64,
+    ) -> Option<[Extent2d; 2]> {
+        let end = TouchEnd { uv, ..self.end };
+        let boxes = touch_end::alone(surfaces, &end, far, res)?;
+        match self.balls.iter_mut().find(|(at, ..)| *at == uv) {
+            Some(ball) if ball.1 < far => *ball = (uv, far, boxes),
+            Some(_) => {}
+            None => self.balls.push((uv, far, boxes)),
+        }
+        Some(boxes)
+    }
+
+    /// Whether both pieces of `p` are proved to hold the crossing's arms alone: they lie in the
+    /// ball proved already, or in one just as large as they need, proved here, and none reaches
+    /// past [`Self::reach`].
+    fn holds(&mut self, p: &PiecePair, surfaces: [&Surface; 2], res: f64) -> bool {
+        let far = self.far(p);
+        if far > self.reach {
+            return false;
+        }
+        let over = |boxes: &[Extent2d; 2]| {
+            boxes
+                .iter()
+                .zip([&p.a.uv, &p.b.uv])
+                .all(|(b, uv)| b.contains_point(uv.min(), 0.0) && b.contains_point(uv.max(), 0.0))
+        };
+        let uv = self.place(p, surfaces);
+        let known = self.ball(uv);
+        known.is_some_and(|(r, boxes)| far <= r && over(&boxes))
+            || self
+                .prove(uv, far, surfaces, res)
+                .is_some_and(|boxes| over(&boxes))
+    }
+
+    /// Whether `p` is halved down to the crossing, not planned: it may hold the crossing itself, or both
+    /// its pieces come within half of the crossing's own reach ([`Self::reach`]), where a ball
+    /// that wide is proved, so that a part too small to halve lies in the ball. A start found that near
+    /// is not told from the crossing, and an arc walked from one stalls there.
+    fn about(&mut self, p: &PiecePair, surfaces: [&Surface; 2], res: f64) -> bool {
+        if self.meets(p, res) {
+            return true;
+        }
+        let half = 0.5 * self.reach;
+        if !self.meets(p, half) {
+            return false;
+        }
+        let uv = self.place(p, surfaces);
+        // Another sheet that comes back there is not the ball's.
+        self.own_ball(uv, surfaces, res).is_some_and(|boxes| {
+            (boxes.iter().zip([&p.a.uv, &p.b.uv])).all(|(b, uv)| b.overlaps(uv))
+        })
+    }
+
+    /// Whether `p` is the crossing and nothing beside it, to the resolution `res`: no point of
+    /// either piece is farther than that from the crossing.
+    fn is_all_of(&self, p: &PiecePair, res: f64) -> bool {
+        self.far(p) <= res
+    }
+
+    /// Whether both pieces of `p` come within `res` of the crossing.
+    fn meets(&self, p: &PiecePair, res: f64) -> bool {
+        [&p.a.bbox, &p.b.bbox]
+            .iter()
+            .all(|b| b.min_distance_to_point(self.end.point) <= res)
     }
 }
 
@@ -360,7 +515,7 @@ pub struct Plan {
     pub loops: Loops,
     /// The points where the intersection crosses the pieces' edges, in order (module docs).
     pub seeds: Vec<Seed>,
-    /// Whether the pair is part of one a crossing node held ([`Held`]): what it finds is asked
+    /// Whether the pair is part of one a crossing node was proved on ([`Alone`]): what it finds is asked
     /// of the answer, and marched only where the answer lacks it.
     pub about: bool,
 }
@@ -658,7 +813,7 @@ impl<'s> Survey<'s> {
     /// [`Survey::plans`], with each pair whose critical solve refuses [`SsiError::Unresolved`]
     /// (and that halving does not prove apart) offered to `node` at the refusal's point and
     /// size: where `node` takes it (a proved crossing node, row PF1102), what the node holds of
-    /// the pair ([`Held`]) is passed over and the march meets the node from around it. The rest
+    /// the pair ([`Alone`]) is passed over and the march meets the node from around it. The rest
     /// of the pair is halved down to the node and planned apart ([`Plan::about`]): a branch
     /// whose every seed lay in the pair was lost with it (row PF7767). Each pair is seeded as
     /// `seeding` says (row PF3757).
@@ -672,8 +827,11 @@ impl<'s> Survey<'s> {
         seeding: Seeding,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Vec<Plan>, SsiError> {
-        self.planned(None, Some(node), seeding, budget, stop)
+    ) -> Result<(Vec<Plan>, LeftOut), SsiError> {
+        let mut beside = LeftOut::default();
+        let node = Some((node, &mut beside));
+        let plans = self.planned(None, node, seeding, budget, stop)?;
+        Ok((plans, beside))
     }
 
     /// [`Survey::plans`], with each pair whose examination refuses [`SsiError::Unresolved`]
@@ -697,7 +855,7 @@ impl<'s> Survey<'s> {
     fn planned(
         &self,
         mut aside: Option<&mut Vec<PiecePair>>,
-        mut node: Option<Classify<'_>>,
+        mut node: Option<(Classify<'_>, &mut LeftOut)>,
         seeding: Seeding,
         budget: &mut Budget,
         stop: &Stop,
@@ -708,7 +866,7 @@ impl<'s> Survey<'s> {
         let mut left = self.work;
         for &pair in self.found.pairs() {
             let before = budget.used();
-            let judge = node.as_deref_mut();
+            let judge = node.as_mut().map(|(n, beside)| (&mut **n, &mut **beside));
             let examined = self.examined(&pair, judge, seeding, left, budget, stop);
             left = left.saturating_sub(budget.used() - before);
             let plans = match (examined, aside.as_deref_mut()) {
@@ -891,7 +1049,7 @@ impl<'s> Survey<'s> {
     fn examined(
         &self,
         pair: &PiecePair,
-        mut node: Option<&mut Judge<'_>>,
+        mut node: Option<(&mut Judge<'_>, &mut LeftOut)>,
         seeding: Seeding,
         left: u64,
         budget: &mut Budget,
@@ -900,23 +1058,20 @@ impl<'s> Survey<'s> {
         // A caller's budget below the survey's own limit is the limit, so running out there is
         // the caller's.
         let mut own = Budget::new(left.min(budget.remaining()));
+        let mut stands: Vec<Alone> = Vec::new();
         let capped = own.limit() == left;
         let mut out = Vec::new();
         let mut stack = vec![(*pair, false)];
-        let mut held: Vec<Held> = Vec::new();
         while let Some((p, mut about)) = stack.pop() {
-            let node = node.as_deref_mut();
+            let judge = node.as_mut().map(|(n, beside)| (&mut **n, &mut **beside));
             let made = out.len();
-            let known = about.then_some(held.as_slice());
-            let parts = self.part(&p, node, known, seeding, &mut out, &mut own, stop);
+            let from = (&mut stands, about);
+            let parts = self.part(&p, judge, from, seeding, &mut out, &mut own, stop);
             for plan in out.iter_mut().skip(made) {
                 plan.about = about;
             }
-            let parts = parts.map(|(parts, new)| {
-                if let Some(h) = new {
-                    held.push(h);
-                    about = true;
-                }
+            let parts = parts.map(|(parts, stood)| {
+                about |= stood;
                 parts
             });
             match parts {
@@ -937,29 +1092,37 @@ impl<'s> Survey<'s> {
     }
 
     /// One part `p` of a pair [`Survey::examined`] takes: its plan put in `out` where it has
-    /// one, else the parts to examine in its place, in order, with what a node just proved in it
-    /// holds. `held` is given for a part of a pair a node held already.
+    /// one, else the parts to examine in its place, in order, and whether
+    /// they are parts about a crossing (one of `stands`, the pair's proved so far, where `about` says `p` is one already, or one proved
+    /// here).
     fn part(
         &self,
         p: &PiecePair,
-        node: Option<&mut Judge<'_>>,
-        held: Option<&[Held]>,
+        node: Option<(&mut Judge<'_>, &mut LeftOut)>,
+        (stands, about): (&mut Vec<Alone>, bool),
         seeding: Seeding,
         out: &mut Vec<Plan>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(Vec<PiecePair>, Option<Held>), SsiError> {
+    ) -> Result<(Vec<PiecePair>, bool), SsiError> {
         budget.charge(1)?;
         stop.check()?;
-        let alone = |parts: Vec<PiecePair>| Ok((parts, None));
-        if let Some(held) = held {
-            if held.iter().any(|h| h.holds(p)) {
-                return alone(Vec::new());
-            }
-            // A part about the node has no plan of its own: it is halved to the node.
-            if held.iter().any(|h| h.meets(p)) {
-                return alone(self.split(p, larger(p), budget, stop)?);
-            }
+        let alone = |parts: Vec<PiecePair>| Ok((parts, false));
+        // A crossing proved on the pair stands for the parts proved to hold its arms alone (row
+        // PF7255). A part that holds the crossing and more is halved, not planned (its solve
+        // would stop at the crossing again); the others are examined as any part is, so the
+        // seeds where the crossing's arms leave the pair are found. Taken whole, a pair whose
+        // crossing is on the border of both extents gave the march no seed at all.
+        let floor = self.found.floor();
+        // Only a part of one refused for the crossing (`about`): any other is planned first, as its
+        // seeds are the march's own, not asked of its answer ([`Plan::about`]).
+        if about
+            && let Some(t) = stands
+                .iter_mut()
+                .find_map(|t| t.about(p, self.surfaces, floor).then_some(t))
+        {
+            let (at, size) = (t.end.point, Length::from_mm(t.end.err));
+            return self.beside(p, t, node.map(|(_, b)| b), (at, size), budget, stop);
         }
         // Pieces of very different sizes are evened before the plan (row PF1546).
         if let Some(children) = self.evened(p, budget, stop)? {
@@ -975,29 +1138,39 @@ impl<'s> Survey<'s> {
             // isolates it, so the pair is refused unless halving proves it apart.
             Err(e @ SsiError::Unresolved { .. }) => match self.apart_or(p, e, budget, stop) {
                 Err(e @ SsiError::Unresolved { at, size }) => {
-                    let mut node = node;
-                    let judged = (node.as_deref_mut())
-                        .map_or(Judged::Refused, |n| n(p, at, size.mm(), budget));
+                    let Some((judge, beside)) = node else {
+                        return Err(e);
+                    };
+                    if let Some(t) = stands
+                        .iter_mut()
+                        .find_map(|t| t.holds(p, self.surfaces, floor).then_some(t))
+                    {
+                        beside.leave(p, t, self.surfaces);
+                        return alone(Vec::new());
+                    }
+                    let judged = judge(p, at, size.mm(), budget);
                     // The judge answers no when the work ran out in it: that is what ended the
                     // part, not the refusal.
                     budget.charge(0)?;
                     match judged {
                         Judged::Refused => return Err(e),
-                        // perf: SD row asked (PF7767), the rest of a pair a node holds is halved to
-                        // the node and planned, where it was passed over unread.
-                        Judged::Node(h) if !h.holds(p) => {
-                            let parts = self.split(p, larger(p), budget, stop)?;
-                            return Ok((parts, Some(h)));
-                        }
-                        Judged::Node(_) => {}
+                        Judged::Node => {}
                         Judged::Halve => {
-                            return alone(self.halved_to(
-                                p,
-                                node,
-                                (at, size.mm()),
-                                budget,
-                                stop,
-                            )?);
+                            let parts = self.halved_to(p, judge, (at, size.mm()), budget, stop)?;
+                            return alone(parts);
+                        }
+                        // perf: SD row asked (PF7255, PF7767): the parts beside a crossing are
+                        // surveyed, where the pair was dropped whole.
+                        Judged::About(end) => {
+                            let same = |o: &Alone| o.end.point.distance(end.point) <= floor;
+                            let k = stands.iter().position(same).unwrap_or(stands.len());
+                            if k == stands.len() {
+                                stands.push(self.stand(*end, p));
+                            }
+                            let Some(t) = stands.get_mut(k) else {
+                                return Err(e);
+                            };
+                            return self.beside(p, t, Some(beside), (at, size), budget, stop);
                         }
                     }
                 }
@@ -1006,6 +1179,55 @@ impl<'s> Survey<'s> {
             Err(e) => return Err(e),
         }
         alone(Vec::new())
+    }
+
+    /// The crossing `end`, met on `p`, before any ball about it is proved.
+    fn stand(&self, end: TouchEnd, p: &PiecePair) -> Alone {
+        let tol = self.found.tolerance();
+        let (_, cap) = march::node_reach(tol, end.point.max_dimension());
+        let part = 0.125 * p.a.bbox.max_length().min(p.b.bbox.max_length());
+        let own = march::NEAR * end.err.max(self.found.floor());
+        Alone {
+            end,
+            reach: cap.min(part).max(own),
+            balls: Vec::new(),
+            own: Vec::new(),
+        }
+    }
+
+    /// The part `p` about the crossing `t`, refused at `at` to `size`: none where `t` answers for all of
+    /// it, by a ball proved about it ([`Alone::holds`]) or because `p` is the crossing to the
+    /// resolution; else its halves. One that does not halve either is passed over with no proof, which
+    /// `beside` keeps, and refused where none is given.
+    fn beside(
+        &self,
+        p: &PiecePair,
+        t: &mut Alone,
+        beside: Option<&mut LeftOut>,
+        (at, size): (Point3, Length),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<PiecePair>, bool), SsiError> {
+        let floor = self.found.floor();
+        if !t.holds(p, self.surfaces, floor) {
+            match self.split(p, larger(p), budget, stop) {
+                Err(SsiError::Unresolved { .. }) if t.is_all_of(p, floor) => {}
+                // Farther than that and not halved: its halves have no box.
+                Err(e @ SsiError::Unresolved { .. }) => {
+                    let Some(beside) = beside else {
+                        return Err(e);
+                    };
+                    beside.passed.get_or_insert(Passed { at, size });
+                    beside.unread.push((t.end.point, t.far(p)));
+                    return Ok((Vec::new(), true));
+                }
+                parts => return Ok((parts?, true)),
+            }
+        }
+        if let Some(beside) = beside {
+            beside.leave(p, t, self.surfaces);
+        }
+        Ok((Vec::new(), true))
     }
 
     /// The parts of `p`, whose undecided square of middle `at` and size `size` is a stated node's
@@ -1020,7 +1242,7 @@ impl<'s> Survey<'s> {
     fn halved_to(
         &self,
         p: &PiecePair,
-        mut node: Option<&mut Judge<'_>>,
+        judge: &mut Judge<'_>,
         (at, size): (Point3, f64),
         budget: &mut Budget,
         stop: &Stop,
@@ -1034,8 +1256,7 @@ impl<'s> Survey<'s> {
         left.reverse();
         while let Some(q) = left.pop() {
             let holds = [&q.a, &q.b].iter().all(|x| x.bbox.contains_point(at, 0.0));
-            let on = holds
-                && (node.as_deref_mut()).is_some_and(|n| n(&q, at, size, budget) == Judged::Halve);
+            let on = holds && judge(&q, at, size, budget) == Judged::Halve;
             if on {
                 left.extend(halves(&q, budget)?.into_iter().rev());
             } else {
@@ -4219,6 +4440,89 @@ mod tests {
             &Stop::new(),
         )
         .unwrap()
+    }
+
+    /// The flat sheet through the origin bent by `x y`: the two cross at the origin along both axes,
+    /// tangent there.
+    fn saddle() -> Surface {
+        let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let mut pts = Vec::new();
+        for x in [-1.0, 1.0] {
+            for y in [-1.0, 1.0] {
+                pts.push([x, y, 0.5 * y + x * y]);
+            }
+        }
+        let n = NurbsSurface::new(kv(), kv(), Net::new(2, 2, pts).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    /// The origin on two sheets over `[-1, 1]^2`.
+    fn origin() -> TouchEnd {
+        TouchEnd {
+            point: Point3::ORIGIN,
+            uv: [Point2::new(0.5, 0.5); 2],
+            err: 1e-9,
+            by: 1e-9,
+            held: 0.0,
+            chart: None,
+            crossed: 0,
+            owes: false,
+            bend: None,
+            along: None,
+        }
+    }
+
+    /// The pair of the two sheets' pieces over `x` and `y`.
+    fn over(survey: &Survey<'_>, x: [f64; 2], y: [f64; 2]) -> PiecePair {
+        let [u0, u1, v0, v1] = [x[0], x[1], y[0], y[1]].map(|t| 0.5 + 0.5 * t);
+        let uv = Extent2d::from_bounds(u0, v0, u1, v1).unwrap();
+        let (a, b) = (survey.found.piece_of_a(uv), survey.found.piece_of_b(uv));
+        PiecePair::new(a.unwrap(), b.unwrap())
+    }
+
+    /// A crossing answers for the parts within its own reach alone, though a wider ball is proved to
+    /// hold nothing but its arms: a side may cut one of those in two there (rows PF7255, PF7767).
+    #[test]
+    fn a_crossing_answers_for_its_own_reach_alone() {
+        let (bent, flat) = (saddle(), flat(0.0));
+        let res = 1e-9;
+        for from in [0.0, 0.5] {
+            let whole = Extent2d::from_bounds(from, 0.0, 1.0, 1.0).unwrap();
+            let survey = survey_of(&bent, &flat, &whole);
+            let big = over(&survey, [0.0, 0.1], [-0.05, 0.05]);
+            let mut t = survey.stand(origin(), &big);
+            assert!(touch_end::alone(survey.surfaces, &t.end, 0.1, res).is_some());
+            assert!(!t.holds(&big, survey.surfaces, res), "{from}");
+            let r = 0.5 * t.reach;
+            assert!(r < 1e-3, "{r}");
+            let small = over(&survey, [0.0, r], [-0.5 * r, 0.5 * r]);
+            assert!(t.holds(&small, survey.surfaces, res), "{from}");
+            // beside the crossing and off it, well within its reach: halved to it, not planned
+            let beside = over(&survey, [0.2 * r, 4.0 * r], [-0.5 * r, 0.5 * r]);
+            assert!(t.about(&beside, survey.surfaces, res), "{from}");
+        }
+    }
+
+    /// The last parts, too small to halve, with no ball proved (one sheet twice: no form). One that
+    /// reaches from 0.9 to 1.8 resolutions off is not the crossing, though it comes within a
+    /// resolution of it and is no longer than one: it is passed over with no proof. One
+    /// about the crossing is the crossing.
+    #[test]
+    fn a_last_part_that_reaches_past_the_crossing_is_passed_with_no_proof() {
+        let sheet = flat(0.0);
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let survey = survey_of(&sheet, &sheet, &whole);
+        let r = survey.found.floor();
+        for (x, all) in [([0.9 * r, 1.8 * r], false), ([-0.4 * r, 0.4 * r], true)] {
+            let p = over(&survey, x, [-0.1 * r, 0.1 * r]);
+            let mut t = survey.stand(origin(), &p);
+            assert!(t.meets(&p, r));
+            let at = (t.end.point, Length::from_mm(r));
+            let (mut left, budget) = (LeftOut::default(), &mut Budget::unlimited());
+            let made = survey.beside(&p, &mut t, Some(&mut left), at, budget, &Stop::new());
+            assert!(made.unwrap().0.is_empty());
+            assert_eq!(left.passed.is_none(), all, "{x:?}");
+        }
     }
 
     /// Row SD288: the sloped flat sheet (`z = c + y / 2`) crosses the arched one (`z = 0.3

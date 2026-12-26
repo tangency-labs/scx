@@ -63,6 +63,24 @@ impl Wrong {
         }
     }
 
+    /// As [`Self::volume`], but the Full check may leave a crossing of two faces undecided. It may
+    /// find nothing.
+    fn volume_undecided(&mut self, what: &str, r: &Result<Brep, InsertError>, want: f64, by: f64) {
+        let Ok(o) = r else {
+            return self.volume(what, r, want, by);
+        };
+        let got = vol(o);
+        let report = with_cx(|cx| scx_check::check(o, cx, scx_check::Scope::Full).unwrap());
+        let crossings =
+            (report.undecided.iter()).all(|u| matches!(u, scx_check::Undecided::SsiRefused { .. }));
+        if (got - want).abs() > by || !report.list.is_empty() || !crossings {
+            self.say(format!(
+                "{what}: {got}, not {want}: {:.400}",
+                format!("{report:?}")
+            ));
+        }
+    }
+
     /// `r` refused, or as [`Self::volume`].
     fn volume_or_refused(&mut self, what: &str, r: &Result<Brep, InsertError>, want: f64, by: f64) {
         match r {
@@ -130,7 +148,11 @@ fn opened(b: &Brep, at: &[[f64; 3]]) -> Brep {
 
 /// The midpoint rule of `f` over `[a, b]`.
 fn summed(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
-    let n = 200_000_u32;
+    summed_in(200_000, (a, b), f)
+}
+
+/// The midpoint rule of `f` over `[a, b]` in `n` steps.
+fn summed_in(n: u32, (a, b): (f64, f64), f: impl Fn(f64) -> f64) -> f64 {
     let step = (b - a) / f64::from(n);
     (0..n)
         .map(|i| f(a + (f64::from(i) + 0.5) * step))
@@ -518,7 +540,12 @@ fn both_rounds_of_a_low_step_are_whole_beside_a_hole() {
         for proofs in MODES {
             let what = format!("hole {hole:?}, {proofs:?}");
             let r = round(&b, &edges, r, proofs);
-            wrong.volume_or_refused(&what, &r, whole - column, 1e-3);
+            // a hole's mouth within 0.08 of the line where the rounds meet, or through the riser
+            if matches!(hole, Some(8.728 | 8.3)) {
+                wrong.volume_or_refused(&what, &r, whole - column, 1e-3);
+            } else {
+                wrong.volume(&what, &r, whole - column, 1e-3);
+            }
         }
     }
     wrong.done();
@@ -1085,6 +1112,50 @@ fn a_round_of_a_ribs_root_beside_the_seam_keeps_the_boss() {
     wrong.done();
 }
 
+/// The rib 12 wide and 12 high of solidcore's #36240, running from a boss of radius 10 and height
+/// 20 to x = 35, one top edge rounded, the boss's seam between that edge's corner on the boss and
+/// the end of the round's contact line. solidcore built it from 0b976da3bc and refuses it again
+/// since e5dbdcde30 (its #40667), so its corpus no longer holds the case. The round takes
+/// `r - sqrt(r^2 - (y - 6 + r)^2)` off the height, over the rib's length outside the boss.
+#[test]
+fn a_ribs_top_edge_rounds_with_the_boss_seam_beside_it() {
+    let long = |y: f64| 35.0 - (100.0 - y * y).sqrt();
+    let whole = 2000.0 * PI + 24.0 * summed(0.0, 6.0, long);
+    let mut wrong = Wrong::default();
+    // 0.6131 is the report's, between the corner (0.6435) and the contact's end for both sizes;
+    // the mirror image has the seam and the edge on the other side; at 2.5 nothing lies near it
+    for (seam, side) in [(0.6131_f64, 1.0), (-0.6131, -1.0), (2.5, 1.0)] {
+        let f = frame(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [fmath::cos(seam), fmath::sin(seam), 0.0],
+        );
+        let post = with_cx(|cx| scx_make::cylinder(&f, mm(10.0), mm(20.0), cx).unwrap().body);
+        let part = union(&post, &block([0.0, -6.0, 0.0], [35.0, 12.0, 12.0]));
+        let e = edge_at(&part, [22.0, 6.0 * side, 12.0]);
+        for r in [1.0_f64, 2.0] {
+            let taken = summed(6.0 - r, 6.0, |y| {
+                let over = y - 6.0 + r;
+                long(y) * (r - (r * r - over * over).sqrt())
+            });
+            for proofs in MODES {
+                let what = format!("seam {seam}, r {r}, {proofs:?}");
+                let (want, made) = (whole - taken, round(&part, &[e], r, proofs));
+                if let Ok(o) = &made {
+                    // the shells of each solid: a cavity would be a second one
+                    let solids = o.regions().filter(|q| q.is_solid());
+                    let shells: Vec<_> = solids.map(|q| q.shells().count()).collect();
+                    if shells != [1] {
+                        wrong.say(format!("{what}: solids with {shells:?} shells"));
+                    }
+                }
+                wrong.volume(&what, &made, want, 1e-8 * want);
+            }
+        }
+    }
+    wrong.done();
+}
+
 /// solidcore's #38653, a size table (row `PF9074`): the foot of the flush boss anywhere under the
 /// second round, for four radii. With both rounds `r` the second's foot is at
 /// `20 + r - sqrt(4 r^2 - (2 r - 5)^2)`: the balls' centres stand `2 r` apart, `2 r - 5` of it
@@ -1189,9 +1260,8 @@ fn a_round_as_wide_as_the_bar_takes_the_holes_of_its_end() {
             &cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0),
             &cylinder([off, 0.0, -1.0], [0.0, 0.0, 1.0], hole, deep + 1.0),
         );
-        // a hole that holds the whole of the face a smaller round leaves is refused still
-        let sizes: &[f64] = if off < 1.0 { &[12.0] } else { &[12.0, 11.9] };
-        for &r in sizes {
+        let sizes = [12.0, 11.9];
+        for r in sizes {
             for both in [true, false] {
                 let low = |rho: f64| round_height(r, rho);
                 let high = |rho: f64| 24.0 - if both { low(rho) } else { 0.0 };
@@ -1300,6 +1370,370 @@ fn a_round_as_wide_as_the_bar_says_that_it_rolls_past_a_boss_s_foot() {
                     wrong.say(format!("{what}: names {said:?}"));
                 }
                 wrong.volume(&what, &got.map(|d| d.body), want, 2e-4);
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// How far an outline is from the axis, by the angle.
+type Outline<'a> = &'a dyn Fn(f64) -> f64;
+
+/// Row `PF9278`: the blend of a hole's rim, wider than the face round it reaches, takes the outline
+/// for no feature. The outline of a square bar, of two discs and of a disc goes round the axis within
+/// the band as a boss's foot would, and was taken for one and refused. The part is what its section
+/// turned about the axis leaves of it, by an integral over the end face in polar form.
+#[test]
+fn the_outline_round_a_hole_is_no_feature_of_its_rim() {
+    let mut wrong = Wrong::default();
+    let up = [0.0, 0.0, 1.0];
+    let square = block([-8.0, -8.0, 0.0], [16.0, 16.0, 24.0]);
+    let discs = union(
+        &cylinder([-3.0, 0.0, 0.0], up, 10.0, 24.0),
+        &cylinder([3.0, 0.0, 0.0], up, 10.0, 24.0),
+    );
+    let disc = cylinder([0.0; 3], up, 10.0, 24.0);
+    // how far the outline is from the axis, at the angle `a`
+    let to_side = |a: f64| 8.0 / fmath::cos(a).abs().max(fmath::sin(a).abs());
+    let to_disc = |a: f64| {
+        let (s, c) = (fmath::sin(a), fmath::cos(a).abs());
+        3.0 * c + (100.0 - 9.0 * s * s).sqrt()
+    };
+    let parts: [(&str, &Brep, Outline<'_>); 3] = [
+        ("square", &square, &to_side),
+        ("discs", &discs, &to_disc),
+        ("disc", &disc, &|_| 10.0),
+    ];
+    for (name, part, outline) in parts {
+        for floor in [-1.0, 4.0] {
+            let b = cut(part, &cylinder([0.0, 0.0, floor], up, 3.0, 40.0));
+            let edge = [edge_at(&b, [-3.0, 0.0, 24.0])];
+            for r in [4.0, 9.0, 10.1, 12.0] {
+                for bevel in [false, true] {
+                    let down = |rho: f64| {
+                        let t = (3.0 + r - rho).max(0.0);
+                        if bevel {
+                            t
+                        } else {
+                            r - (r * r - t * t).max(0.0).sqrt()
+                        }
+                    };
+                    // eight like parts of the turn, or of a quarter's
+                    let taken = summed_in(200, (0.0, 0.25 * PI), |a| {
+                        [a, 0.5 * PI - a]
+                            .map(|a| summed_in(2000, (3.0, outline(a)), |rho| rho * down(rho)))
+                            .iter()
+                            .sum()
+                    });
+                    let want = vol(&b) - 4.0 * taken;
+                    for proofs in MODES {
+                        let got = if bevel {
+                            chamfer(&b, &edge, r, proofs)
+                        } else {
+                            round(&b, &edge, r, proofs)
+                        };
+                        let what = format!("{name}, floor {floor}, {r}, bevel {bevel}, {proofs:?}");
+                        wrong.volume(&what, &got, want, 1e-2);
+                    }
+                }
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// Half the approximation tolerance to either side of the bar's radius a hole changes nothing (t2's
+/// review 1296P): the round is built where the plain bar's is, less the hole, and refused where it
+/// is. (A plain bar's round that far under leaves an edge shorter than the resolution, which
+/// the check names; one over is refused.)
+#[test]
+fn a_hole_changes_no_answer_beside_the_bars_own_radius() {
+    let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0);
+    let half = 0.5 * Document::default().resolution().approx().mm();
+    let rim = [-12.0, 0.0, 24.0];
+    for off in [0.0, 5.0] {
+        let holed = cut(&bar, &cylinder([off, 0.0, 21.0], [0.0, 0.0, 1.0], 1.0, 6.0));
+        for r in [12.0 - half, 12.0 + half] {
+            for proofs in MODES {
+                let plain = round(&bar, &[edge_at(&bar, rim)], r, proofs);
+                match (plain, round(&holed, &[edge_at(&holed, rim)], r, proofs)) {
+                    (Ok(_), Ok(got)) => {
+                        let (got, want) = (vol(&got), bar_with(off, 1.0, false, r, false));
+                        assert!((got - want).abs() < 1e-3, "{off}, {r}: {got}, not {want}");
+                    }
+                    (Err(_), Err(_)) => {}
+                    (plain, got) => panic!("{off}, {r}: {plain:?}, with the hole {got:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// What stands on or sinks into the end of a bar of radius 12 and height 24 at `off` from its
+/// axis, 3 high or deep and `foot` in radius, with the end's rim rounded or chamfered `r`: the
+/// bar's section turned about its axis, and over the foot's disc what the boss stands above the
+/// end and the blend takes under it, or what is left of the hole.
+fn bar_with(off: f64, foot: f64, boss: bool, r: f64, bevel: bool) -> f64 {
+    let down = |rho: f64| {
+        if bevel {
+            (rho - (12.0 - r)).max(0.0)
+        } else {
+            round_height(r, rho)
+        }
+    };
+    let on = over_disc(off, foot, |rho| {
+        if boss {
+            3.0 + down(rho)
+        } else {
+            -(3.0 - down(rho)).max(0.0)
+        }
+    });
+    summed(0.0, 12.0, |rho| 2.0 * PI * rho * (24.0 - down(rho))) + on
+}
+
+/// The bar of [`bar_with`] blended at the rim, at every size of `sizes`, as made, and `turned` in
+/// space, where a sampled part's Full check does not decide some pairs of a round's faces (as it
+/// does not for a plain bar): there its volume alone is held.
+fn blended_bars(
+    wrong: &mut Wrong,
+    (off, foot, boss, turned): (f64, f64, bool, bool),
+    sizes: &[f64],
+    bevels: &[bool],
+) {
+    let turn =
+        Affine::rotation(Point3::new(7.0, -3.0, 2.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0);
+    let post = cylinder([off, 0.0, 21.0], [0.0, 0.0, 1.0], foot, 6.0);
+    let made = if boss {
+        union(&bar, &post)
+    } else {
+        cut(&bar, &post)
+    };
+    let rim = [-12.0, 0.0, 24.0];
+    let there = turn.apply(p3(rim));
+    let there_too = moved(&made, &turn);
+    for (form, b, at) in [
+        ("as made", &made, rim),
+        ("turned", &there_too, [there.x, there.y, there.z]),
+    ] {
+        if form == "turned" && !turned {
+            continue;
+        }
+        let edge = [edge_at(b, at)];
+        for &r in sizes {
+            for &bevel in bevels {
+                let want = bar_with(off, foot, boss, r, bevel);
+                for proofs in MODES {
+                    let got = if bevel {
+                        chamfer(b, &edge, r, proofs)
+                    } else {
+                        round(b, &edge, r, proofs)
+                    };
+                    let what = format!(
+                        "{} {foot} at {off}, {r}, bevel {bevel}, {form}, {proofs:?}",
+                        if boss { "boss" } else { "hole" }
+                    );
+                    match &got {
+                        Ok(b) if form == "turned" && proofs == Proofs::Sample => {
+                            if (vol(b) - want).abs() > 1e-3 {
+                                wrong.say(format!("{what}: {}, not {want}", vol(b)));
+                            }
+                        }
+                        _ => wrong.volume(&what, &got, want, 1e-3),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How a mouth is cut in edges changes nothing: a blind hole of radius 1 round the axis, its circle
+/// in two and three arcs.
+#[test]
+fn a_mouth_in_arcs_round_the_axis_is_the_whole_one() {
+    let mut wrong = Wrong::default();
+    let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0);
+    let post = cylinder([0.0, 0.0, 21.0], [0.0, 0.0, 1.0], 1.0, 6.0);
+    let made = cut(&bar, &post);
+    for arcs in [2, 3] {
+        let e = edge_at(&made, [-1.0, 0.0, 24.0]);
+        let scx_brep::EdgeShape::Curve { interval, .. } = made.edge(e).unwrap().shape() else {
+            panic!("no curve")
+        };
+        let mut draft = made.edit();
+        for k in (1..arcs).rev() {
+            let t = interval.min() + interval.length() * f64::from(k) / f64::from(arcs);
+            draft.split_edge(e, t).unwrap();
+        }
+        let done = draft.finish(&Document::with_resolution(made.resolution()));
+        let b = done.map_err(|u| u.cause).unwrap().0;
+        for r in [9.0, 11.1, 11.9, 12.0] {
+            let want = bar_with(0.0, 1.0, false, r, false);
+            for proofs in MODES {
+                let got = round(&b, &[edge_at(&b, [-12.0, 0.0, 24.0])], r, proofs);
+                let what = format!("in {arcs}, {r}, {proofs:?}");
+                wrong.volume(&what, &got, want, 1e-3);
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// solidcore's `a_round_wider_than_a_counterbore_floor_rolls_on_the_hole_s_sharp_rim`: a concave
+/// rim's ball touches the floor only where there is floor. On a floor from 5.5 to 7 the ball of a
+/// round of 3 rests on the hole's rim, its centre `sqrt(9 - 1.5^2)` up: the fill by its section's
+/// moment about the axis, no kernel in it. The hole's mouth is no feature that stands through
+/// the round.
+#[test]
+fn a_round_on_a_counterbores_floor_rests_on_the_holes_rim() {
+    let mut wrong = Wrong::default();
+    let (wall, hole, r) = (7.0, 5.5, 3.0_f64);
+    let b = cut(
+        &cut(
+            &cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 20.0),
+            &cylinder([0.0, 0.0, 10.0], [0.0, 0.0, 1.0], wall, 20.0),
+        ),
+        &cylinder([0.0, 0.0, -5.0], [0.0, 0.0, 1.0], hole, 30.0),
+    );
+    let out = hole - (wall - r);
+    let up = (r * r - out * out).sqrt();
+    let filled = summed(hole, wall, |rho| {
+        let along = rho - (wall - r);
+        2.0 * PI * rho * (up - (r * r - along * along).max(0.0).sqrt())
+    });
+    let want = 10.0 * PI * (144.0 - wall * wall) + 10.0 * PI * (144.0 - hole * hole) + filled;
+    for proofs in MODES {
+        let got = round(&b, &[edge_at(&b, [-wall, 0.0, 10.0])], r, proofs);
+        wrong.volume(&format!("{proofs:?}"), &got, want, 1e-3);
+    }
+    wrong.done();
+}
+
+/// Row `PF9205`: a blind hole that holds the whole of the flat the blend leaves is kept, on the axis
+/// and off it (solidcore, 0.24 wide and 1.06 deep under a round of 11.9: 9073.363616 for one rim,
+/// 7289.574785 for both).
+#[test]
+fn a_blind_hole_round_all_of_what_the_blend_leaves_is_kept() {
+    let mut wrong = Wrong::default();
+    for (off, foot, turned) in [(0.0, 1.0, true), (0.01, 1.0, false), (0.0, 3.0, false)] {
+        let hole = (off, foot, false, turned);
+        let edge = 12.0 - foot;
+        let sizes = [edge - 0.1, edge + 0.1, 11.9];
+        blended_bars(&mut wrong, hole, &sizes, &[false, true]);
+    }
+    blended_bars(
+        &mut wrong,
+        (0.5, 1.0, false, false),
+        &[11.9],
+        &[false, true],
+    );
+    wrong.done();
+}
+
+/// A bore on through the body round the axis of a convex rim: its walls trim the rim's round, which
+/// is the round of the part without it, as wide as the wall it leaves or a hair to either side, and wider than half the bar
+/// (solidcore's cases `5300-fillet-tube-rim-as-wide-as-its-wall` and
+/// `29970-cone-rim-bore-d24-41`, `-d24-4001` and `-d24-4`; the last is refused as before).
+#[test]
+fn a_through_bore_trims_the_round_of_the_rim_about_it() {
+    let mut wrong = Wrong::default();
+    for (wall, r) in [
+        (1.0, 1.0),
+        (1.0, 0.9),
+        (1.0, 1.1),
+        (4.0, 3.0),
+        (4.0, 5.0),
+        (11.0, 11.9),
+        (11.0, 12.0),
+    ] {
+        let bore = 12.0 - wall;
+        let b = cut(
+            &cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0),
+            &cylinder([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], bore, 40.0),
+        );
+        let want = summed(bore, 12.0, |rho| {
+            2.0 * PI * rho * (24.0 - round_height(r, rho))
+        });
+        for proofs in MODES {
+            let got = round(&b, &[edge_at(&b, [-12.0, 0.0, 24.0])], r, proofs);
+            let what = format!("wall {wall}, {r}, {proofs:?}");
+            wrong.volume(&what, &got, want, 1e-3);
+        }
+    }
+    // a frustum 20 to 14.6 and 24 high on a disc 40 by 8; the round of 3 at its top takes
+    // 100.53881526421513 beyond the bore 12.2 it just reaches
+    let foot = frame([0.0, 0.0, 8.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let doc = Document::default();
+    let top = scx_testkit::bodies::made::cone(&foot, [mm(20.0), mm(14.6)], mm(24.0), &doc)
+        .unwrap()
+        .body;
+    let part = union(&cylinder([0.0; 3], [0.0, 0.0, 1.0], 40.0, 8.0), &top);
+    for bore in [12.205, 12.200_05, 12.2] {
+        let b = cut(
+            &part,
+            &cylinder([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], bore, 40.0),
+        );
+        let want = 47_897.970_383_342_05 - 32.0 * PI * (bore * bore - 12.2 * 12.2);
+        for proofs in MODES {
+            let got = round(&b, &[edge_at(&b, [-14.6, 0.0, 32.0])], 3.0, proofs);
+            let what = format!("cone, bore {bore}, {proofs:?}");
+            if bore > 12.2 {
+                wrong.volume(&what, &got, want, 2e-3);
+            } else {
+                wrong.volume_or_refused(&what, &got, want, 2e-3);
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// Row `PF9205`: a hole or a bore across the contact circle of a rim's blend (solidcore: 10339.707926
+/// for one 0.24 wide and 3 deep at 6.219, the round 6), at every place round the axis: where the blend
+/// takes the point the mouth's circle starts at, only the start of the hole's other circles moves, and
+/// its floor and the bar's far end were read as reached. The circle touches the mouth from inside
+/// and outside at 5.76 and 6.24. At 6.1 the ball is wider than its centre's circle: its sampled round's
+/// crossing with a face beside it is not decided at some angles.
+#[test]
+fn a_hole_across_the_contact_circle_of_a_rim_is_kept_at_every_angle() {
+    let mut wrong = Wrong::default();
+    let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0);
+    for (off, foot, sizes) in [
+        (5.76, 0.24, &[6.0][..]),
+        (6.0, 0.24, &[6.0, 6.1]),
+        (6.219, 0.24, &[6.0]),
+        (6.24, 0.24, &[6.0]),
+        (0.5, 1.0, &[11.0, 11.1]),
+        (9.0, 1.5, &[2.0]),
+        (10.4, 1.2, &[2.0]),
+    ] {
+        for (angle, deep) in [(0.0, 3.0), (0.8, 24.0), (PI, 3.0)] {
+            let at = [
+                off * fmath::cos(angle),
+                off * fmath::sin(angle),
+                24.0 - deep,
+            ];
+            let b = cut(&bar, &cylinder(at, [0.0, 0.0, 1.0], foot, 30.0));
+            let edge = [edge_at(&b, [-12.0, 0.0, 24.0])];
+            for &r in sizes {
+                for bevel in [false, true] {
+                    let more = PI * foot * foot * (deep - 3.0);
+                    let want = bar_with(off, foot, false, r, bevel) - more;
+                    for proofs in MODES {
+                        let got = if bevel {
+                            chamfer(&b, &edge, r, proofs)
+                        } else {
+                            round(&b, &edge, r, proofs)
+                        };
+                        let what = format!(
+                            "{foot} at {off}, {angle}, deep {deep}, {r}, bevel {bevel}, {proofs:?}"
+                        );
+                        if proofs == Proofs::Sample && !bevel && r > 12.0 - r {
+                            wrong.volume_undecided(&what, &got, want, 1e-3);
+                        } else {
+                            wrong.volume(&what, &got, want, 1e-3);
+                        }
+                    }
+                }
             }
         }
     }

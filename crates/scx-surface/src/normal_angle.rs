@@ -33,7 +33,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis, SideOrigin};
 
 use crate::error::SurfaceError;
 use crate::normal_range::round_normal_range;
@@ -493,14 +493,19 @@ pub(crate) fn rescale(n: &NurbsSurface<3>) -> Option<Surface> {
         n.knot_vector(ParamAxis::U).clone(),
         n.knot_vector(ParamAxis::V).clone(),
     );
+    let sides = n.side_origins().map(|side| match side {
+        SideOrigin::Point(a) => SideOrigin::Point(a.map(|x| x * sp)),
+        other => other,
+    });
     let scaled = match (n.weighted_points(), n.weights()) {
-        (Some(wp), Some(w)) => NurbsSurface::from_homogeneous(
+        (Some(wp), Some(w)) => NurbsSurface::remade_homogeneous(
             u,
             v,
             wp.map(|p| p.map(|x| x * sw * sp)),
             w.map(|x| x * sw),
+            sides,
         ),
-        _ => NurbsSurface::new(u, v, n.points().map(|p| p.map(|x| x * sp)), None),
+        _ => NurbsSurface::remade(u, v, n.points().map(|p| p.map(|x| x * sp)), None, sides),
     };
     scaled
         .ok()

@@ -225,9 +225,9 @@ pub enum BuildError {
         /// The face.
         face: u64,
     },
-    /// Two faces on one sphere lie on the same side of an edge they alone share: the shell is
-    /// folded back on itself there, for one of them has its loops the wrong way round and
-    /// nothing says which (row PF8246).
+    /// Two faces on one closed surface lie on the same side of an edge they alone share: the
+    /// shell is folded back on itself there, for one of them has its loops the wrong way round and
+    /// nothing says which (rows PF8246, PF9043).
     Folded {
         /// The first face.
         face: u64,
@@ -398,7 +398,7 @@ impl fmt::Display for BuildError {
             ),
             Self::Folded { face, beside } => write!(
                 f,
-                "faces #{face} and #{beside} lie on one side of an edge they share on one sphere"
+                "faces #{face} and #{beside} lie on one side of an edge they share on one closed surface"
             ),
             Self::Unfinished(c) => write!(f, "the body is not valid: {c}"),
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
