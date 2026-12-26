@@ -5,7 +5,7 @@
 
 use super::super::{Motion, Request, own, stage, tick, topology};
 use super::{Brep, Cx, Done, FaceId, FaceSide, Length, Moved, OffsetError, Surface};
-use scx_brep::{EdgeShape, Origin, Origins, op::Report};
+use scx_brep::{EdgeShape, Origin, Origins, Use, VertexId, op::Report};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_surface::Sphere;
@@ -166,6 +166,7 @@ fn carry_ridges(
     made: &mut Done<Moved>,
     pay: &mut dyn FnMut() -> Option<()>,
 ) -> Option<()> {
+    let mut tips = BTreeMap::new();
     let edges = &mut made.changes.edges;
     for merge in std::mem::take(&mut edges.merged) {
         pay()?;
@@ -197,6 +198,7 @@ fn carry_ridges(
         edges.created.get_mut(i)?.1 = Origins::new(vec![Origin::Edge(*right)]);
         edges.removed.push(*right);
         for (old, new) in [(lo.end(), start.end()), (hi.start(), end.start())] {
+            tips.insert(old.id(), new.id());
             inherit(
                 &mut made.changes.vertices.created,
                 new.id(),
@@ -205,7 +207,166 @@ fn carry_ridges(
         }
     }
     edges.removed.sort_unstable();
+    carry_notches(body, made, &tips, pay)
+}
+
+/// The ball is the only curved face of this stock. On a plane a
+/// notch runs between two straight trims, possibly in several arcs
+/// where the sphere's seam cuts the plane. A window has no such ends.
+fn notches<'a>(
+    wall: scx_brep::Face<'a>,
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<Vec<Vec<Use<'a>>>> {
+    let arc = |u: Use<'_>| {
+        matches!(
+            u.edge().shape(),
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(_),
+                ..
+            }
+        )
+    };
+    let mut runs = Vec::new();
+    for mut u in wall.loops().next()?.uses() {
+        pay()?;
+        if !arc(u) || arc(u.prev()) {
+            continue;
+        }
+        let mut run = vec![u];
+        while arc(u.next()) {
+            pay()?;
+            u = u.next();
+            run.push(u);
+        }
+        runs.push(run);
+    }
+    Some(runs)
+}
+
+/// Follow the same ordered pair of ridge ends on the same wall.
+/// A second notch on this wall can appear, disappear or split the
+/// wall. Do not substitute that notch for the one we are tracking.
+fn carry_notches(
+    body: &Brep,
+    made: &mut Done<Moved>,
+    tips: &BTreeMap<VertexId, VertexId>,
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
+    if tips.is_empty() {
+        return Some(());
+    }
+    for wall in body.faces() {
+        pay()?;
+        let Some(after) = made.body.face(wall.id()) else {
+            continue;
+        };
+        if !matches!(wall.surface(), Surface::Plane(_)) || wall.surface() != after.surface() {
+            continue;
+        }
+        let mut from = BTreeMap::new();
+        for run in notches(wall, pay)? {
+            let (Some(&a), Some(&b)) = (
+                tips.get(&run.first()?.start().id()),
+                tips.get(&run.last()?.end().id()),
+            ) else {
+                continue;
+            };
+            from.insert((a, b), run);
+        }
+        if from.is_empty() {
+            continue;
+        }
+        for new in notches(after, pay)? {
+            let key = (new.first()?.start().id(), new.last()?.end().id());
+            let Some(old) = from.remove(&key) else {
+                continue;
+            };
+            let Some(mut joins) = common_seams(body, &old, &made.body, &new) else {
+                continue;
+            };
+            // Within a span bounded by surviving vertices we can
+            // carry one edge to many, or many to one. If both
+            // partitions changed there is no unique association.
+            joins.push((old.len(), new.len()));
+            let (mut i, mut j) = (0, 0);
+            for (a, b) in joins {
+                let before = old.get(i..a)?;
+                let next = new.get(j..b)?;
+                if before.len() == 1 || next.len() == 1 {
+                    let sources: Vec<_> =
+                        before.iter().map(|u| Origin::Edge(u.edge().id())).collect();
+                    for u in next {
+                        pay()?;
+                        inherit(&mut made.changes.edges.created, u.edge().id(), &sources)?;
+                    }
+                }
+                if let (Some(u), Some(v)) = (old.get(a), new.get(b)) {
+                    inherit(
+                        &mut made.changes.vertices.created,
+                        v.start().id(),
+                        &[Origin::Vertex(u.start().id())],
+                    )?;
+                }
+                (i, j) = (a, b);
+            }
+        }
+    }
     Some(())
+}
+
+/// The plane of a meridian meets the wall along a line. Its two
+/// crossings of the rim lie on opposite sides of the foot from the
+/// centre. Use this distinction only for the same sphere chart and
+/// transverse crossings, never pair seam vertices by list position.
+fn common_seams(
+    body: &Brep,
+    old: &[Use<'_>],
+    out: &Brep,
+    new: &[Use<'_>],
+) -> Option<Vec<(usize, usize)>> {
+    let zone = body.resolution().zone().mm();
+    if old.len() == 1 || new.len() == 1 {
+        return Some(Vec::new());
+    }
+    let crossings = |b: &Brep, run: &[Use<'_>]| {
+        let first = run.first()?;
+        let Surface::Plane(p) = first.face().surface() else {
+            return None;
+        };
+        let sphere = first
+            .edge()
+            .fins()
+            .find_map(|f| match b.face(f.face)?.surface() {
+                Surface::Sphere(s) => Some(s),
+                _ => None,
+            })?;
+        let frame = sphere.frame();
+        let axis = p.frame().z().as_vec().cross(frame.y().as_vec());
+        let mut at = BTreeMap::new();
+        for (i, u) in run.iter().enumerate().skip(1) {
+            let v = u.start().point() - frame.origin();
+            let side = v.dot(axis);
+            if side.abs() <= zone
+                || v.dot(frame.y().as_vec()).abs() > zone
+                || v.dot(frame.x().as_vec()) <= zone
+                || at.insert(side > 0., i).is_some()
+            {
+                return None;
+            }
+        }
+        Some((frame.x(), frame.z(), at))
+    };
+    let (old_x, old_z, a) = crossings(body, old)?;
+    let (new_x, new_z, b) = crossings(out, new)?;
+    if old_x != new_x || old_z != new_z {
+        return None;
+    }
+    let mut joins: Vec<_> = a
+        .into_iter()
+        .filter_map(|(side, i)| Some((i, *b.get(&side)?)))
+        .collect();
+    joins.sort_unstable();
+    (!joins.is_empty() && joins.iter().map(|&(_, j)| j).is_sorted()).then_some(joins)
 }
 
 /// A convex stock wall has at most one inner loop from the ball.

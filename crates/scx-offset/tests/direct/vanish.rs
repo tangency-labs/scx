@@ -2823,3 +2823,87 @@ fn the_two_sides_of_a_persistent_notch_keep_separate_history() {
         body = done.body;
     }
 }
+
+/// The y wall keeps its notch as a second notch opens across x/z.
+/// After swapping x and y, the same persistent notch also crosses
+/// the sphere seam. Its lower crossing survives and the upper one
+/// goes away. Only arcs on the same side of the lower crossing join.
+#[test]
+fn a_persistent_notch_carries_its_arc_across_a_recut() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let block = scx_make::block(&frame(-10., -10., -10.), [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    for split in [false, true] {
+        let axes = if split {
+            frame(6., 7., 5.5)
+        } else {
+            frame(7., 6., 5.5)
+        };
+        let ball = scx_make::sphere(&axes, mm(5.2), cx).unwrap().body;
+        let mut body = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let rim = |b: &Brep| {
+            let mut edges = Vec::new();
+            let mut lower = None;
+            for e in b.edges() {
+                let scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(c),
+                    ..
+                } = e.shape()
+                else {
+                    continue;
+                };
+                let p = c.frame().origin();
+                let on_wall = if split { p.x } else { p.y };
+                if (on_wall - 10.).abs() > 1e-8 {
+                    continue;
+                }
+                let mut below = false;
+                for v in [e.start(), e.end()] {
+                    let q = v.point();
+                    if split && (q.y - 7.).abs() < 1e-8 && q.z < 5.5 {
+                        lower = Some(v.id());
+                    }
+                    if split && (q.y - 10.).abs() < 1e-8 && q.z < 5.5 {
+                        below = true;
+                    }
+                }
+                edges.push((e.id(), below));
+            }
+            (edges, lower)
+        };
+        for dr in [-0.4, 0.4] {
+            let sphere = body
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+                .unwrap()
+                .id();
+            let done = direct::move_faces(&body, &[sphere], Motion::Offset(mm(dr)), cx).unwrap();
+            let (before, old) = rim(&body);
+            let (after, new) = rim(&done.body);
+            let sizes = match (split, dr < 0.) {
+                (false, _) => (1, 1),
+                (true, true) => (3, 2),
+                (true, false) => (2, 3),
+            };
+            assert_eq!((before.len(), after.len()), sizes);
+            if split {
+                assert_eq!(done.changes.vertices.kept(old.unwrap()), [new.unwrap()]);
+            }
+            for edge in body.edges() {
+                let kept = done.changes.edges.kept(edge.id());
+                for &(id, below) in &after {
+                    assert_eq!(kept.contains(&id), before.contains(&(edge.id(), below)));
+                }
+                if before.iter().any(|&(id, _)| id == edge.id()) {
+                    assert!(kept.iter().all(|k| after.iter().any(|&(id, _)| id == *k)));
+                }
+            }
+            body = done.body;
+        }
+    }
+}
