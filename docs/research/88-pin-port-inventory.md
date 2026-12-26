@@ -171107,3 +171107,39 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9913 as built (2026-12-26)
+
+PR #687 (bherbruck; replaces #604). A signed distance beside a trimmed cylinder, cone, sphere or ring torus is
+decided where the point's foot on the whole surface is strictly outside the face: the minimum over the face is then
+on its rim, which the kernel's search has already read.
+
+- Why it holds: on these surfaces the squared distance has no local minimum but the global one, whose places form one
+  connected set (a point, a circle, or the whole sphere from its centre). If a nearest place were inside the trim, the
+  set would cross a rim on its way to the foot, at the same distance. It holds with any number of holes.
+- Where it does not: a horn or spindle torus, a foot in the coincidence band, and a cone or sphere whose trim is not
+  proved to stay on one nappe or between the poles. Those take the older checks. The pole check is one answer per face.
+- Joined with PF9665: the second pass may read a shortlist, so a face's box and its pole check are both looked up by
+  its place among all the faces.
+- Measured against main 977a10cd14 with one probe, eight profiles turned 0.4 to 5.5 rad, whole and with two bores,
+  at the origin and turned 1.6 m away, against 400 by 400 places a face and the shapes' formulas. 899 points a solid,
+  399 of them on and within 1e-15 to 1e-3 of the axis, the tube's centre and the caps' planes. Answered of 14,384 each:
+
+| wall | main | now |
+|---|---|---|
+| cylinder | 8,805 | 13,443 |
+| cone | 3,599 | 14,056 |
+| cone to its apex | 3,412 | 13,488 |
+| whole meridian of a sphere | 11,750 | 12,063 |
+| sphere between latitudes | 3,863 | 13,692 |
+| ring torus | 3,135 | 13,472 |
+| horn torus | 4,605 | 4,705 |
+| spindle torus (7,192) | 1,188 | 1,273 |
+
+  No answer is wrong, none is lost, and every one main gave is the same number.
+- The benchmark example over 99 STEP solids of the repository, 12,672 queries: 1,637 undecided before, 559 now, the
+  other answers equal; 1,376,149 units of work before, 1,325,716 now.
+- Tests: scx-hybrid `round_trims.rs`; `native/tests.rs` (the author's quarter ball, quarter ring and horn);
+  `indexed.rs::a_pole_check_belongs_to_its_face_behind_a_shortlist`. sampled: none. retries: none.
+- slow-downs: a query that stopped at the first undecided face now reads on: up to half as many units again over the points of
+  one solid (a ring torus, unbored), and up to 3.3 times for one benchmark query. Such a query had no answer before.
