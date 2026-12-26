@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 
 pub(super) mod corner;
 mod flat;
+mod resize;
+pub(super) use resize::resize;
 pub(super) mod taper;
 
 fn plan(
