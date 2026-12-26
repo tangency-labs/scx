@@ -51,7 +51,7 @@ estimate as `distance_at`. An `Undecided` report retains a closed interval
 of signed distances in mm and the reason the scalar query stopped.
 
 - `DistanceLimit::Nearest` names the first face whose interior could still
-  compete with the witness. The sign classifier has not run. This face
+  compete with the witness. A separate region test can still settle the sign. This face
   can differ from the one returned by `closest_with`.
 - `DistanceLimit::Sign` means the numerical minimum was available but the
   region test could not settle its sign. A coincident face, edge or vertex
@@ -78,7 +78,17 @@ the snapshot and are independent of STEP entity numbers.
 
 A decided report costs the same as the point query. An undecided one adds
 one enclosure. On general bodies with face boxes, each box costs one more
-unit, as does each rim use of a face named by `Nearest`. Cancellation,
+unit, as does each rim use of a face named by `Nearest`. When the nearest
+point is unresolved and both signs remain possible, the report spends
+one more unit plus a kernel region classification. A definite region
+cuts the range at zero. A coincidence, unsupported classification or
+numerical uncertainty leaves both signs possible. A sign failure already
+tried classification and is never retried.
+
+Use `distance_bounds_at(point, &mut budget, &stop)` for the bounds alone,
+even at a point where the scalar query would succeed. It skips nearest
+selection, uses the same enclosure and region test, and has no limiting
+face whose rim could further tighten the interval. Cancellation,
 exhaustion and hard failures discard the report. The
 [plate regression](src/native/tests/indexed.rs) puts a probe 1 mm above a
 cap beside one of 64 bores. The scalar query stops after 232 units. In 371
