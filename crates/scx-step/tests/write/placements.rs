@@ -353,6 +353,46 @@ fn a_long_chain_many_dimensions_share_is_bounded() {
     assert_eq!(chain, 64 * (entities + 1024) / long);
 }
 
+/// The ends of a dimension that is read are used, and those of one that is not are named as unused,
+/// also where it is skipped only for what the dimensions of a part before it took of the room that
+/// all records of the read share.
+#[test]
+fn the_ends_of_a_dimension_there_is_no_room_for_are_unused() {
+    // 1000 items a feature, and 64 for each entity and for 1024 more: enough for 60 sizes and the
+    // dimension after them, and not for 80.
+    let list = vec!["#21"; 1000].join(",");
+    let file = |sizes: u64| {
+        let mut more = format!(
+            "#35=SHAPE_ASPECT('',$,#2,.T.);\n\
+             #36=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#35,#20,SET_REPRESENTATION_ITEM(({list})));\n\
+             #2000=COMPONENT_PATH_SHAPE_ASPECT('',$,#4,.T.,#11,#35);\n\
+             #2001=COMPONENT_PATH_SHAPE_ASPECT('',$,#4,.T.,#12,#35);\n\
+             #2002=DIMENSIONAL_LOCATION('linear distance','',#2000,#2001);\n"
+        );
+        for id in 1000..1000 + sizes {
+            writeln!(more, "#{id}=DIMENSIONAL_SIZE(#35,'thickness');").unwrap();
+        }
+        parse(&with(&more)).unwrap().exchange
+    };
+    for (sizes, fits) in [(60, true), (80, false)] {
+        let ex = file(sizes);
+        let got = read_pmi(&ex);
+        let skipped = got.skipped.iter().any(|s| s.entity == 2002);
+        assert_eq!(skipped, !fits, "{sizes}");
+        let much = |s: &Skipped| s.why == Skip::TooManyItems;
+        assert!(got.skipped.iter().all(much), "{sizes}");
+        let report = read(&ex, &ReadOptions::default()).unwrap().report;
+        let unused = report.warnings.iter().filter_map(|w| match w {
+            ImportWarning::Unused { count, first, .. } => Some((*count, *first)),
+            _ => None,
+        });
+        // The file's two faces are in no body, so they are named in any case.
+        let want = [(2, 21), (2, 2000)];
+        let want = if fits { &want[..1] } else { &want[..] };
+        assert_eq!(unused.collect::<Vec<_>>(), want, "{sizes}");
+    }
+}
+
 /// What else is on a component is as it was: a size or a tolerance there names no item.
 #[test]
 fn a_size_or_a_tolerance_on_a_component_is_skipped_as_before() {

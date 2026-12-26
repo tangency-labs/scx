@@ -1219,7 +1219,8 @@ skipped as `NoItems`.
   child and items by part in the record the writer is given, a shape aspect written on each component's
   own part, and the chains (`COMPONENT_PATH_SHAPE_ASPECT`, `MULTI_LEVEL_REFERENCE_DESIGNATOR`) after
   the occurrences: a change of its own.
-- `unused.rs` takes the ends of a dimension that is read, and what gives their ways, for used.
+- `unused.rs` takes the ends of a dimension that is read, and what gives their ways, for used. Which
+  are read it has from the read itself: one that fits the room alone may be skipped behind others.
 - **Not read:** a size, a tolerance, a datum or a datum target on a component is skipped as before
   (`NoItems`). Each record would need a way of its own, and a tolerance a rule for the datums of
   other parts it names by their letters.

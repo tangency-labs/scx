@@ -9,9 +9,8 @@ use scx_p21::exchange::Param;
 use scx_p21::product::MAX_ASSEMBLY_DEPTH;
 use scx_p21::{Exchange, Instance};
 
-use super::dimensions::ENTITIES;
 use super::losses::{Room, attributes};
-use super::{Placements, Reader, Skip, Why};
+use super::{Placements, Reader, Skip, Why, read_by};
 use crate::callouts::{self, COMPONENT_PATH, aspect_of, definition_of, ends, location_of};
 
 /// An end on a component.
@@ -223,34 +222,28 @@ impl Reader<'_> {
     }
 }
 
-/// The ends on components of the dimensions that are read, each with what gives its way.
+/// The ends on components of the dimensions that [`read`](super::read) reads, each with what gives
+/// its way. All records of a file share the room of the read, so only a whole one tells which those
+/// are.
 pub(crate) fn placed_ends(ex: &Exchange) -> BTreeSet<u64> {
-    let all = ex.in_id_order();
-    let end = |p: &Param| {
-        let id = p.as_ref_id()?;
-        let e = all.get(id).filter(|e| e.has(COMPONENT_PATH))?;
-        Some([Some(id), location_of(e)])
-    };
-    let mut placed: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-    for (id, e) in all.iter() {
-        if ENTITIES.iter().any(|n| e.has(n)) {
-            let p = attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
-            let ends = [p.get(2), p.get(3)].into_iter().flatten().filter_map(end);
-            let ends: Vec<u64> = ends.flatten().flatten().collect();
-            if !ends.is_empty() {
-                placed.insert(id, ends);
+    // Few files have one, and the read takes passes of its own.
+    if !ex.instances().any(|(_, e)| e.has(COMPONENT_PATH)) {
+        return BTreeSet::new();
+    }
+    let r = Reader::new(ex);
+    let read = read_by(&r, Room::new(ex.instances().count()));
+    let mut out = BTreeSet::new();
+    let dimensions = read.parts.iter().flat_map(|p| &p.ids.dimension_entities);
+    for e in dimensions.filter_map(|&id| r.find(id)) {
+        let p = attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
+        for end in [2, 3].into_iter().filter_map(|k| p.get(k)?.as_ref_id()) {
+            if let Some(e) = r.find(end).filter(|e| e.has(COMPONENT_PATH)) {
+                out.insert(end);
+                out.extend(location_of(e));
             }
         }
     }
-    // Few files have one, and the read takes passes of its own.
-    if placed.is_empty() {
-        return BTreeSet::new();
-    }
-    // The whole read, as the room a dimension finds depends on the records before it.
-    let read = super::read(ex);
-    let kept = read.parts.iter().flat_map(|p| &p.ids.dimension_entities);
-    let ends = kept.filter_map(|id| placed.get(id)).flatten();
-    ends.copied().collect()
+    out
 }
 
 #[cfg(test)]
