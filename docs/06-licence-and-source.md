@@ -46,6 +46,28 @@ Rules that follow, until Brett says otherwise:
   OR MIT, taken as MIT, Copyright (c) 2015 Andrew Gallant). Neither is copied into this repository. A product
   that ships `scx-qif` carries both notices (sources read 2026-12-25). `quick-xml` has its default features
   off; `memchr` comes with its own on (`default`, `std`, `alloc`).
+- The fast path of `exp` in `crates/scx-num/src/fmath/exp.rs`, from `fast_exp` to `exp_edge`, comes from
+  Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `src/dyadic/exp.rs` and
+  `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote the Fushimi code that this repository uses,
+  with Claude, and offers it to SCX under the Apache License, Version 2.0 (statement of 2026-12-26). The
+  statement also covers their other code in Fushimi. It does not cover code of inari, from which Fushimi
+  is a fork (Copyright (c) 2020 Masashi Mizuno), and none of that is here.
+- The fast path of `ln`, `log2` and `log10` has parts of Rattle (<https://github.com/anthropics/rattle>, commit
+  `3237c149`), Apache-2.0, Copyright 2026 Anthropic PBC (read 2026-12-26). In `crates/scx-num/src/fmath/`,
+  the numbers `c` of `ln_table.rs` are those of Rattle's `tables/log.rt`, and `fast_ln` in `log.rs` follows
+  its `log.rt`, both in `rattle/library/core/src/num/elementary/`. Those two files follow Arm's optimized
+  routines and CORE-MATH (both MIT). `NOTICE` has all these notices. The logarithms `-ln(c)` of the table were
+  calculated here, and nothing in these functions is from Fushimi.
+- The fast paths of `asinh`, `acosh` and `atanh` in `crates/scx-num/src/fmath/hyper_inverse.rs`, from `of_root` to
+  `atanh`, have two sources. The formulas, the squares in two parts, the correction of the root and the
+  logarithm of a pair are those of Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`,
+  `fast_ln_dd`, `fast_asinh_pos`, `fast_acosh` and `fast_atanh_pos` in `src/dyadic/log.rs`, and `dd_sqrt` and
+  `dd_div` in `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote that code, with Claude, and offers it to
+  SCX under the Apache License, Version 2.0 (statement of 2026-12-26). The steps of `atanh` are also those of
+  `ln_of_quotient` in Rattle (<https://github.com/anthropics/rattle>, commit `3237c149`,
+  `rattle/library/core/src/num/elementary/log.rt`), Apache-2.0, Copyright 2026 Anthropic PBC (read 2026-12-26).
+  That file follows Arm's optimized routines and CORE-MATH (both MIT). `NOTICE` has all these notices. The
+  logarithm itself is `fast_ln` of the entry before.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101

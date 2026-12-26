@@ -717,6 +717,8 @@ fn special_values() {
         ("exp", inf, 0.0, inf),
         ("exp", -inf, 0.0, 0.0),
         ("exp", 710.0, 0.0, inf),
+        // the first double whose `e^x` rounds past `f64::MAX`
+        ("exp", f64::from_bits(0x4086_2e42_fefa_39f0), 0.0, inf),
         ("exp", -746.0, 0.0, 0.0),
         ("exp", mz, 0.0, 1.0),
         ("exp", odd_nan, 0.0, nan),
