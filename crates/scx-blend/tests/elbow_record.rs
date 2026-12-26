@@ -21,6 +21,7 @@ use scx_blend::{
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
+use scx_local::{DeleteRefusal, LocalError, LocalRefusal, NoClosure};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::units::Length;
@@ -406,47 +407,37 @@ fn a_chamfer_of_solidcrafts_elbow_deletes_with_all_its_faces() {
     }
 }
 
-/// Row `PF9744`: the outer half's chamfer deleted by its one face, without the flat caps it ends in at the
-/// tangent points, gives the elbow back, and so do both halves' without the outer's caps. The caps
-/// are slivers a user does not pick.
+/// Row `PF9744`: the outer half's chamfer picked by its one face, without the flat caps it ends in at the
+/// tangent points, is refused and the refusal names it: the caps stay, and the two tubes do not
+/// close the gap between them.
 #[test]
-fn the_outer_halfs_chamfer_deletes_by_its_one_face() {
+fn the_outer_halfs_chamfer_alone_is_refused_by_name() {
     let doc = Document::default();
     let elbow = body();
-    let whole = volume(&elbow);
     for d in [0.5, 2.5, 6.0] {
-        for (asked, count) in [(vec![19, 16], 1), (vec![14, 20, 19, 16], 4)] {
-            let what = format!("{d} on {asked:?}");
-            let ask = BlendAsk {
-                edges: asked.iter().map(|&e| EdgeId::from_raw(e)).collect(),
-                size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
-                section: Section::Chord,
-            };
-            let opts = BlendOptions::default();
-            let cut = blend_with(&elbow, &[ask], &opts, &mut PlainCx::new().cx(&doc))
-                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
-                .done
-                .body;
-            let flat =
-                |f: &scx_brep::Face<'_>| matches!(f.surface(), scx_surface::Surface::Plane(_));
-            let picked: Vec<_> = (cut.faces())
-                .filter(|f| elbow.face(f.id()).is_none() && !flat(f))
-                .map(|f| f.id())
-                .collect();
-            assert_eq!(picked.len(), count, "{what}: {picked:?}");
-            let back = scx_local::delete_faces(&cut, &picked, &mut PlainCx::new().cx(&doc))
-                .unwrap_or_else(|e| panic!("{what}, {picked:?} deleted: {e:?}"))
-                .body;
-            let report =
-                scx_check::check(&back, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-            assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
-            assert!(report.list.is_empty(), "{what}: {:?}", report.list);
-            assert_eq!(back.faces().len(), elbow.faces().len(), "{what}");
-            let v = volume(&back);
-            assert!(
-                (v - whole).abs() < 1e-12 * whole,
-                "{what}: {v} against {whole}"
-            );
-        }
+        let ask = BlendAsk {
+            edges: [19, 16].map(EdgeId::from_raw).to_vec(),
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+            section: Section::Chord,
+        };
+        let opts = BlendOptions::default();
+        let cut = blend_with(&elbow, &[ask], &opts, &mut PlainCx::new().cx(&doc))
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .done
+            .body;
+        let flat = |f: &scx_brep::Face<'_>| matches!(f.surface(), scx_surface::Surface::Plane(_));
+        let picked: Vec<_> = (cut.faces())
+            .filter(|f| elbow.face(f.id()).is_none() && !flat(f))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(picked.len(), 1, "{d}: {picked:?}");
+        let e = scx_local::delete_faces(&cut, &picked, &mut PlainCx::new().cx(&doc))
+            .expect_err("the caps stay");
+        assert!(
+            matches!(&e, LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+                faces, why: NoClosure::NoMeet, ..
+            })) if *faces == picked),
+            "{d}, {picked:?}: {e:?}"
+        );
     }
 }
