@@ -24,6 +24,10 @@
 //! What cannot be taken out is refused by the face's name.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[allow(missing_docs)]
+pub mod spy { thread_local! { pub static LOG: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }
+pub fn say(s: String) { LOG.with(|l| l.borrow_mut().push_str(&s)); }
+pub fn take() -> String { LOG.with(|l| std::mem::take(&mut *l.borrow_mut())) } }
 
 use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Origin, Vertex, VertexId};
@@ -39,12 +43,12 @@ use crate::used_up::{farthest, one_distance};
 
 /// The part of the way to the closing that is left when the face is taken out: little, so that
 /// the faces across its rails run on by little, and enough to stand clear of the resolution.
-const LEFT: f64 = 1.0 / 64.0;
+const LEFT: f64 = 1e-9;
 /// And no less than this many zones, which `planar::stages` leaves on either side of a split.
 const APART: f64 = 16.0;
 
 /// A face that closes, and the part of the move at which it does.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) struct Shut {
     face: FaceId,
     at: f64,
@@ -323,6 +327,7 @@ pub(crate) fn staged(
     // each other on planes only.
     let analytic = crate::direct::pull::read(body, asks, cx)?;
     let body = analytic.as_ref().unwrap_or(body);
+    spy::say(format!(" ||first {:?}", next));
     let far = farthest(asks);
     let one = one_distance(asks, far);
     let zone = body.resolution().zone().mm();
@@ -344,10 +349,10 @@ pub(crate) fn staged(
         if part > 0.0 {
             let cur = done.as_ref().map_or(body, |d| &d.body);
             let now = share(&left, part);
-            let mut made = step(cur, &now, cx)?;
+            let mut made = step(cur, &now, cx).inspect_err(|e| spy::say(format!(" stage {part} {:.150}", format!("{e:?}"))))?;
             later(&mut made, one, (1.0 - rest) * far);
             let pieces = made.changes.faces.kept(face);
-            let go = still(&made, &share(&left, 1.0 - part)).ok_or_else(refuse)?;
+            let go = still(&made, &share(&left, 1.0 - part)).ok_or_else(|| { spy::say(" lost".into()); refuse() })?;
             done = Some(match done {
                 Some(before) => before.then(made),
                 None => made,
@@ -356,6 +361,7 @@ pub(crate) fn staged(
             rest *= 1.0 - part;
             let cur = done.as_ref().map_or(body, |d| &d.body);
             next = first(cur, &left, cx.stop)?;
+            spy::say(format!(" near {pieces:?} {:?}", next));
             if !next.shut.iter().any(|s| pieces.contains(&s.face)) {
                 // Where walls that ran into each other took it, or cut it off with a piece that
                 // goes whole, it is no more there to meet over.
@@ -369,7 +375,7 @@ pub(crate) fn staged(
         let cur = done.as_ref().map_or(body, |d| &d.body);
         let faces: Vec<FaceId> = shut.iter().map(|s| s.face).collect();
         let moved: Vec<FaceId> = left.iter().map(|a| a.0).collect();
-        let mut cut: Done<Offset> = crate::passes::deleted(cur, &faces, &moved, cx)?;
+        let mut cut: Done<Offset> = { let x = crate::passes::deleted(cur, &faces, &moved, cx); if x.is_err() { let e = scx_local::delete_faces(cur, &faces, cx).err(); spy::say(format!(" delete {:.400}", format!("{e:?}"))); } x? };
         let step_by: BTreeMap<FaceId, f64> = left.iter().map(|&(f, d)| (f, d.mm())).collect();
         let gone = shut
             .iter()
@@ -394,6 +400,7 @@ pub(crate) fn staged(
         });
         let cur = done.as_ref().map_or(body, |d| &d.body);
         next = first(cur, &left, cx.stop)?;
+        spy::say(format!(" then {:?}", next));
     }
     if let Some(face) = next.turns {
         return Err(closes(face, &left));
@@ -402,7 +409,7 @@ pub(crate) fn staged(
     if left.is_empty() {
         return Ok(Some(done));
     }
-    let mut made = step(&done.body, &left, cx)?;
+    let mut made = step(&done.body, &left, cx).inspect_err(|e| spy::say(format!(" last {:.150}", format!("{e:?}"))))?;
     later(&mut made, one, (1.0 - rest) * far);
     Ok(Some(done.then(made)))
 }
@@ -460,3 +467,5 @@ fn still(made: &Done<Offset>, left: &[(FaceId, Length)]) -> Option<Vec<(FaceId, 
     };
     on.keys().all(alone).then(|| on.into_iter().collect())
 }
+
+impl std::fmt::Debug for Shut { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "({:?}, {})", self.face, self.at) } }
