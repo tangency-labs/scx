@@ -58,6 +58,16 @@ Rules that follow, until Brett says otherwise:
   its `log.rt`, both in `rattle/library/core/src/num/elementary/`. Those two files follow Arm's optimized
   routines and CORE-MATH (both MIT). `NOTICE` has all these notices. The logarithms `-ln(c)` of the table were
   calculated here, and nothing in these functions is from Fushimi.
+- The fast paths of `asinh`, `acosh` and `atanh` in `crates/scx-num/src/fmath/hyper_inverse.rs`, from `of_root` to
+  `atanh`, have two sources. The formulas, the squares in two parts, the correction of the root and the
+  logarithm of a pair are those of Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`,
+  `fast_ln_dd`, `fast_asinh_pos`, `fast_acosh` and `fast_atanh_pos` in `src/dyadic/log.rs`, and `dd_sqrt` and
+  `dd_div` in `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote that code, with Claude, and offers it to
+  SCX under the Apache License, Version 2.0 (statement of 2026-12-26). The steps of `atanh` are also those of
+  `ln_of_quotient` in Rattle (<https://github.com/anthropics/rattle>, commit `3237c149`,
+  `rattle/library/core/src/num/elementary/log.rt`), Apache-2.0, Copyright 2026 Anthropic PBC (read 2026-12-26).
+  That file follows Arm's optimized routines and CORE-MATH (both MIT). `NOTICE` has all these notices. The
+  logarithm itself is `fast_ln` of the entry before.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101

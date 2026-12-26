@@ -126,6 +126,7 @@ mod exp;
 mod fast_check;
 mod gamma;
 mod hyper;
+mod hyper_inverse;
 mod inverse;
 mod ln_table;
 mod log;
@@ -344,21 +345,21 @@ pub fn tanh(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn asinh(x: f64) -> f64 {
-    hyper::asinh(x)
+    hyper_inverse::asinh(x)
 }
 
 /// The inverse hyperbolic cosine (NaN below 1).
 #[inline]
 #[must_use]
 pub fn acosh(x: f64) -> f64 {
-    hyper::acosh(x)
+    hyper_inverse::acosh(x)
 }
 
 /// The inverse hyperbolic tangent (NaN outside `[-1, 1]`).
 #[inline]
 #[must_use]
 pub fn atanh(x: f64) -> f64 {
-    hyper::atanh(x)
+    hyper_inverse::atanh(x)
 }
 
 /// `sqrt(x^2 + y^2)`, without overflow or underflow on the way.

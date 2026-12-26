@@ -145,8 +145,9 @@ the three functions as they were. They take over where the rounding test of the 
   less than `2^-98`, so the same test holds. An exact result, such as `log2(8)`, passes the test.
 - **Next to 1** the test fails more frequently: `1 + d` with a small `d` has a logarithm near a tie, because `d`
   has few bits.
-- **The other functions do not change.** `ln_1p`, `log` to any base, `powf`, `ln_gamma` and the inverse
-  hyperbolic functions still use `split`, through `ln_dd` and its relatives.
+- **The other functions.** `ln_1p`, `log` to any base, `powf`, `ln_gamma` and the rare paths of the inverse
+  hyperbolic functions still use `split`, through `ln_dd` and its relatives. The fast paths of the inverse
+  hyperbolic functions use `fast_ln` (§4.2a).
 - **The last phase does not change.** `accurate::ln`, `accurate::log2` and `accurate::log10` take what the
   double-double phase leaves: 128 bits, and then 512. It is the same code as before.
 - **What decides at the end of the ladder.** For `ln` and `log2`, V. Lefèvre and J.-M. Muller (the paper of §4.1,
@@ -198,6 +199,57 @@ a halfway value: five are transcendental, and `log`'s quotient could be `m / 2^q
 
 Checked: 0 misrounded on the CORE-MATH subsets, on every 40th line of the full `expm1`, `log1p`,
 `asinh`, `acosh` and `atanh` files (69,970 inputs), and on random inputs (`tests/fmath.rs`).
+
+**12-26: `asinh`, `acosh` and `atanh` have a fast path of their own** (`hyper_inverse.rs`), from `fast_ln` of §4.2.
+The rows of the three functions in the table above now hold for `asinh_rare`, `acosh_rare` and `atanh_rare`: these
+are the functions as they were. They take over where the rounding test of the fast path fails, 1 call in 2,000
+(seen on 10 million random inputs each: `asinh` up to 10, `acosh` up to 20, `atanh` up to 1), and for the arguments
+outside the range of the fast path.
+
+- **The range.** `asinh` takes `|x|` from `2^-12` to `2^400`, and `acosh` takes `x` from `1 + 2^-10` to `2^400`.
+  `atanh` takes `|x|` from `2^-7` to below 1. Nearer to 1, `x^2 - 1` loses too much for `acosh`. Up to `2^400`, no
+  square overflows.
+- **The method.** The argument of the logarithm is a pair `s + e`, and its logarithm is `ln(s) + e/s`. The next
+  term is below `2^-99`. The rounding test is that of `ln`.
+- **`asinh` and `acosh`** are `ln(a + sqrt(W))`, with `W = a^2 + 1` or `a^2 - 1`. The root is `r + c`, where `c` is
+  the rest `W - r^2` divided by `2r`. The proof has these bounds: the error of the root is below `2^-86`,
+  `|c| <= 2^-43 r`, and the result is above `2^-14`.
+- **`atanh`** is half of `ln((1 + a)/(1 - a))`. The two sums are exact pairs. The error of the quotient and of the
+  next term is below `2^-94` together.
+- **The last phase does not change.** `accurate::asinh`, `accurate::acosh` and `accurate::atanh` take what the
+  double-double phase leaves: 128 bits, and then 512. It is the same code as before.
+- **What decides at the end of the ladder.** No result is a midpoint: the three functions are transcendental at
+  each double except 0, and 1 for `acosh`. For `asinh`, V. Lefèvre and J.-M. Muller (the paper of §4.1, section 7)
+  searched the arguments from `sinh(2^-25)` to `2^1024`: an error below `2^-126` is sufficient. The 512-bit phase
+  resolves `2^-464`. For `acosh`, table 15 of that paper has the worst cases from `cosh(1/64)` to `cosh(32)`,
+  about `3.9 10^13`: at most 61 bits after the round bit are identical. We know no published search for the other
+  arguments of `acosh`. The paper has no search for `atanh`. The header of CORE-MATH's `atanh.wc` names one with
+  BaCSeL: at most 72 such bits, so 512 bits are sufficient. We have not checked that search. The nearest of the vendored cases are
+  `2^-105.1` (`asinh`), `2^-107.0` (`acosh`) and `2^-106.7` (`atanh`) from a midpoint. If 512 bits did not decide,
+  `ziv` would return its 512-bit value rounded, as for every function.
+- **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits. The function before had
+  the same limit. The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 34 µs on x86-64
+  and 118 µs on wasm32 (before: 34 µs and 115 µs). Of these 1,000 cases, 512 bits are necessary for 468
+  of `asinh`, 450 of `acosh` and 441 of `atanh`. For the others, 128 bits or less are sufficient.
+- **The worst cases and the fast path.** Of the same 1,000 cases, the fast path leaves 766 of `asinh`, 737 of
+  `acosh` and 754 of `atanh`. Of these, 570, 556 and 653 are outside its range.
+- **The speed** before and after is in the docs of `hyper_inverse.rs`.
+- **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `ahyper-1`. It covers `fast_ln`, `of_root`, and `asinh`,
+  `acosh` and `atanh` where the rounding test passes: such a value is the true value rounded to nearest. It is
+  about the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts and
+  the table.
+- **What is not proved.** `asinh_rare`, `acosh_rare` and `atanh_rare` as they are here, with `accurate`: the
+  repository has a proof of a later text of them. The same is true of the product without an FMA,
+  `two_prod_split`, which wasm32 uses. Tests cover these parts.
+- **How to run it again.** As in §4.1, in a checkout of that tag, with `--part ahyper`.
+- **The source.** The formulas are those of Fushimi (commit `2a14f1be`). Fushimi has more: series near 0 and near
+  1, and `ln(2a)` from `2^26`. Here, the rare paths have these arguments, and a square is possible up to `2^400`.
+  `atanh` has the steps of Rattle's `ln_of_quotient` (commit `3237c149`) in products without an FMA. Rattle's
+  `asinh` and `acosh` correct the root in another way. `docs/06-licence-and-source.md` and `NOTICE` record the
+  source.
+- **Seen.** The functions before and these agree bit for bit, each on 100 million random inputs on x86-64,
+  101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`, and on the vendored worst cases.
 
 ### 4.2b `erfc`, `ln_gamma` (issue 522)
 
