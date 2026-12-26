@@ -247,12 +247,12 @@ same code. They take the arguments that the fast path leaves. The module docs th
 - **The reduction** is `x = k 45/32 + r`, because 45/32 degrees are `pi/128`. The product and the difference
   are exact. So only `r pi/180` has an error, and it is a pair within `2^-103` of its value.
 - **The rounding test** is the test of `sin`, and it allows the same error.
-- **Exact results.** A multiple of 90 degrees takes its result from a table of four entries. These are the only
+- **Exact results.** 0 has its results at once. Any other multiple of 90 degrees takes its result from a table of four entries. These are the only
   arguments with a result of 0. A zero of `sind` has the sign of `x`, and a zero of `cosd` is `+0`. The results
   of one half, such as `sind(30)`, pass the rounding test.
 - **What the fast path leaves.** The rounding test of `sind` fails for 7,813 of 1,000,000 random arguments in
   `[-360, 360]`. A result below `2^-27` that is not at a multiple of 90 also goes to the function from before.
-  So does an argument above `2^17`.
+  An argument above `2^17` in size, or below `2^-27` and not 0, goes there at once.
 - **The last phase does not change.** `accurate::sin_quadrant_deg` takes what the two double-double phases
   leave: 128 bits, and then 512. It is the same code as before.
 - **What decides at the limit.** No result is a midpoint of two doubles: the sine of a rational number of
@@ -266,7 +266,7 @@ same code. They take the arguments that the fast path leaves. The module docs th
   The slowest call seen, MEASURED 2026-12-26 on 514 arguments that reach the last phase or come near it:
   13 µs on x86-64 and 42 µs on wasm32 (before: 14 µs and 46 µs).
 - **What is proved.** The proof of `sin` covers these fast paths too: a value that the fast path returns is
-  the double nearest to the true value, and a zero has the correct sign. It is at the tag `degrees-2` of the
+  the double nearest to the true value, and a zero has the correct sign. It is at the tag `degrees-3` of the
   same repository, and holds on the same targets.
 - **What is not proved.** `sind_rare`, `cosd_rare`, `sincosd_rare` and `accurate::sin_quadrant_deg` as they are
   here (the repository has proofs of later texts of them), and `two_prod_split`. Tests cover these parts.

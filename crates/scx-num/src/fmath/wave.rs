@@ -24,12 +24,14 @@
 //! and the functions in `degrees` take the arguments that they leave. The rest `r` of an argument
 //! in degrees is exact. For `k = 0` it is `x`, so it can be very small. Then an inexact low part of
 //! `r pi/180` has no effect: `sind` refuses the result, and `cosd` is 1. For other `k`, `r` is 0 or
-//! at least `2^-53` in size.
+//! at least `2^-53` in size. 0 has its result at once, and any other argument below `2^-27` in size
+//! goes to the functions in `degrees` at once. The proof covers this too.
 //!
-//! Speed of these three, measured in the same way for `[-360, 360]`: `sind` 31 ns and 12 ns, `cosd`
-//! 27 ns and 13 ns, `sincosd` 46 ns and 25 ns (wasm32: 45 ns and 17 ns, 40 ns and 17 ns, 70 ns and
-//! 28 ns). Tiny arguments are slower than before: `sind` 35 ns (before: 26 ns), `cosd` 12 ns
-//! (before: 5 ns). The slowest call seen: 13 µs, as before.
+//! Speed of these three, measured in the same way from -360 to 360: `sind` 32 ns and 13 ns, `cosd`
+//! 28 ns and 13 ns, `sincosd` 47 ns and 26 ns (wasm32: 45 ns and 18 ns, 40 ns and 19 ns, 71 ns and
+//! 30 ns). Where the fast path gives no result, they are slower than before: 1 to 3 ns for an
+//! argument below `2^-27` or above `2^17` in size, an infinity and a NaN, and 11 ns (`sincosd`:
+//! 29 ns) where the rounding test fails. The slowest call seen: 13 µs, as before.
 
 use super::dd::at;
 use super::trig::{cos_rare, sin_cos_rare, sin_rare};
@@ -193,7 +195,7 @@ fn at_quarter(q: u64, zero: f64) -> f64 {
     reason = "the test stays as in the copy that is proved"
 )]
 fn fast_sind(x: f64) -> Option<f64> {
-    if x.abs() <= MOST_DEGREES {
+    if LEAST <= x.abs() && x.abs() <= MOST_DEGREES {
         let (j, r) = degrees_reduced(x);
         if r == ZERO && j & 63 == 0 {
             let h = at_quarter(j >> 6, ZERO.copysign(x));
@@ -215,7 +217,7 @@ fn fast_sind(x: f64) -> Option<f64> {
     reason = "the test stays as in the copy that is proved"
 )]
 fn fast_cosd(x: f64) -> Option<f64> {
-    if x.abs() <= MOST_DEGREES {
+    if LEAST <= x.abs() && x.abs() <= MOST_DEGREES {
         let (j, r) = degrees_reduced(x);
         if r == ZERO && j & 63 == 0 {
             let h = at_quarter((j >> 6) + 1, ZERO);
@@ -233,6 +235,9 @@ fn fast_cosd(x: f64) -> Option<f64> {
 /// The sine of an angle in degrees, correctly rounded.
 #[inline]
 pub(super) fn sind(x: f64) -> f64 {
+    if x == 0.0 {
+        return x;
+    }
     match fast_sind(x) {
         Some(sine) => sine,
         None => sind_rare(x),
@@ -242,6 +247,9 @@ pub(super) fn sind(x: f64) -> f64 {
 /// The cosine of an angle in degrees, correctly rounded.
 #[inline]
 pub(super) fn cosd(x: f64) -> f64 {
+    if x == 0.0 {
+        return ONE;
+    }
     match fast_cosd(x) {
         Some(cosine) => cosine,
         None => cosd_rare(x),
@@ -251,6 +259,9 @@ pub(super) fn cosd(x: f64) -> f64 {
 /// The two. The compiler joins the common part of the two calls.
 #[inline]
 pub(super) fn sincosd(x: f64) -> (f64, f64) {
+    if x == 0.0 {
+        return (x, ONE);
+    }
     match (fast_sind(x), fast_cosd(x)) {
         (Some(sine), Some(cosine)) => (sine, cosine),
         _ => sincosd_rare(x),
@@ -460,9 +471,21 @@ mod tests {
                 7 | 11 => (Some(-0.5), None),
                 _ => (Some(-1.0), Some(0.0)),
             };
-            exact(x, sine, cosine);
+            // 0 does not reach the fast path.
+            if i != 0 {
+                exact(x, sine, cosine);
+            }
         }
-        exact(-0.0, Some(-0.0), Some(1.0));
+        for zero in [0.0, -0.0] {
+            check_degrees(zero);
+            let (sine, cosine) = sincosd(zero);
+            for got in [sind(zero), sine] {
+                assert_eq!(got.to_bits(), f64::to_bits(zero), "sind({zero})");
+            }
+            for got in [cosd(zero), cosine] {
+                assert_eq!(got.to_bits(), ONE.to_bits(), "cosd({zero})");
+            }
+        }
     }
 
     /// Arguments whose sine, or cosine, is so near to a halfway point that only the 512 bits of
