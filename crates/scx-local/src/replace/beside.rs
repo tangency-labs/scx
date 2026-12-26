@@ -513,6 +513,57 @@ mod tests {
         assert!(matches!(e, LocalError::Stopped), "{e:?}");
     }
 
+    /// So too beside a round held as a net: z = 10.5 - x^2 / 8, radius 4 at its top, cut by the wall
+    /// z = 10 at x = -2 and 2, its face toward x. The round is read first, then a wall that is a net.
+    #[test]
+    fn a_net_round_left_unread_ends_the_choice() {
+        let across = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let along = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let points = [(-4., 8.5), (0., 12.5), (4., 8.5)]
+            .into_iter()
+            .flat_map(|(x, z)| [[x, 0., z], [x, 20., z]])
+            .collect();
+        let net = Net::new(3, 2, points).unwrap();
+        let round = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(across, along, net, None).unwrap(),
+        ));
+        let mid = Point2::new(0.5, 0.5);
+        let up = |s: &Surface| s.normal(mid, SIDES).unwrap().z.signum();
+        let (flat, sign) = (wall(0.), up(&round));
+        let fronts = [Front::Flat(Vec3::Z), Front::Of(flat.clone(), up(&flat))];
+        let [far, near] = [-2., 2.].map(|x| Point3::new(x, 10., 10.));
+
+        let mut read = Budget::unlimited();
+        round
+            .invert(near, None, None, &mut read, &Stop::new())
+            .unwrap();
+        assert!(read.used() > 0);
+        for (front, limits) in fronts.into_iter().zip([vec![0], vec![0, read.used()]]) {
+            let side = Side {
+                vertex: VertexId::from_raw(0),
+                at: Point3::new(0., 0., 10.5),
+                way: Way::Net {
+                    axis: Vec3::Y * sign,
+                    round: round.clone(),
+                    wall: front,
+                    bend: 4.,
+                },
+            };
+            let choose =
+                |budget: &mut Budget, stop: &Stop| keep(&[near, far], &[&side], ZONE, budget, stop);
+            let on = choose(&mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert_eq!(on, [true, false]);
+            for limit in limits {
+                let e = choose(&mut Budget::new(limit), &Stop::new()).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            let e = choose(&mut Budget::unlimited(), &stop).unwrap_err();
+            assert!(matches!(e, LocalError::Stopped), "{e:?}");
+        }
+    }
+
     /// The sign that turns the axis crossed with the net's normal toward x.
     fn wall_sign(rise: f64) -> f64 {
         let n = wall(rise).normal(Point2::new(0.5, 0.5), SIDES).unwrap();
