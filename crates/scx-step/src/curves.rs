@@ -20,7 +20,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
+use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
 use scx_num::hash::FixedState;
 use scx_num::vector3d::Point3;
 use scx_p21::error::{Counted, EntityCause, Limit};
@@ -822,6 +824,25 @@ fn bounding(
         done.map_err(|fault| work.ended(id, fault))?;
     }
     Ok(out)
+}
+
+/// `piece` between each two of its knots, where a region's segments end: a polyline is a piece of many
+/// lines, and can come back to one point as often as those do.
+pub(crate) fn between_knots(piece: &CurvePiece) -> Vec<CurvePiece> {
+    let Curve::Nurbs(n) = &piece.curve else {
+        return vec![piece.clone()];
+    };
+    let (start, end) = (piece.range.min(), piece.range.max());
+    let inner = n.knot_vector().breakpoints().map(|(u, _)| u);
+    let (mut out, mut from) = (Vec::new(), start);
+    for to in inner.filter(|&u| u > start && u < end).chain([end]) {
+        out.extend(Extent1d::new(from, to).map(|range| CurvePiece {
+            curve: piece.curve.clone(),
+            range,
+        }));
+        from = to;
+    }
+    out
 }
 
 /// The most loops that `pieces` can make, in whatever order they stand and whichever way each runs,

@@ -647,3 +647,40 @@ fn very_many_trees_of_the_same_nodes() {
         assert_eq!(**why, P21Error::Exhausted(many));
     }
 }
+
+/// Solids of one tree that are swept from one large area are each read with all that bounds it: past
+/// a million curves and edges read again the tree is refused, before it holds them all. The area here
+/// has 1,000 edges, all one, and the first of its solids reads them for the first time.
+#[test]
+fn very_many_solids_of_one_area() {
+    const EDGES: usize = 1_000;
+    let edges = vec!["#74"; EDGES].join(",");
+    let area = format!(
+        "#70=FACE_SURFACE('',(#71),#72,.T.);\n#71=FACE_OUTER_BOUND('',#73,.T.);
+#72=PLANE('',#30);\n#73=EDGE_LOOP('',({edges}));\n#74=ORIENTED_EDGE('',*,*,#75,.T.);
+#75=EDGE_CURVE('',#76,#76,#77,.T.);\n#76=VERTEX_POINT('',#32);\n#77=CIRCLE('',#30,1.);\n"
+    );
+    let of = |solids: usize| {
+        let mut more = area.clone();
+        for k in 0..solids {
+            let (solid, sum) = (10_000 + k, 20_000 + k);
+            let before = if k == 0 { 51 } else { sum - 1 };
+            writeln!(more, "#{solid}=EXTRUDED_FACE_SOLID('',#70,#33,1.);").unwrap();
+            writeln!(
+                more,
+                "#{sum}=BOOLEAN_RESULT('',.UNION.,#{before},#{solid});"
+            )
+            .unwrap();
+        }
+        rooted(
+            &format!("BOOLEAN_RESULT('',.UNION.,#{},#52)", 19_999 + solids),
+            &more,
+        )
+    };
+    let most = 1 + 1_000_000 / EDGES;
+    let read = scx_step::read(&exchange(&of(most)), &ReadOptions::default()).unwrap();
+    assert!(read.skipped.is_empty(), "{:?}", read.skipped);
+    let (id, limit) = (40, 1_000_000);
+    let many = P21Error::Exhausted(Limit::TooManyInstances { id, limit });
+    assert_eq!(fault(&of(most + 1)), many);
+}

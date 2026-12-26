@@ -1030,6 +1030,15 @@ pub enum Note {
         /// The widest that slit would be, mm.
         by: f64,
     },
+    /// The import check left something of a solid by its faces undecided that an operation or a copy
+    /// was done on: it is not known to be sound, nor is what was made of it. For a body of its own
+    /// that is in [`Built::findings`].
+    OperandUndecided {
+        /// The solid by faces.
+        solid: u64,
+        /// How many checks were left so.
+        checks: usize,
+    },
     /// What a disc (`SWEPT_DISK_SOLID`) is swept along is a little off what it can be, as rounded
     /// numbers put it, and is moved there: a parameter to the end of the curve, or to where the
     /// circle is whole; and what follows a joint to go on where, and the way, what is before it ends.

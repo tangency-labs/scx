@@ -344,6 +344,25 @@ fn an_area_of_very_many_loops() {
     assert_eq!(unbuilt(&text), "too_many_items");
 }
 
+/// So is one of a single polyline that comes back to its first point more often: 2,001 triangles of
+/// one corner, each a loop of three of its lines.
+#[test]
+fn a_polyline_of_very_many_loops() {
+    let count = 2_001;
+    let (mut ids, mut more) = (String::from("#56"), String::new());
+    for k in 0..count {
+        let at = 1_000 + 2 * k;
+        ids += &format!(",#{at},#{},#56", at + 1);
+        for (id, off) in [(at, 0.0), (at + 1, 2e-3)] {
+            let to = list([25.0, 4e-3 * f64::from(k) + off, 0.0]);
+            more += &format!("#{id}=CARTESIAN_POINT('',{to});\n");
+        }
+    }
+    let text = swept(EXTRUDED, ("(#56,#57,#58,#59,#56)", &format!("({ids})")));
+    let text = text.replace("#40=", &format!("{more}#40="));
+    assert_eq!(unbuilt(&text), "too_many_items");
+}
+
 /// A face whose bounds share one long loop would be read with many more edges than the file has:
 /// it is refused before they are listed.
 #[test]
