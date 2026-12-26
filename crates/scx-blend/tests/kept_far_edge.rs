@@ -1487,6 +1487,17 @@ fn law_round(
     law: EdgeOverflow,
     proofs: Proofs,
 ) -> Result<(f64, bool), String> {
+    set_round(b, e, r, law, &Settings::new().with_proofs(proofs))
+}
+
+/// [`law_round`] under `settings`.
+fn set_round(
+    b: &Brep,
+    e: EdgeId,
+    r: f64,
+    law: EdgeOverflow,
+    settings: &Settings,
+) -> Result<(f64, bool), String> {
     let ask = [BlendAsk {
         edges: vec![e],
         size: Size::Radius(mm(r)),
@@ -1496,9 +1507,8 @@ fn law_round(
         edge_overflow: law,
         ..BlendOptions::default()
     };
-    let settings = Settings::new().with_proofs(proofs);
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
-    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let cx = &mut Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
     let made = blend_with(b, &ask, &options, cx).map_err(|e| format!("refused: {e:.260}"))?;
     crate::sc::sound("a round past its face", &made.done.body);
     let past = said(&made)
@@ -1586,23 +1596,34 @@ fn a_round_between_bitten_ends_keeps_the_far_edge() {
 }
 
 /// Where the far edge is not kept the round says that it rolls past it, whatever route built it: here
-/// between bores that lean into the slab. Asked to roll past it takes the same and says nothing, and
-/// short of the far edge there is nothing to say. Row PF9129.
+/// beside a bite whose wall turns back along the edge
+/// ([`a_bite_that_turns_back_along_the_edge_does_not_keep_the_far_edge`]), and on a step 0.5 high whose
+/// flat ends 0.8 in at a wall, both nearer than its ball of 1 reaches. Asked to roll past it takes the same
+/// and says nothing, and short of the far edge there is nothing to say. Rows PF9129, PF9073.
 #[test]
 fn a_round_that_does_not_keep_the_far_edge_says_so() {
-    let slab = block([0.0, -20.0, 0.0], [30.0, 40.0, 10.0]);
-    let lean = [0.4, 0.0, 0.84_f64.sqrt()];
-    let b = [20.0, -20.0].iter().fold(slab, |b, y| {
-        cut(&b, &cylinder([26.0, *y, -4.0], lean, 9.0, 40.0))
+    let bitten = bitten_slab(&[([30.0, 19.9, -1.0], [0.0, 0.0, 1.0])]);
+    let step = [
+        ([0.0, 6.0, 3.0], [10.0, 4.8, 0.5]),
+        ([0.0, 6.8, 3.0], [10.0, 4.0, 5.5]),
+    ]
+    .iter()
+    .fold(block([0.0; 3], [10.0, 10.8, 3.0]), |b, (at, size)| {
+        union(&b, &block(*at, *size))
     });
-    let e = edge_at(&b, [30.0, 0.0, 10.0]);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let round = |r, law| law_round(&b, e, r, law, proofs).unwrap();
-        let (kept, said) = round(12.0, EdgeOverflow::KeepEdges);
-        let (rolled, unasked) = round(12.0, EdgeOverflow::RollPast);
-        assert!((kept - rolled).abs() < 1e-9, "{proofs:?}: {kept} {rolled}");
-        assert!(said && !unasked, "{proofs:?}: {said} {unasked}");
-        assert!(!round(9.0, EdgeOverflow::KeepEdges).1, "{proofs:?}");
+    for (b, pick, r, short) in [
+        (&bitten, [30.0, 0.0, 10.0], 12.0, 9.0),
+        (&step, [5.0, 6.0, 3.5], 1.0, 0.4),
+    ] {
+        let e = edge_at(b, pick);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let round = |r, law| law_round(b, e, r, law, proofs).unwrap();
+            let (kept, said) = round(r, EdgeOverflow::KeepEdges);
+            let (rolled, unasked) = round(r, EdgeOverflow::RollPast);
+            assert!((kept - rolled).abs() < 1e-9, "{proofs:?}: {kept} {rolled}");
+            assert!(said && !unasked, "{proofs:?}: {said} {unasked}");
+            assert!(!round(short, EdgeOverflow::KeepEdges).1, "{proofs:?}");
+        }
     }
 }
 
@@ -1644,6 +1665,56 @@ fn a_round_beside_a_side_that_goes_on_says_it_rolls_past() {
                     });
                     cases.say(&format!("{what}, {form}, {law:?}, {proofs:?}"), said);
                 }
+            }
+        }
+    }
+    cases.done();
+}
+
+/// An upright bite of 10 about `(30, y)` through a slab's corner, whose wall runs along the picked edge
+/// where it meets the slab's own end, 10 in from that edge. Up to that place, or a hair past it
+/// (`y` 19.999, where the wall falls back by 5e-8), a line along the edge leaves the part once: the round
+/// of 12 keeps the far edge. With `y` 19.9 the wall falls back by 5e-4 and part of the slab stands behind
+/// it: the round rolls past and says so. All that is read on the wall as it is stored, so it is one with
+/// nets read as the surfaces they are and not. Row PF9129.
+#[test]
+fn a_bite_that_turns_back_along_the_edge_does_not_keep_the_far_edge() {
+    let mut cases = Cases::default();
+    for (y, keeps) in [(20.1, true), (19.999, true), (19.9, false)] {
+        let b = bitten_slab(&[([30.0, y, -1.0], [0.0, 0.0, 1.0])]);
+        // the slab's whole width, less the bite's at each depth, `t = 10 sin a` in from the edge
+        let foot = arc_in(12.0, keeps, 0.0);
+        let down = |d: f64| (12.0 - (144.0 - (foot - d) * (foot - d)).max(0.0).sqrt()).min(10.0);
+        let end = fmath::asin((1.0 - (20.0 - y) * (20.0 - y) / 100.0).sqrt());
+        // (past the tangent the wall stands beyond the slab's end but for a sliver under 1e-6)
+        let bitten = integral(0.0, end, |a| {
+            let (across, d) = (10.0 * fmath::cos(a), 10.0 * fmath::sin(a));
+            (20.0 - y + across) * across * down(d)
+        });
+        let want = arc_over(12.0, keeps, &|_| 40.0) - bitten;
+        let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for (form, b) in [("stored", &b), ("nets", &nets)] {
+            let e = edge_at(b, [30.0, 0.0, 10.0]);
+            for off in [false, true] {
+                let settings = Settings::new().with_geometry_promotion_disabled(off);
+                let made = set_round(b, e, 12.0, EdgeOverflow::KeepEdges, &settings);
+                // with nets not read as cylinders no route rolls past beside one: refused, never kept
+                if let (false, "nets", true) = (keeps, form, off) {
+                    cases.say(
+                        &format!("{y}, {form}, off"),
+                        made.map_or_else(Ok, |m| Err(format!("{m:?}"))),
+                    );
+                    continue;
+                }
+                let line = made.and_then(|(took, past)| {
+                    let line = format!("took {took}, wanted {want}, rolled past {past}");
+                    if (took - want).abs() < 1e-3 && past != keeps {
+                        Ok(line)
+                    } else {
+                        Err(line)
+                    }
+                });
+                cases.say(&format!("{y}, {form}, promotion off {off}"), line);
             }
         }
     }

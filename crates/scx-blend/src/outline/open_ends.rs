@@ -5,23 +5,38 @@
 //! ([`super::open_arc_clear`]).
 //!
 //! That takes what the blend of the edge takes and no more, where every line along the edge
-//! leaves the part once at either end within the sweep. Read from the faces the sweep reaches:
-//! each one's outward normal points out along the edge at its end, over the whole face, so none
-//! lets a line back in, and those of the one end all lie before those of the other.
+//! leaves the part once at either end within the sweep. It does where, over the whole of each
+//! face the sweep reaches, the outward normal points out along the edge at its end, so none lets a
+//! line back in, and where those of the one end all lie before those of the other.
+//!
+//! That is proved on the face's own surface, whatever its kind ([`Strip::one_way`]): a net is not read
+//! as the plane, cylinder or ball it may be, so the answer is one with nets promoted or not. Where a
+//! face runs along the edge at its far end, as a bite tangent to the side beyond does, a line may come
+//! back in behind it by what its slope past the tangent makes over its reach: that is bounded, and
+//! must stay within the tolerance.
 
-use scx_boolean::{BooleanError, analytic_reading};
-use scx_brep::{Brep, EdgeId, Face, FaceId};
-use scx_num::budget::{Budget, Exhausted, Stop};
+use core::f64::consts::FRAC_PI_2;
+
+use scx_brep::{Brep, EdgeId, Face, FaceId, FaceSide, UvSide};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::{Surface, SurfaceError};
 
 use super::{DIR_TOL, Hull};
 use crate::InsertError;
-use crate::on_edge::{face_edges, faces_of, span_along};
+use crate::on_edge::{face_edges, faces_of, span_along, span_over};
 
 /// How far past the last face in its way the region is swept, of the section's width: its caps
 /// stand clear in the air.
 const CLEAR: f64 = 0.125;
+
+/// The most pieces a face is cut into to bound how far a line comes back in behind it.
+const PIECES: usize = 256;
 
 /// The section region's corners `P`, `F` and `Q` in space at the edge's start, the unit direction
 /// of the edge from there, and its length. (A ball's arc from `F` to `Q` bends towards `P`, so
@@ -39,6 +54,34 @@ struct InWay {
     /// Whether it bulges out of the part.
     bulges: bool,
     at: [f64; 2],
+}
+
+/// The rounding of an angle read from a cone's axis, added to its half angle.
+const ROUNDING: f64 = 1e-14;
+
+/// `r` cut in two across each of its axes, where it is wide enough to be.
+fn halved(r: Extent2d) -> [Option<[Extent2d; 2]>; 2] {
+    let (lo, hi) = (r.min(), r.max());
+    let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+    let two = |a: Option<Extent2d>, b: Option<Extent2d>| Some([a?, b?]);
+    [
+        (lo.x < mid.x && mid.x < hi.x)
+            .then(|| {
+                two(
+                    Extent2d::from_bounds(lo.x, lo.y, mid.x, hi.y),
+                    Extent2d::from_bounds(mid.x, lo.y, hi.x, hi.y),
+                )
+            })
+            .flatten(),
+        (lo.y < mid.y && mid.y < hi.y)
+            .then(|| {
+                two(
+                    Extent2d::from_bounds(lo.x, lo.y, hi.x, mid.y),
+                    Extent2d::from_bounds(lo.x, mid.y, hi.x, hi.y),
+                )
+            })
+            .flatten(),
+    ]
 }
 
 /// Whether the end face `h` of the edge `e` faces out along it at the ends it stands at.
@@ -85,8 +128,8 @@ impl Strip {
         !(apart(self.du, run) || across(f - p) || across(q - p) || across(q - f))
     }
 
-    /// How `h` stands in the strip's way; `None` where its outward normal is not read to point one
-    /// way along the edge over the whole of it.
+    /// How `h` stands in the strip's way; `None` where its outward normal is not proved to point one
+    /// way along the edge over the whole of it ([`Strip::one_way`]).
     fn in_way(
         &self,
         body: &Brep,
@@ -98,94 +141,163 @@ impl Strip {
         let Some(face) = body.face(h) else {
             return Ok(None);
         };
-        let read = match analytic_reading(face.surface(), body.resolution(), budget, stop) {
-            Ok(read) => read.map(|r| r.surface),
-            Err(BooleanError::Exhausted { limit }) => {
-                return Err(Exhausted { limit }.into());
+        if matches!(face.surface(), Surface::Plane(_)) {
+            let on = face_edges(body, h).first().and_then(|x| body.edge(*x));
+            let Some((on, n)) = on.and_then(|x| {
+                let v = x.start();
+                Some((v.point(), crate::free_cap::outward_at(body, h, v.id())?))
+            }) else {
+                return Ok(None);
+            };
+            let slope = n.dot(self.du);
+            if !(slope.abs() > DIR_TOL) {
+                return Ok(None);
             }
-            Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
-            Err(_) => return Ok(None),
-        };
-        let surface = read.as_ref().unwrap_or_else(|| face.surface());
-        let on = face_edges(body, h)
-            .first()
-            .and_then(|x| body.edge(*x))
-            .map(|x| (x.start().point(), x.start().id()));
-        let Some((on, n)) = on.and_then(|(p, v)| {
-            // (the first reads planes and nets, the other the analytic faces)
-            crate::free_cap::outward_at(body, h, v)
-                .or_else(|| crate::cliff::outward_at(body, h, p))
-                .map(|n| (p, n))
-        }) else {
-            return Ok(None);
-        };
-        let (o, across) = match surface {
-            Surface::Plane(_) => {
-                let slope = n.dot(self.du);
-                if !(slope.abs() > DIR_TOL) {
-                    return Ok(None);
-                }
-                let at = self.corners.map(|c| (on - c).dot(n) / slope);
-                return Ok(Some(InWay {
-                    out: slope > 0.0,
-                    bulges: false,
-                    at: [
-                        at.into_iter().fold(f64::INFINITY, f64::min),
-                        at.into_iter().fold(f64::NEG_INFINITY, f64::max),
-                    ],
-                }));
-            }
-            Surface::Cylinder(c) => {
-                let a: Vec3 = c.frame().z().into();
-                (c.frame().origin(), self.du - a * self.du.dot(a))
-            }
-            Surface::Sphere(s) => (s.frame().origin(), self.du),
-            _ => return Ok(None),
-        };
-        // the normal is the radial, or its opposite where the face is hollow: it points one way
-        // along the edge where the face stays on one side of its axis (or centre) that way
-        let boxed = face.bounding_box();
-        // (the lesser of two bounds: a uv box over a seam holds more than the face)
-        let span = |d: Vec3, from: Point3| {
-            let [lo, hi] = span_along(face, d, from)?;
-            Some(boxed.map_or([lo, hi], |b| {
-                let [a, b] = b.span_along(from, d);
-                [lo.max(a), hi.min(b)]
-            }))
-        };
-        let (Some(across), [Some(at), Some(side)]) = (
-            across.normalized(),
-            [
-                span(self.du, self.corners[0]),
-                across.normalized().and_then(|d| span(*d, o)),
-            ],
-        ) else {
-            return Ok(None);
-        };
-        let across: Vec3 = *across;
-        let radial = on - o;
-        let radial = match surface {
-            Surface::Cylinder(c) => {
-                let a: Vec3 = c.frame().z().into();
-                radial - a * radial.dot(a)
-            }
-            _ => radial,
-        };
-        // (the edge along the axis meets the face nowhere)
-        if !(self.du.dot(across) > DIR_TOL) {
-            return Ok(None);
+            let at = self.corners.map(|c| (on - c).dot(n) / slope);
+            return Ok(Some(InWay {
+                out: slope > 0.0,
+                bulges: false,
+                at: [
+                    at.into_iter().fold(f64::INFINITY, f64::min),
+                    at.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                ],
+            }));
         }
-        let hollow = n.dot(radial) < 0.0;
-        let out = match side {
-            [lo, _] if lo >= -tol => !hollow,
-            [_, hi] if hi <= tol => hollow,
-            _ => return Ok(None),
+        // (the lesser of two bounds: a uv box over a seam holds more than the face)
+        let Some([mut lo, mut hi]) = span_along(face, self.du, self.corners[0]) else {
+            return Ok(None);
+        };
+        if let Some(b) = face.bounding_box() {
+            let [a, b] = b.span_along(self.corners[0], self.du);
+            (lo, hi) = (lo.max(a), hi.min(b));
+        }
+        let Some((out, bulges)) = self.one_way(face, tol, budget, stop)? else {
+            return Ok(None);
         };
         Ok(Some(InWay {
             out,
-            bulges: !hollow,
-            at,
+            bulges,
+            at: [lo, hi],
         }))
+    }
+
+    /// Whether the curved `face` faces out along the edge (else against it), and whether it bulges out
+    /// of the part; `None` where neither way is proved.
+    ///
+    /// On a piece of the face whose normals are all within a quarter turn of the way, no line along
+    /// the edge comes back in. On one where they may be `e` past it, the face falls away across the
+    /// edge by `tan e` for each unit along it at most, so what stands behind it on a line that left the
+    /// part is no thicker than its reach along the edge times that. These, added up over the pieces, are to
+    /// be within `tol`; the piece with the most is cut until they are, [`PIECES`] at most.
+    fn one_way(
+        &self,
+        face: Face<'_>,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(bool, bool)>, InsertError> {
+        let s = face.surface();
+        let (front, back) = (
+            face.shell(FaceSide::Front).region().is_solid(),
+            face.shell(FaceSide::Back).region().is_solid(),
+        );
+        let Some(uv) = face.uv_enclosure().or_else(|| face.uv_cover()) else {
+            return Ok(None);
+        };
+        let mid = Point2::new(
+            0.5 * (uv.min().x + uv.max().x),
+            0.5 * (uv.min().y + uv.max().y),
+        );
+        let side = [Approach::Above; 2];
+        let (Some(n), Some(bend), true) = (
+            s.normal(mid, side),
+            s.principal_curvatures(mid, side),
+            front != back,
+        ) else {
+            return Ok(None);
+        };
+        // the outward normal's sense about the surface's, and the way read in the middle, to be proved
+        let sense = if front { -1.0 } else { 1.0 };
+        let out = sense * n.as_vec().dot(self.du) > 0.0;
+        let way = if out { self.du } else { -self.du } * sense;
+        // bent away from its outward normal by more than the zone over the strip's width
+        let width = (self.corners[1] - self.corners[0]).length();
+        let bulges = bend.iter().any(|k| sense * k * width * width < -8.0 * tol);
+
+        let cut = |axis: ParamAxis, lo: f64, hi: f64| {
+            let mut at = s.piece_breaks(axis, lo, hi)?;
+            at.insert(0, lo);
+            at.push(hi);
+            Some(at)
+        };
+        let (lo, hi) = (uv.min(), uv.max());
+        let (Some(us), Some(vs)) = (cut(ParamAxis::U, lo.x, hi.x), cut(ParamAxis::V, lo.y, hi.y))
+        else {
+            return Ok(None);
+        };
+        // how thick a stretch of the part may stand behind the piece `r` on a line (module docs)
+        let behind = |r: Extent2d, budget: &mut Budget| -> Result<f64, InsertError> {
+            if face.side_of_cell(r) == Some(UvSide::Outside) {
+                return Ok(0.0);
+            }
+            let up = if matches!(s, Surface::Nurbs(_)) {
+                budget.charge(1)?;
+                s.normal_cone_over(r).map(|(a, half)| {
+                    fmath::atan2(a.cross(way).length(), a.dot(way)) + half + ROUNDING
+                })
+            } else {
+                match s.normal_angle_over(r, way, &mut |_| false, budget, stop) {
+                    Ok(angles) => angles.map(|[_, up]| up),
+                    Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                    Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                    Err(_) => None,
+                }
+            };
+            let past = up.map_or(f64::INFINITY, |up| up - FRAC_PI_2);
+            if past <= 0.0 {
+                return Ok(0.0);
+            }
+            let reach = span_over(s, r, self.du, self.corners[0]).map(|[a, b]| b - a);
+            Ok(match reach {
+                Some(reach) if past < 1.0 => reach * fmath::tan(past),
+                _ => f64::INFINITY,
+            })
+        };
+        let mut pieces: Vec<(f64, Extent2d)> = Vec::new();
+        for (a, b) in us.iter().zip(us.iter().skip(1)) {
+            for (c, d) in vs.iter().zip(vs.iter().skip(1)) {
+                if let Some(r) = Extent2d::from_bounds(*a, *c, *b, *d) {
+                    pieces.push((behind(r, budget)?, r));
+                }
+            }
+        }
+        if pieces.is_empty() {
+            return Ok(None);
+        }
+        while !(pieces.iter().map(|(t, _)| t).sum::<f64>() <= tol) {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            let by = |a: &(usize, f64), b: &(usize, f64)| a.1.total_cmp(&b.1);
+            let most = pieces.iter().map(|p| p.0).enumerate().max_by(by);
+            let (Some((most, _)), true) = (most, pieces.len() < PIECES) else {
+                return Ok(None);
+            };
+            let (_, r) = pieces.swap_remove(most);
+            // cut across the axis that leaves the less: along a ruling a cut gains nothing
+            let mut best: Option<[(f64, Extent2d); 2]> = None;
+            for halves in halved(r).into_iter().flatten() {
+                let [a, b] = halves;
+                let now = [(behind(a, budget)?, a), (behind(b, budget)?, b)];
+                let sum = |x: &[(f64, Extent2d); 2]| (x[0].0 + x[1].0, x[0].0.min(x[1].0));
+                if best.as_ref().is_none_or(|b| sum(&now) < sum(b)) {
+                    best = Some(now);
+                }
+            }
+            let Some(best) = best else {
+                return Ok(None);
+            };
+            pieces.extend(best);
+        }
+        Ok(Some((out, bulges)))
     }
 
     /// The run along the edge, from its start, that the region is swept over (module docs): past

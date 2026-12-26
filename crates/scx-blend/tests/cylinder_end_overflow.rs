@@ -245,7 +245,8 @@ fn an_overflow_of_a_cliff_past_a_cylindrical_end_is_cut_by_the_cylinder_continue
 /// The box less the cone's cut (`y` from `end(x, z) = 30 - sqrt(R(z)^2 - (x - 5)^2)`,
 /// `R(z) = 9 + 6 (z + 1) / 32`, to 20, where that is below 20) less the round's corner
 /// section (above `z = 30 - r + r cos t` at `x = 10 - r + r sin t`, from x = 0 past r = 10)
-/// along y from 0 to the cone. The pin builds the same volumes (5119.5545225165 at r 10.01,
+/// along y from 0 to the cone. Asked to keep the far edge (row PF9129), the arc is `r - sqrt(r^2 - (r - 10)^2)`
+/// higher, as for the cylinder. The pin builds the same volumes (5119.5545225165 at r 10.01,
 /// 4969.0346684076 at r 12, its `fillet_edges` with SolidCraft's arguments).
 #[test]
 fn an_overflow_past_a_conical_end_is_cut_by_the_cone_continued() {
@@ -260,12 +261,17 @@ fn an_overflow_past_a_conical_end_is_cut_by_the_cone_continued() {
         10.0,
         n,
     );
-    let want = |r: f64| {
+    let want = |r: f64, kept: bool| {
+        let foot = if kept && r > 10.0 {
+            (r * r - (r - 10.0) * (r - 10.0)).sqrt()
+        } else {
+            r
+        };
         let lo = fmath::asin(((r - 10.0) / r).max(0.0));
         let removed = simpson(
             |t| {
                 let x = 10.0 - r + r * fmath::sin(t);
-                let z = 30.0 - r + r * fmath::cos(t);
+                let z = 30.0 - foot + r * fmath::cos(t);
                 simpson(|h| end_at(x, h).min(20.0), z, 30.0, n) * r * fmath::cos(t)
             },
             lo,
@@ -275,9 +281,9 @@ fn an_overflow_past_a_conical_end_is_cut_by_the_cone_continued() {
         6000.0 - cut - removed
     };
     assert!(
-        (want(12.0) - 4_969.034_668_407_6).abs() < 1e-6,
+        (want(12.0, false) - 4_969.034_668_407_6).abs() < 1e-6,
         "{}",
-        want(12.0)
+        want(12.0, false)
     );
     let block = with_cx(|cx| scx_make::block(&frame([0.0; 3]), [mm(10.0), mm(20.0), mm(30.0)], cx))
         .unwrap()
@@ -291,17 +297,13 @@ fn an_overflow_past_a_conical_end_is_cut_by_the_cone_continued() {
         .body;
     let failed: Vec<String> = [6.0, 9.9, 10.01, 12.0]
         .into_iter()
-        .filter_map(|r| {
-            rounds_to(
-                &body,
-                EdgeOverflow::KeepEdges,
-                [10.0, 5.0, 30.0],
-                r,
-                want(r),
-                r > 10.0,
-            )
-            .err()
+        .flat_map(|r| {
+            [EdgeOverflow::RollPast, EdgeOverflow::KeepEdges].map(|o| {
+                let want = want(r, o == EdgeOverflow::KeepEdges);
+                rounds_to(&body, o, [10.0, 5.0, 30.0], r, want, false).err()
+            })
         })
+        .flatten()
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -313,7 +315,7 @@ fn an_overflow_past_a_conical_end_is_cut_by_the_cone_continued() {
 /// circles. Past r = 10 the rail on the top runs off its far edge x = 0, and the rail on the
 /// side x = 10 meets the spiric edge. The box less the torus's cut (`y` from
 /// `end(x, z) = 56.23 - sqrt(R(z)^2 - (x - 5)^2)`, `R(z) = 25 + sqrt(400 - (z - 15)^2)`, to
-/// 20, where that is below 20) less the round's corner section, as for the cone.
+/// 20, where that is below 20) less the round's corner section, as for the cone, asked to keep the far edge too.
 /// The pin builds r 6, 9.9 and 12 at the same volumes (3534.0718134059 at r 12) and refuses
 /// r 10.01 (docs/12 `torus-end-overflow-moved-edge-refused`).
 #[test]
@@ -330,12 +332,17 @@ fn an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued() {
         10.0,
         n,
     );
-    let want = |r: f64| {
+    let want = |r: f64, kept: bool| {
+        let foot = if kept && r > 10.0 {
+            (r * r - (r - 10.0) * (r - 10.0)).sqrt()
+        } else {
+            r
+        };
         let lo = fmath::asin(((r - 10.0) / r).max(0.0));
         let removed = simpson(
             |t| {
                 let x = 10.0 - r + r * fmath::sin(t);
-                let z = 30.0 - r + r * fmath::cos(t);
+                let z = 30.0 - foot + r * fmath::cos(t);
                 simpson(|h| end_at(x, h).min(20.0), z, 30.0, n) * r * fmath::cos(t)
             },
             lo,
@@ -355,17 +362,13 @@ fn an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued() {
         .body;
     let failed: Vec<String> = [6.0, 9.9, 10.01, 12.0]
         .into_iter()
-        .filter_map(|r| {
-            rounds_to(
-                &body,
-                EdgeOverflow::KeepEdges,
-                [10.0, 5.0, 30.0],
-                r,
-                want(r),
-                r > 10.0,
-            )
-            .err()
+        .flat_map(|r| {
+            [EdgeOverflow::RollPast, EdgeOverflow::KeepEdges].map(|o| {
+                let want = want(r, o == EdgeOverflow::KeepEdges);
+                rounds_to(&body, o, [10.0, 5.0, 30.0], r, want, false).err()
+            })
         })
+        .flatten()
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
