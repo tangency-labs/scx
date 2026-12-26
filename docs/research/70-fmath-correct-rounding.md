@@ -83,6 +83,43 @@ unless marked absolute.
 `sinh` and `tanh` state their error absolutely. The cost of cancellation then shows up as a
 fallback only where it happens.
 
+**12-26: `exp` has a fast path of its own.** It is that of `exp_rn` in Fushimi
+(<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`): the reduction
+`x = k ln(2)/4096 + r`, two tables of 64 entries (the second is every other entry of `EXP2_J`),
+a polynomial of degree 4, and a direct test of `lo` against half a gap less `2^-68`. `exp_core` stays
+for the hyperbolic functions, `exp_m1` and `powf`. `docs/06-licence-and-source.md` records the source.
+
+- **The last phase does not change.** `accurate::exp` takes the arguments that the rounding test
+  leaves, 3 in 100,000: 128 bits, and then 512. It is the same code as before.
+- **The end of the ladder is not reached.** V. Lefèvre and J.-M. Muller ("Worst Cases for Correct
+  Rounding of the Elementary Functions in Double Precision", ARITH-15, 2001, table 2 and property 1)
+  searched all doubles whose exponential does not underflow or overflow. An error below `2^-112` is
+  sufficient to round `e^x` correctly for `|x| >= 2^-30`, and `2^-157` for a smaller `|x|`. The 512-bit
+  phase resolves `2^-464`. If it did not decide, `ziv` would return its 512-bit value rounded, as for
+  every function; `an_undecided_value_ends_beside_its_halfway_point` in `big.rs` forces that.
+- **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits, and their
+  cost is almost the same for each `x`. MEASURED 2026-12-26 on a Ryzen 9 3900X, off the repository, for
+  2,508 inputs over the domain and for the vendored worst cases, with both evaluations forced: at most
+  9.5 us on x86-64 and 33 us on `wasm32-wasip1`. Of the 1,000 worst cases, 995 are in `(-745, 709.78)`;
+  128 bits decide 551 of them and 512 bits the other 444. The function before had the same limit.
+- **What is proved.** `fast_exp_near_correct` in Fushimi's `rocq/theories/FastExp.v`: a value that the
+  path returns for a finite `x` is `e^x` rounded to nearest. That proof is about a copy of Fushimi's
+  Rust in Rocq. A second proof, in Rattle (<https://github.com/anthropics/rattle>), is about the text
+  here: <https://github.com/mattiasgronlund/scx-profs>, tag `exp-1`. It covers all functions of `exp.rs`
+  from `fast_exp` to `exp_edge`, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64).
+  A script compares the two texts.
+- **What is not proved.** `accurate::exp` as it is here (the repository has a proof of a later text of
+  it), and the product without an FMA, `two_prod_split`, which wasm32 uses. Tests cover these parts.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part exp --scx SCX`
+  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+  Rattle, and its `README.md` says how to build it.
+- **What differs from Fushimi.** `fast_exp` counts its steps from `FROM`, because the Rattle proof needs a
+  count that is never negative. `exp` returns infinity at once above 709.7827.., the last `x` with a
+  finite result; Fushimi leaves `(709.7827.., 710)` to its slow phase.
+- **Seen.** The function before and this one agree bit for bit on 400 million random inputs on x86-64,
+  401 million on `x86-64-v3` and 202 million on `wasm32-wasip1`, and on the vendored worst cases.
+  The `exp` row of §6 is of the function before.
+
 ### 4.2 `ln`, `log2`, `log10`
 
 `split`'s reduced logarithm is within `2^-73.5` absolute plus `2^-100` relative everywhere. In the
@@ -214,6 +251,54 @@ and roots that fail the test go out of line. So `hypot` got cheaper.
   At 128 bits the ball of `C + 12` is `2^-69`, wider than the fast radius, so it could never
   decide a case the fast test had failed, and every fallback paid for both levels. Starting at
   192 bits cut the fallback from 172k to 62.6k instructions.
+
+**12-26: `powi` has a fast path of its own**, in `whole_power.rs`. The function before is now its slow path,
+`powi_rare` in `pow.rs`, and the bullet on `powi` above is about that.
+
+- **The method** is repeated squaring from the top bit of `|n|`, on a pair `(h, l)`. A negative `n` ends
+  with a reciprocal that has one correction. The loop is that of `pown_small` in Fushimi
+  (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`), and the reciprocal is its `dd_div`.
+  `docs/06-licence-and-source.md` records the source.
+- **The bound.** After the power `k`, `|l|` is at most `(k 2^-51 - 2^-52) |h|`. The error of the pair is
+  within the square of that factor, times `|h|`: below `2^-78` for `k` up to 4,096.
+- **The test** is that of §2, `h + l e == h`, with `e = 1 + 129 2^-18`. It leaves about 1 power in 2,000
+  (seen: 1,490 of 3 million).
+- **The limits.** `|n|` is at most 4,096, and `x^|n|` is from `2^-900` to `2^900`. Every step moves away
+  from 1. So a last power in this range shows that no step before it lost bits or overflowed. An `x` outside
+  the range, also 0 and the infinities, goes to the slow path at once.
+- **The slow path does not change.** `powi_rare` takes the arguments that the limits or the test leave. It
+  has the double-double of before, its test, and then `accurate::powi`: the check for exact powers, 128 bits,
+  and then 512.
+- **What decides at the limit of the ladder.** The check of §5 finds each power that is a double or a
+  midpoint before the ladder starts, and rounds it exactly. Any other power is not a midpoint (§5), so a
+  sufficient precision decides it. But this note has no proof or search that 512 bits are always
+  sufficient. The 512-bit phase resolves `2^-464`. If it did not decide, `ziv` would return its 512-bit
+  value rounded, which is one of the two doubles beside the true value, the same on every platform. No
+  input known ends there. The function before had the same limit.
+- **The time has a limit.** A call makes at most the fast path, the double-double of `powi_rare`, the check
+  for exact powers, and two evaluations, at 128 and at 512 bits. An evaluation has at most 62 products and
+  a reciprocal. The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases of
+  `pow` that have a whole `y`: 3 µs on x86-64 and 13 µs on wasm32, before and now. The function before had
+  the same limit, without the fast path.
+- **Cost.** The docs of `whole_power.rs` give the time of a call before and after. Where only the power is
+  outside `2^-900` to `2^900`, a call takes both paths and is slower than before. The `powi` row of §6 is of
+  the function before.
+- **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `powi-2`. It covers all functions of `whole_power.rs`:
+  a value that the fast path returns is `x^n` rounded to nearest. This holds on the targets where
+  `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts.
+- **What is not proved.** `powi_rare` and `accurate::powi` as they are here (the repository has proofs of
+  later texts of them), and the product without an FMA, `two_prod_split`, which wasm32 uses. Tests cover
+  these parts.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part powi --scx SCX`
+  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+  Rattle, and its `README.md` says how to build it.
+- **What differs from Fushimi.** `pown_small` takes `|n|` up to 8 and scales `x` to `[1/2, 1)` first. Here
+  `|n|` is up to 4,096 and nothing is scaled, so the size of the last power is tested. The reciprocal
+  multiplies its correction by `q` in place of a division by `h`. The rounding test is another one.
+- **Seen.** The function before and this one agree bit for bit on 100 million inputs on x86-64, 101 million
+  on `x86-64-v3` and 52 million on `wasm32-wasip1`. The tests also compare them, and `accurate::powi`, on
+  the vendored worst cases of `pow` that have a whole `y`.
 
 ## 5. Exact results and halfway points
 

@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! `powi` and `powf`.
+//! `powf`, and the slow path of `powi`, whose fast path is in `whole_power`.
 
 use super::accurate;
 use super::dd::{self, round_scaled_or};
@@ -7,26 +7,17 @@ use super::exp::exp_core;
 use super::log::ln_dd;
 use crate::eft::{fast_two_sum, two_prod};
 
-/// `2^-400` and `2^400`, the band `powi` keeps its running products in.
+/// `2^-400` and `2^400`, the band [`powi_rare`] keeps its running products in.
 const BELOW: f64 = 3.8725919148493183e-121;
 const ABOVE: f64 = 2.5822498780869086e120;
 
 /// `x^n` by squaring, the running products kept as double-doubles with their exponents
 /// apart, so nothing overflows or underflows before the one final rounding, which is
-/// tested ([`powi_err`]) before the multi-precision fallback.
-pub(super) fn powi(x: f64, n: i32) -> f64 {
-    if n == 0 {
-        return 1.0;
-    }
-    if x.is_nan() {
-        return f64::NAN;
-    }
-    match n {
-        1 => return x,
-        2 => return x * x,
-        -1 => return 1.0 / x,
-        _ => {}
-    }
+/// tested ([`powi_err`]) before the multi-precision fallback. `x` is not a NaN, and `n` is
+/// not 0: `whole_power::powi` has these cases.
+#[cold]
+#[inline(never)]
+pub(super) fn powi_rare(x: f64, n: i32) -> f64 {
     let odd = n & 1 == 1;
     let neg = x.is_sign_negative() && odd;
     let a = x.abs();
@@ -71,7 +62,7 @@ pub(super) fn powi(x: f64, n: i32) -> f64 {
     if neg { -r } else { r }
 }
 
-/// The relative error radius of [`powi`]'s double-double, twice its bound of
+/// The relative error radius of [`powi_rare`]'s double-double, twice its bound of
 /// `(|n| + 1) 2^-103`. Each [`dd::mul`] of normalised pairs is within `2^-103` (the
 /// dropped `lo lo` and five roundings of terms below `2^-52` of the product), and the
 /// renormalisations are exact. Squaring doubles a relative error, so the `j`-th square
