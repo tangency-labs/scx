@@ -156,6 +156,13 @@ For a meridian in the sphere's half-turn parameter, latitude varies
 linearly with the curve parameter. The kernel's `UseGeom::stays`
 compares both endpoint angles at the poles. It distinguishes a trim
 ending at a pole from a small overrun that rounds to the same angle.
+For other curves, `UseGeom::overrun` can subdivide the curve to prove
+that it stays inside. Some tilted spheres carry a collapsed pole edge
+just beyond the chart. Only for such an edge do we check a continuation
+strip up to eight binary64 epsilons wide in the unit latitude parameter.
+Its entire image at every longitude must fit inside the original surface
+box before growth for accuracy or resolution. A meridian crossing the
+pole without that collapsed edge remains unproved.
 
 When the check is inconclusive, registration keeps the snapshot
 with spatial and cell bounds grown to cover the complete sphere,
