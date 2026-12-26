@@ -414,8 +414,8 @@ fn bevelled(cx: &mut Cx<'_>) -> (Brep, FaceId, [FaceId; 2], f64) {
     (cut, cone, [a, b], want)
 }
 
-/// A flat that goes with the bevel though it was not picked is said, at its own end of the
-/// restored arc. One that was picked is not. The body is the one before the bevel each time.
+/// A flat that goes with the bevel though it was not picked is said, at the original end point
+/// of the round on its side. One that was picked is not. The body is the one before the bevel each time.
 #[test]
 fn a_flat_taken_with_its_bevel_is_said() {
     modes(|cx| {
@@ -445,6 +445,38 @@ fn a_flat_taken_with_its_bevel_is_said() {
                 assert!(own.any(|p| p.distance(at) < 1e-9), "{at:?}");
                 let mut corners = healed.body.vertices();
                 assert!(corners.any(|v| v.point().distance(at) < 1e-9), "{at:?}");
+            }
+        }
+    });
+}
+
+/// The round picked with its bevel goes too, and the sharp edge comes back with no arc. The flats
+/// are said as before, at the original end points, which are now on that edge's two sides.
+#[test]
+fn a_flat_taken_with_its_bevel_and_the_round_is_said() {
+    modes(|cx| {
+        let (cut, cone, [a, b], _) = bevelled(cx);
+        let wall = cut
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        for (picks, said) in [
+            (vec![cone, wall], vec![a, b]),
+            (vec![wall, cone], vec![a, b]),
+            (vec![cone, wall, a, b], vec![]),
+        ] {
+            let healed = direct::delete_faces(&cut, &picks, cx).unwrap();
+            holds(&healed.body, 20. * 20. * 20., cx);
+            assert_eq!(healed.body.faces().len(), 6);
+            for f in [cone, wall, a, b] {
+                assert!(healed.changes.faces.removed.contains(&f));
+            }
+            let used = used_up(&healed);
+            assert_eq!(used.iter().map(|u| u.0).collect::<Vec<_>>(), said);
+            for (_, at) in used {
+                let ends = [Point3::new(7., 10., 10.), Point3::new(10., 10., 7.)];
+                assert!(ends.iter().any(|r| r.distance(at) < 1e-9), "{at:?}");
             }
         }
     });

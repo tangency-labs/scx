@@ -9,7 +9,8 @@
 //!
 //! **What is shown of an end first, each by itself ([`end`]).** Its
 //! three edges are straight and its corners are A on the round, B on
-//! the cap nearer the axis, and P, A moved along the axis onto the cap.
+//! the cap nearer the axis, and P, A moved along the axis onto the cap:
+//! the original end point of the round's rail.
 //! So none is farther from the axis than the round's radius, or past the
 //! cap ([`covers`]), and as both bounds are convex the whole flat lies
 //! within the round run on to the cap. The bevel is on one side of it and the
@@ -51,8 +52,10 @@ fn line(edge: Edge<'_>) -> bool {
 /// An end the pick takes with it.
 struct Taken {
     face: FaceId,
-    /// Its corner on the cap and the tangent wall, where the round's
-    /// rail meets the cap again: the healed body closes over it here.
+    /// Its corner on the cap and the tangent wall: the original end
+    /// point of the round's rail, before the bevel. The healed body
+    /// closes over it here, with the round's arc or, where the round
+    /// goes too, with the sharp edge.
     at: Point3,
     /// How far `at` is from the end's plane.
     clear: f64,
