@@ -955,8 +955,8 @@ record holds; `losses.rs` asks it and names the rest, so the two cannot drift ap
 begun which tolerances write.
 
 - **Modifiers.** `Tolerance::modifiers` and `DatumRef::modifiers` are sets that take the place of
-  `material`: the 34 of RP 4.1 Table 14 (`ToleranceModifier`), the 22 of Table 15
-  (`DatumModifier`), one with a value (`DATUM_REFERENCE_MODIFIER_WITH_VALUE`, 4 kinds), and
+  `material`: the 34 of RP 4.1 Table 14 and the ten of edition 4 (`ToleranceModifier`), the 22 of
+  Table 15 (`DatumModifier`), one with a value (`DATUM_REFERENCE_MODIFIER_WITH_VALUE`, 4 kinds), and
   `Other(word)` for a word of neither, written back as it is. `material()` gives Ⓜ or Ⓛ. Two
   words of Table 14 are not the schema's (`..._WITHOUT_CONTRAINT`, `TOTAL_RANGE_DEVIATION`): the
   schema's are written, both are read.
@@ -1030,12 +1030,18 @@ editions of AP242"):
   of a datum reference and the kinds of value are in edition 1.
 - Ten zone names are in edition 1's `tolerance_zone_form_name_constraint`, nine more from edition 2
   on. A name of no table is in no edition's; the practice allows it (§6.9.2), so it is written and
-  asks for none.
-- Edition 4 has ten more modifiers (`continuous_features`, `offset_zone`, ...). They read and write
-  as `Other`, which asks for edition 4. Any other word, of a tolerance or a datum reference, is in no
-  edition: it is read and held, and written it would make a file that is in none, whatever edition
-  it states. The tolerance is written without it, the list says so (`Omitted::Modifier`), and the
-  strict option refuses the file (`step_pmi_unknown_modifier`).
+  asks for none. `symmetrical_to` is no such name: edition 4 has it as a kind of
+  `directed_tolerance_zone`, which is only named as a loss.
+- Edition 4 has ten more modifiers (`continuous_features`, `offset_zone`, ...), each with a type of
+  its own, which asks for edition 4. In a file of a lower edition by its name the tolerance is left
+  out and listed (`PmiCause::Edition`), never written without the word. RP 4.1 does not have the ten,
+  so their symbols are not from its table: CF, SZ and OZ (the offset by an unspecified length too),
+  `EACH ELEMENT` and `INDIVIDUALLY`; the other four give their word. An `Other` with one of the ten
+  words is a contradiction now, as one with a word of Table 14 (`pmi_not_a_word`). Any other word, of
+  a tolerance or a datum reference, is in no edition: it is read and held, and written it would make
+  a file that is in none, whatever edition it states. The tolerance is written without it, the list
+  says so (`Omitted::Modifier`), and the strict option refuses the file
+  (`step_pmi_unknown_modifier`).
 - Ⓐ: `geometric_tolerance_with_modifiers` WR1 asks for a product definitional feature in editions 2
   and 3 and for a lone `CENTRE_OF_SYMMETRY` in edition 4. So Ⓐ on faces asks for edition 2 and on a
   centre for edition 4. In a file of edition 4, named or taken there by another record, Ⓐ on
@@ -1066,6 +1072,19 @@ checks these, the issue's eleven named values, and that what every tolerance of 
 put on a face of a block in place of its own items, is written and reads back equal. The files' own
 centres are not written back there; `a_centre_of_several_faces_is_written_with_its_plane_or_axis`
 does that on bodies of its own.
+
+**A tolerance's filter** (12-26). A `GPS_FILTRATION_SPECIFICATION` (from edition 2 on) has what it is
+of as its first attribute, a tolerance, a shape aspect or a property, and a list of `GPS_FILTER`s as
+its second; each of these has a word and a list of measures. One of a tolerance is a `Loss::Filter`
+of that tolerance, read or skipped, for each filter: the specification, the word and the values that
+are lengths, in mm. One that names no filter, or something else, is one entry without a word, and no
+reference is followed past the values, so a ring ends there. The lists count as looked at, as all
+that records share. The record does not hold the filter: the schema does not say which measures a
+word asks for, nor in which order or unit, so a filter that is made could not be checked. So the
+two kinds stay in `unused/kinds.rs`' groups, where an import still counts them and `nets.rs` takes
+them: the filter is written back with its tolerance as the file had it, in edition 2 or later, or
+listed (`Omitted::Net`). A filter of the toleranced feature or of a property is only in the import's
+group, as the file does not say that it is of the tolerance.
 
 Not held, and named as a loss: the offset of a `PROJECTED_ZONE_DEFINITION_WITH_OFFSET`, runout,
 directed and oriented zones, cylindrical and spherical unit areas (edition 2). Skipped as before:
