@@ -1052,6 +1052,15 @@ fn construct(
         done.report = done.report.plus_work(prior);
         done
     };
+    if let Request::Supports(with) = request
+        && with.len() >= 2
+        && with.iter().any(|(_, s)| matches!(s, Surface::Cylinder(_)))
+    {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| end::resize(body, with, cx))? {
+            return Ok(include(own(made), prior));
+        }
+    }
     // Choose from the input surfaces. Never retry a refused construction.
     let shift = match request {
         Request::Supports(with) => translated_walls(body, with),
