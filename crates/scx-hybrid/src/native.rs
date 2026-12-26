@@ -332,7 +332,7 @@ impl BrepSolid {
         if let Some(shape) = &self.primitive {
             point(p)?;
             scx_field::charge(budget, stop, 1)?;
-            let range = shape.bounds(Aabb { min: p, max: p })?;
+            let range = shape.bounds(&self.body, Aabb { min: p, max: p })?;
             let zone = self.body.resolution().zone().mm();
             if range.lo > zone || range.hi < -zone {
                 return shape.sample(p);
@@ -405,7 +405,7 @@ impl BrepSolid {
     fn enclosure(&self, cell: Aabb) -> Result<Interval, Error> {
         cell.validate()?;
         if let Some(shape) = &self.primitive {
-            let range = shape.bounds(cell)?;
+            let range = shape.bounds(&self.body, cell)?;
             let zone = self.body.resolution().zone().mm();
             return Ok(Interval {
                 lo: finite((range.lo - zone).next_down())?,

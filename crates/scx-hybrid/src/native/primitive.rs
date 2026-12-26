@@ -208,14 +208,29 @@ impl Primitive {
         }
     }
 
-    pub(super) fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
-        match self {
+    pub(super) fn bounds(&self, body: &Brep, b: Aabb) -> Result<Interval, Error> {
+        let mut range = match self {
             Self::Block(source) => source.bounds(b),
             Self::Ball(s) => s.bounds(b),
             Self::Round(c, i) => c.distance_range(Aabb {
                 min: swap(b.min, *i),
                 max: swap(b.max, *i),
             }),
+        }?;
+        // The kernel tests vertex coincidence along each axis (docs/12,
+        // vertex-box-band). A diagonal gap can exceed one zone. Recognised
+        // primitives have at most eight vertices and no rim accuracy records.
+        let zone = body.resolution().zone().mm();
+        if body.vertices().any(|v| {
+            b.min
+                .into_iter()
+                .zip(b.max)
+                .zip(v.point().to_array())
+                .all(|((lo, hi), x)| lo - x <= zone && x - hi <= zone)
+        }) {
+            range.lo = range.lo.min(0.);
+            range.hi = range.hi.max(0.);
         }
+        Ok(range)
     }
 }

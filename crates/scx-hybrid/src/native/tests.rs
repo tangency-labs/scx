@@ -172,6 +172,44 @@ fn missing_face_makes_a_sheet_not_a_solid() -> Result<(), Error> {
 }
 
 #[test]
+fn primitive_queries_respect_the_vertex_box_band() -> Result<(), Error> {
+    let block = scx_make::block(
+        &Frame::WORLD,
+        [Length::from_mm(4.); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let block = BrepSolid::new(block.body, 100_000)?;
+    let cap = motor(&Frame::WORLD, 3.)?;
+    let zone = block.body().resolution().zone().mm();
+    let d = 0.8 * zone;
+    let stop = Stop::new();
+    // Away from a vertex, a gap just over one zone still clears the wall.
+    let p = [0., 3. + 1.2 * zone, 3.];
+    assert!(cap.query(p, &mut Budget::new(1), &stop)? > 0.);
+    assert!(cap.distance_range(Aabb { min: p, max: p })?.lo > 0.);
+    for (src, p) in [(block, [-d, 4. + d, 4. + d]), (cap, [3. + d, -d, -d])] {
+        // The Euclidean gap clears the zone but the kernel still finds a vertex.
+        assert!(src.primitive.as_ref().ok_or(Error::Defect)?.sample(p)? > zone);
+        assert!(matches!(
+            classify_point(src.body(), p.into(), &mut Budget::unlimited(), &stop),
+            Ok(PointClass::On(Entity::Vertex(_)))
+        ));
+        assert_eq!(src.signed_distance(p), Err(Error::Unknown));
+        assert_eq!(src.normal(p), Err(Error::Unknown));
+        let range = src.distance_range(Aabb {
+            min: p,
+            max: [p[0] + 0.05 * zone, p[1], p[2]],
+        })?;
+        assert!(range.lo <= 0. && range.hi >= 0.);
+        let mut refs = Registry::new();
+        refs.insert(1, 1, src, 0.)?;
+        assert_eq!(refs.inside_keepout(1, 1, p), Err(Error::Unknown));
+    }
+    Ok(())
+}
+
+#[test]
 fn tightening_resolution_rechecks_coincidence() -> Result<(), Error> {
     use scx_num::units::Resolution;
     let coarse = motor(&Frame::WORLD, 3.)?;
