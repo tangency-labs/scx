@@ -240,14 +240,15 @@ fn budget_covers_callbacks_and_every_ball() -> Result<(), Error> {
     Ok(())
 }
 
+struct NoBounds;
+impl Field for NoBounds {
+    fn sample(&self, _: [f64; 3]) -> Result<f64, Error> {
+        Err(Error::Defect)
+    }
+}
+
 #[test]
 fn missing_field_evidence_and_callback_failures_survive() -> Result<(), Error> {
-    struct NoBounds;
-    impl Field for NoBounds {
-        fn sample(&self, _: [f64; 3]) -> Result<f64, Error> {
-            Err(Error::Defect)
-        }
-    }
     struct Fail(Error);
     impl Motion for Fail {
         fn pose(&self, _: f64, _: &mut Budget, _: &Stop) -> Result<Pose, Error> {
@@ -435,5 +436,76 @@ fn enclosing_pose_checks_columns_and_interval_order() -> Result<(), Error> {
         Pose::enclosing(Frame::WORLD, origin, columns),
         Err(Error::Invalid)
     ));
+    Ok(())
+}
+
+#[test]
+fn inconsistent_child_poses_are_rejected_only_beyond_both_errors() -> Result<(), Error> {
+    struct Shift {
+        roll: bool,
+        uncertain: bool,
+    }
+    impl Motion for Shift {
+        fn pose(&self, t: f64, _: &mut Budget, _: &Stop) -> Result<Pose, Error> {
+            let parent = t == 0.5;
+            let shift = if self.roll {
+                0.
+            } else if parent {
+                0.125
+            } else {
+                -0.125
+            };
+            let x = if self.roll && !parent {
+                Vec3::Y
+            } else {
+                Vec3::X
+            };
+            let frame = Frame::from_axes(Point3::new(shift, shift, 0.), x, Vec3::Z)
+                .map_err(|_| Error::Defect)?;
+            Ok(Pose {
+                frame,
+                origin_error: MM(if self.uncertain { 0.1875 } else { 0. }),
+                basis_error: if self.uncertain { 0.8 } else { 0. },
+            })
+        }
+        fn rates(&self, _: Extent1d, _: &mut Budget, _: &Stop) -> Result<Rates, Error> {
+            // At dt=1/4 the translation allowance is 0.3. The two
+            // coordinates each move 0.25, but their norm exceeds it.
+            Ok(Rates {
+                translation: 1.2,
+                rotation: 0.,
+            })
+        }
+    }
+    let tool = [ToolBall::new(Vec3::ZERO, MM(0.25))?];
+    for roll in [false, true] {
+        let run = |uncertain, cap, work: &mut Budget| {
+            path(&tool, &Shift { roll, uncertain }, DOMAIN, cap)?.against_field(
+                &NoBounds,
+                MM(0.1),
+                1,
+                work,
+                &Stop::new(),
+            )
+        };
+        // No comparison is possible without a child midpoint.
+        let mut work = Budget::unlimited();
+        assert!(matches!(
+            run(false, 1, &mut work)?.outcome,
+            Outcome::Unresolved { .. }
+        ));
+        assert_eq!(run(false, 3, &mut work), Err(Error::Invalid));
+        // With these uncertainties a stationary pose is possible.
+        // The true origin could be zero and the roll 45 degrees.
+        let mut work = Budget::unlimited();
+        let report = run(true, 3, &mut work)?;
+        assert_eq!(report.spans, 3);
+        assert!(matches!(report.outcome, Outcome::Unresolved { .. }));
+        assert_eq!(run(true, 3, &mut Budget::new(work.used())), Ok(report));
+        assert_eq!(
+            run(true, 3, &mut Budget::new(work.used() - 1)),
+            Err(Error::Limit)
+        );
+    }
     Ok(())
 }

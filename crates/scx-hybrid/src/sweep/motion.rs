@@ -78,6 +78,9 @@ pub struct Rates {
 /// Each callback costs one unit. Charge any variable work to the supplied
 /// budget and poll the same stop flag. A callback error aborts the query.
 /// The caller is responsible for the bounds and for covering the tool.
+/// After a split each new midpoint costs one additional unit to check
+/// against the parent rates and both poses' errors. A proved contradiction
+/// returns [`Error::Invalid`]. Unsampled motion can still violate the bounds.
 pub trait Motion {
     /// Approximate placement at a parameter, including its error.
     fn pose(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<Pose, Error>;
@@ -217,10 +220,10 @@ impl<'a> BallPath<'a> {
         stop: &Stop,
         mut test: impl FnMut(usize, f64, Placement, &mut Budget) -> Result<Check, Error>,
     ) -> Result<Report, Error> {
-        let mut queue = VecDeque::from([self.domain]);
+        let mut queue = VecDeque::from([(self.domain, None::<enclosure::Sample>)]);
         let mut spans = 0;
         let mut unresolved = None;
-        while let Some(span) = queue.pop_front() {
+        while let Some((span, parent)) = queue.pop_front() {
             spans += 1;
             let (a, b) = (span.min(), span.max());
             let mid = a.midpoint(b);
@@ -236,6 +239,10 @@ impl<'a> BallPath<'a> {
                 completed(self.motion.rates(span, budget, stop), stop)?
             };
             let sample = enclosure::Sample::new(pose, rates, span, mid)?;
+            if let Some(previous) = parent {
+                charge(budget, stop, 1)?;
+                previous.check_child(&sample)?;
+            }
             let mut pending = None;
             for (ball, tool) in self.cover.iter().enumerate() {
                 charge(budget, stop, 1)?;
@@ -263,8 +270,10 @@ impl<'a> BallPath<'a> {
                     && mid < b
                     && (rates.translation > 0. || rates.rotation > 0.)
                 {
-                    queue.push_back(Extent1d::new(a, mid).ok_or(Error::Defect)?);
-                    queue.push_back(Extent1d::new(mid, b).ok_or(Error::Defect)?);
+                    for (lo, hi) in [(a, mid), (mid, b)] {
+                        queue
+                            .push_back((Extent1d::new(lo, hi).ok_or(Error::Defect)?, Some(sample)));
+                    }
                 } else {
                     unresolved.get_or_insert(case);
                 }

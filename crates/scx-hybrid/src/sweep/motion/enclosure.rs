@@ -6,8 +6,11 @@ use scx_num::{
     vector3d::Point3,
 };
 
+#[derive(Clone, Copy)]
 pub(super) struct Sample {
     pose: Pose,
+    at: f64,
+    rates: Rates,
     translation: f64,
     turn: f64,
 }
@@ -35,6 +38,34 @@ impl Placement {
     }
 }
 
+impl Rates {
+    // Maximum translation and unit-vector chord for this parameter change.
+    fn displacement(self, reach: f64) -> (f64, f64) {
+        let bound = |rate: f64| {
+            if rate == 0. {
+                0.
+            } else {
+                Ivl::from(rate).mul_ulp(Ivl::from(reach)).hi
+            }
+        };
+        (bound(self.translation), bound(self.rotation).min(2.))
+    }
+}
+
+// Reject only a strict contradiction. An overflow or a loose inequality
+// can conceal a bad rate but cannot make a valid rate fail this check.
+fn too_far(a: [f64; 3], b: [f64; 3], limit: Ivl) -> bool {
+    let mut squared = Ivl::from(0.);
+    for (x, y) in a.into_iter().zip(b) {
+        let gap = Ivl::from(x).sub_ulp(Ivl::from(y));
+        if gap.mig() > limit.hi {
+            return true;
+        }
+        squared = squared.add_ulp(gap.square());
+    }
+    squared.lo > limit.square().hi
+}
+
 impl Sample {
     pub(super) fn new(pose: Pose, rates: Rates, span: Extent1d, mid: f64) -> Result<Self, Error> {
         if [
@@ -53,24 +84,49 @@ impl Sample {
         let reach = Ivl::new(span.min(), span.max())
             .sub_ulp(Ivl::from(mid))
             .mag();
-        let displacement = |rate: f64| {
-            if rate == 0. {
-                0.
-            } else {
-                Ivl::from(rate).mul_ulp(Ivl::from(reach)).hi
-            }
-        };
-        // Two orientations of a unit vector differ by at most two.
-        let turn = displacement(rates.rotation).min(2.);
-        let translation = displacement(rates.translation);
+        let (translation, turn) = rates.displacement(reach);
         if !translation.is_finite() {
             return Err(Error::Unknown);
         }
         Ok(Self {
             pose,
+            at: mid,
+            rates,
             translation,
             turn,
         })
+    }
+
+    // A child midpoint lies in the parent's interval. Compare the
+    // returned origins and basis columns, allowing for errors in both.
+    // The operator error bounds the error of each column separately.
+    pub(super) fn check_child(&self, child: &Self) -> Result<(), Error> {
+        let dt = Ivl::from(self.at).sub_ulp(Ivl::from(child.at)).mag();
+        let (shift, turn) = self.rates.displacement(dt);
+        let (a, b) = (self.pose, child.pose);
+        let limit = Ivl::from(shift)
+            .add_ulp(Ivl::from(a.origin_error.mm()))
+            .add_ulp(Ivl::from(b.origin_error.mm()));
+        if too_far(
+            a.frame.origin().to_array(),
+            b.frame.origin().to_array(),
+            limit,
+        ) {
+            return Err(Error::Invalid);
+        }
+        let limit = Ivl::from(turn)
+            .add_ulp(Ivl::from(a.basis_error))
+            .add_ulp(Ivl::from(b.basis_error));
+        for (x, y) in [
+            (a.frame.x(), b.frame.x()),
+            (a.frame.y(), b.frame.y()),
+            (a.frame.z(), b.frame.z()),
+        ] {
+            if too_far(x.as_vec().to_array(), y.as_vec().to_array(), limit) {
+                return Err(Error::Invalid);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn place(&self, ball: ToolBall) -> Result<Placement, Error> {

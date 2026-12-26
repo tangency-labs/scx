@@ -270,6 +270,12 @@ relative rotation in radians per parameter unit, including roll. Endpoint
 differences can miss reversals. The caller also owns tool coverage, units,
 allowances and the error bounds on each returned pose.
 
+At each split, the two new midpoint poses must agree with the parent's
+rates. The search checks the change in origin and each rotation column
+over the actual difference in parameter, allowing for both poses' errors.
+A strict contradiction returns `Error::Invalid`. This check can catch
+wrong units at visited poses. It cannot verify the rates between them.
+
 Let R be the distance from the tool origin to a ball's centre, r its radius,
 and h the farther endpoint's distance in parameter from the computed
 midpoint. With rates v and w, the centre moves by at most
@@ -304,8 +310,8 @@ inside the true ball at the midpoint.
   interior point, so the witness can be `None`.
 - The search bisects unresolved time intervals in breadth-first order.
   Caps on spans and spatial work can leave `Unresolved`. The shared budget
-  pays one unit per pose and rate call, ball placement and final anchor
-  check, plus callback and target work. Exhaustion or cancellation aborts
+  pays one unit per pose and rate call, child pose comparison, ball placement
+  and final anchor check, plus callback and target work. Exhaustion or cancellation aborts
   the query. An overlap identifies one witness pose. Contact may be earlier.
   The cover may overlap in space the physical tool does not occupy.
   A machine check requires the rest of the assembly and its errors too.
@@ -323,8 +329,8 @@ cargo run -p scx-hybrid --example tool_motion -- target/flange.step
 
 | Target | Lateral shift | Evidence | Spans | Work units |
 | --- | ---: | --- | ---: | ---: |
-| Field | 0 mm | Separated through the 16 mm bore | 7 | 241,179 |
-| STEP | 0 mm | Separated | 7 | 17,313 |
+| Field | 0 mm | Separated through the 16 mm bore | 7 | 241,185 |
+| STEP | 0 mm | Separated | 7 | 17,319 |
 | Field | 10 mm | Overlap of ball 0 at t = 0.5 | 1 | 24,341 |
 | STEP | 10 mm | Overlap of ball 0 at t = 0.5, no common point located | 1 | 11,045 |
 
