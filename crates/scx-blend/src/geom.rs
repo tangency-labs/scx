@@ -17672,6 +17672,38 @@ mod tests {
             }
         }
     }
+
+    /// A net with straight rulings is run on along them as itself (row PF7972), so it is off its
+    /// own by rounding on the old domain too, where [`scx_surface::extended_within_over`], of the other
+    /// continuation, bounds nothing: what a cut there owes stays the whole box's bound.
+    #[test]
+    fn a_net_run_on_along_its_rulings_owes_the_whole_boxs_bound_everywhere() {
+        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let bow = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.1, 0.2, 0.3],
+            [5.3, 0.7, 1.1],
+            [10.7, 0.4, 0.9],
+            [0.3, 7.1, 0.6],
+            [5.9, 7.7, 1.3],
+            [11.1, 7.3, 0.2],
+        ];
+        let net = scx_nurbs_surface::Net::new(2, 3, points).unwrap();
+        let own = scx_nurbs_surface::NurbsSurface::new(line, bow, net, None).unwrap();
+        assert!(own.ruling_pairs().is_some());
+        let own = Surface::Nurbs(std::sync::Arc::new(own));
+        let old = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let to = Extent2d::from_bounds(-0.3, 0.0, 1.7, 1.0).unwrap();
+        let grown = Grown {
+            over: old,
+            on_own: true,
+            run_on: false,
+        };
+        assert_eq!(scx_surface::extended_within_over(&own, to, old), Some(0.0));
+        let owed = grown.owed(&own, to, None);
+        assert!(owed > 0.0 && owed < 1e-12, "{owed:e}");
+        assert_eq!(grown.owed(&own, to, Some(old)), owed);
+    }
 }
 
 #[cfg(test)]
