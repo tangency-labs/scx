@@ -324,8 +324,8 @@ pub struct Dimension<I> {
     /// What it measures.
     pub measured: Measured<I>,
     /// Where its ends are, for a distance or an angle with one on a component of an assembly; none
-    /// for a dimension of one part, whose items are where that part is. Such a dimension is read and
-    /// not written.
+    /// for a dimension of one part, whose items are where that part is. A dimension that has them is
+    /// read and not written. Its [`path`](Self::path) is on the assembly itself.
     pub placements: Option<Placements>,
     /// The way it is measured along (RP 4.1 §5.1.7), the items of one feature; empty for a
     /// straight one. Only a size of one length or a distance has one.

@@ -547,3 +547,123 @@ fn a_dimension_between_placements_is_named_and_not_written() {
     };
     assert_eq!(refused.unwrap_err(), want);
 }
+
+/// A face of a placed part is on no placement until a way says which: a dimension with such an end,
+/// or between two parts with no way at all, is skipped by name. The file says whose the face is by
+/// the representation it names it in.
+#[test]
+fn a_face_of_a_placed_part_without_its_way_is_skipped() {
+    let named = |id: u32, shape: u32, rep: u32| {
+        format!(
+            "#{id}=SHAPE_ASPECT('',$,#{shape},.T.);\n\
+             #{}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#{id},#{rep},#22);\n",
+            id + 1
+        )
+    };
+    // The plate's shape is #20, itself or by a relationship; the pair's own is #27, which places it.
+    let itself = "#23=SHAPE_DEFINITION_REPRESENTATION(#2,#20);\n";
+    let beside = "#23=SHAPE_DEFINITION_REPRESENTATION(#2,#24);\n\
+        #24=SHAPE_REPRESENTATION('',(),$);\n\
+        #25=SHAPE_REPRESENTATION_RELATIONSHIP('','',#24,#20);\n";
+    let pair = "#26=SHAPE_DEFINITION_REPRESENTATION(#4,#27);\n\
+        #27=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#22),$);\n\
+        #28=(REPRESENTATION_RELATIONSHIP('','',#20,#27)\
+        REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#29)SHAPE_REPRESENTATION_RELATIONSHIP());\n";
+    for plate in [itself, beside] {
+        let on_plate = format!("{plate}{pair}{}", named(82, 4, 20));
+        assert_eq!(between("#82", "#61", &on_plate), Err(Skip::PlacementChain));
+        assert_eq!(between("#61", "#82", &on_plate), Err(Skip::PlacementChain));
+        // A face of the pair's own is where the pair is.
+        let own = format!("{plate}{pair}{}", named(82, 4, 27));
+        assert_eq!(between("#82", "#61", &own), Ok((4, ways(&[], &[12]))));
+        // A way to the pair alone does not say which of its plates.
+        let short = "COMPONENT_PATH_SHAPE_ASPECT('',$,#6,.T.,#13,#82)";
+        let whole = "COMPONENT_PATH_SHAPE_ASPECT('',$,#6,.T.,#14,#82)";
+        assert_eq!(between(short, whole, &on_plate), Err(Skip::PlacementChain));
+        assert_eq!(between(short, whole, &own), Ok((6, ways(&[13], &[14]))));
+        // Two parts and no way.
+        assert_eq!(between("#31", "#82", &own), Err(Skip::PlacementChain));
+        assert_eq!(between("#82", "#31", &own), Err(Skip::PlacementChain));
+    }
+
+    // Thousands of dimensions that ask whose a representation with thousands beside it is.
+    let (long, many) = (20_000, 4_000);
+    let mut more = format!("{itself}{}", named(82, 4, 20));
+    for id in 10_000..10_000 + long {
+        writeln!(
+            more,
+            "#{id}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#20,#24);"
+        )
+        .unwrap();
+    }
+    for id in 1000..1000 + many {
+        writeln!(
+            more,
+            "#{id}=DIMENSIONAL_LOCATION('linear distance','',#82,#61);"
+        )
+        .unwrap();
+    }
+    let got = read_with(&more);
+    let of = |why: &Skip| got.skipped.iter().filter(|s| s.why == *why).count();
+    let (chain, much) = (of(&Skip::PlacementChain), of(&Skip::TooManyItems));
+    assert!(chain > 0 && much > 0, "{chain} {much}");
+    assert_eq!(chain + much, many);
+}
+
+/// The path of a dimension between placements is on the assembly itself: the record has no place
+/// for the way to one on a component, so a dimension with such a path is skipped by name, as is
+/// one of a part whose path is another part's.
+#[test]
+fn a_path_on_a_component_is_skipped_with_its_dimension() {
+    let along = |from: u32, to: u32, path: &str, more: &str| {
+        let got = read_with(&format!(
+            "#26=SHAPE_DEFINITION_REPRESENTATION(#4,#27);
+#27=SHAPE_REPRESENTATION('',(#28),$);
+#28=EDGE_CURVE('',$,$,$,.T.);
+#29=SHAPE_DEFINITION_REPRESENTATION(#2,#20);{more}
+#92=DIMENSIONAL_LOCATION_WITH_PATH('linear distance','',#{from},#{to},{path});
+#93=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#92,#43);"
+        ));
+        let read = dimensions(&got).into_iter().find(|d| d.1 == 92);
+        let read = read.map(|(shape, _, d)| (shape, d.path, d.placements));
+        read.ok_or_else(|| {
+            got.skipped
+                .iter()
+                .map(|s| s.why.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let edge = |shape: u32, rep: u32| {
+        format!(
+            "#82=SHAPE_ASPECT('',$,#{shape},.T.);
+#83=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#82,#{rep},#28);"
+        )
+    };
+    let path = vec![FileItem::Edge(28)];
+    let chain = Err(vec![Skip::PlacementChain]);
+    let want = Ok((4, path.clone(), Some(ways(&[11], &[12]))));
+    assert_eq!(along(60, 61, "#82", &edge(4, 27)), want);
+    // The plate's, by the aspect or by the representation: which plate is not said.
+    assert_eq!(along(60, 61, "#82", &edge(2, 20)), chain);
+    assert_eq!(along(60, 61, "#82", &edge(4, 20)), chain);
+    // A dimension of the plate, along its own edge and along one of the pair.
+    assert_eq!(along(31, 33, "#82", &edge(2, 20)), Ok((2, path, None)));
+    assert_eq!(along(31, 33, "#82", &edge(4, 27)), chain);
+}
+
+/// The value is in the unit it is given in, whatever those of the assembly and its parts are.
+#[test]
+fn a_distance_between_placements_is_read_in_its_own_unit() {
+    let got = read_with(
+        "#44=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));
+#45=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(0.25),#44)REPRESENTATION_ITEM('nominal value'));
+#46=SHAPE_DIMENSION_REPRESENTATION('',(#45),$);
+#92=DIMENSIONAL_LOCATION('linear distance','',#61,#60);
+#93=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#92,#46);",
+    );
+    assert_eq!(got.skipped, []);
+    let all = dimensions(&got);
+    let (shape, _, d) = all.iter().find(|d| d.1 == 92).unwrap();
+    assert_eq!((*shape, d.value), (4, Some(250.0)));
+    assert_eq!(d.placements, Some(ways(&[12], &[11])));
+}

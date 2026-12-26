@@ -237,7 +237,8 @@ pub enum Skip {
     /// it, it comes to a part twice or goes deeper than the product tree is read
     /// ([`MAX_ASSEMBLY_DEPTH`](scx_p21::product::MAX_ASSEMBLY_DEPTH)), or its first or its last
     /// occurrence is not of the part whose shape aspect it leads from or to. Or the two ends start
-    /// from two assemblies.
+    /// from two assemblies, are on two parts without a chain, or one without a chain, or the path
+    /// between them, is on a face of a part placed in the assembly: which placement is not said.
     PlacementChain,
     /// An entity missing or of the wrong kind where a reference points.
     Broken,
@@ -984,6 +985,8 @@ pub(crate) struct Reader<'a> {
     bindings: OnceCell<Bindings<'a>>,
     /// [`body_contexts`]' answers, found when one is first asked for.
     body_contexts: OnceCell<BTreeMap<u64, u64>>,
+    /// What the representations are of, found when it is first asked for.
+    shown: OnceCell<placements::Shown>,
 }
 
 type Why<T> = Result<T, Skip>;
@@ -1029,6 +1032,7 @@ impl<'a> Reader<'a> {
             target_features: BTreeMap::new(),
             bindings: OnceCell::new(),
             body_contexts: OnceCell::new(),
+            shown: OnceCell::new(),
         };
         let all = ex.in_id_order();
         let mut planes = Vec::new();

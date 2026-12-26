@@ -1193,11 +1193,26 @@ skipped as `NoItems`.
 - **`Skip::PlacementChain`** where a chain does not hold together: an occurrence not of a part in the
   one before it, a part come to twice, more than `MAX_ASSEMBLY_DEPTH` occurrences, a first or last
   one not of the part the aspect is of, or ends that start from two assemblies. So is a dimension
-  from a component to an aspect of a part placed in the assembly: which placement is not said.
-- **Bounds.** The list of a chain is counted in the read's room, for each dimension that names it,
-  before it is gone through.
+  from a component to an aspect of a part placed in the assembly, and one between aspects of two
+  parts without a chain (read before as one of the first part): which placement is not said.
+- **Whose a face is.** An end without a way, the last part of a way and the path of such a dimension
+  have to be shown by a representation of that very part: where the file gives the one they name only
+  to others, by a `SHAPE_DEFINITION_REPRESENTATION` or one relationship without a placement away, the
+  face is of a part placed further down, and the cause is the same. The path has no way of its own in
+  the record, so it is on the assembly. A dimension with no component in it is not asked this and
+  reads as before: a file may give a single part's PMI to a product above it.
+- **Bounds.** The list of a chain, and what stands beside a representation, are counted in the read's
+  room, for each dimension that names it, before they are gone through.
 - **Not written.** Without its ways the dimension would be one of a part's own, so both writers leave
-  it out by name: `PmiCause::Placements` (`step_pmi_placements`) and, in QIF, `Unsaid::Placements`.
+  it out by name, or refuse the file on the strict option: `PmiCause::Placements`
+  (`step_pmi_placements`) and, in QIF, `Unsaid::Placements`. The STEP writer cannot say the ways
+  today: a record has them as the entity ids of the file that was read, while a written assembly has
+  `Part::children` by their place, and which child an id has become is only said for nets
+  (`NewItem::Occurrence`), not for a record; and an `On` is an item of a body of the record's own
+  part, which an assembly's end is not. It takes ways by
+  child and items by part in the record the writer is given, a shape aspect written on each component's
+  own part, and the chains (`COMPONENT_PATH_SHAPE_ASPECT`, `MULTI_LEVEL_REFERENCE_DESIGNATOR`) after
+  the occurrences: a change of its own.
 - `unused.rs` takes the ends of a dimension that is read, and what gives their ways, for used.
 - **Not read:** a size, a tolerance, a datum or a datum target on a component is skipped as before
   (`NoItems`). Each record would need a way of its own, and a tolerance a rule for the datums of

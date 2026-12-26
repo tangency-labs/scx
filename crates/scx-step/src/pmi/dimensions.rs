@@ -123,7 +123,11 @@ impl<'a> Reader<'a> {
                 let aspect = attributes(e, name, inherited)
                     .first()
                     .and_then(Param::as_ref_id);
-                path = self.items(aspect.ok_or(Skip::Broken)?, room)?;
+                let aspect = aspect.ok_or(Skip::Broken)?;
+                if !self.path_fits(aspect, shape, placements.as_ref(), room)? {
+                    return Err(Skip::PlacementChain);
+                }
+                path = self.items(aspect, room)?;
             }
         }
         let value = match self.values.get(&id) {
