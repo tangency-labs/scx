@@ -656,32 +656,56 @@ fn cap(
     Ok(shown())
 }
 
+/// A piece of a rim as [`strays`] reads it: a stored point, the way from it to a centre, and two half axes about
+/// that, empty for a lone point.
+type Part = (Point3<Ivl>, Vec3<Ivl>, [Vec3<Ivl>; 2]);
+
 /// How far `curve` over `over` leaves the solid tubes `tubes`, at most, and the plane `flat` (a point on
 /// it, its normal) with it, the two added: 0 for a curve inside. An ellipse is read whole: from a line it is no
 /// farther than its centre is and the longest half axis of its shadow square to the line together. A straight
-/// one is read at its ends, for a solid tube is convex. `None` for any other curve.
+/// one is read at its ends, for a solid tube is convex: a line's from its stored origin and direction, never from an
+/// evaluated point, whose rounding far from zero can be more than the tolerance (review 1327V); a
+/// spline's of two poles at the poles, which hold all between them where the weights are over zero. `None`
+/// for a spline run on past its poles, and for any other curve.
 fn strays(curve: &Curve, over: Extent1d, flat: (Point3, Vec3), tubes: [Quadric; 2]) -> Option<Ivl> {
     let iv = |v: Vec3| v.map(Ivl::from);
     let pt = |p: Point3| p.map(Ivl::from);
     let dot = |a: Vec3<Ivl>, b: Vec3<Ivl>| a.x * b.x + a.y * b.y + a.z * b.z;
     let len = |a: Vec3<Ivl>| (a.x.square() + a.y.square() + a.z.square()).sqrt();
-    // a centre and two half axes, each half axis empty for a point
-    let parts: Vec<(Point3<Ivl>, [Vec3<Ivl>; 2])> = match curve {
+    let none = iv(Vec3::ZERO);
+    let parts: Vec<Part> = match curve {
         Curve::Ellipse(e) => {
             let axis = |v: scx_num::math::UnitVec3, r: Length| iv(v.as_vec()) * Ivl::from(r.mm());
             let f = e.frame();
             let half = [axis(f.x(), e.semi_x()), axis(f.y(), e.semi_y())];
-            vec![(pt(f.origin()), half)]
+            vec![(pt(f.origin()), none, half)]
         }
-        c if straight(c) => [over.min(), over.max()]
-            .map(|t| (pt(c.point(t)), [iv(Vec3::ZERO); 2]))
+        Curve::Line(l) => [over.min(), over.max()]
+            .map(|t| (pt(l.origin()), iv(l.direction()) * Ivl::from(t), [none; 2]))
             .to_vec(),
+        Curve::Nurbs(n) if straight(curve) => {
+            let own = n.domain();
+            if !(own.min() <= over.min() && over.max() <= own.max()) {
+                return None;
+            }
+            // the curve is stored as `w P` and `w` where it has weights
+            let poles: Vec<_> = match (n.weighted_points(), n.weights()) {
+                (Some(p), Some(w)) => (p.iter().zip(w))
+                    .map(|(p, &w)| p.map(|x| Ivl::from(x) / Ivl::from(w)))
+                    .collect(),
+                (None, None) => n.points().iter().map(|p| p.map(Ivl::from)).collect(),
+                _ => return None,
+            };
+            (poles.into_iter())
+                .map(|[x, y, z]| (Point3::new(x, y, z), none, [none; 2]))
+                .collect()
+        }
         _ => return None,
     };
     let mut most = 0.0_f64;
-    for (c, half) in parts {
+    for (base, to, half) in parts {
         let n = iv(flat.1);
-        let off = dot(c - pt(flat.0), n);
+        let off = dot(base - pt(flat.0) + to, n);
         let [a, b] = half.map(|h| dot(h, n));
         let off_plane = Ivl::from(off.mag()) + (a.square() + b.square()).sqrt();
         for q in tubes {
@@ -695,7 +719,7 @@ fn strays(curve: &Curve, over: Extent1d, flat: (Point3, Vec3), tubes: [Quadric; 
             let two = Ivl::from(2.0);
             let apart = ((aa - bb).square() + (two * dot(a, b)).square()).sqrt();
             let long = Ivl::from(((aa + bb + apart) / two).hi.max(0.0)).sqrt();
-            let far = (len((c - pt(o)).cross(d)) + long) / len(d) - Ivl::from(r);
+            let far = (len((base - pt(o) + to).cross(d)) + long) / len(d) - Ivl::from(r);
             let all = (Ivl::from(far.hi.max(0.0)) + off_plane).hi;
             if !all.is_finite() {
                 return None;
@@ -1039,6 +1063,56 @@ mod tests {
         let flat = (Point3::new(0.0, c, 0.0), y);
         let far = strays(&chord.into(), over, flat, leaning()).unwrap();
         assert!((far.hi - 2.0 * c * cos).abs() < 1e-9, "{far:?}");
+    }
+
+    /// A straight rim is read from what is stored, not from its evaluated ends (review 1327V): 2^38 from
+    /// zero both ends round to 50 from the axes' crossing, on the tubes, and the line reaches
+    /// 2e-5 past them. The same line a little shorter is held, there as at zero.
+    #[test]
+    fn a_far_straight_rim_is_read_as_it_is_stored() {
+        let r = 40.0;
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        for from in [0.0, 274_877_906_944.0 + 256.0] {
+            let o = Point3::new(from, 0.0, 0.0);
+            let tubes = [0.8, -0.8].map(|s| Quadric::Cylinder(o, Vec3::new(0.6, s, 0.0), r));
+            let line: Curve = scx_curve::Line::new(o, Vec3::new(1.0, 0.0, 0.0))
+                .unwrap()
+                .into();
+            let far = |half: f64| {
+                let over = Extent1d::new(-half, half).unwrap();
+                strays(&line, over, (o, y), tubes).unwrap().hi
+            };
+            let out = far(50.000_025);
+            assert!((out - 2e-5).abs() < 1e-9, "{from}: {out}");
+            assert!(far(50.0) < 1e-9 && far(49.999_975) < 1e-9, "{from}");
+        }
+        // the poles of a spline of two, with weights and without, and none past them
+        let spline = |half: f64, weights| {
+            let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let poles = vec![[-half, 0.0, 0.0], [half, 0.0, 0.0]];
+            Curve::Nurbs(
+                scx_nurbs::NurbsCurve::new(knots, poles, weights)
+                    .unwrap()
+                    .into(),
+            )
+        };
+        let tubes =
+            [0.8, -0.8].map(|s| Quadric::Cylinder(Point3::ORIGIN, Vec3::new(0.6, s, 0.0), r));
+        for weights in [None, Some(vec![1.0, 3.0])] {
+            let far = |half: f64, end: f64| {
+                let over = Extent1d::new(0.0, end).unwrap();
+                strays(
+                    &spline(half, weights.clone()),
+                    over,
+                    (Point3::ORIGIN, y),
+                    tubes,
+                )
+            };
+            let out = far(50.000_025, 1.0).unwrap().hi;
+            assert!((out - 2e-5).abs() < 1e-9, "{weights:?}: {out}");
+            assert!(far(49.999_975, 1.0).unwrap().hi < 1e-9, "{weights:?}");
+            assert!(far(49.0, 1.001).is_none(), "{weights:?}");
+        }
     }
 
     /// A chamfer with both ends of an edge on the cap's plane and its middle behind it is not on the
