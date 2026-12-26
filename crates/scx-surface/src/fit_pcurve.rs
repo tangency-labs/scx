@@ -3574,11 +3574,14 @@ impl SpanCertificate<2> for EdgeGap<'_> {
             // the span is known to reach). A straddling bracket's lower end may be under what
             // was seen; ranked by it, the span not proved within would lose to the spans left
             // unproven (ranked by what was seen on them), and the search would halve one of
-            // those to the rounding, never this one (PF1905).
+            // those to the rounding, never this one (PF1905). Where the samples stand above the
+            // proved upper end, the rest is their own rounding: the image's parameter is rounded
+            // too, and on a net that runs far to a step of it that is more than
+            // [`point_rounding`] allows (PF9321).
             *slot = match gap(span, budget, stop) {
                 Ok(b) => Certified {
                     bound: b.upper(),
-                    lower: b.lower().max(at),
+                    lower: b.lower().max(at).min(b.upper()),
                     method: Method::Interval,
                     floor: false,
                 },
@@ -3587,7 +3590,7 @@ impl SpanCertificate<2> for EdgeGap<'_> {
                     why: Short::Precision,
                 }) => Certified {
                     bound: reached.upper(),
-                    lower: reached.lower().max(at),
+                    lower: reached.lower().max(at).min(reached.upper()),
                     method: Method::Interval,
                     floor: true,
                 },

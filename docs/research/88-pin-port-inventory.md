@@ -171908,3 +171908,49 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
   gave no answer on them within 60 s, so they are not shown clean (PF9876). PF9121 settles the rounding of a seam's own line, not that of the walls'
   frames or a crossing between the quarter samples.
 - **Not touched.** The undecided check (PF9367). Pin: right in none (docs/12, `leaning-cone-tip-a-hair-past-a-face`).
+
+### PF9321 as built (12-25, PR #556 by voki6)
+
+**An interval blend at exactly a knot takes the control as it stands.** `scx-nurbs` `piece_bounds::blossom` and `scx-surface` `gap/compose.rs` `blossom` run de Boor's step in intervals.
+At the left or right knot of the step the blend is one of its two controls; it was made by `0 a + 1 b` with both factors rounded outward.
+
+- Taken only where the knot interval has a length and the argument is the knot to the bit (`-0` for `0` too). In compose the argument has to be one number; an interval that only touches the knot is blended as before.
+- The callers were read. A parameter that is rounded comes as an interval that holds it (a halving's middle, a net moved by a period), so none leaned on the width the arithmetic added. The rounding of a conic's
+  form is counted apart (`ellipsoid.rs` `rounding`), and `P w` against the stored product is a hull made before the blossom.
+- **Ours:** `enclosed_piece` answers `None` for a control that is not a number. The arithmetic used to widen it to the whole line; a copy would hand it on. Curves and nets hold finite numbers only, so no caller meets it today.
+- **Ours, one reader of the width:** a pcurve fit's span takes the larger of its proved lower end and what its samples saw (`fit_pcurve.rs` `EdgeGap`). The samples round the image's parameter, 1e-10 mm a step on a net that runs 2^20 mm to
+  its unit. The old upper end was wide enough to hide that; the exact one is not, and the fit was refused with a `Defect` (`valley_lune`, a round on a folded top). What the samples see is now held under the proved upper end.
+- **Open: a clean check is lost.** The drafted block of `spline_round_shell`, wall 3 degrees out, hollowed 2.45 to 2.9 under Sample: the same volume as before, but the Full check leaves one face pair undecided (`SsiRefused`, `Unresolved`, 8.6e-6,
+  beside the rail of round and wall). Thinner walls and the wall drafted in are as before. One span of the rail straddled its aim of 5e-6 (bracket up to 5.078e-6) and was halved again; now it is proved at 4.984e-6 and kept. The fit is right; the rail
+  uses more of the allowance (9.84e-6 on the round for 9.17e-6), and the check does not settle the contact there. `a_sampled_shell_moves_the_round_in_place_on_a_wall_drafted_out` is red until it does.
+  Closed by row PF9421, below.
+- **Cost,** instructions of whole test groups (op, volume and Full check), one core, copies off and on: `loft_runs` 17.95 G to 17.35 G, `sc_loft_rounds` 38.18 to 37.30, `loft_sheet`, `sweep_solid`, `sc_b13` and `net_runoff` within 0.25 % (each lower).
+- slow-downs: `sweep_open` 190.0 G to 195.3 G. Two bodies carry it, tilted chains filled at a corner beside an arc: 34.18 to 37.85 G and 20.89 to 22.61 G. In the second the composed gaps themselves take less, 1196 units for 1575 over the same
+  345 calls, and give smaller errors; what grows is the test's Full check, whose crossing bands are read to the errors the body records. Not taken further.
+- Tests: the author's two; `a_control_point_that_is_no_number_gives_no_piece`, `only_the_knot_itself_takes_a_control_as_it_stands`.
+- sampled: none. retries: none. pin: not asked, both are our own enclosures.
+
+### PF9421 as built (12-26)
+
+**Each side of a shared edge is measured on its own, so a rail may use its whole allowance.** Sampled shells of `spline_round_shell`'s block, drafted 3 degrees out, ended with the pair of wall and round undecided where PF9321's rail stands 4.95e-6 off the wall.
+
+- Cause: the bands beside the rail were not proved, and the pair asked whole is refused. The rail lies on the round to 2e-13, but the round's side was read at the edge's record, 4.85e-6, which is the wall's gap. Its bound is that and the
+  link between the two images, 5.02e-6: 9.86e-6 of the allowance's 1e-5, and the slacks took the rest. On main the same sum was 9.66e-6, so it passed by luck of the fit.
+- `band.rs` `fitted` measures both images for this. It sizes each side's cap from nine samples; they miss the wall's farthest place, the wall passed its cap, and the round's measurement was dropped with it. Now a side past its cap keeps its
+  record and is measured no further, and the other keeps its own bound.
+- The side that keeps its record is as well bounded as the record is (`trim_bound_by`): certified with the lifts searched, an estimate the gate owes for with the lifts sampled.
+- **At a cut.** A net with a period closes only to within the scale its period was shown at, and a measured image that met the cut left that step out: no partial counts it. 1e6 mm out, an image that missed the edge by 4.95e-6 at its end was
+  bounded at 1.1e-8, and with one side past its cap that bound was kept. The measure against the edge, the link between the images and the tangent the linked bands follow now read the net's copies laid end to end (`band/unrolled.rs`,
+  `NurbsSurface::repeated`) and hold their stated gap. A definition that repeats and states no such gap is not measured over its cut (a revolution's turn has none).
+  The copies are counted first, and an image over more than 2^22 numbers of them is not measured; the rest are charged before they are laid. That pays for the image, not for the way into the face, which goes by the
+  partials: what a strip may step by over a cut (`over_cuts`) is held by the side as a procedural net's pad is, in its depth and in the link. An analytic face holds nothing, told from its kind: its pcurve may have no finite enclosure (a cone's under a slanted cut). Both gaps are known over the other parameter's domain; past an open end of that the two rows part further as the net's end pieces run on, so the gap is taken `(1 + 2 d / h)^p` times at `d` past an end whose span is `h` long (`grown`; rows that cross at 1e6 mm, 4.95e-6 apart at the end, are 1.5e-5 apart one length on, as it says), and on a net with weights each side's speed over that way is added instead (`run_on`). A rail's pcurve does go past such an end, by 7.7e-8 of 21.8 on the shell above, where the rows are 5e-14 apart. A strip's reach is held to the hull of the face's box and its pcurve, which every way of it stays in, and the end rows are charged before they are read. The drafted wall and its round are closed nets whose ends stand 1.0e-8 and 4.3e-10 apart, and the rail runs round both. The same step in bands that did not need it is row PF9624.
+- The proofs of a band that rests on one measured side spend no more than the edge's share of the pair's budget; laying the edge and measuring its sides draw on the pair's budget as before. Without that share a tapered thread's flank (`024-internal-rc-1-2-taper`), clean before by asking its pair whole, spent the pair's units on
+  its new band and ended undecided.
+- No allowance, cap or count is changed, and nothing is asked of the fit. A measured bound is certified.
+- **Table:** walls 2.30 to 3.00 by 0.05, 3 degrees out and in, Prove and Sample, 60 shells. Clean at Full: main 52, with PF9321 39, now 52, the same ones, each volume as before to the last digit printed. The 13 were 2.35 to 2.95, drafted out, Sample. The other eight are as on
+  main: six refused by the shell (drafted in, 2.40, 2.65 and 2.70), and drafted in at 2.95 the pair of the cavity's top and round undecided in both modes.
+- **Controls** (`faces_cross_rail.rs`): a wall that comes back up through the sheet beside such a rail is found at 2.5 and 5 times the allowance, in both orders, turned and 2 m away; where the rail weaves about the edge the search stops
+  undecided. The same verdicts as without the change. A crossing that stays within twice the allowance of the edge is read as the edge's own, before and after (row PF9566).
+- sampled: none. retries: none. pin: its check asks no pair of faces.
+- slow-downs: a band that was not tried before spends up to the edge's share, once for each such edge; the pair's grant is as it was. That thread's body on CI: 17.0 s to 17.1 s in three runs, for 10.5 s in one.
+- Tests: `a_side_past_its_cap_leaves_the_other_its_own_bound` (red before), `a_side_past_its_cap_leaves_a_step_at_a_cut_in_the_other` and `an_image_over_a_cut_is_no_nearer_than_its_step`, `a_strip_over_a_cut_holds_its_step_though_its_pcurve_meets_none`, `a_cut_past_an_open_end_across_holds_what_its_rows_part_by_there`, the two of `unrolled.rs`, `faces_cross_rail.rs`, and PF9321's red test.

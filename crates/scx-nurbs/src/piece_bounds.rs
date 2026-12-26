@@ -287,8 +287,9 @@ impl NurbsCurve<3> {
 /// homogeneous curve whose control points `(w P, w)` are enclosed by `points`: the blossoms
 /// `B(lo^(p-k), hi^k)`, each enclosed, so they hold those of every curve whose control points
 /// `points` hold. Past either end of the domain the end span's polynomial continues, as a
-/// curve's does. `None` where `[lo, hi]` is not such a piece or `points` are not one for each
-/// basis function.
+/// curve's does. `None` where `[lo, hi]` is not such a piece, or `points` are not one for each
+/// basis function or one of the span's has an end that is not a number: at a knot a control
+/// point is taken as it stands, so no arithmetic would widen it to the whole line.
 #[must_use]
 pub fn enclosed_piece(
     knots: &KnotVector,
@@ -298,6 +299,13 @@ pub fn enclosed_piece(
 ) -> Option<Vec<[Ivl; 4]>> {
     let span = piece_span(knots, lo, hi)?;
     let points = points.get(span.checked_sub(knots.degree())?..=span)?;
+    if points
+        .iter()
+        .flatten()
+        .any(|x| x.lo.is_nan() || x.hi.is_nan())
+    {
+        return None;
+    }
     coefficients_on(points, knots, span, lo, hi).collect()
 }
 
@@ -372,6 +380,17 @@ fn blossom(
             // alpha = (x - U[j]) / (U[j + p + 1 - r] - U[j]), j = span - p + i.
             let j = span - p + i;
             let (&uj, &uk) = (knots.get(j)?, knots.get(j + p + 1 - r)?);
+            // With a positive knot interval an endpoint selects one
+            // control exactly. Repeated knots make this common on full spans.
+            if uj < uk {
+                if x == uk {
+                    continue;
+                }
+                if x == uj {
+                    *d.get_mut(i)? = *d.get(i - 1)?;
+                    continue;
+                }
+            }
             let den = Ivl::from(uk) - Ivl::from(uj);
             let alpha = (Ivl::from(x) - Ivl::from(uj)) / den;
             let beta = (Ivl::from(uk) - Ivl::from(x)) / den;
@@ -616,6 +635,71 @@ mod tests {
         )
         .unwrap();
         assert_eq!(arc.bezier_piece(0.4, 0.41), None);
+    }
+
+    #[test]
+    fn a_whole_bezier_span_keeps_the_enclosed_controls_exactly() {
+        let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.]).unwrap();
+        let net: Vec<_> = (0..7)
+            .map(|i| {
+                let x = f64::from(i);
+                [
+                    Ivl::new(x, x + 0.125),
+                    Ivl::from(-x),
+                    Ivl::from(1e8 + x),
+                    Ivl::from(1. + x),
+                ]
+            })
+            .collect();
+        assert_eq!(enclosed_piece(&knots, &net, 0., 1.).unwrap(), net[..4]);
+        assert_eq!(enclosed_piece(&knots, &net, 1., 2.).unwrap(), net[3..]);
+        let part = enclosed_piece(&knots, &net, 1., 1.5).unwrap();
+        assert_eq!(part[0], net[3]);
+        assert!(part[3][1].lo <= -4.5 && part[3][1].hi >= -4.5);
+    }
+
+    /// A control point that is not a number gives no piece, whether its place in the span is
+    /// read at a knot or inside; one known only to lie on the whole line stays that, and does not
+    /// reach the coefficients that do not depend on it.
+    #[test]
+    fn a_control_point_that_is_no_number_gives_no_piece() {
+        let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let one = [Ivl::from(1.0); 4];
+        for bad in 0..3 {
+            for x in [Ivl::from(f64::NAN), Ivl::new(0.0, f64::NAN)] {
+                let mut net = [one; 3];
+                net[bad][1] = x;
+                assert_eq!(enclosed_piece(&knots, &net, 0.0, 1.0), None);
+                assert_eq!(enclosed_piece(&knots, &net, 0.25, 0.5), None);
+            }
+        }
+        let mut net = [one; 3];
+        net[2][0] = Ivl::whole();
+        assert_eq!(enclosed_piece(&knots, &net, 0.0, 1.0).unwrap(), net);
+        let inside = enclosed_piece(&knots, &net, 0.0, 0.5).unwrap();
+        assert_eq!(inside[0], one);
+        assert_eq!(inside[2][0], Ivl::whole());
+    }
+
+    /// Repeated knots inside, minus zero for zero, and an argument one step off a knot: at the knot
+    /// the control is taken, beside it the blossom is still held.
+    #[test]
+    fn only_the_knot_itself_takes_a_control_as_it_stands() {
+        let knots = KnotVector::new(2, vec![-1., -1., -1., 0., 0., 1., 1., 1.]).unwrap();
+        let net: Vec<[Ivl; 4]> = [3.0, 5.0, 11.0, 6.0, 2.0]
+            .map(|x| [Ivl::from(x), Ivl::from(-x), Ivl::from(0.1), Ivl::from(1.0)])
+            .to_vec();
+        for zero in [0.0, -0.0] {
+            assert_eq!(enclosed_piece(&knots, &net, -1.0, zero).unwrap(), net[..3]);
+            assert_eq!(enclosed_piece(&knots, &net, zero, 1.0).unwrap(), net[2..]);
+        }
+        // `B(a, a) = 11 (1 - a)^2 + 12 a (1 - a) + 2 a^2 = 11 - 10 a + a^2`, `a` just past the
+        // double knot: 1.25 steps of a double under 11, so between two of them
+        let a = f64::EPSILON;
+        let c = enclosed_piece(&knots, &net, a, 1.0).unwrap();
+        let step = 8.0 * f64::EPSILON;
+        assert!(c[0][0].lo <= 11.0 - 2.0 * step && c[0][0].hi >= 11.0 - step);
+        assert_eq!(c[2], net[4]);
     }
 
     /// `(x, y, z, w) = (u^2, 1 / 1024 + u, 0, 1)` as a quadratic on knots 0, 1, 2: over `[1.5, 3]`,
