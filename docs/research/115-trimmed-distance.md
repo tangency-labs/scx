@@ -257,3 +257,53 @@ ellipse, an oblique wall and planar caps. At (7/4, 0, 1) the rim is
 1/4 mm away. The nearer wall gives signed distance −√2/8 mm. This
 case needs the stationary check when inversion lands near the trim.
 The examples still assume a correct nearest point on each rim edge.
+
+## When an exterior foot leaves only the rim
+
+The [ImplicitCAM comparison](https://gist.github.com/h0witzer/0faa26f74cffc543145837b3ddc445d6)
+suggested a direct test for surfaces of revolution. On a cylinder,
+single cone nappe, sphere or ring torus, rotate a point at fixed height
+and radius towards the query's azimuth. This decreases its squared
+distance unless it is already aligned or the angular choice ties.
+In that half-plane the remaining problem is distance to a line, ray,
+semicircle or circle. At a pole the same test applies by continuity
+along the aligned meridian. A nearest latitude on the axis can tie over
+a circle. The sphere centre and the torus tube centre also give connected
+sets of minima. Thus any interior minimum belongs to the same connected
+set as the exterior foot. To reach it the set crosses the searched rim.
+
+Use this argument only for a strictly exterior foot with a nonempty rim.
+A horn torus does not qualify. At registration the snapshot checks the
+trim curves against the cone apex and the sphere poles. If any check
+fails the shortcut stays disabled for that snapshot. The earlier
+support bounds and stationary checks remain available.
+
+An edge search is a separate obligation. The nearest point on an entire
+ellipse can be outside an arc while a second local minimum lies within it.
+Parabolas and hyperbolas also have this problem. The verifier declines
+an otherwise competitive rim if the whole-conic foot lies outside the
+arc or if the spline interval extends beyond the searched knot range.
+This applies to competing faces too. It cannot repair an edge query
+already marked exact by the underlying kernel.
+
+### Reproducible probe comparison
+
+The 55 public STEP Tools files listed in the ImplicitCAM manifest at
+`5aa4c06` were verified by byte count and SHA-256. The runner in #600
+accepted 34 single solids, with 32 deterministic box and 32 rim queries
+each. Twenty imports were refused and one timed out at 45 seconds. Its
+longer retry reported an open pcurve loop. These probes differ from
+the random and near-surface probes in the original comparison.
+
+| Probe group | #594 | With these checks |
+| --- | ---: | ---: |
+| Box | 910 / 1088 | 1052 / 1088 |
+| Rim | 932 / 1088 | 1037 / 1088 |
+| Both | 1842 / 2176 | 2089 / 2176 |
+| Work units | 1218358 | 1310806 |
+
+The 1822 common answers were identical. The guarded search answered
+267 more probes and declined 20 earlier ones. Of those 267, 221 could
+be compared on valid single solids in Open CASCADE. Signs agreed and
+the largest observed absolute difference was below 1.8e-12 mm. This
+sample establishes neither a general error bound nor clearance for a tool.

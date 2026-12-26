@@ -115,7 +115,7 @@ fn cell_bounds_enclose_interior_and_exterior() -> Result<(), Error> {
 }
 
 #[test]
-fn upper_estimate_from_conical_wall_has_no_signed_distance() -> Result<(), Error> {
+fn a_conical_wall_cannot_hide_a_closer_cap() -> Result<(), Error> {
     let made = scx_make::cone(
         &Frame::WORLD,
         [Length::from_mm(3.), Length::from_mm(2.)],
@@ -125,10 +125,23 @@ fn upper_estimate_from_conical_wall_has_no_signed_distance() -> Result<(), Error
     .map_err(|_| Error::Invalid)?;
     let src = BrepSolid::new(made.body, 100_000)?;
     let p = [0., 1., 8.];
+    // The first pass alone still has an upper estimate. All of the
+    // solid lies below z=7 and (0,1,7) belongs to the top disk.
+    let first = closest_to_point(
+        &src.body,
+        &src.faces,
+        &[],
+        Point3::from(p),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map_err(query_error)?
+    .ok_or(Error::Unknown)?;
+    assert!(!first.exact);
     let hit = src.closest(Point3::from(p))?;
-    assert!(!hit.exact);
+    assert!(hit.exact);
     assert!((hit.distance.mm() - 1.).abs() < 1e-12);
-    assert_eq!(src.signed_distance(p), Err(Error::Unknown));
+    assert!((src.signed_distance(p)? - 1.).abs() < 1e-12);
     Ok(())
 }
 
@@ -641,5 +654,60 @@ fn a_tilted_support_rejects_a_rounded_false_tie() -> Result<(), Error> {
     assert!(test(Point3::new(0., 1., 0.))?);
     assert!(!test(Point3::new(f64::from_bits(1), 1., 0.))?);
     assert!(!test(w)?);
+    Ok(())
+}
+
+#[test]
+fn outside_conic_feet_can_miss_a_closer_arc_point() -> Result<(), Error> {
+    use scx_brep::EdgeShape;
+    use scx_curve::{Curve, Ellipse, Hyperbola, Parabola};
+    use scx_num::{extent1d::Extent1d, frame::Sense};
+    let f = Frame::WORLD;
+    let sense = Sense::Forward;
+    let mm = Length::from_mm;
+    let ellipse = Ellipse::new(f, mm(75.), mm(15.), sense).map_err(|_| Error::Invalid)?;
+    let parabola = Parabola::new(f, mm(1.), sense).map_err(|_| Error::Invalid)?;
+    let hyperbola = Hyperbola::new(f, mm(1.), mm(1.), sense).map_err(|_| Error::Invalid)?;
+    for (curve, start, end, middle, p) in [
+        (
+            Curve::Ellipse(ellipse),
+            core::f64::consts::FRAC_PI_2,
+            2.3,
+            2.,
+            Point3::new(-30., -1., 0.),
+        ),
+        (
+            Curve::Parabola(parabola),
+            0.75,
+            1.25,
+            1.,
+            Point3::new(3.25, -0.25, 0.),
+        ),
+        (
+            Curve::Hyperbola(hyperbola),
+            0.6,
+            0.8,
+            core::f64::consts::LN_2,
+            Point3::new(3.125, -0.375, 0.),
+        ),
+    ] {
+        let interval = Extent1d::new(start, end).ok_or(Error::Invalid)?;
+        let d = curve.point(middle).distance(p);
+        assert!(d < curve.point(start).distance(p) && d < curve.point(end).distance(p));
+        assert!(!covered_edge(&EdgeShape::Curve { curve, interval }, p));
+    }
+    Ok(())
+}
+
+#[test]
+fn ring_shortcut_excludes_a_horn() -> Result<(), Error> {
+    use scx_num::frame::Sense;
+    use scx_surface::{Surface, Torus};
+    let r = Length::from_mm(2.);
+    let horn = Torus::horn(Frame::WORLD, r, Sense::Forward).map_err(|_| Error::Invalid)?;
+    let ring = Torus::new(Frame::WORLD, Length::from_mm(5.), r, Sense::Forward)
+        .map_err(|_| Error::Invalid)?;
+    assert!(round_support(&Surface::Torus(ring)));
+    assert!(!round_support(&Surface::Torus(horn)));
     Ok(())
 }

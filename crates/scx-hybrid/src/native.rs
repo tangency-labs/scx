@@ -45,6 +45,7 @@ pub struct BrepSolid {
     // both forms of pruning for this snapshot.
     boxes: Option<Vec<Extent3d>>,
     index: Option<index::FaceIndex>,
+    round_domains: bool,
     legacy_limit: Option<u64>,
     bounds: Aabb,
     primitive: Option<Primitive>,
@@ -52,6 +53,57 @@ pub struct BrepSolid {
 
 fn query_error(err: BodyqError) -> Error {
     kernel_error(err.kind())
+}
+
+// The closest point on the entire supporting surface was removed.
+// On a surface of revolution, the nearest angle is the query's azimuth
+// (every angle ties on the axis). At that angle the meridian is a line,
+// ray or circle. All local minima form one connected set of global
+// minima, including the circle-centre tie. If any survived in the
+// interior, this set would have crossed the searched boundary.
+fn round_support(surface: &scx_surface::Surface) -> bool {
+    use scx_surface::Surface;
+    match surface {
+        Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Cone(_) => true,
+        Surface::Torus(t) => t.major().mm() > t.minor().mm(),
+        _ => false,
+    }
+}
+
+// A trim can continue slightly past a pole. Do not apply the meridian
+// argument to the reflected part of a sphere or the cone's other nappe.
+fn within_latitudes(face: Face<'_>) -> bool {
+    use scx_nurbs_surface::ParamAxis::V;
+    match face.surface() {
+        scx_surface::Surface::Cone(c) => face
+            .uses()
+            .all(|u| u.geom().stays(V, c.pole().v, c.slope() > 0.)),
+        scx_surface::Surface::Sphere(_) => face
+            .uses()
+            .all(|u| u.geom().stays(V, 0., true) && u.geom().stays(V, 1., false)),
+        _ => true,
+    }
+}
+
+// The kernel compared both endpoints and the foot when present.
+// A conic arc can have another interior minimum even when the global
+// foot lies beyond its ends. A spline search clips at the end knots.
+fn covered_edge(shape: &scx_brep::EdgeShape, p: Point3) -> bool {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    match shape {
+        EdgeShape::Collapsed => true,
+        EdgeShape::Curve { curve, interval } => match curve {
+            Curve::Line(_) | Curve::Circle(_) => true,
+            Curve::Nurbs(n) => {
+                interval.min() >= n.domain().min() && interval.max() <= n.domain().max()
+            }
+            Curve::Ellipse(_) | Curve::Parabola(_) | Curve::Hyperbola(_) => {
+                curve.invert(p, Some(interval)).is_ok_and(|i| i.is_inside())
+            }
+            _ => false,
+        },
+    }
 }
 
 impl BrepSolid {
@@ -98,9 +150,11 @@ impl BrepSolid {
             .faces()
             .map(Face::bounding_box)
             .collect::<Option<Vec<_>>>();
+        let round_domains = body.faces().all(within_latitudes);
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
             boxes,
+            round_domains,
             primitive: Primitive::recognize(&body),
             body,
             faces,
@@ -191,6 +245,16 @@ impl BrepSolid {
                 continue;
             }
             let exterior = foot.side == Some(UvSide::Outside) && face.uses().next().is_some();
+            // A competing face can also contribute an unfinished rim.
+            for u in face.uses() {
+                scx_field::charge(budget, stop, 1)?;
+                if !covered_edge(u.edge().shape(), p) {
+                    return Ok(false);
+                }
+            }
+            if exterior && self.round_domains && round_support(face.surface()) {
+                continue;
+            }
             if let scx_surface::Surface::Sphere(s) = face.surface() {
                 let gap = support::sphere(s, p);
                 // The trim edges have already been searched. If even
@@ -206,9 +270,6 @@ impl BrepSolid {
                 face.surface(),
                 scx_surface::Surface::Sphere(_) | scx_surface::Surface::Nurbs(_)
             ) {
-                for _ in face.uses() {
-                    scx_field::charge(budget, stop, 1)?;
-                }
                 // All rim edges have already been compared. The spline
                 // control hull can exclude a closer interior point even
                 // when inversion lands inside the trim coincidence band.
@@ -277,9 +338,6 @@ impl BrepSolid {
             };
             // Never use a face's own upper estimate to dismiss that face.
             if hit.member != Entity::Face(id) {
-                for _ in face.uses() {
-                    scx_field::charge(budget, stop, 1)?;
-                }
                 let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
                 if support::farther(gap, p, hit, zone, rim) {
                     continue;
