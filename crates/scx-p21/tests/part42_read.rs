@@ -2089,6 +2089,42 @@ fn solid_sweeps() {
 
 /// A solid no size makes is refused at itself, and one whose placement has a fault through it.
 #[test]
+fn solid_discs() {
+    let disc = |sizes: &str, units| solid(&format!("SWEPT_DISK_SOLID('',#7,{sizes})"), units);
+    for (sizes, inner_radius, span) in [
+        ("2.,1.,0.,50.", Some(25.4), [0.0, 50.0]),
+        ("2.,$,-90.,270.", None, [-90.0, 270.0]),
+    ] {
+        // What a parameter counts is of its curve: it stays as it is written.
+        let want = Solid::SweptDisk {
+            directrix: 7,
+            radius: 2.0 * 25.4,
+            inner_radius,
+            span,
+        };
+        assert_eq!(disc(sizes, INCH_DEG), Ok(want), "{sizes}");
+    }
+    for (sizes, why) in [
+        ("0.,$,0.,1.", InvalidValue::SolidSize),
+        ("-2.,$,0.,1.", InvalidValue::SolidSize),
+        ("2.,0.,0.,1.", InvalidValue::SolidSize),
+        ("2.,-1.,0.,1.", InvalidValue::SolidSize),
+        ("2.,2.,0.,1.", InvalidValue::SolidRing),
+        ("2.,3.,0.,1.", InvalidValue::SolidRing),
+        ("2.,1.,1.,1.", InvalidValue::SolidSpan),
+        ("2.,1.,1.,0.", InvalidValue::SolidSpan),
+    ] {
+        let want = P21Error::entity(9, EntityCause::Invalid(why));
+        assert_eq!(disc(sizes, MM), Err(want), "{sizes}");
+    }
+    for sizes in ["$,1.,0.,1.", "2.,1.,$,1.", "2.,1.,0.,$", "2.,1.,0."] {
+        assert_eq!(disc(sizes, MM).unwrap_err().name(), "bad_param", "{sizes}");
+    }
+}
+
+/// A size that is none and an entity that is no solid are refused by name, at the solid; a wrong
+/// placement at itself.
+#[test]
 fn solid_refusals_say_why() {
     let invalid = |why| P21Error::entity(9, EntityCause::Invalid(why));
     for (record, why) in [

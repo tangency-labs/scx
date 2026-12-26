@@ -552,6 +552,20 @@ pub enum Solid {
         /// the whole turn is read, else the same.
         written: f64,
     },
+    /// `SWEPT_DISK_SOLID`: a disc, or a ring, moved along a curve that its centre is on and that it
+    /// is square to.
+    SweptDisk {
+        /// `directrix`, the curve (entity id).
+        directrix: u64,
+        /// `radius`.
+        radius: f64,
+        /// `inner_radius`, below the other, of a ring.
+        inner_radius: Option<f64>,
+        /// `start_param` and `end_param`, the one below the other: the parameters of the directrix
+        /// that the centre is moved between, as the file writes them. On a conic they are angles in
+        /// the unit of the file.
+        span: [f64; 2],
+    },
     /// `CSG_SOLID`: what the root of a tree is.
     Csg {
         /// `tree_root_expression` (entity id): a primitive, one of the above or one that is not

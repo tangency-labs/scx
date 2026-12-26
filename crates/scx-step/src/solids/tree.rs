@@ -313,6 +313,12 @@ impl Tree {
         self.nodes.len() - 1
     }
 
+    /// Whether a disc swept along a curve is one of the nodes.
+    pub(super) fn has_disc(&self) -> bool {
+        let disc = |n: &Node| matches!(n.what, What::Solid(Plan::Swept(_)));
+        self.nodes.iter().any(disc)
+    }
+
     /// How many nodes are made of each.
     fn uses(&self) -> Vec<usize> {
         let mut uses = vec![0; self.nodes.len()];

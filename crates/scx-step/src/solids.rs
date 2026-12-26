@@ -1,16 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! The solids a file gives by their construction alone, not by their faces: the primitives of
 //! ISO 10303-42 (`BLOCK`, `SPHERE`, ...), the areas and faces swept along a line or round an
-//! axis (`EXTRUDED_AREA_SOLID`, ...), the solids of trees (`CSG_SOLID`): one primitive, or what
-//! operations (`BOOLEAN_RESULT`) make of solids of any kind and of half spaces, and the copies of
-//! solids (`SOLID_REPLICA`).
+//! axis (`EXTRUDED_AREA_SOLID`, ...), the discs and rings swept along a curve (`SWEPT_DISK_SOLID`),
+//! the solids of trees (`CSG_SOLID`): one primitive, or what operations (`BOOLEAN_RESULT`) make of
+//! solids of any kind and of half spaces, and the copies of solids (`SOLID_REPLICA`).
 //!
 //! In a `CSG_SHAPE_REPRESENTATION` the schema has a primitive stand only as the tree of a
 //! `CSG_SOLID`. The body is the `CSG_SOLID`, which has the name and the colour, and a fault is that
 //! of the node of the tree that has it. [`tree`] has the nodes in order, and the operations.
 //!
 //! `scx-make` makes each of the others, so what is here only says how the sizes and the placement
-//! of the file are those of its constructors, and [`area`] says what region is swept. The read
+//! of the file are those of its constructors, [`area`] says what region is swept, and [`disc`] what
+//! a disc is swept along. The read
 //! decides what the data alone does ([`plan()`]): a body with a fault there is
 //! [`Skipped`](crate::Skipped) with it. The build ([`build()`]) makes the body, in the document's
 //! resolution, and a body it cannot make is [`Unbuilt`](crate::Unbuilt).
@@ -20,6 +21,7 @@
 //! by faces.
 
 mod area;
+mod disc;
 mod tree;
 
 use std::f64::consts::TAU;
@@ -50,8 +52,12 @@ use crate::import::{BuildError, Note};
 use crate::units::Resolved;
 use crate::{ImportedBody, ShellPlan, SolidOrSheet};
 use area::Area;
+use disc::Disc;
 pub(crate) use tree::{ByFaces, Met};
 pub use tree::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
+
+/// What a body is planned as: what it is, and its shells.
+type Planned = (SolidOrSheet, Vec<ShellPlan>);
 
 /// Whether the body `#id` is given by its construction.
 pub(crate) fn is_constructed(ex: &Exchange, id: u64) -> bool {
@@ -77,6 +83,8 @@ enum Plan {
     /// The area turned about the y axis of its frame, by an angle; and that as the file gives it
     /// ([`Solid::Revolved`]).
     Revolved(Area, f64, f64),
+    /// The disc or ring swept along its curve.
+    Swept(Disc),
 }
 
 /// A primitive as its constructor takes it.
@@ -102,8 +110,8 @@ enum Primitive {
 /// # Errors
 ///
 /// What the data has wrong, at the entity that has it: the causes of the area ([`area::read`]), a
-/// placement whose directions make no frame, and an area that is moved along its plane or turned
-/// about an axis outside it.
+/// placement whose directions make no frame, an area that is moved along its plane or turned about
+/// an axis outside it, and those of the curve of a disc ([`disc::read`]).
 fn planned(
     ex: &Exchange,
     id: u64,
@@ -180,6 +188,15 @@ fn planned(
             let area = about.ok_or_else(|| invalid(InvalidValue::SolidAxis))?;
             return Ok(Plan::Revolved(area, angle, written));
         }
+        Solid::SweptDisk {
+            directrix,
+            radius,
+            inner_radius,
+            span,
+        } => {
+            let disc = disc::read(ex, directrix, span, (radius, inner_radius));
+            return Ok(Plan::Swept(disc.map_err(|e| e.within(id))?));
+        }
         _ => {
             let why = EntityCause::WrongType {
                 expected: "a solid this crate builds",
@@ -192,7 +209,8 @@ fn planned(
 }
 
 /// What the solid `#id` is planned as where [`tree::read()`] reads it: a solid of no shells, as the
-/// build reads it again. `met` has the nodes of the file's trees read before.
+/// build reads it again; and whether a swept disc stands in it. `met` has the nodes of the file's
+/// trees read before.
 ///
 /// # Errors
 ///
@@ -202,8 +220,9 @@ pub(crate) fn plan(
     id: u64,
     context: &Resolved,
     met: &mut Met,
-) -> Result<(SolidOrSheet, Vec<ShellPlan>), P21Error> {
-    tree::read(ex, id, context, met).map(|_| (SolidOrSheet::Solid, Vec::new()))
+) -> Result<(Planned, bool), P21Error> {
+    let tree = tree::read(ex, id, context, met)?;
+    Ok(((SolidOrSheet::Solid, Vec::new()), tree.has_disc()))
 }
 
 /// The body of `body`, a solid given by its construction, on what is left of `work`, and what of
@@ -230,8 +249,9 @@ pub(crate) fn build(
 ///
 /// [`BuildError::Malformed`] for an axis that leaves the plane along an area as large as the one it
 /// turns ([`Area::off_plane`]); the faults of the curves round a swept area and of that
-/// ([`Area::region`]); and [`BuildError::Solid`] with the constructor's refusal: a size within the
-/// document's resolution, an area on both sides of the axis it turns about.
+/// ([`Area::region`]), and of the curve of a disc ([`Disc::path`]); and [`BuildError::Solid`] with
+/// the constructor's refusal: a size within the document's resolution, an area on both sides of the
+/// axis it turns about, a disc that reaches past the centre of an arc it is swept along.
 fn made(
     ex: &Exchange,
     node: u64,
@@ -268,6 +288,13 @@ fn made(
                 notes.push(Note::TurnClosed { solid, written, by });
             }
             cx.metered(work, |cx| revolved(&region, &area.frame, angle, cx))
+        }
+        Plan::Swept(disc) => {
+            let (path, by) = disc.path(ex, node, context, cx, work)?;
+            if by > cx.doc.resolution().zone().mm() {
+                notes.push(Note::DirectrixMoved { solid: node, by });
+            }
+            cx.metered(work, |cx| disc.swept(&path, cx))
         }
     };
     made.map(|made| (made, notes)).map_err(|cause| {

@@ -1,0 +1,365 @@
+// Written for solidcorex. Apache-2.0.
+//! The part of a curve between two of its parameters, as a `SWEPT_DISK_SOLID` names the part of its
+//! directrix that the disc is swept along.
+//!
+//! ISO 10303-42 says how each curve counts its parameter. A line counts along its vector, a circle
+//! by the angle in the unit of the file, a polyline by its points, a trimmed curve from its first
+//! trim on and a replica as its parent. A composite curve counts along its segments, each as long as
+//! the parameter of its curve runs, or as a `REPARAMETRISED_COMPOSITE_CURVE_SEGMENT` says.
+
+use std::f64::consts::TAU;
+use std::sync::Arc;
+
+use scx_brep::op::Cx;
+use scx_curve::Curve;
+use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
+use scx_p21::error::{EntityCause, InvalidValue};
+use scx_p21::part42::geom::{Curve as FileCurve, Trim, TrimPreference};
+use scx_p21::{Exchange, P21Error, Param};
+
+use super::{
+    COMPOSITE, DEEP, Fault, MAX_DEPTH, Made, Pieces, Source, Work, near, parent_of, weight,
+};
+use crate::BuildError;
+use crate::geom::NotMade;
+use crate::geom::bounded::{self, CurvePiece, Feet};
+use crate::import::{DirectrixFault, GeomCause};
+use crate::skeleton::{fail, get, wrong};
+use crate::units::Resolved;
+
+/// A piece of a curve, between two corners of it where that is made of lines.
+pub(crate) struct Stretch {
+    /// The curve it is a piece of, one that is made of no other (entity id).
+    pub entity: u64,
+    /// The piece, run as the whole curve is.
+    pub piece: CurvePiece,
+    /// How much of the parameter of the whole it takes.
+    params: f64,
+    /// Whether that runs evenly along the parameter of the piece.
+    even: bool,
+}
+
+/// The pieces of the curve `#id` between its parameters `span`, the first below the other, one after
+/// another, read in the units of `context` on what is left of `budget`. And how far (mm) the ends
+/// were moved for it: one no farther from an end of the curve than the file's points may be from one
+/// another is that end, and two so near a whole turn of a circle are one.
+///
+/// # Errors
+///
+/// The fault of a curve that is not made, or [`BuildError::Directrix`].
+pub(crate) fn part(
+    ex: &Exchange,
+    context: &Resolved,
+    id: u64,
+    span: [f64; 2],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<(Vec<Stretch>, f64), BuildError> {
+    let mut of = Directrix {
+        work: Work::on(ex, *budget),
+        source: Source::of_space(ex, context),
+        made: Pieces::new(),
+        near: near(context),
+        angle: context.units.ang,
+    };
+    let part = of.part(id, span, cx);
+    // What was done is done, whether it is all made or not.
+    *budget = of.work.budget.unwrap_or(*budget);
+    part.map_err(|fault| of.work.ended(id, fault))
+}
+
+/// What the curves of a directrix are made with.
+struct Directrix<'a> {
+    work: Work<'a>,
+    source: Source<'a>,
+    made: Pieces,
+    /// How far (mm) a point may be from where it is said to be.
+    near: f64,
+    /// The unit of the file's angles, in radians.
+    angle: f64,
+}
+
+/// The curve under every trim and replica of `c`, and whether there is a trim.
+fn under(mut c: &FileCurve) -> (&FileCurve, bool) {
+    let mut trimmed = false;
+    loop {
+        c = match c {
+            FileCurve::SurfaceCurve { curve_3d, .. } => curve_3d,
+            FileCurve::Replica { parent, .. } => parent,
+            FileCurve::Trimmed { basis, .. } => {
+                trimmed = true;
+                basis
+            }
+            _ => return (c, trimmed),
+        };
+    }
+}
+
+impl Directrix<'_> {
+    fn part(&mut self, id: u64, span: [f64; 2], cx: &mut Cx<'_>) -> Made<(Vec<Stretch>, f64)> {
+        let e = get(self.work.ex, id)?;
+        if !COMPOSITE.into_iter().any(|n| e.has(n)) {
+            let curve = self.source.curve(id)?;
+            let (under, trimmed) = under(&curve);
+            // Those have no ends of their own.
+            let ends = trimmed || matches!(under, FileCurve::BSpline(_) | FileCurve::Polyline(_));
+            if !ends {
+                let round = matches!(under, FileCurve::Circle { .. } | FileCurve::Ellipse { .. });
+                return self.endless(id, &curve, round, span, cx);
+            }
+        }
+        let mut all = Vec::new();
+        let length = self.stretches(id, true, 0, cx, &mut all)?;
+        cut(id, all, length, span, self.near).map_err(Fault::Of)
+    }
+
+    /// The part of a curve with no ends, `round` one that closes.
+    fn endless(
+        &mut self,
+        id: u64,
+        curve: &Arc<FileCurve>,
+        round: bool,
+        span: [f64; 2],
+        cx: &Cx<'_>,
+    ) -> Made<(Vec<Stretch>, f64)> {
+        let [from, to] = span.map(|t| if round { t * self.angle } else { t });
+        let mut between = |to: f64| -> Made<Vec<CurvePiece>> {
+            let part = FileCurve::Trimmed {
+                basis: Arc::clone(curve),
+                trim_1: vec![Trim::Parameter(from)],
+                trim_2: vec![Trim::Parameter(to)],
+                sense: true,
+                preference: TrimPreference::Parameter,
+            };
+            let mut left = self.work.budget.unwrap_or_else(|| *cx.budget());
+            let mut feet = Feet {
+                near: self.near,
+                budget: &mut left,
+                stop: cx.stop,
+            };
+            let pieces = bounded::pieces(&part, &mut feet);
+            self.work.budget = Some(left);
+            pieces.map_err(|why| {
+                Fault::Of(if bounded::stopped(&why) {
+                    BuildError::Cancelled
+                } else {
+                    why.at(id)
+                })
+            })
+        };
+        let (mut pieces, mut moved) = (between(to)?, 0.0);
+        if round {
+            let off = (to - from - TAU).abs();
+            let by = off * pieces.first().and_then(pace).unwrap_or(f64::INFINITY);
+            if by <= self.near {
+                moved = by;
+                pieces = between(from + TAU)?;
+            } else if to - from > TAU {
+                let cause = DirectrixFault::Outside;
+                return Err(BuildError::Directrix { entity: id, cause }.into());
+            }
+        }
+        let stretch = |piece: CurvePiece| Stretch {
+            entity: id,
+            params: piece.range.length(),
+            piece,
+            even: true,
+        };
+        Ok((pieces.into_iter().map(stretch).collect(), moved))
+    }
+
+    /// Adds the stretches of all of the curve `#id` to `out`, run as it is or, not `up`, the other
+    /// way: how much of its parameter they take.
+    fn stretches(
+        &mut self,
+        id: u64,
+        up: bool,
+        depth: usize,
+        cx: &mut Cx<'_>,
+        out: &mut Vec<Stretch>,
+    ) -> Made<f64> {
+        let ex = self.work.ex;
+        let e = get(ex, id)?;
+        if let Some(name) = COMPOSITE.into_iter().find(|n| e.has(n)) {
+            if depth >= MAX_DEPTH {
+                let why = wrong(e, id, DEEP);
+                return Err(Fault::Deep(BuildError::Malformed(Box::new(why))));
+            }
+            let mut segments = self.work.list(id, name, 1)?;
+            if !up {
+                segments.reverse();
+            }
+            let mut length = 0.0;
+            for segment in segments {
+                let (same, parent) = parent_of(ex, segment)?;
+                let first = out.len();
+                let own = self.stretches(parent, same == up, depth + 1, cx, out)?;
+                length += match length_of(ex, segment)? {
+                    None => own,
+                    Some(said) => {
+                        for s in out.iter_mut().skip(first) {
+                            s.params *= said / own;
+                        }
+                        said
+                    }
+                };
+            }
+            return Ok(length);
+        }
+        let curve = self.source.curve(id)?;
+        let pieces =
+            self.work
+                .pieces(id, &mut self.source, &mut self.made, self.near, depth, cx)?;
+        let mut run = Vec::new();
+        self.work.run(&pieces, up, &mut run)?;
+        let (under, _) = under(&curve);
+        // The parameter of the file for one of the piece.
+        let rate = match under {
+            FileCurve::Circle { .. } | FileCurve::Ellipse { .. } => 1.0 / self.angle,
+            FileCurve::Line { vector, .. } => {
+                let bad = NotMade::Bad(GeomCause::Placement);
+                bounded::along_line(vector).ok_or_else(|| bad.at(id))?
+            }
+            _ => 1.0,
+        };
+        // A rational spline runs at a pace of its own.
+        let even = !matches!(under, FileCurve::BSpline(b) if b.weights.is_some());
+        let mut length = 0.0;
+        for piece in run {
+            self.work.follow(weight(bounded::made_of(&piece)))?;
+            for range in straight(&piece) {
+                self.work.follow(1)?;
+                let params = range.length() * rate;
+                length += params;
+                let piece = CurvePiece {
+                    curve: piece.curve.clone(),
+                    range,
+                };
+                out.push(Stretch {
+                    entity: id,
+                    piece,
+                    params,
+                    even,
+                });
+            }
+        }
+        Ok(length)
+    }
+}
+
+/// How much of the parameter a segment of a composite curve takes, where the file says so of it.
+fn length_of(ex: &Exchange, segment: u64) -> Result<Option<f64>, P21Error> {
+    let e = get(ex, segment)?;
+    let Some(p) = e.record("REPARAMETRISED_COMPOSITE_CURVE_SEGMENT") else {
+        return Ok(None);
+    };
+    // Its own attribute, after those of the segment where it has them too.
+    match p.last().and_then(Param::as_f64) {
+        Some(length) if length > 0.0 && length.is_finite() => Ok(Some(length)),
+        _ => {
+            let why = EntityCause::Invalid(InvalidValue::SegmentLength);
+            Err(fail(segment, why))
+        }
+    }
+}
+
+/// The ranges of `piece` that no knot of it is in, where it is made of lines; else all of it.
+fn straight(piece: &CurvePiece) -> Vec<Extent1d> {
+    let all = piece.range;
+    let Curve::Nurbs(n) = &piece.curve else {
+        return vec![all];
+    };
+    if n.degree() != 1 {
+        return vec![all];
+    }
+    let mut out = Vec::new();
+    let mut from = all.min();
+    let knots = n.knot_vector().breakpoints().map(|(u, _)| u);
+    for to in knots
+        .filter(|&u| u > all.min() && u < all.max())
+        .chain([all.max()])
+    {
+        out.extend(Extent1d::new(from, to));
+        from = to;
+    }
+    out
+}
+
+/// How many millimetres `piece` runs for one of its own parameter, where it is of a circle or
+/// straight, and somewhere at all.
+fn pace(piece: &CurvePiece) -> Option<f64> {
+    let pace = match &piece.curve {
+        Curve::Circle(c) => c.radius().mm(),
+        Curve::Nurbs(n) if n.degree() != 1 => return None,
+        Curve::Line(_) | Curve::Nurbs(_) => {
+            let [a, b] = piece.ends();
+            a.distance(b) / piece.range.length()
+        }
+        _ => return None,
+    };
+    (pace > 0.0).then_some(pace)
+}
+
+/// The parts of `all`, the stretches of the curve `#id` whose parameter runs from 0 to `length`,
+/// between its parameters `span`; and how far the ends were moved for it, by no more than `near`.
+fn cut(
+    id: u64,
+    all: Vec<Stretch>,
+    length: f64,
+    [mut from, mut to]: [f64; 2],
+    near: f64,
+) -> Result<(Vec<Stretch>, f64), BuildError> {
+    let fault = |entity, cause| Err(BuildError::Directrix { entity, cause });
+    // How far apart (mm) two parameters are at the end that `s` is at; any distance where that is
+    // farther than `s` is long. A last digit is none.
+    let apart = |s: Option<&Stretch>, a: f64, b: f64| {
+        let off = (a - b).abs();
+        let pace = s.filter(|s| s.even && off <= s.params).and_then(|s| {
+            let pace = pace(&s.piece)?;
+            Some(pace * s.piece.range.length() / s.params)
+        });
+        match pace {
+            Some(pace) => off * pace,
+            None if off <= 1e-9 * length => 0.0,
+            None => f64::INFINITY,
+        }
+    };
+    let moved = [apart(all.first(), from, 0.0), apart(all.last(), to, length)];
+    let ends = moved.map(|by| by <= near);
+    if ends[0] {
+        from = 0.0;
+    }
+    if ends[1] {
+        to = length;
+    }
+    // `NaN` is on no curve.
+    if !(from >= 0.0 && from < to && to <= length) {
+        return fault(id, DirectrixFault::Outside);
+    }
+    let (mut out, mut hi) = (Vec::new(), 0.0);
+    for mut s in all {
+        let lo = hi;
+        hi += s.params;
+        let (a, b) = (from.max(lo), to.min(hi));
+        if a >= b {
+            continue;
+        }
+        if a > lo || b < hi {
+            if !s.even {
+                return fault(s.entity, DirectrixFault::Kind);
+            }
+            let r = s.piece.range;
+            let at = |t: f64| r.min() + r.length() * ((t - lo) / s.params);
+            let start = if a > lo { at(a) } else { r.min() };
+            let end = if b < hi { at(b) } else { r.max() };
+            let Some(range) = Extent1d::new(start, end) else {
+                continue;
+            };
+            s.piece.range = range;
+        }
+        out.push(s);
+    }
+    let by = moved.into_iter().zip(ends).filter(|(_, end)| *end);
+    Ok((out, by.map(|(by, _)| by).fold(0.0, f64::max)))
+}

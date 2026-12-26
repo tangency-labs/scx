@@ -157,7 +157,7 @@ const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 /// of others too, and the frames of views and symbols: what holds
 /// one holds what stands in it, as with [`CURVES`] and [`SURFACES`]. None leads out of the
 /// geometry. A point and a direction refer to nothing.
-const THROUGH: [&str; 46] = [
+const THROUGH: [&str; 47] = [
     "AXIS1_PLACEMENT",
     "AXIS2_PLACEMENT_2D",
     "AXIS2_PLACEMENT_3D",
@@ -195,6 +195,7 @@ const THROUGH: [&str; 46] = [
     "SOLID_REPLICA",
     "SPHERE",
     "SURFACE_PATCH",
+    "SWEPT_DISK_SOLID",
     "SYMBOL_REPRESENTATION_MAP",
     "SYMBOL_TARGET",
     "TORUS",

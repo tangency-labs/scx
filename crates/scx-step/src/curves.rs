@@ -38,6 +38,8 @@ use crate::units::{Resolved, Uncertainty};
 use crate::unused::CURVES;
 use crate::{BuildError, ImportWarning};
 
+pub(crate) mod directrix;
+
 /// The most sets listed, of all parts together: parts may share a representation. Past it the
 /// rest are left out ([`ImportWarning::CurveSetsLeftOut`]).
 pub const MAX_CURVE_SETS: usize = 100_000;
@@ -315,7 +317,15 @@ struct Source<'a> {
     plane: bool,
 }
 
-impl Source<'_> {
+impl<'a> Source<'a> {
+    /// That of the curves in space of `context`.
+    fn of_space(ex: &'a Exchange, context: &Resolved) -> Self {
+        Self {
+            reader: Reader::new(ex, context.units),
+            plane: false,
+        }
+    }
+
     fn point(&self, id: u64) -> Result<[f64; 3], P21Error> {
         if self.plane {
             self.reader.plane_point(id)
@@ -357,6 +367,33 @@ enum Held {
 }
 
 impl<'a> Work<'a> {
+    /// That of the curves of a build, all on what is left of its `budget`.
+    fn on(ex: &'a Exchange, budget: Budget) -> Self {
+        Self {
+            ex,
+            styles: BTreeMap::new(),
+            readers: BTreeMap::new(),
+            followed: 0,
+            budget: Some(budget),
+        }
+    }
+
+    /// The error of a build that `fault` ends at the curve `#id`.
+    fn ended(&self, id: u64, fault: Fault) -> BuildError {
+        match fault {
+            Fault::Of(why) | Fault::Deep(why) => why,
+            Fault::Full => {
+                let limit = Limit::TooManyItems {
+                    id,
+                    what: Counted::Curves,
+                    count: self.followed,
+                    limit: MAX_CURVES,
+                };
+                P21Error::Exhausted(limit).into()
+            }
+        }
+    }
+
     /// Counts `n` more things followed.
     fn follow(&mut self, n: usize) -> Made<()> {
         self.followed = self.followed.saturating_add(n);
@@ -762,13 +799,7 @@ pub(crate) fn pieces(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Vec<CurvePiece>, BuildError> {
-    let mut work = Work {
-        ex,
-        styles: BTreeMap::new(),
-        readers: BTreeMap::new(),
-        followed: 0,
-        budget: Some(*budget),
-    };
+    let mut work = Work::on(ex, *budget);
     let made = bounding(&mut work, context, bounds, cx);
     // What was done is done, whether they are all made or not.
     *budget = work.budget.unwrap_or(*budget);
@@ -781,29 +812,14 @@ fn bounding(
     bounds: &[Bound],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<CurvePiece>, BuildError> {
-    let mut source = Source {
-        reader: Reader::new(work.ex, context.units),
-        plane: false,
-    };
+    let mut source = Source::of_space(work.ex, context);
     let (near, mut made, mut out) = (near(context), Pieces::new(), Vec::new());
     for &Bound { entity: id, up } in bounds {
         let done = work
             .follow(1)
             .and_then(|()| work.pieces(id, &mut source, &mut made, near, 0, cx))
             .and_then(|of| work.run(&of, up, &mut out));
-        match done {
-            Ok(()) => {}
-            Err(Fault::Of(why) | Fault::Deep(why)) => return Err(why),
-            Err(Fault::Full) => {
-                let limit = Limit::TooManyItems {
-                    id,
-                    what: Counted::Curves,
-                    count: work.followed,
-                    limit: MAX_CURVES,
-                };
-                return Err(P21Error::Exhausted(limit).into());
-            }
-        }
+        done.map_err(|fault| work.ended(id, fault))?;
     }
     Ok(out)
 }

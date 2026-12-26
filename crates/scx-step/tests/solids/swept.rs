@@ -544,7 +544,7 @@ fn an_axis_across_the_plane() {
 }
 
 /// The one body of `records` in a file whose angles are degrees of `degree` radians.
-fn in_degrees(records: &str, degree: &str) -> Brep {
+pub(super) fn in_degrees(records: &str, degree: &str) -> Brep {
     let units = format!(
         "#11=(CONVERSION_BASED_UNIT('DEGREE',#93)NAMED_UNIT(#94)PLANE_ANGLE_UNIT());
 #93=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE({degree}),#95);

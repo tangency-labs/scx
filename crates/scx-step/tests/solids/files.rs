@@ -23,9 +23,7 @@ fn trees_and_other_sweeps_are_still_reported() {
 #43=ELLIPSOID('',#30,5.,5.,5.);
 #44=BOOLEAN_RESULT('',.DIFFERENCE.,#43,#42);
 #45=CSG_SOLID('',#44);
-#46=SWEPT_DISK_SOLID('',#47,1.,$,0.,1.);
-#47=POLYLINE('',(#32,#48));
-#48=CARTESIAN_POINT('',(0.,0.,9.));",
+#46=ELLIPSOID('',#30,1.,2.,3.);",
         PLAIN.records()
     );
     let got = read(&part(Unit::Mm, "#40,#45,#46", &records));

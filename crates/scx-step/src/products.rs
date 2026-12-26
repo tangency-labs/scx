@@ -234,8 +234,9 @@ pub struct PlacedBody {
     /// that only construction geometry copies, has a number past them
     /// ([`ProductTree::old_places`]). Those of a `FACE_BASED_SURFACE_MODEL`, which was not read
     /// once, come after all others, and after them those that came to be read later: of a solid by
-    /// construction (`BLOCK`, ...), of the solid of a tree (`CSG_SOLID`), and last of a copy of a
-    /// solid (`SOLID_REPLICA`). So no two of a file have the same.
+    /// construction (`BLOCK`, ...), of the solid of a tree (`CSG_SOLID`), of a copy of a solid
+    /// (`SOLID_REPLICA`), and last of a swept disc (`SWEPT_DISK_SOLID`). So no two of a file have the
+    /// same.
     pub number: usize,
 }
 
@@ -598,7 +599,7 @@ fn tree_within<'a>(
         lacks_body: [None; 2],
         dangling: None,
         cut: complete::NONE,
-        places: [true, true, false, false, false, false],
+        places: [true, true, false, false, false, false, false],
         meshes_cut: None,
         path: Vec::new(),
         turned: Turned::NONE,

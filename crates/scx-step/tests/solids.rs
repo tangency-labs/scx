@@ -14,6 +14,8 @@
 
 #[path = "solids/copies.rs"]
 mod copies;
+#[path = "solids/discs.rs"]
+mod discs;
 #[path = "solids/faults.rs"]
 mod faults;
 #[path = "solids/files.rs"]

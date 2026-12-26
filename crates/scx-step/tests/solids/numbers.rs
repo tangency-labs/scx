@@ -125,6 +125,39 @@ fn a_copy_is_numbered_last() {
     assert_eq!(numbers(&got).0, [("sheet", 0), ("copy", 1)]);
 }
 
+/// The swept disc came to be read last of all, and with it the trees and the copies that one stands
+/// in, which were skipped before: they are numbered after the others, which keep theirs.
+#[test]
+fn a_disc_is_numbered_last() {
+    let discs = "#700=SOLID_REPLICA('copy',#40,#701);
+#701=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#32,1.,$);
+#710=SWEPT_DISK_SOLID('disc',#711,1.,$,0.,1.);
+#711=POLYLINE('',(#32,#712));
+#712=CARTESIAN_POINT('',(0.,0.,9.));
+#720=SOLID_REPLICA('copied disc',#710,#701);
+#730=CSG_SOLID('cut disc',#731);
+#731=BOOLEAN_RESULT('',.DIFFERENCE.,#710,#40);
+";
+    let records = format!("{}{BLOCK}{SHEET}{TREE}{discs}", PLAIN.records());
+    let first = [("sheet", 0), ("block", 1), ("tree", 2), ("copy", 3)];
+    for (items, last) in [
+        ("#710,#700,#500,#40,#200", &["disc"][..]),
+        ("#720,#700,#500,#40,#200", &["copied disc"]),
+        ("#730,#700,#500,#40,#200", &["cut disc"]),
+        (
+            "#200,#730,#40,#720,#500,#710,#700",
+            &["cut disc", "copied disc", "disc"],
+        ),
+    ] {
+        let got = read(&part(Unit::Mm, items, &records));
+        let (bodies, _) = numbers(&got);
+        let (old, new) = bodies.split_at(first.len());
+        assert_eq!(old, first, "{items}");
+        let new: Vec<_> = new.iter().map(|(name, _)| *name).collect();
+        assert_eq!(new, last, "{items}");
+    }
+}
+
 /// The places of the one body that `inner` lists, 101 times in each of 100 copies: more than are
 /// placed. Records from #100 on.
 fn very_many(inner: &str) -> (String, String) {

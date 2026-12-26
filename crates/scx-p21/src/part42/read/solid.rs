@@ -1,19 +1,20 @@
 // Written for solidcorex. Apache-2.0.
 //! The solids a file gives by their construction alone, not by their faces: the primitives of
 //! ISO 10303-42 (`block`, `right_circular_cylinder`, ...), the areas and faces swept along a
-//! line or round an axis (`extruded_area_solid`, ...), copies (`solid_replica`), and the solids of
-//! trees (`csg_solid`) with the half spaces that stand in them, read into [`Solid`].
+//! line or round an axis (`extruded_area_solid`, ...), discs swept along a curve
+//! (`swept_disk_solid`), copies (`solid_replica`), and the solids of trees (`csg_solid`) with the
+//! half spaces that stand in them, read into [`Solid`].
 //!
 //! What the data alone refuses is refused here: a size that is not above zero, sizes that
-//! contradict one another. A size too small for a body, directions that make no frame, and how a
-//! swept area lies to its axis are the kernel's to refuse.
+//! contradict one another. A size too small for a body, directions that make no frame, how a
+//! swept area lies to its axis, and a curve that no disc is swept along are the kernel's to refuse.
 
 use std::f64::consts::TAU;
 
 use super::super::geom::{Axis1, BoxDomain, Placement, Solid, SolidOperator, Swept};
 use super::{Fields, MAX_SEMI_ANGLE, Reader, Result, entity, invalid, positive, unsupported};
-use crate::P21Error;
 use crate::error::{EntityCause, InvalidValue};
+use crate::{P21Error, Param};
 
 /// How far, in radians, an angle may be from a whole turn and be one: 360 degrees times a degree
 /// written to six figures is less from it than this.
@@ -48,7 +49,8 @@ impl Reader<'_> {
     ///
     /// The solid's fault, or that of what it is placed by; [`Unsupported`] for an entity of
     /// another kind. The root of a tree and the parent of a copy are not read, only told to be one;
-    /// of the operands of an operation and the surface of a half space only the ids are.
+    /// of the operands of an operation, the surface of a half space and the curve a disc is swept
+    /// along only the ids are.
     ///
     /// [`Unsupported`]: crate::P21Error::Unsupported
     pub fn solid(&self, id: u64) -> Result<Solid> {
@@ -139,6 +141,27 @@ impl Reader<'_> {
                     written,
                     axis: self.axis1(f.reference(2)?).map_err(|e| e.within(id))?,
                     swept: swept(name, f.reference(1)?),
+                })
+            }
+            // (name, directrix, radius, inner_radius, start_param, end_param)
+            "SWEPT_DISK_SOLID" => {
+                let radius = size(2)?;
+                let inner_radius = match f.get(3) {
+                    Some(Param::Unset) => None,
+                    _ => Some(size(3)?),
+                };
+                if inner_radius.is_some_and(|inner| inner >= radius) {
+                    return invalid(id, InvalidValue::SolidRing);
+                }
+                let span = [f.num(4)?, f.num(5)?];
+                if span[0] >= span[1] {
+                    return invalid(id, InvalidValue::SolidSpan);
+                }
+                Ok(Solid::SweptDisk {
+                    directrix: f.reference(1)?,
+                    radius,
+                    inner_radius,
+                    span,
                 })
             }
             // (name, tree_root_expression)
