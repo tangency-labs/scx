@@ -3393,3 +3393,66 @@ fn a_section_has_one_length_from_either_end_beside_a_far_control() {
         }
     }
 }
+
+/// Two cones of radius 10 at `z = 0`, axes 40 apart, that lose 0.1 and 0.5 per height, and a ball
+/// of 50 that touches both with its centre at `z = 0` (issue 718). The rails start at the feet's
+/// own heights, their angles as `turned` gives them from the feet's direction about each axis.
+/// The feet and the station there.
+fn between_cones(turned: impl Fn(f64, f64) -> f64) -> ([Point3; 2], crate::blend::Station) {
+    let (apart, ball, fall) = (40.0_f64, 50.0_f64, [0.1_f64, 0.5]);
+    let secant = fall.map(|t| (1.0 + t * t).sqrt());
+    // the centre's distances from the axes, and the way it goes
+    let [a, b] = secant.map(|s| 10.0 + ball * s);
+    let x = (apart * apart + a * a - b * b) / (2.0 * apart);
+    let y = (a * a - x * x).sqrt();
+    let dx = (-fall[0] * a + fall[1] * b) / apart;
+    let dy = (-fall[0] * a - x * dx) / y;
+    let spine = Line::new(Point3::new(x, y, 0.0), Vec3::new(dx, dy, 1.0)).unwrap();
+    let sides = [(0.0, a, 0), (apart, b, 1)];
+    let feet = sides.map(|(axis, reach, i)| {
+        let k = ball / secant[i] / reach;
+        Point3::new(x + k * (axis - x), y - k * y, -ball * fall[i] / secant[i])
+    });
+    let supports = sides.map(|(axis, _, i)| {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let frame = Frame::new(Point3::new(axis, 0.0, 0.0), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let half = -scx_num::fmath::atan(fall[i]);
+        let cone = crate::Cone::new(frame, Length::from_mm(10.0), half, Sense::Forward).unwrap();
+        let start = Point2::new(turned(x - axis, y), feet[i].z);
+        let rail = Line2::new(start, Vec2::new(0.0, 1.0)).unwrap();
+        Support::new(
+            Arc::new(Surface::Cone(cone)),
+            Side::Front,
+            Curve2::Line(rail),
+        )
+    });
+    let size = Size::Constant(Length::from_mm(ball));
+    let blend = Blend::new(supports, Curve::Line(spine), size, Section::Circle).unwrap();
+    let station = super::solve(&blend, 0.0).unwrap();
+    (feet, station)
+}
+
+/// From rails 2e-3 of a turn off, Newton's second step moves the heights back as far as its first
+/// moved them off, and it stopped there, 3e-3 mm off the feet it proves.
+#[test]
+fn a_station_runs_on_to_the_feet_it_proves() {
+    let exact = |x: f64, y: f64| crate::Cone::arcs().of_direction(x, y);
+    let turn = |x: f64, y: f64| scx_num::fmath::atan2(y, x) / core::f64::consts::TAU;
+    for (what, (feet, station)) in [
+        ("on the feet", between_cones(exact)),
+        ("beside them", between_cones(turn)),
+    ] {
+        for (got, want) in station.feet().into_iter().zip(feet) {
+            let off = (got - want).length();
+            assert!(off < 1e-9, "{what}: {off:e}");
+        }
+        assert!(station.bound() < 1e-9, "{what}: {:e}", station.bound());
+        let [a, b] = station.uv();
+        assert!(
+            super::holds(&station.proved(), [a.x, a.y, b.x, b.y]),
+            "{what}: {:?} {:?}",
+            station.uv(),
+            station.proved()
+        );
+    }
+}
