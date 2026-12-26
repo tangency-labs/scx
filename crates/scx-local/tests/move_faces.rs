@@ -1823,3 +1823,45 @@ fn a_carried_section_can_grow_past_its_old_end() {
         }
     }
 }
+
+/// A wall across the whole ring meets the recess in two separate edges. Both outgrow their
+/// sections when the ring sinks, in one pair of faces. The volumes are integrated by slices
+/// outside the kernel.
+#[test]
+fn both_carried_sections_of_a_wall_across_a_ring_grow() {
+    let stock = with_cx(|cx| {
+        let base = Frame::new(Point3::new(-12., -12., -10.), Vec3::Z, Vec3::X).unwrap();
+        let at = Frame::new(Point3::new(0., 0., 9.), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&base, [15., 24., 20.].map(mm), cx)
+            .unwrap()
+            .body;
+        let tool = scx_make::torus(&at, mm(7.), mm(2.), cx).unwrap().body;
+        boolean(&block, &tool, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let picks = |b: &Brep| {
+        b.faces()
+            .filter(|f| match f.surface() {
+                Surface::Plane(p) => p.frame().z().as_vec().x > 0.99,
+                Surface::Torus(_) => true,
+                _ => false,
+            })
+            .map(scx_brep::Face::id)
+            .collect::<Vec<_>>()
+    };
+    let faces = picks(&stock);
+    let whole = vol(&stock);
+    for (z, want) in [(-0.5, 6_871.082_370_947), (0.5, 6_966.923_530_115)] {
+        let there = mv(&stock, &faces, Motion::Translate(Vec3::Z * z))
+            .unwrap()
+            .body;
+        close(vol(&there), want);
+        assert_eq!(class(&there), Class::Solid);
+        let back = mv(&there, &picks(&there), Motion::Translate(Vec3::Z * -z))
+            .unwrap()
+            .body;
+        close(vol(&back), whole);
+        assert_eq!(class(&back), Class::Solid);
+    }
+}

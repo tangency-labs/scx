@@ -3668,7 +3668,9 @@ impl Work<'_, '_> {
         // A bounded section can stop short of a new end (#31092). This can happen
         // both on two fixed faces and on two faces moving together when a third
         // face stays put. In the latter case measure against the *image* of the
-        // curve. Keep the original run whenever it still reaches both ends.
+        // curve. Keep the original run whenever it still reaches both ends. The pin
+        // extends both faces and mates the edge on the section of the extended surfaces
+        // (`mate_edges`).
         let mut corners = corners;
         for &e in &touched {
             if collapsed.contains(&e) || gone.contains(&e) {
@@ -3694,6 +3696,9 @@ impl Work<'_, '_> {
             if corners.is_none() {
                 corners = Some(self.work_box(&moved)?);
             }
+            // perf: one section of the pair for all its short edges; the test above is one foot
+            // per end of a NURBS edge that its curve was not carried with, the one
+            // `Self::edge` reads again (kept in `Feet`).
             let pair = [a.min(b), a.max(b)];
             if let Some(c) = traced.get(&pair) {
                 curves.insert(e, c.clone());
@@ -6315,8 +6320,12 @@ impl Work<'_, '_> {
         })
     }
 
-    /// Whether a bounded section falls short of a new end. An end carried
-    /// by the same map as its edge retains its original incidence.
+    /// Whether edge `e`'s curve, a NURBS curve over a bounded domain (a traced section),
+    /// lies farther than the section tolerance from one of its ends' new places in `vertices`:
+    /// the edge runs past where its curve stops. The curve is the edge's own, or its `image`
+    /// where the carry moved both its faces. A line runs on as its line and an analytic curve
+    /// on its closed form ([`Self::edge`]). An end not moved stays on it, and so does one
+    /// carried by the same map as its edge.
     fn falls_short(
         &mut self,
         e: EdgeId,
