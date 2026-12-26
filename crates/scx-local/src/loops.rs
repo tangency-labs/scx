@@ -2178,6 +2178,7 @@ pub(crate) fn uv_boxes_apart(
         && zone < 0.5 * period * sc[0]
         && band_apart(face, sc, period, zone)
     {
+        stop.check()?;
         return Ok(BoxVerdict::Apart);
     }
     let boxed = |edge, curve, a, b, rev, off| piece(edge, curve, [a, b], rev, off, sc, pad);
@@ -2824,6 +2825,9 @@ mod tests {
                 uv_boxes_apart(wall, zone, &Stop::new()),
                 Ok(BoxVerdict::Apart)
             );
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(uv_boxes_apart(wall, zone, &stop), Err(Stopped));
         }
     }
 
