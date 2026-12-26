@@ -1760,6 +1760,10 @@ impl InsertError {
             Self::RimCone { cause, .. } => cause.kind(),
             Self::GrooveTip { cause, .. } => cause.kind(),
             Self::CappedFoot { cause, .. } => cause.kind(),
+            Self::BallFilled { cause: Some(cause) } => match cause.kind() {
+                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
+                _ => ErrorKind::Defect,
+            },
             Self::Pinched { .. }
             | Self::Trim { .. }
             | Self::CornerSolve { .. }
@@ -1769,7 +1773,7 @@ impl InsertError {
             | Self::Finish(..)
             | Self::SeamAcross { .. }
             | Self::Full
-            | Self::BallFilled { .. }
+            | Self::BallFilled { cause: None }
             | Self::Lineage(_) => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,

@@ -319,8 +319,9 @@ pub(crate) fn by_regions(
             let span = Span::new(Length::from_mm(lo), Length::from_mm(hi));
             extrude(piece, &fr, span, cx).map(|m| m.body)
         };
-        let Ok(solid) = solid else {
-            return Ok(None);
+        let solid = match solid {
+            Ok(solid) => solid,
+            Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
         };
         cut = Some(match cut {
             None => solid,

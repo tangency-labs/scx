@@ -284,9 +284,9 @@ fn halted(e: &BooleanError) -> Option<OffsetError> {
     }
 }
 
-/// A block whose base lies on `p` and that holds every part of `body` beyond it, on the side
+/// The frame and sizes of a block whose base lies on `p` and that holds every part of `body` beyond it, on the side
 /// its normal points to: its other five planes lie outside the body's face boxes.
-fn cutter_beyond(body: &Brep, p: Plane, cx: &mut Cx<'_>) -> Option<Brep> {
+fn cutter_beyond(body: &Brep, p: Plane) -> Option<(Frame, [Length; 3])> {
     let mut all: Option<Extent3d> = None;
     for f in body.faces() {
         let b = f.bounding_box()?;
@@ -339,9 +339,7 @@ fn cutter_beyond(body: &Brep, p: Plane, cx: &mut Cx<'_>) -> Option<Brep> {
     }
     let origin = p.o + u * (lo[0] - reach) + v * (lo[1] - reach);
     let frame = Frame::new(origin, p.n, u)?;
-    scx_make::block(&frame, size.map(Length::from_mm), cx)
-        .ok()
-        .map(|m| m.body)
+    Some((frame, size.map(Length::from_mm)))
 }
 
 /// One side of the opening's plane: the part of the body there, and its faces on the plane,
@@ -359,8 +357,12 @@ struct Side {
 /// face; a stop is returned.
 fn sides(body: &Brep, p: Plane, cx: &mut Cx<'_>) -> Result<Option<[Side; 2]>, OffsetError> {
     let tol = body.resolution().zone().mm();
-    let Some(cutter) = cutter_beyond(body, p, cx) else {
+    let Some((frame, size)) = cutter_beyond(body, p) else {
         return Ok(None);
+    };
+    let cutter = match scx_make::block(&frame, size, cx) {
+        Ok(made) => made.body,
+        Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
     };
     let mut parts = Vec::new();
     for beyond in [false, true] {

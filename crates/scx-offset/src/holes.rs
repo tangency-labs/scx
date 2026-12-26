@@ -345,13 +345,14 @@ fn drilled(
         if reach.is_nan() || reach <= tol {
             return Ok(None);
         }
-        let Ok(drill) = scx_make::cylinder(
+        let drill = match scx_make::cylinder(
             &hole.frame,
             Length::from_mm(hole.radius),
             Length::from_mm(reach + hole.radius),
             cx,
-        ) else {
-            return Ok(None);
+        ) {
+            Ok(drill) => drill,
+            Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
         };
         let cut = match solid_boolean(&moved.body, &drill.body, BooleanOp::Subtract, cx) {
             Ok(cut) => cut,
@@ -427,5 +428,32 @@ mod tests {
         let done = drilled(moved, &[hole], cx).unwrap().unwrap();
         assert_eq!(done.body.faces().len(), 8);
         assert!(done.report.warnings.contains(&named), "{:?}", done.report);
+    }
+
+    /// Holes to be drilled again with the stop set: the stop, not a hole that does not fit.
+    #[test]
+    fn a_stop_while_the_holes_are_drilled_again_is_the_answer() {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_num::budget::Stop;
+        let doc = Document::default();
+        let at = |z: f64| Frame::new(Point3::new(5.0, 5.0, z), Vec3::Z, Vec3::X).unwrap();
+        let size = [10.0; 3].map(Length::from_mm);
+        let body = scx_make::block(&at(0.0), size, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let (body, changes) = body.edit().finish(&doc).unwrap();
+        let moved = Done::new(body, changes, Report::<Offset>::empty(0));
+        let hole = Hole {
+            faces: Vec::new(),
+            frame: at(7.0),
+            radius: 1.0,
+            depth: 3.0,
+            distance: Length::ZERO,
+        };
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        stop.set();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let e = drilled(moved, &[hole], &mut cx).unwrap_err();
+        assert_eq!(e, OffsetError::Stopped);
     }
 }

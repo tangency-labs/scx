@@ -152,6 +152,18 @@ pub fn offset_faces(
     Ok(done.say_pinched(&[body]))
 }
 
+/// The offset's error where the ring's is a stop or a spent budget, at whatever stage and however
+/// wrapped (row PF9764); `None` where the ring failed, and the general move is tried past it.
+fn past_ring(e: LocalError) -> Option<OffsetError> {
+    match e {
+        LocalError::Boolean(scx_boolean::BooleanError::Exhausted { .. }) => {
+            Some(OffsetError::Exhausted)
+        }
+        e if e.kind() == ErrorKind::Cancelled => Some(OffsetError::Stopped),
+        e => e.spent().then_some(OffsetError::Local(e)),
+    }
+}
+
 /// [`offset_faces`], the faces used up on the way stated in the report and not yet said.
 fn offset_unsaid(
     body: &Brep,
@@ -208,20 +220,13 @@ fn offset_unsaid(
     let ringed = match &ring {
         Some(r) => match scx_local::ring::build(body, r, cx) {
             Ok(done) => Some(done.kind()),
-            Err(
-                LocalError::Stopped | LocalError::Boolean(scx_boolean::BooleanError::Cancelled),
-            ) => {
-                return Err(OffsetError::Stopped);
-            }
-            Err(LocalError::Boolean(scx_boolean::BooleanError::Exhausted { .. })) => {
-                return Err(OffsetError::Exhausted);
-            }
-            // a spent budget at any other stage of the ring is no failure of it either
-            Err(e) if e.kind() == ErrorKind::Exhausted => return Err(OffsetError::Local(e)),
             // The pin's own retry (`ops::offset_faces_with`'s `ring_failed`, #27064; RD94,
             // removal PF4287): a ring that fails once built leaves the wall to the general
             // move, which then owes PinRetry on its result.
-            Err(_) => None,
+            Err(e) => match past_ring(e) {
+                None => None,
+                Some(e) => return Err(e),
+            },
         },
         None => None,
     };
@@ -1623,10 +1628,12 @@ fn gap_room(body: &Brep, gaps: &BTreeMap<EdgeId, f64>) -> BTreeMap<FaceId, SideM
 
 /// Whether a local operation's error may come of walls moved past each other, which the winding
 /// route makes: a refusal, an unsupported case, a finish that found a loop or a shell turned over,
-/// or a face whose moved edges do not follow one another round its loop. That route takes only
-/// plane faces with straight edges, whose pcurves are exact, so a loop open in uv there is open
-/// in space (a hole closed under faces split along its ends' diagonals). Any other defect is a
-/// fault of what was built.
+/// or a face whose moved edges do not follow one another round its loop (a hole closed under
+/// faces split along its ends' diagonals). That route takes only plane faces with straight edges,
+/// with no pole or period to mistake, so a gap there is evidence that the moved loop may have
+/// broken; it is no proof, as a pcurve exact in form still loses digits. The winding settles it
+/// from the planes the body had, and its result is held to the same checks. Any other defect is
+/// a fault of what was built.
 fn moved_past(e: &LocalError) -> bool {
     match e {
         LocalError::Defect(LocalDefect::Finish(cause)) => matches!(
@@ -3198,6 +3205,31 @@ mod tests {
         }
         let refused = OffsetError::Round(InsertError::OtherDocument);
         assert!(!refused.spent() && sectioned(&refused));
+    }
+
+    /// A ring that was stopped or ran out is the answer, whichever stage it was at; a ring that
+    /// failed leaves the wall to the general move.
+    #[test]
+    fn a_spent_ring_is_not_a_ring_that_failed() {
+        use scx_boolean::BooleanError;
+        use scx_brep::{EntityKind, TableFull};
+        use scx_make::{Defect, MakeError};
+        use scx_num::budget::Stop;
+        let make = |e: MakeError| LocalError::from(LocalDefect::Make(e));
+        let stop = Stop::new();
+        stop.set();
+        let stopped: MakeError = stop.check().unwrap_err().into();
+        let full = MakeError::Full(TableFull {
+            kind: EntityKind::Face,
+        });
+        assert_eq!(past_ring(make(stopped)), Some(OffsetError::Stopped));
+        assert_eq!(past_ring(LocalError::Stopped), Some(OffsetError::Stopped));
+        let cancelled = LocalError::Boolean(BooleanError::Cancelled);
+        assert_eq!(past_ring(cancelled), Some(OffsetError::Stopped));
+        let ran_out = past_ring(make(full)).unwrap();
+        assert_eq!(ran_out.kind(), ErrorKind::Exhausted);
+        assert_eq!(past_ring(make(MakeError::Defect(Defect::PlaneFrame))), None);
+        assert_eq!(past_ring(LocalDefect::Boundary.into()), None);
     }
 
     /// t2 1221zzQS: each end of a kept span is held to its own recorded end and allowance.
