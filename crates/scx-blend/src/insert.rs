@@ -7713,6 +7713,16 @@ fn in_turns(
                 }
                 made
             }
+            // an edge the turns before joined is not one that was read for where its chamfer starts to
+            // narrow: a tube's seam that ended between there and the tangent point hid it from
+            // both pieces (row PF9744)
+            // perf: PF9744: of such a turn's chamfers of distances, a read of each edge's two ends,
+            // and one more trace alone of an edge with a tangent end
+            Later::Carried | Later::Whole | Later::Feet(_)
+                if changes.as_ref().is_some_and(|c| joins_any(c, &asked)) =>
+            {
+                blend_seams_narrowing(&at, &asked, &own, cx)?
+            }
             Later::Carried | Later::Whole | Later::Feet(_) => blend_seams(&at, &asked, &own, cx)?,
         };
         // what a foot's turn says names the pick and the far edge as asked, not their pieces of now
@@ -7760,6 +7770,12 @@ fn in_turns(
         made,
         corners,
     )))
+}
+
+/// Whether the edits `before` joined an edge of `asks` with another.
+fn joins_any(before: &Changes, asks: &[BlendAsk]) -> bool {
+    (before.edges.merged.iter())
+        .any(|m| !m.absorbed.is_empty() && asks.iter().any(|a| a.edges.contains(&m.survivor)))
 }
 
 /// Names a pick's warning by the edges of `body` that what it names now are pieces of, after the

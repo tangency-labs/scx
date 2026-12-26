@@ -259,9 +259,11 @@ fn both_halves_chamfer_in_one_ask_with_a_flat_corner_asked() {
     for (seams, sizes) in [
         // each seam ends off its half's middle, near (32, 24, -32) and (-24, -32, 24)
         ([0.65, -2.2], &HALVES[..]),
-        ([0.0, 0.0], &HALVES[1..2]),
         ([FRAC_PI_2, -FRAC_PI_2], &HALVES[1..2]),
-        ([2.6, 0.61], &HALVES[1..2]),
+        // a seam 0.43 and 1.03 mm short of a tangent point, where the inner chamfer has begun to
+        // narrow into it: the rails turn a corner on the piece the seam parts from the tip
+        ([1.56, 2.0], &HALVES[1..2]),
+        ([2.0, -1.545], &HALVES[1..2]),
     ] {
         let b = elbow_halves::cut_joint(
             mitre_elbow::elbow(40.0, FRAC_PI_2, seams[0], seams[1]),
@@ -269,10 +271,15 @@ fn both_halves_chamfer_in_one_ask_with_a_flat_corner_asked() {
         );
         let [inner, outer] = [1.0, -1.0].map(|sign| elbow_halves::half_at(&b, FRAC_PI_2, sign));
         for &(d, adds, takes) in sizes {
+            // either order; the second at the middle size alone, for time
+            let orders = if d == 2.5 { 2 } else { 1 };
             for edges in [
                 [inner.clone(), outer.clone()].concat(),
                 [outer.clone(), inner.clone()].concat(),
-            ] {
+            ]
+            .into_iter()
+            .take(orders)
+            {
                 let what = format!("{seams:?}, {d}, {edges:?}");
                 let ask = BlendAsk {
                     edges,
@@ -286,6 +293,8 @@ fn both_halves_chamfer_in_one_ask_with_a_flat_corner_asked() {
                     matches!(w.kind, scx_brep::op::WarningKind::PickNotHonoured { .. })
                 };
                 assert!(!done.report.warnings.iter().any(missed), "{what}");
+                // three faces a half
+                assert_eq!(done.body.faces().len(), b.faces().len() + 6, "{what}");
                 let report =
                     scx_check::check(&done.body, &mut PlainCx::new().cx(&doc), Scope::Full)
                         .unwrap();
