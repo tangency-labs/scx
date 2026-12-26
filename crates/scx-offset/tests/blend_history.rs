@@ -275,3 +275,290 @@ fn a_chamfer_cut_again_by_the_next_at_a_corner_keeps_its_name() {
         }
     });
 }
+
+/// A picked toroidal rim means the same rigid translation as its cap.
+/// The other end of the cylinder, including its own rim, stays fixed.
+#[test]
+fn a_named_rim_moves_with_its_own_cap_only() {
+    use std::f64::consts::PI;
+    modes(|cx| {
+        let axis = Frame::new(Point3::new(1., 2., -8.), Vec3::Z, Vec3::X).unwrap();
+        let stock = scx_make::cylinder(&axis, mm(10.), mm(16.), cx)
+            .unwrap()
+            .body;
+        let ends = [Vec3::Z, -Vec3::Z].map(|n| facing(&stock, n));
+        let edges = ends.map(|id| stock.face(id).unwrap().uses().next().unwrap().edge().id());
+        // Make the same certified stock in both modes. A seam with an
+        // outstanding point classification cannot be stretched by a slide.
+        let mut maker = scx_brep::op::PlainCx::new();
+        let (b, _) = blend(
+            &stock,
+            edges.to_vec(),
+            Size::Radius(mm(1.)),
+            &mut maker.cx(cx.doc),
+        );
+        let rim = |cap| {
+            b.face(cap)
+                .unwrap()
+                .uses()
+                .flat_map(|u| u.edge().fins())
+                .map(|fin| fin.face)
+                .find(|&id| id != cap)
+                .unwrap()
+        };
+        // Each end loses the part outside a unit quarter circle
+        // revolved about an axis nine units from its centre.
+        let before = 1600. * PI - 4. * PI * (9. * (1. - PI / 4.) + 1. / 6.);
+        holds(&b, before, cx);
+        for n in [Vec3::Z, -Vec3::Z] {
+            let cap = facing(&b, n);
+            let own = rim(cap);
+            let far = rim(facing(&b, -n));
+            for ids in [[cap, own], [own, cap]] {
+                let prep = direct::prepare(&b, &ids, cx).unwrap();
+                assert!(prep.apply(Motion::Translate(Vec3::X), cx).is_err());
+                for dz in [-2., 3.] {
+                    let by = Motion::Translate(n * dz);
+                    for moved in [
+                        direct::move_faces(&b, &ids, by, cx).unwrap(),
+                        prep.apply(by, cx).unwrap(),
+                    ] {
+                        holds(&moved.body, before + 100. * PI * dz, cx);
+                        for f in b.faces() {
+                            assert_eq!(one(&moved.changes, f.id()), f.id());
+                        }
+                        for (id, delta) in [(own, n * dz), (far, Vec3::ZERO)] {
+                            let centre = |body: &Brep| {
+                                let Surface::Torus(t) = body.face(id).unwrap().surface() else {
+                                    panic!("missing rim");
+                                };
+                                assert_eq!(t.minor(), mm(1.));
+                                t.frame().origin()
+                            };
+                            assert!((centre(&moved.body) - centre(&b) - delta).length() < 1e-9);
+                        }
+                    }
+                }
+            }
+            for ids in [&[cap, far][..], &[cap, own, far]] {
+                assert!(direct::move_faces(&b, ids, Motion::Translate(n), cx).is_err());
+            }
+        }
+    });
+}
+
+#[test]
+fn the_box_of_an_oblique_end_can_overlap_the_far_rim() {
+    let doc = Document::default();
+    let mut maker = scx_brep::op::PlainCx::new();
+    let cx = &mut maker.cx(&doc);
+    let n = Vec3::new(0.6, 0., 0.8);
+    let axis = Frame::new(Point3::new(7., -2., 1.), n, Vec3::Y).unwrap();
+    let stock = scx_make::cylinder(&axis, mm(10.), mm(16.), cx)
+        .unwrap()
+        .body;
+    let edges = [n, -n].map(|v| {
+        stock
+            .face(facing(&stock, v))
+            .unwrap()
+            .uses()
+            .next()
+            .unwrap()
+            .edge()
+            .id()
+    });
+    let (b, _) = blend(&stock, edges.to_vec(), Size::Radius(mm(1.)), cx);
+    let pi = std::f64::consts::PI;
+    let before = 1600. * pi - 4. * pi * (9. * (1. - pi / 4.) + 1. / 6.);
+    holds(&b, before, cx);
+    for v in [n, -n] {
+        let cap = facing(&b, v);
+        let rim = b
+            .face(cap)
+            .unwrap()
+            .uses()
+            .flat_map(|u| u.edge().fins())
+            .map(|fin| fin.face)
+            .find(|&id| id != cap)
+            .unwrap();
+        let prep = direct::prepare(&b, &[rim, cap], cx).unwrap();
+        assert!(prep.apply(Motion::Translate(v * -15.), cx).is_err());
+        for dz in [-2., 3.] {
+            let moved = prep.apply(Motion::Translate(v * dz), cx).unwrap();
+            holds(&moved.body, before + 100. * pi * dz, cx);
+            for f in b.faces() {
+                assert_eq!(one(&moved.changes, f.id()), f.id());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wide_oblique_plate_slides_clear_of_its_base_and_straight_edges() {
+    use std::f64::consts::PI;
+    let doc = Document::default();
+    let mut maker = scx_brep::op::PlainCx::new();
+    let cx = &mut maker.cx(&doc);
+    let n = Vec3::new(0.6, 0., 0.8);
+    let x = Vec3::new(0.8, 0., -0.6);
+    let frame = Frame::new(Point3::new(-40., -50., 30.), n, x).unwrap();
+    let stock = scx_make::block(&frame, [mm(100.), mm(100.), mm(16.)], cx)
+        .unwrap()
+        .body;
+    let axis = Frame::new(Point3::new(-3., 0., -4.), n, x).unwrap();
+    let tool = scx_make::cylinder(&axis, mm(3.), mm(30.), cx).unwrap().body;
+    let plate = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let wall = plate
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let edges = between(&plate, facing(&plate, n), wall);
+    let (b, rounds) = blend(&plate, edges, Size::Radius(mm(1.)), cx);
+    let [rim] = rounds.as_slice() else {
+        panic!("one bore rim")
+    };
+    let top = facing(&b, n);
+    let base = facing(&b, -n);
+    let area = 10000. - 9. * PI;
+    // At the mouth of the bore the missing quarter-circle complement
+    // lies inside the radius-four contact circle.
+    let loss = 2. * PI * (4. * (1. - PI / 4.) - 1. / 6.);
+    holds(&b, 16. * area - loss, cx);
+    for ids in [[top, *rim], [*rim, top]] {
+        let prep = direct::prepare(&b, &ids, cx).unwrap();
+        for dz in [-16., -15.] {
+            assert!(prep.apply(Motion::Translate(n * dz), cx).is_err());
+        }
+        for dz in [-2., 0.5] {
+            let by = Motion::Translate(n * dz);
+            for out in [
+                direct::move_faces(&b, &ids, by, cx).unwrap(),
+                prep.apply(by, cx).unwrap(),
+            ] {
+                holds(&out.body, (16. + dz) * area - loss, cx);
+                for f in b.faces() {
+                    assert_eq!(one(&out.changes, f.id()), f.id());
+                }
+                assert_eq!(
+                    b.face(base).unwrap().surface(),
+                    out.body.face(base).unwrap().surface()
+                );
+            }
+        }
+    }
+}
+
+/// A cap and its round go as far on a turned body as on the straight one: down a wall that is
+/// shorter than the round's tube is wide, over a pocket and a bore that lie across the plate just
+/// below the round, and with straight rounds between the ring-shaped ones.
+#[test]
+fn a_turned_end_goes_as_far_as_the_straight_one() {
+    use std::f64::consts::PI;
+    let quarter = |r: f64| 2. * PI * (r * (1. - PI / 4.) - 1. / 6.);
+    for (n, x) in [
+        (Vec3::Z, Vec3::X),
+        (Vec3::new(0.6, 0., 0.8), Vec3::new(0.8, 0., -0.6)),
+        (Vec3::new(1., 2., 3.), Vec3::new(3., 0., -1.)),
+    ] {
+        let turned = Frame::new(Point3::new(0., 0., 0.), n, x).unwrap();
+        let (x, y, n) = (
+            turned.x().as_vec(),
+            turned.y().as_vec(),
+            turned.z().as_vec(),
+        );
+        let at = |u: f64, v: f64, w: f64| {
+            let p = x * u + y * v + n * w;
+            Point3::new(p.x + 7., p.y - 2., p.z + 1.)
+        };
+        let on = |u, v, w| Frame::new(at(u, v, w), n, x).unwrap();
+        modes(|cx| {
+            let mut maker = scx_brep::op::PlainCx::new();
+            let make = &mut maker.cx(cx.doc);
+            let slides = |b: &Brep, rounds: &[FaceId], area: f64, by: &[f64], cx: &mut Cx<'_>| {
+                let cap = facing(b, n);
+                let mut ids = vec![cap];
+                let ring = |f: FaceId| matches!(b.face(f).unwrap().surface(), Surface::Torus(_));
+                let own = |f: FaceId| ring(f) && !between(b, cap, f).is_empty();
+                ids.extend(rounds.iter().copied().filter(|&f| own(f)));
+                assert!(ids.len() > 1);
+                let before = scx_mass::volume(
+                    b,
+                    scx_mass::RelAccuracy::new(1e-10).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value;
+                for &d in by {
+                    let out = direct::move_faces(b, &ids, Motion::Translate(n * d), cx)
+                        .unwrap_or_else(|e| panic!("{n:?} by {d}: {e:?}"));
+                    holds(&out.body, before + area * d, cx);
+                    for f in b.faces() {
+                        assert_eq!(one(&out.changes, f.id()), f.id());
+                    }
+                }
+            };
+            // walls two long between two rounds of 1
+            let stub = scx_make::cylinder(&on(0., 0., 0.), mm(10.), mm(4.), make)
+                .unwrap()
+                .body;
+            let rims = [n, -n].map(|m| {
+                let cap = stub.face(facing(&stub, m)).unwrap();
+                cap.uses().next().unwrap().edge().id()
+            });
+            let (b, rounds) = blend(&stub, rims.to_vec(), Size::Radius(mm(1.)), make);
+            let ring = 2. * PI * (9. * (1. - PI / 4.) + 1. / 6.);
+            holds(&b, 400. * PI - 2. * ring, cx);
+            slides(&b, &rounds, 100. * PI, &[-1.9, -0.5, 1.], cx);
+
+            // a pocket from below that ends at 8, a bore from side to side with its top at 8.5
+            let mut b = scx_make::block(&on(-20., -20., 0.), [mm(40.), mm(40.), mm(16.)], make)
+                .unwrap()
+                .body;
+            let across = Frame::new(at(-30., 12., 6.), x, n).unwrap();
+            for (axis, r, h) in [
+                (on(8., 0., -5.), 4., 13.),
+                (across, 2.5, 60.),
+                (on(-9., -9., -5.), 3., 30.),
+            ] {
+                let tool = scx_make::cylinder(&axis, mm(r), mm(h), make).unwrap().body;
+                let cut = scx_boolean::BooleanOp::Subtract;
+                b = scx_boolean::boolean(&b, &tool, cut, make).unwrap().body;
+            }
+            let wall = b
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(3.)))
+                .unwrap()
+                .id();
+            let mouth = between(&b, facing(&b, n), wall);
+            let (b, rounds) = blend(&b, mouth, Size::Radius(mm(1.)), make);
+            let area = 1600. - 9. * PI;
+            let gone = 4. * 4. * 8. * PI + 2.5 * 2.5 * 40. * PI + quarter(4.);
+            holds(&b, 16. * area - gone, cx);
+            slides(&b, &rounds, area, &[-6., -2., 3.], cx);
+
+            // a post with its four upright edges and then its top loop rounded
+            let post = scx_make::block(&on(-10., -10., 0.), [mm(20.), mm(20.), mm(16.)], make)
+                .unwrap()
+                .body;
+            let upright = |e: &scx_brep::Edge<'_>| {
+                e.fins()
+                    .all(|a| normal(&post, a.face).is_some_and(|m| m.dot(n).abs() < 0.5))
+            };
+            let sides = post
+                .edges()
+                .filter(upright)
+                .map(scx_brep::Edge::id)
+                .collect();
+            let (post, _) = blend(&post, sides, Size::Radius(mm(3.)), make);
+            let top = post.face(facing(&post, n)).unwrap();
+            let around = top.uses().map(|u| u.edge().id()).collect();
+            let (b, rounds) = blend(&post, around, Size::Radius(mm(1.)), make);
+            slides(&b, &rounds, 400. - 9. * (4. - PI), &[-14.5, 2.], cx);
+        });
+    }
+}
