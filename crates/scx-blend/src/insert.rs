@@ -5700,6 +5700,28 @@ fn blend_supported(
     if let Some(back) = crate::split_back::ahead(body, asks, opts, cx) {
         return crate::split_back::blend_put_back(back, opts, &mut budget, cx);
     }
+    // a flat floor in pieces beside a whole circle, the blend's band over a line between them:
+    // blended with the splits it crosses out, then put back (row PF9587)
+    let read = budget.used();
+    let floor = crate::split_back::floor_splits(body, asks, opts, &mut budget, cx);
+    let spent = budget.used().saturating_sub(read);
+    match floor {
+        Ok(Some(back)) => crate::split_back::blend_put_back(back, opts, &mut budget, cx),
+        Ok(None) => after_spending(spent, cx, |cx| blend_crowded(body, asks, opts, cx)),
+        Err(e) => {
+            cx.scratch.note_unreported(spent);
+            Err(e)
+        }
+    }
+}
+
+/// [`blend_supported`] with no split to take out: a crowded end's seam turned first, where one is.
+fn blend_crowded(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // a closed face's own seam that ends at an asked edge's end where the end would be refused
     // with it in place: turned clear first, decided from the body (row `PF915`)
     if let Some(vertex) = crate::seam_pieces::seam_end_to_turn(body, asks, cx)?

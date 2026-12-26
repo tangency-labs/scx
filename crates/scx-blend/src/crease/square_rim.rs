@@ -89,7 +89,11 @@ pub(super) fn square_rim(
     }
     let [(a, _), (b, _)] = ends;
     let covered = a.min(b) <= lo + tol && a.max(b) >= hi - tol;
-    covered.then_some(SquareRim::Wall(FillWall { wall, face: g }))
+    covered.then_some(SquareRim::Wall(FillWall {
+        wall,
+        face: g,
+        within: None,
+    }))
 }
 
 /// A planar face of the round seen from its edge: along the edge, and up to the rail.

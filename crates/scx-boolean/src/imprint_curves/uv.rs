@@ -138,6 +138,7 @@ pub(super) fn imprint_uv(
     body: &Brep,
     view: Face<'_>,
     curves: &[Cut],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Imprinted, BooleanError> {
     let res = cx.doc.resolution();
@@ -146,11 +147,10 @@ pub(super) fn imprint_uv(
     if matches!(surface, Surface::Procedural(_)) {
         return Err(unsupported(CutUnsupported::Surface(face)));
     }
-    let mut budget = cx.budget();
     let stop = cx.stop;
     let coin = coincidence(body, res);
     let rims = rims(view, coin);
-    let cuts = read(view, curves, res, coin, &mut budget, stop)?;
+    let cuts = read(view, curves, res, coin, budget, stop)?;
     let slack = uv_slack(view, coin);
     let home = at_home(surface);
     let near = home.as_ref().unwrap_or(surface);
@@ -165,7 +165,7 @@ pub(super) fn imprint_uv(
                 near,
                 slack,
                 coin,
-                &mut budget,
+                budget,
                 stop,
             )?
             .ok_or_else(|| unsupported(CutUnsupported::Undecided(i)))?;
@@ -187,7 +187,7 @@ pub(super) fn imprint_uv(
                 near,
                 slack,
                 coin,
-                &mut budget,
+                budget,
                 stop,
             )?
             .ok_or_else(|| unsupported(CutUnsupported::Undecided(i)))?;

@@ -38,6 +38,7 @@
 //! holes clockwise, as the pin does by their signed areas.
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
@@ -361,6 +362,16 @@ impl Trace {
         }
     }
 
+    /// The line through `at` along the unit `dir`, square to the frame's z axis; `None` along
+    /// that axis.
+    fn through(at: Point3, dir: Vec3, frame: &Frame) -> Option<Self> {
+        let d = Vec2::new(dir.dot(frame.x().into()), dir.dot(frame.y().into()));
+        Some(Self::Line {
+            at: seen(frame, at),
+            normal: Vec2::new(-d.y, d.x).normalized()?.as_vec(),
+        })
+    }
+
     /// How far `p` is off the trace.
     fn off(&self, p: Point2) -> f64 {
         match *self {
@@ -617,6 +628,92 @@ pub(crate) fn faces_profile(body: &Brep, faces: &[FaceId], frame: &Frame) -> Opt
     let outer_loop = loops.swap_remove(outer).1;
     let holes = loops.into_iter().map(|(_, s)| s).collect();
     Region::new(outer_loop, holes, body.resolution()).ok()
+}
+
+/// The outline of a flat floor held as `faces` of one plane, the loop `rim` lies on alone, seen
+/// along `frame`'s z axis (the plane's normal): [`faces_profile`] with each side on its own
+/// edge's line or circle where that is one, so what stands on a rim the caller does not ask of
+/// may lean, and with the loop's holes left out; and the edges the loop runs along. `None` where `rim` is not between `faces` and a
+/// face not among them, a side of its loop is neither a line, a circle nor on a wall that holds the
+/// direction, or the loop bounds no region.
+pub(crate) fn outline_at(
+    body: &Brep,
+    faces: &[FaceId],
+    rim: EdgeId,
+    frame: &Frame,
+) -> Option<(Region, Vec<EdgeId>)> {
+    let d: Vec3 = frame.z().into();
+    let zone = body.resolution().zone().mm();
+    let mut left = Vec::new();
+    for &floor in faces {
+        for u in body.face(floor)?.loops().flat_map(scx_brep::Loop::uses) {
+            let edge = u.edge();
+            let mut beside = edge.uses().map(|x| x.face().id());
+            if beside.clone().all(|g| faces.contains(&g)) {
+                continue;
+            }
+            left.push((
+                u.start().id(),
+                u.end().id(),
+                u,
+                beside.find(|g| !faces.contains(g))?,
+            ));
+        }
+    }
+    let first = left.iter().position(|(_, _, u, _)| u.edge().id() == rim)?;
+    let (mut sides, mut along) = (Vec::new(), Vec::new());
+    let mut next = Some(first);
+    let from = left.get(first)?.0;
+    while let Some(i) = next {
+        let (_, end, u, wall) = left.swap_remove(i);
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let trace = match curve {
+            Curve::Line(l) => Trace::through(l.origin(), l.direction(), frame),
+            Curve::Circle(c) if Vec3::from(c.frame().z()).cross(d).length() <= SQUARE => {
+                Some(Trace::Circle {
+                    centre: seen(frame, c.frame().origin()),
+                    radius: c.radius().mm(),
+                })
+            }
+            _ => Ruling::of(body.face(wall)?.surface())
+                .filter(|r| r.holds(d))
+                .and_then(|r| Trace::of(r, frame)),
+        }?;
+        let (start, stop) = (u.start(), u.end());
+        let side = Side {
+            trace,
+            start: seen(frame, start.point()),
+            end: seen(frame, stop.point()),
+            middle: seen(frame, curve.point(interval.evaluate(0.5))),
+            allow: crate::chain::accuracy(body, edge)
+                .max(start.accuracy().map_or(zone, |r| r.acc.length().mm()))
+                .max(stop.accuracy().map_or(zone, |r| r.acc.length().mm())),
+            closed: start.id() == stop.id(),
+        };
+        if [side.start, side.end, side.middle]
+            .into_iter()
+            .any(|p| side.trace.off(p) > side.allow)
+        {
+            return None;
+        }
+        sides.push(side);
+        along.push(edge.id());
+        next = if end == from {
+            None
+        } else {
+            let mut on = left.iter().enumerate().filter(|(_, s)| s.0 == end);
+            let (i, _) = on.next()?;
+            if on.next().is_some() {
+                return None;
+            }
+            Some(i)
+        };
+    }
+    let region = Region::new(loop_segments(&sides)?, Vec::new(), body.resolution()).ok()?;
+    Some((region, along))
 }
 
 /// A loop's segments from its sides in order: a whole circle for a lone closed circular
