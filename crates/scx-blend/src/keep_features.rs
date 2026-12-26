@@ -6882,7 +6882,15 @@ mod tests {
             assert!(budget.used() > 0 && !got.unread);
             assert!(!got.covers(one, &mut budget, &cx).unwrap());
             assert!(got.joined.contains(&one));
-            (got, piece)
+            // what it says of the solids, without the rim's own curves
+            let told = Reached {
+                joined: got.joined,
+                unsure: got.unsure,
+                unread: got.unread,
+                stretches: Vec::new(),
+                reach: got.reach,
+            };
+            (told, piece)
         };
         for rim in [
             &[][..],
