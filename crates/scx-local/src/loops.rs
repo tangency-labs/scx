@@ -1942,14 +1942,38 @@ fn uv_scale(face: Face<'_>) -> [f64; 2] {
 fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zone: f64) -> bool {
     let mut t = far;
     for _ in 0..52 {
+        let outside = t;
         t = f64::midpoint(t, joint);
         if (curve.point(t).x - rim.x).abs() * scale > zone {
             continue;
         }
         let height = |a: f64| curve.enclose_over(a.min(far), a.max(far)).y - Ivl::from(rim.y);
-        let gap = height(t);
+        let mut gap = height(t);
         if gap.lo > zone || gap.hi < -zone {
             return true;
+        }
+        // The first halving inside the joint can still precede the
+        // crossing. Search up to the same zone boundary. Only advance
+        // over a prefix enclosed in the joint in both coordinates.
+        let first = t;
+        let mut limit = outside;
+        for _ in 0..52 {
+            if gap.lo > 0. || gap.hi < 0. {
+                break;
+            }
+            let next = f64::midpoint(t, limit);
+            if next == t || next == limit {
+                return false;
+            }
+            let part = curve.enclose_over(joint.min(next), joint.max(next));
+            let u = (part.x - Ivl::from(rim.x)) * Ivl::from(scale);
+            let v = part.y - Ivl::from(rim.y);
+            if u.lo < -zone || u.hi > zone || v.lo < -zone || v.hi > zone {
+                limit = next;
+                continue;
+            }
+            t = next;
+            gap = height(t);
         }
         if gap.lo <= 0. && gap.hi >= 0. {
             return false;
@@ -1967,7 +1991,7 @@ fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zo
         if tail.lo <= zone && tail.hi >= -zone {
             return false;
         }
-        let jet = Curve2::enclose_jet_over(curve, t.min(end), t.max(end));
+        let jet = Curve2::enclose_jet_over(curve, first.min(end), first.max(end));
         return jet.d.first().is_some_and(|d| {
             let slope = d.y * Ivl::from((far - joint).signum());
             (gap.lo > 0. && slope.lo > 0.) || (gap.hi < 0. && slope.hi < 0.)
@@ -2543,6 +2567,14 @@ mod tests {
         let zone = Resolution::DEFAULT.zone().mm();
         for far in [-1., 1.] {
             assert!(cut_ends_at(&wave, 0., far, wave.point(0.), 1.1, zone));
+            // The first probe below the limit lands 0.84 zones from
+            // the end. A crossing at 0.9 zones belongs to the joint, one
+            // at 1.1 does not. Neither decision depends on that probe.
+            for (distance, holds) in [(0.9, true), (1.1, false)] {
+                let mut at = wave.point(0.);
+                at.y = fmath::cos(distance * zone / 1.1);
+                assert_eq!(cut_ends_at(&wave, 0., far, at, 1.1, zone), holds);
+            }
             // A shallow departure is one advancing run. Returning
             // within the zone at the other end is not, even without a hit.
             let shallow = Curve2::AngleWave(
