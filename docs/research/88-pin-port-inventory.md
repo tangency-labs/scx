@@ -171118,8 +171118,11 @@ One round alone was right, since then its mate is only carried. This is the pin'
 - **Sizes.** `identify` does not take a mitre of two unequal rounds into one chain. Cylinder and torus rounds of any sizes that end on each other, neither rolling on the other, are now linked at the end of `found`. That also lets a moved top take a mitred pair of unequal rounds with it.
 - **Ball corners.** Where a round at a ball is asked, all the ball's rounds come off, and the blend makes the corner again. Each such ball gives the chain one more end. The pin refuses every move of a round at a ball corner.
   The ball made again is named for the old one, with its edges: the one corner all its rounds, made again, end on at the same end (`balls_again`).
-- **A picked ball** goes along only where all the rounds that end on it get its own new radius. That is decided from the radii before the move, since equal distances don't give equal radii: a round moved with both its faces grows. Else, also where the
-  rounds vanish, the move is refused (`BlendWhy::Ball`). A ball nobody picked is made again or not, without a word, as its rounds need.
+- **A picked ball** goes along only where all the rounds that end on it go back at one size, its own new radius: the blend makes a ball only of rounds asked at one size. That is decided from the radii before the move (`balls_go_along`), since equal distances
+  don't give equal radii: a round moved with both its faces grows. Else, also where the rounds vanish, the move is refused (`BlendWhy::Ball`). At 1 - 1e-7, 1 + 1e-7 and 1 with the ball at 1 the corner came out without a ball, 0.25 mm³ short, and nothing said so.
+  Radii within 64 units of rounding of the largest number in their sums are one size (3 - 1.1 and 3 - (3.3 - 2.2)): the chain's rounds that near the ball's radius are given it exactly, and `rebuild` groups its asks by exact size as before.
+  A ball nobody picked is made again or not, without a word, as its rounds need.
+- **A read that ran out of budget or was stopped** (`spent`) is passed up by `picked`, by `rail_normal` and by the read of the rounds behind (`behind::passed`). Taken for "no round", it sent the rounds on as faces, to a refusal with another cause.
 - Left: five rounds with a ball at each end of one of them, asked together, don't come off (`NeighbourCount`, scx-local's delete). A corner whose upright round differs from the top ones is no ball and refuses as before, but where the picked round vanishes: then the arc between stays at its size. Rounds stored as nets are not read when asked themselves: they move as faces, mostly refused.
 - sampled: none new. retries: none.
 - Tests: scx-offset `offset_mitred_groups.rs`, against closed forms or an own integral.

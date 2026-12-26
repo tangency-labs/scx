@@ -4232,7 +4232,7 @@ mod pf9762 {
         );
         let of = |is: fn(&Surface) -> bool| -> Vec<FaceId> {
             let on = body.faces().filter(|f| is(f.surface()));
-            on.map(|f| f.id()).collect()
+            on.map(scx_brep::Face::id).collect()
         };
         let balls = of(|s| matches!(s, Surface::Sphere(_)));
         let rounds = of(|s| matches!(s, Surface::Cylinder(_)));
