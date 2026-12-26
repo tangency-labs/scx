@@ -8185,8 +8185,8 @@ fn run<R: Reach>(
             let mut feet = seeds;
             for (k, (s, slot)) in tracer.blend.supports().iter().zip(&mut feet).enumerate() {
                 budget.charge(1)?;
-                if let Ok(f) = s.surface().invert(c, Some(*slot), None, budget, stop) {
-                    *slot = tracer.on_turn(k, f.foot().at, *slot);
+                if let Some(f) = foot_near(s.surface(), c, *slot, budget, stop)? {
+                    *slot = tracer.on_turn(k, f.at, *slot);
                 }
             }
             let blend = Blend::new([s0.clone(), s1.clone()], spine, size.clone(), section)
@@ -8416,8 +8416,11 @@ fn run<R: Reach>(
             if let Err(err) = budget.charge(1) {
                 return Some(Err(err.into()));
             }
-            if let Ok(f) = s.surface().invert(c, Some(*slot), None, budget, stop) {
-                *slot = tracer.on_turn(k, f.foot().at, *slot);
+            match foot_near(s.surface(), c, *slot, budget, stop) {
+                Ok(Some(f)) => *slot = tracer.on_turn(k, f.at, *slot),
+                // no foot found: the seed stands
+                Ok(None) => {}
+                Err(err) => return Some(Err(err)),
             }
         }
         let blend = Blend::new(

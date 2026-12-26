@@ -712,11 +712,13 @@ pub(crate) fn shell_without_pins(
     };
     for (dome, frame, radius) in domes {
         // O(1) per dome: one sphere and one Boolean, as the pin.
-        let Ok(ball) = scx_make::sphere(&frame, Length::from_mm(radius), cx) else {
-            return stopped(cx);
+        let ball = match scx_make::sphere(&frame, Length::from_mm(radius), cx) {
+            Ok(ball) => ball,
+            Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
         };
-        let Ok(cut) = solid_boolean(&done.body, &ball.body, BooleanOp::Subtract, cx) else {
-            return stopped(cx);
+        let cut = match solid_boolean(&done.body, &ball.body, BooleanOp::Subtract, cx) {
+            Ok(cut) => cut,
+            Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
         };
         // The ball's faces are the dome's inset; its edges and vertices are new.
         let own = operands_as(cut.changes, |x| match x {
@@ -727,13 +729,6 @@ pub(crate) fn shell_without_pins(
         done = Done::new(cut.body, changes, done.report.then(cut.report.kind()));
     }
     Ok(Some(done))
-}
-
-/// A step that failed: the stop where it was asked for, else no route here (the caller's
-/// refusal stands).
-fn stopped<T>(cx: &Cx<'_>) -> Result<Option<T>, OffsetError> {
-    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
-    Ok(None)
 }
 
 /// A dome's inset ball for an inward shell with no face open (the pin's `DomeInset`).

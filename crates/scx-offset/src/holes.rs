@@ -277,17 +277,16 @@ fn filled(
     match scx_local::delete_faces(body, &faces, cx) {
         Ok(done) => Ok(Some((done, holes))),
         Err(LocalError::Stopped) => Err(OffsetError::Stopped),
+        Err(e) if e.spent() => Err(OffsetError::Local(e)),
         Err(_) => Ok(None),
     }
 }
 
 /// Whether a refusal of the move is one the pin retries with the holes filled: any but a
-/// stop, the budget or a defect.
+/// stop, the budget ([`OffsetError::spent`], in whatever it is wrapped) or a defect of the
+/// offset's own.
 const fn retried(e: &OffsetError) -> bool {
-    !matches!(
-        e,
-        OffsetError::Stopped | OffsetError::Exhausted | OffsetError::Defect(_)
-    )
+    !e.spent() && !matches!(e, OffsetError::Defect(_))
 }
 
 /// The move of `asks` made again with their plain holes filled, after `first` refused it
@@ -318,7 +317,7 @@ pub(crate) fn without_holes(
     };
     let moved = match crate::blends::moved_prepared(body, asks, offsetting, &mut fill, cx) {
         Ok(Some(m)) => m,
-        Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
+        Err(e) if e.spent() => return Err(e),
         Ok(None) | Err(_) => return Err(first),
     };
     match drilled(moved, &drills, cx)? {
@@ -346,17 +345,21 @@ fn drilled(
         if reach.is_nan() || reach <= tol {
             return Ok(None);
         }
-        let Ok(drill) = scx_make::cylinder(
+        let drill = match scx_make::cylinder(
             &hole.frame,
             Length::from_mm(hole.radius),
             Length::from_mm(reach + hole.radius),
             cx,
-        ) else {
-            return Ok(None);
+        ) {
+            Ok(drill) => drill,
+            Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
         };
         let cut = match solid_boolean(&moved.body, &drill.body, BooleanOp::Subtract, cx) {
             Ok(cut) => cut,
             Err(scx_boolean::BooleanError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(e) if e.kind() == scx_num::error::ErrorKind::Exhausted => {
+                return Err(OffsetError::Exhausted);
+            }
             Err(_) => return Ok(None),
         };
         moved = moved.then(cut.kind());
@@ -372,6 +375,26 @@ mod tests {
     use scx_brep::{Document, Entity};
 
     use super::*;
+
+    /// A spent budget or a stop is no refusal to fill the holes for, in whatever it is wrapped.
+    #[test]
+    fn a_spent_move_is_not_made_again_without_its_holes() {
+        use scx_blend::InsertError;
+        use scx_curve::CurveError;
+        use scx_num::budget::Exhausted;
+        let ran_out = Exhausted { limit: 7 };
+        for e in [
+            OffsetError::Exhausted,
+            OffsetError::Stopped,
+            OffsetError::Local(CurveError::Exhausted(ran_out).into()),
+            OffsetError::Local(LocalError::Stopped),
+            OffsetError::Reblend(InsertError::Exhausted(ran_out)),
+            OffsetError::Reblend(InsertError::Stopped),
+        ] {
+            assert!(!retried(&e), "{e:?}");
+        }
+        assert!(retried(&OffsetError::Reblend(InsertError::OtherDocument)));
+    }
 
     /// Row PF3482: what the move with the holes filled says reaches the result once the
     /// holes are drilled again. A block "moved" by a step that names a feature it removed,
@@ -405,5 +428,32 @@ mod tests {
         let done = drilled(moved, &[hole], cx).unwrap().unwrap();
         assert_eq!(done.body.faces().len(), 8);
         assert!(done.report.warnings.contains(&named), "{:?}", done.report);
+    }
+
+    /// Holes to be drilled again with the stop set: the stop, not a hole that does not fit.
+    #[test]
+    fn a_stop_while_the_holes_are_drilled_again_is_the_answer() {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_num::budget::Stop;
+        let doc = Document::default();
+        let at = |z: f64| Frame::new(Point3::new(5.0, 5.0, z), Vec3::Z, Vec3::X).unwrap();
+        let size = [10.0; 3].map(Length::from_mm);
+        let body = scx_make::block(&at(0.0), size, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let (body, changes) = body.edit().finish(&doc).unwrap();
+        let moved = Done::new(body, changes, Report::<Offset>::empty(0));
+        let hole = Hole {
+            faces: Vec::new(),
+            frame: at(7.0),
+            radius: 1.0,
+            depth: 3.0,
+            distance: Length::ZERO,
+        };
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        stop.set();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let e = drilled(moved, &[hole], &mut cx).unwrap_err();
+        assert_eq!(e, OffsetError::Stopped);
     }
 }

@@ -5375,18 +5375,23 @@ fn enclose_arc(
         held.hull([p]).ok_or_else(|| LocalDefect::NoBox.into())
     }
 }
-/// The piece within its reach of every point of `on`, each given with that reach.
+/// The piece within its reach of every point of `on`, each given with that reach. A stop or a
+/// spent budget while a piece is read is an error: the piece is not passed over for the next.
 fn piece_through<'p>(
     work: &mut Work<'_, '_>,
     pieces: &'p [IntersectionCurve],
     on: &[(Point3, f64)],
-) -> Option<&'p IntersectionCurve> {
-    pieces.iter().find(|pc| {
-        on.iter().all(|&(p, reach)| {
-            work.foot_on(&pc.curve, p)
-                .is_ok_and(|i| i.foot().distance <= reach)
-        })
-    })
+) -> Result<Option<&'p IntersectionCurve>, LocalError> {
+    'pieces: for pc in pieces {
+        for &(p, reach) in on {
+            let foot = work.feet.nearest(&pc.curve, p, work.budget, work.stop)?;
+            if foot.is_none_or(|f| f.distance > reach) {
+                continue 'pieces;
+            }
+        }
+        return Ok(Some(pc));
+    }
+    Ok(None)
 }
 
 /// The arc of a closed curve that two edges on it leave open ([`open_arc`]).
@@ -9802,7 +9807,7 @@ fn kept_side(
         .chain(lifted.iter().map(|(p, _)| *p))
         .map(|p| (p, tol))
         .collect();
-    let Some(pc) = piece_through(work, &pieces, &on) else {
+    let Some(pc) = piece_through(work, &pieces, &on)? else {
         return Ok(None);
     };
     if pc.contact == Contact::Tangent {
@@ -10027,7 +10032,7 @@ fn run_on(
     };
     let [v0, v1] = edge.geometry().ends;
     let on = [(ends[0], reach(v0)?), (ends[1], reach(v1)?)];
-    let Some(pc) = piece_through(work, &pieces, &on) else {
+    let Some(pc) = piece_through(work, &pieces, &on)? else {
         return Ok(None);
     };
     let on = pc.curve.clone();
@@ -10106,10 +10111,14 @@ fn meet_edge(
             .filter(|(_, pa, pb)| pa.distance(*pb) > tol)
             .collect();
         pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let Some(&(_, pa, pb)) = pairs
-            .iter()
-            .find(|(_, pa, pb)| piece_through(work, &found, &[(*pa, tol), (*pb, tol)]).is_some())
-        else {
+        let mut held = None;
+        for &(_, pa, pb) in &pairs {
+            if piece_through(work, &found, &[(pa, tol), (pb, tol)])?.is_some() {
+                held = Some((pa, pb));
+                break;
+            }
+        }
+        let Some((pa, pb)) = held else {
             return Ok(None);
         };
         pieces = Some(found);
@@ -10171,7 +10180,7 @@ fn meet_edge(
         .chain(lifted.iter().map(|(q, _)| *q))
         .collect();
     let on: Vec<(Point3, f64)> = on.into_iter().map(|p| (p, work.tol)).collect();
-    let Some(pc) = piece_through(work, &pieces, &on) else {
+    let Some(pc) = piece_through(work, &pieces, &on)? else {
         return Ok(None);
     };
     if pc.contact == Contact::Tangent {

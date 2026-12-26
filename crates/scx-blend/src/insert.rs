@@ -1370,6 +1370,14 @@ pub enum InsertError {
         /// The query's cause.
         cause: scx_bodyq::BodyqError,
     },
+    /// Whether one ball touches the faces at a corner of rounds could not be read, so which corner
+    /// it is stays open (row `PF9898`): the query's own answer.
+    BallCorner {
+        /// The corner's vertex.
+        vertex: VertexId,
+        /// The query's cause.
+        cause: scx_bodyq::BodyqError,
+    },
     /// Where a rail meets another blend's band rail on their support (the band test's cuts,
     /// row `PF2278`) could not be searched: the curves' meeting search refused for a cause
     /// other than the budget or a stop, as the pin propagates `curve_crossings`' error.
@@ -1751,7 +1759,9 @@ impl InsertError {
             Self::RunOutDefect { cause, .. } | Self::BallEnds { cause, .. } => cause.kind(),
             Self::CrossingPasses { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
-            Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
+            Self::Joint { cause, .. }
+            | Self::BandSample { cause, .. }
+            | Self::BallCorner { cause, .. } => cause.kind(),
             Self::BandCrossings { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. }
@@ -1770,6 +1780,10 @@ impl InsertError {
             Self::RimCone { cause, .. } => cause.kind(),
             Self::GrooveTip { cause, .. } => cause.kind(),
             Self::CappedFoot { cause, .. } => cause.kind(),
+            Self::BallFilled { cause: Some(cause) } => match cause.kind() {
+                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
+                _ => ErrorKind::Defect,
+            },
             Self::Pinched { .. }
             | Self::Trim { .. }
             | Self::CornerSolve { .. }
@@ -1779,7 +1793,7 @@ impl InsertError {
             | Self::Finish(..)
             | Self::SeamAcross { .. }
             | Self::Full
-            | Self::BallFilled { .. }
+            | Self::BallFilled { cause: None }
             | Self::Lineage(_) => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -1852,7 +1866,9 @@ impl InsertError {
             Self::CornerSolve { .. } => "blend_corner_solve",
             Self::Mitre { .. } => "blend_mitre",
             Self::Geom { cause, .. } => cause.name(),
-            Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.name(),
+            Self::Joint { cause, .. }
+            | Self::BandSample { cause, .. }
+            | Self::BallCorner { cause, .. } => cause.name(),
             Self::BandCrossings { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "blend_unbounded",
             Self::AtSeam { .. } => "blend_rail_at_seam",
@@ -2337,6 +2353,11 @@ impl fmt::Display for InsertError {
             Self::BandSample { cause, .. } => write!(
                 f,
                 "a point of the band check cannot be placed on or off its face: {cause}"
+            ),
+            Self::BallCorner { vertex, cause } => write!(
+                f,
+                "whether one ball touches the faces at vertex {vertex} could not be read, so the \
+                 corner there is not built: {cause}"
             ),
             Self::BandCrossings { cause, .. } => write!(
                 f,
@@ -19216,16 +19237,21 @@ fn once_routed(
     }
     // the corners whose rounds of a changing radius end on one ball beside curved faces (row
     // PF7169)
-    let balls: Vec<VertexId> = plan
-        .corners()
-        .iter()
-        .zip(routes)
-        .filter(|(c, (_, r))| {
-            *r == CornerRoute::Built(CornerEvent::Ball)
-                && corner::quadric_ball::takes_laws(body, plan, asks, c)
-        })
-        .map(|(_, (v, _))| *v)
-        .collect();
+    let mut balls: Vec<VertexId> = Vec::new();
+    for (c, (v, r)) in plan.corners().iter().zip(routes) {
+        if *r != CornerRoute::Built(CornerEvent::Ball) {
+            continue;
+        }
+        match corner::quadric_ball::takes_laws(body, plan, asks, c, budget, cx.stop) {
+            Ok(true) => balls.push(*v),
+            Ok(false) => {}
+            Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+                return Err(InsertError::Exhausted(Exhausted { limit }));
+            }
+            Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
+            Err(cause) => return Err(InsertError::BallCorner { vertex: *v, cause }),
+        }
+    }
     let nets = crate::geom::NetPlan {
         stations: &[],
         turned: &turned,
@@ -19325,6 +19351,7 @@ fn once_routed(
             CornerError::Exhausted(x) => InsertError::Exhausted(x),
             CornerError::Stopped => InsertError::Stopped,
             CornerError::Trace(cause) => InsertError::Mitre { vertex: *v, cause },
+            CornerError::BallUnread(cause) => InsertError::BallCorner { vertex: *v, cause },
             cause => InsertError::CornerSolve {
                 vertex: *v,
                 at: corner_point(body, *v),
@@ -20212,6 +20239,12 @@ fn refuse_corners(
                         vertex: *vertex,
                         why: *why,
                     },
+                });
+            }
+            CornerRoute::BallUnread { cause } => {
+                return Err(InsertError::BallCorner {
+                    vertex: *vertex,
+                    cause: *cause,
                 });
             }
             CornerRoute::SetbackRefused(why) => {
@@ -38805,6 +38838,7 @@ impl scx_brep::Located for InsertError {
                 [face.loci(), edge.loci()].concat()
             }
             Self::BandSample { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::BallCorner { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::BandCrossings { face, .. }
             | Self::Consumed { face, .. }
             | Self::RimTopology { face }
@@ -38943,6 +38977,7 @@ impl InsertError {
             | Self::CornerSolve { vertex, .. }
             | Self::Mitre { vertex, .. }
             | Self::Corner { vertex, .. }
+            | Self::BallCorner { vertex, .. }
             | Self::ViaSetback { vertex, .. }
             | Self::FaceClosesToPoint { vertex }
             | Self::Crowded { vertex }

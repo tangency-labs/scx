@@ -473,9 +473,8 @@ fn closed_bore(
 
 pub(super) fn construction(e: &scx_make::MakeError) -> OffsetError {
     match e {
-        scx_make::MakeError::Stopped(_) => OffsetError::Stopped,
         scx_make::MakeError::Full(t) => OffsetError::Defect(OffsetDefect::Table(*t)),
-        _ => OffsetError::Defect(OffsetDefect::Geometry),
+        e => OffsetError::of_spent(e.kind()).unwrap_or(OffsetError::Defect(OffsetDefect::Geometry)),
     }
 }
 

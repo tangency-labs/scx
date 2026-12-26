@@ -8,12 +8,13 @@
 use crate::sc::b4::base::{block, chain, cut, faces, round_ask, vol, with_cx};
 use crate::sc::b4::{blend_turn, pick};
 use scx_blend::{TurnChoice, delete_faces_past_later_round};
-use scx_brep::op::WarningKind;
-use scx_brep::{Brep, Entity, FaceId};
+use scx_brep::op::{PlainCx, WarningKind};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::Scope;
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, delete_faces};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
@@ -153,6 +154,59 @@ fn a_notched_upright_round_is_refused_by_the_later_round() {
     );
 }
 
+/// Row PF9764: a deletion that runs out of budget has not refused the faces. Its error is the
+/// answer, up to the last budget too small for it, never the later round's refusal; with enough
+/// the later round is asked. The upright round alone is refused before any search, so a second
+/// face is picked with it, each that makes the deletion search.
+#[test]
+fn a_first_deletion_that_runs_out_is_not_a_later_rounds_refusal() {
+    let (input, round, _) = later_round_case(false);
+    let doc = Document::default();
+    let mut asked = 0;
+    for g in input.faces().map(scx_brep::Face::id) {
+        let free = |s: &Surface| matches!(s, Surface::Nurbs(_) | Surface::Procedural(_));
+        // the later round's own corner patch stays
+        if g == round || free(input.face(g).unwrap().surface()) {
+            continue;
+        }
+        let picks = [round, g];
+        let spent = |limit: u64| {
+            let cx = &mut PlainCx::with_budget(limit);
+            delete_faces(&input, &picks, &mut cx.cx(&doc)).is_err_and(|e| e.spent())
+        };
+        if !spent(0) {
+            continue;
+        }
+        let past = |limit: u64| {
+            let cx = &mut PlainCx::with_budget(limit);
+            delete_faces_past_later_round(&input, &picks, &mut cx.cx(&doc))
+        };
+        // the least budget the first deletion comes to an answer of its own with
+        let (mut short, mut enough) = (0, 1_u64 << 40);
+        assert!(!spent(enough), "{g:?}");
+        while enough - short > 1 {
+            let mid = short.midpoint(enough);
+            if spent(mid) {
+                short = mid;
+            } else {
+                enough = mid;
+            }
+        }
+        for limit in [0, short / 2, short] {
+            let e = past(limit).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{g:?} {limit}: {e:?}");
+        }
+        asked += u32::from(matches!(
+            past(u64::MAX),
+            Ok(_)
+                | Err(LocalError::Refused(LocalRefusal::Delete(
+                    DeleteRefusal::LaterRoundCorner { .. }
+                )))
+        ));
+    }
+    assert!(asked > 0);
+}
+
 /// Step 1 alone (row PF4899): the later round's chain (its cylinder and torus of radius 1 and
 /// its free-form corner patch) comes off by its neighbours. Extended by the automatic distance
 /// the curved neighbours run past the corner and leave the patch open (`TangentNeighbours`); at a
@@ -229,7 +283,7 @@ fn a_rounded_side_keeps_the_face_it_was_made_as() {
         "{region:?}"
     );
     // moved, the box stays on the moved face's surface
-    let doc = scx_brep::Document::default();
+    let doc = Document::default();
     let mut d = upright.edit();
     d.transform(
         &scx_num::math::Affine::translation(scx_num::vector3d::Vec3::new(3.0, -7.0, 11.0)),

@@ -226,7 +226,7 @@ impl LocalError {
     /// or [`ErrorKind::Cancelled`]; [`ErrorKind::Exhausted`] where a stage's budget ran out
     /// (a curve's or surface's [`Exhausted`](scx_num::budget::Exhausted), as a section's
     /// short charge is carried, row PF6291; a body query's, row PF6248, whose stop is
-    /// [`ErrorKind::Cancelled`] too); a Boolean's own kind for [`LocalError::Boolean`].
+    /// [`ErrorKind::Cancelled`] too; a maker's of either, row PF9764); a Boolean's own kind for [`LocalError::Boolean`].
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
@@ -244,6 +244,10 @@ impl LocalError {
                 spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
                 _ => ErrorKind::Defect,
             },
+            Self::Defect(LocalDefect::Make(e)) => match e.kind() {
+                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
+                _ => ErrorKind::Defect,
+            },
             Self::Defect(_) => ErrorKind::Defect,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Boolean(e) => e.kind(),
@@ -257,8 +261,15 @@ impl LocalError {
     /// [`ErrorKind::Cancelled`]): an answer no retry may stand in for, as a second try would
     /// run on a fresh budget and a refusal kept from the first would hide it (row PF6291).
     #[must_use]
-    pub(crate) const fn spent(&self) -> bool {
+    pub const fn spent(&self) -> bool {
         matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
+    }
+
+    /// Whether the operation refused, or does not support, what was asked: another way of making
+    /// the result may be asked past it. A stop, a spent budget and a defect are the answer (row
+    /// PF9764).
+    pub(crate) const fn refused(&self) -> bool {
+        matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
     }
 }
 
@@ -1294,5 +1305,21 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Exhausted);
         let e = LocalError::extension(face, SurfaceError::Stopped);
         assert_eq!(e, LocalError::Stopped);
+    }
+
+    /// A maker's stop and a full table keep their kinds in a local defect; its own fault is one.
+    #[test]
+    fn a_makers_stop_and_full_table_keep_their_kinds() {
+        let kind = |e: MakeError| LocalError::from(LocalDefect::Make(e)).kind();
+        let full = TableFull {
+            kind: scx_brep::EntityKind::Face,
+        };
+        assert_eq!(kind(MakeError::Full(full)), ErrorKind::Exhausted);
+        let stop = scx_num::budget::Stop::new();
+        stop.set();
+        let stopped = stop.check().map_err(MakeError::from).unwrap_err();
+        assert_eq!(kind(stopped), ErrorKind::Cancelled);
+        let fault = MakeError::Defect(scx_make::Defect::PlaneFrame);
+        assert_eq!(kind(fault), ErrorKind::Defect);
     }
 }

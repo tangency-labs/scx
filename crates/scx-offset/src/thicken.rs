@@ -81,13 +81,15 @@ use scx_num::cert::{Basis, BoundSite, Debts, DecisionSite, Mark, Owed, Recorded}
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::invert::Foot;
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector2d::Vec2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{
-    Cone, Cylinder, OffsetError as SurfaceOffsetError, Plane, Surface, UvMap, WholeBox,
+    Cone, Cylinder, OffsetError as SurfaceOffsetError, Plane, Surface, SurfaceError, UvMap,
+    WholeBox,
 };
 
 use crate::error::{
@@ -1165,7 +1167,7 @@ fn height_span(curve: &scx_curve::Curve2, interval: Extent1d, map: UvMap, tol: f
         (hi.x + tol, lo.y - tol),
         (hi.x + tol, hi.y + tol),
     ]
-    .map(|(u, v)| map.apply(scx_num::vector2d::Point2::new(u, v)).y);
+    .map(|(u, v)| map.apply(Point2::new(u, v)).y);
     let span = vs.iter().fold(f64::NEG_INFINITY, |m, &v| m.max(v))
         - vs.iter().fold(f64::INFINITY, |m, &v| m.min(v));
     span.is_finite().then_some(span)
@@ -1195,11 +1197,8 @@ fn normal_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec3, OffsetError> {
-    let foot = s
-        .invert(p, None, None, budget, stop)
-        .map_err(|_| defect())?;
-    let uv = foot.foot().at;
-    s.normal(uv, [Approach::Above; 2])
+    let foot = foot_on(s, p, budget, stop)?.ok_or_else(defect)?;
+    s.normal(foot.at, [Approach::Above; 2])
         .map(scx_num::vector3d::UnitVec3::as_vec)
         .ok_or_else(defect)
 }
@@ -1234,10 +1233,31 @@ fn poles_round(v: scx_brep::Vertex<'_>) -> Result<Vec<(FaceId, Vec3)>, OffsetErr
     Ok(out)
 }
 
-/// Whether `p` lies on `s` within `zone`.
-fn on(s: &Surface, p: Point3, zone: f64, budget: &mut Budget, stop: &Stop) -> bool {
-    s.invert(p, None, None, budget, stop)
-        .is_ok_and(|i| i.foot().distance <= zone)
+/// The point of `s` nearest `p`, `None` where `s` has no inversion. A stop or a spent budget is
+/// an error, never `None`.
+fn foot_on(
+    s: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Foot<Point2>>, OffsetError> {
+    match s.invert(p, None, None, budget, stop) {
+        Ok(i) => Ok(Some(i.into_foot())),
+        Err(SurfaceError::Stopped) => Err(OffsetError::Stopped),
+        Err(SurfaceError::Exhausted(_)) => Err(OffsetError::Exhausted),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Whether `p` lies on `s` within `zone` ([`foot_on`]).
+fn on(
+    s: &Surface,
+    p: Point3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    Ok(foot_on(s, p, budget, stop)?.is_some_and(|f| f.distance <= zone))
 }
 
 /// The one up direction of `round`, where every face agrees.
@@ -2107,10 +2127,15 @@ impl Read {
                     }
                 }
                 for w in candidates {
-                    let holds = ts.iter().zip(&ups).all(|(&t, u)| {
+                    let mut holds = true;
+                    for (&t, u) in ts.iter().zip(&ups) {
                         let p = curve.point(t);
-                        on(&w, p, zone, budget, stop) && on(&w, p + *u, zone, budget, stop)
-                    });
+                        holds =
+                            on(&w, p, zone, budget, stop)? && on(&w, p + *u, zone, budget, stop)?;
+                        if !holds {
+                            break;
+                        }
+                    }
                     if holds && normal_at(&w, mid, budget, stop)?.dot(outward) > 0.0 {
                         return Ok(Wall::On(w));
                     }
@@ -2845,7 +2870,7 @@ impl Read {
         };
         for (k, _) in round {
             let s = faces.get(k).ok_or_else(defect)?;
-            if !on(s, p, zone, budget, stop) {
+            if !on(s, p, zone, budget, stop)? {
                 return Err(fail());
             }
         }
@@ -3031,7 +3056,7 @@ impl Read {
                     return Err(defect());
                 };
                 for s in [sf, sg].into_iter().chain(wall) {
-                    if !on(s, p, zone, budget, stop) {
+                    if !on(s, p, zone, budget, stop)? {
                         return Ok(false);
                     }
                 }
@@ -3439,7 +3464,7 @@ fn extended_base(surface: &Surface, reach: f64) -> Option<(Surface, Vec2)> {
     };
     let d = n.domain();
     let (u, v) = (d.x_interval(), d.y_interval());
-    let p = |a: f64, b: f64| surface.point(scx_num::vector2d::Point2::new(a, b));
+    let p = |a: f64, b: f64| surface.point(Point2::new(a, b));
     let across_u = (p(u.max(), v.min()) - p(u.min(), v.min()))
         .length()
         .min((p(u.max(), v.max()) - p(u.min(), v.max())).length());
@@ -3726,7 +3751,7 @@ fn nurbs_on_plane(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point3>, OffsetError> {
-    use scx_surface::{CurveSurfaceHit, SurfaceError};
+    use scx_surface::CurveSurfaceHit;
     let Curve::Nurbs(n) = curve else {
         return Ok(None);
     };
@@ -4516,4 +4541,36 @@ struct Built {
     work: u64,
     faces: BTreeMap<FaceId, FaceId>,
     edges: BTreeMap<EdgeId, EdgeId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// A point on a spline sheet: a budget that runs out, or a stop, before its foot is found
+    /// is the answer, not that the point is off the sheet.
+    #[test]
+    fn a_point_not_read_out_is_not_off_the_surface() {
+        let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = (0..3).flat_map(|i| {
+            (0..3).map(move |j| [f64::from(i), f64::from(j), f64::from(i * j) * 0.2])
+        });
+        let net = Net::new(3, 3, points.collect()).unwrap();
+        let s = Surface::Nurbs(Arc::new(NurbsSurface::new(kv(), kv(), net, None).unwrap()));
+        let p = s.point(Point2::new(0.3, 0.6));
+        let budget = &mut Budget::unlimited();
+        assert_eq!(on(&s, p, 1e-9, budget, &Stop::new()), Ok(true));
+        let off = p + Vec3::new(0.0, 0.0, 1.0);
+        assert_eq!(on(&s, off, 1e-9, budget, &Stop::new()), Ok(false));
+        let none = &mut Budget::new(0);
+        assert_eq!(
+            on(&s, p, 1e-9, none, &Stop::new()),
+            Err(OffsetError::Exhausted)
+        );
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(on(&s, p, 1e-9, budget, &stop), Err(OffsetError::Stopped));
+    }
 }

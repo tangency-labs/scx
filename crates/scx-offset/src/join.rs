@@ -54,11 +54,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, note_owed};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, Origin, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FinishCause, GeometryCause, OrientationCause,
+    Origin, PcurveWriteError, VertexId,
+};
 use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
-    LocalCause, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
+    LocalCause, LocalDefect, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
     ReplaceUnsupported, touching_loops_hold,
 };
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
@@ -149,6 +152,18 @@ pub fn offset_faces(
     Ok(done.say_pinched(&[body]))
 }
 
+/// The offset's error where the ring's is a stop or a spent budget, at whatever stage and however
+/// wrapped (row PF9764); `None` where the ring failed, and the general move is tried past it.
+fn past_ring(e: LocalError) -> Option<OffsetError> {
+    match e {
+        LocalError::Boolean(scx_boolean::BooleanError::Exhausted { .. }) => {
+            Some(OffsetError::Exhausted)
+        }
+        e if e.kind() == ErrorKind::Cancelled => Some(OffsetError::Stopped),
+        e => e.spent().then_some(OffsetError::Local(e)),
+    }
+}
+
 /// [`offset_faces`], the faces used up on the way stated in the report and not yet said.
 fn offset_unsaid(
     body: &Brep,
@@ -205,18 +220,13 @@ fn offset_unsaid(
     let ringed = match &ring {
         Some(r) => match scx_local::ring::build(body, r, cx) {
             Ok(done) => Some(done.kind()),
-            Err(
-                LocalError::Stopped | LocalError::Boolean(scx_boolean::BooleanError::Cancelled),
-            ) => {
-                return Err(OffsetError::Stopped);
-            }
-            Err(LocalError::Boolean(scx_boolean::BooleanError::Exhausted { .. })) => {
-                return Err(OffsetError::Exhausted);
-            }
             // The pin's own retry (`ops::offset_faces_with`'s `ring_failed`, #27064; RD94,
             // removal PF4287): a ring that fails once built leaves the wall to the general
             // move, which then owes PinRetry on its result.
-            Err(_) => None,
+            Err(e) => match past_ring(e) {
+                None => None,
+                Some(e) => return Err(e),
+            },
         },
         None => None,
     };
@@ -500,15 +510,14 @@ fn offset_faces_as(
         Ok(None) => match joined(body, asks, offsetting, join, cx) {
             // scx's own retry (RD54, PF1221): what the carry builds owes `Owed::ScxRetry`.
             // Removal: decide the carry up front from the body's faces and the distances.
-            Err(e) if !matches!(e, OffsetError::Stopped) => {
-                match crate::smooth::carry(body, asks, cx)? {
-                    Some(mut c) => gate_as(&mut c.body, offsetting, cx).map(|()| {
-                        cx.scratch.owe(Owed::ScxRetry, None);
-                        Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))
-                    }),
-                    None => Err(e),
-                }
-            }
+            // A stop or a spent budget is the join's answer, no refusal to go past.
+            Err(e) if !e.spent() => match crate::smooth::carry(body, asks, cx)? {
+                Some(mut c) => gate_as(&mut c.body, offsetting, cx).map(|()| {
+                    cx.scratch.owe(Owed::ScxRetry, None);
+                    Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))
+                }),
+                None => Err(e),
+            },
             made => made,
         },
         Ok(Some(mut c)) if c.rest.is_empty() => gate_as(&mut c.body, offsetting, cx)
@@ -691,13 +700,13 @@ fn ball_reach(body: &Brep, asks: &[(FaceId, Length)], refused: &OffsetError) -> 
 
 /// Whether the face-by-face refusal is one the meridian section may settle: any refusal
 /// of the offset's own making, not the input's (a face not asked rightly, another
-/// document), a stop, the budget or a defect, which the section would only hide.
+/// document), a stop, the budget ([`OffsetError::spent`], in whatever it is wrapped) or a
+/// defect, which the section would only hide.
 const fn sectioned(e: &OffsetError) -> bool {
     match e {
-        OffsetError::Faces(OffsetFacesError::Face { cause, .. }) => {
-            !matches!(cause, OffsetSurfaceError::Stopped)
-        }
-        OffsetError::Collapses { .. }
+        _ if e.spent() => false,
+        OffsetError::Faces(OffsetFacesError::Face { .. })
+        | OffsetError::Collapses { .. }
         | OffsetError::NoSolid
         | OffsetError::Unsupported(_)
         | OffsetError::WallsTouch { .. }
@@ -1656,8 +1665,32 @@ fn gap_room(body: &Brep, gaps: &BTreeMap<EdgeId, f64>) -> BTreeMap<FaceId, SideM
     room
 }
 
+/// Whether a local operation's error may come of walls moved past each other, which the winding
+/// route makes: a refusal, an unsupported case, a finish that found a loop or a shell turned over,
+/// or a face whose moved edges do not follow one another round its loop (a hole closed under
+/// faces split along its ends' diagonals). That route takes only plane faces with straight edges,
+/// with no pole or period to mistake, so a gap there is evidence that the moved loop may have
+/// broken; it is no proof, as a pcurve exact in form still loses digits. The winding settles it
+/// from the planes the body had, and its result is held to the same checks. Any other defect is
+/// a fault of what was built.
+fn moved_past(e: &LocalError) -> bool {
+    match e {
+        LocalError::Defect(LocalDefect::Finish(cause)) => matches!(
+            cause,
+            FinishCause::Geometry(GeometryCause::LoopOrientation { .. })
+                | FinishCause::Orientation(OrientationCause::Inward { .. })
+        ),
+        LocalError::Defect(LocalDefect::Pcurves(cause)) => {
+            matches!(cause, PcurveWriteError::LoopOpen { .. })
+        }
+        other => matches!(other.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+    }
+}
+
 /// A refusal that a change of topology may cause, offset again by winding number when the
-/// body is all planes (module docs, step 5); any other refusal stands.
+/// body is all planes (module docs, step 5); any other refusal stands. A local operation that
+/// was stopped, ran out or failed on a defect of its own refused nothing: its error is the answer
+/// ([`moved_past`], row PF9764).
 fn resolve(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -1666,7 +1699,8 @@ fn resolve(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let changes = OffsetError::changes_topology;
-    let resolvable = changes(&refused) || matches!(refused, OffsetError::Local(_));
+    let resolvable =
+        changes(&refused) || matches!(&refused, OffsetError::Local(e) if moved_past(e));
     if !resolvable {
         return Err(refused);
     }
@@ -3131,6 +3165,110 @@ mod tests {
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
+    }
+
+    /// Row PF9764: a block's side moved out, which the winding route builds. It is asked where
+    /// a local operation refused; one that was stopped, ran out or failed its postcondition
+    /// refused nothing, and its error comes back though the route could build.
+    #[test]
+    fn only_a_refusal_is_resolved_by_winding() {
+        use scx_brep::StructureCause;
+        use scx_curve::CurveError;
+        use scx_num::budget::{Budget, Exhausted};
+        use scx_num::frame::Frame;
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let side = Length::from_mm(10.0);
+        let body = scx_make::block(&Frame::WORLD, [side; 3], cx).unwrap().body;
+        let face = body.faces().next().unwrap().id();
+        let asks = [(face, Length::from_mm(1.0))];
+        let mut ask = |e: LocalError| {
+            let budget = &mut Budget::unlimited();
+            resolve(&body, &asks, OffsetError::Local(e), budget, cx)
+        };
+        let refused = LocalError::Refused(LocalRefusal::NoFace(face));
+        assert!(ask(refused).is_ok());
+        // walls moved past each other are told by the finish, as a loop or shell turned over
+        let turned = FinishCause::Geometry(GeometryCause::LoopOrientation { face, lp: 0 });
+        assert!(ask(LocalDefect::Finish(turned).into()).is_ok());
+        let shell = body.shells().next().unwrap();
+        let inward = FinishCause::Orientation(OrientationCause::Inward {
+            shell: shell.id(),
+            region: shell.region().id(),
+            volume: 1.0,
+        });
+        assert!(ask(LocalDefect::Finish(inward).into()).is_ok());
+        let ran_out: LocalError = CurveError::Exhausted(Exhausted { limit: 7 }).into();
+        let open = PcurveWriteError::LoopOpen {
+            lp: 0,
+            at: 1,
+            gap: 2.0,
+        };
+        assert!(ask(LocalDefect::Pcurves(open).into()).is_ok());
+        let edge = body.edges().next().unwrap().id();
+        let pending = LocalDefect::Pcurves(PcurveWriteError::Pending { edge });
+        let no_curve = LocalDefect::Finish(FinishCause::MissingCurve { edge });
+        // a finish that refused the draft for another cause is a fault of what drew it
+        let no_outside = LocalDefect::Finish(FinishCause::Structure(StructureCause::Outside));
+        for (e, kind) in [
+            (LocalError::Stopped, ErrorKind::Cancelled),
+            (ran_out, ErrorKind::Exhausted),
+            (LocalDefect::Boundary.into(), ErrorKind::Defect),
+            (no_curve.into(), ErrorKind::Defect),
+            (no_outside.into(), ErrorKind::Defect),
+            (pending.into(), ErrorKind::Defect),
+        ] {
+            let got = ask(e.clone()).unwrap_err();
+            assert_eq!(got.kind(), kind, "{got:?}");
+            assert_eq!(got, OffsetError::Local(e));
+        }
+    }
+
+    /// A spent budget or a stop is no refusal the meridian section may settle, in whatever it is
+    /// wrapped; a refusal wrapped the same way is one.
+    #[test]
+    fn a_spent_step_is_not_read_in_the_section() {
+        use scx_blend::InsertError;
+        use scx_curve::CurveError;
+        use scx_num::budget::Exhausted;
+        let ran_out = Exhausted { limit: 7 };
+        let curve: LocalError = CurveError::Exhausted(ran_out).into();
+        for e in [
+            OffsetError::Round(InsertError::Exhausted(ran_out)),
+            OffsetError::Round(InsertError::Stopped),
+            OffsetError::Local(curve),
+            OffsetError::Local(LocalError::Stopped),
+        ] {
+            assert!(e.spent() && !sectioned(&e), "{e:?}");
+        }
+        let refused = OffsetError::Round(InsertError::OtherDocument);
+        assert!(!refused.spent() && sectioned(&refused));
+    }
+
+    /// A ring that was stopped or ran out is the answer, whichever stage it was at; a ring that
+    /// failed leaves the wall to the general move.
+    #[test]
+    fn a_spent_ring_is_not_a_ring_that_failed() {
+        use scx_boolean::BooleanError;
+        use scx_brep::{EntityKind, TableFull};
+        use scx_make::{Defect, MakeError};
+        use scx_num::budget::Stop;
+        let make = |e: MakeError| LocalError::from(LocalDefect::Make(e));
+        let stop = Stop::new();
+        stop.set();
+        let stopped: MakeError = stop.check().unwrap_err().into();
+        let full = MakeError::Full(TableFull {
+            kind: EntityKind::Face,
+        });
+        assert_eq!(past_ring(make(stopped)), Some(OffsetError::Stopped));
+        assert_eq!(past_ring(LocalError::Stopped), Some(OffsetError::Stopped));
+        let cancelled = LocalError::Boolean(BooleanError::Cancelled);
+        assert_eq!(past_ring(cancelled), Some(OffsetError::Stopped));
+        let ran_out = past_ring(make(full)).unwrap();
+        assert_eq!(ran_out.kind(), ErrorKind::Exhausted);
+        assert_eq!(past_ring(make(MakeError::Defect(Defect::PlaneFrame))), None);
+        assert_eq!(past_ring(LocalDefect::Boundary.into()), None);
     }
 
     /// t2 1221zzQS: each end of a kept span is held to its own recorded end and allowance.

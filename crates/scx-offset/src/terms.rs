@@ -365,12 +365,9 @@ const fn unmade() -> OffsetError {
     OffsetError::Defect(OffsetDefect::Geometry)
 }
 
-/// A maker's refusal of a side's solid: the stop is passed on, anything else is [`unmade`].
-const fn made_err(e: &MakeError) -> OffsetError {
-    match e {
-        MakeError::Stopped(_) => OffsetError::Stopped,
-        _ => unmade(),
-    }
+/// A maker's refusal of a side's solid: the stop and a spent budget are passed on, anything else is [`unmade`].
+fn made_err(e: &MakeError) -> OffsetError {
+    OffsetError::of_spent(e.kind()).unwrap_or_else(unmade)
 }
 
 /// A Boolean's refusal of the terms: the stop and the budget are passed on, any other is
