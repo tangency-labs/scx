@@ -33,6 +33,36 @@ fn wall(s: &Surface, n: Vec3) -> bool {
     }
 }
 
+// Projection of a world box double counts the width of a tilted
+// end. Enclose its actual height along the slide. Allow the whole
+// torus regardless of where the periodic parameter seams lie.
+fn bottom(f: scx_brep::Face<'_>, n: Vec3, zone: f64) -> Option<f64> {
+    use scx_num::interval::Ivl;
+    let dot = |p: Vec3| {
+        Ivl::from(p.x) * Ivl::from(n.x)
+            + Ivl::from(p.y) * Ivl::from(n.y)
+            + Ivl::from(p.z) * Ivl::from(n.z)
+    };
+    let range = match f.surface() {
+        Surface::Plane(_) => f.surface().range_along(n, f.uv_box()?)?,
+        Surface::Torus(t) => {
+            let frame = t.frame();
+            let r = Ivl::from(t.minor().mm());
+            let radial = Ivl::from(t.major().mm()) + r;
+            let unit = Ivl::new(-1., 1.);
+            dot(frame.origin().to_vec())
+                + (dot(frame.x().as_vec()) * unit + dot(frame.y().as_vec()) * unit) * radial
+                + dot(frame.z().as_vec()) * r * unit
+        }
+        _ => return None,
+    };
+    let error = f.rim_accuracy().map_or(0., |r| r.length().mm());
+    let pad = (Ivl::from(error) + Ivl::from(zone))
+        * (Ivl::from(n.x.abs()) + Ivl::from(n.y.abs()) + Ivl::from(n.z.abs()));
+    let bound = range - pad;
+    bound.is_finite().then_some(bound.lo)
+}
+
 fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Band> {
     let delta = n * distance;
     let zone = b.resolution().zone().mm();
@@ -47,9 +77,16 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
         let end = Extent3d::hull(bx.corners().map(|p| p + delta))?;
         let swept = bx.union(end);
         sweep = Some(sweep.map_or(swept, |prev| prev.union(swept)));
+        let mut height = f64::INFINITY;
         for p in bx.corners() {
-            low = low.min(p.to_vec().dot(n));
+            height = height.min(p.to_vec().dot(n));
         }
+        if n.x.abs().max(n.y.abs()).max(n.z.abs()) < 1.
+            && let Some(h) = bottom(f, n, zone)
+        {
+            height = height.max(h);
+        }
+        low = low.min(height);
         for u in f.uses() {
             let e = u.edge();
             edges.insert(e.id());

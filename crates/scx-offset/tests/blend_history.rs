@@ -346,3 +346,49 @@ fn a_named_rim_moves_with_its_own_cap_only() {
         }
     });
 }
+
+#[test]
+fn the_box_of_an_oblique_end_can_overlap_the_far_rim() {
+    let doc = Document::default();
+    let mut maker = scx_brep::op::PlainCx::new();
+    let cx = &mut maker.cx(&doc);
+    let n = Vec3::new(0.6, 0., 0.8);
+    let axis = Frame::new(Point3::new(7., -2., 1.), n, Vec3::Y).unwrap();
+    let stock = scx_make::cylinder(&axis, mm(10.), mm(16.), cx)
+        .unwrap()
+        .body;
+    let edges = [n, -n].map(|v| {
+        stock
+            .face(facing(&stock, v))
+            .unwrap()
+            .uses()
+            .next()
+            .unwrap()
+            .edge()
+            .id()
+    });
+    let (b, _) = blend(&stock, edges.to_vec(), Size::Radius(mm(1.)), cx);
+    let pi = std::f64::consts::PI;
+    let before = 1600. * pi - 4. * pi * (9. * (1. - pi / 4.) + 1. / 6.);
+    holds(&b, before, cx);
+    for v in [n, -n] {
+        let cap = facing(&b, v);
+        let rim = b
+            .face(cap)
+            .unwrap()
+            .uses()
+            .flat_map(|u| u.edge().fins())
+            .map(|fin| fin.face)
+            .find(|&id| id != cap)
+            .unwrap();
+        let prep = direct::prepare(&b, &[rim, cap], cx).unwrap();
+        assert!(prep.apply(Motion::Translate(v * -15.), cx).is_err());
+        for dz in [-2., 3.] {
+            let moved = prep.apply(Motion::Translate(v * dz), cx).unwrap();
+            holds(&moved.body, before + 100. * pi * dz, cx);
+            for f in b.faces() {
+                assert_eq!(one(&moved.changes, f.id()), f.id());
+            }
+        }
+    }
+}
