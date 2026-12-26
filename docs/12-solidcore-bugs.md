@@ -8973,3 +8973,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): 9063.464519, valid, 0.307429 more. It rounds the edge that is left, y 4..50, and the tip x 51.6..53, y 0..4 keeps its sharp foot, a step at y 4. Also 2 thick with 6 and 8 moved -1.6 (0.018015), 4 thick with 1 and 5 moved -3.2 and -1.2 (1.464115, 0.001067), and the inside wall of the last moved out by 1.2, past the relief from the other side (-0.005366).
 - scx gives the same bodies. Whether a user wants the tip rounded is open: the edge it would lie on is gone.
 - Row: none yet. Evidence: the size table of PF9490 (docs/research/88).
+
+### `chamfer-angle-past-tangent-arcs`
+
+**A chamfer of a distance and an angle that runs past an arc beside its edge is cut at another size than asked, up to several times too large, with no word, or fails.**
+
+- Input: the prism 10 high on a 20 x 20 square whose corner at the origin is cut by an arc r 5 about (5, 3), from (0, 3) to the edge at (1, 0), and the one cut by two arcs r 2 about (2, 0.8) and (0.8, 2), each tangent to a side; the edge chamfered by a distance along one of its faces and an angle to that face.
+- Truth: the foot stands the distance from the edge along the face it is asked on and on over the side beyond (ruling D59), and the chamfer's line leaves it at the angle to the face there. Closed forms: 6 at 30 degrees along the floor of the first takes 131.888455, along the arc 86.962642; 4 at 45 degrees 115.437639 and 61.973960; 1 at 45 degrees on the second 5.433138.
+- solidcore (pin 0b976da3bc, `chamfer_sides`): 919.449803 for both faces at 6 and 30 degrees; 0.001984 and 37.080384 at 4 and 45; 3.285254 on the second at 1 and 45. Between two arcs 2 and 5 at 45 fail (status 1001), 3 at 30 is `TooLarge`. It turns the size into two offsets on the edge's own faces, or at their wedge, and rolls those over (`prepare_sized_offsets`, `tangent_rollover_supports`), which keeps neither the distance nor the angle.
+- scx: right (row PF9530; before, 1 at 45 on the second took 426.617643).

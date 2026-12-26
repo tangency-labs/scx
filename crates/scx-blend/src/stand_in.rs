@@ -106,7 +106,7 @@ pub(crate) fn of_edges(
 
 /// The analytic surface `face` stands for, where its surface is NURBS or an offset (module
 /// docs): read over the face's uv box, clipped to the surface's own domain.
-fn stands_for(
+pub(crate) fn stands_for(
     face: &Face<'_>,
     acc: Accuracy,
     budget: &mut Budget,

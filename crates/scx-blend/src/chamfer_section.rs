@@ -279,6 +279,21 @@ fn twin_nearer(a: &Support, b: &Support, fa: f64, ra: f64) -> bool {
     past > -unclear
 }
 
+/// Whether the chamfer of `distance` along the first face, at `angle` to it, is the one pair of
+/// offsets its feet on the faces' curves have: there is one, it belongs to no feet nearer the edge
+/// ([`twin_nearer`]), and the straight section it is read back on holds the angle.
+pub(crate) fn offsets_hold_angle(wedge: f64, kappa: [f64; 2], distance: f64, angle: f64) -> bool {
+    let asked = Asked::DistanceAngle { distance, angle };
+    let Section::Fits {
+        offsets: [ra, _], ..
+    } = offsets(wedge, kappa, asked)
+    else {
+        return false;
+    };
+    let [a, b] = supports(wedge, kappa);
+    angle + wedge < core::f64::consts::PI && !twin_nearer(&a, &b, distance, ra)
+}
+
 /// The arc length along `b` where the ray from `from` along the unit `dir` meets it first.
 fn ray_meets(b: &Support, from: Vec2, dir: Vec2) -> Option<f64> {
     let k = b.kappa;

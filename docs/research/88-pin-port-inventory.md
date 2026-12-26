@@ -171107,3 +171107,26 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+
+## PF9530 as built (2026-12-26): a chamfer of a distance and an angle past the faces beside its edge
+
+- **Case.** Two arcs r 2 about (2, 0.8) and (0.8, 2), each 0.694 long and tangent to a side of the square, chamfered 1 at 45 degrees: 426.617643
+  taken, with no warning and a clean Full check, where 5.433138 is right.
+- **Law.** In the plane square to the edge the foot stands the distance from the edge along the face the size is asked on (`along`), measured on over
+  its smooth far edges (D59); the line leaves it at the angle to the face there, back towards the edge, and ends where it first meets the other
+  face or one that follows it smoothly. The same numbers on the edge's other face are another chamfer: 6 at 40 degrees past an arc of 5 takes
+  196.017048 along the floor and 130.723526 along the arc.
+- **Cause.** A side that rolls over was measured on the straight section at the edge's wedge (`chamfer_section::link`), so the offsets rolled on were
+  those of another size.
+- **Cure.** `angle_feet::settled`, at the head of `blend_given`: where the section is exactly lines and circles, the same all along the edge
+  (`sections_exact`, for every face the feet cross), the second foot is as far from the edge at every station. It is found in closed form and
+  the chamfer is asked by its two distances, which row PF9405 holds on the faces beyond. A refusal's size is read back as the distance asked
+  and built at the angle before it is named. Where the section is not known to be exact and a side rolls over, the chamfer is refused
+  (`AngleNotHeld`): nothing holds it there (row PF5618).
+- **Also at feet on the edge's own faces** where those bend so that no pair of offsets is the chamfer asked (`offsets_hold_angle`): the straight
+  section was built there, at another size, with a warning.
+- **Two distances past an arc** were refused `NotAlong` when the first distance's face rolled over: `trace::run` renames the reading's faces to those
+  rolled onto and read the size against them. The size's face goes with them now.
+- solidcore has no law there: docs/12 `chamfer-angle-past-tangent-arcs`.
+- **Tests.** `crates/scx-blend/tests/outgrown_arc.rs`, closed forms, both face orders.

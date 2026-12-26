@@ -269,3 +269,124 @@ fn a_size_named_builds_and_is_not_said_to_be_the_largest() {
         assert!(said.contains("a larger size may too"), "{said}");
     }
 }
+
+/// The chamfer of `distance` at `degrees` measured on the face of `edge` through `on`.
+fn angled(body: &Brep, edge: EdgeId, on: [f64; 2], distance: f64, degrees: f64) -> Size {
+    let p = Point3::new(on[0], on[1], 0.5 * H);
+    let along = body
+        .edge(edge)
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .find(|f| {
+            scx_bodyq::face_contains(body, *f, p, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        })
+        .unwrap();
+    Size::Chamfer(Chamfer::DistanceAngle {
+        distance: mm(distance),
+        angle: degrees.to_radians(),
+        along,
+    })
+}
+
+/// Row PF9530: a distance and an angle past the arc beside the edge. The foot stands the distance
+/// from the edge along the face it is asked on and on over the side beyond, and the line leaves it
+/// at the angle to the face there: 6 along the floor from `(1, 0)` is `(7, 0)`, and at 40 degrees
+/// the line meets the side at `7 tan 40`; 6 along the arc and up the side is `y = 9 - 5 asin 0.6`,
+/// and the line meets the floor at `y tan 40`. The same numbers on the other face are another
+/// chamfer.
+#[test]
+fn a_distance_and_an_angle_past_the_arc_are_held_on_the_side_beyond() {
+    let body = prism();
+    let edge = upright(&body);
+    let slope = fmath::tan(40.0_f64.to_radians());
+    let up = 9.0 - 5.0 * fmath::asin(0.6);
+    // a point of the floor, and the arc's middle
+    let half = 0.5 * fmath::asin(0.6);
+    let arc = [5.0 - 5.0 * fmath::cos(half), 3.0 - 5.0 * fmath::sin(half)];
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (on, leg) in [([8.0, 0.0], 7.0), (arc, up)] {
+            let area = 0.5 * leg * leg * slope - corner_gone();
+            let got = taken(&body, edge, angled(&body, edge, on, 6.0, 40.0), proofs)
+                .unwrap_or_else(|e| panic!("{proofs:?} {on:?}: {e:?}"));
+            assert!(
+                (got - H * area).abs() < 1e-5,
+                "{proofs:?} {on:?}: {got}, not {}",
+                H * area
+            );
+        }
+    }
+}
+
+/// Two arcs of 2 about `(2, 0.8)` and `(0.8, 2)`, the edge between them: 1 along either side
+/// is past its arc, 0.694 long, and at 45 degrees is the equal cut of 1. It took off
+/// 426.617643 with no warning; 5.433138 is right.
+#[test]
+fn a_distance_and_an_angle_past_two_arcs_are_held_on_the_sides_beyond() {
+    let q = Point2::new;
+    // (t - 2)^2 + (t - 0.8)^2 = 4
+    let t = 1.4 - 0.5 * 6.56_f64.sqrt();
+    let body = upright_prism(vec![
+        Segment::arc(q(2.0, 0.8), q(0.0, 0.8), q(t, t), Sense::Forward),
+        Segment::arc(q(0.8, 2.0), q(t, t), q(0.8, 0.0), Sense::Forward),
+        Segment::line(q(0.8, 0.0), q(20.0, 0.0)),
+        Segment::line(q(20.0, 0.0), q(20.0, 20.0)),
+        Segment::line(q(20.0, 20.0), q(0.0, 20.0)),
+        Segment::line(q(0.0, 20.0), q(0.0, 0.8)),
+    ]);
+    let edge = edge_on(&body, |p| fmath::hypot(p.x - t, p.y - t) < 1e-6);
+    let turn = fmath::asin((0.8 - t) / 2.0);
+    // the square corner the arcs have taken, in two halves under the diagonal: the triangle from
+    // the corner to the edge and the arc's end, less the arc's segment past its chord
+    let gone = 0.8 * t - 4.0 * (turn - fmath::sin(turn));
+    let foot = |d: f64| 0.8 + d - 2.0 * turn;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (d, degrees) in [(1.0, 45.0), (3.0, 30.0), (3.0, 60.0)] {
+            let slope = fmath::tan(f64::to_radians(degrees));
+            let area = 0.5 * foot(d) * foot(d) * slope - gone;
+            // a point of each arc
+            let (sn, c) = fmath::sin_cos(0.5 * turn);
+            let on = [2.0 - 2.0 * c, 0.8 - 2.0 * sn];
+            for on in [on, [on[1], on[0]]] {
+                let got = taken(&body, edge, angled(&body, edge, on, d, degrees), proofs)
+                    .unwrap_or_else(|e| panic!("{proofs:?} {d} {degrees}: {e:?}"));
+                assert!(
+                    (got - H * area).abs() < 1e-5,
+                    "{proofs:?} {d} {degrees}: {got}, not {}",
+                    H * area
+                );
+            }
+        }
+    }
+    assert!((H * (0.5 * foot(1.0) * foot(1.0) - gone) - 5.433_138).abs() < 1e-6);
+}
+
+/// A distance and an angle whose line runs past the end of the sides is refused with a distance
+/// that builds at that angle.
+#[test]
+fn a_distance_too_large_at_its_angle_names_one_that_builds() {
+    let body = prism();
+    let edge = upright(&body);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        // the line from (16, 0) at 60 degrees meets x = 0 at 27.7, the side is 20 high
+        let refused = taken(
+            &body,
+            edge,
+            angled(&body, edge, [8.0, 0.0], 15.0, 60.0),
+            proofs,
+        );
+        let InsertError::TooLarge { fits, .. } = refused.unwrap_err() else {
+            panic!("{proofs:?}");
+        };
+        assert!(fits > 0.0 && fits < 15.0, "{proofs:?}: {fits}");
+        assert!(
+            taken(
+                &body,
+                edge,
+                angled(&body, edge, [8.0, 0.0], fits, 60.0),
+                proofs
+            )
+            .is_ok()
+        );
+    }
+}

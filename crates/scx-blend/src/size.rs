@@ -41,7 +41,8 @@
 //! tangent plane, square to the spine, read in the plane of the two feet's normals. A
 //! distance and angle is converted at the middle: by the wedge where
 //! both supports' sections square to the edge are lines, and beside a curved face by the
-//! true chamfer's feet, its line ending on that face (row `BL30`, `crate::angle`).
+//! true chamfer's feet, its line ending on that face (row `BL30`, `crate::angle`). One whose feet
+//! stand past those faces is asked by its two distances (row `PF9530`, `crate::angle_feet`).
 //!
 //! A chamfer is a chord, or a conic tangent to both faces at its feet (row `PF1391`, the
 //! pin's two-distance fillet: [`crate::two_distance_conic`]); asked with another section it

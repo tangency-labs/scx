@@ -3830,6 +3830,30 @@ pub(crate) fn blend_given(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a distance and an angle past the faces beside its edge is asked by its two distances (row
+    // PF9530)
+    if let Some(settled) = crate::angle_feet::settled(body, asks, cx)? {
+        let once = OnePickEach {
+            asks: settled.asks.clone(),
+            given: settled.given.clone(),
+        };
+        return blend_given(body, &once.asks, opts, cx)
+            .map(|mut made| {
+                made.done.report.work += settled.work;
+                once.made_as_given(made)
+            })
+            .map_err(|refused| {
+                let refused = match refused {
+                    InsertError::TooLarge { edge, fits, site } => {
+                        settled.too_large(edge, fits, site)
+                    }
+                    // the sizes the others name are of the two distances
+                    InsertError::Exhausted(_) | InsertError::Stopped => refused,
+                    refused => unnamed(refused),
+                };
+                once.error_as_given(refused)
+            });
+    }
     // an edge picked twice in one request is one pick (07 §12 rule 5, row `PF3132`); an edge
     // asked at two sizes is still refused by the plan ([`PlanError::Twice`]). An ask left out
     // whole renumbers the rest: the made faces and refusals name the asks as given.

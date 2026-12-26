@@ -427,6 +427,21 @@ pub(crate) fn decide(
             out.sampled.retain(|s| !here.contains(s));
         }
     }
+    // a distance and an angle past the faces beside the edge is asked by its two distances where
+    // its section is exact (row PF9530, `crate::angle_feet`); one that comes here is not known to
+    // be, and the offsets rolled on hold neither the distance nor the angle
+    if chamfer
+        && matches!(size, Size::Chamfer(crate::Chamfer::DistanceAngle { .. }))
+        && !out.rolled.is_empty()
+    {
+        return Err(PlanError::Read {
+            edge: e,
+            cause: TraceError::Size {
+                edge: e,
+                cause: crate::SizeError::AngleNotHeld { edge: e },
+            },
+        });
+    }
     Ok(out)
 }
 
