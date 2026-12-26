@@ -67,6 +67,48 @@ impl Tie {
         Self::made(level, distance(s, t).or_else(|| distance(t, s)), gap)
     }
 
+    /// Of the pair where the curves of two edges cross as seen along an axis of the coordinates that
+    /// both are square to, or where a corner is over an edge or a corner so.
+    pub(super) fn of_crossing(s: &Shape, t: &Shape, gap: Ivl) -> Self {
+        let far = (0..3).find_map(|i| {
+            let ((o, a), (p, b)) = (flat(s, i)?, flat(t, i)?);
+            let d = apart(o, p, i)?.abs();
+            let p = level_with(p, o, i)?;
+            let cross = match (*s, *t) {
+                (Shape::Rod { .. }, Shape::Rod { .. }) => {
+                    let (a, b) = (a?, b?);
+                    !parallel(a, b) || on_line(o, p, a)
+                }
+                (Shape::Rod { .. }, Shape::Ball { .. }) => on_line(o, p, a?),
+                (Shape::Ball { .. }, Shape::Rod { .. }) => on_line(p, o, b?),
+                (Shape::Ball { .. }, Shape::Ball { .. }) => o == p,
+                // a line that is well inside the circle's radius cuts it
+                (Shape::Rod { .. }, Shape::Ring { big, .. }) => {
+                    (p - o).cross(a?).length() < INSIDE * big
+                }
+                (Shape::Ring { big, .. }, Shape::Rod { .. }) => {
+                    (p - o).cross(b?).length() < INSIDE * big
+                }
+                (Shape::Ring { big, .. }, Shape::Ring { big: c, .. }) => {
+                    let d = o.distance(p);
+                    (big - c).abs() < INSIDE * d && d < INSIDE * (big + c)
+                }
+                _ => false,
+            };
+            cross.then_some(d)
+        });
+        Self::made(far.is_some(), far, gap).known()
+    }
+
+    /// A tie of no known distance is none for a single pair.
+    fn known(self) -> Self {
+        if self == Self::Level {
+            Self::Loose
+        } else {
+            self
+        }
+    }
+
     fn made(level: bool, known: Option<f64>, gap: Ivl) -> Self {
         match known {
             _ if !level => Self::Loose,
@@ -74,6 +116,29 @@ impl Tie {
             _ => Self::Level,
         }
     }
+}
+
+/// The share of a circle's radius a line is told to cut it within, short of all by far more than any
+/// rounding.
+const INSIDE: f64 = 1.0 - 1e-9;
+
+/// A point of an edge or a corner square to the axis `i` of the coordinates, and the direction of a
+/// line.
+fn flat(s: &Shape, i: usize) -> Option<(Point3, Option<Vec3>)> {
+    match *s {
+        Shape::Ball { o, r: 0.0 } => Some((o, None)),
+        Shape::Rod { o, a, r: 0.0 } => (*a.to_array().get(i)? == 0.0).then_some((o, Some(a))),
+        Shape::Ring { o, a, r: 0.0, .. } => (along_axis(a) == Some(i)).then_some((o, None)),
+        _ => None,
+    }
+}
+
+/// `p` moved along the axis `i` to the height of `o`.
+fn level_with(p: Point3, o: Point3, i: usize) -> Option<Point3> {
+    let (mut p, o) = (p.to_vec().to_array(), o.to_vec().to_array());
+    *p.get_mut(i)? = *o.get(i)?;
+    let [x, y, z] = p;
+    Some(Point3::new(x, y, z))
 }
 
 /// `a - b` where it has no rounding.
@@ -109,7 +174,7 @@ fn on_line(a: Point3, b: Point3, v: Vec3) -> bool {
     .all(|&w| dot_sign(a, b, w) == Ordering::Equal)
 }
 
-fn parallel(a: Vec3, b: Vec3) -> bool {
+pub(super) fn parallel(a: Vec3, b: Vec3) -> bool {
     on_line(Point3::ORIGIN, Point3::ORIGIN + a, b)
 }
 
@@ -178,6 +243,13 @@ fn distance(s: &Shape, t: &Shape) -> Option<f64> {
             }
             discs(o, r, p, q, Some(along_axis(a)?))
         }
+        // a round edge about the middle of a ball
+        (
+            Shape::Ball { o, r },
+            Shape::Ring {
+                o: p, big, r: 0.0, ..
+            },
+        ) if o == p => less(r, big).map(f64::abs),
         // a round edge about the axis
         (
             Shape::Rod { o, a, r },

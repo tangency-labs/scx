@@ -333,6 +333,72 @@ fn a_side_nearer_by_less_than_the_rounding_may_be_nearest_alone() {
     }
 }
 
+/// `b` with the one vertex at `at` moved down by `by`; its edges and faces stay.
+fn lowered(b: &Brep, at: Point3, by: f64) -> Brep {
+    let v = b.vertices().find(|v| v.point().distance(at) < 1e-9);
+    let v = v.unwrap().id();
+    let mut draft = b.edit();
+    draft.vertex_mut(v).unwrap().point += Vec3::new(0.0, 0.0, -by);
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// 1308N: two faces exactly level, and one corner of the upper lower than its face by less than a
+/// coincidence. The corner alone is nearest, though it belongs to the face, so where a turn lifts
+/// it the gap opens. With no such corner the faces close at one edge or the other.
+#[test]
+fn a_corner_nearer_than_its_level_face_is_nearest_alone() {
+    let doc = Document::default();
+    let made = |o: [f64; 3], size: [f64; 3]| {
+        let f = Frame::new(Point3::from(o), Vec3::Z, Vec3::X).unwrap();
+        block(&f, size.map(mm), &doc).unwrap().body
+    };
+    let b = made([0.0, 0.0, 7.0], [10.0, 10.0, 4.0]);
+    let pin = Frame::new(Point3::new(5.0, 5.0, 7.0), Vec3::Z, Vec3::X).unwrap();
+    let pin = cylinder(&pin, mm(2.0), mm(4.0), &doc).unwrap().body;
+    let about = Point3::new(5.0, 5.0, 7.0);
+    let turn = SmallMotion::turned(Vec3::X, about);
+    let tilt = SmallMotion::turned(-Vec3::Y, about);
+    // wide, the same plan, and an overhang: there edges of the two cross
+    for (o, size) in [
+        ([-2.0, -2.0, 0.0], [14.0, 14.0, 4.0]),
+        ([0.0, 0.0, 0.0], [10.0, 10.0, 4.0]),
+        ([-2.0, 0.0, 0.0], [14.0, 10.0, 4.0]),
+        ([2.0, -2.0, 0.0], [6.0, 14.0, 4.0]),
+    ] {
+        let a = made(o, size);
+        // the corner (0, 10) is over the first three; the circle of the pin closes at (7, 5)
+        for (b, m, at, up, over) in [
+            (&b, turn, Point3::new(0.0, 10.0, 7.0), 5.0, o[0] < 1.0),
+            (&pin, tilt, Point3::new(7.0, 5.0, 7.0), 2.0, true),
+        ] {
+            let got = places(&a, b, 0.001);
+            check_rate(got.rate(&m).unwrap(), -up, -up);
+            for by in [1e-7, 1e-10, 1e-13] {
+                if !over {
+                    continue;
+                }
+                let b = lowered(b, at, by);
+                let swapped = places(&b, &a, 0.001);
+                // the first body's turn is the opposite of the second's
+                let r = swapped.rate(&m).unwrap();
+                let got = places(&a, &b, 0.001).rate(&m).unwrap();
+                for (r, want) in [
+                    (got.along, up),
+                    (got.against, -up),
+                    (r.along, -up),
+                    (r.against, up),
+                ] {
+                    assert!(
+                        r.lower() <= want + CLOSE && want - CLOSE <= r.upper(),
+                        "{by} {o:?}: {want} not in {r:?}"
+                    );
+                    assert!(r.lower() > -up - 1e-6 && r.upper() < up + 1e-6, "{r:?}");
+                }
+            }
+        }
+    }
+}
+
 /// Rows 3 and 4: the pin 0.05 off is nearest along one line of the wall, 10 long.
 #[test]
 fn a_shifted_pin_is_nearest_along_one_line() {
@@ -1003,7 +1069,7 @@ fn a_small_budget_never_gives_a_list() {
 /// Where the boundaries touch the common normal stands in for the direction between the two points.
 #[test]
 fn a_touch_has_the_rate_along_the_common_normal() {
-    for f in frames() {
+    for (k, f) in frames().into_iter().enumerate() {
         // a ball on a flat
         let floor = block(&f, [mm(10.0), mm(10.0), mm(2.0)], &Document::default());
         let floor = floor.unwrap().body;
@@ -1047,7 +1113,7 @@ fn a_touch_has_the_rate_along_the_common_normal() {
         assert!(matches!(&got.places()[0].spread, Spread::Area(_)));
         check_rate(got.rate(&up).unwrap(), 1.0, -1.0);
         let turn = SmallMotion::turned(way(&f, 1.0, 0.0, 0.0), at(&f, 5.0, 5.0, 2.0));
-        check_rate(got.rate(&turn).unwrap(), -5.0, -5.0);
+        check_tie(got.rate(&turn).unwrap(), k, -5.0, -5.0);
     }
 }
 
@@ -1227,8 +1293,8 @@ fn faces_about_one_middle_are_nearest_all_over() {
         // about the middle of the countersink's upper rim the apex, 2 below, moves farthest along
         // the normal
         let turn = SmallMotion::turned(way(&f, 0.0, 1.0, 0.0), at(&f, 0.0, 0.0, 3.0));
-        // (no border of the area runs through the apex, so the bracket starts there and ends at the
-        // rate of the next border)
+        // (what the rims and the apex are off by is not known without a rounding, so they are no
+        // proved tie with the area)
         check_tie(got.rate(&turn).unwrap(), LEANS, -2.0 * cos, -2.0 * cos);
         check_swapped(&a, &b, 0.001, &[turn]);
     }

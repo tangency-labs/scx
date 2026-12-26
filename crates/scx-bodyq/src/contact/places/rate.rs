@@ -153,15 +153,12 @@ pub(super) struct Track {
 }
 
 /// Pairs proved to be equally far apart.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Tied {
     /// Those of one find of a place, by its number.
     Of(usize),
     /// All that are exactly this far apart.
     Gap(f64),
-    /// Those of an edge or a corner of a tied area. The area's own tracks give its upper end: a
-    /// corner beside the area by less than the rounding is no pair of it.
-    Held,
 }
 
 /// How the pairs of a [`Track`] lie.
@@ -262,8 +259,6 @@ enum Key {
     Alone,
     /// One of a place, or of all places at one distance.
     Tie(Option<usize>, u64),
-    /// One whose upper end the tracks of its area give.
-    Held,
 }
 
 /// The rates of tracks that may be nearest, for one motion.
@@ -297,7 +292,6 @@ impl Rates {
         // the greatest is the opposite of the least the other way
         match key {
             Key::Alone => self.upper = self.upper.max(-y.lo),
-            Key::Held => {}
             Key::Tie(..) => {
                 let none = [f64::INFINITY, f64::NEG_INFINITY];
                 let [least, most] = self.ties.entry(key).or_insert(none);
@@ -339,7 +333,6 @@ pub(super) fn gap_rate<'p>(
                 None => Key::Alone,
                 Some(Tied::Gap(d)) => Key::Tie(None, d.to_bits()),
                 Some(Tied::Of(find)) => Key::Tie(Some(at), find as u64),
-                Some(Tied::Held) => Key::Held,
             };
             let [along, against] = &mut rates;
             along.take(key, x, y);

@@ -11,6 +11,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_surface::Surface;
 
 use super::super::{Part, ROUND, scale, trim};
 use super::Work;
@@ -22,7 +23,7 @@ use super::rate::{Cover, Track, Way};
 use super::section::{Meet, Reach, Shared};
 use super::shape::Shape;
 use super::slide::{Slide, Stand, slide};
-use super::tie::Tie;
+use super::tie::{self, Tie};
 use super::{Run, RunSide, is_collapsed};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::reads::outward_normal_near;
@@ -38,6 +39,8 @@ pub(super) struct Patch<'a> {
     pub(super) bx: Extent3d,
     /// How far the faces' own trims may stand off the edge, or the edges off the vertex.
     stray: f64,
+    /// The most an edge or a vertex of a face may stand off its faces or edges.
+    rims: f64,
     /// The shapes of an edge's faces, those not searched among them.
     beside: Vec<(FaceId, Shape)>,
     /// The parameter of a point inside an edge where it bends sharply.
@@ -164,6 +167,7 @@ impl<'a> Side<'a> {
                 ground: Ground::Face(trimmed),
                 bx,
                 stray: 0.0,
+                rims: 0.0,
                 beside: Vec::new(),
                 kink: None,
             });
@@ -185,12 +189,19 @@ impl<'a> Side<'a> {
             // new, and those that are not were made for an earlier face)
             let mut seen = BTreeSet::new();
             own.retain(|&i| seen.insert(i));
+            let strays = own.iter().filter_map(|&i| side.patches.get(i));
+            let rims = strays.map(|p| p.stray).fold(0.0, f64::max);
+            if let Some(p) = own.first().and_then(|&i| side.patches.get_mut(i)) {
+                p.rims = rims;
+            }
             side.of_face.insert(face.id(), own);
         }
         Ok(side)
     }
 
-    /// Whether `edge` is a seam: both its uses in the faces searched are one smooth face's.
+    /// Whether `edge` is a seam: both its uses in the faces searched are one smooth face's, and it
+    /// is proved to lie on that but for the rounding of its coordinates. (One that stands off is
+    /// an edge of its own, and may be nearer than the face.)
     fn is_seam(&self, edge: Edge<'_>) -> bool {
         let uses = || {
             edge.uses()
@@ -199,7 +210,11 @@ impl<'a> Side<'a> {
         let mut on: Vec<FaceId> = uses().map(|u| u.face().id()).collect();
         let twice = on.len() == 2;
         on.dedup();
-        twice && on.len() == 1 && uses().all(|u| Shape::of_surface(u.face().surface()).is_some())
+        twice
+            && on.len() == 1
+            && uses().all(|u| Shape::of_surface(u.face().surface()).is_some())
+            && trim::stray_of(edge, Some(self.faces))
+                <= edge.bounding_box().map_or(0.0, |b| ROUND * scale(&b))
     }
 
     /// The patches of an edge: the edge, or its pieces and the points between them where it bends
@@ -250,6 +265,7 @@ impl<'a> Side<'a> {
                     shape: Some(Shape::Ball { o: at, r: 0.0 }),
                     bx: Extent3d::from_point(at).ok_or(Halt::Fine)?,
                     stray,
+                    rims: 0.0,
                     beside: Vec::new(),
                     kink: Some(from),
                 });
@@ -265,6 +281,7 @@ impl<'a> Side<'a> {
                 shape: rim.shape,
                 bx: rim.bx,
                 stray,
+                rims: 0.0,
                 beside: beside.clone(),
                 kink: None,
             });
@@ -273,7 +290,8 @@ impl<'a> Side<'a> {
     }
 
     /// The patch of a vertex; none where the faces searched are smooth there: on a seam, at the
-    /// pole of a sphere or where a circle closes.
+    /// pole of a sphere or where a circle closes. One farther off those than the rounding of its
+    /// coordinates is a corner of its own.
     fn vertex(&mut self, vertex: scx_brep::Vertex<'a>) -> Vec<usize> {
         let near = |e: &Edge<'_>| {
             e.uses()
@@ -282,6 +300,7 @@ impl<'a> Side<'a> {
         let mut kept = 0;
         let mut round = false;
         let mut apex = false;
+        let mut beside: f64 = 0.0;
         let mut stray = vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
         for e in vertex.edges().filter(near) {
             for u in e
@@ -297,7 +316,7 @@ impl<'a> Side<'a> {
             let Some(rim) = Rim::of(e) else { continue };
             for (t, end) in [rim.from, rim.to].into_iter().zip(e.ends()) {
                 if end == vertex.id() {
-                    stray = stray.max(rim.curve.point(t).distance(vertex.point()));
+                    beside = beside.max(rim.curve.point(t).distance(vertex.point()));
                 }
             }
             if !self.is_seam(e) {
@@ -305,13 +324,15 @@ impl<'a> Side<'a> {
                 round = rim.round;
             }
         }
-        if !apex && (kept == 0 || (kept == 1 && round)) {
-            return Vec::new();
-        }
+        stray = stray.max(beside);
         let p = vertex.point();
         let Some(bx) = Extent3d::from_point(p) else {
             return Vec::new();
         };
+        let smooth = kept == 0 || (kept == 1 && round);
+        if !apex && smooth && beside <= ROUND * scale(&bx) {
+            return Vec::new();
+        }
         let at = self.patches.len();
         self.patches.push(Patch {
             entity: Entity::Vertex(vertex.id()),
@@ -319,6 +340,7 @@ impl<'a> Side<'a> {
             shape: Some(Shape::Ball { o: p, r: 0.0 }),
             bx,
             stray,
+            rims: 0.0,
             beside: Vec::new(),
             kink: None,
         });
@@ -392,8 +414,15 @@ pub(super) fn solve<'a>(
         for t in &mut f.tracks {
             t.off += stray;
         }
+        // the crossing of two flat edges, which the hunt finds with a rounding
+        if f.tie == Tie::Loose
+            && matches!(f.form, Form::Pair)
+            && let (Some(s), Some(t)) = (pair.a.shape, pair.b.shape)
+        {
+            f.tie = Tie::of_crossing(&s, &t, f.gap);
+        }
         // an edge that stands off its faces is no exact line of theirs
-        if stray > 0.0 {
+        if stray > 0.0 || !pair.is_exact() {
             f.tie = Tie::Loose;
         }
         kept.push(f);
@@ -402,6 +431,30 @@ pub(super) fn solve<'a>(
 }
 
 impl<'a> Pair<'_, 'a> {
+    /// Whether the shapes of the two are what is stored, with no rounding in the unit direction of a
+    /// line or in the half-angles of two cones.
+    fn is_exact(&self) -> bool {
+        let line = |p: &Patch<'_>| match (&p.ground, p.shape) {
+            (Ground::Edge(r), Some(Shape::Rod { a, .. })) => r
+                .curve
+                .as_line()
+                .is_some_and(|l| tie::parallel(l.direction(), a)),
+            _ => true,
+        };
+        let slope = |p: &Patch<'_>| match &p.ground {
+            Ground::Face(f) => match f.face.surface() {
+                Surface::Cone(c) => Some(c.slope().abs()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let same = match (slope(self.a), slope(self.b)) {
+            (Some(k), Some(l)) => k == l,
+            _ => true,
+        };
+        line(self.a) && line(self.b) && same
+    }
+
     fn on(&self) -> [Entity; 2] {
         [self.a.entity, self.b.entity]
     }
@@ -887,7 +940,8 @@ impl<'a> Pair<'_, 'a> {
         let on = self.on();
         // one distance everywhere: read it at any point of the first
         let level = level_of(&s, &t).ok_or(Halt::Fine)?;
-        let gap = Ivl::new((level - slack).max(0.0), level + slack);
+        let rims = self.a.rims + self.b.rims;
+        let mut gap = Ivl::new((level - slack).max(0.0), level + slack);
         if gap.lo > self.sizes.most {
             return Ok(Vec::new());
         }
@@ -924,7 +978,11 @@ impl<'a> Pair<'_, 'a> {
             for strip in &area.strips {
                 let (shape, at) = if strip.side == 0 { (s, p) } else { (t, q) };
                 let (way, turn) = strip_way(strip, &shape, at, n, slack).ok_or(Halt::Fine)?;
-                tracks.push(self.track(way, turn));
+                let track = self.track(way, turn);
+                tracks.push(Track {
+                    off: track.off + rims,
+                    ..track
+                });
             }
             // a side with a surface: its normal at its point of the pair
             let (round, at) = if s.is_surface() { (s, p) } else { (t, q) };
@@ -960,13 +1018,22 @@ impl<'a> Pair<'_, 'a> {
             let [a, b] = on;
             tracks.push(self.track(Way::Bare { a, b }, 0.0));
         }
+        // an edge whose feet have no form here is no find of its own ([`Self::level_edge`]): it may
+        // stand off its face, and be nearest alone
+        let hidden = |x: &Strip| x.feet.is_none() && matches!(x.entity, Entity::Edge(_));
+        let tie = if area.strips.iter().any(hidden) {
+            gap = Ivl::new((gap.lo - rims).max(0.0), gap.hi);
+            Tie::Loose
+        } else {
+            Tie::of_area(&s, &t, gap)
+        };
         Ok(vec![Find {
             on,
             gap,
             form: Form::Area(area.strips),
             witness: [p, q],
             tracks,
-            tie: Tie::of_area(&s, &t, gap),
+            tie,
             bx: self.a.bx,
         }])
     }
@@ -1242,7 +1309,8 @@ impl<'a> Pair<'_, 'a> {
                 }]),
                 witness: ends,
                 tracks: vec![self.track(way, turn)],
-                tie: Tie::of_area(&own, &shape, gap),
+                // (the distance is that of the edge's face, not the edge's own)
+                tie: Tie::Loose,
                 bx: self.a.bx,
             });
         }
@@ -1267,7 +1335,7 @@ impl<'a> Pair<'_, 'a> {
                     (Some(_), Some(_)) if s.is_surface() && t.is_surface() => {
                         let mut out = self.off(false, t, false, work)?;
                         for f in self.off(true, s, false, work)? {
-                            if !out.iter().any(|g| same_pair(&f, g, self.sizes.touch)) {
+                            if !out.iter().any(|g| same_pair(&f, g)) {
                                 out.push(f);
                             }
                         }
@@ -1742,8 +1810,10 @@ fn field_is_signed(shape: &Shape) -> bool {
     shape.is_surface()
 }
 
-/// Whether two finds are one pair of points within `by`.
-fn same_pair(f: &Find, g: &Find, by: f64) -> bool {
+/// Whether two finds are one pair of points, as far as both are read.
+fn same_pair(f: &Find, g: &Find) -> bool {
+    let off = |f: &Find| f.tracks.iter().map(|t| t.off).fold(0.0, f64::max);
+    let by = off(f) + off(g);
     let [p, q] = f.witness;
     let [r, s] = g.witness;
     p.distance(r) <= by && q.distance(s) <= by

@@ -54,7 +54,7 @@ pub(super) fn gather(
     }
     let mut places = Vec::new();
     for m in members.into_values() {
-        places.extend(place(m, closures, near, &mut go_on)?);
+        places.extend(place(m, near, &mut go_on)?);
     }
     in_order(&mut places);
     Ok(places)
@@ -62,16 +62,7 @@ pub(super) fn gather(
 
 /// Each of `finds` as a place of its own.
 pub(super) fn single(finds: Vec<Find>, near: f64) -> Vec<Place> {
-    let one = |f| {
-        place(
-            vec![f],
-            &[Closures::new(), Closures::new()],
-            near,
-            &mut || Ok(()),
-        )
-        .ok()
-        .flatten()
-    };
+    let one = |f| place(vec![f], near, &mut || Ok(())).ok().flatten();
     let mut places: Vec<Place> = finds.into_iter().filter_map(one).collect();
     in_order(&mut places);
     places
@@ -212,7 +203,6 @@ fn rank(on: &[Entity; 2]) -> usize {
 /// The place some finds that touch make up.
 fn place(
     mut finds: Vec<Find>,
-    closures: &[Closures; 2],
     near: f64,
     go_on: &mut impl FnMut() -> Result<(), BodyqError>,
 ) -> Result<Option<Place>, BodyqError> {
@@ -243,13 +233,6 @@ fn place(
     let mut seen = BTreeSet::new();
     let mut tracks: Vec<Track> = Vec::new();
     let mut bare: Vec<Track> = Vec::new();
-    // an area proved level, whose edges and corners are as far apart as the rest of it
-    let level: Vec<(usize, &Find)> = finds
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| matches!(f.form, Form::Area(_)) && f.tie != Tie::Loose)
-        .collect();
-    let touching = |f: &Find| f.tracks.iter().all(|t| matches!(t.way, Way::Bare { .. }));
     for (i, f) in finds.iter().enumerate() {
         if seen.insert(f.on) {
             on.push(f.on);
@@ -261,14 +244,12 @@ fn place(
         }
         // only those as near as the place are its nearest pairs
         if f.gap.lo <= least {
-            let of = level.iter().find(|(_, area)| holds(area, f, closures));
-            let tie = match of.copied().unwrap_or((i, f)) {
-                (k, area) if k != i && !touching(area) => Some(Tied::Held),
-                (_, f) if f.tie == Tie::Loose => None,
-                (k, area) => Some(match area.tie {
-                    Tie::Gap(d) => Tied::Gap(d),
-                    _ => Tied::Of(k),
-                }),
+            // (an edge or a corner of an area is as far apart as the area only where its own numbers
+            // say so: it may stand off the face)
+            let tie = match f.tie {
+                Tie::Loose => None,
+                Tie::Level => Some(Tied::Of(i)),
+                Tie::Gap(d) => Some(Tied::Gap(d)),
             };
             for t in &f.tracks {
                 let t = Track { tie, ..t.clone() };
@@ -291,6 +272,14 @@ fn place(
     // a touch at an edge that lies in a face's or an area's own touch has its normal
     if tracks.is_empty() {
         tracks = bare;
+    } else if !bare.iter().all(|b| {
+        let tied = |t: &Track| b.tie.is_some() && b.tie == t.tie;
+        tracks.iter().any(tied)
+    }) {
+        // it may be nearest alone, where it is on those: any of their pairs may be
+        for t in &mut tracks {
+            t.tie = None;
+        }
     }
     let spread = if !areas.is_empty() {
         areas.sort_unstable();

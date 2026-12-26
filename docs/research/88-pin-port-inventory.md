@@ -167924,6 +167924,8 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - Pairs nearer than the others by less than the rounding of the coordinates: the list holds all that may be nearest, and a pin 1e-13 off the middle of its bore is an area like one in the middle. Its rate towards the farther side is 1,
   not the -1 of a tie, so a tie counts only where the stored numbers prove it (`places/tie.rs`: exact signs of dot products, and differences without a rounding). Where they do not, the bracket reaches from the least rate of all pairs that
   may be nearest to the greatest, -1 to 1 for that pin. Bodies drawn along the axes keep their ties; in a leaning frame most are lost to the rounding of the points, and the bracket is wide there.
+- An edge or a corner that belongs to a level face may still stand off it and be nearest alone, so each proves its own distance: with one corner of a block 1e-13 lower than its face, a turn that lifts the corner opens the gap. A seam, and
+  the vertex where a circle closes, count as edges and corners once they are off by more than the rounding of their coordinates.
 - Where bodies lie parallel but for a tilt or an offset above that rounding, up to 1e-5 or so, the nearest place is one place and the rate is its rate: it holds for motions smaller than that tilt. `within` lists the others.
 - Limits, all told by `Short`: spline walls that follow each other at nearly one distance, a cone that touches a cylinder along a line, and long round bodies all but parallel, which take the whole of 200,000 units. Two plates cost about
   the square of their holes.
