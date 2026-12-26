@@ -528,12 +528,12 @@ impl Search {
                 cross,
             };
             let found = parts::solve(&mut side_a, i, &mut side_b, j, sizes, work)?;
-            // one stored off its faces may be nearer than any point the way down leads to: it is a
-            // place until that is followed
-            let on_faces = side_a.is_on_faces(i) && side_b.is_on_faces(j);
+            // one stored off its faces may be nearer than any point the way down leads to, and a
+            // spline may turn away at once: it is a place until the way is followed
+            let told = side_a.has_true_slopes(i) && side_b.has_true_slopes(j);
             for mut f in found {
                 self.least = self.least.min(f.gap.hi);
-                if f.fallen && !on_faces {
+                if f.fallen && !told {
                     f.fallen = false;
                     open.push(self.finds.len());
                 }

@@ -57,6 +57,9 @@ pub(super) struct Patch<'a> {
     beside: Vec<(FaceId, Shape)>,
     /// The parameter of a point inside an edge where it bends sharply.
     kink: Option<f64>,
+    /// Whether an edge leaves the point that may turn away within a rounding of it (a spline), so
+    /// that its direction there does not tell where it goes.
+    turns: bool,
 }
 
 /// One side of a search.
@@ -69,6 +72,12 @@ pub(super) struct Side<'a> {
     of_face: BTreeMap<FaceId, Vec<usize>>,
     /// The most each edge read so far stands off its faces ([`Self::stands`]).
     stands: BTreeMap<EdgeId, f64>,
+}
+
+/// Whether the direction of `curve` at a point may hold for less than a rounding: a spline's poles
+/// may lie as near each other as they like.
+fn may_turn(curve: &Curve) -> bool {
+    matches!(curve, Curve::Nurbs(_)) && curve.as_line().is_none()
 }
 
 /// The lengths a search reads by.
@@ -106,8 +115,8 @@ pub(super) struct Find {
     pub(super) tie: Tie,
     /// Whether its points are proved to slide nearer along the faces beside them. Such a one is no
     /// place, and is kept only where it may be the nearest of all. (From [`solve`] by the slope and
-    /// the bend at the start; where the points are stored off those faces the search asks more:
-    /// [`super::descent`].)
+    /// the bend at the start; where the points are stored off those faces, or a spline ends at
+    /// one, the search asks more: [`super::descent`].)
     pub(super) fallen: bool,
     /// The box of what it is found on in the first body.
     pub(super) bx: Extent3d,
@@ -251,6 +260,7 @@ impl<'a> Side<'a> {
                 on_face: None,
                 beside: Vec::new(),
                 kink: None,
+                turns: false,
             });
             for u in face.uses() {
                 work.charge(1)?;
@@ -388,6 +398,7 @@ impl<'a> Side<'a> {
                     on_face,
                     beside: Vec::new(),
                     kink: Some(from),
+                    turns: true,
                 });
             }
             made.push(self.patches.len());
@@ -407,6 +418,7 @@ impl<'a> Side<'a> {
                 on_face,
                 beside: beside.clone(),
                 kink: None,
+                turns: false,
             });
         }
         Ok(made)
@@ -432,7 +444,9 @@ impl<'a> Side<'a> {
         // its own point is exact; what ends at it and is read by it alone may end beside it
         let mut stray = vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
         let mut stands = 0.0_f64;
+        let mut turns = false;
         for e in vertex.edges().filter(near) {
+            turns |= matches!(e.shape(), EdgeShape::Curve { curve, .. } if may_turn(curve));
             stands = stands.max(ends_off(e, vertex) + self.stands(e, touch, work)?);
             for u in e
                 .uses()
@@ -475,13 +489,18 @@ impl<'a> Side<'a> {
             on_face: (!apex && kept == 0).then_some(face).flatten(),
             beside: Vec::new(),
             kink: None,
+            turns,
         });
         Ok(vec![at])
     }
 
-    /// Whether the patch `i` is proved to lie on the faces beside it as they are stored.
-    pub(super) fn is_on_faces(&self, i: usize) -> bool {
-        self.patches.get(i).is_some_and(|p| p.stands == 0.0)
+    /// Whether a slope at the patch `i` leads to a place that is found there: it is proved to lie on
+    /// the faces beside it as they are stored, and no edge turns away within a rounding of it (a
+    /// least point that near an end is taken for the end's own).
+    pub(super) fn has_true_slopes(&self, i: usize) -> bool {
+        self.patches
+            .get(i)
+            .is_some_and(|p| p.stands == 0.0 && !p.turns)
     }
 
     /// The trim of `face`, and the most its edges and vertices stand off.

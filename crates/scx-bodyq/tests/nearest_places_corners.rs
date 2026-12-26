@@ -253,6 +253,56 @@ fn a_corner_inside_an_edge_is_a_place() {
     }
 }
 
+/// 1319F: an edge that leaves a corner at next to no speed, bulges away from the ball by 7e-5 and
+/// comes nearer at its other end. Whether its first pole is a hair before the corner, on it or
+/// behind it, the corner is a place, also where its vertex is stored nearer than its edges.
+#[test]
+fn a_corner_an_edge_leaves_at_next_to_no_speed_is_a_place() {
+    let o = [0.0, 0.0, 0.0];
+    for f in frames(1) {
+        for k in 0..=44_i32 {
+            // 0, and 1e-15 to 1e-10 either way
+            let size = 1e-15 * fmath::exp2(0.8 * f64::from((k - 1).rem_euclid(22)));
+            let s = match k {
+                0 => 0.0,
+                1..=22 => size,
+                _ => -size,
+            };
+            let outline = [
+                ([1.0, 0.0], Bit::Straight),
+                ([2.0, 0.0], Bit::Straight),
+                ([2.0, 1.0], Bit::Straight),
+                ([0.8, 1.0], Bit::Straight),
+                (
+                    [0.8, 0.02],
+                    Bit::Spline(3, vec![[1.01, 0.01], [1.0 - s, 0.0]]),
+                ),
+            ];
+            for turned in [false, true] {
+                for by in [0.0, 1e-9, 1e-8] {
+                    let a = lid(&f, &outline, turned);
+                    let corner = at(&f, [1.0, 0.0, 0.0]);
+                    let v = a.vertices().find(|v| v.point().distance(corner) < 1e-9);
+                    let v = v.unwrap().id();
+                    let mut draft = a.edit();
+                    draft.vertex_mut(v).unwrap().point += way(&f, [-by, 0.0, 0.0]);
+                    let a = draft.finish(&Document::default()).unwrap().0;
+                    for (side, got) in both(&a, &ball(&f, o), 0.3).iter().enumerate() {
+                        let case = format!("{s:e} {turned} {by} {side}");
+                        assert_eq!(got.places().len(), 2, "{case}: {got:?}");
+                        for want in [0.5 - by, off(o, [0.8, 0.02])] {
+                            let holds = |p: &Place| {
+                                p.gap.lower() <= want + CLOSE && want - CLOSE <= p.gap.upper()
+                            };
+                            assert!(got.places().iter().any(holds), "{case} {want}: {got:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A corner that turns by a right angle, the ball straight out of it along one of its edges.
 #[test]
 fn a_right_corner_inside_an_edge_is_a_place() {

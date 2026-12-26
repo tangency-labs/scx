@@ -15,7 +15,7 @@
 //! past the second are taken as no less than 0, so the bracket is convex: below 0 at the start and
 //! at the end, it is so all along the way, and the points are at no time farther apart than at the
 //! start. On any other edge the rate of the distance is enclosed over pieces of it, with the other
-//! point at rest ([`Bent::falls`]).
+//! point at rest, and before the first piece the points themselves are ([`Bent::falls`]).
 
 use scx_brep::{Edge, EdgeShape, Entity, Face, FaceId};
 use scx_curve::{Circle, Curve, Line};
@@ -100,14 +100,9 @@ impl Bent<'_> {
     /// off by more than a rounding `slack`.
     fn falls(&self, q: Point3, goal: f64, slack: f64, work: &mut Work<'_>) -> Result<bool, Halt> {
         let Self { curve, t, to } = *self;
-        let side = if to < t {
-            Approach::Below
-        } else {
-            Approach::Above
+        let Some(skip) = self.still(slack, work)? else {
+            return Ok(false);
         };
-        let speed = curve.jet::<1>(t, side).d[0].length();
-        // (a knot at the start is left out: it would bring in the other side of a corner)
-        let skip = slack / speed;
         let ends = core::iter::successors(Some((to - t).abs()), |h| Some(0.5 * h))
             .take(HALVINGS)
             .take_while(|&h| h > 2.0 * skip)
@@ -135,6 +130,37 @@ impl Bent<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// How far in the parameter it is proved to stay within `slack` of its start, if anywhere.
+    ///
+    /// The rate is not asked there: at a knot its enclosure has the other side of a corner in it.
+    /// The speed at the start only says where to begin: it may be next to nothing on an edge that
+    /// turns away at once.
+    fn still(&self, slack: f64, work: &mut Work<'_>) -> Result<Option<f64>, Halt> {
+        let Self { curve, t, to } = *self;
+        let side = if to < t {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let start = curve.point(t).to_vec().map(Ivl::from);
+        let speed = curve.jet::<1>(t, side).d[0].length();
+        // (`min` takes the length of the edge where there is no speed)
+        let mut h = (0.5 * slack / speed).min((to - t).abs());
+        for _ in 0..HALVINGS {
+            let x = t + h.copysign(to - t);
+            if x == t {
+                break;
+            }
+            work.charge(1)?;
+            let off = curve.enclose_over(x.min(t), x.max(t)).to_vec() - start;
+            if off.dot(off).hi <= slack * slack {
+                return Ok(Some(h));
+            }
+            h *= 0.5;
+        }
+        Ok(None)
     }
 }
 
@@ -573,7 +599,64 @@ fn along(ways: &mut Vec<Way>, open: &[Open], runs: &[Vec3], sizes: &Sizes) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use scx_num::budget::Stop;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
     use super::*;
+
+    /// 1319F: an edge whose speed at the start is next to nothing turns away from the point before
+    /// it comes nearer, by 7e-5 after 0.08 of it. The speed says nothing of the way it goes.
+    #[test]
+    fn an_edge_that_turns_away_at_once_does_not_fall() {
+        let slack = 10.0 * 512.0 * f64::EPSILON;
+        let falls = |mut poles: Vec<[f64; 3]>, knots: Vec<f64>, back: bool| {
+            let last = knots[knots.len() - 1];
+            let mut knots = knots;
+            if back {
+                poles.reverse();
+                knots = knots.iter().rev().map(|k| last - k).collect();
+            }
+            let knots = KnotVector::new(3, knots).unwrap();
+            let curve = Curve::Nurbs(Arc::new(NurbsCurve::<3>::new(knots, poles, None).unwrap()));
+            let [t, to] = if back { [last, 0.0] } else { [0.0, last] };
+            let bent = Bent {
+                curve: &curve,
+                t,
+                to,
+            };
+            let (mut budget, stop) = (Budget::new(10_000), Stop::new());
+            let mut work = Work {
+                budget: &mut budget,
+                stop: &stop,
+            };
+            bent.falls(Point3::ORIGIN, 0.999_999, slack, &mut work)
+                .unwrap()
+        };
+        let one = || [vec![0.0; 4], vec![1.0; 4]].concat();
+        for back in [false, true] {
+            for by in [-1.0, 0.0, 1.0, 1000.0] {
+                let second = [1.0 + by * slack, 0.0, 0.0];
+                let start = [1.0, 0.0, 0.0];
+                let away = vec![start, second, [1.01, 0.01, 0.0], [0.8, 0.02, 0.0]];
+                assert!(!falls(away, one(), back), "{by} {back}");
+                if by <= 0.0 {
+                    // the same start on an edge that does come nearer
+                    let near = vec![start, second, [0.95, 0.01, 0.0], [0.8, 0.02, 0.0]];
+                    assert!(falls(near, one(), back), "{by} {back}");
+                }
+            }
+            // it falls from the first, and turns away at a knot a tenth of the slack on
+            let knot = 0.1 * slack;
+            let knots = [vec![0.0; 4], vec![knot; 3], vec![1.0; 4]].concat();
+            let x = |x: f64, y: f64| [x, y, 0.0];
+            let to_knot = [0.0, 1.0, 2.0, 3.0].map(|k| x(1.0 - knot * k / 3.0, 0.0));
+            let mut away = to_knot.to_vec();
+            away.extend([x(1.03, 0.0), x(1.01, 0.01), x(0.8, 0.02)]);
+            assert!(!falls(away, knots, back), "knot {back}");
+        }
+    }
 
     /// The bound of the module's proof holds two points on circles of any lean and speed, and is no
     /// looser than the exact figure over a flat: a slope of 0.0013 at 0.003
