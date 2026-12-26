@@ -52,8 +52,13 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Composites {
 /// shape, and the relationships between them. It is the same walk with no geometry read. What
 /// stands beside these in a representation and is of no use to it is not among them, nor is a
 /// table it only lists, nor what a limit leaves out, and of a table that is a fault only the
-/// table is.
-pub(super) fn taken(ex: &Exchange, graph: &Graph<'_>, border: Border) -> BTreeSet<u64> {
+/// table is. With it, those of them that are values it passed over without a word: beside a ply's
+/// thickness, a length of another name.
+pub(super) fn taken(
+    ex: &Exchange,
+    graph: &Graph<'_>,
+    border: Border,
+) -> (BTreeSet<u64>, BTreeSet<u64>) {
     let (normal, opts) = (Exchange::default(), ReadOptions::default());
     let mut r = Reading::new(ex, graph, &normal, border, &opts, true);
     r.walk();
@@ -219,11 +224,11 @@ impl<'a> Reading<'a> {
     }
 
     /// What the walk took or said, with the tables and the shapes [`finish`](Self::finish) says.
-    fn taken(self) -> BTreeSet<u64> {
+    fn taken(self) -> (BTreeSet<u64>, BTreeSet<u64>) {
         let mut taken = self.unread.taken.unwrap_or_default();
         taken.extend(self.border.bodies);
         taken.extend(self.graph.followed());
-        taken
+        (taken, self.unread.passed)
     }
 
     /// Takes the relationships that say `made` is made from `from`.
@@ -604,6 +609,10 @@ impl<'a> Reading<'a> {
         if own.is_empty() {
             for other in others {
                 self.unread.say(other.0, UnreadKind::OtherMeasure);
+            }
+        } else {
+            for other in others {
+                self.unread.passes(other.0);
             }
         }
         let own: Vec<_> = own.into_iter().map(|f| (String::new(), f.2)).collect();

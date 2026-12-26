@@ -308,14 +308,15 @@ impl Reader<'_> {
                 None => None,
                 Some(_) => self.style(&[Some(met.id), form.link(e)]).or(met.style),
             };
-            // Each once, as its items are a set; the last on top, so the first is next.
+            // Each once, as its items are a set, but for the list of a superdataset; the last on top,
+            // so the first is next.
             let mut seen = BTreeSet::new();
             let from = todo.len();
             for child in children {
                 let id = child
                     .as_ref_id()
                     .ok_or_else(|| bad(met.id, Malformed::Item))?;
-                if seen.insert(id) {
+                if seen.insert(id) || form == Form::Clouds {
                     todo.push(Met {
                         id,
                         parent: Some((met.id, form)),

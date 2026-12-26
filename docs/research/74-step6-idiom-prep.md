@@ -16452,8 +16452,10 @@ an import.
   properties (section 5.3), so the names of the practices' checks and of what another reader takes
   are none, and a value another reader gives (a material's, a ply's, a general tolerance's class) is
   not given twice. A check is told by the description too: NIST's `nist_stc_09` names 331 of them
-  `volume of #4613` and the like, described as `geometric validation property`. One that is not an
-  attribute by this rule is not listed either.
+  `volume of #4613` and the like, described as `geometric validation property`. One with a
+  name and a value on something else, as a product, is listed as `NotOnAPart`; one with no name or no
+  value is not. Of general tolerances only the `tolerance class` is another reader's, and of a ply
+  only the measures its table gives.
 - **What another reader takes** is told by the property's own whole name, as those readers tell it:
   `geometric validation property`, `pmi validation property`, `semantic text`. A name that only ends
   like these, or stands on the general property alone, is a user's.

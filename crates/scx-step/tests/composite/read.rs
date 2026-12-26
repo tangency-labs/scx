@@ -63,10 +63,19 @@ fn what_a_table_has_of_its_plies_is_no_attribute() {
     }
     let table = &f.composites().tables[0];
     assert_eq!(table.sequences.len(), 4);
+    // A length beside the thickness is none, and no table has it.
+    let item = f.add("MEASURE_REPRESENTATION_ITEM('stock allowance',LENGTH_MEASURE(2.),#1)");
+    let rep = f.add(format!("REPRESENTATION('',(#{item}),#4)"));
+    f.property("stock", p.plies[1], rep);
+    assert_eq!(f.composites().unread, []);
     let read = attributes::read(&f.exchange(), &Limits::default());
+    let stock = read.attributes.iter().find(|a| a.item == item).unwrap();
+    assert_eq!((&*stock.name, &stock.on), ("stock", &On::Part(p.plies[1])));
+    assert!(matches!(&stock.value, Value::Measure(_)), "{stock:?}");
     let found: Vec<_> = read
         .attributes
         .iter()
+        .filter(|a| a.item != item)
         .map(|a| (&*a.name, a.value.clone(), a.on.clone()))
         .collect();
     let batch = |value, on| ("batch", Value::Real(value), On::Part(on));

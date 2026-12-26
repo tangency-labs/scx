@@ -696,6 +696,9 @@ pub(super) struct Unsaid {
     said: BTreeSet<(u64, &'static str)>,
     /// What was taken or said (entity ids); `None` where nobody asks.
     pub taken: Option<BTreeSet<u64>>,
+    /// Of what was taken, the values that were looked at and are not in the result nor said, where
+    /// it is asked for.
+    pub passed: BTreeSet<u64>,
 }
 
 impl Unsaid {
@@ -710,6 +713,13 @@ impl Unsaid {
     pub fn takes(&mut self, entity: u64) {
         if let Some(taken) = &mut self.taken {
             taken.insert(entity);
+        }
+    }
+
+    /// The value `#entity` is of no use to the result.
+    pub fn passes(&mut self, entity: u64) {
+        if self.taken.is_some() {
+            self.passed.insert(entity);
         }
     }
 

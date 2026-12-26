@@ -70,7 +70,7 @@ pub(crate) fn without_layers(ex: &Exchange, ps: &ProductStructure) -> Option<Par
     Some(Parted {
         structure,
         warning,
-        taken: taken(ex, &graph, border),
+        taken: taken(ex, &graph, border).0,
     })
 }
 
@@ -100,9 +100,10 @@ pub(crate) fn layer_representations(ex: &Exchange, assume: Option<Units>) -> BTr
     all
 }
 
-/// What of the file's records (entity ids) [`read`](super::read()) takes or names as not read, as
-/// [`taken`] has it. Empty for a file with no table that it follows, or whose product structure
-/// does not read.
+/// What of the file's records (entity ids) [`read`](super::read()) gives or names as not read, as
+/// [`taken`] has it, without the values it passes over. One that is a thickness of one ply and
+/// passed over for another is not among them: rather given twice than lost. Empty for a file with
+/// no table that it follows, or whose product structure does not read.
 pub(crate) fn taken_records(ex: &Exchange) -> BTreeSet<u64> {
     if !any_table(ex) {
         return BTreeSet::new();
@@ -112,7 +113,9 @@ pub(crate) fn taken_records(ex: &Exchange) -> BTreeSet<u64> {
         return BTreeSet::new();
     }
     let border = border(ex, &graph, None);
-    taken(ex, &graph, border)
+    let (mut taken, passed) = taken(ex, &graph, border);
+    taken.retain(|id| !passed.contains(id));
+    taken
 }
 
 /// Where the parts' shapes end and the layers' begin, as the import has it: what is read as a

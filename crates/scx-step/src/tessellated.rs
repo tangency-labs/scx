@@ -16,7 +16,7 @@
 //! - **Point clouds** are read beside them: `POINT_CLOUD_DATASET` and its kinds with normals,
 //!   colours and intensities, `POINT_CLOUD_SUPERDATASET` and `SCAN_3D_MODEL`. They are no
 //!   tessellated items to the schema, but are listed, styled and placed as a point set is, and are
-//!   one here ([`TessellatedPoints`] has what they give each point). A
+//!   one here ([`TessellatedPoints`] has what they give each point). No writer writes them. A
 //!   `TRIANGULATED_POINT_CLOUD_DATASET` is [`TessellatedError::Unsupported`], and what took a scan
 //!   is not read.
 //! - **[`TessellatedMesh`]** is the result: the file's points and triangles, the face of each
@@ -331,11 +331,19 @@ pub struct Tessellated {
 pub fn is_name(name: &str) -> bool {
     // No schema's name is as long: one a file makes up is not searched for each reference to it.
     name.len() <= 256
-        && (name.contains("TESSELLATED")
-            || name.contains("TRIANGULATED")
-            || name.starts_with("POINT_CLOUD_")
-            || name == "SCAN_3D_MODEL")
+        && (name.contains("TESSELLATED") || name.contains("TRIANGULATED") || is_scan_name(name))
         && !name.contains("REPRESENTATION")
+}
+
+/// Whether an entity type is a point cloud or a scan, and no tessellated item.
+fn is_scan_name(name: &str) -> bool {
+    name.starts_with("POINT_CLOUD_") || name == "SCAN_3D_MODEL"
+}
+
+/// Whether `e` is a point cloud or a scan. It stands for no body and has no triangles, so it is
+/// not what a file gives its shape by, nor what a stated size of tessellated geometry is of.
+pub(crate) fn is_scan(e: &Instance) -> bool {
+    e.records().iter().any(|r| is_scan_name(&r.name))
 }
 
 pub(crate) fn is_item(e: &Instance) -> bool {
@@ -349,7 +357,8 @@ pub(crate) fn is_item(e: &Instance) -> bool {
 ///
 /// Its callers make bodies of what it reads. Solids, shells and faces are therefore
 /// [`TessellatedError::Unsupported`] here, and are read by [`import`](crate::import) alone, as
-/// data beside the bodies.
+/// data beside the bodies. Point clouds and scans, of which no body is made, are not listed here at
+/// all: `import` reads them too.
 #[must_use]
 pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tessellated> {
     // Item -> (representation, context): the first representation listing it.
@@ -364,7 +373,7 @@ pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tes
         };
         let ctx = p.get(2).and_then(Param::as_ref_id);
         for item in list.iter().filter_map(Param::as_ref_id) {
-            if ex.get(item).is_some_and(is_item) {
+            if ex.get(item).is_some_and(|e| is_item(e) && !is_scan(e)) {
                 items.entry(item).or_insert((id, ctx));
             }
         }

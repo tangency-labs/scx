@@ -433,7 +433,12 @@ fn a_property_alone_is_read_with_its_name_and_values() {
            #197=PROPERTY_DEFINITION('none','',#12);\n"
         + &item(240, "centre", PART, "CARTESIAN_POINT('',(0.,0.,0.))")
         + &alone(250, "owner", 10, "x");
-    let read = whole(&file(INCH, &entities));
+    let read = all(&file(INCH, &entities));
+    // That of a product says a value and has nowhere to be: it is listed.
+    let left = read.left_out.iter().map(|l| (l.entity, &*l.name, l.reason));
+    let product = Reason::NotOnAPart { entity: 10 };
+    assert_eq!(left.collect::<Vec<_>>(), [(250, "owner", product)]);
+    let read = read.attributes;
     let found: Vec<(u64, &str, &Value, &On)> = read
         .iter()
         .map(|a| (a.entity, &*a.name, &a.value, &a.on))
@@ -488,6 +493,14 @@ fn a_value_another_reader_gives_is_no_attribute_of_a_property_alone() {
             "MEASURE_REPRESENTATION_ITEM('number of children',COUNT_MEASURE(4.),$)",
         )
     };
+    let class = |at: u64, target: u64| {
+        alone(at, "general", target, "medium")
+            .replace(
+                "REPRESENTATION('',(#",
+                "REPRESENTATION('default tolerances',(#",
+            )
+            .replace("ITEM('','medium')", "ITEM('Tolerance Class','medium')")
+    };
     let entities = steel.to_owned()
         + &number(100, "geometric validation property")
         + &number(110, "Assembly Validation Property")
@@ -495,10 +508,9 @@ fn a_value_another_reader_gives_is_no_attribute_of_a_property_alone() {
         + &number(130, "tessellated validation property")
         + &number(140, "composite validation property")
         + &number(150, "pmi validation property")
-        + &alone(160, "general", 13, "medium").replace(
-            "REPRESENTATION('',(#162)",
-            "REPRESENTATION('default tolerances',(#162)",
-        )
+        + &class(160, 13)
+        // On nothing an attribute is on: it is said there, and not here.
+        + &class(200, 10)
         + &alone(170, "document property", PART, "STEP AP242")
         // Named as the writer likes, and said to be a check in the description.
         + &number(180, "volume of #20")
@@ -506,12 +518,58 @@ fn a_value_another_reader_gives_is_no_attribute_of_a_property_alone() {
         + &number(190, "number of views")
             .replace("'number of views',''", "'number of views','PMI validation property'");
     let ex = file(MM, &entities);
-    let read = whole(&ex);
+    let read = all(&ex);
+    assert_eq!(read.left_out, []);
+    let read = read.attributes;
     let found: Vec<_> = read.iter().map(|a| (a.entity, a.item, &a.value)).collect();
     assert_eq!(found, [(50, 54, &Value::Real(215.0))]);
     let material = &scx_step::material::read(&ex)[0];
     assert_eq!(material.name.as_deref(), Some("X5CrNi18-10"));
     assert!((material.density.unwrap() - 7.9).abs() < 1e-12);
+}
+
+/// Of general tolerances only the class is read elsewhere. What a writer puts beside it, there or
+/// in a representation of its own, is an attribute.
+#[test]
+fn what_stands_beside_the_class_of_general_tolerances_is_an_attribute() {
+    let entities = "#100=PROPERTY_DEFINITION('finish','',#13);\n\
+         #101=REPRESENTATION('default tolerances',(#102,#103),#5);\n\
+         #102=DESCRIPTIVE_REPRESENTATION_ITEM('tolerance class','medium');\n\
+         #103=DESCRIPTIVE_REPRESENTATION_ITEM('','Ra 1.6');\n\
+         #104=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n\
+         #105=REPRESENTATION('',(#106),#5);\n\
+         #106=DESCRIPTIVE_REPRESENTATION_ITEM('','blasted');\n\
+         #107=PROPERTY_DEFINITION_REPRESENTATION(#100,#105);\n";
+    let read = all(&file(MM, entities));
+    let found: Vec<_> = read.attributes.iter().map(|a| (a.item, &a.value)).collect();
+    assert_eq!(found, [(103, &is("Ra 1.6")), (106, &is("blasted"))]);
+    assert_eq!(read.left_out, []);
+}
+
+/// Two properties of one name on one part are two attributes, and a part used twice has its own
+/// once: what is on one of its uses is on that one alone.
+#[test]
+fn a_property_alone_is_as_often_there_as_the_file_has_it() {
+    let entities = alone(100, "coating", PART, "ZnNi")
+        + &alone(110, "coating", PART, "black")
+        + "#40=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#70,#12,$);\n\
+           #41=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#70,#12,$);\n\
+           #70=PRODUCT_DEFINITION('design','',#71,#8);\n\
+           #71=PRODUCT_DEFINITION_FORMATION('','',#72);\n#72=PRODUCT('Rack','','',(#9));\n"
+        + &alone(120, "bin", 41, "A4");
+    let read = whole(&file(MM, &entities));
+    let found: Vec<_> = read
+        .iter()
+        .map(|a| (a.entity, &*a.name, &a.value, &a.on))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (100, "coating", &is("ZnNi"), &On::Part(PART)),
+            (110, "coating", &is("black"), &On::Part(PART)),
+            (120, "bin", &is("A4"), &On::Occurrence(41)),
+        ]
+    );
 }
 
 /// The STEP files of the repository's tests have properties without a general one (what a file

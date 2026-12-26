@@ -41,7 +41,7 @@ use scx_p21::product::representation_params;
 
 use crate::composite;
 use crate::material;
-use crate::pmi::generals::DEFAULTS;
+use crate::pmi::generals::{CLASS, DEFAULTS};
 use crate::validation::{Gathered, Numbers, Says, decomposition};
 
 mod aspect;
@@ -230,8 +230,8 @@ impl fmt::Display for Reason {
 pub struct Read {
     /// The attributes, in the order of their entities.
     pub attributes: Vec<Attribute>,
-    /// The associations, and the properties alone that are attributes, that are not or not wholly
-    /// among them, in the same order.
+    /// The associations, and the properties alone with a name and a value, that are not or not
+    /// wholly among them, in the same order. A property alone that another reader takes is not here.
     pub left_out: Vec<LeftOut>,
 }
 
@@ -250,7 +250,7 @@ pub fn read(ex: &Exchange, limits: &Limits) -> Read {
         looks: ex.len(),
         materials: None,
         laminates: None,
-        valued: BTreeMap::new(),
+        said: BTreeMap::new(),
         counts: BTreeMap::new(),
         trimmed: BTreeMap::new(),
         out: Read::default(),
@@ -363,15 +363,13 @@ fn is_check(name: &str) -> bool {
     names.any(|n| name.eq_ignore_ascii_case(n))
 }
 
-/// Whether a representation says a value.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Valued {
-    /// It does.
-    Yes,
-    /// It does not, or is none.
-    No,
-    /// It does, for a part's general tolerances, which [`crate::pmi`] reads.
-    Taken,
+/// What a representation says.
+#[derive(Clone, Copy, Default)]
+struct Said {
+    /// Whether it says a value, but for the class of a part's general tolerances.
+    value: bool,
+    /// Whether it is one of a part's general tolerances.
+    general: bool,
 }
 
 /// An attribute on its way to its values.
@@ -403,8 +401,8 @@ struct Reader<'a> {
     /// What [`composite::read`](crate::composite::read()) takes, gathered at the first property
     /// alone.
     laminates: Option<BTreeSet<u64>>,
-    /// Whether each representation asked for says a value ([`Self::valued`]).
-    valued: BTreeMap<u64, Valued>,
+    /// What each representation asked for says ([`Self::said`]).
+    said: BTreeMap<u64, Said>,
     /// How many values each property's representations give, from each one on ([`Self::values`]).
     counts: BTreeMap<u64, Vec<usize>>,
     /// Each name longer than [`MAX_KNOWN_NAME`] that was asked for, by the entity that gives it
@@ -474,8 +472,9 @@ impl<'a> Reader<'a> {
     }
 
     /// The attribute property `#id` states alone, whose parameters are `p`: a named one with a
-    /// value on what an attribute may be on, which no other reader looks for and which is no check.
-    /// What is not one is not listed: nothing says that it was meant as an attribute.
+    /// value, which no other reader looks for and which is no check. It is listed where it is on
+    /// nothing an attribute may be on. One without a name or a value is not: nothing says that it
+    /// was meant as an attribute.
     fn alone(&mut self, id: u64, p: &'a [Param]) {
         let name = text(p, 0);
         let found = Found {
@@ -494,17 +493,26 @@ impl<'a> Reader<'a> {
             return;
         }
         let reps = self.representations(&found);
-        if reps.iter().any(|&rep| self.valued(rep) == Valued::Taken)
-            || !reps.iter().any(|&rep| self.valued(rep) == Valued::Yes)
-        {
+        if !reps.iter().any(|&rep| self.said(rep).value) {
             return;
         }
-        let Some(Ok(on)) = reference(p, 2).map(|of| self.targets.on(of)) else {
-            return;
-        };
         if self.elsewhere(id).is_some() || self.is_material(id) {
             return;
         }
+        let on = match reference(p, 2) {
+            Some(of) => self.targets.on(of),
+            None => Err(Reason::NotOnAPart { entity: id }),
+        };
+        let on = match on {
+            Ok(on) => on,
+            Err(reason) => {
+                if self.says_more(id, reps) {
+                    let values = self.values(&found, 0).max(1);
+                    self.leave(id, found.name, None, values, reason);
+                }
+                return;
+            }
+        };
         // The part number a writer gives a second time, to say it was given
         // ([`crate::write::Part::part_number`]).
         if name == "part_number"
@@ -519,26 +527,53 @@ impl<'a> Reader<'a> {
         self.take(&found, &on);
     }
 
-    /// Whether representation `#rep` says a value, looked through once: many properties may share
-    /// it.
-    fn valued(&mut self, rep: u64) -> Valued {
+    /// What representation `#rep` says, looked through once: many properties may share it.
+    fn said(&mut self, rep: u64) -> Said {
+        if let Some(said) = self.said.get(&rep) {
+            return *said;
+        }
         let ex = self.ex;
-        *self.valued.entry(rep).or_insert_with(|| {
-            let Some(p) = ex.get(rep).and_then(representation_params) else {
-                return Valued::No;
-            };
-            // The class of a part's general tolerances is a text too.
-            if text(p, 0).trim().eq_ignore_ascii_case(DEFAULTS) {
-                return Valued::Taken;
-            }
+        let mut said = Said::default();
+        if let Some(p) = ex.get(rep).and_then(representation_params) {
+            said.general = text(p, 0).trim().eq_ignore_ascii_case(DEFAULTS);
             let items = p.get(1).and_then(Param::as_list).unwrap_or(&[]);
-            let mut items = items.iter().filter_map(|item| ex.get(item.as_ref_id()?));
-            if items.any(value::is_value) {
-                Valued::Yes
-            } else {
-                Valued::No
+            said.value = items.iter().filter_map(Param::as_ref_id).any(|item| {
+                ex.get(item).is_some_and(value::is_value) && !(said.general && self.is_class(item))
+            });
+        }
+        self.said.insert(rep, said);
+        said
+    }
+
+    /// Whether item `#item` of a representation of general tolerances says their class, which
+    /// [`crate::pmi`] reads.
+    fn is_class(&mut self, item: u64) -> bool {
+        let says = self
+            .ex
+            .get(item)
+            .filter(|e| e.has("DESCRIPTIVE_REPRESENTATION_ITEM"));
+        says.is_some_and(|e| self.trimmed(item, item_name(e)).eq_ignore_ascii_case(CLASS))
+    }
+
+    /// Whether `reps`, the representations of property `#property`, say a value that no other
+    /// reader gives, or more than is looked through.
+    fn says_more(&mut self, property: u64, reps: &[u64]) -> bool {
+        let ex = self.ex;
+        for &rep in reps {
+            let items = ex.get(rep).and_then(representation_params);
+            let items = items.and_then(|p| p.get(1)?.as_list()).unwrap_or(&[]);
+            for item in items.iter().filter_map(Param::as_ref_id) {
+                if self.looks == 0 {
+                    return true;
+                }
+                self.looks -= 1;
+                if ex.get(item).is_some_and(value::is_value) && !self.is_given(property, rep, item)
+                {
+                    return true;
+                }
             }
-        })
+        }
+        false
     }
 
     /// The text `reps` say, where they are one representation of one text.
@@ -555,10 +590,13 @@ impl<'a> Reader<'a> {
     }
 
     /// Whether another reader gives the value that item `#item` of representation `#rep` says for
-    /// property `#property`: the name or the density of a material, or what a laminate table has
-    /// of its layers.
+    /// property `#property`: the name or the density of a material, what a laminate table has of
+    /// its layers, or the class of a part's general tolerances.
     fn is_given(&mut self, property: u64, rep: u64, item: u64) -> bool {
         let ex = self.ex;
+        if self.said(rep).general && self.is_class(item) {
+            return true;
+        }
         let laminates = self
             .laminates
             .get_or_insert_with(|| composite::taken_records(ex));

@@ -5,7 +5,7 @@
 use scx_num::vector3d::Vec3;
 use scx_step::tessellated::{
     Counted, MAX_CLOUD_POINTS, Malformed, MeshKind, TessellatedError, TessellatedMesh,
-    TessellatedPoints,
+    TessellatedPoints, tessellated,
 };
 use scx_step::{Import, ImportWarning, ReadOptions};
 
@@ -147,6 +147,10 @@ fn a_scan_is_its_clouds() {
         #20=SCANNER_BASIC_PROPERTIES('','device 7',#21,$);\
         #21=AXIS2_PLACEMENT_3D('',#22,$,$);#22=CARTESIAN_POINT('',(0.,0.,0.));";
     let got = read(&scan(MM, "#10,#12", data));
+    // Nobody makes a body of a scan, so the list of what bodies are made of has none.
+    let doc = scx_brep::Document::default();
+    let ex = exchange(&scan(MM, "#10,#12", data));
+    assert_eq!(tessellated(&ex, &ReadOptions::default(), &doc).len(), 0);
     let [mesh] = &got.meshes[..] else {
         panic!("{:?}", got.meshes);
     };
@@ -167,6 +171,30 @@ fn a_scan_is_its_clouds() {
     );
     assert_eq!(m.points[1].colours, [[9, 8, 7]]);
     assert_eq!(unused(&got), [("point clouds and scans".to_owned(), 1)]);
+}
+
+/// The clouds of a superdataset are a list, which may have one twice; those of a scan are a set.
+#[test]
+fn a_cloud_listed_twice_in_a_superdataset_is_there_twice() {
+    let clouds =
+        "#11=POINT_CLOUD_DATASET('',((1.,2.,3.)));#12=POINT_CLOUD_DATASET('',((4.,5.,6.)));";
+    for (item, want) in [
+        (
+            "POINT_CLOUD_SUPERDATASET('',1,(#11,#12,#11))",
+            vec![11, 12, 11],
+        ),
+        ("SCAN_3D_MODEL('',(),(#11,#12,#11))", vec![11, 12]),
+    ] {
+        let m = only(&scan(MM, "#10", &format!("#10={item};{clouds}")))
+            .mesh
+            .unwrap();
+        let got: Vec<_> = m.points.iter().map(|c| c.entity).collect();
+        assert_eq!(
+            (got, m.positions.len()),
+            (want.clone(), want.len()),
+            "{item}"
+        );
+    }
 }
 
 /// The part is used at the origin, and turned a quarter about Z and moved to (100, 0, 0): its

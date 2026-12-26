@@ -171107,3 +171107,18 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9930 as built (2026-12-26): point clouds and scans, and a property without a general one (PR #681, #427)
+
+Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It reads the text of a property alone, and warns of one on no product.
+- **`POINT_CLOUD_DATASET` and its kinds, `POINT_CLOUD_SUPERDATASET` and `SCAN_3D_MODEL` are `ImportedMesh`es** of kind `PointCloud` or `Scan`, placed, styled and layered as a point set is. `TessellatedPoints` has `normals`, `colours` and `intensities`, each empty or as long as the points. Compared with the published schema of ISO 10303-42 (2021), `scan_data_3d_shape_model_schema`.
+- Lists are compared by length, and the points held against `MAX_CLOUD_POINTS` (1,000,000 in a file, for each use), before memory is taken. A cloud that does not read is refused whole, with its reason. A superdataset takes data sets alone and a scan no scan, so there is no ring.
+- **Ours, a body that was lost:** a file whose bodies no representation lists is read from its topology only where no representation lists a shape. A listed scan counted as one, so the body beside it was not read any more. A scan does not count.
+- **Ours, a difference that is none:** an aspect that names a cloud was held against a stated tessellated area as one of 0. It stays unchecked (`Why::Item`), as on main.
+- **Ours, a body that failed:** `tessellated::tessellated` gives what a caller makes bodies of. It listed a scan as an item that does not read, so a part with a scan beside it had a body that failed. It leaves scans out; `import` has them.
+- **Ours:** a cloud that a superdataset lists twice is there twice, as `sublists` is a list.
+- **A named `PROPERTY_DEFINITION` with a value and no `GENERAL_PROPERTY` is an attribute** on a part, an occurrence, an aspect or a PMI record, with each value. Checks, and what another reader gives, are not.
+- **Ours, values that were dropped without a word:** what stands beside the class of general tolerances, in that representation or in another of the property; a length on a ply beside its thickness. Both are attributes. A property alone on anything else, as a product, is in `left_out` as `NotOnAPart`.
+- Not told, as before: a property with no name or no value. Not read: `TRIANGULATED_POINT_CLOUD_DATASET` (`Unsupported`) and the scanner's data (named as unused). No writer writes a cloud.
+- sampled: none. retries: none. pin functions ported: none.
+- Tests: `scx-step` `tessellated::clouds`, `attributes`, `composite::read`, `validation_meshes`, `analytic`.

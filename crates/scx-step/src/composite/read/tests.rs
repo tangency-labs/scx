@@ -63,7 +63,7 @@ fn walked(links: usize, steps: usize, seen: impl Fn(&Reading<'_>)) -> BTreeSet<u
     (r.links, r.steps) = (Links(links), Links(steps));
     r.walk();
     seen(&r);
-    r.taken()
+    r.taken().0
 }
 
 /// The ply's steps are its angle's one item, once for a thickness and once for the angle, and

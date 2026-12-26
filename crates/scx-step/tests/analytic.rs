@@ -4884,6 +4884,35 @@ fn square_face(w: &mut W, size: f64) -> u64 {
     w.face(&[bound], plane, true)
 }
 
+/// A scan that a representation lists says nothing of the body beside it that none lists: the body
+/// is read as in the file without the scan, and the scan too. So it is whether the part's own
+/// shape lists the scan or no part has it.
+#[test]
+fn a_scan_beside_a_body_no_representation_lists_leaves_it_to_be_read() {
+    for of_part in [false, true] {
+        let mut w = W::default();
+        let face = square_face(&mut w, 10.0);
+        w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let context = w.context(1e-7, false);
+        let cloud = w.add("POINT_CLOUD_DATASET('',((1.,2.,3.),(4.,5.,6.)))");
+        let scan = w.add(format!(
+            "SCAN_DATA_SHAPE_REPRESENTATION('',(#{cloud}),#{context})"
+        ));
+        if of_part {
+            let product = w.add("PRODUCT('p','p','',())");
+            let formation = w.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
+            let part = w.add(format!("PRODUCT_DEFINITION('design','',#{formation},$)"));
+            let shape = w.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{part})"));
+            w.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{scan})"));
+        }
+        let ex = exchange(&w.s);
+        let r = read(&ex, &ReadOptions::default()).unwrap();
+        assert_eq!(r.bodies.len(), 1, "{of_part}: {:?}", r.report);
+        assert_eq!(r.meshes.len(), 1, "{of_part}: {:?}", r.report);
+        near(sheet_area(&built(&ex)), 100.0);
+    }
+}
+
 /// PF3017 (SolidCraft gate 748 item 14, case 2): an `OPEN_SHELL` that no representation lists
 /// is read in the file's one context as a sheet of that shell, as the pin reads the file's
 /// unlisted topology (kernel-solidcore `step_in` `UNLISTED`, solidcore-step
