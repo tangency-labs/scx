@@ -826,6 +826,7 @@ pub(crate) fn first(
     }
     let inner = BlendOptions {
         edge_turns: rules,
+        edge_extensions: opts.extensions_on(body, &at, of.iter().copied().filter(|(p, e)| p != e)),
         ..opts.clone()
     };
     let Blended {

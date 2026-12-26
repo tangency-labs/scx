@@ -570,7 +570,7 @@ pt/pt-07459d7b2fc7fcee#0 held
 pt/pt-078e0fc5f9a0574e#0 held
 pt/pt-0802f3451a9ca2f2#0 held
 pt/pt-0812e97cdc637ec3#0 held
-pt/pt-0858ea9f86bf9707#0 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+pt/pt-0858ea9f86bf9707#0 refuses trace_undecided (could not determine where the blend rail continues across the boundary or seam)
 pt/pt-085dd3592e7d0eb9#0 held
 pt/pt-08656c40dea68b9b#0 held
 pt/pt-08816c407045d0c7#0 refuses blend_mitre

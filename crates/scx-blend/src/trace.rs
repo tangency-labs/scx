@@ -15527,10 +15527,17 @@ impl<'a> Tracer<'a> {
                                 // a closed edge the limit at its own vertex is no end: the rail
                                 // runs on across it into the other leg, from the same foot, so
                                 // a foot held there is a touch (row PF2463)
+                                // Nor at an end with no speed, where the leg can go no farther
+                                // (row PF9545): the foot is on the face's boundary at the end's
+                                // vertex, in or out by rounding, and only that foot reads off.
+                                // Both readings are a rail that runs out there
                                 (None, Some(h))
                                     if t1 == limit
                                         && knot.t() == t1
-                                        && !here.runs_on_round(join) =>
+                                        && !here.runs_on_round(join)
+                                        && !(join.is_none()
+                                            && h.out.0 == limit
+                                            && here.stops_still(limit)) =>
                                 {
                                     if h.spans < leg.spans.len()
                                         && let Some(r) = rewound.get_mut(j)
@@ -16045,6 +16052,12 @@ impl<'a> Tracer<'a> {
             (ta, ga, t) = (t, g, next);
         }
         Ok(t1)
+    }
+
+    /// Whether the leg's `limit` is an end of the spine with no speed (row `PF1246`), past which
+    /// no station is read.
+    fn stops_still(&self, limit: f64) -> bool {
+        self.blend.lead_at(limit).is_some_and(|l| l.t0() == limit)
     }
 
     /// The step `h` from `cur` along `dir` cut at the bounds of the supports' extended domains

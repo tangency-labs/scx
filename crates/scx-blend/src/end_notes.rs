@@ -53,16 +53,29 @@ const PIECES: usize = 1024;
 pub(crate) fn said(
     body: &Brep,
     asks: &[BlendAsk],
+    opts: &crate::BlendOptions,
     mut made: Blended,
     cx: &Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
+    // an end asked to go straight on (row PF9455: each end by its own choice)
+    let straight = |e: EdgeId, v: VertexId| {
+        let own = corner::extension_at(opts.surface_extension, &opts.edge_extensions, e, v);
+        own == Some(crate::SurfaceExtension::Tangent)
+    };
     let edges: BTreeSet<EdgeId> = (made.made.iter())
         // the choice is a round's: a chamfer has nothing to say of it
         .filter(|m| (asks.get(m.ask)).is_none_or(|a| a.section != Section::Chord))
         .map(|m| m.edge)
+        .filter(|&e| body.edge(e).is_some_and(|x| x.ends().into_iter().any(|v| straight(e, v))))
         .collect();
-    let found = ends_that_follow(body, &made, &edges, &mut budget, cx.stop)?;
+    let mut found = ends_that_follow(body, &made, &edges, &mut budget, cx.stop)?;
+    found.retain(|(e, why)| match why {
+        NotHonoured::EndFollowsFace { vertex } | NotHonoured::EndNotVerified { vertex } => {
+            straight(*e, *vertex)
+        }
+        _ => true,
+    });
     let report = &mut made.done.report;
     report.work += budget.used();
     report
@@ -166,7 +179,7 @@ fn told(
 
 /// The curved faces that stop at a wall of the convex edge `e` at its end `v` (module docs), and
 /// those a read here leaves open: whether the round meets one is asked of each.
-fn stopped(
+pub(crate) fn stopped(
     body: &Brep,
     e: EdgeId,
     v: VertexId,

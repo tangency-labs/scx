@@ -1641,7 +1641,10 @@ fn one_place(s: &Surface, p: Point2, q: Point2) -> bool {
 fn rules_through(body: &Brep, joins: &[EdgeJoin], opts: &BlendOptions) -> Option<BlendOptions> {
     let mut out = opts.clone();
     if joins.is_empty()
-        || (opts.edge_turns.is_empty() && opts.setbacks.is_empty() && opts.corner_at.is_empty())
+        || (opts.edge_turns.is_empty()
+            && opts.setbacks.is_empty()
+            && opts.corner_at.is_empty()
+            && opts.edge_extensions.is_empty())
     {
         return Some(out);
     }
@@ -1654,6 +1657,7 @@ fn rules_through(body: &Brep, joins: &[EdgeJoin], opts: &BlendOptions) -> Option
         return None;
     }
     out.edge_turns.retain(|t| !t.vertex.is_some_and(gone));
+    out.edge_extensions.retain(|x| !x.vertex.is_some_and(gone));
     out.corner_at.retain(|c| !gone(c.vertex));
     let mut ends: BTreeMap<EdgeId, [VertexId; 2]> = BTreeMap::new();
     for j in joins {
@@ -1679,6 +1683,9 @@ fn rules_through(body: &Brep, joins: &[EdgeJoin], opts: &BlendOptions) -> Option
         };
         for t in &mut out.edge_turns {
             (t.edge, t.vertex) = kept(t.edge, t.vertex);
+        }
+        for x in &mut out.edge_extensions {
+            (x.edge, x.vertex) = kept(x.edge, x.vertex);
         }
         for b in &mut out.setbacks {
             (b.edge, b.vertex) = kept(b.edge, b.vertex);

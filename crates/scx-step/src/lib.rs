@@ -64,6 +64,9 @@
 //! - **Persistent identifiers** ([`ids`]): the UUIDs an edition 4 file puts on its products,
 //!   versions, faces, edges and PMI records, and the relationships between them. The kernel
 //!   carries them and makes none.
+//! - **Unused records** ([`nets`]): what the file holds and the import report only counts
+//!   ([`ImportWarning::Unused`]), as records that a caller can keep and write back, each net of
+//!   them tied to the parts, faces and PMI it is about. They are not interpreted.
 //! - **Meshes** ([`tessellated`]) are read apart from the bodies: a file's tessellated solids,
 //!   shells, faces, surface, curve and point sets are [`Import::meshes`], each with the exact
 //!   geometry it stands for where the file ties them, and are placed by the product tree
@@ -105,6 +108,7 @@ mod heal;
 pub mod ids;
 mod import;
 pub mod material;
+pub mod nets;
 pub mod pmi;
 pub mod presentation;
 mod products;

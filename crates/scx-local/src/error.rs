@@ -213,6 +213,9 @@ pub enum LocalDefect {
     Corner(BodyqError),
     /// An offset field's sum the surface refused for its own reason ([`crate::field_face`]).
     Field(FieldError),
+    /// A later round taken off and put back about a deletion failed inside, by this cause's stable
+    /// name (`scx_blend::delete_faces_past_later_round`).
+    LaterRound(&'static str),
 }
 
 impl LocalError {
@@ -632,6 +635,7 @@ impl fmt::Display for LocalDefect {
             Self::Corner(e) => write!(f, "a side's corner could not be read: {e}"),
             Self::Reverse(e) => write!(f, "a region inside out could not be turned: {e}"),
             Self::Field(e) => write!(f, "an offset field's sum was refused: {e}"),
+            Self::LaterRound(why) => write!(f, "the later round put back failed inside: {why}"),
         }
     }
 }
@@ -868,7 +872,7 @@ impl fmt::Display for DraftUnsupported {
                 f.write_str("the fold check of a swept face's drafted wall did not decide")
             }
             Self::WallNotCertified { .. } => {
-                f.write_str("a swept face's drafted wall's net is not certified")
+                f.write_str("a swept face's drafted wall is not fitted within the tolerance")
             }
             Self::WallNet { cause, .. } => {
                 write!(f, "a swept face's drafted wall's net was not made: {cause}")
@@ -1214,7 +1218,8 @@ impl scx_brep::Located for LocalDefect {
             | Self::NoBox
             | Self::Offset(..)
             | Self::NetEdit(..)
-            | Self::Field(..) => Vec::new(),
+            | Self::Field(..)
+            | Self::LaterRound(..) => Vec::new(),
         }
     }
 }

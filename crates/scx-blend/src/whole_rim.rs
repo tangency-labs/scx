@@ -1245,7 +1245,8 @@ fn ring_alone(
         done,
         mut made,
         corners,
-    } = blend_step(&whole_body, &[whole], opts, cx).map_err(|e| found.off_planes(e))?;
+    } = crate::insert::step_within(&whole_body, &[whole], opts, cx)
+        .map_err(|e| found.off_planes(e))?;
     work += done.report.work;
     for m in &mut made {
         if !found.rim.contains(&m.edge) {

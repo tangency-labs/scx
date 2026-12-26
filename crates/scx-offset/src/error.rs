@@ -631,7 +631,7 @@ impl fmt::Display for OffsetUnsupported {
         f.write_str(match self {
             Self::Join { .. } => "the join of an edge is not built",
             Self::Kind { .. } => "a face is procedural, which the intersection does not read yet",
-            Self::Net { .. } => "a NURBS face's offset has no certified net",
+            Self::Net { .. } => "a NURBS face's offset folds or is not fitted within the tolerance",
             Self::TopologyChanges { .. } => "the offsets change the body's topology",
             Self::Apex { .. } => "a cone's apex under a round join is not built",
             Self::Shell(ShellWhy::SplitBall { .. }) => {

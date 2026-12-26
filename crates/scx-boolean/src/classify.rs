@@ -2537,13 +2537,14 @@ pub(crate) fn bodyq(e: BodyqError, side: Side, f: FaceId) -> BooleanError {
     match e {
         BodyqError::Exhausted { limit } => BooleanError::Exhausted { limit },
         BodyqError::Cancelled => BooleanError::Cancelled,
-        BodyqError::Unsupported(BodyqUnsupported::Nurbs { at }) => {
-            BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                operand: side.other().operand(),
-                at,
-                site: crate::error::NurbsSite::Classify,
-            })
-        }
+        // an open conic with no foot found is a gap too, not a defect
+        BodyqError::Unsupported(
+            BodyqUnsupported::Nurbs { at } | BodyqUnsupported::EdgeFoot { at },
+        ) => BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: side.other().operand(),
+            at,
+            site: crate::error::NurbsSite::Classify,
+        }),
         BodyqError::Unsupported(BodyqUnsupported::NonManifold { at }) => {
             BooleanError::Unsupported(BooleanUnsupported::NonManifold { at })
         }

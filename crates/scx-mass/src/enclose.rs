@@ -606,6 +606,17 @@ fn body_weights(body: &Brep) -> Vec<(Face<'_>, f64)> {
         .collect()
 }
 
+/// Whether `shell` is closed: the uses of each of its edges by its faces, a sheet's two sides
+/// cancelling, balance, so that it has an inside and a volume to enclose.
+///
+/// # Errors
+///
+/// [`MassRefusal::NoShell`] for a shell the body does not have, [`MassRefusal::OpenBoundary`]
+/// for an edge whose uses do not balance.
+pub fn shell_closed(body: &Brep, shell: ShellId) -> Result<(), MassError> {
+    balanced(&shell_weights(body, shell)?)
+}
+
 /// Refuses a weighted face set whose edges' uses do not balance: its boundary is open.
 fn balanced(faces: &[(Face<'_>, f64)]) -> Result<(), MassError> {
     let mut sum: BTreeMap<EdgeId, i64> = BTreeMap::new();

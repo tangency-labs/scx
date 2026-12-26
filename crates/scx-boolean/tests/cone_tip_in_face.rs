@@ -150,3 +150,30 @@ fn a_cones_tip_a_hair_inside_a_face_is_joined_and_met() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// PF9299: what a cone's tip `2e-5` inside a face leaves in common with the block is a cone two
+/// resolutions high on a disc of radius `1.5e-5`: each ray passes within coincidence of the
+/// disc's rim, so the Full check states that it did not settle which way the shell faces, and
+/// finds nothing. The body is clean, and is not said to be proved.
+#[test]
+fn a_cone_s_tip_two_resolutions_deep_owes_its_side() {
+    use scx_num::cert::Owed;
+    let doc = Document::default();
+    let c = cone(&at([30.0, 20.0, 0.0]), [mm(15.0), mm(0.0)], mm(20.0), &doc).unwrap();
+    let b = block(
+        &at([0.0, 0.0, 20.0 - 2e-5]),
+        [60.0, 40.0, 25.0].map(mm),
+        &doc,
+    )
+    .unwrap();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let tip = boolean(&c.body, &b.body, BooleanOp::Intersect, &mut cx).unwrap();
+    let found = scx_check::check(&tip.body, &mut cx, Scope::Full).unwrap();
+    assert!(found.is_clean(), "{found:?}");
+    assert!(!found.is_proved(), "{found:?}");
+    assert!(
+        found.unchecked.iter().any(|(_, o)| *o == Owed::ShellFacing),
+        "{found:?}"
+    );
+}

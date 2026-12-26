@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Queries on finished SCX geometry. Point samples use the kernel's floating
 //! point inversions. Cell bounds use only conservative geometric enclosures.
+mod index;
 mod primitive;
 mod support;
 use crate::kernel_error;
@@ -14,6 +15,7 @@ use scx_brep::{Brep, Document, Entity, Face, FaceId, FaceSide, UvSide};
 use scx_field::{Aabb, Error, Interval, Vec3};
 use scx_field_eval::Answer;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath::hypot;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
@@ -39,6 +41,10 @@ pub struct Witness {
 pub struct BrepSolid {
     body: Brep,
     faces: Vec<FaceId>,
+    // Same immutable iteration order as faces. Missing enclosures disable
+    // both forms of pruning for this snapshot.
+    boxes: Option<Vec<Extent3d>>,
+    index: Option<index::FaceIndex>,
     legacy_limit: Option<u64>,
     bounds: Aabb,
     primitive: Option<Primitive>,
@@ -88,7 +94,10 @@ impl BrepSolid {
         let bx = body.bounding_box().ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
+        let boxes = body.faces().map(index::cover).collect::<Option<Vec<_>>>();
         Ok(Self {
+            index: boxes.as_deref().and_then(index::FaceIndex::new),
+            boxes,
             primitive: Primitive::recognize(&body),
             body,
             faces,
@@ -132,14 +141,7 @@ impl BrepSolid {
         stop: &Stop,
     ) -> Result<Witness, Error> {
         point(p.to_array())?;
-        // The kernel canonicalizes the face list before inversion. Account
-        // for each candidate even when analytic inversion needs no iterations.
-        for _ in &self.faces {
-            scx_field::charge(budget, stop, 1)?;
-        }
-        let hit = closest_to_point(&self.body, &self.faces, &[], p, budget, stop)
-            .map_err(query_error)?
-            .ok_or(Error::Unknown)?;
+        let hit = self.nearest(p, budget, stop)?;
         let distance = finite(hit.distance.mm())?;
         if !hit.point.is_finite() || distance < 0.0 {
             return Err(Error::Unknown);
@@ -168,15 +170,36 @@ impl BrepSolid {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Error> {
-        for face in self.body.faces() {
+        let zone = self.body.resolution().zone().mm();
+        for (i, face) in self.body.faces().enumerate() {
             scx_field::charge(budget, stop, 1)?;
             let id = face.id();
+            // The box includes the trimmed surface, its edges, their end
+            // vertices and all their recorded accuracies. An unrelated ambiguous inverse on a
+            // strictly farther face cannot disqualify this witness.
+            if hit.member != Entity::Face(id)
+                && let Some(b) = self.boxes.as_ref().and_then(|boxes| boxes.get(i))
+                && support::farther(Ivl::from(b.separation_lower(p)), p, hit, zone, 0.)
+            {
+                continue;
+            }
             let foot = face_uv(&self.body, id, p, budget, stop).map_err(query_error)?;
             if foot.side == Some(UvSide::Inside) {
                 continue;
             }
             let exterior = foot.side == Some(UvSide::Outside) && face.uses().next().is_some();
-            let zone = self.body.resolution().zone().mm();
+            if let scx_surface::Surface::Sphere(s) = face.surface() {
+                let gap = support::sphere(s, p);
+                // The trim edges have already been searched. If even
+                // the complete sphere has no closer point, no omitted
+                // interior extremum can improve the numerical witness.
+                if (gap.is_finite() && gap.mig() >= hit.distance.mm())
+                    || support::radial_edge(face, s, p, budget, stop)?
+                {
+                    continue;
+                }
+                return Ok(false);
+            }
             let gap = match outward_plane(&self.body, id) {
                 Ok(_) if exterior => continue,
                 Ok(plane) => support::plane(plane, p),

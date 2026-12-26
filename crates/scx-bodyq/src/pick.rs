@@ -87,12 +87,14 @@ use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
-    Cone, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, Torus, curve_within_nurbs,
-    intersect_curve, read_as,
+    Cone, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, Torus, TurnedHit, Turns,
+    curve_within_nurbs, intersect_curve, read_as,
 };
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
-use crate::geom::{coincidence, face_foot, offset_distance, recorded, segment_distance, slab};
+use crate::geom::{
+    coincidence, face_foot, offset_distance, recorded, segment_distance, slab, uv_rank,
+};
 use crate::reach::{finite_point, unit3};
 
 mod least;
@@ -435,14 +437,12 @@ fn face_hits(
     let entity = Entity::Face(face.id());
     let reach = aperture + coincidence(body, face.accuracy());
     let found = ray_meets(body, face, ray, budget, stop)?;
-    let crossed = found
-        .iter()
-        .any(|h| matches!(h, CurveSurfaceHit::Point { .. }));
+    let crossed = found.iter().any(|h| matches!(h, TurnedHit::Point { .. }));
     let before = out.len();
     let mut runs: Vec<Extent1d> = Vec::new();
     for h in found {
         match h {
-            CurveSurfaceHit::Point { t, uv, point, .. } => {
+            TurnedHit::Point { t, uv, point, .. } => {
                 if on_region(face.id(), face.contains_uv(uv))? {
                     out.push(RayPicked {
                         entity,
@@ -452,7 +452,7 @@ fn face_hits(
                     });
                 }
             }
-            CurveSurfaceHit::Overlap { t } => runs.push(t),
+            TurnedHit::Overlap { t } => runs.push(t),
         }
     }
     if !runs.is_empty() {
@@ -651,15 +651,18 @@ fn ray_meets(
     ray: &Ray,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<CurveSurfaceHit>, BodyqError> {
+) -> Result<Vec<TurnedHit>, BodyqError> {
     let ray_err = BodyqError::Defect(BodyqDefect::Ray);
     let curve = Curve::Line(Line::new(ray.p, ray.d).map_err(|_| ray_err)?);
     let ce = Extent1d::new(0.0, ray.len).ok_or(ray_err)?;
     let se = face
         .uv_box()
         .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-    let (target, _gap) = through_net(body, face, &se, budget, stop)?;
-    intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
+    let turns = Turns::of(face.surface(), &se).map_err(|e| face_error(e, face))?;
+    let se = turns.window();
+    let (target, _gap) = through_net(body, face, se, budget, stop)?;
+    intersect_curve(&curve, &ce, &target, se, body.resolution(), budget, stop)
+        .and_then(|found| turns.hits(found, body.resolution(), |uv| uv_rank(face, uv)))
         .map_err(|e| face_error(e, face))
 }
 
@@ -701,7 +704,7 @@ fn rim_grazed(
             let Some(other) = body.face(id) else { continue };
             if ray_meets(body, other, ray, budget, stop)?
                 .iter()
-                .any(|h| matches!(h, CurveSurfaceHit::Overlap { .. }))
+                .any(|h| matches!(h, TurnedHit::Overlap { .. }))
             {
                 onto = true;
                 break;

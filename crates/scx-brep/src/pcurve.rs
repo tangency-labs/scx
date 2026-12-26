@@ -358,7 +358,7 @@ impl fmt::Display for PcurveWriteError {
             ),
             Self::Gap { edge, cause } => write!(
                 f,
-                "edge {edge}: the gap of its projected pcurve has no certified bound: {cause}"
+                "edge {edge}: how far its projected pcurve stands off it is not found: {cause}"
             ),
             Self::PastReach { edge, gap } => write!(
                 f,
@@ -5264,7 +5264,7 @@ pub enum FitCause {
     NotFinite,
     /// The fit's own cause.
     Fit(FitError),
-    /// The budget ran out with no certified span.
+    /// The budget ran out while spans were fitted or checked.
     Exhausted(Exhausted),
     /// The caller stopped it.
     Stopped,
@@ -5379,7 +5379,9 @@ impl fmt::Display for FitCause {
             Self::PoleTangent { at } => write!(f, "curve ends on the surface's axis at {at}"),
             Self::NotFinite => f.write_str("curve, uv or bound is not finite"),
             Self::Fit(e) => write!(f, "{e}"),
-            Self::Exhausted(_) => f.write_str("budget ran out with no certified span"),
+            Self::Exhausted(_) => {
+                f.write_str("the work limit was reached while fitting the edge's curve on the face")
+            }
             Self::Stopped => f.write_str("stopped"),
             Self::Missed { ended, points } => write!(
                 f,

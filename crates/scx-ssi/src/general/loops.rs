@@ -542,8 +542,10 @@ pub(super) enum Seeding {
     /// ([`interior::start`]) instead, after the march of the proved seeds and unless a curve
     /// found so far runs through the pair (`settled`, the pin's order, row PF4331). A curve
     /// that crosses a rim keeps its proved seed, and a loop around a critical point its
-    /// ray's; a loop that crosses inner edges only is found where some pair's local solve
-    /// lands on it, which is not proved, so an answer seeded so owes `Owed::InteriorStart`.
+    /// ray's, or where the ray meets nothing in the pair, those of its pair's inner edges, which
+    /// a loop leaving the pair crosses (row PF9670); any other loop that crosses inner edges only
+    /// is found where some pair's local solve lands on it, which is not proved, so an answer
+    /// seeded so owes `Owed::InteriorStart`.
     Sampled,
 }
 
@@ -1099,6 +1101,16 @@ impl<'s> Survey<'s> {
         // middles) is not taken here: `settled` searches the plans' pairs
         // one at a time after the march of these seeds, passing over those a curve found runs
         // through, as the pin's `find_interior_curves_from_node_pairs` does (row PF4331).
+        //
+        // A loop around a critical point that the point's ray does not meet leaves the pair, so
+        // it crosses an edge of one of its pieces: there the inner edges are solved too, as under
+        // [`Seeding::Proved`]. No local solve from the pieces' middles need land on such a loop: a
+        // lens two rods share across a knot line, a millimetre wide in pieces of twenty, was
+        // answered as no intersection (row PF9670).
+        // perf: eight edge solves for such a pair, those the Prove arm makes for every pair.
+        let leaves = matches!(&loops, Loops::Critical { points, .. }
+            if points.iter().any(|c| c.may_surround() && c.ray.is_empty()));
+        let seeding = if leaves { Seeding::Proved } else { seeding };
         let seeds = self.edges(p, &pa, &pb, &nodes, seeding, budget, stop)?;
         Ok(Ok(Some(Plan {
             pair: *p,

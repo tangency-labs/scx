@@ -14,6 +14,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 
 use super::super::composite::Composite;
+use super::super::nets::Given;
 use super::super::pmi::{First, first as real};
 use super::super::{Body, Omitted, Part, PmiCause, WriteError, WriteOptions, Written, write_with};
 use super::{Element, Need};
@@ -135,6 +136,7 @@ fn written(
         &BTreeMap::new(),
         &Composite::default(),
         opts,
+        &Given::default(),
         first,
         &mut cx,
     )

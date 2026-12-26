@@ -859,7 +859,7 @@ impl Work<'_, '_> {
             Some(c @ (NewCurve::Pieces(..) | NewCurve::Kept(_))) => c
                 .picks()
                 .map(|ps| {
-                    ps.pick(e, |ps| {
+                    ps.try_pick(e, |ps| {
                         nearest_piece(ps, near, &mut self.feet, self.budget, self.stop)
                     })
                 })
