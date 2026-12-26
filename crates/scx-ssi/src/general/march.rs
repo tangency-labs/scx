@@ -1016,8 +1016,8 @@ struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    fn new(s: &'a Surface, e: &Extent2d, tol: f64) -> Self {
-        let (n, gap, apart, exact, above, torn, strips) = match certify::nurbs(s, e) {
+    fn new(s: &'a Surface, e: &Extent2d, tol: f64, budget: &mut Budget) -> Self {
+        let (n, gap, apart, exact, above, torn, strips) = match certify::nurbs(s, e, budget) {
             Some(f) => (
                 Some(f.n),
                 f.gap,
@@ -1044,19 +1044,42 @@ impl<'a> Side<'a> {
         }
     }
 
-    /// How far the surface may be from the NURBS form over the box `uv`.
+    /// How far the surface may be from the NURBS form over the box `uv`. A joined net's gap is bounded
+    /// over the net's own domain; past an open end the two part further ([`certify::run_on`]).
     fn gap_over(&self, uv: [Ivl; 2]) -> f64 {
         let of_rows = match self.apart {
+            _ if self.gap == 0.0 => 0.0,
             Some(a) if !a.meets(uv) => 0.0,
-            _ => self.gap,
+            _ => up(self.gap * self.run_on(uv).unwrap_or(f64::INFINITY)),
         };
         let met = self.strips.iter().filter(|s| s.meets(uv));
-        met.fold(of_rows, |g, s| up(g + s.off))
+        met.fold(of_rows, |g, s| up(g + s.off_over(uv)))
     }
 
-    /// The most [`Self::gap_over`] is over any box.
+    /// What the gap over the net's domain is taken times over the box `uv`: more than 1 past an open
+    /// end; `None` where that has no bound.
+    fn run_on(&self, uv: [Ivl; 2]) -> Option<f64> {
+        let Surface::Nurbs(own) = self.s else {
+            return Some(1.0);
+        };
+        let ways = [ParamAxis::U, ParamAxis::V].into_iter().zip(uv);
+        ways.filter(|(axis, _)| own.period(*axis).is_none())
+            .try_fold(1.0_f64, |m, (axis, t)| {
+                Some(m.max(certify::run_on(own, axis, t)?))
+            })
+    }
+
+    /// The most [`Self::gap_over`] is over any box that keeps to the net's open ends.
     fn gap_at_most(&self) -> f64 {
-        self.strips.iter().fold(self.gap, |g, s| up(g + s.off))
+        self.strips.iter().fold(up(self.gap), |g, s| up(g + s.off))
+    }
+
+    /// What is counted for the gap in a proof over boxes about `uv`, which may come out a little
+    /// larger: more than over any box within the open ends, and half as much again as over `uv` where
+    /// that is past one.
+    fn gap_counted(&self, uv: [Ivl; 2]) -> f64 {
+        let (over, most) = (self.gap_over(uv), self.gap_at_most());
+        if over > most { up(1.5 * over) } else { most }
     }
 
     /// Whether the surface jumps in the box `uv`, or a rounding beside it.
@@ -1759,7 +1782,10 @@ impl<'a, 'b> March<'a, 'b> {
     ) -> Self {
         let [sa, sb] = surfaces;
         let [ea, eb] = extents;
-        let sides = [Side::new(sa, ea, tol), Side::new(sb, eb, tol)];
+        let sides = [
+            Side::new(sa, ea, tol, budget),
+            Side::new(sb, eb, tol, budget),
+        ];
         March {
             hmax: longest(&sides),
             sides,
