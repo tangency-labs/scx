@@ -509,3 +509,59 @@ fn inconsistent_child_poses_are_rejected_only_beyond_both_errors() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn a_clipped_procedural_cap_blocks_the_distance_fallback() -> Result<(), Error> {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_hybrid::native::BrepSolid;
+    use scx_surface::{Extrusion, Generator, Procedural};
+
+    let doc = Document::default();
+    let block = scx_make::block(&Frame::WORLD, [MM(1.); 3], &mut PlainCx::new().cx(&doc))
+        .map_err(|_| Error::Defect)?;
+    let id = block.faces.top;
+    // Keep the same surface x=u, y=v, z=1 and all the original trims.
+    // Shortening the extrusion's domain clips the box used at the top.
+    let with_top = |end| {
+        let mut draft = block.body.edit();
+        let face = draft.face_mut(id).ok_or(Error::Defect)?;
+        let generator = Generator::Line {
+            origin: Point3::new(0., 0., 1.),
+            direction: Vec3::X,
+        };
+        let span = |v| Extent1d::new(0., v).ok_or(Error::Invalid);
+        let top = Extrusion::from_generator(&generator, span(1.)?, Vec3::Y, span(end)?)
+            .map_err(|_| Error::Defect)?;
+        face.surface = Procedural::new(top).map_err(|_| Error::Defect)?.into();
+        let (body, _) = draft.finish(&doc).map_err(|_| Error::Defect)?;
+        BrepSolid::metered_only(body)
+    };
+    let tool = [ToolBall::new(Vec3::ZERO, MM(2.))?];
+    let mut pose = fixed(0.)?;
+    let p = Point3::new(0.5, 0.5, 0.5);
+    pose.pose.frame = Frame::from_axes(p, Vec3::X, Vec3::Z).map_err(|_| Error::Defect)?;
+    let path = path(&tool, &pose, [0., 0.], 1)?;
+    let stop = Stop::new();
+    let full = with_top(1.)?;
+    let mut work = Budget::unlimited();
+    let hit = path.against_brep(&full, &mut work, &stop)?;
+    assert!(matches!(hit.outcome, Outcome::Overlap { .. }));
+    let clipped = with_top(1. - 1e-6)?;
+    let cap = clipped.body().face(id).ok_or(Error::Defect)?;
+    assert!(cap.uv_box().ok_or(Error::Defect)?.y_max() < 1.);
+    assert!(cap.surface_box().ok_or(Error::Defect)?.y_max() < 1.);
+    let mut work = Budget::unlimited();
+    let refused = path.against_brep(&clipped, &mut work, &stop)?;
+    assert!(matches!(
+        refused.outcome,
+        Outcome::Unresolved {
+            reason: Reason::Boundary(_),
+            ..
+        }
+    ));
+    assert_eq!(
+        path.against_brep(&clipped, &mut Budget::new(work.used() - 1), &stop),
+        Err(Error::Limit)
+    );
+    Ok(())
+}

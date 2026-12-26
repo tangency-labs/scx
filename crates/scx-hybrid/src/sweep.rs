@@ -50,6 +50,100 @@ fn within(geom: &UseGeom, axis: ParamAxis, span: Extent1d) -> bool {
     geom.stays(axis, span.min(), true) && geom.stays(axis, span.max(), false)
 }
 
+// A usable face box may still lack a trim cover for subdivision.
+struct FaceCover {
+    cover: Option<Extent2d>,
+    controls: u64,
+    uses: u64,
+}
+
+fn inspect(face: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<Option<FaceCover>, Error> {
+    let mut uses = 0;
+    let domain = match face.surface() {
+        scx_surface::Surface::Procedural(_) | scx_surface::Surface::Sphere(_) => {
+            Some(face.surface().domain())
+        }
+        _ => None,
+    };
+    let mut within_domain = true;
+    for u in face.uses() {
+        charge(budget, stop, 1)?;
+        uses += 1;
+        // The face box maps uv_box, which can clip bounded
+        // directions at the ends. Verify the trims stay within them
+        // before accepting the box. net_reach only handles NURBS.
+        if let Some(d) = domain {
+            for (axis, range) in [(ParamAxis::U, d.u), (ParamAxis::V, d.v)] {
+                if let ParamDomain::Bounded(span) = range
+                    && !within(u.geom(), axis, span)
+                {
+                    within_domain = false;
+                }
+            }
+        }
+    }
+    if !within_domain {
+        // A meridian's interval may run past a pole. Even past it
+        // the continuation is on the sphere. Accept only a box
+        // mapping a full turn and both poles, with no trim pruning.
+        let whole_sphere = matches!(face.surface(), scx_surface::Surface::Sphere(_))
+            && face.uv_box().is_some_and(|b| {
+                b.y_min() <= 0.
+                    && b.y_max() >= 1.
+                    && Ivl::from(b.x_max()).sub_ulp(Ivl::from(b.x_min())).lo >= 1.
+            })
+            && face.bounding_box().is_some();
+        return Ok(whole_sphere.then_some(FaceCover {
+            cover: None,
+            controls: 0,
+            uses,
+        }));
+    }
+    // Check the trim reach before relying on a spline box or on
+    // the body's exterior anchor. An open end can clip uv_cover.
+    let (cover, controls) = match face.surface() {
+        scx_surface::Surface::Nurbs(n) => {
+            let Some(cover) = face.net_reach() else {
+                return Ok(None);
+            };
+            if !cover.is_contained_by(&n.domain(), 0.)
+                || !face.uv_box().is_some_and(|b| cover.is_contained_by(&b, 0.))
+            {
+                return Ok(None);
+            }
+            (Some(cover), n.points().points().len() as u64)
+        }
+        // The grown face box can exclude a distant procedural face.
+        // There is no subdivision fallback for a box that still meets it.
+        scx_surface::Surface::Procedural(_) => (None, 0),
+        _ => (face.uv_cover(), 0),
+    };
+    Ok(Some(FaceCover {
+        cover,
+        controls,
+        uses,
+    }))
+}
+
+// A point-distance refinement can read boxes for the entire body,
+// including faces after the first unresolved one. Apply the sweep's
+// trim checks before relying on any such classification or bound.
+fn boxes_covered(solid: &BrepSolid, budget: &mut Budget, stop: &Stop) -> Result<bool, Error> {
+    use scx_surface::Surface;
+    for face in solid.body().faces() {
+        charge(budget, stop, 1)?;
+        if face.bounding_box().is_none()
+            || (matches!(
+                face.surface(),
+                Surface::Nurbs(_) | Surface::Sphere(_) | Surface::Procedural(_)
+            ) && inspect(face, budget, stop)?.is_none())
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The swept volume is a capsule, including both endpoint balls.
 #[derive(Clone, Copy, Debug)]
 pub struct BallSweep {
@@ -240,60 +334,13 @@ impl BallSweep {
         stop: &Stop,
     ) -> Result<bool, Error> {
         charge(budget, stop, 1)?;
-        let mut uses = 0;
-        let domain = match face.surface() {
-            scx_surface::Surface::Procedural(_) | scx_surface::Surface::Sphere(_) => {
-                Some(face.surface().domain())
-            }
-            _ => None,
-        };
-        let mut within_domain = true;
-        for u in face.uses() {
-            charge(budget, stop, 1)?;
-            uses += 1;
-            // The face box maps uv_box, which can clip bounded
-            // directions at the ends. Verify the trims stay within them
-            // before accepting the box. net_reach only handles NURBS.
-            if let Some(d) = domain {
-                for (axis, range) in [(ParamAxis::U, d.u), (ParamAxis::V, d.v)] {
-                    if let ParamDomain::Bounded(span) = range
-                        && !within(u.geom(), axis, span)
-                    {
-                        within_domain = false;
-                    }
-                }
-            }
-        }
-        if !within_domain {
-            // A meridian's interval may run past a pole. Even past it
-            // the continuation is on the sphere. Accept only a box
-            // mapping a full turn and both poles, with no trim pruning.
-            return Ok(matches!(face.surface(), scx_surface::Surface::Sphere(_))
-                && face.uv_box().is_some_and(|b| {
-                    b.y_min() <= 0.
-                        && b.y_max() >= 1.
-                        && Ivl::from(b.x_max()).sub_ulp(Ivl::from(b.x_min())).lo >= 1.
-                })
-                && face.bounding_box().is_some_and(|b| self.range(b).lo > 0.));
-        }
-        // Check the trim reach before relying on a spline box or on
-        // the body's exterior anchor. An open end can clip uv_cover.
-        let (cover, controls) = match face.surface() {
-            scx_surface::Surface::Nurbs(n) => {
-                let Some(cover) = face.net_reach() else {
-                    return Ok(false);
-                };
-                if !cover.is_contained_by(&n.domain(), 0.)
-                    || !face.uv_box().is_some_and(|b| cover.is_contained_by(&b, 0.))
-                {
-                    return Ok(false);
-                }
-                (Some(cover), n.points().points().len() as u64)
-            }
-            // The grown face box can exclude a distant procedural face.
-            // There is no subdivision fallback for a box that still meets it.
-            scx_surface::Surface::Procedural(_) => (None, 0),
-            _ => (face.uv_cover(), 0),
+        let Some(FaceCover {
+            cover,
+            controls,
+            uses,
+        }) = inspect(face, budget, stop)?
+        else {
+            return Ok(false);
         };
         // This box already includes the source accuracy and resolution.
         if face.bounding_box().is_some_and(|b| self.range(b).lo > 0.) {

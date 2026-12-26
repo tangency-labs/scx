@@ -26,11 +26,19 @@ fn point(ball: BallSweep) -> Aabb {
 // a strictly negative upper bound proves the centre itself is inside.
 fn refine(
     solid: &BrepSolid,
+    safe_boxes: &mut Option<bool>,
     inner: BallSweep,
     reason: Reason,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Check, Error> {
+    // The snapshot is immutable. Verify it once, on first use.
+    if safe_boxes.is_none() {
+        *safe_boxes = Some(super::super::boxes_covered(solid, budget, stop)?);
+    }
+    if *safe_boxes != Some(true) {
+        return Ok(Check::Pending(reason));
+    }
     match solid.distance_bounds_at(inner.from, budget, stop) {
         Ok(d) if d.hi < inner.radius => Ok(Check::Hit((d.hi < 0.).then(|| point(inner)))),
         // The candidate's enclosing ball was already proved boundary-free.
@@ -53,8 +61,11 @@ impl BallPath<'_> {
     /// radius. A strict upper bound below that radius proves overlap even
     /// when the centre is outside material. Also try one such query for
     /// each otherwise clear ball still lacking an anchor at the end.
-    /// These calls charge the same budget for enclosures, face boxes and
-    /// any point classification. Cancellation or exhaustion aborts the query.
+    /// Before the first refinement, verify all face boxes once. This costs
+    /// one unit per face and per use of a spline, spherical or procedural
+    /// face. A possibly clipped box disables refinement. The same budget
+    /// pays for enclosures, face boxes and any point classification.
+    /// Cancellation or exhaustion aborts the query.
     pub fn against_brep(
         &self,
         solid: &BrepSolid,
@@ -63,6 +74,7 @@ impl BallPath<'_> {
     ) -> Result<Report, Error> {
         let bounds = solid.spatial_bounds();
         let mut anchors = Vec::new();
+        let mut safe_boxes = None;
         let mut report = self.check(budget, stop, |i, at, placement, budget| {
             if i == anchors.len() {
                 anchors.push(Anchor::Missing);
@@ -87,7 +99,7 @@ impl BallPath<'_> {
             if let Some(id) = placement.outer.boundary_candidate(solid, budget, stop)? {
                 let reason = Reason::Boundary(id);
                 return match placement.inner {
-                    Some(inner) => refine(solid, inner, reason, budget, stop),
+                    Some(inner) => refine(solid, &mut safe_boxes, inner, reason, budget, stop),
                     None => Ok(Check::Pending(reason)),
                 };
             }
@@ -109,7 +121,7 @@ impl BallPath<'_> {
                 match anchor {
                     Anchor::Exterior => continue,
                     Anchor::Candidate { at, inner } => {
-                        match refine(solid, inner, reason, budget, stop)? {
+                        match refine(solid, &mut safe_boxes, inner, reason, budget, stop)? {
                             Check::Hit(witness) => {
                                 report.outcome = Outcome::Overlap { ball, at, witness };
                                 break;

@@ -146,3 +146,63 @@ fn an_enclosed_void_is_not_an_exterior_anchor() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[test]
+fn overlap_does_not_depend_on_a_later_unverified_face_box() -> Result<(), Error> {
+    use scx_hybrid::sweep::{
+        BallSweep, Separation,
+        motion::{BallPath, Motion, Outcome, Pose, Rates, Reason, ToolBall},
+    };
+    use scx_num::extent1d::Extent1d;
+
+    struct Still(Frame);
+    impl Motion for Still {
+        fn pose(&self, _: f64, _: &mut Budget, _: &Stop) -> Result<Pose, Error> {
+            Ok(Pose {
+                frame: self.0,
+                origin_error: Length::ZERO,
+                basis_error: 0.,
+            })
+        }
+        fn rates(&self, _: Extent1d, _: &mut Budget, _: &Stop) -> Result<Rates, Error> {
+            Err(Error::Defect)
+        }
+    }
+
+    let body = round_trip(7., 2.5, 8.)?;
+    let mut work = Budget::unlimited();
+    let stop = Stop::new();
+    let sphere = body
+        .body()
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+        .ok_or(Error::Defect)?;
+    // The imported meridian enclosure runs past a pole. The face
+    // box covers only part of the sphere and cannot exclude even a
+    // distant capsule under the sweep's trim checks.
+    let far = Point3::new(6., 6., 20.);
+    let radius = Length::from_mm(1.125);
+    assert_eq!(
+        BallSweep::new(far, far, radius)?.against_brep(&body, &mut work, &stop)?,
+        Separation::Unresolved(sphere.id())
+    );
+    let p = Point3::new(1., 1., 1.);
+    let frame = Frame::from_axes(p, Vec3::X, Vec3::Z).map_err(|_| Error::Defect)?;
+    let range = body.distance_bounds_at(p, &mut work, &stop)?;
+    assert!(range.hi < radius.mm());
+    let tool = [ToolBall::new(Vec3::ZERO, radius)?];
+    let pose = Extent1d::point(0.).ok_or(Error::Invalid)?;
+    let report =
+        BallPath::new(&tool, &Still(frame), pose, 1)?.against_brep(&body, &mut work, &stop)?;
+    // The first failed exclusion is a different, earlier face. Refining
+    // only that face would still ask distance_bounds_at about every box.
+    let Outcome::Unresolved {
+        reason: Reason::Boundary(face),
+        ..
+    } = report.outcome
+    else {
+        return Err(Error::Defect);
+    };
+    assert_ne!(face, sphere.id());
+    Ok(())
+}
