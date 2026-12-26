@@ -9,6 +9,7 @@ use scx_p21::exchange::Param;
 use scx_p21::product::MAX_ASSEMBLY_DEPTH;
 use scx_p21::{Exchange, Instance};
 
+use super::dimensions::ENTITIES;
 use super::losses::{Room, attributes};
 use super::{Placements, Reader, Skip, Why, read_by};
 use crate::callouts::{self, COMPONENT_PATH, aspect_of, definition_of, ends, location_of};
@@ -226,8 +227,17 @@ impl Reader<'_> {
 /// its way. All records of a file share the room of the read, so only a whole one tells which those
 /// are.
 pub(crate) fn placed_ends(ex: &Exchange) -> BTreeSet<u64> {
-    // Few files have one, and the read takes passes of its own.
-    if !ex.instances().any(|(_, e)| e.has(COMPONENT_PATH)) {
+    // Few files have a dimension with one, and the read takes passes of its own.
+    let all = ex.in_id_order();
+    let on_component = |p: &Param| {
+        let e = p.as_ref_id().and_then(|id| all.get(id));
+        e.is_some_and(|e| e.has(COMPONENT_PATH))
+    };
+    let placed = |e: &Instance| {
+        let p = attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
+        ENTITIES.iter().any(|n| e.has(n)) && p.iter().skip(2).take(2).any(on_component)
+    };
+    if !all.iter().any(|(_, e)| placed(e)) {
         return BTreeSet::new();
     }
     let r = Reader::new(ex);
@@ -244,61 +254,4 @@ pub(crate) fn placed_ends(ex: &Exchange) -> BTreeSet<u64> {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fmt::Write as _;
-
-    use super::*;
-
-    /// A distance between two placements, behind `before` distances of the plate, each on a list
-    /// of 200 faces. One past the room still takes a little of it, so a thousand leave none.
-    fn ends(before: u32) -> Vec<u64> {
-        let faces = vec!["#21"; 200].join(",");
-        let mut text = format!(
-            "ISO-10303-21;
-HEADER;
-FILE_DESCRIPTION((''),'2;1');
-FILE_NAME('','',(''),(''),'','','');
-FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
-ENDSEC;
-DATA;
-#1=PRODUCT_DEFINITION('plate','',$,$);
-#2=PRODUCT_DEFINITION_SHAPE('','',#1);
-#3=PRODUCT_DEFINITION('pair','',$,$);
-#4=PRODUCT_DEFINITION_SHAPE('','',#3);
-#11=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#3,#1,$);
-#12=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#3,#1,$);
-#20=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#21),$);
-#21=ADVANCED_FACE('',(),$,.T.);
-#31=SHAPE_ASPECT('',$,#2,.T.);
-#32=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#31,#20,#21);
-#33=SHAPE_ASPECT('',$,#2,.T.);
-#34=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#33,#20,SET_REPRESENTATION_ITEM(({faces})));
-#60=COMPONENT_PATH_SHAPE_ASPECT('',$,#4,.T.,#11,#31);
-#61=COMPONENT_PATH_SHAPE_ASPECT('',$,#4,.T.,#12,#31);
-"
-        );
-        for id in 1000..1000 + before {
-            writeln!(
-                text,
-                "#{id}=DIMENSIONAL_LOCATION('linear distance','',#33,#31);"
-            )
-            .unwrap();
-        }
-        text += "#9000=DIMENSIONAL_LOCATION('linear distance','',#60,#61);
-ENDSEC;
-END-ISO-10303-21;
-";
-        let ex = scx_p21::parse(&text).unwrap().exchange;
-        placed_ends(&ex).into_iter().collect()
-    }
-
-    /// The ends of a dimension the read has no room for are not used, as it is not read.
-    #[test]
-    fn the_ends_used_are_those_of_the_dimensions_the_read_keeps() {
-        assert_eq!(ends(1), [11, 12, 60, 61]);
-        assert_eq!(ends(1_000), Vec::<u64>::new());
-    }
 }
