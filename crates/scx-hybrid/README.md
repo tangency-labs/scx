@@ -134,6 +134,46 @@ establish clearance. For a signed result use `distance_at`, which can return
 `Answer::Undecided`. Box callers can use `Aabb::from_points` and `corners`.
 The prototype field arrays remain available for packed evaluation.
 
+## A ball moving along a segment
+
+`sweep::BallSweep::new(from, to, radius)` represents the full closed capsule
+in local millimetres. Include the desired allowance in the radius. A fixed
+ball has identical endpoints. The two checks use no centreline samples.
+
+- `against_field` uses the existing metered interference traversal. It can
+  establish separation or strict overlap, or return indeterminate evidence.
+  The field must enclose a stable negative-inside expression. Multiplying
+  that expression by a positive scalar preserves the material. Comparing
+  the scaled value with a tool radius could miss a collision.
+- `against_brep` requires a validated bounded solid and one centre endpoint
+  strictly outside its enclosing box. The capsule is connected. To reach
+  material from that endpoint it must meet a boundary face. For each face
+  we exclude its expanded box or subdivide the trim cover and exclude all
+  retained surface boxes, allowing for resolution and rim accuracy. A
+  spline trim past the usable domain, procedural geometry, an unavailable
+  exterior anchor or an unresolved box prevents a separation claim.
+
+For a spatial box with centre c and enclosing radius r, distance to the
+closed segment at any point of the box lies within r of that distance at c.
+The implementation widens an interval for the latter and also uses axis
+gaps to the segment's coordinate hull. Both checks require strict separation.
+Each B-rep face has a cap of 8,192 UV cells and 16 subdivisions in depth.
+The shared caller budget and cancellation flag apply throughout.
+
+The STEP regression passes through the bounding box of a rational saddle
+without touching the solid. Lowering that move so the middle passes through
+material prevents exclusion, even though the endpoints are outside.
+In a separate STEP check, centre an 8 mm thick square plate on the origin,
+with n × n centred through bores on 10 mm pitch, diameter 5 mm, and side
+10n mm for n = 4, 8 and 12. Move along each bore axis from z = −8 to 8 mm.
+All 224 moves at radius 2.25 mm returned `Separated`. All 448 at radii
+2.5 and 2.75 mm returned `Unresolved`, which cannot distinguish a collision
+from tangency or insufficient evidence.
+
+These checks address one spherical volume, one straight translation and a
+fixed target. Tool shanks, holders, fixtures, positioning errors and machine
+motion require separate models.
+
 ## From a field back to a body
 
 Use `solid.native_body(&registry, &doc, &mut budget, &stop)` to replay material

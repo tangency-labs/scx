@@ -87,3 +87,55 @@ fn near_cap_foot_does_not_hide_the_closer_inside_wall() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn a_continuous_sweep_can_pass_inside_the_global_box() -> Result<(), String> {
+    use scx_hybrid::sweep::{BallSweep, Separation};
+    use scx_num::{units::Length, vector3d::Point3};
+    let solid = saddle()?;
+    let stop = Stop::new();
+    let sweep = |x0, x1, z| {
+        BallSweep::new(
+            Point3::new(x0, 1.5, z),
+            Point3::new(x1, 1.5, z),
+            Length::from_mm(0.0625),
+        )
+        .map_err(explain)
+    };
+    // Both endpoints outside. The top at y=1.5 reaches z=3 at x=2.
+    // The enclosing body box extends up to z=4.
+    let mut work = Budget::unlimited();
+    let clear = sweep(0.75, 2.25, 3.25)?;
+    assert_eq!(
+        clear
+            .against_brep(&solid, &mut work, &stop)
+            .map_err(explain)?,
+        Separation::Separated
+    );
+    let used = work.used();
+    assert_eq!(
+        clear.against_brep(&solid, &mut Budget::new(used - 1), &stop),
+        Err(scx_field::Error::Limit)
+    );
+    assert_eq!(
+        clear.against_brep(&solid, &mut Budget::new(used), &stop),
+        Ok(Separation::Separated)
+    );
+    // The same endpoints in XY also span material at z=1.875.
+    for z in [1.875, 3.] {
+        assert!(matches!(
+            sweep(2.25, 0.75, z)?.against_brep(&solid, &mut work, &stop),
+            Ok(Separation::Unresolved(_))
+        ));
+    }
+    assert_eq!(
+        sweep(1.4, 1.6, 1.875)?.against_brep(&solid, &mut work, &stop),
+        Ok(Separation::NoExteriorAnchor)
+    );
+    stop.set();
+    assert_eq!(
+        clear.against_brep(&solid, &mut work, &stop),
+        Err(scx_field::Error::Cancelled)
+    );
+    Ok(())
+}
