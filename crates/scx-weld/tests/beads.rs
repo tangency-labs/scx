@@ -2488,8 +2488,9 @@ fn a_bead_on_a_turned_tee_is_the_bead_in_place() {
 /// at height `10 + 10 sin phi`, so the pocket's lower edge, z = 10.3, is
 /// `20 sin(asin(0.03) / 2) = 0.30003376` from the root. A leg of 25 up the ball is past its
 /// reach (no point of it is farther than 20 from the root): "no toe". The leg its feet are
-/// found and proved at is 0.5157 (the ball without the pocket names it, and builds at it),
-/// which puts the ball's strip over the pocket: named alone it is refused again. The leg
+/// found and proved at, and the bead's flat face clear of the ball at, is `20 sin(t / 2)` with
+/// `cos t = 10 / 16`, where the face touches the ball (the ball without the pocket names it,
+/// and builds at it): it puts the ball's strip over the pocket, named alone it is refused again. The leg
 /// named is searched on the faces too, from it down, so it is the one whose strip holds, the
 /// pocket's lower edge to the halving's bracket, and a bead at it builds. The pocket straddles
 /// the ball's seam, so its rim is part of the face's one loop, not a hole (#29090 leaves it
@@ -2542,7 +2543,11 @@ fn no_toe_on_a_ball_names_a_leg_its_strip_holds() {
         assert_eq!(class(&bead.done.body), Class::Solid, "pocket {pocket}");
     }
     let [feet, strip] = fits;
-    assert!(feet > 0.5 && feet < 0.52, "{feet}");
+    let touches = 20.0 * fmath::sin(0.5 * fmath::acos(10.0 / 16.0));
+    assert!(
+        feet < touches && feet > touches * (1.0 - 1e-4),
+        "{feet} {touches}"
+    );
     assert!(
         strip <= edge && strip >= edge - bracket(feet) - zone(),
         "{strip} against {edge}"

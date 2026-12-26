@@ -171088,3 +171088,43 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+### PF9346 as built (12-25)
+
+**A weld whose leg is a large share of the round face's radius is proved.** Rod r 3 with legs 2.9/2.9, r 10 with 8 on the rod and 4.8 up the plate: refused as `NotCertified` before, in both modes. The size table
+below lost 124 right bodies this way, among them the bore at 9/9, the ball at 9/9, the ring and two rods side by side.
+
+- The chain that ties a toe to its root (`foot::proof::Joint::prove_chain`) climbs the leg in boxes that grow by a quarter each. High up one box spans too much of the face's turn, and halving the piece along the joint does not make it shorter.
+- The pin had the same and mended it in #29531 (`CHAIN_HALVINGS`): a step up the leg that is not proved whole is cut in two, up to four times. That part of the pin was not ported (ledger `prove_chain`, partial, PF4753); it is now, with the pin's limit.
+- It also cures PF5116: the pin's own test of that change, a branch of 10 leaning 50 degrees and one of 20 turned 45, was ignored here and runs now. So does a flat weld on a torus in a plate, refused by an older pin and here until now (213.745197 for 213.747126; the pin 213.915877).
+- Tests: scx-weld `clear::a_seat_leg_near_the_rods_radius_is_built`, `sc_d4_bead::beads_round_a_leaning_and_a_turned_branch_build`.
+- sampled: none. retries: none new (the halving is the pin's own). slow-downs: none, the first step is the one of before.
+
+### PF9344 as built (12-25)
+
+**A flat weld whose straight face would pass through the round face it stands on is refused by name.** Rod r 12, 6 on the rod and 1.6 up a plate standing on it: the face between the toes went through the rod, and a body crossing itself came back,
+its volume the part outside the rod less the part inside. The weld said nothing; a Full check of the body finds the crossing (`FacesCross`, `LoopsCross`).
+
+- `BeadRefusal::ChordCutsFace` names the face cut and a leg on it that serves, where one is found: halved down to at the check stations, then the bead's feet and face are proved at it with nothing allowed for a dip. It is not shown to be the longest, and no leg named does not show that there is none. On a rod with the plate through its axis the leg up the plate has to be over `r / cos t - r`, `t = 2 asin(leg / 2 r)`.
+- `foot::clear` proves it over the whole joint, in both modes. A plane or the outside of a cylinder, cone or ball: in closed form, the depth square to the face and the radius taken where the chord is (on a cone it changes along the chord; the first form took the toe's, and cleared a chord 1.35e-5 deep down a narrowing cone). The inside of one: the other toe is inside too. Any other face
+  (NURBS, torus): the boxes of the chain that proves the toe are read, by the bend of the station's section (the normal curvature over the sine between the surface's normal and the joint), else step by step. A piece not decided is halved; one still open is `ChordNotProved`.
+- By a plane or a quadric a weld is refused as cut only for a point of the chord past the zone, its rounding bounded: the parts square to the axis are formed before they are squared, so a frame whose origin lies far down the axis changes nothing (squared first, a point 0.02 inside a rod of 1.25 read as outside it with the origin at 2^26). A toe as solved is off its own face by its rounding, so at a station both ends are measured from the face as stored (a plane's own origin and axes, a quadric's axis), not one from the other: 2^26 from the world's origin that moved the plane by 6e-9 and turned verdicts near the zone about.
+  What stays in doubt, or a support not read, is open, and in a shaped end's zone `ChordNotProved`.
+  On any other face the point is one of the section, sampled at the station, its depth projected to first order (`Joint::dips_at`): a screen.
+- The chain that proves the toe starts a little off the root, up to an eighth of the leg. Of the section nearer than that no direction is proved, so the whole ball about the root has to lie on the root's side of the chord (`StripCover::near`); a piece where it does not is halved, and the ball shrinks with it.
+- A "no toe" names a leg the flat face clears too (`Joint::no_toe_chord`): with the feet proved further up, a leg of 25 up a ball of 10 named 14.08, one the ball refuses again. It names 6.79 now, where the face touches (pin 13.94, which it does not build).
+  The strip's own search (`room_from`) goes on to its full bracket below a leg whose strip is not proved; it stopped 0.01 short for good.
+- A face that touches is built: legs of the rod's own radius do so exactly. Touching is a dip of no more than the resolution's zone.
+- pin: builds the crossing bodies too, or refuses them as not certified (docs/12 `flat-weld-face-cuts-the-rod`).
+- **Size table**, 356 welds: rods, leaning plates, bores, balls, cones, rings, tees and two rods side by side, sizes just either side of the limit, against each section integrated on its own:
+
+| | built right | refused right | crossing body built | right body refused |
+|---|---|---|---|---|
+| before | 88 | 103 | 41 | 124 |
+| now | 208 | 144 | 0 | 4 |
+
+  The four dip just over the zone into the rod: they do cut. The same counts turned by 37 degrees and, proving, by -71 degrees.
+- **On NURBS twins** no crossing body is built either (before: 73, on rods, bores, rod pairs and a ring), and no weld that built and is clear is lost. Still refused though right, as before: most on balls, cones, rings and tees, the toe not proved, and
+  now `ChordNotProved` on a plate along a NURBS cone (3/3, 3/0.7, 5/2.6, 5/5 and 6.5/6.5, both ways up) and one tee (4/4). Tees leaning 30 degrees were not read as twins.
+- sampled: in a shaped end's zone the shrunk sections are read (on a face that is not a plane or a quadric: screened) at the check stations only, nothing between them (`Owed::FootRamp`). retries: none. slow-downs: the proof is new work on each flat weld with a round face: 25% more instructions for one weld along a rod, 4% for a tee, twice the time where the rod is NURBS.
+- Tests: scx-weld `clear`.

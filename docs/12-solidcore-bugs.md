@@ -5629,6 +5629,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: research 88, "PF4127 as built (area-bend-axis-1)".
 - Seen: pin 22ba5d37ce.
 
+### `flat-weld-face-cuts-the-rod`
+
+**A flat weld between a rod and a plate standing along it is built with its face through the rod where the leg up the plate is short.**
+
+- Input: a rod of radius `r` along x, a plate standing on it with one side through its axis, 30 long. A flat weld on that side, one leg on the rod and one up the plate; the two as one body (`beads`) and as two (`weld_among`).
+- Truth: the straight face between the toes clears the rod only where the leg up the plate is over `r / cos t - r`, `t = 2 asin(leg / 2 r)` the rod's turn to its toe. Under that a flat weld of those legs cuts the rod, and there is no such weld to build.
+- solidcore (d917cbe37f, every fix on, run; rod / leg on it / leg up the plate): it builds 6/4/1.2 as 40.269644 (40.762206 lies outside the rod), 12/7/1.5 as 77.281903 (80.646455), 3/4/4 as 116.023050, 12/10/4 as 325.112560 and 10/8/4 as 305.194895, nothing said and its own check clean. Each volume is the part outside the rod less the part inside. 12/6/1, 12/6/1.6 and 6/3/0.5 are refused as not certified, and so is 12/6/1.8, which clears.
+- Cause: the bead's check reads its face against the round faces for an arc only (`sagitta_within`, `sagitta == 0.0` passed over).
+- scx did the same until PF9344. It now refuses each as `ChordCutsFace`, naming a leg on the rod found and proved to clear, and builds 12/6/1.8.
+- Row: PF9344. Evidence: crates/scx-weld/tests/clear.rs. Seen: pin d917cbe37f.
+
 ### `weld-dimple-rim-not-a-hole`
 
 **The pin builds a weld bead over a pocket under its toe but refuses one over a dimple of the same depth in the same place: a rim with no planar face beside it is never read as a hole.**
