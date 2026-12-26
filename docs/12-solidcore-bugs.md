@@ -9130,3 +9130,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, every fix on, run): 17953.589354, valid by its own check, 1.67 too little; at a radius of 1 17901.687122, 0.17 too little. Which of its faces is off was not looked into.
 - scx: 17955.259885 under Prove and 17955.259889 under Sample, and 17901.857917 at a radius of 1, no findings.
 - Row: PF9721; scx right since PF9719. Evidence: crates/scx-lab/cases/ramped_groove_disc.points `corner_straight`.
+
+### `blend-of-one-piece-beside-an-opening-ends-square`
+
+**An opening parts an edge and one of its pieces is blended wider than the opening: the blend ends square at the pick's end, or is refused, and a thin fin is left beside the opening.**
+
+- Input: the shelf of scx-blend `pin_c28_run_out.rs` (`bored_step`), its foot parted by a leaning bore of radius 3 that reaches 1.35 past it, one piece rounded 1.5. Also a box 60 x 30 x 20 with a bore of radius 0.602 through the middle of its top front edge, leaning 20 degrees, one piece rounded or chamfered 1.3; and the case lab's `step_edge_pocket`, `spans` one.
+- Truth: every line of the blend along the edge runs on to the opening's wall, or, where it passes beside the opening, to the plane halfway through the wall's gap. The section's integral of that length: 8.734326 on the shelf; 10.703090 (round) and 24.992516 (chamfer) on the box; 2.050826 in the pocket case.
+- solidcore (d917cbe37f): 8.509562 on the shelf and 1.967757 in the pocket case, the plain prism up to the pick's end; the box, and the pocket case's spline copy, are refused (`TooLarge`). It never builds the rest of the blend.
+- scx: 8.734326, 10.703090, 24.992516 and 2.050826 (`one_piece_past_opening.rs`, `pin_c28_run_out.rs`).
+- Row: none (scx right, PF7443; Brett's D161).
+
+### `pieces-parted-by-a-shallow-slot-end-apart`
+
+**A slot shallower than the blend parts an edge and both pieces are blended: each blend ends on its wall of the slot, and the strip of the edge's face under the slot's floor stays sharp between them.**
+
+- Input: a box 60 x 30 x 20 with a slot 2 wide and 1 deep across the middle of its top front edge, both pieces chamfered 2 or rounded 2; the same with walls that lean 10 degrees, and beside a foot; and the case lab's `step_edge_pocket`, `feature` slot, `d` 0.5, `r` 1.
+- Truth: the blend of the whole edge with the slot cut through it. It takes 117 from the box as a chamfer, and leaves 3358.590477 in the lab case.
+- solidcore (0b976da3bc): the chamfer takes 116, the lab case is 3358.534072; with leaning walls each end follows the wall down to the floor and then drops square, which is neither one blend nor the walls carried on. A round whose size passes the floor by a thousandth is built at a box's edge and is no solid at a foot (`NotSolidBecause`).
+- scx: 117 and 3358.590477 (`slot_across_pieces.rs`).
+- Row: none (scx right, PF7443; Brett's D161, the coordinator's ruling of 12-26).

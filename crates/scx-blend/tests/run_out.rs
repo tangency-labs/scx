@@ -256,6 +256,40 @@ fn a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_grows_the_end_face(
     }
 }
 
+/// The same end over a riser low beside the round (rows `BL35s`, PF10054). The lower top's edge on the
+/// riser's plane, `h` below the round's top, meets the round's circle once on the round, at
+/// `r - (r^2 - (r - h)^2)^1/2` from the front, and again as far past the round's middle, which is
+/// no crossing of this round: under `r (1 - cos 22.5)` the search's padded box held both, and
+/// the end was refused. The last crosses 1.44e-5 from the front, more than the resolution.
+#[test]
+fn a_run_out_over_a_low_riser_meets_the_round_only_where_the_round_is() {
+    for (r, h) in [(6.0, 0.4), (6.0, 0.02), (0.0014, 0.0001), (0.0014, 0.0012)] {
+        let step = [
+            (0.0, 0.0),
+            (40.0, 0.0),
+            (40.0, 12.0 - h),
+            (20.0, 12.0 - h),
+            (20.0, 12.0),
+            (0.0, 12.0),
+        ];
+        let b = extrude(poly(&step), 0.0, 20.0);
+        let ask = BlendAsk {
+            edges: vec![edge_at(&b, p(10.0, 12.0, 0.0))],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let out = twice(&b, &[ask]);
+        let want = 20.0 * r * r * (1.0 - FRAC_PI_4);
+        let got = vol(&b) - vol(&out);
+        assert!((got - want).abs() <= 1e-7, "r {r} h {h}: {got} vs {want}");
+        let at = p(20.0, 12.0 - h, r - (r * r - (r - h) * (r - h)).sqrt());
+        assert!(
+            out.vertices().any(|v| v.point().distance(at) < 1e-9),
+            "r {r} h {h}: no corner at {at:?}"
+        );
+    }
+}
+
 /// A wall 200 x 20 x 8 with a bar on its side, the bar's end face slanted: it meets the wall
 /// along the line from `(40 - 10 k, 0)` to `(40, 10)`. The round of radius 2 in the edge the
 /// bar's top makes with the wall has its wall rail 2 above the bar, so it passes the vertex

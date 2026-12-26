@@ -25,6 +25,7 @@ doubt ramp_pinched_round r2_nurbs
 doubt ramp_pinched_round r6
 doubt ramp_pinched_round r6_nurbs
 doubt slanted_cut past_base_rim_chamfer_2_nurbs
+doubt step_edge_pocket slot_nurbs
 doubt torus_box_corner one_curve_0_75
 doubt torus_box_corner one_curve_1
 doubt torus_box_corner one_curve_1_nurbs
@@ -458,6 +459,8 @@ scx stacked_splines design
 scx stacked_splines one_level
 scx stacked_splines one_level_5
 scx stacked_splines one_level_nurbs
+scx step_edge_pocket one_span
+scx step_edge_pocket slot
 scx tapered_stadium fillet1_raised_1e_3_nurbs
 scx tapered_stadium pieces
 scx three_cylinders one_linear_02_01

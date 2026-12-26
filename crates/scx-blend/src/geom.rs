@@ -9293,10 +9293,26 @@ impl Ctx<'_> {
                 SurfaceError::Stopped => GeomError::Stopped,
                 _ => refused,
             })?;
-        let [CurveSurfaceHit::Point { point: p, .. }] = hits[..] else {
+        // the round is searched over its box's padding too, where a floor a little under the
+        // edge's face meets it again past the rail's end: only a place on the cut is one
+        let o = full.over();
+        let mut met = Vec::with_capacity(1);
+        for hit in hits {
+            let CurveSurfaceHit::Point { point: p, .. } = hit else {
+                return Err(refused);
+            };
+            match full.curve().invert_within(p, Some(&o), budget, self.stop) {
+                Ok(scx_curve::Inversion::Inside(x)) if x.distance <= reach => met.push((p, x.at)),
+                Ok(_) => {}
+                Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+                Err(_) => return Err(refused),
+            }
+        }
+        let [(p, tq)] = met[..] else {
             return Err(refused);
         };
-        // inside N, clear of its ends, and on the cut, clear of its ends
+        // inside N, clear of its ends, and clear of the cut's ends
         let ends_n = [interval.min(), interval.max()].map(|t| curve.point(t));
         let on_n = match curve.invert_within(p, Some(interval), budget, self.stop) {
             Ok(scx_curve::Inversion::Inside(x)) => x.distance,
@@ -9304,14 +9320,10 @@ impl Ctx<'_> {
             Err(CurveError::Stopped) => return Err(GeomError::Stopped),
             _ => return Err(refused),
         };
-        let o = full.over();
-        let tq = match full.curve().invert_within(p, Some(&o), budget, self.stop) {
-            Ok(scx_curve::Inversion::Inside(x)) if x.distance <= reach => x.at,
-            Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
-            Err(CurveError::Stopped) => return Err(GeomError::Stopped),
-            _ => return Err(refused),
-        };
-        let away = |a: Point3| (a - p).length() > reach;
+        // (two points the zone tells apart: the crossing is met on the edge and the cut as they
+        // are stored, not found along a rail)
+        let apart = self.res.zone().mm() + self.run.bound();
+        let away = |a: Point3| (a - p).length() > apart;
         let cut_ends = [o.min(), o.max()].map(|t| full.curve().point(t));
         if !(on_n <= reach && ends_n.into_iter().chain(cut_ends).all(away)) {
             return Err(refused);

@@ -171627,3 +171627,158 @@ on its rim, which the kernel's search has already read.
 - `exp2`, `powf`, `exp_m1` and the hyperbolic functions keep `exp_core`.
 - Tests: the first phase against the function before it over the domain, beside each limit and at the vendored worst cases, with the last phase forced; `two_prod_err` against the FMA.
 - pin: nothing to port. Its `det::exp` is the libm crate's, which does not round correctly. sampled: none. retries: none (the last phase was there before). slow-downs: none.
+
+## PF7443 slice 2 as built (12-25): one piece of a parted edge, blended wider than the opening
+
+Brett's D161: a blend of one piece ends on the opening's wall, and only the part of it that passes beside the opening
+ends in one flat face. The piece past the opening is not blended. `past_opening/lone_piece.rs`; the pin ends square or
+refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
+
+- **Decided before the blend**, from the wall. The flat's plane halves the gap: for a cylinder it holds the axis and
+  is square to `e - (a.e) a`; for a cone it passes through the apex, `(cos^2 h e - (a.e) a) . (x - O) = 0`; a flat
+  wall's is its own. A corner of a polygon about the section past one of the wall's two touching planes says that
+  the blend passes beside. Where it does not, the ordinary blend answers.
+- **Built** by filling the opening, cutting a thin notch on the plane, blending the edge up to it, putting back what the
+  notch took and cutting the opening again. The filling stops half the blend's size past what the blend reaches, so
+  the far rim is not touched. No other route is tried after it.
+- **A cone that gives way to a bore** is filled with it where the hole is square to the edge: one plane halves both.
+- **Refused by name** (`InsertError::BesideOpening`): another bore, a boss, a rib or a thin wall where the flat would
+  lie (`Crowded`); a floor or a wall the plane does not halve within the blend, with the largest size that fits
+  (`WallEnds`); the two pieces ending on two curved walls (`TwoWalls`).
+- **Left to the ordinary blend**, which is also decided before it: an opening something stands in (a loose chip, an arm,
+  a rib). As in the pin, that blend runs up to the wall where nothing is in its way, and ends square at the pick's end
+  where something is. A sphere, torus or free-form wall, and two pieces of one
+  edge picked in different sizes, are left to it too.
+- **No free end at an opening**, so the ordinary blend's: an end where another picked edge ends too (a corner, pin case
+  10876 and `pt-341ca86fce90dddb`); a wall the edge's line runs into the material of (a hump, a ridge, a leaning end
+  wall); a round wall that bulges (the valley between two bars, `pt-6593a05fa998eed9`: refused with the size that fits);
+  and a rail that only touches the wall.
+- **Spline faces** go on the surfaces they are proved to be. A bore that leans has a rim whose spline moves too far
+  for that, and is refused by name.
+- A direct end on the plane inside the blend was weighed: it needs a leaning cap, both rails missing, a wall split by
+  its seam and rewritten side faces, in `geom.rs` and `insert.rs`.
+
+**Corrected (12-26, review).**
+- *How near is near.* The first build compared places with a millionth of the whole body's size, so
+  a cube 1.3 km off turned the wall end square (58.796 for 59.337987). The allowance is now the
+  opening's own (`allowance`): the document's and the body's resolution, a millionth of the gap and
+  the blend, and the rounding of coordinates that far out. The filling's reach is read off the wall
+  and the blend, not off the body's box. So a solid far off that nobody picks changes nothing; with
+  several openings picked at once, the build finds each pick again by the allowance of the openings it
+  ends at. By the largest of the call, a slot 0.001 deep beside an opening 2000 wide was refused
+  (`RunsIntoUnpicked`) for its own floor's edge.
+- *The promotion switch.* With geometry promotion off no spline face or curve is read as a plane,
+  cylinder, cone or line, nor in the search for the edge's next piece
+  (`edges_across_openings_as_stored`). Where a free-form wall is not seen to meet every line of the blend, and is
+  no flat square to the edge, the end is refused by name (`BesideWhy::FreeForm`). So the case lab's
+  spline copies of a square bore, which slice 2's first build blended by that substitution, are
+  refused, as they were before slice 2 (row PF9084); with promotion on they build.
+- *A leaning flat wall with promotion off.* That refusal also met 34 bodies main has right: a slot whose flat
+  walls lean, on an all-spline copy. A wall whose whole net lies on its tangent plane, beside at
+  least one spline face of the edge, is now the ordinary blend's (`seen_flat`, `scx_surface::net_on_plane`), which carries
+  the net on along itself. This reads the net to choose the route; no plane is made of it, and the body
+  comes out as on main. Between two stored planes that blend ends square at the wall's foot, and a net that
+  bulges inside its border has no such continuation: both stay refused. How flat is asked to the
+  resolution at the pick, not to a millionth of the gap: beside an opening 20000 wide that let a bulge of 0.004
+  in a wall 0.007 high pass for flat. A top parted by such an opening into two spline faces is not
+  seen to go on past it with promotion off, and the end is the ordinary blend's, as on main.
+- *Near by the opening's own size.* The flat end's clearance is asked to the resolution (`resolved`), not to a
+  millionth of the gap: beside an opening 20000 wide a chamfer of 0.014 was `Crowded` by the notch's own sides.
+- *A round's other end over a low riser* (row PF10054). Rounds of 0.0014 from a slot 0.0001 or 0.0012 deep to
+  a leaning wall were refused `NotBuilt`: the ordinary blend's own `RunOut` at the shallow slot, the spoke
+  end of row BL35s, which main refuses alike where the wall leans the other way. The spoke's search ran
+  over the round's padded box, where a floor less than `r (1 - cos 22.5)` down meets the circle twice, at
+  any size; now only a place on the end's cut counts. Two corners there are two if the zone tells them apart
+  (1.44e-5 here), not four plan tolerances. Main's body for the wall that leans away is not right: it
+  stops square at the wall's foot, at 30.000123429 where the wall's plane is at 30.000246858. The
+  volumes differ by 2.3e-11, so the tests ask the corner.
+- *Each opening by its own bend.* An opening is filled by the bend of the edges it parts, not the
+  last picked end's; edges of one opening that bend both ways are `BesideWhy::MixedBends`.
+- *One balance.* The bend is read once, and the reading of spline faces, their preparation and the
+  bends of the openings both of whose pieces are picked are charged to the route's balance.
+- *Each end by its own ask.* The route was read only where the whole call asked one size, with no
+  setback and no turn rule: a pick of 2 beside a bore that leans, with an edge far off asked 1 in the
+  same call, was refused (`PassesOverEndFace`) though each builds alone. An end is now read by its own
+  ask, and on the filled part each ask keeps its size, section, setbacks, turn rules and corner
+  styles (`round_into_wall::carried`). Asks alike are one there; an edge that two sizes would share
+  is refused by name. The older routes past an opening still ask for one size.
+- *An added edge by the picks that reach it.* An edge nobody picked that the blend runs on along in a
+  filled opening went to the first ask whose walk saw it, and there to that ask's last pick, whose
+  setback or turn rule it then took. `past_opening/shares.rs` now walks from each found edge apart,
+  stops at the others, and reads every claim before it gives an edge away: it goes with each pick
+  that reaches it, and is refused by name where they do not ask one size, setback and turn rule of it.
+  Every added edge along the tangent way has its middle inside a column (`scx_bodyq::ChainWalk`, the
+  chain an edge at a time); that is read at the one point, not along the whole edge. The first form walked freely and dropped the edges outside afterwards, so an edge that
+  meets the pick square was taken when the tangent way to it went round the rest of the rim. The
+  wrong claim reaches a call: both pieces of one edge of a block across an upright bore, picked with
+  an edge of the other face, were refused (`PastPartedEdge`) for the pieces of an edge nobody picked.
+  Now they take what each takes alone (11.420609 for rounds of 1). The
+  edges the walks stop at are read once for all of them, and each edge met is charged. A setback or
+  turn rule two picks ask alike of one edge is asked of it once.
+  No body is known that gets there with two picks; the tests are of the assignment itself.
+- *What is asked along one of two pieces.* Two pieces picked across one bore are one edge on the
+  filled part, which ends at the corners of both. A setback or a turn rule asked along the whole of
+  one was carried to that edge and so to the other piece's corner too (rounds of 2 between two inner
+  corners, a mitre along one piece: 120.693377 taken for 120.528785, silently). It is now asked at the
+  piece's own ends (`at_own_ends`). Main refuses the same calls on a plain block.
+- Two neighbouring pieces across one bore in different sizes: measured at one body only (a bore of
+  0.602 leaning 45 degrees, chamfers 2 and 1.5: refused, though each builds alone). Row PF9754 holds
+  the rest.
+
+## PF7443 slice 3 as built (12-26): two pieces parted by a slot the blend reaches past
+
+Two picked pieces of one line or one circle, the same size and section, whose facing ends lie on
+two flat walls of one opening, are one blend where a line of it along the edge passes beside those
+walls: under the floor of a slot shallower than the blend, or past its end. One piece picked alone,
+or two asked in different sizes, stop at the slot (D161, D166, the coordinator's ruling of 12-26).
+
+- **Read before any blend** (`past_opening/slot.rs`). From one wall the reading walks over the
+  floors, each met in one straight edge of one direction, to the other wall. That gives the
+  opening as a prism: its section square to that direction, and where it ends along it (a flat
+  square to it, a face it comes out through, or half the blend's size past the blend, where the
+  filling stops). So square, leaning, turned and overhanging walls, stepped and hollow round
+  floors, blind slots, nicks and milled ends are read by one rule, beside a foot as at a top edge.
+  A flat face across from the floors, or leaning to the run, bounds the filling as a wall does, so
+  it does not matter where the slot ends. A round floor may be hollow or bulge up.
+- **A floor uneven under the blend**: one blend where any line of it passes under any part of the
+  opening's floors or behind such a face (each foot, each edge between two floors, the top of a
+  bulging one); two ends where it passes under none. Nothing in it is measured from one side.
+- **Through or blind is one rule, and differs from solidcore 0.71 on purpose** (D161). A cube of 20
+  with a corner cut 3 x 3, a box slot 3 x 1.5 right through it across one edge of the cut, both
+  edges chamfered 2.6, a hole of radius 1 clear of it: 7670.252044, the chamfer cut through by the
+  slot, and 67.5 more where the slot ends 5 in. solidcore 0.71 leaves the ear beside the slot
+  sharp, 7671.149852; its 0.70 gave 7670.252. Main had this one already.
+- **Built** by slice 2's route: filled, blended as one edge, cut again. Ends of slice 2 and openings
+  of PF8894 on the same blend are filled with it.
+- **Where the ordinary blend stays the answer**: every line of the blend meets both walls; something
+  stands in the slot (found by the filling's own Boolean, before the blend); the opening is not
+  such a prism (a hole through its floor within the blend's reach, a mouth already chamfered).
+- **Leaning walls.** Main and solidcore end each piece on the leaning wall down to the floor, then
+  square at the wall's foot: neither the walls' planes carried on nor one blend. There is no such
+  end now for two pieces picked alike; one piece alone ends on its wall's plane carried on (slice 2).
+- **A floor just over the blend's foot** (a round of 1 past a slot 0.999 deep): a square end there
+  closes on a triangle a thousandth high and 5e-7 wide, below the resolution, so main refuses it at
+  an edge (`geom_run_out`) and builds a faulted body at a foot. One blend has no end there.
+- **Free-form walls with promotion off** are refused by name (`BesideWhy::FreeForm`), as in slice 2:
+  the filling's planes may not be read from them. Main builds the two ends there.
+  Not yet so for a floor that bulges up: as a spline it is not seen to be round, and the two ends
+  are left, as on main. A slot whose floor or stop steps along it is refused too, once the blend is seen to
+  pass under a floor: main's body there is wrong or refused in all measured rows.
+- **Each pair by its own two asks.** They are alike, of one constant size; what else the call asks,
+  and at what size, does not matter, and every other ask is kept on the filled part (slice 2's
+  `built`). Asking the whole call for one size left two ends without a word: a chamfer of 2 across a
+  slot 1 deep, with a far edge asked 1 beside it, took 116 for 117.
+- **The next end** along the line, or round the circle the way the piece runs on, is taken before it
+  is asked whether it matches, so a pair never reaches over another piece. A piece that is not
+  picked is met by the walk over the floors, which comes back up on a face of the edge. The search
+  is charged a unit for each two ends and can be stopped.
+- **Depth is not matching.** Whether two places are one is asked to a millionth of the gap and the
+  blend (`allowance`); whether the blend passes below a floor, or a slot has any depth, to the
+  resolution and the rounding of coordinates (`resolved`). With one measure for both, a chamfer of 2
+  across a slot 1.999 deep and 2000 wide left its strip, 0.001 of 120.001.
+- **How near is near** in `parted_picks`, `plan` and `plan_over` was a millionth of the whole body's
+  size. A bite of radius 0.6 in a rim was refused (`RunsIntoUnpicked`) with a cube 1 km off, and the
+  round past the ring's pocket with one 6 km off. All three now read it off the opening
+  (`allowance`), as slice 2's ends do.
+- Not built: a law over two parted pieces (the lab refuses it before the kernel, and the kernel names
+  `LawChain`).

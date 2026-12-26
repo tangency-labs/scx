@@ -303,7 +303,7 @@ pub(crate) fn carried(
     let Some(first) = plan.overflows().first() else {
         return Ok(None);
     };
-    let Some((size, section, reach)) = one_size(asks, opts) else {
+    let Some((_, _, reach)) = one_size(asks, opts) else {
         return Ok(None);
     };
     // the solids are counted at the end in place of the check that a blend cuts the part
@@ -357,7 +357,7 @@ pub(crate) fn carried(
     }
     let mut meter = Meter::new(cx, budget.used(), true, passes.first().map(|p| p.face))?;
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-    let on_columns = || {
+    let mut on_columns = || {
         let refused = || InsertError::Unrolled {
             overflow: Box::new(*first),
             why: RollWhy::Partway,
@@ -368,11 +368,11 @@ pub(crate) fn carried(
             Columns::Failed => return Err(refused()),
         };
         let made = Made {
-            size,
-            section,
             picked: &picked,
             plans: &plans,
             columns,
+            notches: &[],
+            near: 0.0,
             retry: false,
             parted: false,
             clear: true,
@@ -1368,6 +1368,9 @@ fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Optio
         tolerance: near,
         walls: vec![p.face],
         both: true,
+        caps: Vec::new(),
+        rest: Vec::new(),
+        gives: Vec::new(),
     })
 }
 

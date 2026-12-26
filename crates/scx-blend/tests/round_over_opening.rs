@@ -28,13 +28,14 @@ use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
+use scx_planar::{Segment, Sense};
 use scx_surface::Surface;
 
 use scx_blend::BlendAsk;
 use scx_brep::EdgeId;
 
 use crate::sc::b5::{chamfer_ask, round_ask};
-use crate::sc::{SEAM_ANGLE, block, common, cut, cylinder, edge_at, sound, union, vol};
+use crate::sc::{SEAM_ANGLE, block, common, cut, cylinder, edge_at, extrude_xy, sound, union, vol};
 
 /// `f` under a fresh operation context running `proofs`.
 fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -758,6 +759,83 @@ fn walls_a_hair_apart_are_cut_where_they_stand() {
                 (v - expected).abs() < 1e-5,
                 "{what} {proofs:?}: {v} vs {expected}"
             );
+        }
+    }
+}
+
+/// A block 40 x 30 x 4, its corners rounded by 10 but for the one at (0, 0), and a bore of 0.4 up
+/// through its side at x 0 that cuts the bottom edge of that side and the top one in two. Both
+/// pieces of the bottom edge are blended, which fills the bore for the blend, and with them the top
+/// edge at y 0 (row `PF7443`). That edge meets the bored top edge square at (0, 0), and leads to it
+/// round the rest of the top too, by a tangent way outside the bore: the bored edge was taken along
+/// on the filled part, and the call refused for its pieces, which nobody picked. The blends do not
+/// meet, so together they take what each takes alone, and the bored top edge stays as it was.
+#[test]
+fn an_edge_that_meets_the_pick_square_at_a_filled_bore_is_not_taken_along() {
+    let p = scx_num::vector2d::Point2::new;
+    let line = |a, b| Segment::line(a, b);
+    let arc = |c, a, b| Segment::arc(c, a, b, Sense::Forward);
+    let outline = vec![
+        line(p(0.0, 0.0), p(30.0, 0.0)),
+        arc(p(30.0, 10.0), p(30.0, 0.0), p(40.0, 10.0)),
+        line(p(40.0, 10.0), p(40.0, 20.0)),
+        arc(p(30.0, 20.0), p(40.0, 20.0), p(30.0, 30.0)),
+        line(p(30.0, 30.0), p(10.0, 30.0)),
+        arc(p(10.0, 20.0), p(10.0, 30.0), p(0.0, 20.0)),
+        line(p(0.0, 20.0), p(0.0, 0.0)),
+    ];
+    let block = extrude_xy(outline, Vec::new(), 0.0, 4.0);
+    let bore = cylinder([0.0, 10.0, -1.0], [0.0, 0.0, 1.0], 0.4, 6.0);
+    let body = cut(&block, &bore);
+    let [near, far, top] =
+        [[0.0, 4.0, 0.0], [0.0, 18.0, 0.0], [15.0, 0.0, 4.0]].map(|q| edge_at(&body, q));
+    let beside = [[0.0, 5.0, 4.0], [0.0, 15.0, 4.0]];
+    for ask in [round_ask, chamfer_ask] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let taken = |edges: Vec<EdgeId>| {
+                let what = format!("{edges:?} {proofs:?}");
+                let done = with_proofs(proofs, |cx| {
+                    let asks = [ask(edges, 1.0)];
+                    scx_blend::blend_with(&body, &asks, &BlendOptions::default(), cx)
+                })
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .done
+                .body;
+                sound(&what, &done);
+                for q in beside {
+                    edge_at(&done, q);
+                }
+                vol(&body) - vol(&done)
+            };
+            let apart = taken(vec![near, far]) + taken(vec![top]);
+            for edges in [vec![near, far, top], vec![top, far, near]] {
+                let together = taken(edges);
+                assert!((together - apart).abs() < 1e-6, "{together} for {apart}");
+            }
+        }
+    }
+}
+
+/// A solid far off does not change the round over a bite: how near two places are one is read off
+/// the bite, not off the whole body. Read off that, a bite of 0.6 beside a solid 1 km off was
+/// refused: its two rims were taken for one.
+#[test]
+fn a_solid_far_off_does_not_change_the_round_over_a_bite() {
+    for (big, h, b, at, r) in [
+        (80.0, 40.0, 20.0, -30.0, 26.0),
+        (80.0, 5.0, 0.6, -30.0, 0.9),
+    ] {
+        let bitten = cut(&disc(big, h), &bite(big, h, b, at));
+        let whole = round_rim(&disc(big, h), big, h, at, r, Proofs::Prove);
+        let truth = vol(&cut(&whole, &bite(big, h, b, at)));
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for far in [200.0, 1_500_000.0, 6_000_000.0] {
+                let body = union(&bitten, &block([far, 0.0, 0.0], [1.0; 3]));
+                let done = round_rim(&body, big, h, at, r, proofs);
+                sound(&format!("{far} {proofs:?}"), &done);
+                let v = vol(&done) - 1.0;
+                assert!((v - truth).abs() < 1e-3, "{far} {proofs:?}: {v} vs {truth}");
+            }
         }
     }
 }

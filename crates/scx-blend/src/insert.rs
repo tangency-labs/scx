@@ -1208,6 +1208,16 @@ pub enum InsertError {
         /// The opening's wall.
         wall: FaceId,
     },
+    /// The blend of one picked piece of an edge an opening splits passes beside the opening, and
+    /// the flat end it takes there is not built (row `PF7443`).
+    BesideOpening {
+        /// The picked piece.
+        edge: EdgeId,
+        /// The opening's wall it ends on.
+        wall: FaceId,
+        /// Why not.
+        why: crate::BesideWhy,
+    },
     /// The intersection of the passes of chamfers whose bands cover a whole picked edge
     /// ([`intersect_turns`], row `PF7628`) did not finish: the ask's answer, no other
     /// construction is tried.
@@ -1629,6 +1639,7 @@ impl InsertError {
             Self::OtherDocument
             | Self::RunsIntoUnpicked { .. }
             | Self::PastPartedEdge { .. }
+            | Self::BesideOpening { .. }
             | Self::RimTopology { .. }
             | Self::BreaksThrough(_)
             | Self::InTheWay { .. }
@@ -1834,6 +1845,7 @@ impl InsertError {
             Self::OverOpening { .. } => "blend_over_opening",
             Self::RunsIntoUnpicked { .. } => "blend_runs_into_unpicked",
             Self::PastPartedEdge { .. } => "blend_past_parted_edge",
+            Self::BesideOpening { .. } => "blend_beside_opening",
             Self::RunOutDefect { .. } => "blend_run_out_defect",
             Self::CrossingPasses { .. } => "blend_crossing_passes",
             Self::Fill { .. } => "blend_setback_fill",
@@ -2142,6 +2154,11 @@ impl fmt::Display for InsertError {
                 f,
                 "the picked edges are pieces of one edge parted by an opening the blend passes \
                  beside; the blend of the whole edge with the opening cut through it is not built"
+            ),
+            Self::BesideOpening { why, .. } => write!(
+                f,
+                "part of the blend passes beside the opening its edge ends on, and its flat end \
+                 there is not built: {why}"
             ),
             Self::OverOpening { cause, .. } => write!(
                 f,
@@ -5995,6 +6012,56 @@ fn blend_uncut(
     {
         return Ok(made);
     }
+    // one picked piece of a straight edge an opening splits, the piece past it not picked, where
+    // the blend passes beside the opening (row PF7443, Brett D161): it ends on the opening's wall
+    // and, beside it, in a flat; chosen from the geometry before the blend, and once chosen its
+    // answer is the blend's
+    // perf: PF7443: a read of the topology at the picks' ends; at one on a curved wall, the search
+    // for the edge's next piece; where the route is taken, the fill's Booleans, three per notch,
+    // the blend on the filled part and the cut
+    let before = cx.scratch.charged();
+    let mut forms = crate::past_opening::lone_piece::Forms::default();
+    let ends = crate::past_opening::lone_piece::lone_ends(body, asks, &mut forms, cx)?;
+    let spent = cx.scratch.charged().saturating_sub(before);
+    // two picked pieces of one edge parted by a slot the blend reaches past, under its floor or
+    // past its end: one blend with the slot cut through it, chosen likewise
+    // perf: PF7443: on two or more picks, the faces at their free ends; at two that face each
+    // other on flat walls, the forms of the faces about the slot; where the route is taken, the
+    // fill's Booleans, the blend on the filled part and the cut
+    let slots = crate::past_opening::slot::slots(body, asks, &mut forms, spent, cx)?;
+    if !(ends.is_empty() && slots.is_empty()) {
+        let spent = cx.scratch.charged().saturating_sub(charged);
+        let at = (ends, slots, forms);
+        let made =
+            crate::past_opening::lone_piece::beside_openings(body, asks, opts, at, spent, cx)?;
+        if let Some(made) = made {
+            return Ok(made);
+        }
+    }
+    // what the reading above charged, in the scratch already: the blend has the rest of the
+    // operation's budget, and its report counts both
+    let read = cx.scratch.charged().saturating_sub(before);
+    let charged = charged + read;
+    if read == 0 {
+        return blend_ends_read(body, asks, opts, charged, cx);
+    }
+    let mut left = Budget::new(cx.settings.budget.saturating_sub(read));
+    let mut made = cx.metered(&mut left, |cx| {
+        blend_ends_read(body, asks, opts, charged, cx)
+    })?;
+    made.done.report.work += read;
+    Ok(made)
+}
+
+/// [`blend_uncut`] past the routes chosen before the blend that a pick's own ends decide.
+/// `charged` is the count in the scratch from which a route chosen after a refusal is charged.
+fn blend_ends_read(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    charged: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // two picked pieces of one straight edge parted by a round opening the blend passes beside:
     // no end on the opening's wall closes such a blend, so it is the whole edge's with the opening
     // cut again (row PF8894), chosen from the geometry before the blend, wherever the wall's seam
@@ -38650,7 +38717,9 @@ impl scx_brep::Located for InsertError {
                 unpicked,
                 wall,
             } => [edge.loci(), unpicked.loci(), wall.loci()].concat(),
-            Self::PastPartedEdge { edge, wall } => [edge.loci(), wall.loci()].concat(),
+            Self::PastPartedEdge { edge, wall } | Self::BesideOpening { edge, wall, .. } => {
+                [edge.loci(), wall.loci()].concat()
+            }
             Self::Fill { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::CornerSolve { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
@@ -38761,7 +38830,9 @@ impl InsertError {
                 unpicked,
                 wall,
             } => [edge.loci(), unpicked.loci(), wall.loci()].concat(),
-            Self::PastPartedEdge { edge, wall } => [edge.loci(), wall.loci()].concat(),
+            Self::PastPartedEdge { edge, wall } | Self::BesideOpening { edge, wall, .. } => {
+                [edge.loci(), wall.loci()].concat()
+            }
             Self::Crease { .. }
             | Self::KeptEdge { .. }
             | Self::Geom { .. }
