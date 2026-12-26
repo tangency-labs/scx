@@ -399,6 +399,7 @@ pub(crate) fn sample_edge_for(
     let mut bend_len = f64::INFINITY;
     // The pin's `edge_h`: the smaller pin size of the edge's faces (a plane none).
     let mut pin_len = f64::INFINITY;
+    let mut section = false;
     let mut param_steps = Vec::new();
     let mut breaks = Vec::new();
     // A plane sets no length limit (face_need), has no curved display
@@ -474,6 +475,8 @@ pub(crate) fn sample_edge_for(
                 }
                 if let UseGeom::Pcurve { curve, interval } = u.geom() {
                     let (lo, hi) = (interval.min(), interval.max());
+                    section |= matches!(curve, scx_curve::Curve2::Line(l) if l.direction().x == 0.0)
+                        && crate::curved::positive_round(u.face().surface());
                     let refused = || {
                         TessError::Unsupported(TessUnsupported::FaceKind {
                             face: face_index(u.face().id()),
@@ -544,6 +547,17 @@ pub(crate) fn sample_edge_for(
         over: [lo, hi],
         zone: need.zone,
     };
+    if section
+        && start != end
+        && edges == Proofs::Prove
+        && need.floor == 0.0
+        && let Some(angle) = need.angle
+        && let Some(gap) = section_end_gap(curve, &ends, &out, angle)
+    {
+        // Only the two endpoints move, from curve ends to vertices.
+        out.chord = Length::from_mm(round_up(out.chord.mm() + gap));
+        return Ok(out);
+    }
     if clear_ends(&mut out, &ends, need.least, |t| curve.point(t)) {
         Ok(out)
     } else {
@@ -717,6 +731,31 @@ fn insert(
     asked
         .iter()
         .all(|&(t, p)| find(&out.params, &out.points, t, p).is_some())
+}
+
+/// A small end section of a varying round can turn past the requested angle inside
+/// the vertex zone (#701). Return the endpoint gap to charge when keeping its proved
+/// subdivision on both faces. The tangent test only asks to keep points. It never
+/// certifies a larger step. Leave samples within the endpoint gap to `clear_ends`.
+fn section_end_gap(curve: &Curve, ends: &Ends, samples: &EdgeSamples, angle: f64) -> Option<f64> {
+    let ([a, b], [lo, hi]) = (ends.at, ends.over);
+    let (front, back) = (curve.point(lo).distance(a), curve.point(hi).distance(b));
+    if samples.points.first()?.distance(a) <= front || samples.points.last()?.distance(b) <= back {
+        return None;
+    }
+    let near = |p: Point3, v: Point3| p.distance(v) <= ends.zone;
+    let points = samples.points.iter().zip(&samples.params);
+    let turns = |t, side, at: Option<(&Point3, &f64)>| {
+        at.is_some_and(|(_, &u)| {
+            let [d] = curve.jet::<1>(t, side).d;
+            let [e] = curve.jet::<1>(u, side).d;
+            d.angle_between(e).is_ok_and(|x| x > angle)
+        })
+    };
+    let head = points.clone().take_while(|&(&p, _)| near(p, a)).last();
+    let tail = points.rev().take_while(|&(&p, _)| near(p, b)).last();
+    (turns(lo, Approach::Above, head) || turns(hi, Approach::Below, tail))
+        .then_some(front.max(back))
 }
 
 /// An edge's ends, for [`clear_ends`].
@@ -2778,6 +2817,60 @@ mod tests {
         p.extend_from_slice(s.points());
         p.push(curve.point(hi));
         p
+    }
+
+    /// A quarter circle about `(x, 0, 0)` of radius 512.375 * 2^-22, a small end section whose
+    /// first samples lie inside the vertex zone, sampled as `sample_edge_for` does: the
+    /// chord it states, and the polyline from vertex to vertex.
+    fn small_end_section(x: f64) -> (f64, Vec<Point3>) {
+        let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let r = Length::from_mm(SMALL_END);
+        let curve = Curve::Circle(Circle::new(at, r, Sense::Forward).unwrap());
+        let need = Need {
+            angle: Some(0.04),
+            zone: 1e-5,
+            ..need(1e-5, 2)
+        };
+        let mut s = run(&curve, 0.0, HALF_PI, &need).unwrap();
+        let ends = Ends {
+            at: [curve.point(0.0), curve.point(HALF_PI)],
+            over: [0.0, HALF_PI],
+            zone: need.zone,
+        };
+        if let Some(gap) = section_end_gap(&curve, &ends, &s, 0.04) {
+            s.chord = Length::from_mm(round_up(s.chord.mm() + gap));
+        } else {
+            assert!(clear_ends(&mut s, &ends, need.least, |t| curve.point(t)));
+        }
+        (s.chord.mm(), polyline(&curve, 0.0, HALF_PI, &s))
+    }
+
+    /// 512.375 steps of the doubles from 2^30 to 2^31.
+    const SMALL_END: f64 = 512.375 / 4_194_304.0;
+
+    /// The circle starts at `x + SMALL_END`, and every point of the polyline has its `x` at or
+    /// under some `most`, so the start is `SMALL_END - (most - x)` or more from the polyline.
+    /// Both differences are exact.
+    fn start_past_polyline(x: f64, polyline: &[Point3]) -> f64 {
+        let most = polyline.iter().map(|p| p.x).fold(f64::MIN, f64::max);
+        SMALL_END - (most - x)
+    }
+
+    #[test]
+    fn a_small_end_section_near_the_origin_is_within_its_chord() {
+        let (chord, polyline) = small_end_section(0.0);
+        assert!(start_past_polyline(0.0, &polyline) <= chord);
+        assert!(circle_gap(Point3::ORIGIN, SMALL_END, &polyline) <= chord + 1e-18);
+    }
+
+    /// At 2^30 the start's `x` rounds down by 0.375 of a step, 8.94e-8, on the vertex and on
+    /// the evaluated curve alike.
+    #[test]
+    fn a_small_end_section_far_out_is_within_its_chord() {
+        let x = 1_073_741_824.0;
+        let (chord, polyline) = small_end_section(x);
+        let past = start_past_polyline(x, &polyline);
+        assert!(past <= chord, "the start is {past:e} off, stated {chord:e}");
     }
 
     /// The largest distance from the circle of radius `r` about `o` to a polyline in its
