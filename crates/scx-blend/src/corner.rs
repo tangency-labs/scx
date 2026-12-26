@@ -5170,11 +5170,19 @@ pub(crate) fn chord_contact(body: &Brep, run: &Run, v: VertexId, edge: EdgeId) -
 
 /// A smooth straight boundary beside the section can leave a strip
 /// narrower than the part resolves, or a roll onto the next face that
-/// short. Only an interior foot holds the cap. The reach of the
-/// existing boundary (including any recorded accuracy after a
-/// transform) chooses the topology. The rails still have to intersect
+/// short. Only an interior foot holds the cap. Use the existing edge reach
+/// for a strip beside the boundary and the insert's vertex reach
+/// for a continuation across it. The rails still have to intersect
 /// the new plane and land on the spoke at the original tolerance.
-fn holds_foot(w: Vec3, d: Vec3, length: f64, onto: Vec3, res: Resolution, reach: f64) -> bool {
+fn holds_foot(
+    w: Vec3,
+    d: Vec3,
+    length: f64,
+    onto: Vec3,
+    res: Resolution,
+    reach: f64,
+    short: impl FnOnce(f64) -> bool,
+) -> bool {
     let lean = d.dot(onto);
     let side = d.cross(onto);
     let sin = side.length();
@@ -5182,11 +5190,76 @@ fn holds_foot(w: Vec3, d: Vec3, length: f64, onto: Vec3, res: Resolution, reach:
     // Compare the boundary to the square plane at the foot's
     // transverse reach. The original rail station need not itself
     // be on that plane. Its displacement along the run is immaterial.
-    let across = w.cross(onto).length();
-    w.dot(d) > zone
+    let transverse = w.cross(onto);
+    let across = transverse.length();
+    transverse.dot(side) > zone * side.dot(side)
         && across + zone * sin < length * sin
         && w.dot(side).abs() <= res.approx().mm() * sin
-        && across * lean.abs() <= reach * sin
+        && (across * lean.abs() <= reach * sin || (lean > 0. && short(length)))
+}
+
+#[test]
+fn a_rail_station_shift_along_the_run_does_not_move_the_foot() {
+    let res = Resolution::default();
+    let zone = res.zone().mm();
+    let d = Vec3::new(0.8, 0.6, 0.);
+    let onto = Vec3::X;
+    for shift in [-8., 0., 8.] {
+        for (along, inside) in [(-2., false), (0.5, false), (2., true), (9.5, false)] {
+            let w = d * (along * zone) + onto * (shift * zone);
+            assert_eq!(
+                holds_foot(w, d, 10. * zone, onto, res, 2. * zone, |_| false),
+                inside
+            );
+        }
+    }
+}
+
+/// At a smooth crossing the two rails continue from the same
+/// section. On the inside of a bend one rail can be shorter
+/// than the advance of the other. If its ends would become the
+/// same vertex, hold the cap on the ruling instead. Read the
+/// crossing on the rail itself and keep a rail that goes away
+/// and comes back (the insert's short-link test).
+fn short_roll(
+    run: &Run,
+    k: usize,
+    at: Point3,
+    onto: Vec3,
+    (t, rate): (f64, Vec3),
+    (d, length): (Vec3, f64),
+    res: Resolution,
+) -> Option<bool> {
+    let tol = res.approx().mm();
+    let supports = run.blend().supports();
+    let s = supports.get(k)?;
+    let rail = |u| s.surface().point(s.rail().point(u));
+    let normal = *(onto - d * d.dot(onto)).normalized()?;
+    let seam = station_on(rail, (at, normal), t, rate, tol)?;
+    let w = rail(seam) - at;
+    if !(res.zone().mm() < w.dot(d)
+        && w.dot(d) + res.zone().mm() < length
+        && w.cross(d).length() <= tol)
+    {
+        return None;
+    }
+    // Use only the common floor. A loose bound elsewhere on
+    // the run must not suppress a resolvable continuation.
+    let reach = crate::insert::vertex_reach(tol, 0.);
+    for s in supports {
+        let foot = |u| s.surface().point(s.rail().point(u));
+        let start = foot(seam);
+        if (start - at).dot(onto).abs() > reach {
+            continue;
+        }
+        let Some(end) = station_on(foot, (at, onto), t, rate, tol) else {
+            continue;
+        };
+        if start.distance(foot(end)) <= reach && start.distance(foot(seam.midpoint(end))) <= reach {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn held(
@@ -5203,7 +5276,7 @@ fn held(
         // where `v` is on the run's own parameter
         let link = run.along(body).ok()?;
         let [start, _] = link.ends(body).ok()?;
-        let (_, [t0, t1]) = link.curve(body).ok()?;
+        let (spine, [t0, t1]) = link.curve(body).ok()?;
         let t = if start == v { t0 } else { t1 };
         let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
         let [s0, s1] = run.blend().supports();
@@ -5263,6 +5336,23 @@ fn held(
                             onto,
                             body.resolution(),
                             scx_brep::need::reach(x.accuracy(), body.resolution()),
+                            |length| {
+                                let side = if start == v {
+                                    Approach::Above
+                                } else {
+                                    Approach::Below
+                                };
+                                short_roll(
+                                    run,
+                                    k,
+                                    point,
+                                    onto,
+                                    (t, spine.jet::<1>(t, side).d[0]),
+                                    (d, length),
+                                    body.resolution(),
+                                )
+                                .unwrap_or(false)
+                            },
                         )
                         && matches!(
                             crate::chain::decide_sides(body, x.id(), &read, 1.),
