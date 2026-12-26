@@ -239,6 +239,20 @@ const TOUCH_REL: f64 = 64.0 * f64::EPSILON;
 /// An interval 3-vector.
 type V3 = [Ivl; 3];
 
+/// The foot equations `G` at a point of the patch, for `t` over a range about its middle
+/// ([`Search::foot_middle`]).
+struct Middle {
+    /// `G` over the range.
+    g: [Ivl; 2],
+    /// `G` at the range's middle, `(C' . S_u, C' . S_v)` over the range, and the range about its
+    /// middle: `G` is in `at - slope dt`.
+    at: [Ivl; 2],
+    slope: [Ivl; 2],
+    dt: Ivl,
+    /// `G`'s columns at the middle.
+    cols: [[Ivl; 2]; 2],
+}
+
 /// Why a search stopped.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Halt {
@@ -1476,6 +1490,10 @@ struct Stretch {
     /// surface by `delta` there ([`Search::monotone`]). Not proved is not far:
     /// [`Search::end_placed`] measures such an end where it is to end an overlap.
     held: [bool; 2],
+    /// The side of the surface (whether `delta` is positive) the curve leaves the tolerance by
+    /// at its low and high end, where its own monotone piece proves `delta` beyond the tolerance
+    /// there ([`Search::monotone`]); `None` where it does not.
+    left: [Option<bool>; 2],
 }
 
 /// Where a stretch's feet reach against the surface's extent.
@@ -1490,6 +1508,25 @@ enum Feet {
     OnSide,
     /// Past the extent.
     Past,
+}
+
+/// Whether the curve goes through the surface over `run`: no piece of it turns, and at its two ends
+/// `delta` is proved beyond the tolerance on opposite sides. It then meets the surface once: where
+/// that is past a side of the extent no root says so, and the run is a touch of the side, not an
+/// overlap. A curve that stays within the tolerance to its own end is not proved to leave.
+fn goes_through(run: &[Stretch]) -> bool {
+    let sign = |at_lo: bool| -> Option<bool> {
+        let end = |s: &Stretch| if at_lo { s.lo } else { -s.hi };
+        let bound = run.iter().map(end).fold(f64::INFINITY, f64::min);
+        let mut at = run
+            .iter()
+            .filter(|s| end(s) <= bound)
+            .map(|s| if at_lo { s.left[0] } else { s.left[1] });
+        let first = at.next()??;
+        at.all(|s| s == Some(first)).then_some(first)
+    };
+    !run.iter().any(|s| s.turning)
+        && matches!((sign(true), sign(false)), (Some(a), Some(b)) if a != b)
 }
 
 impl Stretch {
@@ -2180,14 +2217,9 @@ impl<'a> Search<'a> {
     /// `G(m, tm) - (C'(ts) . S_u, C'(ts) . S_v) (ts - tm)`. The direct form holds `C` over
     /// `ts` in a box along the axes, so a curve moving along `S_v` widens the `S_u` row as
     /// much as the `S_v` row; a grazing curve's foot proof then fails on that width alone
-    /// (fillets case 14755: the `S_u` row 6.6e-6 wide where the feet move 5e-7).
-    fn foot_middle(
-        &self,
-        job: &Job,
-        m: [f64; 2],
-        ts: Ivl,
-        o: [f64; 3],
-    ) -> Option<([Ivl; 2], [[Ivl; 2]; 2])> {
+    /// (fillets case 14755: the `S_u` row 6.6e-6 wide where the feet move 5e-7). The
+    /// mean-value form's two parts are given too, for [`Search::foot_image_new`].
+    fn foot_middle(&self, job: &Job, m: [f64; 2], ts: Ivl, o: [f64; 3]) -> Option<Middle> {
         let j = self.surface::<2>(job, m.map(Ivl::from), o)?;
         let (s, su, sv) = (j.point(), j.get(1, 0)?, j.get(0, 1)?);
         let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);
@@ -2196,16 +2228,25 @@ impl<'a> Search<'a> {
         let (cm, _) = self.curve(Ivl::from(tm), o);
         let (r, rm) = (sub(s, c), sub(s, cm));
         let dt = ts - Ivl::from(tm);
+        let at = [dot(rm, su), dot(rm, sv)];
+        let slope = [dot(dc, su), dot(dc, sv)];
         let g = [
-            meet(dot(r, su), dot(rm, su) - dot(dc, su) * dt),
-            meet(dot(r, sv), dot(rm, sv) - dot(dc, sv) * dt),
+            meet(dot(r, su), at[0] - slope[0] * dt),
+            meet(dot(r, sv), at[1] - slope[1] * dt),
         ];
         let uv = dot(su, sv) + dot(rm, suv);
         let cols = [
             [dot(su, su) + dot(rm, suu), uv],
             [uv, dot(sv, sv) + dot(rm, svv)],
         ];
-        (finite(&g) && cols.iter().all(finite)).then_some((g, cols))
+        let finite = finite(&g) && finite(&at) && finite(&slope) && cols.iter().all(finite);
+        finite.then_some(Middle {
+            g,
+            at,
+            slope,
+            dt,
+            cols,
+        })
     }
 
     /// The box holding the one foot in `y` of every `t` in `ts`, proved by Krawczyk (module
@@ -2233,15 +2274,25 @@ impl<'a> Search<'a> {
         self.images.get_or(key, || self.foot_image_new(job, y, ts))
     }
 
-    /// [`Search::foot_image`], taken afresh.
+    /// [`Search::foot_image`], taken afresh: the operator with `G` over `ts` met with the one
+    /// in which `t - tm` stands once, `K_0 + (P (C' . S_u, C' . S_v)) (ts - tm)` for the
+    /// preconditioner `P` and `K_0` the operator at `tm`. Both hold `K` at each `t`. Where
+    /// `S_u` and `S_v` are far from square the rows of `P` nearly cancel, and with `t - tm` in
+    /// each row of `G` a curve along `S_u` widens the image along `S_v` by a multiple of its own
+    /// step however small the box is (a line leaving a loft wall's corner along the section,
+    /// the wall's rulings at 35 degrees to it).
     fn foot_image_new(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
         let o = self.origin(ts.mid());
         let m = y.map(Ivl::mid);
-        let (gm, cm) = self.foot_middle(job, m, ts, o)?;
-        let c = mids(&cm).inverse_of_columns()?;
+        let at = self.foot_middle(job, m, ts, o)?;
+        let c = mids(&at.cols).inverse_of_columns()?;
         let (_, cols) = self.foot_system(job, y, ts, o)?;
         let (cx, _) = contraction(&c, &rows(&cols));
-        Some(k_operator(&m, &c, &gm, &cx, &y))
+        let [ku, kv] = k_operator(&m, &c, &at.g, &cx, &y);
+        let [mu, mv] = k_operator(&m, &c, &at.at, &cx, &y);
+        let [ru, rv] = at.slope;
+        let [su, sv] = c.map(|[a, b]| ru * Ivl::from(a) + rv * Ivl::from(b));
+        Some([meet(ku, mu + su * at.dt), meet(kv, mv + sv * at.dt)])
     }
 
     /// What the feet of `ts` in `y` (a box holding the search box's `U x V`, `uv`) are: proved
@@ -3030,6 +3081,7 @@ impl<'a> Search<'a> {
             foot: None,
             ends: None,
             held: [false; 2],
+            left: [None; 2],
         });
         true
     }
@@ -3182,6 +3234,7 @@ impl<'a> Search<'a> {
             foot: None,
             ends: None,
             held: [false; 2],
+            left: [None; 2],
         });
         true
     }
@@ -3270,6 +3323,7 @@ impl<'a> Search<'a> {
             foot: None,
             ends: None,
             held: [false; 2],
+            left: [None; 2],
         });
         true
     }
@@ -3343,6 +3397,7 @@ impl<'a> Search<'a> {
             foot: None,
             ends: None,
             held: [false; 2],
+            left: [None; 2],
         });
         true
     }
@@ -3400,7 +3455,11 @@ impl<'a> Search<'a> {
             // side's patch reads it wherever it reaches the patch's own part of the side.
             let on = self.on_clip(job, job.clip);
             let clear = !meets(&k, &job.clip) && !within(&k, &on);
-            let out = clear && self.past_side(&k, &self.on_clip(job, self.clip));
+            // Wholly past a side the surface goes on across, the box is another patch's however
+            // far it reaches past the extent beside that: its reach there is that patch's to read.
+            let out = clear
+                && !self.past_joint(job, &k, &on)
+                && self.past_side(&k, &self.on_clip(job, self.clip));
             let beyond = clear && (out || !meets(&k, &on));
             // Across a crease the patch goes on past its own part of the side while the face turns
             // away: such a piece is read by its distance from the part itself, below.
@@ -3550,6 +3609,7 @@ impl<'a> Search<'a> {
                     foot: (feet != Feet::Inside).then_some((job.index, k)),
                     ends: None,
                     held: [false; 2],
+                    left: [None; 2],
                 });
                 continue;
             }
@@ -4370,6 +4430,7 @@ impl<'a> Search<'a> {
             foot: (feet != Feet::Inside).then_some((job.index, k)),
             ends: Some([klo, khi]),
             held,
+            left: [below(dlo).then_some(!rising), above(dhi).then_some(rising)],
         });
         Ok(())
     }
@@ -4608,7 +4669,10 @@ impl<'a> Search<'a> {
                 continue;
             }
             if whole
-                || (s_lo.is_some() && s_hi.is_some() && !self.only_a_crossing(run, &roots, inside))
+                || (s_lo.is_some()
+                    && s_hi.is_some()
+                    && !self.only_a_crossing(run, &roots, inside)
+                    && !goes_through(run))
             {
                 let (a, b) = if whole {
                     (lo_end, hi_end)
@@ -5040,6 +5104,27 @@ impl<'a> Search<'a> {
             let seam = self.seams.get(a).copied().flatten().is_some();
             (x.lo < g.lo && !(seam && c.lo <= e.min()))
                 || (x.hi > g.hi && !(seam && c.hi >= e.max()))
+        })
+    }
+
+    /// Whether the feet `k` lie wholly past a side of `grown` (`job`'s clip with its
+    /// coincidence) that the surface goes on across: one inside the extent, or a seam.
+    fn past_joint(&self, job: &Job, k: &[Ivl; 2], grown: &[Ivl; 2]) -> bool {
+        let d = self.n.domain();
+        let ends = [d.x_interval(), d.y_interval()];
+        (0..2).any(|a| {
+            let (Some(x), Some(g), Some(p), Some(c), Some(e)) = (
+                k.get(a),
+                grown.get(a),
+                job.clip.get(a),
+                self.clip.get(a),
+                ends.get(a),
+            ) else {
+                return false;
+            };
+            let seam = self.seams.get(a).copied().flatten().is_some();
+            (x.hi < g.lo && (p.lo > c.lo || (seam && c.lo <= e.min())))
+                || (x.lo > g.hi && (p.hi < c.hi || (seam && c.hi >= e.max())))
         })
     }
 
@@ -5760,6 +5845,7 @@ mod tests {
                         if at_lo { [this, other] } else { [other, this] }
                     }),
                     held: [false; 2],
+                    left: [None; 2],
                 });
                 s.answer(&mut Budget::unlimited())
             };
@@ -5818,6 +5904,7 @@ mod tests {
                 foot: None,
                 ends: None,
                 held: [false; 2],
+                left: [None; 2],
             });
             s.answer(&mut Budget::unlimited())
         };
@@ -5885,6 +5972,7 @@ mod tests {
                 foot: None,
                 ends: None,
                 held: [false; 2],
+                left: [None; 2],
             });
         }
         for &(t, [u, v]) in roots {
@@ -6071,6 +6159,7 @@ mod tests {
                         foot: None,
                         ends: Some([about; 2]),
                         held: [false; 2],
+                        left: [None; 2],
                     });
                     let got = s.answer(&mut Budget::unlimited());
                     if hit {
