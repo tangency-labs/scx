@@ -46,6 +46,7 @@ mod project_trim;
 mod remove;
 mod removed_carried;
 mod replace;
+mod round_divider;
 mod round_on_curved;
 mod round_walls;
 mod sc_b11_matched_face;

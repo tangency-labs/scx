@@ -4329,55 +4329,54 @@ impl Work<'_, '_> {
         }
     }
 
-    /// The straight generator at a split pinned by one stationary seam.
-    /// A cone is linear in v at fixed u. Keep the old direction along
-    /// the split and let the other end be cut by its adjoining support.
-    fn seam_ruling(
+    /// Where a straight divider of `s` between two faces of it is pinned, at each of its ends:
+    /// the crossing with `s` nearest the old vertex of an edge that stays there (a fixed
+    /// ball's seam, or its edge between two of its faces). `None` at an end no edge stays at.
+    /// The vertex is placed on that edge ([`Self::vertex`]), so the divider runs through it.
+    fn pins(
         &mut self,
         e: EdgeId,
-        cone: &Surface,
+        s: &Surface,
         corners: &[Point3; 8],
-    ) -> Result<Option<Line>, LocalError> {
+    ) -> Result<[Option<Point3>; 2], LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
-        let mut anchor = None;
-        for at in [edge.start(), edge.end()] {
-            for seam in at.edges().filter(|other| other.id() != e) {
-                let fins = self.around(seam.id())?;
-                let &[a, b] = fins.as_slice() else { continue };
-                if a != b || self.new.contains_key(&a) {
-                    continue;
-                }
-                let EdgeShape::Curve { curve, .. } = seam.shape() else {
+        let mut pins = [None; 2];
+        for (pin, at) in pins.iter_mut().zip([edge.start(), edge.end()]) {
+            for other in at.edges().filter(|other| other.id() != e) {
+                let EdgeShape::Curve { curve, .. } = other.shape() else {
                     continue;
                 };
-                if anchor.is_some() {
-                    return Ok(None);
+                let mut stays = true;
+                for f in self.around(other.id())? {
+                    stays &= !self.new.contains_key(&f) && self.surface_of(f)? != s;
                 }
-                anchor = Some((curve, at.point()));
+                if stays && let Some(p) = self.hit(curve, s, at.point(), corners)? {
+                    *pin = Some(p);
+                    break;
+                }
             }
         }
-        let Some((seam, old)) = anchor else {
-            return Ok(None);
-        };
-        let Some(p) = self.hit(seam, cone, old, corners)? else {
-            return Ok(None);
-        };
-        let (uv, miss) = self.foot(cone, p)?;
-        if miss > self.tol || cone.normal(uv, SIDES).is_none() {
-            return Ok(None);
+        Ok(pins)
+    }
+
+    /// The ruling of the cone or cylinder `s` through `p`, run as `along`;
+    /// [`NewCurve::Coincident`] at a cone's apex.
+    fn ruling_at(&mut self, s: &Surface, p: Point3, along: Vec3) -> Result<NewCurve, LocalError> {
+        let (uv, _) = self.foot(s, p)?;
+        if s.normal(uv, SIDES).is_none() {
+            return Ok(NewCurve::Coincident);
         }
-        let Some(mut dir) = cone.jet::<1>(uv, SIDES).get(0, 1) else {
-            return Ok(None);
+        let Some(dir) = s.jet::<1>(uv, SIDES).get(0, 1) else {
+            return Ok(NewCurve::Coincident);
         };
-        if (edge.end().point() - edge.start().point()).dot(dir) < 0. {
-            dir = -dir;
-        }
-        Ok(Some(Line::new(cone.point(uv), dir)?))
+        let dir = if along.dot(dir) < 0. { -dir } else { dir };
+        Ok(NewCurve::Given(Line::new(s.point(uv), dir)?.into()))
     }
 
     /// The new curve of `e` between two faces of one surface that still are after the
     /// replacement (a wall in pieces, as between two others that touch it): a straight edge's
-    /// line through the feet of its ends, where the old middle's foot is on it too. Any other
+    /// line through the feet of its ends, where the old middle's foot is on it too, and on a
+    /// cone or cylinder the ruling through what stays at its ends ([`Self::pins`]). Any other
     /// is [`NewCurve::Coincident`], which closes no gap.
     fn ruling(
         &mut self,
@@ -4398,25 +4397,68 @@ impl Work<'_, '_> {
         if s != *self.surface_of(b)? || matches!(s, Surface::Plane(_)) || !is_analytic(&s) {
             return Ok(NewCurve::Coincident);
         }
-        // A seam on a fixed neighbour determines where the divider meets
-        // that neighbour. The feet of the old ends can have different
-        // longitudes on a moved cone. Their chord is then not a ruling,
-        // even when its middle is close to the surface.
-        if matches!(s, Surface::Cone(_))
-            && let Some(line) = self.seam_ruling(e, &s, corners)?
-        {
-            return Ok(NewCurve::Given(Curve::Line(line)));
+        let old = [interval.min(), interval.max()].map(|t| curve.point(t));
+        let middle = curve.point(interval.mid());
+        let along = old[1] - old[0];
+        if !matches!(s, Surface::Cone(_) | Surface::Cylinder(_)) {
+            let line = self.chord(&s, [old[0], middle, old[1]], self.tol)?;
+            return Ok(line.map_or(NewCurve::Coincident, NewCurve::Given));
         }
-        let mut feet = [Point3::ORIGIN; 3];
-        for (foot, t) in feet
-            .iter_mut()
-            .zip([interval.min(), interval.mid(), interval.max()])
+        // The lines of a cone or cylinder are its rulings: here the one through the edge that
+        // stays at the divider's end. Pinned at both ends it runs from pin to pin, if that is
+        // a ruling within the zone, the distance its pcurves are held to.
+        match self.pins(e, &s, corners)? {
+            [Some(p), Some(q)] => {
+                let zone = self.res.zone().mm();
+                let line = self.chord(&s, [p, p.midpoint(q), q], zone)?;
+                return Ok(line.map_or(NewCurve::Coincident, NewCurve::Given));
+            }
+            [Some(p), None] | [None, Some(p)] => return self.ruling_at(&s, p, along),
+            [None, None] => {}
+        }
+        // No edge says which ruling: the one through the place where the line through the old
+        // ends' feet meets the face that stays at an end, so the end keeps its side of a
+        // corner close beside it as the surface turns; else the middle's. Between two such
+        // ends that line itself, where it lies on the surface.
+        let mut stay = [None; 2];
+        for (stay, at) in stay.iter_mut().zip([edge.start(), edge.end()]) {
+            for other in at.edges() {
+                let round = self.around(other.id())?;
+                *stay = stay.or_else(|| round.into_iter().find(|f| !self.new.contains_key(f)));
+            }
+        }
+        if stay.iter().all(Option::is_some)
+            && let Some(line) = self.chord(&s, [old[0], middle, old[1]], self.tol)?
         {
-            *foot = s.point(self.foot(&s, curve.point(t))?.0);
+            return Ok(NewCurve::Given(line));
+        }
+        let mut through = middle;
+        if let Some((f, end)) = stay.into_iter().zip(old).find_map(|(f, p)| Some((f?, p))) {
+            let [from, to] = [self.foot(&s, old[0])?.0, self.foot(&s, old[1])?.0];
+            let kept = self.surface_of(f)?.clone();
+            through = match Line::through(s.point(from), s.point(to)) {
+                Ok(line) => self.hit(&line.into(), &kept, end, corners)?.unwrap_or(end),
+                Err(_) => end,
+            };
+        }
+        self.ruling_at(&s, through, along)
+    }
+
+    /// The line through the feet on `s` of the first and last of `at`, where the foot of the
+    /// middle one is within `near` of it.
+    fn chord(
+        &mut self,
+        s: &Surface,
+        at: [Point3; 3],
+        near: f64,
+    ) -> Result<Option<Curve>, LocalError> {
+        let mut feet = [Point3::ORIGIN; 3];
+        for (foot, p) in feet.iter_mut().zip(at) {
+            *foot = s.point(self.foot(s, p)?.0);
         }
         let [from, mid, to] = feet;
         let Ok(line) = Line::through(from, to) else {
-            return Ok(NewCurve::Coincident);
+            return Ok(None);
         };
         let line = Curve::from(line);
         let off = self
@@ -4424,11 +4466,7 @@ impl Work<'_, '_> {
             .invert(&line, mid, None, self.budget, self.stop)?
             .foot()
             .distance;
-        Ok(if off <= self.tol {
-            NewCurve::Given(line)
-        } else {
-            NewCurve::Coincident
-        })
+        Ok((off <= near).then_some(line))
     }
 
     /// Where the new surfaces of `a` and `b` meet over the work box.
