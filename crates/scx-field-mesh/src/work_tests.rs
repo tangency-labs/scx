@@ -124,3 +124,55 @@ fn hard_gradient_failures_never_select_centroid() {
     );
     assert_eq!(MeshError::Field(Error::Defect).kind(), ErrorKind::Defect);
 }
+
+#[test]
+fn sheet_axis_stop_overrides_uncertainty_and_preserves_hard_errors() {
+    struct Plane(Result<bool, Error>);
+    impl Field for Plane {
+        fn sample(&self, [_, _, z]: Vec3) -> Result<f64, Error> {
+            Ok(z)
+        }
+        fn bounds_with(
+            &self,
+            cell: Aabb,
+            budget: &mut Budget,
+            stop: &Stop,
+        ) -> Result<Interval, Error> {
+            scx_field::charge(budget, stop, 1)?;
+            Ok(Interval {
+                lo: cell.min[2],
+                hi: cell.max[2],
+            })
+        }
+        fn axis_regular_with(
+            &self,
+            _: Aabb,
+            budget: &mut Budget,
+            stop: &Stop,
+        ) -> Result<bool, Error> {
+            scx_field::charge(budget, stop, 1)?;
+            stop.set();
+            self.0
+        }
+    }
+    // Thin enough that the two endpoint signs already bracket each root.
+    let domain = Aabb {
+        min: [-1., -1., -0.0001],
+        max: [1., 1., 0.0001],
+    };
+    for (result, expected) in [
+        (Err(Error::Unknown), Error::Cancelled),
+        (Err(Error::Unsupported), Error::Cancelled),
+        (Ok(false), Error::Cancelled),
+        (Ok(true), Error::Cancelled),
+        (Err(Error::Defect), Error::Defect),
+        (Err(Error::Limit), Error::Limit),
+    ] {
+        // Two refinements, 18 endpoint queries at two units each, one
+        // cell visit and one regularity query. The final poll costs zero.
+        let mut budget = Budget::new(40);
+        let sheet = sheet::height_sheet(&Plane(result), domain, 1., 4, &mut budget, &Stop::new());
+        assert_eq!(sheet.err(), Some(expected), "axis result {result:?}");
+        assert_eq!(budget.used(), 40);
+    }
+}
