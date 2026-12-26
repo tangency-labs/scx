@@ -220,6 +220,16 @@ impl RailKnot {
         self.dx
     }
 
+    /// The middle control of the closing piece from this knot to the spine parameter `t_end`
+    /// ([`Blend::tangent_close`](super::Blend::tangent_close)), as `u1, v1, u2, v2`: half the
+    /// run along the knot's velocity, wherever the end's feet are.
+    #[must_use]
+    pub fn closing_control(&self, t_end: f64) -> [f64; 4] {
+        let (a, v) = (self.x(), self.dx);
+        let dt = t_end - self.t();
+        core::array::from_fn(|i| at4(a, i) + 0.5 * dt * at4(v, i))
+    }
+
     /// The enclosure of the feet's parameters' derivatives along `t` whose middle
     /// [`RailKnot::velocity`] is (a sampled knot's: its velocity alone).
     #[must_use]

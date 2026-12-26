@@ -14,7 +14,7 @@ mod budgeted;
 mod query;
 mod regional;
 pub mod render;
-pub use query::{Answer, QueryError};
+pub use query::{Answer, BatchQueryError, QueryError, Sample};
 pub use regional::Regional;
 #[cfg(test)]
 mod conformance;
@@ -212,12 +212,32 @@ impl<'a> Evaluator<'a> {
         mut meter: Meter,
     ) -> Result<Value, Error> {
         scratch.node = None;
+        self.admit_point(point, &mut meter)?;
+        self.evaluate_admitted(point, gradients, scratch, cancel, meter, None)
+    }
+
+    fn admit_point(&self, point: Vec3, meter: &mut Meter) -> Result<(), Error> {
         if !finite(point) {
             return Err(Error::Invalid);
         }
-        if let Some((budget, stop)) = &mut meter {
+        if let Some((budget, stop)) = meter {
             scx_field::charge(budget, stop, self.tape.len() as u64)?;
         }
+        Ok(())
+    }
+
+    // The typed batch binds external instructions once in tape order.
+    // Restart the cursor even if the preceding point stopped at a singularity.
+    fn evaluate_admitted(
+        &self,
+        point: Vec3,
+        gradients: bool,
+        scratch: &mut Scratch,
+        cancel: &dyn Fn() -> bool,
+        mut meter: Meter,
+        bindings: Option<&[&dyn Field]>,
+    ) -> Result<Value, Error> {
+        let mut fields = bindings.map(<[_]>::iter);
         scratch.points.clear();
         scratch.values.clear();
         scratch.points.push(point);
@@ -260,7 +280,12 @@ impl<'a> Evaluator<'a> {
                 }
                 _ => {
                     let p = at(&scratch.points, *frame)?;
-                    let field = self.leaf(ins)?;
+                    let field = match (&mut fields, ins) {
+                        (Some(fields), Instruction::External(..)) => {
+                            *fields.next().ok_or(Error::Defect)?
+                        }
+                        _ => self.leaf(ins)?,
+                    };
                     let mut external = meter
                         .as_mut()
                         .filter(|_| matches!(ins, Instruction::External(..)));

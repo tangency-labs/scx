@@ -93,6 +93,7 @@
 193-paste-copies-the-fillets#7 built - pin=built -
 1986-chamfer-arc-edge-of-joined-sectors#3 built truth pin=built -
 199-fillet-uses-up-end-face#3 built truth pin=built -
+20018-round-past-a-short-edge-of-its-tangent-chain#1 built sampled pin=built owed=RollSections
 20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 built truth pin=built -
 20450-two-chamfers-that-exactly-use-up-the-face-between-them#36 built truth pin=built -
 20531-round-cone-end-meets-start-plane-of-10-degree-ring#3 built truth pin=built -
@@ -190,8 +191,6 @@
 36165-round-a-rib-s-root-beside-a-boss-seam#6 built sampled pin=built owed=SideFaceTurn
 36165-round-an-upright-edge-beside-a-cylinder-seam#4 built truth pin=built -
 36231-round-on-ball-rim-stops-on-leg-standing-on-ball#6 refused - pin=built blend_too_large
-36240-round-a-rib-s-top-edge-at-a-boss-seam-r1#4 built sampled pin=built owed=TraceMargin
-36240-round-a-rib-s-top-edge-at-a-boss-seam-r2#4 built sampled pin=built owed=TraceMargin
 3650-round-plate-edge-past-a-foot-round-onto-a-curved-rib-r2#0 setback - pin=built NotPlanar
 3655-chamfer-edge-order-box#3 built truth pin=built -
 3662-round-mirror-set-r0-5#2 built sampled pin=built owed=RailBand
@@ -203,6 +202,8 @@
 38397-floor-round-a-hair-under-the-upright-ones#4 built - pin=built -
 38397-floor-round-a-hair-under-the-upright-ones#6 built sampled pin=built owed=TraceContraction
 3868-chamfer-concave-edge-adds-material#3 built truth pin=built -
+38749-chamfer-round-a-slanted-hole-rim#2 built - pin=built -
+38749-chamfer-round-a-slanted-hole-rim#6 refused - pin=built geom_past_side_edge fits 0.3949000
 4055-chamfer-bar-edge-over-joined-pin#3 built truth pin=built - differs=1e-4
 4101-chamfer-tapered-plug-corners#3 built truth pin=built -
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 built sampled pin=built owed=TraceMargin

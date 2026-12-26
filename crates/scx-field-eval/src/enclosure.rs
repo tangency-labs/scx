@@ -1,7 +1,8 @@
 // Written for solidcorex.
 //! Conservative field bounds with shared accounting.
 use super::{
-    Aabb, Error, Evaluator, Field, Frame, Instruction, Interval, Ivl, Meter, Op, at, transpose,
+    Aabb, Error, Evaluator, Field, Frame, Instruction, Interval, Ivl, Meter, Op, QueryError, Stop,
+    at, transpose,
 };
 
 // Enclose the pullback R^T (p-t) in local coordinates. Each subtraction,
@@ -37,22 +38,44 @@ impl Evaluator<'_> {
     // A soft resolution failure (Unknown, Unsupported) is held until every
     // reference is resolved, so it cannot mask a later missing revision.
     pub(super) fn resolve_externals(&self, meter: &Meter) -> Result<Vec<&dyn Field>, Error> {
+        self.bind_externals(meter.as_ref().map(|(_, stop)| *stop))
+            .map_err(|e| e.cause)
+    }
+
+    pub(super) fn bind_externals(
+        &self,
+        stop: Option<&Stop>,
+    ) -> Result<Vec<&dyn Field>, QueryError> {
         let mut fields = Vec::new();
         let mut uncertain = None;
-        for (_, ins, _) in &self.tape {
-            if let Some((_, stop)) = meter {
-                stop.check().map_err(|_| Error::Cancelled)?;
+        let poll = || {
+            if stop.is_some_and(Stop::is_set) {
+                Err(QueryError {
+                    node: None,
+                    cause: Error::Cancelled,
+                })
+            } else {
+                Ok(())
             }
+        };
+        for (_, ins, id) in &self.tape {
+            poll()?;
             if matches!(ins, Instruction::External(..)) {
+                let error = |cause| QueryError {
+                    node: Some(*id),
+                    cause,
+                };
                 match self.leaf(ins) {
                     Ok(field) => fields.push(field),
                     Err(e @ (Error::Unknown | Error::Unsupported)) => {
-                        uncertain.get_or_insert(e);
+                        uncertain.get_or_insert_with(|| error(e));
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(error(e)),
                 }
             }
         }
+        // The last provider can also request a stop while resolving.
+        poll()?;
         match uncertain {
             Some(e) => Err(e),
             None => Ok(fields),
