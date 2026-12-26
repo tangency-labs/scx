@@ -1,0 +1,32 @@
+points 1
+pin 0b976da3bc
+
+point half_the_wall
+  note The rounds of the two sides meet and make the window's rim a half tube: 1734.390231384.
+  mode sample
+  param nurbs off
+  param r 1.0
+  param wall 2.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point half_the_wall_nurbs
+  note NURBS twin of half_the_wall: The rounds of the two sides meet and make the window's rim a half tube: 1734.390231384.
+  row PF9679
+  mode sample
+  param nurbs on
+  param r 1.0
+  param wall 2.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF9679 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input
+
+point strip_left
+  note A flat strip stays between the rounds. V 1758.802633654: Steiner's formula over the core the ball's centre bounds, by Simpson's rule outside both kernels (docs/12). solidcore builds 1758.670879, valid by its own check.
+  mode sample
+  param nurbs off
+  param r 0.5
+  param wall 2.0
+  pin {"area":1849.31936588063,"edges":70,"faces":30,"outcome":"valid","rank":4,"vertices":42,"volume":1758.6708792337151}
+  expect truth 1758.802633654 tol 0.00001 bug curved-wall-window-rounded-comes-out-small

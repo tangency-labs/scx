@@ -1,0 +1,117 @@
+points 1
+pin 0b976da3bc
+
+point ends_disc
+  note The groove's floor and ramp ends on the disc's side.
+  mode sample
+  param edges ends_disc
+  param lean 5.0
+  param nurbs off
+  param r 2.0
+  param ramp 60.0
+  pin {"area":4604.294486237046,"edges":29,"faces":13,"outcome":"valid","rank":4,"vertices":18,"volume":17473.491515076064}
+  expect match
+
+point ends_disc_nurbs
+  note NURBS twin of ends_disc: The groove's floor and ramp ends on the disc's side.
+  mode sample
+  param edges ends_disc
+  param lean 5.0
+  param nurbs on
+  param r 2.0
+  param ramp 60.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+  twin pin groove-end-rounds-on-nets-refused verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input
+
+point ends_flat
+  note The groove's ends on the tip's flat side. A failure: refused; solidcore builds 17449.920619.
+  row PF9632
+  mode sample
+  param edges ends_flat
+  param lean 5.0
+  param nurbs off
+  param r 2.0
+  param ramp 60.0
+  pin {"area":4580.108558245604,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":17,"volume":17449.920618508564}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}
+
+point foot
+  note The half disc's foot alone, between two corners of four edges with a crease. A failure: refused; without the crease (lean 0) it builds.
+  row PF9588
+  mode sample
+  param edges foot
+  param lean 5.0
+  param nurbs off
+  param r 2.0
+  param ramp 60.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":5,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}
+
+point uprights
+  note The half disc's two upright edges. A failure: refused; solidcore builds 17477.725478.
+  row PF9632
+  mode sample
+  param edges uprights
+  param lean 5.0
+  param nurbs off
+  param r 2.0
+  param ramp 60.0
+  pin {"area":4608.390259355909,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":17477.725478313587}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}
+
+point uprights_straight
+  note The two upright edges with no lean, so no crease at their corners. A failure: refused; solidcore builds 17874.578069.
+  row PF9632
+  mode sample
+  param edges uprights
+  param lean 0.0
+  param nurbs off
+  param r 2.0
+  param ramp 60.0
+  pin {"area":4715.940506820777,"edges":28,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":17874.578069057647}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point corner_straight
+  note Groove arc, foot and one upright meet at (18, 0, 0), no lean. A failure: refused; solidcore builds 17953.589354.
+  row PF9632
+  mode sample
+  param edges corner
+  param lean 0.0
+  param nurbs off
+  param r 2.0
+  param ramp 60.0
+  pin {"area":4657.486275892665,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":17953.589353746658}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"geom_run_out","node":5,"outcome":"geom_run_out","rank":0,"volume":null}
+
+point corner
+  note The same three with the design's lean: inward and outward edges with a crease. A failure: both kernels refuse.
+  row PF9588
+  mode sample
+  param edges corner
+  param lean 5.0
+  param nurbs off
+  param r 2.0
+  param ramp 60.0
+  pin {"area":null,"kind":"pin","name":"ContinuesInto","node":5,"outcome":"ContinuesInto","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}
+
+point design
+  note The design's seven edges. A failure: both kernels refuse.
+  row PF9588
+  mode sample
+  param edges all
+  param lean 5.0
+  param nurbs off
+  param r 2.0
+  param ramp 60.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}

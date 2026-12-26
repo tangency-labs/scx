@@ -19,7 +19,8 @@
 //!   `a`'s faces, nothing added or removed);
 //! - `revolved(frame, profile)`, a profile turned the whole way round the frame's z, its points
 //!   `[distance from the axis, height along it]` ([`crate::revolved`], PF7134);
-//! - `extruded(frame, profile, height)`, a profile pulled straight up, and `raised(shape, point,
+//! - `extruded(frame, profile, height)`, a profile (or `bezier_loop([[x, y], ...])`, one Bezier
+//!   curve back to its start, PF9589) pulled straight up, and `raised(shape, point,
 //!   normal, height)`, the outline of `shape`'s one flat face in that plane, read back from its
 //!   edges, pulled up from it ([`crate::extruded`], PF7661);
 //! - `chord_round(body, edges, width)`, a round sized by its chord, and `curvature_round(body,
@@ -122,6 +123,7 @@ use crate::case::{
     Bend, BlendKind, Case, Edges, Expect, Extension, FaceName, Foot, NURBS, Node, Op, Overflow,
     Param, Pick, Place, Point, Range, SmoothNear, Sweep, Value,
 };
+use crate::extruded::{BezierLoop, Drawn};
 use crate::law::{Law, Piece, Rails};
 
 /// The most operations one script run may take.
@@ -203,6 +205,32 @@ fn finite(x: f64, what: &str) -> Fallible<f64> {
         Ok(x)
     } else {
         fail(format!("{what}: not finite"))
+    }
+}
+
+/// `bezier_loop`'s curve from its control points and the parameters it is cut at.
+fn bezier_loop(control: &Array, cuts: &Array) -> Fallible<BezierLoop> {
+    const WHAT: &str = "bezier_loop point";
+    let control = control
+        .iter()
+        .map(
+            |c| match c.read_lock::<Array>().as_deref().map(Vec::as_slice) {
+                Some([x, y]) => Ok([finite(num(x, WHAT)?, WHAT)?, finite(num(y, WHAT)?, WHAT)?]),
+                _ => fail(format!("{WHAT}: not [x, y]")),
+            },
+        )
+        .collect::<Fallible<Vec<_>>>()?;
+    let cuts = cuts
+        .iter()
+        .map(|t| num(t, "bezier_loop cut"))
+        .collect::<Fallible<Vec<_>>>()?;
+    match BezierLoop::new(control, cuts) {
+        Some(b) => Ok(b),
+        None => fail(format!(
+            "bezier_loop: 4 to {} points, the last the first again, and cuts that rise between \
+                 0 and 1",
+            scx_profile::MAX_BEZIER_CTRL
+        )),
     }
 }
 
@@ -1189,19 +1217,36 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         },
     );
     let s = Rc::clone(state);
+    let pull = move |at: Place, profile: Drawn, height: &Dynamic| -> Fallible<Shape> {
+        let height = height_of(height, "extruded height")?;
+        Ok(s.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Node::Extruded(crate::extruded::Extruded {
+                at,
+                profile,
+                height,
+            })))
+    };
+    let pull_loop = pull.clone();
     e.register_fn(
         "extruded",
-        move |at: Place, profile: crate::taper::Profile, height: Dynamic| -> Fallible<Shape> {
-            let height = height_of(&height, "extruded height")?;
-            Ok(s.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(Node::Extruded(crate::extruded::Extruded {
-                    at,
-                    profile,
-                    height,
-                })))
+        move |at: Place, profile: crate::taper::Profile, height: Dynamic| {
+            pull(at, Drawn::Profile(profile), &height)
         },
     );
+    e.register_type_with_name::<BezierLoop>("BezierLoop");
+    e.register_fn(
+        "extruded",
+        move |at: Place, profile: BezierLoop, height: Dynamic| {
+            pull_loop(at, Drawn::BezierLoop(profile), &height)
+        },
+    );
+    e.register_fn("bezier_loop", |control: Array| {
+        bezier_loop(&control, &Array::new())
+    })
+    .register_fn("bezier_loop", |control: Array, cuts: Array| {
+        bezier_loop(&control, &cuts)
+    });
     let s = Rc::clone(state);
     e.register_fn(
         "raised",

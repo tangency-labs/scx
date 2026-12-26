@@ -54,6 +54,25 @@ const TWINS_OWED: [&str; 14] = [
     "torus_groove_rim",
 ];
 
+/// The published cases written since docs/02 4.1 (rule 5): one NURBS twin for each route the case
+/// takes, not one a point, so each has one at least.
+const TWIN_A_ROUTE: [&str; 14] = [
+    "ball_shell_window",
+    "cone_foot_round",
+    "edge_of_one_face",
+    "foot_over_split_lines",
+    "pad_corner_rounds",
+    "ramp_foot_edges",
+    "ramped_groove_disc",
+    "rounds_beside_chamfer",
+    "stacked_splines",
+    "tilted_notch",
+    "tube_on_leg",
+    "tube_window_seam",
+    "two_bosses_on_plate",
+    "waisted_bore_side",
+];
+
 /// PF7275: a point whose solidcore body is marked wrong names a docs/12 entry that holds both
 /// figures, the true volume and solidcore's (its area where nothing is to be built), so nobody
 /// has to judge the body again. Every points file, published or not.
@@ -186,8 +205,14 @@ fn every_point_of_every_published_case_holds() {
             "{name}.points is not canonical: scx-lab points adopt rewrites it"
         );
         // every point has its NURBS twin (PF5997): `scx-lab-pin points add` adds it, `points
-        // twins` adds those missing; the cases in TWINS_OWED are owed theirs
-        let owed = TWINS_OWED.contains(&name.as_str());
+        // twins` adds those missing; the cases in TWINS_OWED are owed theirs, and those in
+        // TWIN_A_ROUTE have one a route
+        let by_route = TWIN_A_ROUTE.contains(&name.as_str());
+        assert!(
+            !by_route || file.points.iter().any(|p| twin_base(&file, p).is_some()),
+            "{name}: no point has a NURBS twin: one for each route the case takes"
+        );
+        let owed = by_route || TWINS_OWED.contains(&name.as_str());
         for p in file.points.iter().filter(|_| !owed) {
             if let Some(v) = scx_lab::points::twin_values(&p.values) {
                 assert!(

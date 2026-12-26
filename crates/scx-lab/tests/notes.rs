@@ -43,9 +43,9 @@ fn the_published_cases_snapshot_and_round_trip() {
     );
     // two_cylinders' first point, as scx-lab-pin takes it
     assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("two_cylinders\tsquare_union\tsample\tblend=none lean=90.0 ")),
+        lines.iter().any(|l| l.starts_with(
+            "two_cylinders\tsquare_union\tsample\tblend=none joint=crossed lean=90.0 "
+        )),
         "{lines:?}"
     );
     // the same snapshot twice: nothing to say but that nothing moved
