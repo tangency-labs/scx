@@ -363,6 +363,54 @@ fn a_cusp_s_two_point_rows_are_its_side_s_pole_and_a_turned_over_span_s_are_not(
     }
 }
 
+/// A rational section of width `3 u² ((1-u) a + u)` (#700). The middle control's
+/// longitudinal offsets cancel at u = 1/2. For a = -1 the whole section there is
+/// one point, even though the span also has the two point-sized rows at its end.
+#[test]
+fn a_rational_section_can_pinch_again_beyond_a_flat_end() {
+    let d = 4.0 * f64::EPSILON;
+    let strip = |a: f64, offset: [f64; 2]| {
+        let [dx, dy] = offset;
+        let row = |x: f64, r: f64, sign: f64| {
+            [
+                [x, 0.0, 0.0],
+                [x + sign * dx, r / 2.0 + sign * dy, 0.0],
+                [x, r, 0.0],
+            ]
+        };
+        let rows = [
+            row(0.0, 0.0, 0.0),
+            row(1.0, 0.0, 1.0),
+            row(2.0, a, -1.0),
+            row(3.0, 3.0, 0.0),
+        ];
+        NurbsSurface::new(
+            clamped(3, &[]),
+            clamped(2, &[]),
+            Net::new(4, 3, rows.concat()).unwrap(),
+            Some(Net::new(4, 3, [1.0, 0.5, 1.0].repeat(4)).unwrap()),
+        )
+        .unwrap()
+    };
+    let sound = nurbs_health(&strip(1.0, [d, 0.0]));
+    assert!(sound.is_healthy(), "{sound:?}");
+    let pinched = strip(-1.0, [d, 0.0]);
+    for v in [0.0, 0.5, 1.0] {
+        assert_eq!(
+            pinched.point([0.5, v], [Approach::Above; 2]).unwrap(),
+            [1.5, 0.0, 0.0]
+        );
+    }
+    let flaw = Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    };
+    assert!(nurbs_health(&pinched).flaws.contains(&flaw));
+    // The same tiny step across instead of along the edge reverses the section
+    // near the side: the middle ordinate starts as -3 d u, the width as 3 u².
+    assert!(nurbs_health(&strip(1.0, [0.0, -d])).flaws.contains(&flaw));
+}
+
 /// Row `PF8076` (t2 1278V): a cubic span, every weight 1.5, whose first row's two stored numerators
 /// differ by `2^-42` though both divide to `1024.0000000000002`, its second one point and the other
 /// two `2^-10` apart. The span's width times 1.5 is `2^-10 t^2 (3 - 2 t) - 2^-42 (1 - t)^3`, below 0 at

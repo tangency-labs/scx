@@ -65,7 +65,8 @@
 //! so the regularity proof cannot clear it. The span may keep more rows that are not points
 //! where they all run the same way across (PF8076): a chamfer between two faces that turn
 //! tangent narrows to its end as the square of the way left, so of a cubic span's four rows
-//! two are the end's point and two are not.
+//! two are the end's point and two are not. A rational section's middle control can differ
+//! along the edge without giving the row any width across it ([`opens_across`]).
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -524,10 +525,10 @@ fn degenerate_row(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<
 
 /// How many rows of the net along `axis` at its low and its high end make a pole of that side (0
 /// for a side that is no such pole), `points` saying which rows are point sized: in the end's whole
-/// Bezier span the rows from the side on that are points, two at least, where each of them is one
-/// control point throughout, the span ends in a knot of full multiplicity (or is the only one) and
-/// the rows left, one at least, are not points. On the span `S(t, .) = (point sum + sum B_k(t) w_k
-/// Q_k(.)) / W(t, .)`, its numerator the stored homogeneous points, with `B_k` the basis functions
+/// Bezier span the rows from the side on are point sized, two at least, the span ends in a knot
+/// of full multiplicity (or is the only one) and the rows left, one at least, are not points.
+/// On the span `S(t, .) = (point sum + sum B_k(t) w_k Q_k(.)) / W(t, .)`, its numerator
+/// the stored homogeneous points, with `B_k` the basis functions
 /// of the rows `Q_k` left, which are 0 on the side only. The point sum has no width where the point
 /// rows' stored homogeneous points are equal (their quotients are rounded, and two that round alike
 /// may differ), so that is asked of them: throughout in the first case below, of each row's first
@@ -535,9 +536,9 @@ fn degenerate_row(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<
 /// is a copy of it. Where the rows left all run one way across ([`one_way`]) and each row's first
 /// and last weights are one, the iso line's two ends share `W`, and each `Q_k` takes them apart by
 /// a positive way along one direction, so their positive sum does too (the knots across clamped, so
-/// the rows' ends are the iso lines'). Either way no other iso line is a point. A row whose points
-/// differ at all, however little, is no such row: near the side it outweighs the rows left, and can
-/// cancel them there. A way whose sign its enclosure does not decide is none.
+/// the rows' ends are the iso lines'). Either way no other iso line is a point. Even a tiny
+/// difference of the point rows' ends can cancel the rows left near the side. Only an interior
+/// control can differ, and then only with the extra proof of [`opens_across`].
 fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2] {
     /// Row `i` along `axis` of `net`, no entries past its end.
     fn along<T: Copy>(net: &Net<T>, axis: ParamAxis, i: usize) -> Vec<T> {
@@ -564,12 +565,6 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         s.weights()
             .is_none_or(|w| along(w, axis, i).windows(2).all(|w| w.first() == w.last()))
     };
-    let ends_weigh_alike = |i: usize| {
-        s.weights().is_none_or(|w| {
-            let w = along(w, axis, i);
-            w.first() == w.last()
-        })
-    };
     // the homogeneous points, a surface without weights its own points at weight 1
     let homogeneous = |i: usize| -> Vec<([f64; 3], f64)> {
         match s.weighted_points().zip(s.weights()) {
@@ -584,10 +579,6 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         }
     };
     let alike = |i: usize| homogeneous(i).windows(2).all(|w| w.first() == w.last());
-    let ends_alike = |i: usize| {
-        let row = homogeneous(i);
-        row.first() == row.last()
-    };
     let one_point = |i: usize| {
         along(s.points(), axis, i)
             .windows(2)
@@ -610,40 +601,82 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         let m = (0..=p)
             .take_while(|&k| row(k).and_then(|i| points.get(i)) == Some(&true))
             .count();
-        let left = || (m..=p).map(|k| row(k).map_or_default(homogeneous));
+        let constant_rows = || (0..m).all(|k| row(k).is_some_and(one_point));
+        let rows = || (0..=p).map(|k| row(k).map_or_default(homogeneous));
         let pole = span
             && (2..=p).contains(&m)
             && (m..=p).all(|k| row(k).and_then(|i| points.get(i)) == Some(&false))
-            && (0..m).all(|k| row(k).is_some_and(one_point))
             && (m == p
+                && constant_rows()
                 && (0..m).all(|k| row(k).is_some_and(alike))
                 && (0..=p).all(|k| row(k).is_some_and(one_weight))
-                || clamped
-                    && (0..m).all(|k| row(k).is_some_and(ends_alike))
-                    && (0..=p).all(|k| row(k).is_some_and(ends_weigh_alike))
-                    && one_way(left()));
+                || clamped && one_way(rows(), m, constant_rows()));
         if pole { m } else { 0 }
     })
 }
 
-/// Whether every one of `rows`, homogeneous control points whose first and last have one weight,
-/// goes from its first to its last by more than [`NET_TOL`] along one direction, the last row's
-/// own way: proved, each way enclosed from the stored numerators.
-fn one_way(rows: impl DoubleEndedIterator<Item = Vec<([f64; 3], f64)>>) -> bool {
+/// Whether every row after the `m` point-sized ones advances by more than [`NET_TOL`] along
+/// the last row's direction. Compare the stored numerators only at equal end weights.
+fn one_way(
+    rows: impl Iterator<Item = Vec<([f64; 3], f64)>>,
+    m: usize,
+    constant_rows: bool,
+) -> bool {
     let rows: Vec<_> = rows.collect();
     let Some([(a, _), .., (b, _)]) = rows.last().map(Vec::as_slice) else {
         return false;
     };
     let d: [f64; 3] = core::array::from_fn(|i| part(b, i) - part(a, i));
     let length = Vec3::new(d[0], d[1], d[2]).length();
-    rows.iter().all(|row| match row.as_slice() {
-        [(a, w), .., (b, _)] => {
-            let way = (0..3).fold(Ivl::from(0.0), |s, i| {
-                s + (Ivl::from(part(b, i)) - Ivl::from(part(a, i))) * Ivl::from(part(&d, i))
-            });
-            way.lo > NET_TOL * w * length
+    let apart = rows
+        .iter()
+        .enumerate()
+        .all(|(i, row)| match row.as_slice() {
+            [a, .., b] if i < m => a == b,
+            [(a, w), .., (b, v)] if w == v => {
+                let way = (0..3).fold(Ivl::from(0.0), |s, i| {
+                    s + (Ivl::from(part(b, i)) - Ivl::from(part(a, i))) * Ivl::from(part(&d, i))
+                });
+                way.lo > NET_TOL * w * length
+            }
+            _ => false,
+        });
+    apart && (constant_rows || opens_across(&rows, m, d))
+}
+
+/// At a flat zero of a round's radius, dividing the middle control by its arc weight
+/// can put it a few ulps away from the feet along the edge (#700). Check progress
+/// across the edge by exact cross multiplication. With weights `[w, v, w]` in every
+/// row the section's projected controls are Bernstein averages of the rows' projections.
+/// Constant in the first `m` rows and strictly increasing in all the others, they are
+/// strictly increasing everywhere off the side. Positive weights preserve that order.
+fn opens_across(rows: &[Vec<([f64; 3], f64)>], m: usize, d: [f64; 3]) -> bool {
+    use scx_num::expansion::Expansion;
+    let Some([(_, w), (_, v), _]) = rows.first().map(Vec::as_slice) else {
+        return false;
+    };
+    if w == v {
+        return false;
+    }
+    let dot = |p: &[f64; 3]| {
+        p.iter().zip(d).fold(Expansion::default(), |sum, (&x, y)| {
+            sum.add(&Expansion::of(x).mul(&Expansion::of(y)))
+        })
+    };
+    rows.iter().enumerate().all(|(i, row)| {
+        let [(a, wa), (b, wb), (c, wc)] = row.as_slice() else {
+            return false;
+        };
+        if wa != w || wb != v || wc != w {
+            return false;
         }
-        _ => false,
+        let middle = dot(b).mul(&Expansion::of(*w));
+        let step = middle.sub(&dot(a).mul(&Expansion::of(*v))).sign();
+        if i < m {
+            step == 0 // the ends are identical
+        } else {
+            step > 0 && dot(c).mul(&Expansion::of(*v)).sub(&middle).sign() > 0
+        }
     })
 }
 
