@@ -6849,6 +6849,60 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
     })
 }
 
+/// A plane continuing into a convex cylinder along a ruling. The
+/// edge is tangent to the cylinder at its end, so there is no chord
+/// to stop the cut on. A spurious pair of roots here would trim the
+/// region against the far side of the *untrimmed* cylinder instead.
+/// Let the body's own faces trim it, with the usual run-on checks.
+fn tangent_flank(body: &Brep, r: &Round, es: &[EdgeId], at: Point3, g: FaceId) -> bool {
+    use crate::fill_past_rim::SQUARE;
+    use scx_brep::FaceSide;
+    let Some(wall) = body.face(g) else {
+        return false;
+    };
+    let Surface::Cylinder(c) = wall.surface() else {
+        return false;
+    };
+    if wall.shell(FaceSide::Front).region().is_solid() == (c.sense().sign() > 0.0) {
+        return false;
+    }
+    let z = c.frame().z().as_vec();
+    let w = at - c.frame().origin();
+    let Some(radial) = unit(w - z * w.dot(z)) else {
+        return false;
+    };
+    if radial.dot(r.dir).abs() > SQUARE {
+        return false;
+    }
+    es.iter().filter_map(|e| body.edge(*e)).any(|e| {
+        if !matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        ) || !e.fins().any(|f| f.face == g)
+        {
+            return false;
+        }
+        e.fins().filter(|f| r.faces.contains(&f.face)).any(|f| {
+            let Some(side) = body.face(f.face) else {
+                return false;
+            };
+            let Surface::Plane(p) = side.surface() else {
+                return false;
+            };
+            let n = p.frame().z().as_vec();
+            let out = if side.shell(FaceSide::Front).region().is_solid() {
+                -n
+            } else {
+                n
+            };
+            out.dot(radial) > 0.0 && out.cross(radial).length() <= SQUARE
+        })
+    })
+}
+
 /// The curved end face `g` (no plane to cap on) of the straight round `r` at `v`: the region
 /// is carried on past the edge's end as far as the part goes ([`run_on`]), and the Boolean
 /// cuts it on `g`'s own surface. Where a rail left its face before `v` (no plane past `g` to
@@ -6865,12 +6919,12 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
 /// `PF3043`), the body lies all around that solid, so a run-on would cross it and cut the
 /// body beyond. The round ends on the surface there instead, as at a vertex of four edges:
 /// the region stops inside the solid and is taken less it ([`end_wall`]).
-/// (`_plan`, `_es` and `_tol` are its caller's, kept so the call in `end_cut` is unchanged.)
+/// (`_plan` and `_tol` are its caller's, kept so the call in `end_cut` is unchanged.)
 #[allow(clippy::too_many_arguments)]
 fn curved_cap(
     _plan: &Plan,
     r: &Round,
-    _es: &[EdgeId],
+    es: &[EdgeId],
     body: &Brep,
     v: VertexId,
     at: Point3,
@@ -6881,7 +6935,8 @@ fn curved_cap(
     // on (`cylinder_end_overflow`'s four, `crease_curved_end`'s pin case): their whole tests
     // cost 5% to 43% more (+0.39G to +2.41G instructions, docs/research/88 PF3039/PF3043
     // review fixes); SD row to be filed
-    if let Some(cut) = end_wall(body, r, v, at, g, None)
+    if !tangent_flank(body, r, es, at, g)
+        && let Some(cut) = end_wall(body, r, v, at, g, None)
         && cut.end_wall.is_some_and(|w| !w.inside)
     {
         return Ok(cut);
@@ -8448,6 +8503,76 @@ fn constant_circle(r: &Round) -> Option<f64> {
     }
 }
 
+/// A cut across a bore can rotate its seam and re-record the full
+/// circle on the opposite planar face. It has not reached that face
+/// if the same oriented circles still bound the same holes and every
+/// other boundary is unchanged. Keep the seam edit in the result's
+/// history.
+fn reseamed_plane(at: &Brep, out: &Brep, id: FaceId) -> bool {
+    let (Some(a), Some(b)) = (at.face(id), out.face(id)) else {
+        return false;
+    };
+    if !matches!(a.surface(), Surface::Plane(_))
+        || a.surface() != b.surface()
+        || a.record().sides != b.record().sides
+        || a.loops().len() != b.loops().len()
+    {
+        return false;
+    }
+    let mut moved = false;
+    for (i, (old, new)) in a.loops().zip(b.loops()).enumerate() {
+        if old.len() != new.len() {
+            return false;
+        }
+        for (x, y) in old.uses().zip(new.uses()) {
+            let (e, f) = (x.edge(), y.edge());
+            if e.id() != f.id() || e.ends() != f.ends() {
+                return false;
+            }
+            if x.record() == y.record()
+                && e.shape() == f.shape()
+                && e.start().point() == f.start().point()
+                && e.end().point() == f.end().point()
+            {
+                continue;
+            }
+            if i == 0
+                || old.len() != 1
+                || e.start().id() != e.end().id()
+                || e.start().point() == f.start().point()
+            {
+                return false;
+            }
+            let circle = |shape: &EdgeShape, sense: Sense| {
+                let EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    interval,
+                } = shape
+                else {
+                    return None;
+                };
+                // Compare as constructed. Subtracting the seam angle back
+                // out of the rounded sum can lose a bit.
+                (interval.max() == interval.min() + std::f64::consts::TAU).then(|| {
+                    (
+                        c.frame().origin(),
+                        c.radius(),
+                        c.frame().z().as_vec() * (c.sense().sign() * sense.sign()),
+                    )
+                })
+            };
+            let Some(before) = circle(e.shape(), x.record().sense) else {
+                return false;
+            };
+            if circle(f.shape(), y.record().sense) != Some(before) {
+                return false;
+            }
+            moved = true;
+        }
+    }
+    moved
+}
+
 /// A face of `body` a run-on region (one cut past an end face `pasts`, [`line_cap`]) changed
 /// that is none of: the edge's faces, a face at one of the edge's ends, the end face run
 /// through, or a face across one of its edges, nor a face a rail of `r`'s chain leaves onto
@@ -8574,7 +8699,7 @@ fn changed_off(
 /// cone or ball each is (geometry promotion, row `PF6194`) and did not cut: the Boolean writes
 /// every net of its result so, however far from the region, and the face keeps its edges, each
 /// as it was. For the checks of what a region reached ([`changed_off`], [`changed_on`]; row
-/// PF6508).
+/// PF6508). Also exclude unchanged planes with a relocated bore seam.
 ///
 /// perf: a pass over the edges of the faces replaced, on each region's Boolean.
 fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c, Changes> {
@@ -8589,6 +8714,9 @@ fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c,
         )
     };
     let rewritten = |f: FaceId| {
+        if reseamed_plane(at, out, f) {
+            return true;
+        }
         let net = |b: &Brep| {
             b.face(f)
                 .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
