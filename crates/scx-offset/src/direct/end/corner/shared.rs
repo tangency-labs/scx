@@ -7,13 +7,19 @@
 
 use super::super::{BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surface, scan};
 use super::{Flats, Round, Run, bounds, comes_back, rounds, run, wall};
-use crate::direct::topology;
+use crate::direct::{Request, topology};
 use crate::thin::outward_plane;
 use scx_brep::{Edge, EdgeId, EdgeShape, Face, Use, Vertex};
+use scx_curve::Curve;
+use scx_local::Motion;
 use scx_num::budget::Budget;
-use scx_num::frame::Frame;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector3d::Vec3;
+use scx_surface::Cylinder;
 
 /// An edge of a bar that an edit may take out of the wall.
 pub(in crate::direct) struct Shared<'a> {
@@ -116,19 +122,21 @@ fn find<'a>(
     Some(out)
 }
 
-/// Refuse the body `made` of `b` by an edit of `faces` where an edge of `shared`
+/// Refuse the body `made` of `b` by the edit `request` of `faces` where an edge of `shared`
 /// is not held to stand in the wall, and the wall may come back there. Half the
 /// resolution further out it stands on the wall.
 pub(in crate::direct) fn stays(
     shared: &[Shared<'_>],
     b: &Brep,
-    faces: &[FaceId],
+    (faces, request): (&[FaceId], Request<'_>),
     made: &Done<Moved>,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<(), OffsetError> {
     for it in shared {
-        let clear = scan(cx, budget, |tick| holds(it, b, faces, made, tick))?;
+        let clear = scan(cx, budget, |tick| {
+            holds(it, b, (faces, request), made, tick)
+        })?;
         if clear != Some(true) {
             return Err(topology(&it.pair));
         }
@@ -136,24 +144,62 @@ pub(in crate::direct) fn stays(
     Ok(())
 }
 
+/// The cylinders that the patches of `round` lie on after the edit; one that is
+/// sent to another analytic surface is a wall no more. The edit says it, not the
+/// first patch that can be read: a patch that stays keeps its cylinder, and one
+/// that is moved takes it along. None where a patch is sent to a net that is not
+/// read as a round wall, so that nothing is known of it.
+fn walls(
+    round: &Round,
+    (faces, request): (&[FaceId], Request<'_>),
+    made: &Done<Moved>,
+) -> Option<Vec<(Frame, f64)>> {
+    let old = (round.at, round.r);
+    let rigid = |by: &Affine| {
+        let c = Cylinder::new(old.0, Length::from_mm(old.1), Sense::Forward).ok()?;
+        match Surface::Cylinder(c).transformed(by).ok()?.0 {
+            Surface::Cylinder(c) => Some((*c.frame(), c.radius().mm())),
+            _ => None,
+        }
+    };
+    let mut out = Vec::new();
+    for &id in &round.patches {
+        let to = match request {
+            _ if !faces.contains(&id) => old,
+            // An outer wall faces away from its axis.
+            Request::Motion(Motion::Offset(d)) => (old.0, old.1 + d.mm()),
+            Request::Motion(by) => rigid(&by.rigid()?)?,
+            Request::Supports(with) => match &with.iter().find(|w| w.0 == id)?.1 {
+                Surface::Cylinder(c) => (*c.frame(), c.radius().mm()),
+                Surface::Nurbs(_) => {
+                    let zone = made.body.resolution().zone().mm();
+                    let now = made.changes.faces.kept(id);
+                    let mut read = None;
+                    for f in now {
+                        let at = wall(&made.body, made.body.face(f)?, false, zone)?;
+                        out.push(at);
+                        read = Some(at);
+                    }
+                    read?
+                }
+                _ => continue,
+            },
+        };
+        out.push(to);
+    }
+    Some(out)
+}
+
 fn holds(
     it: &Shared<'_>,
     b: &Brep,
-    faces: &[FaceId],
+    edit: (&[FaceId], Request<'_>),
     made: &Done<Moved>,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<bool> {
     let (body, kept) = (&made.body, &made.changes.faces);
     let zone = b.resolution().zone().mm();
-    let mut at = (it.round.at, it.round.r);
-    // The edit may move the wall too. One that is round no more is no bar.
-    if it.round.patches.iter().any(|f| faces.contains(f)) {
-        let mut now = it.round.patches.iter().flat_map(|&f| kept.kept(f));
-        let Some(to) = now.find_map(|f| wall(body, body.face(f)?, false, zone)) else {
-            return Some(true);
-        };
-        at = to;
-    }
+    let walls = walls(&it.round, edit, made);
     let [mine, next] = it.pair.map(|f| kept.kept(f));
     let others: BTreeSet<EdgeId> = (it.others.iter())
         .flat_map(|&e| made.changes.edges.kept(e))
@@ -164,7 +210,13 @@ fn holds(
         if others.contains(&e.id()) || !e.fins().any(|f| next.contains(&f.face)) {
             continue;
         }
-        if !within(e, at, 0.5 * zone, tick)? {
+        // Where the patches come to lie on different cylinders, which of them runs on
+        // to the edge is not known: it has to stand in all.
+        let mut stands = walls.is_some();
+        for &at in walls.iter().flatten() {
+            stands = stands && within(e, at, 0.5 * zone, tick)?;
+        }
+        if !stands {
             let flats = Flats::of(b, tick)?;
             let back = comes_back(b, &it.round, it.pair, &it.run, &flats, tick);
             return Some(back == Some(false));
@@ -181,24 +233,20 @@ fn within(
     spare: f64,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<bool> {
-    // An edge that needs more pieces than this runs along the limit itself.
-    const PIECES: usize = 4096;
-    let (o, x, y) = (at.origin(), at.x().as_vec(), at.y().as_vec());
     // The square of the furthest that something off by `off` may stand out.
     let limit = |off: f64| {
         let l = Ivl::from(r) + Ivl::from(spare) - Ivl::from(off);
         (l.lo > 0.).then(|| (l * l).lo)
     };
-    let out = |p: Point3| {
-        let [a, b, c] =
-            [(p.x, o.x), (p.y, o.y), (p.z, o.z)].map(|(p, o)| Ivl::from(p) - Ivl::from(o));
-        let along = |d: Vec3| a * Ivl::from(d.x) + b * Ivl::from(d.y) + c * Ivl::from(d.z);
-        let (u, v) = (along(x), along(y));
-        (u * u + v * v).hi
-    };
     let corner = |v: Vertex<'_>| {
         let off = v.accuracy().map_or(0., |a| a.acc.length().mm());
-        limit(off).is_some_and(|most| out(v.point()) <= most)
+        let (p, o) = (v.point(), at.origin());
+        let from = Vec3::new(
+            Ivl::from(p.x) - Ivl::from(o.x),
+            Ivl::from(p.y) - Ivl::from(o.y),
+            Ivl::from(p.z) - Ivl::from(o.z),
+        );
+        limit(off).is_some_and(|most| across(&at, from).hi <= most)
     };
     if ![e.start(), e.end()].into_iter().all(corner) {
         return Some(false);
@@ -209,31 +257,97 @@ fn within(
     let Some(most) = limit(e.accuracy().map_or(0., |a| a.acc.length().mm())) else {
         return Some(false);
     };
+    runs_within(curve, *interval, &at, most, tick)
+}
+
+/// The square of the distance from the axis of `at` of a point that is `from` its
+/// origin.
+fn across(at: &Frame, from: Vec3<Ivl>) -> Ivl {
+    let along =
+        |d: Vec3| from.x * Ivl::from(d.x) + from.y * Ivl::from(d.y) + from.z * Ivl::from(d.z);
+    let (u, v) = (along(at.x().as_vec()), along(at.y().as_vec()));
+    u * u + v * v
+}
+
+/// Whether the square of the distance from the axis of `at` is proved no more than
+/// `most` all along the stored `curve` over `interval`. No other curve is made of
+/// it: far from the origin a net cut to the interval, or a point rounded, stands
+/// off the stored one by more than the distances told apart here.
+fn runs_within(
+    curve: &Curve,
+    interval: Extent1d,
+    at: &Frame,
+    most: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<bool> {
+    // An edge that needs more pieces than this runs along the limit itself.
+    const PIECES: usize = 4096;
+    let o = at.origin();
     // A line stands furthest out at an end of it.
-    if curve.as_line().is_some() {
+    if let Curve::Line(_) = curve {
         let mut ends = [interval.min(), interval.max()].into_iter();
-        return Some(ends.all(|t| out(curve.point(t)) <= most));
+        return Some(ends.all(|t| across(at, curve.point_about(Ivl::from(t), o)).hi <= most));
     }
-    let Ok(net) = curve.nurbs_over(*interval) else {
-        return Some(false);
+    let range = |a: f64, c: f64| match curve {
+        Curve::Nurbs(net) => net.radial_sq_range(a, c, o, at.x().as_vec(), at.y().as_vec()),
+        _ => Some(across(at, curve.point_about(Ivl::new(a, c), o))),
     };
-    let whole = net.domain();
-    let mut left = vec![(whole.min(), whole.max())];
+    let mut left = vec![(interval.min(), interval.max())];
     let mut pieces = 0;
     while let Some((a, c)) = left.pop() {
         tick()?;
         pieces += 1;
-        let Some(range) = net.radial_sq_range(a, c, o, x, y) else {
+        let Some(range) = range(a, c) else {
             return Some(false);
         };
         if range.hi <= most {
             continue;
         }
         let mid = a + 0.5 * (c - a);
-        if range.lo > most || pieces > PIECES || !(a < mid && mid < c) {
+        // Not a number is no distance either.
+        if range.lo > most || !range.is_finite() || pieces > PIECES || !(a < mid && mid < c) {
             return Some(false);
         }
         left.extend([(mid, c), (a, mid)]);
     }
     Some(true)
+}
+
+/// Far from the origin the coordinates step by more than the resolution. A curve cut to its
+/// edge's interval, or a point of it, is rounded there; the stored curve isn't (review 1321B).
+#[test]
+#[allow(clippy::unwrap_used)]
+fn an_edge_far_from_the_origin_is_read_as_it_is_stored() {
+    use scx_curve::Line;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    for h in [0., 137_438_953_472., 274_877_906_944.] {
+        // 2^-14: the step of the coordinates at 2^38, the last of these.
+        let u = 1. / 16_384.;
+        let at = Frame::new(Point3::new(h, 0., 0.), Vec3::Z, Vec3::X).unwrap();
+        let most = (11. + 1e-5) * (11. + 1e-5);
+        let reads = |curve: &Curve, a: f64, c: f64| {
+            let over = Extent1d::new(a, c).unwrap();
+            runs_within(curve, over, &at, most, &mut || Some(())).unwrap()
+        };
+        let net = |offs: &[f64]| {
+            let points = offs.iter().zip([-8.5, 8.5, 25.5]);
+            let points = points.map(|(k, z)| [h + 11. + u * k, 0., z]).collect();
+            let p = offs.len() - 1;
+            let knots = [vec![0.; p + 1], vec![1.; p + 1]].concat();
+            let net = NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points, None).unwrap();
+            Curve::Nurbs(std::sync::Arc::new(net))
+        };
+        // 11 + u / 4 at a quarter; both ends are 2 u inside.
+        assert!(!reads(&net(&[-2., 7., -20.]), 0., 0.5), "{h}");
+        assert!(reads(&net(&[-2., 1., -20.]), 0., 0.5), "{h}");
+        assert!(!reads(&net(&[0., 1.]), 0., 0.3), "{h}");
+        assert!(reads(&net(&[0., -1.]), 0., 0.3), "{h}");
+        let line = |k: f64| {
+            let from = Point3::new(h + 11., 0., -8.5);
+            Curve::Line(Line::new(from, Vec3::new(k * u, 0., 17.)).unwrap())
+        };
+        assert!(!reads(&line(0.375), 0., 1.), "{h}");
+        assert!(reads(&line(-0.375), 0., 1.), "{h}");
+    }
 }

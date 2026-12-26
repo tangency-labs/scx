@@ -1108,7 +1108,7 @@ fn construct(
     let shared = end::corner::shared::of(body, faces, cx, &mut remaining)?;
     let mut made = without_corners(body, faces, request, closes, cx, &mut remaining)?;
     let before = remaining.used();
-    end::corner::shared::stays(&shared, body, faces, &made, cx, &mut remaining)?;
+    end::corner::shared::stays(&shared, body, (faces, request), &made, cx, &mut remaining)?;
     made.report = made.report.plus_work(remaining.used() - before);
     Ok(made)
 }

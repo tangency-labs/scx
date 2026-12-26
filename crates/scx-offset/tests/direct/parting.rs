@@ -1353,3 +1353,72 @@ fn a_curved_flat_parts_from_the_next_only_where_their_edge_leaves_the_bar() {
         look(made, true, 0., "arched end");
     }
 }
+
+/// A third flat parts the wall into two faces. An edit that moves the wall too says where each
+/// of the two goes. Sent to different cylinders they say nothing of which runs on between the
+/// first two flats, whichever is stored or picked first, so the edge has to stand in both.
+#[test]
+fn a_wall_in_two_faces_that_moves_with_the_flats_counts_whole() {
+    in_both(|cx| {
+        // The bar with the wider wall, cut anew.
+        let mut round = scx_make::cylinder(&frame(0., 0., -8.5), mm(12.), mm(17.), cx)
+            .unwrap()
+            .body;
+        for (degrees, h) in [(0., 10.7), (40., 10.), (200., 10.)] {
+            round = flat(&round, degrees, Vec3::Y, h, cx);
+        }
+        let v12 = valid(&round, cx);
+        for flats in [
+            [(0., 10.), (40., 10.), (200., 10.)],
+            [(200., 10.), (40., 10.), (0., 10.)],
+        ] {
+            let bar = stock(&flats, 8.5, cx);
+            let [x, y] = [0., 40.].map(|a| facing(&bar, at(a)));
+            let walls: Vec<FaceId> = bar
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .map(scx_brep::Face::id)
+                .collect();
+            let &[p, q] = walls.as_slice() else {
+                panic!("two faces");
+            };
+            let wide = |r: f64| {
+                let on = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+                let forward = scx_num::frame::Sense::Forward;
+                Surface::Cylinder(scx_surface::Cylinder::new(on, mm(r), forward).unwrap())
+            };
+            let out = |d: f64| {
+                let go = Affine::translation(at(0.) * d);
+                bar.face(x).unwrap().surface().transformed(&go).unwrap().0
+            };
+            for [p, q] in [[p, q], [q, p]] {
+                // With the first flat out by 0.7 the edge stands at 11.0617.
+                for (r, s, d, held) in [
+                    (12., 12., 0.7, true),
+                    (12., 11., 0.7, false),
+                    (11., 12., 0.7, false),
+                    (12., 11.02, 0.7, false),
+                    (12., 11., 0.5, true),
+                    (11.02, 11.02, 0.7, false),
+                ] {
+                    let with = [(p, wide(r)), (x, out(d)), (q, wide(s))];
+                    let made = direct::replace_faces(&bar, &with, cx);
+                    if !held {
+                        let e = format!("{:?}", made.unwrap_err());
+                        assert!(e.contains("TopologyChanges"), "{r} {s} {d} {e}");
+                        for id in [x, y] {
+                            assert!(e.contains(&format!("{id:?}")), "{r} {s} {d} {e}");
+                        }
+                        continue;
+                    }
+                    let made = made.unwrap();
+                    assert_eq!(made.body.faces().count(), 7, "{r} {s} {d}");
+                    let v = valid(&made.body, cx);
+                    if r == s {
+                        assert!((v - v12).abs() < 1e-6, "{v} {v12}");
+                    }
+                }
+            }
+        }
+    });
+}
