@@ -19,6 +19,8 @@
 //!   about that root is kept, as it decides where the crossing is a smooth seam's double
 //!   root (read across the edge's fence), and a proved root's point and bound are the
 //!   certified ones.
+//! - Where that test proves nothing and no fence, iso line or graph reads the edge, the side
+//!   of the edge itself the `f64` feet lie on is read ([`Leaver::beyond_edge`], row PF9706).
 //!
 //! A sampled crossing's bound is measured, not proved: the farthest the foot moves over
 //! the root's window. The candidates, fences, seams, the screen and the first along the
@@ -42,7 +44,7 @@ use scx_surface::Surface;
 use scx_surface::blend::FeetNear;
 
 use super::patch::{point_jet, soft};
-use super::{Candidate, Gauge, Leave, Leaver, Root, leave_read, seed, up};
+use super::{Best, Candidate, Gauge, Leave, Leaver, Root, Unsettled, leave_read, seed, up};
 use crate::{Run, TraceError};
 
 /// The most steps narrowing a window: each Illinois step at least halves it within two, so
@@ -241,7 +243,9 @@ impl Leaver<'_, '_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Root, TraceError> {
-        let root = self.narrowed(licence, c, gauge, window, budget)?;
+        let root = self.narrowed(licence, c, window, budget, |f, _| {
+            Ok(self.value_sampled(licence, gauge, f))
+        })?;
         let beside = self.beside(licence, c, &root, budget, stop)?;
         Ok(Root { beside, ..root })
     }
@@ -325,6 +329,134 @@ impl Leaver<'_, '_> {
         Ok(on.then_some((near[1], moved)))
     }
 
+    /// Row `PF9706`: whether the rail goes over candidate `c`'s edge, read on the edge itself: the
+    /// side of it the rail's `f64` feet lie on ([`Self::off_edge`]), where the square system is
+    /// undecided and no fence, iso line or graph reads the edge. The pin classifies its rail on
+    /// the face so (`curve_on_classify_cached`), whatever the face across.
+    ///
+    /// A rail that goes over is seen on one side before and on the other after, each time farther
+    /// from the edge than the edge's own accuracy: a rail that touches the edge, or runs along it,
+    /// never is, and nor is a smooth seam's double root taken for one, as the surface across is
+    /// not read. The window is the march's bracket, widened both ways up to [`super::WIDEN`]
+    /// times where the feet at its ends are still within the accuracy.
+    ///
+    /// Where no side changes, every foot over the march's bracket is on one side, on the edge, or
+    /// past the edge's end: no crossing of this edge, passed over as an analytic face whose form
+    /// keeps its sign is. A foot not found there leaves the crossing undecided.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn beyond_edge(
+        &self,
+        licence: &Licence<'_>,
+        (k, c): (usize, &Candidate<'_>),
+        (seams, bracket, end): (bool, [f64; 2], usize),
+        best: &mut Option<Best>,
+        (fenced, kinked): (&mut Vec<usize>, &mut Vec<usize>),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Unsettled, TraceError> {
+        let [t_in, t_out] = bracket;
+        let scale = self.station(t_in, budget)?.offsets();
+        let scale = scale[0].abs().max(scale[1].abs());
+        let smooth = match crate::sides(self.body, c.edge, scale, budget, stop) {
+            Err(TraceError::Smooth { .. }) => true,
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            Ok(_) => false,
+            Err(_) => return Ok(Unsettled::Refused),
+        };
+        if smooth && !seams {
+            // read in the pass that reads seams, as an iso line's
+            return Ok(Unsettled::Passed);
+        }
+        // `missed` is set where a foot or its side is not read
+        let side = |t: f64, missed: &mut bool, budget: &mut Budget| {
+            let Some(f) = soft(self.feet(licence, t, budget))? else {
+                *missed = true;
+                return Ok(None);
+            };
+            Ok::<_, TraceError>(match self.off_edge(licence, c, &f, budget, stop)? {
+                Beside::Off(g) if g.abs() <= c.accuracy => Some(0.0),
+                Beside::Off(g) => Some(g),
+                Beside::PastEnd => None,
+                Beside::Unread => {
+                    *missed = true;
+                    None
+                }
+            })
+        };
+        let mut missed = false;
+        let mut window = first_change(licence, bracket, SCAN, |t| side(t, &mut missed, budget))?;
+        let mut reach = t_out - t_in;
+        for _ in 0..super::WIDEN {
+            if window.is_some() {
+                break;
+            }
+            let wide = [t_in - reach, t_out + reach];
+            window = first_change(licence, wide, SCAN, |t| side(t, &mut false, budget))?;
+            reach *= 2.0;
+        }
+        let Some(window) = window else {
+            return Ok(if missed {
+                Unsettled::Refused
+            } else {
+                Unsettled::Passed
+            });
+        };
+        let root = self.narrowed(licence, c, window, budget, |f, budget| {
+            Ok(match self.off_edge(licence, c, f, budget, stop)? {
+                Beside::Off(g) => Some(g),
+                Beside::PastEnd | Beside::Unread => None,
+            })
+        })?;
+        let beside = self.beside(licence, c, &root, budget, stop)?;
+        if !self.offer(best, k, c, Root { beside, ..root }, end, budget, stop)? {
+            return Ok(Unsettled::Refused);
+        }
+        if smooth {
+            fenced.push(k);
+        } else {
+            kinked.push(k);
+        }
+        Ok(Unsettled::Read)
+    }
+
+    /// Where the rail's foot `f` lies from candidate `c`'s edge on the support: its distance from
+    /// the edge's nearest point across the edge, along `T x N` (`T` the edge's tangent there, `N`
+    /// the support's normal at the foot), one sign on each side.
+    fn off_edge(
+        &self,
+        _licence: &Licence<'_>,
+        c: &Candidate<'_>,
+        f: &FeetNear,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Beside, TraceError> {
+        let (Some(&p), Some(&uv)) = (f.feet.get(self.j), f.uv.get(self.j)) else {
+            return Ok(Beside::Unread);
+        };
+        budget.charge(1)?;
+        let domain = Extent1d::new(c.interval[0], c.interval[1]);
+        let on = match c.curve.invert_within(p, domain.as_ref(), budget, stop) {
+            Ok(Inversion::Inside(on)) => on,
+            Ok(Inversion::Outside(_)) => return Ok(Beside::PastEnd),
+            Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+            Err(_) => return Ok(Beside::Unread),
+        };
+        let Some((_, su, sv)) = point_jet(self.surface, uv, uv) else {
+            return Ok(Beside::Unread);
+        };
+        let tangent = c.curve.jet::<1>(on.at, Approach::Above).d[0];
+        let Some(across) = tangent.cross(su.cross(sv)).normalized() else {
+            return Ok(Beside::Unread);
+        };
+        let g = (p - on.point).dot(across.as_vec());
+        Ok(if g.is_finite() {
+            Beside::Off(g)
+        } else {
+            Beside::Unread
+        })
+    }
+
     /// The crossing of `g` between the feet `a` and `b`, whose signs differ: regula falsi
     /// with the Illinois step (a bisection where the window did not halve over the last
     /// step), to a few ulps of `t` or a foot where `g` is zero. Its point is the foot at the
@@ -333,9 +465,9 @@ impl Leaver<'_, '_> {
         &self,
         licence: &Licence<'_>,
         c: &Candidate<'_>,
-        gauge: Gauge<'_>,
         [ta, tb]: [f64; 2],
         budget: &mut Budget,
+        mut g_at: impl FnMut(&FeetNear, &mut Budget) -> Result<Option<f64>, TraceError>,
     ) -> Result<Root, TraceError> {
         let grazing = TraceError::Grazing {
             edge: self.run.lead(),
@@ -343,9 +475,8 @@ impl Leaver<'_, '_> {
         };
         let mut a = self.feet(licence, ta, budget)?;
         let mut b = self.feet(licence, tb, budget)?;
-        let mid = |f: &FeetNear| self.value_sampled(licence, gauge, f);
-        let mut ga = mid(&a).ok_or(grazing)?;
-        let mut gb = mid(&b).ok_or(grazing)?;
+        let mut ga = g_at(&a, budget)?.ok_or(grazing)?;
+        let mut gb = g_at(&b, budget)?.ok_or(grazing)?;
         // the bracket's signs are proved opposite; at `f64` feet an end within rounding of
         // the crossing may read zero or the other side, where the end itself is the root
         if (ga > 0.0) == (gb > 0.0) || ga == 0.0 || gb == 0.0 {
@@ -374,7 +505,7 @@ impl Leaver<'_, '_> {
                 0.5 * (a.t + b.t)
             };
             let f = self.feet(licence, t, budget)?;
-            let g = mid(&f).ok_or(grazing)?;
+            let g = g_at(&f, budget)?.ok_or(grazing)?;
             if g == 0.0 {
                 let point = f.feet.get(self.j).copied().ok_or_else(|| self.unproved())?;
                 return Ok(Root::at(Ivl::from(t), point, 0.0));
@@ -405,6 +536,16 @@ impl Leaver<'_, '_> {
             .fold(0.0_f64, |m, q| m.max((*q - point).length()));
         Ok(Root::at(Ivl::new(a.t, b.t), point, up(far)))
     }
+}
+
+/// Where a rail's foot lies from an edge of its face ([`Leaver::off_edge`]).
+enum Beside {
+    /// How far across the edge, signed by the side.
+    Off(f64),
+    /// Its nearest point on the edge's curve is past the edge's ends: it is not beside the edge.
+    PastEnd,
+    /// The foot, the edge's nearest point or a direction there is not read.
+    Unread,
 }
 
 /// The reach along the spine of `places` in space, at the spine's `speed`; `None` where the speed

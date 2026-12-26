@@ -1479,7 +1479,7 @@ Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decis
 ### `LeaveCross`
 
 - Class: `decision`
-- Proof deferred: each crossing of an analytic face, a fence or an iso line narrowed by a proved slope and interval Newton on certified stations, and each NURBS crossing's Newton on certified stations, which scx has under Prove; a re-run under `Proofs::Prove` replaces the leave.
+- Proof deferred: each crossing of an analytic face, a fence or an iso line narrowed by a proved slope and interval Newton on certified stations, and each NURBS crossing's Newton on certified stations, which scx has under Prove; a re-run under `Proofs::Prove` replaces the leave. For a crossing read by its side of the edge: its sides proved, which Prove does not have yet (it refuses there).
 - Sites: 1: `scx-blend/src/leave.rs (leave_fenced)`
 
 ### `JoinedGap`
