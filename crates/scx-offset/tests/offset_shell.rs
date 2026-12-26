@@ -21,7 +21,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{
     Join, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy, Thicken, WallLimit,
@@ -355,6 +355,47 @@ fn a_cylinder_shells_open_at_its_top() {
         held(
             || shelled(&m.body, &top, t).unwrap().body,
             PI * (r + t) * (r + t) * (h + t) - PI * r * r * h,
+        );
+    }
+}
+
+/// The inward parallel of this ellipse is regular below the tip radius b²/a = 1.96 mm (#35).
+/// Its area follows from Steiner's formula. Only the bottom shortens the open cavity.
+#[test]
+fn an_elliptic_prism_shells_just_below_the_tip_radius() {
+    let (a, b, h) = (100.0, 14.0, 40.0);
+    let half = |x| {
+        Segment::ellipse(
+            p(0.0, 0.0),
+            Vec2::new(a, 0.0),
+            b / a,
+            [p(x, 0.0), p(-x, 0.0)],
+            Sense::Forward,
+        )
+    };
+    let region = Region::new(vec![half(a), half(-a)], vec![], doc().resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(h));
+    let m = scx_make::extrude(&region, &plain(), span, &mut PlainCx::new().cx(&doc())).unwrap();
+    let area = PI * a * b;
+    let perimeter = 4.0 * a * scx_testkit::ssi_truth::ellip_e(1.0 - b * b / (a * a));
+    for t in [1.94, 1.95] {
+        let body = shelled(&m.body, &[m.faces.end], -t)
+            .unwrap_or_else(|e| panic!("wall {t}: {e:?}"))
+            .body;
+        let check = with_cx(|cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
+        assert!(
+            check.class == Class::Solid && check.is_proved(),
+            "wall {t}: {check:?}"
+        );
+        assert_eq!(body.face(m.faces.end).unwrap().loops().len(), 2);
+        let cavity = area - perimeter * t + PI * t * t;
+        let want = area * h - cavity * (h - t);
+        let got = vol(&body);
+        // Compare at the reported precision of 0.01 mm³, using the unrounded perimeter.
+        assert_eq!(
+            (100.0 * got).round(),
+            (100.0 * want).round(),
+            "wall {t}: {got} != {want}"
         );
     }
 }
