@@ -5,7 +5,7 @@
 
 use super::super::{Motion, Request, own, stage, tick, topology};
 use super::{Brep, Cx, Done, FaceId, FaceSide, Length, Moved, OffsetError, Surface};
-use scx_brep::{EdgeShape, op::Report};
+use scx_brep::{EdgeShape, Origin, Origins, op::Report};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_surface::Sphere;
@@ -143,11 +143,67 @@ pub(in crate::direct) fn recut(
         },
         |d| Some(&d.report),
     )?;
-    cx.metered(budget, |cx| {
+    let Some(mut made) = cx.metered(budget, |cx| {
         super::contact::accept(&base.body, &cut.body, &cut.changes, ids, cx)?;
-        let made = super::finish_on(&[(*id, Surface::Sphere(new))], base.then(cut.kind()), cx)?;
-        Ok(made.map(own))
-    })
+        super::finish_on(&[(*id, Surface::Sphere(new))], base.then(cut.kind()), cx)
+    })?
+    else {
+        return Ok(None);
+    };
+    super::super::end::scan(cx, budget, |pay| carry_windows(body, *id, &mut made, pay))?
+        .ok_or_else(|| topology(ids))?;
+    Ok(Some(own(made)))
+}
+
+/// A convex stock wall has at most one inner loop from the ball.
+/// A complete window that stays open keeps its wall. Transfer its
+/// rim across the temporary closure, never to a different wall or to
+/// the outer boundary of a notch.
+fn carry_windows(
+    body: &Brep,
+    sphere: FaceId,
+    made: &mut Done<Moved>,
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
+    for wall in body.faces() {
+        pay()?;
+        if wall.id() == sphere || wall.loops().len() != 2 {
+            continue;
+        }
+        let old = wall.loops().nth(1)?;
+        let Some(new) = made.body.face(wall.id()).and_then(|f| f.loops().nth(1)) else {
+            continue;
+        };
+        // A chart seam can split a circle. Only assign individual
+        // pieces if the old or the new rim is a single edge.
+        if old.len() != 1 && new.len() != 1 {
+            continue;
+        }
+        let mut edges = Vec::new();
+        let mut vertices = Vec::new();
+        for u in old.uses() {
+            pay()?;
+            edges.push(Origin::Edge(u.edge().id()));
+            vertices.push(Origin::Vertex(u.start().id()));
+        }
+        for u in new.uses() {
+            pay()?;
+            inherit(&mut made.changes.edges.created, u.edge().id(), &edges)?;
+            inherit(
+                &mut made.changes.vertices.created,
+                u.start().id(),
+                &vertices,
+            )?;
+        }
+    }
+    Some(())
+}
+
+fn inherit<I: Ord + Copy>(created: &mut [(I, Origins)], id: I, from: &[Origin]) -> Option<()> {
+    let index = created.binary_search_by_key(&id, |x| x.0).ok()?;
+    let (_, sources) = created.get_mut(index)?;
+    *sources = Origins::new(sources.iter().chain(from).copied().collect());
+    Some(())
 }
 
 /// The two surviving pieces of each interrupted ridge must be

@@ -2727,3 +2727,50 @@ fn split_and_rejoin_the_mouth_of_a_spherical_recess() {
         );
     }
 }
+
+/// A third window on y = 10 stays open as the two other windows meet
+/// and separate. Its circle and seam vertex must remain selectable.
+#[test]
+fn a_persistent_window_keeps_its_rim_across_a_ridge_edit() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let block = scx_make::block(&frame(-10., -10., -10.), [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let tool = scx_make::sphere(&frame(-7., 5.5, 6.), mm(4.8), cx)
+        .unwrap()
+        .body;
+    let mut body = scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let window = |b: &Brep| {
+        let sphere = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap();
+        let rim = sphere
+            .uses()
+            .find(|u| {
+                u.edge().start().id() == u.edge().end().id()
+                    && (u.start().point().y - 10.).abs() < 1e-8
+            })
+            .unwrap();
+        (sphere.id(), rim.edge().id(), rim.start().id())
+    };
+    for dr in [-0.5, 0.5] {
+        let (sphere, edge, vertex) = window(&body);
+        let done = direct::move_faces(&body, &[sphere], Motion::Offset(mm(dr)), cx).unwrap();
+        let (next, rim, seam) = window(&done.body);
+        assert_eq!(done.changes.faces.kept(sphere), [next]);
+        assert_eq!(done.changes.edges.kept(edge), [rim]);
+        assert_eq!(done.changes.vertices.kept(vertex), [seam]);
+        for u in body.face(sphere).unwrap().uses() {
+            if u.edge().id() != edge {
+                assert!(!done.changes.edges.kept(u.edge().id()).contains(&rim));
+                assert!(!done.changes.vertices.kept(u.start().id()).contains(&seam));
+            }
+        }
+        body = done.body;
+    }
+}
