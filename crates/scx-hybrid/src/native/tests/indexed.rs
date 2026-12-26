@@ -364,3 +364,43 @@ fn unresolved_plate_rim_still_has_positive_clearance() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn point_bounds_use_the_region_even_when_outer_planes_allow_both_signs() -> Result<(), Error> {
+    let src = drilled_plate()?;
+    let stop = Stop::new();
+    // A bore, solid web, exact wall, then a point above the cap. The web
+    // is midway between two bores and has no unique closest point.
+    for (x, z, d) in [(4., 3.5, 1.), (8., 3.5, -3.), (5., 3.5, 0.), (8., 8., 1.)] {
+        let p = Point3::new(x, 4., z);
+        let mut work = Budget::unlimited();
+        let bounds = src.distance_bounds_at(p, &mut work, &stop)?;
+        assert!(bounds.lo <= d && d <= bounds.hi, "{p:?} {bounds:?}");
+        if d < 0. {
+            assert!(bounds.hi <= 0.);
+        }
+        if d > 0. {
+            assert!(bounds.lo >= 0.);
+        }
+        if d == 0. {
+            assert!(bounds.lo < 0. && bounds.hi > 0.);
+        }
+        let run = |n| src.distance_bounds_at(p, &mut Budget::new(n), &stop);
+        assert_eq!(run(work.used()), Ok(bounds));
+        assert_eq!(run(work.used() - 1), Err(Error::Limit));
+        if z == 3.5 {
+            assert!(work.used() > 1 + src.faces.len() as u64);
+        }
+    }
+    let mut work = Budget::unlimited();
+    assert_eq!(
+        src.distance_bounds_at(Point3::from([f64::NAN; 3]), &mut work, &stop),
+        Err(Error::Invalid)
+    );
+    stop.set();
+    assert_eq!(
+        src.distance_bounds_at(Point3::new(4., 4., 3.5), &mut work, &stop),
+        Err(Error::Cancelled)
+    );
+    Ok(())
+}
