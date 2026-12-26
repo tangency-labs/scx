@@ -548,7 +548,8 @@ mod tests {
             let mid = Point3::ORIGIN
                 + ((a - Point3::ORIGIN) * 4.0 - (z - Point3::ORIGIN) - (end - Point3::ORIGIN))
                     * 0.5;
-            let new = own.into_iter().chain([(mid, 1.0), (end, 1.0)]);
+            let w = own[2].1;
+            let new = own.into_iter().chain([(mid, w), (end, w)]);
             for (row, (p, w)) in rows.iter_mut().zip(new) {
                 row.push(([p.x, p.y, p.z], w));
             }
@@ -581,7 +582,7 @@ mod tests {
         let c = 0.5 * (s0 + s1);
         let (here, there) = (again(lo, c), again(middle, c));
         let (p, q) = (folded.point(here), folded.point(there));
-        assert!((p - q).length() < 1e-9, "{p:?} {q:?} {:?}", folded.domain());
+        assert!((p - q).length() < 1e-9, "{p:?} {q:?}");
         let bend = |at: Point2| {
             let side = [Approach::Above; 2];
             let n = folded.normal(at, side).unwrap().as_vec();
