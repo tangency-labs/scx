@@ -566,8 +566,8 @@ fn vertices(face: Face<'_>) -> BTreeSet<VertexId> {
 /// and further than the zone from every edge the blend bounds the face by, puts the loop
 /// outside (row `PF7372`: a mouth touching the contact line may have any of its points there,
 /// its first vertex too, which says nothing of its side). A middle is asked of a curve the face
-/// uses once alone; a pole has no place in the chart. A point is asked in the wall's domain:
-/// a face's loops leave it by rounding alone, and a mouth that starts on the wall's seam,
+/// uses once alone; a pole has no place in the chart. A point is asked in the wall's domain
+/// where that moves it by no more than `zone` ([`held`]): a mouth that starts on the wall's seam,
 /// `-2e-14` where the net begins at 0, was outside every region of it (row `PF9237`). A loop
 /// whose place the enclosures do not decide is taken to be inside.
 ///

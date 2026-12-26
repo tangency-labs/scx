@@ -35,7 +35,6 @@ use crate::extent2d::Extent2d;
 use crate::extent3d::Extent3d;
 use crate::interval::Ivl;
 use crate::math::Point3;
-use crate::vector2d::Point2;
 
 /// How far a model reaches: a finite, positive length that a working range must cover.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -414,16 +413,6 @@ impl UvDomain {
     #[must_use]
     pub fn working(&self, u: Clamp, v: Clamp) -> Extent2d {
         Extent2d::from_intervals(self.u.working(u), self.v.working(v))
-    }
-
-    /// `uv` held in the domain's bounded ends.
-    #[must_use]
-    pub fn held(&self, uv: Point2) -> Point2 {
-        let hold = |d: &ParamDomain, x: f64| match d {
-            ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
-            _ => x,
-        };
-        Point2::new(hold(&self.u, uv.x), hold(&self.v, uv.y))
     }
 }
 
