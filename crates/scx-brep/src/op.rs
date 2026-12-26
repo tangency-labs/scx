@@ -1544,6 +1544,10 @@ pub enum WarningKind {
     /// [`EndedShort`](WarningKind::EndedShort) instead, never both. One warning for the faces
     /// that go at one distance and touch each other, naming the first by id; the changes
     /// list every one as removed.
+    ///
+    /// Also said by a deletion, of a face that was not picked and has nothing left of it once its
+    /// neighbours close the gap (a flat at an end of a bevel across a round's end arc, row
+    /// `PF9798`): one warning each, `after` `None`, as nothing moved.
     FaceUsedUp {
         /// Where the finished body closes over it, x, y and z.
         at: [Mm; 3],

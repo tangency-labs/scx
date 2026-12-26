@@ -6,6 +6,7 @@ mod blend;
 mod charted_wall_cap;
 mod chord_moved;
 mod common;
+mod covers;
 mod defeature;
 mod delete;
 mod delete_across_seam;
