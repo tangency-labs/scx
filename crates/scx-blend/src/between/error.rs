@@ -1,0 +1,402 @@
+// Written for solidcorex. Apache-2.0.
+//! Why [`crate::blend_between`] gives no body.
+
+use core::fmt;
+
+use scx_boolean::BooleanError;
+use scx_brep::{EdgeId, FaceId, Locus};
+use scx_curve::CurveError;
+use scx_make::MakeError;
+use scx_num::budget::{Exhausted, Stopped};
+use scx_num::error::ErrorKind;
+use scx_num::units::Length;
+use scx_num::vector3d::Point3;
+
+/// Why [`crate::blend_between`] gives no body. A face or edge is the asked body's.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum BetweenError {
+    /// The body was finished under another resolution than the context's document.
+    OtherDocument,
+    /// Nothing is asked.
+    NoAsks,
+    /// A side names no face.
+    NoFaces,
+    /// A face id is not in the body.
+    NoFace {
+        /// The face.
+        face: FaceId,
+    },
+    /// The same face is on both sides.
+    BothSides {
+        /// The face.
+        face: FaceId,
+    },
+    /// The two sides share an edge: [`crate::blend`] rounds it.
+    SharedEdge {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A face that does not have the body's material on exactly one side.
+    NotSolid {
+        /// The face.
+        face: FaceId,
+    },
+    /// The sides' faces bound two solids that do not touch: the round joins faces of one.
+    TwoSolids,
+    /// The size is not finite and above zero, or is below the smallest a round builds, eight
+    /// of the body's zones.
+    Size {
+        /// The size.
+        size: Length,
+    },
+    /// The point near the wanted round is not finite.
+    Near,
+    /// The point near the wanted round lies on the plane through both walls' axes, as near to
+    /// the round in front as to the one behind.
+    NearBoth {
+        /// The point.
+        at: Point3,
+    },
+    /// Two asks want one round at different sizes.
+    AskedTwice {
+        /// The two asks, by their place in the call.
+        asks: [usize; 2],
+    },
+    /// Only one of the two rounds that close the gap is asked, by a point near it: the
+    /// filling would have no end on the other side.
+    OtherSideOpen {
+        /// The ask.
+        ask: usize,
+    },
+    /// No ball touches both sides from outside, whatever its size: one wall stands within the
+    /// other's outline.
+    NoBall,
+    /// The walls stand over no common height.
+    Apart,
+    /// The ball is too small to reach from one side to the other.
+    TooSmall {
+        /// The ask.
+        ask: usize,
+        /// The distance the ball must reach across.
+        gap: Length,
+        /// A radius for this ask that fills the gap, everything else as asked: it was tried in
+        /// this body. `None` where none was found: no size stands clear of the other round,
+        /// something is in the way, or the budget ran out first.
+        fits: Option<Length>,
+    },
+    /// The ball touches both sides and rolls straight through the gap between them: the round
+    /// in front and the one behind cross, and no material stays between them.
+    RollsThrough {
+        /// The asks of the round in front and of the one behind.
+        asks: [usize; 2],
+        /// The ask of the smaller ball, or of both.
+        ask: usize,
+        /// A radius for that ask that fills the gap, everything else as asked, as
+        /// [`Self::TooSmall`] names one.
+        fits: Option<Length>,
+    },
+    /// The ball is too large for these walls at the body's resolution: its round is flat to
+    /// the zone, or the rounds in front and behind meet again beyond the smaller wall.
+    TooLarge {
+        /// The ask.
+        ask: usize,
+    },
+    /// An edge of a wall reaches into the part of it the filling covers, or parts the walls so
+    /// that both stand over more than one stretch of height, as a groove round a boss does:
+    /// the edge that ends the first stretch.
+    WallCut {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A wall goes on past an edge onto a face the side does not name.
+    RunsOn {
+        /// The edge.
+        edge: EdgeId,
+        /// The face beyond it.
+        face: FaceId,
+    },
+    /// The filling reaches past the end of the flat face it ends on: a plate's end, a hole or a
+    /// step under it, a bridge over only a part of it.
+    NoFloor {
+        /// A face at that end.
+        face: FaceId,
+    },
+    /// Another face of the body reaches into the filling.
+    InTheWay {
+        /// The face.
+        face: FaceId,
+    },
+    /// The filling reaches into the one of an earlier ask of this call.
+    FillsMeet {
+        /// The later ask.
+        ask: usize,
+    },
+    /// A side that is no straight boss wall: another surface than a cylinder, or a cylinder
+    /// with the material outside (a bore).
+    Wall {
+        /// The face.
+        face: FaceId,
+    },
+    /// The faces of one side do not lie on one cylinder.
+    SeveralWalls {
+        /// The first face off the cylinder of the side's first.
+        face: FaceId,
+    },
+    /// The two walls' axes are not parallel.
+    AxesLean {
+        /// The angle between them, radians.
+        angle: f64,
+    },
+    /// The walls cross or touch, to the body's resolution, and share no edge there.
+    WallsCross,
+    /// A wall ends, across the gap, on a face that is not a plane square to its axis.
+    EndNotSquare {
+        /// The wall's edge there.
+        edge: EdgeId,
+        /// The face across it.
+        face: FaceId,
+    },
+    /// Another size than a ball's constant radius.
+    SizeKind {
+        /// The ask.
+        ask: usize,
+    },
+    /// Another section than a circle.
+    Section {
+        /// The ask.
+        ask: usize,
+    },
+    /// A curve's extent was not read.
+    Curve(CurveError),
+    /// The filling was not made.
+    Make(MakeError),
+    /// The filling was not united with the body.
+    Union(Box<BooleanError>),
+    /// A round's definition was not made.
+    Definition,
+    /// The union did not leave each round as one face, or left a wall of the filling.
+    NotPlaced,
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The operation was stopped.
+    Stopped,
+}
+
+impl BetweenError {
+    /// What kind of failure.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::OtherDocument
+            | Self::NoAsks
+            | Self::NoFaces
+            | Self::NoFace { .. }
+            | Self::BothSides { .. }
+            | Self::SharedEdge { .. }
+            | Self::NotSolid { .. }
+            | Self::TwoSolids
+            | Self::Size { .. }
+            | Self::Near
+            | Self::NearBoth { .. }
+            | Self::AskedTwice { .. }
+            | Self::OtherSideOpen { .. }
+            | Self::NoBall
+            | Self::Apart
+            | Self::TooSmall { .. }
+            | Self::RollsThrough { .. }
+            | Self::TooLarge { .. }
+            | Self::RunsOn { .. }
+            | Self::NoFloor { .. }
+            | Self::InTheWay { .. }
+            | Self::FillsMeet { .. } => ErrorKind::Refused,
+            Self::WallCut { .. }
+            | Self::Wall { .. }
+            | Self::SeveralWalls { .. }
+            | Self::AxesLean { .. }
+            | Self::WallsCross
+            | Self::EndNotSquare { .. }
+            | Self::SizeKind { .. }
+            | Self::Section { .. } => ErrorKind::Unsupported,
+            Self::Curve(e) => e.kind(),
+            Self::Make(e) => e.kind(),
+            Self::Union(e) => e.kind(),
+            Self::Definition | Self::NotPlaced => ErrorKind::Defect,
+            Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// `e` as the refusal it is here: a spent budget and a stop are the operation's own.
+    pub(super) const fn curve(e: CurveError) -> Self {
+        match e {
+            CurveError::Exhausted(x) => Self::Exhausted(x),
+            CurveError::Stopped => Self::Stopped,
+            e => Self::Curve(e),
+        }
+    }
+
+    /// A refusal of a ball that is too small, with `size` as the radius that fits.
+    pub(super) fn with_fit(mut self, size: Option<Length>) -> Self {
+        if let Self::TooSmall { fits, .. } | Self::RollsThrough { fits, .. } = &mut self {
+            *fits = size;
+        }
+        self
+    }
+}
+
+impl From<Stopped> for BetweenError {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}
+
+impl fmt::Display for BetweenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OtherDocument => write!(f, "the body is under another document's resolution"),
+            Self::NoAsks => write!(f, "no round is asked"),
+            Self::NoFaces => write!(f, "a side of the round names no face"),
+            Self::NoFace { .. } => write!(f, "a face of the round's sides is not in the body"),
+            Self::BothSides { .. } => write!(f, "one face is on both sides of the round"),
+            Self::SharedEdge { .. } => write!(
+                f,
+                "the two sides share an edge: round that edge instead of the space between them"
+            ),
+            Self::NotSolid { .. } => {
+                write!(f, "a face of the round's sides does not bound one solid")
+            }
+            Self::TwoSolids => write!(f, "the two sides are on solids that do not touch"),
+            Self::Size { size } => write!(
+                f,
+                "a radius of {} mm is not finite, not above zero or too small to build",
+                size.mm()
+            ),
+            Self::Near => write!(f, "the point near the round is not finite"),
+            Self::NearBoth { .. } => write!(
+                f,
+                "the point is as near to the round in front as to the one behind"
+            ),
+            Self::AskedTwice { asks: [a, b] } => {
+                write!(f, "asks {a} and {b} want one round at two sizes")
+            }
+            Self::OtherSideOpen { .. } => write!(
+                f,
+                "only the round on one side of the gap is asked: the filling has no end on the \
+                 other side"
+            ),
+            Self::NoBall => write!(f, "no ball of any size touches both sides"),
+            Self::Apart => write!(f, "the two sides stand over no common height"),
+            Self::TooSmall { gap, fits, .. } => {
+                let gap = gap.mm();
+                write!(f, "the ball does not reach across the gap of {gap} mm")?;
+                fits.map_or(Ok(()), |r| write!(f, "; a radius of {} mm builds", r.mm()))
+            }
+            Self::RollsThrough { asks, ask, fits } => {
+                write!(
+                    f,
+                    "the ball rolls through the gap and leaves no material in it"
+                )?;
+                match fits {
+                    None => Ok(()),
+                    Some(r) if asks[0] == asks[1] => {
+                        write!(f, "; a radius of {} mm builds", r.mm())
+                    }
+                    Some(r) => write!(f, "; ask {ask} builds at a radius of {} mm", r.mm()),
+                }
+            }
+            Self::TooLarge { .. } => write!(
+                f,
+                "the ball is too large for these sides at the body's resolution"
+            ),
+            Self::WallCut { .. } => {
+                write!(f, "an edge parts a side where the filling would lie on it")
+            }
+            Self::RunsOn { .. } => write!(
+                f,
+                "a side goes on past an edge onto a face that is not named with it"
+            ),
+            Self::NoFloor { .. } => write!(
+                f,
+                "the filling reaches past the end of the flat face it ends on"
+            ),
+            Self::InTheWay { .. } => write!(f, "another face of the body is in the way"),
+            Self::FillsMeet { .. } => {
+                write!(f, "the filling reaches into the one of an earlier ask")
+            }
+            Self::Wall { .. } => write!(f, "a side is not the straight round wall of a boss"),
+            Self::SeveralWalls { .. } => {
+                write!(f, "the faces of one side do not lie on one cylinder")
+            }
+            Self::AxesLean { angle } => write!(
+                f,
+                "the axes of the two sides lean {} degrees to each other",
+                angle.to_degrees()
+            ),
+            Self::WallsCross => write!(f, "the two sides cross or touch"),
+            Self::EndNotSquare { .. } => write!(
+                f,
+                "a side ends, across the gap, on a face that is not flat and square to it"
+            ),
+            Self::SizeKind { .. } => {
+                write!(f, "a round between faces is built at one constant radius")
+            }
+            Self::Section { .. } => {
+                write!(f, "a round between faces is built with a circular section")
+            }
+            Self::Curve(e) => write!(f, "an edge's extent is not read: {e}"),
+            Self::Make(e) => write!(f, "the filling is not made: {e}"),
+            Self::Union(e) => write!(f, "the filling is not united with the body: {e}"),
+            Self::Definition => write!(f, "a round's definition is not made"),
+            Self::NotPlaced => write!(f, "the union does not leave each round as one face"),
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Stopped => write!(f, "stopped"),
+        }
+    }
+}
+
+impl std::error::Error for BetweenError {}
+
+impl scx_brep::Located for BetweenError {
+    fn loci(&self) -> Vec<Locus> {
+        match self {
+            Self::NoFace { face }
+            | Self::BothSides { face }
+            | Self::NotSolid { face }
+            | Self::NoFloor { face }
+            | Self::InTheWay { face }
+            | Self::Wall { face }
+            | Self::SeveralWalls { face } => face.loci(),
+            Self::SharedEdge { edge } | Self::WallCut { edge } => edge.loci(),
+            Self::RunsOn { edge, face } | Self::EndNotSquare { edge, face } => {
+                [edge.loci(), face.loci()].concat()
+            }
+            Self::NearBoth { at } => at.loci(),
+            Self::Make(e) => e.loci(),
+            Self::Union(e) => e.loci(),
+            Self::OtherDocument
+            | Self::NoAsks
+            | Self::NoFaces
+            | Self::TwoSolids
+            | Self::Size { .. }
+            | Self::Near
+            | Self::AskedTwice { .. }
+            | Self::OtherSideOpen { .. }
+            | Self::NoBall
+            | Self::Apart
+            | Self::TooSmall { .. }
+            | Self::RollsThrough { .. }
+            | Self::TooLarge { .. }
+            | Self::FillsMeet { .. }
+            | Self::AxesLean { .. }
+            | Self::WallsCross
+            | Self::SizeKind { .. }
+            | Self::Section { .. }
+            | Self::Curve(_)
+            | Self::Definition
+            | Self::NotPlaced
+            | Self::Exhausted(_)
+            | Self::Stopped => Vec::new(),
+        }
+    }
+}
