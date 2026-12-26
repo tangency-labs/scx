@@ -1776,3 +1776,50 @@ fn a_long_net_wall_proves_the_shifted_flat_as_a_short_one_does() {
         }
     }
 }
+
+/// Carry the wall and a toroidal recess together. Their common edge
+/// ends on the fixed top. Moving down exposes more of that section
+/// than the original bounded intersection curve contains.
+#[test]
+fn a_carried_section_can_grow_past_its_old_end() {
+    let cut = |d: Vec3| {
+        with_cx(|cx| {
+            let base = Frame::new(Point3::new(-12., -12., -10.), Vec3::Z, Vec3::X).unwrap();
+            let at = Frame::new(Point3::new(0., 0., 9.) + d, Vec3::Z, Vec3::X).unwrap();
+            let block = scx_make::block(&base, [20.7 + d.x, 24., 20.].map(mm), cx)
+                .unwrap()
+                .body;
+            let tool = scx_make::torus(&at, mm(7.), mm(2.), cx).unwrap().body;
+            boolean(&block, &tool, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        })
+    };
+    let stock = cut(Vec3::new(0., 0., 0.));
+    let mut faces = stock
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => p.frame().z().as_vec().x > 0.99,
+            Surface::Torus(_) => true,
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect::<Vec<_>>();
+    assert_eq!(faces.len(), 2);
+    for z in [-0.03, 0.2] {
+        let d = Vec3::new(0.1, 0.15, z);
+        let want = cut(d);
+        for _ in 0..2 {
+            let done = mv(&stock, &faces, Motion::Translate(d)).unwrap();
+            let b = &done.body;
+            let check = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+            assert!(check.is_clean() && check.class == Class::Solid);
+            close(vol(b), vol(&want));
+            assert_eq!(b.vertices().len(), want.vertices().len());
+            for v in want.vertices() {
+                assert!(b.vertices().any(|w| w.point().distance(v.point()) < 1e-6));
+            }
+            faces.reverse();
+        }
+    }
+}
