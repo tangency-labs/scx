@@ -170277,10 +170277,13 @@ A lip thinner than the wall under an open side: scx kept the lip and left the si
 - The display (scx-tess `curved.rs` `Near`): the lower of two cylinders with tangent walls, its wall a net, has a loop that passes one vertex twice, read 3.4e-16 apart by its two pcurves, so the loop crossed itself and the face was missing from the mesh.
   Two readings of one vertex are now one point on a net too, where the surface over the box between them is proved within the resolution. PF6325 did this for a cylinder, by its turn.
 - Case lab, on nets: four crossed bores and four cross-cut posts take their truth; four shells of the half torus, one of the drum and two cuts of the cone, where only the pin passed, match it.
-- `scx-ssi` `march/certify.rs` `nurbs`: where an extent runs past the cut of a net that repeats, the march's enclosures read the net's copies laid out over the extent (`NurbsSurface::repeated`), not its end piece continued,
-  which is not the next copy. No span past the cut could be proved before, so a section there was `Uncertified`: the check left the round and the log of a block and log joined as nets undecided (row PF9712), and a wide round
-  that ran on over the cut was refused. What the copies are off the surface by, their rows' gap and their knots' rounding, is added to each span's distance. Where that is not nothing the partials are not the surface's, and the
-  node arcs (`net_over`) read nothing past the cut, as they do past a seam. A net within its own domain is read as before.
+- The march over the cut of a net that repeats is PF9189's (`certify::over_copies`): this set's own form of it was dropped for it when main was merged. Before either, no span past the cut could be proved, a section there was
+  `Uncertified`, and the check left the round and the log of a block and log joined as nets undecided (row PF9712).
+- PF9993, in the same march: a joined net's gap was bounded over the net's own domain and used past an open end of the other direction too, where the two rows part further. On a tube that steps by 1e-7 a chord's stated
+  distance was 1.0000044e-7 at v 1.10 and 1.0000067e-7 at v 1.6, against 1.1952e-7 and 2.1912e-7. `Side::gap_over` now grows the gap by `certify::run_on` (the end span's Chebyshev growth, the weights' ratio in it), and
+  `krawczyk_by` and `crossing_on` prove nothing where the box they end with asks more than they counted. A strip's bound (`certify::Strip`) holds a 64th of the domain past an open end and is without bound further out.
+  The copies of a net are counted along both directions, held to 2^20 points and charged to the budget before any is laid out.
+- Open: a round across the cut of a log whose two end rows are 1e-7 apart is refused `Uncertified` (`tests/over_cut.rs`), where it could state its distance.
 - `scx-blend` `rib_march.rs` `ends_along`: the cut of a net that repeats is no side of its domain, so a rib marched between two points either side of it goes the short way across it.
 - Owed: the round of 1 on two leaning walls written as nets (bore 5.5, turned 45), under Prove, leaves one pair of the check undecided where main leaves none: the crossing of the two walls themselves, under the round and past both trims, is not certified (row PF8686). The body and its volume are right.
 - Refused again: a torus with a slit turned 2 degrees, on nets, both rims chamfered 1.4125, under Sample: `Unresolved`, 8.4e-6, the ring's net against the second bevel.
