@@ -58,7 +58,7 @@ point slot
 
 point slot_nurbs
   note NURBS twin of slot. A measured failure: scx refuses it by name, for the lab builds a twin with geometry promotion off, and the slot is filled from the planes of its walls, which spline walls are not read as then (PF7443). Truth: that of slot, 3358.590477. With promotion on scx builds it (scx-blend, slot_across_pieces). The pin ends each round square at the slot here too.
-  row PF9084
+  row PF9595
   mode sample
   param a 1.3
   param blend round
@@ -71,7 +71,8 @@ point slot_nurbs
   param r 1.0
   param spans both
   pin {"area":1634.1902634326411,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":3358.5340719568853}
+  pin_wrong pieces-parted-by-a-shallow-slot-end-apart truth 3358.590477
   expect known
   scx {"area":null,"kind":"refused","name":"blend_beside_opening","node":5,"outcome":"blend_beside_opening","rank":0,"volume":null}
-  twin scx PF9084 verdict right=analytic
+  twin scx PF9595 verdict right=analytic
   equivalence required The same solid in either form.

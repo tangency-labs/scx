@@ -24,6 +24,7 @@ doubt ramp_pinched_round r2_nurbs
 doubt ramp_pinched_round r6
 doubt ramp_pinched_round r6_nurbs
 doubt slanted_cut past_base_rim_chamfer_2_nurbs
+doubt step_edge_pocket slot_nurbs
 doubt torus_box_corner one_curve_0_75
 doubt torus_box_corner one_curve_1
 doubt torus_box_corner one_curve_1_nurbs
