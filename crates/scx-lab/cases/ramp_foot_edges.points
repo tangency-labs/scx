@@ -2,26 +2,22 @@ points 1
 pin 0b976da3bc
 
 point both_2
-  note Both edges at the size where they run into each other close to the point. A failure: both kernels refuse.
-  row PF9558
+  note Both edges at the size where they run into each other close to the point. Solidcore refuses. Truth 17647.094859: one integral of the side's area over the depth, outside both kernels (docs/12; PF9558).
   mode sample
   param edges both
   param nurbs off
   param r 2.0
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":3,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_bands_cross","node":3,"outcome":"blend_bands_cross","rank":0,"volume":null}
+  expect truth 17647.094859 tol 0.00001 bug rounds-on-edges-that-touch
 
 point design
-  note Both at the design's size: they meet half way along the block. A failure: both kernels refuse.
-  row PF9558
+  note Both at the design's size: they meet half way along the block. Solidcore refuses. Truth 16223.053416: one integral of the side's area over the depth, outside both kernels (docs/12; PF9558).
   mode sample
   param edges both
   param nurbs off
   param r 10.0
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":3,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  expect truth 16223.053416 tol 0.00001 bug rounds-on-edges-that-touch
 
 point ramp_alone
   note The ramp's edge alone runs out at the point.

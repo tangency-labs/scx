@@ -367,6 +367,8 @@ scx post_pushed_back under_13_offset
 scx post_pushed_back under_13_push
 scx post_pushed_back under_13_two_offset
 scx post_pushed_back under_27_offset
+scx ramp_foot_edges both_2
+scx ramp_foot_edges design
 scx ramped_groove_disc ends_disc_nurbs
 scx rounds_beside_chamfer over_each_other
 scx six_edge_vertex concave
