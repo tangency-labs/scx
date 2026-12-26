@@ -20,21 +20,12 @@ use scx_brep::{EdgeId, FaceId};
 use scx_mass::{Estimate, MassError, RelAccuracy, edge_length, face_area};
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param, Record};
-use scx_p21::product::representation_params;
+use scx_p21::product::{body_kind, representation_params};
 
 use super::outcome::Why;
 use super::{NAME, Walk, properties};
 use crate::Built;
 use crate::tessellated::is_item;
-
-/// The kinds of item that are a body of a part.
-const BODIES: [&str; 5] = [
-    "MANIFOLD_SOLID_BREP",
-    "BREP_WITH_VOIDS",
-    "FACETED_BREP",
-    "SHELL_BASED_SURFACE_MODEL",
-    "FACE_BASED_SURFACE_MODEL",
-];
 
 /// Whether `#id` is an aspect of a part's shape.
 pub(super) fn is_aspect(ex: &Exchange, id: u64) -> bool {
@@ -195,7 +186,7 @@ impl<'e> Aspects<'e> {
                 let id = item.as_ref_id().ok_or(Why::Unreadable { entity: aspect })?;
                 let e = ex.get(id).ok_or(Why::Item { item: id })?;
                 let any = |kinds: &[&str]| kinds.iter().any(|k| e.has(k));
-                if any(&BODIES) {
+                if e.records().iter().any(|r| body_kind(&r.name).is_some()) {
                     bodies.insert(id);
                 } else if any(&FACES) {
                     faces.insert(id);
