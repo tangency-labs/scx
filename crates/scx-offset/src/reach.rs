@@ -154,10 +154,12 @@ pub(crate) enum Common {
 /// ([`largest`], [`band`]); `None` where they do not decide it. Read about that centre, so a set far
 /// from the origin reads as one at it. `pts` lie in the half-spaces with every `d` zero.
 ///
-/// The sides are taken one at a time, each the one the ball so far passes farthest: an upper bound
-/// from some of them holds for all, and a ball that passes none is the largest of all, to rounding. So
-/// [`Common::Nothing`] is shown for them all, and the cost goes by the few sides that matter, not by the
-/// fourth power of a hole's walls.
+/// The sides are taken one at a time, each the one the ball so far passes farthest, so the cost goes by
+/// the few sides that matter, not by the fourth power of a hole's walls. An upper bound from some of them
+/// holds for all, so it shows [`Common::Nothing`]; a lower bound does not. [`Common::Part`] is only said of
+/// one point that clears every side, taken or left, by half the zone, each read exactly; where the point
+/// found does not, the side it clears least is taken too and the search goes on. What rounding may do to
+/// the ball grows with `far`: it chooses sides and points, and decides nothing.
 ///
 /// # Errors
 ///
@@ -179,6 +181,7 @@ pub(crate) fn common(
             .collect(),
         spread: far,
     };
+    let half = 0.5 * zone;
     // Sides that touch one ball, as a round row of walls does, are not told apart by rounding.
     let slack = 1e-12 * (1.0 + far);
     // The ball so far: at first the centre alone.
@@ -192,20 +195,45 @@ pub(crate) fn common(
             .map(|(i, r)| (i, room(r)))
             .min_by(|a, b| a.1.total_cmp(&b.1));
         match next {
-            // A ball wider than the zone, clear of the sides taken and of those left, far over what
-            // rounding does to it. Clear of those left alone it says nothing: the taken ones may bound
-            // the part to less.
-            Some((_, least)) if least.min(radius) > zone => return Ok(Some(Common::Part)),
+            // A ball far over the zone, clear of the sides taken and of those left.
+            Some((_, least))
+                if least.min(radius) > zone
+                    && prog
+                        .rows
+                        .iter()
+                        .filter(|r| r.moves())
+                        .chain(&left)
+                        .all(|r| r.residual(at).sub(&Expansion::of(half)).sign() >= 0) =>
+            {
+                return Ok(Some(Common::Part));
+            }
             Some((i, least)) if least < radius - slack => prog.rows.push(left.swap_remove(i)),
             _ => {
-                return Ok(largest(&prog, budget)?.and_then(|o| {
-                    Some(match band(&o, 0.5 * zone)? {
-                        Reach::Solid { .. } => Common::Part,
-                        Reach::Empty { .. } => Common::Nothing {
-                            inner: o.hi?.up().max(0.0),
-                        },
-                    })
-                }));
+                let Some((o, spot)) = largest_at(&prog, budget)? else {
+                    return Ok(None);
+                };
+                match band(&o, half) {
+                    None => return Ok(None),
+                    Some(Reach::Empty { .. }) => {
+                        return Ok(o.hi.map(|hi| Common::Nothing {
+                            inner: hi.up().max(0.0),
+                        }));
+                    }
+                    Some(Reach::Solid { .. }) => {}
+                }
+                // The point clears the sides taken by half the zone; the others are asked too.
+                budget.charge(left.len() as u64)?;
+                let least = left
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (i, spot.room(r)))
+                    .reduce(|a, b| if b.1.under(&a.1) { b } else { a });
+                match least {
+                    Some((i, room)) if room.cmp_to(half) == Ordering::Less => {
+                        prog.rows.push(left.swap_remove(i));
+                    }
+                    _ => return Ok(Some(Common::Part)),
+                }
             }
         }
         // Nothing in some of them is nothing in all.
@@ -215,7 +243,11 @@ pub(crate) fn common(
         let Some(ball) = ball(&prog, budget)? else {
             return Ok(None);
         };
-        (at, radius) = ball;
+        let inside = |x: f64| x.clamp(-far, far);
+        (at, radius) = (
+            Vec3::new(inside(ball.0.x), inside(ball.0.y), inside(ball.0.z)),
+            ball.1,
+        );
     }
 }
 
@@ -936,6 +968,11 @@ pub(crate) fn meets(
 /// 2b: a point outside a fixed plane is no witness); the bound is the least `(h - n . p) / c`
 /// over the moving rows, each exact.
 fn largest(prog: &Local, budget: &mut Budget) -> Result<Option<Optimum>, Exhausted> {
+    Ok(largest_at(prog, budget)?.map(|(o, _)| o))
+}
+
+/// [`largest`], with a point that holds its lower bound.
+fn largest_at(prog: &Local, budget: &mut Budget) -> Result<Option<(Optimum, Spot)>, Exhausted> {
     let planes = &prog.rows;
     let m = planes.len() as u64;
     // the float vertex with the greatest float bound, and the dual-feasible candidates
@@ -977,19 +1014,37 @@ fn largest(prog: &Local, budget: &mut Budget) -> Result<Option<Optimum>, Exhaust
             continue;
         };
         if feasible(prog, &vertex) {
-            return Ok(Some(Optimum {
+            let Vertex {
+                coords: [x, y, z, _],
+                den,
+            } = vertex;
+            let o = Optimum {
                 lo: value.clone(),
                 hi: Some(value),
-            }));
+            };
+            return Ok(Some((
+                o,
+                Spot {
+                    coords: [x, y, z],
+                    den,
+                },
+            )));
         }
         if hi.as_ref().is_none_or(|(h, _)| value.under(h)) {
             hi = Some((value, t));
         }
     }
     let lo = best.and_then(|(p, _)| witness(prog, p));
-    Ok(lo.map(|lo| Optimum {
-        lo,
-        hi: hi.map(|(h, _)| h),
+    Ok(lo.map(|(lo, p)| {
+        let o = Optimum {
+            lo,
+            hi: hi.map(|(h, _)| h),
+        };
+        let spot = Spot {
+            coords: [p.x, p.y, p.z].map(Expansion::of),
+            den: Expansion::of(1.0),
+        };
+        (o, spot)
     }))
 }
 
@@ -1055,9 +1110,9 @@ fn reads(prog: &Local, p: Vec3) -> Option<f64> {
 
 /// An exact lower bound from the float point `p`: moved toward the centre (the origin, inside
 /// every face of the body) by the least share shown to satisfy every fixed row exactly, then
-/// the least `(h - n . p) / c` over the moving rows, exact. `None` where no share up to a
-/// millionth is shown, or no row moves.
-fn witness(prog: &Local, p: Vec3) -> Option<Ratio> {
+/// the least `(h - n . p) / c` over the moving rows, exact, with the point it is read at. `None`
+/// where no share up to a millionth is shown, or no row moves.
+fn witness(prog: &Local, p: Vec3) -> Option<(Ratio, Vec3)> {
     let holds = |at: Vec3| {
         prog.rows
             .iter()
@@ -1098,6 +1153,29 @@ fn witness(prog: &Local, p: Vec3) -> Option<Ratio> {
             den: Expansion::of(r.c),
         })
         .reduce(|a, b| if b.under(&a) { b } else { a })
+        .map(|lo| (lo, at))
+}
+
+/// A point held exactly: the numerators of its coordinates over a positive common denominator.
+struct Spot {
+    coords: [Expansion; 3],
+    den: Expansion,
+}
+
+impl Spot {
+    /// `h - n . p` at this point, exactly.
+    fn room(&self, r: &Plane) -> Ratio {
+        let num = [r.n.x, r.n.y, r.n.z]
+            .iter()
+            .zip(&self.coords)
+            .fold(r.exact.mul(&self.den), |acc, (&a, x)| {
+                acc.sub(&x.mul(&Expansion::of(a)))
+            });
+        Ratio {
+            num,
+            den: self.den.clone(),
+        }
+    }
 }
 
 /// The vertex `(x, t)` of a basis held exactly: the numerators of its four coordinates over a
@@ -1341,6 +1419,58 @@ mod tests {
         }
     }
 
+    /// The clipped prism above with each wall in to about `a = 5e-6`, half the zone, of its axis, and `x`
+    /// across a quarter of `d` under the zone. The first three walls taken leave a ball a hair over half the
+    /// zone, and the fourth cuts it by less than rounding may do in a large body: it is nothing all the same,
+    /// and the answer is the planes', however far the body reaches (review 1325U). As much over the zone
+    /// both ways across, it is a part.
+    #[test]
+    fn a_wall_a_hair_inside_the_ball_still_counts() {
+        let corners = [
+            (3.0, 2.0),
+            (5.0 / 3.0, 3.0),
+            (-3.0, 3.0),
+            (-3.0, -3.0),
+            (3.0, -3.0),
+        ];
+        let pts: Vec<Vec3> = corners
+            .iter()
+            .flat_map(|&(x, y)| [15.0, -15.0].map(|z| Vec3::new(x, y, z)))
+            .collect();
+        let a = 5e-6;
+        for d in [1e-10, 1e-6] {
+            for open in [false, true] {
+                let (x, y) = if open { (0.25, 0.25) } else { (-0.25, 0.0) };
+                let mut sides = vec![
+                    (Vec3::X, Vec3::X * 3.0, -3.0 + (a - d) + x * d),
+                    (-Vec3::X, Vec3::X * -3.0, -3.0 + (a + d)),
+                    (Vec3::Y, Vec3::Y * 3.0, -3.0 + (a - d) + y * d),
+                    (-Vec3::Y, Vec3::Y * -3.0, -3.0 + (a + d)),
+                    (
+                        Vec3::new(0.6, 0.8, 0.0),
+                        Vec3::new(3.0, 2.0, 0.0),
+                        -3.4 + (a - d),
+                    ),
+                ];
+                for far in [400.0, 8e6] {
+                    for _ in 0..sides.len() {
+                        let got =
+                            common(&pts, &sides, far, 1e-5, &mut Budget::unlimited()).unwrap();
+                        match got {
+                            Some(Common::Part) => assert!(open, "d {d}, far {far}"),
+                            Some(Common::Nothing { inner }) => assert!(
+                                !open && (inner - (a - 0.125 * d)).abs() < 1e-14,
+                                "d {d}, far {far}, open {open}: {inner}"
+                            ),
+                            None => panic!("d {d}, far {far}, open {open}: not decided"),
+                        }
+                        sides.rotate_left(1);
+                    }
+                }
+            }
+        }
+    }
+
     /// The programme of these rows `(n, h, c)`, in local coordinates already.
     fn programme(rows: &[(Vec3, f64, f64)], spread: f64) -> Local {
         Local {
@@ -1386,7 +1516,7 @@ mod tests {
         assert_eq!(o.lo.cmp_to(4.0), Ordering::Equal, "{o:?}");
         assert_eq!(o.hi.unwrap().cmp_to(4.0), Ordering::Equal);
         for out in [1e-12, 1e-9] {
-            let lo = witness(&prog, v(2.0 + out, 1.0, 0.0)).expect("moved inside");
+            let (lo, _) = witness(&prog, v(2.0 + out, 1.0, 0.0)).expect("moved inside");
             assert_ne!(lo.cmp_to(4.0), Ordering::Greater, "{out}: {}", lo.down());
             assert!(lo.down() > 4.0 - 1e-6, "{out}: {}", lo.down());
         }
@@ -1421,7 +1551,7 @@ mod tests {
         let t = o.lo.down();
         let p = v(t - 2.0, t - 3.0, 0.0) * (1.0 + 1e-13);
         assert!(s * p.x + s * p.y > big_h, "the probe is outside");
-        let lo = witness(&prog, p).expect("moved inside");
+        let (lo, _) = witness(&prog, p).expect("moved inside");
         assert!(!exact.under(&lo), "{}", lo.down());
     }
 

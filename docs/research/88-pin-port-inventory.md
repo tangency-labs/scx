@@ -171127,6 +171127,7 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
   Not cured by the count: a result face covered only by faces that looked the other way, each with an edge turned round between two
   that look at each other, was refused in a trial. That caught this hole and also refused right bodies, so it is not here.
 - **What is left is measured between the planes** as they are recorded, not between corners, which lie on them only to the resolution, and
-  a ball counts as room only when it is clear of every side.
+  something is left only where one point clears every side by half the zone, read exactly. Rounding, which grows with the body, picks
+  the sides and the points and decides nothing.
 - **Moves that `grows` takes** keep their stages (PF8509). The stages split at 0.31, 0.5 and 0.618, and this in place of the stages, give the same volumes in 6153 rows.
-- **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and two in `reach.rs`.
+- **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and three in `reach.rs`.
