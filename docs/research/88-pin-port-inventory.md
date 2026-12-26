@@ -171107,3 +171107,12 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9880 as built (12-26)
+
+Outside PR #677 (voki6): a plane wall offset past the junction where a ring round on a plane lid meets a conical bevel on the wall. Short of the junction the wall cuts the ring in an arc; at it the arc is a point; past it the lid and the cone meet in an arc of their own. scx-local `replace/flip.rs` takes the arc away at the junction (a squeeze) and turns it into the other one past it (`round_flip`), its ends the triple points the split already finds and its curve the split's section.
+
+- **Asked first, each proved or refused** (`round_stop`, `advances`, `round_flip`): one moved plane, parallel to itself; a cone about its normal; a lid tangent to the ring; both ends corners of three edges; the wall cutting the ring in two ovals; each arc running one way, by an enclosure of its derivative over the whole of it; the junction's point on one side of the wall before and on the other after, by more than it stands off its three faces.
+- **Ours on top:** an arc on a ring closes and turns at the resolution (1e-5 mm). The PR used the section tolerance, twice that, and so refused moves that end 9e-6 to 1.1e-5 mm short of the junction, which main builds.
+- **Pin** (0b976da3bc, fixes on): builds the wall short of the junction, refuses it 1e-6 mm short, at it and past it to 0.104 mm (`Unsound`), and further on (`ReachUncertified`).
+- **Still refused:** a wall that ends 7e-6 to 9e-6 mm beside the junction; 0.2 mm past it in one move, which goes through in two; a ball standing out of the lid instead of a notch; the same body as nets; a round of 0.02, by moves long beside it.

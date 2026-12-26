@@ -3247,14 +3247,13 @@ fn a_far_arc_in_the_wall_of_a_recess_is_not_taken_for_its_notch() {
     }
 }
 
-/// The round on a spherical notch meets the bevel on the wall. Only
-/// one end reaches the top here. The section on the wall is a closed
-/// oval, but only the piece ending at the tangency belongs to the part.
-#[test]
-fn a_wall_passes_the_end_of_a_round_against_a_bevel() {
-    let d = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&d);
+/// The move at which the bevel's cone, at the height of the top, cuts the circle where the round
+/// meets the top.
+const TOUCH: f64 = 0.07411318140480175;
+
+/// A block with a spherical notch, open on one side: its edge on the top rounded by 0.15, its
+/// edge on the wall `x = 11` bevelled by 0.15.
+fn rounded_and_bevelled_notch(cx: &mut Cx<'_>) -> Brep {
     let b = scx_make::block(&frame(-11., -11.5, -9.5), [mm(22.), mm(23.), mm(19.)], cx)
         .unwrap()
         .body;
@@ -3293,14 +3292,24 @@ fn a_wall_passes_the_end_of_a_round_against_a_bevel() {
             .0
     };
     let round = blend(&stock, true, Size::Radius(mm(0.15)), Section::Circle);
-    let cut = blend(
+    blend(
         &round,
         false,
         Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.15))),
         Section::Chord,
-    );
-    // The cone at the height of the top cuts the round's tangent circle here.
-    let touch = 0.07411318140480175;
+    )
+}
+
+/// The round on a spherical notch meets the bevel on the wall. Only
+/// one end reaches the top here. The section on the wall is a closed
+/// oval, but only the piece ending at the tangency belongs to the part.
+#[test]
+fn a_wall_passes_the_end_of_a_round_against_a_bevel() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let cut = rounded_and_bevelled_notch(cx);
+    let touch = TOUCH;
     let mut shift = |b: &Brep, by: f64| {
         let f = b
             .faces()
@@ -3338,4 +3347,50 @@ fn a_wall_passes_the_end_of_a_round_against_a_bevel() {
             assert!(got.vertices().any(|q| q.point().distance(p.point()) < 2e-5));
         }
     }
+}
+
+/// Just short of the junction the arc of the round on the wall is still longer than the
+/// resolution (16 and 13 nm at 11 and 9 nm): it stays an edge, and the move goes through. A stop
+/// takes the arc away and the way back brings one again; every face can be followed.
+#[test]
+fn a_wall_short_of_the_end_of_a_round_keeps_its_arc() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let cut = rounded_and_bevelled_notch(cx);
+    let volume = valid(&cut, cx);
+    let wall = |b: &Brep| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().x.abs() > 0.99 && p.frame().origin().x > 0.))
+            .unwrap()
+            .id()
+    };
+    let mut shift = |b: &Brep, by: f64| {
+        let f = wall(b);
+        let out = direct::move_faces(b, &[f], Motion::Offset(mm(by)), cx).unwrap();
+        no_tool(&out.changes);
+        // Each face goes to one face, and no two to the same.
+        let mut heirs: Vec<_> = b
+            .faces()
+            .flat_map(|x| out.changes.faces.kept(x.id()))
+            .collect();
+        assert_eq!(out.changes.faces.kept(f), [wall(&out.body)]);
+        assert_eq!(heirs.len(), b.faces().len());
+        heirs.sort_unstable();
+        heirs.dedup();
+        assert_eq!(heirs.len(), out.body.faces().len());
+        let v = valid(&out.body, cx);
+        (out.body, v)
+    };
+    // The slices normal to X again, integrated to these places.
+    for (short, gain) in [(1.1e-5, 28.288_123_59), (9e-6, 28.288_886_50)] {
+        let (near, v) = shift(&cut, TOUCH - short);
+        assert_eq!(near.edges().len(), cut.edges().len());
+        assert!((v - volume - gain).abs() < 1e-6, "{short}: {}", v - volume);
+    }
+    let (at, _) = shift(&cut, TOUCH);
+    assert_eq!(at.edges().len() + 1, cut.edges().len());
+    let (back, v) = shift(&at, -TOUCH);
+    assert_eq!(back.edges().len(), cut.edges().len());
+    assert!((v - volume).abs() < 1e-6, "{}", v - volume);
 }

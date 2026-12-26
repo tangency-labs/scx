@@ -185,11 +185,11 @@ fn corner(
     Ok(Some((s, x, y)))
 }
 
-/// The entire run advances in one direction, including between knots.
+/// The entire run advances in one direction, including between knots, by more than `zone`.
 /// A fold, a complete turn or an undecided bound gives no permission.
-fn advances(c: &Curve, span: Extent1d, axis: Vec3, tol: f64) -> bool {
+fn advances(c: &Curve, span: Extent1d, axis: Vec3, zone: f64) -> bool {
     let run = (c.point(span.max()) - c.point(span.min())).dot(axis);
-    if run.abs() <= tol {
+    if run.abs() <= zone {
         return false;
     }
     let d = (axis * run.signum()).map(Ivl::from);
@@ -267,6 +267,7 @@ impl Work<'_, '_> {
         let body = self.body;
         let mut out = Reshape::default();
         let mut flips: Vec<Flip> = Vec::new();
+        let zone = self.res.zone().mm();
         for &e in if self.passing { touched } else { changed } {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             let [v0, v1] = edge.geometry().ends;
@@ -285,7 +286,11 @@ impl Work<'_, '_> {
                     (None, Some(&p)) => (edge.start(), edge.end(), p),
                     _ => continue,
                 };
-                if p.distance(held.point()) > self.tol && edge.fins().len() == 2 {
+                if edge.fins().len() != 2 {
+                    continue;
+                }
+                let gap = p.distance(held.point());
+                if gap > zone {
                     let places = if v0 == held.id() {
                         [held.point(), p]
                     } else {
@@ -293,10 +298,10 @@ impl Work<'_, '_> {
                     };
                     if let Some(f) = self.round_flip(e, places, curves, bounds)? {
                         flips.push(f);
+                        continue;
                     }
-                    continue;
                 }
-                if edge.fins().len() != 2 {
+                if gap > self.tol {
                     continue;
                 }
                 let mut fins = edge.fins();
@@ -304,11 +309,12 @@ impl Work<'_, '_> {
                     continue;
                 };
                 let sides = [l.face, r.face];
-                if let Some((round, _, _)) = corner(body, e, held.id(), sides)?
+                if gap <= zone
+                    && let Some((round, _, _)) = corner(body, e, held.id(), sides)?
                     && let Some((wall, _, _)) = corner(body, e, moving.id(), sides)?
                     && self.new.contains_key(&wall)
                     && let Some(dir) = self.round_stop(sides, [round, wall])
-                    && advances(curve, *interval, dir, self.tol)
+                    && advances(curve, *interval, dir, zone)
                 {
                     out.squeezed.push((e, held.id(), moving.id()));
                     continue;
@@ -342,11 +348,19 @@ impl Work<'_, '_> {
             // Only collisions need the incidence and support checks.
             let run = curve.point(interval.max()) - curve.point(interval.min());
             let length = run.length();
-            if length <= self.tol {
+            // An arc on a ring is an edge as long as it is longer than the zone, and the ring's
+            // own cases below ask for no more.
+            let ring = far.is_none()
+                && changed.contains(&e)
+                && edge
+                    .fins()
+                    .any(|u| matches!(self.surface(u.face), Some(Surface::Torus(_))));
+            let least = if ring { zone } else { self.tol };
+            if length <= least {
                 continue;
             }
-            let closed = p0.distance(p1) <= self.tol;
-            let crossed = (p1 - p0).dot(run) / length < -self.tol;
+            let closed = p0.distance(p1) <= least;
+            let crossed = (p1 - p0).dot(run) / length < -least;
             if !closed && !crossed {
                 continue;
             }
@@ -396,7 +410,7 @@ impl Work<'_, '_> {
                 && let Some((end0, _, _)) = corner(body, e, v0, [w, a])?
                 && let Some((end1, _, _)) = corner(body, e, v1, [w, a])?
                 && let Some(dir) = self.round_stop([w, a], [end0, end1])
-                && advances(curve, *interval, dir, self.tol)
+                && advances(curve, *interval, dir, zone)
             {
                 out.squeezed.push((e, v0, v1));
                 continue;
@@ -607,10 +621,11 @@ impl Work<'_, '_> {
         let Some(axis) = self.round_stop(faces, sides) else {
             return Ok(None);
         };
+        let zone = self.res.zone().mm();
         let from = edge.start().point();
         let to = edge.end().point();
-        if (places[1] - places[0]).dot(axis) * (to - from).dot(axis).signum() >= -self.tol
-            || !advances(curve, *interval, axis, self.tol)
+        if (places[1] - places[0]).dot(axis) * (to - from).dot(axis).signum() >= -zone
+            || !advances(curve, *interval, axis, zone)
         {
             return Ok(None);
         }
@@ -646,7 +661,14 @@ impl Work<'_, '_> {
         };
         let before = (fixed - old).dot(n);
         let after = (fixed - new).dot(n);
-        if before.abs() <= self.tol || after * before.signum() >= -self.tol {
+        // The point is known no better than it stands on its three surfaces. The faces of the
+        // ridge that are not the wall hold it, as does the one across.
+        let mut off = 0.0_f64;
+        for f in [w, a, s0, s1].into_iter().filter(|&f| f != wall) {
+            let s = self.surface_of(f)?.clone();
+            off = off.max(self.foot(&s, fixed)?.1);
+        }
+        if before.abs() <= off || after * before.signum() >= -off {
             return Ok(None);
         }
         let Some(axis2) = self.round_stop(sides, faces) else {
@@ -674,7 +696,7 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let (link, span) = &section.curve;
-        if !advances(link, *span, axis2, self.tol) {
+        if !advances(link, *span, axis2, zone) {
             return Ok(None);
         }
         Ok(Some(Flip {
