@@ -162,6 +162,19 @@ fn closed(b: &Brep, rim: &[EdgeId]) -> usize {
 /// The bound: a foot lies within the zone (1e-5) of its place, which moves a section's area by at
 /// most the size `d` times the zone, along a rim `length` long.
 fn takes_off(what: &str, b: &Brep, rim: &[EdgeId], length: f64, blended: (f64, Size, f64)) {
+    let open = taken_off(what, b, rim, length, blended);
+    assert!(open.is_empty(), "{open:#?}");
+}
+
+/// [`takes_off`] but for what the check leaves undecided, which it returns: nothing is found wrong.
+fn taken_off(
+    what: &str,
+    b: &Brep,
+    rim: &[EdgeId],
+    length: f64,
+    blended: (f64, Size, f64),
+) -> Vec<String> {
+    let mut open = Vec::new();
     let (d, size, truth) = blended;
     let section = match size {
         Size::Chamfer(_) => Section::Chord,
@@ -183,11 +196,15 @@ fn takes_off(what: &str, b: &Brep, rim: &[EdgeId], length: f64, blended: (f64, S
             scx_check::check(&out, cx, Scope::Full).unwrap()
         });
         assert_eq!(r.class, Class::Solid, "{what}: {r:?}");
-        assert!(r.is_clean(), "{what}: {r:?}");
+        assert!(r.list.is_empty(), "{what}: {r:?}");
+        if !r.is_clean() {
+            open.push(format!("{what}: {r:?}"));
+        }
         let off = before - vol(&out);
         let miss = off - truth;
         assert!(miss.abs() < d * 1e-5 * length, "{what}: {off} ({miss:+e})");
     }
+    open
 }
 
 fn chamfer(truth: f64) -> (f64, Size, f64) {
@@ -249,6 +266,7 @@ fn a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere
         // within the zone: the seam ends at the foot
         (0.005, chamfer(0.866_824_107)),
     ];
+    let mut open = Vec::new();
     for (seam, blended) in sizes {
         let b = drilled(seam, -Vec3::Z);
         let mouth = rim(&b, radius_is(3.0), radius_is(10.0));
@@ -256,9 +274,10 @@ fn a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere
         let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
         for (kind, body) in [("made", &b), ("on nets", &twin)] {
             let what = format!("seam {seam} {kind}");
-            takes_off(&what, body, &mouth, 18.960_156, blended.clone());
+            open.extend(taken_off(&what, body, &mouth, 18.960_156, blended.clone()));
         }
     }
+    assert!(open.is_empty(), "{open:#?}");
 }
 
 /// The shaft's own seam runs through the mouth, 5e-11 off the hole's: on the shaft's net the

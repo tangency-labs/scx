@@ -1485,11 +1485,9 @@ fn a_slit_rod_is_chamfered_at_option_f_under_prove() {
 
 /// Row `PF6375`: the same solids with every face on its NURBS image, whose net starts along the
 /// rod's side, so that each rail crosses the start. The volumes are the integral's as they are.
-/// One row is [`a_slit_rods_nurbs_twin_leaves_one_crossing_open`]'s.
 #[test]
 fn a_slit_rods_nurbs_twin_has_both_rims_chamfered_at_option_f() {
-    let rods = [&RODS[..18], &RODS[19..]].concat();
-    rods_at_option_f(&rods, Proofs::Sample, true);
+    rods_at_option_f(&RODS, Proofs::Sample, true);
 }
 
 /// One of each kind: wide, turned, short of `s*` and past it, narrow, square, of two leans.
@@ -1497,22 +1495,6 @@ fn a_slit_rods_nurbs_twin_has_both_rims_chamfered_at_option_f() {
 fn a_slit_rods_nurbs_twin_is_chamfered_at_option_f_under_prove() {
     let rods = [0, 1, 2, 3, 5, 9, 12, 16, 24].map(|i| RODS[i]);
     rods_at_option_f(&rods, Proofs::Prove, true);
-}
-
-/// What the twins of [`RODS`] do not reach yet (row `PF9023`): turned 0.1 the body is at its volume with
-/// nothing found wrong, but the check leaves one crossing of the two bevels undecided.
-#[test]
-fn a_slit_rods_nurbs_twin_leaves_one_crossing_open() {
-    let made = |(z_a, leans, tilt, s, _): (f64, [f64; 2], f64, f64, f64)| {
-        let body = leaning(0.0, false, z_a, leans, tilt, Proofs::Sample);
-        let edges = rims(&body);
-        chamfer_nets(&on_nets(&body), &edges, s, (false, Proofs::Sample))
-    };
-    let (out, want) = (made(RODS[18]).unwrap(), RODS[18].4);
-    assert!((vol(&out) - want).abs() < volume_within(5.0, 1.2));
-    let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
-    assert!(report.list.is_empty() && report.class == scx_check::Class::Solid);
-    assert_eq!(report.undecided.len(), 1, "{:?}", report.undecided);
 }
 
 /// A rod's slit beside other faces: 5 from the rod's end, beside a hole across the rod on either

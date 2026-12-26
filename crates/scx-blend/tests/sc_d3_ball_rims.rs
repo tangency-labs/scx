@@ -502,7 +502,7 @@ impl Hole {
 /// an upright plate stays a sphere in the twin of the whole part. The
 /// wall left as it is stays what it was. With geometry promotion disabled no net is read as a
 /// plane: the chamfers roll on the nets, their sheets trimmed at the side, within 1e-6 of the
-/// volume they take off, and so do two rounds of the bore (row `PF8635`); the other rounds are refused.
+/// volume they take off, and so do three rounds of the bore (row `PF8635`); the other rounds are refused.
 #[test]
 fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     let cases = [
@@ -588,7 +588,7 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
             }
         }
     }
-    assert_eq!(rounds, ["Bore 6 planes", "Bore 5.5 planes"]);
+    assert_eq!(rounds, ["Bore 6 wall", "Bore 5.5 planes", "Bore 5.5 wall"]);
 }
 
 /// The first positive root of `(1 + x) cos x = 1`: the line of a chamfer `x` times a ball's
