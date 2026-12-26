@@ -572,3 +572,58 @@ fn a_procedural_cap_is_proved_by_parts_of_its_trims() -> Result<(), String> {
     ));
     Ok(())
 }
+
+#[test]
+fn a_pole_check_belongs_to_its_face_behind_a_shortlist() -> Result<(), Error> {
+    // Reinsert the first face, so an ID, its place among all the faces and its place in the
+    // shortlist are three different numbers.
+    let plate = drilled_plate()?;
+    let id = *plate.faces.first().ok_or(Error::Defect)?;
+    let mut draft = plate.body.into_draft();
+    let face = draft.remove_face(id).ok_or(Error::Defect)?;
+    draft.add_face(face).map_err(|_| Error::Defect)?;
+    let (body, _) = draft
+        .finish(&Document::default())
+        .map_err(|_| Error::Defect)?;
+    let mut solid = BrepSolid::metered_only(body)?;
+    let stop = Stop::new();
+    let mut apart = 0;
+    for x in (4..64).step_by(8) {
+        for y in (4..64).step_by(8) {
+            // Only the bore under the point needs the argument about round faces.
+            let (x, y) = (f64::from(x), f64::from(y));
+            let p = Point3::new(x, y + 0.5, 8.);
+            let pos = solid
+                .body
+                .faces()
+                .position(|f| match f.surface() {
+                    scx_surface::Surface::Cylinder(c) => {
+                        let o = c.frame().origin();
+                        o.x == x && o.y == y
+                    }
+                    _ => false,
+                })
+                .ok_or(Error::Defect)?;
+            let id = *solid.faces.get(pos).ok_or(Error::Defect)?;
+            let mut work = Budget::unlimited();
+            let search = solid.nearest(p, &mut work, &stop)?;
+            let zone = solid.body.resolution().zone().mm();
+            let kept = search
+                .verification_faces(support::upper(p, &search.hit, zone, 0.))
+                .ok_or(Error::Defect)?;
+            let place = kept.iter().position(|&k| k == id).ok_or(Error::Defect)?;
+            apart += u32::from(place != pos && id.index() != pos);
+            for only in [true, false] {
+                solid.round_domains.fill(!only);
+                *solid.round_domains.get_mut(pos).ok_or(Error::Defect)? = only;
+                assert_eq!(
+                    solid.closest_with(p, &mut work, &stop)?.exact,
+                    only,
+                    "{p:?}"
+                );
+            }
+        }
+    }
+    assert!(apart > 0);
+    Ok(())
+}
