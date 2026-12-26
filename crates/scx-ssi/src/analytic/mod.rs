@@ -61,6 +61,9 @@
 //!   tangent of its centre circle, or two ring tori on parallel axes whose level centre
 //!   circles touch), where the extents keep out the crossing curve: the shared meridian,
 //!   tangent (`bend.rs`, row PF1571);
+//! - two ring tori of one tube radius on parallel axes, centres level, their extents on the outside
+//!   of the centre circles, crossing, touching or apart: the branch of a hyperbola lifted onto the
+//!   tubes, as proved cubics (`level.rs`, issue #636);
 //! - two ring tori linked and touching along two circles (each centre on the other's centre
 //!   circle, the axes square to each other and to the line of centres, the tube radii adding
 //!   up to the common major radius): the two contact circles, tangent, cut where they cross
@@ -146,6 +149,7 @@
 //!
 //! | a sphere and a cylinder or ring torus | the touch point where the centre stands the radii's sum from the spine (or, the sphere inside, their difference), or empty past it | every crossing (a quartic) |
 //! | a ring torus and a cylinder, axes parallel, extents on opposite sides of the plane through the axes | the rulings' crossings and touches of the meridians on that plane, or empty | a tilt moving a point past the tolerance, a miss between the tolerance and its slack, extents on one side (a quartic) |
+//! | two ring tori of one tube radius, axes parallel, centres level, extents outside the centre circles | the hyperbola's branch lifted onto the tubes, as cubics stating their distance from both | tubes unlike or not level by more than a rounding, an overlap within two tolerances, an extent inside a centre circle |
 //! | two ring tori linked, each centre on the other's centre circle, axes square, tube radii adding up to the major radius | the two contact circles, tangent, cut at their crossing (a branch point) | a departure from any of those past the tolerance |
 //!
 //! A curve that runs through a branch point is cut there: the surfaces are tangent at it,
@@ -165,6 +169,7 @@ mod crossing;
 mod extruded;
 mod flat;
 mod generator;
+mod level;
 mod linked;
 mod meridian_apart;
 mod meridian_plane;
@@ -1188,10 +1193,12 @@ fn lens_by(
         }
         // Two tubes of one radius whose centre lines touch: a straight leg on a bend, or two
         // bends in a row (PF1571); two ring tori linked and touching along two circles
-        // (PF5216, #32155). perf: a few dot products per pair of these kinds.
+        // (PF5216, #32155); two posts' rounded top edges where the posts meet (issue #636). perf:
+        // a few dot products per pair of these kinds.
         (Surface::Torus(_), Surface::Cylinder(_) | Surface::Torus(_))
         | (Surface::Cylinder(_), Surface::Torus(_)) => bend::meridian(a, ae, b, be, tol.mm())
             .or_else(|| linked::touching(a, ae, b, be, tol.mm()))
+            .or_else(|| level::section(a, ae, b, be, tol.mm()))
             .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm())),
         // A cone and the extrusion of one of its circles (PF2021: a cone's wall slid aslant).
         // perf: a definition match and a few dot products per pair of these kinds.

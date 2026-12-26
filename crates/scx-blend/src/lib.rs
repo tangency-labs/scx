@@ -78,6 +78,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod apart;
+mod arched_top;
 mod asked_rail;
 mod ball_crease;
 mod ball_ends;

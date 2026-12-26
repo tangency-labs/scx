@@ -5352,26 +5352,32 @@ fn blend_read(
     // a convex polygon face its blends take whole, refused naming the depth that leaves some
     // of it (pin #2401, `refuse_polygons_taken_whole`); at that depth itself mitred blends
     // build the face's ridge or apex (row `PF7618`)
-    match crate::taken_whole::taken_whole(body, asks, mitres_free(opts), cx)? {
-        Taken::No => {}
-        Taken::AtLimit(sizes, lost) => {
-            let made = blend_at_limit(body, asks, &sizes, opts, cx)?;
-            let lost = lost.into_iter().map(|l| {
-                let how = Removal::Collapsed;
-                let (area, bound) = (l.area, l.bound);
-                (
-                    l.face,
-                    Removed {
-                        how,
-                        area,
-                        bound,
-                        owed: None,
-                    },
-                )
-            });
-            return removals_noted(made, lost.collect(), 0, cx);
-        }
+    let limit = match crate::taken_whole::taken_whole(body, asks, mitres_free(opts), cx)? {
+        Taken::No => None,
+        Taken::AtLimit(sizes, lost) => Some((sizes, lost, None)),
+        Taken::ArchedAtLimit(sizes, lost, short) => Some((sizes, lost, Some(short))),
         Taken::Refused(refused) => return Err(refused),
+    };
+    if let Some((sizes, lost, short)) = limit {
+        let made = match (blend_at_limit(body, asks, &sizes, opts, cx), short) {
+            // the intersection's own limit, not a spent budget nor a defect
+            (Err(e), Some(short)) if e.kind() == ErrorKind::Unsupported => return Err(short),
+            (made, _) => made?,
+        };
+        let lost = lost.into_iter().map(|l| {
+            let how = Removal::Collapsed;
+            let (area, bound) = (l.area, l.bound);
+            (
+                l.face,
+                Removed {
+                    how,
+                    area,
+                    bound,
+                    owed: None,
+                },
+            )
+        });
+        return removals_noted(made, lost.collect(), 0, cx);
     }
     // picks whose bands take a strip or a short edge between them whole: their prisms cut
     // together (row `PF7422`, the pin's `plan_past_swallowed_edges`), decided from the lines

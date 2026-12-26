@@ -869,28 +869,88 @@ fn asked_box(
     let past = |w: f64| w - 1.0 > 1e-9;
     let loose = match f.surface() {
         Surface::Cone(_) => true,
-        Surface::Cylinder(_) if against_plane => f.uses().any(|u| {
-            matches!(
-                u.geom(),
-                UseGeom::Pcurve {
-                    curve: Curve2::OnChart(_),
-                    ..
-                }
-            )
-        }),
+        Surface::Cylinder(_) if against_plane => charted(f),
         Surface::Torus(_) => past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()),
         _ => false,
     };
     if loose {
-        return match f.uv_enclosure_within(budget, stop) {
-            Ok(tight) => Ok(tight.or(Some(bx))),
-            Err(CurveError::Stopped) => Err(CheckError::Cancelled),
-            // Do not retry a spent search with the loose box. The pair
-            // driver names the caller or pair limit from the failed charge.
-            Err(_) => Ok(None),
-        };
+        return enclosed_box(f, bx, budget, stop);
     }
     Ok(Some(bx))
+}
+
+/// The region enclosure of `f` ([`Face::uv_enclosure`]), else its box `bx`.
+fn enclosed_box(
+    f: Face<'_>,
+    bx: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, CheckError> {
+    match f.uv_enclosure_within(budget, stop) {
+        Ok(tight) => Ok(tight.or(Some(bx))),
+        Err(CurveError::Stopped) => Err(CheckError::Cancelled),
+        // Do not retry a spent search with the loose box. The pair
+        // driver names the caller or pair limit from the failed charge.
+        Err(_) => Ok(None),
+    }
+}
+
+/// [`asked_box`] of `f` against `other`. Two tubes alike and level ([`level_tubes`]) ask their
+/// charted faces' enclosures: a round that ends on the tube's top has its rims charted there, whose
+/// boxes pass the top (by a fifth of a turn, issue #636), and past it the tubes have a second
+/// section, through the corners of the faces.
+// perf: a few products for a pair of tori; the pcurve extents are cached per face.
+fn pair_box(
+    f: Face<'_>,
+    other: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, CheckError> {
+    if level_tubes(f.surface(), other.surface())
+        && charted(f)
+        && let Some(bx) = f.uv_box()
+    {
+        return enclosed_box(f, bx, budget, stop);
+    }
+    asked_box(
+        f,
+        matches!(other.surface(), Surface::Plane(_)),
+        budget,
+        stop,
+    )
+}
+
+/// Whether a use of `f` has its pcurve read through the chart.
+fn charted(f: Face<'_>) -> bool {
+    f.uses().any(|u| {
+        matches!(
+            u.geom(),
+            UseGeom::Pcurve {
+                curve: Curve2::OnChart(_),
+                ..
+            }
+        )
+    })
+}
+
+/// Whether `a` and `b` are tori of one tube radius on parallel axes, their centres level, each to
+/// the roundings of its place: the pair `scx_ssi::analytic` answers on the outside of both.
+fn level_tubes(a: &Surface, b: &Surface) -> bool {
+    let (Surface::Torus(a), Surface::Torus(b)) = (a, b) else {
+        return false;
+    };
+    let (z, between) = (
+        Vec3::from(a.frame().z()),
+        b.frame().origin() - a.frame().origin(),
+    );
+    let size = a.frame().origin().to_vec().length()
+        + b.frame().origin().to_vec().length()
+        + a.major().mm()
+        + b.major().mm();
+    let near = 1e-12 * size;
+    (a.minor().mm() - b.minor().mm()).abs() <= near
+        && between.dot(z).abs() <= near
+        && z.cross(Vec3::from(b.frame().z())).length() <= 1e-12
 }
 
 /// The most work units one pair of faces may spend, whatever the check's budget (whose default
@@ -2814,8 +2874,8 @@ fn pair<'n, 'b: 'n>(
         why,
     };
     let (Some(ea), Some(eb), Some(ba), Some(bb)) = (
-        asked_box(a, matches!(b.surface(), Surface::Plane(_)), budget, stop)?,
-        asked_box(b, matches!(a.surface(), Surface::Plane(_)), budget, stop)?,
+        pair_box(a, b, budget, stop)?,
+        pair_box(b, a, budget, stop)?,
         bounds_a,
         bounds_b,
     ) else {

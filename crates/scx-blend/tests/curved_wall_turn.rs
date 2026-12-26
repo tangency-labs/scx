@@ -185,26 +185,11 @@ fn findings_as_input(
     }
 }
 
-/// The cases whose round's check leaves two rounds' faces' crossing undecided under Prove
-/// (row PF4758): the equal-radius rounds meet at the shared rails' crossing on the top plane,
-/// tangent there to it and to each other, and the pair's intersection is left unresolved (a
-/// few 1e-6 across). No finding; the pin calls them valid.
-const PF4758: &[(f64, f64, f64, f64, f64)] = &[
-    (8.0, 6.0, 18.0, 22.0, 2.0),
-    (10.0, 6.0, 18.0, 22.0, 2.0),
-    (10.0, 6.0, 18.0, 22.0, 1.5),
-];
-
-/// The case whose check leaves its two smooth corners undecided under Prove (row PF8099): two
-/// rounds' faces, each with the turn's, cross in one arm that ends where the faces are tangent at
-/// the corner they share. The arm is read right, but bounded at that end only to 1.1e-4 mm, past
-/// the allowance. No finding; the pin calls the body valid.
-const PF8099: &[(f64, f64, f64, f64, f64)] = &[(8.0, 3.0, 18.0, 26.0, 2.0)];
-
 /// Every case the pin builds builds under `proofs` and takes off the pin's volume (1e-8
 /// relative). Its Full check finds nothing but the input's own pinch (PF4742), and leaves
-/// undecided only what the input left (the pinch's radial orders) or, under Prove, PF4758's
-/// pairs and PF8099's corners.
+/// undecided only what the input left (the pinch's radial orders). Under Prove 8 3 18 26 r 2/2 left
+/// its two smooth corners too (row PF8099) until the section of level tubes of one radius was read
+/// in closed form (issue #636); PF4758's pairs, once left there, are decided as well.
 fn builds_as_the_pin(proofs: Proofs) {
     // consecutive cases share their input body (they differ in r2): its Full check and volume
     // are read once per input
@@ -227,13 +212,12 @@ fn builds_as_the_pin(proofs: Proofs) {
         );
         findings_as_input((&input.body, before_found), o, found, &case);
         assert_eq!(pinched(rt, cx, rc), !found.list.is_empty(), "{case}");
-        let owed = matches!(proofs, Proofs::Prove) && PF4758.contains(&(rt, h, cx, rc, r2));
         let pairs = found
             .undecided
             .iter()
             .filter(|u| matches!(u, Undecided::SsiRefused { .. }))
             .count();
-        assert!(owed || pairs == 0, "{case}: {:?}", found.undecided);
+        assert_eq!(pairs, 0, "{case}: {:?}", found.undecided);
         let corners = found
             .undecided
             .iter()
@@ -247,13 +231,7 @@ fn builds_as_the_pin(proofs: Proofs) {
                 )
             })
             .count();
-        let owed = matches!(proofs, Proofs::Prove) && PF8099.contains(&(rt, h, cx, rc, r2));
-        assert_eq!(
-            corners,
-            if owed { 2 } else { 0 },
-            "{case}: {:?}",
-            found.undecided
-        );
+        assert_eq!(corners, 0, "{case}: {:?}", found.undecided);
         assert_eq!(
             found.undecided.len() - pairs - corners,
             before_found.undecided.len(),

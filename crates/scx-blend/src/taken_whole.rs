@@ -49,6 +49,12 @@
 //! foot is its setback along the plane whatever the wall is (ruling D59). Beside any other
 //! surface the balls are compared as before, and nothing is built at its limit.
 //!
+//! **A face with arcs** (issue #636): the lens two round posts have in common, a D, a plate with
+//! bowed ends. Where every wall is square to it its bound is the radius of its largest circle
+//! ([`crate::arched_top`]), the same rule decides how near the size asked is, and at the bound the
+//! blends are built each alone and intersected. A size past it is refused naming the bound where
+//! that builds, else the bound less the margin.
+//!
 //! Chamfers are judged in setbacks, not in their balls' radii: equal setbacks between unequal
 //! walls have unequal balls, and the bound of a common ball is no common setback.
 //!
@@ -56,15 +62,16 @@
 //! the fork's `sm_CornerTakesPerRadius`, the pin's `corner_takes_per_radius`).
 //!
 //! **Differs from the pin.** The pin reads any plane face whose edges are all blended; here
-//! only a convex face of one loop is read. Of a face with a hole or a reflex corner the half
-//! planes of its edges do not bound the face (the pin's "toward the middle" normal can point
-//! out of it), so the programme's answer is not the face's deepest point; those keep the
-//! blend as it was. A chamfer's fit is named in its own size (its setback), the pin's in its
-//! ball's radius; the two agree between square faces. The pin takes an edge's corners only
-//! between three planes; here also a corner beside a curved face where the face across the
-//! edge is a plane square to it (row `PF2602`: the #851 knife-edge plate's upright at its
-//! arc, rounded with the arc's and the front's top edges at its height, 10, which the pin
-//! fails inside its build, its code 4, and scx failed at the corner as a defect).
+//! only a convex face of one loop is read, of lines or of lines and arcs between square walls.
+//! Of a face with a hole or a reflex corner the half planes of its edges do not bound the face
+//! (the pin's "toward the middle" normal can point out of it), so the programme's answer is not
+//! the face's deepest point; those keep the blend as it was. A chamfer's fit is named in its
+//! own size (its setback), the pin's in its ball's radius; the two agree between square faces.
+//! The pin takes an edge's corners only between three planes; here also a corner beside a
+//! curved face where the face across the edge is a plane square to it (row `PF2602`: the #851
+//! knife-edge plate's upright at its arc, rounded with the arc's and the front's top edges at
+//! its height, 10, which the pin fails inside its build, its code 4, and scx failed at the
+//! corner as a defect).
 
 // the pin's NaN-safe tests (`!(a > b)`) are kept as written
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -87,6 +94,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use crate::arched_top::{self, Fit};
 use crate::fit::{Ball, ball_through};
 use crate::flat::line_of;
 use crate::insert::edge_ball;
@@ -197,6 +205,9 @@ pub(crate) enum Taken {
     /// and intersected, each ask at its size here, its own where `None`; with each strip wider
     /// than the zone that goes so.
     AtLimit(Vec<Option<Length>>, Vec<Lost>),
+    /// As [`Taken::AtLimit`] where a face taken has arcs; with the refusal to answer where the
+    /// intersection finds no section at the bound: it names the size short of it.
+    ArchedAtLimit(Vec<Option<Length>>, Vec<Lost>, InsertError),
 }
 
 /// What is left of a face at the size asked, narrower than the section tolerance, that the blends
@@ -238,7 +249,7 @@ pub(crate) fn taken_whole(
     } else {
         Taken::No
     };
-    if sized.len() < 3 {
+    if sized.len() < 2 {
         return Ok(at_thickness);
     }
     let of = |e: EdgeId| sized.get(&e).copied();
@@ -257,6 +268,10 @@ pub(crate) fn taken_whole(
     let mut taken = false;
     // the edges round faces met at their bound, with it, and whether one is passed
     let (mut limit, mut past): (BTreeMap<EdgeId, f64>, bool) = (BTreeMap::new(), false);
+    // the edges round faces of arcs met at their bound or past it ([`crate::arched_top`]), and the
+    // least size short of one by the margin
+    let mut arched: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut short: Option<(f64, EdgeId)> = None;
     let mut least: Option<(f64, EdgeId)> = None;
     // that size before its margin
     let mut bound = 0.0;
@@ -271,7 +286,55 @@ pub(crate) fn taken_whole(
             continue;
         };
         let edges: Vec<EdgeId> = l.uses().map(|u| u.edge().id()).collect();
-        if edges.len() < 3 || edges.iter().any(|&e| of(e).is_none()) {
+        if edges.iter().any(|&e| of(e).is_none()) {
+            continue;
+        }
+        let uses: Vec<_> = l.uses().collect();
+        if let Some(top) = arched_top::Top::of(body, f, plane, &uses) {
+            budget.charge(edges.len() as u64)?;
+            let asked = |e: &EdgeId| of(*e).map(|a| a.size.scale().mm());
+            let size = edges.iter().filter_map(asked).fold(f64::INFINITY, f64::min);
+            let fit = top.fit(size);
+            let Some(&first) = edges.first() else {
+                continue;
+            };
+            if fit != Fit::Short {
+                arched.extend(&edges);
+                let rounds = edges
+                    .iter()
+                    .any(|&e| of(e).is_some_and(|a| matches!(a.size, Size::Radius(_))));
+                let builds = mitres
+                    && top.builds(rounds)
+                    && mitred(body, asks, &arched, &mut budget, cx.stop)?.is_some();
+                let open = (top.best - FIT_MARGIN * top.accuracy).max(0.0);
+                if short.is_none_or(|(l, _)| open < l) {
+                    short = Some((open, first));
+                }
+                taken = true;
+                if let (Fit::At { width, area }, true) = (fit, builds) {
+                    limit.extend(edges.iter().map(|&e| (e, top.best)));
+                    if width > near.0
+                        && let Some(b) = body.bounding_box()
+                    {
+                        let bound = top.between(size, rounds, edges.len(), b.max() - b.min());
+                        lost.push(Lost {
+                            face: f,
+                            area,
+                            bound,
+                        });
+                    }
+                } else {
+                    past = true;
+                }
+                let named = if builds { top.best } else { open };
+                if least.is_none_or(|(l, _)| named < l) {
+                    least = Some((named, first));
+                    bound = top.best;
+                }
+            }
+            continue;
+        }
+        if edges.len() < 3 {
             continue;
         }
         let frame = plane.frame();
@@ -457,10 +520,15 @@ pub(crate) fn taken_whole(
         && mitres
         && !limit.is_empty()
         && !past
-        && let Some(own) = mitred(body, asks, &mut budget, cx.stop)?
+        && let Some(own) = mitred(body, asks, &arched, &mut budget, cx.stop)?
     {
         if let Some(sizes) = sizes_at(asks, own, &limit) {
-            return Ok(Taken::AtLimit(sizes, lost));
+            return Ok(match short {
+                None => Taken::AtLimit(sizes, lost),
+                Some((fits, edge)) => {
+                    Taken::ArchedAtLimit(sizes, lost, InsertError::too_large(edge, fits))
+                }
+            });
         }
         // one ask of two rings that would take two sizes: neither is what was asked
         taken = true;
@@ -557,7 +625,7 @@ fn at_thickness(
             }
         }
     }
-    Ok(reaches && mitred(body, asks, budget, stop)?.is_some())
+    Ok(reaches && mitred(body, asks, &BTreeSet::new(), budget, stop)?.is_some())
 }
 
 /// A straight edge: its ends, its unit direction and its accuracy.
@@ -1386,13 +1454,14 @@ fn sizes_at(
 
 /// The one size of `asks` where their blends meet only at mitres (the pin's `at_limit_apart`):
 /// all circular rounds of one radius or all equal chamfers of one setback, every asked edge
-/// straight and convex, and each of its ends a vertex of three edges, two of them asked, the
-/// third convex too. At an inside corner of the face (a plus's) a blend alone ends at the
-/// corner, where the blends together go on to meet: the intersection would keep the wedge
-/// between.
+/// straight, or one of `arched`, and convex, and each of its ends a vertex of three edges, two
+/// of them asked, the third convex too. At an inside corner of the face (a plus's) a blend alone
+/// ends at the corner, where the blends together go on to meet: the intersection would keep the
+/// wedge between.
 fn mitred(
     body: &Brep,
     asks: &[BlendAsk],
+    arched: &BTreeSet<EdgeId>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Length>, InsertError> {
@@ -1425,7 +1494,9 @@ fn mitred(
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return Ok(None);
         };
-        if line_of(curve, *interval, crate::chain::accuracy(body, edge)).is_none() {
+        if !arched.contains(&e)
+            && line_of(curve, *interval, crate::chain::accuracy(body, edge)).is_none()
+        {
             return Ok(None);
         }
         beside.insert(e);
@@ -1902,7 +1973,7 @@ fn judged(bands: &[Band]) -> Option<Judged> {
 /// outline every triple meets at the one point, millions of them on a few hundred edges, and the
 /// hull of their roundings has a few corners. The best is found first: were vertices let go under a
 /// lower one, those that let them go might not be at the best themselves.
-fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<Point2>)> {
+pub(crate) fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<Point2>)> {
     let feasible = |[qx, qy, rho]: [f64; 3]| {
         lines
             .iter()
