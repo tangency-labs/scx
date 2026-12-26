@@ -96,6 +96,19 @@ struct Out<'a> {
 }
 
 impl Bent<'_> {
+    /// The parameter at the length `h` from the start, never past the end: a sum may round onto the
+    /// next span of a spline, which is no part of the edge.
+    fn at(&self, h: f64) -> f64 {
+        let Self { t, to, .. } = *self;
+        if h >= (to - t).abs() {
+            to
+        } else if to < t {
+            (t - h).max(to)
+        } else {
+            (t + h).min(to)
+        }
+    }
+
     /// Whether a point that follows it comes nearer to `q` than `goal`, and at no time goes farther
     /// off by more than a rounding `slack`.
     fn falls(&self, q: Point3, goal: f64, slack: f64, work: &mut Work<'_>) -> Result<bool, Halt> {
@@ -106,7 +119,7 @@ impl Bent<'_> {
         let ends = core::iter::successors(Some((to - t).abs()), |h| Some(0.5 * h))
             .take(HALVINGS)
             .take_while(|&h| h > 2.0 * skip)
-            .filter(|h| curve.point(t + h.copysign(to - t)).distance(q) <= goal);
+            .filter(|h| curve.point(self.at(*h)).distance(q) <= goal);
         for long in ends.take(TRIES) {
             // pieces that grow with the distance from the start
             let mut end = long;
@@ -114,7 +127,7 @@ impl Bent<'_> {
             while nearer && end > skip {
                 work.charge(1)?;
                 let from = (end * (1.0 - PIECE)).max(skip);
-                let [x, y] = [from, end].map(|h| t + h.copysign(to - t));
+                let [x, y] = [from, end].map(|h| self.at(h));
                 let j = curve.enclose_jet_over(x.min(y), x.max(y));
                 let [d] = j.d;
                 let away = (j.point.to_vec() - q.to_vec().map(Ivl::from)).dot(d);
@@ -149,7 +162,7 @@ impl Bent<'_> {
         // (`min` takes the length of the edge where there is no speed)
         let mut h = (0.5 * slack / speed).min((to - t).abs());
         for _ in 0..HALVINGS {
-            let x = t + h.copysign(to - t);
+            let x = self.at(h);
             if x == t {
                 break;
             }
@@ -606,33 +619,62 @@ mod tests {
 
     use super::*;
 
+    /// Whether a point that follows the spline from `t` to `to` is proved to come from 1 to under
+    /// 0.999999 of the origin.
+    fn spline_falls(
+        degree: usize,
+        knots: Vec<f64>,
+        poles: Vec<[f64; 3]>,
+        [t, to]: [f64; 2],
+        slack: f64,
+    ) -> bool {
+        let knots = KnotVector::new(degree, knots).unwrap();
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::<3>::new(knots, poles, None).unwrap()));
+        let bent = Bent {
+            curve: &curve,
+            t,
+            to,
+        };
+        let (mut budget, stop) = (Budget::new(10_000), Stop::new());
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        bent.falls(Point3::ORIGIN, 0.999_999, slack, &mut work)
+            .unwrap()
+    }
+
+    /// 1321S: an edge that ends at a knot, its curve falling steeply right after it. The start plus
+    /// the length rounds past the knot (-1 + 1.1 is over 0.1), to a point the edge does not have.
+    #[test]
+    fn an_edge_does_not_fall_past_its_end() {
+        let slack = 10.0 * 512.0 * f64::EPSILON;
+        let last = 0.100_000_000_001;
+        let knots = vec![-1.0, -1.0, 0.1, last, last];
+        let poles = vec![[1.0, 0.0, 0.0], [0.999_999_9, 1e-4, 0.0], [0.8, 1e-4, 0.0]];
+        for (to, want) in [(0.1, false), (last, true)] {
+            let on = spline_falls(1, knots.clone(), poles.clone(), [-1.0, to], slack);
+            assert_eq!(on, want, "to {to}");
+            let turned = knots.iter().rev().map(|k| -k).collect();
+            let back = poles.iter().rev().copied().collect();
+            let back = spline_falls(1, turned, back, [1.0, -to], slack);
+            assert_eq!(back, want, "back to {to}");
+        }
+    }
+
     /// 1319F: an edge whose speed at the start is next to nothing turns away from the point before
     /// it comes nearer, by 7e-5 after 0.08 of it. The speed says nothing of the way it goes.
     #[test]
     fn an_edge_that_turns_away_at_once_does_not_fall() {
         let slack = 10.0 * 512.0 * f64::EPSILON;
-        let falls = |mut poles: Vec<[f64; 3]>, knots: Vec<f64>, back: bool| {
+        let falls = |mut poles: Vec<[f64; 3]>, mut knots: Vec<f64>, back: bool| {
             let last = knots[knots.len() - 1];
-            let mut knots = knots;
             if back {
                 poles.reverse();
                 knots = knots.iter().rev().map(|k| last - k).collect();
             }
-            let knots = KnotVector::new(3, knots).unwrap();
-            let curve = Curve::Nurbs(Arc::new(NurbsCurve::<3>::new(knots, poles, None).unwrap()));
-            let [t, to] = if back { [last, 0.0] } else { [0.0, last] };
-            let bent = Bent {
-                curve: &curve,
-                t,
-                to,
-            };
-            let (mut budget, stop) = (Budget::new(10_000), Stop::new());
-            let mut work = Work {
-                budget: &mut budget,
-                stop: &stop,
-            };
-            bent.falls(Point3::ORIGIN, 0.999_999, slack, &mut work)
-                .unwrap()
+            let run = if back { [last, 0.0] } else { [0.0, last] };
+            spline_falls(3, knots, poles, run, slack)
         };
         let one = || [vec![0.0; 4], vec![1.0; 4]].concat();
         for back in [false, true] {
