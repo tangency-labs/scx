@@ -5187,7 +5187,9 @@ fn on_face(
         let (Curve::Line(l), Surface::Cylinder(k)) = (curve, fc.surface()) else {
             return None;
         };
-        if !planes_cross {
+        // A seam can dip less than the reach between two distinct branches (#698).
+        // Split it where each branch crosses it, leaving the middle of the dip intact.
+        if !planes_cross && !crate::own_crossing::through_wall(ops.of(side), ed, k, reach) {
             return None;
         }
         crate::faceface::proved_cylinder_crossings(l, *interval, k, t, reach)

@@ -221,6 +221,41 @@ fn the_traced_neighbours_meet_quadrature() {
     }
 }
 
+/// At either extreme of y the smaller cylinder's seam dips only one zone into
+/// the larger one (#698). The crossings are still `2 sqrt(25^2 - r^2)` apart.
+/// Neither the seam angle nor the operand order changes the volume.
+#[test]
+fn a_cylinder_seam_crosses_both_branches_of_a_shallow_dip() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let z = frame([0.0, 0.0, -50.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let a = cylinder(&z, mm(25.0), mm(100.0), &doc).unwrap().body;
+    for (r, degrees, reverse) in [
+        (24.99999, 0.0_f64, false),
+        (24.99999, 0.0, true),
+        (24.99999, 180.0, false),
+        (24.99999, 0.00001, false),
+        (24.999991, 0.0, false),
+        (24.999989, 0.0, false),
+    ] {
+        let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+        let x = frame([-50.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, c, s]);
+        let b = cylinder(&x, mm(r), mm(100.0), &doc).unwrap().body;
+        let both = common(25.0, r, 0.0);
+        let union = 100.0 * PI * (25.0 * 25.0 + r * r) - both;
+        let (left, right) = if reverse { (&b, &a) } else { (&a, &b) };
+        for (op, want) in [(BooleanOp::Union, union), (BooleanOp::Intersect, both)] {
+            let case = format!("r {r} seam {degrees} reversed {reverse} {op:?}");
+            let body = try_run(left, right, op).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let got = volume(&body);
+            assert!((got - want).abs() < 1e-6, "{case}: {got} vs {want}");
+            let mut plain = scx_brep::op::PlainCx::new();
+            let found =
+                scx_check::check(&body, &mut plain.cx(&doc), scx_check::Scope::Full).unwrap();
+            assert!(found.is_proved(), "{case}: {found:?}");
+        }
+    }
+}
+
 /// A rod whose end is inside another, their axes 33 degrees apart and 0.19 mm past each other
 /// (PF940). What is left of a wall is a strip winding past a turn, one section's loop joined
 /// to its rim, that covers each place once. The check read its span and refused the union
