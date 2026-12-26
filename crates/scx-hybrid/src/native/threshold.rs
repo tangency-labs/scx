@@ -43,7 +43,11 @@ impl BrepSolid {
             return Err(Error::Invalid);
         }
         scx_field::charge(budget, stop, 1)?;
-        let Some(boxes) = self.boxes.as_deref().filter(|_| self.report_domains) else {
+        let Some(boxes) = self
+            .boxes
+            .as_deref()
+            .filter(|_| self.point_domains_proved())
+        else {
             return Ok(Threshold::Undecided);
         };
         let mut outside = false;
@@ -74,7 +78,7 @@ impl BrepSolid {
         } else {
             for b in boxes {
                 scx_field::charge(budget, stop, 1)?;
-                if test.visit(b) {
+                if test.keep(b) && test.visit(b) {
                     break;
                 }
             }
@@ -124,13 +128,18 @@ impl Ball {
         b.separation_lower(self.p) <= self.radius
     }
 
+    // The caller has checked the single-axis gaps.
     // A nonempty face contributes a boundary point. The whole box
     // fitting inside the ball proves Within regardless of its sign.
     pub(super) fn visit(&mut self, b: &Extent3d) -> bool {
-        if !self.keep(b) {
-            return false;
-        }
-        if b.radius_upper(self.p) <= self.radius {
+        let r = self.radius;
+        let p = self.p;
+        let near = |x: f64, lo: f64, hi: f64| (x - lo).max(hi - x) <= r;
+        if near(p.x, b.x_min(), b.x_max())
+            && near(p.y, b.y_min(), b.y_max())
+            && near(p.z, b.z_min(), b.z_max())
+            && b.radius_upper(p) <= r
+        {
             self.result = Threshold::Within;
             return true;
         }

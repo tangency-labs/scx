@@ -57,26 +57,34 @@ radius in local millimetres. `Threshold::Farther` means strict separation.
 `Within` includes a centre in material and equality. `Undecided` means the
 comparison was inconclusive. Numerical nearest points never set a bound.
 
-The initial unit includes a check against the outer box. For a general
-body, a second test asks whether the closed ball misses every face box
-and a coordinate ray to infinity misses those same boxes. One such ray
-puts the centre outside the bounded solid. Charge one unit per visited
-node or box. If this test fails, pay for `distance_bounds_at` and compare
-the endpoints. A primitive skips the ray test. All paths share the
-caller's budget and stop token.
+The initial unit includes a check against the outer box. A general
+body compares its face boxes to r in one walk. Skip a subtree as soon
+as its gap exceeds r. A box wholly within the ball proves `Within` and
+ends the walk. Otherwise, if the centre is inside the outer box, ask
+the classifier once. A centre in material gives `Within`. An outside
+centre and a strict gap to every face box give `Farther`. A missing
+proof leaves `Undecided`. A primitive uses its own point bounds.
 
-Registration records whether the boxes are available and a sphere or
-procedural face may have a trim beyond its bounded domain. An unverified
-box leaves this query undecided for the whole snapshot. This does not
-change the scalar distance API. The bounds concern the stored body and
-do not cover STEP import or placement errors.
+Charge one unit per visited box or node, one to request classification
+when needed, and the classifier's own work. A missing box or an
+unverified sphere trim leaves the comparison undecided. The caller
+accounts for import and placement error separately.
 
 Run `cargo test --locked -p scx-hybrid --lib threshold -- --nocapture`
-for the [drilled plate](src/native/tests/indexed.rs), primitive, corner
-and six blocked ray checks. On the plate the query settled 368 of 512
-comparisons. The tree and the flat scan agreed on every outcome. Work
-can exceed a direct bounds comparison when the early test fails.
+to check a primitive, corner ties, early termination and drilled plates.
+On the 64 mm plate the query settled 368 of 512 comparisons against
+the known geometry. In a separate series at four radii the tree agreed
+with direct bounds on all 2,048 points.
 
+| Plate side (mm) | Point bounds work | Comparison work |
+| ---: | ---: | ---: |
+| 32 | 12,006 | 2,802 |
+| 64 | 30,640 | 5,257 |
+| 128 | 50,373 | 7,896 |
+| 256 | 82,307 | 10,648 |
+
+The result can cost more than a direct bounds comparison, especially
+where the bounds use a short linear scan. Work counts are not timings.
 
 ## Undecided distances
 
