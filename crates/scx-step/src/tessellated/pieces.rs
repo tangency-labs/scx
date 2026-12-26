@@ -16,7 +16,9 @@ use scx_p21::units::Units;
 use scx_p21::{Instance, Param};
 
 use super::facets::Reader;
-use super::{Counted, MAX_COORDINATE, Malformed, TessellatedError, unsupported};
+use super::{
+    Counted, MAX_CLOUD_POINTS, MAX_COORDINATE, Malformed, TessellatedError, cloud, unsupported,
+};
 use crate::presentation::Style;
 use crate::turned::{Made, Turned};
 
@@ -40,6 +42,12 @@ pub(super) enum Form {
     Vertex,
     /// An edge of cubic curves.
     CubicEdge,
+    /// A point cloud.
+    Cloud,
+    /// Point clouds of one size, the last of no more.
+    Clouds,
+    /// A scan: point clouds, and what took them.
+    Scan,
     /// Not read.
     Other,
 }
@@ -64,6 +72,12 @@ impl Form {
                 "CUBIC_BEZIER_TESSELLATED_EDGE" | "CUBIC_TESSELLATED_CONNECTING_EDGE" => {
                     Self::CubicEdge
                 }
+                "POINT_CLOUD_DATASET"
+                | "POINT_CLOUD_DATASET_WITH_COLOURS"
+                | "POINT_CLOUD_DATASET_WITH_INTENSITIES"
+                | "POINT_CLOUD_DATASET_WITH_NORMALS" => Self::Cloud,
+                "POINT_CLOUD_SUPERDATASET" => Self::Clouds,
+                "SCAN_3D_MODEL" => Self::Scan,
                 // A supertype's or the placement's record of a complex instance.
                 _ => continue,
             };
@@ -92,6 +106,9 @@ impl Form {
             Self::Points => ["TESSELLATED_POINT_SET", ""],
             Self::Edge | Self::CubicEdge => ["TESSELLATED_EDGE", ""],
             Self::Vertex => ["TESSELLATED_VERTEX", ""],
+            Self::Cloud => ["POINT_CLOUD_DATASET", ""],
+            Self::Clouds => ["POINT_CLOUD_SUPERDATASET", ""],
+            Self::Scan => ["SCAN_3D_MODEL", ""],
             Self::Other => ["", ""],
         }
     }
@@ -121,12 +138,14 @@ impl Form {
         self,
         e: &Instance,
     ) -> Option<core::result::Result<&[Param], Malformed>> {
-        matches!(self, Self::Set | Self::Solid | Self::Shell | Self::Wire).then(|| {
-            self.attributes(e)
-                .get(0)
-                .and_then(Param::as_list)
-                .ok_or(Malformed::List)
-        })
+        let at = match self {
+            Self::Set | Self::Solid | Self::Shell | Self::Wire => 0,
+            // After the size of the clouds, and after what took them.
+            Self::Clouds | Self::Scan => 1,
+            _ => return None,
+        };
+        let items = self.attributes(e).get(at).and_then(Param::as_list);
+        Some(items.ok_or(Malformed::List))
     }
 
     /// Whether an item of this form is read in one of form `parent`; `None` where it is no item
@@ -136,8 +155,18 @@ impl Form {
             // A solid's and shell's edges and vertices repeat points of its faces.
             (Self::Solid | Self::Shell, Self::Edge | Self::Vertex | Self::CubicEdge) => Some(false),
             (Self::Solid | Self::Shell, Self::Facets { .. })
-            | (Self::Wire, Self::Edge | Self::Vertex) => Some(true),
-            (Self::Set, form) if !matches!(form, Self::Other | Self::CubicEdge) => Some(true),
+            | (Self::Wire, Self::Edge | Self::Vertex)
+            | (Self::Clouds | Self::Scan, Self::Cloud)
+            | (Self::Scan, Self::Clouds) => Some(true),
+            // A cloud is no tessellated item.
+            (Self::Set, form)
+                if !matches!(
+                    form,
+                    Self::Other | Self::CubicEdge | Self::Cloud | Self::Clouds | Self::Scan
+                ) =>
+            {
+                Some(true)
+            }
             _ => None,
         }
     }
@@ -156,7 +185,7 @@ impl<'a> Attributes<'a> {
     }
 }
 
-/// A face, surface set, curve set, edge, point set or vertex of an item.
+/// A face, surface set, curve set, edge, point set, vertex or point cloud of an item.
 pub(super) struct Piece {
     pub(super) id: u64,
     pub(super) form: Form,
@@ -271,6 +300,10 @@ impl Reader<'_> {
                 });
             }
             self.items -= children.len();
+            if form == Form::Clouds {
+                cloud::sizes(self.ex, e, children, MAX_CLOUD_POINTS)
+                    .map_err(|what| bad(met.id, what))?;
+            }
             let style = match met.parent {
                 None => None,
                 Some(_) => self.style(&[Some(met.id), form.link(e)]).or(met.style),

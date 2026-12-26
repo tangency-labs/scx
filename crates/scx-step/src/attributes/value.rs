@@ -311,6 +311,21 @@ fn literal<'a>(e: &'a Instance, name: &str, of: &str) -> Option<&'a [Param]> {
     e.record(of).filter(|_| p.is_empty()).or(Some(p))
 }
 
+/// Whether representation item `e` says a value, of a kind [`Values::read`] reads or of another.
+pub(super) fn is_value(e: &Instance) -> bool {
+    [
+        "DESCRIPTIVE_REPRESENTATION_ITEM",
+        "MEASURE_REPRESENTATION_ITEM",
+        "VALUE_REPRESENTATION_ITEM",
+        "INTEGER_REPRESENTATION_ITEM",
+        "REAL_REPRESENTATION_ITEM",
+        "BOOLEAN_REPRESENTATION_ITEM",
+        "LOGICAL_REPRESENTATION_ITEM",
+    ]
+    .into_iter()
+    .any(|n| e.has(n))
+}
+
 /// The name of representation item `e` (empty: none).
 pub(super) fn item_name(e: &Instance) -> &str {
     let p = if e.is_complex() {

@@ -5,6 +5,7 @@ use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_mass::{RelAccuracy, area};
 use scx_p21::Exchange;
+use scx_step::attributes::{self, Limits, On, Value};
 use scx_step::composite::{
     Basis, Composites, Fault, LaminateTable, PlyKind, ShapeKind, TableKind, UnreadKind,
 };
@@ -47,6 +48,30 @@ fn first_fibre(p: &Plate) -> f64 {
     let d = c.fibre(t, ply).unwrap();
     assert!(near(d.z, 0.0));
     d.y.atan2(d.x).to_degrees()
+}
+
+/// What a table has of its plies is no attribute of them too, whichever property without a general
+/// one gives it. What it does not take is one, of a ply as of the part.
+#[test]
+fn what_a_table_has_of_its_plies_is_no_attribute() {
+    let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+    let f = &mut p.file;
+    for (of, value) in [(p.plies[0], "3."), (p.part, "5.")] {
+        let item = f.add(format!("REAL_REPRESENTATION_ITEM('',{value})"));
+        let rep = f.add(format!("REPRESENTATION('',(#{item}),#4)"));
+        f.property("batch", of, rep);
+    }
+    let table = &f.composites().tables[0];
+    assert_eq!(table.sequences.len(), 4);
+    let read = attributes::read(&f.exchange(), &Limits::default());
+    let found: Vec<_> = read
+        .attributes
+        .iter()
+        .map(|a| (&*a.name, a.value.clone(), a.on.clone()))
+        .collect();
+    let batch = |value, on| ("batch", Value::Real(value), On::Part(on));
+    assert_eq!(found, [batch(3.0, p.plies[0]), batch(5.0, p.part)]);
+    assert_eq!(read.left_out, []);
 }
 
 #[test]
