@@ -286,6 +286,13 @@ pub enum TopologyCause {
         /// share none there.
         edges: [Option<EdgeId>; 2],
     },
+    /// Two shells that stood clear come to touch where they share no corner: the corner of a hollow on
+    /// an edge or a face of a pocket. Nothing joins them there (row `PF9487`).
+    ShellsMeet {
+        /// What of the input meets, a vertex, an edge or a face of each shell; `None` for what the
+        /// offset first makes.
+        on: [Option<scx_brep::Entity>; 2],
+    },
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).

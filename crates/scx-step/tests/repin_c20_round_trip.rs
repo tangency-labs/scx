@@ -16,7 +16,7 @@ use core::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
 use scx_make::{Turn, revolve, sphere};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -24,7 +24,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, shell};
+use scx_offset::{Join, offset_faces, shell};
 use scx_p21::parse;
 use scx_planar::{Region, Segment};
 use scx_step::write::{Body, WriteOptions, write_bodies};
@@ -75,6 +75,30 @@ fn cap_at(b: &Brep, p: Point3) -> FaceId {
     found[0]
 }
 
+/// `b` written to STEP and read back.
+fn reread(b: &Brep) -> Brep {
+    let text = run(|cx| {
+        write_bodies(
+            "SolidCraft",
+            &[Body::new("part", b)],
+            &WriteOptions::default(),
+            cx,
+        )
+    })
+    .unwrap()
+    .into_parts()
+    .0
+    .text;
+    let ex = parse(&text)
+        .unwrap_or_else(|e| panic!("{}", e.one_line()))
+        .exchange;
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let imp = run(|cx| import(&ex, &opts, cx)).unwrap();
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    assert_eq!(imp.built.len(), 1);
+    imp.built[0].body.clone()
+}
+
 #[test]
 fn a_shelled_revolve_less_a_ball_reads_back_from_step_as_written() {
     let doc = Document::default();
@@ -122,26 +146,7 @@ fn a_shelled_revolve_less_a_ball_reads_back_from_step_as_written() {
         .body;
     let (v0, a0) = mass(&shelled);
 
-    let text = run(|cx| {
-        write_bodies(
-            "SolidCraft",
-            &[Body::new("shelled", &shelled)],
-            &WriteOptions::default(),
-            cx,
-        )
-    })
-    .unwrap()
-    .into_parts()
-    .0
-    .text;
-    let ex = parse(&text)
-        .unwrap_or_else(|e| panic!("{}", e.one_line()))
-        .exchange;
-    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
-    let imp = run(|cx| import(&ex, &opts, cx)).unwrap();
-    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
-    assert_eq!(imp.built.len(), 1);
-    let back = &imp.built[0].body;
+    let back = &reread(&shelled);
 
     let full = run(|cx| scx_check::check(back, cx, Scope::Full)).unwrap();
     assert!(full.is_clean(), "{full:?}");
@@ -152,4 +157,43 @@ fn a_shelled_revolve_less_a_ball_reads_back_from_step_as_written() {
         (v1 - v0).abs() <= a0 * 1e-7 + 1e-9 * v0,
         "{v1} read back for {v0} written"
     );
+}
+
+/// A hollow moved until its corner is a pocket's corner (row PF9487): the two are one vertex, and the
+/// file keeps it one, the only thing the Full check finds.
+#[test]
+fn a_hollow_pinched_to_a_pocket_reads_back_as_one_vertex() {
+    let made = |lo: [f64; 3], hi: [f64; 3]| {
+        let at = Frame::new(Point3::from_array(lo), Vec3::Z, Vec3::X).unwrap();
+        let size = [0, 1, 2].map(|i| Length::from_mm(hi[i] - lo[i]));
+        run(|cx| scx_make::block(&at, size, cx)).unwrap().body
+    };
+    let mut b = made([0.0; 3], [33.0, 27.0, 9.0]);
+    for cut in [
+        made([4.0; 3], [6.0, 8.0, 5.0]),
+        made([7.0, -5.0, 5.0], [11.0, 4.0, 20.0]),
+    ] {
+        b = run(|cx| boolean(&b, &cut, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    }
+    let side = cap_at(&b, Point3::new(6.0, 6.0, 4.5));
+    let out = [(side, Length::from_mm(-1.0))];
+    let b = run(|cx| offset_faces(&b, &out, Join::Extend, cx))
+        .unwrap()
+        .body;
+    for b in [&b, &reread(&b)] {
+        assert!((mass(b).0 - 7943.0).abs() < 1e-7);
+        assert_eq!(b.vertices().count(), 23);
+        let full = run(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+        assert_eq!(full.class, Class::Solid);
+        assert!(
+            matches!(
+                full.list[..],
+                [Finding::VertexNotManifold { pieces: 2, .. }]
+            ),
+            "{:?}",
+            full.list
+        );
+    }
 }

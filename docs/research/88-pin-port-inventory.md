@@ -171127,3 +171127,41 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Every use of an edge and every pair met on the way, passed over or not, takes a unit of the gate's budget and polls the stop; a pair's own search takes at most 1024 more, and one not told in those is left to the full check. A stop ends the move as
   `Stopped`, a spent budget as `Exhausted`. The edges are walked in order along x.
 - Tests: scx-offset `loops_on_nets.rs`, `join.rs`. sampled: none. retries: none. slow-downs: the search, on faces not read in their plane, for the edges whose boxes meet. Instructions of the move without and with it, release, nets with promotion off: this block and boss 77.9 M and 78.0 M, a plate with 30 pockets 4012 M and 4026 M.
+
+## PF9487 as built (12-26): a hollow whose corner meets a pocket's corner is joined to it there
+
+- Block 33 x 27 x 9, a pocket whose lowest inside corner is (7, 4, 5), a closed hollow 4..6 x 4..8 x 4..5 with its side moved out by 1: its corner comes to the pocket's. It built with nothing said, and
+  the full check found `VerticesWithinCoincidence` and nine `ShellsTouch`.
+- Now (`shells_meet.rs`), at the end of Offset Face and of the direct moves: the near pairs of faces of two shells with no shell in common, one of them moved, are asked the full check's own
+  question (`scx_check::faces_touch_pairs`).
+  - *Corner on corner*, within the two vertices' own accuracies (the zone at least): one vertex (`scx_local::join_vertex_fans`), and `Pinched` is said. A true point pinch stays (the rule of
+    12-25). The full check finds that vertex and nothing else.
+  - *Corner on an edge or in a face, a line, two corners at once, a corner a rounding further than its accuracy*: refused, `TopologyChanges` with the new cause `ShellsMeet`, naming what of the input meets.
+  - A touch of the input is its own, and refuses no other move, where all that either face can touch the other with was its own before (`shells_meet/covered.rs`). Both faces lie on the surfaces they lay on, and their edges are
+    compared: the stretches that went and those that came. Where none of them enters what the touch can reach (the half spaces that hold the two faces), or nothing that went enters the face now, it is covered. On a flat face
+    a straight stretch may enter: one that went must lie outside the face now, one that came inside the face that was. So a bite out of a touch that closes is new, whatever the places either side of it say, and one that is
+    made or grows is not. Flat nets of one plane are one surface. A corner of a moved face that slides along an edge the two shells touched by before is asked of the spot, not of the face. A bent stretch in reach of the touch, a face on another surface than it was, and a bent net that a stretch went from beside the touch, excuse nothing.
+  - Only pairs proved to touch in the result are asked at all: a hollow 1.5 to 2.1 zones off the pocket's edge, its own edge there bowed, lets every other face move.
+  - *The name.* `ShellsMeet` is for a corner on an edge or in a face, and for two corners at once. Two edges that run along each other are `EdgesMeet` (PF9302): it asks first, and names the two edges.
+  - A pair is not asked where the edges of one face are shown on one side of the other's plane, cylinder or ball. That height is enclosed from the stored origins, axes and curves: with an origin 4.4e12 away plain arithmetic
+    puts a touching square 0.0005 clear.
+  - One budget is shared by all of it, the search after two corners are joined too, and is in the result's work. A fault of the join itself keeps its cause (`OffsetError::Local`).
+  - A pair left undecided is owed (`EditPairs`).
+- pin (0b976da3bc, every fix on, run):
+
+| hollow's corner | s short of or past the place | pin | scx before | scx |
+|---|---|---|---|---|
+| on the pocket's corner | -0.5, -5, -2 zones | right, 24 vertices | right | right |
+| | -1 to 1 zone | right, 23 vertices: one vertex | `ShellsTouch` | one vertex, `Pinched`; at one zone, as the coordinates round, that, clear or refused (below) |
+| | 2 zones and more (along the pocket's edge) | 2 zones refused, then two shells along a line, called valid | `ShellsTouch` | `ShellsMeet` |
+| on the pocket's edge | -1 zone and more | two shells unjoined, called valid | `ShellsTouch` | `ShellsMeet` |
+
+- The table: 12 distances, the three places, plain, turned, 9 m out and on nets with and without promotion, both modes, Offset Face and the direct move. Every body that was right is right still.
+- At exactly one zone the coordinates' rounding decides between three answers, none of them wrong: 1280 moves (0.999 to 1.001 zones either side, 40 places, turned, every other one shifted too, by up to 54 m, both modes, Offset Face and the direct
+  move): every body built has its volume to 1e-8, the full check finds the named pinch or nothing, and a box cut out over the corner afterwards is right and clean. The rest are refused.
+- The pinched body goes on: the hollow's side back by 0.5 with Offset Face gives two vertices again, the direct move refuses `GapDoesNotClose`; the block's end moved and a cut elsewhere keep the pinch; STEP writes and
+  reads it back as one vertex.
+- Not opened: a corner on an edge or in a face. Drawn with a Boolean the edge is split there and the body is sound but for the pinch, so a vertex could be made.
+- Not covered: shells and drafts do not ask.
+- Tests: scx-offset `hollow_corner.rs`, `shells_meet/tests.rs`, scx-step `repin_c20_round_trip.rs`. sampled: none. retries: none. slow-downs: the distance of near faces of two shells, on bodies with a hollow or more than one lump; a pair whose edges show it clear of the other's plane, cylinder or ball is not asked. Instructions of
+  the move without and with it, release: a block with a hollow and a pocket 3.82 M and 3.94 M, 30 hollows 30.9 M and 31.6 M, the end of a hollow cylinder 3.19 M and 3.26 M (11.4 M before that short cut), the same on nets 4203 M and 4512 M.

@@ -56,6 +56,7 @@ mod gone_whole;
 mod half_ball_poles;
 mod holed_block_reblend;
 mod holed_plate;
+mod hollow_corner;
 mod kept_contact;
 mod leaned_sector;
 mod left_standing;

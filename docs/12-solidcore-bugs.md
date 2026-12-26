@@ -8973,3 +8973,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): 9063.464519, valid, 0.307429 more. It rounds the edge that is left, y 4..50, and the tip x 51.6..53, y 0..4 keeps its sharp foot, a step at y 4. Also 2 thick with 6 and 8 moved -1.6 (0.018015), 4 thick with 1 and 5 moved -3.2 and -1.2 (1.464115, 0.001067), and the inside wall of the last moved out by 1.2, past the relief from the other side (-0.005366).
 - scx gives the same bodies. Whether a user wants the tip rounded is open: the edge it would lie on is gone.
 - Row: none yet. Evidence: the size table of PF9490 (docs/research/88).
+
+### `hollow-s-corner-on-an-edge-left-two-shells`
+
+**A hollow moved until its corner lies on a pocket's edge is left as two shells in one place, called valid.**
+- Input: block 33 x 27 x 9; a pocket x 7 to 11, y to 4, from z 5 up; a closed hollow 2 x 2 x 1 turned by 45 degrees, its corner (9, 4) in plan, its top at 4 moved up by 1.
+- Truth: the two hollows touch at (9, 4, 5), so the edge has a vertex there that both hold (as the same shape has drawn with Booleans here), or the move is refused.
+- solidcore (pin 0b976da3bc, every fix on, run): 7947, the right volume, 24 vertices, check 0. No vertex joins the two. Corner on corner it does join them (23 vertices).
+- scx: refused, `ShellsMeet` with the corner and the edge.
+- Row: PF9487. Evidence: crates/scx-offset/tests/hollow_corner.rs. Seen: pin 0b976da3bc.
