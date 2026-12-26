@@ -24,6 +24,7 @@
 //! `cos`, `acos` and `cbrt` keep a plain-double fast path ahead of the double-double,
 //! tested the same way. `docs/research/70-fmath-correct-rounding.md` holds the design
 //! and each bound's proof.
+//! `hypot` keeps a shorter double-double root ahead of its double-double one, tested the same way.
 //!
 //! Depends on nothing in the crate but [`crate::eft`], so the two can move to a crate of
 //! their own.

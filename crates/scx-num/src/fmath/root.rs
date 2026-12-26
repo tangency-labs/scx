@@ -1,10 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! `cbrt` and `hypot`.
+//!
+//! `hypot` has a fast path of its own ([`diagonal`]). MEASURED 2026-12-26, off the repository:
+//! 18 ns before and 10 ns now for sides in `[-10, 10]` (wasm32: 31 ns and 15 ns), on a Ryzen 9
+//! 3900X. The slowest call seen takes 0.7 µs, as before (research note 70, section 4.5).
 
 use super::accurate;
 use super::dd;
 use super::tables::{CBRT2, CBRT4};
-use crate::eft::{fast_two_sum, two_prod};
+use crate::eft::{fast_two_sum, two_prod, two_prod_err};
 
 /// `cbrt(x)`: `x = 2^(3q + r) m` with `m` in `[1, 2)`, and `cbrt(m 2^r)` from
 /// [`fast_cbrt`] when its rounding test passes, else from [`cbrt_dd`] when its test
@@ -113,10 +117,68 @@ fn fast_cbrt(m: f64, r: i32) -> (f64, f64) {
     fast_two_sum(y0, y0 * (t * p))
 }
 
-/// `sqrt(x^2 + y^2)` without overflow or underflow on the way, correctly rounded: the
-/// double-double root when its test ([`HYPOT_ERR`]) passes, else the exact search (also
-/// for exact midpoints).
+// The fast path of `hypot`, `diagonal` and `hypot` below, follows a version with a proof
+// (research note 70, section 4.5, says where it is and what it covers): a value that it
+// returns is the root rounded to nearest, ties to even. `diagonal` is `hypot_dd` of Fushimi
+// (https://github.com/mattiasgronlund/fushimi, commit 2a14f1be, `src/dyadic/root.rs`) without
+// its scaling. Its last step and the rounding test have the form of Rattle's `estimate`
+// module; that step comes from CORE-MATH's `hypot` (`NOTICE`).
+
+/// `2^-90` and `2^300`, the longer sides that [`diagonal`] takes.
+const SHORTEST: f64 = f64::from_bits(0x3a50_0000_0000_0000);
+const LONGEST: f64 = f64::from_bits(0x52b0_0000_0000_0000);
+/// `1 + 129 2^-18`, the margin of the rounding test in [`hypot`]. It is good for a relative
+/// error of `2^-65` ([`dd::rounds_to_hi`]).
+const CLEAR: f64 = f64::from_bits(0x3ff0_0204_0000_0000);
+
+/// `sqrt(long^2 + short^2)` as `(h, l)` with `h = fl(h + l)`, within `2^-65` of it relative,
+/// for `0 <= short <= long` and `long` in `[2^-90, 2^300]`.
+///
+/// `long` and `root` are in the range of [`two_prod_err`], as `|long^2| >= 2^-180`. A small
+/// `short` is not: below about `2^-484`, the error of its square is not exact, with an FMA or
+/// without. But it is then within a few `2^-1074`, and so far below the bound.
+#[inline]
+fn diagonal(long: f64, short: f64) -> (f64, f64) {
+    let a = long * long;
+    let b = short * short;
+    let ae = two_prod_err(long, long, a);
+    let be = two_prod_err(short, short, b);
+    let (s, e) = fast_two_sum(a, b);
+    let root = s.sqrt();
+    // s - root^2 exactly: the remainder of a square root is a double.
+    let p = root * root;
+    let left = (s - p) - two_prod_err(root, root, p);
+    let rest = left + (e + ae + be);
+    // Newton's step; its division does not wait for the rest.
+    fast_two_sum(root, rest * (0.5 / root))
+}
+
+/// `sqrt(x^2 + y^2)` without overflow or underflow on the way, correctly rounded: the root of
+/// [`diagonal`] when its rounding test passes, else [`hypot_rare`].
+#[inline]
+#[expect(
+    clippy::manual_range_contains,
+    reason = "the two comparisons stay as in the version with a proof"
+)]
 pub(super) fn hypot(x: f64, y: f64) -> f64 {
+    let (a, b) = (x.abs(), y.abs());
+    let (long, short) = if a > b { (a, b) } else { (b, a) };
+    // A NaN fails the range as `long`, and the rounding test as `short`.
+    if SHORTEST <= long && long <= LONGEST {
+        let (h, l) = diagonal(long, short);
+        if h + l * CLEAR == h {
+            return h;
+        }
+    }
+    hypot_rare(a, b)
+}
+
+/// [`hypot`] where its rounding test fails and outside its range, special values included: the
+/// double-double root when its test ([`HYPOT_ERR`]) passes, else the exact search (also for
+/// exact midpoints).
+#[cold]
+#[inline(never)]
+fn hypot_rare(x: f64, y: f64) -> f64 {
     let (a, b) = (x.abs(), y.abs());
     if a == f64::INFINITY || b == f64::INFINITY {
         return f64::INFINITY;
@@ -160,7 +222,7 @@ pub(super) fn hypot(x: f64, y: f64) -> f64 {
 ///   equal to a midpoint matters, decided exactly ([`accurate::is_midpoint_ratio`]), and
 ///   rounds toward zero (the true value lies just below it).
 /// - otherwise, scaled by `2^-exponent(mx)` (exact: both scaled values are normal), the
-///   double-double root `(h, l)` of the sum of the exact squares (as [`hypot`]), and each
+///   double-double root `(h, l)` of the sum of the exact squares (as [`hypot_rare`]), and each
 ///   component `c / (h + l)` in double-double, rounded once when its test ([`UNIT_ERR`])
 ///   passes. When it fails (within about `2^-98` of a midpoint), the exact search
 ///   ([`accurate::unit_exact`]) compares `c^2` with `mid^2 (x^2 + y^2)` for the midpoints
@@ -199,7 +261,7 @@ pub(crate) fn unit2(x: f64, y: f64) -> (f64, f64) {
 /// division adding below `2^-104`).
 const UNIT_ERR: f64 = 3.155_443_620_884_047_2e-30; // 2^-98
 
-/// [`hypot`]'s scaled roots, and the exact search when the test fails.
+/// [`hypot_rare`]'s scaled roots, and the exact search when the test fails.
 #[inline(never)]
 fn hypot_slow(x: f64, y: f64, s: i32, h: f64, l: f64) -> f64 {
     dd::round_scaled_or(h, l, HYPOT_ERR, -s, || {
@@ -207,7 +269,7 @@ fn hypot_slow(x: f64, y: f64, s: i32, h: f64, l: f64) -> f64 {
     })
 }
 
-/// The relative error of [`hypot`]'s double-double root, twice its bound of `2^-99`:
+/// The relative error of [`hypot_rare`]'s double-double root, twice its bound of `2^-99`:
 /// the squares are exact, their sum (both positive) within `2^-104`, and the root's
 /// Newton step from a correctly rounded `sqrt` within `2^-104` more (its residual is
 /// exact to `2^-106` of the sum, the correction's division and the step's truncation,
@@ -219,7 +281,7 @@ const HYPOT_TEST: f64 = 1.0 + HYPOT_ERR * 18_014_398_509_481_984.0;
 
 #[cfg(test)]
 mod tests {
-    use super::super::fast_check::{Stats, count, hard_cases, log_uniform, ulps};
+    use super::super::fast_check::{Stats, count, hard_cases, log_uniform, ulps, uniform};
     use super::*;
     use crate::hash::Rng;
 
@@ -320,6 +382,119 @@ mod tests {
             check(a, b);
             check(dd::scale(3.0, e), dd::scale(4.0, e));
         }
+    }
+
+    /// Whether `hypot(x, y)` leaves its fast path. Checks `hypot` bit for bit against
+    /// `hypot_rare`, the function as it was before the fast path, and against the last phase,
+    /// forced from the result and from the two doubles beside it. Where the fast path leaves a
+    /// pair, the test kit's `mp::hypot` is a reference that shares no code with them.
+    fn check_hypot(x: f64, y: f64) -> bool {
+        let got = hypot(x, y);
+        let same = |want: f64, by: &str| {
+            assert_eq!(got.to_bits(), want.to_bits(), "hypot({x:e}, {y:e}) by {by}");
+        };
+        same(hypot_rare(x, y), "the function before");
+        let (a, b) = (x.abs(), y.abs());
+        let (long, short) = if a > b { (a, b) } else { (b, a) };
+        // The last phase takes the pairs that the function before does not decide at once.
+        if long.is_finite() && short > long * dd::pow2(-60) {
+            for k in -1..=1 {
+                // (a guess of 0 is no guess of a root)
+                if got.is_finite() && (got > f64::from_bits(1) || k >= 0) {
+                    let guess = ulps(got, k);
+                    same(accurate::hypot_exact(a, b, guess), "the last phase");
+                }
+            }
+        }
+        let near = (SHORTEST..=LONGEST).contains(&long) && {
+            let (h, l) = diagonal(long, short);
+            h + l * CLEAR == h
+        };
+        if !near && let Some(want) = scx_testkit::mp::hypot(x, y) {
+            same(want, "the reference");
+        }
+        !near
+    }
+
+    /// Random pairs for the fast path and for all its limits: the longer side beside
+    /// [`SHORTEST`] and [`LONGEST`], a shorter side whose square underflows or that is a few
+    /// binades from the last place of the longer one, the ties, and the special values.
+    fn run_hypot(n: u64) {
+        let mut r = Rng::new(0x4790_fa57);
+        let left = (0..n)
+            .filter(|_| {
+                let (x, y) = (uniform(&mut r, -10.0, 10.0), uniform(&mut r, -10.0, 10.0));
+                check_hypot(x, y)
+            })
+            .count() as u64;
+        println!("hypot: {left} of {n} pairs left the fast path");
+        // The test fails for 1 pair in 2,000.
+        assert!(left < n / 500 + 10);
+        for _ in 0..n / 4 {
+            let a = log_uniform(&mut r, -90.0, 300.0);
+            check_hypot(a, a * log_uniform(&mut r, -62.0, 0.0));
+            check_hypot(log_uniform(&mut r, -1074.0, -900.0), a);
+            check_hypot(a, log_uniform(&mut r, -560.0, -480.0));
+            // k odd with 5k in [2^53, 2^54): 3k and 4k are doubles, 5k a midpoint.
+            let k = ((r.next_u64() % (1 << 50)) | 1) as f64 + 1_801_439_850_948_198.0;
+            let e = (r.next_u64() % 330) as i32 - 140;
+            assert!(check_hypot(dd::scale(3.0 * k, e), dd::scale(4.0 * k, e)));
+        }
+        for end in [SHORTEST, LONGEST] {
+            for k in -200..=200 {
+                let long = ulps(end, k);
+                for part in [1.0, 0.75, dd::pow2(-26), dd::pow2(-53), dd::pow2(-61), 0.0] {
+                    check_hypot(long, -long * part);
+                }
+                check_hypot(f64::from_bits(1), long);
+            }
+        }
+        let special = [
+            0.0,
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            1.0,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        for x in special {
+            for y in special {
+                check_hypot(x, y);
+                check_hypot(-x, y);
+                check_hypot(x, -y);
+            }
+        }
+    }
+
+    #[test]
+    fn hypot_fast_path_changes_no_bit() {
+        run_hypot(count(20_000));
+    }
+
+    #[test]
+    #[ignore = "minutes; for release builds"]
+    fn hypot_fast_path_changes_no_bit_long() {
+        run_hypot(count(100_000_000));
+    }
+
+    /// The vendored worst cases of CORE-MATH: many of them leave the fast path, and the last
+    /// phase gives the result that the function had before.
+    #[test]
+    fn the_worst_cases_of_hypot_change_no_bit() {
+        let text = include_str!("../../tests/data/core-math/hypot.wc");
+        let (mut n, mut left) = (0, 0);
+        for line in text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let (x, y) = line.split_once(',').expect("two numbers");
+            let number = |s| scx_testkit::mp::parse_f64(s).expect("a hex float");
+            n += 1;
+            left += u32::from(check_hypot(number(x), number(y)));
+        }
+        println!("hypot: {left} of {n} worst cases left the fast path");
+        assert!(left > 500, "{left} of {n}");
     }
 
     /// `unit2` against the exact reference, bit for bit, component by component: random

@@ -231,6 +231,46 @@ branch in `inverse.rs` gives the proof. The worst-case counter-example was `y =
 Unscaled `hypot` roots, the common case, return `hi` straight after `rounds_to_hi`. Scaled roots
 and roots that fail the test go out of line. So `hypot` got cheaper.
 
+**12-26: `hypot` has a fast path of its own.** The table and the paragraph above are now about
+`hypot_rare`, the function before, which takes what the fast path leaves. The fast path is `hypot_dd` of
+Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`) without its scaling: the two
+squares with their errors, the square root of their sum, and one step of Newton's method on the exact
+remainder. A longer side in `[2^-90, 2^300]` needs no scaling, because its square and the error of the
+square are normal numbers. A shorter side whose square underflows loses less than the bound.
+`docs/06-licence-and-source.md` records the source.
+
+- **The bound and the test.** The root `h + l` is within `2^-65`. The test is `h + l (1 + 129 2^-18) == h`.
+  It fails for about 1 pair in 2,000. A side of 0 and a root that is a double pass it.
+- **The last phase does not change.** `hypot_rare` has the text of the function before. It takes the pairs
+  that fail the test, the longer sides outside the range, the infinities and the NaNs. First it makes the
+  double-double root of the table, and then it calls `accurate::hypot_exact`.
+- **The search always decides.** `accurate::hypot_exact` compares exact numbers (§5), so no pair is left,
+  and a midpoint goes to the even double.
+- **The time has a limit.** A call makes at most two double-double roots and one exact search in numbers of
+  320 bits. The search starts within one unit in the last place, and it makes at most four steps. The
+  slowest call seen, MEASURED 2026-12-26 on the vendored worst cases, takes 0.7 µs on x86-64 and 2.1 µs on
+  wasm32 (before: 0.7 µs and 2.2 µs). The function before had the same phases without the first root.
+- **What is proved.** A value that the fast path returns is the root rounded to nearest, ties to even. The
+  proof is in Rattle (<https://github.com/anthropics/rattle>), about the text here:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `hypot-1`, folder `proofs/fmath_root`. It covers
+  `diagonal` and the fast path in `hypot`, on the targets where `two_prod_err` is a `mul_add` (x86-64,
+  aarch64). A script compares the two texts.
+- **What is not proved.** `hypot_rare` as it is here, with `accurate::hypot_exact` (the repository has a proof
+  of another exact search in its place), and the product without an FMA, `two_prod_split`, which wasm32
+  uses. Tests cover these parts.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part hypot --scx SCX`
+  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+  Rattle, and its `README.md` says how to build it.
+- **What differs from Fushimi.** `hypot_dd` scales each pair, and it adds the errors to the sum before it takes
+  the root. Its step of Newton's method is `rest / (2 root)`. Here the step is `rest (0.5 / root)`, as in
+  Rattle and CORE-MATH, so that the division does not wait for the rest.
+- **Seen.** The function before and this one agree bit for bit on 100 million random pairs on x86-64,
+  101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`, and on the vendored worst cases. Of these
+  1,000 worst cases, 573 leave the fast path.
+- **Time.** Sides in `[-10, 10]` take 10 ns (before: 18 ns). A pair that the test leaves pays for both roots:
+  27 ns (before: 18 ns). A longer side outside the range costs up to 3 ns more than before. For pairs of
+  random bits, a call takes 11 ns (before: 5 ns). The `hypot` row of §6 is of the function before.
+
 ### 4.6 `powi`, `powf`
 
 - **`powi`.** The radius is `(|n| + 1) 2^-102`. Each `dd::mul` of normalised pairs is within
