@@ -1399,31 +1399,80 @@ impl<'a> Walls<'a> {
 /// in a step, and is read as any line that crosses a wall.
 const NEARLY_ALONG: f64 = 1e-2;
 
-/// Whether the cylinder carrying a seam passes through the other wall (#698).
-/// On the axes' common normal the smaller wall projects within `r + d` of the
-/// larger axis, for radii `r < R` and axis distance `d`. Each generator thus cuts
-/// a chord of half-length at least `sqrt(R² - (r + d)²)` in a normal section of
-/// the larger cylinder. Keep both branches only if they clear the mid-plane by
-/// more than the reach. Nearly parallel walls keep [`Leaning`]'s reading.
-// perf: one interval projection for a shallow dip of a smaller cylinder's seam.
-pub(crate) fn through_wall(body: &Brep, ed: Edge<'_>, other: &Cylinder, reach: f64) -> bool {
+/// The part of the reach under which the crest of a wall on an axis apart is by the other wall: the
+/// section's two branches pass a node there that no trace tells from a touch.
+const NODE_BESIDE: f64 = 2e-3;
+
+/// How a cylinder's seam within the reach of another wall stands to the section of the two walls,
+/// as [`seam_past`] reads it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SeamPast {
+    /// It dips through the wall and crosses the section twice.
+    Cuts,
+    /// It passes outside the wall, and the section stays off it.
+    Clear,
+}
+
+/// How the line `l` of a cylinder's seam `ed`, near the wall `other`, stands to the section of the
+/// two walls there, however shallow it dips or passes (#698, row `PF9974`); `None` where the section
+/// is by the seam within `reach`: a touch, read as before.
+///
+/// A seam bounds nothing: what it meets is the section, wherever the seam was put on its wall. Every
+/// generator of the wall passes `other`'s axis at one height along the axes' common normal, the
+/// farther off it the nearer to the crest, and the section turns back at the generator that
+/// just touches `other`, at the height `out`. Where the crest is lower than that no generator does:
+/// the section runs past the seam in two open branches. Else it comes to that generator and goes back,
+/// and the seam meets it, or clears it, only where it stands off that generator by more than `reach`.
+///
+/// A wall on an axis apart whose crest is by the other wall, or stands past it by no more than the
+/// reach, touches it there: `None`, wherever its seam is.
+///
+/// Walls that face each other there may share a lens under the resolution, a touch, and nearly
+/// parallel ones keep [`Leaning`]'s reading: `None` for both.
+// perf: a few products per tangent hit or stretch of a cylinder's seam.
+pub(crate) fn seam_past(
+    body: &Brep,
+    ed: Edge<'_>,
+    l: &Line,
+    other: &Cylinder,
+    reach: f64,
+) -> Option<SeamPast> {
     let Some(Surface::Cylinder(own)) = crate::ball_ring::seam_surface(body, ed) else {
-        return false;
+        return None;
     };
-    if own.radius().mm() >= other.radius().mm() {
-        return false;
+    let [z, w] = [own, other].map(|c| c.frame().z().as_vec());
+    let n = z.cross(w);
+    let sine = n.length();
+    if sine <= NEARLY_ALONG {
+        return None;
     }
-    let (a, b) = (own.frame(), other.frame());
-    let [u, v] = [a, b].map(|f| f.z().as_vec().map(Ivl::from));
-    let n = u.cross(v);
-    let sine = n.norm();
-    if sine.lo <= NEARLY_ALONG {
-        return false;
+    let n = n / sine;
+    let o = own.frame().origin();
+    let (up, apart) = ((l.origin() - o).dot(n), (o - other.frame().origin()).dot(n));
+    let side = if up + apart < 0.0 { -1.0 } else { 1.0 };
+    let r = own.radius().mm();
+    let (up, out) = (side * up, other.radius().mm() - side * apart);
+    if up <= 0.0 {
+        return None;
     }
-    let delta = a.origin().map(Ivl::from) - b.origin().map(Ivl::from);
-    let d = Ivl::from(delta.dot(n).mag()) / sine;
-    let far = Ivl::from(own.radius().mm()) + d;
-    (Ivl::from(other.radius().mm()).square() - far.square()).lo > Ivl::from(reach).square().hi
+    // Of walls on axes apart, one side alone comes to the other wall there.
+    let past = r - out;
+    if apart.abs() > reach && past > -NODE_BESIDE * reach && past <= reach * (1.0 + NODE_BESIDE) {
+        return None;
+    }
+    if out >= r {
+        // No generator turns back: a seam at the crest of two equal walls runs through the node.
+        return (up < out).then_some(SeamPast::Cuts);
+    }
+    let across = |h: f64| ((r - h) * (r + h)).max(0.0).sqrt();
+    if fmath::hypot(out - up, across(up) - across(out)) <= reach {
+        return None;
+    }
+    Some(if up < out {
+        SeamPast::Cuts
+    } else {
+        SeamPast::Clear
+    })
 }
 
 /// Whether `x` and `y` are cylinders on nearly one axis: the axes lean to each other by no more than

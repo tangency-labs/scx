@@ -93,7 +93,7 @@ use crate::geom::{
 };
 use crate::imprint::unbounded;
 use crate::one_sphere::{one_sphere, sphere_region};
-use crate::own_crossing::OwnCrossings;
+use crate::own_crossing::{OwnCrossings, SeamPast};
 use crate::points::{Point, SharedWall, VertexTouch};
 use crate::pole_join;
 use crate::reading::{Answer, Readings, Touching};
@@ -13339,10 +13339,11 @@ fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) 
 /// against another ball `s`, where the two balls cross in a circle: the stretch `t` lies between
 /// the seam's two crossings ([`seam_dip`]), each end of `t` between them or within `reach` of one.
 /// PF8530, PF8672: the same for a seam of a ball or a ring against a plane `s` ([`seam_at_plane`]).
-/// #698: a straight seam of a cylinder passing through another crosses both branches.
+/// #698: the same for a cylinder's seam against another cylinder ([`crate::own_crossing::seam_past`]),
+/// and `true` too where the seam is outside it and clears the section.
 /// `false` for any other edge or surface: an edge that bounds its faces is read as before.
 // perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball, and
-// for a ball's or a ring's near a plane. One projection and root pair for a cylinder seam.
+// for a ball's or a ring's near a plane. A few products and a root pair for a cylinder's seam.
 fn seam_inside(
     ops: Operands<'_>,
     (side, ed): (Side, Edge<'_>),
@@ -13351,15 +13352,22 @@ fn seam_inside(
     s: &Surface,
     reach: f64,
 ) -> bool {
-    // Between the two crossings of a cylinder seam (#698) the seam is inside
-    // the other wall, even if the whole chord stays within the reach of it.
-    if let (Curve::Line(l), Surface::Cylinder(k)) = (e, s)
-        && crate::own_crossing::through_wall(ops.of(side), ed, k, reach)
-        && let EdgeShape::Curve { interval, .. } = ed.shape()
-        && let Some([a, b]) = proved_cylinder_crossings(l, *interval, k, t.mid(), reach)
-    {
-        let slack = reach / l.direction().length();
-        return a - slack <= t.min() && t.max() <= b + slack;
+    // Between its two crossings a cylinder's seam (#698) is inside the other wall, and one that
+    // clears the section is outside, though the whole stretch stays within the reach of it.
+    if let (Curve::Line(l), Surface::Cylinder(k)) = (e, s) {
+        return match crate::own_crossing::seam_past(ops.of(side), ed, l, k, reach) {
+            Some(SeamPast::Clear) => true,
+            Some(SeamPast::Cuts) => {
+                let EdgeShape::Curve { interval, .. } = ed.shape() else {
+                    return false;
+                };
+                proved_cylinder_crossings(l, *interval, k, t.mid(), reach).is_some_and(|[a, b]| {
+                    let slack = reach / l.direction().length();
+                    a - slack <= t.min() && t.max() <= b + slack
+                })
+            }
+            None => false,
+        };
     }
     let Curve::Circle(c) = e else {
         return false;

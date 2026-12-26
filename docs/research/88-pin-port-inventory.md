@@ -171107,3 +171107,35 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9975 as built (2026-12-26, #707, for #700)
+
+- A round whose radius runs to zero with a flat slope has two or three rows of control points at its tip that are one point. The Full check
+  took the inner ones for a collapse inside the face (`DegenerateRow`).
+- **The check** (`scx-surface/src/health.rs`): the rows from a side on that are points say nothing of the other iso lines if every row left has its
+  last control point apart from its first, all along one direction, with equal weights at the two ends. Then no other iso line is a point, whatever the inner control points
+  are. The point rows' ends have to be equal as stored; an inner point may be a rounding off, as it is a quotient. A width at a point row, however
+  small, keeps the flag. Folds are judged by their own test, as before.
+- **The round** (`blend/net.rs`, `flat_tip`): on a body off the axes the rows at the tip had a width of rounding, which can point back across.
+  Rows that are one point to 1024 eps are stored as one. Certificate and face read the same rows.
+- **Table**, 1,914 rounds (eleven laws, r 0.01 to 30, 30 to 171 degrees, turned, 1e3 and further out), against the check alone:
+  629 lose their false flag in Prove and 614 in Sample, no other row changes. Volumes are those of the integral to 1e-6 in all but 197 rows, the same before; the largest is 1.4e-4 off.
+  About 370,000 nets made to deceive the check, with random and near-cancelling rows: none with a collapsed inner iso line passes.
+- Tests: scx-blend `law.rs` (two), scx-surface `health/tests.rs`. sampled: none new. retries: none.
+- Left, all as before: the mesh of such a round can end in `Refinement` (the issue's cube at radius 20 and 30, not at 1, 2 and 10); 626 of the 1,914 rounds are refused, mostly on turned blocks, of which the pin builds
+  radius 20; a cubic zero leaves its rails' crossing undecided; far out the surface is flagged `NearlySingular`, as with linear laws.
+
+## PF9974 as built (2026-12-26, #708, for #698)
+
+- A cylinder's seam is a line of its own surface's making. Where it dips into a crossing cylinder by less than the resolution it was read as touching it,
+  though the section's two branches may cross it a millimetre apart, and the imprint's loops did not close.
+- `own_crossing::seam_past` reads the seam against the section: every generator passes the other axis at one height along the axes' common normal, and the
+  section turns back at the generator that just touches the other wall. The seam cuts the section twice, or clears it, where it stands off that generator by more than the resolution; nearer it is a touch, as before.
+  Which cylinder is thicker, and the operands' order, do not enter. `contact.rs` keeps both crossings or drops the touch, `faceface.rs` drops the stretch between.
+- Axes apart: where the crest of a wall stands past the other by up to the resolution, or short of it by up to 2e-8, it is a touch, as before. The 2e-8 (`NODE_BESIDE`) is measured, not derived.
+- **Table**, main against this, seven operations a row, Prove in both orders and one sampled union, volumes against an integral: radii apart by 1e-9 to 1e-2, seams round the wall, slanted to 3 degrees, axes apart, turned, 1e5 out, as nets.
+  In 900 rows (126 more were not reached in time) and 168 chosen after the rule was set: 1,208 cells main refuses or flags are right now, 4,601 right ones stay right, no volume is wrong.
+- **Lost**: with r 12 in 25 and its crest 5e-8 and 5e-7 short of the wall, the sampled union is refused (`Loops`); main builds it. Prove builds it in both orders. Three right bodies have an undecided pair in the Full check that main proves.
+- The pin builds the issue's shapes at any seam tried; at radius 25.00001 it fails at some seams (docs/12 `crossed-cylinders-seam-by-the-node-refused`).
+- Tests: scx-boolean `crossed_cylinders.rs`, the author's and `a_seam_anywhere_on_either_of_two_crossed_cylinders_changes_nothing`. retries: none.
+- Left, as before: cylinders held as nets are mostly refused; differences of equal cylinders whose halves meet in two points are flagged `VertexNotManifold`.

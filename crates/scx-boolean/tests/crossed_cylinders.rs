@@ -25,7 +25,7 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
@@ -252,6 +252,88 @@ fn a_cylinder_seam_crosses_both_branches_of_a_shallow_dip() {
             let found =
                 scx_check::check(&body, &mut plain.cx(&doc), scx_check::Scope::Full).unwrap();
             assert!(found.is_proved(), "{case}: {found:?}");
+        }
+    }
+}
+
+/// Row `PF9974`: the seam of the equal or thicker of two crossing cylinders, put where it dips by
+/// `dip` into the other's wall. Where the section goes round farther than the resolution from it
+/// the seam crosses twice (the first four); nearer, that is one touch (the last two). Both seams
+/// on the axes' common normal, one passing a hair over the other wall, add no vertex between
+/// two necks. The last wall's axis is off the other's, and its crest, its seam on it, a hair short
+/// of the other wall. Every order builds the volume of the integral.
+#[test]
+fn a_seam_anywhere_on_either_of_two_crossed_cylinders_changes_nothing() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let up = |dip: f64, r: f64| {
+        let c = (25.0 - dip) / r;
+        [0.0, ((1.0 - c) * (1.0 + c)).sqrt(), c]
+    };
+    let side = [0.0, 1.0, 0.0];
+    for (r, apart, a_seam, b_seam) in [
+        (25.0, 0.0, side, up(1e-6, 25.0)),
+        (25.0, 0.0, side, up(1e-5, 25.0)),
+        (25.00001, 0.0, side, up(9e-6, 25.00001)),
+        (25.001, 0.0, side, up(1e-3, 25.001)),
+        (25.001, 0.0, side, up(1e-7, 25.001)),
+        (60.0, 0.0, side, up(1e-6, 60.0)),
+        (24.999999, 0.0, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]),
+        (22.0, 2.999_999_5, side, [0.0, 0.0, 1.0]),
+    ] {
+        let a = frame([-150.0, 0.0, 0.0], [1.0, 0.0, 0.0], a_seam);
+        let [_, s, c] = b_seam;
+        let b = frame([0.0, -150.0, apart], [0.0, 1.0, 0.0], [s, 0.0, c]);
+        let a = cylinder(&a, mm(25.0), mm(300.0), &doc).unwrap().body;
+        let b = cylinder(&b, mm(r), mm(300.0), &doc).unwrap().body;
+        let both = common(r.max(25.0), r.min(25.0), apart);
+        let [va, vb] = [25.0, r].map(|r| PI * r * r * 300.0);
+        for (x, y, op, want) in [
+            (&a, &b, BooleanOp::Union, va + vb - both),
+            (&b, &a, BooleanOp::Union, va + vb - both),
+            (&a, &b, BooleanOp::Intersect, both),
+            (&b, &a, BooleanOp::Intersect, both),
+            (&a, &b, BooleanOp::Subtract, va - both),
+            (&b, &a, BooleanOp::Subtract, vb - both),
+        ] {
+            let case = format!("r {r} apart {apart} seam {b_seam:?} {op:?}");
+            let body = try_run(x, y, op).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let got = volume(&body);
+            assert!((got - want).abs() < 1e-5, "{case}: {got} vs {want}");
+        }
+    }
+}
+
+/// Row `PF9974`: what one of two equal cylinders crossing square leaves of the other is two halves,
+/// `|x| > |y|` at every height, that meet at the section's two nodes alone, wherever the seams are.
+/// The operation says so at both, and the Full check finds nothing else.
+#[test]
+fn what_is_left_of_two_equal_cylinders_is_said_to_touch_itself_at_both_nodes() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let a = frame([-150.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let a = cylinder(&a, mm(25.0), mm(300.0), &doc).unwrap().body;
+    for dip in [1e-6_f64, 1e-5, 1e-4] {
+        let c = (25.0 - dip) / 25.0;
+        let seam = [((1.0 - c) * (1.0 + c)).sqrt(), 0.0, c];
+        let b = frame([0.0, -150.0, 0.0], [0.0, 1.0, 0.0], seam);
+        let b = cylinder(&b, mm(25.0), mm(300.0), &doc).unwrap().body;
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(x, y, BooleanOp::Subtract, &mut cx).unwrap();
+            let mut said: Vec<f64> = done
+                .report
+                .warnings
+                .iter()
+                .filter_map(|w| match w.kind {
+                    WarningKind::Pinched { at: [.., z] } => Some(z.mm()),
+                    _ => None,
+                })
+                .collect();
+            said.sort_by(f64::total_cmp);
+            assert_eq!(said.len(), 2, "dip {dip}: {:?}", done.report.warnings);
+            assert!((said[0] + 25.0).abs() < 1e-5 && (said[1] - 25.0).abs() < 1e-5);
+            let report = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert_eq!(report.list.len(), 2, "dip {dip}: {report:?}");
         }
     }
 }
