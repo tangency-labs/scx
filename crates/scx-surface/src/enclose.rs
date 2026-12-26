@@ -472,6 +472,20 @@ impl Surface {
         )
     }
 
+    /// [`Surface::jet_over`] read along `frame`: each part's jet is mapped ([`Jet::mapped`]) before the
+    /// parts are hulled. Where a partial jumps across a break, as every arc of a circle's second one
+    /// does along its tangent, the hull is wide along the axes the jump lies along: along the
+    /// tangent alone in a frame that has it for an axis, along all three in any other.
+    #[must_use]
+    pub fn jet_over_along(&self, uv: Extent2d, frame: &[Vec3; 3]) -> Option<Jet> {
+        self.over_pieces(
+            uv,
+            false,
+            |p, u, v| p.jet_tight(u, v).map(|j| j.mapped(frame)),
+            |a, b| a.hull(&b),
+        )
+    }
+
     /// [`Surface::jet_over`], and also for a revolution or an extrusion (not one that is
     /// exactly its net), read from its definition ([`Patch::jet`]) over the parts of the box
     /// cut at its arcs ([`Procedural::near_arcs`]), as [`Surface::normal_over`] reads its

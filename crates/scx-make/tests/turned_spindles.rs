@@ -576,34 +576,17 @@ fn crossed_spindles_leaned_about_the_one_they_share_join() {
     is(&both, 6, 524.430_147, "leaned 10 degrees");
 }
 
-/// Known, row PF7136: a star made where it stands at 45 degrees, not turned there as a copy.
-/// Its spindles all touch at (-3 / sqrt 2, 3 / sqrt 2, 0), off the coordinate axes, and the
-/// general intersector, the proving arm's, leaves a region there undecided once the third joins.
-/// Under Sample it joins (the case lab's point `star_made_45`). When it builds here too, this
-/// becomes a star like the ones above: 8 faces, 681.678882643.
+/// A star made where it stands at 45 degrees, not turned there as a copy (row PF7136). Its spindles
+/// all touch at (-3 / sqrt 2, 3 / sqrt 2, 0), off the coordinate axes: the same body under Prove as
+/// under Sample (the case lab's point `star_made_45`). The touch is proved there because each piece's
+/// jet is read along the tangent plane before the pieces are hulled (`Surface::jet_over_along`).
 #[test]
-fn a_star_made_at_45_degrees_is_refused_at_the_spindles_touch() {
+fn a_star_made_at_45_degrees_joins_at_the_spindles_touch() {
     let doc = Document::default();
-    let mut star = spindle(Point3::ORIGIN, 0.0, 45.0, 0.0, doc);
-    let mut refused = None;
-    for lean in [45.0, 90.0, 135.0] {
-        let next = spindle(Point3::ORIGIN, lean, 45.0, 0.0, doc);
-        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        match boolean(&star, &next, BooleanOp::Union, &mut cx) {
-            Ok(done) => star = done.body,
-            Err(e) => {
-                refused = Some(e);
-                break;
-            }
-        }
-    }
-    let e = refused.unwrap_or_else(|| {
-        panic!(
-            "PF7136 is fixed here: {} faces, volume {}",
-            star.faces().count(),
-            volume(&star)
-        )
-    });
-    assert_eq!(e.name(), "ssi_pair", "{e}");
+    let star = [0.0, 45.0, 90.0, 135.0]
+        .map(|lean| spindle(Point3::ORIGIN, lean, 45.0, 0.0, doc))
+        .into_iter()
+        .reduce(|s, next| op_in(Proofs::Prove, &s, &next, BooleanOp::Union, doc))
+        .unwrap();
+    is(&star, 8, 681.678_882_643, "the star made at 45 degrees");
 }

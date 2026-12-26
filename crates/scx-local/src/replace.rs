@@ -1464,6 +1464,7 @@ fn replace_core(
         carry: known.carry.take(),
         given: std::mem::take(&mut known.given),
         images: std::mem::take(&mut known.images),
+        touching: BTreeMap::new(),
         // kept for another run (the seams' second try, `seams_turned_clear`)
         open: known.open.clone(),
         inverts: known.inverts,
@@ -2548,6 +2549,9 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) given: BTreeMap<EdgeId, Curve>,
     /// The new points of smooth vertices the caller gives ([`replace_faces_crossing`]).
     pub(crate) images: BTreeMap<VertexId, Point3>,
+    /// The images of the vertices on the common edges of two faces, by the faces in order, once read
+    /// ([`Self::smooth_ends`]).
+    pub(crate) touching: BTreeMap<[FaceId; 2], Vec<Point3>>,
     /// The NURBS surfaces of the faces round the change continued past their domains
     /// (LO1's [`extend`]): the same surface on the old domain, so the new edges and vertices
     /// can lie past it.
@@ -4405,7 +4409,43 @@ impl Work<'_, '_> {
         } else {
             (self.extent(&sa, corners)?, self.extent(&sb, corners)?)
         };
-        self.section_over(e, (&sa, &ea), (&sb, &eb), Loose::Keep)
+        self.section_over(e, (&sa, &ea), (&sb, &eb), Loose::Keep, Some([a, b]))
+    }
+
+    /// The nodes of the section of `faces`' new surfaces at the ends of their common edges (row
+    /// `PF9740`). Where the two walls run on into each other at a smooth vertex though they meet at
+    /// an angle along the edge, as where the edge turns from an outside corner to an inside one,
+    /// their offsets touch at the vertex's image ([`Work::images`]) and their curves cross there:
+    /// no trace finds its way through that is not told (the pin tells its own the same points,
+    /// `contacts_at_ends`, solidcore#3776). That the surfaces touch at the image, crossing, is the
+    /// intersector's to prove ([`general::RimCrossing::Touch`]); one it does not prove changes
+    /// nothing, as where the two are tangent all along the edge, nor does one it has no need of.
+    // perf: a pair's common edges looked for once a plan, over the face of fewer uses.
+    fn smooth_ends(&mut self, [a, b]: [FaceId; 2]) -> Result<Vec<general::RimCrossing>, SsiError> {
+        if self.images.is_empty() {
+            return Ok(Vec::new());
+        }
+        let key = [a.min(b), a.max(b)];
+        if !self.touching.contains_key(&key) {
+            let few = key.into_iter().filter_map(|f| self.body.face(f));
+            let few = few.min_by_key(|f| f.uses().count());
+            let mut ends = BTreeSet::new();
+            for u in few.into_iter().flat_map(Face::uses) {
+                self.budget.charge(1)?;
+                self.stop.check()?;
+                let other = if u.face().id() == a { b } else { a };
+                if u.edge().fins().any(|f| f.face == other) {
+                    ends.extend([u.start().id(), u.end().id()]);
+                }
+            }
+            let at = (ends.iter())
+                .filter_map(|v| self.images.get(v).copied())
+                .collect();
+            self.touching.insert(key, at);
+        }
+        Ok((self.touching.get(&key).into_iter().flatten())
+            .map(|&at| general::RimCrossing::Touch { at })
+            .collect())
     }
 
     /// The part of `s`, face `f`'s new surface, that [`Self::edge_section`] seeks a section
@@ -4464,16 +4504,18 @@ impl Work<'_, '_> {
         loose: Loose,
     ) -> Result<NewCurve, LocalError> {
         let (ea, eb) = (self.extent(sa, corners)?, self.extent(sb, corners)?);
-        self.section_over(e, (sa, &ea), (sb, &eb), loose)
+        self.section_over(e, (sa, &ea), (sb, &eb), loose, None)
     }
 
-    /// [`Self::section_with`] over the extents `ea` and `eb`.
+    /// [`Self::section_with`] over the extents `ea` and `eb`; `of` names the two faces where the
+    /// surfaces are theirs, met along their own edges ([`Self::smooth_ends`]).
     fn section_over(
         &mut self,
         e: EdgeId,
         (sa, ea): (&Surface, &Extent2d),
         (sb, eb): (&Surface, &Extent2d),
         loose: Loose,
+        of: Option<[FaceId; 2]>,
     ) -> Result<NewCurve, LocalError> {
         let (sa, sb, ea, eb) = (sa.clone(), sb.clone(), *ea, *eb);
         self.calls += 1;
@@ -4481,7 +4523,7 @@ impl Work<'_, '_> {
             if let Some(found) = self.defined_section((&sa, &ea), (&sb, &eb)) {
                 return Ok(found);
             }
-            return self.traced(e, (&sa, &ea), (&sb, &eb), loose);
+            return self.traced(e, (&sa, &ea), (&sb, &eb), loose, of);
         }
         // An analytic pair with no closed form here (a spiric section, say) is traced too
         // (research 80 OF3n), held to the same bar.
@@ -4539,7 +4581,7 @@ impl Work<'_, '_> {
                 Ok(NewCurve::Pieces(curves, only_points))
             }
             Closed::Solved(Intersection::Empty) => Ok(NewCurve::Pieces(Vec::new(), false)),
-            _ => self.traced(e, (&sa, &ea), (&sb, &eb), loose),
+            _ => self.traced(e, (&sa, &ea), (&sb, &eb), loose, of),
         }
     }
 
@@ -4686,8 +4728,10 @@ impl Work<'_, '_> {
         a: (&Surface, &Extent2d),
         b: (&Surface, &Extent2d),
         loose: Loose,
+        of: Option<[FaceId; 2]>,
     ) -> Result<NewCurve, LocalError> {
-        match self.trace_with(a, b, loose) {
+        let nodes = of.map_or(Ok(Vec::new()), |faces| self.smooth_ends(faces));
+        match nodes.and_then(|nodes| self.trace_with(a, b, loose, &nodes)) {
             Ok((Trace::Coincident, _)) => Ok(NewCurve::Coincident),
             Ok((Trace::Pieces { pieces, touches }, kept)) => {
                 let only_points = pieces.is_empty() && !touches.is_empty();
@@ -4738,7 +4782,7 @@ impl Work<'_, '_> {
         a: (&Surface, &Extent2d),
         b: (&Surface, &Extent2d),
     ) -> Result<Trace, SsiError> {
-        Ok(self.trace_with(a, b, Loose::Refuse)?.0)
+        Ok(self.trace_with(a, b, Loose::Refuse, &[])?.0)
     }
 
     /// [`Self::trace`], a loose branch the sampled span test does not take refused
@@ -4749,13 +4793,15 @@ impl Work<'_, '_> {
         (sa, ea): (&Surface, &Extent2d),
         (sb, eb): (&Surface, &Extent2d),
         keep: Loose,
+        nodes: &[general::RimCrossing],
     ) -> Result<(Trace, Vec<Held>), SsiError> {
         let within = self.res.approx();
         // The decision site MarchCert's fork (rows PF3302, PF3762): under `Proofs::Sample` the
         // march takes its spans by the pin's span test (`SurfaceIntersector::trace_curve`
         // proves no span), and every branch is recorded `Basis::Decided` owing
         // `Owed::MarchCert` on the edges built on it; under Prove and Defer the same answer as
-        // `general::intersect`, bit for bit (no gaps, no rim crossings, not sampled). Only the
+        // `general::intersect`, bit for bit (no gaps, no rim crossings but the `nodes` stated, not
+        // sampled). Only the
         // replacement's own sections, which record what they take (`Work::sampled`).
         let proofs = self.sampled.as_ref().map_or(Proofs::Prove, |s| s.proofs);
         // A blend's points are its placed net's exactly, on the same parameters
@@ -4771,7 +4817,7 @@ impl Work<'_, '_> {
             eb,
             [Accuracy::ZERO; 2],
             [Length::ZERO; 2],
-            &[],
+            nodes,
             self.res,
             within * TRACE_ASK,
             false,
@@ -8119,6 +8165,7 @@ mod reach_extent_tests {
             carry: None,
             given: BTreeMap::new(),
             images: BTreeMap::new(),
+            touching: BTreeMap::new(),
             wide: BTreeMap::new(),
             no_wide: false,
             owed: Vec::new(),
@@ -8563,6 +8610,7 @@ mod reach_extent_tests {
             carry: None,
             given: BTreeMap::new(),
             images: BTreeMap::new(),
+            touching: BTreeMap::new(),
             wide: BTreeMap::new(),
             no_wide: false,
             owed: Vec::new(),

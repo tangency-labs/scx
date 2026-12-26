@@ -393,7 +393,7 @@ pub(crate) fn stated_node(
     };
     // How the curves pass it is proved here, and the caller's edges end at it: no curve goes by.
     let end = TouchEnd { bend: None, ..end };
-    Ok(passes(s, &t, end.point, res).map(|over| {
+    Ok(passes(s, &t, end.point, res, budget, stop)?.map(|over| {
         let end = TouchEnd {
             by: end.err.max(over.by),
             held: over.held,
@@ -463,7 +463,38 @@ struct Over {
 /// Each form is enclosed over the disc in pieces ([`pieces`]) and hulled: over the whole of it at
 /// once the partials' turn alone, 0.055 either way on a round of radius 0.25, widens a curvature
 /// of 4 by 0.7, where the two surfaces' differ by 0.54 and the form itself moves by 1e-3.
-fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<Over> {
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] and [`SsiError::Stopped`].
+fn passes(
+    s: [&Surface; 2],
+    t: &TouchEnd,
+    at: Point3,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Over>, SsiError> {
+    let mut ended = None;
+    let over = passes_by(s, t, at, res, &mut || {
+        budget
+            .charge(1)
+            .map_err(SsiError::from)
+            .and_then(|()| stop.check().map_err(SsiError::from))
+            .map_err(|e| ended = Some(e))
+            .ok()
+    });
+    ended.map_or(Ok(over), Err)
+}
+
+/// [`passes`], `go` asked before each disc is tried: `None` from it ends the search with none.
+fn passes_by(
+    [a, b]: [&Surface; 2],
+    t: &TouchEnd,
+    at: Point3,
+    res: f64,
+    go: &mut dyn FnMut() -> Option<()>,
+) -> Option<Over> {
     let (ta, tb) = (turn(a, t.uv[0])?, turn(b, t.uv[1])?);
     let e1 = Vec3::from(ta.su.normalized()?);
     let frame = [e1, ta.n.cross(e1), ta.n];
@@ -506,8 +537,37 @@ fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<O
     // Where to enclose them: a quarter past what the forms at the tangency give, a guess that
     // the enclosure there then proves or does not.
     let (ha, hb, h) = forms(&charts(off.hi)?, [[1; 2]; 2])?;
-    let (least, by) = turned(h, slope + most(hb) * gap)?;
-    let d = off.hi.max(1.25 * by);
+    // Over the disc of `d` about the tangency, by the form `h` and the slope `m` there: whether the
+    // rim about `at` of what of it lies about `at` is crossed four times. About `at`, `off` from
+    // where the terms are read; the rim's points, on the surfaces, stand over the plane's between
+    // 0.98 of its size and that.
+    let crossed = |d: f64, h: [Ivl; 3], slope: Ivl| {
+        let held = (Ivl::from(d) - off).lo.max(0.0);
+        let m = slope + most(h) * off;
+        let g = gap * (one + slope) + m * off;
+        four_ways(h, g, m, 0.98 * held).then_some(held)
+    };
+    // The most the heights differ by over it.
+    let part = |d: f64, h: [Ivl; 3], slope: Ivl| {
+        let wide = Ivl::from(d);
+        gap * (one + slope) + slope * wide + most(h) * wide * wide / two
+    };
+    let tilt = slope + most(hb) * gap;
+    let (least, by) = turned(h, tilt)?;
+    // The least doubling of what the curve passes within that is crossed so. A point stated off the
+    // tangency is on the rim of that itself: so is one between two tangencies the nets have where
+    // the surfaces have one (row PF9740: 1.1e-4 to either side of it, for nets 4e-11 apart).
+    // perf: up to the logarithm of the resolution's disc over it, of a test of 256 directions.
+    let first = off.hi.max(1.25 * by);
+    let (mut d, mut wide) = (first, first);
+    while part(wide, h, tilt).hi <= res {
+        go()?;
+        if crossed(wide, h, tilt).is_some() {
+            d = wide;
+            break;
+        }
+        wide *= 2.0;
+    }
     // Half as wide as `pieces` makes them for a sign alone: at a disc a tenth past where the curve
     // passes, four_ways has to tell a sign of `f` from none within a tenth of `least`.
     // perf: up to `PIECES` enclosures a parameter of each surface per stated node: 20 or so of a
@@ -521,21 +581,11 @@ fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<O
     let slope = slope + most(other) * gap;
     let (_, by) = turned(h, slope).filter(|(_, by)| *by <= d)?;
     let (wide, x) = (Ivl::from(d), Ivl::from(by));
-    let part = gap * (one + slope) + slope * wide + most(h) * wide * wide / two;
+    let part = part(d, h, slope);
     // from `at` to the curve's point: across the plane, and up `a` over it
     let far = off + x + most(own) * x * x / two;
-    // the disc is about the tangency: what of it lies about `at`
-    let held = (wide - off).lo.max(0.0);
-    // about `at`, `off` from where the terms are read; the rim's points, on the surfaces, stand
-    // over the plane's between 0.98 of `held` and `held`
-    let m = slope + most(h) * off;
-    let g = gap * (one + slope) + m * off;
     let low = (slope + most(own) * wide).hi <= 0.19;
-    let held = if low && four_ways(h, g, m, 0.98 * held) {
-        held
-    } else {
-        0.0
-    };
+    let held = crossed(d, h, slope).filter(|_| low).unwrap_or(0.0);
     if part.hi > res || part.hi.is_nan() {
         return None;
     }
@@ -948,7 +998,7 @@ fn relative_form([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<([Ivl; 3], Ve
     let ta = turn(a, uv[0])?;
     let e1 = ta.su.normalized().map(Vec3::from)?;
     let (n, e2) = (ta.n, ta.n.cross(e1));
-    let [ba, bb] = proved_tangency([a, b], uv)?;
+    let [ba, bb] = proved_tangency([a, b], uv, &[e1, e2, n])?;
     let ha = height_hessian_over(a, ba, [e1, e2, n])?;
     let hb = height_hessian_over(b, bb, [e1, e2, n])?;
     Some(([ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]], n))
@@ -1058,8 +1108,14 @@ pub(super) fn alone(
 /// the feet's difference along the common normal (the gap) and the normals parallel. The
 /// system is regular there exactly where the relative second fundamental form is (a crossing
 /// or a point contact); `None` where the test proves no box (a semi-definite contact, or a
-/// jet that cannot be enclosed).
-fn proved_tangency([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<[Extent2d; 2]> {
+/// jet that cannot be enclosed). The jets are read along `frame`, the tangent plane's at the feet
+/// ([`Surface::jet_over_along`], row PF9740): the seam of a cylinder at the contact, turned out of the
+/// axes, else widens the Jacobian past any proof.
+fn proved_tangency(
+    [a, b]: [&Surface; 2],
+    uv: [Point2; 2],
+    frame: &[Vec3; 3],
+) -> Option<[Extent2d; 2]> {
     let boxes = |y: &[Ivl; 4]| {
         Some([
             Extent2d::from_bounds(y[0].lo, y[1].lo, y[0].hi, y[1].hi)?,
@@ -1068,7 +1124,7 @@ fn proved_tangency([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<[Extent2d; 
     };
     let jets = |y: [Ivl; 4]| {
         let [ba, bb] = boxes(&y)?;
-        Some((a.jet_over(ba)?, b.jet_over(bb)?))
+        Some((a.jet_over_along(ba, frame)?, b.jet_over_along(bb, frame)?))
     };
     let system = |y: [Ivl; 4]| {
         let (ja, jb) = jets(y)?;
@@ -1399,7 +1455,8 @@ pub fn height_hessian(s: &Surface, uv: Point2, reach: f64, frame: [Vec3; 3]) -> 
 /// them, and it keeps the enclosure off parameters outside a patch's domain.
 #[must_use]
 pub fn height_hessian_over(s: &Surface, bx: Extent2d, frame: [Vec3; 3]) -> Option<[Ivl; 3]> {
-    height_hessian_of(&s.jet_over(bx)?, frame)
+    // read along the frame, and the form then along its axes
+    height_hessian_of(&s.jet_over_along(bx, &frame)?, [Vec3::X, Vec3::Y, Vec3::Z])
 }
 
 /// A vector as intervals.

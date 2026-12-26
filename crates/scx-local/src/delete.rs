@@ -853,6 +853,7 @@ fn planning<'a, 'b>(
         carry: None,
         given: BTreeMap::new(),
         images: BTreeMap::new(),
+        touching: BTreeMap::new(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),

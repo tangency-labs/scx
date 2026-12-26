@@ -891,6 +891,156 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
     }
 }
 
+/// The saddle on the ground over windows so narrow, `w` either way, that no step fits between the disc
+/// and their sides: a march seeded on one of the four arms finds no point on the others. The end is no
+/// side's and no square was left to it, and the march is refused all the same, not answered with the
+/// arms it has. Over a wider one, seeded on all four, it has them. Where its budget or the stop ends the
+/// walk, it says that.
+#[test]
+fn a_crossing_whose_second_curve_has_no_seed_is_refused() {
+    let ((a, _), b) = (ground(), saddle(2.0, 0.0, [2.0, 4.0], [1.0, 3.0]));
+    let at = Point3::new(3.0, 2.0, 0.0);
+    for (w, wide) in [(1e-5, false), (1.3e-5, false), (1e-2, true)] {
+        let about = |x: f64, y: f64, by: f64| {
+            Extent2d::from_bounds(x - by, y - by, x + by, y + by)
+                .unwrap_or_else(|| panic!("extent"))
+        };
+        let (ae, be) = (about(3.0, 2.0, w), about(0.5, 0.5, 0.5 * w));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let t = stated_node([&a, &b], [&ae, &be], at, RES, &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .unwrap_or_else(|| panic!("no node"));
+        assert!(t.held > RES && 4.0 * t.held < w && !t.owes, "{t:?}");
+        let seed = |x: f64, y: f64, side: Side| {
+            let uv = [
+                Point2::new(3.0 + x, 2.0 + y),
+                Point2::new(0.5 + 0.5 * x, 0.5 + 0.5 * y),
+            ];
+            Seed::found(
+                Point3::new(3.0 + x, 2.0 + y, 0.0),
+                uv,
+                Site::Edge { surface: 1, side },
+            )
+        };
+        let marched = |seeds: &[Seed], owes: bool, budget: &mut Budget, stop: &Stop| {
+            march(
+                [&a, &b],
+                [&ae, &be],
+                seeds,
+                &[],
+                &[],
+                &[TouchEnd { owes, ..t }],
+                RES,
+                RES,
+                Some(Length::from_mm(RES)),
+                None,
+                false,
+                Rule::CERTIFIED,
+                budget,
+                stop,
+            )
+            .map(|m| (m.branches.len(), m.by_each))
+        };
+        let all = [
+            seed(0.0, w, Side::VHigh),
+            seed(w, 0.0, Side::UHigh),
+            seed(0.0, -w, Side::VLow),
+            seed(-w, 0.0, Side::ULow),
+        ];
+        if wide {
+            let got = marched(&all, false, &mut Budget::unlimited(), &stop);
+            let whole = matches!(&got, Ok((4, each)) if *each == [t.point]);
+            assert!(whole, "{w}: {got:?}");
+        } else {
+            for (n, owes) in [(1, false), (1, true), (2, false)] {
+                let got = marched(&all[..n], owes, &mut Budget::unlimited(), &stop);
+                let refused = Err(SsiError::NodeArms { at: t.point });
+                assert_eq!(got, refused, "{w} {owes} {n}");
+            }
+        }
+        let spent = marched(&all, false, &mut Budget::new(1), &stop);
+        assert!(matches!(spent, Err(SsiError::Budget(_))), "{w}: {spent:?}");
+        let halt = Stop::new();
+        halt.set();
+        let halted = marched(&all, false, &mut Budget::unlimited(), &halt);
+        assert_eq!(halted, Err(SsiError::Stopped), "{w}");
+    }
+}
+
+/// Two whole lines crossing at a touch the caller only tells of ([`RimCrossing::Touch`]): both come
+/// with it told, two tenths of the resolution apart or not, and the same with a point told that is
+/// none. A budget that runs out anywhere on the way is said as that, and so is a stop: neither is
+/// taken for a pair that has no answer.
+#[test]
+fn a_touch_told_of_is_answered_or_said_to_be_cut_short() {
+    let at = Point3::new(3.0, 2.0, 0.0);
+    for up in [0.0, 2e-7] {
+        let ((a, ae), b) = (ground(), saddle(2.0, up, [2.0, 4.0], [1.0, 3.0]));
+        let be = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| panic!("extent"));
+        let met = |told: &[Point3], budget: &mut Budget, stop: &Stop| {
+            let told: Vec<_> = (told.iter()).map(|&at| RimCrossing::Touch { at }).collect();
+            let res =
+                Resolution::new(Length::from_mm(2.0 * RES)).unwrap_or_else(|| panic!("resolution"));
+            intersect_crossing_under(
+                &a,
+                &ae,
+                &b,
+                &be,
+                [Accuracy::ZERO; 2],
+                [Length::ZERO; 2],
+                &told,
+                res,
+                res.approx(),
+                false,
+                Proofs::Prove,
+                super::super::SideReach::Half,
+                budget,
+                stop,
+            )
+            .map(|d| d.settle_with(|_| ()).0)
+            .map_err(|r| r.error)
+        };
+        let free = |told: &[Point3]| met(told, &mut Budget::unlimited(), &Stop::new());
+        let whole = free(&[at]).unwrap_or_else(|e| panic!("{up}: {e:?}"));
+        let reach: f64 = (whole.branches.iter())
+            .flat_map(|b| b.curve.points().windows(2))
+            .map(|w| (Point3::from(w[1]) - Point3::from(w[0])).length())
+            .sum();
+        assert!((reach - 4.0).abs() < 1e-2, "{up}: {reach}");
+        let none = at + Vec3::new(0.3, 0.2, 0.0);
+        assert_eq!(format!("{:?}", free(&[none])), format!("{:?}", free(&[])));
+        let (mut cut, mut done) = (0, 0);
+        for k in 0..40 {
+            match met(&[at], &mut Budget::new(1 << k), &Stop::new()) {
+                Ok(t) => {
+                    assert_eq!(t.branches.len(), whole.branches.len(), "{up} {k}");
+                    done += 1;
+                }
+                Err(e) => {
+                    assert!(matches!(e, SsiError::Budget(_)), "{up} {k}: {e:?}");
+                    cut += 1;
+                }
+            }
+        }
+        assert!(cut > 0 && done > 0, "{up}: {cut} {done}");
+        let halt = Stop::new();
+        halt.set();
+        let halted = met(&[at], &mut Budget::unlimited(), &halt);
+        assert!(matches!(halted, Err(SsiError::Stopped)), "{up}: {halted:?}");
+    }
+}
+
+/// A point of the pair on another sheet of a folded net is not the end's, however near it stands.
+#[test]
+fn a_seed_on_another_sheet_is_not_in_the_disc() {
+    let (_, _, t) = half_ground(0.0);
+    let ([a, b], _, _) = half_ground(0.0);
+    let on = [t.uv[0], t.uv[1]];
+    assert!(t.holds([&a, &b], on, t.point));
+    let other = [t.uv[0], t.uv[1] + Vec2::new(0.25, 0.0)];
+    assert!(!t.holds([&a, &b], other, t.point));
+}
+
 /// The saddle a fifth of the resolution past the ground: each curve leaves the ground beside the touch,
 /// 7e-4 from it, and is carried on to it from a vertex outside the disc. A place between the two lies
 /// off that span and over the strip proved for it, and is the span's; not where the branch ends short

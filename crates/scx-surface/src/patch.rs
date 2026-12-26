@@ -71,6 +71,22 @@ impl Jet {
         Point3::new(self.p.x.mid(), self.p.y.mid(), self.p.z.mid())
     }
 
+    /// The enclosure of the jet of the surface mapped by the linear map `m` (row `i` of the image is
+    /// `m[i] . S`).
+    #[must_use]
+    pub fn mapped(&self, m: &[Vec3; 3]) -> Self {
+        let rows = m.map(|r| Vec3::new(Ivl::from(r.x), Ivl::from(r.y), Ivl::from(r.z)));
+        let of = |d: Vec3<Ivl>| Vec3::from(rows.map(|r| d.dot(r)));
+        Self {
+            p: of(self.p),
+            su: of(self.su),
+            sv: of(self.sv),
+            suu: of(self.suu),
+            suv: of(self.suv),
+            svv: of(self.svv),
+        }
+    }
+
     /// The componentwise hull of two enclosures of jets: it holds every jet of the form
     /// `(1 - θ) J_a + θ J_b`, `θ` in `[0, 1]`, of any jets the two hold (each component's
     /// blend lies between its ends). Two pieces that meet along a knot line give a jet
