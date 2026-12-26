@@ -35,6 +35,7 @@ use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -650,6 +651,7 @@ fn read_ends(
         if unread {
             if !bulged
                 && !square_flat(body, wall, (at, onward), (near, outward))
+                && !seen_flat(body, (faces, wall), (at, outward), near)
                 && beside_unread(body, wall, (at, onward), (&about, near), budget, cx)?
             {
                 return Err(refuse(BesideWhy::FreeForm));
@@ -785,6 +787,28 @@ fn square_flat(
                         .into_iter()
                         .filter_map(|v| body.vertex(v))
                         .all(|v| level(v.point()))
+            })
+        })
+}
+
+/// Whether the free-form `wall` is seen to lie on its tangent plane at `at`, of outward normal
+/// `outward`, over its whole net and where the face runs on past it, however it leans: the ordinary
+/// blend carries such a net on along itself, and ends right on it. A question of what is stored:
+/// no plane is made of the net, and none is handed on.
+/// Only with one of the edge's `faces` a spline too: between two stored planes the ordinary blend ends
+/// square at the foot of such a wall, not on it.
+fn seen_flat(
+    body: &Brep,
+    (faces, wall): ([FaceId; 2], FaceId),
+    (at, outward): (Point3, Vec3),
+    near: f64,
+) -> bool {
+    faces.iter().any(|f| Forms::is_net(body, *f))
+        && body.face(wall).is_some_and(|f| {
+            f.net_reach().is_some_and(|over| {
+                let over =
+                    [over.x_interval(), over.y_interval()].map(|i| Ivl::new(i.min(), i.max()));
+                scx_surface::net_on_plane(f.surface(), over, (at, outward), near)
             })
         })
 }

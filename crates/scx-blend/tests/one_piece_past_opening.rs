@@ -22,6 +22,8 @@ use scx_num::budget::Stop;
 use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
+use scx_nurbs_surface::{Net, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -207,9 +209,9 @@ fn a_piece_at_a_foot_and_beside_a_round_side_ends_so_too() {
     ends_right("rod", &body, RIGHT, true, 1.3, 11.476762);
 }
 
-/// The slot one deep at x 30, its walls leaning 20 degrees toward each other downward.
-fn leaning_slot() -> Brep {
-    let t = fmath::tan(20.0_f64.to_radians());
+/// The slot one deep at x 30, its walls leaning `lean` degrees toward each other downward.
+fn leaning_slot(lean: f64) -> Brep {
+    let t = fmath::tan(lean.to_radians());
     let corners = [
         [29.0 - 5.0 * t, -5.0],
         [31.0 + 5.0 * t, -5.0],
@@ -235,7 +237,7 @@ fn leaning_slot() -> Brep {
 #[test]
 fn a_piece_at_a_leaning_flat_wall_ends_on_its_plane_under_the_floor() {
     let t = fmath::tan(20.0_f64.to_radians());
-    let body = cut(&plain(), &leaning_slot());
+    let body = cut(&plain(), &leaning_slot(20.0));
     let quarter = core::f64::consts::FRAC_PI_4;
     let (r, down) = (2.0, (5.0 / 6.0 - quarter) / (1.0 - quarter));
     let rounded = (1.0 - quarter) * r * r * (29.0 + t * r * down);
@@ -249,6 +251,84 @@ fn a_piece_at_a_leaning_flat_wall_ends_on_its_plane_under_the_floor() {
             r,
             0.5 * r * r * (29.0 + t * r / 3.0),
         );
+    }
+}
+
+/// `body` with the net of `f`, a flat one, raised to degree 2 and its one inner point `by` off the
+/// plane: its border stays.
+fn bulged(b: &Brep, f: FaceId, by: f64) -> Brep {
+    let Surface::Nurbs(n) = b.face(f).unwrap().surface() else {
+        panic!("no net")
+    };
+    let n = n
+        .elevate(ParamAxis::U, 1)
+        .unwrap()
+        .elevate(ParamAxis::V, 1)
+        .unwrap();
+    let mut p = n.points().clone().into_points();
+    assert_eq!(p.len(), 9);
+    let at = |i: usize| Vec3::new(p[i][0], p[i][1], p[i][2]);
+    let normal = (at(2) - at(0)).cross(at(6) - at(0)).normalized().unwrap();
+    let off = Vec3::from(normal) * by;
+    p[4] = [p[4][0] + off.x, p[4][1] + off.y, p[4][2] + off.z];
+    let n = n.with_points(Net::new(3, 3, p).unwrap()).unwrap();
+    let mut draft = b.edit();
+    draft.face_mut(f).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(n));
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// Such a slot, 10 degrees, on spline copies with promotion off: a wall whose whole net is seen flat
+/// is the ordinary blend's, which carries it on along itself, and no plane is read from it. One that
+/// bulges inside its border is refused by name, and so is a flat one between two stored planes, on
+/// which that blend ends square at the wall's foot (58 for 58.235).
+#[test]
+fn a_leaning_flat_wall_of_a_spline_copy_is_the_ordinary_blends_with_promotion_off() {
+    let t = fmath::tan(10.0_f64.to_radians());
+    let drawn = cut(&plain(), &leaning_slot(10.0));
+    let all: Vec<FaceId> = drawn.faces().map(scx_brep::Face::id).collect();
+    let twin = scx_bodyq::nurbs_twin_of(&drawn, &all).unwrap().body;
+    // the walls: from the top at 29 and 31 to the floor at `t` farther in
+    let wall = |x: f64, to: f64| {
+        let of = |p: scx_num::vector3d::Point3| {
+            (p.z - 20.0).abs() < 1e-9 && (p.x - x).abs() < 1e-9
+                || (p.z - 19.0).abs() < 1e-9 && (p.x - to).abs() < 1e-9
+        };
+        let on = |f: &scx_brep::Face<'_>| {
+            f.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .flat_map(|u| u.edge().ends())
+                .all(|v| of(drawn.vertex(v).unwrap().point()))
+        };
+        drawn.faces().find(on).unwrap().id()
+    };
+    let walls = [wall(29.0, 29.0 + t), wall(31.0, 31.0 - t)];
+    let one_net = scx_bodyq::nurbs_twin_of(&drawn, &walls).unwrap().body;
+    let truth = 0.5 * 4.0 * (29.0 + t * 2.0 / 3.0);
+    for proofs in MODES {
+        let off = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true);
+        for (pick, wall) in [(LEFT, walls[0]), (RIGHT, walls[1])] {
+            let done = blended_under(&twin, &[pick], 2.0, &off)
+                .unwrap_or_else(|e| panic!("{proofs:?} {pick:?}: {e:?}"));
+            sound(&format!("{proofs:?} {pick:?}"), &done.done.body);
+            let v = vol(&twin) - vol(&done.done.body);
+            assert!((v - truth).abs() < 1e-4, "{proofs:?}: {v} vs {truth}");
+            for (what, b) in [
+                ("bulges", &bulged(&twin, wall, 4e-3)),
+                ("hollow", &bulged(&twin, wall, -0.4)),
+                ("between planes", &one_net),
+            ] {
+                match blended_under(b, &[pick], 2.0, &off) {
+                    Err(InsertError::BesideOpening {
+                        why: BesideWhy::FreeForm,
+                        ..
+                    }) => {}
+                    Err(e) => panic!("{what} {proofs:?}: {e:?}"),
+                    Ok(d) => panic!("{what} {proofs:?}: took {}", vol(b) - vol(&d.done.body)),
+                }
+            }
+        }
     }
 }
 
@@ -468,7 +548,7 @@ fn an_end_beside_each_kind_of_opening_stands_with_another_size_asked() {
         ),
         (
             "wall",
-            cut(&plain(), &leaning_slot()),
+            cut(&plain(), &leaning_slot(20.0)),
             LEFT,
             2.0,
             2.0 * (29.0 + t * 2.0 / 3.0),

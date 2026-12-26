@@ -170834,6 +170834,12 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   no flat square to the edge, the end is refused by name (`BesideWhy::FreeForm`). So the case lab's
   spline copies of a square bore, which slice 2's first build blended by that substitution, are
   refused, as they were before slice 2 (row PF9084); with promotion on they build.
+- *A leaning flat wall with promotion off.* That refusal also met 34 bodies main has right: a slot whose flat
+  walls lean, on an all-spline copy. A wall whose whole net lies on its tangent plane, beside at
+  least one spline face of the edge, is now the ordinary blend's (`seen_flat`, `scx_surface::net_on_plane`), which carries
+  the net on along itself. This reads the net to choose the route; no plane is made of it, and the body
+  comes out as on main. Between two stored planes that blend ends square at the wall's foot, and a net that
+  bulges inside its border has no such continuation: both stay refused.
 - *Each opening by its own bend.* An opening is filled by the bend of the edges it parts, not the
   last picked end's; edges of one opening that bend both ways are `BesideWhy::MixedBends`.
 - *One balance.* The bend is read once, and the reading of spline faces, their preparation and the
