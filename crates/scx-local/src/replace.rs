@@ -4281,7 +4281,94 @@ impl Work<'_, '_> {
         } else {
             (self.extent(&sa, corners)?, self.extent(&sb, corners)?)
         };
-        self.section_over(e, (&sa, &ea), (&sb, &eb), Loose::Keep)
+        let section = self.section_over(e, (&sa, &ea), (&sb, &eb), Loose::Keep)?;
+        if let NewCurve::Pieces(pieces, false) = &section
+            && !pieces.is_empty()
+            && pieces.iter().all(|p| matches!(p.curve, Curve::Line(_)))
+            && let Some(line) = self.carried_ruling(e, (a, &ea), (b, &eb))
+        {
+            return Ok(NewCurve::Given(Curve::Line(line)));
+        }
+        Ok(section)
+    }
+
+    /// A plane tilting about a moved ruling cuts the cylinder twice.
+    /// The nearer line can be the other cut, and the depth rule can
+    /// even give one tangent line between them. Use the carried ruling
+    /// when it lies on the new plane too, in the old edge's direction.
+    fn carried_ruling(
+        &self,
+        e: EdgeId,
+        (a, ea): (FaceId, &Extent2d),
+        (b, eb): (FaceId, &Extent2d),
+    ) -> Option<Line> {
+        let (round, wall, new, heights) = match (self.new.get(&a)?, self.new.get(&b)?) {
+            (Surface::Cylinder(c), Surface::Plane(_)) => (a, b, c, ea.y_interval()),
+            (Surface::Plane(_), Surface::Cylinder(c)) => (b, a, c, eb.y_interval()),
+            _ => return None,
+        };
+        let Surface::Cylinder(old) = self.body.face(round)?.surface() else {
+            return None;
+        };
+        let (origin, before) = flip::plane(self.body.face(wall)?.surface())?;
+        let (point, after) = flip::plane(self.new.get(&wall)?)?;
+        let edge = self.body.edge(e)?;
+        let EdgeShape::Curve {
+            curve: Curve::Line(line),
+            ..
+        } = edge.shape()
+        else {
+            return None;
+        };
+        let from = old.frame();
+        let to = new.frame();
+        let axis = *to.z();
+        let eps = 64. * f64::EPSILON;
+        let d = (origin - from.origin()).dot(before);
+        if from.z().as_vec().dot(before).abs() > eps
+            || (d.abs() - old.radius().mm()).abs() > self.tol
+        {
+            return None;
+        }
+        let normal = before * d.signum();
+        let foot = from.origin() + normal * old.radius().mm();
+        let along = *from.z();
+        let radial = to.dir_to_world(from.dir_to_local(normal));
+        let r = new.radius().mm();
+        let at = to.origin() + radial * r;
+        let delta = at - point;
+        let zone = self.res.zone().mm();
+        if radial.cross(after).length() * r <= zone {
+            return None;
+        }
+        // Check incidence at both transported ends to roundoff.
+        // A plane built from those points can lose direction when
+        // subtracting large coordinates. Do not extrapolate this
+        // roundoff test to the much larger intersection search box.
+        let coordinates = (to.origin() - Point3::ORIGIN)
+            .length()
+            .max((point - Point3::ORIGIN).length());
+        let stored = 8. * f64::EPSILON * coordinates;
+        for vertex in [edge.start(), edge.end()] {
+            let v = vertex.point() - foot;
+            let h = v.dot(along) * (r / old.radius().mm());
+            let roundoff = stored + eps * (r + delta.length() + h.abs());
+            if v.cross(along).length() > zone
+                || roundoff >= zone
+                || (delta + axis * h).dot(after).abs() > roundoff
+            {
+                return None;
+            }
+        }
+        // Bound the actual gap over the whole working span too. Its
+        // signed value is affine, so the two extremes suffice.
+        if [heights.min(), heights.max()]
+            .into_iter()
+            .any(|h| (delta + axis * h).dot(after).abs() > zone)
+        {
+            return None;
+        }
+        Line::new(at, axis * line.direction().dot(along)).ok()
     }
 
     /// The part of `s`, face `f`'s new surface, that [`Self::edge_section`] seeks a section
