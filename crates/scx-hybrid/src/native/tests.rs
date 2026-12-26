@@ -690,38 +690,45 @@ fn a_cylinder_tie_needs_an_exact_axis_and_a_nonshrinking_basis() -> Result<(), E
 }
 
 #[test]
-fn a_tangent_plane_and_half_cylinder_tie_on_their_shared_line() -> Result<(), Error> {
+fn a_cap_foot_ties_the_cylinder_seam() -> Result<(), Error> {
     use scx_num::vector2d::Point2;
-    use scx_planar::{Region, Segment, Sense};
+    use scx_planar::{Region, Segment};
     let doc = Document::default();
+    let mut plain = PlainCx::with_budget(10_000_000);
     let p = Point2::new;
-    let section = Region::new(
-        vec![
-            Segment::line(p(-2., -1.), p(0., -1.)),
-            Segment::arc(p(0., 0.), p(0., -1.), p(0., 1.), Sense::Forward),
-            Segment::line(p(0., 1.), p(-2., 1.)),
-            Segment::line(p(-2., 1.), p(-2., -1.)),
-        ],
-        Vec::new(),
-        doc.resolution(),
+    // A full turn about y builds the lower cap before the wall. At
+    // equal distances the nearest query keeps the first face.
+    let section = vec![
+        Segment::line(p(0., 0.), p(1., 0.)),
+        Segment::line(p(1., 0.), p(1., 2.)),
+        Segment::line(p(1., 2.), p(0., 2.)),
+        Segment::line(p(0., 2.), p(0., 0.)),
+    ];
+    let disk = Region::new(section, Vec::new(), doc.resolution()).map_err(|_| Error::Invalid)?;
+    let body = scx_make::revolve(
+        &disk,
+        &Frame::WORLD,
+        scx_make::Turn::Full,
+        &mut plain.cx(&doc),
     )
-    .map_err(|_| Error::Invalid)?;
-    let span = scx_make::Span::new(Length::ZERO, Length::from_mm(2.));
-    let made = scx_make::extrude(&section, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
-        .map_err(|_| Error::Defect)?;
-    let solid = BrepSolid::metered_only(made.body)?;
-    let stop = Stop::new();
-    let p = Point3::new(0., -0.875, 1.);
+    .map_err(|_| Error::Defect)?
+    .body;
+    let mut solid = BrepSolid::metered_only(body)?;
+    // Disable the primitive shortcut to exercise the face proof.
+    solid.primitive = None;
     let mut work = Budget::unlimited();
-    let initial = solid.nearest(p, &mut work, &stop)?;
-    assert!(!initial.exact);
+    let stop = Stop::new();
     let wall = solid
         .body
         .faces()
         .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
         .ok_or(Error::Defect)?;
+    let p = Point3::new(0.875, 0.125, 0.);
     let foot = face_uv(&solid.body, wall.id(), p, &mut work, &stop).map_err(query_error)?;
     assert_eq!(foot.side, Some(UvSide::Near));
+    let hit = solid.nearest(p, &mut work, &stop)?;
+    assert_eq!(hit.point, Point3::new(0.875, 0., 0.));
+    assert!(!hit.exact);
     let mut work = Budget::unlimited();
     assert_eq!(solid.query(p.to_array(), &mut work, &stop)?, -0.125);
     assert_eq!(
