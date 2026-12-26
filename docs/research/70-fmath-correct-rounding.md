@@ -87,7 +87,7 @@ fallback only where it happens.
 (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`): the reduction
 `x = k ln(2)/4096 + r`, two tables of 64 entries (the second is every other entry of `EXP2_J`),
 a polynomial of degree 4, and a direct test of `lo` against half a gap less `2^-68`. `exp_core` stays
-for the hyperbolic functions, `exp_m1` and `powf`. `docs/06-licence-and-source.md` records the source.
+for `powf` and the rare paths of the hyperbolic functions and `exp_m1`. `docs/06-licence-and-source.md` records the source.
 
 - **The last phase does not change.** `accurate::exp` takes the arguments that the rounding test
   leaves, 3 in 100,000: 128 bits, and then 512. It is the same code as before.
@@ -119,6 +119,55 @@ for the hyperbolic functions, `exp_m1` and `powf`. `docs/06-licence-and-source.m
 - **Seen.** The function before and this one agree bit for bit on 400 million random inputs on x86-64,
   401 million on `x86-64-v3` and 202 million on `wasm32-wasip1`, and on the vendored worst cases.
   The `exp` row of §6 is of the function before.
+
+**12-26: `sinh`, `cosh`, `sinh_cosh`, `tanh` and `exp_m1` have a fast path of their own**, in `hyper_fast.rs`,
+from `fast_exp`. The last three rows of the table above and the first two of §4.2a now hold for `sinh_rare`,
+`cosh_rare`, `sinh_cosh_rare`, `tanh_rare` and `exp_m1_rare` in `hyper.rs`. These are the functions from before,
+with the same code. They take the arguments that the fast paths leave.
+
+- **The range.** `|x|` is from `1/32` to 40. For `cosh` it is from 0, and for `tanh` it is to 20. Below `1/32` the
+  differences lose too many digits.
+- **`sinh`, `cosh`.** `fast_exp` gives `e^a = (h + l) 2^e` for `a = |x|`. `halves` gives `e^a/2` and `e^-a/2`, each
+  as a pair. The second one is a reciprocal with one correction. `joined` adds the two pairs.
+- **`tanh`** is `(e^2a - 1)/(e^2a + 1)`, with both parts times `2^-e`. The division is `quotient`, that of `tan`
+  (§4.3).
+- **`exp_m1`** joins `e^x` and -1. The larger one comes first.
+- **The bound** is `127 2^-68` of the result for each function, which is what the rounding test allows.
+- **What the fast path leaves.** The rounding test failed for about 1 in 130 random arguments in the range: 13,790
+  of 1,767,839 for `sinh`, 14,305 of 1,799,696 for `cosh`, 10,600 of 1,368,388 for `tanh` and 13,607 of 1,767,839
+  for `exp_m1`. `sinh_cosh` leaves an argument when one of its two tests fails. Of the 1,000 vendored worst cases
+  of each function, the fast path leaves 160 of `sinh`, 569 of `cosh`, 865 of `tanh` and 922 of `exp_m1`. Of
+  these, 29, 452, 160 and 101 are in its range.
+- **The last phase does not change.** `accurate::sinh`, `accurate::cosh`, `accurate::tanh` and `accurate::exp_m1`
+  take what the double-double phase leaves: 128 bits, and then 512. It is the same code as before.
+- **What decides at the end of the ladder.** No result is a midpoint of two doubles (§5; for `exp_m1`, §4.2a), so
+  some precision decides each argument. The paper of Lefèvre and Muller (section 7) has a search for two of the
+  functions. For `sinh`, an error below `2^-126` is sufficient for each double from `2^-25` to the overflow. For
+  `cosh`, `2^-111` is sufficient from `1/64` to 32. The 512-bit phase resolves `2^-464`. That paper has no search
+  for `tanh` and `exp_m1`, and we did not find another one. For these two, and outside the two ranges, it is not
+  proved that 512 bits are sufficient. The nearest of the vendored cases are `2^-106.9` (`sinh`), `2^-107.7`
+  (`cosh`), `2^-132.4` (`tanh`) and `2^-107.1` (`exp_m1`) of the result from a midpoint. If 512 bits did not
+  decide, `ziv` would return its 512-bit value rounded, as for every function.
+- **The time has a limit.** A call makes at most two evaluations for each result, at 128 and at 512 bits, as
+  before. Thus `sinh_cosh` makes at most four. Of the 1,000 vendored worst cases, 512 bits are necessary for 86
+  of `sinh`, 504 of `cosh`, 544 of `tanh` and 512 of `exp_m1`. For the others, 128 bits or less are sufficient.
+  The slowest call seen, MEASURED 2026-12-26 on these cases: 22 µs for `sinh_cosh` and 11 µs for the others on
+  x86-64, and 77 µs and 39 µs on wasm32, before and now.
+- **What is proved.** The same proof repository, tag `hyper-1`. A value that the fast path returns is the double
+  nearest to the true value. The proof covers the five functions and all that they call: `halves`, `joined`,
+  `quotient` and `fast_exp` with its tables. It is about the targets where `two_prod_err` is a `mul_add` (x86-64,
+  aarch64). A script compares the two texts.
+- **What is not proved.** The five `*_rare` functions and the four functions of `accurate` as they are here (the
+  repository has proofs of later texts of them), and `two_prod_split`, which wasm32 uses. Tests cover these parts.
+- **How to run it again.** As for `exp`, in a checkout of the tag `hyper-1`, with `--part hyper`. This part also
+  covers `exp`.
+- **The source.** The code of `hyper_fast.rs` was written for this repository. The formulas are well known, and
+  Fushimi and Rattle also use them. Fushimi divides two pairs for `e^-a`, uses a series below `1/4`, and has
+  `tanh` as `(1 - w)/(1 + w)` with `w = e^-2a`. Rattle calculates `e^a` and `e^-a` each from its table, and has
+  `tanh` from `e^2a - 1`. The estimate `fast_exp` is Fushimi's, as recorded for `exp`.
+- **Seen.** The functions before and these agree bit for bit, each on 100 million inputs on x86-64, 101 million on
+  `x86-64-v3` and 52 million on `wasm32-wasip1`, with the vendored worst cases. The `sinh`, `cosh` and `tanh`
+  rows of §6 are of the functions before.
 
 ### 4.2 `ln`, `log2`, `log10`
 

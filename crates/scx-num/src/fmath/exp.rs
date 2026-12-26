@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! `exp` and `exp2`, and the double-double exponential that `powf` and the hyperbolic
-//! functions build on.
+//! functions build on. The fast paths of the hyperbolic functions (`hyper_fast`) take [`fast_exp`].
 //!
 //! `exp` has a fast path of its own ([`fast_exp`]); the rest share [`exp_core`].
 //!
@@ -95,7 +95,7 @@ const SUB_FAR: f64 = 16_385.0 / 147_573_952_589_676_412_928.0;
 /// `z = k ln(2)/4096 + r` with `k = 4096 e + 64 j + i` and `|r| < 2^-13`, so
 /// `e^z = 2^e 2^(j/64) 2^(i/4096) e^r`.
 #[inline]
-fn fast_exp(zh: f64, zl: f64) -> Option<(f64, f64, i32)> {
+pub(super) fn fast_exp(zh: f64, zl: f64) -> Option<(f64, f64, i32)> {
     if !(-707.0..=709.0).contains(&zh) {
         return None;
     }

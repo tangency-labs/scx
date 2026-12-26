@@ -126,6 +126,7 @@ mod exp;
 mod fast_check;
 mod gamma;
 mod hyper;
+mod hyper_fast;
 mod inverse;
 mod log;
 mod pow;
@@ -149,7 +150,7 @@ pub fn exp(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn exp_m1(x: f64) -> f64 {
-    hyper::exp_m1(x)
+    hyper_fast::exp_m1(x)
 }
 
 /// `2^x`.
@@ -318,28 +319,28 @@ pub fn atan2(y: f64, x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn sinh(x: f64) -> f64 {
-    hyper::sinh(x)
+    hyper_fast::sinh(x)
 }
 
 /// The hyperbolic cosine.
 #[inline]
 #[must_use]
 pub fn cosh(x: f64) -> f64 {
-    hyper::cosh(x)
+    hyper_fast::cosh(x)
 }
 
 /// `(sinh(x), cosh(x))`, the bits of [`sinh`] and [`cosh`], for less than the cost of both.
 #[inline]
 #[must_use]
 pub fn sinh_cosh(x: f64) -> (f64, f64) {
-    hyper::sinh_cosh(x)
+    hyper_fast::sinh_cosh(x)
 }
 
 /// The hyperbolic tangent.
 #[inline]
 #[must_use]
 pub fn tanh(x: f64) -> f64 {
-    hyper::tanh(x)
+    hyper_fast::tanh(x)
 }
 
 /// The inverse hyperbolic sine.
