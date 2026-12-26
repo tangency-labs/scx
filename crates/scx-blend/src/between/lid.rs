@@ -12,15 +12,25 @@
 //! so it ends on the surface one wall ends on, carried on over the gap, where the other wall
 //! ends on the same surface or goes on past it. Two surfaces that cross in the gap would leave
 //! a crease nothing asked for; that is refused with the wall's edge and the face across it.
+//!
+//! **Two ends that meet.** Inside the section the filling is then pierced: under a dish that goes
+//! through the floor the floor shows in a ring, and what is added is the material between the
+//! two. Where they cross on the outline a round, or a wall, is parted in two; a round is one
+//! face, so that is refused, once the filling is cut or where the wall's own end is read.
 
 use core::f64::consts::{PI, TAU};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_make::block;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
+use scx_num::jet::Jet2;
+use scx_num::ring::Ring;
+use scx_num::trig::Trig;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -28,16 +38,48 @@ use scx_surface::Surface;
 
 use super::BetweenError;
 use super::section::Ball;
-use super::wall::{Level, Read, Rim, Seat, Strip, material, turn};
+use super::wall::{Read, Rim, Seat, Strip, material, turn};
 
 /// The least share of its length a plane's normal has along the axes, and a quadric's leading
 /// coefficient there: below it the surface runs along the walls rather than across them.
 const LEAST_RISE: f64 = 1e-3;
 
-/// The points an arc of the outline is read at, and the steps, each to two thirds, the least
-/// value found there is narrowed down in: to a rounding of the arc's length.
-const READ_AT: u32 = 32;
-const NARROWED: u32 = 48;
+/// How near a search tells a height, in zones: far below what any end is compared at.
+const FINE: f64 = 1e-4;
+
+/// The boxes a search reads before it leaves a comparison open. One that is not within a
+/// rounding of its bound takes some tens.
+const MOST_READ: usize = 1 << 13;
+
+/// What the searches spend, and what ends them.
+pub(super) struct Work<'a> {
+    pub(super) budget: &'a mut Budget,
+    pub(super) stop: &'a Stop,
+}
+
+impl Work<'_> {
+    fn read(&mut self, boxes: usize) -> Result<(), BetweenError> {
+        self.stop.check()?;
+        self.budget
+            .charge(boxes as u64)
+            .map_err(BetweenError::Exhausted)
+    }
+}
+
+/// How far a search for a least value goes.
+#[derive(Clone, Copy)]
+enum Until {
+    /// The least is known within this.
+    Within(f64),
+    /// The least is known to lie above this, or a value is known to lie below it.
+    Told(f64),
+}
+
+/// Whether `[least, some]`, the bounds [`Until::Told`] of `bar` leaves, tell that every value
+/// lies above it. `false` also where that is left open: each caller then refuses the end.
+fn above([least, _]: [f64; 2], bar: f64) -> bool {
+    least > bar
+}
 
 /// An arc of the filling's outline, counter-clockwise about its centre.
 #[derive(Debug, Clone, Copy)]
@@ -75,36 +117,79 @@ impl Arc {
         }
     }
 
-    /// The least value of `f` along the arc: read at its ends and evenly between them, and
-    /// narrowed down on either side of the least of those. Below every number where `f` has no
-    /// value somewhere (is not a number).
-    fn least(&self, f: impl Fn(Point2) -> f64) -> f64 {
-        let [_, over] = self.span;
-        let f = |t: f64| f(self.at(t));
-        let step = over / f64::from(READ_AT);
-        let (mut at, mut least) = (0.0, f64::INFINITY);
-        for i in 0..=READ_AT {
-            let t = step * f64::from(i);
-            let value = f(t);
-            if value.is_nan() {
-                return f64::NEG_INFINITY;
+    /// Bounds of the least value of `f` along the arc: a number no value of it is below, and
+    /// one some value of it is not above. The arc is halved where it is not told yet; each part
+    /// is bounded by its two ends where `f` only rises or falls over it, and by its second-order
+    /// expansion otherwise. The first is below every number where `f` has no value somewhere.
+    fn least(
+        &self,
+        f: &dyn Fn([Jet2; 2]) -> Jet2,
+        until: Until,
+        work: &mut Work<'_>,
+    ) -> Result<[f64; 2], BetweenError> {
+        let [start, over] = self.span;
+        let at = |t: Ivl| {
+            let (sin, cos) = Jet2::variable(Ivl::from(start) + t).sin_cos();
+            let [x, y, r] = [self.centre.x, self.centre.y, self.radius].map(Jet2::lift);
+            f([x + r * cos, y + r * sin])
+        };
+        let (mut least, mut some) = (f64::INFINITY, f64::INFINITY);
+        let (mut open, mut read) = (vec![[0.0, over]], 0);
+        while !open.is_empty() {
+            work.read(open.len())?;
+            read += open.len();
+            let mut left = Vec::new();
+            for [a, b] in open {
+                let mid = f64::midpoint(a, b);
+                let [first, middle, last] = [a, mid, b].map(|t| at(Ivl::from(t)));
+                let ends = [first.f, middle.f, last.f];
+                if ends.iter().any(|v| !v.is_finite()) {
+                    return Ok([f64::NEG_INFINITY, some]);
+                }
+                some = ends.iter().fold(some, |s, v| s.min(v.hi));
+                let whole = at(Ivl::new(a, b));
+                let off = Ivl::new(a, b) - Ivl::from(mid);
+                let low = if whole.d1.lo >= 0.0 {
+                    first.f.lo
+                } else if whole.d1.hi <= 0.0 {
+                    last.f.lo
+                } else {
+                    let half = Ivl::from(0.5) * whole.d2 * off.square();
+                    let second = middle.f + middle.d1 * off + half;
+                    // `max` passes over what is not a number
+                    whole.f.lo.max(second.lo)
+                };
+                left.push(([a, b], low));
             }
-            if value < least {
-                (at, least) = (t, value);
+            let enough = match until {
+                Until::Within(width) => some - width,
+                Until::Told(bar) if some <= bar => return Ok([f64::NEG_INFINITY, some]),
+                Until::Told(bar) => bar,
+            };
+            open = Vec::new();
+            for ([a, b], low) in left {
+                let mid = f64::midpoint(a, b);
+                if low > enough || read >= MOST_READ || mid <= a || mid >= b {
+                    least = least.min(low);
+                } else {
+                    open.extend([[a, mid], [mid, b]]);
+                }
             }
         }
-        let (mut lo, mut hi) = ((at - step).max(0.0), (at + step).min(over));
-        for _ in 0..NARROWED {
-            let third = (hi - lo) / 3.0;
-            let (l, h) = (f(lo + third), f(hi - third));
-            least = least.min(l).min(h);
-            if l < h {
-                hi -= third;
-            } else {
-                lo += third;
-            }
-        }
-        least
+        Ok([least, some])
+    }
+
+    /// The least and the greatest value of `f` along the arc, each moved out by no more than
+    /// `width`.
+    fn range(
+        &self,
+        f: &dyn Fn([Jet2; 2]) -> Jet2,
+        width: f64,
+        work: &mut Work<'_>,
+    ) -> Result<[f64; 2], BetweenError> {
+        let [least, _] = self.least(f, Until::Within(width), work)?;
+        let [most, _] = self.least(&|p| -f(p), Until::Within(width), work)?;
+        Ok([least, -most])
     }
 
     /// The point `t` past its start.
@@ -117,7 +202,7 @@ impl Arc {
 /// What the filling covers of the seat's plane.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Ground {
-    /// A point inside its section: heights are compared there.
+    /// A point of its section, on its edge where the walls touch: heights are compared there.
     pub(super) middle: Point2,
     /// A box round both walls' circles, so round the section.
     extent: Extent2d,
@@ -138,25 +223,28 @@ impl Ground {
         });
         let [[wall, other], [_, _]] = &outline;
         let across = behind.centre - front.centre;
-        let middle = if let Some((_, to)) = across.length_and_unit()
-            && front.faces(across)
-            && behind.faces(-across)
-        {
-            // halfway across the waist
+        // halfway across the waist, unless that lies in a wall: beside unlike walls that nearly
+        // touch the balls come nearest to each other over the lesser one
+        let waist = across.length_and_unit().and_then(|(_, to)| {
             let [f, b] = [
                 front.centre + to.as_vec() * front.radius,
                 behind.centre - to.as_vec() * behind.radius,
             ];
-            f + (b - f) * 0.5
-        } else {
+            let at = f + (b - f) * 0.5;
+            let free = [wall, other]
+                .iter()
+                .all(|w| (at - w.centre).length() > w.radius);
+            (free && front.faces(across) && behind.faces(-across)).then_some(at)
+        });
+        let middle = waist.unwrap_or_else(|| {
             // out from the middle of the first wall, halfway to what is nearest
             let at = wall.at(wall.span[1] / 2.0);
             let free = [front, behind]
                 .map(|ball| (at - ball.centre).length() - ball.radius)
                 .into_iter()
                 .fold((at - other.centre).length() - other.radius, f64::min);
-            at + (at - wall.centre) * (free / 2.0 / wall.radius)
-        };
+            at + (at - wall.centre) * (free.max(0.0) / 2.0 / wall.radius)
+        });
         Some(Self {
             middle,
             extent: Extent2d::hull(corners)?,
@@ -190,23 +278,8 @@ impl Ground {
             .map_err(BetweenError::make)
     }
 
-    /// The least and the greatest height of the filling's end `level` along the outline.
-    pub(super) fn over(&self, level: &Level) -> [f64; 2] {
-        self.arcs()
-            .map(|arc| level.along(arc))
-            .fold([f64::INFINITY, f64::NEG_INFINITY], |[l, h], [a, b]| {
-                [l.min(a), h.max(b)]
-            })
-    }
-
     fn arcs(&self) -> impl Iterator<Item = &Arc> {
         self.outline.iter().flatten()
-    }
-
-    /// The arc of the round in front, or of the one behind.
-    pub(super) const fn round(&self, behind: bool) -> &Arc {
-        let [_, [front, back]] = &self.outline;
-        if behind { back } else { front }
     }
 }
 
@@ -226,32 +299,45 @@ struct Quadric {
 }
 
 impl Quadric {
-    /// The middle of the two roots at `p` and the square of the distance from it to either,
-    /// times `lead^2`.
-    fn roots(&self, p: Point2) -> (f64, f64) {
-        let (x, y) = (p.x - self.centre.x, p.y - self.centre.y);
-        let along = x * self.axis.x + y * self.axis.y;
-        let middle = self.centre.z + self.bend * along * self.axis.z / self.lead;
-        (middle, self.square([x * x, x * y, y * y]))
+    /// The way from the centre to `p`, in the seat's plane.
+    fn off<T: Trig>(&self, [x, y]: [T; 2]) -> [T; 2] {
+        [x - T::lift(self.centre.x), y - T::lift(self.centre.y)]
     }
 
-    /// The discriminant, a quadratic form in the offset from the centre.
-    fn square(&self, [xx, xy, yy]: [f64; 3]) -> f64 {
+    /// The middle of the two roots at `p`.
+    fn middle<T: Trig>(&self, p: [T; 2]) -> T {
+        let [x, y] = self.off(p);
+        let along = x * T::lift(self.axis.x) + y * T::lift(self.axis.y);
+        T::lift(self.centre.z) + T::lift(self.bend * self.axis.z / self.lead) * along
+    }
+
+    /// The square of the distance from the middle of the roots at `p` to either, times `lead^2`:
+    /// the discriminant, a quadratic form in the offset from the centre.
+    fn square<T: Trig>(&self, p: [T; 2]) -> T {
+        let [x, y] = self.off(p);
         let (bx, by) = (self.bend * self.axis.x, self.bend * self.axis.y);
-        self.lead * self.level
-            + (bx * self.axis.x - self.lead) * xx
-            + 2.0 * bx * self.axis.y * xy
-            + (by * self.axis.y - self.lead) * yy
+        T::lift(self.lead * self.level)
+            + T::lift(bx * self.axis.x - self.lead) * x.sqr()
+            + T::lift(2.0 * bx * self.axis.y) * (x * y)
+            + T::lift(by * self.axis.y - self.lead) * y.sqr()
+    }
+
+    /// The height of this root at `p`, no number where there is none.
+    fn value<T: Trig>(&self, p: [T; 2]) -> T {
+        let half = self.square(p).sqrt() / T::lift(self.lead);
+        if self.plus {
+            self.middle(p) + half
+        } else {
+            self.middle(p) - half
+        }
     }
 
     fn height(&self, p: Point2) -> Option<f64> {
-        let (middle, square) = self.roots(p);
+        let p = [p.x, p.y];
+        let square = self.square(p);
         let half = square.max(0.0).sqrt() / self.lead;
-        (square > 0.0 || self.one_root()).then_some(if self.plus {
-            middle + half
-        } else {
-            middle - half
-        })
+        let half = if self.plus { half } else { -half };
+        (square > 0.0 || self.one_root()).then_some(self.middle(p) + half)
     }
 
     /// Whether this root is the greater.
@@ -268,30 +354,36 @@ impl Quadric {
     /// The least and greatest middle of the roots over the section of `ground`, and of the
     /// distance from it to either; `None` where a line along the axes there misses the quadric.
     /// The surface may end short of the section elsewhere: only the filling is cut by it.
-    fn spread(&self, ground: &Ground) -> Option<[[f64; 2]; 2]> {
-        let range = |f: &dyn Fn(Point2) -> f64| {
-            ground
-                .arcs()
-                .map(|arc| [arc.least(f), -arc.least(|p| -f(p))])
-                .fold([f64::INFINITY, f64::NEG_INFINITY], |[l, h], [a, b]| {
-                    [l.min(a), h.max(b)]
-                })
-        };
+    fn spread(
+        &self,
+        ground: &Ground,
+        fine: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Option<[[f64; 2]; 2]>, BetweenError> {
         // the middle is linear, so least and greatest on the outline; and so is the discriminant,
         // a quadratic form, or at its centre, taken in wherever that may be in the section
-        let middle = range(&|p| self.roots(p).0);
-        let [mut least, mut most] = range(&|p| self.roots(p).1);
+        let size = ground.extent.max_dimension();
+        let far = size * size + self.level.abs();
+        let mut middle = [f64::INFINITY, f64::NEG_INFINITY];
+        let [mut least, mut most] = middle;
+        for arc in ground.arcs() {
+            let [l, h] = arc.range(&|p| self.middle(p), fine, work)?;
+            middle = [middle[0].min(l), middle[1].max(h)];
+            let [l, h] = arc.range(&|p| self.square(p), far * 1e-9, work)?;
+            (least, most) = (least.min(l), most.max(h));
+        }
         let centre = Point2::new(self.centre.x, self.centre.y);
         if ground.extent.contains_point(centre, 0.0) {
-            let there = self.square([0.0; 3]);
+            let there = self.square([centre.x, centre.y]);
             (least, most) = (least.min(there), most.max(there));
         }
-        ((least > 0.0 || self.one_root()) && most.is_finite()).then(|| {
+        let covers = (least > 0.0 || self.one_root()) && most.is_finite();
+        Ok(covers.then(|| {
             [
                 middle,
                 [least, most].map(|s| s.max(0.0).sqrt() / self.lead.abs()),
             ]
-        })
+        }))
     }
 }
 
@@ -353,12 +445,20 @@ impl Form {
         };
         if let Some(on) = on {
             let p = here(on - seat.origin);
-            let (middle, _) = quadric.roots(Point2::new(p.x, p.y));
+            let middle = quadric.middle([p.x, p.y]);
             quadric.plus = (p.z - middle) * lead > 0.0;
         }
         // away from the axis the quadric's own function rises along the walls' as its root's sign
         let up = quadric.plus == (sense == Sense::Forward);
         Some((Self::Round(quadric), up))
+    }
+
+    /// The height at `p`, enclosed where `p` is; no number where a quadric has none.
+    fn value<T: Trig>(&self, [x, y]: [T; 2]) -> T {
+        match self {
+            Self::Flat { at, slope } => T::lift(*at) + T::lift(slope.x) * x + T::lift(slope.y) * y,
+            Self::Round(q) => q.value([x, y]),
+        }
     }
 
     fn height(&self, p: Point2) -> Option<f64> {
@@ -392,6 +492,10 @@ pub(super) struct Lid {
     /// Whether the face faces up, away from its material.
     pub(super) faces_up: bool,
     form: Form,
+    /// The least and greatest height along each arc of the ground's outline.
+    along: [[[f64; 2]; 2]; 2],
+    /// A quadric's [`Quadric::spread`].
+    spread: Option<[[f64; 2]; 2]>,
 }
 
 impl Lid {
@@ -403,21 +507,41 @@ impl Lid {
         ground: &Ground,
         (edge, face): (EdgeId, FaceId),
         on: Point3,
-    ) -> Option<Self> {
-        let by = body.face(face)?.surface();
-        let (form, normal_up) = Form::of(by, seat, Some(on))?;
-        if let Form::Round(q) = &form {
-            q.spread(ground)?;
+        work: &mut Work<'_>,
+    ) -> Result<Option<Self>, BetweenError> {
+        let Some((by, (front, _))) = body.face(face).zip(material(body, face)) else {
+            return Ok(None);
+        };
+        let by = by.surface();
+        let Some((form, normal_up)) = Form::of(by, seat, Some(on)) else {
+            return Ok(None);
+        };
+        let fine = body.resolution().zone().mm() * FINE;
+        let spread = match &form {
+            Form::Flat { .. } => None,
+            Form::Round(q) => {
+                let Some(spread) = q.spread(ground, fine, work)? else {
+                    return Ok(None);
+                };
+                Some(spread)
+            }
+        };
+        let mut along = [[[0.0; 2]; 2]; 2];
+        for (pair, arcs) in along.iter_mut().zip(&ground.outline) {
+            for (out, arc) in pair.iter_mut().zip(arcs) {
+                *out = arc.range(&|p| form.value(p), fine, work)?;
+            }
         }
-        let (front, _) = material(body, face)?;
-        Some(Self {
+        Ok(Some(Self {
             edge,
             face,
             by: by.clone(),
             normal_up,
             faces_up: normal_up != front,
             form,
-        })
+            along,
+            spread,
+        }))
     }
 
     /// The same lid, from another wall's `edge` on the `face` across it.
@@ -434,12 +558,18 @@ impl Lid {
         self.form.height(p).unwrap_or(f64::NAN)
     }
 
-    /// The least and greatest height along `arc`.
-    pub(super) fn along(&self, arc: &Arc) -> [f64; 2] {
-        [
-            arc.least(|p| self.height(p)),
-            -arc.least(|p| -self.height(p)),
-        ]
+    /// The least and greatest height along the round in front, or along the one `behind`.
+    pub(super) const fn along_round(&self, behind: bool) -> [f64; 2] {
+        let [_, [front, back]] = self.along;
+        if behind { back } else { front }
+    }
+
+    /// The least and greatest height along the whole outline.
+    pub(super) fn over(&self) -> [f64; 2] {
+        let all = self.along.iter().flatten();
+        all.fold([f64::INFINITY, f64::NEG_INFINITY], |[l, h], [a, b]| {
+            [l.min(*a), h.max(*b)]
+        })
     }
 
     /// Whether the filling, below this lid where `upper` and above it otherwise, is in front of
@@ -463,7 +593,7 @@ impl Lid {
             }
             Form::Round(q) => q,
         };
-        let [[low, high], [least, most]] = q.spread(ground)?;
+        let [[low, high], [least, most]] = self.spread?;
         if q.one_root() {
             let to = if upper { high + most } else { low - most };
             return Some(Past {
@@ -490,13 +620,19 @@ impl Lid {
 
     /// Whether `face` lies on this lid's surface, within the resolution over its extent, and
     /// faces the same way along the axes.
-    pub(super) fn holds(&self, body: &Brep, face: FaceId, seat: &Seat, ground: &Ground) -> bool {
+    pub(super) fn holds(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        (seat, ground): (&Seat, &Ground),
+        work: &mut Work<'_>,
+    ) -> Result<bool, BetweenError> {
         let zone = body.resolution().zone().mm();
         let Some(f) = body.face(face) else {
-            return false;
+            return Ok(false);
         };
         let Some((mut form, normal_up)) = Form::of(f.surface(), seat, None) else {
-            return false;
+            return Ok(false);
         };
         // the root the lid is at; the surface's own normal is read there
         let mut up = normal_up;
@@ -511,24 +647,38 @@ impl Lid {
             (Form::Round(q), Form::Round(own)) => {
                 up = own.plus == normal_up;
                 q.plus = own.plus;
-                self.agrees(&form, ground, zone)
+                self.agrees(&form, ground, zone, work)?
             }
             _ => false,
         };
-        same && material(body, face).is_some_and(|(front, _)| (up != front) == self.faces_up)
+        let faces = material(body, face).map(|(front, _)| up != front);
+        Ok(same && faces == Some(self.faces_up))
     }
 
-    /// Whether `other` has this lid's heights over the ground, within `zone`.
-    fn agrees(&self, other: &Form, ground: &Ground, zone: f64) -> bool {
+    /// Whether `other` has this lid's heights over the ground, within `zone`, proved.
+    fn agrees(
+        &self,
+        other: &Form,
+        ground: &Ground,
+        zone: f64,
+        work: &mut Work<'_>,
+    ) -> Result<bool, BetweenError> {
         let kind = matches!(
             (&self.form, other),
             (Form::Flat { .. }, Form::Flat { .. }) | (Form::Round(_), Form::Round(_))
         );
-        let off = |p: Point2| {
-            let h = other.height(p).unwrap_or(f64::NAN);
-            (h - self.height(p)).abs()
-        };
-        kind && ground.arcs().all(|arc| arc.least(|p| -off(p)) >= -zone)
+        if !kind {
+            return Ok(false);
+        }
+        for arc in ground.arcs() {
+            for (one, two) in [(&self.form, other), (other, &self.form)] {
+                let off = |p: [Jet2; 2]| one.value(p) - two.value(p);
+                if !above(arc.least(&off, Until::Told(-zone), work)?, -zone) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// The refusal of this end.
@@ -631,7 +781,7 @@ fn ending(read: &Read, from: f64, upper: bool, zone: f64) -> Vec<&Rim> {
 
 /// The heights an edge must keep clear of for the filling between the ends `heights` (at the
 /// ground's middle): as far as the lids there reach along the outline.
-pub(super) fn window(reads: [&Read; 2], heights: [f64; 2], ground: &Ground, zone: f64) -> [f64; 2] {
+pub(super) fn window(reads: [&Read; 2], heights: [f64; 2], zone: f64) -> [f64; 2] {
     let [mut lower, mut upper] = heights;
     for read in reads {
         for (h, top) in heights.into_iter().zip([false, true]) {
@@ -639,13 +789,11 @@ pub(super) fn window(reads: [&Read; 2], heights: [f64; 2], ground: &Ground, zone
                 .iter()
                 .filter_map(|r| r.lid.as_ref())
             {
-                for arc in ground.arcs() {
-                    let [l, u] = lid.along(arc);
-                    if top {
-                        upper = upper.max(u);
-                    } else {
-                        lower = lower.min(l);
-                    }
+                let [l, u] = lid.over();
+                if top {
+                    upper = upper.max(u);
+                } else {
+                    lower = lower.min(l);
                 }
             }
         }
@@ -677,6 +825,7 @@ pub(super) fn closing(
     ground: &Ground,
     (height, upper): (f64, bool),
     zone: f64,
+    work: &mut Work<'_>,
 ) -> Result<Closing, BetweenError> {
     let [a, b] = reads.map(|r| ending(r, height, upper, zone));
     let lean = |rims: &[&Rim]| rims.iter().find_map(|r| r.lid.clone());
@@ -688,19 +837,23 @@ pub(super) fn closing(
         });
     };
     // each wall's end is one surface, all across its strip
-    let one = |rims: &[&Rim], strip: &Strip| -> Result<(f64, Option<Lid>), BetweenError> {
+    let mut one = |rims: &[&Rim], strip: &Strip| -> Result<(f64, Option<Lid>), BetweenError> {
         let Some(start) = rims.first() else {
             return Err(first.refused());
         };
         let lid = start.lid.clone();
-        let same = rims.iter().all(|r| match (&lid, &r.lid) {
-            (Some(l), Some(m)) => l.agrees(&m.form, ground, zone),
-            (None, None) => true,
-            _ => false,
-        });
+        let mut same = true;
+        for r in rims {
+            same = same
+                && match (&lid, &r.lid) {
+                    (Some(l), Some(m)) => l.agrees(&m.form, ground, zone, work)?,
+                    (None, None) => true,
+                    _ => false,
+                };
+        }
         let [_, across] = strip.span();
         let covered: f64 = rims.iter().map(|r| r.within(strip)).sum();
-        if same && (across - covered) * strip.radius <= 4.0 * zone {
+        if same && (across - covered) * strip.radius <= 4.0 * zone + strip.unrimmed(zone) {
             Ok((start.height, lid))
         } else {
             Err(lean(rims).unwrap_or_else(|| first.clone()).refused())
@@ -718,22 +871,25 @@ pub(super) fn closing(
         )
     };
     let (form_a, form_b) = (form(&end_a), form(&end_b));
+    let mut same = false;
+    for ((_, lid), other) in [(&end_a, &form_b), (&end_b, &form_a)] {
+        if let Some(lid) = lid {
+            same = same || lid.agrees(other, ground, zone, work)?;
+        }
+    }
     // whether the wall that ends on `wall` along `arc` stands wherever `lid` ends the filling
-    let stands = |lid: &Form, wall: &Form, arc: &Arc| {
-        let above = |p: Point2| {
-            let [l, w] = [lid, wall].map(|f| f.height(p).unwrap_or(f64::NAN));
+    let mut stands = |lid: &Form, wall: &Form, arc: &Arc| {
+        let over = |p: [Jet2; 2]| {
+            let [l, w] = [lid, wall].map(|f| f.value(p));
             if upper { w - l } else { l - w }
         };
-        arc.least(above) >= -zone
+        let least = arc.least(&over, Until::Told(-zone), work)?;
+        Ok::<_, BetweenError>(above(least, -zone))
     };
     let [[arc_a, arc_b], _] = &ground.outline;
-    let same = [&end_a, &end_b]
-        .into_iter()
-        .zip([&form_b, &form_a])
-        .any(|((_, lid), other)| lid.as_ref().is_some_and(|l| l.agrees(other, ground, zone)));
     let (a_closes, b_closes) = (
-        stands(&form_a, &form_b, arc_b),
-        stands(&form_b, &form_a, arc_a),
+        stands(&form_a, &form_b, arc_b)?,
+        stands(&form_b, &form_a, arc_a)?,
     );
     let closing = |(height, lid): (f64, Option<Lid>), on: &[&[&Rim]]| Closing {
         height,
@@ -757,32 +913,60 @@ pub(super) fn closing(
     }
 }
 
-/// Whether the filling is thicker than `least` between the ends `lower` and `upper` (a height
-/// at the ground's middle, or a lid) all round its outline.
-pub(super) fn clear(ground: &Ground, [lower, upper]: [(f64, Option<&Lid>); 2], least: f64) -> bool {
-    let at = |(h, lid): (f64, Option<&Lid>), p: Point2| lid.map_or(h, |l| l.height(p));
-    let thick = |p: Point2| at(upper, p) - at(lower, p);
-    thick(ground.middle) > least && ground.arcs().all(|arc| arc.least(thick) > least)
-}
-
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
+    use scx_num::trig::Ranged;
+
     use super::*;
 
     /// The least of a height that rises one way lies where the arc is farthest the other way,
-    /// or at an end the arc stops at before.
+    /// or at an end the arc stops at before; a height with no value somewhere has none.
     #[test]
     fn the_least_along_an_arc() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
         let arc = |span| Arc {
             centre: Point2::new(2.0, 1.0),
             radius: 5.0,
             span,
         };
         for (span, far) in [([2.0, 3.0], PI), ([-1.0, 2.5], 1.5), ([3.5, 1.0], 3.5)] {
-            let found = arc(span).least(|p| p.x);
-            assert!((found - (2.0 + 5.0 * fmath::cos(far))).abs() < 1e-14);
+            let want = 2.0 + 5.0 * fmath::cos(far);
+            let [least, some] = arc(span)
+                .least(&|[x, _]| x, Until::Within(1e-9), &mut work)
+                .unwrap();
+            assert!(least <= want && want <= some + 1e-14 && some - least <= 1e-9);
+            // a bar on either side of it is told
+            for (bar, over) in [(want - 1e-9, true), (want + 1e-9, false)] {
+                let told = arc(span).least(&|[x, _]| x, Until::Told(bar), &mut work);
+                assert_eq!(above(told.unwrap(), bar), over);
+            }
         }
-        let hole = arc([0.0, 1.0]).least(|p| if p.y > 3.0 { f64::NAN } else { p.y });
-        assert!(hole < f64::MIN);
+        let root = |[_, y]: [Jet2; 2]| (Jet2::lift(3.0) - y).sqrt();
+        let hole = arc([0.0, 1.0]).least(&root, Until::Within(1e-9), &mut work);
+        assert!(hole.unwrap()[0] < f64::MIN);
+    }
+
+    /// Two equal heights are never told to lie above each other, and the search ends.
+    #[test]
+    fn a_comparison_left_open_ends() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let arc = Arc {
+            centre: Point2::new(0.0, 0.0),
+            radius: 15.0,
+            span: [-1.0, 2.0],
+        };
+        let zero = |[x, y]: [Jet2; 2]| x.sqr() + y.sqr() - Jet2::lift(225.0);
+        let told = arc.least(&zero, Until::Told(0.0), &mut work).unwrap();
+        assert!(!above(told, 0.0));
+        assert!(budget.used() < 1 << 15);
     }
 }

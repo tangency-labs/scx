@@ -39,10 +39,10 @@ use crate::sc::b3::{
 };
 
 /// Radii of the walls, distance of their axes, ball in front and behind.
-type Gap = ([f64; 2], f64, [f64; 2]);
+pub type Gap = ([f64; 2], f64, [f64; 2]);
 
 /// The issue's gap, whose section measures 124.965457 square mm.
-const STD: Gap = ([15.0, 15.0], 40.0, [10.0, 10.0]);
+pub const STD: Gap = ([15.0, 15.0], 40.0, [10.0, 10.0]);
 /// Two other gaps, one of unequal rounds and one of unequal walls.
 const OTHERS: [Gap; 2] = [
     ([15.0, 15.0], 40.0, [10.0, 8.0]),
@@ -67,7 +67,7 @@ fn nodes() -> Vec<[f64; 2]> {
 
 /// `f` added up over the filling's section, the first wall's axis at the origin and the
 /// second's at `(d, 0)`.
-fn over_section(([a, b], d, balls): Gap, f: impl Fn(f64, f64) -> f64) -> f64 {
+pub fn over_section(([a, b], d, balls): Gap, f: impl Fn(f64, f64) -> f64) -> f64 {
     let nodes = nodes();
     let twice = |g: &dyn Fn(f64, f64) -> f64| -> f64 {
         nodes
@@ -99,7 +99,7 @@ fn over_section(([a, b], d, balls): Gap, f: impl Fn(f64, f64) -> f64) -> f64 {
     sum
 }
 
-fn area(g: Gap) -> f64 {
+pub fn area(g: Gap) -> f64 {
     over_section(g, |_, _| 1.0)
 }
 
@@ -114,7 +114,7 @@ fn post(x: f64, r: f64, [lo, hi]: [f64; 2], seam: f64) -> Brep {
 }
 
 /// The two posts of a gap over `z`, their seams on the far sides.
-fn posts(([a, b], d, _): Gap, z: [f64; 2]) -> [Brep; 2] {
+pub fn posts(([a, b], d, _): Gap, z: [f64; 2]) -> [Brep; 2] {
     [post(0.0, a, z, PI), post(d, b, z, 0.0)]
 }
 
@@ -124,7 +124,7 @@ fn plate() -> Brep {
 }
 
 /// The posts on the plate.
-fn stood([a, b]: &[Brep; 2]) -> Brep {
+pub fn stood([a, b]: &[Brep; 2]) -> Brep {
     union(&union(&plate(), a), b)
 }
 
@@ -145,7 +145,7 @@ fn bowed(([a, b], d, _): Gap, [one, two]: &[Brep; 2]) -> Brep {
 }
 
 /// What lies above the plane `z = at + slope . (x, y)`, or below it.
-fn beyond(at: f64, [sx, sy]: [f64; 2], above: bool) -> Brep {
+pub fn beyond(at: f64, [sx, sy]: [f64; 2], above: bool) -> Brep {
     let up = if above { 1.0 } else { -1.0 };
     let z = Vec3::new(-sx * up, -sy * up, up);
     let f = frame(p3(0.0, 0.0, at), z, Vec3::new(0.0, up, sy * up));
@@ -154,7 +154,7 @@ fn beyond(at: f64, [sx, sy]: [f64; 2], above: bool) -> Brep {
     extrude_on(&f, square, Vec::new(), 0.0, 200.0)
 }
 
-fn ball(at: [f64; 3], r: f64, pole: [f64; 3]) -> Brep {
+pub fn ball(at: [f64; 3], r: f64, pole: [f64; 3]) -> Brep {
     let z = Vec3::new(pole[0], pole[1], pole[2]);
     let x = if pole[0].abs() < 0.5 {
         Vec3::new(1.0, 0.0, 0.0)
@@ -183,12 +183,12 @@ fn walls(b: &Brep, p: Point3, r: f64) -> Vec<FaceId> {
         .collect()
 }
 
-fn sides(b: &Brep, ([r, s], d, _): Gap) -> [Vec<FaceId>; 2] {
+pub fn sides(b: &Brep, ([r, s], d, _): Gap) -> [Vec<FaceId>; 2] {
     [walls(b, p3(0.0, 0.0, 0.0), r), walls(b, p3(d, 0.0, 0.0), s)]
 }
 
 /// The asks for the gap's rounds, each by a point on its side.
-fn asks(b: &Brep, g: Gap) -> Vec<BetweenAsk> {
+pub fn asks(b: &Brep, g: Gap) -> Vec<BetweenAsk> {
     let near = |i: usize, y: f64| BetweenAsk {
         sides: sides(b, g),
         size: Size::Radius(mm(g.2[i])),
@@ -198,7 +198,7 @@ fn asks(b: &Brep, g: Gap) -> Vec<BetweenAsk> {
     vec![near(0, 5.0), near(1, -5.0)]
 }
 
-fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
+pub fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
     with_cx(|cx| blend_between(b, asks, cx))
 }
 
@@ -245,7 +245,7 @@ fn built(b: &Brep, g: Gap, added: f64, rel: f64, what: &str) -> BlendedBetween {
     built_by(b, &asks(b, g), g, added, rel, what)
 }
 
-fn built_by(
+pub fn built_by(
     b: &Brep,
     asks: &[BetweenAsk],
     g: Gap,
@@ -520,7 +520,7 @@ fn seams_anywhere() {
 }
 
 /// The height of the ball of radius `r` about `at` over `(x, y)`: its upper half or its lower.
-fn on_ball(at: [f64; 3], r: f64, upper: bool) -> impl Fn(f64, f64) -> f64 {
+pub fn on_ball(at: [f64; 3], r: f64, upper: bool) -> impl Fn(f64, f64) -> f64 {
     move |x, y| {
         let h = (r * r - fmath::powi(x - at[0], 2) - fmath::powi(y - at[1], 2)).sqrt();
         at[2] + if upper { h } else { -h }

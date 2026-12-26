@@ -34,11 +34,12 @@
 //! chance: one that four faces share, two a hair either side of the line, or none. So the
 //! filling leaves each wall before the line and runs straight through the material behind it
 //! ([`wall::through_touch`]). The line and its edges lie inside the filling and go, two solids
-//! that met only there become one, and what is added is still the section alone. The filling runs
-//! no deeper than half the way to the nearest other face behind the wall, so it stays out of a
-//! tube's bore ([`Place::kept_clear`]). Walls within [`LEAST_ZONES`] of touching, apart or
-//! crossing, are filled this way, so nothing jumps at the line. Walls that cross by more share an edge, which
-//! [`blend`](crate::blend) rounds.
+//! that met only there become one, and what is added is still the section alone. The filling aims
+//! to run no deeper than half the way to the nearest other face behind the wall, to stay out of
+//! a tube's bore ([`Place::kept_clear`]); but it runs as deep as it must to hold the touch, and
+//! where that is deeper, what the union did says whether a face was in its way. Walls within
+//! [`LEAST_ZONES`] of touching, apart or crossing, are filled this way, so nothing jumps at the
+//! line. Walls that cross by more share an edge, which [`blend`](crate::blend) rounds.
 //!
 //! **Where it ends.** Along the axes the filling runs as far as both walls stand across the
 //! gap ([`wall::reach`]): to the face they stand on, or to the nearer of their own ends, whose
@@ -91,7 +92,7 @@ mod section;
 mod wall;
 
 pub use error::BetweenError;
-use lid::{Ground, Lid};
+use lid::{Ground, Lid, Work};
 use section::{Ball, Pair, waist};
 use wall::{End, Level, Reach, Seat, Strip, Wall};
 
@@ -617,9 +618,13 @@ impl Place<'_> {
         let (on_a, on_b) = ((strip_a, wall_b.faces), (strip_b, wall_a.faces));
         let read_a = wall_a.over(body, seat, on_a, &ground, budget, cx.stop)?;
         let read_b = wall_b.over(body, seat, on_b, &ground, budget, cx.stop)?;
-        let [read_a, read_b] = wall::together(body, seat, &ground, [read_a, read_b]);
+        let mut work = Work {
+            budget,
+            stop: cx.stop,
+        };
+        let [read_a, read_b] = wall::together(body, seat, &ground, [read_a, read_b], &mut work)?;
         let reads = [&read_a, &read_b];
-        let reach = wall::reach(body, seat, reads, (&strips, &ground), zone)?;
+        let reach = wall::reach(body, seat, reads, (&strips, &ground), zone, &mut work)?;
         // the faces each round starts on
         let mut starts = |ball: &Ball| {
             let [foot_a, foot_b] = ball.feet.map(|foot| (foot, &reach.lower));
@@ -632,7 +637,7 @@ impl Place<'_> {
         let on = [starts(front)?, starts(behind)?];
         cx.scratch
             .note_charged(budget.used().saturating_sub(before));
-        let clear = self.kept_clear(body, strips, (&reach, &ground), budget, cx)?;
+        let clear = self.kept_clear(body, strips, &reach, budget, cx)?;
         let filling = filling(seat, &clear, balls, (&reach, &ground), budget, cx)?;
         let united = united(body, &filling.body, budget, cx)?;
         let faces = placed(
@@ -642,6 +647,10 @@ impl Place<'_> {
             sides,
             (seat, &ground),
             &reach,
+            &mut Work {
+                budget,
+                stop: cx.stop,
+            },
         )?;
         let mut made = Vec::with_capacity(2);
         let rounds = balls
@@ -657,8 +666,7 @@ impl Place<'_> {
                 feet.reverse();
             }
             // from the round's lowest point to its highest
-            let arc = ground.round(behind);
-            let [[from, _], [_, to]] = [&reach.lower, &reach.upper].map(|l| l.along(arc));
+            let [[from, _], [_, to]] = [&reach.lower, &reach.upper].map(|l| l.along_round(behind));
             let blend = definition(body, seat, ball, feet, [from, to], cx)
                 .ok_or(BetweenError::Definition)?;
             made.push(MadeBetween {
@@ -677,8 +685,8 @@ impl Place<'_> {
         })
     }
 
-    /// `strips` with the filling, behind a touch, no deeper than half the way from the wall to
-    /// the nearest other face of the body: so it stays within the material of a tube's wall,
+    /// `strips` with the filling, behind a touch, aimed no deeper than half the way from the wall
+    /// to the nearest other face of the body: so it stays within the material of a tube's wall,
     /// whatever is on the wall's other side. The way is a proved lower bound, read once over the
     /// deepest the filling may run. Where it is too short for the least depth the filling keeps
     /// that, and what the union did says whether a face is in its way.
@@ -686,7 +694,7 @@ impl Place<'_> {
         &self,
         body: &Brep,
         strips: [Strip; 2],
-        (reach, ground): (&Reach, &Ground),
+        reach: &Reach,
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<[Strip; 2], BetweenError> {
@@ -696,7 +704,7 @@ impl Place<'_> {
         let zone = body.resolution().zone().mm();
         // as high and as low as the filling reaches, and the faces that end it: it runs up to
         // those and never into them, and a rim's rounding stands past it
-        let heights = [ground.over(&reach.lower)[0], ground.over(&reach.upper)[1]];
+        let heights = [reach.lower.over()[0], reach.upper.over()[1]];
         let ends = |f: FaceId| {
             [&reach.lower, &reach.upper]
                 .iter()
@@ -1136,6 +1144,7 @@ fn placed(
     sides: &[Vec<FaceId>; 2],
     (seat, ground): (&Seat, &Ground),
     reach: &Reach,
+    work: &mut Work<'_>,
 ) -> Result<[FaceId; 2], BetweenError> {
     let faces = &changes.faces;
     // every face of the result a face of the filling is, or is part of
@@ -1185,24 +1194,30 @@ fn placed(
         .collect();
     let zone = body.resolution().zone().mm();
     // whether a face lies at an end of the filling, facing as that end's surface does
-    let lies_at = |f: FaceId, level: &Level| {
+    let lies_at = |f: FaceId, level: &Level, work: &mut Work<'_>| {
         if level.on.contains(&f) {
-            return true;
+            return Ok(true);
         }
         if let Some(lid) = &level.lid {
-            return lid.holds(body, f, seat, ground) && lid.faces_up == level.faces_up();
+            let holds = lid.holds(body, f, (seat, ground), work)?;
+            return Ok(holds && lid.faces_up == level.faces_up());
         }
         let start = body.face(f).and_then(|f| f.uses().next());
-        start.is_some_and(|u| {
+        Ok::<_, BetweenError>(start.is_some_and(|u| {
             let h = seat.height(u.edge().start().point());
             (h - level.height).abs() <= zone
                 && wall::level_face(body, f, seat) == Some(level.faces_up())
-        })
+        }))
     };
     let [start, end] = filling.ends;
     for (level, end) in [(&reach.lower, start), (&reach.upper, end)] {
         if level.end == End::Floor && !from(end).is_empty() {
-            let face = touched.iter().copied().find(|&f| lies_at(f, level));
+            let mut face = None;
+            for &f in &touched {
+                if face.is_none() && lies_at(f, level, work)? {
+                    face = Some(f);
+                }
+            }
             return Err(
                 face.map_or(BetweenError::NotPlaced, |face| BetweenError::NoFloor {
                     face,
@@ -1210,22 +1225,29 @@ fn placed(
             );
         }
     }
-    // whether a face that draws in from a wall's rim is met along that rim alone
-    let at_rim = |f: FaceId, level: &Level| {
-        level.drawn_in.contains(&f)
-            && met_along(after, &faces.kept(f), &filling_faces, |p| {
-                (seat.height(p) - level.height).abs() <= zone
-            })
-    };
-    if let Some(&face) = touched.iter().find(|&&f| {
-        sides.iter().all(|s| s.binary_search(&f).is_err())
-            && ![&reach.lower, &reach.upper]
-                .iter()
-                .any(|l| lies_at(f, l) || at_rim(f, l))
-    }) {
-        return Err(BetweenError::InTheWay { face });
+    for &face in &touched {
+        if sides.iter().any(|s| s.binary_search(&face).is_ok()) {
+            continue;
+        }
+        let mut at_end = false;
+        for level in [&reach.lower, &reach.upper] {
+            // a face that draws in from a wall's rim is met along that rim alone
+            at_end = at_end
+                || lies_at(face, level, work)?
+                || level.drawn_in.contains(&face)
+                    && met_at(
+                        after,
+                        &faces.kept(face),
+                        &filling_faces,
+                        (seat, level.height, zone),
+                        work,
+                    )?;
+        }
+        if !at_end {
+            return Err(BetweenError::InTheWay { face });
+        }
     }
-    let [front, behind] = filling.rounds.map(|f| from(f));
+    let [front, behind] = filling.rounds.map(from);
     let whole = filling.walls.iter().all(|&f| from(f).is_empty());
     match (&front[..], &behind[..]) {
         (&[front], &[behind]) if whole => Ok([front, behind]),
@@ -1257,26 +1279,43 @@ fn is_touched(was: FaceId, after: &Brep, changes: &Changes, filling: &BTreeSet<F
             .any(|f| filling.contains(f) || after.face(*f).is_some_and(cut))
 }
 
-/// Whether every edge the faces `kept` of `after` share with a face of the filling keeps to
-/// where `on` holds, at its ends and between them; and there is no face both are.
-fn met_along(
+/// Whether every edge the faces `kept` of `after` share with a face of the filling lies within
+/// `zone` of `height`, from end to end; and there is no face both are.
+fn met_at(
     after: &Brep,
     kept: &[FaceId],
     filling: &BTreeSet<FaceId>,
-    on: impl Fn(Point3) -> bool,
-) -> bool {
-    kept.iter().filter_map(|&f| after.face(f)).all(|f| {
-        !filling.contains(&f.id())
-            && f.uses()
-                .map(scx_brep::Use::edge)
-                .filter(|e| e.fins().any(|x| filling.contains(&x.face)))
-                .all(|e| match e.shape() {
-                    EdgeShape::Curve { curve, interval } => (0..=8)
-                        .map(|i| interval.min() + interval.length() * f64::from(i) / 8.0)
-                        .all(|t| on(curve.point(t))),
-                    EdgeShape::Collapsed => on(e.start().point()),
-                })
-    }) && !kept.is_empty()
+    (seat, height, zone): (&Seat, f64, f64),
+    work: &mut Work<'_>,
+) -> Result<bool, BetweenError> {
+    let near = |p: &Point3| (seat.height(*p) - height).abs() <= zone;
+    for f in kept.iter().filter_map(|&f| after.face(f)) {
+        if filling.contains(&f.id()) {
+            return Ok(false);
+        }
+        for e in f.uses().map(scx_brep::Use::edge) {
+            if !e.fins().any(|x| filling.contains(&x.face)) {
+                continue;
+            }
+            let on = match e.shape() {
+                EdgeShape::Curve { curve, interval } => curve
+                    .ends_along_within(
+                        interval.min(),
+                        interval.max(),
+                        seat.z,
+                        work.budget,
+                        work.stop,
+                    )
+                    .map_err(BetweenError::curve)?
+                    .is_some_and(|ends| ends.iter().all(near)),
+                EdgeShape::Collapsed => near(&e.start().point()),
+            };
+            if !on {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(!kept.is_empty())
 }
 
 /// The definition of `ball`'s round between the faces of `a` and `b`, each with the ball's
@@ -1374,7 +1413,9 @@ mod tests {
         assert_eq!(gaps.len(), n);
         for (i, gap) in gaps.iter().enumerate() {
             assert_eq!(gap.sides, asks[i].sides, "{i}");
-            assert_eq!(gap.asks, [(i, None), (n + i, None)], "{i}");
+            let asked = gap.asks.iter().map(|a| (a.ask, a.near, a.turned));
+            let want = [(i, None, false), (n + i, None, true)];
+            assert!(asked.eq(want), "{i}: {:?}", gap.asks);
         }
     }
 
