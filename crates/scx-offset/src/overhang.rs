@@ -31,17 +31,13 @@
 
 use core::cmp::Ordering;
 
-use scx_bodyq::{BodyqError, face_normal_at, outward_plane};
-use scx_brep::op::Cx;
+use scx_bodyq::{face_normal_at_corner, outward_plane};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::fmath::cos;
 use scx_num::math::EFF_ZERO_SQRT;
 use scx_num::vector3d::{Point3, Vec3};
-
-use crate::error::OffsetError;
 
 /// The first vertex of `body` where a feature standing on one of the `open` faces overhangs a
 /// face tangent to it (module docs): a vertex of an open face O on a plane where a face P on
@@ -50,22 +46,11 @@ use crate::error::OffsetError;
 /// such a face N, one that leaves O's plane, along an edge on O's plane. `None` where there is
 /// none (the pin's `overhang_on_opening`).
 ///
-/// A normal that cannot be read at the vertex (a pole, or a face whose foot is refused) is not
+/// A normal that cannot be read at the vertex (a pole) is not
 /// taken as this shape: the shell goes on as without this check, as the pin's.
-///
-/// # Errors
-///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from the normals' feet.
-pub(crate) fn overhang_on_opening(
-    body: &Brep,
-    open: &[FaceId],
-    cx: &mut Cx<'_>,
-) -> Result<Option<VertexId>, OffsetError> {
+pub(crate) fn overhang_on_opening(body: &Brep, open: &[FaceId]) -> Option<VertexId> {
     let parallel = cos(PARALLEL_ANGLE_RAD);
     let tol = body.resolution().zone().mm();
-    let mut budget = cx.budget();
-    let stop = cx.stop;
-    let mut normal = |f: FaceId, v: VertexId| outward_at(body, f, v, &mut budget, stop);
     for &o in open {
         let Ok(plane) = outward_plane(body, o) else {
             continue;
@@ -90,11 +75,11 @@ pub(crate) fn overhang_on_opening(
                     if n == o || n == p || open.contains(&n) || !share_an_edge(body, p, n) {
                         continue;
                     }
-                    let Some(out_n) = normal(n, v)? else {
+                    let Some(out_n) = outward_at(body, n, v) else {
                         continue;
                     };
                     if out_n.dot(out_o) >= parallel {
-                        return Ok(Some(v));
+                        return Some(v);
                     }
                 }
             }
@@ -122,38 +107,26 @@ pub(crate) fn overhang_on_opening(
                     // N tangent to O there, and S standing on O at an angle: a face tangent to
                     // O there (a round of O's own edge, a blended corner's patch) is no feature
                     // standing on it
-                    let (Some(out_s), Some(out_n)) = (normal(s, v)?, normal(n, v)?) else {
+                    let (Some(out_s), Some(out_n)) =
+                        (outward_at(body, s, v), outward_at(body, n, v))
+                    else {
                         continue;
                     };
                     if out_n.dot(out_o) >= parallel && out_s.dot(out_o).abs() < parallel {
-                        return Ok(Some(v));
+                        return Some(v);
                     }
                 }
             }
         }
     }
-    Ok(None)
+    None
 }
 
-/// The unit normal of face `f` out of the body at vertex `v` (the pin's
-/// `face_normal_at_vertex`); `None` where it is not read (no normal there, or the foot is
-/// refused), which the caller takes as not this shape.
-fn outward_at(
-    body: &Brep,
-    f: FaceId,
-    v: VertexId,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Vec3>, OffsetError> {
-    let Some(at) = body.vertex(v) else {
-        return Ok(None);
-    };
-    match face_normal_at(body, f, at.point(), budget, stop) {
-        Ok(n) => Ok(n),
-        Err(BodyqError::Cancelled) => Err(OffsetError::Stopped),
-        Err(BodyqError::Exhausted { .. }) => Err(OffsetError::Exhausted),
-        Err(_) => Ok(None),
-    }
+/// The unit normal of face `f` out of the body at its corner `v` (the pin's
+/// `face_normal_at_vertex`); `None` where it is not read (no normal there, or material on both
+/// sides), which the caller takes as not this shape.
+fn outward_at(body: &Brep, f: FaceId, v: VertexId) -> Option<Vec3> {
+    face_normal_at_corner(body, f, v).ok().flatten()
 }
 
 /// The vertices of face `f`, each once.

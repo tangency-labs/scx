@@ -210,7 +210,8 @@ pub use extend::{
     grown_by, grown_by_sides, grown_to_hold, swept_along_net,
 };
 pub use fit_pcurve::{
-    FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
+    FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, PcurveStart, fit_pcurve,
+    spline_pcurve,
 };
 pub use gap::{
     Aim, Bracket, CellPlace, CurveGapSamples, EDGE_FACE_SAMPLES, GapError, GapRoute, GapThen, NEAR,
@@ -254,9 +255,9 @@ pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_row_gap,
     flat_projection, is_chart_image, is_projection, lifts_in_kind, near_form, pcurve_of,
-    pcurve_of_projection, pcurve_standing, pcurve_through, phased_helix, phased_row,
-    rounding_covers_radius, row_on_wall, row_path, ruling_past_apex, samples_bound_a_turn,
-    spline_off_plane, standing_of, standing_rounding, twin_pcurve,
+    pcurve_of_projection, pcurve_standing, pcurve_standing_from, pcurve_through, phased_helix,
+    phased_row, rounding_covers_radius, row_on_wall, row_path, ruling_past_apex,
+    samples_bound_a_turn, spline_off_plane, standing_of, standing_rounding, twin_pcurve,
 };
 pub use pieces::FormPiece;
 pub use plane::Plane;

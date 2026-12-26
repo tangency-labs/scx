@@ -275,6 +275,7 @@ mod thicken_tilted_rim;
 mod torus_seam_arms;
 mod torus_shell;
 mod touching_rounds;
+mod turned_back_wall;
 mod twisted_joins;
 mod used_up;
 mod warnings_carried;

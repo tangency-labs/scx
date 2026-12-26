@@ -602,9 +602,9 @@ pub(super) fn tangent(
         let Some(over) = face.uv_box() else {
             return Ok(false);
         };
-        sides.push((face.surface(), one_turn(face.surface(), over)));
+        sides.push((face, one_turn(face.surface(), over)));
     }
-    let closed = sides.iter().any(|(s, _)| match s {
+    let closed = sides.iter().any(|(face, _)| match face.surface() {
         Surface::Nurbs(n) => !closed_axes(n).is_empty(),
         other => periodic(other),
     });
@@ -621,22 +621,19 @@ pub(super) fn tangent(
         let Some(piece) = piece else {
             return Ok(false);
         };
-        let at = curve.point(piece.mid());
         let mut images = Vec::with_capacity(2);
-        for (s, over) in &sides {
-            let image = match s {
+        for (face, over) in &sides {
+            let at = face
+                .uv_on_edge(e, piece.mid())
+                .ok_or_else(|| absent(e.into()))?;
+            let image = match face.surface() {
                 Surface::Nurbs(n) => {
-                    let Some(image) = reseamed(n, at, e, budget, stop)? else {
+                    let Some(image) = reseamed(n, at) else {
                         return Ok(false);
                     };
                     image
                 }
-                other => {
-                    let Some(window) = centred(other, *over, at, e, budget, stop)? else {
-                        return Ok(false);
-                    };
-                    other.to_nurbs(&window)?
-                }
+                other => other.to_nurbs(&centred(other, *over, at))?,
             };
             images.push(image);
         }
@@ -656,28 +653,6 @@ pub(super) fn tangent(
     Ok(true)
 }
 
-/// The parameters of the foot of `at` on `s`, for the images edge `e` is read on; `None`
-/// where the search has none to give.
-///
-/// # Errors
-///
-/// [`LocalError::Stopped`]; [`LocalError::SeamProofExhausted`] at `e` where the budget runs
-/// out.
-fn foot(
-    s: &Surface,
-    at: Point3,
-    e: EdgeId,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Point2>, LocalError> {
-    match s.invert(at, None, None, budget, stop) {
-        Ok(inv) => Ok(Some(inv.foot().at)),
-        Err(_) if stop.check().is_err() => Err(LocalError::Stopped),
-        Err(SurfaceError::Exhausted(_)) => Err(LocalError::SeamProofExhausted(e)),
-        Err(_) => Ok(None),
-    }
-}
-
 /// Whether either direction of `s` is closed.
 fn periodic(s: &Surface) -> bool {
     let d = s.domain();
@@ -692,39 +667,23 @@ fn closed_axes(n: &NurbsSurface<3>) -> Vec<ParamAxis> {
         .collect()
 }
 
-/// `n` with its seam across each direction it is closed in moved opposite the foot of `at`
+/// `n` with its seam across each direction it is closed in moved opposite `at`, a point of its uv
 /// ([`NurbsSurface::seam_moved`], the same point set), as [`centred`] holds an analytic face
 /// to the turn centred on `at`: to the middle of the knot span holding the point half a turn
 /// away, so a piece of a curve on it within a quarter turn of `at` either way meets no seam
 /// where the net's spans are under half a turn (a rational circle's quarters). `n` as it is where it is closed in no direction; a
 /// direction whose seam is a crease keeps it (a crease is part of the shape, and the edge
-/// across it is no rail's piece). `None` where the foot cannot be had.
-///
-/// # Errors
-///
-/// As [`foot`], for the edge `e` read.
-fn reseamed(
-    n: &Arc<NurbsSurface<3>>,
-    at: Point3,
-    e: EdgeId,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<NurbsSurface<3>>, LocalError> {
+/// across it is no rail's piece). `None` where the seam cannot be moved to an exact period: no
+/// image to read the edge on, not tangent.
+fn reseamed(n: &Arc<NurbsSurface<3>>, at: Point2) -> Option<NurbsSurface<3>> {
     let axes = closed_axes(n);
     let mut out = (**n).clone();
-    if axes.is_empty() {
-        return Ok(Some(out));
-    }
-    let s = Surface::Nurbs(Arc::clone(n));
-    let Some(uv) = foot(&s, at, e, budget, stop)? else {
-        return Ok(None);
-    };
     for axis in axes {
         let (lo, hi) = out.knot_vector(axis).ends();
         let half = 0.5 * (hi - lo);
         let c = match axis {
-            ParamAxis::U => uv.x,
-            ParamAxis::V => uv.y,
+            ParamAxis::U => at.x,
+            ParamAxis::V => at.y,
         };
         let t = if c - lo < half { c + half } else { c - half };
         // the seam goes in the middle of the knot span holding `t`, away from every knot:
@@ -741,34 +700,15 @@ fn reseamed(
             Ok(moved) => out = moved,
             // a crease stays the seam (doc above)
             Err(NurbsSurfaceError::SeamCrease { .. }) => {}
-            // the seam cannot be moved to an exact period: no image to read the edge on,
-            // not tangent, as where the foot cannot be had
-            Err(_) => return Ok(None),
+            Err(_) => return None,
         }
     }
-    Ok(Some(out))
+    Some(out)
 }
 
-/// `over` with each periodic direction of `s` put as the turn centred on the foot of `at`
-/// (the face's box is at most a turn there); `None` where the foot cannot be had.
-///
-/// # Errors
-///
-/// As [`foot`], for the edge `e` read.
-fn centred(
-    s: &Surface,
-    over: Extent2d,
-    at: Point3,
-    e: EdgeId,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Extent2d>, LocalError> {
-    if !periodic(s) {
-        return Ok(Some(over));
-    }
-    let Some(uv) = foot(s, at, e, budget, stop)? else {
-        return Ok(None);
-    };
+/// `over` with each periodic direction of `s` put as the turn centred on `at`, a point
+/// of its uv (the face's box is at most a turn there).
+fn centred(s: &Surface, over: Extent2d, at: Point2) -> Extent2d {
     let d = s.domain();
     let turn = |dom: &ParamDomain, e: Extent1d, c: f64| match *dom {
         ParamDomain::Periodic { period, .. } => {
@@ -776,10 +716,10 @@ fn centred(
         }
         _ => e,
     };
-    Ok(Some(Extent2d::from_intervals(
-        turn(&d.u, over.x_interval(), uv.x),
-        turn(&d.v, over.y_interval(), uv.y),
-    )))
+    Extent2d::from_intervals(
+        turn(&d.u, over.x_interval(), at.x),
+        turn(&d.v, over.y_interval(), at.y),
+    )
 }
 
 /// `over` with each periodic direction held to one turn: a face's box passes a whole turn

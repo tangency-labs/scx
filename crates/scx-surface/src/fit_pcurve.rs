@@ -190,6 +190,9 @@ pub struct PcurveAim {
     /// proved otherwise, and the fit states twice the largest distance seen
     /// ([`Proofs::Sample`]).
     pub proofs: Proofs,
+    /// A place of the edge already known, which the uv is followed from on a face held as a
+    /// net; `None` asks for the point of the whole net nearest the edge's start.
+    pub start: Option<PcurveStart>,
 }
 
 impl PcurveAim {
@@ -200,6 +203,7 @@ impl PcurveAim {
             within,
             degree: PCURVE_DEGREE,
             proofs: Proofs::Prove,
+            start: None,
         }
     }
 
@@ -209,6 +213,17 @@ impl PcurveAim {
         self.proofs = proofs;
         self
     }
+}
+
+/// A place on a face where an edge is known to run: the face's point at `uv` is the edge's at
+/// `at`. A net continued past its face may pass the edge a second time, and the point nearest
+/// the edge is then either of the two: the known place says which.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PcurveStart {
+    /// The edge's parameter, in the interval fitted.
+    pub at: f64,
+    /// The face's uv there.
+    pub uv: Point2,
 }
 
 /// A pcurve fitted within its aim ([`spline_pcurve`]).
@@ -658,7 +673,15 @@ pub fn spline_pcurve(
         (Some(n), None) => {
             // A foot within the aim of the curve is one the fit may run through (row SD157).
             let near = tol.max(within * (1.0 - AT_AIM));
-            let source = InverseSource::new(curve, surface, n, over, (tol, near), budget, stop)?;
+            let source = InverseSource::new(
+                curve,
+                surface,
+                n,
+                (over, aim.start),
+                (tol, near),
+                budget,
+                stop,
+            )?;
             // A trim is certified smooth over its whole length or not at all (`certify_image`), so
             // where it passes a pole every joint is held to its direction, not those beside it alone.
             let hold = !gap.poles.is_empty();
@@ -1691,6 +1714,8 @@ const DEGENERATE: f64 = 1e-9;
 /// the first failure is kept and the sample is NaN (which ends the fit), and
 /// [`InverseSource::finish`] hands both back.
 struct InverseSource<'a> {
+    /// Where the walk is followed from, where the caller knows ([`PcurveAim::start`]).
+    start: Option<PcurveStart>,
     curve: &'a Curve,
     surface: &'a Surface,
     /// The NURBS surface the feet are found on: the face's own, or a procedural face's net
@@ -1725,7 +1750,7 @@ impl<'a> InverseSource<'a> {
         curve: &'a Curve,
         surface: &'a Surface,
         net: &'a NurbsSurface<3>,
-        over: Extent1d,
+        (over, start): (Extent1d, Option<PcurveStart>),
         (tol, near): (f64, f64),
         budget: &Budget,
         stop: &'a Stop,
@@ -1748,6 +1773,7 @@ impl<'a> InverseSource<'a> {
             _ => Vec::new(),
         };
         let mut source = Self {
+            start,
             curve,
             surface,
             net,
@@ -2208,6 +2234,23 @@ impl<'a> InverseSource<'a> {
         ((b.x - a.x).abs() / du).max((b.y - a.y).abs() / dv)
     }
 
+    /// The uv at the edge's start, followed there from the known place `s` by the walk's steps.
+    // perf: up to DENSE feet more, only for an edge known inside its interval and not at its start.
+    fn followed_to_start(&self, s: PcurveStart) -> Result<Point2, PcurveFitError> {
+        let lo = self.over.min();
+        let at = s.at.clamp(lo, self.over.max());
+        let mut back = vec![(at, s.uv)];
+        if at > lo {
+            for i in (0..DENSE - 1).rev() {
+                let t = lo + (at - lo) * (i as f64 / (DENSE - 1) as f64);
+                let from = back.last().copied().unwrap_or((at, s.uv));
+                let uv = self.foot(t, Some(from.1))?;
+                self.bridge(from, (t, uv), &mut back)?;
+            }
+        }
+        Ok(back.last().map_or(s.uv, |b| b.1))
+    }
+
     /// The dense walk: [`DENSE`] samples, each step longer than [`JUMP`] halved, and the
     /// coordinates [`Held`] in the first and last steps where an end is on a side that is
     /// one point within `tol`. The start takes its coordinate along that side from the
@@ -2221,7 +2264,8 @@ impl<'a> InverseSource<'a> {
             i => lo + (hi - lo) * (i as f64 / (DENSE - 1) as f64),
         });
         let (t1, tn) = (ts[1], ts[DENSE - 2]);
-        let (first, pole) = self.end_foot(lo, t1, None)?;
+        let near = self.start.map(|s| self.followed_to_start(s)).transpose()?;
+        let (first, pole) = self.end_foot(lo, t1, near)?;
         let mut next = self.foot(t1, Some(first))?;
         let first = match pole {
             Some(k) => {
@@ -2307,7 +2351,8 @@ impl<'a> InverseSource<'a> {
                 continue;
             }
             let t = 0.5 * (from.0 + to.0);
-            if depth >= JUMP_HALVINGS || !(from.0 < t && t < to.0) {
+            let (a, b) = (from.0.min(to.0), from.0.max(to.0));
+            if depth >= JUMP_HALVINGS || !(a < t && t < b) {
                 return Err(PcurveFitError::Jumps { at: t });
             }
             let mid = (t, self.foot(t, Some(from.1))?);

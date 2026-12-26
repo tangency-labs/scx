@@ -368,6 +368,29 @@ pub(crate) fn local_foot(
     foot_within(n, p, start, 0.0, budget, stop)
 }
 
+/// The foot of `p` on the net that Newton reaches from `uv`, so the one on that part of it,
+/// where it is within `tol` of `p`. `uv` is taken into the domain by whole periods first.
+pub(crate) fn known_foot(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    (uv, tol): (Point2, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point2>, SurfaceError> {
+    let home = |axis: ParamAxis, x: f64| {
+        let d = n.knot_vector(axis).domain();
+        match n.period(axis) {
+            Some(period) if x < d.min() || x > d.max() => {
+                (d.min() + (x - d.min()).rem_euclid(period)).min(d.max())
+            }
+            _ => x,
+        }
+    };
+    let uv = Point2::new(home(ParamAxis::U, uv.x), home(ParamAxis::V, uv.y));
+    let foot = local_foot(n, p, uv, budget, stop)?;
+    Ok(foot.filter(|(_, off)| *off <= tol).map(|(at, _)| at))
+}
+
 /// [`local_foot`] stopped once the distance or Newton's last step is within `enough`: any point
 /// that near, for a caller to whom the nearest is worth no more.
 pub(crate) fn foot_within(

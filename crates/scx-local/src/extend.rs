@@ -1497,25 +1497,24 @@ impl Grow<'_, '_> {
     /// The middle of edge `e` of `face`, the unit direction out of the face across it there,
     /// square to the edge in the face's surface (`o = t x N`), the surface's normal there and
     /// the edge's sense in the face.
-    fn outward(&mut self, e: EdgeId, face: FaceId) -> Result<Outward, LocalError> {
+    fn outward(&self, e: EdgeId, face: FaceId) -> Result<Outward, LocalError> {
         let body = self.work.body;
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
             return Err(ExtendUnsupported::Curve(e).into());
         };
         let f = body.face(face).ok_or_else(|| absent(face.into()))?;
-        let sense = f
+        let used = f
             .uses()
             .find(|u| u.record().edge == e)
-            .map(scx_brep::Use::sense)
             .ok_or_else(|| absent(e.into()))?;
-        let s = f.surface().clone();
+        let sense = used.sense();
         let t = interval.mid();
         let p = curve.point(t);
         let along = curve.jet::<1>(t, Approach::Above).d[0] * sense.sign();
-        let (uv, _) = self.work.foot(&s, p)?;
-        let n = s
-            .normal(uv, [Approach::Above; 2])
+        let n = f
+            .surface()
+            .normal(used.uv_at(t), [Approach::Above; 2])
             .ok_or(ExtendUnsupported::Curve(e))?;
         let o = along
             .cross(n.as_vec())

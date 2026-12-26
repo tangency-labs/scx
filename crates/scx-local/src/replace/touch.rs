@@ -16,7 +16,6 @@
 //! touch that parts decides it, as the pin's first cut does.
 
 use scx_brep::{Brep, EdgeId, Face, FaceId, VertexId};
-use scx_num::budget::{Budget, Stop};
 use scx_num::tol::within_coincidence_tol;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::Vec3;
@@ -98,7 +97,7 @@ pub(super) fn across(body: &Brep, face: Face<'_>, side: &Side) -> Result<Vec<Fac
 /// `sides_offset_apart`). Two faces' offsets part at the vertex by at most
 /// `|n_a - n_b| reach`; the normals are the same where that is within the coincidence reach of
 /// the vertex's accuracy (the pin's "within the vertex's tolerance", PF1179). The normals are
-/// of the faces' exact surfaces at the vertex's foot, so the pin's proved normal bounds are
+/// of the faces' exact surfaces at their own corners there, so the pin's proved normal bounds are
 /// none here. A side with no face across it parts, as the pin's; so does a face whose outward
 /// normal at `v` is not defined (a cone's apex, a face with material or void on both sides),
 /// which the pin cannot read either.
@@ -108,8 +107,6 @@ pub(super) fn sides_offset_apart(
     v: VertexId,
     sides: &[Side; 2],
     reach: f64,
-    budget: &mut Budget,
-    stop: &Stop,
 ) -> Result<bool, LocalError> {
     let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
     let acc = vx.accuracy().map_or(Accuracy::ZERO, |r| r.acc);
@@ -119,10 +116,10 @@ pub(super) fn sides_offset_apart(
     let mut normals: [Vec<Vec3>; 2] = [Vec::new(), Vec::new()];
     for (side, into) in sides.iter().zip(&mut normals) {
         for g in across(body, face, side)? {
-            let s = body.face(g).ok_or_else(|| absent(g.into()))?.surface();
-            let uv = s.invert(at, None, None, budget, stop)?.foot().at;
-            let (Some(n), Some(out)) = (s.normal(uv, [Approach::Above; 2]), out_side(body, g)?)
-            else {
+            let across = body.face(g).ok_or_else(|| absent(g.into()))?;
+            let uv = across.uv_at_corner(v).ok_or_else(|| absent(v.into()))?;
+            let n = across.surface().normal(uv, [Approach::Above; 2]);
+            let (Some(n), Some(out)) = (n, out_side(body, g)?) else {
                 return Ok(true);
             };
             into.push(n.as_vec() * out);

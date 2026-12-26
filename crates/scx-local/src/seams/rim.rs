@@ -364,10 +364,7 @@ impl Wall<'_> {
             return Ok(None);
         };
         let (old, p) = (side.surface(), p.point());
-        let Some(foot) = unless_spent(old.invert(p, None, None, budget, cx.stop))? else {
-            return Ok(None);
-        };
-        let Some(was_up) = self.up(old, foot.foot().at, p) else {
+        let Some(was_up) = side.uv_at_corner(far).and_then(|uv| self.up(old, uv, p)) else {
             return Ok(None);
         };
         // A side that is replaced too: its new surface, whose normal may point the other way.
@@ -379,7 +376,7 @@ impl Wall<'_> {
                     old,
                     new,
                     points,
-                    || side.inner_point(),
+                    || crate::replace::inner_place(side),
                     res.zone(),
                     budget,
                     cx.stop,

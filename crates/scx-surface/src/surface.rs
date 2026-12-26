@@ -38,6 +38,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::jet::{CurveJet, SurfaceJet};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -744,6 +745,27 @@ impl Surface {
             n => nurbs_invert::invert(n, p, near, domain, budget, stop),
             q => q.invert(p, near, domain, budget, stop)
         )
+    }
+
+    /// Where `p`, a point on this surface within `tol`, lies on the part of it that holds `uv`: a
+    /// net that turns back over itself passes `p` twice, and [`Self::invert`] finds either
+    /// place. `None` where that part does not pass `p` within `tol`, and for every kind but a net:
+    /// theirs is [`Self::invert`]'s.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn known_foot(
+        &self,
+        p: Point3,
+        (uv, tol): (Point2, Length),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point2>, SurfaceError> {
+        match self {
+            Self::Nurbs(n) => nurbs_invert::known_foot(n, p, (uv, tol.mm()), budget, stop),
+            _ => Ok(None),
+        }
     }
 
     /// [`Self::invert`] in a decision site's sampled arm (research 105; the licence is the

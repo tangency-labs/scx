@@ -310,7 +310,7 @@ impl Work<'_, '_> {
                 let mut on = [
                     On {
                         surface: &own,
-                        near: None,
+                        near: Some(u.uv_at(lo)),
                     },
                     On {
                         surface: &new,
@@ -320,13 +320,10 @@ impl Work<'_, '_> {
                 // a new plane or axial quadric's meeting with the kept net, certified over
                 // the edge's normal sections, from the edge's start on the net
                 let certified = match (bound::Class::of(&new), net::Net::of(&own)) {
-                    (Some(c), Some(n)) => {
-                        self.foot_normal(&mut on[0], curve.point(lo))?;
-                        on[0].near.and_then(|uv| {
-                            let mut guess = net::Guess::from([uv.x, uv.y]);
-                            bound::edge_reach(&c, &n, curve, lo, hi, self.tol, &mut guess)
-                        })
-                    }
+                    (Some(c), Some(n)) => on[0].near.and_then(|uv| {
+                        let mut guess = net::Guess::from([uv.x, uv.y]);
+                        bound::edge_reach(&c, &n, curve, lo, hi, self.tol, &mut guess)
+                    }),
                     _ => None,
                 };
                 if let Some(r) = certified {
@@ -375,24 +372,22 @@ impl Work<'_, '_> {
             }
             let mut surfaces = Vec::with_capacity(around.len());
             for &g in &around {
-                let s = match self.new.get(&g).cloned() {
-                    Some(s) => s,
-                    None => body
-                        .face(g)
-                        .ok_or_else(|| absent(g.into()))?
-                        .surface()
-                        .clone(),
-                };
-                surfaces.push((self.new.contains_key(&g), s));
+                // a face that stays is read from its own corner there
+                surfaces.push(if let Some(s) = self.new.get(&g).cloned() {
+                    (true, s, None)
+                } else {
+                    let kept = body.face(g).ok_or_else(|| absent(g.into()))?;
+                    (false, kept.surface().clone(), kept.uv_at_corner(v))
+                });
             }
             let mut ons: Vec<On<'_>> = surfaces
                 .iter()
-                .map(|(_, s)| On {
+                .map(|(_, s, near)| On {
                     surface: s,
-                    near: None,
+                    near: *near,
                 })
                 .collect();
-            for (o, (moved, s)) in ons.iter_mut().zip(&surfaces) {
+            for (o, (moved, s, _)) in ons.iter_mut().zip(&surfaces) {
                 if !*moved {
                     continue;
                 }
@@ -407,19 +402,13 @@ impl Work<'_, '_> {
             }
             let mut mine = On {
                 surface: &own,
-                near: None,
+                near: face.uv_at_corner(v),
             };
             // the vertex's parameters on the kept net, Newton's start for the corners
             let own_net = net::Net::of(&own);
-            let foot = match own_net {
-                Some(_) => {
-                    self.foot_normal(&mut mine, p)?;
-                    mine.near.map(|uv| [uv.x, uv.y])
-                }
-                None => None,
-            };
-            for (i, ((mi, _), oi)) in surfaces.iter().zip(&ons).enumerate() {
-                for ((mj, _), oj) in surfaces.iter().zip(&ons).skip(i + 1) {
+            let foot = own_net.and(mine.near).map(|uv| [uv.x, uv.y]);
+            for (i, ((mi, ..), oi)) in surfaces.iter().zip(&ons).enumerate() {
+                for ((mj, ..), oj) in surfaces.iter().zip(&ons).skip(i + 1) {
                     if !(*mi || *mj) {
                         continue;
                     }

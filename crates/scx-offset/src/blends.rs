@@ -565,8 +565,8 @@ fn picked(
     }
     // The pin's `at_an_angle`, as `sampled` reads it.
     let (Ok(n1), Ok(n2)) = (
-        rail_normal(body, f, supports[0], cx),
-        rail_normal(body, f, supports[1], cx),
+        rail_normal(body, f, supports[0]),
+        rail_normal(body, f, supports[1]),
     ) else {
         return Ok(None);
     };
@@ -1408,8 +1408,8 @@ fn nearly_round(
         }
     }
     Ok(at_an_angle([
-        rail_normal(body, f, s1, cx)?,
-        rail_normal(body, f, s2, cx)?,
+        rail_normal(body, f, s1)?,
+        rail_normal(body, f, s2)?,
     ]))
 }
 
@@ -1476,7 +1476,7 @@ fn sampled(
     if scx_local::blend::smooth_between(body, s1, s2, cx).map_err(OffsetError::Local)? {
         return Ok(None);
     }
-    if !at_an_angle([rail_normal(body, f, s1, cx)?, rail_normal(body, f, s2, cx)?]) {
+    if !at_an_angle([rail_normal(body, f, s1)?, rail_normal(body, f, s2)?]) {
         return Ok(None);
     }
     Ok(Some((
@@ -1511,31 +1511,21 @@ pub(crate) const PIN_TANGENCY_DEG: f64 = 2.0;
 ///
 /// # Errors
 ///
-/// [`BlendWhy::NoSection`] where the point does not invert onto the round, as the pin refuses
-/// (`BlendSectionNotFound`).
-pub(crate) fn rail_normal(
-    body: &Brep,
-    f: FaceId,
-    support: FaceId,
-    cx: &Cx<'_>,
-) -> Result<Vec3, OffsetError> {
+/// [`BlendWhy::NoSection`] where the round has no such rail or no normal there, as the pin
+/// refuses (`BlendSectionNotFound`).
+pub(crate) fn rail_normal(body: &Brep, f: FaceId, support: FaceId) -> Result<Vec3, OffsetError> {
     let no_section = || unsupported(f, BlendWhy::NoSection);
     let face = body.face(f).ok_or_else(no_section)?;
-    let edge = face
+    let rail = face
         .uses()
-        .map(scx_brep::Use::edge)
-        .find(|e| e.fins().any(|n| n.face == support))
+        .find(|u| u.edge().fins().any(|n| n.face == support))
         .ok_or_else(no_section)?;
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+    let EdgeShape::Curve { interval, .. } = rail.edge().shape() else {
         return Err(no_section());
     };
-    let p = curve.point(interval.min() + interval.length() / 2.0);
-    let surface = face.surface();
-    let foot = surface
-        .invert(p, None, None, &mut cx.budget(), cx.stop)
-        .map_err(|_| no_section())?;
-    surface
-        .normal(foot.foot().at, [Approach::Above; 2])
+    let at = rail.uv_at(interval.min() + interval.length() / 2.0);
+    face.surface()
+        .normal(at, [Approach::Above; 2])
         .map(scx_num::math::UnitVec3::as_vec)
         .ok_or_else(no_section)
 }

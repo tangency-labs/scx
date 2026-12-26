@@ -35,11 +35,16 @@ fn alike_with(
     points: impl IntoIterator<Item = Point3>,
     inside: Option<Point3>,
 ) -> Option<bool> {
+    // a net here has one sheet, so a point's foot is its place
+    let place = |p: Point3| {
+        let inv = old.invert(p, None, None, &mut Budget::unlimited(), &Stop::new());
+        (p, inv.unwrap().foot().at)
+    };
     faces_alike(
         old,
         new,
-        points,
-        || inside,
+        points.into_iter().map(place),
+        || inside.map(place),
         Resolution::DEFAULT.zone(),
         &mut Budget::unlimited(),
         &Stop::new(),
@@ -294,7 +299,12 @@ fn a_shallow_face_is_read_at_its_own_inner_point() {
         let new = chord_net(at);
         let (turned, _) = new.reversed(ParamAxis::U);
         for (new, says) in [(new, true), (turned, false)] {
-            let got = alike_with(face.surface(), &new, side_points(face), Some(inside));
+            let got = alike_with(
+                face.surface(),
+                &new,
+                side_points(face).map(|(p, _)| p),
+                Some(inside),
+            );
             assert_eq!(got, Some(says), "{at}");
         }
     }

@@ -1174,7 +1174,11 @@ fn normal_at(
     let foot = s
         .invert(p, None, None, budget, stop)
         .map_err(|_| defect())?;
-    let uv = foot.foot().at;
+    natural_normal(s, foot.foot().at)
+}
+
+/// The natural normal of `s` at `uv`.
+fn natural_normal(s: &Surface, uv: scx_num::vector2d::Point2) -> Result<Vec3, OffsetError> {
     s.normal(uv, [Approach::Above; 2])
         .map(scx_num::vector3d::UnitVec3::as_vec)
         .ok_or_else(defect)
@@ -1343,7 +1347,8 @@ impl Read {
                         continue;
                     }
                     let face = body.face(fin.face).ok_or_else(defect)?;
-                    let n = normal_at(face.surface(), v.point(), budget, stop)?;
+                    let at = face.uv_at_corner(v.id()).ok_or_else(defect)?;
+                    let n = natural_normal(face.surface(), at)?;
                     round.push((fin.face, n));
                 }
             }
@@ -1386,10 +1391,11 @@ impl Read {
                         let mut agree = [false; 3];
                         for (k, at) in agree.iter_mut().enumerate() {
                             let t = interval.min() + interval.length() * k as f64 / 2.0;
-                            let p = curve.point(t);
-                            let na = normal_at(fa.surface(), p, budget, stop)?;
-                            let nb = normal_at(fb.surface(), p, budget, stop)?;
-                            *at = same_dir(na, nb);
+                            let up = |f: scx_brep::Face<'_>| {
+                                let uv = f.uv_on_edge(id, t).ok_or_else(defect)?;
+                                natural_normal(f.surface(), uv)
+                            };
+                            *at = same_dir(up(fa)?, up(fb)?);
                         }
                         match agree {
                             // tangent at the ends and the middle but parting between them
@@ -1903,9 +1909,15 @@ impl Read {
         let Some(Kind::Rim(f)) = self.kinds.get(&rim.edge).copied() else {
             return Err(defect());
         };
-        let surface = body.face(f).ok_or_else(defect)?.surface().clone();
+        let face = body.face(f).ok_or_else(defect)?;
+        let surface = face.surface().clone();
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(defect());
+        };
+        // The face's up side at the rim's parameter `t`.
+        let up_at = |t: f64| {
+            let uv = face.uv_on_edge(rim.edge, t).ok_or_else(defect)?;
+            natural_normal(&surface, uv)
         };
         let fail = || sheet(SheetWhy::Wall { edge: rim.edge });
         let sign = rim.travel.sign();
@@ -1935,7 +1947,7 @@ impl Read {
             }
         } else {
             for (u, &t) in ups.iter_mut().zip(&ts) {
-                *u = normal_at(&surface, curve.point(t), budget, stop)?;
+                *u = up_at(t)?;
             }
         }
         match curve {
@@ -1973,7 +1985,7 @@ impl Read {
                 }
                 let mid_t = interval.min() + interval.length() / 2.0;
                 let mid = curve.point(mid_t);
-                let mid_up = normal_at(&surface, mid, budget, stop)?;
+                let mid_up = up_at(mid_t)?;
                 let mid_along = turn.cross((mid - o) * (1.0 / r)) * sign;
                 let outward = mid_along.cross(mid_up);
                 let x = from - o;
@@ -2414,14 +2426,16 @@ impl Read {
                     }
                 }
                 (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval }) => {
-                    let surface = body.face(f).ok_or_else(defect)?.surface();
+                    let face = body.face(f).ok_or_else(defect)?;
+                    let surface = face.surface();
                     let start = curve.point(interval.min());
                     // The up side at the curve's own start, not at its vertex: an edge curve
                     // held within its accuracy of the vertex (a traced rim) starts off it, and
                     // the vertex's normal then names an image the surface's offset does not
                     // take the start to (row `PF5015`, a spot mark cut by a column).
                     // the face's up side, read at the start
-                    let (n, up) = (normal_at(surface, start, budget, stop)?, self.up(a, f)?);
+                    let at = face.uv_on_edge(id, interval.min()).ok_or_else(defect)?;
+                    let (n, up) = (natural_normal(surface, at)?, self.up(a, f)?);
                     let moved = start + if n.dot(up) < 0.0 { -n } else { n } * h;
                     let (c, iv) = certified_image(surface, curve, *interval, moved)
                         .map_err(|_| sheet(SheetWhy::Edge { edge: id }))?;

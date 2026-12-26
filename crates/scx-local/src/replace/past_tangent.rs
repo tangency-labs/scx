@@ -54,7 +54,7 @@ impl Work<'_, '_> {
                 if !self.open.contains(&open)
                     || matches!(self.surface_of(open)?, Surface::Plane(_))
                     || !self.new.contains_key(&wall)
-                    || !self.tangent_along(open, wall, (old, *interval))?
+                    || !self.tangent_along(e, open, wall, *interval)?
                 {
                     continue;
                 }
@@ -82,21 +82,21 @@ impl Work<'_, '_> {
         }))
     }
 
-    /// Whether the faces `a` and `b` are tangent at the ends and middle of the edge between them.
+    /// Whether the faces `a` and `b` are tangent at the ends and middle of the edge `e` between
+    /// them, which runs over `run`.
     fn tangent_along(
-        &mut self,
+        &self,
+        e: EdgeId,
         a: FaceId,
         b: FaceId,
-        (curve, run): (&Curve, Extent1d),
+        run: Extent1d,
     ) -> Result<bool, LocalError> {
         for t in [run.min(), run.mid(), run.max()] {
-            let p = curve.point(t);
             let mut normals = [None; 2];
             for (n, f) in normals.iter_mut().zip([a, b]) {
                 let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
-                let s = face.surface().clone();
-                let (uv, _) = self.foot(&s, p)?;
-                *n = s.normal(uv, SIDES);
+                let uv = face.uv_on_edge(e, t).ok_or_else(|| absent(e.into()))?;
+                *n = face.surface().normal(uv, SIDES);
             }
             let [Some(m), Some(n)] = normals else {
                 return Ok(false);

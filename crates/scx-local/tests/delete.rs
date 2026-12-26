@@ -615,6 +615,73 @@ fn every_corner_round_deleted_gives_the_box() {
     healed(&m.body, &rounds[..1], 2680.0 + 30.0 * std::f64::consts::PI);
 }
 
+/// A 26 x 19 x 8 block with the edge at (26, 19) rounded by 3, and that round. The wall at x = 26
+/// is held as a flat net that goes `over` past the wall's ends, along y as `u` grows or against it
+/// (`back`), at the pace of `(u + fold)^2`: continued below `u = -fold` it turns back over itself,
+/// in its own plane.
+fn round_beside_a_net_that_turns_back(fold: f64, over: f64, back: bool) -> (Brep, FaceId) {
+    let p = Point2::new;
+    let m = extrude(
+        vec![
+            Segment::line(p(0.0, 0.0), p(26.0, 0.0)),
+            Segment::line(p(26.0, 0.0), p(26.0, 16.0)),
+            Segment::arc(p(23.0, 16.0), p(26.0, 16.0), p(23.0, 19.0), Sense::Forward),
+            Segment::line(p(23.0, 19.0), p(0.0, 19.0)),
+            Segment::line(p(0.0, 19.0), p(0.0, 0.0)),
+        ],
+        vec![],
+        8.0,
+    );
+    let (wall, round) = (m.faces.walls[0][1], m.faces.walls[0][2]);
+    // (u + f)^2 - f^2 over (1 + f)^2 - f^2, by its Bezier points
+    let middle = fold / (1.0 + 2.0 * fold);
+    let y = |s: f64| (19.0 + 2.0 * over) * if back { 1.0 - s } else { s } - over;
+    let z = |v: f64| 8.0 * if back { 1.0 - v } else { v };
+    let points = [0.0, middle, 1.0]
+        .iter()
+        .flat_map(|&s| [0.0, 1.0].map(|v| [26.0, y(s), z(v)]))
+        .collect();
+    let knots = |k: &[f64], p| KnotVector::new(p, k.to_vec()).unwrap();
+    let net = NurbsSurface::new(
+        knots(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2),
+        knots(&[0.0, 0.0, 1.0, 1.0], 1),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let mut d = m.body.edit();
+    d.face_mut(wall).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    d.write_pcurves_fitting(
+        wall,
+        &doc(),
+        scx_brep::op::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    (d.finish(&doc()).map_err(|u| u.cause).unwrap().0, round)
+}
+
+/// The continued wall lies over its far end a second time, where an edge stays.
+#[test]
+fn an_edge_that_stays_on_a_wall_that_turns_back_keeps_its_place() {
+    for (fold, over) in [(0.75, 8.0), (0.8, 4.5), (0.8, 6.0), (0.8, 8.0)] {
+        let (body, round) = round_beside_a_net_that_turns_back(fold, over, false);
+        let done = healed(&body, &[round], 3952.0);
+        assert_eq!(counts(&done.body), [6, 12, 8]);
+    }
+}
+
+/// The continued wall lies a second time over the corner the round leaves, where the new edge is.
+#[test]
+fn a_new_edge_on_a_wall_that_turns_back_goes_on_from_its_neighbour() {
+    for (fold, over) in [(0.75, 8.0), (0.8, 4.5), (0.8, 6.0), (0.8, 8.0)] {
+        let (body, round) = round_beside_a_net_that_turns_back(fold, over, true);
+        let done = healed(&body, &[round], 3952.0);
+        assert_eq!(counts(&done.body), [6, 12, 8]);
+    }
+}
+
 /// A 40 x 20 x 10 block with a V notch (`tip` deep, its far side at `y = shift`) cut through
 /// its front, and the notch's two walls.
 fn notched(tip: f64, shift: f64) -> (Brep, Vec<FaceId>) {

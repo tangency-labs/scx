@@ -322,7 +322,7 @@ pub fn shell(
             // #25732, `crate::overhang`).
             if t < 0.0
                 && !open.is_empty()
-                && let Some(vertex) = crate::overhang::overhang_on_opening(body, open, cx)?
+                && let Some(vertex) = crate::overhang::overhang_on_opening(body, open)
             {
                 return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
                     ShellWhy::OverhangsRound { vertex },

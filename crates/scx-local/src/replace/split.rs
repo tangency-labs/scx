@@ -711,7 +711,6 @@ impl Work<'_, '_> {
             Err(other) => return Err(LocalDefect::Tangency(other).into()),
         }
         let body = self.body;
-        let old = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
         // The edges' directions off the old vertex, and the old face's normal there.
         let leaving = |e: EdgeId| -> Option<Vec3> {
             let g = body.edge(e)?.geometry();
@@ -731,14 +730,17 @@ impl Work<'_, '_> {
         let (Some(t_old), Some(d_old)) = (leaving(e), leaving(other)) else {
             return Ok(None);
         };
-        let s_old = body
-            .face(f)
-            .ok_or_else(|| absent(f.into()))?
-            .surface()
-            .clone();
-        let (uv, _) = self.foot(&s_old, old)?;
-        let Some(n_old) = s_old
-            .normal(uv, [Approach::Above; 2])
+        let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+        let at_v = |g: &EdgeGeom| match &g.shape {
+            EdgeShape::Curve { interval, .. } if g.ends[0] == v => Some(interval.min()),
+            EdgeShape::Curve { interval, .. } => Some(interval.max()),
+            EdgeShape::Collapsed => None,
+        };
+        let Some(n_old) = body
+            .edge(e)
+            .and_then(|x| at_v(x.geometry()))
+            .and_then(|t| face.uv_on_edge(e, t))
+            .and_then(|uv| face.surface().normal(uv, [Approach::Above; 2]))
             .map(scx_num::math::UnitVec3::as_vec)
         else {
             return Ok(None);

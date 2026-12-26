@@ -201,7 +201,7 @@ pub(crate) fn collapsing(
                 Ok(_) | Err(_) => return Ok(BTreeSet::new()),
             }
         }
-        if convex_end && !in_a_corner(body, f, &rails, cx) {
+        if convex_end && !in_a_corner(body, f, &rails) {
             return Ok(BTreeSet::new());
         }
     }
@@ -242,11 +242,11 @@ fn tangent_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
 /// Whether the round `f`'s first two rails (to `rails`) have normals within the pin's rail
 /// tangency of opposite: a round of a corner, whose supports meet (a half round's are
 /// parallel). A rail whose normal cannot be read counts as not.
-fn in_a_corner(body: &Brep, f: FaceId, rails: &[FaceId], cx: &Cx<'_>) -> bool {
+fn in_a_corner(body: &Brep, f: FaceId, rails: &[FaceId]) -> bool {
     let [s1, s2, ..] = rails else {
         return false;
     };
-    let (Ok(n1), Ok(n2)) = (rail_normal(body, f, *s1, cx), rail_normal(body, f, *s2, cx)) else {
+    let (Ok(n1), Ok(n2)) = (rail_normal(body, f, *s1), rail_normal(body, f, *s2)) else {
         return false;
     };
     n1.dot(n2) > -scx_num::fmath::cos(PIN_TANGENCY_DEG.to_radians())

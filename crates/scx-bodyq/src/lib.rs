@@ -260,8 +260,8 @@ pub use joint::{
 pub use measure::{
     AxisSpan, ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT,
     SquareFaceLevel, classify_with_normals, coaxial_overlap, distance_across_surface, edge_points,
-    face_normal_at, face_plane_normal, face_plane_within, face_sketch_plane, face_square_level,
-    levels_along, material_sides_at,
+    face_normal_at, face_normal_at_corner, face_plane_normal, face_plane_within, face_sketch_plane,
+    face_square_level, levels_along, material_sides_at,
 };
 pub use mid_joint::{
     JointLine, Line3, Meeting, MoveLimits, MoveWithin, Moved, PlanesAngle, SheetOnPlane,

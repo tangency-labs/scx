@@ -2068,7 +2068,7 @@ fn held_direction(
         curve,
         &face,
         net,
-        over,
+        (over, None),
         (1e-9, 1e-9),
         &Budget::unlimited(),
         &stop,

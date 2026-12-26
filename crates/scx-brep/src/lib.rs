@@ -82,6 +82,7 @@ pub use line_piece::LinePiece;
 pub use locus::{Located, Locus};
 pub use meeting::{EdgeMeeting, MeetingOff};
 pub use part::{Contact, PartError, RegionContact, compound};
+pub use pcurve::Start;
 pub use pcurve::{
     Between, ExactLoop, FitCause, FittedUse, Given, KeptUses, PROJECTED_GAP_WIDTH,
     PcurveWriteError, Projected, Written, between_samples, between_sections, chart_gap,
