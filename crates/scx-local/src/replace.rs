@@ -4445,8 +4445,8 @@ impl Work<'_, '_> {
         self.ruling_at(&s, through, along)
     }
 
-    /// The line from pin `p` to pin `q` of the cone or cylinder `s`, where no point of it is
-    /// further than the zone from `s` ([`chord_leaves`]); else [`NewCurve::Coincident`].
+    /// The line from pin `p` to pin `q` of the cone or cylinder `s`, where no point of it between
+    /// them, its run `[0, 1]`, is further than the zone from `s` ([`chord_leaves`]); else [`NewCurve::Coincident`].
     fn between_pins(&mut self, s: &Surface, p: Point3, q: Point3) -> Result<NewCurve, LocalError> {
         let [p, q] = [s.point(self.foot(s, p)?.0), s.point(self.foot(s, q)?.0)];
         let zone = self.res.zone().mm();
@@ -7014,7 +7014,8 @@ impl Work<'_, '_> {
 /// radial one times `cos h`.
 fn chord_leaves(s: &Surface, line: &Line) -> Option<f64> {
     let (frame, radius, slope) = match s {
-        Surface::Cone(c) => (c.frame(), c.radius().mm(), c.slope()),
+        // The radius grows by the slope along the cone's own axis, the frame's z in its sense.
+        Surface::Cone(c) => (c.frame(), c.radius().mm(), c.slope() * c.sense().sign()),
         Surface::Cylinder(c) => (c.frame(), c.radius().mm(), 0.0),
         _ => return None,
     };
@@ -8809,14 +8810,61 @@ mod reach_extent_tests {
         }
     }
 
+    /// A cone whose axis is its frame's z reversed narrows along that z. A ruling of it is taken;
+    /// at `x = 2^32` a line whose ends are rounded inward sags to 1.0253e-5 halfway, past the zone,
+    /// and is refused. Read along the frame's z, the first was 0.7 off and the second within.
+    #[test]
+    fn a_line_between_pins_on_a_reversed_cone_is_read_along_its_own_axis() {
+        let (profile, at) = tiny_ring(0.0);
+        let r = ringed(profile, at, is_bore, -0.005);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = beside_open(&r.body, BTreeMap::new(), r.open, &mut budget, &stop);
+        let far = f64::from(1 << 30) * 4.0;
+        let x = far + 1.0 - 15.0 / f64::from(1 << 20);
+        let out = [-0.00531225, 0.00531225].map(|y| Point3::new(x, y, -5.85e-7));
+        let ruling = [0.25, 0.5].map(|h| Point3::new(1.0 + h, 0., -h));
+        for (o, pins, taken) in [(0.0, ruling, true), (far, out, false)] {
+            let frame = Frame::new(Point3::new(o, 0., 0.), Vec3::Z, Vec3::X).unwrap();
+            let half = core::f64::consts::FRAC_PI_4;
+            let cone =
+                scx_surface::Cone::new(frame, Length::from_mm(1.0), half, Sense::Reversed).unwrap();
+            let s = Surface::Cone(cone);
+            for [p, q] in [pins, [pins[1], pins[0]]] {
+                let feet = [p, q].map(|p| s.point(work.foot(&s, p).unwrap().0));
+                let line = Line::through(feet[0], feet[1]).unwrap();
+                let m = line.point(0.5);
+                let radius = Vec3::new(m.x - o, m.y, 0.).length();
+                let k = cone.slope();
+                let middle = (1.0 - k * m.z - radius).abs() / (1.0 + k * k).sqrt();
+                let bound = chord_leaves(&s, &line).unwrap();
+                assert!(bound >= middle - 1e-15, "{bound} {middle}");
+                if taken {
+                    assert!(bound < 1e-13, "{bound}");
+                } else {
+                    assert!((middle - 1.0253e-5).abs() < 1e-9, "{middle}");
+                    assert!(bound < 1.0254e-5, "{bound}");
+                }
+                let new = work.between_pins(&s, p, q).unwrap();
+                assert_eq!(matches!(new, NewCurve::Given(_)), taken, "{o}");
+                assert!(taken || matches!(new, NewCurve::Coincident));
+            }
+        }
+    }
+
     /// A line through a cone's apex, on to the other nappe or ending there, is not bounded: the
     /// surface is the one nappe, and nothing says which of its rulings runs from the apex.
     #[test]
     fn a_line_to_or_past_the_apex_is_not_bounded() {
         let frame = Frame::new(Point3::new(0., 0., 1.), Vec3::Z, Vec3::X).unwrap();
-        for (angle, up) in [(1.0, 1.0), (-1.0, -1.0)] {
+        // which way the radius grows: by the half-angle's sign, turned by the sense
+        for (angle, sense, up) in [
+            (1.0, Sense::Forward, 1.0),
+            (-1.0, Sense::Forward, -1.0),
+            (1.0, Sense::Reversed, -1.0),
+            (-1.0, Sense::Reversed, 1.0),
+        ] {
             let half = angle * core::f64::consts::FRAC_PI_4;
-            let cone = scx_surface::Cone::new(frame, Length::from_mm(1.0), half, Sense::Forward);
+            let cone = scx_surface::Cone::new(frame, Length::from_mm(1.0), half, sense);
             let s = Surface::Cone(cone.unwrap());
             // at the radius `r` on the nappe, or past the apex for a negative one
             let on = |r: f64| Point3::new(r, 0., 1.0 + up * (r - 1.0));

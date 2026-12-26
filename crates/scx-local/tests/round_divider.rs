@@ -6,14 +6,14 @@
 use crate::common::{mm, rel, with_cx};
 use scx_boolean::{BooleanOp, Cut, boolean, imprint_curves};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::{Curve, Line};
 use scx_local::{LocalError, replace_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -178,6 +178,32 @@ fn a_divider_between_two_seams_that_stay_is_a_ruling_or_refused() {
             matches!(refused, LocalError::Refused(_)) && format!("{refused:?}").contains("NoCurve"),
             "{refused:?}"
         );
+    });
+}
+
+/// The bevel between two balls of the test above, mirrored: a mirror turns a cone's axis against
+/// its frame's z. The divider, held by a seam at each end, is kept as it is on the bevel itself.
+#[test]
+fn a_mirrored_divider_between_two_seams_is_kept() {
+    with_cx(|cx| {
+        let shell = cut(&ball(8.5, cx), &ball(7., cx), BooleanOp::Subtract, cx);
+        let part = |by: Vec3, cx: &mut Cx<'_>| {
+            let t = tool(5.1, [1., 16.], by, cx);
+            cut(&shell, &t, BooleanOp::Subtract, cx)
+        };
+        let at = Point3::new(5.1, C.y, C.z - 1.);
+        let b = split(&part(Vec3::ZERO, cx), at, Vec3::X - Vec3::Z, cx);
+        let doc = Document::default();
+        let mut d = b.edit();
+        d.transform(&Affine::reflection(C, Vec3::Y).unwrap(), &doc)
+            .unwrap();
+        let b = d.finish(&doc).unwrap().0;
+        for f in rounds(&b) {
+            let s = b.face(f).unwrap().surface();
+            assert!(matches!(s, Surface::Cone(c) if c.sense() == Sense::Reversed));
+        }
+        let along = Vec3::new(0.1, 0., 0.);
+        valid(&moved(&b, along, cx).unwrap(), vol(&part(along, cx)), cx);
     });
 }
 
