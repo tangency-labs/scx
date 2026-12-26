@@ -53,6 +53,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use super::error::{Crossed, LoftDefect, LoftError, LoftRefusal};
 use super::grid::mean;
 use super::lies_back::{CapPlane, height};
+use super::passes::passes;
 use super::reverse::{narrowed, reversed};
 use super::scale::{Scale, scale};
 use super::slab::inside;
@@ -140,6 +141,7 @@ pub(super) fn crossing(
             apart: None,
         }));
     }
+    passes(skin, zone, stop)?;
     Ok(Necks::of(copies, neck))
 }
 
@@ -180,6 +182,7 @@ pub(super) fn crossing_alone(
     walls: &Walls<'_>,
     round: bool,
     zone: f64,
+    stop: &Stop,
 ) -> Result<Necks, LoftError> {
     let &Walls { skin, us, .. } = walls;
     if !round && flat(skin, 0, skin.points().nrows().saturating_sub(1), zone) {
@@ -189,14 +192,15 @@ pub(super) fn crossing_alone(
     let turned = round
         .then(|| reversed(skin, us, &rails(skin, us), zone))
         .flatten();
-    match turned {
-        Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross {
+    if let Some(at) = turned {
+        return Err(LoftError::Refused(LoftRefusal::WallsCross {
             at,
             how: Crossed::Walls,
             apart: None,
-        })),
-        None => Ok(found),
+        }));
     }
+    passes(skin, zone, stop)?;
+    Ok(found)
 }
 
 /// What the scale of the slices of `walls` does between the sections, where they are copies of one

@@ -1317,7 +1317,7 @@ fn written(
             let level = rows.iter().find_map(|r| end(Some(r)));
             crossing(&walls, &wires, faces, level, zone, cx.stop)?
         } else {
-            crossing_alone(&walls, round, zone)?
+            crossing_alone(&walls, round, zone, cx.stop)?
         };
         if let Some(owed) = necks.owed {
             cx.scratch.owe(owed, None);

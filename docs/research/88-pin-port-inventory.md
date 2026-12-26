@@ -171107,3 +171107,13 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF10009, PF10010 and PF10040 as built (12-26): a loft whose skin passes through itself
+
+- **Before:** the lofts asked whether neighbouring walls change places along their rail, whether the whole wall runs through its centre and whether level slices turn over. Two walls that share no rail, a round wall that loops and a wall that folds over itself between sections were built without a word.
+- **Now** (`NurbsSurface::crosses_itself`, asked by `scx_make::loft::passes`): the walls are one surface, so one question covers them all. A mesh of the skin, finer where it turns, gives the pairs of cells that cross; at them it is proved in interval arithmetic that one sheet goes through a patch of the other and stands out on both sides by more than twice the zone. The refusal is `LoftRefusal::PassesThrough`, the place in space and a size it is proved to exceed. Asked once, before any body is made, of plain lofts, lofts to a point, curve by curve ones, sheets and lofts on rails.
+- Finding nothing is no claim. A crossing under twice the zone deep is not refused, and one a little over it may not be proved: of five circles whose loop closes as the last is raised, the loop 1e-4 deep is refused and the one 3.4e-5 deep is built. The Full check's own search for a face through itself (PF7188) is not part of this.
+- pin: `api_surfaces.rs` asks only about the walls beside a straight one (ported as `loft::reverse`); it builds these lofts (docs/12, `loft-walls-cross-between-sections`).
+- Set aside: PF7188's search, which clears a surface by proof: on 39 clean lofts of the random table it left 14 open.
+- Cost, instructions of the op alone: two level squares 1.31 M to 1.50 M, two circles 4.29 M to 4.72 M, two tilted squares 52.4 M to 52.6 M.
+- Tests: scx-make `loft_walls_through`, scx-nurbs-surface `self_cross`.

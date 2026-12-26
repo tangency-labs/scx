@@ -542,7 +542,7 @@ fn uncapped_within(
     }
     let zone = cx.doc.resolution().zone().mm();
     let us = plan.cuts(&plan.plain.surface).us;
-    let found = crossing_alone(&plan.asked(&us), true, zone)?;
+    let found = crossing_alone(&plan.asked(&us), true, zone, cx.stop)?;
     plan.neck(found, cx);
     let skin = &plan.plain.surface;
     made(&plan, cx).map_err(|e| named(e, skin, &us, zone))

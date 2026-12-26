@@ -6,6 +6,7 @@ use core::fmt;
 use scx_curve::{CurveError, PropertyError};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
+use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsError;
 use scx_nurbs_surface::NurbsSurfaceError;
 use scx_nurbs_surface::fit::SurfaceFitError;
@@ -518,6 +519,14 @@ pub enum LoftRefusal {
         /// rounded toward 0 to two figures in degrees.
         apart: Option<Apart>,
     },
+    /// One part of the loft's skin goes through another, or through a part of its own wall, between
+    /// the sections: proved to stand out of it on both sides (PF10040).
+    PassesThrough {
+        /// About where, in space.
+        place: Point3,
+        /// By how much at least, in mm.
+        by: f64,
+    },
     /// A section of a solid loft reaches an end section's plane inside that section, so the
     /// wall would lie on the end face or go through it (PF3287). Or the two end sections' planes
     /// meet in a line through the inside of both, so the end faces would go through each other
@@ -920,6 +929,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Pinched { .. }) => "loft_pinched",
             Self::Refused(LoftRefusal::TurnsOver { .. }) => "loft_turns_over",
             Self::Refused(LoftRefusal::WallsCross { .. }) => "loft_walls_cross",
+            Self::Refused(LoftRefusal::PassesThrough { .. }) => "loft_passes_through",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
@@ -1251,6 +1261,14 @@ impl fmt::Display for LoftError {
                 f,
                 "the loft would turn inside out between its sections, at v = {at}"
             ),
+            Self::Refused(LoftRefusal::PassesThrough { place, by }) => write!(
+                f,
+                "the loft passes through itself between sections, by {} mm at least, near ({}, {}, {})",
+                two_figures(*by),
+                place.x,
+                place.y,
+                place.z
+            ),
             Self::Refused(LoftRefusal::WallsCross {
                 at: [u, v],
                 how: Crossed::Walls,
@@ -1530,6 +1548,15 @@ impl core::error::Error for LoftError {
             | Self::Unbounded { .. }
             | Self::Segment { .. }
             | Self::Defect(LoftDefect::Matching) => None,
+        }
+    }
+}
+
+impl scx_brep::Located for LoftError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(LoftRefusal::PassesThrough { place, .. }) => place.loci(),
+            _ => Vec::new(),
         }
     }
 }
