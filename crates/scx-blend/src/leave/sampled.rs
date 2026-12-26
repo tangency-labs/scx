@@ -360,7 +360,7 @@ impl Leaver<'_, '_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Unsettled, TraceError> {
-        let [t_in, t_out] = bracket;
+        let [t_in, _] = bracket;
         let scale = self.station(t_in, budget)?.offsets();
         let scale = scale[0].abs().max(scale[1].abs());
         let smooth = match crate::sides(self.body, c.edge, scale, budget, stop) {
@@ -373,12 +373,10 @@ impl Leaver<'_, '_> {
             // read in the pass that reads seams, as an iso line's
             return Ok(Unsettled::Passed);
         }
-        // no farther back than the rail's middle: past it a crossing is the other end's
-        let back = self.run.rails().get(self.j).and_then(|[a, b]| {
-            let middle = 0.5 * (a + b);
-            ((middle < t_in) == (t_in < t_out)).then_some(middle)
-        });
-        let over = first_over(licence, bracket, back, c.accuracy, |t| {
+        let Some(&rail) = self.run.rails().get(self.j) else {
+            return Ok(Unsettled::Refused);
+        };
+        let over = first_over(licence, bracket, rail, c.accuracy, |t| {
             Ok::<_, TraceError>(match soft(self.feet(licence, t, budget))? {
                 Some(f) => self.off_edge(licence, c, &f, budget, stop)?,
                 None => Beside::Unread,
@@ -568,6 +566,11 @@ enum Over {
 /// before any change, as a crossing there comes before every other; the outside end's only where
 /// the bracket shows none.
 ///
+/// The inside end is read on backwards only short of the middle of the run of the `rail`, in
+/// either sense: from there on a crossing is the other end's. An inside end at the middle, or
+/// past it (a rail stopped partway), has no room and is not read back from at all, unlike the
+/// window of [`Leaver::by_forms`]: the edge is then read from the inside end on alone.
+///
 /// The first foot that is not read before a change is found ends the search undecided, wherever
 /// it stands: the rail may have gone over there. So do two sides on either hand of feet past the
 /// edge's end, where the rail went round the end or over the edge beside it.
@@ -578,17 +581,18 @@ enum Over {
 fn first_over<E>(
     licence: &Licence<'_>,
     [t_in, t_out]: [f64; 2],
-    back: Option<f64>,
+    rail: [f64; 2],
     accuracy: f64,
     mut read: impl FnMut(f64) -> Result<Beside, E>,
 ) -> Result<Over, E> {
     let on_edge = |at: Beside| matches!(at, Beside::Off(g) if g.abs() <= accuracy);
     let width = t_out - t_in;
+    let middle = 0.5 * (rail[0] + rail[1]);
     // the last foot with a side, and whether feet past the edge's end followed it
     let mut last: Option<(f64, f64, bool)> = None;
     let mut at = read(t_in)?;
     if on_edge(at) {
-        match side_past(licence, t_in, -width, back, on_edge, &mut read)? {
+        match side_past(licence, t_in, -width, Some(middle), on_edge, &mut read)? {
             Some((t, Beside::Off(g))) => last = Some((t, g, false)),
             Some((_, Beside::Unread)) => return Ok(Over::Undecided),
             Some((_, Beside::PastEnd)) | None => {}
@@ -635,7 +639,8 @@ fn first_over<E>(
 
 /// The first foot past the bracket's end `from` that is not on the edge, looked for over a
 /// stretch of the bracket's signed width `step` and then up to [`super::WIDEN`] doublings of it,
-/// no farther than `limit`; `None` where every foot read is on the edge.
+/// short of `limit`; `None` where every foot read is on the edge, or `from` is itself at the limit
+/// or past it.
 ///
 /// # Errors
 ///
@@ -834,18 +839,19 @@ mod tests {
     }
 
     /// [`first_over`] with an accuracy of 1e-5 of the rail at `g` across the edge, read in both
-    /// senses: `[0, 1]` from 0, and its mirror image from 1. Each window is given in `g`'s own `t`.
+    /// senses: `[0, 1]` from 0, and its mirror image from 1, each with its rail's middle 100 back.
+    /// Each window is given in `g`'s own `t`.
     fn over(g: impl Fn(f64) -> Beside) -> [Over; 2] {
         sampled(|l| {
-            let run = |ends, at: &dyn Fn(f64) -> f64| {
-                first_over(l, ends, None, 1e-5, |t| Ok::<_, Infallible>(g(at(t))))
+            let run = |ends, rail, at: &dyn Fn(f64) -> f64| {
+                first_over(l, ends, rail, 1e-5, |t| Ok::<_, Infallible>(g(at(t))))
                     .unwrap_or_else(|e| match e {})
             };
-            let back = match run([1.0, 0.0], &|t| 1.0 - t) {
+            let back = match run([1.0, 0.0], [0.0, 202.0], &|t| 1.0 - t) {
                 Over::At([a, b]) => Over::At([1.0 - b, 1.0 - a]),
                 other => other,
             };
-            [run([0.0, 1.0], &|t| t), back]
+            [run([0.0, 1.0], [-201.0, 1.0], &|t| t), back]
         })
     }
 
@@ -861,7 +867,7 @@ mod tests {
         // the same edge met from its other end, by the bracket read downwards
         let down = sampled(|l| {
             let g = |t: f64| Ok::<_, Infallible>(Beside::Off(4e-4 * (t - 0.52)));
-            first_over(l, [1.0, 0.0], None, 1e-5, g).unwrap_or_else(|e| match e {})
+            first_over(l, [1.0, 0.0], [0.0, 202.0], 1e-5, g).unwrap_or_else(|e| match e {})
         });
         assert_eq!(down, Over::At([0.4375, 0.5625]));
     }
@@ -892,12 +898,29 @@ mod tests {
         // over at the inside end, and again at 0.5: the first is taken
         let twice = |t: f64| Beside::Off(t * (0.5 - t));
         assert_eq!(over(twice), [Over::At([-0.0625, 0.0625]); 2]);
-        // no farther back than the rail's middle
-        let held = sampled(|l| {
-            let g = |t: f64| Ok::<_, Infallible>(Beside::Off(t));
-            first_over(l, [0.0, 1.0], Some(-0.03), 1e-5, g).unwrap_or_else(|e| match e {})
-        });
-        assert_eq!(held, Over::Not);
+    }
+
+    /// Row `PF9706` (t2 1324D): an inside end on the edge is read back short of the rail's middle
+    /// alone, in both senses. With the end at the middle itself the bracket read upwards had no
+    /// limit, and took its side from the rail's other half; read downwards it had one.
+    #[test]
+    fn an_inside_end_is_read_back_short_of_the_rails_middle() {
+        // over at `-d / 2`, back from the inside end 0; every foot up to 2.5 from there is on
+        // the edge
+        let found = |d: f64, rail: [f64; 2]| {
+            sampled(|l| {
+                let g = |t: f64| Ok::<_, Infallible>(Beside::Off(4e-6 * (d * t + 0.5)));
+                first_over(l, [0.0, d], rail, 1e-5, g).unwrap_or_else(|e| match e {})
+            })
+        };
+        // the middle at the inside end, ahead of it, and short of the first foot with a side
+        for (a, b) in [(-1.0, 1.0), (1.0, 3.0), (-7.0, 1.0)] {
+            assert_eq!(found(1.0, [a, b]), Over::Not, "{a} {b}");
+            assert_eq!(found(-1.0, [-b, -a]), Over::Not, "{a} {b}");
+        }
+        // with room
+        assert_eq!(found(1.0, [-19.0, 1.0]), Over::At([-3.125, 2.0625]));
+        assert_eq!(found(-1.0, [-1.0, 19.0]), Over::At([-2.0625, 3.125]));
     }
 
     /// Row `PF9706` (t2 1322K): a foot not read before a change may hide the first crossing,
