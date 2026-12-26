@@ -183,6 +183,9 @@ impl Walk<'_> {
     fn measured(&self, a: f64, b: f64) -> f64 {
         let step = (b - a) / f64::from(PARTS);
         let size = |d: Vec3<Ivl>| (d.x.square() + d.y.square() + d.z.square()).sqrt().hi;
+        let on = self.over(a, b);
+        // What the wall's point steps by where the pcurve passes a cut, its partials do not show.
+        let jump = Ivl::from(self.piece.step(0, on.x)) + Ivl::from(self.piece.step(1, on.y));
         let mut most = 0.0_f64;
         let mut from = a;
         for i in 1..=PARTS {
@@ -212,7 +215,7 @@ impl Walk<'_> {
             );
             let at = Vec3::new(s.p.x - q.x, s.p.y - q.y, s.p.z - q.z);
             let half = (m - from).max(to - m).next_up();
-            let off = (Ivl::from(size(part)) * Ivl::from(half) + Ivl::from(size(at))).hi;
+            let off = (Ivl::from(size(part)) * Ivl::from(half) + Ivl::from(size(at)) + jump).hi;
             if !off.is_finite() {
                 return f64::INFINITY;
             }
@@ -309,6 +312,14 @@ impl Walk<'_> {
                 return Some((arc(a, b, Kind::Runs, band), None));
             }
             let turn = root(|t| self.slope(t, Approach::Above), a, b);
+            // The turn is a double beside the true one. On so short a range that `d` goes far within
+            // one step of the parameter, neither side of it runs one way.
+            let [x, y] = [turn.next_down().max(a), turn.next_up().min(b)];
+            let beside = part_over_vec(self.rail.pcurve.enclose_jet_over(x, y).d[0], k);
+            let goes = Ivl::from(beside.mag()) * (Ivl::from(y) - Ivl::from(x));
+            if goes.hi.is_nan() || goes.hi > self.flat(c, w) {
+                return None;
+            }
             return Some(if a < turn && turn < b {
                 (
                     arc(a, turn, Kind::Runs, band),
@@ -821,7 +832,10 @@ impl Walk<'_> {
 
     /// The place `n`, between the curve's ends, is; `None` where it is off the piece.
     fn event(&self, n: &Near) -> Result<Option<Event>, Halt> {
-        let [a, b] = n.over;
+        // The band's edges are doubles beside the true ones: a step farther out on each side holds them.
+        let over = self.rail.over;
+        let a = n.over[0].next_down().max(over.min());
+        let b = n.over[1].next_up().min(over.max());
         let undecided = Halt::Undecided(self.point(n.low[0]));
         if self.clear(a, b) {
             return Ok(None);
@@ -844,7 +858,8 @@ impl Walk<'_> {
         // On one side before and after, the curve need not come to the seam, and may cross it twice,
         // so far apart: only a pcurve that is the curve tells them from a touch.
         // Nor need they be told apart where all of it is on the seam to the tolerance.
-        let one = self.one_place(a, b) || before == after && self.touches(n) && self.inside(a, b);
+        let one =
+            self.one_place(a, b) || before == after && self.touches(a, b) && self.inside(a, b);
         if before == after && !one && !self.exact() {
             return Err(undecided);
         }
@@ -867,7 +882,7 @@ impl Walk<'_> {
                 return Err(undecided);
             }
         }
-        let within = Extent1d::new(a, b).ok_or(undecided)?;
+        let within = Extent1d::new(n.over[0], n.over[1]).ok_or(undecided)?;
         Ok(Some(Event {
             t,
             within,
@@ -876,27 +891,46 @@ impl Walk<'_> {
         }))
     }
 
-    /// Whether the curve over `n`, off the line on one side before and after, is a touch however it
-    /// runs in there (row PF9561): all of it is proved within the reach of the seam. The pcurve is in
-    /// the band of the line, the seam's pcurves within what they are loose of it, and the curve and
-    /// the seam each within its gap of its own. So a miss there is a touch, and two crossings are
-    /// one, the lens between them no deeper than the reach. A rail that comes down to a seam and
-    /// turns back is in the band for a stretch as long as the square root of its gap, `4e-5` for
-    /// `1e-10`, so [`Walk::one_place`] took one for a touch and the next, of a fit a little looser,
-    /// for no answer. A stretch longer than an arc keeps to its tangent ([`RUN`]) is not read so.
-    fn touches(&self, n: &Near) -> bool {
-        let [a, b] = n.over;
-        let off = n.band + self.line.loose;
-        if !off.is_finite() || spread(self.rail.curve, a, b) > RUN * self.piece.reach {
+    /// Whether the curve over `[a, b]`, off the line on one side before and after, is a touch however it
+    /// runs in there (row PF9561): all of it is proved within the reach of the seam. The pcurve is as
+    /// far from the line as its enclosure there says, never as the band says that found the stretch:
+    /// between two doubles it may go past the band. The seam's pcurves are within what they are loose
+    /// of the line, the wall may step at its cut, and the curve and the seam are each within its gap of
+    /// its own. So a miss there is a touch, and two crossings are one, the lens between them no deeper
+    /// than the reach. A rail that comes down to a seam and turns back is in the band for a stretch as
+    /// long as the square root of its gap, `4e-5` for `1e-10`, so [`Walk::one_place`] took one for a
+    /// touch and the next, of a fit a little looser, for no answer. A stretch longer than an arc keeps
+    /// to its tangent ([`RUN`]) is not read so.
+    // perf: at most `2 PARTS` boxes of the pcurve and of the wall's partials, one for most.
+    fn touches(&self, a: f64, b: f64) -> bool {
+        if spread(self.rail.curve, a, b) > RUN * self.piece.reach {
             return false;
         }
-        let c = Ivl::new(self.at - off, self.at + off);
-        let w = part_over(self.over(a, b), 1 - self.line.across);
-        let whole = self.piece.speed(self.line.across, c, w, self.sampled).whole;
-        let far = Ivl::from(off) * Ivl::from(whole)
-            + Ivl::from(self.gap_over(a, b))
-            + Ivl::from(self.own);
-        far.hi <= self.piece.reach
+        let k = self.line.across;
+        let mut left = vec![(a, b)];
+        let mut cuts = 0;
+        while let Some((a, b)) = left.pop() {
+            let p = self.over(a, b);
+            let off = (part_over(p, k) - Ivl::from(self.at)).mag() + self.line.loose;
+            if off.is_finite() && !self.any_turn(off) {
+                let c = Ivl::new((self.at - off).next_down(), (self.at + off).next_up());
+                let speed = self.piece.speed(k, c, part_over(p, 1 - k), self.sampled);
+                let far = Ivl::from(off.next_up()) * Ivl::from(speed.whole)
+                    + Ivl::from(self.piece.step(k, c))
+                    + Ivl::from(self.gap_over(a, b))
+                    + Ivl::from(self.own);
+                if far.hi <= self.piece.reach {
+                    continue;
+                }
+            }
+            let m = 0.5 * (a + b);
+            cuts += 1;
+            if cuts > PARTS || m <= a || m >= b {
+                return false;
+            }
+            left.extend([(m, b), (a, m)]);
+        }
+        true
     }
 
     /// Whether a band this wide holds the line's next copy too, as at a pole.

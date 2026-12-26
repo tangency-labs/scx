@@ -784,6 +784,27 @@ impl SeamPiece {
         out
     }
 
+    /// The most the wall steps where its coordinate `k`, in `x`, passes the cut of a closed net, whose
+    /// two ends need not meet to the bit ([`NurbsSurface::cut_gap`]): its partials do not show that.
+    /// Infinite where no bound is known.
+    fn step(&self, k: usize, x: Ivl) -> f64 {
+        let ParamDomain::Periodic { period, base, .. } = self.domain(k) else {
+            return 0.0;
+        };
+        let by = rounding(x.mag().max(base.abs()));
+        let turns = |x: f64| (x - base) / period;
+        if turns(x.lo - by).ceil() > turns(x.hi + by).floor() {
+            return 0.0;
+        }
+        let axis = if k == 0 { ParamAxis::U } else { ParamAxis::V };
+        match &self.wall {
+            Surface::Nurbs(net) => net.cut_gap(axis).unwrap_or(f64::INFINITY),
+            Surface::Procedural(_) => f64::INFINITY,
+            // The arcs of a turn meet as the circle's.
+            _ => 0.0,
+        }
+    }
+
     /// How fast the wall runs as `c` moves, where `c` and `w` are in these ranges. Read at the
     /// box's corners and middle, and `sampled` set, where the wall has no enclosure.
     fn speed(&self, across: usize, c: Ivl, w: Ivl, sampled: &OnceLock<()>) -> Speed {
@@ -2713,6 +2734,40 @@ mod tests {
             assert_eq!(proved(at(-4.0 * gap, gap)).events.len(), 2, "{gap}");
         }
         assert!(is_undecided(&at(0.0, 6e-6)));
+    }
+
+    /// A cubic from `[H, H + n e]`, `e` the step of the parameter there, whose pcurve is
+    /// `1e-4 ((x - n/2)^2 - 1/4) + up` at `x` of those steps, `n` odd: between the two doubles about its
+    /// turn it goes 2.5e-5 below what it is at both.
+    fn dips_between_doubles(n: i32, up: f64) -> Result<Met, Unread> {
+        let h = f64::from(1 << 30);
+        let n = f64::from(n);
+        let (a, b) = (h, h + n * (h.next_up() - h));
+        let d = (n * n - 1.0) * 1e-4 / 4.0;
+        let l = d - n * n * 1e-4 / 3.0;
+        let u = [d, l, l, d].map(|u| u + up);
+        let z = |i: usize| [0.0, 0.001, 0.002, 0.003][i];
+        let knots = || KnotVector::new(3, [[a; 4], [b; 4]].concat()).unwrap();
+        let three = (0..4).map(|i| [1.0, u[i] + 9e-7, z(i)]).collect();
+        let two = (0..4).map(|i| [u[i], z(i)]).collect();
+        let r = (
+            Curve::Nurbs(Arc::new(NurbsCurve::new(knots(), three, None).unwrap())),
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots(), two, None).unwrap())),
+        );
+        read(&seam(-1.0, 1.0), &r, (a, b), 1.28e-6, [None; 2])
+    }
+
+    /// Two crossings 0.6 microns apart along the seam, the lens between them twice as deep as the
+    /// reach, are no touch where all of it is between two doubles of the parameter (review 1315W of row
+    /// PF9561). Nor is it a miss where both doubles are off the line.
+    #[test]
+    fn a_lens_between_two_doubles_is_not_decided() {
+        for n in [3, 5, 7, 9] {
+            for up in [0.0, 5e-6] {
+                let got = dips_between_doubles(n, up);
+                assert!(is_undecided(&got), "{n} {up}: {got:?}");
+            }
+        }
     }
 
     /// A curve that leaves the seam from its end so slowly that its gap lets it cross again a
