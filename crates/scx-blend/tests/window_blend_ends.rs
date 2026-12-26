@@ -419,6 +419,43 @@ fn a_round_past_the_wall_s_top_never_rolls_over_a_narrowing_window() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Row `PF9311`: a round over a window narrowing inwards, asked to stay on the wall, at and either side of
+/// the wall's height over the window. The ceiling's far edge is shorter than the picked one, between
+/// the same two sides, and was not read as the edge the round rests on: at 15 it rolled past the
+/// wall's top without a word (784.3470 for 255.1470), from 15.001 on it was refused.
+#[test]
+fn a_round_as_high_as_the_wall_over_a_narrowing_window_is_kept() {
+    let mut wrong = Vec::new();
+    for m in [[-0.2, -0.2], [-0.2, 0.2], [0.0, -0.5], [-1.5, -1.5]] {
+        let w = Window {
+            m,
+            at: WALL,
+            k: 0.0,
+        };
+        let planes = w.body();
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for (on, body) in [("planes", &planes), ("nets", &nets)] {
+            for d in [
+                3.5, 14.0, 14.999_999, 15.0, 15.000_001, 15.000_1, 15.001, 15.5,
+            ] {
+                let what = format!("{m:?}, {on}, {d}");
+                match blended(body, d, true, WallFoot::Stop, Proofs::Sample) {
+                    Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    Ok(done) => {
+                        sound(&what, &done);
+                        let got = vol(body) - vol(&done);
+                        let want = w.taken(d, Across::Round, true);
+                        if (got - want).abs() > 1e-3 {
+                            wrong.push(format!("{what}: {got} for {want}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Row `PF6617`: square and widening sides, the chamfer deeper than the wall stopped on the
 /// filled corners, at 16 past the wall's top too (cut under them before: 1290 at slope 0 for
 /// 1287.7936).

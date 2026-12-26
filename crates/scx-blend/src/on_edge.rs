@@ -408,6 +408,9 @@ pub(crate) struct Touch {
     /// A kept cylinder's axis in the section (row `PF1953`): `P F` is its arc about it, not a
     /// line.
     pub(crate) kept_centre: Option<Point2>,
+    /// Whether the ball held on this far edge has passed the other face's, a shorter one between sides that
+    /// lean in: said with the blend (row `PF9311`).
+    pub(crate) past_both: bool,
     pub(crate) kept_side: Side,
     /// A chamfer (row `PF7858`): the section region is the triangle `P F Q`, its cut the chord
     /// `F Q`; no ball, so `c` and `r` are read by nothing.
@@ -1404,6 +1407,7 @@ fn taken(
         rolled: None,
         r,
         kept_centre,
+        past_both: false,
         kept_side: side_k,
         chord: false,
         off_side: None,

@@ -52,7 +52,7 @@ use scx_blend::{
     Size, SizeError, TraceError, blend, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, enclose_net_volume, enclose_volume, volume};
@@ -2429,10 +2429,13 @@ fn a_hole_through_a_variable_round_on_a_frustums_rim_cuts_on_either_side() {
 ///   `x0 9 (1 - pi / 4) + (1 / 0.45) int_2^3 A(s) ds`, `A(s)` the section's area below `y = s`,
 ///   integrated by parts with `u = 3 - y`: `int_0^2 h + int_0^1 (3 - sqrt(9 - u^2)) u du`,
 ///   `h = 3 - sqrt(9 - u^2)`;
-/// - the free-standing wedge's r 16 runs over the top's far edge and the front's bottom edge
-///   (cliffs) and is cut from the wedge: at `x` the section is the `w x 15` rectangle,
-///   `w = 20 (1 - x / 40)`, less the part of the 16 x 16 square at the edge outside the
-///   circle about `(16, 16)`, integrated along `x` (the app test's closed form, 1e-6).
+/// - the free-standing wedge's r 16 is wider than the front, whose far edge, its foot 15 down, the
+///   ball through it keeps (row `PF9311`). The top narrows along the slanted wall, which closes
+///   the picked edge: the round ends on that wall, so by default the foot is kept as on the
+///   walled wedge below, with nothing to say. Asked to roll past, the foot is passed (the app
+///   test's closed form, and solidcore's body in both settings). At `x` the section is the `w x
+///   15` rectangle, `w = 20 (1 - x / 40)`, less what lies outside the circle, integrated along
+///   `x`, 1e-6.
 #[test]
 fn taper_follows_the_room_along_the_edge() {
     let plate = prism(
@@ -2464,35 +2467,72 @@ fn taper_follows_the_room_along_the_edge() {
     removes(&ledge, &out, 40.0 * CIRCLE);
 
     let wedge = prism(&[[0.0, 0.0], [40.0, 0.0], [0.0, 20.0]], 0.0, 15.0);
-    let cut = |w: f64| {
-        let (r, s, t) = (16.0f64, 16.0f64.min(w), 15.0);
+    // the section taken at width `w`: the circle's centre `c` in from the front, the bottom
+    // crossed `y0` in
+    let cut = |w: f64, c: f64, y0: f64| {
+        let r = 16.0f64;
         let f = |v: f64| {
             0.5 * (v * (r * r - v * v).max(0.0).sqrt()
                 + r * r * fmath::asin((v / r).clamp(-1.0, 1.0)))
         };
-        let s1 = (r - (r * r - (r - t) * (r - t)).sqrt()).min(s);
-        t * s1 + r * (s - s1) - (f(r - s1) - f(r - s))
+        let (s, s1) = (c.min(w), y0.min(w));
+        15.0 * s1 + r * (s - s1) - (f(c - s1) - f(c - s))
     };
+    let foot = (16.0f64 * 16.0 - 1.0).sqrt();
     let n = 20000;
-    let removed16: f64 = (0..n)
-        .map(|i| cut(20.0 * (1.0 - (f64::from(i) + 0.5) / f64::from(n))))
-        .sum::<f64>()
-        * 40.0
-        / f64::from(n);
     let e = edge_at(&wedge, at);
-    let got = run(&wedge, &[edge_ask(e, Size::Radius(mm(16.0)))]).unwrap();
-    let out = solid(got.done.body);
-    let v = volume(
-        &out,
-        RelAccuracy::new(1e-9).unwrap(),
-        &mut Scratch::new(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .value;
-    let want = 6000.0 - removed16;
-    assert!((v - want).abs() < 1e-6 * want, "{v} vs {want}");
+    for (edge_overflow, c, y0) in [
+        (EdgeOverflow::KeepEdges, foot, 0.0),
+        (EdgeOverflow::RollPast, 16.0, 16.0 - foot),
+    ] {
+        let removed: f64 = (0..n)
+            .map(|i| {
+                let w = 20.0 * (1.0 - (f64::from(i) + 0.5) / f64::from(n));
+                cut(w, c, y0)
+            })
+            .sum::<f64>()
+            * 40.0
+            / f64::from(n);
+        let opts = BlendOptions {
+            edge_overflow,
+            ..BlendOptions::default()
+        };
+        let got = blend_with(
+            &wedge,
+            &[edge_ask(e, Size::Radius(mm(16.0)))],
+            &opts,
+            &mut cx,
+        )
+        .unwrap();
+        let said = got.done.report.warnings.iter().any(|w| {
+            matches!(
+                w.kind,
+                WarningKind::PickNotHonoured {
+                    why: NotHonoured::EdgeRolledPast
+                }
+            )
+        });
+        let out = solid(got.done.body);
+        let v = volume(
+            &out,
+            RelAccuracy::new(1e-9).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        let want = 6000.0 - removed;
+        println!("{edge_overflow:?}: {v} vs {want}, said {said}");
+        assert!(
+            (v - want).abs() < 1e-6 * want,
+            "{edge_overflow:?}: {v} vs {want}"
+        );
+        assert!(
+            !said,
+            "{edge_overflow:?}: no edge asked to be kept is passed"
+        );
+    }
 }
 
 /// SolidCraft's `fillet_fit_taper_closes_to_a_point` (row PF5420), its constant rounds: the

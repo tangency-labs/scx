@@ -825,12 +825,24 @@ struct ResultTruth {
 /// outline's exact offset sections, each closing corner cut where the two moved curves cross and
 /// the one gap run on to its tangents' meet: 27.26850342. The same sum over walls ruled to their
 /// cut top curves gives 27.26748170.
+///
+/// The basin's 1 mm rim rounded 4 (row `PF9311`, Brett D134) keeps the rim, where the case's figure rolls past
+/// it (docs/12 `keep-edges-narrowing-plate-rolls-past`): the ball of 4 is tangent
+/// to the front wall and passes through the rim's front edge `y = 0`, `z = 30`, its centre at `(-0.792591582, 26.079311466)`,
+/// and what lies over its section between the end walls, `30 + z` long at `z`, is 16.939741210 of the
+/// 144533.333333333.
 const RESULT_TRUTHS: &[ResultTruth] = &[
     ResultTruth {
         case: "booleans/831-tapered-extrude-text-glyph",
         volume: 27.268_503_42,
         rel: 1e-8,
         row: "PF8846",
+    },
+    ResultTruth {
+        case: "fillets/1080-fillet-sloped-basin-1-mm-rim-r4",
+        volume: 144_516.393_592_123,
+        rel: 1e-10,
+        row: "PF9311",
     },
     ResultTruth {
         case: "fillets/36165-chamfer-an-upright-edge-beside-a-cylinder-seam",

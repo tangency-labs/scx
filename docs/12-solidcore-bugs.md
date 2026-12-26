@@ -7064,6 +7064,19 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Not covered: several edges picked together, and an arc picked alone, roll past in both kernels and say nothing. Up to the thickness scx still runs the lone round on over the arcs (row PF9234), 12.3444259 at 1.1.
 - Row: `PF9623` (scx right).
 
+### `keep-edges-narrowing-plate-rolls-past`
+
+**solidcore rolls a kept (keep_edges) round past a far edge that is a little shorter than the picked one, without saying so. A deliberate difference: scx keeps the edge there.**
+
+- Input: a plate 3 thick and 15 high, 30 long at the picked edge, whose ends lean in by 0.2 per mm of thickness (both, or one in and one out), the long edge rounded 15.
+- Truth: the kept ball is tangent to the wall and passes through the far edge 3 in; its section times the length between the ends is 255.147006 with both ends leaning in, 258.183758 with square ends or one in and one out.
+- solidcore (run on 0b976da3bc, every fix on): 784.347006 with both ends leaning in, 798.183758 with one in and one out, the round rolled past; with square ends, or ends that lean out, it keeps the edge. So the least taper trebles what the round takes. A window of the same outline in a wall 3 thick it refuses, `TooLarge` 2.99.
+- scx (PF9311): keeps the edge wherever it stops on the flat sides that close the picked edge, on plates and windows, planes and nets; asked to roll past, solidcore's figures. Tests: scx-blend `kept_far_edge::a_round_wider_than_a_plate_whose_ends_lean_in_keeps_its_far_edge`, `window_blend_ends::a_round_as_high_as_the_wall_over_a_narrowing_window_is_kept`.
+- Also a wall that narrows, though its rim is the longer edge: `1080-fillet-sloped-basin-1-mm-rim-r4`, the 1 mm rim beside a basin whose four walls lean, rounded 4. The ball touches the front wall, whose slanted side edges cross its contact line: solidcore rolls past the rim, 144511.514676, as the case's own derivation has it; scx keeps the rim, 144516.393592 (D134). Test: scx-blend `basin_walls::a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past`, both settings.
+- Also a wedge, 15 high, its top closing from 20 to a point along the picked edge of 40, rounded 16: solidcore rolls past the front's foot too, 4195.578821 in both settings; scx keeps the foot, 4210.925507, and ends the round on the slanted wall, which closes the picked edge. The same wedge against a wall already kept its foot. Test: scx-blend `law::taper_follows_the_room_along_the_edge`, both settings.
+- Alike in both: a plate 3 by 4 whose ends lean in, rounded 5 or more, where no ball keeps the shorter edge. The ball is held on the wall's top edge, 249.895098 at 15; scx says `EdgeRolledPast`, solidcore nothing. A square plate of 3 by 4 rolls past both edges at 5 and 9, and is refused at 15, in both.
+- Row: `PF9311` (scx right).
+
 ### `round-into-boss-ends-not-mirror-alike`
 
 **A round along a tapered stadium's top, convex on the side walls and concave into the bosses, ends differently at mirror-image ends.**

@@ -117,7 +117,7 @@ pub(crate) fn of_net(
 
 /// The parts of `whole` past the open ends of its surface, `inside` being what of it is not: none
 /// where the face ends within them.
-fn past_ends(whole: &Extent2d, inside: Option<&Extent2d>) -> Vec<Extent2d> {
+pub(crate) fn past_ends(whole: &Extent2d, inside: Option<&Extent2d>) -> Vec<Extent2d> {
     let Some(i) = inside else {
         return vec![*whole];
     };
