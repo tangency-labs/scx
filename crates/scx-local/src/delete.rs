@@ -497,33 +497,82 @@ pub fn delete_faces(
 }
 
 /// Whether another face of `body` stands where a deletion of `faces` together would heal: its
-/// box meets the box over `faces`, both read in the frame the heal is held in, and it shares no
-/// edge with them. [`delete_faces`] closes such a gap only under a certificate for that face, so
+/// box meets the reach of `faces` in the frame of the heal, and it shares no edge with them.
+/// For a strip of rounds use the individual face boxes, otherwise the box over all the faces.
+/// This only selects a route. The heal still has to prove clearance up to the new ridges.
+/// [`delete_faces`] closes such a gap only under a certificate for that face, so
 /// a caller that may choose its route reads this first. A read: nothing is deleted, and an
 /// answer of `true` does not say the deletion would refuse. A face with no box, or not in
 /// `body`, is `true`.
 #[must_use]
 pub fn stands_in_reach(body: &Brep, faces: &[FaceId]) -> bool {
+    use scx_algo::box_tree::{BoxTree, Overlaps};
+
     let held = Held::of(body, faces);
     let zone = body.resolution().zone().mm();
-    let reach = faces.iter().try_fold(None::<Extent3d>, |over, &f| {
-        let b = held.face(body.face(f)?, zone)?;
-        Some(Some(over.map_or(b, |o| o.union(b))))
-    });
-    let Some(reach) = reach else { return true };
-    let Some(reach) = reach else { return false };
-    let mut known: BTreeSet<FaceId> = faces.iter().copied().collect();
-    for &f in faces {
-        if let Some(face) = body.face(f) {
-            known.extend(face.uses().flat_map(|u| u.edge().fins()).map(|n| n.face));
-        }
+    let mut known = BTreeSet::new();
+    let mut spans = Vec::with_capacity(faces.len());
+    for &id in faces {
+        let Some(face) = body.face(id) else {
+            return true;
+        };
+        let Some(b) = held.face(face, zone) else {
+            return true;
+        };
+        spans.push(b);
+        known.insert(id);
+        known.extend(face.uses().flat_map(|u| u.edge().fins()).map(|n| n.face));
     }
+    let Some(reach) = spans.iter().copied().reduce(Extent3d::union) else {
+        return false;
+    };
+    // The box around a bent run can cover most of the lid. Only
+    // index the spans if an unrelated face actually reaches that box.
+    let mut tree = None;
+    let mut space = Overlaps::new();
     body.faces().any(|f| {
-        !known.contains(&f.id())
-            && held
-                .face(f, zone)
-                .is_none_or(|b| !b.are_disjoint(&reach, 0.0))
+        if known.contains(&f.id()) {
+            return false;
+        }
+        let Some(b) = held.face(f, zone) else {
+            return true;
+        };
+        if b.are_disjoint(&reach, 0.0) {
+            return false;
+        }
+        let index = tree.get_or_insert_with(|| {
+            (faces.len() > 1
+                && faces
+                    .iter()
+                    .all(|&id| body.face(id).is_some_and(round_span)))
+            .then(|| BoxTree::new(&spans))
+        });
+        index
+            .as_ref()
+            .is_none_or(|t| !t.overlapping_in(&b, 0.0, &mut space).is_empty())
     })
+}
+
+/// Candidate for the cylindrical case of `strip_boxes`. The actual
+/// junctions and replacement edges are only available during the heal.
+fn round_span(face: scx_brep::Face<'_>) -> bool {
+    if !matches!(face.surface(), Surface::Cylinder(_)) || face.loops().len() != 1 {
+        return false;
+    }
+    let mut rails = 0;
+    let mut count = 0;
+    for u in face.uses() {
+        let EdgeShape::Curve { curve, .. } = u.edge().shape() else {
+            return false;
+        };
+        match curve {
+            Curve::Line(_) => rails += 1,
+            Curve::Circle(_) | Curve::Ellipse(_) => (),
+            _ => return false,
+        }
+        count += 1;
+    }
+    rails == 2 && (4..=8).contains(&count)
 }
 
 /// [`delete_faces`] at the extended closure's automatic distance alone
@@ -1662,7 +1711,7 @@ fn plan(
         }
         meets.sort_unstable();
         // A sphere or cylinder can keep clear of the filled material
-        // (filled_clear, #19692). For planar strips, try pairing the
+        // (filled_clear, #19692). For strips, try pairing the
         // ridges only if a face survived both coarse tests.
         let strip = std::cell::OnceCell::new();
         let mut apart = BTreeSet::new();
@@ -1862,14 +1911,15 @@ fn plan(
     Ok(plan)
 }
 
-/// A planar strip can turn around an unrelated wall. Pair each deleted
-/// quadrilateral with its own new ridge. Each transverse edge must
+/// A bevel or round strip can turn around an unrelated wall. Pair each deleted
+/// span with its own new ridge. Each transverse chain must
 /// collapse to a single junction, and the two rails must be replaced
 /// on their original supports.
 /// Joining each old rail to its replacement sweeps a subset of the
-/// convex hull of the quad and the ridge. At the ends the same hull
-/// contains the closing triangle. Adjacent spans share the connector
-/// at their common junction. Straight spokes move along their lines.
+/// convex hull of the span and the ridge. Closing a transverse edge
+/// to its junction stays in that hull too, including the circular or
+/// elliptic segment at a round's end. Adjacent spans share that fan.
+/// Straight spokes move along their lines.
 fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<(Held, Extent3d)>> {
     if plan.edges.len() != gone.len()
         || !plan.fresh.is_empty()
@@ -1931,76 +1981,134 @@ fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<
             return None;
         }
     }
-    // When only one vertex survives, the other must disappear with
-    // the strip. A stationary spoke could otherwise be dragged along.
-    let mut mapped = BTreeMap::new();
-    let mut end = |e: scx_brep::Edge<'_>| {
-        let at = |v| {
-            let k = *plan.merges.get(&v).unwrap_or(&v);
-            plan.points.contains_key(&k).then_some(k)
-        };
-        let key = match (at(e.start().id()), at(e.end().id())) {
-            (Some(a), Some(b)) if a == b => Some(a),
-            (Some(a), None) | (None, Some(a)) => Some(a),
-            _ => None,
-        }?;
-        for v in [e.start(), e.end()] {
-            if mapped.insert(v.id(), key).is_some_and(|k| k != key) {
-                return None;
-            }
-            if at(v.id()).is_none()
-                && v.edges()
-                    .any(|edge| !edge.fins().any(|fin| gone.contains(&fin.face)))
-            {
-                return None;
-            }
-        }
-        Some(key)
+    let at = |v| {
+        let k = *plan.merges.get(&v).unwrap_or(&v);
+        plan.points.contains_key(&k).then_some(k)
     };
-    let mut parts = Vec::with_capacity(gone.len());
+    let mut links = BTreeMap::<VertexId, Vec<VertexId>>::new();
+    let mut spans = Vec::with_capacity(gone.len());
     for &g in gone {
         let f = body.face(g)?;
-        if !matches!(f.surface(), Surface::Plane(_)) || f.loops().len() != 1 {
+        if f.loops().len() != 1 {
             return None;
         }
         let mut edges = f.loops().next()?.uses();
-        if edges.len() != 4 {
-            return None;
-        }
-        let mut ring = [edges.next()?, edges.next()?, edges.next()?, edges.next()?];
         let other = |u: scx_brep::Use<'_>| {
             let e = u.edge();
-            if e.fins().len() != 2 || !straight(e) {
+            if e.fins().len() != 2 {
                 return None;
             }
-            let n = e.fins().find(|fin| fin.face != g)?.face;
-            matches!(body.face(n)?.surface(), Surface::Plane(_)).then_some(n)
+            Some(e.fins().find(|fin| fin.face != g)?.face)
         };
-        let follows = |u: scx_brep::Use<'_>| {
-            let v = u.start().id();
-            let key = *plan.merges.get(&v).unwrap_or(&v);
-            plan.points.contains_key(&key).then_some(key)
+        let mut link = |u: scx_brep::Use<'_>| {
+            let a = u.start().id();
+            let b = u.end().id();
+            links.entry(a).or_default().push(b);
+            links.entry(b).or_default().push(a);
         };
-        // At a single bevel both transverse ends can meet a
-        // stationary face. Its two old endpoints must agree on one
-        // surviving corner, unlike the long sides of the strip.
-        let [first, second, ..] = ring;
-        if let (Some(a), Some(b)) = (follows(first), follows(second)) {
-            if a != b {
-                ring.rotate_left(1);
+        let [r, s] = match f.surface() {
+            Surface::Plane(_) if edges.len() == 4 => {
+                let mut ring = [edges.next()?, edges.next()?, edges.next()?, edges.next()?];
+                for u in ring {
+                    if !straight(u.edge())
+                        || !matches!(body.face(other(u)?)?.surface(), Surface::Plane(_))
+                    {
+                        return None;
+                    }
+                }
+                // Both transverse ends can meet a stationary face. Its
+                // endpoints agree on one surviving corner, unlike the rails.
+                let [first, second, ..] = ring;
+                if let (Some(a), Some(b)) = (at(first.start().id()), at(second.start().id())) {
+                    if a != b {
+                        ring.rotate_left(1);
+                    }
+                } else {
+                    let i = ring
+                        .iter()
+                        .position(|&u| other(u).is_some_and(|k| gone.contains(&k)))?;
+                    ring.rotate_left(i);
+                }
+                let [a, r, b, s] = ring;
+                for u in [a, b] {
+                    at(u.start().id()).or_else(|| at(u.end().id()))?;
+                    link(u);
+                }
+                [r, s]
             }
-        } else {
-            let i = ring
-                .iter()
-                .position(|&u| other(u).is_some_and(|k| gone.contains(&k)))?;
-            ring.rotate_left(i);
-        }
-        let [a, r, b, s] = ring;
-        other(a)?;
-        other(b)?;
+            Surface::Cylinder(_) if (4..=8).contains(&edges.len()) => {
+                // Two straight rails and up to three arcs per end. At an
+                // oblique mitre either wall may trim the end too.
+                let mut rails = [None; 2];
+                for u in edges {
+                    if straight(u.edge()) {
+                        *rails.iter_mut().find(|r| r.is_none())? = Some(u);
+                        continue;
+                    }
+                    let n = other(u)?;
+                    match body.face(n)?.surface() {
+                        Surface::Plane(_) => (),
+                        Surface::Cylinder(_) if gone.contains(&n) => (),
+                        _ => return None,
+                    }
+                    if !matches!(
+                        u.edge().shape(),
+                        EdgeShape::Curve {
+                            curve: Curve::Circle(_) | Curve::Ellipse(_),
+                            ..
+                        }
+                    ) {
+                        return None;
+                    }
+                    link(u);
+                }
+                let (a, b) = (rails[0]?, rails[1]?);
+                if a.end().id() == b.start().id() || b.end().id() == a.start().id() {
+                    return None;
+                }
+                [a, b]
+            }
+            _ => return None,
+        };
         let mut walls = [other(r)?, other(s)?];
         walls.sort_unstable();
-        let (x, y) = (end(a.edge())?, end(b.edge())?);
+        spans.push((f, walls, r, s));
+    }
+    // An end can span several arcs across consecutive rounds. Require
+    // exactly one junction for the entire connected set. A vertex that
+    // disappears may have no stationary spoke outside the strip.
+    let mut mapped = BTreeMap::new();
+    let mut stack = Vec::new();
+    for &v in links.keys() {
+        if let Some(key) = at(v) {
+            stack.push((v, key));
+        } else if body
+            .vertex(v)?
+            .edges()
+            .any(|edge| !edge.fins().any(|fin| gone.contains(&fin.face)))
+        {
+            return None;
+        }
+    }
+    while let Some((v, key)) = stack.pop() {
+        if let Some(k) = mapped.insert(v, key) {
+            if k != key {
+                return None;
+            }
+        } else {
+            stack.extend(links.get(&v)?.iter().map(|&w| (w, key)));
+        }
+    }
+    if mapped.len() != links.len() {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(spans.len());
+    for (f, walls, r, s) in spans {
+        let x = *mapped.get(&r.start().id())?;
+        let y = *mapped.get(&r.end().id())?;
+        if *mapped.get(&s.start().id())? != y || *mapped.get(&s.end().id())? != x {
+            return None;
+        }
         if walls[0] == walls[1]
             || walls.iter().any(|k| gone.contains(k))
             || ridges.remove(&(x.min(y), x.max(y)))? != walls
@@ -2022,10 +2130,17 @@ fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<
         }
         let across = *z.cross(along).normalized()?;
         let frame = Held::along([across.cross(z), across, z]);
-        let old = ring.map(|u| u.start().point());
+        let old = [r.start(), r.end(), s.start(), s.end()].map(scx_brep::Vertex::point);
         let points = [*plan.points.get(&x)?, *plan.points.get(&y)?];
-        let grow = body.resolution().zone().mm() + f.accuracy().map_or(0., |a| a.length().mm());
-        let area = frame.hull(old.into_iter().chain(points))?.expanded(grow)?;
+        // The fan includes the old edges and vertices, whose records
+        // may be wider than the supporting surface's own record.
+        let grow = body.resolution().zone().mm() + f.rim_accuracy().map_or(0., |a| a.length().mm());
+        let mut area = frame.hull(old.into_iter().chain(points))?.expanded(grow)?;
+        if matches!(f.surface(), Surface::Cylinder(_)) {
+            // The four corners miss the bulge of the arcs. Include the
+            // entire trimmed cylinder, even at an oblique mitre.
+            area = area.union(frame.face(f, grow)?);
+        }
         parts.push((frame, area));
     }
     if !plan.points.keys().all(|v| mapped.contains_key(v)) {
