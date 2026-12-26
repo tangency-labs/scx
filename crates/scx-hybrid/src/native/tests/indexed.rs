@@ -33,7 +33,7 @@ fn plate() -> Result<scx_make::Made<scx_make::ExtrudeFaces>, Error> {
         .map_err(|_| Error::Invalid)
 }
 
-fn drilled_plate() -> Result<BrepSolid, Error> {
+pub(super) fn drilled_plate() -> Result<BrepSolid, Error> {
     BrepSolid::metered_only(plate()?.body)
 }
 
