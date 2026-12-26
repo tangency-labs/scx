@@ -129,6 +129,7 @@ pub(crate) use held::Held;
 mod across_seam;
 mod ball_gap;
 mod chord;
+mod end_panels;
 pub(crate) mod extended;
 mod flat;
 mod frustum;
@@ -477,6 +478,8 @@ fn left_open(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<Dele
 ///
 /// `faces` may come in any order; a face listed twice is one pick. The work in the report is the
 /// closed-form surface intersections plus the curve-surface intersections made.
+/// A stored chord chamfer takes the triangular end panels bounded by
+/// its own section feet and original spine ends with it.
 ///
 /// # Errors
 ///
@@ -701,6 +704,9 @@ fn closed_facing(
         && loops.iter().all(|(_, r)| *r == Rebuild::Extend)
         && reach.is_empty()
         && facing == Facing::Out;
+    if plain {
+        end_panels::include(body, &mut gone);
+    }
     if plain && let Some(done) = rejoin::rejoin_split_pieces(body, &gone, cx)? {
         return Ok((done, false));
     }
@@ -9569,6 +9575,61 @@ fn meet_point(
     }))
 }
 
+/// A new straight edge from a kept junction must leave the gap
+/// without going back over a retained edge of either run. At the
+/// shorter length the two rays are still within the coincidence zone
+/// when the perpendicular gap is that small. Only the off-gap edges
+/// count: the two uses at the junction itself are being removed.
+fn retraces(
+    body: &Brep,
+    left: &Run,
+    right: &Run,
+    to: Point3,
+    curve: &Curve,
+) -> Result<bool, LocalError> {
+    if !matches!(curve, Curve::Line(_)) {
+        return Ok(false);
+    }
+    let incoming = left.bounds.last().ok_or(LocalDefect::Boundary)?;
+    let outgoing = right.bounds.first().ok_or(LocalDefect::Boundary)?;
+    let removed = [
+        bound_use(body, incoming)?.edge,
+        bound_use(body, outgoing)?.edge,
+    ];
+    let at = body.vertex(left.junction).ok_or(LocalDefect::Boundary)?;
+    let a = to - at.point();
+    let zone = body.resolution().zone().mm();
+    for e in at.edges() {
+        if removed.contains(&e.id())
+            || !matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            )
+            || !e
+                .fins()
+                .any(|fin| fin.face == left.face || fin.face == right.face)
+        {
+            continue;
+        }
+        let other = if e.start().id() == at.id() {
+            e.end()
+        } else {
+            e.start()
+        };
+        let b = other.point() - at.point();
+        if a.dot(b) > 0.
+            && a.length().min(b.length()) > zone
+            && a.cross(b).length() <= zone * a.length().max(b.length())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Three runs closing at one point `T` with one junction kept (#26099: a notch's ceiling and
 /// wall deleted beside a wall that rises past them and a plug whose top meets the wall at the
 /// ceiling's corner): the kept junction, run `q`'s, has two edges off the gap onto a face
@@ -9648,6 +9709,9 @@ fn kept_corner(
     let Some((curve, ivl)) = found else {
         return Ok(None);
     };
+    if retraces(body, ra, rb, t, &curve)? {
+        return Ok(None);
+    }
     let others: Vec<VertexId> = spoke_at
         .iter()
         .map(|&x| nth(runs, x).map(|r| r.junction))
@@ -9823,6 +9887,9 @@ fn kept_side(
     let Some((kept_curve, kept_ivl)) = found else {
         return Ok(None);
     };
+    if retraces(body, rq, rq1, t, &kept_curve)? {
+        return Ok(None);
+    }
     let keep_far = vf.min(vg);
     let mut moved: BTreeMap<VertexId, Point3> = BTreeMap::from([(vn, t), (vf, t2), (vg, t2)]);
     moved.extend(lifted.iter().map(|(p, c)| (c.vertex, *p)));

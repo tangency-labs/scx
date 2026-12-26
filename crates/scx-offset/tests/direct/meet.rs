@@ -759,3 +759,127 @@ fn two_sizes_on_two_pieces_that_are_not_told_apart_are_refused() {
         }
     });
 }
+
+/// Chamfer the end of a round on a slightly skew prism. The chord
+/// leaves two triangular panels. At some inclinations the chord
+/// continues on the adjoining support as a second strip.
+fn bevel_across_round(dx: f64, dy: f64, cx: &mut Cx<'_>) -> (Brep, Brep) {
+    let mut points = Vec::new();
+    for z in [-9., 9.] {
+        for (x, y) in [
+            (-11.5, -12.),
+            (11.5, -12.),
+            (11.5, 12.),
+            (-11.5 + dx, 12. + dy),
+        ] {
+            points.push(Point3::new(x, y, z));
+        }
+    }
+    let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        rings.push(vec![i, j, j + 4, i + 4]);
+    }
+    let b = scx_make::polyhedron(&points, &rings, cx).unwrap().body;
+    let at = |b: &Brep, test: fn(Point3) -> bool| {
+        b.faces()
+            .flat_map(scx_brep::Face::uses)
+            .find(|u| test(u.start().point()) && test(u.end().point()))
+            .unwrap()
+            .edge()
+            .id()
+    };
+    let round = BlendAsk {
+        edges: vec![at(&b, |p| p.z < -8.99 && p.x < -10.)],
+        size: Size::Radius(mm(0.35)),
+        section: Section::Circle,
+    };
+    let r = scx_blend::blend(&b, &[round], cx).unwrap().done.body;
+    let bevel = BlendAsk {
+        edges: vec![at(&r, |p| p.z < -8.5 && p.x < -10. && p.y > 11.)],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.04))),
+        section: Section::Chord,
+    };
+    let h = scx_blend::blend(&r, &[bevel], cx).unwrap().done.body;
+    (r, h)
+}
+
+#[test]
+fn deleting_the_chord_closes_its_end_panels() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for (dx, dy, count) in [(-0.25875, 0.27, 1), (0.25, 0.1, 2)] {
+        let (r, h) = bevel_across_round(dx, dy, cx);
+        let expected = valid(&r, cx);
+        let bytes = scx_record::encode(&h).unwrap();
+        let b = scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap();
+        valid(&b, cx);
+        let mut strips: Vec<_> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(strips.len(), count);
+        let ends: Vec<_> = b
+            .faces()
+            .filter(|f| f.uses().count() == 3)
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(ends.len(), 2);
+        for _ in 0..2 {
+            let out = direct::delete_faces(&b, &strips, cx).unwrap();
+            no_tool(&out.changes);
+            assert!((valid(&out.body, cx) - expected).abs() < 1e-6);
+            assert_eq!(out.body.faces().count(), r.faces().count());
+            assert_eq!(out.body.edges().count(), r.edges().count());
+            for v in r.vertices() {
+                assert!(
+                    out.body
+                        .vertices()
+                        .any(|p| v.point().distance(p.point()) < 1e-6)
+                );
+            }
+            for id in ends.iter().chain(&strips) {
+                assert!(out.changes.faces.kept(*id).is_empty());
+            }
+            strips.reverse();
+        }
+    }
+}
+
+/// Without a stored spine, healing just the net used to retrace
+/// over 15 mm of an existing ruling of the cylinder.
+#[test]
+fn an_unlabelled_net_cannot_close_back_along_the_rail() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (r, h) = bevel_across_round(-0.25875, 0.27, cx);
+    let mut draft = h.edit();
+    let (id, net) = h
+        .faces()
+        .find_map(|f| {
+            let Surface::Procedural(p) = f.surface() else {
+                return None;
+            };
+            let scx_surface::Definition::Blend(b) = p.definition() else {
+                return None;
+            };
+            Some((f.id(), b.net().clone()))
+        })
+        .unwrap();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    let b = draft.finish(&doc).unwrap().0;
+    valid(&b, cx);
+    if let Ok(out) = direct::delete_faces(&b, &[id], cx) {
+        valid(&out.body, cx);
+    }
+    let all: Vec<_> = b
+        .faces()
+        .filter(|f| f.id() == id || f.uses().count() == 3)
+        .map(scx_brep::Face::id)
+        .collect();
+    let out = direct::delete_faces(&b, &all, cx).unwrap();
+    assert!((valid(&out.body, cx) - valid(&r, cx)).abs() < 1e-6);
+}
