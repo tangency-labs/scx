@@ -171107,3 +171107,26 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9978 as built (2026-12-26)
+
+An IGES file in an unknown unit was read as 1 mm per unit without a word (issue 703, PR 706).
+
+- `Global` keeps the units flag and name as the file has them; `Global::unit_mm()` gives the scale or `None`.
+  `to_step` and `import` refuse `None` by name (`IgesError::UnresolvedUnit`) before a tolerance or a length is
+  worked out; `to_step_with_scale` takes the caller's millimetres per unit, on the same parsed file.
+- The flag is read from its written digits (`units_code`): 2.0000000000000001 is no flag. `MM` and `mm` are
+  millimetres; `Mm`, the megametre, is unknown. The other names stand in any case: none is another length.
+- The rule. A flag other than 3 that is a units code sets the unit, and a name that disagrees is noted: IGES 5.x
+  2.2.4.3.14 and 15 ask readers to use the flag and to ignore a name inconsistent with it. Flag 3 takes the name.
+  A flag that is blank or no units code takes a known name, with a note, as the pin's `units` does: by the letter
+  a blank flag is inches whatever the name, so this is a deliberate compatibility rule. Two blank fields are inches,
+  the standard's default, with a note, since the pin and main read millimetres there. Anything else is refused.
+- Names: the pin's `label_unit` set. Main missed MI, KM, MIL, UIN, INCHES, FEET, METER and METRE under flag 3, all
+  read as millimetres.
+- `Translated` gains `unit_mm` (the scale used) and `unit_notes` (`UnitNote`: the default inch, the flag unusable, the name
+  disagrees or is unknown, the caller's scale unused).
+- Tried: 21 flags by 21 names; a patch, a rod and a torus at 23 scales from 5e-324 to the largest double. From
+  1e-4 to 1.6e6 mm per unit every area and volume is right to 3e-16; outside that each is built right or refused.
+- Tests: scx-iges `tests/iges.rs`. sampled: none. retries: none. slow-downs: none.
+- Left: the model space scale (global field 13) is applied by neither kernel; the pin warns, scx says nothing (PF10045).

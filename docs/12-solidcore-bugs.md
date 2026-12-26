@@ -252,6 +252,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`part21-grammar-accepted-or-garbled`](#part21-grammar-accepted-or-garbled): the STEP text reader accepts text the grammar forbids, and garbles some it allows.
 - [`part21-short-parameters-refused`](#part21-short-parameters-refused): the STEP text reader refuses a valid file dense with short parameters.
 - [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
+- [`iges-unknown-unit-read-as-millimetres`](#iges-unknown-unit-read-as-millimetres): an IGES file in an unknown unit is imported as if it were in millimetres.
 - [`iges-empty-header-string-0h`](#iges-empty-header-string-0h): the IGES writer writes an empty author or organization as `0H`, which is not an IGES string.
 - [`faceted-import-short-vectors`](#faceted-import-short-vectors): small parts in a faceted import get wrong sweeps, arcs and half spaces.
 - [`record-round-trip-drifts`](#record-round-trip-drifts): saving and reading a body again and again keeps changing the record.
@@ -2634,6 +2635,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: keeps the surface, or refuses.
 - Evidence: `pin_defects::iges_128_surface`; research 63 §2.7 (NS5).
 - Seen: current pin.
+
+### `iges-unknown-unit-read-as-millimetres`
+
+**An IGES file in an unknown unit, or in the standard's default unit, is imported as if it were in millimetres.**
+
+- Input: an IGES file with units flag 3 and a name the reader doesn't know (`YD`), or with both unit fields blank.
+- Truth: the file's scale is unknown. A square of one yard is 836127.36 mm2, not 1 mm2. Two blank fields are inches, the default IGES 5.3 states (2.2.4.3.14).
+- solidcore: `units` (crates/kernel-solidcore `iges_in.rs`) takes 1 mm per unit and adds a warning.
+- scx: refuses the unknown name (`IgesError::UnresolvedUnit`), and the caller gives the scale (`to_step_with_scale`); reads two blank fields as inches with a note. Tests: `crates/scx-iges/tests/iges.rs`, `unknown_global_units_can_be_resolved_without_rereading`, `omitted_global_units_are_inches_with_a_note`.
+- Evidence: research 88, "PF9978 as built".
+- Seen: current pin (source read).
 
 ### `iges-empty-header-string-0h`
 

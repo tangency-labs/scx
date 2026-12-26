@@ -19,7 +19,9 @@ use std::f64::consts::PI;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_iges::{Body, IgesError, WriteOptions, Written, import, read, to_step, write_bodies};
+use scx_iges::{
+    Body, IgesError, UnitNote, WriteOptions, Written, import, read, to_step, write_bodies,
+};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
@@ -317,8 +319,13 @@ fn standard_global_units_also_read_by_name() {
     for (flag, name, mm) in [
         ("1", "IN", 25.4),
         ("1.", "inch", 25.4),
+        ("0.2E1", "mm", 1.0),
+        (" 1 ", "Inches", 25.4),
+        ("4", "FEET", 304.8),
         ("5", "MI", 1_609_344.0),
         ("6", "M", 1000.0),
+        ("6", "Meter", 1000.0),
+        ("6", " metre ", 1000.0),
         ("7", "KM", 1e6),
         ("8", "MIL", 0.0254),
         ("9", "UM", 1e-3),
@@ -353,8 +360,6 @@ fn check_square(tr: &scx_iges::Translated, accuracy: f64) {
 fn global_units_scale_both_the_patch_and_its_resolution() {
     // The exchange states at least 1e-5 mm, even for the finer millimetre file.
     for (units, side, scale, accuracy) in [
-        (",", 36.0, 25.4, 1e-5),
-        (",2HMM", 36.0, 25.4, 1e-5),
         ("2,2HMM", 914.4, 1.0, 1e-5),
         ("3,2HMM", 914.4, 1.0, 1e-5),
         ("4,2HFT", 3.0, 304.8, 3.048e-5),
@@ -365,7 +370,16 @@ fn global_units_scale_both_the_patch_and_its_resolution() {
         assert_eq!(file.global.resolution, 1e-7);
         let tr = to_step(&file).unwrap();
         check_square(&tr, accuracy);
-        assert_eq!(scx_iges::to_step_with_scale(&file, 914.4).unwrap(), tr);
+        assert_eq!((tr.unit_mm, tr.unit_notes.len()), (scale, 0));
+        assert_eq!(scx_iges::to_step_with_scale(&file, scale).unwrap(), tr);
+        // The file's own unit wins over another scale, and the report says so.
+        let other = scx_iges::to_step_with_scale(&file, 914.4).unwrap();
+        assert_eq!(other.exchange, tr.exchange);
+        assert_eq!(other.unit_mm, scale);
+        assert_eq!(
+            other.unit_notes,
+            [UnitNote::ScaleUnused { given_mm: 914.4 }]
+        );
     }
 }
 
@@ -403,12 +417,88 @@ fn unknown_global_units_can_be_resolved_without_rereading() {
 }
 
 #[test]
-fn invalid_flags_and_unnamed_custom_units_remain_unresolved() {
-    for units in ["3,", "0,2HMM", "12,2HFT", "X,2HMM", "2.5,2HMM"] {
+fn missing_or_invalid_global_units_do_not_imply_millimetres() {
+    // `Mm` is the megametre, and 2.0000000000000001 is 2 only as a double.
+    for units in [
+        "3,",
+        "0,",
+        ",2HYD",
+        "12,2HYD",
+        "X,",
+        "2.5,",
+        "3,2HMm",
+        "3,2HmM",
+        ",2HMm",
+        "2.0000000000000001,2HYD",
+    ] {
         let file = read(&square_file(1.0, units), 1 << 20).unwrap();
         assert_eq!(file.global.unit_mm(), None, "{units}");
         assert_eq!(to_step(&file).unwrap_err().name(), "iges_unresolved_unit");
+        let tr = scx_iges::to_step_with_scale(&file, 914.4).unwrap();
+        assert_eq!((tr.unit_mm, tr.unit_notes.len()), (914.4, 0), "{units}");
+        check_square(&tr, 1e-7 * 914.4);
     }
+}
+
+/// Two blank unit fields are inches, the standard's default, and the report says so: solidcore
+/// reads millimetres there.
+#[test]
+fn omitted_global_units_are_inches_with_a_note() {
+    let file = read(&square_file(36.0, ","), 1 << 20).unwrap();
+    let tr = to_step(&file).unwrap();
+    assert_eq!(tr.unit_mm, 25.4);
+    assert_eq!(tr.unit_notes, [UnitNote::DefaultInch]);
+    check_square(&tr, 1e-5);
+}
+
+/// A units name the file does give is used where the flag says nothing, as in solidcore. A
+/// flag that says something wins over the name, as the standard asks. Both are reported.
+#[test]
+fn unclear_global_units_are_scaled_with_a_note() {
+    let by_name = UnitNote::FlagUnusable;
+    let by_flag = UnitNote::NameDisagrees { name_mm: 25.4 };
+    for (units, mm, note) in [
+        (",2HMM", 1.0, by_name),
+        ("0,2HIN", 25.4, by_name),
+        ("12,2HFT", 304.8, by_name),
+        ("X,2HCM", 10.0, by_name),
+        ("1.0000000000000001,2HMM", 1.0, by_name),
+        ("2,2HIN", 1.0, by_flag),
+        ("2,2HYD", 1.0, UnitNote::NameUnknown),
+        ("2,2HMm", 1.0, UnitNote::NameUnknown),
+    ] {
+        let file = read(&square_file(914.4 / mm, units), 1 << 20).unwrap();
+        let tr = to_step(&file).unwrap();
+        assert_eq!((tr.unit_mm, &tr.unit_notes[..]), (mm, &[note][..]));
+        check_square(&tr, (1e-7 * mm).max(1e-5));
+        // The caller's scale changes nothing but the notes.
+        let other = scx_iges::to_step_with_scale(&file, 914.4).unwrap();
+        assert_eq!((other.exchange, other.unit_mm), (tr.exchange, mm));
+        let unused = UnitNote::ScaleUnused { given_mm: 914.4 };
+        assert_eq!(other.unit_notes, [note, unused]);
+    }
+}
+
+/// A solid written in millimetres, its units then named by an unknown name: the caller's scale
+/// takes every length of its analytic faces along.
+#[test]
+fn a_supplied_scale_carries_a_whole_solid() {
+    let rod = scx_make::cylinder(
+        &at([3.0, -2.0, 1.0]),
+        mm(2.0),
+        mm(5.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let text = write(&rod, "rod").replacen(",2,2HMM,", ",3,2HYD,", 1);
+    let file = read(&text, 1 << 20).unwrap();
+    assert_eq!(to_step(&file).unwrap_err().name(), "iges_unresolved_unit");
+    let tr = scx_iges::to_step_with_scale(&file, 914.4).unwrap();
+    let imp = run(|cx| scx_step::import(&tr.exchange, &ReadOptions::default(), cx)).unwrap();
+    assert_eq!((imp.built.len(), imp.unbuilt.len()), (1, 0));
+    let want = 20.0 * PI * (914.4 * 914.4 * 914.4);
+    close(vol(&imp.built[0].body), want, 1e-9);
 }
 
 #[test]

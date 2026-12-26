@@ -30,6 +30,6 @@ mod to_step;
 mod write;
 
 pub use error::{IgesError, Malformed};
-pub use file::{Entity, File, Global, MAX_IGES_BYTES, read};
+pub use file::{Entity, File, Global, MAX_IGES_BYTES, UnitNote, read};
 pub use to_step::{MAX_TRIM_GAP, Translated, import, to_step, to_step_with_scale};
 pub use write::{Body, WriteOptions, Written, write_bodies};

@@ -10,7 +10,7 @@
 //! typed refusal naming its line.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use crate::error::{IgesError, Malformed};
 
@@ -44,42 +44,147 @@ pub struct Global {
 
 impl Global {
     /// Millimetres per model unit, or `None` if the file does not establish a known scale.
-    /// A standard flag sets the scale on its own. Only flag 3 uses the units name.
+    ///
+    /// A standard flag sets the scale on its own; flag 3 takes the units name. Two blank fields
+    /// are inches, the standard's default (IGES 5.3 §2.2.4.3.14); solidcore reads those as
+    /// millimetres.
+    ///
+    /// A flag that is blank or no units code takes the units name if that is a known one. For a
+    /// blank flag this is a deliberate exception to the standard, for compatibility: by its
+    /// letter such a file is in inches whatever the name says, but `,2HMM` plainly means
+    /// millimetres, and scx used to and solidcore still does take it so.
     #[must_use]
     pub fn unit_mm(&self) -> Option<f64> {
-        const UNITS: &[(i64, &str, f64)] = &[
-            (1, "IN", 25.4),
-            (2, "MM", 1.0),
-            (4, "FT", 304.8),
-            (5, "MI", 1_609_344.0),
-            (6, "M", 1000.0),
-            (7, "KM", 1e6),
-            (8, "MIL", 0.0254),
-            (9, "UM", 1e-3),
-            (10, "CM", 10.0),
-            (11, "UIN", 2.54e-5),
-        ];
-        // IGES 5.3 §2.2.4.3.14 defaults an omitted flag to inches. Keep the
-        // actual field intact and consult the name only for an explicit 3.
-        let flag = if self.unit_flag.trim().is_empty() {
-            1
-        } else {
-            int(&self.unit_flag)?
+        self.unit().map(|(mm, _)| mm)
+    }
+
+    /// [`Global::unit_mm`] with what the two fields leave unclear about it.
+    pub(crate) fn unit(&self) -> Option<(f64, Option<UnitNote>)> {
+        let name = self.unit_name.trim();
+        let named = named_mm(name);
+        let flag = units_code(&self.unit_flag);
+        if flag == Some(3) {
+            return named.map(|mm| (mm, None));
+        }
+        if self.unit_flag.trim().is_empty() && name.is_empty() {
+            return Some((25.4, Some(UnitNote::DefaultInch)));
+        }
+        let Some(&(_, _, mm)) = UNITS.iter().find(|(code, _, _)| Some(*code) == flag) else {
+            return named.map(|mm| (mm, Some(UnitNote::FlagUnusable)));
         };
-        let unit = if flag == 3 {
-            let name = self.unit_name.trim();
-            let symbol = if name.eq_ignore_ascii_case("INCH") {
-                "IN"
-            } else {
-                name
-            };
-            UNITS
-                .iter()
-                .find(|(_, s, _)| symbol.eq_ignore_ascii_case(s))
-        } else {
-            UNITS.iter().find(|(code, _, _)| *code == flag)
+        let note = match named {
+            Some(name_mm) if same_scale(name_mm, mm) => None,
+            Some(name_mm) => Some(UnitNote::NameDisagrees { name_mm }),
+            None if name.is_empty() => None,
+            None => Some(UnitNote::NameUnknown),
         };
-        unit.map(|&(_, _, mm)| mm)
+        Some((mm, note))
+    }
+}
+
+/// The units flags (field 14) with their names (field 15) and millimetres per unit.
+const UNITS: &[(u32, &[&str], f64)] = &[
+    (1, &["IN", "INCH", "INCHES"], 25.4),
+    (2, &["MM"], 1.0),
+    (4, &["FT", "FEET"], 304.8),
+    (5, &["MI"], 1_609_344.0),
+    (6, &["M", "METER", "METRE"], 1000.0),
+    (7, &["KM"], 1e6),
+    (8, &["MIL"], 0.0254),
+    (9, &["UM"], 1e-3),
+    (10, &["CM"], 10.0),
+    (11, &["UIN"], 2.54e-5),
+];
+
+/// Millimetres per unit of a units name, in any mix of cases but for `Mm`: that is the
+/// megametre, a thousand million times the millimetre, so only `MM` and `mm` are millimetres.
+/// No other name here is another length in another case.
+fn named_mm(name: &str) -> Option<f64> {
+    if name.eq_ignore_ascii_case("MM") && !matches!(name, "MM" | "mm") {
+        return None;
+    }
+    UNITS
+        .iter()
+        .find(|(_, names, _)| names.iter().any(|n| name.eq_ignore_ascii_case(n)))
+        .map(|&(_, _, mm)| mm)
+}
+
+/// The units flag a field writes, if it is a whole number from 1 to 99: `2`, `2.`, `0.2E1` or
+/// `20D-1`. Read from the digits as written, since `2.0000000000000001` is the number 2 only
+/// once it is rounded to a double.
+fn units_code(field: &str) -> Option<u32> {
+    let text = field.trim();
+    let text = text.strip_prefix('+').unwrap_or(text);
+    let (mantissa, exponent) = match text.split_once(['E', 'e', 'D', 'd']) {
+        Some((m, e)) => (m, i64::from(e.parse::<i32>().ok()?)),
+        None => (text, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // The number is `core` times ten to the `tens`, `core` ending in a digit other than 0.
+    let core = digits.trim_end_matches('0');
+    let tens = exponent + i64::try_from(digits.len() - core.len()).ok()?
+        - i64::try_from(fraction.len()).ok()?;
+    match (core.trim_start_matches('0'), tens) {
+        (core, 0) if core.len() <= 2 => core.parse().ok(),
+        (core, 1) if core.len() == 1 => core.parse::<u32>().ok().map(|d| 10 * d),
+        _ => None,
+    }
+}
+
+/// Whether two scales are one unit, but for the rounding of a scale somebody worked out.
+pub(crate) fn same_scale(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * b
+}
+
+/// What was unclear about the unit an IGES file was scaled by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum UnitNote {
+    /// The units flag and the units name are both blank; the standard's default, the inch,
+    /// gave the scale. Other readers take such a file as millimetres.
+    DefaultInch,
+    /// The units flag is blank or no units code; the units name gave the scale. For a blank
+    /// flag that departs from the standard on purpose ([`Global::unit_mm`]).
+    FlagUnusable,
+    /// The units name is another unit than the flag's; the flag gave the scale, as the
+    /// standard asks.
+    NameDisagrees {
+        /// Millimetres per unit by the name.
+        name_mm: f64,
+    },
+    /// The units name is not one the reader knows; the flag gave the scale.
+    NameUnknown,
+    /// The caller gave another scale than the file states; the file's was used.
+    ScaleUnused {
+        /// The caller's millimetres per unit.
+        given_mm: f64,
+    },
+}
+
+impl fmt::Display for UnitNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DefaultInch => {
+                f.write_str("the file names no unit; inches, the default of IGES, were used")
+            }
+            Self::FlagUnusable => f.write_str(
+                "the units flag is blank or unknown; the units name was used, though IGES makes \
+                 a blank flag inches",
+            ),
+            Self::NameDisagrees { name_mm } => write!(
+                f,
+                "the units name says {name_mm} mm per unit, not what the units flag says; the flag was used"
+            ),
+            Self::NameUnknown => f.write_str("the units name is unknown; the units flag was used"),
+            Self::ScaleUnused { given_mm } => write!(
+                f,
+                "the file states its unit; the given {given_mm} mm per unit was not used"
+            ),
+        }
     }
 }
 
@@ -452,6 +557,33 @@ mod tests {
         assert_eq!(int(""), Some(0));
         assert_eq!(int("3."), Some(3));
         assert_eq!(int("x"), None);
+    }
+
+    #[test]
+    fn a_units_flag_is_read_from_its_digits() {
+        for (text, code) in [
+            ("1", Some(1)),
+            (" +2. ", Some(2)),
+            ("3.0D0", Some(3)),
+            ("0.2e1", Some(2)),
+            ("110E-1", Some(11)),
+            ("1E1", Some(10)),
+            ("010", Some(10)),
+            ("0", None),
+            ("", None),
+            (".", None),
+            ("-1", None),
+            ("2.5", None),
+            ("1E2", None),
+            ("1E", None),
+            ("1E99999999999", None),
+            ("1.0000000000000001", None),
+            ("2.0000000000000001", None),
+            ("1.9999999999999999999", None),
+            ("X", None),
+        ] {
+            assert_eq!(units_code(text), code, "{text:?}");
+        }
     }
 
     #[test]
