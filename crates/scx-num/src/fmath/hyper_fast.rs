@@ -11,11 +11,12 @@
 //! `|x|` is at least `1/32`. The divisor there is between `1/2` and 4.
 //!
 //! Speed, before and after. MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, one core
-//! pinned, random inputs in `[-10, 10]`: `sinh` 38 ns and 22 ns, `cosh` 34 ns and 20 ns,
+//! pinned, random inputs from -10 to 10: `sinh` 38 ns and 22 ns, `cosh` 34 ns and 20 ns,
 //! `sinh_cosh` 47 ns and 27 ns, `tanh` 42 ns and 22 ns, `exp_m1` 27 ns and 16 ns (wasm32: 46 ns and
-//! 29 ns, 42 ns and 29 ns, 54 ns and 32 ns, 48 ns and 31 ns, 29 ns and 24 ns). `cosh` returns 1
-//! at once for an argument below `2^-27` in size, also 0. This takes 2 to 3 ns, as before, and the
-//! proof covers it.
+//! 29 ns, 42 ns and 29 ns, 54 ns and 32 ns, 48 ns and 31 ns, 29 ns and 24 ns). An argument below
+//! `2^-27` in size (`exp_m1`: `2^-54`), also 0, has its result at once. This takes 2 to 3 ns, as
+//! before, and the proof covers it. Where the fast path gives no result, the functions are slower
+//! than before: 1 to 5 ns outside its range, and 20 ns where the rounding test of `tanh` fails.
 //!
 //! The slowest call seen, for `sinh_cosh`: 22 µs, as before. For the other four: 11 µs, as before.
 
@@ -31,8 +32,11 @@ const TWO: f64 = 2.0;
 /// `1 + 129 2^-14`: the factor of the low part in the rounding tests. It allows an error of
 /// `127 2^-68` of the result.
 const CLEAR: f64 = f64::from_bits(0x3ff0_2040_0000_0000);
-/// `2^-27`: the hyperbolic cosine of an argument below it in size rounds to 1.
+/// `2^-27`: for an argument below it in size, the hyperbolic cosine rounds to 1, and the hyperbolic
+/// sine and tangent round to the argument.
 const TINY: f64 = 7.450_580_596_923_828e-9;
+/// `2^-54`: for an argument below it in size, `e^x - 1` rounds to the argument.
+const TINIEST: f64 = 5.551_115_123_125_783e-17;
 /// Below `1/32` the differences lose too many digits.
 const SMALLEST: f64 = 0.03125;
 /// The largest argument of the exponential.
@@ -68,6 +72,9 @@ fn joined(a: f64, b: f64, c: f64, d: f64) -> (f64, f64) {
 )]
 pub(super) fn sinh(x: f64) -> f64 {
     let a = x.abs();
+    if a < TINY {
+        return x;
+    }
     if SMALLEST <= a
         && a <= LARGEST
         && let Some((h, l, e)) = fast_exp(a, ZERO)
@@ -110,6 +117,9 @@ pub(super) fn cosh(x: f64) -> f64 {
 )]
 pub(super) fn sinh_cosh(x: f64) -> (f64, f64) {
     let a = x.abs();
+    if a < TINY {
+        return (x, ONE);
+    }
     if SMALLEST <= a
         && a <= LARGEST
         && let Some((h, l, e)) = fast_exp(a, ZERO)
@@ -130,6 +140,9 @@ pub(super) fn sinh_cosh(x: f64) -> (f64, f64) {
 #[inline]
 pub(super) fn tanh(x: f64) -> f64 {
     let a = x.abs();
+    if a < TINY {
+        return x;
+    }
     let b = TWO * a;
     if SMALLEST <= a
         && b <= LARGEST
@@ -154,6 +167,9 @@ pub(super) fn tanh(x: f64) -> f64 {
 )]
 pub(super) fn exp_m1(x: f64) -> f64 {
     let a = x.abs();
+    if a < TINIEST {
+        return x;
+    }
     if SMALLEST <= a
         && a <= LARGEST
         && let Some((h, l, e)) = fast_exp(x, ZERO)

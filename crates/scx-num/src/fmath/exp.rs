@@ -31,6 +31,7 @@ pub(super) fn exp_reduced(k: i32, rh: f64, rl: f64) -> ((f64, f64), i32) {
 
 /// `e^(xh + xl)` as `((hi, lo), m)`, meaning `(hi + lo) * 2^m`, for a double-double with
 /// `|xh| < 1400`. Relative error below `2^-68` (the largest seen is `2^-69.2`).
+#[inline] // without it, wasm32 calls it out of line, and `sinh` of 50 to 700 takes 10 ns more
 pub(super) fn exp_core(xh: f64, xl: f64) -> ((f64, f64), i32) {
     let k = round_int(xh * INV_LN2_128);
     // k * LN2_128_HI is exact (35 + 18 bits) and xh - k * LN2_128_HI is exact

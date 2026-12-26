@@ -127,8 +127,8 @@ with the same code. They take the arguments that the fast paths leave.
 
 - **The range.** `|x|` is from `1/32` to 40. For `cosh` it is from 0, and for `tanh` it is to 20. Below `1/32` the
   differences lose too many digits.
-- **A tiny argument.** Below `2^-27` in size, also for 0, `cosh` is 1 and returns at once, as the function from
-  before does. The proof covers this.
+- **A tiny argument.** Below `2^-27` in size, also for 0, `cosh` is 1, and `sinh` and `tanh` are `x`. For
+  `exp_m1` the limit is `2^-54`. These return at once, as the functions from before do. The proof covers this.
 - **`sinh`, `cosh`.** `fast_exp` gives `e^a = (h + l) 2^e` for `a = |x|`. `halves` gives `e^a/2` and `e^-a/2`, each
   as a pair. The second one is a reciprocal with one correction. `joined` adds the two pairs.
 - **`tanh`** is `(e^2a - 1)/(e^2a + 1)`, with both parts times `2^-e`. The division is `quotient`, that of `tan`
@@ -155,13 +155,13 @@ with the same code. They take the arguments that the fast paths leave.
   of `sinh`, 504 of `cosh`, 544 of `tanh` and 512 of `exp_m1`. For the others, 128 bits or less are sufficient.
   The slowest call seen, MEASURED 2026-12-26 on these cases: 22 µs for `sinh_cosh` and 11 µs for the others on
   x86-64, and 77 µs and 39 µs on wasm32, before and now.
-- **What is proved.** The same proof repository, tag `hyper-2`. A value that the fast path returns is the double
+- **What is proved.** The same proof repository, tag `hyper-3`. A value that the fast path returns is the double
   nearest to the true value. The proof covers the five functions and all that they call: `halves`, `joined`,
   `quotient` and `fast_exp` with its tables. It is about the targets where `two_prod_err` is a `mul_add` (x86-64,
   aarch64). A script compares the two texts.
 - **What is not proved.** The five `*_rare` functions and the four functions of `accurate` as they are here (the
   repository has proofs of later texts of them), and `two_prod_split`, which wasm32 uses. Tests cover these parts.
-- **How to run it again.** As for `exp`, in a checkout of the tag `hyper-2`, with `--part hyper`. This part also
+- **How to run it again.** As for `exp`, in a checkout of the tag `hyper-3`, with `--part hyper`. This part also
   covers `exp`.
 - **The source.** The code of `hyper_fast.rs` was written for this repository. The formulas are well known, and
   Fushimi and Rattle also use them. Fushimi divides two pairs for `e^-a`, uses a series below `1/4`, and has
