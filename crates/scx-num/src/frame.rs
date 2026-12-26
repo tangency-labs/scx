@@ -27,6 +27,7 @@
 use core::fmt;
 
 use crate::error::ErrorKind;
+use crate::interval::Ivl;
 use crate::math::Affine;
 use crate::vector2d::{Point2, UnitVec2, Vec2};
 use crate::vector3d::{Point3, UnitVec3, Vec3};
@@ -327,6 +328,33 @@ impl Frame {
         self.dir_to_local(p - self.origin).to_point()
     }
 
+    /// Enclose the local coordinates of `p` when the frame is a signed
+    /// permutation of the coordinate axes. A component equal to the point
+    /// interval zero then certifies equality in that coordinate, without
+    /// a rounded dot product. Returns `None` for a tilted frame or any
+    /// offset that has no finite enclosure.
+    #[must_use]
+    pub fn signed_axis_offsets(&self, p: Point3) -> Option<Vec3<Ivl>> {
+        let c = self.origin;
+        let component = |axis: UnitVec3| {
+            let d = match axis.as_vec().to_array() {
+                [1., 0., 0.] => Ivl::difference(p.x, c.x),
+                [-1., 0., 0.] => Ivl::difference(c.x, p.x),
+                [0., 1., 0.] => Ivl::difference(p.y, c.y),
+                [0., -1., 0.] => Ivl::difference(c.y, p.y),
+                [0., 0., 1.] => Ivl::difference(p.z, c.z),
+                [0., 0., -1.] => Ivl::difference(c.z, p.z),
+                _ => return None,
+            };
+            d.is_finite().then_some(d)
+        };
+        Some(Vec3::new(
+            component(self.x())?,
+            component(self.y())?,
+            component(self.z())?,
+        ))
+    }
+
     /// The frame components of the world vector `v`: its dot products with x, y and z.
     #[must_use]
     pub fn dir_to_local(&self, v: Vec3) -> Vec3 {
@@ -527,6 +555,31 @@ mod tests {
     use crate::hash::Rng;
 
     const TIGHT: f64 = 8.0 * f64::EPSILON;
+
+    #[test]
+    fn signed_axis_offsets_distinguish_alignment_from_roundoff() {
+        let frame = Frame::from_axes(Point3::new(1.5, 1.5, 2.2), -Vec3::Z, -Vec3::Y).unwrap();
+        let p = Point3::new(1.5, 1.5, 2.125);
+        let d = frame.signed_axis_offsets(p).unwrap();
+        assert_eq!(d.x, Ivl::difference(2.2, 2.125));
+        assert_eq!(d.y, Ivl::from(0.));
+        assert_eq!(d.z, Ivl::from(0.));
+        let off = frame
+            .signed_axis_offsets(Point3::new(p.x.next_up(), p.y, p.z))
+            .unwrap();
+        assert!(off.y.lo > 0.);
+        let tilt = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(1., 1e-16, 0.)).unwrap();
+        assert!(tilt.signed_axis_offsets(p).is_none());
+        let far = Frame::from_axes(Point3::new(-f64::MAX, 0., 0.), Vec3::X, Vec3::Z).unwrap();
+        assert!(
+            far.signed_axis_offsets(Point3::new(f64::MAX, 0., 0.))
+                .is_none()
+        );
+        let tiny = Frame::WORLD
+            .signed_axis_offsets(Point3::new(f64::from_bits(1), 0., 0.))
+            .unwrap();
+        assert!(tiny.x.lo > 0.);
+    }
 
     #[test]
     fn to_world_and_to_local_undo_each_other() {

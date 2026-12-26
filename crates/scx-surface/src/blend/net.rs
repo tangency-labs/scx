@@ -7035,8 +7035,8 @@ impl BlendNet {
     ///
     /// # Errors
     ///
-    /// [`NetError::Refused`] where the net crosses rail joints, or a piece does not begin at
-    /// an end of the net or runs back over it, or is too short to cut; [`NetError::Station`] where a piece's feet have no section; those of the
+    /// [`NetError::Refused`] where the net crosses rail joints and ends on another, or a piece
+    /// does not begin at an end of the net or runs back over it, or is too short to cut; [`NetError::Station`] where a piece's feet have no section; those of the
     /// net's build.
     pub fn closed(&self, closes: &[TangentClose]) -> Result<Self, NetError> {
         self.closed_fine(closes).map(|n| self.coarsened_as(n))
@@ -7057,11 +7057,19 @@ impl BlendNet {
             // close: no tangent close meets its run
             return Err(NetError::Refused);
         }
-        let (t0, t1) = (self.along.min(), self.along.max());
-        if self.joints.iter().any(|j| j.ts.lo > t0 && j.ts.hi < t1) {
-            // a joined net's runs are each a cut blend (research 80 `BL45e`): not run on
-            return Err(NetError::Refused);
-        }
+        // a joined net's runs are each the blend cut to its own side of every joint's line
+        // (research 80 `BL45e`): a piece at an end of the net runs on from the run there. A
+        // net with joints inside that has one at its own end too is refused (row PF9555)
+        let at = JointsAt::of(self.along, &self.joints)?;
+        let runs = match &at {
+            Some(at) if !at.inside.is_empty() => {
+                if at.start.is_some() || at.end.is_some() {
+                    return Err(NetError::Refused);
+                }
+                at.regions(&self.blend, self.along)?
+            }
+            _ => Vec::new(),
+        };
         let mut done: Vec<Laid> = self.laid().collect();
         let mut memo = SectionMemo::new();
         let mut along = self.along;
@@ -7073,7 +7081,9 @@ impl BlendNet {
             if !(at_end || at_start) {
                 return Err(NetError::Refused);
             }
-            let mut from = knot(&self.blend, self.layout, t0, &mut memo, self.how)?;
+            let run = if at_end { runs.last() } else { runs.first() };
+            let blend = run.map_or(&self.blend, |(b, _)| b);
+            let mut from = knot(blend, self.layout, t0, &mut memo, self.how)?;
             // the piece starts on the row the net stores
             let row = if at_end {
                 done.last().and_then(|s| s.rows.last())
@@ -7081,13 +7091,13 @@ impl BlendNet {
                 done.first().and_then(|s| s.rows.first())
             };
             from.q.clone_from(row.ok_or(NetError::Refused)?);
-            let ks = close_knots(&self.blend, self.layout, c, &from, at_end, self.tolerance)?;
+            let ks = close_knots(blend, self.layout, c, &from, at_end, self.tolerance)?;
             let degree = self.degree();
             let mut spans: Vec<Laid> = ks
                 .windows(2)
                 .filter_map(|w| match w {
                     [a, b] => {
-                        let sampled = closing_sampled(&self.blend, self.layout, c, a, b);
+                        let sampled = closing_sampled(blend, self.layout, c, a, b);
                         let proof = SpanProof::Closing {
                             gap: c.gap(),
                             sampled,
