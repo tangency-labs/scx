@@ -275,3 +275,100 @@ fn a_chamfer_cut_again_by_the_next_at_a_corner_keeps_its_name() {
         }
     });
 }
+
+fn rounded_stock(cx: &mut Cx<'_>) -> (Brep, FaceId, f64) {
+    let frame = Frame::new(Point3::new(-10., -10., -10.), Vec3::Z, Vec3::X).unwrap();
+    let b = scx_make::block(&frame, [mm(20.); 3], cx).unwrap().body;
+    let (round, made) = blend(
+        &b,
+        between(&b, facing(&b, Vec3::Z), facing(&b, Vec3::X)),
+        Size::Radius(mm(3.)),
+        cx,
+    );
+    let &[wall] = made.as_slice() else { panic!() };
+    let want = 20. * 20. * 20. - 20. * 9. * (1. - core::f64::consts::FRAC_PI_4);
+    (round, wall, want)
+}
+
+/// A bevel of the arc at a round's end leaves a triangle at either
+/// end of the cone. Both disappear with it, even when only the cone
+/// was picked. The restored end is the original quarter circle.
+#[test]
+fn healing_a_bevel_on_a_rounds_end_restores_the_arc() {
+    modes(|cx| {
+        let (round, wall, want) = rounded_stock(cx);
+        let cap = facing(&round, Vec3::Y);
+        let (cut, _) = blend(&round, between(&round, wall, cap), chamfer(0.5), cx);
+        let cone = cut
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap()
+            .id();
+        let triangles: Vec<_> = cut
+            .faces()
+            .filter(|f| f.uses().count() == 3)
+            .map(scx_brep::Face::id)
+            .collect();
+        let &[a, b] = triangles.as_slice() else {
+            panic!()
+        };
+        for picks in [vec![cone], vec![a, cone], vec![cone, b], vec![b, a, cone]] {
+            let healed = direct::delete_faces(&cut, &picks, cx).unwrap();
+            holds(&healed.body, want, cx);
+            assert_eq!(healed.body.faces().len(), round.faces().len());
+            assert_eq!(healed.body.edges().len(), round.edges().len());
+            for v in round.vertices() {
+                assert!(
+                    healed
+                        .body
+                        .vertices()
+                        .any(|w| v.point().distance(w.point()) < 1e-9)
+                );
+            }
+            for id in [cone, a, b] {
+                assert!(healed.changes.faces.removed.contains(&id));
+            }
+        }
+    });
+}
+
+#[test]
+fn healing_a_bevel_leaves_the_bevel_at_the_other_end() {
+    modes(|cx| {
+        let (round, wall, want) = rounded_stock(cx);
+        let mut tips = between(&round, wall, facing(&round, Vec3::Y));
+        tips.extend(between(&round, wall, facing(&round, -Vec3::Y)));
+        let (both, _) = blend(
+            &round,
+            tips,
+            Size::Chamfer(Chamfer::Distances {
+                first: mm(0.5),
+                second: mm(0.75),
+                along: wall,
+            }),
+            cx,
+        );
+        let cones = both
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cone(_)))
+            .map(scx_brep::Face::id)
+            .collect::<Vec<_>>();
+        let &[a, b] = cones.as_slice() else { panic!() };
+        for picks @ [first, second] in [[a, b], [b, a]] {
+            let one_end = direct::delete_faces(&both, &[first], cx).unwrap();
+            let other = one(&one_end.changes, second);
+            assert_eq!(
+                one_end
+                    .body
+                    .faces()
+                    .filter(|f| f.uses().count() == 3)
+                    .count(),
+                2
+            );
+            let healed = direct::delete_faces(&one_end.body, &[other], cx).unwrap();
+            holds(&healed.body, want, cx);
+            let together = direct::delete_faces(&both, &picks, cx).unwrap();
+            holds(&together.body, want, cx);
+        }
+    });
+}
