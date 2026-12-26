@@ -167057,13 +167057,15 @@ At the left or right knot of the step the blend is one of its two controls; it w
 
 - Cause: the bands beside the rail were not proved, and the pair asked whole is refused. The rail lies on the round to 2e-13, but the round's side was read at the edge's record, 4.85e-6, which is the wall's gap. Its bound is that and the
   link between the two images, 5.02e-6: 9.86e-6 of the allowance's 1e-5, and the slacks took the rest. On main the same sum was 9.66e-6, so it passed by luck of the fit.
-- `band.rs` `fitted` measures both images for this. It sized each side's cap from nine samples; they miss the wall's farthest place, the wall passed its cap, and the round's measurement was dropped with it. Now a side whose middle is
-  measured past its cap is bounded under its own record instead, in the same pass, and the other keeps its own bound. A side that passes its record too leaves both as they were, so a record that states too little gains nothing.
+- `band.rs` `fitted` measures both images for this. It sizes each side's cap from nine samples; they miss the wall's farthest place, the wall passed its cap, and the round's measurement was dropped with it. Now a side past its cap keeps its
+  record and is measured no further, and the other keeps its own bound.
+- A band that rests on one measured side is proved on the edge's share of the pair's budget. Without that share a tapered thread's flank (`024-internal-rc-1-2-taper`), clean before by asking its pair whole, spent the pair's units on
+  its new band and ended undecided.
 - No allowance, cap or count is changed, and nothing is asked of the fit. The bounds are certified as before.
 - **Table:** walls 2.30 to 3.00 by 0.05, 3 degrees out and in, Prove and Sample, 60 shells. Clean at Full: main 52, with PF9321 39, now 52, the same ones, each volume as before to the last digit printed. The 13 were 2.35 to 2.95, drafted out, Sample. The other eight are as on
   main: six refused by the shell (drafted in, 2.40, 2.65 and 2.70), and drafted in at 2.95 the pair of the cavity's top and round undecided in both modes.
 - **Controls** (`faces_cross_rail.rs`): a wall that comes back up through the sheet beside such a rail is found at 2.5 and 5 times the allowance, in both orders, turned and 2 m away; where the rail weaves about the edge the search stops
   undecided. The same verdicts as without the change. A crossing that stays within twice the allowance of the edge is read as the edge's own, before and after.
-- sampled: none. retries: none, one measurement with its two bounds set beforehand. pin: its check asks no pair of faces.
-- slow-downs: that measurement runs on where it used to stop, and finds the bands in return: 2.50 out, Sample, 1.36 M units of the Full check for 1.77 M undecided and 1.30 M on main.
+- sampled: none. retries: none. pin: its check asks no pair of faces.
+- slow-downs: a band that was not tried before spends up to the edge's share, once for each such edge; the pair's grant is as it was. That thread's body: 17.1 s for 10.5 s, one run each on CI.
 - Tests: `a_side_past_its_cap_leaves_the_other_its_own_bound` (red before), `faces_cross_rail.rs`, and PF9321's red test.

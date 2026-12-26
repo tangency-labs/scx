@@ -129,11 +129,12 @@
 //! pieces). A side already within its cap keeps its record unmeasured.
 //! Each side is measured on its own (row `PF9421`, a shelled round's rail fitted 4.95e-6 off
 //! the wall and lying on the round to 2e-13): the samples miss the wall's farthest place, so
-//! its cap is under its true gap, and it keeps its record, 9.83e-6. The edge's record, 4.85e-6, is the
-//! wall's gap and says nothing of the round, whose own bound is measured all the same: the
+//! its cap is under its true gap, and it keeps its record. The edge's record, 4.85e-6, is
+//! the wall's gap and says nothing of the round, whose own bound is measured all the same: the
 //! round's side then holds the images' link, 5.02e-6, and little of its own, whatever share of
 //! its allowance the rail's fit used. Read off the record it held 9.86e-6 before any slack, and
-//! no count proved the bands.
+//! no count proved the bands. A band resting on one measured side is proved on the edge's share
+//! of the pair's budget, so that the pair's asks keep theirs where it does not come out.
 //!
 //! **Stalled sides** (row `PF3223`: a font glyph's walls at its tip, raised on cubics whose
 //! handle is collapsed on the tip). Where the band's side is a side of the face's domain
@@ -1487,9 +1488,9 @@ pub(super) fn banded(
         let mut finer = Finer::of(share);
         // One side alone measured under its cap (`fitted`, row PF9421): its band is proved on the
         // edge's share, so that the pair's asks have theirs where it does not come out in it.
-        // perf: up to that share on a band that was not tried before (a tapered thread's flank,
-        // granted 58,967 units: its link takes 16.6 k, the asks after it 11 k).
-        let mut alone = l.alone.then(|| Finer::of(share));
+        // perf: up to that share on a band that was not tried before (row PF9421: a tapered
+        // thread's body checked in 17.1 s for 10.5 s, one run each).
+        let mut alone = (l.units == Units::Share).then(|| Finer::of(share));
         let mut prove = |l: Laid<'_>, finer: &mut Finer, budget: &mut Budget| {
             let band = |budget: &mut Budget| {
                 band_of(
@@ -1643,9 +1644,18 @@ struct Laid<'a> {
     /// definitions"): its image is linked to the other's directly where that is closer
     /// (row `PF2580`, `band_of`).
     defined: bool,
-    /// One side alone was measured under its cap ([`fitted`], row `PF9421`).
-    alone: bool,
+    units: Units,
     sides: [Side<'a>; 2],
+}
+
+/// What an edge's band is proved on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Units {
+    /// The pair's budget.
+    Pair,
+    /// The edge's share of it: one side alone was measured under its cap ([`fitted`], row
+    /// `PF9421`).
+    Share,
 }
 
 /// The two faces' sides along the shared edge `e` when it is a crease or a smooth joint, each
@@ -1761,7 +1771,7 @@ fn laid_along<'a>(
     // perf: PF2931, also where the least bound is a hair under the allowance: scx-check's
     // own tests 1237.7e9 -> 1271.1e9 instructions (+2.7%), scx-offset's 14561e9 -> 14606e9
     // (+0.3%), no verdict moved (docs/research/88 "PF2931 as built").
-    let mut alone = false;
+    let mut units = Units::Pair;
     if hair_under(least_of(ua.2, ub.2), allowed)
         && let Some(([ga, gb], one)) = fitted(
             surfaces,
@@ -1776,7 +1786,9 @@ fn laid_along<'a>(
     {
         ua.2 = ga;
         ub.2 = gb;
-        alone = one;
+        if one {
+            units = Units::Share;
+        }
     }
     for (((((((found, pcurve, acc), face), surface), bx), ends), face_speeds), pad) in [ua, ub]
         .into_iter()
@@ -1949,7 +1961,7 @@ fn laid_along<'a>(
         refused_unbanded,
         floored,
         defined: false,
-        alone,
+        units,
         sides: [a, b],
     })
 }
@@ -1978,7 +1990,7 @@ fn band_of(
         refused_unbanded,
         floored,
         defined,
-        alone: _,
+        units: _,
         sides: [a, b],
     } = laid;
     let closed = edge.ends()[0] == edge.ends()[1];
@@ -4710,6 +4722,7 @@ mod tests {
                 refused_unbanded: true,
                 floored: false,
                 defined: false,
+                units: Units::Pair,
                 sides,
             };
             let got = band_of(
