@@ -25,12 +25,13 @@ const LOWER: &[&str] = &["SsiError"];
 
 type Key = (String, String);
 
-/// A type's field types, its file's `use` imports (name -> crate), whether `Entity` there is
-/// scx-brep's, and the file.
-type Held = (Vec<syn::Type>, BTreeMap<String, String>, bool, PathBuf);
+/// Resolve field paths later. The syntax and its spans stay on the parsing worker.
+type Mention = (Vec<String>, bool);
+/// Field paths, imports (name -> crate), whether `Entity` there is scx-brep's, and the file.
+type Held = (Vec<Mention>, BTreeMap<String, String>, bool, PathBuf);
 
 #[derive(Default)]
-struct Scan {
+pub(super) struct Scan {
     /// Each type's definitions (a crate may define one name in two modules), by (crate, name).
     types: BTreeMap<Key, Vec<Held>>,
     located: BTreeSet<Key>,
@@ -134,18 +135,20 @@ fn scan_items(
                 }
             }
             syn::Item::Enum(e) if !is_test(&e.attrs) => {
-                let tys = e
-                    .variants
-                    .iter()
-                    .flat_map(|v| v.fields.iter().map(|f| f.ty.clone()))
-                    .collect();
+                let mut tys = Vec::new();
+                for field in e.variants.iter().flat_map(|v| &v.fields) {
+                    mentions(&field.ty, &mut tys);
+                }
                 scan.types
                     .entry((krate.to_string(), e.ident.to_string()))
                     .or_default()
                     .push((tys, uses.clone(), brep_entity, file.to_path_buf()));
             }
             syn::Item::Struct(s) if !is_test(&s.attrs) => {
-                let tys = s.fields.iter().map(|f| f.ty.clone()).collect();
+                let mut tys = Vec::new();
+                for field in &s.fields {
+                    mentions(&field.ty, &mut tys);
+                }
                 scan.types
                     .entry((krate.to_string(), s.ident.to_string()))
                     .or_default()
@@ -251,11 +254,7 @@ impl Scan {
         if !seen.insert((key.clone(), held.3.clone())) {
             return None;
         }
-        let mut ms = Vec::new();
-        for t in &held.0 {
-            mentions(t, &mut ms);
-        }
-        ms.iter().find_map(|(segs, generic)| {
+        held.0.iter().find_map(|(segs, generic)| {
             let last = segs.last().map_or("", String::as_str);
             // a crate's own type of the same name (scx-mesh's `VertexId`) is not the model's
             if let Some((k, defs)) = self.resolve(&key.0, held, segs) {
@@ -284,7 +283,7 @@ impl Scan {
 }
 
 /// Crates that depend on scx-brep, and scx-brep itself.
-fn scoped_crates(root: &Path) -> Result<Vec<String>, String> {
+pub(super) fn scoped_crates(root: &Path) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(root.join("crates")).map_err(|e| e.to_string())? {
         let dir = e.map_err(|e| e.to_string())?.path();
@@ -308,32 +307,71 @@ fn scoped_crates(root: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn scan(root: &Path) -> Result<Scan, String> {
-    let mut scan = Scan::default();
-    for krate in scoped_crates(root)? {
+/// Only the sorted source paths selected by this lint are eligible, including any
+/// files outside the module tree. Keep file order for duplicate definitions.
+pub(super) struct Files(BTreeMap<PathBuf, Option<Scan>>);
+
+impl Files {
+    pub(super) fn new(root: &Path, krate: &str) -> Result<Self, String> {
         let mut files = Vec::new();
-        super::rust_files(&root.join("crates").join(&krate).join("src"), &mut files)?;
-        files.sort();
-        for f in files {
-            let s = f.to_string_lossy();
-            if s.contains("/tests/") || s.ends_with("/tests.rs") {
-                continue;
-            }
-            let text = super::read(&f)?;
-            let parsed = syn::parse_file(&text).map_err(|e| format!("{}: {e}", f.display()))?;
-            let mut uses = BTreeMap::new();
-            for item in &parsed.items {
-                if let syn::Item::Use(u) = item {
-                    imports(&u.tree, None, &mut uses);
-                }
-            }
-            let brep_entity =
-                krate == "scx-brep" || uses.get("Entity").is_some_and(|k| k == "scx-brep");
-            let shown = f.strip_prefix(root).unwrap_or(&f).to_path_buf();
-            scan_items(&krate, &shown, &parsed.items, &uses, brep_entity, &mut scan);
+        super::rust_files(&root.join("crates").join(krate).join("src"), &mut files)?;
+        Ok(Self(
+            files
+                .into_iter()
+                .filter(|f| {
+                    let s = f.to_string_lossy();
+                    !s.contains("/tests/") && !s.ends_with("/tests.rs")
+                })
+                .map(|p| (p, None))
+                .collect(),
+        ))
+    }
+
+    pub(super) fn record(&mut self, root: &Path, krate: &str, file: &Path, ast: &syn::File) {
+        if let std::collections::btree_map::Entry::Occupied(mut entry) =
+            self.0.entry(file.to_owned())
+            && entry.key().as_os_str() == file.as_os_str()
+        {
+            *entry.get_mut() = Some(scan_file(root, krate, file, ast));
         }
     }
-    Ok(scan)
+
+    pub(super) fn scan(self, root: &Path, krate: &str) -> Result<Scan, String> {
+        let mut scan = Scan::default();
+        for (file, found) in self.0 {
+            let part = match found {
+                Some(part) => part,
+                None => scan_file(root, krate, &file, &crate::syntax::parse(&file)?),
+            };
+            scan.extend(part);
+        }
+        Ok(scan)
+    }
+}
+
+impl Scan {
+    fn extend(&mut self, other: Self) {
+        for (k, v) in other.types {
+            self.types.entry(k).or_default().extend(v);
+        }
+        self.errors.extend(other.errors);
+        self.located.extend(other.located);
+        self.prints.extend(other.prints);
+    }
+}
+
+fn scan_file(root: &Path, krate: &str, f: &Path, parsed: &syn::File) -> Scan {
+    let mut scan = Scan::default();
+    let mut uses = BTreeMap::new();
+    for item in &parsed.items {
+        if let syn::Item::Use(u) = item {
+            imports(&u.tree, None, &mut uses);
+        }
+    }
+    let brep_entity = krate == "scx-brep" || uses.get("Entity").is_some_and(|k| k == "scx-brep");
+    let shown = f.strip_prefix(root).unwrap_or(f);
+    scan_items(krate, shown, &parsed.items, &uses, brep_entity, &mut scan);
+    scan
 }
 
 /// The owed list: `crate Type` lines, `#` comments.
@@ -351,7 +389,18 @@ fn allow_list(root: &Path) -> Result<BTreeSet<Key>, String> {
 }
 
 pub fn check(root: &Path) -> Result<String, String> {
-    let scan = scan(root)?;
+    let scans = scoped_crates(root)?
+        .into_iter()
+        .map(|krate| Files::new(root, &krate)?.scan(root, &krate))
+        .collect::<Result<_, _>>()?;
+    report(root, scans)
+}
+
+pub(super) fn report(root: &Path, scans: Vec<Scan>) -> Result<String, String> {
+    let mut scan = Scan::default();
+    for s in scans {
+        scan.extend(s);
+    }
     let allowed = allow_list(root)?;
     let mut bad = String::new();
     let mut needing = BTreeSet::new();
@@ -393,6 +442,37 @@ pub fn check(root: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_files_retain_sorted_order_and_include_unreferenced_sources() {
+        let root = std::env::temp_dir().join(format!("xtask-located-{}", std::process::id()));
+        let src = root.join("crates/x/src");
+        std::fs::create_dir_all(&src).unwrap();
+        let later = src.join("z.rs");
+        let earlier = src.join("a.rs");
+        let err = "impl std::error::Error for E {}";
+        std::fs::write(&earlier, err).unwrap();
+        std::fs::write(&later, err).unwrap();
+        let tests = src.join("tests.rs");
+        std::fs::write(&tests, "impl std::error::Error for TestOnly {}").unwrap();
+        let mut files = Files::new(&root, "x").unwrap();
+        files.record(&root, "x", &later, &syn::parse_file(err).unwrap());
+        let scan = files.scan(&root, "x").unwrap();
+        assert_eq!(
+            scan.errors[&("x".into(), "E".into())],
+            Path::new("crates/x/src/z.rs")
+        );
+        // Keep the original string-based selection even on hosts using backslashes.
+        let path = tests.to_string_lossy();
+        assert_eq!(
+            scan.errors.contains_key(&("x".into(), "TestOnly".into())),
+            !path.contains("/tests/") && !path.ends_with("/tests.rs")
+        );
+        std::fs::write(&earlier, "broken! {").unwrap();
+        let bad = Files::new(&root, "x").unwrap().scan(&root, "x");
+        assert!(bad.is_err_and(|e| e.contains("a.rs:")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn coordinates_in_a_literal() {
