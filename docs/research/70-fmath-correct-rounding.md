@@ -131,6 +131,51 @@ tail is evaluated to `2^-52.5 |r|^3`. The probe saw `2^-74.7` and `2^-66.95`. Th
 - For `e = 0`, `|h| < 2^-9` gets a relative ball at `2^-65.5`. Elsewhere the ball is
   `abs + 2^-98 |h|`, with `abs` = `2^-72.5`, `2^-71.94` or `2^-73.68` in each function's units.
 
+**12-26: `ln`, `log2` and `log10` have a fast path of their own**, `fast_ln`, for every normal `x` above 0.
+It is within `2^-65` relative. The text above now holds for `ln_rare`, `log2_rare` and `log10_rare`: these are
+the three functions as they were. They take over where the rounding test of the fast path fails, 1 call in
+2,000 (seen on 10 million random inputs), and for the arguments that are not normal or not above 0.
+
+- **The reduction.** `x = 2^k m` with `m` in `[0.708, 1.418)`, and `ln(x) = k ln(2) - ln(c) + ln(1 + r)`, with
+  `r = m c - 1` and `|r| < 0.0053`. The table has 128 rows. Its numbers `c` have at most 9 significant bits, so
+  no step of `fast_ln` needs a fused multiply-add: `m` splits into 24 places and a rest, and both products
+  with `c` are exact.
+- **The series** goes to `r^9`. The half square is exact for the 24 places, and a short product adds the rest.
+- **`log2` and `log10`** multiply the pair of `fast_ln` by `1/ln(2)` or `1/ln(10)` in two parts. The product adds
+  less than `2^-98`, so the same test holds. An exact result, such as `log2(8)`, passes the test.
+- **Next to 1** the test fails more frequently: `1 + d` with a small `d` has a logarithm near a tie, because `d`
+  has few bits.
+- **The other functions do not change.** `ln_1p`, `log` to any base, `powf`, `ln_gamma` and the inverse
+  hyperbolic functions still use `split`, through `ln_dd` and its relatives.
+- **The last phase does not change.** `accurate::ln`, `accurate::log2` and `accurate::log10` take what the
+  double-double phase leaves: 128 bits, and then 512. It is the same code as before.
+- **What decides at the end of the ladder.** For `ln` and `log2`, V. Lefèvre and J.-M. Muller (the paper of §4.1,
+  tables 5 and 7, properties 2 and 4) searched all doubles. An error below `2^-118` is sufficient to round
+  `ln x` correctly, and below `2^-109` for `log2 x`. The 512-bit phase resolves `2^-464`. That paper has no
+  search for `log10`. There, no result is a midpoint (§5), but that 512 bits always decide has no published
+  search that we know. The nearest of the vendored cases is `2^-115.3` from a midpoint. If 512 bits did not
+  decide, `ziv` would return its 512-bit value rounded, as for every function.
+- **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits. The function before
+  had the same limit. The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 29 µs on x86-64
+  and 99 µs on wasm32 (before: 28 µs and 95 µs; the fast path comes first now). Of the 1,000 vendored worst cases, 128 bits decide 513 of
+  `ln`, 520 of `log2` and 480 of `log10`, and 512 bits decide 487, 450 and 519. The other 30 and 1 are exact.
+- **The speed** before and after is in the docs of `log.rs`. The rows of the three functions in §6 are of the
+  functions before.
+- **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `ln-1`. It covers `fast_ln`, `times`, and `ln`, `log2` and
+  `log10` where the rounding test passes: such a value is the logarithm rounded to nearest. For `log2` and
+  `log10` it is about the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the
+  two texts and the table.
+- **What is not proved.** `ln_rare`, `log2_rare` and `log10_rare` as they are here, with `accurate`: the
+  repository has a proof of a later text of them. The same is true of the product without an FMA,
+  `two_prod_split`, which `log2` and `log10` use on wasm32. Tests cover these parts.
+- **How to run it again.** As in §4.1, in a checkout of that tag, with `--part ln`.
+- **The source.** The numbers `c` are those of Rattle (commit `3237c149`), and `fast_ln` follows its logarithm.
+  Rattle has fused multiply-adds in the reduction and the series, and `fast_ln` has none. Our `log2` and
+  `log10` differ from Rattle's. `docs/06-licence-and-source.md` and `NOTICE` record the source.
+- **Seen.** The functions before and these agree bit for bit, each on 100 million random inputs on x86-64,
+  101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`, and on the vendored worst cases.
+
 ### 4.2a `exp_m1`, `ln_1p`, `log`, `asinh`, `acosh`, `atanh` (12-22, PF5073)
 
 | path | bound | radius |

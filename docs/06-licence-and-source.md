@@ -56,6 +56,12 @@ Rules that follow, until Brett says otherwise:
   written for this repository. No code, constant or table is copied from Fushimi, Rattle or CORE-MATH. The
   method, a table of sines and short series of the rest, is well known, and these three also use it. The
   table and the parts of `pi/128` were computed with exact rational numbers.
+- The fast path of `ln`, `log2` and `log10` has parts of Rattle (<https://github.com/anthropics/rattle>, commit
+  `3237c149`), Apache-2.0, Copyright 2026 Anthropic PBC (read 2026-12-26). In `crates/scx-num/src/fmath/`,
+  the numbers `c` of `ln_table.rs` are those of Rattle's `tables/log.rt`, and `fast_ln` in `log.rs` follows
+  its `log.rt`, both in `rattle/library/core/src/num/elementary/`. Those two files follow Arm's optimized
+  routines and CORE-MATH (both MIT). `NOTICE` has all these notices. The logarithms `-ln(c)` of the table were
+  calculated here, and nothing in these functions is from Fushimi.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101
