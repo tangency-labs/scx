@@ -267,12 +267,14 @@ pub enum BuildError {
     },
     /// A ring (a `TORUS`, an area turned about an axis beside it) whose hole is no wider than what
     /// the document tells apart: its constructor would close the hole to a point, and the body
-    /// touch itself there, which the file does not say.
+    /// touch itself there, which the file does not say. Also an area that comes as near its axis at
+    /// a point and is not known to meet it there, as closely as the file's numbers are kept: what
+    /// accuracy the file states does not make a hole a touch.
     RingCloses {
         /// The solid.
         entity: u64,
-        /// The radius of the hole, mm.
-        hole: f64,
+        /// The radius of the hole, mm; `None` where that is not known.
+        hole: Option<f64>,
         /// The document's zone, mm: the hole is to be wider.
         zone: f64,
     },
@@ -439,7 +441,20 @@ impl fmt::Display for BuildError {
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
             Self::Solid { entity, cause } => write!(f, "solid #{entity}: {cause}"),
             Self::Area { entity, cause } => write!(f, "area #{entity}: {cause}"),
-            Self::RingCloses { entity, hole, zone } => write!(
+            Self::RingCloses {
+                entity,
+                hole: None,
+                zone,
+            } => write!(
+                f,
+                "solid #{entity} comes within the {zone:e} mm the document tells apart of its axis \
+                 at a point, and is not known to meet it there"
+            ),
+            Self::RingCloses {
+                entity,
+                hole: Some(hole),
+                zone,
+            } => write!(
                 f,
                 "solid #{entity} is a ring round a hole of radius {hole:e} mm, not over the \
                  {zone:e} mm the document tells apart"

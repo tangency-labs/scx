@@ -13,17 +13,20 @@
 //! and so are the entities of its [`Built`](crate::Built).
 
 mod area;
+mod touch;
 
 use std::f64::consts::TAU;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, pinched};
+use scx_brep::{Brep, Pinch, pinched};
+use scx_curve::Curve;
 use scx_make::{
     MakeError, Orientation, Path, PathFrame, Piece, Shape, Span, Turn, block, cone, cylinder,
     extrude_arcs_joined, revolve_arcs_joined, sphere, sweep_joined, torus, wedge,
 };
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -41,6 +44,7 @@ use crate::import::{BuildError, Note};
 use crate::units::Resolved;
 use crate::{ImportedBody, ShellPlan, SolidOrSheet};
 use area::Area;
+use touch::{Near, Touch};
 
 /// Whether the body `#id` is given by its construction.
 pub(crate) fn is_constructed(ex: &Exchange, id: u64) -> bool {
@@ -76,10 +80,6 @@ enum Primitive {
     /// The box from the frame's origin that is so long in x at the end of its y.
     Wedge(Frame, [f64; 3], f64),
 }
-
-/// How far, relative to where they are, the numbers of an area on its axis may put it beside it: what
-/// turning and scaling them rounds.
-const ROUNDED: f64 = 1e-12;
 
 /// The solid `#id` in millimetres, its placement made a frame.
 ///
@@ -208,18 +208,18 @@ pub(crate) fn build(
                 let (hole, zone) = (major - minor, cx.doc.resolution().zone().mm());
                 // `torus` makes one of these a horn torus.
                 if hole <= zone {
-                    let entity = body.entity;
+                    let (entity, hole) = (body.entity, Some(hole));
                     return Err(BuildError::RingCloses { entity, hole, zone });
                 }
             }
             cx.metered(work, |cx| primitive(of, cx))
         }
         Plan::Extruded(area, by) => {
-            let region = area.region(ex, context, cx, work)?;
+            let (region, _) = area.region(ex, context, cx, work)?;
             cx.metered(work, |cx| extruded(&region, &area.frame, by, cx))
         }
         Plan::Revolved(area, angle, written) => {
-            let region = area.region(ex, context, cx, work)?;
+            let (region, pieces) = area.region(ex, context, cx, work)?;
             let reach = Area::reach(&region, cx.stop, work)?;
             let off = area.off_plane(reach);
             if off.is_nan() || off > near(context) {
@@ -240,17 +240,13 @@ pub(crate) fn build(
             }
             let made = cx.metered(work, |cx| revolved(&region, &area.frame, angle, cx));
             if let Ok(made) = &made {
-                let rounded =
-                    ROUNDED * ((area.frame.origin() - Point3::ORIGIN).length() + reach.far);
-                for at in pinches(made) {
-                    let height = (at - area.frame.origin()).dot(area.frame.y().as_vec());
-                    let hole = Area::hole(&region, height, zone);
-                    if hole > rounded {
-                        let entity = solid;
-                        return Err(BuildError::RingCloses { entity, hole, zone });
-                    }
-                    notes.push(Note::PinchedOnAxis { solid, at });
-                }
+                notes.extend(pinched_on_axis(
+                    made,
+                    solid,
+                    &area,
+                    (&region, &pieces),
+                    (work, cx),
+                )?);
             }
             made
         }
@@ -266,10 +262,38 @@ pub(crate) fn build(
     })
 }
 
-/// The points at which `body` touches itself alone.
-fn pinches(body: &Brep) -> impl Iterator<Item = Point3> + '_ {
-    let at = |of: scx_brep::Pinch| Some(body.vertex(of.vertex)?.point());
-    pinched(body).into_iter().filter_map(at)
+/// A note for each point at which `made`, the solid `#solid` of `area` turned, touches itself alone.
+///
+/// # Errors
+///
+/// [`BuildError::RingCloses`] where the area is not known to meet its axis there: `made` has a hole
+/// closed that the file may have.
+fn pinched_on_axis(
+    made: &Brep,
+    solid: u64,
+    area: &Area,
+    (region, pieces): (&CurveRegion, &[(Curve, Extent1d)]),
+    (work, cx): (&mut Budget, &Cx<'_>),
+) -> Result<Vec<Note>, BuildError> {
+    let at = |of: Pinch| Some(made.vertex(of.vertex)?.point());
+    let points: Vec<Point3> = pinched(made).into_iter().filter_map(at).collect();
+    if points.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (frame, zone) = (&area.frame, cx.doc.resolution().zone().mm());
+    let near = Near::of(pieces, region, frame, zone, (work, cx.stop))?;
+    let note = |at: Point3| {
+        let height = (at - frame.origin()).dot(frame.y().as_vec());
+        match near.at(height, work)? {
+            Touch::Proved => Ok(Note::PinchedOnAxis { solid, at }),
+            Touch::Open(hole) => Err(BuildError::RingCloses {
+                entity: solid,
+                hole,
+                zone,
+            }),
+        }
+    };
+    points.into_iter().map(note).collect()
 }
 
 /// The region of the plane of `frame` moved by `by`.

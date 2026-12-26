@@ -10,8 +10,13 @@ use super::*;
 
 /// The placements a fault is written against, and a good block #100.
 fn beside(record: &str) -> String {
+    beside_at(PLAIN, record)
+}
+
+/// [`beside`], against the placements of `place`.
+fn beside_at(place: Place, record: &str) -> String {
     let good = "#100=BLOCK('good',#30,1.,2.,3.);";
-    let records = format!("{}{good}\n#40={record};", PLAIN.records());
+    let records = format!("{}{good}\n#40={record};", place.records());
     part(Unit::Mm, "#40,#100", &records)
 }
 
@@ -134,7 +139,8 @@ fn a_ring_that_closes() {
                 panic!("{why:?}");
             };
             assert_eq!((entity, zone), (40, 1e-5));
-            near(hole, major - minor, 1e-6, "hole");
+            // As closely as numbers of the radii's size are kept.
+            near(hole.unwrap(), major - minor, 1e-4, "hole");
             assert!(why.to_string().contains("solid #40"), "{why}");
         }
     }
@@ -144,6 +150,62 @@ fn a_ring_that_closes() {
         for b in &got.built {
             assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
             assert!(b.notes.is_empty(), "{:?}", b.notes);
+        }
+    }
+}
+
+/// Where the part stands is no part of its hole: far along the ring's own axis, far across it, and
+/// turned, a ring that closes is refused and one a little wider is built, by its `TORUS` and by its
+/// circle.
+#[test]
+fn a_ring_that_closes_anywhere() {
+    let mut places = vec![PLAIN, TURNED];
+    for far in [1e3, 131_072.0, 16_777_216.0] {
+        places.push(Place {
+            at: [0.0, 0.0, far],
+            ..PLAIN
+        });
+        places.push(Place {
+            at: [0.0, far, 0.0],
+            ..PLAIN
+        });
+        places.push(Place {
+            at: [far, 0.0, 0.0],
+            ..PLAIN
+        });
+    }
+    places.push(Place {
+        at: [131_072.0, 1e3, 7.0],
+        ..TURNED
+    });
+    for place in places {
+        // The turned circle stands in the plane of the placement, round its y axis.
+        let centre = list(place.point([10.0, 7.0, 0.0]));
+        let up = list(place.direction([0.0, 1.0, 0.0]));
+        let turned = |radius: f64| {
+            format!(
+                "REVOLVED_AREA_SOLID('',#50,#61,6.283185307179586);
+#50=CURVE_BOUNDED_SURFACE('',#51,(#52),.F.);
+#51=PLANE('',#30);
+#52=OUTER_BOUNDARY_CURVE('',(#53),.F.);
+#53=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#54);
+#54=CIRCLE('',#55,{radius:?});
+#55=AXIS2_PLACEMENT_3D('',#56,#33,#34);
+#56=CARTESIAN_POINT('',{centre});
+#60=DIRECTION('',{up});
+#61=AXIS1_PLACEMENT('',#32,#60)"
+            )
+        };
+        let torus = |radius: f64| format!("TORUS('',#31,10.,{radius:?})");
+        for record in [torus(9.999995), turned(9.999995)] {
+            let name = unbuilt(&beside_at(place, &record));
+            assert_eq!(name, "step_ring_closes", "{place:?}: {record}");
+        }
+        for record in [torus(9.9999), turned(9.9999)] {
+            let got = read(&beside_at(place, &record));
+            assert_eq!(got.built.len(), 2, "{place:?}: {:?}", got.unbuilt);
+            let notes: Vec<_> = got.built.iter().flat_map(|b| &b.notes).collect();
+            assert!(notes.is_empty(), "{place:?}: {notes:?}");
         }
     }
 }

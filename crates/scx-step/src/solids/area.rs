@@ -249,44 +249,6 @@ impl Area {
         Ok(most)
     }
 
-    /// How far (mm) `region`, turned to a body that touches itself on the axis at `height`, is from
-    /// the axis there: what its constructor took for none, within `zone`.
-    pub(super) fn hole(region: &CurveRegion, height: f64, zone: f64) -> f64 {
-        let mut widest = 0.0_f64;
-        // Two, for a place at the zone itself and rounded.
-        let mut place = |off: f64, at: f64| {
-            if off <= 2.0 * zone && (at - height).abs() <= 2.0 * zone {
-                widest = widest.max(off);
-            }
-        };
-        for s in region.region.outer().segments() {
-            for p in [s.start(), s.end()] {
-                place(p.x.abs(), p.y);
-            }
-            // A round one comes nearest between its ends too. Any other that does is refused.
-            let (centre, radius) = match *s {
-                Segment::Circle { centre, radius, .. } => (centre, radius),
-                Segment::Arc { centre, start, .. } => {
-                    (centre, hypot(start.x - centre.x, start.y - centre.y))
-                }
-                _ => continue,
-            };
-            let off = centre.x.abs() - radius;
-            let runs_there = s.bounds().is_none_or(|of| {
-                let near = if centre.x > 0.0 {
-                    of.min().x
-                } else {
-                    -of.max().x
-                };
-                near <= off + zone
-            });
-            if runs_there {
-                place(off.abs(), centre.y);
-            }
-        }
-        widest
-    }
-
     /// How far (mm) the axis was from the area's plane, at most, as far out as the area reaches. No
     /// point of the solid is farther than twice that from where the axis as the file writes it has
     /// it.
@@ -300,7 +262,8 @@ impl Area {
         }
     }
 
-    /// The region of the area's plane, on what is left of `work`.
+    /// The region of the area's plane, on what is left of `work`, and the curves of the file it is
+    /// made of.
     ///
     /// # Errors
     ///
@@ -312,7 +275,7 @@ impl Area {
         context: &Resolved,
         cx: &mut Cx<'_>,
         work: &mut Budget,
-    ) -> Result<CurveRegion, BuildError> {
+    ) -> Result<(CurveRegion, Vec<(Curve, Extent1d)>), BuildError> {
         let pieces = curves::pieces(ex, context, &self.bounds, cx, work)?;
         let zone = cx.doc.resolution().zone().mm();
         // As the regions join them: in whatever order they stand. No more loops than pieces.
@@ -337,7 +300,7 @@ impl Area {
                 fault(AreaFault::Curves(cause))
             })?;
         match (found.pop(), found.len()) {
-            (Some(region), 0) => Ok(region),
+            (Some(region), 0) => Ok((region, pieces)),
             (_, others) => Err(fault(AreaFault::Parts(others + 1))),
         }
     }

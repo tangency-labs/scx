@@ -750,6 +750,107 @@ fn a_disc_that_touches_its_axis() {
     }
 }
 
+/// Whether an area meets its axis is the same wherever the part stands: far off its plane, along the
+/// axis, across it and turned, a corner on the axis is a point where two cones meet, and one 1e-7 or
+/// 5e-6 beside it, to either side, is not.
+#[test]
+fn a_corner_beside_its_axis_anywhere() {
+    let corners = |x: f64| [[x, 0.0], [5.0, -3.0], [5.0, 3.0]];
+    let mut places = vec![PLAIN, TURNED];
+    for far in [1e3, 131_072.0, 16_777_216.0] {
+        places.push(Place {
+            at: [0.0, 0.0, far],
+            ..PLAIN
+        });
+        places.push(Place {
+            at: [0.0, far, 0.0],
+            ..PLAIN
+        });
+        places.push(Place {
+            at: [far, 0.0, 0.0],
+            ..PLAIN
+        });
+    }
+    places.push(Place {
+        at: [131_072.0, 1e3, 7.0],
+        ..TURNED
+    });
+    for place in places {
+        let got = turned_polygon(place, Unit::Mm, &corners(0.0), TAU);
+        let [b] = &got.built[..] else {
+            panic!("{place:?}: {:?}", got.unbuilt);
+        };
+        assert!(
+            matches!(b.notes[..], [Note::PinchedOnAxis { solid: 40, .. }]),
+            "{place:?}: {:?}",
+            b.notes
+        );
+        for beside in [1e-7, 5e-6, -1e-7] {
+            let got = turned_polygon(place, Unit::Mm, &corners(beside), TAU);
+            assert!(got.built.is_empty(), "{place:?}, {beside}");
+            let BuildError::RingCloses { hole, .. } = got.unbuilt[0].why else {
+                panic!("{place:?}, {beside}: {:?}", got.unbuilt[0].why);
+            };
+            match hole {
+                // At 16777216 the file's number is kept to 4e-9.
+                Some(hole) => assert!((hole - beside).abs() < 5e-9, "{place:?}: {hole}"),
+                None => assert!(beside < 0.0, "{place:?}, {beside}"),
+            }
+        }
+    }
+}
+
+/// A circle drawn as a rational spline that touches the axis: at a point the file gives it is said
+/// to, and where it does so between two of them, and nothing the file has is known to be on the
+/// axis, it is refused.
+#[test]
+fn a_spline_that_touches_its_axis() {
+    for (turned, known) in [(0.0, true), (0.25 * PI, false)] {
+        let mut d = Draft::new(PLAIN);
+        let points: Vec<u64> = (0..9)
+            .map(|k| {
+                let (a, r) = (
+                    turned + 0.25 * PI * f64::from(k % 8),
+                    if k % 2 == 0 { 5.0 } else { 5.0 * 2.0f64.sqrt() },
+                );
+                // The third quarter point is on the axis as it is written, not as it is rounded.
+                let x = if known && k == 4 {
+                    0.0
+                } else {
+                    5.0 + r * cos(a)
+                };
+                d.point([x, 2.0 + r * sin(a)])
+            })
+            .collect();
+        let refs = Draft::refs(&points);
+        let w = 0.5f64.sqrt();
+        let curve = d.add(&format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({refs}),.UNSPECIFIED.,.T.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.)CURVE()\
+             GEOMETRIC_REPRESENTATION_ITEM()\
+             RATIONAL_B_SPLINE_CURVE((1.,{w:?},1.,{w:?},1.,{w:?},1.,{w:?},1.))\
+             REPRESENTATION_ITEM(''))"
+        ));
+        let of = d.in_curve(curve);
+        let text = PLAIN.records() + &d.revolved(REVOLVED, of, Y, TAU);
+        let got = read(&part(Unit::Mm, "#40", &text));
+        if known {
+            assert_eq!(got.built.len(), 1, "{:?}", got.unbuilt);
+            let notes = &got.built[0].notes[..];
+            assert!(
+                matches!(notes, [Note::PinchedOnAxis { solid: 40, .. }]),
+                "{notes:?}"
+            );
+        } else {
+            let why = &got.unbuilt[0].why;
+            assert!(
+                matches!(why, BuildError::RingCloses { hole: None, .. }),
+                "{why:?}"
+            );
+        }
+    }
+}
+
 /// How far an area reaches is asked of its curves, not of the box they are in. An axis that leans
 /// out of the plane by 5e-7 is 0.00075 mm off it at the arc of a quarter disc of radius 1500 about
 /// its point, which is near enough; the corner of the disc's box is 2121 mm away and no part of
