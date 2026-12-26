@@ -487,6 +487,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-raised-top-join-on-a-curvature-round-nets-refused`](#pin-raised-top-join-on-a-curvature-round-nets-refused): a rounded plate's flat top pulled up and joined, over a curvature-continuous round, is refused when the faces are NURBS.
 - [`drum-rim-six-holes-shell-wall-folds`](#drum-rim-six-holes-shell-wall-folds): a drum whose rounded rim six holes break out through is refused a shell (`WallFolds`) that builds without the rounds, and with one or two holes.
 - [`tapered-top-pushed-to-its-point-refused`](#tapered-top-pushed-to-its-point-refused): a tapered block's three- or five-sided top pushed out to where its walls meet, or past it, is refused `EdgeVanishes` by `offset_faces` and `transform_face`.
+- [`walls-moved-past-a-recess-at-a-ridge-refused`](#walls-moved-past-a-recess-at-a-ridge-refused): walls moved until a round notch over their edge parts into two windows, or two windows join, are refused, or give a wrong body.
 - [`offset-refused-where-a-recess-splits-the-face`](#offset-refused-where-a-recess-splits-the-face): a face moved in until a round recess cuts it in two is refused.
 - [`moved-wall-refused-at-a-pin-or-hole-it-touches`](#moved-wall-refused-at-a-pin-or-hole-it-touches): a wall moved out is refused where its foot round just touches a pin or a hole, and where the wall itself comes over a pin.
 
@@ -8207,6 +8208,19 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7192, PF7388): keeps the face where the edge would be off the blend by more than the resolution, no finding at check. Narrower or better held strips go in both.
 - Evidence: scx-blend `tests/narrow_wall_strip.rs` and `tests/rim_full_width.rs`; research 88, "PF7387 and PF7388 as built".
 - Row: none for the pin (scx right). Seen: pin bce254529d.
+### `walls-moved-past-a-recess-at-a-ridge-refused`
+
+**Walls moved out until a round notch over their shared edge parts into two windows, or in until two windows join, are refused, and two moved in together can give a wrong body without an error.**
+
+- Input: the 20 mm cube about the origin less the ball of radius 5.5 at (0, 7, 6); the sides +y and -x offset out by 1 together, or +y alone.
+- Truth: the same ball cut from the block of the final size (solidcore's own Boolean builds it).
+- solidcore (e5dbdcde30, the application's fixes on, run): refused, `NotManifoldSolid`; +y back in from the larger block, `LoopsCross`.
+  The way back is worse: both sides of the block x -11..10, y -10..11, z -10..10 in by 1 together gives a body it calls valid of 7353.775864, the truth 7429.438490.
+  Of 250 random edits of this kind it built 1 right, 19 wrong without an error (10 to 330 mm3 off) and refused 230.
+- What a user sees: a wall beside a scooped-out edge cannot be dragged past the point where the scoop leaves the edge.
+- scx (PF9896): builds both ways. Exactly at contact it refuses.
+- Row: none (scx right). Evidence: crates/scx-offset/tests/direct/vanish.rs `walls_pass_a_stationary_recess_at_a_ridge`.
+
 ### `offset-refused-where-a-recess-splits-the-face`
 
 **solidcore refuses to move a face in once a spherical recess would cut it in two, though the same solid modelled at its final size is plain.**

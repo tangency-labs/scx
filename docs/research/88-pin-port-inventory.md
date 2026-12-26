@@ -171433,3 +171433,26 @@ stood there, up to 4e-3 mm off either ruling at radius 4, clean at Full, without
 - Still refused by name, as on main: a bore leaning by 1e-13 to 0.05, by either sign, two bores in the bevel, a bore that crosses the bevel's end, one whose floor the bevel cuts, a boss, a second solid in the body, spline faces with promotion on or off, and a stop that leaves a width of 1e-7 or 1e-9 at the edge.
 - Not touched: two bores that overlap, whose web is lifted over the top (PF9669, 10 rows, the same on main and in solidcore); a ball touched in one point, which cannot be closed from there.
 - Tests: scx-offset `direct/vanish.rs`, four, and three beside the plan. sampled: none. retries: none. slow-downs: none; the corners of the bevel are looked at only where no recess was found on its edges.
+
+## PF9896 as built (12-26, PR #682)
+
+Flat walls moved past a stationary ball recess, so that a notch over a ridge parts into two windows or two windows join.
+`direct/feature/ridge/shift.rs` heals the ball out of the stock, moves the walls together and cuts the same ball again, as
+PF9522 does for a ball that moves itself.
+
+- **Decided from the input.** Filter: the ball's distance to the lines of two walls changes sign. Then on the healed stock,
+  before it is moved (`stands`): convex, plane faces only, each corner in its new place on its own three walls and inside
+  all others. Then the ridges as segments, before and after, with every corner, wall and ridge off the ball by more than the
+  zone. Any of these missing: the ordinary edit, as before. Once the ball is cut its answer is final, a refusal too.
+- **A wall in pieces** (the ball has parted the top) is one wall of the healed stock. All its pieces picked and sent to one
+  plane move it; one piece, or pieces sent a step apart, are left to the ordinary edit. Planes apart within the resolution,
+  or on two frames, are one: the least face id's serves the cut and the chart, whatever the order of the picks.
+- **Allowances.** A scaled body's straight edges carry `Measured` records, and the healed ridge needs plain ones.
+  `measured_lines` takes a record off only where the stored line is within the zone of both walls and both vertices, by
+  enclosures: rounding far from the origin counts against it. An edge that is really off keeps the body out of this route.
+- **Out of scope**, answered as before: contact, a corner in the ball, a ball in two faces (a tip cut loose), any other
+  curved face, a stock that is not convex or loses a wall, one piece of a parted wall.
+- **Table:** 300 random blocks, a third with a slanted wall, 16 edits each, asked in both pick orders where they move more
+  than one face: 8060 requests. Of the 3767 that part or join at a ridge main
+  builds 397 right, now 2529; none that main builds is lost or has another volume. Truth: slices of the half-spaces less the
+  ball. Tests: scx-offset `tests/direct/vanish.rs`. sampled: none. retries: none.
