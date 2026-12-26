@@ -146,6 +146,14 @@ establish clearance. For a signed result use `distance_at`, which can return
 `Answer::Undecided`. Box callers can use `Aabb::from_points` and `corners`.
 The prototype field arrays remain available for packed evaluation.
 
+### Batched STEP queries on WebGPU
+
+The optional [device example](examples/step_filter/README.md) filters
+point/radius rows using integer face boxes on WebGPU. It replays every
+unresolved row at its original coordinates on the same registered solid.
+Choose a strict threshold test or try signed distances and projections
+for points with a unique nearest Cartesian plane interior.
+
 ## From a field back to a body
 
 Use `solid.native_body(&registry, &doc, &mut budget, &stop)` to replay material
