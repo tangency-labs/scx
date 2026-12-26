@@ -933,16 +933,16 @@ fn a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_sampled() {
 /// and a hair past it.
 const NEARLY_CLOSED: [(f64, f64); 2] = [(2.0, 1.4125), (2.0, 1.412_966)];
 
-/// The sizes left out above. Under Prove they build, on the torus in both modes. 1.4125 built under
-/// Sample too while the ring's net was cut at its seam into two faces; it is one face 0.992 of a
-/// turn round since row `PF5973`, with the bevel's rail at both ends of its window.
+/// Row `PF8842`: the sizes left out above, and 1.415. The second bevel's rail leaves the ring's face
+/// at a slant, and under Sample the ring's net against that bevel was refused (`Unresolved`) at these
+/// sizes when the row was written.
 #[test]
-#[ignore = "PF8842: under Sample the ring's net against the second bevel is Unresolved, 8.4e-6 at the bevels' near meeting"]
 fn a_turned_slit_s_nurbs_twin_is_chamfered_where_the_bevels_nearly_pass_sampled() {
-    let sizes: Vec<_> = (TURNED.into_iter())
+    let mut sizes: Vec<_> = (TURNED.into_iter())
         .filter(|&(tilt, s, _)| NEARLY_CLOSED.contains(&(tilt, s)))
         .collect();
     assert_eq!(sizes.len(), 2);
+    sizes.push((2.0, 1.415, 69_018.729_595));
     let sampled = (Proofs::Sample, Proofs::Sample);
     turned_slits(&sizes, sampled, &[], true);
 }

@@ -164890,7 +164890,7 @@ sampled: none. retries: none.
   0.6, 1.2 and 1.5); the other four were only seen to build with it.
 - The proving check leaves the two bevels' pair open on three of the 13, and its sampled arm finds nothing there: tilt 2 at 1.41 and 1.4125, which are
   proved with PF8080's cure (tried on a merge), and tilt 15 at 1.41, which is not (PF8736, the same place as on the torus).
-- Open: tilt 2 at 1.412966, `Unresolved` at 8.4e-6 where the two chamfers have just passed each other (PF8842; an ignored test, no lab point has that
+- Open: tilt 2 at 1.412966, `Unresolved` at 8.4e-6 where the two chamfers have just passed each other (PF8842, builds since, see PF5973's section; no lab point has that
   size). And where the branch's own bound of 2.2e-5 comes from.
 - Test: `a_crossing_past_a_side_is_held_within_the_zone`, just under and just over the bar and the zone.
 - retries: none. perf: at such a span only, seven more readings of both images.
@@ -168113,7 +168113,7 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - Owed: the round of 1 on two leaning walls written as nets (bore 5.5, turned 45), under Prove, leaves one pair of the check undecided where main leaves none: the crossing of the two walls themselves, under the round and past both trims, is not certified (row PF8686). The body and its volume are right.
 - Refused again: a torus with a slit turned 2 degrees, on nets, both rims chamfered 1.4125, under Sample: `Unresolved`, 8.4e-6, the ring's net against the second bevel.
   PF7393's change alone built it, with the ring's net cut at its seam into two faces. The ring is one face 0.992 of a turn round now, and the bevel's rail lies at both ends of its window:
-  every side is decided and two stretches are found, and the pair is left unresolved after that. Row PF8842 has it, with 1.412966. Under Prove both build.
+  every side is decided and two stretches are found, and the pair is left unresolved after that. Row PF8842 had it, with 1.412966; both build under Sample on main 12eae4ae33 with this set. Under Prove both build.
 - Not here: a rail that crosses a line of each wall at one station (row PF6964), so under Prove the tangent walls' twin is refused at that knot line, where main refused it at the tangent corner.
 - sampled: no new site. retries: none. splits: none. slow-downs: a fit for each edge the cut face's net has no exact pcurve of; an enclosure for two readings of one vertex a rounding apart.
 ## PF9081 as built (2026-12-25): a grooved ring cut in pieces is chamfered as the uncut ring
