@@ -12,12 +12,13 @@
 //! # Speed
 //!
 //! MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, before the fast path and after,
-//! for `x` in `[-10, 10]`: `n = 3` 20 ns and 9 ns, `n = 8` 23 ns and 12 ns, `n = 17` 33 ns and
-//! 18 ns, a random `n` in `[-8, 8]` 29 ns and 22 ns. `powi` is slower than before where `x^|n|` is
-//! outside `2^-900` to `2^900` and `|n|` is from 3 to 4,096 (or `n` is -2), because it then takes
-//! both paths. For `x` and `n` of random bits, a call takes 175 ns (before: 157 ns). The slowest
-//! call seen takes 3 µs, as before (research note 70, section 4.6). The figures for `powi` in the
-//! docs of `fmath` are of the function before.
+//! for `x` from -10 to 10: `n = 3` 20 ns and 10 ns, `n = 8` 23 ns and 13 ns, `n = 17` 34 ns and
+//! 19 ns, a random `n` from -8 to 8 29 ns and 22 ns. `powi` is slower than before where only the
+//! power `x^|n|` is outside `2^-900` to `2^900`, because it then takes both paths. An `x` outside
+//! that range, also 0 and the infinities, goes to [`powi_rare`] at once: 0 takes 6 ns (before:
+//! 4 ns). For `x` and `n` of random bits, a call takes 178 ns (before: 160 ns). The slowest call
+//! seen takes 3 µs, as before (research note 70, section 4.6). The figures for `powi` in the docs
+//! of `fmath` are of the function before.
 
 use super::pow::powi_rare;
 use crate::eft::{fast_two_sum, two_prod_err};
@@ -90,7 +91,8 @@ pub(super) fn powi(x: f64, n: i32) -> f64 {
         return ONE / x;
     }
     let count = n.unsigned_abs();
-    if count <= LARGEST {
+    let a = x.abs();
+    if count <= LARGEST && LEAST <= a && a <= MOST {
         let (h, l) = power(x, count);
         let size = h.abs();
         if LEAST <= size && size <= MOST {

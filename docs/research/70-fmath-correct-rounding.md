@@ -264,7 +264,8 @@ and roots that fail the test go out of line. So `hypot` got cheaper.
 - **The test** is that of §2, `h + l e == h`, with `e = 1 + 129 2^-18`. It leaves about 1 power in 2,000
   (seen: 1,490 of 3 million).
 - **The limits.** `|n|` is at most 4,096, and `x^|n|` is from `2^-900` to `2^900`. Every step moves away
-  from 1. So a last power in this range shows that no step before it lost bits or overflowed.
+  from 1. So a last power in this range shows that no step before it lost bits or overflowed. An `x` outside
+  the range, also 0 and the infinities, goes to the slow path at once.
 - **The slow path does not change.** `powi_rare` takes the arguments that the limits or the test leave. It
   has the double-double of before, its test, and then `accurate::powi`: the check for exact powers, 128 bits,
   and then 512.
@@ -279,10 +280,11 @@ and roots that fail the test go out of line. So `hypot` got cheaper.
   a reciprocal. The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases of
   `pow` that have a whole `y`: 3 µs on x86-64 and 13 µs on wasm32, before and now. The function before had
   the same limit, without the fast path.
-- **Cost.** The docs of `whole_power.rs` give the time of a call before and after. Outside `2^-900` to
-  `2^900` a call takes both paths and is slower than before. The `powi` row of §6 is of the function before.
+- **Cost.** The docs of `whole_power.rs` give the time of a call before and after. Where only the power is
+  outside `2^-900` to `2^900`, a call takes both paths and is slower than before. The `powi` row of §6 is of
+  the function before.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
-  <https://github.com/mattiasgronlund/scx-profs>, tag `powi-1`. It covers all functions of `whole_power.rs`:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `powi-2`. It covers all functions of `whole_power.rs`:
   a value that the fast path returns is `x^n` rounded to nearest. This holds on the targets where
   `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts.
 - **What is not proved.** `powi_rare` and `accurate::powi` as they are here (the repository has proofs of
