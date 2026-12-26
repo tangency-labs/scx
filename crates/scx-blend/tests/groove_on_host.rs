@@ -1485,10 +1485,10 @@ fn a_slit_rod_is_chamfered_at_option_f_under_prove() {
 
 /// Row `PF6375`: the same solids with every face on its NURBS image, whose net starts along the
 /// rod's side, so that each rail crosses the start. The volumes are the integral's as they are.
-/// Two rows are [`the_slit_rods_nurbs_twins_still_open`]'s.
+/// One row is [`a_slit_rods_nurbs_twin_leaves_one_crossing_open`]'s.
 #[test]
 fn a_slit_rods_nurbs_twin_has_both_rims_chamfered_at_option_f() {
-    let rods = [&RODS[..18], &RODS[19..21], &RODS[22..]].concat();
+    let rods = [&RODS[..18], &RODS[19..]].concat();
     rods_at_option_f(&rods, Proofs::Sample, true);
 }
 
@@ -1499,20 +1499,15 @@ fn a_slit_rods_nurbs_twin_is_chamfered_at_option_f_under_prove() {
     rods_at_option_f(&rods, Proofs::Prove, true);
 }
 
-/// What the twins of [`RODS`] do not reach yet (row `PF9023`). A hair short of the size at which the
-/// bevels run round, the two walls' parts are not united on nets and the chamfer is refused by name;
-/// turned 0.1 the body is at its volume with nothing found wrong, but the check leaves one crossing
-/// of the two bevels undecided.
+/// What the twins of [`RODS`] do not reach yet (row `PF9023`): turned 0.1 the body is at its volume with
+/// nothing found wrong, but the check leaves one crossing of the two bevels undecided.
 #[test]
-fn the_slit_rods_nurbs_twins_still_open() {
+fn a_slit_rods_nurbs_twin_leaves_one_crossing_open() {
     let made = |(z_a, leans, tilt, s, _): (f64, [f64; 2], f64, f64, f64)| {
         let body = leaning(0.0, false, z_a, leans, tilt, Proofs::Sample);
         let edges = rims(&body);
         chamfer_nets(&on_nets(&body), &edges, s, (false, Proofs::Sample))
     };
-    let got = made(RODS[21]).map(|b| vol(&b));
-    let named = |e: &InsertError| e.to_string().contains("two rims is not cut");
-    assert!(got.as_ref().is_err_and(named), "{got:?}");
     let (out, want) = (made(RODS[18]).unwrap(), RODS[18].4);
     assert!((vol(&out) - want).abs() < volume_within(5.0, 1.2));
     let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());

@@ -409,9 +409,12 @@ fn against(b: &Brep, out: Result<Brep, InsertError>, want: f64) -> Option<String
     match out {
         Err(e) => Some(format!("{e}, not {want:.6}")),
         Ok(out) => {
-            let (took, clean) = (vol(b) - vol(&out), clean(&out));
-            (!clean || (took - want).abs() > 1e-6 * want)
-                .then(|| format!("took {took:.6}, not {want:.6}, clean {clean}"))
+            let took = vol(b) - vol(&out);
+            let r = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+            (!r.is_clean() || (took - want).abs() > 1e-6 * want).then(|| {
+                let (found, open) = (&r.list, &r.undecided);
+                format!("took {took:.6}, not {want:.6}, found {found:?}, undecided {open:?}")
+            })
         }
     }
 }

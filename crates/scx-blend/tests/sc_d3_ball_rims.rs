@@ -502,7 +502,7 @@ impl Hole {
 /// an upright plate stays a sphere in the twin of the whole part. The
 /// wall left as it is stays what it was. With geometry promotion disabled no net is read as a
 /// plane: the chamfers roll on the nets, their sheets trimmed at the side, within 1e-6 of the
-/// volume they take off, and so does one round (row `PF8635`); the other rounds are refused.
+/// volume they take off, and so do two rounds of the bore (row `PF8635`); the other rounds are refused.
 #[test]
 fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     let cases = [
@@ -517,6 +517,7 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     assert!((Hole::Bore.taken(6.0, false, 2.0) - 69.286_654).abs() < 1e-6);
     let ball = Hole::Ball([0.0, 0.0, 1.0]).taken(6.0, false, 2.0);
     assert!((ball - 62.128_810_801).abs() < 1e-7, "{ball}");
+    let mut rounds = Vec::new();
     for (hole, gap) in cases {
         let plate = block([-20.0, gap - 30.0, -10.0], [40.0, 30.0, 10.0]);
         let plain = cut(&plate, &hole.tool());
@@ -570,11 +571,12 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
                         cx,
                     );
                     let done = done.map(|b| b.done.body);
-                    let one_round = (hole, gap, *nets) == (Hole::Bore, 5.5, "planes");
-                    if !promoted && round && !one_round {
-                        let e = refused(done);
-                        assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
-                        continue;
+                    if !promoted && round {
+                        if let Err(e) = &done {
+                            assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
+                            continue;
+                        }
+                        rounds.push(format!("{hole:?} {gap} {nets}"));
                     }
                     let after = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
                     sound(&case, &after);
@@ -586,6 +588,7 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
             }
         }
     }
+    assert_eq!(rounds, ["Bore 6 planes", "Bore 5.5 planes"]);
 }
 
 /// The first positive root of `(1 + x) cos x = 1`: the line of a chamfer `x` times a ball's
