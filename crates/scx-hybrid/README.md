@@ -194,3 +194,7 @@ builds a 56 mm flange with a 30 mm hub, 16 mm bore and four 5 mm bolt holes
 on a 30 mm square. It reopens the field definition, builds the native body,
 exports AP242, imports the text into a new body and binds that body in the
 field registry. It checks membership at 13 points before creating the file.
+
+For batches of existing STEP files, the [signed-distance benchmark](examples/step_corpus.md)
+records preparation failures, undecided probes, per-query work and timing.
+It also includes four dimensioned plate cases with an independent distance check.
