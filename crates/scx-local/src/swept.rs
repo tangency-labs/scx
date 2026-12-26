@@ -191,7 +191,7 @@ fn dot(a: Vec3, b: Vec3) -> Ivl {
 }
 
 /// The signed height of `at` over `from` along `z`, its rounding enclosed.
-fn height(at: Point3, from: Point3, z: Vec3) -> Ivl {
+pub(crate) fn height(at: Point3, from: Point3, z: Vec3) -> Ivl {
     let i = |x: f64| Ivl::new(x, x);
     (i(at.x) - i(from.x)) * i(z.x) + (i(at.y) - i(from.y)) * i(z.y) + (i(at.z) - i(from.z)) * i(z.z)
 }

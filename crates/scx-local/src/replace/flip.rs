@@ -36,10 +36,11 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Surface, Torus};
 
 use super::{Work, absent};
 use crate::error::{LocalDefect, LocalError};
+use crate::swept::height;
 
 /// An edge whose new ends cross, flipped (module docs).
 pub(super) struct Flip {
@@ -200,30 +201,81 @@ fn advances(c: &Curve, span: Extent1d, axis: Vec3, zone: f64) -> bool {
         > 0.
 }
 
+/// A plane as stored: its origin and its normal.
+type Stored = (Point3, Vec3);
+
+/// The signed distance of `x` from the plane as stored, along the plane's own normal, enclosed:
+/// an origin far out in the plane widens it, and never moves it.
+fn stands(x: Point3, (at, n): Stored) -> Ivl {
+    height(x, at, n) / n.map(Ivl::from).norm()
+}
+
+/// The wall cuts the ring in two disjoint ovals, one on either side of the plane through the
+/// ring's axis and the wall's normal.
+///
+/// For each minor angle the wall cuts the corresponding parallel circle twice: the circle at the
+/// tube's centre reaches `R |z x n|` along the wall's normal, and the minor angle moves either
+/// extreme by at most the tube's radius. An enclosure that leaves this open says no.
+fn two_ovals(ring: &Torus, wall: Stored, tol: f64) -> bool {
+    let (z, n) = (ring.frame().z().map(Ivl::from), wall.1.map(Ivl::from));
+    let off = Ivl::from(stands(ring.frame().origin(), wall).mag());
+    let near = off + Ivl::from(ring.minor().mm()) + Ivl::from(tol);
+    let reach = Ivl::from(ring.major().mm()) * z.cross(n).norm() / (z.norm() * n.norm());
+    near.hi < reach.lo
+}
+
+/// The lid, square to the ring's axis, touches the ring along a circle: its height over the
+/// ring's centre is the tube's radius, to `tol` over the whole enclosure.
+fn rests(ring: &Torus, lid: Stored, tol: f64) -> bool {
+    let h = stands(ring.frame().origin(), lid);
+    (Ivl::new(h.mig(), h.mag()) - Ivl::from(ring.minor().mm())).mag() <= tol
+}
+
+/// How far `x` lies to one side of the plane through the ring's axis and the wall's normal,
+/// which parts the two ovals of [`two_ovals`].
+fn beside(x: Point3, ring: &Torus, wall: Stored) -> Ivl {
+    let along = (ring.frame().z().map(Ivl::from)).cross(wall.1.map(Ivl::from));
+    let (x, o) = (x.to_vec().map(Ivl::from), ring.frame().origin().to_vec());
+    let o = o.map(Ivl::from);
+    Vec3::new(x.x - o.x, x.y - o.y, x.z - o.z).dot(along) / along.norm()
+}
+
+/// The wall went from one side of `x` to the other, by more than `off` on either: `old` and
+/// `new` its planes, their normals the same way.
+fn swept(x: Point3, [old, new]: [Stored; 2], off: f64) -> bool {
+    let (before, after) = (stands(x, old), stands(x, new));
+    (before.lo > off && after.hi < -off) || (before.hi < -off && after.lo > off)
+}
+
 impl Work<'_, '_> {
-    // For each minor angle the wall cuts the corresponding parallel
-    // circle twice. Indeed the circle at the tube centre has projected
-    // radius R |z x n| along the wall normal n. Changing the minor
-    // angle changes either extreme by at most the tube radius.
-    // The wall therefore cuts the ring in two disjoint ovals.
+    /// The one moved wall, a plane moved along itself: its planes before and after, each with
+    /// its own normal, the new one turned to the old one's side where its chart is reversed.
+    fn moved_wall(&self) -> Option<(FaceId, [Stored; 2])> {
+        if self.new.len() != 1 {
+            return None;
+        }
+        let (&wall, now) = self.new.iter().next()?;
+        let (old, (at, n)) = (plane(self.body.face(wall)?.surface())?, plane(now)?);
+        let new = (at, if n.dot(old.1) < 0. { -n } else { n });
+        (old.1.cross(n).length() <= 128. * f64::EPSILON).then_some((wall, [old, new]))
+    }
+
+    /// Whether the edge between `pair`, its ends at `ends`, is such a stop: the direction it can
+    /// run one way along, on the wall before and on the wall after.
+    // The wall cuts the ring in two disjoint ovals ([`two_ovals`]).
     // The cap touches the
     // ring along a circle. From that contact to the bevel, only the
     // arc on one side of the tube can run monotonically along the
     // cap/wall line. The rest of the oval goes past a turning point.
-    fn round_stop(&self, pair: [FaceId; 2], ends: [FaceId; 2]) -> Option<Vec3> {
-        if self.new.len() != 1 {
-            return None;
-        }
-        let (&wall, Surface::Plane(now)) = self.new.iter().next()? else {
-            return None;
-        };
+    fn round_stop(&self, pair: [FaceId; 2], ends: [FaceId; 2]) -> Option<[Vec3; 2]> {
+        let (wall, walls) = self.moved_wall()?;
         let (across, along, along_wall) = if pair.contains(&wall) {
             (pair, ends, true)
         } else {
             (ends, pair, false)
         };
         let round = across.into_iter().find(|&f| f != wall)?;
-        let Surface::Torus(torus) = self.surface(round)? else {
+        let Surface::Torus(ring) = self.surface(round)? else {
             return None;
         };
         let ((Surface::Cone(c), Surface::Plane(cap)) | (Surface::Plane(cap), Surface::Cone(c))) =
@@ -231,25 +283,18 @@ impl Work<'_, '_> {
         else {
             return None;
         };
-        let (base, n) = plane(self.body.face(wall)?.surface())?;
-        let z = torus.frame().z().as_vec();
-        let origin = torus.frame().origin();
-        let radius = torus.major().mm();
-        let tube = torus.minor().mm();
+        let z = ring.frame().z().as_vec();
+        let lid = (cap.frame().origin(), cap.frame().z().as_vec());
         let eps = 128. * f64::EPSILON;
         if !across.contains(&wall)
-            || !radius.is_finite()
-            || n.cross(now.frame().z().as_vec()).length() > eps
-            || n.cross(c.frame().z().as_vec()).length() > eps
-            || z.cross(cap.frame().z().as_vec()).length() > eps
-            || ((cap.frame().origin() - origin).dot(z).abs() - tube).abs() > self.tol
-            || [base, now.frame().origin()].iter().any(|&p| {
-                (p - origin).dot(n).abs() + tube + self.tol >= radius * z.cross(n).length()
-            })
+            || walls[0].1.cross(c.frame().z().as_vec()).length() > eps
+            || z.cross(lid.1).length() > eps
+            || !rests(ring, lid, self.tol)
+            || !walls.iter().all(|&w| two_ovals(ring, w, self.tol))
         {
             return None;
         }
-        Some(if along_wall { z.cross(n) } else { n })
+        Some(walls.map(|(_, n)| if along_wall { z.cross(n) } else { n }))
     }
 
     /// The squeezes and flips of the touched edges, or of the changed ones alone
@@ -313,7 +358,7 @@ impl Work<'_, '_> {
                     && let Some((round, _, _)) = corner(body, e, held.id(), sides)?
                     && let Some((wall, _, _)) = corner(body, e, moving.id(), sides)?
                     && self.new.contains_key(&wall)
-                    && let Some(dir) = self.round_stop(sides, [round, wall])
+                    && let Some([dir, _]) = self.round_stop(sides, [round, wall])
                     && advances(curve, *interval, dir, zone)
                 {
                     out.squeezed.push((e, held.id(), moving.id()));
@@ -409,7 +454,7 @@ impl Work<'_, '_> {
                 && far.is_none()
                 && let Some((end0, _, _)) = corner(body, e, v0, [w, a])?
                 && let Some((end1, _, _)) = corner(body, e, v1, [w, a])?
-                && let Some(dir) = self.round_stop([w, a], [end0, end1])
+                && let Some([dir, _]) = self.round_stop([w, a], [end0, end1])
                 && advances(curve, *interval, dir, zone)
             {
                 out.squeezed.push((e, v0, v1));
@@ -618,13 +663,17 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let sides = [s0, s1];
-        let Some(axis) = self.round_stop(faces, sides) else {
+        let Some([axis, new_axis]) = self.round_stop(faces, sides) else {
+            return Ok(None);
+        };
+        // The other ridge runs between the other two faces.
+        let Some([_, link_axis]) = self.round_stop(sides, faces) else {
             return Ok(None);
         };
         let zone = self.res.zone().mm();
         let from = edge.start().point();
         let to = edge.end().point();
-        if (places[1] - places[0]).dot(axis) * (to - from).dot(axis).signum() >= -zone
+        if (places[1] - places[0]).dot(new_axis) * (to - from).dot(axis).signum() >= -zone
             || !advances(curve, *interval, axis, zone)
         {
             return Ok(None);
@@ -641,13 +690,7 @@ impl Work<'_, '_> {
         };
         // The stationary triple point must actually have been swept
         // by the wall. Both ridges stay on its side of the ring.
-        let Some((&wall, now)) = self.new.iter().next() else {
-            return Ok(None);
-        };
-        let Some((old, n)) = body.face(wall).and_then(|f| plane(f.surface())) else {
-            return Ok(None);
-        };
-        let Some((new, _)) = plane(now) else {
+        let Some((wall, walls)) = self.moved_wall() else {
             return Ok(None);
         };
         let fixed = if w == wall {
@@ -659,44 +702,46 @@ impl Work<'_, '_> {
         } else {
             from
         };
-        let before = (fixed - old).dot(n);
-        let after = (fixed - new).dot(n);
-        // The point is known no better than it stands on its three surfaces. The faces of the
-        // ridge that are not the wall hold it, as does the one across.
+        // How far the point found stands off its three surfaces, the faces of the ridge that
+        // are not the wall and the one across. That is a residual at this point and no bound on
+        // where a nearly tangent corner lies: a wall nearer to it than that is not decided.
         let mut off = 0.0_f64;
         for f in [w, a, s0, s1].into_iter().filter(|&f| f != wall) {
             let s = self.surface_of(f)?.clone();
-            off = off.max(self.foot(&s, fixed)?.1);
+            off = off.max(match plane(&s) {
+                Some(flat) => stands(fixed, flat).mag(),
+                None => self.foot(&s, fixed)?.1,
+            });
         }
-        if before.abs() <= off || after * before.signum() >= -off {
+        if !swept(fixed, walls, off) {
             return Ok(None);
         }
-        let Some(axis2) = self.round_stop(sides, faces) else {
-            return Ok(None);
-        };
-        let (support, along) = if faces.contains(&wall) {
-            (faces, axis)
-        } else {
-            (sides, axis2)
-        };
+        let support = if faces.contains(&wall) { faces } else { sides };
         let Some(round) = support.into_iter().find(|&f| f != wall) else {
             return Ok(None);
         };
         let Surface::Torus(ring) = self.surface_of(round)? else {
             return Ok(None);
         };
-        let side = |x: Point3| (x - ring.frame().origin()).dot(along);
-        if [from, to, p, q, places[0], places[1]]
-            .into_iter()
-            .any(|x| side(x) * side(fixed).signum() <= self.tol)
-        {
+        // Every end on one oval's side, the old ends by the old wall and the new by the new.
+        let [old, new] = walls;
+        let at = [
+            (from, old),
+            (to, old),
+            (p, new),
+            (q, new),
+            (places[0], new),
+            (places[1], new),
+        ]
+        .map(|(x, wall)| beside(x, ring, wall));
+        if !(at.iter().all(|s| s.lo > self.tol) || at.iter().all(|s| s.hi < -self.tol)) {
             return Ok(None);
         }
         let Some(section) = self.ridge_curve(e, sides, [p, q])? else {
             return Ok(None);
         };
         let (link, span) = &section.curve;
-        if !advances(link, *span, axis2, zone) {
+        if !advances(link, *span, link_axis, zone) {
             return Ok(None);
         }
         Ok(Some(Flip {
@@ -906,4 +951,88 @@ pub(super) fn place(
         EdgeUse::new(e, sense, UseGeom::Point(Point2::new(0.0, 0.0))),
     );
     Ok(sense)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// 2^-13 and 2^34.
+    const SMALL: f64 = 1.0 / 8192.0;
+    const FAR: f64 = 17_179_869_184.0;
+
+    /// A wall turned by 2^-46 with its origin 2^34 down in it passes the origin on the side it
+    /// came from, 2^-13 away: read along the old wall's normal it had gone past.
+    #[test]
+    fn a_wall_with_a_far_origin_is_read_along_its_own_normal() {
+        let tilt = Vec3::new(1.0, 1.0 / 70_368_744_177_664.0, 0.0);
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let old = (Point3::new(-0.1, 0.0, 0.0), Vec3::X);
+        // Short of the point, and past it: the same two planes by a far origin and by a near one.
+        for (x, passed) in [(-SMALL, false), (SMALL, true)] {
+            let far = (Point3::new(x + 2.0 * SMALL, -FAR, 0.0), tilt);
+            let near = (Point3::new(x, 0.0, 0.0), tilt);
+            for new in [far, near] {
+                assert_eq!(swept(o, [old, new], 0.0), passed, "{new:?}");
+            }
+            assert!((stands(o, far).mid() + x).abs() < 1e-15);
+        }
+    }
+
+    /// A wall 9.00005 from the centre of a ring of 10 with a tube of 1 misses the ring's inner
+    /// circle. Rounded from an origin 5e12 out it stood 8.9995 away.
+    #[test]
+    fn a_wall_with_a_far_origin_does_not_cut_the_ring_twice_by_rounding() {
+        let ring = |x: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Torus::new(
+                f,
+                Length::from_mm(10.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap()
+        };
+        let n = Vec3::new(0.6, 0.8, 0.0);
+        let far = (
+            Point3::new(4_398_046_511_104.0, -3_298_534_883_316.751_5, 0.0),
+            n,
+        );
+        let c = ring(-0.002_44);
+        let off = stands(c.frame().origin(), far);
+        assert!(
+            off.lo <= -9.000_047_984_375 && -9.000_047_984_375 <= off.hi,
+            "{off:?}"
+        );
+        let near = (c.frame().origin() + n * 9.000_047_984_375, n);
+        assert!(!two_ovals(&c, far, 2e-5) && !two_ovals(&c, near, 2e-5));
+        // The ring 0.1 mm nearer to the wall: cut twice, by either origin.
+        let c = ring(0.164_226_666);
+        let near = (c.frame().origin() + n * 8.900_047_984, n);
+        assert!(two_ovals(&c, far, 2e-5) && two_ovals(&c, near, 2e-5));
+    }
+
+    /// A lid turned by 2^-46 with its origin 2^34 out lies 2^-12 from where its height along the
+    /// ring's axis puts it; an origin too far out to decide says no.
+    #[test]
+    fn a_lid_with_a_far_origin_is_read_along_its_own_normal() {
+        let ring = Torus::new(
+            Frame::WORLD,
+            Length::from_mm(10.0),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let tilt = Vec3::new(0.0, 1.0 / 70_368_744_177_664.0, 1.0);
+        let lid = |z: f64, y: f64| (Point3::new(0.0, y, z), tilt);
+        assert!(rests(&ring, lid(1.0 + 2.0 * SMALL, -FAR), 2e-5));
+        assert!(rests(&ring, lid(1.0, 0.0), 2e-5));
+        assert!(!rests(&ring, lid(1.0, -FAR), 2e-5));
+        assert!(!rests(&ring, lid(1.0 + 2.0 * SMALL, 0.0), 2e-5));
+        let n = Vec3::new(0.0, 0.6, 0.8);
+        let far = (Point3::new(0.0, -4e15, 3e15), n);
+        assert!(!rests(&ring, far, 2e-5));
+    }
 }
