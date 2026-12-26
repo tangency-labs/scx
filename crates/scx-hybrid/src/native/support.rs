@@ -94,6 +94,37 @@ pub(super) fn radial_edge(
     Ok(false)
 }
 
+// At a sphere pole the end arc of its parameterisation continues.
+// Bound every point of that continuation over one full longitude turn,
+// including the pole itself. The width cap limits the search only.
+pub(super) fn pole_band(face: scx_brep::Face<'_>) -> Option<scx_num::extent3d::Extent3d> {
+    use scx_num::{extent2d::Extent2d, extent3d::Extent3d};
+    use scx_nurbs_surface::ParamAxis::V;
+    let mut band: Option<Extent3d> = None;
+    for (end, above) in [(0., true), (1., false)] {
+        let mut extra = 0_f64;
+        for u in face.uses() {
+            if u.geom().overrun(V, end, above, 0.).is_none() {
+                extra = extra.max(u.geom().overrun(V, end, above, 8. * f64::EPSILON)?);
+            }
+        }
+        if extra > 0. {
+            let (lo, hi) = if above {
+                (-extra, 0.)
+            } else {
+                (1., (1. + extra).next_up())
+            };
+            let strip = face
+                .surface()
+                .box_over(Extent2d::from_bounds(0., lo, 1., hi)?)?;
+            band = Some(band.map_or(strip, |b| b.union(strip)));
+        }
+    }
+    let band = band?;
+    band.is_contained_by(&face.surface_box()?, 0.)
+        .then_some(band)
+}
+
 // Account for the rim's recorded deviation and the coincidence zone.
 // Recompute an upper endpoint for distance to the *other* witness from
 // its coordinates, also retaining the kernel's distance if larger.

@@ -47,6 +47,8 @@ pub struct BrepSolid {
     index: Option<index::FaceIndex>,
     // Indexed in full snapshot order, even when the initial search prunes faces.
     round_domains: Vec<bool>,
+    // Stored only for reflected spherical strips that we could enclose.
+    pole_bands: std::collections::BTreeMap<FaceId, (Extent3d, f64)>,
     legacy_limit: Option<u64>,
     bounds: Aabb,
     primitive: Option<Primitive>,
@@ -79,9 +81,10 @@ fn within_latitudes(face: Face<'_>) -> bool {
         scx_surface::Surface::Cone(c) => face
             .uses()
             .all(|u| u.geom().stays(V, c.pole().v, c.slope() > 0.)),
-        scx_surface::Surface::Sphere(_) => face
-            .uses()
-            .all(|u| u.geom().stays(V, 0., true) && u.geom().stays(V, 1., false)),
+        scx_surface::Surface::Sphere(_) => face.uses().all(|u| {
+            u.geom().overrun(V, 0., true, 0.).is_some()
+                && u.geom().overrun(V, 1., false, 0.).is_some()
+        }),
         _ => true,
     }
 }
@@ -127,11 +130,24 @@ impl BrepSolid {
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
         let boxes = body.faces().map(index::cover).collect::<Option<Vec<_>>>();
-        let round_domains = body.faces().map(within_latitudes).collect();
+        let round_domains: Vec<_> = body.faces().map(within_latitudes).collect();
+        let pole_bands = body
+            .faces()
+            .zip(&round_domains)
+            .filter(|(face, within)| {
+                !**within && matches!(face.surface(), scx_surface::Surface::Sphere(_))
+            })
+            .filter_map(|(face, _)| {
+                let band = support::pole_band(face)?;
+                let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
+                Some((face.id(), (band, rim)))
+            })
+            .collect();
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
             boxes,
             round_domains,
+            pole_bands,
             primitive: Primitive::recognize(&body),
             body,
             faces,
@@ -232,6 +248,17 @@ impl BrepSolid {
                 // interior extremum can improve the numerical witness.
                 if (gap.is_finite() && gap.mig() >= hit.distance.mm())
                     || support::radial_edge(face, s, p, budget, stop)?
+                {
+                    continue;
+                }
+                // The rim search has visited and charged every use.
+                // The ordinary meridian argument applies on the nominal
+                // patch up to the pole. Its cut and the reflected part
+                // must both be strictly farther than the witness.
+                if exterior
+                    && (0.0..=1.).contains(&foot.uv.y)
+                    && let Some((strip, rim)) = self.pole_bands.get(&id)
+                    && support::farther(Ivl::from(strip.separation_lower(p)), p, hit, zone, *rim)
                 {
                     continue;
                 }
