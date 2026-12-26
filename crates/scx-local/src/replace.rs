@@ -1112,7 +1112,9 @@ fn seams_turned_clear(
     };
     let (done, touched) = match replace_parting(&cleared.body, &aligned, known, cx) {
         Ok(made) => made,
-        Err(e) if e.spent() => return Err(e),
+        // a defect of the rerun, a stop or a spent budget is not hidden by the first refusal
+        // (PF9764)
+        Err(e) if !e.makes_no_body() => return Err(e),
         Err(_) => return Ok(None),
     };
     cx.scratch.owe(Owed::PinRetry, None);
@@ -1166,8 +1168,9 @@ fn replace_parting(
     };
     match replace_parted(body, parted, with, known, cx) {
         Err(e @ LocalError::Refused(_)) => Err(e),
-        // a stop or a spent budget is the rerun's answer, never the first refusal (PF6291)
-        Err(e) if e.spent() => Err(e),
+        // a stop, a spent budget (PF6291) or a defect (PF9764) is the rerun's answer, never the
+        // first refusal
+        Err(e) if !e.makes_no_body() => Err(e),
         Err(_) => Err(refused),
         held => {
             cx.scratch.owe(Owed::ScxRetry, None);

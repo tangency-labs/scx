@@ -213,6 +213,8 @@ fn offset_unsaid(
             Err(LocalError::Boolean(scx_boolean::BooleanError::Exhausted { .. })) => {
                 return Err(OffsetError::Exhausted);
             }
+            // a spent budget at any other stage of the ring is no failure of it either
+            Err(e) if e.kind() == ErrorKind::Exhausted => return Err(OffsetError::Local(e)),
             // The pin's own retry (`ops::offset_faces_with`'s `ring_failed`, #27064; RD94,
             // removal PF4287): a ring that fails once built leaves the wall to the general
             // move, which then owes PinRetry on its result.
@@ -500,7 +502,8 @@ fn offset_faces_as(
         Ok(None) => match joined(body, asks, offsetting, join, cx) {
             // scx's own retry (RD54, PF1221): what the carry builds owes `Owed::ScxRetry`.
             // Removal: decide the carry up front from the body's faces and the distances.
-            Err(e) if !matches!(e, OffsetError::Stopped) => {
+            // A stop or a spent budget is the join's answer, no refusal to go past.
+            Err(e) if !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
                 match crate::smooth::carry(body, asks, cx)? {
                     Some(mut c) => gate_as(&mut c.body, offsetting, cx).map(|()| {
                         cx.scratch.owe(Owed::ScxRetry, None);
@@ -1618,7 +1621,9 @@ fn gap_room(body: &Brep, gaps: &BTreeMap<EdgeId, f64>) -> BTreeMap<FaceId, SideM
 }
 
 /// A refusal that a change of topology may cause, offset again by winding number when the
-/// body is all planes (module docs, step 5); any other refusal stands.
+/// body is all planes (module docs, step 5); any other refusal stands. A local operation that
+/// was stopped, ran out or failed on a defect of its own refused nothing: its error is the answer
+/// ([`LocalError::makes_no_body`], row PF9764).
 fn resolve(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -1627,7 +1632,8 @@ fn resolve(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let changes = OffsetError::changes_topology;
-    let resolvable = changes(&refused) || matches!(refused, OffsetError::Local(_));
+    let resolvable =
+        changes(&refused) || matches!(&refused, OffsetError::Local(e) if e.makes_no_body());
     if !resolvable {
         return Err(refused);
     }
@@ -3092,6 +3098,47 @@ mod tests {
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
+    }
+
+    /// Row PF9764: a block's side moved out, which the winding route builds. It is asked where
+    /// a local operation refused; one that was stopped, ran out or failed its postcondition
+    /// refused nothing, and its error comes back though the route could build.
+    #[test]
+    fn only_a_refusal_is_resolved_by_winding() {
+        use scx_brep::{FinishCause, GeometryCause};
+        use scx_curve::CurveError;
+        use scx_local::LocalDefect;
+        use scx_num::budget::{Budget, Exhausted};
+        use scx_num::frame::Frame;
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let side = Length::from_mm(10.0);
+        let body = scx_make::block(&Frame::WORLD, [side; 3], cx).unwrap().body;
+        let face = body.faces().next().unwrap().id();
+        let asks = [(face, Length::from_mm(1.0))];
+        let mut ask = |e: LocalError| {
+            let budget = &mut Budget::unlimited();
+            resolve(&body, &asks, OffsetError::Local(e), budget, cx)
+        };
+        let refused = LocalError::Refused(LocalRefusal::NoFace(face));
+        assert!(ask(refused).is_ok());
+        // walls moved past each other are told by the finish, as a loop or shell turned over
+        let turned = FinishCause::Geometry(GeometryCause::LoopOrientation { face, lp: 0 });
+        assert!(ask(LocalDefect::Finish(turned).into()).is_ok());
+        let ran_out: LocalError = CurveError::Exhausted(Exhausted { limit: 7 }).into();
+        let edge = body.edges().next().unwrap().id();
+        let no_curve = LocalDefect::Finish(FinishCause::MissingCurve { edge });
+        for (e, kind) in [
+            (LocalError::Stopped, ErrorKind::Cancelled),
+            (ran_out, ErrorKind::Exhausted),
+            (LocalDefect::Boundary.into(), ErrorKind::Defect),
+            (no_curve.into(), ErrorKind::Defect),
+        ] {
+            let got = ask(e.clone()).unwrap_err();
+            assert_eq!(got.kind(), kind, "{got:?}");
+            assert_eq!(got, OffsetError::Local(e));
+        }
     }
 
     /// t2 1221zzQS: each end of a kept span is held to its own recorded end and allowance.

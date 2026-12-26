@@ -260,6 +260,18 @@ impl LocalError {
     pub(crate) const fn spent(&self) -> bool {
         matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
     }
+
+    /// Whether the faces as moved make no body: a refusal, an unsupported case, or a finish
+    /// that refused what they made ([`LocalDefect::Finish`]: walls moved past each other leave
+    /// a shell or a loop turned over). Another way of making the result may be asked past it;
+    /// a stop, a spent budget and any other defect are the answer (row PF9764).
+    #[must_use]
+    pub const fn makes_no_body(&self) -> bool {
+        match self {
+            Self::Defect(LocalDefect::Finish(cause)) => matches!(cause.kind(), ErrorKind::Refused),
+            other => matches!(other.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+        }
+    }
 }
 
 impl LocalError {
