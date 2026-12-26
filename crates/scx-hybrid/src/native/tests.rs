@@ -962,3 +962,39 @@ fn the_cone_bound_includes_the_opposite_nappe() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn a_collapsed_cone_rim_attains_the_supporting_apex() -> Result<(), Error> {
+    let doc = Document::default();
+    let made = scx_make::cone(
+        &Frame::WORLD,
+        [Length::from_mm(0.), Length::from_mm(3.)],
+        Length::from_mm(6.),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let mut solid = BrepSolid::metered_only(made.body)?;
+    let p = Point3::new(0.25, 0., -1.);
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let hit = solid.nearest(p, &mut work, &stop)?;
+    assert!(!hit.exact);
+    assert_eq!(hit.point, Point3::ORIGIN);
+    let foot = face_uv(&solid.body, made.faces.wall, p, &mut work, &stop).map_err(query_error)?;
+    assert_eq!(foot.side, Some(UvSide::Near));
+    let mut used = Budget::unlimited();
+    assert_eq!(
+        solid.query(p.to_array(), &mut used, &stop)?,
+        p.distance(Point3::ORIGIN)
+    );
+    assert_eq!(
+        solid.query(p.to_array(), &mut Budget::new(used.used() - 1), &stop),
+        Err(Error::Limit)
+    );
+    solid.round_domains.fill(false);
+    assert_eq!(
+        solid.query(p.to_array(), &mut work, &stop),
+        Err(Error::Unknown)
+    );
+    Ok(())
+}
