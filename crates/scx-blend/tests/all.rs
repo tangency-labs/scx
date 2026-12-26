@@ -320,6 +320,7 @@ mod octahedron_mitres;
 mod odd_edge;
 mod off_centre_rims;
 mod one_bend_corner;
+mod one_face;
 mod open_base;
 mod open_corners;
 mod open_round_seam;

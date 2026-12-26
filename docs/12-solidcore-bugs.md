@@ -426,6 +426,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`groove-rim-and-junction-rounds-refused-where-they-meet`](#groove-rim-and-junction-rounds-refused-where-they-meet): a ring groove's rim round and the round where a ball sits in it are refused once their contacts meet on the wall, though the second can roll on the first.
 - [`wedge-tip-past-the-section-kept`](#wedge-tip-past-the-section-kept): a wedge's tip 2e-5 past the line where another body's leaning end cuts its top stays in the result, held by its vertex tolerance.
 - [`window-chamfer-names-the-corners-depth`](#window-chamfer-names-the-corners-depth): a window's top edge chamfered deeper than its wall is refused naming the depth of the window's filled corners, though solidcore builds sizes up to the wall's thickness.
+- [`groove-end-rounds-on-nets-refused`](#groove-end-rounds-on-nets-refused): the rounds of a ramped groove's two ends on a disc's side are refused on NURBS faces; solidcore builds them on the analytic ones.
+- [`curved-wall-window-rounded-comes-out-small`](#curved-wall-window-rounded-comes-out-small): a window through a tube's or a hollow ball's wall, all its edges rounded in one blend, comes out 0.13 to 0.71 mm3 short.
+- [`pin-corner-of-one-closed-wall-refused`](#pin-corner-of-one-closed-wall-refused): the round of the sharp upright edge where a wall of one closed spline meets itself
 - [`window-chamfer-as-wide-as-its-wall-refused`](#window-chamfer-as-wide-as-its-wall-refused): a chamfer exactly as wide as the wall is refused where the window's inner corners are filled, and built where they are whole.
 
 - [`leaning-floor-past-a-bore-refused`](#leaning-floor-past-a-bore-refused): SolidCraft refuses a pocket's floor moved past a bore, a slot or the underside where its walls are drafted or it turns; scx builds it.
@@ -7279,6 +7282,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the integral above gives 1530.56387 for 2 -> 3 and 1507.59968 for 1 -> 5 (1530.56387 and 1507.59970 with the law carried on past its ends).
 - solidcore: `BlendFailed`, with the arc in one edge (2 -> 3) or two.
 - scx: 1530.563833 and 1507.599651, the rails at the law's radius at 32 samples inside each rail edge, the ends left out, to 1e-5 mm plus the edge's own accuracy (sampled: it does not certify that the rails cover the whole arc). The NURBS twins build the same (row PF6407), where solidcore refuses.
+- Pin 0b976da3bc builds 1 -> 5 and 2 -> 0 with the arc in one edge, on the analytic faces and on their nets (1507.599511, 1562.122312), and agrees with scx there.
 - Row: none (scx right). Seen: pin 784a872481.
 
 ### `law-round-on-nurbs-faces-refused`
@@ -8984,3 +8988,33 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): 9063.464519, valid, 0.307429 more. It rounds the edge that is left, y 4..50, and the tip x 51.6..53, y 0..4 keeps its sharp foot, a step at y 4. Also 2 thick with 6 and 8 moved -1.6 (0.018015), 4 thick with 1 and 5 moved -3.2 and -1.2 (1.464115, 0.001067), and the inside wall of the last moved out by 1.2, past the relief from the other side (-0.005366).
 - scx gives the same bodies. Whether a user wants the tip rounded is open: the edge it would lie on is gone.
 - Row: none yet. Evidence: the size table of PF9490 (docs/research/88).
+
+### `curved-wall-window-rounded-comes-out-small`
+
+**A window through a curved wall, every edge of it rounded in one blend, comes out too small.**
+
+- Input: (a) a cylinder of radius 10, z -10 to 10, with a bore about its axis, radius 6 at z = 10 and opening 5 degrees downwards, and a window z -2.5 to 2.5 between the half planes through the axis and (+-6, -8); all its edges rounded 1. (b) A ball of radius 10 hollowed to radius 8, with a window y -6 to 6 between the half planes through the y axis and (+-6, 8); all its edges rounded 0.5.
+- Truth: (a) 3116.942690241, (b) 1758.802633654. The ball that rolls in the window's four upright corners has its centre at one distance r from both walls, so the rounded body is every point within r of a core K: the wall moved in by r at both faces, less the window grown by r, whose corners are cylinders of radius 2r. K's boundary bends nowhere tighter than r towards its outside, so by Steiner's formula the volume is V(K) + r A(K) + r^2 H(K) + r^3 G(K) / 3: V, A its volume and area, H its mean curvature's integral ((k1 + k2) / 2 over the faces; along each sharp edge half the angle between the two outward normals), G its Gauss curvature's integral, 4 pi for (b). For (a) only the window's share is taken: the unrounded tube, and what the window changes in each term (G by -4 pi). Simpson's rule over the window's outline. Checked: at r 0.01 both tend to the bodies' closed forms without rounds, and (b) at r 1, where K is a patch of the ball of radius 9, gives 1734.390231384, the tube formula's.
+- solidcore (0b976da3bc, every fix on, run): valid by its own check, (a) 3116.236811491 with the cylinder's seam clear of the window and 3116.236803163 with the seam across it, 0.71 short; (b) 1758.670879234, 0.13 short. With the seam on the window's corner, and at (b) with r 1, it refuses (`BlendFailed`).
+- scx: 3116.942689881 at each place of the seam and 1758.802633472, no finding of the Full check; (b) at r 1 1734.390230557 (Sample mode).
+- Row: none (scx right). Evidence: crates/scx-lab/cases/tube_window_seam.points and ball_shell_window.points (PF9589).
+
+### `groove-end-rounds-on-nets-refused`
+
+**The rounds of a ramped groove's ends are refused on NURBS faces and built on the same faces in analytic form.**
+
+- Input: a disc of radius 18 with a pointed tip, a groove across it whose floor (an arc of radius 5) turns up into a ramp of 60 degrees, and a tapered half disc beside it (crates/scx-lab/cases/ramped_groove_disc.rhai, `ends_disc`); the two ends of the groove on the disc's side rounded 2, every face turned to its net.
+- Truth: the solid is that of the analytic input; both kernels build that one, 17473.491511 (scx) and 17473.491515 (solidcore).
+- solidcore (0b976da3bc, every fix on, run): `BlendFailed` on the nets.
+- scx: 17473.491510992 on the nets.
+- Row: none (scx right). Evidence: crates/scx-lab/cases/ramped_groove_disc.points (PF9589).
+
+### `pin-corner-of-one-closed-wall-refused`
+
+**The sharp edge where one wall closes on itself is not rounded, and the same solid with that wall in two halves is.**
+
+- Input: a teardrop, one closed cubic with control points (0, 0), (20, -17.32), (20, 17.32), (0, 0), pulled up 10: the upright edge at the tip, a corner of 81.8 degrees, has the one wall on both sides. Rounded 0.5: that edge alone, or with both rims.
+- Truth: 1038.4523676595 for the edge alone, 1034.4132265903 with both rims: integrals outside both kernels, of the outline with its corner rounded and of the outline moved in at each depth.
+- solidcore (0b976da3bc, every fix on, run): `BlendFailed` for the edge alone, `CornerUnsupported` with both rims. It builds one rim alone, 1037.198013619, and the edge with both rims, 1034.413226590, once the wall is drawn as two curves.
+- scx: 1038.452367660 and 1034.413226556, Full clean.
+- Row: PF9583. Evidence: crates/scx-lab/cases/edge_of_one_face.points, crates/scx-blend/tests/one_face.rs.
