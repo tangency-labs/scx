@@ -1670,6 +1670,10 @@ impl<'a> Leaning<'a> {
                 let Some(moved) = dip.strays(haze).filter(|m| 2.0 * m <= reach) else {
                     return Ok(None);
                 };
+                // The least by which a crossing and an end are surely two places, in their order: the
+                // crossing may be `moved` off, and the end the line's rounding.
+                let speed = line.direction().length();
+                let told = moved + haze;
                 // An end that is not apart is the crossing the section runs to from there, where the
                 // line stays by the section on the way (read at quarters of it): the first of the two
                 // where it stays by it to both, and neither where it stays by it to neither.
@@ -1693,6 +1697,16 @@ impl<'a> Leaning<'a> {
                 if asked.into_iter().any(|t| doubtful(t, haze + angle * moved)) {
                     return Ok(None);
                 }
+                // the section by the line all the way to both: the nearer is the end, where it is surely
+                // the nearer
+                let nearer = |end: f64| (roots[1] - end).abs() - (roots[0] - end).abs();
+                if [lo, hi].into_iter().any(|end| {
+                    !clear(end)
+                        && roots.into_iter().all(|t| runs(end, t))
+                        && nearer(end).abs() * speed <= 2.0 * told
+                }) {
+                    return Ok(None);
+                }
                 let at_end = [lo, hi].map(|end| {
                     if clear(end) {
                         return None;
@@ -1700,18 +1714,15 @@ impl<'a> Leaning<'a> {
                     match roots.map(|t| runs(end, t)) {
                         [true, false] => Some(0),
                         [false, true] => Some(1),
-                        [true, true] => {
-                            Some(usize::from((roots[1] - end).abs() < (roots[0] - end).abs()))
-                        }
+                        [true, true] => Some(usize::from(nearer(end) < 0.0)),
                         [false, false] => None,
                     }
                 });
                 if matches!(at_end, [Some(x), Some(y)] if x == y) {
                     continue;
                 }
-                let speed = line.direction().length();
                 let stops = [lo, hi, interval.min(), interval.max()];
-                let on_a_stop = |t: f64| stops.iter().any(|s| (t - s).abs() * speed <= haze);
+                let on_a_stop = |t: f64| stops.iter().any(|s| (t - s).abs() * speed <= told);
                 let kept = |i: usize| !at_end.contains(&Some(i));
                 if roots
                     .into_iter()
