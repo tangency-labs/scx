@@ -6926,6 +6926,42 @@ mod tests {
         }
     }
 
+    /// Where a search for the places an edge meets the rim is not proved to give them all, a stretch on a
+    /// face of that edge still joins the solid, by its middle, and is not told to be held.
+    #[test]
+    fn a_stretch_beside_an_edge_in_doubt_is_joined_and_not_held() {
+        let piece = split_box([0.0, 10.0], [0.0, 4.0], [-1.0, 1.0], &[]);
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cx = plain.cx(&doc);
+        let along = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let one = solid_at(&piece, 5.0);
+        let of = |f: &scx_brep::Face<'_>, y: f64| {
+            let b = f.bounding_box().unwrap();
+            (b.min().y - y).abs() < 0.1 && (b.max().y - y).abs() < 0.1
+        };
+        for (y, holds) in [(0.0, false), (4.0, true)] {
+            // the edges of the side the line is on, or of the one across from it
+            let side = piece.faces().find(|f| of(f, y)).unwrap();
+            let doubted: BTreeSet<_> = side.uses().map(|u| u.edge().id()).collect();
+            let mut got = Reached::default();
+            let held = on_stretch(
+                (&along, 5.0, [2.0, 8.0]),
+                &piece,
+                side.id(),
+                &doubted,
+                |_, _| 1e-5,
+                Accuracy::ZERO,
+                &mut got,
+                &mut cx.budget(),
+                &cx,
+            )
+            .unwrap();
+            assert!(got.joined.contains(&one), "{y}");
+            assert_eq!(held.is_some(), holds, "{y}");
+        }
+    }
+
     /// Stretches that are not told add up over the rim's vertices, and one that others hold is not `solid`'s.
     #[test]
     fn short_stretches_not_told_add_up() {
