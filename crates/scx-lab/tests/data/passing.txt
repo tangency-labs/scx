@@ -38,7 +38,6 @@ pin concave_square_loft saved_seams_nurbs
 pin cone_flat_rim unblended_inside_nurbs
 pin cone_flat_rim unblended_touch_nurbs
 pin cylinder_out_of_nowhere follow_f2_3_nurbs
-pin edge_of_one_face top
 pin post_pushed_back under_7_push_nurbs
 pin ramped_groove_disc corner_straight
 pin ramped_groove_disc ends_flat
@@ -221,6 +220,8 @@ scx dish_loft_rails top_knife
 scx dish_loft_rails top_knife_nurbs
 scx drafted_tray rim_chamfer
 scx drafted_tray rim_chamfer_nurbs
+scx edge_of_one_face all
+scx edge_of_one_face tip
 scx flat_disc_corner acute
 scx flat_disc_corner drawn_100_below
 scx foot_over_split_lines over_inner

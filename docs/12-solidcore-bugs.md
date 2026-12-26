@@ -421,6 +421,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`window-chamfer-names-the-corners-depth`](#window-chamfer-names-the-corners-depth): a window's top edge chamfered deeper than its wall is refused naming the depth of the window's filled corners, though solidcore builds sizes up to the wall's thickness.
 - [`groove-end-rounds-on-nets-refused`](#groove-end-rounds-on-nets-refused): the rounds of a ramped groove's two ends on a disc's side are refused on NURBS faces; solidcore builds them on the analytic ones.
 - [`curved-wall-window-rounded-comes-out-small`](#curved-wall-window-rounded-comes-out-small): a window through a tube's or a hollow ball's wall, all its edges rounded in one blend, comes out 0.13 to 0.71 mm3 short.
+- [`pin-corner-of-one-closed-wall-refused`](#pin-corner-of-one-closed-wall-refused): the round of the sharp upright edge where a wall of one closed spline meets itself
 - [`window-chamfer-as-wide-as-its-wall-refused`](#window-chamfer-as-wide-as-its-wall-refused): a chamfer exactly as wide as the wall is refused where the window's inner corners are filled, and built where they are whole.
 
 - [`leaning-floor-past-a-bore-refused`](#leaning-floor-past-a-bore-refused): SolidCraft refuses a pocket's floor moved past a bore, a slot or the underside where its walls are drafted or it turns; scx builds it.
@@ -8801,3 +8802,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, every fix on, run): `BlendFailed` on the nets.
 - scx: 17473.491510992 on the nets.
 - Row: none (scx right). Evidence: crates/scx-lab/cases/ramped_groove_disc.points (PF9589).
+
+### `pin-corner-of-one-closed-wall-refused`
+
+**The sharp edge where one wall closes on itself is not rounded, and the same solid with that wall in two halves is.**
+
+- Input: a teardrop, one closed cubic with control points (0, 0), (20, -17.32), (20, 17.32), (0, 0), pulled up 10: the upright edge at the tip, a corner of 81.8 degrees, has the one wall on both sides. Rounded 0.5: that edge alone, or with both rims.
+- Truth: 1038.4523676595 for the edge alone, 1034.4132265903 with both rims: integrals outside both kernels, of the outline with its corner rounded and of the outline moved in at each depth.
+- solidcore (0b976da3bc, every fix on, run): `BlendFailed` for the edge alone, `CornerUnsupported` with both rims. It builds one rim alone, 1037.198013619, and the edge with both rims, 1034.413226590, once the wall is drawn as two curves.
+- scx: 1038.452367660 and 1034.413226556, Full clean.
+- Row: PF9583. Evidence: crates/scx-lab/cases/edge_of_one_face.points, crates/scx-blend/tests/one_face.rs.
