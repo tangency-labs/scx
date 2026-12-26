@@ -31,7 +31,7 @@ use crate::error::ErrorKind;
 ///
 /// [`BandedError::Shape`] for no unknowns, `rows` or `right` not of the sizes the matrix
 /// takes, or a `least_pivot` not above zero; [`BandedError::NotFinite`] for a number (a cell
-/// outside the matrix included) or a result that is not finite;
+/// outside the matrix included), a pivot or a result that is not finite;
 /// [`BandedError::NoDiagonal`] where no diagonal number is above zero;
 /// [`BandedError::NotDefinite`] for a pivot below the share, or not positive.
 pub fn solve_banded(
@@ -96,7 +96,12 @@ pub fn solve_banded_many<const N: usize>(
     // the pivot loses its multiple of the pivot row (`j` within the band of both).
     for k in 0..size {
         let pivot = a.get(cell(k, k)).copied().unwrap_or(f64::NAN);
-        if pivot.is_nan() || pivot < floor {
+        // Elimination can overflow even with finite inputs. Dividing by
+        // an infinite pivot can leave a finite zero in every column.
+        if !pivot.is_finite() {
+            return Err(BandedError::NotFinite);
+        }
+        if pivot < floor {
             return Err(BandedError::NotDefinite { row: k, pivot });
         }
         let end = (k + band + 1).min(size);
@@ -108,6 +113,9 @@ pub fn solve_banded_many<const N: usize>(
             if m != 0.0 {
                 // Both slices cover columns k+1..end. Split at the start of
                 // the lower row so the update has no aliasing or inner bounds checks.
+                // Since k < i < end <= min(size, k + band + 1), these columns
+                // fit both bands. After the shape checks above, a failed lookup
+                // here or in substitution would be an indexing bug.
                 let (above, below) = a.split_at_mut_checked(i * width).ok_or(shape)?;
                 let top = above.get(cell(k, k + 1)..cell(k, end)).ok_or(shape)?;
                 let start = band + k + 1 - i;
@@ -152,7 +160,7 @@ pub enum BandedError {
         /// The half-width asked.
         band: usize,
     },
-    /// A number of the matrix or the right side, or a number of the solution, is not finite.
+    /// A matrix entry, right side, pivot or solution entry is not finite.
     NotFinite,
     /// No diagonal number is above zero, so the pivots have no scale.
     NoDiagonal,
@@ -161,7 +169,7 @@ pub enum BandedError {
     NotDefinite {
         /// The row whose pivot failed.
         row: usize,
-        /// The pivot (NaN where the decomposition lost its numbers).
+        /// The finite pivot below the required floor.
         pivot: f64,
     },
 }

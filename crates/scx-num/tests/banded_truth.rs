@@ -13,7 +13,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use scx_num::banded::{BandedError, solve_banded};
+use scx_num::banded::{BandedError, solve_banded, solve_banded_many};
 use scx_num::matrix::Matrix;
 
 /// A small deterministic generator (splitmix64) of numbers in `[-1, 1)`.
@@ -73,6 +73,8 @@ fn rows_of(a: &[f64], n: usize, band: usize) -> Vec<f64> {
 #[test]
 fn a_seeded_sweep_of_banded_systems_recovers_its_known_solution_and_the_dense_solve() {
     let mut rng = Rng(0x7A11);
+    // Keep the original matrix and first-column sequence unchanged.
+    let mut loads = Rng(0x3B17);
     let mut solved = 0;
     for symmetric in [true, false] {
         for band in [0, 1, 2, 3, 5, 8] {
@@ -84,7 +86,21 @@ fn a_seeded_sweep_of_banded_systems_recovers_its_known_solution_and_the_dense_so
                         .map(|i| (0..n).map(|j| a[i * n + j] * x[j]).sum())
                         .collect();
                     let what = format!("sym {symmetric} n {n} band {band}");
-                    let got = solve_banded(n, band, &rows_of(&a, n, band), &b, 1e-14)
+                    let rows = rows_of(&a, n, band);
+                    let got = solve_banded(n, band, &rows, &b, 1e-14)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let known: Vec<_> = x
+                        .iter()
+                        .map(|&v| [v, 4.0 * loads.next(), 4.0 * loads.next()])
+                        .collect();
+                    let rhs: Vec<[f64; 3]> = (0..n)
+                        .map(|i| {
+                            std::array::from_fn(|c| {
+                                (0..n).map(|j| a[i * n + j] * known[j][c]).sum()
+                            })
+                        })
+                        .collect();
+                    let batch = solve_banded_many(n, band, &rows, &rhs, 1e-14)
                         .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                     let dense = Matrix::from_row_major(n, n, a.clone())
                         .unwrap()
@@ -93,6 +109,15 @@ fn a_seeded_sweep_of_banded_systems_recovers_its_known_solution_and_the_dense_so
                         .x;
                     for i in 0..n {
                         // Diagonal dominance keeps the condition number small.
+                        assert_eq!(batch[i][0].to_bits(), got[i].to_bits(), "{what} row {i}");
+                        for c in 0..3 {
+                            assert!(
+                                (batch[i][c] - known[i][c]).abs() <= 1e-11,
+                                "{what} row {i} column {c}: {} expected {}",
+                                batch[i][c],
+                                known[i][c]
+                            );
+                        }
                         assert!(
                             (got[i] - x[i]).abs() <= 1e-11,
                             "{what}: {} {}",
@@ -112,6 +137,23 @@ fn a_seeded_sweep_of_banded_systems_recovers_its_known_solution_and_the_dense_so
         }
     }
     assert_eq!(solved, 2 * 6 * 6 * 6);
+}
+
+#[test]
+fn an_overflowed_pivot_cannot_give_a_finite_answer() {
+    // A = [[1, t], [-t, 1]]. Its second pivot is 1 + t². Dividing by
+    // infinity would give two zeros for (0, t), whose first solution
+    // component is -t² / (1 + t²), close to -1.
+    let t = 1e200;
+    let rows = [0., 1., t, -t, 1., 0.];
+    assert_eq!(
+        solve_banded(2, 1, &rows, &[0., t], 1e-14),
+        Err(BandedError::NotFinite)
+    );
+    assert_eq!(
+        solve_banded_many(2, 1, &rows, &[[0., 0., 0.], [t, -t, 1.]], 1e-14),
+        Err(BandedError::NotFinite)
+    );
 }
 
 /// `[[1, 1], [1, 1 + e]]` loses all but `e` of its second pivot (`(1 + e) - 1 * 1`), and its
