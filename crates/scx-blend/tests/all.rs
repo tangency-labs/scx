@@ -28,6 +28,7 @@ mod basin_walls;
 mod bend_ends;
 mod between_faces;
 mod between_faces_beside;
+mod between_lids;
 mod between_touching;
 mod between_touching_beside;
 mod bevel_split_ends;
