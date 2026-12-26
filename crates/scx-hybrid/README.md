@@ -342,6 +342,15 @@ sets of boundary curves. Try a layer between two curved faces with
 Check both caps, their height gap and the volume with
 `python crates/scx-hybrid/examples/verify_solid.py layer.step --layer --gmsh`.
 
+When the fields need different refinement, use
+`scx_field_mesh::sheet::height_sheet_pair` with both fields and a common
+box. Each split applies to both grids. The visit limit counts both fields
+on all passes. Check separation independently before closing the layer.
+A shared grid does not show that the graphs stay apart.
+For a tapered layer between xy and xy/2 run
+`cargo run -p scx-hybrid --example quilt_solid -- taper.step z --taper`
+and `python crates/scx-hybrid/examples/verify_solid.py taper.step --taper --gmsh`.
+
 ## Probe and edit a STEP solid
 
 The `step_field` example binds the original solid as an external field
