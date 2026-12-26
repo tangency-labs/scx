@@ -3472,6 +3472,86 @@ fn sewing_leaves_the_reference_on_its_open_edge_past_the_limit_or_between_two_pa
     }
 }
 
+/// Two sheets 0.0009 mm apart along one line or arc, in a plane turned in space and up to
+/// 10 m from the origin, in millimetres and in inches. The bound stated for each edge is no
+/// less than its ends moved, worked out here from the two edges' end points; the arc the
+/// other one replaces has none.
+#[test]
+fn a_stated_displacement_is_never_below_the_distance_the_ends_moved() {
+    use scx_step::EdgeReference;
+    let gap = 0.0009;
+    let ux = [2.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0];
+    let uy = [-2.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0];
+    let uz = [1.0 / 3.0, -2.0 / 3.0, 2.0 / 3.0];
+    for (arc, inch, far) in [
+        (false, false, 0.0),
+        (false, true, 1.0e4),
+        (true, false, 1.0e4),
+        (true, true, 0.0),
+    ] {
+        let unit = if inch { 25.4 } else { 1.0 };
+        let at = |x: f64, y: f64| -> V {
+            std::array::from_fn(|i| (far * [1.0, -0.7, 0.3][i] + x * ux[i] + y * uy[i]) / unit)
+        };
+        let mut w = W::default();
+        let mut seams = Vec::new();
+        let mut faces = Vec::new();
+        for (x0, x1, shared, off) in [(0.0, 10.0, 1, 0.0), (10.0 + gap, 20.0, 3, gap)] {
+            let vs = [at(x0, 0.0), at(x1, 0.0), at(x1, 5.0), at(x0, 5.0)].map(|p| (w.vertex(p), p));
+            let mut uses = Vec::new();
+            for i in 0..4 {
+                let (a, b) = (vs[i], vs[(i + 1) % 4]);
+                // Both arcs run up, about a centre 4 mm behind their ends.
+                let (edge, along) = if arc && i == shared {
+                    let c = w.circle(at(6.0 + off, 2.5), uz, ux, 22.25_f64.sqrt() / unit);
+                    let (a, b, up) = if i == 1 { (a, b, true) } else { (b, a, false) };
+                    let e = w.add(format!("EDGE_CURVE('',#{},#{},#{c},.T.)", a.0, b.0));
+                    (e, up)
+                } else {
+                    (w.line_edge(a, b, true), true)
+                };
+                if i == shared {
+                    seams.push(edge);
+                }
+                uses.push(w.oe(edge, along));
+            }
+            let bound = w.bound(&uses, true, true);
+            let plane = w.plane(at(0.0, 0.0), uz, ux);
+            faces.push(w.face(&[bound], plane, true));
+        }
+        let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        let ex = w.file_in(&[model], SEW_LIMIT / unit, inch);
+        let first = imported(&ex, &ReadOptions::default());
+        let sewn = imported(&ex, &ReadOptions::default().closing_gaps());
+        let b = &sewn.built[0];
+        assert_eq!(b.stitch.as_ref().unwrap().joined.len(), 1);
+        assert_eq!(b.edge_repairs.len(), 8);
+        let mut most = 0.0_f64;
+        for row in &b.edge_repairs {
+            let old = first.built.iter().find_map(|x| {
+                let &(_, e) = x.edges.iter().find(|e| e.0 == row.entity)?;
+                x.body.edge(e)
+            });
+            let ends = |e: scx_brep::Edge<'_>| [e.start().point(), e.end().point()];
+            let [p, q] = ends(old.unwrap());
+            let [r, s] = ends(b.body.edge(row.result.unwrap()).unwrap());
+            let far = |a: Point3, b: Point3| (a - b).length();
+            let own = far(p, r).max(far(q, s)).min(far(p, s).max(far(q, r)));
+            most = most.max(own);
+            if arc && row.reference == EdgeReference::Replaced {
+                assert_eq!((row.entity, row.deviation), (seams[1], None));
+                continue;
+            }
+            // `own` may be rounded up by its last place.
+            let stated = row.deviation.unwrap().mm();
+            assert!(stated >= own.next_down(), "{own}: {row:?}");
+            assert!(stated - own < 1e-10, "{own}: {row:?}");
+        }
+        assert!((most - gap).abs() < 1e-10, "{most}");
+    }
+}
+
 /// The cube whose first edge starts at a twin of its first corner: as written the loops
 /// through it do not close. Within the allowance the option joins the twin to its corner;
 /// 1 mm off it does not, and that face's loop does not close in uv (the pin refuses the body
