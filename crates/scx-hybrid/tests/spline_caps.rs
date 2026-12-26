@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Sign regressions on STEP cylinders whose rims are spline curves.
+//! Registration and sign regressions on STEP solids with splines.
 use scx_brep::{Document, op::PlainCx};
 use scx_hybrid::native::BrepSolid;
 use scx_num::budget::{Budget, Stop};
@@ -8,7 +8,7 @@ fn explain(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
 }
 
-fn check_above_cap(text: &str, height: f64, slope: f64, probes: &[[f64; 3]]) -> Result<(), String> {
+fn import(text: &str) -> Result<BrepSolid, String> {
     let parsed = scx_p21::parse(text).map_err(explain)?;
     assert!(parsed.warnings.is_empty());
     let doc = Document::default();
@@ -20,7 +20,7 @@ fn check_above_cap(text: &str, height: f64, slope: f64, probes: &[[f64; 3]]) -> 
     assert!(imported.read.report.warnings.is_empty());
     assert!(imported.unbuilt.is_empty());
     let [part] = imported.built.as_slice() else {
-        return Err("expected one capped cylinder".into());
+        return Err("expected one solid".into());
     };
     assert_eq!(part.kind, scx_step::SolidOrSheet::Solid);
     assert!(part.findings.is_clean());
@@ -31,7 +31,29 @@ fn check_above_cap(text: &str, height: f64, slope: f64, probes: &[[f64; 3]]) -> 
         &mut Budget::new(10_000_000),
     )
     .map_err(explain)?;
-    let solid = BrepSolid::metered_only(checked.into_body()).map_err(explain)?;
+    BrepSolid::metered_only(checked.into_body()).map_err(explain)
+}
+
+#[test]
+fn a_periodic_seam_needs_no_continuation_allowance() -> Result<(), String> {
+    let solid = import(include_str!(
+        "../../scx-step/tests/data/spindle_pin_end_in_halves.step"
+    ))?;
+    // A half turn spans u = 0.625 .. 1.125 in the face's chart.
+    // The control hull uses the full [0, 1] period across the seam.
+    assert!(solid.body().faces().any(|f| {
+        let (Some(uv), Some(reach), Some((cover, past))) =
+            (f.uv_box(), f.net_reach(), f.net_cover_past())
+        else {
+            return false;
+        };
+        past == 0. && reach.is_contained_by(&uv, 0.) && !cover.is_contained_by(&uv, 0.)
+    }));
+    Ok(())
+}
+
+fn check_above_cap(text: &str, height: f64, slope: f64, probes: &[[f64; 3]]) -> Result<(), String> {
+    let solid = import(text)?;
     let stop = Stop::new();
     for &[x, y, z] in probes {
         // All material lies below z = height + slope*x. The orthogonal

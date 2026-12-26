@@ -57,7 +57,9 @@ the first pass's candidates in face ID order. Otherwise it scans the full
 list. It charges one unit per face visited even when it avoids inversion.
 
 The kernel builds its face and body boxes over each face's UV box.
-For a spline, registration reads `Face::net_cover_past`. A trim which
+For a spline, registration first checks `Face::net_reach` in the face's
+own chart. Crossing a periodic seam needs no extra allowance when the
+box already covers the trim. Otherwise read `Face::net_cover_past`. A trim which
 runs past an open end can move away from the clipped patch. Bound
 that travel by the control net diameter times the continuation factor.
 Include both Cartesian controls and the quotients of the stored

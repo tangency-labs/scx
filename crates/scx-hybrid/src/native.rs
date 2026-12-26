@@ -61,8 +61,15 @@ fn continuation(face: Face<'_>) -> Option<f64> {
     let scx_surface::Surface::Nurbs(net) = face.surface() else {
         return Some(0.);
     };
+    // A seam-crossing trim can fit the face's own UV box even when
+    // the full period used for its control hull does not. Accept
+    // either enclosure when no open-end continuation is needed.
+    let uv = face.uv_box()?;
+    if face.net_reach()?.is_contained_by(&uv, 0.) {
+        return Some(0.);
+    }
     let (cover, past) = face.net_cover_past()?;
-    if !cover.is_contained_by(&face.uv_box()?, 0.) {
+    if !cover.is_contained_by(&uv, 0.) {
         return None;
     }
     if past == 0. {
