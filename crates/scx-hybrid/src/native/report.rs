@@ -135,7 +135,7 @@ impl BrepSolid {
     /// When a nearest competitor still leaves both signs possible, add
     /// one unit and the classification work described in [`Self::distance_bounds_at`].
     /// Cancellation and exhaustion discard the report. An unproved
-    /// procedural or sphere trim domain costs one unit and returns
+    /// sphere trim domain costs one unit and returns
     /// [`Error::Unsupported`] before attempting a numerical result.
     pub fn distance_report_at(
         &self,
@@ -171,7 +171,7 @@ impl BrepSolid {
     ///
     /// # Errors
     /// Invalid input, cancellation, exhausted work or kernel failure.
-    /// An unproved procedural or sphere trim domain costs one unit and
+    /// An unproved sphere trim domain costs one unit and
     /// returns [`Error::Unsupported`].
     pub fn distance_bounds_at(
         &self,
@@ -231,11 +231,7 @@ impl BrepSolid {
                 lower = f64::INFINITY;
                 for b in boxes {
                     scx_field::charge(budget, stop, 1)?;
-                    let gap = b.separation_lower(p);
-                    lower = lower.min(gap);
-                    if gap < upper {
-                        upper = upper.min(b.radius_upper(p));
-                    }
+                    super::index::tighten(b, p, &mut lower, &mut upper);
                 }
             }
             // A stored rim vertex also belongs to the boundary. Its

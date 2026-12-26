@@ -5,9 +5,42 @@ use super::{BrepSolid, Budget, Error, FaceId, Point3, Stop, closest_to_point, qu
 use core::ops::ControlFlow::{Break, Continue};
 use scx_algo::box_tree::BoxTree;
 use scx_bodyq::Nearest;
-use scx_num::extent3d::Extent3d;
+use scx_num::{extent3d::Extent3d, interval::Ivl};
 
 pub(super) struct FaceIndex(BoxTree<Extent3d>);
+
+// Lower bound on the distance to one face box. Round each nonnegative
+// gap down just as in separation_lower. Keep that axis bound even when
+// the final product overflows. Scaling first also handles tiny diagonals.
+pub(super) fn gap(b: &Extent3d, p: Point3) -> f64 {
+    let axis = |x: f64, lo: f64, hi: f64| (lo - x).max(x - hi).next_down().max(0.);
+    let x = axis(p.x, b.x_min(), b.x_max());
+    let y = axis(p.y, b.y_min(), b.y_max());
+    let z = axis(p.z, b.z_min(), b.z_max());
+    let m = x.max(y).max(z);
+    if [x, y, z].into_iter().filter(|d| *d > 0.).count() < 2 {
+        return m;
+    }
+    let scale = Ivl::from(m);
+    let square = |d: f64| {
+        let t = Ivl::from(d).div_ulp(scale);
+        t.mul_ulp(t)
+    };
+    let sum = square(x).add_ulp(square(y)).add_ulp(square(z));
+    m.max(sum.sqrt_ulp().mul_ulp(scale).lo)
+}
+
+// The cheap axis bound can rule out improving either endpoint before
+// paying for a norm. In particular, once lo is zero it cannot decrease.
+pub(super) fn tighten(b: &Extent3d, p: Point3, lo: &mut f64, hi: &mut f64) {
+    let axis = b.separation_lower(p);
+    if axis < *lo {
+        *lo = lo.min(gap(b, p));
+    }
+    if axis < *hi {
+        *hi = hi.min(b.radius_upper(p));
+    }
+}
 
 pub(super) struct Search {
     pub(super) hit: Nearest,
@@ -93,8 +126,7 @@ impl FaceIndex {
                 let Some(b) = boxes.get(i) else {
                     return Break(Error::Defect);
                 };
-                lo = lo.min(b.separation_lower(p));
-                *upper = upper.min(b.radius_upper(p));
+                tighten(b, p, &mut lo, upper);
                 Continue(())
             },
         );
