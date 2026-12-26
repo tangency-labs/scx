@@ -3593,6 +3593,7 @@ fn a_top_the_recess_has_parted_moves_whole_past_its_ridges() {
         let level = [to(ids[0], 1.), to(ids[1], 1.)];
         let up = direct::replace_faces(&b, &level, cx).unwrap();
         assert!((valid(&up.body, cx) - open).abs() < 1e-6);
+        assert_eq!(looking(&up.body, Vec3::Z).len(), 1);
         let step = [to(ids[0], 1.), to(ids[1], 1.001)];
         assert!(direct::replace_faces(&b, &step, cx).is_err());
         assert!(direct::move_faces(&b, &ids[..1], Motion::Offset(mm(1.)), cx).is_err());
@@ -3665,5 +3666,58 @@ fn an_allowance_does_not_hide_a_corner_that_is_off() {
                 assert!((valid(&made.body, cx) - valid(&want, cx)).abs() < 5e-3);
             }
         }
+    }
+}
+
+/// The pieces of a parted wall go to planes a hair apart, or to one plane on
+/// two frames. The wall is one, on one of the two planes, whichever piece was
+/// picked first, and the body is the one cut there.
+#[test]
+fn a_parted_wall_takes_one_plane_whatever_the_order_of_its_picks() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (c, r) = ([0., 0., 6.], 6.);
+    let b = balled([-10., -4., -10.], [10., 4., 10.], c, r, cx);
+    let top = looking(&b, Vec3::Z);
+    let &[one, two] = top.as_slice() else {
+        panic!("{top:?}")
+    };
+    let to = |i: FaceId, x: f64, z: f64| {
+        let by = Affine::translation(Vec3::new(x, 0., z));
+        (i, b.face(i).unwrap().surface().transformed(&by).unwrap().0)
+    };
+    // The second piece is sent above and below the first, and across on its plane.
+    for (x, z) in [(0., 1.000_009), (0., 0.999_991), (2., 1.), (-2., 1.000_001)] {
+        let ask = [to(one, 0., 1.), to(two, x, z)];
+        let [first, second] = [[0, 1], [1, 0]].map(|order| {
+            let ask = order.map(|i: usize| ask.get(i).unwrap().clone());
+            let made = direct::replace_faces(&b, &ask, cx).unwrap();
+            let new = looking(&made.body, Vec3::Z);
+            assert_eq!(new.len(), 1);
+            for old in [one, two] {
+                assert_eq!(made.changes.faces.kept(old), new);
+            }
+            let plane = made.body.face(*new.first().unwrap()).unwrap();
+            let plane = plane.surface().clone();
+            assert!(ask.iter().any(|(_, s)| *s == plane), "{plane:?}");
+            let Surface::Plane(p) = &plane else { panic!() };
+            let high = p.frame().origin().z;
+            let want = balled([-10., -4., -10.], [10., 4., high], c, r, cx);
+            assert!((valid(&made.body, cx) - valid(&want, cx)).abs() < 1e-8);
+            (plane, made)
+        });
+        assert_eq!(first.0, second.0, "{x} {z}");
+        assert_eq!(first.1.changes, second.1.changes, "{x} {z}");
+        let at = |m: &Done<Moved>| -> Vec<_> {
+            m.body.vertices().map(|v| (v.id(), v.point())).collect()
+        };
+        assert_eq!(at(&first.1), at(&second.1), "{x} {z}");
+    }
+    // A step apart they are no one wall, in either order.
+    for order in [[0, 1], [1, 0]] {
+        let ask = [to(one, 0., 1.), to(two, 0., 1.000_03)];
+        let ask = order.map(|i: usize| ask.get(i).unwrap().clone());
+        assert!(direct::replace_faces(&b, &ask, cx).is_err());
     }
 }

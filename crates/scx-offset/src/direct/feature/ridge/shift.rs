@@ -265,11 +265,18 @@ fn measured_lines(
 /// The walls to move on the healed stock. The ball may have parted a wall
 /// into pieces that are one face there: all of them are picked and go to one
 /// plane, or the edit is not this one. A pick of one piece leaves a step.
+///
+/// The planes of the pieces may lie apart within the resolution, or on other
+/// frames. The wall takes that of the piece it is in the stock, the least id
+/// of them, for the cut and for its chart after it: the order of the picks
+/// says nothing. Returns the walls to move, and every picked piece with the
+/// plane its wall takes.
 fn whole(
     base: &Done<Moved>,
     mut walls: Walls,
     pay: &mut dyn FnMut() -> Option<()>,
-) -> Option<Walls> {
+) -> Option<(Walls, Walls)> {
+    let mut charts = walls.clone();
     for merge in &base.changes.faces.merged {
         pay()?;
         let to = walls.get(&merge.survivor).cloned();
@@ -277,7 +284,9 @@ fn whole(
             pay()?;
             match (&to, walls.remove(piece)) {
                 (None, None) => {}
-                (Some(to), Some(own)) if parallel_target(&base.body, &own, to, Vec3::ZERO) => {}
+                (Some(to), Some(own)) if parallel_target(&base.body, &own, to, Vec3::ZERO) => {
+                    charts.insert(*piece, to.clone());
+                }
                 _ => return None,
             }
         }
@@ -289,7 +298,7 @@ fn whole(
         pay()?;
         base.body.face(i)?;
     }
-    Some(walls)
+    Some((walls, charts))
 }
 
 /// Whether the convex `stock` keeps its corners and their walls where the
@@ -361,14 +370,14 @@ pub(super) fn recut(
     let Some(checked) = measured_lines(body, cx, budget)? else {
         return Ok(None);
     };
-    let Some((base, with)) = scan(cx, budget, |pay| {
+    let Some((base, with, charts)) = scan(cx, budget, |pay| {
         let base = super::stock(&checked.body, id, doc, pay)?;
-        let with = whole(&base, walls, pay)?;
+        let (with, charts) = whole(&base, walls, pay)?;
         if !crate::polygons::convex(&base.body) {
             return None;
         }
         stands(&base.body, &with, pay)?;
-        Some((base, with.into_iter().collect::<Vec<_>>()))
+        Some((base, with.into_iter().collect::<Vec<_>>(), charts))
     })?
     else {
         return Ok(None);
@@ -397,11 +406,8 @@ pub(super) fn recut(
     };
     // The boolean may turn a plane to face outwards. Restore the
     // requested chart on each surviving piece, including a reversal.
-    if let Request::Supports(planes) = request {
-        for plane in planes {
-            let one = Request::Supports(std::slice::from_ref(plane));
-            made = crate::direct::support_chart(made, plane.0, one, cx, budget)?;
-        }
+    if let Request::Supports(_) = request {
+        made = crate::direct::support_charts(made, &charts, cx, budget)?;
     }
     Ok(Some(made))
 }

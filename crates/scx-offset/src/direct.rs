@@ -1380,16 +1380,34 @@ fn support_chart(
     cx: &mut Cx<'_>,
     budget: &mut scx_num::budget::Budget,
 ) -> Result<Done<Moved>, OffsetError> {
-    let Request::Supports([(_, target @ Surface::Plane(plane))]) = request else {
+    let Request::Supports([(_, target)]) = request else {
         return Ok(made);
     };
-    let kept = made.changes.faces.kept(id);
-    if kept.is_empty() {
+    support_charts(made, &BTreeMap::from([(id, target.clone())]), cx, budget)
+}
+
+/// [`support_chart`] for the faces of `targets`, each result piece written
+/// once. Faces that share a piece are given one plane by the caller.
+fn support_charts(
+    made: Done<Moved>,
+    targets: &BTreeMap<FaceId, Surface>,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    let mut pieces = BTreeMap::new();
+    for (&id, target) in targets {
+        if let Surface::Plane(plane) = target {
+            let kept = made.changes.faces.kept(id);
+            pieces.extend(kept.into_iter().map(|piece| (piece, (target, plane))));
+        }
+    }
+    if pieces.is_empty() {
         return Ok(made);
     }
-    let invalid = || topology(&[id]);
+    let ids: Vec<_> = targets.keys().copied().collect();
+    let invalid = || topology(&ids);
     let mut draft = made.body.edit();
-    for piece in kept {
+    for (piece, (target, plane)) in pieces {
         // The draft only sees the document. Charge each chart rewrite
         // here so the next edit inherits the remaining allowance.
         tick(cx, budget)?;
