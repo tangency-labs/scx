@@ -340,16 +340,30 @@ impl Pair<'_> {
         (e.p.is_finite() && e.su.is_finite() && e.sv.is_finite()).then_some(e)
     }
 
+    /// Whether surface `k`'s domain ends along `axis`: not where the net repeats and the domain
+    /// holds its whole turn, for the net's cut is no side of it (row `PF5973`).
+    fn ends_along(&self, k: usize, axis: ParamAxis) -> bool {
+        let (Some(Surface::Nurbs(n)), Some(Some(d))) = (self.s.get(k), self.dom.get(k)) else {
+            return true;
+        };
+        let (lo, hi) = n.knot_vector(axis).ends();
+        let over = match axis {
+            ParamAxis::U => d.x_interval(),
+            ParamAxis::V => d.y_interval(),
+        };
+        n.period(axis).is_none() || over.min() > lo || over.max() < hi
+    }
+
     fn inside(&self, k: usize, uv: Point2) -> bool {
         let Some(Some(d)) = self.dom.get(k) else {
             return true;
         };
-        let su = 1e-6 * (d.x_max() - d.x_min());
-        let sv = 1e-6 * (d.y_max() - d.y_min());
-        uv.x >= d.x_min() - su
-            && uv.x <= d.x_max() + su
-            && uv.y >= d.y_min() - sv
-            && uv.y <= d.y_max() + sv
+        let within = |axis, x: f64, lo: f64, hi: f64| {
+            let slack = 1e-6 * (hi - lo);
+            (x >= lo - slack && x <= hi + slack) || !self.ends_along(k, axis)
+        };
+        within(ParamAxis::U, uv.x, d.x_min(), d.x_max())
+            && within(ParamAxis::V, uv.y, d.y_min(), d.y_max())
     }
 
     /// Whether the move `by` from `st` leaves surface `k`'s bounded domain through a side `st`
@@ -362,11 +376,13 @@ impl Pair<'_> {
         ) else {
             return false;
         };
-        let out = |x: f64, dx: f64, lo: f64, hi: f64| {
+        let out = |axis, x: f64, dx: f64, lo: f64, hi: f64| {
             let slack = 1e-6 * (hi - lo);
-            (x >= hi - slack && dx > slack) || (x <= lo + slack && dx < -slack)
+            ((x >= hi - slack && dx > slack) || (x <= lo + slack && dx < -slack))
+                && self.ends_along(k, axis)
         };
-        out(uv.x, r.x, d.x_min(), d.x_max()) || out(uv.y, r.y, d.y_min(), d.y_max())
+        out(ParamAxis::U, uv.x, r.x, d.x_min(), d.x_max())
+            || out(ParamAxis::V, uv.y, r.y, d.y_min(), d.y_max())
     }
 
     /// Whether the step of `h` from `cur` along `t`, refused in the domains, holds without them and
@@ -403,9 +419,16 @@ impl Pair<'_> {
         let Some(Some(d)) = self.dom.get(k) else {
             return true;
         };
+        let held = |axis, x: f64, lo: f64, hi: f64| {
+            if self.ends_along(k, axis) {
+                x.clamp(lo, hi)
+            } else {
+                x
+            }
+        };
         let held = Point2::new(
-            uv.x.clamp(d.x_min(), d.x_max()),
-            uv.y.clamp(d.y_min(), d.y_max()),
+            held(ParamAxis::U, uv.x, d.x_min(), d.x_max()),
+            held(ParamAxis::V, uv.y, d.y_min(), d.y_max()),
         );
         self.eval(k, held)
             .is_some_and(|e| (e.p - p).length() <= self.tol)
@@ -7096,6 +7119,34 @@ mod tests {
             }
         }
     }
+    /// Row `PF5973`: the unit cylinder as one net that repeats, its cut at `u = 0`, against a plane
+    /// that leans over it: the rib between two points either side of the cut goes the short way
+    /// across it, whichever is first.
+    #[test]
+    fn a_rib_runs_on_across_the_cut_of_a_net_that_repeats() {
+        let turn = Extent2d::from_bounds(0.0, -2.0, core::f64::consts::TAU, 2.0).unwrap();
+        let net = cylinder(1.0).to_nurbs(&turn).unwrap();
+        let net = net.with_period(ParamAxis::U).unwrap();
+        let dom = Some(net.domain());
+        let a = Surface::Nurbs(Arc::new(net));
+        let b = plane(Point3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -0.6, 0.8));
+        let at = |t: f64| {
+            let (s, c) = fmath::sin_cos(t);
+            Point3::new(c, s, 0.75 * s)
+        };
+        let [p, q] = [-0.5, 0.3].map(|t| feet(&a, &b, at(t)));
+        for ends in [[p, q], [q, p]] {
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let m = between(&a, &b, [dom, None], ends, TOL, 1e-6, None, budget, stop)
+                .unwrap_or_else(|x| panic!("{ends:?}: {x:?}"));
+            let on = rib_points(&m);
+            for r in &on {
+                assert!(r.x > 0.87 && (r.z - 0.75 * r.y).abs() < 1e-6, "{r:?}");
+            }
+            assert!(on.iter().any(|r| r.y.abs() < 0.1), "{on:?}");
+        }
+    }
+
     /// Row `PF9315`: a curve run on has ended ([`Onward::Runs`]) only at a side of a wall's domain.
     /// Asked for 42 tolerances round a cylinder of 19 cut square, the step grows past the turn it
     /// may take and is halved under the tolerance after one span, the wall going all the way round:
