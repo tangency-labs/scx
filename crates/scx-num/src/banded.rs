@@ -41,12 +41,33 @@ pub fn solve_banded(
     right: &[f64],
     least_pivot: f64,
 ) -> Result<Vec<f64>, BandedError> {
+    solve_banded_many(size, band, rows, right.as_chunks::<1>().0, least_pivot)
+        .map(Vec::into_flattened)
+}
+
+/// Solve `A X = B` for N right sides with one band decomposition.
+/// The matrix, pivot test and per-column arithmetic follow [`solve_banded`].
+/// Each array holds one row of B or X. The input matrix is copied once.
+/// Substitution costs O(size × (band + 1) × N) in addition to the factorization.
+///
+/// # Errors
+///
+/// As for [`solve_banded`]. Zero columns give [`BandedError::Shape`].
+/// A failure in any column rejects the entire batch.
+pub fn solve_banded_many<const N: usize>(
+    size: usize,
+    band: usize,
+    rows: &[f64],
+    right: &[[f64; N]],
+    least_pivot: f64,
+) -> Result<Vec<[f64; N]>, BandedError> {
     let shape = BandedError::Shape { size, band };
     let width = band
         .checked_mul(2)
         .and_then(|w| w.checked_add(1))
         .ok_or(shape)?;
     if size == 0
+        || N == 0
         || size.checked_mul(width) != Some(rows.len())
         || right.len() != size
         || least_pivot.is_nan()
@@ -54,7 +75,11 @@ pub fn solve_banded(
     {
         return Err(shape);
     }
-    if rows.iter().chain(right).any(|v| !v.is_finite()) {
+    if rows
+        .iter()
+        .chain(right.as_flattened())
+        .any(|v| !v.is_finite())
+    {
         return Err(BandedError::NotFinite);
     }
     let largest = (0..size)
@@ -81,31 +106,35 @@ pub fn solve_banded(
                 *c = m;
             }
             if m != 0.0 {
-                for j in k + 1..end {
-                    let up = a.get(cell(k, j)).copied().unwrap_or(0.0);
-                    if let Some(c) = a.get_mut(cell(i, j)) {
-                        *c -= m * up;
-                    }
+                // Both slices cover columns k+1..end. Split at the start of
+                // the lower row so the update has no aliasing or inner bounds checks.
+                let (above, below) = a.split_at_mut_checked(i * width).ok_or(shape)?;
+                let top = above.get(cell(k, k + 1)..cell(k, end)).ok_or(shape)?;
+                let start = band + k + 1 - i;
+                let row = below.get_mut(start..start + top.len()).ok_or(shape)?;
+                for (c, up) in row.iter_mut().zip(top) {
+                    *c -= m * up;
                 }
-                let xk = x.get(k).copied().unwrap_or(0.0);
-                if let Some(r) = x.get_mut(i) {
-                    *r -= m * xk;
+                let xk = *x.get(k).ok_or(shape)?;
+                for (v, y) in x.get_mut(i).ok_or(shape)?.iter_mut().zip(xk) {
+                    *v -= m * y;
                 }
             }
         }
     }
     // `U x = y` from the bottom: the forward substitution above rode along with the rows.
     for i in (0..size).rev() {
-        let mut v = x.get(i).copied().unwrap_or(0.0);
+        let mut v = *x.get(i).ok_or(shape)?;
         for j in i + 1..(i + band + 1).min(size) {
-            v -= a.get(cell(i, j)).copied().unwrap_or(0.0) * x.get(j).copied().unwrap_or(0.0);
+            let u = *a.get(cell(i, j)).ok_or(shape)?;
+            for (value, y) in v.iter_mut().zip(x.get(j).ok_or(shape)?) {
+                *value -= u * y;
+            }
         }
         let d = a.get(cell(i, i)).copied().unwrap_or(f64::NAN);
-        if let Some(r) = x.get_mut(i) {
-            *r = v / d;
-        }
+        *x.get_mut(i).ok_or(shape)? = v.map(|y| y / d);
     }
-    if x.iter().any(|v| !v.is_finite()) {
+    if x.as_flattened().iter().any(|v| !v.is_finite()) {
         return Err(BandedError::NotFinite);
     }
     Ok(x)
@@ -183,6 +212,43 @@ mod tests {
 
     use super::*;
     use crate::matrix::Matrix;
+
+    #[test]
+    fn one_factorization_for_several_right_sides() {
+        let a = [0., 2., -1., -1., 2., -1., -1., 2., 0.];
+        let b = [[1., 0., -2.], [0., 2., 0.], [1., 0., 2.]];
+        let x = solve_banded_many(3, 1, &a, &b, 1e-14).unwrap();
+        let want = [[1., 1., -1.], [1., 2., 0.], [1., 1., 1.]];
+        for j in 0..3 {
+            let y = solve_banded(3, 1, &a, &b.map(|r| r[j]), 1e-14).unwrap();
+            for i in 0..3 {
+                assert_eq!(x[i][j].to_bits(), y[i].to_bits());
+                assert!((x[i][j] - want[i][j]).abs() < 1e-14);
+            }
+        }
+    }
+
+    #[test]
+    fn refuse_the_whole_batch_on_an_empty_or_bad_column() {
+        let a = [2., 4.];
+        let solve = |b: &[[f64; 2]]| solve_banded_many(2, 0, &a, b, 1e-14);
+        assert_eq!(
+            solve(&[[2., -2.], [4., 0.]]).unwrap(),
+            [[1., -1.], [1., 0.]]
+        );
+        assert!(matches!(
+            solve_banded_many(2, 0, &a, &[[]; 2], 1e-14),
+            Err(BandedError::Shape { .. })
+        ));
+        assert_eq!(
+            solve(&[[1., 2.], [3., f64::NAN]]),
+            Err(BandedError::NotFinite)
+        );
+        assert_eq!(
+            solve_banded_many(1, 0, &[0.5], &[[1., f64::MAX]], 1e-14),
+            Err(BandedError::NotFinite)
+        );
+    }
 
     /// The banded rows of the dense row-major `a`.
     fn rows_of(a: &[f64], n: usize, band: usize) -> Vec<f64> {
