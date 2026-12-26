@@ -46,6 +46,24 @@ Rules that follow, until Brett says otherwise:
   OR MIT, taken as MIT, Copyright (c) 2015 Andrew Gallant). Neither is copied into this repository. A product
   that ships `scx-qif` carries both notices (sources read 2026-12-25). `quick-xml` has its default features
   off; `memchr` comes with its own on (`default`, `std`, `alloc`).
+- The fast path of `exp` in `crates/scx-num/src/fmath/exp.rs`, from `fast_exp` to `exp_edge`, comes from
+  Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `src/dyadic/exp.rs` and
+  `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote the Fushimi code that this repository uses,
+  with Claude, and offers it to SCX under the Apache License, Version 2.0 (statement of 2026-12-26). The
+  statement also covers their other code in Fushimi. It does not cover code of inari, from which Fushimi
+  is a fork (Copyright (c) 2020 Masashi Mizuno), and none of that is here.
+- The fast path of `ln`, `log2` and `log10` has parts of Rattle (<https://github.com/anthropics/rattle>, commit
+  `3237c149`), Apache-2.0, Copyright 2026 Anthropic PBC (read 2026-12-26). In `crates/scx-num/src/fmath/`,
+  the numbers `c` of `ln_table.rs` are those of Rattle's `tables/log.rt`, and `fast_ln` in `log.rs` follows
+  its `log.rt`, both in `rattle/library/core/src/num/elementary/`. Those two files follow Arm's optimized
+  routines and CORE-MATH (both MIT). `NOTICE` has all these notices. The logarithms `-ln(c)` of the table were
+  calculated here, and nothing in these functions is from Fushimi.
+- The function `fast_power` in `crates/scx-num/src/fmath/pow.rs`, the fast path of `powf`, has the form of
+  `pow_t` and `fast_pow_near` in Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`,
+  `src/dyadic/pow.rs`), which is MIT. Mattias Grönlund wrote this code, with Claude, and offers it to SCX under
+  the Apache License, Version 2.0 (statement of 2026-12-26). None of it is from inari, from which Fushimi is a
+  fork. The upper limit and the rounding test were written here. Its logarithm is `fast_ln`, with the sources
+  of the entry before this one, and its exponential is `fast_exp`, from the entry of `exp`.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101
