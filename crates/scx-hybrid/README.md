@@ -45,9 +45,10 @@ Positive clearance expands the keep-out. `Registry::inside_keepout` uses only co
 
 ## Undecided distances
 
-Both point report methods require the procedural and spherical trims
-to stay inside the domain used for their face boxes. A sphere box covering
-both poles and a full turn suffices independently. The snapshot checks
+`distance_report_at`, `distance_bounds_at`, `projection_at` and
+`normal_with` require procedural and spherical trims to stay inside the
+domain used for their face boxes. For spheres a box covering both poles
+and a full turn suffices independently. The snapshot checks
 this once. An unproved trim costs one query unit and returns
 `Error::Unsupported`. A clipped domain can otherwise hide a closer face
 and reverse the reported sign, even after the sampled finish checks pass.

@@ -438,11 +438,13 @@ impl NativeSolid for BrepSolid {
     /// Recognised primitives use their analytic gradient. Other bodies run
     /// [`BrepSolid::projection_at`], which can visit every face even with a
     /// spatial index. This work draws on the caller's budget. A projection
-    /// without a usable direction returns [`Error::Unknown`].
+    /// without a usable direction returns [`Error::Unknown`]. Both paths
+    /// refuse unproved trim domains as [`BrepSolid::projection_at`] does.
     fn normal_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
         point(p)?;
         stop.check().map_err(|_| Error::Cancelled)?;
         if let Some(shape) = &self.primitive {
+            self.require_report_domains(p.into(), budget, stop)?;
             self.query(p, budget, stop)?;
             return shape.gradient(p);
         }

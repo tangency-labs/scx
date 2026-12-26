@@ -57,12 +57,15 @@ impl BrepSolid {
     ///
     /// # Errors
     /// Invalid input, exhausted work, cancellation or an underlying kernel error.
+    /// An unproved procedural or spherical trim domain costs one unit and
+    /// returns [`Error::Unsupported`] before the nearest-face search.
     pub fn projection_at(
         &self,
         p: Point3,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Answer<Projection>, Error> {
+        self.require_report_domains(p, budget, stop)?;
         let result = self
             .closest_with(p, budget, stop)
             .and_then(|hit| self.project_witness(p, hit, budget, stop));

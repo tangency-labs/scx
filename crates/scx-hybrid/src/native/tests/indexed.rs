@@ -527,3 +527,41 @@ fn shortened_procedural_cap_does_not_certify_a_gap() -> Result<(), String> {
     assert_eq!(run(1), Err(Error::Cancelled));
     Ok(())
 }
+
+#[test]
+fn a_clipped_procedural_cap_refuses_projection_and_normal_before_search() -> Result<(), String> {
+    let full = procedural_cap(10.)?;
+    let short = procedural_cap(4.999)?;
+    let p = Point3::new(0., 4.9995, 7.9997);
+    let stop = Stop::new();
+    let Answer::Value(hit) = full
+        .projection_at(p, &mut Budget::unlimited(), &stop)
+        .map_err(|e| format!("{e:?}"))?
+    else {
+        return Err("missing projection on the full cap".into());
+    };
+    assert_eq!(hit.distance.mm(), p.z - 8.);
+    assert_eq!(hit.point.z, 8.);
+    assert_eq!(hit.gradient, ProjectionGradient::Unresolved);
+    assert_eq!(
+        full.normal_with(p.to_array(), &mut Budget::unlimited(), &stop),
+        Err(Error::Unknown)
+    );
+
+    // The shortened face box previously hid the cap. Projection
+    // selected the wall and flipped the sign to +0.0005 mm.
+    let project = |b: &mut Budget| short.projection_at(p, b, &stop);
+    let normal = |b: &mut Budget| short.normal_with(p.to_array(), b, &stop);
+    let mut work = Budget::unlimited();
+    assert_eq!(project(&mut work), Err(Error::Unsupported));
+    assert_eq!(work.used(), 1);
+    assert_eq!(normal(&mut work), Err(Error::Unsupported));
+    assert_eq!(work.used(), 2);
+    assert_eq!(project(&mut Budget::new(0)), Err(Error::Limit));
+    assert_eq!(normal(&mut Budget::new(0)), Err(Error::Limit));
+    stop.set();
+    assert_eq!(project(&mut work), Err(Error::Cancelled));
+    assert_eq!(normal(&mut work), Err(Error::Cancelled));
+    assert_eq!(work.used(), 2);
+    Ok(())
+}
