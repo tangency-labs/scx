@@ -654,6 +654,33 @@ fn a_law_zero_at_an_end_removes_its_closed_form() {
     m.mass(CIRCLE * 10.0 * 4.0 / 7.0);
 }
 
+/// A cubic radius with a flat zero end (#700) closes only at the vertex. In either
+/// direction the integral of the squared unit law (3t² - 2t³)² on [0, 1] is 13/35.
+#[test]
+fn a_cubic_radius_with_a_flat_zero_end_passes_full_check() {
+    let doc = Document::default();
+    let body = made::block(&Frame::WORLD, [mm(100.0); 3], &doc)
+        .unwrap()
+        .body;
+    let (edge, from) = edge_through(&body, Point3::new(50.0, 0.0, 0.0), Point3::ORIGIN);
+    let want = 1_000_000.0 - CIRCLE * 100.0 * 20.0 * 20.0 * 13.0 / 35.0;
+    for (p, q) in [(20.0, 0.0), (0.0, 20.0)] {
+        let size = law(Measure::Radius, &[p, p, q, q], from);
+        let out = run(&body, &[edge_ask(edge, size)]).unwrap().done.body;
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{p} to {q}: {report:?}");
+        assert!(report.is_proved(), "{p} to {q}: {report:?}");
+        scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
+        let (v, error) = body_volume(&out);
+        assert!(
+            (v - want).abs() <= error,
+            "{p} to {q}: {v} ± {error}, want {want}"
+        );
+    }
+}
+
 /// The pin's `a_variable_round_pinched_to_zero_keeps_its_skin_on_its_balls`: the cubic law
 /// whose values `[4, 3, 2, 1, 0]` lie on a line, here one B-spline of two spans; and its
 /// reverse.
