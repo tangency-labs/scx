@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! `atan`, `atan2`, `asin` and `acos`, all on one double-double arctangent of a ratio
-//! in `[0, 1]`.
+//! `asin` and `acos`, and what takes over from the fast paths of `atan` and `atan2` (in `angle`),
+//! all on one double-double arctangent of a ratio in `[0, 1]`.
 //!
 //! Kernel: `t = c + (t - c)` with `c = i/64` the nearest table point, and
 //! `atan(t) = atan(c) + atan(d)`, `d = (t - c)/(1 + t c)`, `|d| <= 1/128`; `atan(d)` is
@@ -113,8 +113,11 @@ const RATIO_TINY: f64 = 8.673_617_379_884_035e-19; // 2^-60
 /// Above this, `atan x` rounds to `pi/2`.
 const BIG: f64 = 1_152_921_504_606_846_976.0; // 2^60
 
-/// `atan(x)`.
-pub(super) fn atan(x: f64) -> f64 {
+/// `atan(x)` for any `x`: `angle::atan` calls it where its rounding test fails and for the
+/// arguments that it does not take.
+#[cold]
+#[inline(never)]
+pub(super) fn atan_rare(x: f64) -> f64 {
     if x.is_nan() {
         return f64::NAN;
     }
@@ -150,8 +153,11 @@ fn atan_slow(a: f64) -> f64 {
     dd::round_or(h, l, PRECISE_ERR, || accurate::atan(a))
 }
 
-/// `atan2(y, x)`, with C99's special values.
-pub(super) fn atan2(y: f64, x: f64) -> f64 {
+/// `atan2(y, x)` for any `y` and `x`, with C99's special values: `angle::atan2` calls it as
+/// `angle::atan` calls [`atan_rare`].
+#[cold]
+#[inline(never)]
+pub(super) fn atan2_rare(y: f64, x: f64) -> f64 {
     if x.is_nan() || y.is_nan() {
         return f64::NAN;
     }
