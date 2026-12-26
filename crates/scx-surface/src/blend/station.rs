@@ -2718,8 +2718,56 @@ fn station_columns(
     changed
 }
 
+/// How far a station's feet may lie outside the box proved to hold the root, relative to their
+/// size, and still be the root to its rounding: as far as Krawczyk's first box reaches past
+/// Newton's step ([`scx_algo::krawczyk::krawczyk_region`]).
+const SETTLED: f64 = 1e-12;
+
 /// [`solve_from`]; where `read_over`, with [`solve_over`]'s answer.
+///
+/// Newton stops at the first step that does not shrink ([`Settle::Step`]), which may be one on
+/// its way in: from rails with the feet's heights right and their angles a little off, the first
+/// step moves the heights by as much as the second moves them back, and the feet were 3e-3 mm off
+/// a root the next two steps meet to its rounding. The box proved about such feet does not hold
+/// them. So Newton runs on from there, and the station is read again where that ends in the box.
+/// It is the same root, and a station whose feet were its root is the same to the bit.
 fn proved_from(
+    blend: &Blend,
+    t: f64,
+    start: [f64; 4],
+    read_over: bool,
+) -> Result<(Station, Option<Result<Over, Miss>>), StationError> {
+    let first = proved_at_newtons(blend, t, start, read_over)?;
+    let (station, _) = &first;
+    let [h1, h2] = station.uv;
+    let feet = [h1.x, h1.y, h2.x, h2.y];
+    // a held chamfer's Newton has run on already ([`root_near`])
+    if holds(&station.proved, feet) || matches!(blend.size(), Size::Chords(_)) {
+        return Ok(first);
+    }
+    let settle = Settle::Residual;
+    let Ok(on) = alone(|work| root_near(blend, t, feet, heading(blend, t), settle, work)) else {
+        return Ok(first);
+    };
+    if !holds(&station.proved, on) {
+        return Ok(first);
+    }
+    match proved_at_newtons(blend, t, on, read_over) {
+        Ok(again) if again.0.bound < station.bound => Ok(again),
+        _ => Ok(first),
+    }
+}
+
+/// Whether `x` lies in `root`, to its rounding ([`SETTLED`]).
+fn holds(root: &[Ivl; 4], x: [f64; 4]) -> bool {
+    root.iter().zip(x).all(|(r, x)| {
+        let slack = SETTLED * (1.0 + x.abs());
+        x >= r.lo - slack && x <= r.hi + slack
+    })
+}
+
+/// [`proved_from`] at the point Newton first stops at.
+fn proved_at_newtons(
     blend: &Blend,
     t: f64,
     start: [f64; 4],
