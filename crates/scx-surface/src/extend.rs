@@ -231,6 +231,28 @@ pub fn extend(surface: &Surface, to: Extent2d) -> Result<Extended> {
 // perf: the continuation built again for its bound, once per ask past a net's domain
 #[must_use]
 pub fn extended_within(surface: &Surface, to: Extent2d) -> Option<f64> {
+    within_of(surface, to, |n, to| n.extended_within(to).ok()?.1)
+}
+
+/// [`extended_within`] over the box `used` alone ([`NurbsSurface::extended_within_over`], row
+/// PF9615): what a curve in that box is off by.
+///
+/// [`NurbsSurface::extended_within_over`]: scx_nurbs_surface::NurbsSurface::extended_within_over
+// perf: up to three continuations built for the bound, once per ask past a net's domain
+#[must_use]
+pub fn extended_within_over(surface: &Surface, to: Extent2d, used: Extent2d) -> Option<f64> {
+    within_of(surface, to, |n, to| {
+        n.extended_within_over(to, used).ok()?
+    })
+}
+
+/// `net`'s bound of a NURBS surface over `to`, a direction it repeats along not continued; 0 for
+/// an analytic kind and `None` for a procedural surface.
+fn within_of(
+    surface: &Surface,
+    to: Extent2d,
+    net: impl FnOnce(&NurbsSurface<3>, Extent2d) -> Option<f64>,
+) -> Option<f64> {
     let n = match surface {
         Surface::Nurbs(n) => n,
         Surface::Procedural(_) => return None,
@@ -243,7 +265,7 @@ pub fn extended_within(surface: &Surface, to: Extent2d) -> Option<f64> {
         ask(ParamAxis::U, d.x_interval(), to.x_interval()),
         ask(ParamAxis::V, d.y_interval(), to.y_interval()),
     );
-    n.extended_within(to).ok().and_then(|(_, by)| by)
+    net(n, to)
 }
 
 /// The stations an edge is read at when an extension margin is sized (the pin's
