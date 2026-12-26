@@ -6026,3 +6026,90 @@ fn a_polynomial_trim_keeps_its_torus_gap_far_from_the_origin() {
         );
     }
 }
+
+/// The gap of `poles` (degree 3, `knots`) over `range` from a torus of radii 7 and 1/8 about `z`
+/// at `origin`, within 1e-8 and `units` of budget.
+fn trim_gap_from_ring(
+    origin: Point3,
+    (knots, poles): (Vec<f64>, Vec<[f64; 3]>),
+    range: Extent1d,
+    units: u64,
+) -> Result<Bracket, GapError> {
+    let frame = frame_at(origin, Vec3::Z, Vec3::X);
+    let torus = Torus::new(frame, mm(7.), mm(0.125), Sense::Forward).unwrap();
+    let k = scx_nurbs::KnotVector::new(3, knots).unwrap();
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(k, poles, None).unwrap()));
+    curve_surface_gap(
+        &c,
+        &range,
+        &Surface::Torus(torus),
+        Aim::Width(1e-8),
+        &mut Budget::new(units),
+        &Stop::new(),
+    )
+}
+
+/// The gap at the far end of the tangent line `(7, y, 1/8)`, which grows with `y`.
+fn tangent_line_gap(y: f64) -> f64 {
+    let radial = (49_f64 + y * y).sqrt() - 7.;
+    (radial * radial + 0.125 * 0.125).sqrt() - 0.125
+}
+
+/// Far along `x` and `y` alone, `z` at 0.001, from which 0.001 + 1/8 is no exact difference: each
+/// axis is moved by itself. The knots are not clamped.
+#[test]
+fn a_polynomial_trim_far_along_two_axes_keeps_its_torus_gap() {
+    let y = 1. / 32.;
+    let (off, z) = (1_048_576., 0.001);
+    let up: f64 = z + 0.125;
+    assert!(exact_sub(up, z).is_none());
+    let poles = [-1., 0., 1., 2.].map(|i| [off + 7., off + i * y, up]);
+    let knots = (-3..=4).map(f64::from).collect();
+    let origin = Point3::new(off, off, z);
+    let gap = trim_gap_from_ring(origin, (knots, poles.to_vec()), over(0., 1.), 4096).unwrap();
+    let expected = tangent_line_gap(y);
+    let slack = 1e-15;
+    assert!(
+        gap.lower() <= expected + slack && gap.upper() >= expected - slack && gap.width() <= 1e-8,
+        "{gap:?}"
+    );
+}
+
+/// The first span of a line of 6,000 poles: the search needs a few points of its budget, and the
+/// move home none, however long the spline.
+#[test]
+fn a_short_range_of_a_long_spline_keeps_its_budget() {
+    let n = 6000_u32;
+    let step = 1. / 32.;
+    let knots = (-3..=i32::try_from(n).unwrap()).map(f64::from).collect();
+    let origin = Point3::new(16., -8., 4.);
+    let at = |i: u32| [23., -8. + (f64::from(i) - 1.) * step, 4.125];
+    let poles = (0..n).map(at).collect();
+    let gap = trim_gap_from_ring(origin, (knots, poles), over(0., 1.), 4096).unwrap();
+    let expected = tangent_line_gap(step);
+    assert!(
+        gap.lower() <= expected && gap.upper() >= expected,
+        "{gap:?}"
+    );
+}
+
+/// An axis moves only where each difference is exact: a subnormal origin, one whose difference
+/// overflows, and a zero of either sign.
+#[test]
+fn an_axis_of_a_trim_moves_home_only_where_it_is_exact() {
+    let tiny = 5e-324;
+    let k = scx_nurbs::KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+    let moved = |p: [f64; 3], q: [f64; 3], o: Point3| {
+        let c = NurbsCurve::new(k.clone(), vec![p, q], None).unwrap();
+        relative_trim(&Curve::Nurbs(Arc::new(c)), o).map(|(c, o)| {
+            let Curve::Nurbs(c) = c else { panic!("{c:?}") };
+            (c.points().to_vec(), o)
+        })
+    };
+    let origin = Point3::new(tiny, -f64::MAX, 3.);
+    let (poles, o) = moved([3. * tiny, f64::MAX, 4.], [0., 0., 5.], origin).unwrap();
+    assert_eq!(poles, [[2. * tiny, f64::MAX, 1.], [-tiny, 0., 2.]]);
+    assert_eq!(o, Point3::new(0., -f64::MAX, 0.));
+    let none = moved([1.; 3], [2.; 3], Point3::new(tiny, f64::MAX, -0.));
+    assert!(none.is_none(), "{none:?}");
+}

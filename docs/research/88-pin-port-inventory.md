@@ -168521,3 +168521,11 @@ A block 60 x 20 x 20 less a cylinder of 20 tangent to its bottom, the bottom edg
   `Tangent`, and they part once that end is level no more. An application that knows the choice cannot give it yet.
 - **Not an open choice**: a spent budget (one allowance for the reads and plans of an end's question), a stop and a fault are
   passed up by the offset and the deletion. Rounds of different choices in one remake are no longer refused.
+
+## PF9879 as built (12-26)
+
+Outside PR #676 (voki6): the gap proof of a polynomial spline trim beside a torus far from the origin ran out of budget, as the jet held the rounding of its poles' world coordinates and the torus's origin was taken off after. `curve_surface_gap_then` (`scx-surface` `gap.rs`) now moves the poles and the torus by one vector first (`relative_trim`): the basis sums to one, so the relative curve is the same one, provided each difference is exact (two-sum error zero). Ours on top: each axis moves by itself, so a body far along one axis is helped where its other coordinates have no exact difference; and no budget is charged for the poles, as a short range of a long spline would run out on a proof main ends.
+
+Compared, with the move and without, over 4200 random trims about a ring at seven places: no answer lost, none dearer, no two brackets apart. Up to 2000 mm out the two settle the same trims; at 1e5 and at 6.9e5 mm out the move settles 666 of the 669 trims (of 1800) that ran out before.
+
+Left as it was: a rational curve (its stored numerators `w P` do not move exactly), an axis with an inexact difference, the other surface kinds, and `curve_surface_end_gaps`.
