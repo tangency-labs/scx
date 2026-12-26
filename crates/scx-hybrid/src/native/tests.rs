@@ -210,6 +210,60 @@ fn primitive_queries_respect_the_vertex_box_band() -> Result<(), Error> {
 }
 
 #[test]
+fn sparse_vertex_ids_keep_all_eight_corner_bands() -> Result<(), Error> {
+    use scx_brep::EntityKind;
+
+    let doc = Document::default();
+    let block = scx_make::block(
+        &Frame::WORLD,
+        [Length::from_mm(4.); 3],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|_| Error::Invalid)?
+    .body;
+    // Move one corner past a long run of vacant slots without changing its position.
+    let old = block.vertices().next().ok_or(Error::Defect)?.id();
+    let mut draft = block.edit();
+    let corner = draft.remove_vertex(old).ok_or(Error::Defect)?;
+    draft
+        .skip(EntityKind::Vertex, 4096)
+        .map_err(|_| Error::Limit)?;
+    let new = draft.add_vertex(corner).map_err(|_| Error::Limit)?;
+    for edge in block.edges() {
+        for end in &mut draft.edge_mut(edge.id()).ok_or(Error::Defect)?.ends {
+            if *end == old {
+                *end = new;
+            }
+        }
+    }
+    let (body, _) = draft.finish(&doc).map_err(|_| Error::Defect)?;
+    let src = BrepSolid::metered_only(body)?;
+    assert!(src.primitive.is_some());
+    assert!(new.raw() >= 4096 && src.body().vertex(new).is_some());
+    assert_eq!(src.body().vertices().len(), 8);
+    let stop = Stop::new();
+    let d = 0.8 * src.body().resolution().zone().mm();
+    for v in src.body().vertices() {
+        let p = v
+            .point()
+            .to_array()
+            .map(|x| if x == 0. { -d } else { x + d });
+        let cell = Aabb { min: p, max: p };
+        assert!(
+            src.distance_range_with(cell, &mut Budget::new(1), &stop)?
+                .lo
+                <= 0.
+        );
+        assert_eq!(
+            src.query(p, &mut Budget::unlimited(), &stop),
+            Err(Error::Unknown)
+        );
+    }
+    assert_eq!(src.query([7., 8., 2.], &mut Budget::new(1), &stop)?, 5.);
+    Ok(())
+}
+
+#[test]
 fn tightening_resolution_rechecks_coincidence() -> Result<(), Error> {
     use scx_num::units::Resolution;
     let coarse = motor(&Frame::WORLD, 3.)?;
