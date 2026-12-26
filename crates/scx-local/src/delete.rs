@@ -497,33 +497,82 @@ pub fn delete_faces(
 }
 
 /// Whether another face of `body` stands where a deletion of `faces` together would heal: its
-/// box meets the box over `faces`, both read in the frame the heal is held in, and it shares no
-/// edge with them. [`delete_faces`] closes such a gap only under a certificate for that face, so
+/// box meets the reach of `faces` in the frame of the heal, and it shares no edge with them.
+/// For a strip of rounds use the individual face boxes, otherwise the box over all the faces.
+/// This only selects a route. The heal still has to prove clearance up to the new ridges.
+/// [`delete_faces`] closes such a gap only under a certificate for that face, so
 /// a caller that may choose its route reads this first. A read: nothing is deleted, and an
 /// answer of `true` does not say the deletion would refuse. A face with no box, or not in
 /// `body`, is `true`.
 #[must_use]
 pub fn stands_in_reach(body: &Brep, faces: &[FaceId]) -> bool {
+    use scx_algo::box_tree::{BoxTree, Overlaps};
+
     let held = Held::of(body, faces);
     let zone = body.resolution().zone().mm();
-    let reach = faces.iter().try_fold(None::<Extent3d>, |over, &f| {
-        let b = held.face(body.face(f)?, zone)?;
-        Some(Some(over.map_or(b, |o| o.union(b))))
-    });
-    let Some(reach) = reach else { return true };
-    let Some(reach) = reach else { return false };
-    let mut known: BTreeSet<FaceId> = faces.iter().copied().collect();
-    for &f in faces {
-        if let Some(face) = body.face(f) {
-            known.extend(face.uses().flat_map(|u| u.edge().fins()).map(|n| n.face));
-        }
+    let mut known = BTreeSet::new();
+    let mut spans = Vec::with_capacity(faces.len());
+    for &id in faces {
+        let Some(face) = body.face(id) else {
+            return true;
+        };
+        let Some(b) = held.face(face, zone) else {
+            return true;
+        };
+        spans.push(b);
+        known.insert(id);
+        known.extend(face.uses().flat_map(|u| u.edge().fins()).map(|n| n.face));
     }
+    let Some(reach) = spans.iter().copied().reduce(Extent3d::union) else {
+        return false;
+    };
+    // The box around a bent run can cover most of the lid. Only
+    // index the spans if an unrelated face actually reaches that box.
+    let mut tree = None;
+    let mut space = Overlaps::new();
     body.faces().any(|f| {
-        !known.contains(&f.id())
-            && held
-                .face(f, zone)
-                .is_none_or(|b| !b.are_disjoint(&reach, 0.0))
+        if known.contains(&f.id()) {
+            return false;
+        }
+        let Some(b) = held.face(f, zone) else {
+            return true;
+        };
+        if b.are_disjoint(&reach, 0.0) {
+            return false;
+        }
+        let index = tree.get_or_insert_with(|| {
+            (faces.len() > 1
+                && faces
+                    .iter()
+                    .all(|&id| body.face(id).is_some_and(round_span)))
+            .then(|| BoxTree::new(&spans))
+        });
+        index
+            .as_ref()
+            .is_none_or(|t| !t.overlapping_in(&b, 0.0, &mut space).is_empty())
     })
+}
+
+/// Candidate for the cylindrical case of `strip_boxes`. The actual
+/// junctions and replacement edges are only available during the heal.
+fn round_span(face: scx_brep::Face<'_>) -> bool {
+    if !matches!(face.surface(), Surface::Cylinder(_)) || face.loops().len() != 1 {
+        return false;
+    }
+    let mut rails = 0;
+    let mut count = 0;
+    for u in face.uses() {
+        let EdgeShape::Curve { curve, .. } = u.edge().shape() else {
+            return false;
+        };
+        match curve {
+            Curve::Line(_) => rails += 1,
+            Curve::Circle(_) | Curve::Ellipse(_) => (),
+            _ => return false,
+        }
+        count += 1;
+    }
+    rails == 2 && (4..=8).contains(&count)
 }
 
 /// [`delete_faces`] at the extended closure's automatic distance alone

@@ -430,8 +430,21 @@ fn volume(body: &Brep) -> f64 {
     .value
 }
 
-/// A bore through the lid stands where the rounds of the run would heal if they came off
-/// together. The side and its round still move, as they do without the run being rebuilt.
+fn bored_lid(r: f64, cx: &mut Cx<'_>) -> Brep {
+    let whole = three_sides(0., r, cx);
+    let at = Frame::new(P::new(0., 0., -20.), V::Z, V::X).unwrap();
+    let tool = scx_make::cylinder(&at, Length::from_mm(1.), Length::from_mm(40.), cx)
+        .unwrap()
+        .body;
+    scx_boolean::boolean(&whole, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body
+        .compact()
+        .0
+}
+
+/// The bore is clear of the run. Moving the side with its round
+/// must preserve the section of the two mitres.
 #[test]
 fn a_side_moves_with_its_round_beside_a_bored_lid() {
     use core::f64::consts::PI;
@@ -439,16 +452,7 @@ fn a_side_moves_with_its_round_beside_a_bored_lid() {
     let mut scratch = PlainCx::new();
     let cx = &mut scratch.cx(&doc);
     let (r, out) = (2.5, 0.3);
-    let whole = three_sides(0., r, cx);
-    let at = Frame::new(P::new(0., 0., -20.), V::Z, V::X).unwrap();
-    let tool = scx_make::cylinder(&at, Length::from_mm(1.), Length::from_mm(40.), cx)
-        .unwrap()
-        .body;
-    let b = scx_boolean::boolean(&whole, &tool, scx_boolean::BooleanOp::Subtract, cx)
-        .unwrap()
-        .body
-        .compact()
-        .0;
+    let b = bored_lid(r, cx);
     let with = moved_with_round(&b, V::Y * -1., r, V::Y * -out);
     let done = scx_offset::direct::replace_faces(&b, &with, cx).unwrap();
     let c = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
@@ -460,6 +464,69 @@ fn a_side_moves_with_its_round_beside_a_bored_lid() {
     let want = 400. * (20. + out) - section * (60. + out) + 2. * shared - 20. * PI;
     let got = volume(&done.body);
     assert!((got - want).abs() < 1e-7, "{got} for {want}");
+}
+
+/// The bore lies inside the bounding box of the three rounds together,
+/// outside all three individually. Name an end round along with the lid.
+/// Both move normally to the lid, so the material gained is a full slice
+/// of the drilled stock. The end round does not break away at its mitre.
+#[test]
+fn a_lid_moves_with_its_end_round_around_a_bore() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let r = 2.5;
+    let body = bored_lid(r, cx);
+    let before = volume(&body);
+    for by in [-0.3, 0.3] {
+        let mut with = moved_with_round(&body, V::Z, r, V::Z * by);
+        for _ in 0..2 {
+            let done = scx_offset::direct::replace_faces(&body, &with, cx).unwrap();
+            let c = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+            assert!(c.is_clean() && c.class == scx_check::Class::Solid, "{c:?}");
+            let more = volume(&done.body) - before;
+            assert!((more - by * (400. - core::f64::consts::PI)).abs() < 1e-7);
+            for (id, target) in &with {
+                let kept = done.changes.faces.kept(*id);
+                assert!(!kept.is_empty());
+                for &f in &kept {
+                    let arrived = done.body.face(f).unwrap();
+                    assert!(scx_surface::same_surface(
+                        arrived.surface(),
+                        target,
+                        &arrived.bounding_box().unwrap(),
+                        done.body.resolution()
+                    ));
+                }
+            }
+            with.reverse();
+        }
+    }
+}
+
+/// A separate piece of stock crosses the sharp edge that would
+/// replace one round. It must still count even on a bent run.
+#[test]
+fn stock_at_one_round_stands_in_reach_of_the_run() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let r = 2.5;
+    let whole = three_sides(0., r, cx);
+    let at = Frame::new(P::new(-1., -10.1, 9.85), V::Z, V::X).unwrap();
+    let stop = scx_make::block(&at, [2., 0.25, 0.25].map(Length::from_mm), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&whole, &stop, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let ids = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == r))
+        .map(scx_brep::Face::id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 3);
+    assert!(scx_local::stands_in_reach(&b, &ids));
 }
 
 /// Between rounded upright edges a round of the lid has others on both its supports, the lid and
