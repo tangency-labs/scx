@@ -1292,9 +1292,10 @@ fn moved_in(
                 // Last, where pairs of pieces were left undecided: the pin's interior start
                 // points (`find_interior_curves_from_node_pairs`), each such pair searched from
                 // its middles and the march seeded where the search lands (rows PF3638, PF4230).
+                let met = met_at([a, b], &crossings);
                 if matches!(e, SsiError::Unresolved { .. } | SsiError::NodeArms { .. })
                     && let Some((t, owed)) =
-                        searched([a, b], [ae, be], acc, res, within, rule, budget, stop)?
+                        searched([a, b], [ae, be], acc, res, within, rule, &met, budget, stop)?
                     && let Some(t) = held(t, budget)?
                 {
                     return Ok((t, Some(owed)));
@@ -1652,6 +1653,8 @@ fn traced_over(
             stop,
         );
     }
+    // perf: a point of a surface per proved crossing.
+    let met = met_at([a, b], &crossings);
     let found = survey.candidates();
     // The nodes the caller states, each taken only where the two surfaces are proved to touch
     // there, crossing, at the resolution ([`touch_end::stated_node`]). Any other is left out and
@@ -1796,7 +1799,10 @@ fn traced_over(
                             ae,
                             &s,
                             true,
-                            &back,
+                            Near {
+                                ends: &back,
+                                met: &met,
+                            },
                             Some(within),
                             gaps,
                             rule,
@@ -1825,7 +1831,10 @@ fn traced_over(
                     be,
                     &survey,
                     swap,
-                    &ends,
+                    Near {
+                        ends: &ends,
+                        met: &met,
+                    },
                     Some(within),
                     gaps,
                     rule,
@@ -1875,7 +1884,10 @@ fn traced_over(
         be,
         &survey,
         swap,
-        &[],
+        Near {
+            ends: &[],
+            met: &met,
+        },
         Some(within),
         gaps,
         rule,
@@ -2133,6 +2145,28 @@ fn empty_stands(
     }
 }
 
+/// What the survey is told of the places where the two surfaces come together.
+#[derive(Clone, Copy, Default)]
+struct Near<'a> {
+    /// Common tangencies proved before it, where branches end.
+    ends: &'a [TouchEnd],
+    /// The caller's proved crossings of the faces' edges with the other surface
+    /// ([`RimCrossing::Through`]): two of them beside a touch say that the curves go by it
+    /// ([`TouchEnd::is_between`]).
+    met: &'a [Point3],
+}
+
+/// The points of the crossings `crossings` proves on the surfaces `s`.
+fn met_at(s: [&Surface; 2], crossings: &[RimCrossing]) -> Vec<Point3> {
+    let [a, b] = s;
+    (crossings.iter())
+        .filter_map(|c| match *c {
+            RimCrossing::Through { side, uv } => Some(if side == 0 { a } else { b }.point(uv)),
+            RimCrossing::Node { .. } => None,
+        })
+        .collect()
+}
+
 /// The survey's plans traced: the pair's answer where no side has an implicit form, and where
 /// the field path refuses a square it cannot resolve.
 fn marched(
@@ -2142,7 +2176,7 @@ fn marched(
     be: &Extent2d,
     survey: &Survey,
     swap: bool,
-    touch: &[TouchEnd],
+    touch: Near<'_>,
     aim: Option<Length>,
     gaps: Option<[f64; 2]>,
     rule: Rule,
@@ -2168,7 +2202,7 @@ fn surveyed(
     be: &Extent2d,
     survey: &Survey,
     swap: bool,
-    touch: &[TouchEnd],
+    touch: Near<'_>,
     aim: Option<Length>,
     gaps: Option<[f64; 2]>,
     rule: Rule,
@@ -2216,7 +2250,7 @@ fn settled(
     survey: &Survey,
     swap: bool,
     search: bool,
-    touch: &[TouchEnd],
+    touch: Near<'_>,
     aim: Option<Length>,
     gaps: Option<[f64; 2]>,
     rule: Rule,
@@ -2225,7 +2259,7 @@ fn settled(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, bool), SsiError> {
-    let mut ends = touch.to_vec();
+    let mut ends = touch.ends.to_vec();
     settled_to(
         [a, b],
         [ae, be],
@@ -2253,7 +2287,7 @@ fn settled_to(
     survey: &Survey,
     swap: bool,
     search: bool,
-    touch: &[TouchEnd],
+    touch: Near<'_>,
     ends: &mut Vec<TouchEnd>,
     aim: Option<Length>,
     gaps: Option<[f64; 2]>,
@@ -2263,6 +2297,7 @@ fn settled_to(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, bool), SsiError> {
+    let Near { ends: touch, met } = touch;
     let found = survey.candidates();
     let tol = found.tolerance();
     // A valley refuses the whole intersection: its least point, a contact of order above 2
@@ -2343,7 +2378,8 @@ fn settled_to(
     // walks them.
     let mut missed: Option<Point3> = None;
     let mut is_end = |t: &TouchEnd| {
-        let past = rule.samples() && t.is_passed_by([a, b], [ae, be], tol);
+        let past =
+            rule.samples() && (t.is_between(met, tol) || t.is_passed_by([a, b], [ae, be], tol));
         if past {
             missed.get_or_insert(t.point);
         }
@@ -2984,6 +3020,7 @@ fn searched(
     res: Resolution,
     within: Length,
     rule: Rule,
+    met: &[Point3],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Traced, Owed)>, SsiError> {
@@ -3008,7 +3045,7 @@ fn searched(
             &survey,
             swap,
             true,
-            &[],
+            Near { ends: &[], met },
             Some(within),
             None,
             rule,

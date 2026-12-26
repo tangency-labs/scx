@@ -1405,7 +1405,7 @@ const ROUNDINGS: f64 = 16.0;
 
 /// How a cylinder's seam within the reach of another wall stands to the section of the two walls,
 /// as [`seam_past`] reads it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SeamPast {
     /// It dips through the wall, and the section stands off it between its two crossings.
     Cuts,
@@ -1453,6 +1453,16 @@ pub(crate) fn seam_past(
     let Some(Surface::Cylinder(own)) = crate::ball_ring::seam_surface(body, ed) else {
         return None;
     };
+    generator_past(own, (l, span), other, reach)
+}
+
+/// [`seam_past`] for the line `l` over `span`, given as a generator of the wall `own`.
+fn generator_past(
+    own: &Cylinder,
+    (l, span): (&Line, Extent1d),
+    other: &Cylinder,
+    reach: f64,
+) -> Option<SeamPast> {
     let [z, w] = [own, other].map(|c| c.frame().z().as_vec());
     let n = z.cross(w);
     let sine = n.length();
@@ -1840,6 +1850,41 @@ mod tests {
     use scx_surface::Torus;
 
     use super::*;
+
+    /// Row `PF9974`: a seam 5e-8 under its crest leaning 4e-7 to its axis, over the height -10 to 10. It
+    /// passes outside the other wall about its upper end and dips through it below: nowhere is that
+    /// clearing the section, wherever the line's own origin is. Upright, 1e-6 outside and clear of the
+    /// turn it is; upright at the turn it is a touch, and under it it cuts.
+    #[test]
+    fn a_seam_clears_a_wall_only_where_its_whole_line_is_outside_it() {
+        let (o, z) = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let wall = |at: Point3, z: Vec3, r: f64| {
+            let frame = Frame::new(at, z, Vec3::X).unwrap();
+            Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+        };
+        let own = wall(Point3::new(13.01, 0.0, 0.0), z, 12.0);
+        let other = wall(o, Vec3::new(0.0, 1.0, 0.0), 25.0);
+        let y = |h: f64| ((12.0 - h) * (12.0 + h)).sqrt();
+        let ask = |x: f64, lean: f64, from: f64, y: f64| {
+            let l = Line::new(
+                Point3::new(x + lean * from, y, from),
+                Vec3::new(lean, 0.0, 1.0),
+            );
+            let span = Extent1d::new(-10.0 - from, 10.0 - from).unwrap();
+            generator_past(&own, (&l.unwrap(), span), &other, 1e-5)
+        };
+        for from in [-10.0, 0.0, 10.0] {
+            assert_eq!(ask(24.999_998, 4e-7, from, y(11.99)), None, "{from}");
+            let past = 25.000_001_f64;
+            assert_eq!(ask(past, 0.0, from, y(past - 13.01)), Some(SeamPast::Clear));
+            assert_eq!(ask(25.0, 0.0, from, y(11.99)), None);
+            let under = 24.999_f64;
+            assert_eq!(
+                ask(under, 0.0, from, y(under - 13.01)),
+                Some(SeamPast::Cuts)
+            );
+        }
+    }
 
     /// A round of tube radius 1 about a ring of radius 4, whose heights at `v` of 0, 1/4, 1/2 and
     /// 3/4 are 0, 1, 0 and -1, beside the wall of radius 5 or 3 that ends at its middle's level.

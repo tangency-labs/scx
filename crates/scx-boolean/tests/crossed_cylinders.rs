@@ -25,7 +25,7 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
@@ -299,6 +299,50 @@ fn a_seam_anywhere_on_either_of_two_crossed_cylinders_changes_nothing() {
             let body = try_run(x, y, op).unwrap_or_else(|e| panic!("{case}: {e:?}"));
             let got = volume(&body);
             assert!((got - want).abs() < 1e-5, "{case}: {got} vs {want}");
+        }
+    }
+}
+
+/// Row `PF9974`: a cylinder of 12 or 22 whose crest, its seam on it, stops 5e-8 or 5e-7 short of the wall
+/// of the 25 it crosses. The section's two branches pass each other 0.003 to 0.01 apart there, and the
+/// seam crosses each: two vertices of the body in either order, sampled or proved. The sampled trace
+/// joined the branches in one point between them.
+#[test]
+fn a_seam_through_a_neck_keeps_both_its_crossings_in_either_mode() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let a = frame([-150.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let a = cylinder(&a, mm(25.0), mm(300.0), &doc).unwrap().body;
+    for (r, vertices) in [(12.0, 6), (22.0, 8)] {
+        for gap in [5e-8, 5e-7] {
+            let apart = 25.0 - r - gap;
+            let b = frame([0.0, -150.0, apart], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+            let b = cylinder(&b, mm(r), mm(300.0), &doc).unwrap().body;
+            let want = PI * 300.0 * (25.0 * 25.0 + r * r) - common(25.0, r, apart);
+            let neck = (25.0_f64 * 25.0 - (25.0 - gap) * (25.0 - gap)).sqrt();
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for (x, y) in [(&a, &b), (&b, &a)] {
+                    let case = format!("r {r} gap {gap:e} {proofs:?}");
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let body = boolean(x, y, BooleanOp::Union, &mut cx)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                        .body;
+                    let got = volume(&body);
+                    assert!((got - want).abs() < 1e-5, "{case}: {got} vs {want}");
+                    assert_eq!(body.vertices().len(), vertices, "{case}");
+                    let mut by: Vec<f64> = (body.vertices().iter())
+                        .map(|v| v.point())
+                        .filter(|p| p.z > 24.9 && p.y.abs() < 0.1)
+                        .map(|p| p.y)
+                        .collect();
+                    by.sort_by(f64::total_cmp);
+                    assert_eq!(by.len(), 2, "{case}: {by:?}");
+                    assert!((by[0] + neck).abs() < 1e-5 && (by[1] - neck).abs() < 1e-5);
+                    let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert!(found.is_clean(), "{case}: {found:?}");
+                }
+            }
         }
     }
 }

@@ -144,6 +144,21 @@ impl TouchEnd {
         })
     }
 
+    /// Whether two crossings the caller has proved stand by the point, so that no branch ends there
+    /// whatever its bend (row `PF9974`): the curves pass it off the coincidence `tol`, and two of the
+    /// places `met`, each on both surfaces, are within the touch's own reach (or twice as far as the
+    /// curves pass) and more than `tol` apart. Joined at the point, the branches would lose both.
+    pub(crate) fn is_between(&self, met: &[Point3], tol: f64) -> bool {
+        self.bend.is_some_and(|by| {
+            let reach = self.err.max(2.0 * by.off);
+            let by_it = |p: &&Point3| (**p - self.point).length() <= reach;
+            by.off > tol
+                && met.iter().filter(by_it).enumerate().any(|(i, p)| {
+                    (met.iter().filter(by_it).skip(i + 1)).any(|q| (*q - *p).length() > tol)
+                })
+        })
+    }
+
     /// The same end for the surfaces the other way round.
     pub(crate) const fn swapped(self) -> Self {
         Self {

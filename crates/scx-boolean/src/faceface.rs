@@ -13360,12 +13360,11 @@ fn seam_inside(
         };
         return match crate::own_crossing::seam_past(ops.of(side), ed, (l, *interval), k, reach) {
             Some(SeamPast::Clear) => true,
-            Some(SeamPast::Cuts) => {
-                proved_cylinder_crossings(l, *interval, k, t.mid(), reach).is_some_and(|[a, b]| {
+            Some(SeamPast::Cuts) => proved_cylinder_crossings(l, *interval, k, t.mid(), reach)
+                .is_some_and(|[a, b]| {
                     let slack = reach / l.direction().length();
                     a - slack <= t.min() && t.max() <= b + slack
-                })
-            }
+                }),
             None => false,
         };
     }
