@@ -42,6 +42,64 @@ fn volume(h: f64, lands: [f64; 2]) -> f64 {
     core::f64::consts::PI * (100. * h - loss)
 }
 
+// Each horizontal slice is the overlap of disks of radii 10 and
+// min(9.8 + z, 9.8 + 17 - z), centres separated by the lateral travel.
+// The reference volumes integrate that lens area over the cap interval.
+#[test]
+fn an_eccentric_wall_leaves_only_part_of_each_bevel() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, [bottom, top]) = stock(cx);
+    let side = wall(&b);
+    let by = Vec3::new(0.18, 0.24, -0.05);
+    for picks in [[side, bottom], [bottom, side]] {
+        let prepared = direct::prepare(&b, &picks, cx).unwrap();
+        let mut full = PlainCx::new();
+        let moved = prepared
+            .apply(Motion::Translate(by), &mut full.cx(&doc))
+            .unwrap();
+        assert_eq!(moved.report.work, full.charged());
+        no_tool(&moved.changes);
+        assert_eq!(moved.body.faces().len(), 5);
+        let [c, lo, hi] = [side, bottom, top].map(|id| {
+            let kept = moved.changes.faces.kept(id);
+            assert_eq!(kept.len(), 1);
+            kept[0]
+        });
+        for f in [lo, hi] {
+            let cap = moved.body.face(f).unwrap();
+            assert!(cap.uses().any(|u| u.edge().fins().any(|fin| fin.face == c)));
+            assert!(cap.uses().any(|u| u.edge().fins().any(|fin| {
+                matches!(
+                    moved.body.face(fin.face).unwrap().surface(),
+                    Surface::Cone(_)
+                )
+            })));
+        }
+        assert!((valid(&moved.body, cx) - 5350.444029475856).abs() < 1e-7);
+        let back = direct::move_faces(&moved.body, &[lo, c], Motion::Translate(-by), cx).unwrap();
+        assert_eq!(back.body.edges().len(), b.edges().len());
+        assert!((valid(&back.body, cx) - volume(17., [0.2; 2])).abs() < 1e-7);
+    }
+}
+
+#[test]
+fn both_bevels_touch_at_a_single_generator_before_the_wall_cuts_the_caps() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, _) = stock(cx);
+    let side = wall(&b);
+    let motion = Motion::Translate(Vec3::new(0.12, 0.16, 0.));
+    let out = direct::move_faces(&b, &[side], motion, cx).unwrap();
+    no_tool(&out.changes);
+    assert!((valid(&out.body, cx) - 5336.954386496133).abs() < 1e-7);
+    assert_eq!(out.body.faces().len(), 5);
+    let mut short = PlainCx::with_budget(out.report.work - 1);
+    assert!(direct::move_faces(&b, &[side], motion, &mut short.cx(&doc)).is_err());
+}
+
 #[test]
 fn a_cap_can_land_on_or_pass_the_parallel_and_move_again() {
     let doc = Document::default();
@@ -542,62 +600,4 @@ fn a_steep_land_is_passed_or_not_wherever_the_shaft_stands() {
             }
         }
     }
-}
-
-// Each horizontal slice is the overlap of disks of radii 10 and
-// min(9.8 + z, 9.8 + 17 - z), centres separated by the lateral travel.
-// The reference volumes integrate that lens area over the cap interval.
-#[test]
-fn an_eccentric_wall_leaves_only_part_of_each_bevel() {
-    let doc = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&doc);
-    let (b, [bottom, top]) = stock(cx);
-    let side = wall(&b);
-    let by = Vec3::new(0.18, 0.24, -0.05);
-    for picks in [[side, bottom], [bottom, side]] {
-        let prepared = direct::prepare(&b, &picks, cx).unwrap();
-        let mut full = PlainCx::new();
-        let moved = prepared
-            .apply(Motion::Translate(by), &mut full.cx(&doc))
-            .unwrap();
-        assert_eq!(moved.report.work, full.charged());
-        no_tool(&moved.changes);
-        assert_eq!(moved.body.faces().len(), 5);
-        let [c, lo, hi] = [side, bottom, top].map(|id| {
-            let kept = moved.changes.faces.kept(id);
-            assert_eq!(kept.len(), 1);
-            kept[0]
-        });
-        for f in [lo, hi] {
-            let cap = moved.body.face(f).unwrap();
-            assert!(cap.uses().any(|u| u.edge().fins().any(|fin| fin.face == c)));
-            assert!(cap.uses().any(|u| u.edge().fins().any(|fin| {
-                matches!(
-                    moved.body.face(fin.face).unwrap().surface(),
-                    Surface::Cone(_)
-                )
-            })));
-        }
-        assert!((valid(&moved.body, cx) - 5350.444029475856).abs() < 1e-7);
-        let back = direct::move_faces(&moved.body, &[lo, c], Motion::Translate(-by), cx).unwrap();
-        assert_eq!(back.body.edges().len(), b.edges().len());
-        assert!((valid(&back.body, cx) - volume(17., [0.2; 2])).abs() < 1e-7);
-    }
-}
-
-#[test]
-fn both_bevels_touch_at_a_single_generator_before_the_wall_cuts_the_caps() {
-    let doc = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&doc);
-    let (b, _) = stock(cx);
-    let side = wall(&b);
-    let motion = Motion::Translate(Vec3::new(0.12, 0.16, 0.));
-    let out = direct::move_faces(&b, &[side], motion, cx).unwrap();
-    no_tool(&out.changes);
-    assert!((valid(&out.body, cx) - 5336.954386496133).abs() < 1e-7);
-    assert_eq!(out.body.faces().len(), 5);
-    let mut short = PlainCx::with_budget(out.report.work - 1);
-    assert!(direct::move_faces(&b, &[side], motion, &mut short.cx(&doc)).is_err());
 }
