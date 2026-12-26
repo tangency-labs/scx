@@ -1757,3 +1757,21 @@ fn a_round_past_both_far_edges_of_a_narrowing_plate_says_so() {
     }
     cases.done();
 }
+
+/// Row `PF9770`: a window whose sides meet 10 in, under a wall 5 high, and a round whose contact line lies past
+/// that corner (at 15 it is 11.18 in): the round ends on both sides, up to where they meet. It took 0.0162 and
+/// 0.6810 and left an unsound body with nothing said; the plate of that outline was right.
+#[test]
+fn a_round_past_the_corner_of_a_triangular_window_ends_on_its_two_sides() {
+    let mut cases = Cases::default();
+    let m = [-1.5, -1.5];
+    for r in [15.0_f64, 20.0] {
+        let out = (r * r - (r - 5.0) * (r - 5.0)).sqrt();
+        let kept = under_ball(r, [out, r], 10.0, m);
+        for window in [false, true] {
+            let over = EdgeOverflow::KeepEdges;
+            leaning_takes(&mut cases, (window, [30.0, 5.0], m), (r, over), kept, &[]);
+        }
+    }
+    cases.done();
+}

@@ -128,7 +128,8 @@
 //! ([`NotHonoured::EdgeRolledPast`], row `PF9623`) where both its faces are too narrow for a ball that keeps
 //! one, and where a slanted or a curved edge of the face kept crosses the ball's contact line. An edge clear
 //! of the line is no bar, straight or curved. Nor is a far edge shorter than the picked one, where it stops on
-//! the flat sides that close the picked edge ([`between_sides`], row `PF9311`): the round ends on those sides. Where only such a shorter edge is in the way of the ball held on the
+//! the flat sides that close the picked edge ([`between_sides`], row `PF9311`): the round ends on those sides, up
+//! to where they meet (row `PF9770`). Where only such a shorter edge is in the way of the ball held on the
 //! other far edge, that ball is kept and the shorter edge is said to be passed. But a lone round along a straight edge, wider than a face beside it that is a
 //! net not proved a plane, up to a rim of that face as above, is refused under [`EdgeOverflow::KeepEdges`]
 //! ([`RollWhy::FarEdge`], row `PF7881`): the ball that touches the rim is not built beside a
@@ -2109,10 +2110,12 @@ fn outline_straight(body: &Brep, face: FaceId, tol: f64) -> bool {
 }
 
 /// Whether the line through `contact` along the unit `dir` meets, on `face`, a straight edge that leaves the picked
-/// edge's end `at` and that `face` shares with `side`.
+/// edge's end `at` and that `face` shares with `side`; or that edge ends short of the line on the `other` side
+/// closing the picked edge (row `PF9770`: a window whose sides meet over a triangle). The two sides then bound
+/// the round up to where they meet, and nothing of it is left past that.
 fn runs_to(
     body: &Brep,
-    (face, side): (FaceId, FaceId),
+    (face, side, other): (FaceId, FaceId, Option<FaceId>),
     (contact, dir): (Point3, Vec3),
     at: Point3,
     tol: f64,
@@ -2121,12 +2124,19 @@ fn runs_to(
         let v = p - contact;
         v - dir * v.dot(dir)
     };
+    let meets = |p: Point3, x: EdgeId| {
+        (body.edge(x).into_iter().flat_map(scx_brep::Edge::ends))
+            .filter(|w| body.vertex(*w).is_some_and(|w| w.point() == p))
+            .any(|w| other.is_some_and(|g| faces_at(body, w).contains(&g)))
+    };
     face_edges(body, face).into_iter().any(|x| {
         faces_of(body, x).contains(&side)
             && line_edge(body, x).is_some_and(|(_, [p, q])| {
                 let near = |p: Point3| p.distance(at) <= tol;
-                let far = across(if near(p) { q } else { p });
-                (near(p) || near(q)) && (far.length() <= tol || far.dot(across(at)) < 0.0)
+                let end = if near(p) { q } else { p };
+                let far = across(end);
+                (near(p) || near(q))
+                    && (far.length() <= tol || far.dot(across(at)) < 0.0 || meets(end, x))
             })
     })
 }
@@ -4193,7 +4203,8 @@ fn touch(
                             .flat_map(scx_brep::Edge::ends)
                             .any(|w| faces_at(body, w).contains(g))
                             || rail.is_some_and(|(contact, du, _)| {
-                                runs_to(body, (kept, *g), (contact, du), at, tol)
+                                let other = closing.into_iter().flatten().find(|x| x != g);
+                                runs_to(body, (kept, *g, other), (contact, du), at, tol)
                             }))
                 };
                 let past_end =

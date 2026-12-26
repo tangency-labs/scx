@@ -170789,7 +170789,7 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
 - Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
 
-## PF9311 as built (12-26, area-lab-shelf-rule-3): rounds on plates and windows whose sides lean
+## PF9311, PF9770 as built (12-26, area-lab-shelf-rule-3): rounds on plates and windows whose sides lean
 - **PF9311.** A far edge was read as one only where it runs as far as the picked edge. Between sides that lean in it is shorter,
   so KeepEdges rolled past it with nothing said. `outline::between_sides` takes it where it stops on the flat
   faces that close the picked edge (`closing_sides`), and `touch` ends the round on them.
@@ -170806,5 +170806,8 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - **A sloped basin's rim, on nets.** `carried_end::departs` read a flat net that is no parallelogram, turned askew, as 0.1 to 0.2 mm off its plane, so the
   kept round was refused. It takes the lesser of two proved bounds now, by pieces and by the control points. Turned and 1e4 or 1e5 mm out the Boolean
   still refuses the kept round there: it does not find such a net on the round's plane (row PF9811; both placements are controls, `basin_walls::pf9811_a_rim_kept_on_nets_far_out_is_refused_and_not_rolled_past`). On planes it is built at every distance.
-- Tests: scx-blend `kept_far_edge`, two new; `window_blend_ends::a_round_as_high_as_the_wall_over_a_narrowing_window_is_kept`,
+- **PF9770.** Over a window whose sides meet, a contact line past that corner reached neither side, so the end cuts kept the wrong part:
+  0.0162 taken for 376.670230, and an unsound body. A side that ends on the other closing side bounds the round too.
+  solidcore refuses it, and builds the plate of that outline.
+- Tests: scx-blend `kept_far_edge`, three new; `window_blend_ends::a_round_as_high_as_the_wall_over_a_narrowing_window_is_kept`,
   `basin_walls::a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past`.
