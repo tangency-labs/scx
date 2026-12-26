@@ -81,7 +81,9 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
-use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line, Line2};
+use scx_curve::{
+    AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, INNER_POLE_ZONE, Line, Line2,
+};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, Debts, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
@@ -2734,7 +2736,26 @@ fn cap_stations(run: &Run, ready: &Ready, tol: f64) -> Vec<f64> {
         // two crossings too near each other for a span between are one row of the net, which
         // cannot be both rails' ends: the second would be a node of its rail's pcurve beside
         // that row and no row of its own
-        if !valley && !run.blend().is_one_station(a, b, tol) {
+        if valley || run.blend().is_one_station(a, b, tol) {
+            continue;
+        }
+        // nor is there a span between where one rail stands still from the one to the other: its
+        // span would be an inner pole of the rail's curve ([`INNER_POLE_ZONE`]), which the check
+        // fails. A chamfer of 0.098 on a round's end of 0.1 has a rail of radius 0.002, which
+        // moves 2e-7 where the edge moves 1e-5 (row PF9769). The row is then the other rail's end;
+        // the still one's is that near it
+        let still = |j: usize| {
+            let s = run.blend().supports().get(j);
+            s.is_some_and(|s| {
+                let at = |t: f64| s.surface().point(s.rail().point(t));
+                at(a).distance(at(b)) < INNER_POLE_ZONE
+            })
+        };
+        if still(0) {
+            out.push(b);
+        } else if still(1) {
+            out.push(a);
+        } else {
             out.extend(ts);
         }
     }

@@ -2482,6 +2482,13 @@ fn past_held(run: &Run, l: &Leave, point: Point3, m: Vec3) -> Ivl {
 /// shown; under `Proofs::Sample` the one value read at the crossing's point in `f64`. The
 /// plane is the cap's own, through the vertex's stored point.
 fn ahead_of_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Ivl> {
+    // A chord ending on a tangent edge is trimmed by the plane through
+    // that edge. Use the same plane when deciding whether to roll on.
+    if l.smooth()
+        && let Some(m) = crate::corner::chord_contact(body, run, v, l.edge())
+    {
+        return Some(-past_held(run, l, body.vertex(v)?.point(), m));
+    }
     if ends_read(run.proofs()).is_none() {
         return crate::end_tight::ahead_of_cap(body, run.at_vertex(body, v), v, l, 0.0);
     }

@@ -585,3 +585,187 @@ fn a_rail_just_past_the_resolution_is_an_arc_at_any_distance_from_the_origin() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A round ends on a slightly skew plane. A chamfer across the end
+/// of the arc meets the tangent boundary of the cylinder and floor.
+/// A square cut can double back along that ruling or start a second
+/// strip shorter than the body's resolution.
+#[test]
+fn a_chord_ending_on_a_tangent_ruling_keeps_one_boundary() {
+    let dx = 0.1_f64;
+    let square = (144. + dx * (23. - dx)).sqrt() - 12.;
+    // Across the boundary the rail on the inside of the bend
+    // is shorter. At the last inclination both rails of the
+    // continuation have distinct ends and the extra strip stays.
+    let clear = square - 0.018;
+    for dy in [
+        0.1,
+        square - 0.0045,
+        square,
+        square + 0.0045,
+        square - 0.007,
+        square - 0.012,
+        clear,
+    ] {
+        let mut points = Vec::new();
+        for z in [-9., 9.] {
+            for (x, y) in [
+                (-11.5, -12.),
+                (11.5, -12.),
+                (11.5, 12.),
+                (-11.5 + dx, 12. + dy),
+            ] {
+                points.push(Point3::new(x, y, z));
+            }
+        }
+        let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            rings.push(vec![i, j, j + 4, i + 4]);
+        }
+        let b = with_cx(|cx| scx_make::polyhedron(&points, &rings, cx))
+            .unwrap()
+            .body;
+        let edges = edges_where(&b, |p| p.z < -8.99 && p.x < -10.);
+        assert_eq!(edges.len(), 1);
+        let round = BlendAsk {
+            edges,
+            size: Size::Radius(mm(0.35)),
+            section: Section::Circle,
+        };
+        let r = with_cx(|cx| blend(&b, &[round], cx)).unwrap().done.body;
+        let edges = edges_where(&r, |p| p.z < -8.5 && p.x < -10. && p.y > 11.);
+        assert_eq!(edges.len(), 1);
+        let bevel = BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(mm(0.04))),
+            section: Section::Chord,
+        };
+        let h = with_cx(|cx| blend(&r, &[bevel], cx)).unwrap().done.body;
+        let check = with_cx(|cx| scx_check::check(&h, cx, Scope::Full)).unwrap();
+        assert!(check.is_clean(), "dy {dy}: {check:?}");
+        assert_eq!(check.class, Class::Solid);
+        with_cx(|cx| scx_check::contract(&h, cx, Contacts::Manifold)).unwrap();
+        let cylinder = h
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        assert_eq!(cylinder.uses().count(), 4);
+        assert_eq!(
+            h.faces().len(),
+            r.faces().len() + 3 + usize::from(dy == clear)
+        );
+        assert!(vol(&h) < vol(&r));
+    }
+}
+
+/// The cylinder and floor's tangent edge records an accuracy of 0.001, as an
+/// imported one can. The cut square to the arc crosses it by 5e-5, which the part resolves: the chamfer goes on
+/// over the floor, as beside an edge that records none, and isn't held on the edge.
+#[test]
+fn a_recorded_accuracy_does_not_hide_a_crossing() {
+    // 0.00125 off square, 5e-5 across at the chamfer's 0.04
+    let points: Vec<_> = [-9., 9.]
+        .into_iter()
+        .flat_map(|z| {
+            [
+                (-11.5, -12.),
+                (11.5, -12.),
+                (11.5, 12.),
+                (-11.5, 12. - 23. * 0.00125),
+            ]
+            .map(|(x, y)| Point3::new(x, y, z))
+        })
+        .collect();
+    let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        rings.push(vec![i, j, j + 4, i + 4]);
+    }
+    let b = with_cx(|cx| scx_make::polyhedron(&points, &rings, cx))
+        .unwrap()
+        .body;
+    let round = BlendAsk {
+        edges: edges_where(&b, |p| p.z < -8.99 && p.x < -11.4),
+        size: Size::Radius(mm(0.35)),
+        section: Section::Circle,
+    };
+    let r = with_cx(|cx| blend(&b, &[round], cx)).unwrap().done.body;
+    let ruling = edges_where(&r, |p| {
+        p.z < -8.99 && (p.x + 11.15).abs() < 1e-3 && p.y.abs() < 1.
+    });
+    assert_eq!(ruling.len(), 1);
+    let gone = |r: &Brep| {
+        let bevel = BlendAsk {
+            edges: edges_where(r, |p| p.z < -8.5 && p.x < -11. && p.y > 11.),
+            size: Size::Chamfer(Chamfer::Equal(mm(0.04))),
+            section: Section::Chord,
+        };
+        assert_eq!(bevel.edges.len(), 1);
+        let h = with_cx(|cx| blend(r, &[bevel], cx)).unwrap().done.body;
+        let check = with_cx(|cx| scx_check::check(&h, cx, Scope::Full)).unwrap();
+        assert!(check.is_clean(), "{check:?}");
+        assert_eq!(h.faces().len(), r.faces().len() + 4);
+        vol(r) - vol(&h)
+    };
+    let mut d = r.edit();
+    d.edge_mut(ruling[0]).unwrap().accuracy = Some(std::sync::Arc::new(scx_num::cert::Recorded {
+        acc: scx_num::units::Accuracy::new(mm(1e-3)).unwrap(),
+        basis: scx_num::cert::Basis::Measured,
+    }));
+    let loose = d.finish(&Document::default()).unwrap().0;
+    let (plain, loose) = (gone(&r), gone(&loose));
+    assert!((plain - loose).abs() < 1e-10, "{plain} {loose}");
+}
+
+/// A chamfer of 0.098 on the end of a round of 0.1: its rail on the end is an arc of radius 0.002.
+/// Just across the tangent edge the arc's rail on the round leaves it 1e-4 short of the chamfered
+/// edge's end, and a trace that stopped at both left a span of 2e-7 in the small rail, a fault of
+/// that curve under `Proofs::Sample`.
+#[test]
+fn a_small_rail_has_no_span_shorter_than_an_inner_pole() {
+    for lean in [0.95e-5, 1.2e-5, 3e-5].map(|gap| gap / 0.098) {
+        let points: Vec<_> = [-9., 9.]
+            .into_iter()
+            .flat_map(|z| {
+                [
+                    (-11.5, -12.),
+                    (11.5, -12.),
+                    (11.5, 12.),
+                    (-11.5, 12. - 23. * lean),
+                ]
+                .map(|(x, y)| Point3::new(x, y, z))
+            })
+            .collect();
+        let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            rings.push(vec![i, j, j + 4, i + 4]);
+        }
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (doc, stop) = (Document::default(), Stop::new());
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let b = scx_make::polyhedron(&points, &rings, cx).unwrap().body;
+            let round = BlendAsk {
+                edges: edges_where(&b, |p| p.z < -8.99 && p.x < -11.4),
+                size: Size::Radius(mm(0.1)),
+                section: Section::Circle,
+            };
+            let r = blend(&b, &[round], cx).unwrap().done.body;
+            let bevel = BlendAsk {
+                edges: edges_where(&r, |p| p.z < -8.9 && p.x < -11.4 && p.y > 11.),
+                size: Size::Chamfer(Chamfer::Equal(mm(0.098))),
+                section: Section::Chord,
+            };
+            assert_eq!(bevel.edges.len(), 1);
+            let h = blend(&r, &[bevel], cx).unwrap().done.body;
+            let check = scx_check::check(&h, cx, Scope::Full).unwrap();
+            assert!(check.is_clean(), "{lean} {proofs:?}: {check:?}");
+            // the arc's cone: `c^2 / 2` a turn about the round's axis, at `r - c / 3`
+            let want = PI / 2. * (0.1 - 0.098 / 3.) * 0.098 * 0.098 / 2.;
+            assert!((vol(&r) - vol(&h) - want).abs() < 1e-7);
+        }
+    }
+}
