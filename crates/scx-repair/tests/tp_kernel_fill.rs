@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Draft, EdgeId, Origin, RegionId, ShellRecord, VertexId};
+use scx_brep::{Brep, Document, Draft, EdgeId, FaceId, Origin, RegionId, ShellRecord, VertexId};
 use scx_check::Scope;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -51,6 +51,9 @@ use scx_surface::Surface;
 use scx_testkit::bodies::made::{self, Region, Segment, Span, extrude};
 
 const ZONE: f64 = 1e-6;
+/// The distance tolerance of a fill on the arc prisms (mm): 1e-6 of the ball round their
+/// vertices, at least their height of 20.
+const FILL_TOL: f64 = 2e-5;
 
 fn doc() -> Document {
     Document::with_resolution(Resolution::new(Length::from_mm(ZONE)).unwrap())
@@ -662,6 +665,17 @@ fn arc_prism(segs: &[([f64; 2], f64, f64, f64)], d: &Document) -> (Brep, Vec<Edg
     (open, rim)
 }
 
+/// The distance from `p` to the surface of `face` of `b`: its certified foot.
+fn off_face(b: &Brep, face: FaceId, p: Point3) -> f64 {
+    b.face(face)
+        .unwrap()
+        .surface()
+        .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .foot()
+        .distance
+}
+
 /// Row PF4868: rims of one or two arc edges, cut into the pin's pieces (a closed edge in
 /// quarters, each of two in halves), are read as the pin's kernel fill reads them: each piece
 /// cut from the edge's held form (equal spans of at most a quarter turn over the edge), not
@@ -702,7 +716,7 @@ fn rims_of_one_or_two_arcs_read_their_edges_held_form() {
     };
     let circle = (vec![([0.0, 0.0], 10.0, 50.0, 410.0)], [0.0, 0.0]);
     // (case, G0 through the point, G1, G1 through the point): the pin's patch areas, None
-    // where the pin refuses. A fill is not unique: the sides here are joined in standard form
+    // where the pin refuses; on the snow rim the first is scx's own. A fill is not unique: the sides here are joined in standard form
     // where the pin rescales the weights (the module notes of `scx_make`'s iso fill), so a
     // piece cut mid-span has its knots a little off the pin's (0.348 where the pin's are at a
     // third on the snow rim), and the areas agree to the share `near` below.
@@ -725,7 +739,12 @@ fn rims_of_one_or_two_arcs_read_their_edges_held_form() {
                 Some(185.205_894_725_268_3),
             ],
         ),
-        ("snow", snow, [Some(411.387_707_899_829_8), None, None]),
+        // The pin refuses all three since its #27981 ("the patch's equations are singular"): the
+        // ring's cuts beside the arcs' own knots. scx takes the same cuts and its solve goes
+        // through. The area is scx's own, a record against change and no truth (row PF7479); on
+        // the cuts of before it was within 3e-4 of the pin's 411.3877078998. What holds the
+        // body is below: the patch meets the point asked, and Full is clean.
+        ("snow", snow, [Some(407.101_316_478_746_2), None, None]),
     ];
     for ((name, (segs, mid), pins), near) in cases.into_iter().zip([1e-6, 3e-5, 3e-4]) {
         let (open, rim) = arc_prism(&segs, &d);
@@ -749,12 +768,24 @@ fn rims_of_one_or_two_arcs_read_their_edges_held_form() {
             let patched = got.unwrap_or_else(|e| panic!("{name}: {e:?}"));
             let s = &patched.done.body;
             let patch = area(s) - area(&open);
-            eprintln!("{name}: patch area {patch} (pin {pin})");
+            let own = name.starts_with("snow");
+            let whose = if own { "scx's own record" } else { "the pin's" };
+            eprintln!("{name}: patch area {patch} ({whose} {pin})");
             assert!(
                 (patch - pin).abs() <= near * pin,
-                "{name}: {patch} against the pin's {pin}"
+                "{name}: {patch} against {whose} {pin}"
             );
-            let findings = with_cx(&d, |cx| scx_check::check(s, cx, Scope::Import)).unwrap();
+            for q in points {
+                let off = patched.holes[0]
+                    .faces
+                    .iter()
+                    .map(|&f| off_face(s, f, *q))
+                    .fold(f64::INFINITY, f64::min);
+                eprintln!("{name}: {off} mm off the point asked");
+                assert!(off <= FILL_TOL, "{name}: {off} mm off the point asked");
+            }
+            let scope = if own { Scope::Full } else { Scope::Import };
+            let findings = with_cx(&d, |cx| scx_check::check(s, cx, scope)).unwrap();
             assert!(findings.is_clean(), "{name}: {:?}", findings.list);
         }
     }

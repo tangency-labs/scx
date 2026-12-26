@@ -1,17 +1,67 @@
 # scx-hybrid
 
-Bind a graph's external ID and revision to a closed solid. The registry owns an immutable snapshot. Supply geometry in local millimetres and place it with a graph rigid node. Replace the registration with a strictly increasing revision whenever the geometry, tolerance, unit conversion or clearance changes. The registry rejects stale revisions and holds no cross-revision distance cache.
+Joins the two kinds of solid: bodies with faces from [scx-brep](../scx-brep/README.md), and fields
+from [scx-field](../scx-field/README.md). A field graph can refer to a body, and a field can be
+turned back into a body.
+
+## What it handles
+
+- A finished body as part of a field: distance, nearest point, and bounds over a box.
+- Revisions, so that a graph never reads geometry that has changed under it.
+- Solids composed by union, intersection, difference and offset, across both kinds.
+- Keep-out and clearance questions.
+- Zeros of a field along a ray.
+- A field replayed as native operations into a checked body, or a mesh fitted as a body within a
+  stated distance.
+
+## Main entry points
+
+- `Registry`: owns the bodies that graphs refer to.
+- `Solid`: a graph with its operations. `Solid::from_graph`, `Solid::bind`, `Solid::native_body`.
+- `native::BrepSolid`: a body prepared for queries.
+- `ray::Ray::isolate`.
+- `body::fit_preview`, `body::fit_bounded`, `triangle::TriangleSolid`.
+
+Geometry is in local millimetres. The caller resolves units and assembly placement first.
+
+## How it fits
+
+- Builds on [scx-num](../scx-num/README.md), [scx-brep](../scx-brep/README.md),
+  [scx-bodyq](../scx-bodyq/README.md), [scx-check](../scx-check/README.md),
+  [scx-boolean](../scx-boolean/README.md), [scx-make](../scx-make/README.md),
+  [scx-mesh](../scx-mesh/README.md), [scx-field](../scx-field/README.md),
+  [scx-field-eval](../scx-field-eval/README.md) and [scx-field-mesh](../scx-field-mesh/README.md).
+- No other crate here depends on it; applications use it directly.
+
+## The registry
+
+Bind a graph's external ID and revision to a closed solid. The registry owns an immutable snapshot. Supply geometry in local millimetres and place it with a graph rigid node. Replace the registration with a strictly increasing revision whenever the geometry, tolerance, unit conversion or clearance changes. The registry refuses stale revisions.
 
 ## Native queries
 
 Pass the validated finished body from the modeller or STEP reader to `native::BrepSolid::metered_only`. Use `closest_with`, `signed_distance_with` and `inside_keepout_with` for shared work. The standalone query names below apply to compatibility snapshots created with `BrepSolid::new`.
 
+The snapshot retains conservative face boxes in face order when all are
+available. Above 16 faces it also builds a tree for the initial search.
+The caller pays for visited nodes, tested boxes, candidate faces and kernel
+work, including a full retry if the shortlist gives insufficient evidence.
+The sign query still uses the whole solid.
+
+At any size, the second pass over uncertain witnesses can skip a face
+inversion when the box's lower distance strictly exceeds the witness
+upper bound plus the coincidence zone. Each box already includes the
+trimmed face and its accuracy-expanded rim. This cannot dismiss the
+witness's own face. Ties and missing boxes take the existing checks.
+The second pass charges a unit per face even when it avoids inversion.
+
 The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 
-- `body()` retains the original B-rep topology. `closest()` reports a boundary witness and its entity. An inexact witness gives an upper estimate only. Multiple points can minimize distance, so a selected witness does not guarantee a unique gradient.
+- `body()` retains the original B-rep topology. `closest()` reports a boundary witness and its entity. An inexact witness gives an upper estimate only. Multiple points can minimise distance, so a selected witness does not guarantee a unique gradient.
 - `signed_distance()` requires a global numerical minimum and an unambiguous region. A point in the coincidence band with nonzero distance returns `Unknown`. For a capped cylinder, a surface foot beyond the wall's full axial extent excludes any interior wall minimum. The already searched trim edges suffice there.
 - A competing plane or cylinder can also be excluded when a lower bound on distance to its entire support strictly exceeds the upper distance to the selected witness plus the coincidence zone and the competitor’s recorded rim accuracy. SCX intervals enclose both distances. This handles a half cylinder’s flat seat, including probes on the axis where the end-cap feet lie on their diameter trims. The selected face cannot exclude itself. Unresolved competitors still yield `Unknown`, and the kernel must still resolve the sign.
-- Axis-aligned blocks and capped cylinders with verified support and topology use resolution-padded analytic ranges. Other bodies use the accuracy-expanded B-rep box independently of point queries. Each supporting halfspace bounds signed distance below. The farthest box separation bounds it above. Directed interval arithmetic permits exterior pruning even if inversion fails. Bounds can straddle zero throughout a cavity or the interior. No numerical closest point is used as a certificate.
+- An exact one-face sphere with a seam and two collapsed poles uses the field sphere for samples, gradients and cell bounds. Its centre has a distance but no unique gradient. On a trimmed spherical face, the distance to the full sphere is a lower bound for any interior minimum. Once the edges have been searched, this bound can exclude a closer interior point. It never introduces a witness on a removed cap.
+- A circular rim with the exact centre and radius of its spherical support can reach the global sphere minimum. The query checks coplanarity and encloses the radial angle strictly inside the actual arc before relying on its already tested foot. This check accepts signed coordinate frames only. It does not extend the arc or assume that the rest of the sphere belongs to the face. See [the meridian example](../../docs/research/113-field-body-round-trip.md#spherical-meridians).
+- Axis-aligned blocks, capped cylinders and whole spheres with verified support and topology use resolution-padded analytic ranges. Other bodies use the accuracy-expanded B-rep box independently of point queries. Each supporting halfspace bounds signed distance below. The farthest box separation bounds it above. Directed interval arithmetic permits exterior pruning even if inversion fails. Bounds can straddle zero throughout a cavity or the interior. No numerical closest point is used as a certificate.
 
 Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
 
@@ -46,10 +96,6 @@ Cancellation, exhausted work, refusal and kernel defects remain distinct
 from an undecided numerical result. A failed batch, preview or ray query
 returns no partial result.
 
-## Checks
-
-Run `cargo test -p scx-hybrid` and `cargo xtask layers`. The native cylinder tests check rotated placement, revision replacement, clearance, upper estimates, cancellation and box enclosures. The inscribed-prism test compares a native cylinder with a 16-sided approximation at a facet midpoint and propagates the sagitta. It covers that measurement only.
-
 ## Composing solids in Rust
 
 Use `Solid::from_graph` for a formula or primitive and
@@ -82,9 +128,9 @@ preserve the same asset namespace and binding metadata across sessions.
 Save the source assets and the
 registry's binding metadata independently of the graph bytes. A bound
 plan borrows the registry. Drop it before revising a source. The original
-topology remains accessible via registry.brep. Union, intersection and
+topology remains accessible via `registry.brep`. Union, intersection and
 difference compose signed fields and create no new faces or trim curves.
-Use ray::Ray::isolate for conservative crossing candidates on a finite
+Use `ray::Ray::isolate` for conservative crossing candidates on a finite
 segment. Unresolved candidates cannot establish visibility or clearance.
 
 For the [wing sweep](../scx-field-eval/README.md), generate an optional
@@ -100,7 +146,7 @@ The OBJ contains derived triangles only. The graph remains authoritative.
 ## Clearance in the mathematical definition
 
 With a raw distance source, `offset_in` checks the binding before
-subtracting a scalar level. `clearance_lower_bound` can recognize an
+subtracting a scalar level. `clearance_lower_bound` can recognise an
 untransformed cut and propagate the guarantee through later Boolean
 operations. For the direct motor saddle, a nonpositive result requires
 both inclusion in the stock and distance to the registered motor at
@@ -116,7 +162,67 @@ retains its source entity, a `Point3` and a `Length`. Inspect `exact` before
 using its distance as a numerical minimum. An upper estimate alone cannot
 establish clearance. For a signed result use `distance_at`, which can return
 `Answer::Undecided`. Box callers can use `Aabb::from_points` and `corners`.
-The prototype field arrays remain available for packed evaluation.
+The plain field arrays remain available for packed evaluation.
+
+## From a field back to a body
+
+Use `solid.native_body(&registry, &doc, &mut budget, &stop)` to replay material
+operations. The supported leaves are boxes, spheres, raw B-reps at the same
+resolution and the exact expression patterns produced by the builder for a
+Z cylinder or ring torus at the origin. A cylinder uses `radial(x,y)` minus a
+positive constant, then `extrude(section,z,half_length)`. Union, intersection
+and difference use the native Boolean. Inspect the returned step reports and
+the checked body's volume interval. The resulting topology is regularised
+at document resolution. Placements, arbitrary offsets and unrecognised
+expressions are refused. No conversion silently substitutes a display mesh.
+
+To continue modelling on the result, use a new ID or a fresh revision.
+
+```rust
+let result = solid.native_body(&registry, &doc, &mut budget, &stop)?;
+let snapshot = BrepSolid::metered_only(result.checked.into_body())?;
+let next = registry.insert_brep(78, 1, snapshot)?;
+```
+
+For an explicit approximation, choose the evidence required.
+
+- `body::fit_preview` requires a closed, outward, contact-free single shell
+  with no unresolved cells and a proven two-sided mesh fit. Inspect `form`,
+  `faces`, `warnings` and `deviation`. A form can be faceted. The fit refers
+  only to the triangles.
+- `body::fit_bounded` takes an immutable `BoundedMesh` from a signed-distance
+  source and a total allowance. It returns both directed bounds, with reverse
+  coverage restricted to the extraction domain. A general CSG evaluator
+  cannot claim exact signed-distance semantics.
+- To query triangles directly, use `triangle::TriangleSolid::metered_only`
+  and `registry.insert_triangles`. Supply an audit pair limit and a maximum
+  interval width in mm for scalar answers. The source is a single embedded
+  outward shell with exact vertex coordinates, at most 65,536 triangles.
+  Registration builds a box tree above 32 triangles. Each query charges one
+  unit per tested node and item box, including rejected boxes. Smaller shells
+  charge one per triangle scanned. Worst-case work remains linear. Recheck
+  work limits when switching from the scan to the index. Ties and uncertain
+  gradients may be undecided. The adapter does not infer the original curved
+  surface.
+
+For a kernel caller that already established embedding and material winding,
+`scx_mesh::TriMesh::sample_shell` returns the signed interval and optional unit
+normal directly. For repeated queries use `scx_mesh::ShellIndex::new(mesh)`
+and call `sample_shell` on the index. For individual faces, `scx_algo::geom::triangle` exposes
+`distance`, `segment_distance` and `crossing_x`. Only the field adapter needs
+a revision, a registration and a width limit to select a scalar sample.
+
+See the [report on the round trip](../../docs/research/113-field-body-round-trip.md)
+and the [tests](tests/body.rs) for worked examples. Keep the original SCXF and source revisions.
+
+### Try the STEP round trip
+
+Run `cargo run -p scx-hybrid --example field_flange -- flange.step` with
+a new output path. Omit the path for a check without writing. The example
+builds a 56 mm flange with a 30 mm hub, 16 mm bore and four 5 mm bolt holes
+on a 30 mm square. It reopens the field definition, builds the native body,
+exports AP242, imports the text into a new body and binds that body in the
+field registry. It checks membership at 13 points before creating the file.
 
 ## Field to NURBS prototype
 
@@ -159,3 +265,33 @@ on all passes. Check separation independently before closing the layer.
 For a tapered layer between xy and xy/2 run
 `cargo run -p scx-hybrid --example quilt_solid -- taper.step z --taper`
 and `python crates/scx-hybrid/examples/verify_solid.py taper.step --taper --gmsh`.
+
+## Probe and edit a STEP solid
+
+The `step_field` example binds the original solid as an external field
+node. A probe attempts a numerical signed distance. If inversion is
+undecided, a separate classification can still establish membership.
+A cut takes a centre inside material and a positive radius, subtracts a
+sphere node, replays the expression with native Booleans, reimports the
+STEP text and checks that the centre is in a void before creating a file.
+
+Run from the repository root with fresh output paths. Coordinates and
+radii are in millimetres.
+
+```sh
+cargo run -p scx-hybrid --example field_flange -- flange.step
+cargo run -p scx-hybrid --example step_field -- flange.step probe 18.4 2.5 2
+cargo run -p scx-hybrid --example step_field -- flange.step cut 18 2 3 2.5 recess.step
+cargo run -p scx-hybrid --example step_field -- recess.step probe 18.4 2.5 2
+cargo run -p scx-hybrid --example step_field -- flange.step cut 18 2 0 1.5 cavity.step
+cargo test -p scx-hybrid --example step_field
+```
+
+The example expects a geometrically valid single solid with identity
+placement and clean import findings. It rejects skipped bodies, sheets and
+multiple instances. Both the input and the reopened cut must pass without
+parser or import warnings. These can indicate that the reader substituted
+a length unit or omitted a placement. A native Boolean can refuse a cut
+at kernel resolution. Output contains the rebuilt shape only. Product
+structure, metadata, feature history and the field graph are not carried
+through STEP. Keep the source file for future field evaluation.

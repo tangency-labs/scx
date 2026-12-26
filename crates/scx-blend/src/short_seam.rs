@@ -226,16 +226,13 @@ fn short_of_rails(
     // whether the round's ball touching `F` at `p` reaches past `G`'s plane: `p` inside the
     // band; on `G`'s plane (within the zone) it is not (the pin's `on_g`)
     let inside = |p: Point3| -> Option<bool> {
-        if n.dot(p - o).abs() <= zone {
-            return Some(false);
-        }
         let natural = *(p - centre).normalized()? * sphere.sense().sign();
         let outward = if solid_front { -natural } else { natural };
         let m = match bend {
             Bend::Concave => outward,
             Bend::Convex => -outward,
         };
-        Some(n.dot(p + m * radius - o).abs() < radius)
+        Some(ball_off(face_g.surface(), p, m, radius, zone).is_some_and(|d| d < radius))
     };
     let mut touches = Vec::with_capacity(touch_at.len());
     let mut joints = Vec::new();
@@ -556,6 +553,27 @@ fn whole(d: Vec2, periods: [Option<f64>; 2]) -> [f64; 2] {
 
 /// The most pieces of a seam over a sphere's top read.
 const MAX_PIECES: usize = 8;
+
+/// How far the centre of the ball of `radius` touching a face at its point `p`, on the side of the
+/// unit `m`, stands off the surface `g`: under `radius` where the ball reaches past `g`, and `p`
+/// lies inside the band a round of that radius along the face's crossing with `g` takes off it (module
+/// docs). In closed form, `g` a plane or a cylinder. `None` where `p` lies on `g` within `zone` (the
+/// pin's `on_g`), and for every other surface. A closed edge's seam and an open chain's
+/// ([`crate::ball_seam`]) are both read by it.
+pub(crate) fn ball_off(g: &Surface, p: Point3, m: Vec3, radius: f64, zone: f64) -> Option<f64> {
+    let off = |q: Point3| match g {
+        Surface::Plane(g) => Some(g.frame().z().dot(q - g.frame().origin()).abs()),
+        Surface::Cylinder(g) => {
+            let (d, axis) = (q - g.frame().origin(), g.frame().z().as_vec());
+            Some(((d - axis * d.dot(axis)).length() - g.radius().mm()).abs())
+        }
+        _ => None,
+    };
+    if off(p)? <= zone {
+        return None;
+    }
+    off(p + m * radius)
+}
 
 /// The point of the arc of the great circle of the sphere about `centre` of radius `radius`
 /// from its point `from` to its point `to` (less than half a turn) farthest from the plane

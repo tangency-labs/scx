@@ -12,13 +12,18 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
+use scx_bodyq::face_line_hits;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, UvSide};
 use scx_check::{Class, Scope, Undecided};
+use scx_curve::{Curve, Line};
 use scx_make::{Path, PathFrame, Piece, Shape, cylinder, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -26,6 +31,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::{Surface, TurnedHit, Turns, intersect_curve, read_as};
 
 const HUB: f64 = 15.0;
 const HEIGHT: f64 = 40.0;
@@ -188,5 +194,87 @@ fn a_hub_cut_by_a_twisted_circle_off_its_path_and_its_pattern_is_the_closed_form
             (got - want).abs() <= 1e-9 * want + err,
             "cut {k}: {got} vs {want} (stated error {err:e})"
         );
+    }
+}
+
+/// PF9299: a line meets the twisted wall of the first cut on both sides of the wall's seam. The
+/// place `(pi / 20, -0.7)` is on the face, a turn before what the wall's net and its generator
+/// give; both lines through it, along x and along y, were answered with no meeting at all. And
+/// the window a ten-billionth past the seam is read like one that ends on it.
+#[test]
+fn a_line_meets_a_twisted_wall_on_both_sides_of_its_seam() {
+    let doc = doc();
+    let body = boolean(
+        &hub(doc),
+        &tool(doc),
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let q = Point2::new(PI / 20.0, -0.7);
+    let on: Vec<_> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .filter(|f| f.contains_uv(q) == Some(UvSide::Inside))
+        .collect();
+    let [face] = on.as_slice() else {
+        panic!("{} faces at the place", on.len());
+    };
+    let from = face.surface().point(q);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let along = [
+        (Vec3::new(1.0, 0.0, 0.0), 0.843_988_018),
+        (Vec3::new(0.0, 1.0, 0.0), 5.940_343_780),
+    ];
+    for (d, other) in along {
+        let near = |ts: &[f64]| {
+            assert_eq!(ts.len(), 2, "{d:?}: {ts:?}");
+            assert!(ts[0].abs() < 1e-4, "{d:?}: {ts:?}");
+            assert!((ts[1] - other).abs() < 1e-4, "{d:?}: {ts:?}");
+        };
+        // Those of the line that lie on the face, `q` among them.
+        let hits = face_line_hits(&body, face.id(), from, d, &mut budget, &stop).unwrap();
+        assert!(hits.iter().any(|h| h.t.abs() < 1e-4), "{d:?}: {hits:?}");
+        for past in [0.0, 1e-10] {
+            let window = Extent2d::from_bounds(0.0, -0.88, PI, past).unwrap();
+            let turns = Turns::of(face.surface(), &window).unwrap();
+            let zone = body.resolution().zone().mm();
+            let (net, _) = read_as(
+                face.surface(),
+                turns.window(),
+                zone,
+                Proofs::Prove,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            let line = Curve::Line(Line::new(from, d).unwrap());
+            let reach = Extent1d::new(-10.0, 10.0).unwrap();
+            let found = intersect_curve(
+                &line,
+                &reach,
+                &net,
+                turns.window(),
+                body.resolution(),
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            let mut ts: Vec<f64> = turns
+                .hits(found, body.resolution(), |_| 0)
+                .unwrap()
+                .into_iter()
+                .filter_map(|h| match h {
+                    TurnedHit::Point { t, uv, .. } => {
+                        assert!((-0.88..=past).contains(&uv.y), "{uv:?}");
+                        Some(t)
+                    }
+                    TurnedHit::Overlap { .. } => None,
+                })
+                .collect();
+            ts.sort_by(f64::total_cmp);
+            near(&ts);
+        }
     }
 }

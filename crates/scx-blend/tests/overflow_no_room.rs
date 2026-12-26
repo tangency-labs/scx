@@ -13,12 +13,15 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, NoRoomWhy, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, NoRoomWhy, Size, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -354,7 +357,13 @@ fn boss_in_a_pocket() -> (Brep, EdgeId) {
     (body, e)
 }
 
-fn round_with(body: &Brep, e: EdgeId, r: f64, proofs: Proofs) -> Result<(), InsertError> {
+fn round_with(
+    body: &Brep,
+    e: EdgeId,
+    r: f64,
+    proofs: Proofs,
+    edge_overflow: EdgeOverflow,
+) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (
         Settings::new().with_proofs(proofs),
@@ -367,36 +376,55 @@ fn round_with(body: &Brep, e: EdgeId, r: f64, proofs: Proofs) -> Result<(), Inse
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     }];
-    blend_with(body, &asks, &BlendOptions::default(), &mut cx).map(|_| ())
+    let opts = BlendOptions {
+        edge_overflow,
+        ..BlendOptions::default()
+    };
+    blend_with(body, &asks, &opts, &mut cx).map(|b| b.done.body)
 }
 
 /// A round of the boss's top rim taller than the boss (r 4.378 over its 2 mm wall) has its rail
-/// on the wall nowhere on the wall, nearest the boss's foot, an edge concave there: it runs
-/// into the material below the pocket's floor. The pin refuses it `TooLarge`
-/// (`RoundIntoMaterial`), naming the wall's height less its fit margin at the foot; so does
-/// Sample (row PF4475, `OffChainOverflowJudged`), its margin the body's zone (1.99; the pin's
-/// 1.999 on the drop is its edge tolerance's), and Prove, which does not decide the foot and
-/// names the size that fits (row PF6951). Without the hole off the boss's axis the analytic roll builds
-/// the round instead, in every mode, by the cliff-overflow rule of docs/12
-/// `cliff-overflow-round-into-wall-refused`. At 1.5 it builds in every mode.
+/// on the wall nowhere on the wall. The pin refuses it `TooLarge` (`RoundIntoMaterial`), as the
+/// ball runs into the material below the pocket's floor. By the cliff-overflow rule of docs/12
+/// `cliff-overflow-round-into-wall-refused` the round ends on that floor instead, as it does
+/// without the hole off the boss's axis: `c = 22 - r` from the axis and `r - h` up the ball, it
+/// takes `pi int (22^2 - (c + sqrt(r^2 - u^2))^2) du` over `u` from `r - h` to `r`. At 1.5 it
+/// builds in every mode.
+///
+/// That is the round rolled past the foot ([`EdgeOverflow::RollPast`]). By default the foot, which
+/// runs round with the whole rim, is kept (row `PF7858`, the owner's D134): the ball touches the
+/// top `w = sqrt(2 r h - h^2)` in, and `t` down the round stands at `22 - w + s`,
+/// `s^2 = 2 r t - t^2`, so it takes `pi int_0^h (22^2 - (22 - w + s)^2) dt`.
 #[test]
-fn a_boss_rim_round_taller_than_the_boss_is_too_large() {
+fn a_boss_rim_round_taller_than_the_boss_ends_on_the_floor() {
     let (body, e) = boss_in_a_pocket();
+    let (r, h): (f64, f64) = (4.378, 2.0);
+    let a = 22.0 - (2.0 * r * h - h * h).sqrt();
+    let under = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r));
+    let (once, twice) = (under(r) - under(r - h), r * h * h - h * h * h / 3.0);
+    let takes = core::f64::consts::PI * ((484.0 - a * a) * h - 2.0 * a * once - twice);
+    let c = 22.0 - r;
+    let squares = r * r * h - (r * r * r - (r - h) * (r - h) * (r - h)) / 3.0;
+    let past = core::f64::consts::PI * ((484.0 - c * c) * h - 2.0 * c * once - squares);
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        assert!(round_with(&body, e, 1.5, proofs).is_ok(), "{proofs:?}");
+        let kept = round_with(&body, e, r, proofs, EdgeOverflow::KeepEdges).unwrap();
+        crate::sc::sound("kept", &kept);
+        let took = crate::sc::vol(&body) - crate::sc::vol(&kept);
+        assert!(
+            (took - takes).abs() < 1e-6,
+            "{proofs:?}: {took}, not {takes}"
+        );
     }
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        match round_with(&body, e, 4.378, proofs) {
-            Err(InsertError::TooLarge { edge, fits, site }) => {
-                assert_eq!(edge, e);
-                assert!((fits - 1.99).abs() < 1e-9, "{proofs:?}: {fits}");
-                let at = site.and_then(|s| s.at).unwrap();
-                assert!(
-                    (at - p(22.0, 0.0, 2.0)).length() < 1e-9,
-                    "{proofs:?}: {at:?}"
-                );
-            }
-            other => panic!("{proofs:?}: {other:?}"),
-        }
+        assert!(
+            round_with(&body, e, 1.5, proofs, EdgeOverflow::RollPast).is_ok(),
+            "{proofs:?}"
+        );
+    }
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let rolled = round_with(&body, e, r, proofs, EdgeOverflow::RollPast).unwrap();
+        crate::sc::sound("rolled past", &rolled);
+        let took = crate::sc::vol(&body) - crate::sc::vol(&rolled);
+        assert!((took - past).abs() < 1e-6, "{proofs:?}: {took}, not {past}");
     }
 }

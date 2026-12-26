@@ -26,11 +26,14 @@ const ORDER: usize = 2;
 impl Blend {
     /// Whether the whole section at `s` lies behind the plane through `plane.0` with the
     /// outward normal `plane.1`, of any length, by more than `clear`: its control points in `f64`, which
-    /// proves nothing of a stretch of the run.
+    /// proves nothing of a stretch of the run. At a knot of the spine it is the section above it: one
+    /// round's two sides differ there by no more than the tolerance (row `PF6966`).
     #[must_use]
     pub fn section_behind(&self, s: &Station, plane: (Point3, Vec3<Ivl>), clear: f64) -> bool {
         let layout = self.halved_layout();
-        let Ok(q) = section_controls(self, layout, &s.near(), &mut SectionMemo::new()) else {
+        let near = s.near();
+        let mut memo = SectionMemo::new();
+        let Ok(q) = section_controls(self, layout, &near, Approach::Above, &mut memo) else {
             return false;
         };
         let q: Vec<_> = q.iter().map(|h| h.map(Ivl::from)).collect();

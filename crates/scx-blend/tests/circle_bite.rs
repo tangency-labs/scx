@@ -31,12 +31,13 @@ use scx_blend::{
     BlendAsk, BlendOptions, EdgeOverflow, InsertError, MadeBlend, Size, blend, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, PlainCx};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::op::{NotHonoured, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -158,7 +159,7 @@ fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-12).unwrap(),
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -673,14 +674,23 @@ fn an_arc_ending_on_an_outward_tab_is_not_turned_whole() {
     }
 }
 
-/// The user's bite at `r 20.0200100025`, where the outline's ball misses `Q` by just under the
-/// zone (review 1220zzIW): no outline ball, so both laws roll past, the round's torus major
-/// radius `50 - r`.
+/// The user's bite at `r 20.0200100025`, where the rolled ball passes `Q` by about the zone
+/// (review 1220zzIW): each law gives its own body, the rim kept (row PF8630) or rolled past, the
+/// round's torus major radius `50 - r`.
 #[test]
-fn a_round_the_outline_does_not_decide_rolls_past_under_both_laws() {
-    for law in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
-        rolls_past_under(BITE, 10.0, 20.020_010_002_5, law);
-    }
+fn a_round_past_the_rim_by_the_zone_follows_the_law_asked() {
+    let r = 20.020_010_002_5;
+    rolls_past_under(BITE, 10.0, r, EdgeOverflow::RollPast);
+    let body = part(&[BITE]);
+    let out = blended(&body, top_arc(&body, PI), r, EdgeOverflow::KeepEdges).unwrap();
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{report:?}"
+    );
+    let (v, want) = (vol(&out), truth(r));
+    assert!((v - want).abs() <= 1e-10 * want, "{v} != {want}");
 }
 
 /// The disc with one bite `r 10` at `(50, 0)` and a separate ball of radius `rb` about `at`,
@@ -723,6 +733,67 @@ fn a_ball_of_another_solid_in_the_bite_is_not_cut() {
             }
         }
     }
+}
+
+/// Asked to roll past the wall by a hair (row PF8630, r 20.007812 on 20) the region goes 0.0200
+/// past the wall. A ball of its own solid in the bite, of radius 0.015, that reaches into that
+/// strip alone is not cut, the round refused: from 50.015 off the axis, and by the bound the
+/// region is held clear by (its box's own ball) from 50.004, off the wall: at 50.04 the ball itself
+/// is clear of the strip and only that bound is not. Moved out by 0.03 from 50.03 it is
+/// clear of the strip, and the round is the rolled one, the ball whole.
+#[test]
+fn a_ball_in_the_strip_past_the_wall_alone_is_not_cut() {
+    let (r, rb) = (20.007_812, 0.015);
+    for (x, clear) in [(50.03, false), (50.04, false), (50.06, true)] {
+        let body = disc_and_ball([x, 0.0, 10.0], rb, 1.0);
+        let out = blended(&body, top_arc(&body, PI), r, EdgeOverflow::RollPast);
+        if clear {
+            let out = out.unwrap();
+            let want = rolled_truth(r, 10.0, 50.0) + 4.0 / 3.0 * PI * rb * rb * rb;
+            let v = vol(&out);
+            assert!((v - want).abs() < 1e-5, "{v} != {want}");
+            let balls = out.faces().filter(|f| {
+                matches!(f.surface(), Surface::Sphere(s) if (s.radius().mm() - rb).abs() < 1e-12)
+            });
+            assert_eq!(balls.count(), 1);
+        } else {
+            assert!(
+                matches!(out, Err(InsertError::Unrolled { .. })),
+                "{:?}",
+                out.map(|b| vol(&b))
+            );
+        }
+    }
+}
+
+/// So small a round (0.03 on a disc 0.0295 high, 4.2e-6 past the rim) has a strip of 3e-5, too
+/// narrow to build: that route is left, and the round refused.
+#[test]
+fn a_strip_too_narrow_to_build_is_not_tried() {
+    let disc = |x: f64, y: f64, r: f64| {
+        with_cx(|cx| scx_make::cylinder(&upright(x, y), mm(r), mm(0.0295), cx))
+            .unwrap()
+            .body
+    };
+    let (whole, bite) = (disc(0.0, 0.0, 50.0), disc(50.0, 0.0, 10.0));
+    let body = with_cx(|cx| boolean(&whole, &bite, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let e = body
+        .edges()
+        .find(|e| {
+            matches!(e.shape(), EdgeShape::Curve { curve: scx_curve::Curve::Circle(c), .. }
+                if (c.radius().mm() - 50.0).abs() < 1e-9
+                    && (e.start().point().z - 0.0295).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    let out = blended(&body, e, 0.03, EdgeOverflow::RollPast);
+    assert!(
+        matches!(out, Err(InsertError::Unrolled { .. })),
+        "{:?}",
+        out.map(|b| vol(&b))
+    );
 }
 
 /// The disc less a concentric blind pocket 5 deep (z 15 to 25 cut from the 20 thick disc), a
@@ -768,4 +839,67 @@ fn a_pocket_inside_the_turn_is_not_reached() {
             );
         }
     }
+}
+
+/// Sizes of the bite about 16.3125, the size a released version lost.
+const SIZES: [f64; 18] = [
+    16.0, 16.05, 16.1, 16.15, 16.2, 16.25, 16.28, 16.3, 16.31, 16.3125, 16.32, 16.33, 16.35, 16.4,
+    16.45, 16.5, 16.55, 16.6,
+];
+
+/// Row `PF8586`: the disc's top rim rounded `r 20`, as high as its wall, beside a bite of each of
+/// [`SIZES`]. The wall is used up exactly where the round meets the bottom rim, and the bite cuts
+/// the round there. The round is a quarter of a circle about `(30, 0)` in `(rho, z)`, so both
+/// overflow laws give one solid, [`rolled_truth`]'s. b5333a66c7 refused every one of the 13 sizes it
+/// was asked from 16 to 16.6 under Sample.
+fn as_high_as_the_wall(proofs: Proofs) {
+    let at = [49.471_238_414_780_3, -7.252_349_254_411_682];
+    for b in SIZES {
+        let body = part_of(&[at], b);
+        let asks = [BlendAsk {
+            edges: vec![top_arc(&body, PI)],
+            size: Size::Radius(mm(20.0)),
+            section: Section::Circle,
+        }];
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend(&body, &asks, &mut cx)
+            .unwrap_or_else(|x| panic!("{proofs:?} b {b}: {x}"))
+            .done
+            .body;
+        let (v, want) = (vol(&out), rolled_truth(20.0, b, fmath::hypot(at[0], at[1])));
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "{proofs:?} b {b}: {v} != {want}"
+        );
+        // the top, the round, the bite's wall and the bottom
+        assert_eq!(out.faces().count(), 4, "{proofs:?} b {b}");
+        // The full check costs seconds a body under Prove. There it is run at both ends, at the
+        // lost size and at 16.28, whose round once met the bite's wall in an edge that began with
+        // a span of 7e-15; under Sample it is run at every size.
+        if proofs == Proofs::Prove && ![16.0, 16.28, 16.3125, 16.6].contains(&b) {
+            continue;
+        }
+        let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{proofs:?} b {b}: {report:?}");
+        assert!(
+            report.list.is_empty() && report.undecided.is_empty(),
+            "{proofs:?} b {b}: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_round_as_high_as_the_wall_builds_beside_every_bite_sampled() {
+    as_high_as_the_wall(Proofs::Sample);
+}
+
+#[test]
+fn a_round_as_high_as_the_wall_builds_beside_every_bite_proved() {
+    as_high_as_the_wall(Proofs::Prove);
 }

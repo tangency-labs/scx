@@ -1,0 +1,704 @@
+// Written for solidcorex. Apache-2.0.
+//! A net that is a cylinder, a cone or a torus, continued round its axis without coming round
+//! onto itself (row `PF8667`).
+//!
+//! How far a part of the net turns is proved, not read at points: a step between two points says
+//! which way they lie from each other, not how often the net went round between them (t2 1280W: four
+//! arcs of 300 degrees whose middle two take a hundredth of the parameter were read as 60 the other
+//! way, and grown to 380). The part is cut at its knots into Bezier patches with bounded
+//! coefficients. The radial image of a patch (its points less the axis, seen along it) is within the
+//! cone of its coefficients' directions, the weights being positive. Where that cone is within an
+//! open half-plane each point of the patch has one angle from the cone's middle, under a quarter turn
+//! either way. Two patches that share a side are then placed by a point of it, so the whole part has
+//! one continuous angle, and its least and most are bounded. A patch whose cone is wider is halved.
+
+use core::f64::consts::{FRAC_PI_2, TAU};
+use std::collections::VecDeque;
+
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
+use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
+use scx_nurbs_surface::bezier::{Hb, patches_within};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+
+use super::{extend, extend_by_margin};
+use crate::Surface;
+use crate::health::SECTION_TOL;
+
+/// The times a part's patches are halved both ways before it is left unproved. A quadratic of
+/// positive weights turns under half a turn and needs none; a patch that holds the axis is never
+/// proved.
+const HALVED: u32 = 4;
+
+/// The halvings that find where a side has turned as far as it may: the place only sizes the
+/// box, a billionth of it is enough. Each place kept is proved.
+const HALVINGS: u32 = 30;
+
+/// How far a side whose turn was not proved as far as asked is set back from where the search for it
+/// stopped, where the row there is short: a share of the way back to the face's own side. On a cone
+/// that search stops at the apex to rounding, and the row there is neither a pole nor a side with a
+/// length (the health check's `NearlySingular`). A share of the parameter, which need not be the
+/// same share of a length, and the row it ends in is not measured again.
+const SHORT_OF_APEX: f64 = 1e-3;
+
+/// The length that setback aims at for the row on a small face, in the accuracy the net is known to
+/// ([`About::within`]): more than [`SHORT_OF_APEX`] is left there, and a face whose own side is no
+/// longer than this is not continued toward the apex. No least length for every net: a side proved
+/// as far as asked stays there, however short its row.
+const LEAST_ROW: f64 = 4.0;
+
+/// [`extend_by_margin`] of `s` over the face box `fb`, where [`crate::recognize`] proves `s` the
+/// surface `known` there to `within`, stopped short of coming round onto itself: past each side the
+/// continuation turns round `known`'s axis by at most half of the turn the face leaves open, less
+/// a small angle that keeps the two sides from meeting (row PF9376, [`About::clear`]).
+///
+/// A net has no period to say so, so without this the wall of a bore open at a plate's side, 286
+/// degrees of a cylinder, is continued past both sides over part of itself. Each point there has
+/// two places on the net, and an edge's pcurve found from the wrong one runs off the net's end. The
+/// margin does not bound it: the box is grown at the speed of the chord across the face, which is
+/// short where the face goes nearly all the way round.
+///
+/// The turn is proved over the whole box (the module docs). Growth that is not proved is not made:
+/// a side is drawn in to where it is, and a face whose own turn is not proved is not continued. So
+/// a cone's net asked to go past its apex stops short of it, by a thousandth of the way there
+/// ([`SHORT_OF_APEX`]) or more on a small face ([`LEAST_ROW`]). Asked to stop just before the apex, it
+/// stops where it was asked.
+///
+/// The pin stops at a quarter of the open turn (`analytic_extended_sides`). Half is what a net
+/// with a period is given ([`super::grown_by_sides`]): the two sides then all but meet: what
+/// is out of reach is a strip too narrow to tell its sides apart. A direction with a period is left to that rule. A sphere has no one
+/// axis and is continued as by [`extend_by_margin`]; so is every other kind. A torus's turn round
+/// its tube is not bounded here.
+///
+/// perf: the patches of the face and of each grown side; where a side is stopped, its patches 30
+/// times.
+#[must_use]
+pub fn extend_short_of_itself(
+    s: &Surface,
+    fb: Extent2d,
+    margin: f64,
+    known: &Surface,
+    within: Accuracy,
+) -> (Surface, Extent2d) {
+    let (grown, to) = extend_by_margin(s, fb, margin);
+    let axis = match known {
+        Surface::Cylinder(c) => c.frame(),
+        Surface::Cone(c) => c.frame(),
+        Surface::Torus(t) => t.frame(),
+        _ => return (grown, to),
+    };
+    let Surface::Nurbs(net) = &grown else {
+        return (grown, to);
+    };
+    if to == fb {
+        return (grown, to);
+    }
+    let about = About {
+        surface: &grown,
+        net,
+        axis,
+        within: within.length().mm(),
+    };
+    let Some(short) = about.stopped(fb, to) else {
+        return (s.clone(), fb);
+    };
+    if short == to {
+        return (grown, to);
+    }
+    match extend(s, short) {
+        Ok(made) => (made.surface, short),
+        Err(_) => (s.clone(), fb),
+    }
+}
+
+/// A net about an axis it goes round.
+struct About<'a> {
+    surface: &'a Surface,
+    /// The surface's net.
+    net: &'a NurbsSurface<3>,
+    axis: &'a Frame,
+    /// How far the net may stand off the surface the axis is of: nearer the axis than this a
+    /// point is on it (a cone's apex), and has no angle.
+    within: f64,
+}
+
+/// A direction round the axis, seen along it.
+type Radial = [f64; 2];
+
+/// A patch whose radial image is within an open half-plane: the angle of every point farther from
+/// the axis than [`About::within`] is that of `middle` and from `least` to `most` more.
+struct Wedge {
+    over: Extent2d,
+    middle: Radial,
+    least: f64,
+    most: f64,
+}
+
+/// A part of the net on which the angle is one continuous function: its patches, each with the
+/// angle of its middle.
+struct Turn {
+    wedges: Vec<(Wedge, f64)>,
+    /// The farthest a coefficient stands from the axis.
+    radius: f64,
+}
+
+impl Turn {
+    /// The least and the most angle on it.
+    fn range(&self) -> (f64, f64) {
+        self.wedges
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (w, at)| {
+                (lo.min(at + w.least), hi.max(at + w.most))
+            })
+    }
+}
+
+impl About<'_> {
+    /// The box `to`, `fb` grown, each side drawn in to where the net past it is proved to turn by
+    /// no more than half of what the net over `fb` leaves of a turn; `None` where the turn over
+    /// `fb` is not proved.
+    fn stopped(&self, fb: Extent2d, to: Extent2d) -> Option<Extent2d> {
+        let d = self.net.domain();
+        // a direction with a period is taken whole: what is grown along it repeats
+        let along = |axis: ParamAxis, e: Extent1d, whole: Extent1d| {
+            if self.net.period(axis).is_some() {
+                Some(whole)
+            } else {
+                e.intersect(whole)
+            }
+        };
+        let u = along(ParamAxis::U, fb.x_interval(), d.x_interval())?;
+        let v = along(ParamAxis::V, fb.y_interval(), d.y_interval())?;
+        let mut had = boxed(u, v)?;
+        let mid = had.mid();
+        let face = self.turn(had, had.mid(), 0.0)?;
+        let (least, most) = face.range();
+        // each side is held back by an angle: sides that come all the way round run together
+        // ([`crate::health::Flaw::SidesOverlap`])
+        let half = (0.5 * (TAU - (most - least)) - self.clear(had)).max(0.0);
+        // the angle the net's own distance off its surface takes up
+        let slack = self.within / face.radius;
+        let mut out = [to.x_min(), to.x_max(), to.y_min(), to.y_max()];
+        for ((axis, high), end) in [
+            (ParamAxis::U, false),
+            (ParamAxis::U, true),
+            (ParamAxis::V, false),
+            (ParamAxis::V, true),
+        ]
+        .into_iter()
+        .zip(&mut out)
+        {
+            if self.net.period(axis).is_some() {
+                continue;
+            }
+            let (u, v) = (had.x_interval(), had.y_interval());
+            let (across, own) = match axis {
+                ParamAxis::U => (v, u),
+                ParamAxis::V => (u, v),
+            };
+            let side = if high { own.max() } else { own.min() };
+            let past = if high { *end > side } else { *end < side };
+            if !past {
+                continue;
+            }
+            let strip = |t: f64| {
+                let e = Extent1d::new(side.min(t), side.max(t))?;
+                match axis {
+                    ParamAxis::U => boxed(e, across),
+                    ParamAxis::V => boxed(across, e),
+                }
+            };
+            // the middle of the face's own side, and its angle
+            let at = match axis {
+                ParamAxis::U => Point2::new(side, mid.y),
+                ParamAxis::V => Point2::new(mid.x, side),
+            };
+            // a side is bounded once: one along `v` is as wide as what is grown along `u`, whose
+            // ends are at the bound already
+            let spare = match axis {
+                ParamAxis::U => 0.0,
+                ParamAxis::V => slack,
+            };
+            let angle = self.angle(&face, at);
+            let fits = |t: f64| {
+                angle
+                    .and_then(|angle| self.turn(strip(t)?, at, angle))
+                    .is_some_and(|turn| {
+                        let (lo, hi) = turn.range();
+                        lo >= least - half - spare && hi <= most + half + spare
+                    })
+            };
+            if !fits(*end) {
+                let (mut kept, mut lost) = (side, *end);
+                for _ in 0..HALVINGS {
+                    let t = 0.5 * (kept + lost);
+                    if fits(t) {
+                        kept = t;
+                    } else {
+                        lost = t;
+                    }
+                }
+                // the length of the net's row across at `t`, by two chords
+                let row = |t: f64| {
+                    let at = |c: f64| match axis {
+                        ParamAxis::U => self.surface.point(Point2::new(t, c)),
+                        ParamAxis::V => self.surface.point(Point2::new(c, t)),
+                    };
+                    let mid = at(across.mid());
+                    at(across.min()).distance(mid) + mid.distance(at(across.max()))
+                };
+                let own = row(side);
+                let left = SHORT_OF_APEX.max(LEAST_ROW * self.within / own);
+                *end = if row(kept) > left * own {
+                    kept
+                } else if left < 1.0 {
+                    kept + left * (side - kept)
+                } else {
+                    side
+                };
+            }
+            if *end != side {
+                had = had.union(strip(*end)?);
+            }
+        }
+        // a side not grown keeps the face's own
+        let [u0, u1, v0, v1] = out;
+        Extent2d::from_bounds(u0, v0, u1, v1)
+    }
+
+    /// The angle each side is held back by from the place half way round to the other:
+    /// [`SECTION_TOL`] and [`About::within`] over the greatest distance from the axis of the four
+    /// corners of `over`. An angle, not a length: the gap left at the distance `r` is
+    /// `2 r sin` of it, so it shrinks toward a cone's narrow end and may be under the tolerance
+    /// there.
+    fn clear(&self, over: Extent2d) -> f64 {
+        let (o, z) = (self.axis.origin(), self.axis.z().as_vec());
+        let far = [
+            (over.x_min(), over.y_min()),
+            (over.x_max(), over.y_min()),
+            (over.x_min(), over.y_max()),
+            (over.x_max(), over.y_max()),
+        ]
+        .into_iter()
+        .map(|(u, v)| z.cross(self.surface.point(Point2::new(u, v)) - o).length())
+        .fold(0.0, f64::max);
+        (SECTION_TOL + self.within) / far
+    }
+
+    /// The net over `over` with one continuous angle, `angle` at its point `at`; `None` where
+    /// that is not proved.
+    fn turn(&self, over: Extent2d, at: Point2, angle: f64) -> Option<Turn> {
+        let (mut us, mut vs) = (
+            self.lines(ParamAxis::U, over.x_interval()),
+            self.lines(ParamAxis::V, over.y_interval()),
+        );
+        for _ in 0..=HALVED {
+            match self.wedges(&us, &vs) {
+                Ok((wedges, radius)) => {
+                    return self.placed(wedges, radius, us.len() - 1, vs.len() - 1, at, angle);
+                }
+                Err((i, j)) => {
+                    halve(&mut us, i);
+                    halve(&mut vs, j);
+                }
+            }
+        }
+        None
+    }
+
+    /// The ends of `e` and the knots within it.
+    fn lines(&self, axis: ParamAxis, e: Extent1d) -> Vec<f64> {
+        let within = |k: &f64| e.min() < *k && *k < e.max();
+        let knots = self.net.knots(axis).iter().copied().filter(within);
+        let mut all: Vec<f64> = [e.min()]
+            .into_iter()
+            .chain(knots)
+            .chain([e.max()])
+            .collect();
+        all.dedup();
+        all
+    }
+
+    /// The patches between the lines `us` and `vs`, `u` outer, each proved within an open
+    /// half-plane, and the farthest coefficient from the axis; the columns and rows with one that
+    /// is not.
+    #[allow(clippy::type_complexity)] // the lines to halve, once
+    fn wedges(
+        &self,
+        us: &[f64],
+        vs: &[f64],
+    ) -> Result<(Vec<Wedge>, f64), (Vec<usize>, Vec<usize>)> {
+        let (mut out, mut radius) = (Vec::new(), 0.0_f64);
+        let (mut columns, mut rows) = (Vec::new(), Vec::new());
+        for (i, u) in us.windows(2).enumerate() {
+            for (j, v) in vs.windows(2).enumerate() {
+                let over = match (u, v) {
+                    (&[u0, u1], &[v0, v1]) => Extent2d::from_bounds(u0, v0, u1, v1),
+                    _ => None,
+                };
+                if let Some((wedge, far)) = over.and_then(|over| self.wedge(over)) {
+                    out.push(wedge);
+                    radius = radius.max(far);
+                } else {
+                    columns.push(i);
+                    rows.push(j);
+                }
+            }
+        }
+        if columns.is_empty() {
+            return Ok((out, radius));
+        }
+        columns.dedup();
+        rows.sort_unstable();
+        rows.dedup();
+        Err((columns, rows))
+    }
+
+    /// The patch over `over`, within one span each way, where its radial image is proved within
+    /// an open half-plane, and the farthest coefficient from the axis: from all its coefficients,
+    /// or with those near the axis taken as a disc about it ([`Self::cone`]), the narrower.
+    ///
+    /// The row of a cone's apex is on the axis but for rounding, and points any way from it: it
+    /// says nothing of the other points' angles, and they are proved without it.
+    fn wedge(&self, over: Extent2d) -> Option<(Wedge, f64)> {
+        let patches = patches_within(self.net, &over)?;
+        let [patch] = patches.as_slice() else {
+            return None;
+        };
+        let images = patch.net.iter().map(|h| self.radial(h));
+        let images = images.collect::<Option<Vec<_>>>()?;
+        let weight = images
+            .iter()
+            .map(|(_, w)| w.lo)
+            .fold(f64::INFINITY, f64::min);
+        let (near, off): (Vec<&_>, Vec<&_>) = images
+            .iter()
+            .partition(|(image, w)| outer(image) < self.within * w.lo);
+        let all = self.cone(over, &images.iter().collect::<Vec<_>>(), 0.0, weight);
+        let disc = near
+            .iter()
+            .map(|(image, _)| outer(image))
+            .fold(0.0, f64::max);
+        let without = (!near.is_empty())
+            .then(|| self.cone(over, &off, disc, weight))
+            .flatten();
+        match (all, without) {
+            (Some(a), Some(b)) if b.0.most - b.0.least < a.0.most - a.0.least => Some(b),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// The angles of the points of the patch over `over` that are farther than `within` from the
+    /// axis, its weights at least `weight`: `off` are weighted radial images of its coefficients,
+    /// proved within an open half-plane, and the rest are no longer than `disc`.
+    ///
+    /// The numerator of such a point's radial image is longer than `within * weight`. The rest's
+    /// share of it is at most `disc`, as the Bernstein polynomials sum to 1 at most, so what `off`
+    /// gives is longer than `within * weight - disc`, within the cone of `off`. The rest turns it by
+    /// no more than the angle whose sine is `disc` over that, which is widened by.
+    fn cone(
+        &self,
+        over: Extent2d,
+        off: &[&([Ivl; 2], Ivl)],
+        disc: f64,
+        weight: f64,
+    ) -> Option<(Wedge, f64)> {
+        let mut far = 0.0_f64;
+        let mut sum = [0.0; 2];
+        for (image, w) in off {
+            let [x, y] = image.map(Ivl::mid);
+            let rho = fmath::hypot(x, y);
+            if rho > 0.0 {
+                far = far.max(rho / w.mid());
+                sum = [sum[0] + x / rho, sum[1] + y / rho];
+            }
+        }
+        let long = fmath::hypot(sum[0], sum[1]);
+        if off.is_empty() || long <= 0.0 {
+            return None;
+        }
+        // the arc tangent's own rounding, and what the disc turns: `asin(x) <= x pi / 2`
+        let mut give = 4.0 * f64::EPSILON;
+        if disc > 0.0 {
+            let left = Ivl::from(self.within) * Ivl::from(weight) - Ivl::from(disc);
+            let sine = Ivl::from(disc) / left;
+            if !(left.is_positive() && sine.hi < 1.0) {
+                return None;
+            }
+            give += sine.hi * FRAC_PI_2 * (1.0 + 4.0 * f64::EPSILON);
+        }
+        let middle = sum.map(|x| x / long);
+        let [mx, my] = middle.map(Ivl::from);
+        let (mut least, mut most) = (0.0_f64, 0.0_f64);
+        for &&([x, y], _) in off {
+            let (ahead, aside) = (x * mx + y * my, y * mx - x * my);
+            if !ahead.is_positive() {
+                return None;
+            }
+            let slope = aside / ahead;
+            least = least.min(fmath::atan(slope.lo));
+            most = most.max(fmath::atan(slope.hi));
+        }
+        let (least, most) = (least - give, most + give);
+        (least.is_finite() && most.is_finite()).then_some((
+            Wedge {
+                over,
+                middle,
+                least,
+                most,
+            },
+            far,
+        ))
+    }
+
+    /// The weighted radial image of a homogeneous point and its weight, proved positive.
+    fn radial(&self, (h, e): &Hb) -> Option<([Ivl; 2], Ivl)> {
+        let [x, y, z, w] = [0, 1, 2, 3].map(|k| {
+            let (h, e) = (h.get(k), e.get(k));
+            h.zip(e)
+                .map_or_else(Ivl::whole, |(h, e)| Ivl::checked(h - e, h + e))
+        });
+        if !w.is_positive() {
+            return None;
+        }
+        let o = self.axis.origin();
+        let off = [
+            x - w * Ivl::from(o.x),
+            y - w * Ivl::from(o.y),
+            z - w * Ivl::from(o.z),
+        ];
+        let along = |d: Vec3| {
+            let [x, y, z] = off;
+            x * Ivl::from(d.x) + y * Ivl::from(d.y) + z * Ivl::from(d.z)
+        };
+        let image = [along(self.axis.x().into()), along(self.axis.y().into())];
+        image
+            .iter()
+            .all(|x| x.lo.is_finite() && x.hi.is_finite())
+            .then_some((image, w))
+    }
+
+    /// The angle from `middle` to the net's point at `at`, in a patch about `middle`; `None` on
+    /// the axis.
+    fn past_middle(&self, middle: Radial, at: Point2) -> Option<f64> {
+        let p = self.axis.to_local(self.surface.point(at));
+        let [mx, my] = middle;
+        let (ahead, aside) = (p.x * mx + p.y * my, p.y * mx - p.x * my);
+        (fmath::hypot(p.x, p.y) > self.within).then(|| fmath::atan2(aside, ahead))
+    }
+
+    /// `wedges`, `nu` by `nv` of them, each placed from a neighbour by the middle of the side they
+    /// share, from the one that holds `at`, whose angle is `angle`; `None` where one is not
+    /// reached.
+    fn placed(
+        &self,
+        wedges: Vec<Wedge>,
+        radius: f64,
+        nu: usize,
+        nv: usize,
+        at: Point2,
+        angle: f64,
+    ) -> Option<Turn> {
+        let first = wedges.iter().position(|w| w.over.contains_point(at, 0.0))?;
+        let mut angles: Vec<Option<f64>> = vec![None; wedges.len()];
+        *angles.get_mut(first)? = Some(angle - self.past_middle(wedges.get(first)?.middle, at)?);
+        let mut next = VecDeque::from([first]);
+        while let Some(k) = next.pop_front() {
+            let (i, j) = (k / nv, k % nv);
+            let (from, turned) = (wedges.get(k)?, (*angles.get(k)?)?);
+            let beside = [
+                (i > 0).then(|| k - nv),
+                (i + 1 < nu).then_some(k + nv),
+                (j > 0).then(|| k - 1),
+                (j + 1 < nv).then_some(k + 1),
+            ];
+            for n in beside.into_iter().flatten() {
+                if angles.get(n)?.is_some() {
+                    continue;
+                }
+                let to = wedges.get(n)?;
+                let shared = from.over.intersect(to.over)?.mid();
+                // a side on the axis places nothing
+                let (Some(a), Some(b)) = (
+                    self.past_middle(from.middle, shared),
+                    self.past_middle(to.middle, shared),
+                ) else {
+                    continue;
+                };
+                *angles.get_mut(n)? = Some(turned + a - b);
+                next.push_back(n);
+            }
+        }
+        let angles = angles.into_iter().collect::<Option<Vec<f64>>>()?;
+        Some(Turn {
+            wedges: wedges.into_iter().zip(angles).collect(),
+            radius,
+        })
+    }
+
+    /// The angle of the net's point at `at` on `turn`.
+    fn angle(&self, turn: &Turn, at: Point2) -> Option<f64> {
+        turn.wedges
+            .iter()
+            .filter(|(w, _)| w.over.contains_point(at, 0.0))
+            .find_map(|(w, middle)| Some(middle + self.past_middle(w.middle, at)?))
+    }
+}
+
+/// The most a radial image is long.
+fn outer([x, y]: &[Ivl; 2]) -> f64 {
+    (x.square() + y.square()).sqrt().hi
+}
+
+fn boxed(u: Extent1d, v: Extent1d) -> Option<Extent2d> {
+    (u.length() > 0.0 && v.length() > 0.0)
+        .then(|| Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max()))?
+}
+
+/// `lines` with the middle of each of the parts `at` (in order) put in.
+fn halve(lines: &mut Vec<f64>, at: Vec<usize>) {
+    for i in at.into_iter().rev() {
+        if let (Some(&a), Some(&b)) = (lines.get(i), lines.get(i + 1)) {
+            lines.insert(i + 1, 0.5 * (a + b));
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_num::frame::Sense;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Point3;
+
+    use super::*;
+    use crate::Cone;
+
+    /// A cone's net, 286 degrees round, from `from` to 6 from its apex, continued half as far again
+    /// past each side, past the apex to 3 beyond it and out to 9. The part past the apex is the other
+    /// way from the axis: no angle is proved over both, so that side stops short of the apex, and the
+    /// rest goes a turn round and out to 9. It stops a thousandth of its way there short, or where
+    /// the row it ends in is still 4 of the net's accuracy long: a row shorter than that, and no
+    /// point, is a side the health check names (`NearlySingular`). Where the face starts at the
+    /// apex, a row there is one point.
+    #[test]
+    fn a_cone_s_net_stops_at_its_apex() {
+        let axis = Frame::new(
+            Point3::new(100.0, -20.0, 7.0),
+            Vec3::new(0.2, 0.3, 1.0),
+            Vec3::new(1.0, 0.0, -0.2),
+        )
+        .unwrap();
+        let cone = Cone::new(axis, Length::from_mm(0.0), TAU / 8.0, Sense::Forward).unwrap();
+        let turn = Surface::Cone(cone).domain().u.period().unwrap();
+        for from in [1.0, 0.01, 1e-4, 0.0] {
+            let fb = Extent2d::from_bounds(0.0, from, turn * 286.0 / 360.0, 6.0).unwrap();
+            let s = Surface::Nurbs(Arc::new(cone.to_nurbs(&fb).unwrap()));
+            let out = 0.5 * fb.x_interval().length();
+            // a side at the apex is one point and is not asked for more
+            let low = if from > 0.0 { -3.0 } else { from };
+            let to = Extent2d::from_bounds(-out, low, fb.x_max() + out, 9.0).unwrap();
+            let grown = extend(&s, to).unwrap().surface;
+            let Surface::Nurbs(net) = &grown else {
+                panic!("a net's continuation is a net");
+            };
+            let about = About {
+                surface: &grown,
+                net,
+                axis: &axis,
+                within: 1e-6,
+            };
+            let short = about.stopped(fb, to).unwrap();
+            assert_eq!(short.y_max(), 9.0, "{from}");
+            for u in [short.x_min(), 1.0, short.x_max()] {
+                let up = axis.to_local(grown.point(Point2::new(u, short.y_min()))).z;
+                // a thousandth of the way, and what the least row and the proof near the axis add
+                assert!(up.abs() <= 1.1e-3 * from + 1e-5, "{from}: {up}");
+            }
+            let end = |u: f64| grown.point(Point2::new(u, short.y_min()));
+            let [a, m, b] = [short.x_min(), short.x_interval().mid(), short.x_max()].map(end);
+            let row = a.distance(m) + m.distance(b);
+            assert!(from == 0.0 || row > 3e-6, "{from}: a side {row} long");
+            let whole = about.turn(short, fb.mid(), 0.0).unwrap();
+            let (lo, hi) = whole.range();
+            // the net's distance off the cone, 1e-6, at 6 from the apex and more
+            assert!((hi - lo - TAU).abs() < 1e-5, "{from}: {}", hi - lo);
+        }
+    }
+
+    /// t2 1283Z: 60 degrees of a cone of 45 degrees, its apex row at one point 8e-7 off the axis, a
+    /// quarter turn past the last generator: within 1e-6 of the cone, but its points beside the apex
+    /// lie past that generator, 0.04 at 2e-5 up, twenty times the 1e-6 off the axis. The angles
+    /// proved hold them, for that row as for one nearer the axis.
+    #[test]
+    fn a_row_near_the_axis_counts_in_the_angles_of_the_points_beside_it() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let axis = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let third = TAU / 6.0;
+        for apart in [8e-7, 1e-7, 1e-9, 0.0] {
+            let (ex, ey) = (-fmath::sin(third) * apart, fmath::cos(third) * apart);
+            let (mut points, mut weights) = (Vec::new(), Vec::new());
+            for (angle, w) in [
+                (0.0, 1.0),
+                (0.5 * third, fmath::cos(0.5 * third)),
+                (third, 1.0),
+            ] {
+                points.push([ex, ey, 0.0]);
+                points.push([
+                    6.0 / w * fmath::cos(angle),
+                    6.0 / w * fmath::sin(angle),
+                    6.0,
+                ]);
+                weights.extend([w, w]);
+            }
+            let net = NurbsSurface::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(3, 2, points).unwrap(),
+                Some(Net::new(3, 2, weights).unwrap()),
+            )
+            .unwrap();
+            let over = net.domain();
+            let surface = Surface::Nurbs(Arc::new(net));
+            let Surface::Nurbs(net) = &surface else {
+                panic!("made a net");
+            };
+            let about = About {
+                surface: &surface,
+                net,
+                axis: &axis,
+                within: 1e-6,
+            };
+            // the angles from the last generator's at the top, 60 degrees
+            let whole = about.turn(over, Point2::new(1.0, 1.0), third).unwrap();
+            let (lo, hi) = whole.range();
+            assert!(lo <= 0.0 && hi >= third, "{apart}: {lo} {hi}");
+            let mut past = 0.0_f64;
+            for u in [0.0, 0.3, 0.5, 0.9, 1.0] {
+                for up in [1.5e-6, 2e-6, 5e-6, 2e-5, 1e-3, 1.0, 6.0] {
+                    let p = axis.to_local(surface.point(Point2::new(u, up / 6.0)));
+                    if fmath::hypot(p.x, p.y) <= about.within {
+                        continue;
+                    }
+                    let angle = fmath::atan2(p.y, p.x);
+                    assert!(lo <= angle && angle <= hi, "{apart}: {angle} at {u}, {up}");
+                    past = past.max(angle - third);
+                }
+            }
+            if apart > 5e-7 {
+                assert!(past > 0.039, "{past}");
+            }
+            if apart < 1e-8 {
+                assert!(hi - lo < third + 0.01, "{apart}: {lo} {hi}");
+            }
+        }
+    }
+}

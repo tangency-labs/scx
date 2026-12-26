@@ -11,6 +11,11 @@
 //! setbacks they grow to the least scale whose fill is (the pin's `make_setback_topology`
 //! with `certified_scale`): the pass's fill is grown, [`setback_fill`] itself is not.
 //!
+//! A sharp edge between two of the rounds, standing out as the rounds' edges do (a turn of two
+//! rounds beside an upright left sharp), is a side of that fill too, a round of radius 0 (row
+//! `PF8521`): the edge ends in a point and past it is rounded off, wider and wider, into the
+//! two rounds. At a turn the fill is held no deeper than the ball that would round all three edges.
+//!
 //! **The fill elsewhere.** The hole's `2n` curves go to scx-make's [`n_sided_tangent`] in their loop
 //! order, each section with its round's cylinder (the ball's centre on its axis, the axis the
 //! section plane's normal) as its neighbour and each spring with its face's plane. The spring
@@ -85,7 +90,7 @@ use crate::corner::curved::{
 use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, Order2Fill, ask_of, room_and_cut, smooth_planar};
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
-use crate::planar_fill::graph::graph_fill;
+use crate::planar_fill::graph::{common_point, graph_fill};
 use crate::planar_fill::mvs::mvs_fill_g2;
 use crate::planar_fill::{
     FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
@@ -108,6 +113,10 @@ pub struct SetbackFill {
     pub sheet: Brep,
     /// How it was made, with its faces.
     pub made: FillMade,
+    /// [`Owed::ScxRetry`] where another fill was asked for first and not certified (row
+    /// `PF8521`: beside a sharp edge, the one that bends one way and is no deeper than the
+    /// ball; then the one that bends one way), `None` where the first was built.
+    pub retried: Option<Owed>,
 }
 
 /// How a [`SetbackFill`] was made.
@@ -467,18 +476,77 @@ pub fn setback_fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SetbackFill, FillError> {
+    match fill_bending(body, plan, asks, corner, opts, Bend::Ball, budget, stop) {
+        // Retry, declared (row PF8521; scx's own, [`Owed::ScxRetry`] on the fill): whether the
+        // ball's point leaves room for a fill that bends one way, its certificate alone tells
+        Err(e) if e == NOT_CERTIFIED && is_turn(corner) => {
+            fill_bending(body, plan, asks, corner, opts, Bend::OneWay, budget, stop).map(again)
+        }
+        made => made,
+    }
+}
+
+/// `fill`, made after another was not certified, owing it.
+fn again(mut fill: SetbackFill) -> SetbackFill {
+    fill.retried = Some(Owed::ScxRetry);
+    fill
+}
+
+const NOT_CERTIFIED: FillError = FillError::Planar(PlanarFillRefusal::NotCertified);
+
+/// Whether two rounds alone meet at `corner`, beside edges that stay sharp: where a fill may
+/// hold the ball's point ([`ball_point`]).
+fn is_turn(corner: &Corner) -> bool {
+    corner.blended().len() == 2
+}
+
+/// How a fill beside a sharp edge has to bend (row `PF8521`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bend {
+    /// One way, a turn's no deeper than the ball ([`ball_point`]).
+    Ball,
+    /// One way.
+    OneWay,
+    /// Either way: the n-sided patch.
+    Either,
+}
+
+/// [`setback_fill`], bending as `bend` says.
+#[allow(clippy::too_many_arguments)] // setback_fill's, and the bend
+fn fill_bending(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    bend: Bend,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SetbackFill, FillError> {
     let hole = setback_hole(body, plan, asks, corner, opts, budget, stop)?;
-    if let Some(sides) = graph_sides(body, &hole) {
+    let either = bend == Bend::Either && hole.springs.iter().any(is_crease);
+    if let Some(sides) = graph_sides(body, &hole).filter(|_| !either) {
         let tolerance = body.resolution().approx().mm();
-        let fill = graph_fill(&sides, tolerance, &mut Work { budget, stop })?;
+        let fill = graph_fill(
+            &sides,
+            tolerance,
+            if bend == Bend::Ball {
+                ball_point(&hole, &sides)
+            } else {
+                None
+            },
+            &mut Work { budget, stop },
+        )?;
         let doc = Document::with_resolution(body.resolution());
         let FillSheet {
             body: sheet_body,
             faces,
             rims,
         } = sheet(&fill.surfaces, doc, None)?;
+        let rims = hole_rims(&hole, rims)?;
         return Ok(SetbackFill {
             hole,
+            retried: None,
             sheet: sheet_body,
             made: FillMade::Graph(GraphMade {
                 faces,
@@ -509,6 +577,7 @@ pub fn setback_fill(
     })?;
     Ok(SetbackFill {
         hole,
+        retried: None,
         sheet: made.body,
         made: FillMade::Tangent(made.faces),
     })
@@ -528,15 +597,22 @@ pub(crate) fn spring_outward(body: &Brep, face: FaceId, proved: Option<Vec3>) ->
     Some(if front.region().is_solid() { -n } else { n })
 }
 
-/// The graph fill's sides of `hole` ([`setback_fill`]): `None` unless it has three or more
-/// sections, each a ball's arc between planes, and every spring is a parabola.
+/// The graph fill's sides of `hole` ([`setback_fill`]): `None` unless it has three or more,
+/// each section a ball's arc between planes and every spring a parabola or across a sharp edge
+/// ([`SpringForm::Crease`]). A sharp edge is a side too, a round of radius 0 ending at its
+/// point `C*` (row `PF8521`), where it bends the way every round does; at a corner of both
+/// convexities (rounds in the hollows between sharp edges that stand out) no fill bends one
+/// way, and the n-sided patch takes it.
 fn graph_sides(body: &Brep, hole: &SetbackHole) -> Option<Vec<FillSide>> {
     // the graph's rails run along each round's path: on a net whose rail leaves it, its spring
     // would not be the one proved there, and the n-sided patch takes the hole's own
     let tol = body.resolution().approx().mm();
     let rails_straight = |k: usize, s: &Spring| {
-        let SpringForm::Parabola { crossing } = s.form else {
-            return false;
+        let crossing = match s.form {
+            SpringForm::Parabola { crossing } => crossing,
+            // each rail's line meets the sharp edge by the spring's construction
+            SpringForm::Crease { .. } => return true,
+            _ => return false,
         };
         if s.normals == [None; 2] {
             return true;
@@ -549,7 +625,8 @@ fn graph_sides(body: &Brep, hole: &SetbackHole) -> Option<Vec<FillSide>> {
                 .is_some_and(|x| (crossing - end).cross(x.along).length() <= RAIL_STRAY * tol)
         })
     };
-    if hole.sections.len() < 3
+    let sharps = hole.springs.iter().filter(|s| is_crease(s)).count();
+    if hole.sections.len() + sharps < 3
         || !hole
             .springs
             .iter()
@@ -560,24 +637,92 @@ fn graph_sides(body: &Brep, hole: &SetbackHole) -> Option<Vec<FillSide>> {
     }
     // section k's first face is the one of the spring before it
     let before = hole.springs.iter().cycle().skip(hole.springs.len() - 1);
-    hole.sections
+    let mut sides = Vec::with_capacity(hole.sections.len() + sharps);
+    for ((section, spring), after) in hole.sections.iter().zip(before).zip(&hole.springs) {
+        let SectionForm::Arc { centre, .. } = section.form else {
+            return None;
+        };
+        let [face, _] = section.faces;
+        let face = FacePlane {
+            point: section.ends[0],
+            normal: spring_outward(body, face, spring.normals[1])?,
+        };
+        // the rounds' balls' side of their faces, and below the sharp edges' faces'
+        let rolls_inside = face.distance(centre) < 0.0;
+        sides.push(FillSide {
+            section: arc_bezier(centre, section.ends)?,
+            toward: -section.along,
+            face,
+        });
+        let SpringForm::Crease { inner, at, .. } = after.form else {
+            continue;
+        };
+        let [from, to] = after.faces;
+        let face = FacePlane {
+            point: at,
+            normal: spring_outward(body, from, after.normals[0])?,
+        };
+        // the edge stands out where the face past it lies inside this one's plane
+        if (face.distance(after.ends[1]) < 0.0) != rolls_inside {
+            return None;
+        }
+        // a face that is no plane has no such side
+        spring_outward(body, to, after.normals[1])?;
+        sides.push(FillSide {
+            section: vec![[at.x, at.y, at.z, 1.0]],
+            toward: (inner[0] - at).normalized()?.as_vec(),
+            face,
+        });
+    }
+    Some(sides)
+}
+
+/// At a corner of two rounds and one sharp edge, the point nearest the corner on the ball that
+/// would round all three edges, by the larger round's radius (row `PF8521`): the fill leaves
+/// it in place, so it takes no more off the corner than rounding the sharp edge too would.
+fn ball_point(hole: &SetbackHole, sides: &[FillSide]) -> Option<Point3> {
+    let ([_, _], [a, b, c]) = (hole.sections.as_slice(), sides) else {
+        return None;
+    };
+    let r = hole
+        .sections
         .iter()
-        .zip(before)
-        .map(|(section, spring)| {
-            let SectionForm::Arc { centre, .. } = section.form else {
-                return None;
-            };
-            let [face, _] = section.faces;
-            Some(FillSide {
-                section: arc_bezier(centre, section.ends)?,
-                toward: -section.along,
-                face: FacePlane {
-                    point: section.ends[0],
-                    normal: spring_outward(body, face, spring.normals[1])?,
-                },
-            })
-        })
-        .collect()
+        .fold(0.0_f64, |m, x| m.max(x.size().mm()));
+    let o = common_point(&[a.face, b.face, c.face])?;
+    let [na, nb, nc] = [a, b, c].map(|s| s.face.normal);
+    // the centre is r inside each face where the rounds are, on their balls' side
+    let SectionForm::Arc { centre, .. } = hole.sections.first()?.form else {
+        return None;
+    };
+    let r = r.copysign(a.face.distance(centre));
+    let (bc, ca, ab) = (nb.cross(nc), nc.cross(na), na.cross(nb));
+    let to_centre = (bc + ca + ab) * (r / na.dot(bc));
+    let away = to_centre.length();
+    let short = away - r.abs();
+    (short > 0.0).then(|| o + to_centre * (short / away))
+}
+
+/// Whether `s` is across a sharp edge.
+fn is_crease(s: &Spring) -> bool {
+    matches!(s.form, SpringForm::Crease { .. })
+}
+
+/// The graph fill's `rims` (two a side of the fill: its section's, its spring's after it) as
+/// two a side of `hole`: a sharp edge's two springs are one of the hole's, its point none.
+fn hole_rims(hole: &SetbackHole, rims: Vec<Vec<EdgeId>>) -> Result<Vec<Vec<EdgeId>>, FillError> {
+    let mut rims = rims.into_iter();
+    let mut out = Vec::with_capacity(2 * hole.springs.len());
+    for spring in &hole.springs {
+        let mut next = || rims.next().ok_or(defect("a fill's rim"));
+        out.push(next()?);
+        let mut along = next()?;
+        if is_crease(spring) {
+            next()?;
+            along.extend(next()?);
+        }
+        out.push(along);
+    }
+    Ok(out)
 }
 
 /// The curved graph fill of `hole` at `curved` (`planar_fill/curved/fill.rs`, the pin's
@@ -620,6 +765,7 @@ fn curved_graph(
     } = sheet(&fill.surfaces, doc, None)?;
     Ok(SetbackFill {
         hole,
+        retried: None,
         sheet: sheet_body,
         made: FillMade::Graph(GraphMade {
             faces,
@@ -768,6 +914,8 @@ pub(crate) struct CornerFill {
     /// For each side of the patch (a crease's two halves two), the proved bound of its edges' distance from the hole's curve; none where
     /// the fill has its own springs.
     pub sides: Vec<SpanBound>,
+    /// [`SetbackFill::retried`].
+    pub retried: Option<Owed>,
 }
 
 impl From<SetbackFill> for CornerFill {
@@ -779,6 +927,7 @@ impl From<SetbackFill> for CornerFill {
                 faces: g.faces,
                 rims: g.rims,
                 sides: Vec::new(),
+                retried: f.retried,
             },
             FillMade::Tangent(t) => Self {
                 // each side of the hole's edges, a crease's two halves' together
@@ -797,6 +946,7 @@ impl From<SetbackFill> for CornerFill {
                 sheet: f.sheet,
                 faces: t.fill.faces,
                 sides: t.fill.sides,
+                retried: f.retried,
             },
         }
     }
@@ -878,7 +1028,9 @@ pub(crate) fn corner_fill(
 /// `grow_curved` with `Growth::trial`) the fill is the curved graph fill, each trial's
 /// certified by more than its rounding (#2243), so that the fill the growth takes is
 /// certified as a corner asked those setbacks would build it (its nets are the same; only
-/// its certificate is stricter).
+/// its certificate is stricter). At a turn, first with the ball's point held, then without;
+/// beside a sharp edge, where no scale up to 2 is certified to bend one way, the n-sided patch. A round's
+/// setback asked beside a sharp edge is not grown: the n-sided patch where it is not certified.
 ///
 /// # Errors
 ///
@@ -894,14 +1046,96 @@ fn grown_fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SetbackFill, FillError> {
+    let refused = |e: &FillError| {
+        curved.is_none() && (*e == NOT_CERTIFIED || matches!(e, FillError::SetbackTooShort { .. }))
+    };
+    let sharp = body.vertex(corner.vertex()).is_some_and(|v| {
+        v.edges().any(|e| {
+            !matches!(e.shape(), EdgeShape::Collapsed) && !corner.blended().contains(&e.id())
+        })
+    });
+    let v = corner.vertex();
+    let asked = corner.blended().iter().any(|&e| opts.asked(e, v).is_some());
+    // a round's setback asked beside a sharp edge is kept as asked (row PF8521, ruled 12-25):
+    // the fill bends one way where that is certified at it, else it is the n-sided patch, which
+    // may bend both ways (row PF8821). Which of them it is, the certificate alone tells. One
+    // asked of the sharp edge alone is kept too, the rounds' own growing
+    if asked && sharp && curved.is_none() {
+        return match setback_fill(body, plan, asks, corner, opts, budget, stop) {
+            // Retry, declared, as below
+            Err(e) if refused(&e) => {
+                fill_bending(body, plan, asks, corner, opts, Bend::Either, budget, stop).map(again)
+            }
+            made => made,
+        };
+    }
+    let mut made = growth(
+        body,
+        plan,
+        asks,
+        corner,
+        opts,
+        curved,
+        Bend::Ball,
+        budget,
+        stop,
+    );
+    // the ball's point holds a turn's fill close to the least it may take off where its walls
+    // are near flat (from about 135 degrees): the fill bends one way without it.
+    // Retry, declared (row PF8521; scx's own, [`Owed::ScxRetry`] on the fill): no closed test
+    // tells which corners these are, the certificates do
+    if is_turn(corner) && made.as_ref().is_err_and(refused) {
+        made = growth(
+            body,
+            plan,
+            asks,
+            corner,
+            opts,
+            curved,
+            Bend::OneWay,
+            budget,
+            stop,
+        )
+        .map(again);
+    }
+    let nowhere = |e: &FillError| {
+        refused(e)
+            && !matches!(
+                e,
+                FillError::SetbackTooShort {
+                    builds: Some(_),
+                    ..
+                }
+            )
+    };
+    if sharp && made.as_ref().is_err_and(nowhere) {
+        // Retry, declared, as above
+        made = fill_bending(body, plan, asks, corner, opts, Bend::Either, budget, stop).map(again);
+    }
+    made
+}
+
+/// [`grown_fill`]'s search, each fill bending as `bend` says.
+#[allow(clippy::too_many_arguments)] // setback_fill's, the curved corner and the bend
+fn growth(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    curved: Option<&CurvedCorner>,
+    bend: Bend,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SetbackFill, FillError> {
     let fill_at = |opts: &BlendOptions, margin: bool, budget: &mut Budget| match curved {
         Some(c) => {
             let hole = setback_hole(body, plan, asks, corner, opts, budget, stop)?;
             curved_graph(body, hole, c, margin, &mut Work { budget, stop })
         }
-        None => setback_fill(body, plan, asks, corner, opts, budget, stop),
+        None => fill_bending(body, plan, asks, corner, opts, bend, budget, stop),
     };
-    let not_certified = FillError::Planar(PlanarFillRefusal::NotCertified);
+    let not_certified = NOT_CERTIFIED;
     match fill_at(opts, false, budget) {
         Err(e) if e == not_certified => {}
         made => return made,
@@ -1484,6 +1718,7 @@ fn order2_fill(
     let owed = (!fill.shaped).then_some(Owed::ConvexFill);
     let FillSheet { body, faces, rims } = sheet(&fill.surfaces, doc, owed)?;
     Ok(CornerFill {
+        retried: None,
         hole,
         sheet: body,
         faces,

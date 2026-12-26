@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -916,7 +917,7 @@ fn a_held_chamfer_is_told_from_a_miss_whatever_the_spines_speed() {
             let is_in = |n: &FeetNear| n.residual <= 1e-8;
             let one = run(1.0);
             for e in [-9, -6, -3, 0, 3, 6, 9] {
-                let got = run(scx_num::fmath::powi(10.0, e));
+                let got = run(fmath::powi(10.0, e));
                 let what = format!("{at} {feet:?} 1e{e}: {one:?} {got:?}");
                 if let Ok(n) = &got {
                     // on a wall or on its continuation past the edge, 1 from it
@@ -956,12 +957,12 @@ fn a_held_foot_at_the_other_root_of_its_square_is_no_station() {
     );
     let foot = [Point2::new(0.5, 1.0), Point2::new(0.5, 0.2)];
     let o = Vec3::new(0.0, 0.0, 0.0);
-    let long = station::section_arc(&bulge, o, Vec3::X, o, foot[0]).unwrap();
+    let long = station::alone(|w| station::section_arc(&bulge, o, Vec3::X, o, foot[0], w)).unwrap();
     // the parabola's length, by its closed form: sqrt(17) / 2 + asinh(4) / 8
-    let exact = 17.0_f64.sqrt() / 2.0 + scx_num::fmath::ln(4.0 + 17.0_f64.sqrt()) / 8.0;
+    let exact = 17.0_f64.sqrt() / 2.0 + fmath::ln(4.0 + 17.0_f64.sqrt()) / 8.0;
     assert!((long - exact).abs() < 0.01, "{long} {exact}");
     for e in [-6, 0, 6] {
-        let to = 10.0 / scx_num::fmath::powi(10.0, e);
+        let to = 10.0 / fmath::powi(10.0, e);
         let walls = || [bulge.clone(), flat.clone()];
         let start = Point3::new(-5.0, 0.0, 0.0);
         let good = held([long, 1.0], walls(), start, Vec3::X * 10.0, to);
@@ -1017,4 +1018,139 @@ fn held(sizes: [f64; 2], walls: [Surface; 2], start: Point3, run: Vec3, to: f64)
         Section::Chord,
     )
     .unwrap()
+}
+
+/// The wall of one pinned star swept round a bend (row `PF7124`): the arc of radius 26 centred
+/// `major` from the z axis along `x` (below zero, across it), over `span` from `x`, revolved
+/// about z, its generator the rational arc a sweep writes.
+fn spindle_wall(major: f64, (t0, t1): (f64, f64)) -> Surface {
+    let at = |t: f64, s: f64| {
+        [
+            major + 26.0 * s * fmath::cos(t),
+            0.0,
+            26.0 * s * fmath::sin(t),
+        ]
+    };
+    let (mid, w) = (0.5 * (t0 + t1), fmath::cos(0.5 * (t1 - t0)));
+    let arc = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![at(t0, 1.0), at(mid, 1.0 / w), at(t1, 1.0)],
+        Some(vec![1.0, w, 1.0]),
+    )
+    .unwrap();
+    let wall = crate::Revolution::new(
+        &Curve::Nurbs(Arc::new(arc)),
+        scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::ORIGIN,
+        Vec3::Z,
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(crate::Procedural::new(wall).unwrap()))
+}
+
+/// The round of radius 0.2 between the plane `z = h` and `wall`, its ball at `(rho, h + dz)` in
+/// the half-plane at the spine's middle, `foot` its foot's parameter along the wall's arc.
+fn cap_round(wall: Surface, h: f64, foot: f64, (rho, dz): (f64, f64)) -> Blend {
+    use core::f64::consts::PI;
+    // the spine turns from x, read at its middle: half a turn on, at -x
+    let cap = plane(Point3::new(0.0, 0.0, h), Vec3::Z);
+    let centre = Point3::new(-rho, 0.0, h + dz);
+    let (on_cap, on_wall) = (Point2::new(-rho, 0.0), Point2::new(0.5, foot));
+    let spine = scx_curve::Circle::new(
+        Frame::from_axes(Point3::new(0.0, 0.0, h), Vec3::new(1.0, 0.0, 0.0), Vec3::Z).unwrap(),
+        mm(rho),
+        Sense::Forward,
+    )
+    .unwrap();
+    let sides = [
+        side_towards(&cap, on_cap, centre),
+        side_towards(&wall, on_wall, centre),
+    ];
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(cap),
+                sides[0],
+                rail(Point2::new(-rho, -PI), Vec2::new(0.0, 1.0)),
+            ),
+            Support::new(
+                Arc::new(wall),
+                sides[1],
+                rail(Point2::new(0.0, foot), Vec2::new(0.5 / PI, 0.0)),
+            ),
+        ],
+        Curve::Circle(spine),
+        Size::Constant(mm(0.2)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// Row `PF7124`: the round between a plane square to the axis and a wall revolved from an arc
+/// whose circle reaches past the axis is the torus of the meridian's closed form, on a wall of
+/// the apple (the arc's centre on its own side) and of the lemon (across the axis), the ball
+/// inside the tube and outside it, above the plane and below. It is one only where the support
+/// was asked to read its spindle torus; asked or not, the net takes no closed form from it, as a
+/// record of the blend, which does not hold the reading, is read back without one.
+#[test]
+fn a_round_on_a_wall_past_its_axis_is_its_torus_only_where_asked() {
+    let h = 5.0;
+    for major in [12.0_f64, 9.0, -12.0, -24.0] {
+        // the arc from 1 below the plane to 1 above it and some, clear of the axis
+        let t = |z: f64| fmath::asin(z / 26.0);
+        let span = (t(h - 2.0), t(h + 2.0));
+        for inside in [true, false] {
+            for up in [1.0, -1.0] {
+                let reach = if inside { 26.0 - 0.2 } else { 26.0 + 0.2 };
+                let dz = 0.2 * up;
+                let rho = major + (reach * reach - (h + dz) * (h + dz)).sqrt();
+                assert!(rho > 0.5, "{major} {inside} {up}: {rho}");
+                // the rail's seed: the foot, on the arc by the rational quadratic's own angle
+                let angle = fmath::asin((h + dz) / reach);
+                let (half, off) = (0.5 * (span.1 - span.0), angle - 0.5 * (span.0 + span.1));
+                let foot = 0.5 + 0.5 * fmath::tan(0.5 * off) / fmath::tan(0.5 * half);
+                let b = cap_round(spindle_wall(major, span), h, foot, (rho, dz));
+                let at = format!("{major} {inside} {up}");
+                assert_eq!(b.exact(), None, "{at}: not asked");
+                let [cap, wall] = b.supports().clone();
+                assert!(
+                    cap.clone().on_spindle().spindle().is_none(),
+                    "{at}: a plane"
+                );
+                let asked = Blend::new(
+                    [cap, wall.on_spindle()],
+                    b.spine().clone(),
+                    b.size().clone(),
+                    b.section(),
+                )
+                .unwrap();
+                let Some(ExactRound::Torus(k)) = asked.exact() else {
+                    panic!("{at}: {:?}", asked.exact());
+                };
+                assert!((k.major().mm() - rho).abs() < 1e-11, "{at}: {k:?}");
+                assert!((k.minor().mm() - 0.2).abs() < 1e-15, "{at}: {k:?}");
+                let o = k.frame().origin();
+                assert!((o - Point3::new(0.0, 0.0, h + dz)).length() < 1e-11, "{at}");
+                assert_eq!(exact::revolved(&asked), None, "{at}");
+                assert!(asked.still(mm(0.0)).is_none(), "{at}");
+            }
+        }
+    }
+}
+
+/// Row `PF7124`: an arc that runs across the axis is on both parts of its spindle torus, so the
+/// wall is read as neither and its round has no closed form.
+#[test]
+fn a_wall_that_crosses_its_axis_is_not_read_as_a_spindle() {
+    // centre 12 across the axis: the arc meets the axis where cos t = 12 / 26
+    let cross = fmath::acos(12.0 / 26.0);
+    let wall = Arc::new(spindle_wall(-12.0, (cross - 0.2, cross + 0.2)));
+    let on = |w: Arc<Surface>| {
+        Support::new(w, Side::Front, rail(Point2::ORIGIN, Vec2::new(1.0, 0.0))).on_spindle()
+    };
+    assert!(on(wall).spindle().is_none());
+    // short of it, the same circle's arc is the lemon's
+    let short = Arc::new(spindle_wall(-12.0, (cross - 0.4, cross - 0.1)));
+    let part = on(short).spindle().and_then(SpindleView::generator_part);
+    assert_eq!(part, Some(crate::TorusPart::Lemon));
 }

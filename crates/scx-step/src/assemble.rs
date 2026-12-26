@@ -46,7 +46,7 @@
 //! The import check (`scx_check::check` under `Scope::Import`) is the caller's last step, after
 //! [`sew`] where the body was assembled face by face.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Scratch};
@@ -56,7 +56,7 @@ use scx_brep::{
     ShellRecord, Tracked, UseProof, VertexId, VertexRecord, Written, pcurve,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
-use scx_mass::{Sign, volume_sign};
+use scx_mass::{Sign, resolved_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, EdgeEnd, Method, Owed, Proofs, Reads, Recorded,
@@ -158,6 +158,7 @@ mod sampled {
 }
 pub(crate) use reach::{Reach, feature_reach};
 mod seam;
+pub(crate) use seam::{one_ball, pole_points, seam_has_room};
 #[cfg(test)]
 mod tests;
 mod touching;
@@ -194,6 +195,80 @@ pub fn allowance(doc: Document, uncertainty: Uncertainty) -> f64 {
         Uncertainty::Stated(u) => u.max(zone),
         Uncertainty::Absent => zone,
     }
+}
+
+/// The end of an edge from `t0` to the foot `t1` of its last vertex on a curve of this `period`:
+/// forward, a whole turn where both ends are one vertex.
+fn once_round(t0: f64, t1: f64, period: f64, closed: bool) -> f64 {
+    if closed {
+        t0 + period
+    } else {
+        t0 + (t1 - t0).rem_euclid(period)
+    }
+}
+
+/// The curve and the interval the reader has of an edge written on `curve` from `ends[0]` to
+/// `ends[1]` (`closed`: one vertex), the curve's own way ([`Assembler::add_edge`]): a spline that is
+/// a circle is that circle, and the interval is from foot to foot. It is the same for every reader
+/// whose allowance is `tol` or more.
+///
+/// `None` where that is not plain, whether or not two readers would differ:
+/// - one vertex on a spline whose ends are not within `tol` of it and of each other: a finer reader
+///   takes the loop between two passes through the vertex, a coarser one the whole curve;
+/// - a piece of a spline that runs over its closing point, or that is no longer than
+///   [`SAME_FOOT`] of it: a coarser reader may take the spline's line instead;
+/// - a control polygon that turns back on itself: a coarser reader may take that out;
+/// - both vertices far off the curve: it may be read as the segment between them;
+/// - a foot that is not found.
+pub(crate) fn edge_as_read(
+    curve: &scx_p21::part42::geom::Curve,
+    ends: [Point3; 2],
+    closed: bool,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(Curve, Extent1d)> {
+    let (curve, _) = crate::geom::edge_curve(curve).ok()?;
+    let curve =
+        crate::geom::circle::circle_edge(&curve, ends, true, closed, budget, stop).unwrap_or(curve);
+    let mut foot = |p| Assembler::foot(&curve, p, 0, budget, stop).ok();
+    let (t0, t1) = (foot(ends[0])?, foot(ends[1])?);
+    let over = match curve.domain() {
+        ParamDomain::Bounded(whole) if closed => {
+            let [a, z] = [whole.min(), whole.max()].map(|t| curve.point(t));
+            let near = |p: Point3, q: Point3| (p - q).length() <= tol;
+            (near(a, ends[0]) && near(z, ends[0]) && near(a, z)).then_some(whole)?
+        }
+        ParamDomain::Bounded(whole) => {
+            Extent1d::new(t0, t1).filter(|_| t1 - t0 > SAME_FOOT * whole.length())?
+        }
+        domain => {
+            let t1 = domain
+                .period()
+                .map_or(t1, |period| once_round(t0, t1, period, closed));
+            Extent1d::new(t0, t1).filter(|_| t0 < t1)?
+        }
+    };
+    if matches!(&curve, Curve::Nurbs(n) if crate::geom::unfold::turns_back(n))
+        || (!closed && far_off(&curve, [(over.min(), ends[0]), (over.max(), ends[1])]))
+    {
+        return None;
+    }
+    Some((curve, over))
+}
+
+/// The part of a spline's domain its two vertices' feet may be apart and still be one: where both
+/// lie past one end of a straight spline, its line tells them apart ([`Assembler::add_edge`]).
+const SAME_FOOT: f64 = 1e-9;
+
+/// Whether both of an edge's `ends`, each a parameter of `curve` and its vertex, are far off it
+/// ([`VERTEX_GAP_MARGIN`]).
+fn far_off(curve: &Curve, ends: [(f64, Point3); 2]) -> bool {
+    ends.into_iter().all(|(u, p)| {
+        (VERTEX_GAP_MARGIN * (curve.point(u) - p).length())
+            .partial_cmp(&1.0)
+            .is_none_or(core::cmp::Ordering::is_gt)
+    })
 }
 
 /// The pin's `VERTEX_GAP_MARGIN` (`assembly.rs`): a vertex whose gap to its straight edge
@@ -316,6 +391,9 @@ pub struct Assembled {
     pub notes: Vec<Note>,
     /// Each face key and its face, in the order given.
     pub faces: Vec<(u64, FaceId)>,
+    /// Each face key and whether the face's normal is its surface's natural one, as its loops
+    /// run (a turned face's as turned), before its shell was turned if it was.
+    pub natural: Vec<(u64, bool)>,
     /// Each edge key and its edge, in the order first given.
     pub edges: Vec<(u64, EdgeId)>,
     /// Each vertex key and its vertex, in the order first given.
@@ -361,15 +439,14 @@ struct FaceIn {
     surface: Surface,
     /// Whether the face's normal (as built) is the surface's natural normal.
     natural: bool,
-    /// Whether the source marks an outer bound, or it is on a plane.
-    bounded: bool,
     /// Whether a bound is marked outer.
     marked: bool,
     /// Its loops in the source's senses about the face's normal, the outer bound first, with
     /// a collapsed edge at each joint at a pole.
     loops: Vec<Vec<(EdgeId, Sense)>>,
-    /// The vertices of its point bounds: each must be a pole of the surface, which the seam
-    /// pass ([`seam`]) takes into the loop it adds there.
+    /// The vertices of its point bounds. The seam pass ([`seam`]) takes one at a pole of the
+    /// surface into the loop it adds there; any other is a loop of its own
+    /// ([`Self::point_loops`]).
     points: Vec<VertexId>,
     /// The pcurves the source gives, by edge and the use's sense as given ([`BoundSpec`]),
     /// each with the edge's curve it was given over: taken only while the edge still runs
@@ -393,7 +470,9 @@ pub struct Assembler<'a> {
     left_to_fit: bool,
     /// The plan shells some of whose faces parity turned from the file's sides
     /// ([`Self::orient`]): their side is certified ([`Self::finish_draft`]).
-    reoriented: std::collections::BTreeSet<usize>,
+    reoriented: BTreeSet<usize>,
+    /// The faces the seam pass turned over ([`seam`]): none is turned a second time.
+    turned_over: BTreeSet<usize>,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: ids::Vertices,
@@ -439,6 +518,10 @@ pub struct Assembler<'a> {
     /// The meridian each piece of such an edge runs on, on its sphere, with its certified
     /// gap ([`Self::pole_meridians`]).
     meridians: Vec<Meridian>,
+    /// The faces as they were before the seam pass, for what lies beside each ([`seam`]).
+    neighbours: seam::Neighbours,
+    /// The faces whose one rim the seam pass turned, by index: each is turned once.
+    turned_rims: BTreeSet<usize>,
 }
 
 /// A piece of an edge split at a pole it passes off it, on a sphere face: the sphere's
@@ -504,7 +587,8 @@ impl<'a> Assembler<'a> {
             proved_to,
             mode: Proofs::Prove,
             left_to_fit: false,
-            reoriented: std::collections::BTreeSet::new(),
+            reoriented: BTreeSet::new(),
+            turned_over: BTreeSet::new(),
             shells,
             draft: Draft::new(),
             vertices: ids::Vertices::default(),
@@ -525,6 +609,8 @@ impl<'a> Assembler<'a> {
             held: None,
             pole_vertices: Vec::new(),
             meridians: Vec::new(),
+            neighbours: seam::Neighbours::default(),
+            turned_rims: BTreeSet::new(),
             kept_past: None,
             split: Vec::new(),
             body: None,
@@ -788,7 +874,7 @@ impl<'a> Assembler<'a> {
         if s.0 != t.0
             && let Curve::Nurbs(n) = &curve
             && let ParamDomain::Bounded(whole) = curve.domain()
-            && (t1 - t0).abs() <= 1e-9 * whole.length()
+            && (t1 - t0).abs() <= SAME_FOOT * whole.length()
             && (curve.point(whole.max()) - curve.point(whole.min())).length() > self.allowance()
             && let Some(line) = straight_spline(n, self.allowance())
         {
@@ -797,11 +883,7 @@ impl<'a> Assembler<'a> {
             t1 = Self::foot(&curve, t.1, g, budget, stop)?;
         }
         if let Some(period) = curve.domain().period() {
-            t1 = if s.0 == t.0 {
-                t0 + period
-            } else {
-                t0 + (t1 - t0).rem_euclid(period)
-            };
+            t1 = once_round(t0, t1, period, s.0 == t.0);
         } else if s.0 == t.0 {
             // One vertex on a curve with no period: the edge is the whole of a curve whose
             // ends meet within the allowance (a closed B-spline), from its start to its end;
@@ -964,11 +1046,7 @@ impl<'a> Assembler<'a> {
         // is the one written off (`tp_step`'s
         // `a_vertex_far_off_its_edges_is_raised_and_noted_not_refused`, which the pin refuses).
         if s.0 != t.0 && s.1 != t.1 {
-            let far = [(t0, s.1), (t1, t.1)].into_iter().all(|(u, p)| {
-                (VERTEX_GAP_MARGIN * (curve.point(u) - p).length())
-                    .partial_cmp(&1.0)
-                    .is_none_or(core::cmp::Ordering::is_gt)
-            });
+            let far = far_off(&curve, [(t0, s.1), (t1, t.1)]);
             let straight = || match &curve {
                 Curve::Line(_) => true,
                 Curve::Nurbs(n) => straight_spline(n, self.allowance()).is_some(),
@@ -1082,13 +1160,11 @@ impl<'a> Assembler<'a> {
             surface = seated;
             given.clear();
         }
-        let bounded = outer.is_some() || matches!(surface, Surface::Plane(_));
         self.faces.push(FaceIn {
             entity,
             shell,
             surface,
             natural,
-            bounded,
             marked: outer.is_some(),
             loops,
             points,
@@ -1204,6 +1280,7 @@ impl<'a> Assembler<'a> {
                 proofs: self.mode,
             },
         )?;
+        self.unfolded_spheres()?;
         self.orient(&shells)?;
         self.wedges(&shells)?;
         let body = self.finish_draft(&shells, budget, cx)?;
@@ -1219,6 +1296,7 @@ impl<'a> Assembler<'a> {
                 .iter()
                 .filter_map(|f| f.id.map(|id| (f.entity, id)))
                 .collect(),
+            natural: self.faces.iter().map(|f| (f.entity, f.natural)).collect(),
             edges: self
                 .edges
                 .iter()
@@ -2088,6 +2166,15 @@ impl<'a> Assembler<'a> {
                             entity: face.entity,
                             waits: Waits::PcurveFit,
                         },
+                        // A search that ran out names the edge and what ran out.
+                        PcurveWriteError::Fit {
+                            edge,
+                            cause: cause @ FitCause::Missed { .. },
+                        } if fit.entities.contains_key(&edge) => BuildError::Unfitted {
+                            face: face.entity,
+                            edge: fit.entities.get(&edge).copied().unwrap_or(face.entity),
+                            cause,
+                        },
                         // A fit that fails waits for the fitter, as the pin's fit refusal
                         // does; a stop stays the caller's, and a budget that runs out is the
                         // caller's limit, not the fitter's refusal.
@@ -2125,29 +2212,34 @@ impl<'a> Assembler<'a> {
         doc: Document,
         allowance: f64,
     ) -> Option<EdgeGeom> {
-        let mut edge = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
         let zone = doc.resolution().zone().mm();
         let vx = draft.vertex(v)?;
         let own = zone + vx.accuracy().map_or(0.0, |r| r.acc.length().mm());
-        let Some(far) = pcurve::pole_reach(surface, vx.point()).filter(|&far| far > own) else {
-            return Some(edge);
-        };
-        if far > allowance {
+        let far = pcurve::pole_reach(surface, vx.point()).filter(|&far| far > own);
+        if far.is_some_and(|far| far > allowance) {
             return None;
         }
-        let bound = Length::from_mm(far);
-        edge.accuracy = Accuracy::new(bound).map(|acc| {
-            Arc::new(Recorded {
-                acc,
-                basis: Basis::Certified(Cert {
-                    claim: Claim::CurveOnSurfaces,
-                    bound,
-                    method: Method::Interval,
-                    reads: Reads::NONE,
-                }),
+        Some(Self::collapsed_at(v, far))
+    }
+
+    /// A collapsed edge at vertex `v`, which stands off the point of the face its use is by `far`
+    /// where that is past the vertex's own reach: a certified bound, recorded on the edge.
+    fn collapsed_at(v: VertexId, far: Option<f64>) -> EdgeGeom {
+        let mut edge = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
+        edge.accuracy = far.map(Length::from_mm).and_then(|bound| {
+            Accuracy::new(bound).map(|acc| {
+                Arc::new(Recorded {
+                    acc,
+                    basis: Basis::Certified(Cert {
+                        claim: Claim::CurveOnSurfaces,
+                        bound,
+                        method: Method::Interval,
+                        reads: Reads::NONE,
+                    }),
+                })
             })
         });
-        Some(edge)
+        edge
     }
 
     /// What the fitter is handed for `about`'s uses with no exact pcurve: on a B-spline
@@ -2305,10 +2397,21 @@ impl<'a> Assembler<'a> {
                 near,
                 &mut fit,
             )?;
-            if f.bounded
-                && FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
-                    == Some(false)
+            // A face whose loops disagree with its same_sense is turned over, whether or not the
+            // source marks an outer bound (the pin's `face_pcurves`; the seam pass has completed
+            // the faces that are the outside of their loops before).
+            if FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
+                == Some(false)
             {
+                // A sphere's face whose side is settled has its loops right: it is the outside of
+                // them, and no seam was found for it. Turned over it would be laid over the faces
+                // beside it. One the seam pass turned over contradicts itself.
+                if self.neighbours.settled(fi) || self.turned_over.contains(&fi) {
+                    return Err(BuildError::Pending {
+                        entity: f.entity,
+                        waits: Waits::Seamless,
+                    });
+                }
                 f.natural = !f.natural;
                 Written {
                     records,
@@ -2433,6 +2536,9 @@ impl<'a> Assembler<'a> {
                 self.draft
                     .add_face(FaceRecord::new(f.surface.clone(), sides, records))?,
             );
+        }
+        for fi in 0..self.faces.len() {
+            self.point_loops(fi, fit.budget, fit.stop)?;
         }
         Ok(())
     }
@@ -2857,6 +2963,7 @@ impl<'a> Assembler<'a> {
             .finish_unoriented(self.doc)
             .map_err(|u| BuildError::Unfinished(u.cause))?;
         let mut turn = Vec::new();
+        let zone = body.resolution().zone().mm();
         for (k, pair) in shells.iter().enumerate() {
             let Some(shell) = pair.signed else { continue };
             let entity = self.shell_entity(k);
@@ -2877,7 +2984,11 @@ impl<'a> Assembler<'a> {
                     DecisionSite::SolidFacesOut,
                     &mut *budget,
                     |_, _| Ok(read && !mode.proves()),
-                    |cx, budget| volume_sign(&body, shell, &mut Scratch::new(), budget, cx.stop),
+                    |cx, budget| {
+                        // A damaged file can lay a shell's faces on one another: they bound
+                        // nothing, and the enclosure would close in on zero to its cell cap.
+                        resolved_sign(&body, shell, zone, &mut Scratch::new(), budget, cx.stop)
+                    },
                     |cx, lic, budget| sampled::faces_out(lic, &body, shell, budget, cx.stop),
                 )
                 .map(|d| cx.settle(d, at));

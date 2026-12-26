@@ -28,7 +28,9 @@ pub(super) const MAX_END_FACTOR: f64 = 3.0;
 pub(super) struct Monotone {
     x: Vec<f64>,
     y: Vec<f64>,
-    m: Vec<f64>,
+    /// The slopes at each point, from the interval before it and into the one after: one
+    /// number, but where the map is given two ([`Monotone::with_slopes`]).
+    m: Vec<[f64; 2]>,
     /// The factor on each end slope that its end interval's change of speed carries (1: none).
     ends: [f64; 2],
     /// Made with an end factor other than 1.
@@ -60,6 +62,7 @@ impl Monotone {
                 }
                 3.0 * (h0 + h1) / ((2.0 * h1 + h0) / d0 + (h1 + 2.0 * h0) / d1)
             })
+            .map(|m| [m; 2])
             .collect();
         Ok(Self {
             x: xs.to_vec(),
@@ -68,6 +71,22 @@ impl Monotone {
             ends: [1.0, 1.0],
             scaled: false,
         })
+    }
+
+    /// The cubic through `(xs[i], ys[i])`, both rising, with the slopes `slopes[i]` there, from
+    /// the interval before and into the one after: a map whose own slope is known, where it is
+    /// sampled finely enough to rise between its points (held between them where it is not).
+    pub(super) fn with_slopes(
+        xs: &[f64],
+        ys: &[f64],
+        slopes: Vec<[f64; 2]>,
+    ) -> Result<Self, PatchError> {
+        if slopes.len() != xs.len() {
+            return Err(defect("a map's slopes"));
+        }
+        let mut f = Self::new(xs, ys)?;
+        f.m = slopes;
+        Ok(f)
     }
 
     /// [`Monotone::new`] with the slope at each end `factors` times its value (the pin's
@@ -87,7 +106,7 @@ impl Monotone {
         }
         for (slot, factor) in f.m.iter_mut().zip(factors) {
             if factor != 1.0 {
-                *slot *= factor;
+                *slot = slot.map(|m| m * factor);
             }
         }
         Ok(f)
@@ -138,8 +157,8 @@ impl Monotone {
                 g(&self.x, k + 1),
                 g(&self.y, k),
                 g(&self.y, k + 1),
-                g(&self.m, k),
-                g(&self.m, k + 1),
+                self.m.get(k).map_or(0.0, |m| m[1]),
+                self.m.get(k + 1).map_or(0.0, |m| m[0]),
             ],
         )
     }

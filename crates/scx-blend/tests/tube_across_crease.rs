@@ -160,7 +160,10 @@ fn a_joint_cut_in_two_on_different_curves_joins_back() {
         curve: copy,
         interval: iv,
     };
-    assert!(d.join_edges_at(v, &BTreeSet::new()).is_err());
+    assert!(
+        d.join_edges_at(v, &BTreeSet::new(), &Document::default())
+            .is_err()
+    );
     let join = d.join_curves_at(v, &Document::default()).unwrap();
     assert_eq!((join.survivor, join.absorbed, join.vertex), (e, second, v));
     let b = d.finish(&Document::default()).unwrap().0;

@@ -13,6 +13,7 @@ use core::cmp::Ordering;
 
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
@@ -52,6 +53,10 @@ pub fn at(h: &H, k: usize) -> f64 {
     h.get(k).copied().unwrap_or(f64::NAN)
 }
 
+/// How far a fraction computed below the least normal number, nought included, can be from its
+/// own value, which is then no more than that number and its rounding.
+pub const SMALL_SHARE: f64 = 2.0 * f64::MIN_POSITIVE;
+
 /// The blossom step at `x` between the knots `tj < tk`: `(1 - s) a + s b` with
 /// `s = (x - tj) / (tk - tj)`, and its error.
 ///
@@ -64,8 +69,21 @@ pub fn at(h: &H, k: usize) -> f64 {
 /// `5 eps t |b - a| + eps |out|` for the fraction `t` used, taken as
 /// `6 eps (t |b - a| + |out|)`; rounded up. `x` lies in `[tj, tk]`, so `r` and `s` are in
 /// `[0, 1]`.
+///
+/// Those relative errors are of normal numbers (t2 1264T). Knots further apart than the
+/// largest number are read halved, which leaves the fractions as they are. A fraction below
+/// the least normal number, or gone to nought, for an `x` between the knots is within
+/// [`SMALL_SHARE`] of its own value, and what that much of the step and of the inputs' errors
+/// comes to is added: nothing beside like ends, and past a tiny weight beside a huge one, so
+/// that such a cut certifies nothing.
 pub fn lerp(a: &Hb, b: &Hb, x: f64, tj: f64, tk: f64) -> Hb {
-    let (s, r) = ((x - tj) / (tk - tj), (tk - x) / (tk - tj));
+    let shares = |x: f64, tj: f64, tk: f64| ((x - tj) / (tk - tj), (tk - x) / (tk - tj));
+    let (s, r) = if (tk - tj).is_finite() {
+        shares(x, tj, tk)
+    } else {
+        shares(0.5 * x, 0.5 * tj, 0.5 * tk)
+    };
+    let small = tj < x && x < tk && s.min(r) < f64::MIN_POSITIVE;
     let mut out = ([0.0; 4], [0.0; 4]);
     for k in 0..4 {
         let (va, vb) = (at(&a.0, k), at(&b.0, k));
@@ -75,8 +93,11 @@ pub fn lerp(a: &Hb, b: &Hb, x: f64, tj: f64, tk: f64) -> Hb {
             (vb + r * (va - vb), r)
         };
         let mixed = r * at(&a.1, k) + s * at(&b.1, k);
-        let e = mixed * (1.0 + 8.0 * f64::EPSILON)
+        let mut e = mixed * (1.0 + 8.0 * f64::EPSILON)
             + 6.0 * f64::EPSILON * (t * (vb - va).abs() + v.abs());
+        if small {
+            e += SMALL_SHARE * ((vb - va).abs() + at(&a.1, k) + at(&b.1, k));
+        }
         if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
             *slot = v;
             *err = up(e);
@@ -425,15 +446,23 @@ pub fn patch_deriv_on(
 
 /// `deg (b - a) / (tk - tj)` and its error: the inputs' errors scaled, and the rounding of
 /// the difference, the knots' difference, the quotient and the product (`4 eps` of the
-/// result), with room to spare as `6 eps`; rounded up.
+/// result), with room to spare as `6 eps`; rounded up. A factor below the least normal number,
+/// or nought for knots further apart than the largest number, is within `deg` times
+/// [`SMALL_SHARE`] of its own value: that much of the difference and of the errors is added.
 fn hodograph(a: &Hb, b: &Hb, deg: usize, tj: f64, tk: f64) -> Hb {
     #[allow(clippy::cast_precision_loss)]
     let f = deg as f64 / (tk - tj);
     let mut out = ([0.0; 4], [0.0; 4]);
     for k in 0..4 {
-        let v = f * (at(&b.0, k) - at(&a.0, k));
-        let e = f.abs() * (at(&a.1, k) + at(&b.1, k)) * (1.0 + 8.0 * f64::EPSILON)
+        let step = at(&b.0, k) - at(&a.0, k);
+        let v = f * step;
+        let mut e = f.abs() * (at(&a.1, k) + at(&b.1, k)) * (1.0 + 8.0 * f64::EPSILON)
             + 6.0 * f64::EPSILON * v.abs();
+        if f < f64::MIN_POSITIVE {
+            #[allow(clippy::cast_precision_loss)]
+            let lost = deg as f64 * SMALL_SHARE;
+            e += lost * (step.abs() + at(&a.1, k) + at(&b.1, k));
+        }
         if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
             *slot = v;
             *err = up(e);
@@ -499,4 +528,99 @@ pub fn patches_over(
         .flat_map(|&a| sv.iter().map(move |&b| patch_at(n, a, b)))
         .collect::<Option<Vec<_>>>()?;
     Some((us, vs, patches))
+}
+
+/// The Bézier patches of `n` over `uv` alone, each over its span's part of `uv`, `u` spans
+/// outer ([`patch_on`]): blossomed from the net's own points at `uv`'s own ends, so each point
+/// is within its bound of the exact one, however little of a span is left. `None` where `uv`
+/// reaches past the domain or has no width.
+#[must_use]
+pub fn patches_within(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<Vec<Patch>> {
+    if !uv.is_contained_by(&n.domain(), 0.0) {
+        return None;
+    }
+    // Each span with a part of `lo..hi` of some width, and that part.
+    let parts = |axis: ParamAxis, lo: f64, hi: f64| -> Vec<(usize, f64, f64)> {
+        let t = n.knots(axis);
+        spans_meeting(n, axis, lo, hi)
+            .into_iter()
+            .filter_map(|s| Some((s, t.get(s)?.max(lo), t.get(s + 1)?.min(hi))))
+            .filter(|(_, a, b)| a < b)
+            .collect()
+    };
+    let us = parts(ParamAxis::U, uv.x_min(), uv.x_max());
+    let vs = parts(ParamAxis::V, uv.y_min(), uv.y_max());
+    if us.is_empty() || vs.is_empty() {
+        return None;
+    }
+    us.iter()
+        .flat_map(|u| vs.iter().map(move |v| (u, v)))
+        .map(|(&(su, a, b), &(sv, c, d))| patch_on(n, su, sv, Point2::new(a, c), Point2::new(b, d)))
+        .collect()
+}
+
+/// How far at most a point of `part`, a net taken for `n` over `uv` alone (its restriction there,
+/// cut in floating point), lies from `n`'s own at the same parameters: proved, so what is proved
+/// of `part` holds of `n` over `uv` but for this. `None` where the two do not have the same
+/// spans over `uv`, or a weight is not proved positive.
+///
+/// Over one span both are quotients of the same Bernstein sums, of the points `X, W` of `n` and
+/// `x, w` of `part`. A coordinate of the first less `s`, the second's, is the sum of `(X - x) -
+/// s (W - w)` over the sum of `W`: no more than the most over the points of `|X - x| + |s| |W -
+/// w|`, over the least `W`, and `|s|` is no more than the most `|x / w|`.
+#[must_use]
+pub fn restriction_error(
+    n: &NurbsSurface<3>,
+    uv: &Extent2d,
+    part: &NurbsSurface<3>,
+) -> Option<f64> {
+    let (own, cut) = (patches_within(n, uv)?, patches(part));
+    if own.len() != cut.len() {
+        return None;
+    }
+    let held = |h: &Hb, k: usize| {
+        let (x, e) = (at(&h.0, k), at(&h.1, k));
+        Ivl::from(x) + Ivl::new(-e, e)
+    };
+    let mut most = 0.0_f64;
+    for (a, b) in own.iter().zip(&cut) {
+        if a.lo != b.lo || a.hi != b.hi || a.degrees != b.degrees || a.net.len() != b.net.len() {
+            return None;
+        }
+        let mut least = f64::INFINITY;
+        for h in a.net.iter().chain(&b.net) {
+            let w = held(h, 3);
+            // Not a number is skipped by `min` and `max`: nothing is proved with one.
+            if !w.is_finite() || w.lo <= 0.0 {
+                return None;
+            }
+            least = least.min(w.lo);
+        }
+        let mut off = [0.0_f64; 3];
+        for (k, off) in off.iter_mut().enumerate() {
+            let mut size = 0.0_f64;
+            for h in &b.net {
+                let q = held(h, k) / held(h, 3);
+                if !q.is_finite() {
+                    return None;
+                }
+                size = size.max(q.mag());
+            }
+            for (x, y) in a.net.iter().zip(&b.net) {
+                let way = (held(x, k) - held(y, k)).mag();
+                let lean = (held(x, 3) - held(y, 3)).mag();
+                let d = (Ivl::from(way) + Ivl::from(size) * Ivl::from(lean)) / Ivl::from(least);
+                if !d.is_finite() {
+                    return None;
+                }
+                *off = off.max(d.hi);
+            }
+        }
+        let d = norm3_upper(off);
+        if !d.is_finite() {
+            return None;
+        }
+        most = most.max(d);
+    }
+    Some(most)
 }

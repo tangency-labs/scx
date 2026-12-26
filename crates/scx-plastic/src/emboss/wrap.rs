@@ -820,7 +820,7 @@ pub fn emboss_cylinder(
             let through = bent_prism(&p, reg, (inner - past, outer + past), cx)?;
             let slab = match &over {
                 Some(slab) => slab,
-                None => over.insert(slab::slab(body, &land, None, &shut, e.depth, cx)?),
+                None => over.insert(slab::slab(body, &land, None, Some(&shut), e.depth, cx)?),
             };
             boolean(&through, &slab.body, BooleanOp::Intersect, cx)
                 .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?

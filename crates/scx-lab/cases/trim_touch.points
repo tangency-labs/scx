@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point flat_cross
   note The round sheet 1 past the flat one: a = 3, the flat's side past it 10 (8 - 3) = 50 (exact).
@@ -64,7 +64,7 @@ point round_cross_nurbs
   param nurbs on
   param op trim
   param sheet round
-  pin {"area":20.18482212016567,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin {"area":20.184822120165673,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect match
 
 point round_cross_middle

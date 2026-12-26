@@ -30,15 +30,18 @@ use scx_blend::{
     BlendAsk, BlendOptions, Blended, InsertError, SetBack, Size, TurnChoice, blend_with,
 };
 use scx_bodyq::{ContinuityTolerances, Order, continuity};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Corner, Region, Segment};
 use scx_surface::blend::{Fullness, Section, SmoothOrder};
+use scx_taper::{Span, Taper, extrude};
 use scx_testkit::bodies::made;
 
 const R: f64 = 2.0;
@@ -139,7 +142,7 @@ fn a_circle_mitre_is_the_closed_form() {
     let (removed, got) = mitre_removes(Section::Circle);
     assert!((removed - 2.0 * a * (40.0 - s)).abs() < 1e-8, "{removed}");
     assert!((removed - 67.905_624_994).abs() < 1e-8, "the pin's");
-    assert!(got.fills.is_empty());
+    assert!(got.fills().is_empty());
 }
 
 /// The mitre asked is built: no fill, the two rounds and the block's six faces, at the
@@ -157,7 +160,7 @@ fn a_g2_mitre_asked_is_the_closed_form_and_g2_on_its_rails() {
         (removed - 2.0 * a * (40.0 - s)).abs() < 1e-8,
         "{removed} {a} {s}"
     );
-    assert!(got.fills.is_empty());
+    assert!(got.fills().is_empty());
     let b = &got.done.body;
     assert_eq!(b.faces().count(), 8);
     let tol = ContinuityTolerances {
@@ -194,7 +197,7 @@ fn a_g2_turn_left_to_auto_is_the_mitre() {
     let b = block();
     let (v0, _) = moments(&b);
     let got = run(&b, &[ALONG_X, ALONG_Y], G2, TurnChoice::Auto);
-    assert!(got.fills.is_empty());
+    assert!(got.fills().is_empty());
     assert_eq!(got.done.body.faces().count(), 8);
     let removed = v0 - moments(&got.done.body).0;
     assert!((removed - asked).abs() < 1e-12, "{removed} {asked}");
@@ -234,4 +237,72 @@ fn a_setback_asked_at_a_g2_turn_is_refused() {
             "{turn:?}: {err:?}"
         );
     }
+}
+
+/// The pin's `curvature_rounds_of_drafted_walls_that_turn_mitre_section_by_section` (#36224):
+/// a block 40 wide whose front turns by `turn` degrees at `x = 0`, its walls square or drafted
+/// 5 degrees either way, the two edges of its foot along the front rounded in one call. The
+/// walls lean on the foot's face by one angle, so the mitre is built section by section (row
+/// `PF8641`). The block is its own mirror image in `x = 0`, so what is taken off has its
+/// centroid there; each G2 section takes off the circle's area, so the volume taken off is the
+/// circle rounds' within their sections' centroids' shift.
+#[test]
+fn g2_rounds_of_walls_that_turn_and_lean_alike_mitre() {
+    for turn in [1.0_f64, 10.0, 45.0, 90.0] {
+        for draft in [-5.0_f64, 0.0, 5.0] {
+            let h = 20.0 * scx_num::fmath::tan(0.5 * turn.to_radians());
+            let at = [
+                [0.0, 0.0],
+                [20.0, h],
+                [20.0, 40.0],
+                [-20.0, 40.0],
+                [-20.0, h],
+            ]
+            .map(|[x, y]| Point2::new(x, y));
+            let sides = (0..5).map(|i| Segment::line(at[i], at[(i + 1) % 5]));
+            let doc = Document::default();
+            let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+            let body = extrude(
+                &region,
+                &Frame::WORLD,
+                Span::new(Length::from_mm(0.0), Length::from_mm(20.0)),
+                Taper::new(draft.to_radians(), Corner::Extend),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body;
+            let mids = [10.0, -10.0].map(|x| Point3::new(x, 0.5 * h, 0.0));
+            let before = moment_x(&body);
+            let taken = |section, mids: &[Point3]| {
+                let what = format!("turn {turn} draft {draft} {section}");
+                let got = run(&body, mids, section, TurnChoice::Auto).done.body;
+                assert_eq!(got.faces().count(), 9, "{what}");
+                let after = moment_x(&got);
+                assert!((before.1 - after.1).abs() < 1e-5, "{what}: {after:?}");
+                before.0 - after.0
+            };
+            let round = taken(Section::Circle, &mids);
+            for mids in [mids, [mids[1], mids[0]]] {
+                let g2 = taken(G2, &mids);
+                assert!(
+                    (g2 - round).abs() <= 5e-3 * round,
+                    "turn {turn} draft {draft}: {g2} against {round}"
+                );
+            }
+        }
+    }
+}
+
+/// The volume and the first moment's x about the origin.
+fn moment_x(b: &Brep) -> (f64, f64) {
+    let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap()).with_about(Point3::ORIGIN);
+    let m = mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    (m.volume, m.first.x)
 }

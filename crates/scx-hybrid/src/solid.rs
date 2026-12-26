@@ -43,7 +43,7 @@ fn inputs(node: &mut Node, mut visit: impl FnMut(&mut Id)) {
 }
 
 impl Registry {
-    fn raw(&self, id: u64, revision: u64) -> Result<(), Error> {
+    pub(crate) fn raw(&self, id: u64, revision: u64) -> Result<(), Error> {
         let source = self
             .sources
             .get(&id)

@@ -982,3 +982,63 @@ fn several_curves_cut_regions() {
     kept(&sq, &lines, &[[5.0, 5.0, 0.0]], 40.0, 1);
     kept(&sq, &lines, &[[1.0, 5.0, 0.0], [9.0, 5.0, 0.0]], 60.0, 2);
 }
+
+/// What a surface match does with the notches and holes of the face it rebuilds (solidcore
+/// #34649, `a_match_keeps_the_notches_in_the_sides_it_rebuilds` and `a_match_keeps_a_notch_and_a_hole`):
+/// each notch, a chain from a side of the rebuilt face back to it, and each hole are dropped on it
+/// in one cut and the piece beside the kept side stays. The 25 x 20 plate less notches of 4 x 4
+/// and 2 x 3 in two sides and a hole of radius 3: 500 - 16 - 6 - 9 pi, one face of 12 straight
+/// edges and the hole's.
+#[test]
+fn notches_and_a_hole_are_cut_into_a_rebuilt_plate() {
+    let plate = polygons(&[(
+        &[
+            [0.0, 0.0, 0.0],
+            [25.0, 0.0, 0.0],
+            [25.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0],
+        ],
+        [0.0, 0.0, 1.0],
+    )]);
+    let run_of = |p: [[f64; 3]; 4]| p.windows(2).map(|w| line(w[0], w[1])).collect::<Vec<_>>();
+    // Drawn 1 mm off the plate, which the drop does not mind.
+    let low = run_of([
+        [8.0, 0.0, 1.0],
+        [8.0, 4.0, 1.0],
+        [12.0, 4.0, 1.0],
+        [12.0, 0.0, 1.0],
+    ]);
+    let high = run_of([
+        [5.0, 20.0, 1.0],
+        [5.0, 17.0, 1.0],
+        [3.0, 17.0, 1.0],
+        [3.0, 20.0, 1.0],
+    ]);
+    let chains = [low, high, vec![circle([10.0, 10.0, 1.0], 3.0)]];
+    let keep = [[0.0, 10.0, 0.0]];
+    kept(&plate, &chains, &keep, 500.0 - 16.0 - 6.0 - 9.0 * PI, 1);
+    let done = dropped(&plate, &chains, &keep).unwrap();
+    let face = done.body.faces().next().unwrap();
+    assert_eq!((face.loops().len(), done.body.edges().len()), (2, 13));
+}
+
+/// A notch 0.4 radians wide and 5 high in the lower rim of a half cylinder of radius 10, drawn on
+/// it: 400 pi less 10 * 0.4 * 5.
+#[test]
+fn a_notch_is_cut_into_the_rim_of_a_half_cylinder() {
+    let at = |t: f64, z: f64| [10.0 * fmath::cos(t), 10.0 * fmath::sin(t), z];
+    let (a, b) = (1.4, 1.8);
+    let top = Circle::new(
+        frame([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(10.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let chain = vec![
+        line(at(a, 0.0), at(a, 5.0)),
+        Cut::over(Curve::Circle(top), Extent1d::new(a, b).unwrap()),
+        line(at(b, 5.0), at(b, 0.0)),
+    ];
+    let keep = [at(0.2, 20.0)];
+    kept(&half_cylinder(), &[chain], &keep, 400.0 * PI - 20.0, 1);
+}

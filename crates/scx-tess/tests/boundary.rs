@@ -111,18 +111,75 @@ fn mended_faces(b: &Brep, spec: &TessSpec) -> usize {
 }
 
 #[test]
-fn a_corner_both_faces_cut_off_is_split_in_one_of_them() {
+fn a_corner_both_faces_cut_off_needs_no_split_and_a_turned_boss_does() {
     let b = body(include_str!("data/corner_cut_by_both_faces.txt"));
     let spec = spec(&b);
     // The cylinder strips no longer cut off the same corner. Each face
     // alone now gives exactly its triangles in the whole mesh.
     assert_eq!(mended_faces(&b, &spec), 0);
 
-    // Keep the chord and divide the long sides too. The two faces again
-    // share an interior chord, so the mend still has to split it.
+    // Nor do they with the long sides divided, the strips then triangulated on their rows
+    // (PF6049; in an isometric chart the two shared an interior chord).
     let divided = spec.with_edge_length(Length::from_mm(10.0)).unwrap();
-    let mended = mended_faces(&b, &divided);
+    assert_eq!(mended_faces(&b, &divided), 0);
+
+    // The turned boss's faces do share one at a tenth of the chord: the mend splits it.
+    let b = body(include_str!("data/stepped_boss_turned_30.txt"));
+    let chord = Length::from_mm(0.1 * self::spec(&b).chord().mm());
+    let fine = TessSpec::new(chord, b.resolution()).unwrap();
+    let mended = mended_faces(&b, &fine);
     assert!((1..b.faces().count()).contains(&mended), "{mended}");
+}
+
+/// A hole touches its boss from inside along the line (10 sqrt 3, 10), z 6 to 15: one edge of
+/// four faces. At a tenth of the chord, with an edge length asked, the mesh is sound but for that
+/// line, which the oracle that is not told of it reports in full: each segment of it and each of
+/// their ends. Told of these segments and of no other, the oracle finds nothing.
+#[test]
+fn a_hole_touching_its_boss_is_pinched_along_that_line_alone() {
+    let b = body(include_str!("data/stepped_boss_hole_turned_30.txt"));
+    let four: Vec<_> = b.edges().filter(|e| e.fins().len() > 2).collect();
+    let [touch] = four.as_slice() else {
+        panic!("{} edges of more than two faces", four.len());
+    };
+    assert_eq!(touch.fins().len(), 4);
+    let zone = b.resolution().zone().mm();
+    let chord = Length::from_mm(0.1 * spec(&b).chord().mm());
+    for edge in [3.0, 5.0, 7.0, 10.0] {
+        let asked = TessSpec::new(chord, b.resolution())
+            .unwrap()
+            .with_edge_length(Length::from_mm(edge))
+            .unwrap();
+        let m = mesh(&b, &asked).unwrap();
+        let line = m
+            .edges
+            .iter()
+            .find(|l| scx_tess::edge_id(l.edge) == touch.id())
+            .unwrap();
+        let mut heights: Vec<f64> = Vec::new();
+        for &i in &line.points {
+            let p = m.positions[i as usize];
+            let (x, y) = (p.x - 10.0 * 3.0_f64.sqrt(), p.y - 10.0);
+            let off = (x * x + y * y).sqrt();
+            assert!(off <= zone, "edge {edge}: {p:?}");
+            heights.push(p.z);
+        }
+        heights.sort_by(f64::total_cmp);
+        assert!((heights[0] - 6.0).abs() <= zone, "edge {edge}: {heights:?}");
+        assert!(
+            (heights[heights.len() - 1] - 15.0).abs() <= zone,
+            "edge {edge}: {heights:?}"
+        );
+        let segments: Vec<[u32; 2]> = line.points.windows(2).map(|w| [w[0], w[1]]).collect();
+        let all = violations(&m);
+        assert_eq!(all.len(), 2 * segments.len() + 1, "edge {edge}: {all:?}");
+        let plain = oracle::Mesh {
+            vertices: m.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
+            triangles: m.triangles.clone(),
+        };
+        let left = oracle::pinched_violations(&plain, &segments, oracle::Limits::default());
+        assert_eq!(left, vec![], "edge {edge}");
+    }
 }
 
 /// Two boss rounds' rails touch on the plane between them, at one's seam vertex and with no

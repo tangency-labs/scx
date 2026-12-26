@@ -15,7 +15,8 @@
 //! start's reach is not positive the first span is halved instead, and the last while the
 //! end's is not. One knot a round. It stops when every span is within the aim and every reach
 //! is positive ([`Ended::Within`]), when the next knots would need more than
-//! [`MAX_CONTROL_POINTS`] ([`Ended::Cap`]), when no certificate can come within the aim
+//! [`MAX_CONTROL_POINTS`] ([`Ended::Cap`]; [`fit_within_by`] does not count the fit's own knots
+//! at its source's joints), when no certificate can come within the aim
 //! ([`Ended::Floor`]), or when a middle or a sample has no floating-point room inside its
 //! span ([`Ended::NoRoom`]). The result is the last fit made, whatever stopped it, with every
 //! span's bound: the caller reads [`Fitted::ended`] or compares the bounds with its aim.
@@ -202,6 +203,26 @@ pub trait CurveFn<const D: usize> {
     fn weight(&self, _t: f64) -> Option<f64> {
         None
     }
+
+    /// Where the curve's `p`-th derivative, or a lower one, may jump, `p` the fit's degree, in
+    /// increasing order: where a span past the aim is cut ([`cuts`]). A halving meets such a place
+    /// only by ever shorter spans about it. [`fit_within_by`] does not count the knots a fit
+    /// has at them in its cap. Asked for only by a search that has halved 64 times. Empty: every
+    /// span is halved at its middle.
+    fn joints(&self) -> &[Joint] {
+        &[]
+    }
+}
+
+/// A parameter at which a source is less smooth than a fit's own span ([`CurveFn::joints`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Joint {
+    /// The parameter.
+    pub at: f64,
+    /// How many times a fit cut there repeats its knot, from one to `p - 1`: twice where the
+    /// source is `C^(p-2)`, so that the fit need not halve towards it. Any other number is
+    /// refused ([`FitError::Joint`]; on degree 1, once).
+    pub times: usize,
 }
 
 impl<const D: usize> CurveFn<D> for NurbsCurve<D> {
@@ -266,7 +287,8 @@ pub struct Held {
 pub enum Ended {
     /// Every span within the aim and every reach positive.
     Within,
-    /// The next fit would need more than [`MAX_CONTROL_POINTS`].
+    /// The next fit would need more control points than the search may take
+    /// ([`MAX_CONTROL_POINTS`], or the caller's fewer).
     Cap,
     /// No fit can be proved within the aim: the aim is under the rounding of the source's own
     /// certificate.
@@ -377,7 +399,7 @@ mod sampled {
     use scx_num::cert::{Licence, Unproved};
 
     use super::{
-        CurveFn, FitAim, FitError, Fitted, MAX_CONTROL_POINTS, Plug, Seen, Work, search_by,
+        Cap, CurveFn, FitAim, FitError, Fitted, MAX_CONTROL_POINTS, Plug, Seen, Work, search_by,
     };
 
     /// [`super::search`] with each span's certificate replaced by its sampled estimate.
@@ -396,7 +418,7 @@ mod sampled {
         search_by(
             source,
             aim,
-            MAX_CONTROL_POINTS,
+            Cap::All(MAX_CONTROL_POINTS),
             Work::Verdict,
             plug,
             budget,
@@ -449,6 +471,15 @@ pub trait SpanCertificate<const D: usize> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Certified>, Self::Error>;
+
+    /// How soon each span of the round last certified is to be halved, the largest first, where
+    /// that round was turned down for a rule of the certificate's own and not for a distance:
+    /// numbers for ranking only, no distance and no bound, so never a [`Certified::lower`].
+    /// One a span, not negative. Read only of a round with an infinite bound; `None`, as by
+    /// default: the spans rank by what they are known to reach.
+    fn priorities(&mut self) -> Option<Vec<f64>> {
+        None
+    }
 }
 
 /// One span's bound from a [`SpanCertificate`].
@@ -471,7 +502,10 @@ pub struct Certified {
 
 /// [`fit_within`] with every span certified by `certificate`, in its distance, and `aim.within`
 /// in that distance's units: the same search, the same samples of `source` seeding each fit,
-/// the same [`MAX_CONTROL_POINTS`] cap and [`Ended`] causes.
+/// the same [`MAX_CONTROL_POINTS`] cap and [`Ended`] causes. The cap does not count the knots the
+/// fit has at joints of the source ([`CurveFn::joints`]), each as many times as it is there: a
+/// curve that needs more of its own knots than the cap is fitted on them, and a joint the fit does
+/// not use allows nothing.
 ///
 /// # Errors
 ///
@@ -483,12 +517,14 @@ pub fn fit_within_by<const D: usize, C: SpanCertificate<D>>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fitted<D>, C::Error> {
-    fit_within_most_by(source, aim, MAX_CONTROL_POINTS, certificate, budget, stop)
+    let cap = Cap::BesidesJoints(MAX_CONTROL_POINTS);
+    let plug = Plug::Caller(certificate);
+    search_by(source, aim, cap, Work::Verdict, plug, budget, stop)
 }
 
 /// [`fit_within_by`] capped at `most` control points (at most [`MAX_CONTROL_POINTS`]): the
-/// same search, ending [`Ended::Cap`] where the next fit would need more. Its fits are
-/// [`fit_within_by`]'s first ones, so a search this ends [`Ended::Within`] is that one's,
+/// same search, ending [`Ended::Cap`] where the next fit would need more, its knots at joints
+/// counted like any other. Its fits are [`fit_within_by`]'s first ones, so a search this ends [`Ended::Within`] is that one's,
 /// bit for bit; with `most` the degree plus one, it is the first round alone.
 ///
 /// # Errors
@@ -506,7 +542,7 @@ pub fn fit_within_most_by<const D: usize, C: SpanCertificate<D>>(
     search_by(
         source,
         aim,
-        most.min(MAX_CONTROL_POINTS),
+        Cap::All(most.min(MAX_CONTROL_POINTS)),
         Work::Verdict,
         Plug::Caller(certificate),
         budget,
@@ -672,7 +708,32 @@ pub(super) fn search<const D: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fitted<D>, FitError> {
-    search_by::<D, Unplugged>(source, aim, most, Work::Verdict, Plug::None, budget, stop)
+    let cap = Cap::All(most);
+    search_by::<D, Unplugged>(source, aim, cap, Work::Verdict, Plug::None, budget, stop)
+}
+
+/// The most control points a search's fit may have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cap {
+    /// All of them counted.
+    All(usize),
+    /// Not counting one for each knot the fit has at a joint of its source ([`Joint`]).
+    BesidesJoints(usize),
+}
+
+impl Cap {
+    /// Whether a fit of degree `p` on `breaks` stays within the cap.
+    fn holds(self, breaks: &[f64], joints: &[Joint], p: usize) -> bool {
+        let (mut all, mut at_joints) = (p.saturating_add(1), 0_usize);
+        for (_, times) in inner_knots(breaks, joints) {
+            all = all.saturating_add(times.unwrap_or(1));
+            at_joints = at_joints.saturating_add(times.unwrap_or(0));
+        }
+        match self {
+            Self::All(most) => all <= most,
+            Self::BesidesJoints(most) => all.saturating_sub(at_joints) <= most,
+        }
+    }
 }
 
 /// The certificate's type when the search certifies by its own distance: never called.
@@ -728,7 +789,7 @@ impl<C> Plug<'_, C> {
 pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
     source: &impl CurveFn<D>,
     aim: &FitAim<D>,
-    most: usize,
+    cap: Cap,
     work: Work,
     mut plug: Plug<'_, C>,
     budget: &mut Budget,
@@ -793,6 +854,9 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
     cuts.sort_by(f64::total_cmp);
     cuts.dedup();
 
+    // The source's joints, once the search comes to them.
+    let mut joints: &[Joint] = &[];
+    let (Cap::All(most) | Cap::BesidesJoints(most)) = cap;
     let both_on_quadratic = p == 2 && start.is_some() && end.is_some();
     let first_spans = if both_on_quadratic { 2 } else { 1 };
     if most < p + first_spans {
@@ -817,7 +881,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
     let mut sampled: HashMap<u64, [f64; D], FixedState> = HashMap::with_hasher(FixedState);
     loop {
         stop.check().map_err(FitError::from)?;
-        let knots = KnotVector::new(p, knots_of(&breaks, p)).map_err(FitError::from)?;
+        let knots = KnotVector::new(p, knots_of(&breaks, joints, p)).map_err(FitError::from)?;
         budget.charge(params.len() as u64).map_err(FitError::from)?;
         let mut data = Vec::with_capacity(params.len());
         for &t in &params {
@@ -863,6 +927,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
         };
         // A caller's certificate of every span, taken whenever the verdict needs one.
         let mut certified = None;
+        let mut reached = Vec::new();
         let verdict = if start_short {
             Verdict::halve(0)
         } else if end_short {
@@ -871,6 +936,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
             let (spans, ranks) = plugged(plug, &curve, &breaks, within, budget, stop)?;
             let verdict = Verdict::of(&spans, &ranks, within);
             certified = Some(spans);
+            reached = ranks;
             verdict
         } else if work == Work::Verdict {
             round.verdict(budget, stop)?
@@ -883,7 +949,11 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
         } else if floor.is_some_and(|f| f > within) || verdict.rounding {
             Err(Ended::Floor)
         } else {
-            halve(&breaks, verdict.at, p, most)
+            if fits == HALVED_ROUNDS {
+                joints = checked(source.joints(), p)?;
+            }
+            let at = cuts_of(&breaks, joints, verdict.at, &reached, within);
+            cut(&breaks, &at, joints, p, cap)
         };
         match next {
             Ok((next, u)) => {
@@ -980,19 +1050,90 @@ pub(super) fn weighed<S: CurveFn<D>, const D: usize>(
     Ok(out)
 }
 
-/// The breaks with the span `at` halved, and their samples; or why the search ends there
-/// ([`Ended::NoRoom`], [`Ended::Cap`]).
-fn halve(breaks: &[f64], at: usize, p: usize, most: usize) -> Result<(Vec<f64>, Vec<f64>), Ended> {
-    let mut next = Vec::with_capacity(breaks.len() + 1);
+/// The rounds a search halves one span each before it cuts at its source's joints
+/// ([`CurveFn::joints`]). Chosen, not derived: nearly every fit of an ordinary edge ends sooner
+/// (none of the difftest corpora's sampled fits took 32), and so is the one it was before joints
+/// were cut at, bit for bit. It costs a fit that needs its joints 64 rounds of at most 67
+/// control points each.
+const HALVED_ROUNDS: usize = 64;
+
+/// The least share of a span a cut at a joint leaves on either side, `2^-10`. A joint nearer the
+/// span's end, by a rounding perhaps where a halving came down beside it, would leave a span with
+/// no room for its samples, and the search would end there: the span is halved until the joint
+/// has its share.
+const LEAST_SHARE: f64 = 1.0 / 1024.0;
+
+/// How many times the distance of the worst span another span's may be under it and still be cut
+/// in the same round ([`cuts_of`]): what one halving takes off a cubic's distance, `2^4`. A span
+/// nearer the aim than that may only be pulled off by the worst ones about it.
+const SAME_ROUND: f64 = 16.0;
+
+/// Where a round cuts: the span `at` chosen by its verdict, at the joint nearest its middle where
+/// it holds one ([`CurveFn::joints`]) and at its middle otherwise; and with it every other span
+/// `reached` says is past the aim, by no less than a [`SAME_ROUND`]th of the worst, and that holds a
+/// joint ([`LEAST_SHARE`] from its ends), at the joint nearest its middle. So a source of `n` joints is cut down to those the fit
+/// needs in about `log2 n` rounds, however many it needs (row PF8096: 5,000 knots met one a round,
+/// each round a refit of the whole, came to the cap after 4,093). A span between joints is
+/// halved alone, as the pin does, for one beside a joint not yet cut at may be past the aim for
+/// that joint alone. `None`: a span with no room for a cut.
+fn cuts_of(
+    breaks: &[f64],
+    joints: &[Joint],
+    at: usize,
+    reached: &[f64],
+    within: f64,
+) -> Vec<(usize, Option<f64>)> {
+    let ends = |j: usize| Some((*breaks.get(j)?, *breaks.get(j + 1)?));
+    let joint = |j: usize| -> Option<f64> {
+        let (a, b) = ends(j)?;
+        let m = 0.5 * (a + b);
+        let next = joints.partition_point(|k| k.at < m);
+        let least = LEAST_SHARE * (b - a);
+        let inside = |i: usize| {
+            let at = joints.get(i).map(|k| k.at);
+            at.filter(|&t| t - a > least && b - t > least)
+        };
+        match (next.checked_sub(1).and_then(inside), inside(next)) {
+            (Some(x), Some(y)) => Some(if m - x <= y - m { x } else { y }),
+            (x, y) => x.or(y),
+        }
+    };
+    let chosen = joint(at).or_else(|| ends(at).and_then(|(a, b)| middle(a, b)));
+    if joints.is_empty() {
+        return vec![(at, chosen)];
+    }
+    let worst = reached.iter().copied().fold(0.0, f64::max);
+    let least = within.max(worst / SAME_ROUND);
+    let mut out: Vec<(usize, Option<f64>)> = reached
+        .iter()
+        .enumerate()
+        .filter(|&(j, &d)| j != at && d > least)
+        .filter_map(|(j, _)| Some((j, Some(joint(j)?))))
+        .collect();
+    out.push((at, chosen));
+    out.sort_by_key(|c| c.0);
+    out
+}
+
+/// The breaks with a cut in each span of `at` (in order; `None`: it has no room), and their
+/// samples; or why the search ends there ([`Ended::NoRoom`], [`Ended::Cap`]).
+fn cut(
+    breaks: &[f64],
+    at: &[(usize, Option<f64>)],
+    joints: &[Joint],
+    p: usize,
+    cap: Cap,
+) -> Result<(Vec<f64>, Vec<f64>), Ended> {
+    let mut next = Vec::with_capacity(breaks.len() + at.len());
+    let mut at = at.iter().peekable();
     for (j, w) in breaks.windows(2).enumerate() {
-        let &[a, b] = w else { continue };
-        next.push(a);
-        if j == at {
-            next.push(middle(a, b).ok_or(Ended::NoRoom)?);
+        next.extend(w.first());
+        if let Some(&(_, place)) = at.next_if(|c| c.0 == j) {
+            next.push(place.ok_or(Ended::NoRoom)?);
         }
     }
     next.extend(breaks.last());
-    if next.len() - 1 + p > most {
+    if !cap.holds(&next, joints, p) {
         return Err(Ended::Cap);
     }
     let u = samples(&next, p).ok_or(Ended::NoRoom)?;
@@ -1362,12 +1503,27 @@ fn plugged<const D: usize, C: SpanCertificate<D>>(
     let past = bounds
         .iter()
         .any(|c| c.lower > within || c.bound == f64::INFINITY);
+    let own = if bounds.iter().any(|c| c.bound == f64::INFINITY) {
+        plug.priorities()
+    } else {
+        None
+    };
+    if own
+        .as_ref()
+        .is_some_and(|p| p.len() != bounds.len() || !p.iter().all(|&x| x >= 0.0))
+    {
+        return Err(FitError::Defect {
+            why: "a span certificate gives one priority a span, not negative",
+        }
+        .into());
+    }
     let ranks = bounds
         .iter()
-        .map(|c| match (past, c.bound <= within) {
+        .enumerate()
+        .map(|(i, c)| match (past, c.bound <= within) {
             (false, _) => c.bound,
             (true, true) => f64::NEG_INFINITY,
-            (true, false) => c.lower,
+            (true, false) => own.as_ref().and_then(|p| p.get(i)).map_or(c.lower, |&x| x),
         })
         .collect();
     let spans = extents
@@ -1439,13 +1595,42 @@ fn middle(a: f64, b: f64) -> Option<f64> {
     (a < m && m < b).then_some(m)
 }
 
+/// `joints`, where each is one a fit of degree `p` can be cut at ([`Joint`]).
+fn checked(joints: &[Joint], p: usize) -> Result<&[Joint], FitError> {
+    let most = p.saturating_sub(1).max(1);
+    let mut before = f64::NEG_INFINITY;
+    for (index, j) in joints.iter().enumerate() {
+        if !(j.at.is_finite() && before < j.at && (1..=most).contains(&j.times)) {
+            return Err(FitError::Joint { index });
+        }
+        before = j.at;
+    }
+    Ok(joints)
+}
+
+/// The breaks inside `breaks`' ends, in order, and how many times the knot of each is there where
+/// it is one of `joints` (`None`: no joint, once).
+fn inner_knots<'a>(
+    breaks: &'a [f64],
+    joints: &'a [Joint],
+) -> impl Iterator<Item = (f64, Option<usize>)> + 'a {
+    let mut joints = joints.iter().peekable();
+    let inner = breaks.len().saturating_sub(2);
+    breaks.iter().skip(1).take(inner).map(move |&t| {
+        while joints.next_if(|j| j.at < t).is_some() {}
+        (t, joints.next_if(|j| j.at == t).map(|j| j.times))
+    })
+}
+
 /// The clamped knots of degree `p` on `breaks`: the first and last `p + 1` times each, every
-/// interior break once.
-fn knots_of(breaks: &[f64], p: usize) -> Vec<f64> {
+/// interior break once, or as many times as the joint there says.
+fn knots_of(breaks: &[f64], joints: &[Joint], p: usize) -> Vec<f64> {
     let mut knots = Vec::with_capacity(breaks.len() + 2 * p);
     if let (Some(&lo), Some(&hi)) = (breaks.first(), breaks.last()) {
         knots.extend(core::iter::repeat_n(lo, p + 1));
-        knots.extend(breaks.iter().skip(1).take(breaks.len().saturating_sub(2)));
+        for (t, times) in inner_knots(breaks, joints) {
+            knots.extend(core::iter::repeat_n(t, times.unwrap_or(1)));
+        }
         knots.extend(core::iter::repeat_n(hi, p + 1));
     }
     knots

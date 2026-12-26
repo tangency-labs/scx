@@ -62,13 +62,19 @@ fn cone_notch() -> Brep {
 /// flat wall's top edge chamfered `d` (0.1, 0.25, 0.5 and, new with the PR, 1) ends on the
 /// concave chamfer's face, continued along its straight rows. The prism it takes has the
 /// section d^2 / 2 and runs from that face to the block's side at x = 14, so its mean length
-/// is 12.9 - d to 13 + d, and the pin's to 1e-3 (MEASURED, pin 22d4cd3e4c: 12.911571,
-/// 12.876088, 12.816946, 12.698649); one face is added; the full check finds nothing.
+/// is 12.9 - d to 13 + d; one face is added; the full check finds nothing.
+///
+/// The length is derived apart from both kernels: the concave chamfer holds 1 along the wall
+/// and 1 round the cone at every station of the walls' edge (rulings D59, D70 = B), so its face
+/// is ruled by the chords between those feet, and the prism's length is `14 - x` averaged over
+/// its section, `x` where the chord, run on past its foot on the wall, stands at that point (12
+/// x 12 Gauss points). The pin keeps the concave chamfer's offsets of one station: 12.911571,
+/// 12.876088, 12.816946 and 12.698649 (pin 22d4cd3e4c).
 #[test]
 fn a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer_beside_a_cone() {
     let mut misses = Vec::new();
-    let pin = [12.911_571, 12.876_088, 12.816_946, 12.698_649];
-    for (d, pin) in [0.1, 0.25, 0.5, 1.0].into_iter().zip(pin) {
+    let truths = [12.940_059, 12.903_061, 12.841_397, 12.718_062];
+    for (d, truth) in [0.1, 0.25, 0.5, 1.0].into_iter().zip(truths) {
         let b = cone_notch();
         let (before, faces) = (vol(&b), b.faces().count());
         let e = edge_at(&b, [6.0, 0.0, 0.0]);
@@ -82,8 +88,8 @@ fn a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer_beside_a_cone() {
         let length = (before - vol(&made)) / (0.5 * d * d);
         assert!((12.9 - d..=13.0 + d).contains(&length), "{d}: {length}");
         assert!(
-            (length - pin).abs() <= 1e-3,
-            "{d}: {length} against the pin's {pin}"
+            (length - truth).abs() <= 1e-5,
+            "{d}: {length} against {truth}"
         );
         assert_eq!(made.faces().count(), faces + 1, "{d}");
         sound(&format!("{d}"), &made);

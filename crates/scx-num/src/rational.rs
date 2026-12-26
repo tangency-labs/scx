@@ -5,6 +5,9 @@
 // returns a typed [`Refusal`] where the pin returns `None` (the 16,384-bit cap, a zero
 // divisor, a value that is not finite, a power of two past `i32`), never panics. The
 // pin's `to_f64_upper_mag` is not moved (its boundary-curve user is not ported yet).
+// An integer of up to 128 bits is held in place, a longer one in `u64` limbs (the pin's are all
+// vectors of `u32` limbs), an exact quotient is found from its lowest limb up, and the bound is
+// read off a value's own bits (the pin's left shift counts one spare limb).
 // Written here: `Refusal`, the names `try_*` (typed) and `checked_*` (the pin's `Option`) of
 // the operations (the pin's `mul`, `div`, `add`, `sub`, `cmp_val`), and the tests beyond the
 // pin's two.
@@ -19,11 +22,11 @@
 
 use core::cmp::Ordering;
 
-/// The bound on a numerator's or a denominator's size, in bits (`512` limbs of `32`).
-pub const MAX_BITS: usize = MAX_LIMBS * 32;
+/// The bound on a numerator's or a denominator's size, in bits (the pin's `512` limbs of `32`).
+pub const MAX_BITS: usize = MAX_LIMBS * 64;
 
-/// Maximum `u32` limbs per `BigUint` (`512 * 32 = 16,384` bits).
-const MAX_LIMBS: usize = 512;
+/// Maximum `u64` limbs per `BigUint` (`256 * 64 = 16,384` bits).
+const MAX_LIMBS: usize = 256;
 
 /// Why a [`Rational`] operation gave no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,317 +58,331 @@ fn try_vec<T>(capacity: usize) -> Option<Vec<T>> {
     Some(out)
 }
 
-/// Unsigned arbitrary-precision integer in little-endian base-`2^32` limbs (no trailing zero limb).
+/// Unsigned integer of at most [`MAX_BITS`] bits, held in one way only (so two equal values are
+/// equal structurally): up to 128 bits in place, past that in little-endian base-`2^64` limbs,
+/// at least three, the last one not zero.
+///
+/// perf: a double's 53 bits and the product of two are in place, with no allocation; the pin
+/// holds every value in a vector of `u32` limbs.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct BigUint {
-    limbs: Vec<u32>,
+enum BigUint {
+    Small(u128),
+    Big(Vec<u64>),
+}
+
+/// The two limbs of a value held in place.
+const fn split(v: u128) -> [u64; 2] {
+    [v as u64, (v >> 64) as u64]
+}
+
+/// `a + b + carry` and the carry out.
+const fn carrying_add(a: u64, b: u64, carry: bool) -> (u64, bool) {
+    let (s, c0) = a.overflowing_add(b);
+    let (s, c1) = s.overflowing_add(carry as u64);
+    (s, c0 | c1)
+}
+
+/// `a - b - borrow` and the borrow out.
+const fn borrowing_sub(a: u64, b: u64, borrow: bool) -> (u64, bool) {
+    let (d, b0) = a.overflowing_sub(b);
+    let (d, b1) = d.overflowing_sub(borrow as u64);
+    (d, b0 | b1)
+}
+
+/// `limbs` without its zero limbs at the end.
+fn trimmed(mut limbs: &[u64]) -> &[u64] {
+    while let Some((&0, rest)) = limbs.split_last() {
+        limbs = rest;
+    }
+    limbs
+}
+
+/// The order of two trimmed limb strings.
+fn cmp_limbs(a: &[u64], b: &[u64]) -> Ordering {
+    a.len()
+        .cmp(&b.len())
+        .then_with(|| a.iter().rev().cmp(b.iter().rev()))
+}
+
+/// `a -= b` in place for `a >= b`.
+fn sub_in_place(a: &mut [u64], b: &[u64]) {
+    let mut borrow = false;
+    let mut b = b.iter();
+    for x in a {
+        let y = match b.next() {
+            Some(&y) => y,
+            None if borrow => 0,
+            None => return,
+        };
+        (*x, borrow) = borrowing_sub(*x, y, borrow);
+    }
+}
+
+/// `a >>= bits` in place, the zero limbs this leaves at the end taken off.
+fn shr_in_place(a: &mut Vec<u64>, bits: usize) {
+    let (words, bits) = (bits / 64, bits % 64);
+    a.drain(..words.min(a.len()));
+    if bits > 0 {
+        let mut above = 0;
+        for x in a.iter_mut().rev() {
+            let low = *x << (64 - bits);
+            *x = (*x >> bits) | above;
+            above = low;
+        }
+    }
+    a.truncate(trimmed(a).len());
+}
+
+/// The zero bits below the lowest set one (of a zero string, all of them).
+fn trailing_zeros(limbs: &[u64]) -> usize {
+    let mut total = 0;
+    for &w in limbs {
+        total += w.trailing_zeros() as usize;
+        if w != 0 {
+            break;
+        }
+    }
+    total
 }
 
 impl BigUint {
     const fn zero() -> Self {
-        Self { limbs: Vec::new() }
+        Self::Small(0)
     }
 
-    fn one() -> Self {
-        Self { limbs: vec![1] }
+    const fn one() -> Self {
+        Self::Small(1)
     }
 
-    fn from_u64(v: u64) -> Self {
-        if v == 0 {
-            return Self::zero();
-        }
-        let lo = (v & 0xffff_ffff) as u32;
-        let hi = (v >> 32) as u32;
-        if hi == 0 {
-            Self { limbs: vec![lo] }
-        } else {
-            Self {
-                limbs: vec![lo, hi],
+    const fn is_zero(&self) -> bool {
+        matches!(self, Self::Small(0))
+    }
+
+    const fn is_one(&self) -> bool {
+        matches!(self, Self::Small(1))
+    }
+
+    /// The value of `limbs`; `None` past [`MAX_BITS`].
+    fn of(mut limbs: Vec<u64>) -> Option<Self> {
+        limbs.truncate(trimmed(&limbs).len());
+        Some(match *limbs.as_slice() {
+            [] => Self::zero(),
+            [lo] => Self::Small(u128::from(lo)),
+            [lo, hi] => Self::Small(u128::from(lo) | (u128::from(hi) << 64)),
+            _ if limbs.len() > MAX_LIMBS => return None,
+            _ => Self::Big(limbs),
+        })
+    }
+
+    /// The limbs, those of a value held in place written to `room`; trimmed.
+    fn limbs<'a>(&'a self, room: &'a mut [u64; 2]) -> &'a [u64] {
+        match self {
+            Self::Small(v) => {
+                *room = split(*v);
+                trimmed(room)
             }
+            Self::Big(limbs) => limbs,
         }
-    }
-
-    fn from_u128(mut v: u128) -> Self {
-        let mut limbs = Vec::new();
-        while v != 0 {
-            limbs.push((v & 0xffff_ffff) as u32);
-            v >>= 32;
-        }
-        Self { limbs }
-    }
-
-    /// Stack-width value, lossless when there are at most four 32-bit limbs.
-    fn as_u128(&self) -> Option<u128> {
-        if self.limbs.len() > 4 {
-            return None;
-        }
-        Some(
-            self.limbs
-                .iter()
-                .rev()
-                .fold(0, |v, &limb| (v << 32) | u128::from(limb)),
-        )
-    }
-
-    fn trim(&mut self) {
-        while self.limbs.last().is_some_and(|&w| w == 0) {
-            self.limbs.pop();
-        }
-    }
-
-    fn is_zero(&self) -> bool {
-        self.limbs.is_empty()
-    }
-
-    fn is_one(&self) -> bool {
-        self.limbs.as_slice() == [1]
     }
 
     fn bit_len(&self) -> usize {
-        let Some(&top) = self.limbs.last() else {
-            return 0;
-        };
-        (self.limbs.len() - 1) * 32 + (32 - top.leading_zeros() as usize)
-    }
-
-    fn trailing_zeros(&self) -> usize {
-        let mut total = 0usize;
-        for &w in &self.limbs {
-            if w == 0 {
-                total += 32;
-            } else {
-                total += w.trailing_zeros() as usize;
-                break;
+        match self {
+            Self::Small(v) => (128 - v.leading_zeros()) as usize,
+            Self::Big(limbs) => {
+                let top = limbs.last().map_or(0, |w| w.leading_zeros() as usize);
+                limbs.len() * 64 - top
             }
         }
-        total
     }
 
-    fn set_bit(&mut self, bit: usize) -> Option<()> {
-        let word = bit / 32;
-        let shift = bit % 32;
-        if word >= MAX_LIMBS {
-            return None;
+    /// The zero bits below the lowest set one; 0 for zero.
+    fn trailing_zeros(&self) -> usize {
+        match self {
+            Self::Small(0) => 0,
+            Self::Small(v) => v.trailing_zeros() as usize,
+            Self::Big(limbs) => trailing_zeros(limbs),
         }
-        if self.limbs.len() <= word {
-            self.limbs.resize(word + 1, 0);
-        }
-        let slot = self.limbs.get_mut(word)?;
-        *slot |= 1u32 << shift;
-        Some(())
     }
 
     fn shl_bits(&self, bits: usize) -> Option<Self> {
         if self.is_zero() || bits == 0 {
             return Some(self.clone());
         }
-        let word_shift = bits / 32;
-        let bit_shift = bits % 32;
-        let out_len = self
-            .limbs
-            .len()
-            .checked_add(word_shift)?
-            .checked_add(usize::from(bit_shift > 0))?;
-        if out_len > MAX_LIMBS {
+        if let Self::Small(v) = self
+            && bits <= v.leading_zeros() as usize
+        {
+            return Some(Self::Small(v << bits));
+        }
+        if self.bit_len().checked_add(bits)? > MAX_BITS {
             return None;
         }
-        let mut limbs = vec![0u32; out_len];
-        if bit_shift == 0 {
-            for (i, &w) in self.limbs.iter().enumerate() {
-                *limbs.get_mut(i + word_shift)? = w;
-            }
+        let mut room = [0; 2];
+        let limbs = self.limbs(&mut room);
+        let (words, bits) = (bits / 64, bits % 64);
+        let mut out = try_vec(limbs.len().checked_add(words)?.checked_add(1)?)?;
+        out.resize(words, 0);
+        if bits == 0 {
+            out.extend_from_slice(limbs);
         } else {
-            let mut carry = 0u32;
-            let inv = 32 - bit_shift;
-            for (i, &w) in self.limbs.iter().enumerate() {
-                *limbs.get_mut(i + word_shift)? = (w << bit_shift) | carry;
-                carry = w >> inv;
+            let mut below = 0;
+            for &w in limbs {
+                out.push((w << bits) | below);
+                below = w >> (64 - bits);
             }
-            if carry != 0 {
-                *limbs.get_mut(self.limbs.len() + word_shift)? = carry;
-            }
+            out.push(below);
         }
-        let mut out = Self { limbs };
-        out.trim();
-        (out.limbs.len() <= MAX_LIMBS).then_some(out)
+        Self::of(out)
     }
 
-    fn shr_bits(&self, bits: usize) -> Self {
-        if self.is_zero() || bits == 0 {
-            return self.clone();
-        }
-        let word_shift = bits / 32;
-        let bit_shift = bits % 32;
-        if word_shift >= self.limbs.len() {
-            return Self::zero();
-        }
-        let rem = self.limbs.len() - word_shift;
-        let mut limbs = vec![0u32; rem];
-        if bit_shift == 0 {
-            for (dst, &src) in limbs.iter_mut().zip(self.limbs.iter().skip(word_shift)) {
-                *dst = src;
-            }
-        } else {
-            let inv = 32 - bit_shift;
-            for (i, dst) in limbs.iter_mut().enumerate() {
-                let lo = self.limbs.get(i + word_shift).copied().unwrap_or(0);
-                let hi = self.limbs.get(i + word_shift + 1).copied().unwrap_or(0);
-                *dst = (lo >> bit_shift) | (hi << inv);
+    fn shr_bits(self, bits: usize) -> Self {
+        match self {
+            Self::Small(v) => Self::Small(
+                u32::try_from(bits)
+                    .ok()
+                    .and_then(|b| v.checked_shr(b))
+                    .unwrap_or(0),
+            ),
+            Self::Big(mut limbs) => {
+                shr_in_place(&mut limbs, bits);
+                match *limbs.as_slice() {
+                    [] => Self::zero(),
+                    [lo] => Self::Small(u128::from(lo)),
+                    [lo, hi] => Self::Small(u128::from(lo) | (u128::from(hi) << 64)),
+                    _ => Self::Big(limbs),
+                }
             }
         }
-        let mut out = Self { limbs };
-        out.trim();
-        out
     }
 
     fn cmp_val(&self, other: &Self) -> Ordering {
-        match self.limbs.len().cmp(&other.limbs.len()) {
-            Ordering::Equal => {
-                for (&a, &b) in self.limbs.iter().rev().zip(other.limbs.iter().rev()) {
-                    let ord = a.cmp(&b);
-                    if ord != Ordering::Equal {
-                        return ord;
-                    }
-                }
-                Ordering::Equal
-            }
-            ord => ord,
+        match (self, other) {
+            (Self::Small(a), Self::Small(b)) => a.cmp(b),
+            (Self::Small(_), Self::Big(_)) => Ordering::Less,
+            (Self::Big(_), Self::Small(_)) => Ordering::Greater,
+            (Self::Big(a), Self::Big(b)) => cmp_limbs(a, b),
         }
     }
 
     fn add(&self, other: &Self) -> Option<Self> {
-        let n = self.limbs.len().max(other.limbs.len());
-        if n > MAX_LIMBS {
-            return None;
+        if let (Self::Small(a), Self::Small(b)) = (self, other)
+            && let Some(sum) = a.checked_add(*b)
+        {
+            return Some(Self::Small(sum));
         }
-        let mut limbs = try_vec(n.checked_add(1)?)?;
-        let mut carry = 0u64;
-        for i in 0..n {
-            let a = u64::from(self.limbs.get(i).copied().unwrap_or(0));
-            let b = u64::from(other.limbs.get(i).copied().unwrap_or(0));
-            let sum = a + b + carry;
-            limbs.push((sum & 0xffff_ffff) as u32);
-            carry = sum >> 32;
+        let (mut ra, mut rb) = ([0; 2], [0; 2]);
+        let (a, b) = (self.limbs(&mut ra), other.limbs(&mut rb));
+        let (a, b) = if a.len() < b.len() { (b, a) } else { (a, b) };
+        let mut out = try_vec(a.len().checked_add(1)?)?;
+        let mut carry = false;
+        for (x, y) in a.iter().zip(b.iter().chain(core::iter::repeat(&0))) {
+            let (s, c) = carrying_add(*x, *y, carry);
+            out.push(s);
+            carry = c;
         }
-        if carry != 0 {
-            if limbs.len() >= MAX_LIMBS {
-                return None;
-            }
-            limbs.push(carry as u32);
-        }
-        let mut out = Self { limbs };
-        out.trim();
-        Some(out)
+        out.push(u64::from(carry));
+        Self::of(out)
     }
 
     /// Computes `self - other`; returns `None` if `self < other`.
     fn sub(&self, other: &Self) -> Option<Self> {
-        if self.cmp_val(other) == Ordering::Less {
-            return None;
-        }
-        let mut limbs = try_vec(self.limbs.len())?;
-        let mut borrow = 0i64;
-        for (i, &a) in self.limbs.iter().enumerate() {
-            let b = i64::from(other.limbs.get(i).copied().unwrap_or(0));
-            let mut diff = i64::from(a) - b - borrow;
-            if diff < 0 {
-                diff += 1i64 << 32;
-                borrow = 1;
-            } else {
-                borrow = 0;
+        match (self, other) {
+            (Self::Small(a), Self::Small(b)) => a.checked_sub(*b).map(Self::Small),
+            (Self::Small(_), Self::Big(_)) => None,
+            (Self::Big(a), _) => {
+                if self.cmp_val(other) == Ordering::Less {
+                    return None;
+                }
+                let mut out = try_vec(a.len())?;
+                out.extend_from_slice(a);
+                sub_in_place(&mut out, other.limbs(&mut [0; 2]));
+                Self::of(out)
             }
-            limbs.push(diff as u32);
         }
-        if borrow != 0 {
-            return None;
-        }
-        let mut out = Self { limbs };
-        out.trim();
-        Some(out)
     }
 
     fn mul(&self, other: &Self) -> Option<Self> {
-        if self.is_zero() || other.is_zero() {
-            return Some(Self::zero());
+        if let (Self::Small(a), Self::Small(b)) = (self, other)
+            && let Some(product) = a.checked_mul(*b)
+        {
+            return Some(Self::Small(product));
         }
-        if self.is_one() {
-            return Some(other.clone());
-        }
-        if other.is_one() {
-            return Some(self.clone());
-        }
-        let out_len = self.limbs.len().checked_add(other.limbs.len())?;
-        if out_len > MAX_LIMBS + 1 {
+        let (mut ra, mut rb) = ([0; 2], [0; 2]);
+        let (a, b) = (self.limbs(&mut ra), other.limbs(&mut rb));
+        // The product has one limb fewer than this at the least.
+        let len = a.len().checked_add(b.len())?;
+        if len > MAX_LIMBS + 1 {
             return None;
         }
-        let mut limbs = vec![0u32; out_len];
-        for (i, &a) in self.limbs.iter().enumerate() {
-            if a == 0 {
-                continue;
-            }
-            let a64 = u64::from(a);
+        let mut out = try_vec(len)?;
+        out.resize(len, 0u64);
+        for (i, &x) in a.iter().enumerate() {
             let mut carry = 0u64;
-            for (j, &b) in other.limbs.iter().enumerate() {
-                let slot = limbs.get_mut(i + j)?;
-                let prod = a64 * u64::from(b) + u64::from(*slot) + carry;
-                *slot = (prod & 0xffff_ffff) as u32;
-                carry = prod >> 32;
-            }
-            let mut k = i + other.limbs.len();
-            while carry != 0 {
-                let slot = limbs.get_mut(k)?;
-                let sum = u64::from(*slot) + carry;
-                *slot = (sum & 0xffff_ffff) as u32;
-                carry = sum >> 32;
-                k += 1;
+            let row = out.get_mut(i..)?;
+            for (slot, &y) in row.iter_mut().zip(b.iter().chain(core::iter::once(&0))) {
+                let [lo, hi] =
+                    split(u128::from(x) * u128::from(y) + u128::from(*slot) + u128::from(carry));
+                *slot = lo;
+                carry = hi;
             }
         }
-        let mut out = Self { limbs };
-        out.trim();
-        (out.limbs.len() <= MAX_LIMBS).then_some(out)
+        Self::of(out)
     }
 
-    /// Exact integer division `self / divisor`; returns `None` if `divisor == 0` or remainder != 0.
+    /// Exact integer division `self / divisor` by an odd `divisor`; `None` if it is even or
+    /// does not divide `self`.
+    ///
+    /// perf: past 128 bits the quotient is found from its lowest limb up by the divisor's
+    /// inverse modulo `2^64`, one multiplication a limb pair, where the pin shifts and
+    /// subtracts once a bit.
     fn div_exact(&self, divisor: &Self) -> Option<Self> {
-        if divisor.is_zero() {
-            return None;
+        if divisor.is_one() {
+            return Some(self.clone());
+        }
+        if let (Self::Small(a), Self::Small(b)) = (self, divisor) {
+            if let (Ok(a), Ok(b)) = (u64::try_from(*a), u64::try_from(*b)) {
+                return (a.checked_rem(b)? == 0).then_some(Self::Small(u128::from(a / b)));
+            }
+            return (a.checked_rem(*b)? == 0).then_some(Self::Small(a / b));
         }
         if self.is_zero() {
             return Some(Self::zero());
         }
-        if divisor.is_one() {
-            return Some(self.clone());
+        let mut room = [0; 2];
+        let d = divisor.limbs(&mut room);
+        let &low = d.first()?;
+        if low & 1 == 0 {
+            return None;
         }
-        if let (Some(a), Some(b)) = (self.as_u128(), divisor.as_u128()) {
-            return if a.checked_rem(b)? == 0 {
-                Some(Self::from_u128(a.checked_div(b)?))
-            } else {
-                None
-            };
+        // Newton's step doubles the good bits: `low` inverts itself modulo 8.
+        let mut inverse = low;
+        for _ in 0..5 {
+            inverse = inverse.wrapping_mul(2u64.wrapping_sub(low.wrapping_mul(inverse)));
         }
-        let max_steps = self.bit_len() + 2;
-        let mut rem = self.clone();
-        let mut q = Self::zero();
-        for _ in 0..max_steps {
-            if rem.is_zero() {
-                return Some(q);
+        let mut rem_room = [0; 2];
+        let mut rem = self.limbs(&mut rem_room).to_vec();
+        let count = (rem.len() + 1).checked_sub(d.len())?;
+        let mut quotient = try_vec(count)?;
+        for i in 0..count {
+            let tail = rem.get_mut(i..)?;
+            let q = tail.first()?.wrapping_mul(inverse);
+            quotient.push(q);
+            let (mut carry, mut borrow) = (0u64, false);
+            for (slot, &y) in tail.iter_mut().zip(d.iter().chain(core::iter::repeat(&0))) {
+                let [lo, hi] = split(u128::from(q) * u128::from(y) + u128::from(carry));
+                (*slot, borrow) = borrowing_sub(*slot, lo, borrow);
+                carry = hi;
             }
-            if rem.cmp_val(divisor) == Ordering::Less {
+            if carry != 0 || borrow {
                 return None;
             }
-            let mut shift = rem.bit_len().saturating_sub(divisor.bit_len());
-            let mut cand = divisor.shl_bits(shift)?;
-            if cand.cmp_val(&rem) == Ordering::Greater {
-                shift = shift.checked_sub(1)?;
-                cand = divisor.shl_bits(shift)?;
-            }
-            rem = rem.sub(&cand)?;
-            q.set_bit(shift)?;
         }
-        None
+        if !trimmed(&rem).is_empty() {
+            return None;
+        }
+        Self::of(quotient)
     }
 
-    /// Binary GCD (Stein's algorithm) for two nonzero odd integers.
+    /// The greatest common divisor of two nonzero odd integers.
     fn gcd_odd(a: &Self, b: &Self) -> Option<Self> {
         if a.is_zero() || b.is_zero() {
             return None;
@@ -373,60 +390,60 @@ impl BigUint {
         if a.is_one() || b.is_one() {
             return Some(Self::one());
         }
-        // Euclid on values that fit a machine-wide integer uses exactly the same
-        // integer operations, without allocating limb vectors at each Euclidean step.
-        if let (Some(mut u), Some(mut v)) = (a.as_u128(), b.as_u128()) {
-            while v != 0 {
-                let rem = u.checked_rem(v)?;
-                u = v;
-                v = rem;
-            }
-            return Some(Self::from_u128(u));
+        if let (Self::Small(a), Self::Small(b)) = (a, b) {
+            return Some(Self::Small(gcd_small(*a, *b)));
         }
-        let mut u = a.clone();
-        let mut v = b.clone();
-        let max_iters = 2 * (u.bit_len() + v.bit_len() + 2);
-        for _ in 0..max_iters {
-            match u.cmp_val(&v) {
-                Ordering::Equal => return Some(u),
-                Ordering::Greater => {
-                    u = u.sub(&v)?;
-                    let tz = u.trailing_zeros();
-                    u = u.shr_bits(tz);
-                    if u.is_one() {
-                        return Some(u);
-                    }
-                }
-                Ordering::Less => {
-                    v = v.sub(&u)?;
-                    let tz = v.trailing_zeros();
-                    v = v.shr_bits(tz);
-                    if v.is_one() {
-                        return Some(v);
-                    }
-                }
+        // Stein's steps in place until both are held in 128 bits.
+        let (mut ra, mut rb) = ([0; 2], [0; 2]);
+        let (mut u, mut v) = (a.limbs(&mut ra).to_vec(), b.limbs(&mut rb).to_vec());
+        while u.len() > 2 || v.len() > 2 {
+            match cmp_limbs(&u, &v) {
+                Ordering::Equal => return Self::of(u),
+                Ordering::Less => core::mem::swap(&mut u, &mut v),
+                Ordering::Greater => {}
             }
+            sub_in_place(&mut u, &v);
+            let zeros = trailing_zeros(&u);
+            shr_in_place(&mut u, zeros);
         }
-        None
+        let join = |w: &[u64]| {
+            w.iter()
+                .rev()
+                .fold(0, |v: u128, &limb| (v << 64) | u128::from(limb))
+        };
+        Some(Self::Small(gcd_small(join(&u), join(&v))))
     }
 
     /// Approximate conversion to `f64` using the top 64 bits and shift exponent.
     #[allow(clippy::cast_precision_loss)]
     fn to_f64_with_shift(&self) -> (f64, i32) {
-        let bits = self.bit_len();
-        if bits == 0 {
-            return (0.0, 0);
+        let shift = self.bit_len().saturating_sub(64);
+        let top = match self {
+            Self::Small(v) => (v >> shift) as u64,
+            Self::Big(limbs) => {
+                let (words, bits) = (shift / 64, shift % 64);
+                let lo = limbs.get(words).copied().unwrap_or(0);
+                let hi = limbs.get(words + 1).copied().unwrap_or(0);
+                ((u128::from(lo) | (u128::from(hi) << 64)) >> bits) as u64
+            }
+        };
+        (top as f64, shift as i32)
+    }
+}
+
+/// The greatest common divisor of two nonzero integers (Euclid).
+fn gcd_small(mut u: u128, mut v: u128) -> u128 {
+    loop {
+        if let (Ok(mut u), Ok(mut v)) = (u64::try_from(u), u64::try_from(v)) {
+            while v != 0 {
+                (u, v) = (v, u % v);
+            }
+            return u128::from(u);
         }
-        if bits <= 64 {
-            let lo = u64::from(self.limbs.first().copied().unwrap_or(0));
-            let hi = u64::from(self.limbs.get(1).copied().unwrap_or(0));
-            return ((lo | (hi << 32)) as f64, 0);
+        if v == 0 {
+            return u;
         }
-        let shift = bits - 64;
-        let top = self.shr_bits(shift);
-        let lo = u64::from(top.limbs.first().copied().unwrap_or(0));
-        let hi = u64::from(top.limbs.get(1).copied().unwrap_or(0));
-        ((lo | (hi << 32)) as f64, shift as i32)
+        (u, v) = (v, u % v);
     }
 }
 
@@ -480,7 +497,7 @@ impl Rational {
         let odd = v >> tz;
         Self {
             neg: false,
-            num: BigUint::from_u128(odd),
+            num: BigUint::Small(odd),
             den: BigUint::one(),
             exp2: tz as i32,
         }
@@ -509,7 +526,7 @@ impl Rational {
         exp2 += tz as i32;
         Ok(Self {
             neg,
-            num: BigUint::from_u64(sig),
+            num: BigUint::Small(u128::from(sig)),
             den: BigUint::one(),
             exp2,
         })
@@ -917,6 +934,122 @@ mod tests {
             }
         }
         assert_eq!(refused, Some(Refusal::TooLarge));
+        Ok(())
+    }
+
+    /// Integers of up to six limbs, their limbs thin, full or random, from a fixed sequence.
+    fn integers() -> Vec<BigUint> {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut out = vec![BigUint::zero(), BigUint::one()];
+        for limbs in 1..=6 {
+            for kind in 0..4 {
+                let mut limb = |i: usize| match kind {
+                    0 => next(),
+                    1 => u64::MAX,
+                    2 => u64::from(i + 1 == limbs),
+                    _ => next() >> 40,
+                };
+                out.extend(BigUint::of((0..limbs).map(&mut limb).collect()));
+            }
+        }
+        out
+    }
+
+    /// `x` modulo the prime `2^61 - 1`, read off its limbs.
+    fn residue(x: &BigUint) -> u128 {
+        const P: u128 = (1 << 61) - 1;
+        x.limbs(&mut [0; 2])
+            .iter()
+            .rev()
+            .fold(0, |r, &w| ((r << 64) | u128::from(w)) % P)
+    }
+
+    /// Sum, difference, product, shift, exact quotient and greatest common divisor over values
+    /// held in place and in limbs, and across the two: the ring operations are read against
+    /// their residues modulo a prime, worked out apart from them, and each value is held in one
+    /// way only.
+    #[test]
+    fn integers_past_128_bits_keep_the_ring_laws() -> Result<(), Refusal> {
+        const P: u128 = (1 << 61) - 1;
+        let all = integers();
+        for a in &all {
+            if let BigUint::Big(limbs) = a {
+                assert!(limbs.len() > 2 && limbs.last() != Some(&0));
+            }
+            for b in &all {
+                let (ra, rb) = (residue(a), residue(b));
+                let sum = big(a.add(b))?;
+                let product = big(a.mul(b))?;
+                assert_eq!(residue(&sum), (ra + rb) % P);
+                assert_eq!(residue(&product), ra * rb % P);
+                assert_eq!(sum.sub(b).as_ref(), Some(a));
+                assert_eq!(a.sub(&sum).is_some(), b.is_zero());
+                assert_eq!(a.cmp_val(b), b.cmp_val(a).reverse());
+                assert_eq!(a.cmp_val(b) == Ordering::Less, a.sub(b).is_none());
+                let odd = b.clone().shr_bits(b.trailing_zeros());
+                if odd.is_zero() {
+                    continue;
+                }
+                let multiple = big(a.mul(&odd))?;
+                assert_eq!(multiple.div_exact(&odd).as_ref(), Some(a));
+                if !odd.is_one() {
+                    assert_eq!(big(multiple.add(&BigUint::one()))?.div_exact(&odd), None);
+                }
+            }
+            for bits in [0, 1, 63, 64, 65, 127, 128, 200] {
+                let up = big(a.shl_bits(bits))?;
+                assert_eq!(up.clone().shr_bits(bits), *a);
+                assert_eq!(
+                    up.bit_len(),
+                    if a.is_zero() { 0 } else { a.bit_len() + bits }
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The common divisor of `g a` and `g b` for odd `a`, `b` and `g`: it divides both, `g`
+    /// divides it, and the two quotients have none left.
+    #[test]
+    fn common_divisors_past_128_bits_are_the_greatest() -> Result<(), Refusal> {
+        let odd: Vec<BigUint> = integers()
+            .into_iter()
+            .filter(|x| !x.is_zero())
+            .map(|x| {
+                let zeros = x.trailing_zeros();
+                x.shr_bits(zeros)
+            })
+            .collect();
+        for a in &odd {
+            for b in &odd {
+                for g in odd.iter().step_by(5) {
+                    let (ga, gb) = (big(g.mul(a))?, big(g.mul(b))?);
+                    let d = big(BigUint::gcd_odd(&ga, &gb))?;
+                    assert!(d.div_exact(g).is_some());
+                    let (qa, qb) = (big(ga.div_exact(&d))?, big(gb.div_exact(&d))?);
+                    assert!(big(BigUint::gcd_odd(&qa, &qb))?.is_one());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The bound is on the bits of a value, however it is reached.
+    #[test]
+    fn an_integer_ends_at_the_bound() -> Result<(), Refusal> {
+        let top = big(BigUint::one().shl_bits(MAX_BITS - 1))?;
+        assert_eq!(top.bit_len(), MAX_BITS);
+        assert_eq!(BigUint::one().shl_bits(MAX_BITS), None);
+        assert_eq!(top.add(&top), None);
+        assert_eq!(top.mul(&BigUint::Small(2)), None);
+        let half = big(BigUint::one().shl_bits(MAX_BITS / 2))?;
+        assert_eq!(half.mul(&half), None);
         Ok(())
     }
 }

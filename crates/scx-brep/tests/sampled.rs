@@ -487,9 +487,9 @@ fn a_rewritten_record_keeps_its_mark() {
         rewrite(&mut slot, None);
         assert_eq!(slot.map(|r| r.basis), Some(mark), "{mark:?}");
     }
-    // a Sampled note over a decision stays a decision; over a deferral it is Sampled
+    // a Sampled note over a decision keeps both; over a deferral of its own proof it is Sampled
     let rib = Some(rec(RIB));
-    for (old, want) in [(DECIDED, DECIDED), (DEFERRED, RIB)] {
+    for (old, want) in [(DECIDED, DECIDED.join(RIB)), (DEFERRED, RIB)] {
         let mut slot = Some(rec(old));
         rewrite(&mut slot, rib.clone());
         assert_eq!(slot.map(|r| r.basis), Some(want));
@@ -528,7 +528,51 @@ fn a_merge_keeps_the_absorbed_mark() {
     d.merge_edge(e0, e1).unwrap();
     let basis = |r: Option<&Recorded>| r.map(|r| r.basis);
     assert_eq!(basis(d.vertex(v1).unwrap().accuracy()), Some(DECIDED));
-    assert_eq!(basis(d.edge(e1).unwrap().accuracy()), Some(DECIDED));
+    // the survivor's own debt beside the absorbed one's (row PF7569)
+    let e = d.edge(e1).unwrap().accuracy().unwrap().basis;
+    assert!(e.debts().iter().eq([DECIDED, RIB]), "{e:?}");
+}
+
+/// Row PF7569: a record that owes several proofs states each: two Sampled ones and a decision
+/// on an edge, a deferral on its use, each a warning or a deferral of the body on that edge; and
+/// the readers of one owed proof are told the leading one, as before.
+#[test]
+fn every_debt_of_a_record_is_stated() {
+    use scx_brep::op::{decided, decided_warnings, deferred, marked};
+    let seam = Basis::Sampled {
+        owed: Owed::TraceAtSeam,
+    };
+    let net = Basis::Deferred {
+        owed: Owed::BlendNet,
+    };
+    let several = seam.join(net).join(DECIDED).join(RIB);
+    assert_eq!(several.owes(), Some(Owed::MarchCert));
+    assert_eq!((several.owed(), several.deferred()), (None, None));
+    let (body, e) = produced(&built(), several);
+    let on = |w: &scx_brep::op::Warning| (w.entity == Entity::Edge(e)).then_some(w.kind);
+    let sampled = [Owed::RibTrace, Owed::TraceAtSeam].map(|owed| WarningKind::Sampled { owed });
+    let decision = WarningKind::Decided {
+        owed: Owed::MarchCert,
+    };
+    let got: Vec<_> = sampled_warnings(&body).iter().filter_map(on).collect();
+    assert_eq!(got, sampled);
+    let got: Vec<_> = decided_warnings(&body).iter().filter_map(on).collect();
+    assert_eq!(got, [decision]);
+    assert!(decided(&body).contains(&(Entity::Edge(e), Owed::MarchCert)));
+    assert!(deferred(&body).contains(&(Entity::Edge(e), Owed::BlendNet)));
+    let all: Vec<_> = marked(Vec::new(), &body).iter().filter_map(on).collect();
+    for kind in sampled.into_iter().chain([decision]) {
+        assert!(all.contains(&kind), "{kind:?}: {all:?}");
+    }
+    let hash = |basis| {
+        produced(&built(), basis)
+            .0
+            .faces()
+            .next()
+            .unwrap()
+            .content_hash()
+    };
+    assert_ne!(hash(several), hash(DECIDED), "a cache keys on every debt");
 }
 
 /// Row `PF4342`: a warning a step notes for its operation's report is taken by the operation
@@ -555,7 +599,7 @@ fn a_noted_warning_is_taken_once_and_a_refused_route_drops_it() {
     assert!(scratch.take_warnings(op).is_empty(), "taken once");
 }
 
-/// Reading records face by face must keep the same least marks as following
+/// Reading records face by face must keep the same marks as following
 /// each edge's fins, including a face with inner loops and four fins on an edge.
 #[test]
 fn the_body_lists_agree_with_the_individual_edges() {
@@ -594,20 +638,14 @@ fn the_body_lists_agree_with_the_individual_edges() {
         let mut decisions = Vec::new();
         let mut deferrals = Vec::new();
         for edge in body.edges() {
-            let m = Marks::of_edge(edge);
+            let Marks(owes) = Marks::of_edge(edge);
             let entity = Entity::Edge(edge.id());
-            if let Some(owed) = m.sampled {
-                samples.push(Warning {
-                    entity,
-                    kind: WarningKind::Sampled { owed },
-                });
-            }
-            if let Some(owed) = m.deferred {
-                deferrals.push((entity, owed));
-            }
-            if let Some(owed) = m.decided {
-                decisions.push((entity, owed));
-            }
+            samples.extend(owes.sampled().map(|owed| Warning {
+                entity,
+                kind: WarningKind::Sampled { owed },
+            }));
+            deferrals.extend(owes.deferred().map(|owed| (entity, owed)));
+            decisions.extend(owes.decided().map(|owed| (entity, owed)));
         }
         assert_eq!(sampled_warnings(&body), samples);
         assert_eq!(deferred(&body), deferrals);

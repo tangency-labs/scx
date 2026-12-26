@@ -100,6 +100,8 @@ use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate, interpolate_row
 use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 
+pub(super) mod rings;
+
 use super::across::{
     AcrossFace, BREAK_GAP, Fields, MAX_SPANS, Mesh, Place, SAMPLES, creased_corner, held_edges,
     network_holds, strength_out_of_range,
@@ -318,8 +320,10 @@ fn lone(
         own.push(unit_of(c, s));
         along.push(unit_of(&across, t));
     }
+    let order = order_along(&along);
+    let (forms, mut own) = (reordered(&forms, &order), reordered(&own, &order));
     let u0 = crossed_once(&forms, &mut own, one_id, zone)?;
-    let across = strand(across, along, one_id, zone)?;
+    let across = strand(across, reordered(&along, &order), one_id, zone)?;
     let v_at = across.own.clone();
     let strands = forms
         .into_iter()
@@ -430,10 +434,8 @@ fn lone(
         .last()
         .copied()
         .ok_or(defect("the one curve's bound"))?;
-    let section_bounds = bounds
-        .get(..m)
-        .ok_or(defect("the sections' bounds"))?
-        .to_vec();
+    let section_bounds = bounds.get(..m).ok_or(defect("the sections' bounds"))?;
+    let section_bounds = as_given(section_bounds, &order);
     let surface = if swapped { surface.swapped() } else { surface };
     let domain = surface.domain();
     let made = face(&held(surface), &Bound::Box(domain), cx)?;
@@ -576,6 +578,21 @@ fn gordon_across_within(
         }
     }
     let (net, accuracy) = network_of(us, vs, [1, 1], *doc, budget, stop)?;
+    // A held curve is the first or last of its family as the curves are placed, too (the pin's
+    // `ConditionInside`).
+    for (family, order) in net.order.iter().enumerate() {
+        let last = order.len().saturating_sub(1);
+        for (e, i) in [0, last].into_iter().enumerate() {
+            let held = across
+                .get(family)
+                .and_then(|f| f.get(e))
+                .is_some_and(Option::is_some);
+            if held && order.get(i) != Some(&i) {
+                let id = held_curve(family, e, m, n);
+                return Err(PatchError::Refused(PatchRefusal::Order(id)));
+            }
+        }
+    }
     // A point has no edge to hold against (the pin's `PointConditioned`).
     for (family, (strands, first)) in [(&net.us, 0), (&net.vs, net.us.len())]
         .into_iter()
@@ -792,7 +809,7 @@ fn network_of(
     for (l, s) in vs.iter().enumerate() {
         dv.push(form_of(m + l, s, zone, true, ArcForm::Exact)?);
     }
-    Ok((network(cu, dv, zone, budget, stop)?, accuracy))
+    Ok((network(&cu, &dv, zone, budget, stop)?, accuracy))
 }
 
 /// The face of the network's surface, exact where the crossings allow and refitted otherwise,
@@ -823,14 +840,11 @@ fn surface_face(
             check_folds(&surface, &checks, &mut at_one, FOLD_EXTRA_CELLS, stop)?;
         }
     }
-    let vs_bounds = bounds
-        .get(m..)
-        .ok_or(defect("the v-curves' bounds"))?
-        .to_vec();
-    let us_bounds = bounds
-        .get(..m)
-        .ok_or(defect("the u-curves' bounds"))?
-        .to_vec();
+    let [u_order, v_order] = &net.order;
+    let vs_bounds = bounds.get(m..).ok_or(defect("the v-curves' bounds"))?;
+    let vs_bounds = as_given(vs_bounds, v_order);
+    let us_bounds = bounds.get(..m).ok_or(defect("the u-curves' bounds"))?;
+    let us_bounds = as_given(us_bounds, u_order);
     let domain = surface.domain();
     let made = face(&held(surface), &Bound::Box(domain), cx)?;
     Ok((
@@ -854,12 +868,21 @@ fn build(
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit, Tols), PatchError> {
     let zone = accuracy.length().mm();
-    let exact_surface = if holds.is_some_and(Holds::strengthened) {
+    let uneven = net.round.as_ref().is_some_and(|r| !r.paced);
+    let exact_surface = if uneven || holds.is_some_and(Holds::strengthened) {
         None
     } else {
         match exact(net, zone)? {
             Some((us, vs, grid)) => Some(blend(
-                &us, &vs, &grid, &net.u_at, &net.v_at, holds, budget, stop,
+                &us,
+                &vs,
+                &grid,
+                &net.u_at,
+                &net.v_at,
+                net.round.is_some(),
+                holds,
+                budget,
+                stop,
             )?),
             None => None,
         }
@@ -1110,6 +1133,7 @@ pub(super) fn loft_face_of(
 const LOFT_NODES: usize = 8;
 
 /// One curve of the network, turned so its crossings rise.
+#[derive(Clone)]
 pub(super) struct Strand {
     /// The given form, turned.
     rail: NurbsCurve<3>,
@@ -1210,12 +1234,16 @@ struct Network {
     /// The crossing points, `cross[k][l]` the middle of u-curve `k`'s and v-curve `l`'s
     /// points there.
     cross: Vec<Vec<Point3>>,
+    /// Which of the curves given each strand of the two families is.
+    order: [Vec<usize>; 2],
+    /// The u-curves are rings round a tube ([`rings`]).
+    round: Option<rings::Round>,
 }
 
 /// The network of the forms: crossings found, curves turned, ends checked (module docs).
 fn network(
-    cu: Vec<NurbsCurve<3>>,
-    dv: Vec<NurbsCurve<3>>,
+    cu: &[NurbsCurve<3>],
+    dv: &[NurbsCurve<3>],
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -1284,6 +1312,24 @@ fn network(
             *slot = pair;
         }
     }
+    // Each family in its order along the first curve of the other that is no point; at a point
+    // the curves across have no order.
+    let first = |points: &[bool]| points.iter().position(|p| !p);
+    let u_order = order_along(&first(&pv).map_or_else(Vec::new, |l| {
+        pairs.iter().filter_map(|r| r.get(l).map(|p| p.1)).collect()
+    }));
+    let v_order = order_along(
+        &first(&pu)
+            .and_then(|k| pairs.get(k))
+            .map_or_else(Vec::new, |r| r.iter().map(|p| p.0).collect()),
+    );
+    let (cu, dv) = (reordered(cu, &u_order), reordered(dv, &v_order));
+    let (pu, pv) = (reordered(&pu, &u_order), reordered(&pv, &v_order));
+    let pairs: Vec<Vec<(f64, f64)>> = reordered(&pairs, &u_order)
+        .iter()
+        .map(|r| reordered(r, &v_order))
+        .collect();
+    let given = |order: &[usize], k: usize| order.get(k).copied().unwrap_or(k);
     let mut us = Vec::with_capacity(m);
     // Across one v-curve (the pin's `build` with one curve across): no order along the
     // u-curves, so each runs as the one before, whole; the common parameter is the mean of
@@ -1329,7 +1375,7 @@ fn network(
         us.push(if pu.get(k).copied().unwrap_or(false) {
             Strand::collapsed(c)?
         } else {
-            strand(c, own, k, zone)?
+            strand(c, own, given(&u_order, k), zone)?
         });
     }
     let mut vs = Vec::with_capacity(n);
@@ -1339,7 +1385,7 @@ fn network(
                 .first()
                 .and_then(|r| r.get(l))
                 .ok_or(defect("a v-curve's crossing"))?;
-            vs.push(from_held(d, t, m + l, zone)?);
+            vs.push(from_held(d, t, m + given(&v_order, l), zone)?);
             continue;
         }
         let own: Vec<f64> = pairs
@@ -1350,7 +1396,7 @@ fn network(
         vs.push(if pv.get(l).copied().unwrap_or(false) {
             Strand::collapsed(d)?
         } else {
-            strand(d, own, m + l, zone)?
+            strand(d, own, m + given(&v_order, l), zone)?
         });
     }
     // A point has no positions along it to average: it takes the common ones.
@@ -1399,7 +1445,43 @@ fn network(
         u_at,
         v_at,
         cross,
+        order: [u_order, v_order],
+        round: None,
     })
+}
+
+/// The curves of a family in their order along a curve that crosses them at `along` (the pin's
+/// `build`, which orders each family along the first curve of the other): as given where they
+/// already rise or fall, else rising, or falling where that keeps the first given before the
+/// last.
+fn order_along(along: &[f64]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..along.len()).collect();
+    let runs =
+        |by: fn(&f64, &f64) -> bool| along.windows(2).all(|w| matches!(w, [a, b] if by(a, b)));
+    if runs(f64::lt) || runs(f64::gt) {
+        return order;
+    }
+    let at = |k: &usize| along.get(*k).copied().unwrap_or(0.0);
+    order.sort_by(|a, b| at(a).total_cmp(&at(b)));
+    if at(&0) > at(&along.len().saturating_sub(1)) {
+        order.reverse();
+    }
+    order
+}
+
+/// `items` in `order`.
+fn reordered<T: Clone>(items: &[T], order: &[usize]) -> Vec<T> {
+    order
+        .iter()
+        .filter_map(|&k| items.get(k).cloned())
+        .collect()
+}
+
+/// `items`, one for each of `order`, back in the order given.
+fn as_given<T: Clone>(items: &[T], order: &[usize]) -> Vec<T> {
+    let mut at: Vec<(usize, &T)> = order.iter().copied().zip(items).collect();
+    at.sort_by_key(|x| x.0);
+    at.into_iter().map(|x| x.1.clone()).collect()
 }
 
 /// The strand of v-curve `index` across one held u-curve (the pin's `build` with one
@@ -1889,9 +1971,13 @@ fn exact(
         };
         b.push(c / d);
     }
-    let b0 = b.first().copied().ok_or(defect("a v-curve's scale"))?;
     let mut a = Vec::with_capacity(m);
     for k in 0..m {
+        // a loft of rings: no curve across to agree with
+        let Some(&b0) = b.first() else {
+            a.push(1.0);
+            continue;
+        };
         let (Some(c), Some(d)) = (w(&wc, k, 0), w(&wd, k, 0)) else {
             return Err(defect("a crossing's weights"));
         };
@@ -1934,12 +2020,16 @@ fn blend(
     grid: &[H],
     u_at: &[f64],
     v_at: &[f64],
+    round: bool,
     holds: Option<&Holds<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, Tols), PatchError> {
     let (m, n) = (us.len(), vs.len());
     let mut tols = [[None; 2]; 2];
+    if round {
+        return Ok((blend_round(us, vs, grid, u_at, v_at)?, tols));
+    }
     let (l1, l2, t, e) = if let Some(h) = holds {
         let (parts, held) = held_parts(us, vs, grid, u_at, v_at, h, budget, stop)?;
         tols = held;
@@ -1974,6 +2064,110 @@ fn blend(
     parts.extend(e);
     let surface = summed(&parts)?;
     Ok((surface, tols))
+}
+
+/// [`blend`] round a tube ([`rings`]): the operator across the v-curves is periodic, the last
+/// of them the first again, so the first and last columns of the surface's net are one.
+fn blend_round(
+    us: &[NurbsCurve<4>],
+    vs: &[NurbsCurve<4>],
+    grid: &[H],
+    u_at: &[f64],
+    v_at: &[f64],
+) -> Result<NurbsSurface<3>, PatchError> {
+    let (m, n) = (us.len(), vs.len());
+    let q = CROSS_DEGREE.min(m - 1);
+    let rows = CompatibleCurves::from_curves(us).map_err(PatchError::Compatible)?;
+    let l1 =
+        interpolate_rows(&rows, v_at, q, &Edge::Point, &Edge::Point).map_err(PatchError::Fit)?;
+    let mut parts = vec![l1];
+    if n > 0 {
+        let cols = CompatibleCurves::from_curves(vs).map_err(PatchError::Compatible)?;
+        let (knots, points, _) = cols.into_parts();
+        parts.push(skin_round(&points, &knots, u_at)?);
+        // the crossings along each u-curve, interpolated along v first
+        let mut along = Vec::with_capacity(n);
+        for l in 0..n {
+            let column: Vec<H> = (0..m)
+                .map(|k| grid.get(k * n + l).copied())
+                .collect::<Option<_>>()
+                .ok_or(defect("a crossing of the grid"))?;
+            let c = fit::interpolate(&column, v_at, q, &End::Point, &End::Point)
+                .map_err(|cause| {
+                    PatchError::Fit(SurfaceFitError::Fit {
+                        axis: ParamAxis::V,
+                        cause,
+                    })
+                })?
+                .into_curve()
+                .map_err(PatchError::Compatible)?;
+            along.push(c);
+        }
+        let along = CompatibleCurves::from_curves(&along).map_err(PatchError::Compatible)?;
+        let (knots, points, _) = along.into_parts();
+        parts.push(skin_round(&points, &knots, u_at)?);
+    }
+    let surface = match parts.as_slice() {
+        [one] => skin_surface(one)?,
+        _ => summed(&parts)?,
+    };
+    let net = surface.points();
+    let (nu, nv) = (net.nrows(), net.ncols());
+    let mut points = net.points().to_vec();
+    let first: Vec<[f64; 3]> = points.iter().take(nv).copied().collect();
+    for (slot, p) in points.iter_mut().skip((nu - 1) * nv).zip(first) {
+        *slot = p;
+    }
+    let net = Net::new(nu, nv, points).map_err(PatchError::Surface)?;
+    surface.with_points(net).map_err(PatchError::Surface)
+}
+
+/// The curves on `along`, their control points `points` one curve after another, skinned round
+/// `at` (0 to 1, the last curve the first again) by the periodic cubic; one curve and itself
+/// again is constant round.
+fn skin_round(points: &[H], along: &KnotVector, at: &[f64]) -> Result<NurbsSurface<4>, PatchError> {
+    let per = along.point_count();
+    let count = at.len().saturating_sub(1);
+    let mut knots = None;
+    let mut columns: Vec<Vec<H>> = Vec::with_capacity(per);
+    for j in 0..per {
+        let data: Vec<H> = points
+            .iter()
+            .skip(j)
+            .step_by(per)
+            .take(count)
+            .copied()
+            .collect();
+        if let [one] = data.as_slice() {
+            columns.push(vec![*one; CROSS_DEGREE + 1]);
+            continue;
+        }
+        let c = fit::interpolate_periodic(&data, at, CROSS_DEGREE).map_err(|cause| {
+            PatchError::Fit(SurfaceFitError::Fit {
+                axis: ParamAxis::U,
+                cause,
+            })
+        })?;
+        columns.push(c.points().to_vec());
+        if knots.is_none() {
+            let c = c.into_curve().map_err(PatchError::Compatible)?;
+            knots = Some(c.knot_vector().clone());
+        }
+    }
+    let knots = match knots {
+        Some(k) => k,
+        None => KnotVector::new(CROSS_DEGREE, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0])
+            .map_err(PatchError::Compatible)?,
+    };
+    let rows = knots.point_count();
+    let mut net = Vec::with_capacity(rows * per);
+    for i in 0..rows {
+        for c in &columns {
+            net.push(*c.get(i).ok_or(defect("a round skin's net"))?);
+        }
+    }
+    let net = Net::new(rows, per, net).map_err(PatchError::Surface)?;
+    NurbsSurface::new(knots, along.clone(), net, None).map_err(PatchError::Surface)
 }
 
 /// `parts[0] + parts[1] - parts[2] + parts[3..]`, homogeneous and polynomial, made compatible
@@ -2517,18 +2711,19 @@ impl Network {
         stop: &Stop,
     ) -> Result<Vec<SpanBound>, PatchError> {
         let mut out = Vec::with_capacity(self.us.len() + self.vs.len());
-        for (c, &v) in self.us.iter().zip(&self.v_at) {
+        for (k, (c, &v)) in self.us.iter().zip(&self.v_at).enumerate() {
             // across one v-curve a u-curve runs whole, its own parameter the surface's
-            let nodes: Vec<(f64, f64)> = nodes(&self.u_at).iter().map(|&u| (u, u)).collect();
-            out.push(bound(
-                surface,
-                c,
-                &nodes,
-                |x| [x, v],
-                accuracy,
-                budget,
-                stop,
-            )?);
+            let mut at = nodes(&self.u_at);
+            if self.round.is_some() {
+                // a ring has no straight correspondence to start from: a node at every knot
+                let kv = c.rail.knot_vector();
+                at.extend(kv.breakpoints().map(|(t, _)| unit_of(&c.rail, t)));
+                at.extend(surface.knots(ParamAxis::U));
+                at.sort_by(f64::total_cmp);
+                at.dedup();
+            }
+            let nodes: Vec<(f64, f64)> = at.iter().map(|&u| (u, u)).collect();
+            out.push(self.bound_u(k, c, surface, &nodes, v, accuracy, budget, stop)?);
         }
         for (d, &u) in self.vs.iter().zip(&self.u_at) {
             // across one held u-curve a v-curve runs whole, its own parameter the surface's
@@ -2544,6 +2739,30 @@ impl Network {
             )?);
         }
         Ok(out)
+    }
+
+    /// [`bound`] of the u-curve `k`, `c`, at the parameter `v`: a ring's is of the ring as it
+    /// was given, not as it was cut ([`rings::Given`]).
+    #[allow(clippy::too_many_arguments)]
+    fn bound_u(
+        &self,
+        k: usize,
+        c: &Strand,
+        surface: &NurbsSurface<3>,
+        nodes: &[(f64, f64)],
+        v: f64,
+        accuracy: Accuracy,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<SpanBound, PatchError> {
+        match &self.round {
+            Some(r) => r
+                .given
+                .get(k)
+                .ok_or(defect("a ring as given"))?
+                .bound(c, surface, nodes, v, accuracy, budget, stop),
+            None => bound(surface, c, nodes, |x| [x, v], accuracy, budget, stop),
+        }
     }
 }
 
@@ -2606,7 +2825,11 @@ fn refit(
             .map(|s| Monotone::with_end_factors(&at, &s.nodes(at.len()), factors(family)))
             .collect::<Result<Vec<_>, _>>()
     };
-    let (u_maps, v_maps) = (maps(&net.us, &net.u_at, 0)?, maps(&net.vs, &net.v_at, 1)?);
+    let u_maps = match &net.round {
+        Some(r) => r.maps.clone(),
+        None => maps(&net.us, &net.u_at, 0)?,
+    };
+    let v_maps = maps(&net.vs, &net.v_at, 1)?;
     let (u_crossed, v_crossed) = (crossed_at(&net.u_at), crossed_at(&net.v_at));
     let bases = [nodes(&net.u_at), nodes(&net.v_at)];
     let mut u_placed = Vec::with_capacity(net.us.len());
@@ -2633,6 +2856,7 @@ fn refit(
     // the zone is split whole (the other's curves stay as they are: the pin's fit refines each
     // direction's mesh on its own). More than `MAX_SPANS` spans a direction refuse.
     let [u_base, v_base] = &bases;
+    let u_base = net.round.as_ref().map_or(u_base, |r| &r.base);
     let mut meshes = [
         Mesh::new(u_base, REFIT_FIRST)?,
         Mesh::new(v_base, REFIT_FIRST)?,
@@ -2643,7 +2867,11 @@ fn refit(
         let [u_cut, v_cut] = &mut cut;
         let mut us = Vec::with_capacity(net.us.len());
         for p in &u_placed {
-            let c = refitted(p, held(0), &u_sites, ParamAxis::U)?;
+            let c = if net.round.is_some() {
+                refitted_round(p, &u_sites)?
+            } else {
+                refitted(p, held(0), &u_sites, ParamAxis::U)?
+            };
             p.misses(&c, &u_sites, zone, u_cut)?;
             us.push(c);
         }
@@ -2667,16 +2895,26 @@ fn refit(
         for row in &net.cross {
             grid.extend(row.iter().map(|&p| lift(p, 1.0)));
         }
-        let (surface, tols) = blend(&us, &vs, &grid, &net.u_at, &net.v_at, holds, budget, stop)?;
+        let (surface, tols) = blend(
+            &us,
+            &vs,
+            &grid,
+            &net.u_at,
+            &net.v_at,
+            net.round.is_some(),
+            holds,
+            budget,
+            stop,
+        )?;
         let mut bounds = Vec::with_capacity(us.len() + vs.len());
         let mut failed = None;
         let mut round = SpanBound::Bounded(Length::from_mm(0.0));
         // perf: SD150. At a strength the placements bend, and the certificate halves each piece
         // between nodes until the linear correspondence is within the zone (about 64% of the
         // PF1822 coons op, 12.9x the pin, which checks by samples).
-        for ((c, map), &v) in net.us.iter().zip(&u_maps).zip(&net.v_at) {
+        for (k, ((c, map), &v)) in net.us.iter().zip(&u_maps).zip(&net.v_at).enumerate() {
             let nodes = mapped(map, &u_sites, &surface, ParamAxis::U, c);
-            let b = bound(&surface, c, &nodes, |x| [x, v], accuracy, budget, stop)?;
+            let b = net.bound_u(k, c, &surface, &nodes, v, accuracy, budget, stop)?;
             round = worse(round, b);
             bounds.push(b);
             if !within(&[b], zone) {
@@ -2842,7 +3080,8 @@ impl<'s> Placed<'s> {
             .flatten()
             .next()
             .copied()
-            .ok_or(defect("a crossing point"))?;
+            // a ring of a loft, crossed nowhere, stays where it is
+            .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
         let mut shift: Vec<Vec3> = Vec::with_capacity(at.len());
         for k in known {
             let s = k.unwrap_or_else(|| shift.last().copied().unwrap_or(first));
@@ -2991,6 +3230,25 @@ fn refitted(
     let [start, end] = &held;
     let c = fit::interpolate(&points, sites, degree, start, end)
         .map_err(|cause| PatchError::Fit(SurfaceFitError::Fit { axis, cause }))?
+        .into_curve()
+        .map_err(PatchError::Compatible)?;
+    homogeneous(&c)
+}
+
+/// A ring refitted: its placed points at the `sites` (the last the first again) by the
+/// periodic cubic.
+fn refitted_round(placed: &Placed<'_>, sites: &[f64]) -> Result<NurbsCurve<4>, PatchError> {
+    let mut points = Vec::with_capacity(sites.len());
+    for &x in sites.iter().take(sites.len().saturating_sub(1)) {
+        points.push(placed.point(x)?.to_array());
+    }
+    let c = fit::interpolate_periodic(&points, sites, CROSS_DEGREE)
+        .map_err(|cause| {
+            PatchError::Fit(SurfaceFitError::Fit {
+                axis: ParamAxis::U,
+                cause,
+            })
+        })?
         .into_curve()
         .map_err(PatchError::Compatible)?;
     homogeneous(&c)

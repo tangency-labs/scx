@@ -7,11 +7,13 @@
 //!
 //! The block is 50 x 50 x 10, its top edge along `y` at `x = 0` rounded. The volume taken is
 //! 50 times the section's area: for a radius `r >= 10` the corner square's part outside the
-//! circle about `(r, 10 - r)`, `int_0^10 r - sqrt(r^2 - (z - 10 + r)^2) dz`.
+//! circle about `(r, 10 - r)`, `int_0^10 r - sqrt(r^2 - (z - 10 + r)^2) dz`. A round wider
+//! than the wall is asked to roll past its far edge ([`EdgeOverflow::RollPast`]): by default it
+//! keeps that edge on nets too (row `PF7782`, `net_walls_sized`). One as wide is asked by default.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, MadeFace, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, MadeFace, Size, blend_with};
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -138,7 +140,12 @@ fn rounds_at(body: &Brep, by: Vec3, r: f64, faces: usize, want: f64) {
             size: Size::Radius(mm(r)),
             section: Section::Circle,
         };
-        let built = within(proofs, |cx| blend(body, &[ask], cx))
+        // the size wanted of a wider round is the one rolled past the wall's far edge
+        let mut opts = BlendOptions::default();
+        if r > HIGH {
+            opts.edge_overflow = EdgeOverflow::RollPast;
+        }
+        let built = within(proofs, |cx| blend_with(body, &[ask], &opts, cx))
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let rounds: Vec<FaceId> = built.made.iter().map(MadeFace::face).collect();
         let got = built.done.body;

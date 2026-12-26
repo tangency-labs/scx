@@ -69,8 +69,10 @@ pub enum StitchRefusal {
     NotSolid {
         /// The sheet the entity is of.
         operand: Operand,
-        /// The sheet entity: an edge for [`SolidFault::Open`], [`SolidFault::Wire`] and
-        /// [`SolidFault::NotOrientable`], a vertex for [`SolidFault::LoneVertex`].
+        /// The sheet entity: an edge for [`SolidFault::Open`], [`SolidFault::Wire`],
+        /// [`SolidFault::NotOrientable`] and [`SolidFault::Spine`], a vertex for
+        /// [`SolidFault::LoneVertex`], a face for [`SolidFault::Sheet`] and
+        /// [`SolidFault::Crossing`].
         at: Entity,
         /// Why.
         why: SolidFault,
@@ -100,6 +102,18 @@ pub enum SolidFault {
     /// The faces round the edge cannot all have the material on one side: the closed
     /// sheet is one-sided (a Klein bottle's kind), or a face meets itself in one sense.
     NotOrientable,
+    /// An edge the solid shares between two faces that would keep more than two once the space
+    /// a sheet closes there is material: a sheet runs on past the closed space, or a partition
+    /// would stand in one solid (row PF6547).
+    Spine,
+    /// A face with material on neither side, beside a solid: its sheet is closed with no edge
+    /// left open, but is joined to no solid, and only a space closed off with a solid is made
+    /// material there (row PF6547).
+    Sheet,
+    /// A face that crosses another, where a sheet closes off a space with a solid: a second
+    /// sheet's, or a face of the solid, one the space would take the place of among them. Made
+    /// material, the space would count twice or cut into the solid (row PF6547).
+    Crossing,
 }
 
 impl SolidFault {
@@ -111,6 +125,9 @@ impl SolidFault {
             Self::Wire => "wire",
             Self::LoneVertex => "lone_vertex",
             Self::NotOrientable => "not_orientable",
+            Self::Spine => "spine",
+            Self::Sheet => "sheet",
+            Self::Crossing => "crossing",
         }
     }
 }
@@ -143,8 +160,9 @@ pub enum StitchUnsupported {
         why: EdgePending,
     },
     /// A sheet given for [`Want::Solid`](crate::Want::Solid) that is already (part of) a
-    /// solid: a region other than the outside, or a face with two shells. The stitch
-    /// orients sheets; merging solids is a boolean.
+    /// solid: a region other than the outside, or a face with two shells, where no sheet
+    /// joined to it closes a space with its faces. The stitch orients sheets; merging solids is
+    /// a boolean.
     SolidOperand {
         /// The sheet.
         operand: Operand,
@@ -171,7 +189,7 @@ pub enum StitchUnsupported {
     Nesting {
         /// The sheet of the inner closed sheet.
         operand: Operand,
-        /// The inner closed sheet's least face.
+        /// The inner closed sheet's least face; the lone vertex or the wire edge for one.
         at: Entity,
         /// What waits.
         why: NestingPending,
@@ -289,9 +307,15 @@ pub enum NestingPending {
     /// The point classifier could not name a region for another cause (no clean ray at a
     /// non-manifold point).
     Unclear,
-    /// Every vertex of the inner sheet lies on the outer one, or the containers do not
-    /// nest: the sheets touch.
+    /// Every vertex of the inner sheet lies on the outer one or is known too loosely to be off
+    /// it, or the containers do not nest: the sheets touch. Of a body, a lone vertex or a wire
+    /// beside a space a sheet closes off: it is not proved clear of the space's faces, which it
+    /// may touch or cross. Of a sheet's face at such a space: it is not settled whether it crosses
+    /// another, or it meets a face of the solid where no vertex they share holds it.
     Touching,
+    /// A body, a lone vertex or a wire lies in the space a sheet closes off with a solid it is
+    /// not joined to: made material, the space would bury it (row PF6547).
+    Buried,
 }
 
 impl NestingPending {
@@ -302,6 +326,7 @@ impl NestingPending {
             Self::Nurbs => "nurbs",
             Self::Unclear => "unclear",
             Self::Touching => "touching",
+            Self::Buried => "buried",
         }
     }
 }

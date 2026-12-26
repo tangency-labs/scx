@@ -14,7 +14,8 @@
 use std::sync::Arc;
 
 use scx_brep::op::Scratch;
-use scx_brep::{Brep, Document, Draft, FaceId};
+use scx_brep::{Brep, Document, Draft, EdgeShape, FaceId};
+use scx_curve::{Curve, Line};
 use scx_mass::{Mass, MassSpec, Placement, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -63,7 +64,11 @@ fn turn(angle: f64, shift: Vec3) -> Affine {
 
 /// `b` with every face of a curved kind on its exact rational net.
 fn on_nets(b: Brep) -> Brep {
-    swapped_for_nets(b, |s| !matches!(s, Surface::Plane(_)))
+    swapped_for_nets(b, curved)
+}
+
+fn curved(s: &Surface) -> bool {
+    !matches!(s, Surface::Plane(_))
 }
 
 fn swapped_for_nets(b: Brep, which: fn(&Surface) -> bool) -> Brep {
@@ -118,6 +123,16 @@ fn sources() -> Vec<(String, Brep)> {
         all.push((
             format!("{k:?}, loose"),
             finish(loose(k, 0, 1, 1e-4).unwrap()),
+        ));
+    }
+    for (k, how, which) in [
+        (Kind::Cylinder, "wall", curved as fn(&Surface) -> bool),
+        (Kind::Block, "whole", |_| true),
+    ] {
+        let b = finish(loose(k, 0, 1, 1e-4).unwrap());
+        all.push((
+            format!("{k:?}, loose, {how} on nets"),
+            swapped_for_nets(b, which),
         ));
     }
     all
@@ -183,6 +198,7 @@ fn a_copy_s_mass_from_its_source_s_is_its_own() {
                 .unwrap_or_else(|| panic!("{what}: declined"));
             assert_eq!(m.volume.to_bits(), own.volume.to_bits());
             assert_eq!(m.area.to_bits(), own.area.to_bits());
+            assert_eq!(m.area_edges.to_bits(), own.area_edges.to_bits());
             agrees(&what, &m, &copy);
         }
     }
@@ -299,6 +315,54 @@ fn the_bounds_hold_a_copy_well_off_its_image() {
         assert!(from.error.volume <= most, "{what}: {:e}", from.error.volume);
         // Over the accuracy asked: measured itself.
         assert!(own.placed(&at, accuracy(1e-9)).is_none(), "{what}");
+    }
+}
+
+/// A copy whose faces are its source's to the bit and whose edge is not (PF7143): the face the edge
+/// moved in ends at it, so the area changes though no patch did. The strips' share alone holds it,
+/// on planes and on nets, and with a corner moved too.
+#[test]
+fn a_strip_s_area_is_in_the_errors() {
+    let off = 1e-7;
+    // loose enough for strips, and so little that the corners' own stated error hides nothing
+    let block = finish(loose(Kind::Block, 0, 1, 1e-6).unwrap());
+    let nets = swapped_for_nets(block.clone(), |_| true);
+    for (what, source) in [("on planes", &block), ("on nets", &nets)] {
+        for corner in [false, true] {
+            let e = block.edges().next().unwrap();
+            let face = e.uses().next().unwrap().face();
+            let Surface::Plane(p) = face.surface() else {
+                panic!("a plane")
+            };
+            let mut d = source.edit();
+            let EdgeShape::Curve { curve, interval } = &mut d.edge_mut(e.id()).unwrap().shape
+            else {
+                panic!("a curve")
+            };
+            let Curve::Line(l) = &*curve else {
+                panic!("a line")
+            };
+            let (at, along) = (l.origin(), l.direction());
+            let length = along.length() * (interval.max() - interval.min());
+            let side = p.frame().z().as_vec().cross(along) * (off / along.length());
+            *curve = Curve::Line(Line::new(at + side, along).unwrap());
+            if corner {
+                let v = e.start().id();
+                d.vertex_mut(v).unwrap().point += side;
+            }
+            let copy = finish(d);
+            let own = measured(source, None);
+            let direct = measured(&copy, Some(own.about));
+            let moved = (direct.area - own.area).abs();
+            assert!(moved > 0.9 * off * length, "{what}: {moved:e}");
+            assert!(moved > 2.0 * (own.error.area + direct.error.area), "{what}");
+            let at = Placement::between(source, &copy, &Affine::IDENTITY).unwrap();
+            let from = own.placed(&at, accuracy(1.0)).unwrap();
+            agrees(what, &from, &copy);
+            let most = 300.0 * off * (length + own.reach);
+            assert!(from.error.area <= most, "{what}: {:e}", from.error.area);
+            assert!(own.placed(&at, accuracy(1e-10)).is_none(), "{what}");
+        }
     }
 }
 

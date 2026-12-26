@@ -1,0 +1,271 @@
+// Written for solidcorex. Apache-2.0.
+//! A round that has outgrown the arc beside its edge rolls on the smooth face beyond the arc
+//! (row `PF9047`, the pin's `supports_past_unmet_strip`), and a refusal that names a size
+//! does not call it the largest.
+//!
+//! The section is a square of 20 whose corner at the origin is cut by an arc r 5 about
+//! `(5, 3)`, tangent to the side `x = 0` at height 3 and meeting the floor `y = 0` at
+//! `(1, 0)`. Past r 4 no ball touches both the arc's cylinder, from inside, and the floor; from
+//! r 3 on the round is the one of the side and the floor, `r^2 (1 - pi / 4)` off the square
+//! corner less the part the arc has taken already. Closed forms, no kernel.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_make::{Span, extrude};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
+
+const H: f64 = 10.0;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// The upright prism on `segments`, 10 high.
+fn upright_prism(segments: Vec<Segment>) -> Brep {
+    let doc = Document::default();
+    let region = Region::new(segments, vec![], doc.resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(H));
+    extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The prism on the module's section.
+fn prism() -> Brep {
+    let q = Point2::new;
+    upright_prism(vec![
+        Segment::arc(q(5.0, 3.0), q(0.0, 3.0), q(1.0, 0.0), Sense::Forward),
+        Segment::line(q(1.0, 0.0), q(20.0, 0.0)),
+        Segment::line(q(20.0, 0.0), q(20.0, 20.0)),
+        Segment::line(q(20.0, 20.0), q(0.0, 20.0)),
+        Segment::line(q(0.0, 20.0), q(0.0, 3.0)),
+    ])
+}
+
+/// The one edge of `body` all of whose points `on` holds.
+fn edge_on(body: &Brep, on: impl Fn(Point3) -> bool) -> EdgeId {
+    let mut found = body.edges().filter(|e| match e.shape() {
+        EdgeShape::Curve { curve, interval } => [0.0, 0.3, 1.0]
+            .iter()
+            .all(|k| on(curve.point(interval.min() + k * interval.length()))),
+        EdgeShape::Collapsed => false,
+    });
+    let e = found.next().unwrap().id();
+    assert!(found.next().is_none());
+    e
+}
+
+/// The prism's edge beside the arc.
+fn upright(body: &Brep) -> EdgeId {
+    edge_on(body, |p| fmath::hypot(p.x - 1.0, p.y) < 1e-6)
+}
+
+fn vol(b: &Brep) -> f64 {
+    let accuracy = RelAccuracy::new(1e-11).unwrap();
+    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+    volume(b, accuracy, &mut scratch, &mut budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
+/// What the blend takes off, its body a clean solid.
+fn taken(body: &Brep, edge: EdgeId, size: Size, proofs: Proofs) -> Result<f64, InsertError> {
+    let out = blended(body, edge, size, proofs)?.done.body;
+    Ok(vol(body) - vol(&out))
+}
+
+/// The blend, its body a clean solid.
+fn blended(body: &Brep, edge: EdgeId, size: Size, proofs: Proofs) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let section = match size {
+        Size::Radius(_) => Section::Circle,
+        _ => Section::Chord,
+    };
+    let edges = vec![edge];
+    let out = blend(
+        body,
+        &[BlendAsk {
+            edges,
+            size,
+            section,
+        }],
+        &mut cx,
+    )?;
+    let report = scx_check::check(&out.done.body, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.list.is_empty(), "{report:?}");
+    Ok(out)
+}
+
+/// The square corner's part the arc has taken: 15 the box from the side to the arc's centre, less
+/// 6 the triangle under the sector and the sector.
+fn corner_gone() -> f64 {
+    15.0 - 6.0 - 12.5 * fmath::atan2(3.0, 4.0)
+}
+
+/// The round's area past r 3.
+fn round(r: f64) -> f64 {
+    r * r * (1.0 - 0.25 * PI) - corner_gone()
+}
+
+#[test]
+fn a_round_past_the_arc_beside_its_edge_rolls_on_the_side_beyond() {
+    let prism = prism();
+    let net = scx_bodyq::nurbs_twin(&prism, &[]).unwrap().body;
+    // 3.9 built before; from 4 on no ball touches both faces, and at 5 it is the arc itself
+    for r in [3.9, 4.0, 4.5, 5.0, 8.0, 19.9] {
+        let truth = H * round(r);
+        for body in [&prism, &net] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = taken(body, upright(body), Size::Radius(mm(r)), proofs)
+                    .unwrap_or_else(|e| panic!("r {r} {proofs:?}: {e:?}"));
+                assert!(
+                    (got - truth).abs() < 1e-5,
+                    "r {r} {proofs:?}: {got}, not {truth}"
+                );
+            }
+        }
+    }
+}
+
+/// The prism with the arc's mirror image in `x = y` on the other side of the edge, the edge, and
+/// its place `(t, t)`.
+fn between_arcs() -> (Brep, EdgeId, f64) {
+    let q = Point2::new;
+    // the arcs meet where (t - 5)^2 + (t - 3)^2 = 25
+    let t = 4.0 - 0.5 * 46.0_f64.sqrt();
+    let segments = vec![
+        Segment::arc(q(5.0, 3.0), q(0.0, 3.0), q(t, t), Sense::Forward),
+        Segment::arc(q(3.0, 5.0), q(t, t), q(3.0, 0.0), Sense::Forward),
+        Segment::line(q(3.0, 0.0), q(20.0, 0.0)),
+        Segment::line(q(20.0, 0.0), q(20.0, 20.0)),
+        Segment::line(q(20.0, 20.0), q(0.0, 20.0)),
+        Segment::line(q(0.0, 20.0), q(0.0, 3.0)),
+    ];
+    let body = upright_prism(segments);
+    let edge = edge_on(&body, |p| fmath::hypot(p.x - t, p.y - t) < 1e-6);
+    (body, edge, t)
+}
+
+/// Where the ball was read at sections, the body and the report say so in both modes; on the
+/// prism's own faces the arc is proved cleared, and no section is owed. That the ball on the two
+/// faces asked was not solved, so that the faces beyond were tried, is owed by itself.
+#[test]
+fn a_roll_read_at_sections_is_owed_and_a_proved_one_is_not() {
+    let prism = prism();
+    let net = scx_bodyq::nurbs_twin(&prism, &[]).unwrap().body;
+    let (two, between, _) = between_arcs();
+    let cases = [
+        ("prism", &prism, upright(&prism), false),
+        ("net", &net, upright(&net), true),
+        ("two arcs", &two, between, true),
+    ];
+    for (name, body, edge, sampled) in cases {
+        for r in [4.5, 8.0] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{name} r {r} {proofs:?}");
+                let out = blended(body, edge, Size::Radius(mm(r)), proofs).unwrap();
+                let noted: Vec<_> = (out.done.body.noted().iter())
+                    .filter_map(Basis::owed)
+                    .collect();
+                let warned = |owed: Owed| {
+                    (out.done.report.warnings.iter())
+                        .any(|w| w.kind == WarningKind::Sampled { owed })
+                };
+                assert_eq!(
+                    noted.contains(&Owed::RollSections),
+                    sampled,
+                    "{what}: {noted:?}"
+                );
+                assert_eq!(warned(Owed::RollSections), sampled, "{what}");
+                // at 4.5 the ball on the two faces asked is not solved, at 8 there is none
+                let unsolved = r < 5.0;
+                assert_eq!(
+                    noted.contains(&Owed::PinRetry),
+                    unsolved,
+                    "{what}: {noted:?}"
+                );
+                assert_eq!(warned(Owed::PinRetry), unsolved, "{what}");
+            }
+        }
+    }
+}
+
+/// An arc on each side of the edge, the second the first's mirror image in `x = y`: at 3.9 a ball
+/// that touches one side and the other arc's cylinder touches that past the arc, and only the
+/// two sides together carry it.
+#[test]
+fn a_round_past_the_arcs_on_both_sides_rolls_on_both_faces_beyond() {
+    let (body, edge, t) = between_arcs();
+    // below x = y the second arc's: the triangle (0, 0) (3, 0) (t, t) less the segment
+    let half = fmath::asin(0.1 * fmath::hypot(3.0 - t, t));
+    let gone = 2.0 * (1.5 * t - 12.5 * (2.0 * half - fmath::sin(2.0 * half)));
+    for r in [3.5, 3.9, 4.0, 5.0, 8.0] {
+        let truth = H * (r * r * (1.0 - 0.25 * PI) - gone);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = taken(&body, edge, Size::Radius(mm(r)), proofs)
+                .unwrap_or_else(|e| panic!("r {r} {proofs:?}: {e:?}"));
+            assert!(
+                (got - truth).abs() < 1e-5,
+                "r {r} {proofs:?}: {got}, not {truth}"
+            );
+        }
+    }
+}
+
+/// A chamfer of 17: one foot is 17 from the edge at `(1, 0)`, the other the arc's `5 asin 0.6` round
+/// and then up the side from `(0, 3)`, at `y = 20 - 5 asin 0.6`. The triangle to the corner, less
+/// what the arc has taken of it: 1500.862140 in all.
+#[test]
+fn a_chamfer_past_the_arc_beside_its_edge_stands_on_the_side_beyond() {
+    let body = prism();
+    let area = 0.5 * 18.0 * (20.0 - 5.0 * fmath::asin(0.6)) - corner_gone();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let size = Size::Chamfer(Chamfer::Equal(mm(17.0)));
+        let got = taken(&body, upright(&body), size, proofs)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        assert!(
+            (got - H * area).abs() < 1e-5,
+            "{proofs:?}: {got}, not {}",
+            H * area
+        );
+    }
+}
+
+/// A chamfer of 10 along the faces builds here and one of 25, longer than the sides, is refused,
+/// naming a size that builds, not the largest, and the refusal says no more.
+#[test]
+fn a_size_named_builds_and_is_not_said_to_be_the_largest() {
+    let body = prism();
+    let edge = upright(&body);
+    let chamfer = |d: f64| Size::Chamfer(Chamfer::Equal(mm(d)));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        assert!(taken(&body, edge, chamfer(10.0), proofs).is_ok());
+        let refused = taken(&body, edge, chamfer(25.0), proofs).unwrap_err();
+        let InsertError::TooLarge { fits, .. } = refused else {
+            panic!("{proofs:?}: {refused:?}");
+        };
+        assert!(fits > 0.0 && fits < 10.0, "{proofs:?}: {fits}");
+        assert!(taken(&body, edge, chamfer(fits), proofs).is_ok());
+        let said = refused.to_string();
+        assert!(said.contains("a larger size may too"), "{said}");
+    }
+}

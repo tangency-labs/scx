@@ -238,3 +238,120 @@ fn an_edge_shorter_than_the_stated_tolerance_lowers_the_source_reach() {
     let (r, finer) = one_edge(&doc, 0.01, ProvedTo::Document, 4e-3).reach();
     assert_eq!((r, finer), (Reach::document(ZONE), None));
 }
+
+/// A clamped spline of `degree` through control points in the plane `z = 0`, its knots evenly apart
+/// over `[0, end]`.
+fn clamped(degree: usize, end: f64, points: &[[f64; 2]]) -> Curve {
+    let spans = points.len() - degree;
+    let mut knots = vec![0.0; degree];
+    knots.extend((0..=spans).map(|i| end * i as f64 / spans as f64));
+    knots.extend(vec![end; degree]);
+    let points = points.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+    let knots = KnotVector::new(degree, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// The curve and interval of an edge as a file stating `stated` mm is read; `None` for one that is
+/// refused.
+fn read_at(
+    stated: f64,
+    curve: &Curve,
+    ends: [scx_num::vector3d::Point3; 2],
+    closed: bool,
+) -> Option<(Curve, Extent1d)> {
+    let shell = super::ShellSpec {
+        entity: 1,
+        role: crate::ShellRole::Outer,
+        reversed: false,
+    };
+    let doc = scx_brep::Document::default();
+    let mut asm = Assembler::new(
+        &doc,
+        crate::SolidOrSheet::Solid,
+        crate::Uncertainty::Stated(stated),
+        crate::ProvedTo::Document,
+        vec![shell],
+        None,
+    );
+    let start = asm.add_vertex(10, ends[0]).unwrap();
+    let end = if closed {
+        start
+    } else {
+        asm.add_vertex(11, ends[1]).unwrap()
+    };
+    let spec = super::EdgeSpec {
+        entity: 12,
+        curve_entity: 13,
+        curve: curve.clone(),
+        start,
+        end,
+        same_sense: true,
+    };
+    asm.add_edge(spec, &mut Budget::new(1 << 20), &Stop::new())
+        .ok()?;
+    let edge = asm.edges.first().unwrap();
+    Some((edge.curve.clone(), edge.interval))
+}
+
+/// The writer's reading of an edge ([`super::edge_as_read`]) is every reader's from the file's
+/// uncertainty to a hundred times it, or none: each edge that two of them read as two different
+/// curves or intervals has none (t2, 1308E), and so has any other of its kind.
+#[test]
+fn an_edge_as_read_is_the_same_for_every_reader() {
+    let p = |x: f64, y: f64| scx_num::vector3d::Point3::new(x, y, 0.0);
+    let origin = [p(0.0, 0.0); 2];
+    // The corner loop whose ends are each `d` from its vertex and `d * sqrt(2)` apart.
+    let corner = |d: f64| clamped(1, 1.0, &[[-d, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, -d]]);
+    // A spline 1e6 mm long, straight but for a middle point `h` off the line.
+    let long = |h: f64| clamped(2, 1e6, &[[0.0, 0.0], [5e5, h], [1e6, 0.0]]);
+    let to = |x: f64| [p(0.0, 0.0), p(x, 0.0)];
+    // An arch whose polygon steps back by `b` near its middle.
+    let arch = |b: f64| {
+        let points = [
+            [0.0, 0.0],
+            [1.0, 1.0],
+            [2.0, 1.0],
+            [2.0 - b, 1.0],
+            [3.0, 1.0],
+            [4.0, 0.0],
+        ];
+        clamped(2, 1.0, &points)
+    };
+    let four = [p(0.0, 0.0), p(4.0, 0.0)];
+    let bent = clamped(2, 1.0, &[[0.0, 0.0], [2.0, 5e-5], [4.0, 0.0]]);
+    let off = [p(0.0, 2.0), p(4.0, 2.0)];
+    // Each edge, whether it closes on one vertex, whether the writer has it, whether readers differ.
+    let rows = [
+        ("ends that meet", corner(7e-6), origin, true, true, false),
+        ("ends apart", corner(7.5e-6), origin, true, false, true),
+        ("a piece", long(5e-5), to(2e-3), false, true, false),
+        ("a short piece", long(0.0), to(5e-4), false, false, false),
+        (
+            "a short piece of a bow",
+            long(5e-5),
+            to(5e-4),
+            false,
+            false,
+            true,
+        ),
+        ("an arch", arch(-0.5), four, false, true, false),
+        ("a wiggle", arch(5e-5), four, false, false, true),
+        ("a bow", bent.clone(), four, false, true, false),
+        ("a bow far off", bent, off, false, false, true),
+    ];
+    for (what, curve, ends, closed, has, differ) in rows {
+        let file = crate::write::geometry::curve(&curve).unwrap();
+        let mut budget = Budget::unlimited();
+        let ours = super::edge_as_read(&file, ends, closed, 0.999e-5, &mut budget, &Stop::new());
+        assert_eq!(ours.is_some(), has, "{what}: {ours:?}");
+        let read = [1e-5, 2e-5, 1e-4, 1e-3].map(|u| read_at(u, &curve, ends, closed));
+        assert_eq!(
+            read.iter().any(|r| *r != read[0]),
+            differ,
+            "{what}: {read:?}"
+        );
+        if has {
+            assert_eq!(ours, read[0], "{what}");
+        }
+    }
+}

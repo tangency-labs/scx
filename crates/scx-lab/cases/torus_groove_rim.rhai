@@ -8,7 +8,7 @@
 // wherever the cube face meets the cylinder: there the rim chamfer's corner is between a plane, a
 // cylinder and the torus. The reference for the chamfer is D59: d along each face from the edge, held
 // at every station, the arcs mitred (rc 11, d 1, derived in PF5934: both rims 5566.97985 mm3, the flat
-// faces' arcs alone 5589.15429). Neither kernel reaches it: each takes one station per arc (PF1992),
+// faces' arcs alone 5589.15429). scx builds them (PF1992). Each kernel took one station per arc before,
 // scx 5569.615788 and 5589.190156, the pin 5570.447046 and 5590.353776 (docs/12
 // equal-chamfer-distance-held-at-one-station). Rounds build on both and agree to 1e-8 (r 1: 5620.306795).
 //
@@ -46,7 +46,7 @@
 //
 // One rim's chamfer 1 with the sphere (PF6575, a user's lower rim): D59 at every station removes
 // 29.65170, half of both rims' (the rims are mirror images; the feet stay on the torus band, 0.0054
-// short of the junction circle at the face middles), so 6516.026124. Neither kernel holds it (PF1992).
+// short of the junction circle at the face middles), so 6516.026124. The pin does not hold it.
 
 // The default is a point both kernels build (the viewer draws and compares each published case at
 // its defaults); the design point is gated beside it.

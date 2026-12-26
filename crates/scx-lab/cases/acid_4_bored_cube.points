@@ -1,0 +1,35 @@
+points 1
+pin d917cbe37f
+
+point bored_1e_5
+  note The acid test's stage 3: the last two bores 1e-5 above the others. scx refused it on 12-23 (PF7691) and builds it since. Derived volume 39190.472.
+  mode sample
+  param body cube
+  param lift 1e-5
+  param nurbs off
+  param rounds no
+  pin {"area":12216.850376250704,"edges":141,"faces":48,"outcome":"valid","rank":4,"vertices":91,"volume":39190.47150779164}
+  expect match
+
+point rounds
+  note Stage 6 with the bores level: the cube's twelve edges rounded 2. Derived volume 38789.150.
+  mode sample
+  param body cube
+  param lift 0.0
+  param nurbs off
+  param rounds yes
+  pin {"area":11800.283930154761,"edges":189,"faces":80,"outcome":"valid","rank":4,"vertices":107,"volume":38789.14985582582}
+  expect match
+
+point pair
+  note Open question: the test asks for one solid; the ball, set 1e-5 into the cylinder's end, stays a solid of its own on scx, and solidcore joins none of the three. Derived volume 9948.377.
+  row PF7694
+  mode sample
+  param body pair
+  param lift 0.0
+  param nurbs off
+  param rounds no
+  pin {"area":4398.2290867074935,"edges":11,"faces":8,"outcome":"valid","rank":4,"vertices":7,"volume":9948.376736366108}
+  expect known
+  scx {"area":4396.5326584206105,"edges":10,"faces":5,"outcome":"differs","rank":2,"vertices":6,"volume":9948.376730710826}
+  undecided pin

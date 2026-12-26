@@ -1763,3 +1763,134 @@ fn a_span_one_float_wide_is_not_judged_by_its_neighbour() {
         }
     }
 }
+
+/// The profile `(z, radius)` of knots `vk`, turned about z through `arcs` arcs of a quarter each.
+fn turned(profile: &[(f64, f64)], vk: Vec<f64>, arcs: usize) -> Surface {
+    let step = core::f64::consts::FRAC_PI_4;
+    let (mut pts, mut ws) = (Vec::new(), Vec::new());
+    for i in 0..=2 * arcs {
+        #[allow(clippy::cast_precision_loss)] // at most 8
+        let (s, c) = sin_cos(step * i as f64);
+        let (out, w) = if i % 2 == 0 { (1.0, 1.0) } else { (1.0 / H, H) };
+        for &(z, r) in profile {
+            pts.push([r * c * out, r * s * out, z]);
+            ws.push(w);
+        }
+    }
+    let mut uk = vec![0.0; 3];
+    for i in 1..arcs {
+        #[allow(clippy::cast_precision_loss)] // at most 4
+        uk.extend([i as f64; 2]);
+    }
+    #[allow(clippy::cast_precision_loss)] // at most 4
+    uk.extend([arcs as f64; 3]);
+    let (rows, n) = (2 * arcs + 1, profile.len());
+    let net = NurbsSurface::new(
+        KnotVector::new(2, uk).unwrap(),
+        KnotVector::new(vk.len() - n - 1, vk).unwrap(),
+        Net::new(rows, n, pts).unwrap(),
+        Some(Net::new(rows, n, ws).unwrap()),
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(net))
+}
+
+/// A profile `C2` or smoother at a knot is `G2` there, and so is its offset, whose curvature is
+/// `k / (1 - d k)`: the turned net's tangent and curvature agree across the profile's knots,
+/// and from a quartic on, `G3`, the curvature's slope too. The pin's
+/// `a_turned_net_is_curvature_continuous_where_its_cubic_profile_is` and
+/// `a_turned_net_keeps_third_order_continuity_where_its_profile_has_it`.
+#[test]
+fn an_offset_is_as_smooth_at_a_profile_s_knots_as_the_profile() {
+    let profile = [
+        (-10.0, 2.0),
+        (-7.0, 4.0),
+        (-3.0, 6.0),
+        (2.0, 6.5),
+        (6.0, 5.0),
+        (10.0, 2.0),
+    ];
+    for (p, inner) in [(3, vec![0.35, 0.6]), (4, vec![0.45])] {
+        let mut vk = vec![0.0; p + 1];
+        vk.extend(&inner);
+        vk.extend(vec![1.0; p + 1]);
+        let s = turned(&profile, vk, 2);
+        for d in [0.5, -0.5] {
+            let o = offset(&s, d).unwrap().expect("a revolution");
+            assert!(o.bound <= AIM, "{p} {d}: {}", o.bound);
+            for &v in &inner {
+                // The unit tangent, the curvature and its slope in arc length, in the meridian.
+                let jet = |side| {
+                    let j = o
+                        .surface
+                        .jet::<3>(Point2::new(0.3, v), [Approach::Above, side]);
+                    let at = o.surface.point(Point2::new(0.3, v));
+                    let r = hypot(at.x, at.y);
+                    let out = Vec3::new(at.x / r, at.y / r, 0.0);
+                    let part = |k| {
+                        let w = j.get(0, k).unwrap();
+                        (w.z, w.dot(out))
+                    };
+                    let [(a1, b1), (a2, b2), (a3, b3)] = [part(1), part(2), part(3)];
+                    let q = a1 * a1 + b1 * b1;
+                    let speed = q.sqrt();
+                    let k = (a1 * b2 - b1 * a2) / (q * speed);
+                    let turn = (a1 * b3 - b1 * a3) / (q * speed);
+                    let slope = (turn - 3.0 * k * (a1 * a2 + b1 * b2) / speed) / speed;
+                    ([a1 / speed, b1 / speed], k, slope)
+                };
+                let (b, a) = (jet(Approach::Below), jet(Approach::Above));
+                let what = format!("degree {p}, {d}, knot {v}: {b:?} {a:?}");
+                assert!(hypot(b.0[0] - a.0[0], b.0[1] - a.0[1]) <= 1e-12, "{what}");
+                assert!((b.1 - a.1).abs() <= 1e-9 * b.1.abs(), "{what}");
+                if p > 3 {
+                    assert!((b.2 - a.2).abs() <= 1e-8 * b.2.abs(), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// An elliptic wall, `10` by `10.01`, is no revolution however far from the origin it stands or
+/// however long it is (the pin's `an_extruded_ellipse_is_left_to_the_general_net` and
+/// `a_far_ellipse_is_not_taken_for_a_circle`).
+#[test]
+fn a_far_or_long_ellipse_is_not_taken_for_a_circle() {
+    for z in [[0.0, 1.0], [1e8, 1e8 + 1.0], [0.0, 1e8]] {
+        let pts = [(10.0, 0.0), (10.0, 10.01), (0.0, 10.01)]
+            .iter()
+            .flat_map(|&(x, y)| z.map(|z| [x, y, z]))
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, pts).unwrap(),
+            Some(Net::new(3, 2, vec![1.0, 1.0, H, H, 1.0, 1.0]).unwrap()),
+        )
+        .unwrap();
+        let o = offset(&Surface::Nurbs(Arc::new(net)), 0.1).unwrap();
+        assert!(o.is_none(), "{z:?}");
+    }
+}
+
+/// A profile of more spans than [`MAX_PIECES`] is offset: the checks' pool of halvings holds one
+/// for each of its spans and [`MAX_PIECES`] more.
+#[test]
+fn a_profile_of_more_spans_than_the_checks_may_add_is_offset() {
+    let n = 6000_u32;
+    assert!(n as usize > MAX_PIECES);
+    let k = |i: u32| f64::from(i) / f64::from(n);
+    let mut vk = vec![0.0; 2];
+    vk.extend((1..n).map(k));
+    vk.extend([1.0; 2]);
+    let profile: Vec<_> = (0..=n).map(|i| (20.0 * k(i), 10.0)).collect();
+    let o = offset(&turned(&profile, vk, 4), 0.5)
+        .unwrap()
+        .expect("a revolution");
+    assert!(o.bound <= AIM, "{}", o.bound);
+    for v in [0.0, 1e-5, 0.37, 1.0] {
+        let p = o.surface.point(Point2::new(0.3, v));
+        assert!((hypot(p.x, p.y) - 10.5).abs() <= o.bound + 1e-12, "{p:?}");
+        assert!((p.z - 20.0 * v).abs() <= o.bound + 1e-12, "{p:?}");
+    }
+}

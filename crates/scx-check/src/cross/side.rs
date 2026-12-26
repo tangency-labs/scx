@@ -109,7 +109,7 @@
 //! the intersector refused at a piece the size of the hole's radius.
 
 use core::cell::OnceCell;
-use scx_brep::{EdgeShape, Face, UseGeom};
+use scx_brep::{Edge, EdgeShape, Face, UseGeom};
 use scx_curve::Curve2;
 use scx_num::budget::Budget;
 use scx_num::expansion::Expansion;
@@ -118,10 +118,12 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_nurbs::KnotVector;
+use scx_nurbs_surface::bezier::{Hb, spans};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
+use scx_surface::parting::{Heights, height, parts, point, rounding};
 use scx_surface::rim_plane::{hulls_in_domain, past_boxes, past_hulls, rim_plane};
 
 /// Whether the plane of one of `a`, `b` meets the other, a NURBS surface, only within the
@@ -205,6 +207,161 @@ pub(super) fn meets_near_sides_only(
                 let room = Ivl::from(allowed).sub_ulp(Ivl::from(distance)).lo;
                 room >= 0.0 && fits(k, n.domain(), room)
             }))
+}
+
+/// Whether one of `faces` is a plane that the other, a NURBS face within its uv box of
+/// `boxes`, leaves along `edge` to one side, however slowly (`super` module doc, "A slow
+/// parting at higher order", row `PF7486`). `edge` runs along a side of that face's box, and
+/// the net is read from that side, where the edge itself is, through the first span that goes
+/// on past a cut's rounding ([`net_leaves`]).
+///
+/// It says the faces part and nothing of where they are within the allowance of each other,
+/// nor of the net past that span, which the search answers. `false` proves nothing.
+// perf: the net's heights once in interval arithmetic, on tied folds alone.
+pub(super) fn leaves_slowly(
+    faces: [Face<'_>; 2],
+    boxes: [Extent2d; 2],
+    edge: Edge<'_>,
+    zone: f64,
+) -> bool {
+    // How near a knot the side of the box stands, as a part of the box: a cut's rounding.
+    const ROUNDING: f64 = 1e-9;
+    let [a, b] = faces;
+    let [box_a, box_b] = boxes;
+    let (plane, face, n, over) = match (a.surface(), b.surface()) {
+        (Surface::Plane(p), Surface::Nurbs(n)) => (p, b, n, box_b),
+        (Surface::Nurbs(n), Surface::Plane(p)) => (p, a, n, box_a),
+        _ => return false,
+    };
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return false;
+    };
+    let Some(used) = edge.uses().find(|u| u.face().id() == face.id()) else {
+        return false;
+    };
+    let UseGeom::Pcurve { curve, .. } = used.geom() else {
+        return false;
+    };
+    let along = curve.enclose_over(interval.min(), interval.max());
+    let (lo, hi) = (over.min(), over.max());
+    let sides = [
+        (ParamAxis::U, along.x, lo.x, hi.x),
+        (ParamAxis::V, along.y, lo.y, hi.y),
+    ];
+    // the box's side the edge runs along: across which parameter, which end, and its room
+    let side = sides.into_iter().find_map(|(axis, x, lo, hi)| {
+        let near = ROUNDING * (hi - lo);
+        [(lo, false), (hi, true)]
+            .into_iter()
+            .find(|(at, _)| (x.lo - at).abs() <= near && (x.hi - at).abs() <= near)
+            .map(|(at, high)| {
+                let reach = if high {
+                    [x.hi, at - near]
+                } else {
+                    [x.lo, at + near]
+                };
+                (axis, reach, high)
+            })
+    });
+    let Some(side) = side else {
+        return false;
+    };
+    let f = plane.frame();
+    net_leaves((f.origin(), f.z().as_vec()), n, side, zone)
+}
+
+/// [`leaves_slowly`]'s reading of the net `n` against the plane `(o, z)`: past the side of
+/// the box across `axis` (its `high` end or its low one), which stands no farther out than
+/// `from`. Every span is read from the one holding `from` through the first that goes on
+/// inward past `to`: a knot nearer the side than a cut's rounding ends no reading, but the
+/// spans on both sides of it are read, for a parameter bounds no travel (a span 1e-10 wide may
+/// be as long as the next). `false` where `from` may be off the net's domain: on a periodic
+/// axis at all, for what is past an end there is the span at the other end, which no width in
+/// the parameter bounds; on any other by more than from it to `to`, the face being on the net.
+/// The height there is a sum of one polynomial across `axis` per
+/// row of controls along it, by functions that are nowhere negative and sum to 1. Each is
+/// within the rounding of the coordinates (no more than `zone`) over one stretch from the side
+/// and past it of one strict sign ([`parts`]), the same for all: so past the longest of those
+/// stretches the face is off the plane as far as is read, and before it no farther than that
+/// rounding on the other side of it.
+fn net_leaves(
+    (o, z): (Point3, Vec3),
+    n: &NurbsSurface<3>,
+    (axis, [from, to], high): (ParamAxis, [f64; 2], bool),
+    zone: f64,
+) -> bool {
+    let (p, knots) = (n.degree(axis), n.knots(axis));
+    let past = match n.period(axis) {
+        Some(_) => 0.0,
+        None => (to - from).abs(),
+    };
+    let domain = knots
+        .get(p)
+        .zip(knots.len().checked_sub(p + 1).and_then(|i| knots.get(i)));
+    if !domain.is_some_and(|(&lo, &hi)| lo - past <= from && from <= hi + past) {
+        return false;
+    }
+    let mut met = knots.windows(2).enumerate().filter_map(|(i, w)| match *w {
+        [s, t] if s < t => Some((i, s, t)),
+        _ => None,
+    });
+    // the spans at `from` and past `to`, in the order of the knots
+    let ends = if high {
+        let outer = met.clone().rfind(|&(_, s, _)| s < from);
+        met.rfind(|&(_, s, _)| s < to).zip(outer)
+    } else {
+        let outer = met.clone().find(|&(_, _, t)| t > from);
+        outer.zip(met.find(|&(_, _, t)| t > to))
+    };
+    let Some(((first, ..), (last, ..))) = ends else {
+        return false;
+    };
+    let Some(row) = first.checked_sub(p) else {
+        return false;
+    };
+    let Some(heights) = rough_heights((o, z), n) else {
+        return false;
+    };
+    let off = rounding(z, o, n.points().points()).min(zone);
+    let weights: Option<Vec<f64>> = n.weights().map(|w| w.rows().flatten().copied().collect());
+    let Some(window) = knots.get(row..=last + p + 1) else {
+        return false;
+    };
+    let cols = n.points().ncols();
+    let across = match axis {
+        ParamAxis::U => cols,
+        ParamAxis::V => n.points().nrows(),
+    };
+    let mut way = None;
+    for j in 0..across {
+        let line: Option<Vec<Hb>> = (row..=last)
+            .map(|k| {
+                let i = match axis {
+                    ParamAxis::U => k * cols + j,
+                    ParamAxis::V => j * cols + k,
+                };
+                let h = heights.get(i)?;
+                let w = weights.as_ref().map_or(Some(1.0), |w| w.get(i).copied())?;
+                Some(point(*h, w))
+            })
+            .collect();
+        let side = line.and_then(|line| {
+            let read = spans(window, p, &line);
+            let mut read = read
+                .iter()
+                .map(|(_, _, net)| Heights::new(net, high))
+                .collect::<Option<Vec<_>>>()?;
+            if high {
+                read.reverse();
+            }
+            parts(&read, off)
+        });
+        let Some(side) = side else { return false };
+        if *way.get_or_insert(side) != side {
+            return false;
+        }
+    }
+    way.is_some()
 }
 
 // A tangent rim can run into a pole. Its last column and both tangent
@@ -752,30 +909,18 @@ const SIDES: [Side; 8] = {
 /// enclosure of the exact height, wider than [`heights`]' bound. `None` where a control or
 /// weight is not finite or a weight is not positive, as there.
 fn rough_heights((o, z): (Point3, Vec3), n: &NurbsSurface<3>) -> Option<Vec<Ivl>> {
-    let (o, z) = ([o.x, o.y, o.z], [z.x, z.y, z.z]);
-    let height = |q: &[f64], w: f64| {
-        if !q.iter().all(|x| x.is_finite()) || !w.is_finite() || w <= 0.0 {
-            return None;
-        }
-        let mut h = Ivl::from(0.0);
-        for ((&qk, &ok), &zk) in q.iter().zip(&o).zip(&z) {
-            let d = Ivl::from(qk) - Ivl::from(w) * Ivl::from(ok);
-            h = h + d * Ivl::from(zk);
-        }
-        Some(h)
-    };
     let out: Option<Vec<Ivl>> = match (n.weighted_points(), n.weights()) {
         (Some(wp), Some(w)) => wp
             .rows()
             .flatten()
             .zip(w.rows().flatten())
-            .map(|(q, &w)| height(q, w))
+            .map(|(q, &w)| height((o, z), q, w))
             .collect(),
         _ => n
             .points()
             .rows()
             .flatten()
-            .map(|q| height(q, 1.0))
+            .map(|q| height((o, z), q, 1.0))
             .collect(),
     };
     let out = out?;
@@ -1203,6 +1348,167 @@ mod tests {
     /// The plane's point and unit normal, as the heights read them.
     fn at(p: &Plane) -> (Point3, Vec3) {
         (p.frame().origin(), p.frame().z().as_vec())
+    }
+
+    /// A wall past a floor's edge along `x`, its heights over the span `heights`, `width` long,
+    /// the edge on its low side or, `back`, on its high one. A floor's origin 1e9 along it
+    /// changes no height.
+    #[test]
+    fn a_wall_that_crosses_back_does_not_leave_its_floor() {
+        let mut faults = Vec::new();
+        for x in [0.0, 1e9] {
+            for width in [1.0, 1.0 / 64.0] {
+                for (d, dips) in [(0.0008, true), (5e-6, true), (0.0008, false), (5e-6, false)] {
+                    for (sign, back) in [(1.0, false), (1.0, true), (-1.0, false), (-1.0, true)] {
+                        // `3 d s^2 (2 s - 1)`, which crosses the floor at the middle, or
+                        // `3 d s^3`, which leaves it.
+                        let third = if dips { -d } else { 0.0 };
+                        let mut rows = [
+                            (0.0, 0.0),
+                            (width / 3.0, 0.0),
+                            (width * 2.0 / 3.0, third),
+                            (width, 3.0 * d),
+                        ];
+                        if back {
+                            rows.reverse();
+                        }
+                        let points = rows
+                            .iter()
+                            .flat_map(|&(t, z)| [0.0, 1.0].map(|y| [x + t, y, sign * z]))
+                            .collect();
+                        let u = vec![0.0, 0.0, 0.0, 0.0, width, width, width, width];
+                        let n = NurbsSurface::new(
+                            KnotVector::new(3, u).unwrap(),
+                            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                            Net::new(4, 2, points).unwrap(),
+                            None,
+                        )
+                        .unwrap();
+                        let floor = (Point3::new(x, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+                        let near = 1e-9 * width;
+                        let reach = if back {
+                            [width, width - near]
+                        } else {
+                            [0.0, near]
+                        };
+                        if net_leaves(floor, &n, (ParamAxis::U, reach, back), 1e-5) == dips {
+                            faults.push(format!(
+                                "x {x:e}, width {width}, d {d:e}, dips {dips}, sign {sign}, back {back}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(faults.is_empty(), "\n{}", faults.join("\n"));
+    }
+
+    /// A wall of two degree-five spans, the first 2^-32 wide and as long as the second, read
+    /// from either end. What the first does counts: a dip that crosses the floor before the
+    /// next span parts is no parting. A side at the knot or a cut's rounding to either side of
+    /// it is read with the flat span before it, and not with one that dips there.
+    #[test]
+    fn a_narrow_first_span_is_read_with_the_next() {
+        const NARROW: f64 = 1.0 / 4_294_967_296.0;
+        let dips = [0.0, 0.0, 0.0, -0.001, 0.001, 0.0];
+        let flat = [0.0; 6];
+        let parts = [0.0, 0.0, 0.0, 0.001, 0.002, 0.003];
+        let past = [0.0, 0.0, 0.0, 0.0, 1.0];
+        let back_down = [0.0, -0.01, -0.01, 0.0, 1.0];
+        let on = [0.003, 0.004, 0.005, 0.006, 1.0];
+        let shy = 1e-12;
+        let mut faults = Vec::new();
+        for (name, first, next, at, want) in [
+            ("dips", dips, past, 0.0, false),
+            ("flat", flat, past, 0.0, true),
+            ("parts", parts, on, 0.0, true),
+            ("parts and returns", parts, back_down, 0.0, false),
+            ("at the knot", dips, past, NARROW, true),
+            ("a flat one before", flat, past, NARROW - shy, true),
+            ("a dip before", dips, past, NARROW - shy, false),
+            ("past the knot", dips, past, NARROW + shy, true),
+        ] {
+            for back in [false, true] {
+                let mut rows: Vec<(f64, f64)> = first
+                    .into_iter()
+                    .chain(next)
+                    .zip(0_u8..)
+                    .map(|(z, i)| (f64::from(i) / 5.0, z))
+                    .collect();
+                let knot = if back { 1.0 - NARROW } else { NARROW };
+                let mut reach = [at, at + 1e-9];
+                if back {
+                    rows.reverse();
+                    reach = reach.map(|t| 1.0 - t);
+                }
+                let points = rows
+                    .iter()
+                    .flat_map(|&(x, z)| [0.0, 1.0].map(|y| [x, y, z]))
+                    .collect();
+                let u = [vec![0.0; 6], vec![knot; 5], vec![1.0; 6]].concat();
+                let n = NurbsSurface::new(
+                    KnotVector::new(5, u).unwrap(),
+                    KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                    Net::new(11, 2, points).unwrap(),
+                    None,
+                )
+                .unwrap();
+                let floor = (Point3::new(0.0, 0.0, 0.0), Vec3::Z);
+                if net_leaves(floor, &n, (ParamAxis::U, reach, back), 1e-5) != want {
+                    faults.push(format!("{name}, back {back}"));
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{faults:?}");
+    }
+
+    /// A closed net whose last span, 2^-32 wide and 1 long, dips below the floor and rises over
+    /// it before the seam, past which the first span parts. A side at that span's far end,
+    /// told past the seam, is not read by the first span; one at the seam is. Both ways round.
+    #[test]
+    fn a_side_past_a_closed_nets_seam_is_not_read() {
+        const NARROW: f64 = 1.0 / 4_294_967_296.0;
+        let head = (0_u8..8).map(|i| (1.0 + f64::from(i) / 7.0, if i == 7 { 1.0 } else { 0.0 }));
+        let back = (1_u8..8).map(|i| {
+            let t = f64::from(i) / 7.0;
+            (2.0 - 2.0 * t, 1.0 - t)
+        });
+        let tail = [0.0, 0.0, -0.001, 0.001, 0.0, 0.0, 0.0]
+            .into_iter()
+            .zip(1_u8..)
+            .map(|(z, i)| (f64::from(i) / 7.0, z));
+        let mut rows: Vec<(f64, f64)> = head.chain(back).chain(tail).collect();
+        let floor = (Point3::new(0.0, 0.0, 0.0), Vec3::Z);
+        for high in [false, true] {
+            let mut knots = [0.5, 1.0 - NARROW];
+            if high {
+                rows.reverse();
+                knots = [NARROW, 0.5];
+            }
+            let points = rows
+                .iter()
+                .flat_map(|&(x, z)| [0.0, 1.0].map(|y| [x, y, z]))
+                .collect();
+            let [a, b] = knots;
+            let u = [vec![0.0; 8], vec![a; 7], vec![b; 7], vec![1.0; 8]].concat();
+            let n = NurbsSurface::new(
+                KnotVector::new(7, u).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(22, 2, points).unwrap(),
+                None,
+            )
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+            assert!(n.period(ParamAxis::U).is_some());
+            let reads = |at: f64| {
+                let reach = [at, at + 5e-10].map(|t| if high { 1.0 - t } else { t });
+                net_leaves(floor, &n, (ParamAxis::U, reach, high), 1e-5)
+            };
+            assert!(!reads(-NARROW), "past the seam, high {high}");
+            assert!(!reads(-1e-14), "a rounding past the seam, high {high}");
+            assert!(reads(0.0), "at the seam, high {high}");
+        }
     }
 
     #[test]

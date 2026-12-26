@@ -6,8 +6,9 @@
 //! The body: a cylinder of radius 5 to z 12, its side a NURBS face with its seam at `s`
 //! degrees, under a ridge roof (two planes through y = 0, z = 8, slopes 0.6 each side).
 //! The whole rim is chamfered 1. The ridge's ends are sharp corners, so each plane's rim is
-//! its own chain, and the seam splits one of them in two. Truth: the seam-free body, which
-//! the pin builds with the seam at a ridge end (`s` = 0), 501.910445313506; the pin's own
+//! its own chain, and the seam splits one of them in two. Truth: the seam-free body with 1
+//! held along each face at every station ([`SEAM_FREE`]). The pin keeps each chain's middle
+//! offsets, 501.910445313506 with the seam at a ridge end (`s` = 0); the pin's own
 //! answers move with `s` (508.578126 at 30, 507.374545 at 60, 505.697201 at 90), as scx's
 //! did before (docs/12 `chamfer-wedge-at-link-middle`).
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -25,14 +26,20 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
-/// The pin's seam-free body (seam at a ridge end), probe at the pin 45f4a1dfd5.
-const SEAM_FREE: f64 = 501.910_445_313_506;
+/// The held chamfer's volume (rulings D59, D70 = B): on each half `y >= 0` the rim is
+/// `(5 cos t, 5 sin t, 8 - 3 sin t)`, and at every station the section square to it is the
+/// corner between the slope's line and the cylinder's ellipse arc, each 1 long from the rim,
+/// cut by the chord. Its integral along the rim, run on past the ridge and clipped by the
+/// mirror plane `y = 0` (the mitre), with `|X_t . (X_l x X_s)|` for the measure: Chebyshev in
+/// `t`, Gauss-Legendre in the section, 60 and 90 stations agree to 1e-9. The body before is
+/// `200 pi - 100`.
+const SEAM_FREE: f64 = 513.349_070_401;
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut PlainCx::new().cx(&Document::default()))
@@ -154,32 +161,51 @@ fn rim(body: &Brep) -> Vec<EdgeId> {
 }
 
 fn chamfered(seam: f64) -> Brep {
-    let body = roofed(seam);
+    chamfered_to(seam, Document::default().resolution().zone().mm())
+}
+
+/// [`chamfered`] at the resolution `res`.
+fn chamfered_to(seam: f64, res: f64) -> Brep {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(res)).unwrap());
+    let body = roofed(seam).edit().finish(&doc).unwrap().0;
     let ask = BlendAsk {
         edges: rim(&body),
         size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
         section: Section::Chord,
     };
-    let made = with_cx(|cx| blend(&body, &[ask], cx)).unwrap();
+    let made = blend(&body, &[ask], &mut PlainCx::new().cx(&doc)).unwrap();
     let b = made.done.body;
-    let found = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+    let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(
         found.class == Class::Solid && found.list.is_empty() && found.undecided.is_empty(),
-        "seam {seam}: not Full-clean: {found:?}"
+        "seam {seam} to {res}: not Full-clean: {found:?}"
     );
     b
 }
 
-/// The seam splits one plane's rim off its middle: the chamfer is the seam-free one, to the
-/// trace's sampled accuracy (within 5e-8 relative; the per-link reading was 1.3% apart).
+/// The area of the two halves' nets: the chord between the feet times the rim's speed over each
+/// half turn (the clip at the ridge left out).
+const NETS: f64 = 2.0 * 27.465_5;
+
+/// The seam splits one plane's rim off its middle: the chamfer is the seam-free one (the
+/// per-link reading was 1.3% apart). It is a traced net, each point of it within the accuracy
+/// asked of the exact surface, so the volume is owed to that accuracy times the nets' area
+/// ([`NETS`]): 5.5e-4 at 1e-5, 1.1e-5 at 2e-7. The miss is the trace's alone where it falls with
+/// the accuracy: at the finest it is at most a quarter of the worst at the two coarsest.
 #[test]
 fn a_seam_off_the_rims_middle_leaves_the_chamfer_seam_free() {
     for seam in [30.0, 60.0, 150.0, -60.0, 95.0] {
-        let v = volume_of(&chamfered(seam));
-        let rel = (v - SEAM_FREE) / SEAM_FREE;
+        let misses = [1e-5, 5e-6, 1e-6, 2e-7].map(|acc| {
+            let miss = volume_of(&chamfered_to(seam, acc)) - SEAM_FREE;
+            assert!(
+                miss.abs() <= acc * NETS,
+                "seam {seam} to {acc}: off {miss:e}"
+            );
+            miss.abs()
+        });
         assert!(
-            rel.abs() < 5e-8,
-            "seam {seam}: {v} vs {SEAM_FREE} ({rel:e})"
+            misses[3] <= 0.25 * misses[0].max(misses[1]),
+            "seam {seam}: the misses do not fall: {misses:?}"
         );
     }
 }

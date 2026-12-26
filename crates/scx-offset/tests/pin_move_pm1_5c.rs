@@ -466,11 +466,12 @@ fn thin_rims_move_in_by_their_area_times_the_depth() {
 /// far"); the kernel has no such refusal and its answer is the geometry, checked here (the
 /// premise of a typed refusal is stale). The wall stands 8.5 above the cup's floor. Moved in
 /// `d` the rim's ring column, `d` deep, is cut away: up to 8.5 the wall shortens; at 8.5 the
-/// wall is gone and the body is the 30 x 20 x 1.5 floor; past it the ring steps down into the
-/// floor round the island of the cavity's floor; at 10 (the whole height) and beyond only that
-/// 27 x 17 x 1.5 island is left. Each is `cup - area . min(d, 10)`, solid.
+/// wall is gone and the body is the 30 x 20 x 1.5 floor. Past it the cavity's floor, inside the
+/// rim's outline, goes along (rows PF8476 and PF8492), as under any hole, and no island of it stays:
+/// `600 (10 - d)`. At 10 (the whole height) and beyond nothing is left, and the
+/// refusal says how far it can go.
 #[test]
-fn a_rim_moved_in_past_the_walls_depth_cuts_the_ring_column() {
+fn a_rim_moved_in_past_the_walls_depth_takes_the_floor_along() {
     let b = block([0.0; 3], [30.0, 20.0, 10.0]);
     let top = flat_at(&b, 10.0);
     let cup = with_cx(|cx| shell(&b, &[top], mm(-1.5), Join::Extend, cx))
@@ -478,13 +479,27 @@ fn a_rim_moved_in_past_the_walls_depth_cuts_the_ring_column() {
         .body;
     let rim = flat_at(&cup, 10.0);
     let area = 30.0 * 20.0 - 27.0 * 17.0;
-    for d in [8.4, 8.5, 8.6, 9.0, 9.9, 10.0, 10.5, 20.0] {
+    for d in [8.4, 8.5, 8.6, 9.0, 9.9] {
         let got = with_cx(|cx| offset_faces(&cup, &[(rim, mm(-d))], Join::Extend, cx))
             .unwrap_or_else(|e| panic!("rim moved in {d}: {e:?}"))
             .body;
         let what = format!("rim moved in {d}");
         assert_eq!(class(&got), Class::Solid, "{what}");
-        close(&what, vol(&got), vol(&cup) - area * f64::min(d, 10.0), 1e-9);
+        let shortened = vol(&cup) - area * d;
+        let left = if d > 8.5 {
+            600.0 * (10.0 - d)
+        } else {
+            shortened
+        };
+        close(&what, vol(&got), left, 1e-9);
+    }
+    for d in [10.0, 10.5, 20.0] {
+        let got = with_cx(|cx| offset_faces(&cup, &[(rim, mm(-d))], Join::Extend, cx));
+        assert!(
+            matches!(got, Err(OffsetError::NoRoom { .. } | OffsetError::NoSolid)),
+            "rim moved in {d}: {:?}",
+            got.map(|d| vol(&d.body))
+        );
     }
     close(
         "the wall gone",

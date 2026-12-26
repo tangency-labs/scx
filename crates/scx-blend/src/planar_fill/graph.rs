@@ -23,6 +23,17 @@
 //! ([`affine_solutions`]). On a face the fill's boundary is the hole's spring, the parabola
 //! of its rails' ends and crossing, cubic.
 //!
+//! **A sharp edge between two rounds (row `PF8521`)** is a round of radius 0: its section is
+//! the point `C*` where the edge ends ([`FillSide::section`] of one point), its rails both the
+//! edge. Its setback patch's rows 0 and 1 lie on the edge, row 0 at `C*`, so the fill rounds
+//! the edge off with a radius that falls to 0 there: both faces' tangent planes meet in the
+//! edge at `C*`, and everywhere past it the fill is tangent to each.
+//!
+//! **No deeper than the ball (row `PF8521`).** A corner of two rounds and a sharp edge is asked
+//! to hold a point, the one nearest the corner on the ball that would round all three edges
+//! (`holds`): the fill passes it on the corner's side. That is one more row of the programme,
+//! linear in the heights as the point's place in the axis plane is fixed.
+//!
 //! **Shaped.** Of the heights that meet the conditions the fill takes the one of least bending
 //! energy that meets the sector conditions ([`super::sector`]), by the dual method
 //! ([`dual_qp`]), and certifies it ([`super::certify::certified_convex`]) before it is
@@ -75,7 +86,7 @@ fn refuse(why: PlanarFillRefusal) -> FillError {
 
 /// The faces' planes' common point, least squares by Cramer's rule; `None` where the normal
 /// matrix's determinant is at most `1e-12` (the pin's `faces_common_point`).
-fn common_point(faces: &[FacePlane]) -> Option<Point3> {
+pub(crate) fn common_point(faces: &[FacePlane]) -> Option<Point3> {
     let mut a = [[0.0; 3]; 3];
     let mut b = [0.0; 3];
     for face in faces {
@@ -171,7 +182,8 @@ pub(crate) struct Frame {
 }
 
 /// The G1 fill of the rounds and planes of `sides`, in their cycle (module docs), within
-/// `tolerance`. Each degree tried is one unit of `work`, and each net certified one more.
+/// `tolerance`, passing `holds` on the corner's side where it is given and lies over the base
+/// points' polygon. Each degree tried is one unit of `work`, and each net certified one more.
 ///
 /// # Errors
 ///
@@ -183,6 +195,7 @@ pub(crate) struct Frame {
 pub(crate) fn graph_fill(
     sides: &[FillSide],
     tolerance: f64,
+    holds: Option<Point3>,
     work: &mut Work<'_>,
 ) -> Result<GraphFill, FillError> {
     let n = sides.len();
@@ -221,8 +234,11 @@ pub(crate) fn graph_fill(
         .collect::<Result<Vec<_>, _>>()?;
     let e = certify::axis(&local).ok_or_else(|| refuse(PlanarFillRefusal::MixedConvexity))?;
     let frame = frame(e)?;
-    let domain = domain(&rails, &frame)?;
+    let domain = domain(&rails, &frame, tolerance)?;
     let kernel = kernels(&domain)?;
+
+    let held = holds.and_then(|p| domain.over(&frame, p - o));
+    let points: Vec<bool> = local.iter().map(|s| s.section.len() == 1).collect();
 
     let mut top: Option<Vec<HomNet>> = None;
     for d in core::iter::once(TOP).chain(ACROSS..TOP) {
@@ -237,11 +253,36 @@ pub(crate) fn graph_fill(
         if directions.is_empty() {
             continue;
         }
-        let Ok(curv) = curvatures(&patches, e, DEPTH)? else {
+        let Ok(mut curv) = curvatures(&patches, e, DEPTH)? else {
             return Err(refuse(PlanarFillRefusal::MayFold));
         };
+        // a patch at a sharp edge's end is bent as its quotients are (`certify`, module docs)
+        for (c, _) in curv.iter_mut().zip(&points).filter(|(_, point)| **point) {
+            let f = &mut c.fundamentals;
+            for ((zero, per), k) in f
+                .at_zero
+                .iter_mut()
+                .zip(&mut f.per_unknown)
+                .zip(certify::POINT_ORDERS)
+            {
+                for t in core::iter::once(zero).chain(per) {
+                    *t = certify::off_point(t, k)?.0;
+                }
+            }
+        }
         let (gm, g) = energy(&patches, e, unknowns, &origin, &directions)?;
-        let rows = SectorRows::new(&patches, &curv, &kernel, &origin, &directions, 1.0)?;
+        let mut rows = SectorRows::new(&patches, &curv, &kernel, &origin, &directions, 1.0)?;
+        if let Some((at, height)) = held {
+            // the fill's height there, h, is linear in the unknowns: -h >= -height
+            let powers: Vec<f64> = monomials(d)
+                .map(|(a, b)| powi(at[0], a) * powi(at[1], b))
+                .collect();
+            let of = |y: &[f64]| powers.iter().zip(y).map(|(p, y)| p * y).sum::<f64>();
+            rows.hold(
+                directions.iter().map(|z| -of(z)).collect(),
+                of(&origin) - height,
+            );
+        }
         // dual_qp fails only on dimensions or a table read past its end, both fixed by the
         // construction above; an infeasible or stalled programme is an outcome
         let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
@@ -261,7 +302,7 @@ pub(crate) fn graph_fill(
             continue;
         };
         let marks = certify::sides_on_planes(&local, &nets);
-        if !certify::certified_convex(&nets, &marks, e, work)? {
+        if !certify::certified_convex_ending(&nets, &marks, &points, e, work)? {
             continue;
         }
         if d == TOP {
@@ -386,7 +427,7 @@ pub(super) fn rails_cross(
 /// The base points, the fields across them and the rails' distances to their crossings
 /// (module docs; the pin's spring curve on face `m`: the parabola of patch `m`'s rail end
 /// `Pa`, patch `m - 1`'s `Pb` and their crossing `X`, its middle the base point).
-fn domain(rails: &[Rail], frame: &Frame) -> Result<Domain, FillError> {
+fn domain(rails: &[Rail], frame: &Frame, tolerance: f64) -> Result<Domain, FillError> {
     let n = rails.len();
     let mut xi = vec![[0.0; 2]; n];
     let mut sigma = vec![[0.0; 2]; n];
@@ -416,6 +457,13 @@ fn domain(rails: &[Rail], frame: &Frame) -> Result<Domain, FillError> {
         let before = to_x.get_mut(mp).ok_or(defect("a base point"))?;
         before[1] = t / rb.speeds[1];
     }
+    // on a sharp edge the distances are only the speed the fill leaves its end with, along
+    // the edge: two within the tolerance are one place
+    for (x, _) in to_x.iter_mut().zip(rails).filter(|(_, r)| r.h0.len() == 1) {
+        if (x[0] - x[1]).abs() <= tolerance {
+            *x = [(x[0] + x[1]) * 0.5; 2];
+        }
+    }
     #[allow(clippy::cast_precision_loss)] // the count of a corner's rounds
     let nf = n as f64;
     let centre = xi
@@ -440,6 +488,32 @@ fn domain(rails: &[Rail], frame: &Frame) -> Result<Domain, FillError> {
         rho,
         scaled,
     })
+}
+
+/// `x` to the power `n`.
+fn powi(x: f64, n: usize) -> f64 {
+    (0..n).fold(1.0, |p, _| p * x)
+}
+
+impl Domain {
+    /// The point `p` (about the faces' common point) in the scaled axis plane and its height
+    /// along the axis, where it lies over the polygon of the base points.
+    fn over(&self, frame: &Frame, p: Vec3) -> Option<(P2, f64)> {
+        let [x, y] = frame.in_plane(p);
+        let at = [
+            (x - self.centre[0]) / self.rho,
+            (y - self.centre[1]) / self.rho,
+        ];
+        let next = self.scaled.iter().cycle().skip(1);
+        let mut turns = self
+            .scaled
+            .iter()
+            .zip(next)
+            .map(|(a, b)| (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]));
+        let first = turns.next()?;
+        let inside = first != 0.0 && turns.all(|t| t * first > 0.0);
+        inside.then(|| (at, p.dot(frame.e)))
+    }
 }
 
 /// Each patch's singular direction: none for a setback patch; for interior part `q` the
@@ -503,6 +577,9 @@ fn patches(
         let lam =
             Bernstein2::new(0, 1, vec![to_x[0] / across, to_x[1] / across]).map_err(algebra)?;
         let row0 = raised(&rail.h0, qv)?;
+        // a sharp edge's rails are the edge itself: where they are met at one place the row is
+        // one point too, exactly
+        let one_crossing = rail.h0.len() == 1 && to_x[0] == to_x[1];
         let mut moved = vec![[0.0; 4]; qv + 1];
         for c in 0..4 {
             let part: Vec<f64> = rail
@@ -519,6 +596,9 @@ fn patches(
                     *slot = x;
                 }
             }
+        }
+        if one_crossing && let Some(&first) = moved.first() {
+            moved.fill(first);
         }
         let row1: Vec<[f64; 4]> = row0
             .iter()

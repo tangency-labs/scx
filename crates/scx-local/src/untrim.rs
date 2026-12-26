@@ -30,13 +30,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Outcome, Report};
-use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeUse, Face, FaceId, LoopRecord, VertexId};
+use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeUse, Face, FaceId, LoopRecord, VertexId, Voids};
 use scx_make::{Bound, MakeError, face};
 use scx_num::extent2d::Extent2d;
 use scx_surface::Surface;
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
-use crate::remove::{NoItems, open_up};
+use crate::remove::NoItems;
 
 /// A loop of a face, by its place among the face's loops: `0` is the outer loop, so a hole's
 /// is one or more. An id names a loop of the body it was read from.
@@ -203,7 +203,7 @@ pub fn untrim(
     let mut draft = body.edit();
     if copied_out {
         let others: BTreeSet<FaceId> = body.faces().map(Face::id).filter(|&f| f != face).collect();
-        open_up(&mut draft, body, &others, &BTreeSet::new())?;
+        draft.remove_faces(&others, &BTreeSet::new(), &BTreeSet::new(), Voids::Joined)?;
     }
     let mut loops: Vec<LoopRecord> = Vec::with_capacity(1 + stay.len());
     let mut dropped: BTreeSet<EdgeId> = BTreeSet::new();

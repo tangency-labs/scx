@@ -20,7 +20,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::curvature::{inner_jump, outer_jump};
 use super::hermite::{Hermite, add, bezier, end_derivatives, hermite, hermite_net, scale, sub};
-use super::join::{Beside, Edge, facing_against, outer_tangency, tangency};
+use super::join::{Beside, Edge, G1_ANGLE, facing_against, outer_tangency, tangency};
 use super::on_curved::{off_apex, tangent_field, twist_on};
 use super::rolling::Rolling;
 use super::{
@@ -397,16 +397,10 @@ fn build(
     let cos = scx_num::fmath::cos(2.0 * core::f64::consts::PI / k);
     let beta1 = -2.0 * cos;
     let lambda = cos / (1.0 + cos);
-    // Projected onto side j's neighbour's tangent directions at its middle, where given.
-    let onto = |j: usize, d: H| -> Result<H, PatchError> {
-        let Some(nbs) = neighbours else {
-            return Ok(d);
-        };
-        let (Some(nb), Some((_, m, _))) = (nbs.get(j), halves.get(j)) else {
-            return Err(defect("a side's neighbour"));
-        };
-        Ok(tangent_to(nb, project(*m), d))
-    };
+    // The cusps made by the law of row PF7557, if the corner is: else as at any other corner.
+    let cusps = made_cusps(&halves, neighbours, c, &spokes);
+    let cusp = |k: usize| cusps.get(k % n).copied().flatten();
+    let onto = |j: usize, d: H| onto(&cusps, &halves, neighbours, j, d);
     let mut inner_curves = Vec::with_capacity(n);
     let mut leads = Vec::with_capacity(n);
     for (j, (_, m, _)) in halves.iter().enumerate() {
@@ -424,25 +418,42 @@ fn build(
                 return Err(PatchError::Unsupported(PatchUnsupported::Lead(j)));
             }
         }
-        inner_curves.push(bezier(vec![
-            *m,
-            add(*m, scale(0.25, lead)),
-            add(c, scale(0.5, e)),
-            add(c, scale(0.25, e)),
-            c,
-        ])?);
+        inner_curves.push(bezier(inner_poles(*m, lead, c, e).to_vec())?);
     }
     // Across L_k: into patch k (`plus`) and into patch k - 1 (`minus`).
     let mut plus = Vec::with_capacity(n);
     let mut minus = Vec::with_capacity(n);
-    for (j, ((a, _, b), l)) in halves.iter().zip(&inner_curves).enumerate() {
+    for (j, ((a, m, b), l)) in halves.iter().zip(&inner_curves).enumerate() {
         let [b0, _] = end_derivatives(b)?;
         let [_, a1] = end_derivatives(a)?;
         let (e, next, before) = (spoke(j)?, spoke(j + 1)?, spoke(j + n - 1)?);
         // The twists into patch j, toward the next spoke, and into patch j - 1, toward the one
         // before: each made from its own side's data alone.
-        let mut ahead = onto(j, sub(next, b0))?;
-        let mut behind = onto(j, add(before, a1))?;
+        // Into a patch with a cusp it is the bilinear twist of the patch's corners: the spokes
+        // stand evenly round the centre, and beside a cusp the sides' middles do not.
+        let bilinear = |tip: Option<&H>, k: usize| -> Result<H, PatchError> {
+            let (Some(tip), Some((_, other, _))) = (tip, halves.get(k % n)) else {
+                return Err(defect("a cusp's corners"));
+            };
+            Ok(sub(add(*m, *other), add(*tip, c)))
+        };
+        let into = [cusp(j).is_some(), cusp(j + n - 1).is_some()];
+        let mut ahead = onto(
+            j,
+            if into[0] {
+                bilinear(b.points().last(), j + 1)?
+            } else {
+                sub(next, b0)
+            },
+        )?;
+        let mut behind = onto(
+            j,
+            if into[1] {
+                bilinear(a.points().first(), j + n - 1)?
+            } else {
+                add(before, a1)
+            },
+        )?;
         // beside a cone or a sphere a twist keeps the lead tangent along the side too
         if let (Some(nb), Some(&lead), Some(&p)) = (
             neighbours.and_then(|nbs| nbs.get(j)),
@@ -456,7 +467,8 @@ fn build(
         // The cubic into each patch from its own data; the G1 sum gives the other patch a
         // quartic for it. Each takes the mean of its own cubic and what the other's leaves it,
         // so the two still sum to `beta L_j'` and the sides taken the other way round make the
-        // same patch (row PF6893).
+        // same patch (row PF6893). Beside a cusp the narrow patch takes `NARROW_SHARE` of its own
+        // cubic, and the patch across the side what that leaves (row PF7557).
         let g = sub(b0, a1);
         let own = hermite(b0, ahead, next, scale(lambda, add(e, next)))?;
         let other = hermite(
@@ -465,8 +477,16 @@ fn build(
             before,
             scale(lambda, add(e, before)),
         )?;
-        plus.push(mean(&own, &across_before(l, &other, beta1, g)?)?);
-        minus.push(mean(&other, &across_before(l, &own, beta1, g)?)?);
+        let left_by = |c: &NurbsCurve<4>| across_before(l, c, beta1, g);
+        let share = match into {
+            [true, false] => NARROW_SHARE,
+            [false, true] => 1.0 - NARROW_SHARE,
+            _ => 0.5,
+        };
+        let into_this = blend(&own, share, &left_by(&other)?)?;
+        let into_before = blend(&other, 1.0 - share, &left_by(&own)?)?;
+        plus.push(into_this);
+        minus.push(into_before);
     }
     let mut patches = Vec::with_capacity(n);
     for i in 0..n {
@@ -550,6 +570,228 @@ fn build(
         half_b,
         rolling,
     })
+}
+
+/// How much of its own cubic across an inner side the narrow patch at a cusp takes, the rest what
+/// the other patch's leaves. A choice, not derived: of a half, three quarters and the whole, on
+/// the corners of row `PF7557`, with a half the normals of the narrowest patches fit in no half space,
+/// and the whole bends the patches beside them.
+const NARROW_SHARE: f64 = 0.75;
+
+/// A corner of the patch between two sides on two planes that run into it along one line, from
+/// the same side: a blend's hole ends so at a sharp edge that fades out into it.
+#[derive(Debug, Clone, Copy)]
+struct Cusp {
+    /// The corner.
+    tip: Point3,
+    /// The sum of the planes' unit normals, each on the side the other plane's half runs to.
+    bisector: Vec3,
+}
+
+impl Cusp {
+    /// Whether the derivative `d` at `p`, the middle of a side on a plane of `normal`, projected
+    /// square to the plane, is led in towards the bisector's plane through the sharp edge, against
+    /// `d` itself. Along the bisector `d` keeps its distance from that plane.
+    fn square_leads_in(&self, normal: Vec3, p: Point3, d: H) -> bool {
+        let out = self.off(normal, p);
+        let e = Vec3::new(d[0] - d[3] * p.x, d[1] - d[3] * p.y, d[2] - d[3] * p.z);
+        // the square projection takes `e . normal` times `normal` away, `normal . across > 0`
+        e.dot(normal) * out > 0.0
+    }
+
+    /// How far `p` lies off the bisector's plane through the sharp edge, along the part of
+    /// `normal` across it (not a unit).
+    fn off(&self, normal: Vec3, p: Point3) -> f64 {
+        let b = self.bisector;
+        (normal - b * (normal.dot(b) / b.dot(b))).dot(p - self.tip)
+    }
+}
+
+/// The `cusps` of a corner that is made by the law of row `PF7557`, all of them or none (`c` the
+/// centre). Read from the sides before anything is built:
+/// - at one of them a square lead takes its curve past the sharp edge ([`crossed_over`]); and
+/// - every bisector-led curve passes the forward test ([`goes_forward`], in floating point). The
+///   bisector can lie almost in a side's plane, and a lead along it then has no bound: it can take
+///   the curve out and back through its own start. Such a corner keeps the square leads.
+fn made_cusps(
+    halves: &[(NurbsCurve<4>, H, NurbsCurve<4>)],
+    neighbours: Option<&[Neighbour]>,
+    c: H,
+    spokes: &[H],
+) -> Vec<Option<Cusp>> {
+    let cusps = cusps(halves, neighbours);
+    let none = vec![None; halves.len()];
+    if !crossed_over(&cusps, halves, neighbours, c) {
+        return none;
+    }
+    let forward = halves
+        .iter()
+        .zip(spokes)
+        .enumerate()
+        .all(|(j, ((_, m, _), e))| {
+            let d = sub(c, *m);
+            let Some((normal, cusp)) = bisected(&cusps, halves, neighbours, j, d) else {
+                return true;
+            };
+            let lead = onto_plane(normal, cusp.bisector, project(*m), d);
+            goes_forward(&inner_poles(*m, lead, c, *e))
+        });
+    if forward { cusps } else { none }
+}
+
+/// Whether at one of the `cusps` an inner curve led square to its side's plane has its second
+/// control point, a quarter of the lead from the side's middle, on the far side of the sharp
+/// edge's bisector plane (`c` the centre). A sign the curve is drawn over the edge, no proof that
+/// it crosses it: on the corners row `PF7557` looked at (two boxes, two roofs, the saddle) the
+/// patches beside such an edge folded and the others did not.
+fn crossed_over(
+    cusps: &[Option<Cusp>],
+    halves: &[(NurbsCurve<4>, H, NurbsCurve<4>)],
+    neighbours: Option<&[Neighbour]>,
+    c: H,
+) -> bool {
+    let n = halves.len();
+    let past = |cusp: &Cusp, j: usize| {
+        let (Some(nb @ Neighbour::Plane { normal }), Some((_, m, _))) =
+            (neighbours.and_then(|nbs| nbs.get(j)), halves.get(j))
+        else {
+            return false;
+        };
+        let p = project(*m);
+        let next = project(add(*m, scale(0.25, tangent_to(nb, p, sub(c, *m)))));
+        cusp.off(*normal, p) * cusp.off(*normal, next) < 0.0
+    };
+    cusps
+        .iter()
+        .enumerate()
+        .any(|(i, cusp)| cusp.is_some_and(|cusp| past(&cusp, i) || past(&cusp, (i + 1) % n)))
+}
+
+/// Whether the curve of these control points goes forward along the line from its start to its
+/// end all the way: every control point lies ahead of the one before along it, every weight
+/// positive. Then it never comes back to a height it left, its start's among them: less any
+/// height the numerator's Bernstein coefficients change sign once, so the curve is there once.
+/// Sufficient, not needed.
+fn goes_forward(poles: &[H; 5]) -> bool {
+    let [first, .., last] = poles;
+    let along = project(*last) - project(*first);
+    poles.iter().all(|q| q[3] > 0.0)
+        && poles
+            .windows(2)
+            .all(|w| matches!(w, [a, b] if (project(*b) - project(*a)).dot(along) > 0.0))
+}
+
+/// The control points of the inner curve from a side's middle `m`, led by `lead`, to the centre
+/// `c` along the spoke `e`.
+fn inner_poles(m: H, lead: H, c: H, e: H) -> [H; 5] {
+    [
+        m,
+        add(m, scale(0.25, lead)),
+        add(c, scale(0.5, e)),
+        add(c, scale(0.25, e)),
+        c,
+    ]
+}
+
+/// The plane's normal and the cusp where a derivative `d` at side `j`'s middle is projected along
+/// the cusp's bisector: beside one cusp, where square would lead it in to the edge. A side with a
+/// cusp at each end has no one bisector: square to its plane.
+fn bisected(
+    cusps: &[Option<Cusp>],
+    halves: &[(NurbsCurve<4>, H, NurbsCurve<4>)],
+    neighbours: Option<&[Neighbour]>,
+    j: usize,
+    d: H,
+) -> Option<(Vec3, Cusp)> {
+    let n = halves.len();
+    let Neighbour::Plane { normal } = *neighbours?.get(j)? else {
+        return None;
+    };
+    let at = |k: usize| cusps.get(k % n).copied().flatten();
+    let ((Some(cusp), None) | (None, Some(cusp))) = (at(j + n - 1), at(j)) else {
+        return None;
+    };
+    let (_, m, _) = halves.get(j)?;
+    cusp.square_leads_in(normal, project(*m), d)
+        .then_some((normal, cusp))
+}
+
+/// The derivative `d` at side `j`'s middle projected onto its neighbour's tangent directions
+/// there, where given: square, or along a bisector ([`bisected`]).
+fn onto(
+    cusps: &[Option<Cusp>],
+    halves: &[(NurbsCurve<4>, H, NurbsCurve<4>)],
+    neighbours: Option<&[Neighbour]>,
+    j: usize,
+    d: H,
+) -> Result<H, PatchError> {
+    let Some(nbs) = neighbours else {
+        return Ok(d);
+    };
+    let (Some(nb), Some((_, m, _))) = (nbs.get(j), halves.get(j)) else {
+        return Err(defect("a side's neighbour"));
+    };
+    let p = project(*m);
+    Ok(match bisected(cusps, halves, neighbours, j, d) {
+        Some((normal, cusp)) => onto_plane(normal, cusp.bisector, p, d),
+        None => tangent_to(nb, p, d),
+    })
+}
+
+/// The [`Cusp`] of each patch (the second half of side `i`, the first of side `i + 1`), within
+/// [`G1_ANGLE`]; `None` at every other corner, and where the planes are one.
+fn cusps(
+    halves: &[(NurbsCurve<4>, H, NurbsCurve<4>)],
+    neighbours: Option<&[Neighbour]>,
+) -> Vec<Option<Cusp>> {
+    let point = |h: &H| project(*h);
+    let one = |i: usize| -> Option<Cusp> {
+        let j = (i + 1) % halves.len();
+        let nbs = neighbours?;
+        let (Neighbour::Plane { normal: ni }, Neighbour::Plane { normal: nj }) =
+            (*nbs.get(i)?, *nbs.get(j)?)
+        else {
+            return None;
+        };
+        let ((_, mi, b), (a, mj, _)) = (halves.get(i)?, halves.get(j)?);
+        let tip = point(b.points().last()?);
+        let (back, on) = (
+            point(b.points().iter().rev().nth(1)?) - tip,
+            point(a.points().get(1)?) - tip,
+        );
+        if back.dot(on) <= 0.0
+            || back.cross(on).length() > G1_ANGLE * back.length() * on.length()
+            || ni.cross(nj).length() <= G1_ANGLE * ni.length() * nj.length()
+        {
+            return None;
+        }
+        let towards = |n: Vec3, m: &H| {
+            let s = if n.dot(point(m) - tip) < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            n * (s / n.length())
+        };
+        Some(Cusp {
+            tip,
+            bisector: towards(ni, mj) + towards(nj, mi),
+        })
+    };
+    (0..halves.len()).map(one).collect()
+}
+
+/// The homogeneous derivative `d` at the point `p` of a side on a plane of `normal`, projected
+/// onto the plane along `along` (its weight kept, as [`tangent_to`]).
+fn onto_plane(normal: Vec3, along: Vec3, p: Point3, d: H) -> H {
+    let e = Vec3::new(d[0] - d[3] * p.x, d[1] - d[3] * p.y, d[2] - d[3] * p.z);
+    let k = e.dot(normal) / along.dot(normal);
+    [
+        d[0] - k * along.x,
+        d[1] - k * along.y,
+        d[2] - k * along.z,
+        d[3],
+    ]
 }
 
 /// The homogeneous derivative `d` at the point `p` of a side, its middle, projected onto `neighbour`'s
@@ -638,8 +880,8 @@ fn spokes(
         .collect())
 }
 
-/// The mean of the cubic `c` and the quartic `q`, a quartic.
-fn mean(c: &NurbsCurve<4>, q: &NurbsCurve<4>) -> Result<NurbsCurve<4>, PatchError> {
+/// `share` of the cubic `c` and the rest of the quartic `q`, a quartic.
+fn blend(c: &NurbsCurve<4>, share: f64, q: &NurbsCurve<4>) -> Result<NurbsCurve<4>, PatchError> {
     let (Ok(c), Ok(q)) = (
         <&[H; 4]>::try_from(c.points()),
         <&[H; 5]>::try_from(q.points()),
@@ -650,7 +892,7 @@ fn mean(c: &NurbsCurve<4>, q: &NurbsCurve<4>) -> Result<NurbsCurve<4>, PatchErro
         raised(*c)
             .into_iter()
             .zip(q)
-            .map(|(a, b)| scale(0.5, add(a, *b)))
+            .map(|(a, b)| add(scale(share, a), scale(1.0 - share, *b)))
             .collect(),
     )
 }
@@ -888,4 +1130,87 @@ fn sheet(
         half_a,
         half_b,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+
+    /// Straight sides by way of the points given, each from its corner by its middle to the next.
+    fn halves(sides: &[[[f64; 3]; 5]]) -> Vec<(NurbsCurve<4>, H, NurbsCurve<4>)> {
+        let h = |p: [f64; 3]| [p[0], p[1], p[2], 1.0];
+        sides
+            .iter()
+            .map(|[a, b, m, c, d]| {
+                let half = |q: [[f64; 3]; 3]| bezier(q.map(h).to_vec()).unwrap();
+                (half([*a, *b, *m]), h(*m), half([*m, *c, *d]))
+            })
+            .collect()
+    }
+
+    fn at_half(q: &[H; 5]) -> H {
+        let w = [1.0, 4.0, 6.0, 4.0, 1.0];
+        q.iter()
+            .zip(w)
+            .fold([0.0; 4], |s, (p, w)| add(s, scale(w / 16.0, *p)))
+    }
+
+    /// Row `PF7557`, the review's control: a cusp at the origin between the planes `y = 0` and
+    /// `y = k x`, 2.9 degrees apart, whose square leads cross over. Its bisector lies almost in
+    /// the first side's plane: along it the lead of (-5, 0) becomes (35, 0), and the inner curve
+    /// is back at its start at half its parameter. The corner keeps the square leads.
+    #[test]
+    fn a_lead_that_brings_its_curve_back_to_its_start_is_not_taken() {
+        let k = 80.0 / 1599.0;
+        let middles = [
+            [1.0, 0.0, 0.0],
+            [1.0, k, 0.0],
+            [-9.0, -5.5, 0.0],
+            [-9.0, 1.5 - k, 0.0],
+        ];
+        let (tip, up) = ([0.0; 3], [0.0, 0.0, 1.0]);
+        let (p, q, s) = ([3.0, 3.0 * k, -2.0], [-9.0, 0.0, -3.0], [3.0, 0.0, -2.0]);
+        let sides = halves(&[
+            [s, s, middles[0], up, tip],
+            [tip, up, middles[1], p, p],
+            [p, p, middles[2], q, q],
+            [q, q, middles[3], s, s],
+        ]);
+        let plane = |x: f64, y: f64, z: f64| Neighbour::Plane {
+            normal: Vec3::new(x, y, z),
+        };
+        let nbs = [
+            plane(0.0, 1.0, 0.0),
+            plane(80.0, -1599.0, 0.0),
+            plane(0.0, 0.0, 1.0),
+            plane(0.0, 0.0, 1.0),
+        ];
+        let c = [-4.0, -1.0, 0.0, 1.0];
+        let spokes = spokes(&sides, project(c), 1e-5).unwrap();
+        let cusps = cusps(&sides, Some(&nbs));
+        assert_eq!(
+            cusps.iter().map(Option::is_some).collect::<Vec<_>>(),
+            [true, false, false, false]
+        );
+        assert!(crossed_over(&cusps, &sides, Some(&nbs), c));
+        let (m, e) = (sides[0].1, spokes[0]);
+        let near = |a: H, b: [f64; 3]| (project(a) - Point3::new(b[0], b[1], b[2])).length();
+        let lead = onto(&cusps, &sides, Some(&nbs), 0, sub(c, m)).unwrap();
+        assert!(near([lead[0], lead[1], lead[2], 1.0], [35.0, 0.0, 0.0]) <= 1e-9);
+        let back = inner_poles(m, lead, c, e);
+        assert!(
+            near(at_half(&back), middles[0]) <= 1e-9,
+            "{:?}",
+            at_half(&back)
+        );
+        assert!(!goes_forward(&back));
+
+        let kept = made_cusps(&sides, Some(&nbs), c, &spokes);
+        assert!(kept.iter().all(Option::is_none));
+        let lead = onto(&kept, &sides, Some(&nbs), 0, sub(c, m)).unwrap();
+        assert!(near([lead[0], lead[1], lead[2], 1.0], [-5.0, 0.0, 0.0]) <= 1e-9);
+        assert!(goes_forward(&inner_poles(m, lead, c, e)));
+    }
 }

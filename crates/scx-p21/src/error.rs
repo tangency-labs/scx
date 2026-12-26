@@ -12,6 +12,8 @@ use core::fmt;
 
 use scx_num::error::{ErrorKind, chain};
 
+use crate::exchange::EndsEarly;
+
 /// Why a text could not be read or an exchange could not be written.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -310,6 +312,9 @@ pub enum Counted {
     Points,
     /// The bounds of a face (its loops).
     Bounds,
+    /// The edge uses of a body's faces: a loop's own, once for each time a face it bounds is
+    /// listed with it.
+    Uses,
 }
 
 impl fmt::Display for Counted {
@@ -321,6 +326,7 @@ impl fmt::Display for Counted {
             Self::ControlPoints => "control points",
             Self::Points => "points",
             Self::Bounds => "bounds",
+            Self::Uses => "edge uses",
         })
     }
 }
@@ -515,6 +521,13 @@ pub enum Unwritable {
     /// A keyword that is not upper-case letters, digits and `_` starting with a letter or
     /// `_`, `!` first for a user-defined one (§5.4 `KEYWORD`).
     BadKeyword(String),
+    /// An entity by its short name (§12.2.11), which reads back as the long one.
+    ShortName {
+        /// The name given.
+        name: String,
+        /// The entity it stands for.
+        long: &'static str,
+    },
     /// An enumeration value that is not upper-case letters, digits and `_` starting with a
     /// letter or `_` (§5.4 `ENUMERATION`).
     BadEnumeration(String),
@@ -533,6 +546,7 @@ impl Unwritable {
         match self {
             Self::NonFiniteReal(..) => "non_finite_real",
             Self::BadKeyword(..) => "unwritable_keyword",
+            Self::ShortName { .. } => "unwritable_short_name",
             Self::BadEnumeration(..) => "unwritable_enumeration",
             Self::BadBinary(..) => "unwritable_binary",
             Self::EmptyComplex => "empty_complex",
@@ -595,6 +609,12 @@ impl fmt::Display for Unwritable {
         match self {
             Self::NonFiniteReal(x) => write!(f, "the real {x} has no Part 21 form"),
             Self::BadKeyword(k) => write!(f, "`{k}` is not a Part 21 keyword"),
+            Self::ShortName { name, long } => {
+                write!(
+                    f,
+                    "`{name}` is the short name of {long}, which is written long"
+                )
+            }
             Self::BadEnumeration(e) => write!(f, "`{e}` is not a Part 21 enumeration value"),
             Self::BadBinary(b) => write!(f, "`{b}` is not a Part 21 binary"),
             Self::EmptyComplex => f.write_str("a complex instance needs at least one part"),
@@ -734,6 +754,12 @@ pub enum InvalidValue {
     TorusMajorRadius,
     /// A B-spline control net that is empty or ragged.
     ControlNet,
+    /// The two items of an `ITEM_DEFINED_TRANSFORMATION`, where the representations that list them
+    /// do not say which is the part's.
+    ItemOrder,
+    /// An item of an `ITEM_DEFINED_TRANSFORMATION`, where the representations that list it have
+    /// different length units.
+    ItemUnits,
 }
 
 impl InvalidValue {
@@ -764,6 +790,8 @@ impl InvalidValue {
             Self::TorusMinorRadius => "torus_minor_radius",
             Self::TorusMajorRadius => "torus_major_radius",
             Self::ControlNet => "control_net",
+            Self::ItemOrder => "item_order",
+            Self::ItemUnits => "item_units",
         }
     }
 }
@@ -798,6 +826,8 @@ impl fmt::Display for InvalidValue {
             Self::TorusMinorRadius => "a torus minor radius that is not positive",
             Self::TorusMajorRadius => "a torus major radius that is not finite",
             Self::ControlNet => "a B-spline control net that is empty or ragged",
+            Self::ItemOrder => "two items that no list says which representation has which of",
+            Self::ItemUnits => "an item that representations of different length units list",
         })
     }
 }
@@ -863,11 +893,16 @@ pub enum Warning {
         /// The page letter, `B` to `I` (ISO 8859-2 to -9).
         page: char,
     },
-    /// Text after `END-ISO-10303-21;` that is not a SIGNATURE section was ignored.
+    /// Text after `END-ISO-10303-21;` that is not a SIGNATURE section, or not a whole one
+    /// ([`crate::ParseOptions::cut_off`]), was ignored.
     TextAfterEnd {
         /// Where it starts.
         line: usize,
     },
+    /// The text ended before `END-ISO-10303-21;` and only its whole records were read, as the
+    /// caller asked ([`crate::ParseOptions::cut_off`]); [`crate::Exchange::ends_early`] says the
+    /// same.
+    EndsEarly(EndsEarly),
 }
 
 impl fmt::Display for Warning {
@@ -889,6 +924,7 @@ impl fmt::Display for Warning {
             Self::TextAfterEnd { line } => {
                 write!(f, "line {line}: text after END-ISO-10303-21 ignored")
             }
+            Self::EndsEarly(early) => early.fmt(f),
         }
     }
 }
@@ -947,6 +983,10 @@ mod tests {
         let unwritable = [
             Unwritable::NonFiniteReal(0.0),
             Unwritable::BadKeyword(String::new()),
+            Unwritable::ShortName {
+                name: String::new(),
+                long: "",
+            },
             Unwritable::BadEnumeration(String::new()),
             Unwritable::BadBinary(String::new()),
             Unwritable::EmptyComplex,
@@ -995,6 +1035,8 @@ mod tests {
             EntityCause::Invalid(InvalidValue::TorusMinorRadius),
             EntityCause::Invalid(InvalidValue::TorusMajorRadius),
             EntityCause::Invalid(InvalidValue::ControlNet),
+            EntityCause::Invalid(InvalidValue::ItemOrder),
+            EntityCause::Invalid(InvalidValue::ItemUnits),
         ];
         let errors: Vec<P21Error> = limits
             .into_iter()

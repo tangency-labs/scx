@@ -265,9 +265,6 @@ impl fmt::Display for WallCause {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum SeamsHeld {
-    /// The chain is concave and stays on its own faces there: that plan may cut another round
-    /// down to a sliver (row `PF5830`).
-    Concave,
     /// A rail's crossing out of its face does not settle there.
     Unsettled,
     /// A rail leaves only past the round's planar end face, and the chain cut there does not
@@ -331,6 +328,14 @@ pub enum RollWhy {
     FarEdge {
         /// The far edge the ball rolls on.
         edge: EdgeId,
+    },
+    /// The blend is wider than the end face its edge ends on (a bevel), and its cap at that
+    /// face's foot is not built with the request's other corners (row `PF8578`): only the crease
+    /// trim makes that cap, of convex chains alone. Cut on the face's plane carried on, the
+    /// blend would take too much.
+    NarrowEnd {
+        /// The end face.
+        face: FaceId,
     },
     /// A face the roll changes is not a plane.
     NotPlane {
@@ -540,6 +545,15 @@ pub enum RollWhy {
         /// Where the circles touch.
         vertex: VertexId,
     },
+    /// The rounds of two circles of one ball only just cross: the lens between them is no deeper
+    /// than two zones, so the sharp line they meet in is not told from a touch (row `PF7547`). A
+    /// smaller round keeps them apart.
+    LensUnresolved {
+        /// An arc of the one circle.
+        edge: EdgeId,
+        /// An arc of the other.
+        other: EdgeId,
+    },
 }
 
 impl RollWhy {
@@ -565,11 +579,6 @@ impl fmt::Display for RollWhy {
             Self::Partway => write!(f, "a rail leaves its face partway along the edge"),
             Self::Chain => write!(f, "the chain is more than one edge"),
             Self::AcrossSeams { held } => match held {
-                SeamsHeld::Concave => write!(
-                    f,
-                    "the concave chain runs off its face, and its round across the smooth seam \
-                     is not built"
-                ),
                 SeamsHeld::Unsettled => write!(
                     f,
                     "the round runs on across a smooth seam, and where a rail leaves its face \
@@ -664,6 +673,11 @@ impl fmt::Display for RollWhy {
                 f,
                 "whether the blend runs in under the wall standing at the edge is not decided"
             ),
+            Self::NarrowEnd { .. } => write!(
+                f,
+                "the blend is wider than the face its edge ends on, and its stop at that face's \
+                 foot is not built together with a corner of the request"
+            ),
             Self::Short { .. } => write!(f, "the edge is too short for its end planes"),
             Self::Folds { .. } => write!(
                 f,
@@ -708,6 +722,11 @@ impl fmt::Display for RollWhy {
                 f,
                 "the rounds of two circles that touch at a point are to meet in a sharp line \
                  there, and their crossing is not made at this size"
+            ),
+            Self::LensUnresolved { .. } => write!(
+                f,
+                "the rounds of two circles only just cross, less deep than the part resolves, so \
+                 the sharp line they meet in is not made; a smaller round keeps them apart"
             ),
             Self::ReachUndecided { .. } => write!(
                 f,
@@ -2281,13 +2300,14 @@ impl At<'_> {
                     rails,
                     ends,
                     turned: [None, None],
-                    ends_owed: [[None; 2]; 2],
-                    side_meet: [None; 2],
+                    ends_owed: crate::geom::EndSlots::default(),
+                    meet: [[None; 2]; 2],
                     against: false,
                     surface_group: [None; 2],
                     moved: 0.0,
                     joints: Vec::new(),
                     pieces: Vec::new(),
+                    later: Vec::new(),
                 },
             )),
         }))
@@ -2615,13 +2635,14 @@ impl At<'_> {
                         FaceEnd::Join { vertex: v0, rib },
                     ],
                     turned: [None, None],
-                    ends_owed: [[None; 2]; 2],
-                    side_meet: [None; 2],
+                    ends_owed: crate::geom::EndSlots::default(),
+                    meet: [[None; 2]; 2],
                     against: false,
                     surface_group: [None; 2],
                     moved: 0.0,
                     joints: Vec::new(),
                     pieces: Vec::new(),
+                    later: Vec::new(),
                 },
             )),
         }))
@@ -3062,6 +3083,7 @@ impl scx_brep::Located for RollWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::NotPlane { face }
+            | Self::NarrowEnd { face }
             | Self::AcrossSeams {
                 held: SeamsHeld::Meets { face, .. } | SeamsHeld::Off { face },
             }
@@ -3086,6 +3108,7 @@ impl scx_brep::Located for RollWhy {
             | Self::Rollover { edge }
             | Self::Loose { edge }
             | Self::KeepsNothing { edge } => edge.loci(),
+            Self::LensUnresolved { edge, other } => [edge.loci(), other.loci()].concat(),
             Self::Crowded { vertex }
             | Self::Corner { vertex }
             | Self::NotMirror { vertex }

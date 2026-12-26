@@ -136,7 +136,7 @@ fn a_chain_of_strips_on_nets_is_one_face_in_either_order() {
                 &block,
                 nets,
                 Changes::default(),
-                &mut [],
+                (&mut [], &mut []),
                 &mut Budget::unlimited(),
                 cx,
             )
@@ -165,7 +165,7 @@ fn a_net_that_bends_under_the_next_strip_does_not_take_it() {
                 &block,
                 nets,
                 Changes::default(),
-                &mut [],
+                (&mut [], &mut []),
                 &mut Budget::unlimited(),
                 cx,
             )
@@ -201,7 +201,7 @@ fn a_plane_takes_a_net_s_strip_only_under_promotion() {
                 &block,
                 nets.clone(),
                 Changes::default(),
-                &mut [],
+                (&mut [], &mut []),
                 &mut Budget::unlimited(),
                 cx,
             )
@@ -218,7 +218,15 @@ fn a_plane_takes_a_net_s_strip_only_under_promotion() {
 /// What [`merged`] gives for `nets` made of `block` within `budget`, which is charged.
 fn within(block: &Brep, nets: &Brep, budget: &mut Budget) -> Result<Brep, InsertError> {
     with_cx(&settings(Proofs::Prove), |cx| {
-        merged(block, nets.clone(), Changes::default(), &mut [], budget, cx).map(|(b, _)| b)
+        merged(
+            block,
+            nets.clone(),
+            Changes::default(),
+            (&mut [], &mut []),
+            budget,
+            cx,
+        )
+        .map(|(b, _)| b)
     })
 }
 

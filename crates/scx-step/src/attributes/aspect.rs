@@ -1,0 +1,139 @@
+// Written for solidcorex. Apache-2.0.
+//! Which entities are shape aspects, and where a simple instance has a shape aspect's attributes.
+
+use scx_p21::exchange::{Instance, Param};
+
+/// The entity types that are a `shape_aspect` and have its attributes first in a simple instance:
+/// its subtypes in the four editions of AP242 (ISO 10303-242), but for [`LATER`].
+const SUBTYPES: [&str; 105] = [
+    "ALL_AROUND_SHAPE_ASPECT",
+    "APEX",
+    "APPLIED_AREA",
+    "ASSEMBLY_BOND_DEFINITION",
+    "ASSEMBLY_SHAPE_CONSTRAINT",
+    "ASSEMBLY_SHAPE_JOINT",
+    "BASIC_ROUND_HOLE_OCCURRENCE",
+    "BASIC_ROUND_HOLE_OCCURRENCE_IN_ASSEMBLY",
+    "BEAD_END",
+    "BETWEEN_SHAPE_ASPECT",
+    "BOSS_TOP",
+    "CENTRE_OF_SYMMETRY",
+    "CHAMFER",
+    "CHAMFER_OFFSET",
+    "CIRCULAR_CLOSED_PROFILE",
+    "CLOSED_PATH_PROFILE",
+    "COMMON_DATUM",
+    "COMPONENT_FEATURE",
+    "COMPONENT_MATING_CONSTRAINT_CONDITION",
+    "COMPONENT_PATH_SHAPE_ASPECT",
+    "COMPONENT_TERMINAL",
+    "COMPOSITE_GROUP_SHAPE_ASPECT",
+    "COMPOSITE_SHAPE_ASPECT",
+    "COMPOSITE_UNIT_SHAPE_ASPECT",
+    "CONNECTION_ZONE_INTERFACE_PLANE_RELATIONSHIP",
+    "CONNECTIVITY_DEFINITION",
+    "CONSTITUENT_SHAPE_ASPECT",
+    "CONTACTING_FEATURE",
+    "CONTACT_FEATURE",
+    "CONTINUOUS_SHAPE_ASPECT",
+    "COUNTERBORE_HOLE_OCCURRENCE",
+    "COUNTERBORE_HOLE_OCCURRENCE_IN_ASSEMBLY",
+    "COUNTERDRILL_HOLE_OCCURRENCE",
+    "COUNTERDRILL_HOLE_OCCURRENCE_IN_ASSEMBLY",
+    "COUNTERSINK_HOLE_OCCURRENCE",
+    "COUNTERSINK_HOLE_OCCURRENCE_IN_ASSEMBLY",
+    "CROSS_SECTIONAL_ALTERNATIVE_SHAPE_ELEMENT",
+    "CROSS_SECTIONAL_GROUP_SHAPE_ELEMENT",
+    "CROSS_SECTIONAL_GROUP_SHAPE_ELEMENT_WITH_LACING",
+    "CROSS_SECTIONAL_GROUP_SHAPE_ELEMENT_WITH_TUBULAR_COVER",
+    "CROSS_SECTIONAL_OCCURRENCE_SHAPE_ELEMENT",
+    "CROSS_SECTIONAL_PART_SHAPE_ELEMENT",
+    "DATUM",
+    "DATUM_FEATURE",
+    "DATUM_REFERENCE_COMPARTMENT",
+    "DATUM_REFERENCE_ELEMENT",
+    "DATUM_SYSTEM",
+    "DATUM_SYSTEM_FOR_COMPOSITE_GROUP_ELEMENT",
+    "DATUM_TARGET",
+    "DERIVED_SHAPE_ASPECT",
+    "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE",
+    "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
+    "DIRECTED_ANGLE",
+    "DIRECTED_TOLERANCE_ZONE",
+    "DIRECTION_FEATURE_TOLERANCE_ZONE",
+    "EDGE_ROUND",
+    "EXTENSION",
+    "FACE_SURFACE_SHAPE_ASPECT",
+    "FILLET",
+    "GENERAL_DATUM_REFERENCE",
+    "GEOMETRIC_ALIGNMENT",
+    "GEOMETRIC_CONTACT",
+    "GEOMETRIC_INTERSECTION",
+    "HARNESS_NODE",
+    "HARNESS_SEGMENT",
+    "HOLE_BOTTOM",
+    "JOGGLE_TERMINATION",
+    "LINEAR_PROFILE",
+    "MODIFIED_PATTERN",
+    "NGON_CLOSED_PROFILE",
+    "OPEN_PATH_PROFILE",
+    "ORIENTED_TOLERANCE_ZONE",
+    "PARALLEL_OFFSET",
+    "PARTIAL_CIRCULAR_PROFILE",
+    "PATH_FEATURE_COMPONENT",
+    "PERPENDICULAR_TO",
+    "PHYSICAL_COMPONENT_FEATURE",
+    "PHYSICAL_COMPONENT_INTERFACE_TERMINAL",
+    "PHYSICAL_COMPONENT_TERMINAL",
+    "PLACED_DATUM_TARGET_FEATURE",
+    "PLACED_FEATURE",
+    "POCKET_BOTTOM",
+    "PROFILE_FLOOR",
+    "RECTANGULAR_CLOSED_PROFILE",
+    "RIB_TOP_FLOOR",
+    "ROUNDED_U_PROFILE",
+    "SHAPE_ASPECT_OCCURRENCE",
+    "SLOT_END",
+    "SPOTFACE_OCCURRENCE",
+    "SPOTFACE_OCCURRENCE_IN_ASSEMBLY",
+    "SQUARE_U_PROFILE",
+    "SURFACE_SHAPE_ASPECT",
+    "SYMMETRIC_SHAPE_ASPECT",
+    "TANGENT",
+    "TAPER",
+    "TEE_PROFILE",
+    "TERMINAL_FEATURE",
+    "TERMINAL_LOCATION_GROUP",
+    "THREAD_RUNOUT",
+    "TOLERANCE_ZONE",
+    "TOLERANCE_ZONE_WITH_DATUM",
+    "TRANSITION_FEATURE",
+    "TRANSPORT_FEATURE",
+    "TWISTED_CROSS_SECTIONAL_GROUP_SHAPE_ELEMENT",
+    "VEE_PROFILE",
+];
+
+/// Those that have a shape aspect's attributes after another supertype's, with the place of the
+/// first. Not `mated_part_relationship`, which has a part's shape before them.
+const LATER: [(&str, usize); 5] = [
+    ("ASSEMBLY_JOINT", 4),
+    ("COMPONENT_FEATURE_JOINT", 4),
+    ("CONNECTION_ZONE_BASED_ASSEMBLY_JOINT", 4),
+    ("DEFAULT_MODEL_GEOMETRIC_VIEW", 4),
+    ("INSTANCED_FEATURE", 2),
+];
+
+/// The attributes of shape aspect `e`, its name, its description, the shape it is of and one
+/// more: a complex instance's in its `SHAPE_ASPECT` record, a simple one's among its own,
+/// whichever subtype it is. `None` when it is none.
+pub(super) fn aspect(e: &Instance) -> Option<&[Param]> {
+    if e.is_complex() || e.name() == "SHAPE_ASPECT" {
+        return e.record("SHAPE_ASPECT");
+    }
+    let first = if SUBTYPES.contains(&e.name()) {
+        0
+    } else {
+        LATER.into_iter().find(|(name, _)| *name == e.name())?.1
+    };
+    e.params().get(first..)
+}

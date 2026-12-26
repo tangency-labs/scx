@@ -1500,3 +1500,97 @@ fn a_closed_surface_whose_cells_differ_is_written_outward() {
         assert!(!b.notes.iter().any(turned), "{:?}", b.notes);
     }
 }
+
+/// Every control point of the curves (126) and surfaces (128) of `text`, all of two points a
+/// side and of degree 1, and its vertices (502).
+fn control_points(text: &str) -> (Vec<V>, Vec<V>, Vec<V>) {
+    let (mut curves, mut surfaces, mut vertices) = (Vec::new(), Vec::new(), Vec::new());
+    for e in read(text, 1 << 30).unwrap().entities() {
+        // Past the type: the counts and flags, the knots and the weights come first.
+        let (to, from, count) = match e.typ {
+            126 => (&mut curves, 1 + 6 + 4 + 2, 2),
+            128 => (&mut surfaces, 1 + 9 + 8 + 4, 4),
+            502 => (&mut vertices, 1 + 1, e.params[1].parse().unwrap()),
+            _ => continue,
+        };
+        let at = |i: usize| e.params[from + i].replace('D', "E").parse::<f64>().unwrap();
+        to.extend((0..count).map(|k| [0, 1, 2].map(|i| at(3 * k + i))));
+    }
+    (curves, surfaces, vertices)
+}
+
+/// A spline of so little weight that the kernel's points, made of the products with it, are off
+/// its control points by more than the resolution the file states: its file has the control
+/// points the kernel's points are of. A flat square one corner of whose net is above it, and a
+/// block with a spline edge.
+#[test]
+fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use std::sync::Arc;
+
+    // 2^-1060 keeps a coordinate to 2^-14 mm. At 2^35 mm along x, 3e-5 mm is four roundings; the
+    // reader takes no body that far out, so there the file alone is looked at. The last is of an
+    // ordinary weight, whose one rounding there is more than the file states (t2, 1307Q).
+    let light = f64::from_bits(1 << 14);
+    let far = (1_u64 << 35) as f64;
+    for (x, by, height, weight) in [
+        (0.0, 0.0, 2e-5, light),
+        (0.0, 0.0, -3e-5, light),
+        (0.0, 0.0, 0.0, light),
+        (far, 0.0, 2e-5, light),
+        (far, 0.0, -3e-5, light),
+        (far, 1.0 / 65536.0, 0.0, light),
+        (19241453486.080006, -1.0 / 262144.0, 0.0, 0.9),
+    ] {
+        let knots = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        // `nurbs_sheet` makes no sheet of the ordinary weight that far out.
+        let sheet = (weight == light).then(|| {
+            let net = [
+                [x, 0.0, 0.0],
+                [x, 10.0, 0.0],
+                [x + 10.0, 0.0, 0.0],
+                [x + 10.0 + by, 10.0, height],
+            ];
+            let points = Net::new(2, 2, net.to_vec()).unwrap();
+            let weights = Net::new(2, 2, vec![weight; 4]).unwrap();
+            let one = || knots(0.0, 1.0);
+            let s = NurbsSurface::new(one(), one(), points, Some(weights)).unwrap();
+            run(|cx| scx_make::nurbs_sheet(s, None, cx)).unwrap().body
+        });
+
+        let block = block([x, 0.0, 0.0], [5.0; 3]);
+        let on = |p: Point3| p.y == 0.0 && p.z == 0.0;
+        let mut edges = block.edges();
+        let edge = edges.find(|e| on(e.start().point()) && on(e.end().point()));
+        let edge = edge.unwrap();
+        let scx_brep::EdgeShape::Curve { interval, .. } = edge.geometry().shape else {
+            panic!("no curve")
+        };
+        let ends = [edge.start(), edge.end()].map(|v| [v.point().x + by, 0.0, height]);
+        let over = knots(interval.min(), interval.max());
+        let spline = NurbsCurve::new(over, ends.to_vec(), Some(vec![weight; 2])).unwrap();
+        let curve = scx_curve::Curve::Nurbs(Arc::new(spline));
+        let mut draft = block.edit();
+        draft.attach_curve(edge.id(), curve, interval).unwrap();
+        let solid = draft.finish(&doc()).unwrap().0;
+
+        let sheet = sheet.iter().map(|b| (b, [4, 1]));
+        for (body, splines) in sheet.chain([(&solid, [1, 0])]) {
+            let text = write(body, "Light");
+            let says = read(&text, 1 << 30).unwrap().global.resolution;
+            let (curves, surfaces, vertices) = control_points(&text);
+            assert_eq!([curves.len() / 2, surfaces.len() / 4], splines);
+            for p in curves.iter().chain(&surfaces) {
+                let off = |v: &V| (0..3).map(|i| (p[i] - v[i]).abs()).fold(0.0, f64::max);
+                let off = vertices.iter().map(off).fold(f64::INFINITY, f64::min);
+                assert!(off <= says, "{x} {by} {height}: {off} mm, {says} stated");
+            }
+            if x == 0.0 {
+                let back = import_text(&text);
+                assert_eq!(back.len(), 1);
+                close(surface_area(&back[0].1), surface_area(body), 1e-9);
+            }
+        }
+    }
+}

@@ -182,8 +182,44 @@ impl<'a> Sewing<'a> {
     }
 
     /// The body of `leaves`, the last the lowest face id where `turned_round`.
-    pub(crate) fn body(mut self, mut leaves: Vec<Leaf>, turned_round: bool) -> Brep {
+    pub(crate) fn body(self, leaves: Vec<Leaf>, turned_round: bool) -> Brep {
+        self.sewn(leaves, turned_round, None)
+    }
+
+    /// The body of `leaf` and a plane face on `z = 0` between two `corners`, the first the one of
+    /// least `x` and `y`, a shell each; the floor has the lower face id unless `turned_round`.
+    pub(crate) fn on_floor(self, leaf: Leaf, corners: [[f64; 2]; 2], turned_round: bool) -> Brep {
+        self.sewn(vec![leaf], turned_round, Some(corners))
+    }
+
+    /// The floor of [`Sewing::on_floor`].
+    fn floor(&mut self, [[x0, y0], [x1, y1]]: [[f64; 2]; 2], doc: Document) {
+        let shell = ShellRecord::new(RegionId::OUTSIDE);
+        let shell = self.d.add_shell(shell).unwrap();
+        let v = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[x, y]| self.vertex([x, y, 0.0]));
+        let [a, b, c, d] = v;
+        let ring = [[a, b], [b, c], [c, d], [d, a]]
+            .map(|ends| (self.line(ends), Sense::Forward))
+            .to_vec();
+        let at = |p| Point3::from(self.put(p));
+        let o = at([0.0; 3]);
+        let [x, z] = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]].map(|p| at(p) - o);
+        let floor = Surface::Plane(Plane::new(Frame::new(o, z, x).unwrap()));
+        let loops = self.d.exact_loops(&floor, &[ring], &doc).unwrap();
+        let face = FaceRecord::new(floor, [shell, shell], loops);
+        self.d.add_face(face).unwrap();
+    }
+
+    fn sewn(
+        mut self,
+        mut leaves: Vec<Leaf>,
+        turned_round: bool,
+        floor: Option<[[f64; 2]; 2]>,
+    ) -> Brep {
         let doc = Document::default();
+        if let Some(corners) = floor.filter(|_| !turned_round) {
+            self.floor(corners, doc);
+        }
         let shell = ShellRecord::new(RegionId::OUTSIDE);
         let shell = self.d.add_shell(shell).unwrap();
         if turned_round {
@@ -223,6 +259,9 @@ impl<'a> Sewing<'a> {
                 .unwrap();
             let face = FaceRecord::new(surface, [shell, shell], loops);
             self.d.add_face(face).unwrap();
+        }
+        if let Some(corners) = floor.filter(|_| turned_round) {
+            self.floor(corners, doc);
         }
         self.d.finish(&doc).unwrap().0
     }

@@ -3,7 +3,7 @@
 //! image checked against the closed form of the curve and of the surface.
 
 use super::*;
-use crate::{Cylinder, Plane, Sphere, Torus};
+use crate::{Cylinder, ImageBound, Plane, Sphere, Torus, certify_image};
 use core::f64::consts::{FRAC_PI_2, TAU};
 use scx_curve::{Circle, Line};
 use scx_num::extent2d::Extent2d;
@@ -618,6 +618,64 @@ fn a_circle_through_a_sphere_pole_fits_each_side() {
     }
 }
 
+/// A circle of the unit ball that starts on one pole and ends beside the other, or runs on past
+/// it: fitted within the aim, and its image's radius proved by [`certify_image`] no less than the
+/// body's check asks of it (the circle's own is 1). Two things can stand in the way. Beside the
+/// far pole the aim is a large part of the distance left, so a fit within it can turn on the
+/// spot, at a radius of tens of micrometres. And a piece held on the near pole's meridian can meet
+/// the rest at a corner, where no radius can be proved.
+///
+/// The offsets are the plane's distance from the far pole, the ends how far short of the point
+/// nearest that pole the circle stops (past it where negative).
+#[test]
+fn a_circle_from_one_pole_to_beside_the_other_is_fitted_without_a_sharp_turn() {
+    let ball = Surface::Sphere(Sphere::new(world(), mm(1.0), Sense::Forward).unwrap());
+    let within = 5e-6;
+    for (offset, short) in [
+        (1.6e-5, 1.2e-5),
+        (1.2e-5, 1.6e-5),
+        (3e-5, 1e-5),
+        (2e-5, -3e-5),
+        (1e-4, 0.0),
+        (1e-2, 0.0),
+    ] {
+        // The plane through the lower pole and (offset, 0, 1), its normal `n`; the circle runs
+        // from the lower pole up the side of +y.
+        let w = fmath::hypot(2.0, offset);
+        let n = Vec3::new(2.0 / w, 0.0, -offset / w);
+        let centre = Point3::ORIGIN + n * (offset / w);
+        let down = Point3::new(0.0, 0.0, -1.0) - centre;
+        let r = down.length();
+        let frame = Frame::new(centre, n, down).unwrap();
+        let circle = Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap());
+        let over = span(0.0, core::f64::consts::PI - fmath::asin(short / r));
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+            let fit = spline_pcurve(
+                &circle,
+                &ball,
+                over,
+                PcurveAim::within(within).with_proofs(proofs),
+                res(5e-7),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{offset:e} {short:e} {proofs:?}: {e}"));
+            let point = |t| circle.point(t);
+            let (gap, _) = sampled(&ball, &fit.curve(), &circle, point, over, 4000);
+            assert!(gap <= within, "{offset:e} {short:e} {proofs:?}: gap {gap}");
+            // The check's tolerance is under 1.2e-4 for these (its box is at most 3.6 wide).
+            let clears = certify_image(
+                &fit.pcurve,
+                &ball,
+                over.min(),
+                over.max(),
+                ImageBound::Radius(1.2e-4),
+            );
+            assert_eq!(clears, Ok(()), "{offset:e} {short:e} {proofs:?}");
+        }
+    }
+}
+
 /// The refusals: a NURBS face (the seam for the NURBS gap), a curve farther than the aim
 /// from the surface, an empty interval, a bad aim.
 #[test]
@@ -713,6 +771,51 @@ fn a_line_off_a_cylinder_by_the_aim_is_not_searched_to_the_cap() {
             assert!(fit.bound <= aim && fit.spans.len() <= 2, "{room}: {fit:?}");
         }
     }
+}
+
+/// PF8341: a line off a net cylinder's wall by the aim itself, with no budget limit: a net's
+/// points are read more coarsely than the fit asks, so whether the line is off is left undecided,
+/// never called off the surface: the bracket holds the fit's cutoff, a millionth of the aim under
+/// it, and the distance. A thousandth past the aim it is off, by a lower end past it; a thousandth
+/// under it, it is fitted.
+#[test]
+fn a_line_off_a_net_by_the_aim_is_undecided_not_off_the_surface() {
+    let (r, h, aim) = (5.0, 60.0, 5e-6);
+    let wall = Cylinder::new(world(), mm(r), Sense::Forward).unwrap();
+    let whole = Extent2d::from_bounds(0.0, 0.0, wall.arcs().length(), h).unwrap();
+    let net = Surface::Nurbs(Arc::new(wall.to_nurbs(&whole).unwrap()));
+    let fit = |off: f64| {
+        let at = Point3::new(off - r, 0.0, 0.0);
+        spline_pcurve(
+            &Curve::Line(Line::new(at, Vec3::new(0.0, 0.0, h)).unwrap()),
+            &net,
+            span(0.0, 1.0),
+            PcurveAim::within(aim),
+            res(1e-5),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    let e = fit(aim).unwrap_err();
+    let PcurveFitError::AtAim { bracket } = e else {
+        panic!("{e:?}");
+    };
+    let cutoff = aim * (1.0 - AT_AIM);
+    assert!(
+        bracket.lower() <= cutoff && cutoff < bracket.upper(),
+        "{bracket:?}"
+    );
+    assert!(
+        aim <= bracket.upper() + 1e-14 && bracket.width() < 1e-9,
+        "{bracket:?}"
+    );
+    let e = fit(1.001 * aim).unwrap_err();
+    let PcurveFitError::OffSurface { bracket } = e else {
+        panic!("{e:?}");
+    };
+    assert!(bracket.lower() > aim, "{bracket:?}");
+    let on = fit(0.999 * aim).unwrap();
+    assert!(on.bound <= aim, "{}", on.bound);
 }
 
 /// 77 §8 FT5: a circle on a cylinder written as NURBS (its `to_nurbs`, in the analytic uv:
@@ -1509,6 +1612,516 @@ fn a_pcurve_up_to_where_the_parameter_runs_out_is_fitted() {
             let x = d * f64::from(i) / 1000.0;
             let off = (s.point(image.point(x)) - Point3::new(x, 1.0, 0.0)).length();
             assert!(off <= within, "{d} at {x}: {off:e}");
+        }
+    }
+}
+
+/// Row PF7719: a pcurve that stands within the aim of its edge all along, but passes a net ball's
+/// pole at another distance than the edge does: `1.46e-5` for `9.75e-6`. The ordinary gap is
+/// proved within the aim. The pole's rule turns the round down, and says so by its priorities
+/// alone: no span states a distance it does not reach.
+#[test]
+fn a_swing_beside_a_pole_is_ranked_and_never_stated_as_a_distance() {
+    let r = 0.975;
+    let ball = Sphere::new(world(), mm(r), Sense::Forward).unwrap();
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let face = Surface::Nurbs(Arc::new(ball.to_nurbs(&whole).unwrap()));
+    // The great circle whose plane is `tilt` off the ball's axis.
+    let section = |tilt: f64| {
+        let (s, c) = fmath::sin_cos(tilt);
+        let normal = Vec3::new(0.0, c, s);
+        let frame = Frame::new(Point3::ORIGIN, normal, Vec3::new(0.0, -s, c)).unwrap();
+        Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap())
+    };
+    let (edge, other) = (section(1e-5), section(1.5e-5));
+    let (over, within, stop) = (span(-0.4, 0.4), 7.6e-6, Stop::new());
+    let fit = spline_pcurve(
+        &other,
+        &face,
+        over,
+        PcurveAim::within(1e-6),
+        res(1e-9),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
+    // Each point of one circle is within `5e-6 r` of the other's at the same parameter.
+    let apart = 5e-6 * r + 1e-6;
+    let Surface::Nurbs(net) = &face else {
+        panic!("a net")
+    };
+    let poles = PastPole::of(&face, net.domain(), &edge, over, within);
+    assert_eq!(poles.len(), 1, "{poles:?}");
+    let spans: Vec<Extent1d> = fit.spans.iter().map(|s| s.span).collect();
+    let round = |poles: Vec<PastPole>| {
+        let mut gap = EdgeGap {
+            surface: &face,
+            curve: &edge,
+            width: straddle(Some(0.0), within),
+            over,
+            asked: false,
+            last: f64::INFINITY,
+            poles,
+            priorities: None,
+            proving: Proving::Every,
+            deferred: false,
+            bend: None,
+        };
+        let budget = &mut Budget::unlimited();
+        let out = gap
+            .certify(&fit.pcurve, &spans, within, budget, &stop)
+            .unwrap();
+        (out, gap.priorities())
+    };
+    let (plain, none) = round(Vec::new());
+    assert!(plain.iter().all(|c| c.bound <= within), "{plain:?}");
+    assert_eq!(none, None);
+    let (held, ranks) = round(poles);
+    let ranks = ranks.unwrap();
+    assert!(ranks.iter().any(|&x| x > within), "{ranks:?}");
+    for c in &held {
+        assert!(c.bound == f64::INFINITY && c.lower <= apart, "{c:?}");
+    }
+}
+
+/// A cubic of `n` control points over `[0, 100]` on the face `z = 10 + 0.003 x^2`, `x = 100 u`,
+/// `y = 50 v`: `y` follows `25 + 10 sin(4 pi x / 100)`, every other control point `ripple`
+/// further along `y`. The face is linear in `x` and `y`, so the curve's own uv is
+/// `(x / 100, y / 50)`.
+fn rippled_on_a_parabola(n: usize, ripple: f64) -> (Curve, Surface) {
+    let spans = n - 3;
+    let knot = |i: usize| 100.0 * (i.saturating_sub(3).min(spans)) as f64 / spans as f64;
+    let points = (0..n)
+        .map(|i| {
+            let (a, b, c) = (knot(i + 1), knot(i + 2), knot(i + 3));
+            let x = (a + b + c) / 3.0;
+            let side = if i % 2 == 0 { 0.0 } else { ripple };
+            [
+                x,
+                25.0 + 10.0 * fmath::sin(2.0 * TAU * x / 100.0) + side,
+                10.0 + 0.003 * (a * b + a * c + b * c) / 3.0,
+            ]
+        })
+        .collect();
+    let knots = KnotVector::new(3, (0..n + 4).map(knot).collect()).unwrap();
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let net = [(0.0, 10.0), (50.0, 10.0), (100.0, 40.0)]
+        .iter()
+        .flat_map(|&(x, z)| [[x, 0.0, z], [x, 50.0, z]])
+        .collect();
+    let face = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, net).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    (curve, face)
+}
+
+/// Row PF8096: an edge that needs its knots is fitted on them, past the search's own cap too,
+/// in a few rounds; the same edge without the ripple is spanned many knots at a time.
+#[test]
+fn a_curve_that_needs_its_knots_is_fitted_on_them() {
+    let within = 5e-6;
+    let fit = |n: usize, ripple: f64, proofs: Proofs| {
+        let (curve, face) = rippled_on_a_parabola(n, ripple);
+        let fit = spline_pcurve(
+            &curve,
+            &face,
+            Extent1d::new(0.0, 100.0).unwrap(),
+            PcurveAim::within(within).with_proofs(proofs),
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{n} {ripple} {proofs:?}: {e:?}"));
+        // Under Sample the fit states twice the largest distance seen, each span seen within half
+        // the aim and the trim's own samples within it.
+        let stated = if proofs == Proofs::Sample {
+            2.0 * within
+        } else {
+            within
+        };
+        assert!(
+            fit.bound <= stated,
+            "{n} {ripple} {proofs:?}: {}",
+            fit.bound
+        );
+        for i in 0..=997 {
+            let t = 100.0 * f64::from(i) / 997.0;
+            let (p, q) = (curve.point(t), fit.curve().point(t));
+            // The face stretches u by 100 to 117, v by 50.
+            let miss = fmath::hypot(100.0 * q.x - p.x, 50.0 * q.y - p.y);
+            assert!(miss <= within, "{n} {ripple} at {t}: {miss}");
+        }
+        fit
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for n in [40, 700, 5_000, 20_000] {
+            let own = fit(n, 1e-3, proofs);
+            assert!(own.fits <= 64 + 40, "{n}: {} fits", own.fits);
+            assert!(own.pcurve.points().len() >= n / 2);
+        }
+        let smooth = fit(5_000, 0.0, proofs);
+        assert!(smooth.pcurve.points().len() < 200);
+    }
+}
+
+/// The same as [`rippled_on_a_parabola`], the net of the face rippled instead of the edge: the
+/// face `z = 10 + r(u)`, a cubic of `lines` even spans in `u` whose `x` is rippled by `ripple` at
+/// every other row, crossed by the straight line `y = 5 + 0.4 x`. The uv of the line jumps in its
+/// third derivative at every line of the face it crosses.
+fn line_over_rippled_lines(lines: usize, ripple: f64) -> (Curve, Surface) {
+    let n = lines + 3;
+    let knot = |i: usize| (i.saturating_sub(3).min(lines)) as f64 / lines as f64;
+    let net = (0..n)
+        .flat_map(|i| {
+            let x = 100.0 * (knot(i + 1) + knot(i + 2) + knot(i + 3)) / 3.0;
+            let inner = i % 2 == 1 && i > 1 && i + 2 < n;
+            let x = if inner { x + ripple } else { x };
+            [[x, 0.0, 10.0], [x, 50.0, 10.0]]
+        })
+        .collect();
+    let face = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(3, (0..n + 4).map(knot).collect()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(n, 2, net).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let line = NurbsCurve::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 5.0, 10.0], [100.0, 45.0, 10.0]],
+        None,
+    )
+    .unwrap();
+    (Curve::Nurbs(Arc::new(line)), face)
+}
+
+/// Row PF8096: a face's own knot lines are met the same way as the edge's knots. The line's image
+/// is held to the line itself at every parameter (a straight line, `(100 t, 5 + 40 t, 10)`).
+#[test]
+fn a_curve_crossing_many_lines_of_its_face_is_fitted_on_them() {
+    let within = 5e-6;
+    for lines in [30, 400, 2_000] {
+        let (curve, face) = line_over_rippled_lines(lines, 1e-3);
+        let fit = spline_pcurve(
+            &curve,
+            &face,
+            Extent1d::new(0.0, 1.0).unwrap(),
+            PcurveAim::within(within),
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{lines}: {e:?}"));
+        assert!(fit.bound <= within);
+        for i in 0..=997 {
+            let t = f64::from(i) / 997.0;
+            let p = face.point(fit.curve().point(t));
+            let off = p.distance(Point3::new(100.0 * t, 5.0 + 40.0 * t, 10.0));
+            assert!(off <= within, "{lines} at {t}: {off}");
+        }
+    }
+}
+
+/// A cubic edge on the plane-like face `x = 100 u, y = 50 v` (a flat net) with the given knots
+/// between 0 and 100 and control point `i` moved `ripple(i)` along `y`, all of it scaled by
+/// `size` and then moved; and that face.
+fn rippled_on(
+    inner: &[f64],
+    ripple: impl Fn(usize) -> f64,
+    size: f64,
+    moved: [f64; 3],
+) -> (Curve, Surface) {
+    let knots: Vec<f64> = [0.0; 4]
+        .into_iter()
+        .chain(inner.iter().copied())
+        .chain([100.0; 4])
+        .collect();
+    let place = |p: [f64; 3]| core::array::from_fn(|k| p[k] * size + moved[k]);
+    let points = knots
+        .windows(5)
+        .enumerate()
+        .map(|(i, w)| place([(w[1] + w[2] + w[3]) / 3.0, 25.0 + ripple(i), 10.0]))
+        .collect();
+    let curve = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+    let net = [[0.0, 0.0], [0.0, 50.0], [100.0, 0.0], [100.0, 50.0]]
+        .map(|[x, y]| place([x, y, 10.0]))
+        .to_vec();
+    let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let face = NurbsSurface::new(line(), line(), Net::new(2, 2, net).unwrap(), None).unwrap();
+    (
+        Curve::Nurbs(Arc::new(curve)),
+        Surface::Nurbs(Arc::new(face)),
+    )
+}
+
+/// Row PF8096: an edge of 5,000 uneven spans moved at random by up to 1, 0.2, 0.05 or 0.02 um is
+/// met in tens of rounds, not one a knot, however many of its knots the fit needs; and so is one
+/// of 2,500 double knots, more than are fitted in pieces, where it is only C1.
+#[test]
+fn a_fit_takes_few_rounds_however_many_knots_it_needs() {
+    let inner: Vec<f64> = (1..5_000)
+        .map(|i| 0.02 * (f64::from(i) + if i % 2 == 1 { 0.8 } else { 0.0 }))
+        .collect();
+    // Knuth's MMIX generator from a fixed seed, its top bits over their range.
+    let mut seed = 12_345_u64;
+    let shares: Vec<f64> = (0..5_010)
+        .map(|_| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 40) as f64 / 16_777_216.0
+        })
+        .collect();
+    let double: Vec<f64> = (2..5_000).map(|i| 0.04 * f64::from(i / 2)).collect();
+    let cases = [1e-3, 2e-4, 5e-5, 2e-5].map(|ripple| (&inner, ripple));
+    for (inner, ripple) in cases.into_iter().chain([(&double, 2e-4), (&double, 2e-5)]) {
+        let (curve, face) = rippled_on(inner, |i| ripple * shares[i], 1.0, [0.0; 3]);
+        let within = 5e-6;
+        let fit = spline_pcurve(
+            &curve,
+            &face,
+            span(0.0, 100.0),
+            PcurveAim::within(within),
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{ripple}: {e:?}"));
+        assert!(fit.bound <= within, "{ripple}: {}", fit.bound);
+        assert!(fit.fits <= 64 + 100, "{ripple}: {} fits", fit.fits);
+    }
+}
+
+/// Row PF8096: where a fit is cut is a matter of lengths: the same for a part scaled
+/// with its aim, or moved, for even and uneven spans and repeated knots.
+#[test]
+fn the_knots_a_fit_is_cut_at_follow_the_part() {
+    let even: Vec<f64> = (1..200).map(|i| 0.5 * f64::from(i)).collect();
+    // Spans of 0.9 and 0.1 by turns.
+    let uneven: Vec<f64> = (1..200)
+        .map(|i| f64::from(i / 2) + if i % 2 == 1 { 0.9 } else { 0.0 })
+        .collect();
+    // Every tenth knot twice (C1) or three times (C0).
+    let repeated = |times: usize| -> Vec<f64> {
+        (1..200)
+            .flat_map(|i| vec![0.5 * f64::from(i); if i % 10 == 0 { times } else { 1 }])
+            .collect()
+    };
+    // Cut at its 19 repeated knots, a fit is of 20 pieces, each with rounds of its own.
+    for (what, inner, most) in [
+        ("even", even, 64 + 60),
+        ("uneven", uneven, 64 + 60),
+        ("twice", repeated(2), 20 * 64),
+        ("three times", repeated(3), 20 * 64),
+    ] {
+        let knots = |size: f64, moved: [f64; 3]| {
+            let (curve, face) = rippled_on(&inner, |i| 1e-3 * (i % 2) as f64, size, moved);
+            let within = 5e-6 * size;
+            let fit = spline_pcurve(
+                &curve,
+                &face,
+                span(0.0, 100.0),
+                PcurveAim::within(within),
+                Resolution::DEFAULT,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{what} x{size}: {e:?}"));
+            assert!(fit.bound <= within, "{what} x{size}: {}", fit.bound);
+            assert!(fit.fits <= most, "{what} x{size}: {} fits", fit.fits);
+            let mut breaks = fit.pcurve.knots().to_vec();
+            breaks.dedup();
+            breaks
+        };
+        let own = knots(1.0, [0.0; 3]);
+        assert_eq!(own, knots(16.0, [0.0; 3]), "{what}, scaled");
+        assert_eq!(own, knots(1.0, [1024.0, -512.0, 256.0]), "{what}, moved");
+    }
+}
+
+/// Row PF8096: an edge whose knots lie on its face's knot lines and whose uv runs straight there
+/// has no joint in uv: the jumps of the two cancel, and one span holds it.
+#[test]
+fn knots_that_cancel_on_the_face_are_no_joints() {
+    let (_, face) = line_over_rippled_lines(400, 1e-3);
+    let Surface::Nurbs(net) = &face else {
+        panic!("a net")
+    };
+    let knots = net.knot_vector(ParamAxis::U).clone();
+    let points = (0..knots.point_count())
+        .map(|i| {
+            let k = &knots.knots()[i + 1..=i + 3];
+            let [x, _, z] = *net.points().get(i, 0).unwrap();
+            [x, 5.0 + 40.0 * (k[0] + k[1] + k[2]) / 3.0, z]
+        })
+        .collect();
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let fit = spline_pcurve(
+        &curve,
+        &face,
+        span(0.0, 1.0),
+        PcurveAim::within(5e-6),
+        Resolution::DEFAULT,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(fit.pcurve.points().len(), 4);
+}
+
+/// Row PF8299: a pcurve along a ball's equator with one bump of `5e-6`, within the aim but bent at
+/// a radius of about `0.1` where the circle's own is 1. The round is turned down for the bend, its
+/// spans stating only distances they reach and ranked apart from them; once the rounds that may
+/// be are used up, the same fit is proved on its distance alone.
+#[test]
+fn a_bend_is_ranked_and_never_stated_as_a_distance_and_ends_by_its_rounds() {
+    let sphere = Sphere::new(world(), mm(1.0), Sense::Forward).unwrap();
+    let ball = Surface::Sphere(sphere);
+    let equator = Curve::Circle(Circle::new(world(), mm(1.0), Sense::Forward).unwrap());
+    let (h, n, bump, within) = (1e-3, 16_u32, 5e-6, 1e-5);
+    let at = |i: u32| h * f64::from(i);
+    let over = span(0.0, at(n));
+    let mut knots = vec![0.0; 3];
+    knots.extend((0..=n).map(at));
+    knots.extend([at(n); 3]);
+    // The equator's own `u` at each Greville point, `v` at one of them lifted: `v` runs at
+    // `2 sqrt(2)` there, the start of a quarter arc over half the domain.
+    let lift = bump / (2.0 * 2.0_f64.sqrt());
+    let points: Vec<[f64; 2]> = knots
+        .windows(5)
+        .enumerate()
+        .map(|(k, w)| {
+            let &[_, a, b, c, _] = w else {
+                panic!("five knots")
+            };
+            let at = equator.point((a + b + c) / 3.0);
+            let foot = ball
+                .invert(at, None, None, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .into_foot()
+                .at;
+            [foot.x, if k == 9 { 0.5 + lift } else { 0.5 }]
+        })
+        .collect();
+    let knots = KnotVector::new(3, knots).unwrap();
+    let fit = NurbsCurve::new(knots, points, None).unwrap();
+    let spans: Vec<Extent1d> = (0..n).map(|i| span(at(i), at(i + 1))).collect();
+    let stop = Stop::new();
+    let mut gap = EdgeGap {
+        surface: &ball,
+        curve: &equator,
+        width: straddle(Some(0.0), within),
+        over,
+        asked: false,
+        last: f64::INFINITY,
+        poles: Vec::new(),
+        priorities: None,
+        proving: Proving::Every,
+        deferred: false,
+        bend: Some(Bend {
+            radius: 0.15,
+            rounds: 1,
+        }),
+    };
+    let budget = &mut Budget::unlimited();
+    let bent = gap.certify(&fit, &spans, within, budget, &stop).unwrap();
+    for c in &bent {
+        assert!(c.bound == f64::INFINITY && c.lower <= bump, "{c:?}");
+    }
+    let ranks = gap.priorities().unwrap();
+    assert!(ranks.iter().any(|&x| x > within), "{ranks:?}");
+    let last = gap.certify(&fit, &spans, within, budget, &stop).unwrap();
+    assert!(last.iter().all(|c| c.bound <= within), "{last:?}");
+    assert_eq!(gap.priorities(), None);
+}
+
+/// The flat face `(x(u), y(v))` over `[-1, 1]^2`, each coordinate straight either side of zero, at
+/// the speeds `x` and `y` (before, after).
+fn creased_plane(x: [f64; 2], y: [f64; 2]) -> NurbsSurface<3> {
+    let knots = || KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+    let at = |s: [f64; 2]| [-s[0], 0.0, s[1]];
+    let points = at(x)
+        .iter()
+        .flat_map(|&x| at(y).map(|y| [x, y, 0.0]))
+        .collect();
+    NurbsSurface::new(knots(), knots(), Net::new(3, 3, points).unwrap(), None).unwrap()
+}
+
+/// The direction [`InverseSource::along`] holds a trim of `curve` on `net` to at `t`.
+fn held_direction(
+    curve: &Curve,
+    net: &NurbsSurface<3>,
+    over: Extent1d,
+    t: f64,
+) -> Option<[f64; 2]> {
+    let face = Surface::Nurbs(Arc::new(net.clone()));
+    let stop = Stop::new();
+    let source = InverseSource::new(
+        curve,
+        &face,
+        net,
+        over,
+        (1e-9, 1e-9),
+        &Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
+    source.along(t).unwrap()
+}
+
+/// An edge that crosses both creases of a flat face at once, `u` up while `v` goes down, is read in
+/// the two quadrants it runs through: held where its uv is straight there, and not where only the
+/// quadrants it does not enter would make it so.
+#[test]
+fn a_reversed_crossing_is_read_in_the_quadrants_the_edge_runs_through() {
+    let line =
+        Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, -1.0, 0.0)).unwrap());
+    let over = span(-0.5, 0.5);
+    // Before the crossing (u below, v above) both speeds are 1, after it both are 2.
+    let straight = held_direction(&line, &creased_plane([1.0, 2.0], [2.0, 1.0]), over, 0.0);
+    let [u, v] = straight.expect("the uv runs straight on");
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    assert!((u - h).abs() < 1e-12 && (v + h).abs() < 1e-12, "{u} {v}");
+    // Speeds 1 and 2 before it, 2 and 1 after it: the uv turns by 0.64.
+    let turned = held_direction(&line, &creased_plane([1.0, 2.0], [1.0, 2.0]), over, 0.0);
+    assert_eq!(turned, None);
+}
+
+/// The edge `(99.5, 0)`, `(100, 0)` and on from there turned by `turn`, its middle knot at 0.5 and
+/// one more `leg` on.
+fn turned_at_a_knot(turn: f64, leg: f64) -> Curve {
+    let to = |r: f64| [100.0 + r * fmath::cos(turn), r * fmath::sin(turn), 0.0];
+    let points = vec![[99.5, 0.0, 0.0], [100.0, 0.0, 0.0], to(leg), to(0.5)];
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 0.5 + leg, 1.0, 1.0]).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// A real corner of an edge beside a knot `1e-12` on, a hundred from the origin: that leg's own
+/// direction is had to 1.4 rad only, which would let the corner of 1 rad pass for a straight run. It
+/// is no direction to hold, asked at the corner or at a line of the face crossed `1e-12` beside it.
+/// An edge that runs straight on over the same knots is held to its direction in all three.
+#[test]
+fn a_corner_beside_a_close_knot_is_not_held_to_one_direction() {
+    let plane = Plane::new(world())
+        .to_nurbs(&Extent2d::from_bounds(-200.0, -200.0, 200.0, 200.0).unwrap())
+        .unwrap();
+    for leg in [1e-12, 0.25] {
+        for t in [0.5 - 1e-12, 0.5, 0.5 + 2e-12] {
+            let held = |turn: f64| {
+                let edge = turned_at_a_knot(turn, leg);
+                held_direction(&edge, &plane, span(0.0, 1.0), t)
+            };
+            assert_eq!(held(1.0), None, "leg {leg} at {t}");
+            let [u, v] = held(0.0).unwrap_or_else(|| panic!("straight on, leg {leg} at {t}"));
+            assert!((u - 1.0).abs() < 1e-12 && v.abs() < 1e-12, "{u} {v}");
         }
     }
 }

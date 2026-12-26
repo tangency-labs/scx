@@ -108,7 +108,9 @@ impl Swath {
     /// `trace`, which leaves that end of the edge from its own start, runs in the ring: a round
     /// cut there by the plane through that line passes over the face up to it, past the ray
     /// where the line leans out. Along a line the angle only grows, so the farthest is where it
-    /// leaves the ring. `None` for a circle: not read.
+    /// first leaves the ring: the ring holds the edge with `tol` to spare, so that is `tol` on at
+    /// the least, and just that for a line at the axis, whose next crossing of the ring is half a
+    /// turn round. `None` for a circle: not read.
     pub(crate) fn run_out(mut self, k: usize, trace: &Trace) -> Option<Self> {
         let Trace::Line { at, .. } = trace else {
             return None;
@@ -119,7 +121,7 @@ impl Swath {
         let out = self
             .rings(trace)
             .into_iter()
-            .filter(|&s| s > self.tol)
+            .filter(|&s| s > 0.0)
             .fold(f64::INFINITY, f64::min);
         if out.is_finite() {
             let q = trace.at(out);
@@ -530,5 +532,32 @@ mod tests {
             true,
         );
         assert!(matches!(s.met(&away), Rim::Clear));
+    }
+
+    /// Row `PF8781`: an end whose side runs from the arc straight at the axis leaves the ring
+    /// at once, `tol` on. The ring's far side, half a turn round, is none of that end's: the
+    /// swath stays as it is at either end, at every radius.
+    #[test]
+    fn an_end_straight_at_the_axis_does_not_run_on_round_it() {
+        for i in 1..=400 {
+            let r = 0.013 * f64::from(i);
+            let s = Swath::new(
+                at(0.0, 0.0),
+                Vec3::X,
+                (at(r, 0.0), at(1.5 * r, 0.0)),
+                Some(core::f64::consts::FRAC_PI_2),
+                TOL,
+            )
+            .unwrap();
+            let want = s.span.unwrap();
+            for (k, from) in [at(r, 0.0), at(0.0, r)].into_iter().enumerate() {
+                let end = s.line(from, at(0.0, 0.0)).unwrap();
+                let got = s.run_out(k, &end).unwrap().span.unwrap();
+                assert!(
+                    (got.0 - want.0).abs() <= 1e-9 && (got.1 - want.1).abs() <= 1e-9,
+                    "{r} {k}: {got:?} {want:?}"
+                );
+            }
+        }
     }
 }

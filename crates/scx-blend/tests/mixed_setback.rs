@@ -49,7 +49,7 @@ fn p(x: f64, y: f64, z: f64) -> Point3 {
 }
 
 /// The step: its outline in x and z, extruded along y.
-fn step() -> Brep {
+pub(crate) fn step() -> Brep {
     let q = [
         [0.0, 0.0],
         [30.0, 0.0],
@@ -147,7 +147,7 @@ fn fill_flux(b: &Brep, made: &Blended, out: Vec3) -> f64 {
         let [x, su, sv] = [[0, 0], [1, 0], [0, 1]].map(|[i, j]| s.get(i, j).unwrap());
         (x - (AT - Point3::ORIGIN), su.cross(sv))
     };
-    let faces = made.fills[0].faces();
+    let faces = made.fills()[0].faces();
     let sign = jet(faces[3], 0.0, 0.0).1.dot(out).signum();
     let (rule, mut flux) = (gauss(), 0.0);
     for &f in faces {
@@ -202,8 +202,8 @@ fn curvature_rounds_of_both_convexities_meet_in_one_fill() {
     sound(b);
     // the step's 8 faces, 3 rounds and 6 patches
     assert_eq!(b.faces().len(), 17);
-    assert_eq!(got.fills.len(), 1);
-    assert_eq!(got.fills[0].faces().len(), 6);
+    assert_eq!(got.fills().len(), 1);
+    assert_eq!(got.fills()[0].faces().len(), 6);
     // the rounds end at the rule's setback, 1.5 r, on their faces
     for q in [
         p(18.0, 0.0, 8.0),
@@ -246,7 +246,7 @@ fn the_fill_s_seams_are_curvature_continuous() {
     let b = &got.done.body;
     let mut seen = 0;
     let mut worst = [0.0_f64; 2];
-    for &f in got.fills[0].faces() {
+    for &f in got.fills()[0].faces() {
         let mine = b.face(f).unwrap();
         for u in mine.loops().flat_map(scx_brep::Loop::uses) {
             let e = b.edge(u.edge().id()).unwrap();
@@ -296,8 +296,8 @@ fn the_minimum_variation_fill_asked_for_meets_rounds_of_both_convexities() {
     let got = run_with(&body, &asks, &opts).unwrap();
     let b = &got.done.body;
     sound(b);
-    assert_eq!(got.fills.len(), 1);
-    assert_eq!(got.fills[0].faces().len(), 6);
+    assert_eq!(got.fills().len(), 1);
+    assert_eq!(got.fills()[0].faces().len(), 6);
     let a = 4.0 - core::f64::consts::PI;
     let planes =
         15.0 * (200.0 - a) + 15.0 * 400.0 + 20.0 * (450.0 + a) + 10.0 * 600.0 + 10.0 * (300.0 - a);

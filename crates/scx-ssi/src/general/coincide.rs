@@ -283,8 +283,12 @@ fn lies_on(
     let Ok(n) = ns.to_nurbs(ne) else {
         return Ok(false);
     };
-    let us = breaks(&n, ParamAxis::U, ne.x_min(), ne.x_max());
-    let vs = breaks(&n, ParamAxis::V, ne.y_min(), ne.y_max());
+    let (Some(us), Some(vs)) = (
+        breaks(&n, ParamAxis::U, ne.x_min(), ne.x_max()),
+        breaks(&n, ParamAxis::V, ne.y_min(), ne.y_max()),
+    ) else {
+        return Ok(false);
+    };
     for u in us.windows(2) {
         for v in vs.windows(2) {
             budget.charge(1)?;

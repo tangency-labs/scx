@@ -29,6 +29,7 @@
 pub mod analytic;
 mod error;
 pub mod general;
+mod one_place;
 pub mod two_point;
 pub mod views;
 
@@ -36,8 +37,11 @@ pub use error::{Refusal, SingularKind, SsiError};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution, coincident};
+use scx_num::vector3d::Point3;
 use scx_surface::{Closed, Surface};
+
+pub(crate) use one_place::one_place;
 
 /// Where two surfaces meet within their extents: by a closed form, or traced by the
 /// general method.
@@ -57,7 +61,10 @@ pub enum Answer {
 ///
 /// # Errors
 ///
-/// [`general::intersect`]'s, for a pair with no closed form.
+/// [`general::intersect`]'s, for a pair with no closed form; [`SsiError::Unresolved`] also where it
+/// finds nothing for a wall and a plane along it that the closed form leaves open and does not prove
+/// apart: the general method cuts a contact to the extents exactly, and one within the tolerance
+/// of a side is lost there with no word (row PF6749).
 pub fn intersect(
     a: &Surface,
     ae: &Extent2d,
@@ -69,8 +76,40 @@ pub fn intersect(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Answer, SsiError> {
-    match analytic::intersect(a, ae, b, be, acc, res) {
-        Closed::Solved(i) => Ok(Answer::Closed(i)),
-        _ => general::intersect(a, ae, b, be, acc, res, within, budget, stop).map(Answer::Traced),
+    if let Closed::Solved(i) = analytic::intersect(a, ae, b, be, acc, res) {
+        return Ok(Answer::Closed(i));
+    }
+    let t = general::intersect(a, ae, b, be, acc, res, within, budget, stop)?;
+    if let Some(&[p, q]) = left_open([a, b], [ae, be], acc, res, &t).first() {
+        return Err(SsiError::Unresolved {
+            at: p + (q - p) * 0.5,
+            size: coincident(res, acc[0], acc[1]),
+        });
+    }
+    Ok(Answer::Traced(t))
+}
+
+/// The rulings of a wall over which a pair may meet though the general method found nothing (`t`
+/// holds nothing): those the closed form left open, a net that is an extrusion coming to a plane
+/// along it within the coincidence. The general method cuts a contact to the extents exactly, and
+/// one within the tolerance of a side is lost there with no word (row PF6749). Empty where `t`
+/// holds anything, or the pair is no such pair or proved apart.
+// perf: read only where nothing was found, for a net that is an extrusion and a plane along it.
+fn left_open(
+    pair: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    res: Resolution,
+    t: &general::Traced,
+) -> Vec<[Point3; 2]> {
+    let nothing = t.branches.is_empty()
+        && t.nodes.is_empty()
+        && t.touches.is_empty()
+        && t.coincident.is_empty()
+        && t.strips.is_empty();
+    if nothing {
+        analytic::may_meet(pair, extents, coincident(res, acc[0], acc[1]))
+    } else {
+        Vec::new()
     }
 }

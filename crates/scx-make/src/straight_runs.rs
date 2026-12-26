@@ -8,7 +8,7 @@
 
 use scx_planar::{PlanarError, Region, Segment, SegmentRef};
 
-use crate::extrude::{continues_straight, joins_in_loop, loops_of, runs_of};
+use crate::extrude::{continues_straight, hold_straight, joins_in_loop, loops_of, runs_of};
 
 /// A region with its joined straight runs merged ([`straight_runs`]): the merged region, and
 /// the way between its segments and the segments as given.
@@ -63,14 +63,14 @@ impl StraightRuns {
 /// `joins[l][i]` where segment `i` of loop `l`, as given, goes on segment `i - 1`; a segment the
 /// region holds as several pieces counts as that many, [`crate::joins_of_region`]) merged into
 /// one line where its lines carry on one another straight ([`continues_straight`], the pin's
-/// bar). Every other joint stays: an arc, a circle and a free-form piece keep their own
+/// bar), as far as that line follows them ([`hold_straight`]). Every other joint stays: an arc, a circle and a free-form piece keep their own
 /// segments, as the pin's taper keeps them (it joins no free-form pieces).
 ///
 /// # Errors
 ///
 /// The merged region's own checks ([`Region::new`], [`Region::with_pinches`] for a region
-/// with pinches); a merged line is the run's chord, which lies on the run within the pin's
-/// straightness bar, so a region the given one passed passes here unless a run's merge moves
+/// with pinches); a merged line is the run's chord, which passes every joint of the run within
+/// the resolution, so a region the given one passed passes here unless a run's merge moves
 /// it across the resolution. They name the segments as given, a run by its last.
 pub fn straight_runs(region: &Region, joins: &[Vec<bool>]) -> Result<StraightRuns, PlanarError> {
     if !joins.iter().flatten().any(|&j| j) {
@@ -100,6 +100,7 @@ pub fn straight_runs(region: &Region, joins: &[Vec<bool>]) -> Result<StraightRun
                     .zip(segs.get(i))
                     .is_some_and(|(a, b)| continues_straight(a, b));
         }
+        hold_straight(&mut joined, segs, region.resolution().zone().mm());
         // the region's loop order to the given order and back
         let given = |i: usize| if turned { n - 1 - i } else { i };
         let mut out = Vec::with_capacity(n);

@@ -72,19 +72,21 @@ fn a_chamfer_short_of_a_ring_s_top_builds_to_its_feet_and_past_it_is_refused() {
     // through the tube, never as any other failure.
     for d in [4.713, 5.0, 7.0] {
         let err = refused(chamfer(&body, &[e], d));
-        assert!(
-            matches!(
-                &err,
-                InsertError::Plan(PlanError::Trace {
-                    cause: TraceError::Size {
-                        cause: SizeError::ChamferThroughFace { .. },
-                        ..
-                    },
+        let InsertError::Plan(PlanError::Trace {
+            cause:
+                TraceError::Size {
+                    cause:
+                        SizeError::ChamferThroughFace {
+                            fits: Some(fits), ..
+                        },
                     ..
-                })
-            ),
-            "{d}: {err:?}"
-        );
+                },
+            ..
+        }) = &err
+        else {
+            panic!("{d}: {err:?}");
+        };
+        assert!((fits.mm() - 1.5 * PI).abs() < 1e-6, "{d}: {fits:?}");
     }
 }
 

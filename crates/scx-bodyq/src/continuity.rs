@@ -134,8 +134,8 @@ const STATIONS: usize = 9;
 /// equation at its foot. A seam (one analytic surface on both sides, oriented alike) is G4
 /// with zero drops.
 ///
-/// A face with no closed-form field (a NURBS face, a blend on its placed net) is read
-/// through the edge's use on it: its point and normal along the
+/// A face with no closed-form field (a NURBS face, a blend on its placed net, a drafted wall
+/// on its own definition) is read through the edge's use on it: its point and normal along the
 /// pcurve, and its normal section's curvature across from the net's second partials (the
 /// pin's `g2_within`). G0 to G2 are proved as for the others. The rates (G3, G4) have no
 /// proof on a net yet (row PF4643): in every mode they are sampled, as the pin's SolidCraft

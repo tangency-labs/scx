@@ -10,7 +10,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
 use crate::cert::{IP, Iv, greater};
-use crate::contact::{Contact, Shape, contact, point_apart};
+use crate::contact::{Contact, Shape, contact, joint_reach, point_apart};
 use crate::error::{Degenerate, LoopId, PlanarError, SegmentRef};
 use crate::segment::{Moved, Segment};
 use crate::sources::SourceMap;
@@ -64,6 +64,89 @@ pub enum Place {
     Outside,
     /// Not proved more than the resolution from the boundary.
     Boundary,
+}
+
+/// An end of a line as [`Region::holds_lines`] holds it: where, its name, and whether it is
+/// a joint of the loops.
+#[derive(Clone, Copy)]
+struct End {
+    at: Point2,
+    name: u32,
+    joint: bool,
+}
+
+/// The ends of `lines` as [`Region::holds_lines`] holds them beside the region's segments
+/// `loops`, whatever order the lines are given in. The ends of one name that lie within `res` of
+/// each other, or through others of that name, are one: held at the loops' joint where one of them
+/// is on it, else at the least of their points, by x and then y. `None` where that is not one
+/// place: an end near two joints, or one further than `res` from where it would be held.
+fn held_ends(loops: &[Segment], lines: &[InnerLine], res: f64) -> Option<Vec<[End; 2]>> {
+    /// An end as given: where, its name, and the loops' joint it is on.
+    type Given = (Point2, u32, Option<Point2>);
+    let near = |a: Point2, b: Point2| a.distance(b) <= res;
+    let given = |at: Point2, name: u32, on_loop: bool| -> Option<Given> {
+        let mut joints = loops
+            .iter()
+            .flat_map(|s| [s.start(), s.end()])
+            .filter(|&p| on_loop && near(p, at));
+        let joint = joints.next();
+        joints
+            .all(|p| Some(p) == joint)
+            .then_some((at, name, joint))
+    };
+    let mut all = Vec::with_capacity(lines.len());
+    for l in lines {
+        let ([a, b], [m, n], [p, q]) = (l.ends, l.names, l.on_loop);
+        all.push([given(a, m, p)?, given(b, n, q)?]);
+    }
+    let held = |one: Given| -> Option<End> {
+        let mut cluster = vec![one];
+        let mut left: Vec<Given> = all.iter().flatten().copied().collect();
+        left.retain(|o| o.1 == one.1);
+        loop {
+            let (more, rest): (Vec<Given>, Vec<Given>) = left
+                .into_iter()
+                .partition(|o| cluster.iter().any(|c| near(c.0, o.0)));
+            if more.is_empty() {
+                break;
+            }
+            cluster.extend(more);
+            left = rest;
+        }
+        let least = |a: Point2, b: Point2| {
+            let order = a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y));
+            if order.is_gt() { b } else { a }
+        };
+        let mut joints = cluster.iter().filter_map(|o| o.2);
+        let at = match joints.next() {
+            Some(j) => joints.all(|k| k == j).then_some(j)?,
+            None => cluster.iter().map(|o| o.0).fold(one.0, least),
+        };
+        cluster.iter().all(|o| near(o.0, at)).then_some(End {
+            at,
+            name: one.1,
+            joint: one.2.is_some(),
+        })
+    };
+    all.iter()
+        .map(|&[a, b]| Some([held(a)?, held(b)?]))
+        .collect()
+}
+
+/// A straight line drawn inside a region ([`Region::holds_lines`]), bounding nothing. It may
+/// stand for several traces of one line, each a straight line itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InnerLine {
+    /// Its ends.
+    pub ends: [Point2; 2],
+    /// A name for each end: two lines with an end of one name at one place share it.
+    pub names: [u32; 2],
+    /// Whether the end is a joint of the region's loops. One that only comes near a loop is
+    /// not.
+    pub on_loop: [bool; 2],
+    /// How far an end of any trace it stands for lies from its own, at most: so no point of
+    /// one is further from the line. 0 for a line drawn once.
+    pub spread: f64,
 }
 
 /// A planar region: one outer loop, counter-clockwise, and holes inside it, clockwise;
@@ -735,6 +818,83 @@ impl Region {
     /// [`PlanarError::Undecided`] where the winding number is not decided.
     pub fn classify(&self, p: Point2) -> Result<Place, PlanarError> {
         self.classify_within(p, self.resolution.zone().mm())
+    }
+
+    /// Whether every one of `lines` runs inside the region, more than the resolution from
+    /// every segment of its loops and from every other line, but where two of them share an
+    /// end ([`InnerLine`]): the whole line is held against each, by the test
+    /// [`Region::new`] holds two neighbours of a loop to there and any other two segments to
+    /// elsewhere. So is every trace a line stands for: each distance is asked to be greater by
+    /// how far the two lines' traces, and an end moved onto its joint, may stand from them
+    /// ([`InnerLine::spread`]). Beside an end two share, where that test sees no crossing, a
+    /// line whose traces stray is asked to be further from the other than they do from the
+    /// joint's reach on ([`joint_reach`]), so none crosses it past there; one no longer than
+    /// that is not decided. Two lines are both asked it. The order of `lines` does not count: an
+    /// end two share is held at one point chosen from all of its places. `false` also where that
+    /// is not decided, or an end has no one such point.
+    #[must_use]
+    pub fn holds_lines(&self, lines: &[InnerLine]) -> bool {
+        let res = self.resolution.zone().mm();
+        let loops: Vec<Segment> = core::iter::once(&self.outer)
+            .chain(&self.holes)
+            .flat_map(|l| l.segments().iter().copied())
+            .collect();
+        let Some(ends) = held_ends(&loops, lines, res) else {
+            return false;
+        };
+        let held: Vec<([End; 2], Segment, f64)> = lines
+            .iter()
+            .zip(ends)
+            .map(|(l, two)| {
+                let ([a, b], [from, to]) = (l.ends, two);
+                // past the rounding of the distances
+                let moved = from.at.distance(a).max(to.at.distance(b));
+                let off = (l.spread + moved) * (1.0 + 8.0 * f64::EPSILON);
+                (two, Segment::line(from.at, to.at), off)
+            })
+            .collect();
+        let apart = |a: &Segment, b: &Segment, joints: &[Point2], off: f64| {
+            let (a, b) = (Shape::new(a), Shape::new(b));
+            // At the resolution too: a greater distance also forgives more beside a joint.
+            [res, res + off]
+                .iter()
+                .all(|&r| contact(&a, &b, joints, r) == Contact::Apart)
+        };
+        // Two straight lines from one point never cross again, but their traces, moved onto it,
+        // may: what `line` has past the reach of the ends it shares is held clear of `other`.
+        let clear = |line: &Segment, other: &Segment, joints: &[Point2], off: f64| {
+            if joints.is_empty() || off <= 0.0 {
+                return true;
+            }
+            let (a, b) = (line.start(), line.end());
+            let cut = joint_reach(0.0, res) / a.distance(b);
+            let [t0, t1] = [a, b].map(|p| if joints.contains(&p) { cut } else { 0.0 });
+            if t0 + t1 >= 1.0 {
+                return false;
+            }
+            let rest = Segment::line(line.point_at(t0), line.point_at(1.0 - t1));
+            // past the rounding of the two points
+            let size = [a.x, a.y, b.x, b.y].map(f64::abs).into_iter().sum::<f64>();
+            let off = off + 8.0 * f64::EPSILON * size;
+            contact(&Shape::new(&rest), &Shape::new(other), &[], off) == Contact::Apart
+        };
+        held.iter().enumerate().all(|(i, (ends, line, off))| {
+            let shared = |with: &dyn Fn(&End) -> bool| -> Vec<Point2> {
+                ends.iter().filter(|e| with(e)).map(|e| e.at).collect()
+            };
+            loops.iter().all(|s| {
+                let on = shared(&|e| e.joint && (e.at == s.start() || e.at == s.end()));
+                apart(line, s, &on, *off) && clear(line, s, &on, *off)
+            }) && held.iter().skip(i + 1).all(|(others, other, more)| {
+                let one = |e: &End, o: &End| e.name == o.name && e.at == o.at;
+                let on = shared(&|e| others.iter().any(|o| one(e, o)));
+                let off = off + more;
+                // both ways round: the same answer whichever is given first
+                apart(line, other, &on, off)
+                    && clear(line, other, &on, off)
+                    && clear(other, line, &on, off)
+            }) && self.classify_within(line.point_at(0.5), res + off) == Ok(Place::Inside)
+        })
     }
 
     /// [`Region::classify`] with the boundary band `r` in place of the region's resolution:

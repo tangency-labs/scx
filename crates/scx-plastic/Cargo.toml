@@ -18,6 +18,8 @@ scx-curve = { path = "../scx-curve" }
 scx-deform = { path = "../scx-deform" }
 scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-offset = { path = "../scx-offset" }
 scx-planar = { path = "../scx-planar" }
 scx-surface = { path = "../scx-surface" }

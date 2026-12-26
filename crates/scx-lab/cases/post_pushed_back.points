@@ -1,0 +1,351 @@
+points 1
+pin bce254529d
+
+point under_6_push
+  note Short of flush: 8000 + 36 = 8036.
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs off
+  param post under
+  param push 6.0
+  pin {"area":2424.0,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":8036.0}
+  expect match
+
+point under_6_push_nurbs
+  note NURBS twin of under_6_push: Short of flush: 8000 + 36 = 8036.
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs on
+  param post under
+  param push 6.0
+  pin {"area":2424.0,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":8036.0}
+  expect match
+
+point beside_7_push
+  note Flush: 8000 + 8*12*13 = 9248.
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs off
+  param post beside
+  param push 7.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect ahead
+
+point beside_7_push_nurbs
+  note NURBS twin of beside_7_push: Flush: 8000 + 8*12*13 = 9248.
+  row PF7816
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs on
+  param post beside
+  param push 7.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect match
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body
+
+point beside_7_offset
+  note Flush, the row PF7636: 9248.
+  mode sample
+  param ends one
+  param hole none
+  param how offset
+  param nurbs off
+  param post beside
+  param push 7.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect ahead
+
+point beside_7_offset_nurbs
+  note NURBS twin of beside_7_offset: Flush, the row PF7636: 9248.
+  row PF7816
+  mode sample
+  param ends one
+  param hole none
+  param how offset
+  param nurbs on
+  param post beside
+  param push 7.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect match
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body
+
+point beside_13_push
+  note Past flush only the picked area is cut: 9248 - 144*6 = 8384.
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs off
+  param post beside
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect ahead
+
+point beside_13_push_nurbs
+  note NURBS twin of beside_13_push: Past flush only the picked area is cut: 9248 - 144*6 = 8384.
+  row PF7816
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs on
+  param post beside
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect match
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body
+
+point beside_13_offset
+  note As beside_13_push, by the offset: 8384.
+  mode sample
+  param ends one
+  param hole none
+  param how offset
+  param nurbs off
+  param post beside
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect ahead
+
+point beside_13_offset_nurbs
+  note NURBS twin of beside_13_offset: As beside_13_push, by the offset: 8384.
+  row PF7816
+  mode sample
+  param ends one
+  param hole none
+  param how offset
+  param nurbs on
+  param post beside
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect match
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body
+
+point beside_21_push
+  note The part beside the block ends at 20: 7376 - 48 = 7328.
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs off
+  param post beside
+  param push 21.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect ahead
+
+point beside_21_push_nurbs
+  note NURBS twin of beside_21_push: The part beside the block ends at 20: 7376 - 48 = 7328.
+  row PF7816
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs on
+  param post beside
+  param push 21.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect match
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body
+
+point beside_27_push
+  note Through the block: 7376 - 48*7 = 7040, the end gone.
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs off
+  param post beside
+  param push 27.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect ahead
+
+point beside_27_push_nurbs
+  note NURBS twin of beside_27_push: Through the block: 7376 - 48*7 = 7040, the end gone.
+  row PF7816
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs on
+  param post beside
+  param push 27.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect match
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body
+
+point under_7_push
+  note Flush: the block, 8000.
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs off
+  param post under
+  param push 7.0
+  pin {"area":2400.0,"edges":16,"faces":7,"outcome":"valid","rank":4,"vertices":12,"volume":8000.0}
+  expect match
+
+point under_7_push_nurbs
+  note NURBS twin of under_7_push: Flush: the block, 8000.
+  row PF7816
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs on
+  param post under
+  param push 7.0
+  pin {"area":2400.0,"edges":16,"faces":7,"outcome":"valid","rank":4,"vertices":12,"volume":8000.0}
+  expect known
+  scx {"area":null,"kind":"refused","name":"offset_local","node":3,"outcome":"offset_local","rank":0,"volume":null}
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body
+
+point under_13_push
+  note A pocket: 8000 - 36*6 = 7784.
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs off
+  param post under
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect ahead
+
+point under_13_push_nurbs
+  note NURBS twin of under_13_push: A pocket: 8000 - 36*6 = 7784.
+  row PF7816
+  mode sample
+  param ends one
+  param hole none
+  param how push
+  param nurbs on
+  param post under
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":3,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect match
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body
+
+point under_13_offset
+  note As under_13_push, by the offset: 7784.
+  mode sample
+  param ends one
+  param hole none
+  param how offset
+  param nurbs off
+  param post under
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point under_13_offset_nurbs
+  note NURBS twin of under_13_offset: As under_13_push, by the offset: 7784.
+  row PF7816
+  mode sample
+  param ends one
+  param hole none
+  param how offset
+  param nurbs on
+  param post under
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
+  expect match
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body
+
+point under_27_offset
+  note A hole through the block: 8000 - 36*20 = 7280.
+  mode sample
+  param ends one
+  param hole none
+  param how offset
+  param nurbs off
+  param post under
+  param push 27.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point under_27_offset_nurbs
+  note NURBS twin of under_27_offset: A hole through the block: 8000 - 36*20 = 7280.
+  row PF7816
+  mode sample
+  param ends one
+  param hole none
+  param how offset
+  param nurbs on
+  param post under
+  param push 27.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
+  expect match
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body
+
+point under_13_hole
+  note The hole of radius 1.5 over the pocket: 7784 - 14*PI*2.25.
+  mode sample
+  param ends one
+  param hole above
+  param how push
+  param nurbs off
+  param post under
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":5,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect ahead
+
+point under_13_hole_nurbs
+  note NURBS twin of under_13_hole: The hole of radius 1.5 over the pocket: 7784 - 14*PI*2.25.
+  row PF7816
+  mode sample
+  param ends one
+  param hole above
+  param how push
+  param nurbs on
+  param post under
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":5,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect match
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body
+
+point under_13_two_offset
+  note Two ends pushed at once: 7784 - 16*6 = 7688.
+  mode sample
+  param ends two
+  param hole none
+  param how offset
+  param nurbs off
+  param post under
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":5,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point under_13_two_offset_nurbs
+  note NURBS twin of under_13_two_offset: Two ends pushed at once: 7784 - 16*6 = 7688.
+  row PF7816
+  mode sample
+  param ends two
+  param hole none
+  param how offset
+  param nurbs on
+  param post under
+  param push 13.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":5,"outcome":"NoRoom","rank":0,"volume":null}
+  expect match
+  twin scx PF7816 verdict right=analytic
+  equivalence required the net is the same planes: one body

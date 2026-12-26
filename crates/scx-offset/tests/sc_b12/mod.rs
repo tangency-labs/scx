@@ -378,6 +378,17 @@ pub fn area(b: &Brep) -> f64 {
     .value
 }
 
+/// The area of `b` within `tol` relative of `want`, the closed form up to its exact trims, and what
+/// lies between them and the edges as stored: an area runs up to those (row PF7143).
+pub fn near_to_edges(case: &str, b: &Brep, want: f64, tol: f64) {
+    let between = scx_testkit::bodies::past_trims(b);
+    assert!(between.abs() < 5e-6, "{case}: {between:e}");
+    let finer = scx_testkit::bodies::past_trims_over(b, 16_000) - between;
+    let most = 0.1 * tol * want;
+    assert!(finer.abs() < most, "{case}: not settled, {finer:e}");
+    near(case, area(b), want + between, tol);
+}
+
 /// `a` within `tol` relative of `b`.
 pub fn near(case: &str, a: f64, b: f64, tol: f64) {
     assert!(rel(a, b) <= tol, "{case}: {a} vs {b} ({:e})", rel(a, b));

@@ -736,6 +736,7 @@ fn traced(
 #[cfg(test)]
 mod tests {
     use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+    use std::sync::Arc;
 
     use scx_brep::EdgeId;
     use scx_curve::{Circle, Curve, Line};
@@ -745,6 +746,7 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::{Walk, Walked, WallEdge, walk};
 
@@ -842,9 +844,11 @@ mod tests {
         assert!((w.stretches[0].1.max() - FRAC_PI_2).abs() <= 1e-9);
     }
 
-    /// A wall's edge touching the rim before the far pair: two circles that touch meet in
-    /// one point not proved to be all (`Meetings::proved` false). The walk does not pass it as
-    /// if nothing were there: it is undecided.
+    /// A wall's edge touching the rim before the far pair is not passed as if nothing were
+    /// there. Two circles that touch are proved to meet in that one point: the walk's first
+    /// meeting is with one wall alone, so there is no walk. An edge of two bowls that touches
+    /// the rim twice, with a corner four reaches off it between, is not proved
+    /// (`Meetings::proved` false): the walk is undecided.
     #[test]
     fn an_edge_unresolved_ahead_of_a_good_far_pair_leaves_the_walk_undecided() {
         let (pieces, mut edges) = rim_and_pair();
@@ -855,6 +859,31 @@ mod tests {
             0.0,
         );
         edges.push((EdgeId::from_raw(2), 0, circle(at, r), e(0.0, TAU)));
+        assert!(matches!(
+            go(&pieces, &edges, (0, 0.0, true), &[]),
+            Walked::Not
+        ));
+        let (out, along) = (
+            Vec3::new(fmath::cos(FRAC_PI_4), fmath::sin(FRAC_PI_4), 0.0),
+            Vec3::new(-fmath::sin(FRAC_PI_4), fmath::cos(FRAC_PI_4), 0.0),
+        );
+        let points = [
+            (-2.0, 4.0),
+            (-1.0, -4.0),
+            (0.0, 4.0),
+            (1.0, -4.0),
+            (2.0, 4.0),
+        ]
+        .iter()
+        .map(|&(x, h)| {
+            let q = p(0.0, 0.0, 0.0) + out * (5.0 + h * TOL) + along * (x * 20.0 * TOL);
+            [q.x, q.y, q.z]
+        })
+        .collect();
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let bowls = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        edges.pop();
+        edges.push((EdgeId::from_raw(2), 0, bowls, e(0.0, 2.0)));
         assert!(matches!(
             go(&pieces, &edges, (0, 0.0, true), &[]),
             Walked::Undecided

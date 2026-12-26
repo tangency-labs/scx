@@ -34,8 +34,8 @@ use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Offset, Plane, Procedural,
     Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_by_side_margins, extend_offset_by_distance, extend_sides, extend_sides_over,
-    extend_sides_over_by, grown_to_hold,
+    extend_by_side_margins, extend_offset_by_distance, extend_short_of_itself, extend_sides,
+    extend_sides_over, extend_sides_over_by, grown_to_hold,
 };
 
 fn frame() -> Frame {
@@ -2943,4 +2943,402 @@ fn a_box_grown_to_hold_reaches_past_every_side_or_is_none() {
     let cone = Surface::Cone(Cone::new(f, mm(r), half, Sense::Forward).unwrap());
     let apex = -r / fmath::tan(half);
     assert!(grown_to_hold(&cone, boxed(0.1, apex, 0.3, 1.0), margin).is_none());
+}
+
+/// The zone, as an accuracy.
+fn zone() -> Accuracy {
+    Accuracy::new(mm(1e-6)).unwrap()
+}
+
+/// The least and the most angle round `axis` of `s` along `u` over `over`, at `v`, from its start:
+/// read in 20 000 steps, each far under half a turn on the surfaces here.
+fn angles(s: &Surface, axis: &Frame, over: Extent2d, v: f64) -> (f64, f64) {
+    use core::f64::consts::PI;
+    let u = over.x_interval();
+    let at = |i: u32| {
+        let p = Point2::new(u.min() + u.length() * f64::from(i) / 20_000.0, v);
+        let p = axis.to_local(s.point(p));
+        fmath::atan2(p.y, p.x)
+    };
+    let (mut sum, mut lo, mut hi) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for i in 0..20_000 {
+        let step = (at(i + 1) - at(i) + 3.0 * PI).rem_euclid(2.0 * PI) - PI;
+        assert!(step.abs() < 0.5, "{step}");
+        sum += step;
+        (lo, hi) = (lo.min(sum), hi.max(sum));
+    }
+    (lo, hi)
+}
+
+/// Row PF8667: a net of 286 degrees of a cylinder (a bore open at a plate's side), asked for a
+/// margin of 5 past each side, is continued by half of the 74 degrees it leaves open past each,
+/// and along its axis by the margin; the pin stops at a quarter. A net of 90 degrees asked for a
+/// little is continued as [`extend_by_margin`] does it.
+#[test]
+fn a_cylinder_s_net_is_not_continued_round_over_itself() {
+    use core::f64::consts::TAU;
+    let cylinder = Cylinder::new(frame(), mm(5.0), Sense::Forward).unwrap();
+    let known = Surface::Cylinder(cylinder);
+    let net = |degrees: f64| {
+        // `u` runs as a length
+        let n = cylinder.to_nurbs(&boxed(0.0, 0.0, 5.0 * TAU * degrees / 360.0, 10.0));
+        let n = Arc::new(n.unwrap());
+        (n.domain(), Surface::Nurbs(n))
+    };
+    let (fb, s) = net(286.0);
+    let (u, v) = (fb.x_interval(), fb.y_interval());
+    let (grown, to) = extend_short_of_itself(&s, fb, 5.0, &known, zone());
+    let angle = |u: f64| cylinder.to_step(Point2::new(u, 0.0)).x;
+    let half = 0.5 * (TAU - (angle(u.max()) - angle(u.min())));
+    assert!(half > 0.5 && half < 0.7, "{half}");
+    for (side, out) in [
+        (u.min(), to.x_interval().min()),
+        (u.max(), to.x_interval().max()),
+    ] {
+        let at = |u: f64| cylinder.frame().to_local(grown.point(Point2::new(u, 5.0)));
+        let (p, q) = (at(side), at(out));
+        // under half a turn, the shorter way round
+        let past = fmath::atan2(p.x * q.y - p.y * q.x, p.x * q.x + p.y * q.y).abs();
+        // short of it by what keeps the two sides apart, 2.1e-5 mm each
+        assert!(
+            (half - past - 2.1e-5 / 5.0).abs() < 1e-6,
+            "{past} for {half}"
+        );
+    }
+    assert!(to.y_interval().min() <= v.min() - 5.0 && to.y_interval().max() >= v.max() + 5.0);
+
+    let (fb, s) = net(90.0);
+    let (_, to) = extend_short_of_itself(&s, fb, 0.5, &known, zone());
+    assert_eq!(to, extend_by_margin(&s, fb, 0.5).1);
+}
+
+/// Row PF8667 (t2 1280W): 300 degrees of a cylinder of radius 5 in four quadratic arcs, 60, 90, 90
+/// and 60 degrees, the middle two over a hundredth of the parameter. Read at 64 points the turn over
+/// them was taken the other way round (60 degrees in all), so 150 a side was allowed where 30 is
+/// left, and the net was grown to 380 degrees. It is grown to a turn and no more.
+#[test]
+fn a_net_that_turns_fast_between_close_knots_is_not_continued_over_itself() {
+    use core::f64::consts::TAU;
+    let axis = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let known = Surface::Cylinder(Cylinder::new(axis, mm(5.0), Sense::Forward).unwrap());
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    let mut put = |degrees: f64, w: f64| {
+        let (sin, cos) = (
+            fmath::sin(degrees.to_radians()),
+            fmath::cos(degrees.to_radians()),
+        );
+        for z in [0.0, 10.0] {
+            points.push([5.0 / w * cos, 5.0 / w * sin, z]);
+            weights.push(w);
+        }
+    };
+    let mut from = 0.0;
+    put(from, 1.0);
+    for turn in [60.0, 90.0, 90.0, 60.0_f64] {
+        put(from + 0.5 * turn, fmath::cos((0.5 * turn).to_radians()));
+        from += turn;
+        put(from, 1.0);
+    }
+    let us = [
+        0.0, 0.0, 0.0, 0.5, 0.5, 0.505, 0.505, 0.51, 0.51, 1.0, 1.0, 1.0,
+    ];
+    let net = NurbsSurface::new(
+        KnotVector::new(2, us.to_vec()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(9, 2, points).unwrap(),
+        Some(Net::new(9, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let fb = net.domain();
+    let s = Surface::Nurbs(Arc::new(net));
+    let (grown, to) = extend_short_of_itself(&s, fb, 2.0, &known, zone());
+    let (lo, hi) = angles(&grown, &axis, to, 0.5);
+    assert!(hi - lo < TAU - 4e-5 / 5.0, "{}", (hi - lo).to_degrees());
+    // the most there is, on both sides, but for what keeps them apart
+    assert!(hi - lo > TAU - 2e-5, "{}", (hi - lo).to_degrees());
+}
+
+/// Row PF8667: a cone's net, 286 degrees round and from 2.5 to 6 from its apex, asked for a margin
+/// of 1.5: a turn round and no more, and the margin along it. (Up to its apex and past it:
+/// `turn.rs`'s own test.)
+#[test]
+fn a_cone_s_net_is_not_continued_round_over_itself() {
+    use core::f64::consts::TAU;
+    let axis = frame();
+    // the apex at the frame's origin, 45 degrees
+    let cone = Cone::new(axis, mm(0.0), TAU / 8.0, Sense::Forward).unwrap();
+    let known = Surface::Cone(cone);
+    let turn = known.domain().u.period().unwrap();
+    let fb = boxed(0.0, 2.5, turn * 286.0 / 360.0, 6.0);
+    let n = Arc::new(cone.to_nurbs(&fb).unwrap());
+    let (fb, s) = (n.domain(), Surface::Nurbs(n));
+    let (grown, to) = extend_short_of_itself(&s, fb, 1.5, &known, zone());
+    assert!(to.y_min() < fb.y_min() && to.y_max() > fb.y_max(), "{to:?}");
+    for v in [to.y_min(), fb.mid().y, to.y_max()] {
+        let (lo, hi) = angles(&grown, &axis, to, v);
+        let round = hi - lo;
+        assert!(round < TAU && round > TAU - 2e-5, "{v}: {round}");
+    }
+}
+
+/// Row PF8667: a torus's net, 286 degrees round its axis and a quarter of its tube, asked for a
+/// margin of 2: a turn round the axis and no more, at each place of the tube.
+#[test]
+fn a_torus_s_net_is_not_continued_round_over_itself() {
+    use core::f64::consts::TAU;
+    let axis = frame();
+    let torus = Torus::new(axis, mm(5.0), mm(2.0), Sense::Forward).unwrap();
+    let known = Surface::Torus(torus);
+    let turn = known.domain().u.period().unwrap();
+    let tube = known.domain().v.period().unwrap();
+    let fb = boxed(0.0, 0.0, turn * 286.0 / 360.0, 0.25 * tube);
+    let n = Arc::new(torus.to_nurbs(&fb).unwrap());
+    let (fb, s) = (n.domain(), Surface::Nurbs(n));
+    let (grown, to) = extend_short_of_itself(&s, fb, 2.0, &known, zone());
+    assert!(to.y_min() < fb.y_min() && to.y_max() > fb.y_max());
+    for v in [to.y_min(), fb.mid().y, to.y_max()] {
+        let (lo, hi) = angles(&grown, &axis, to, v);
+        let round = hi - lo;
+        assert!(round < TAU && round > TAU - 2e-5, "{v}: {round}");
+    }
+}
+
+/// A cylinder's net from end to end that records no period is grown along the axis and not
+/// round it, where it would lie over itself; from a face short of its ends it is grown to them
+/// (row PF7739, the pin's `SideExtension::Closed`). Three quarters of it closes nowhere and is grown
+/// both ways.
+#[test]
+fn a_net_that_closes_smoothly_is_not_grown_past_its_seam() {
+    let c = Cylinder::new(frame(), Length::from_mm(10.0), Sense::Forward).unwrap();
+    let net = |turn: f64| {
+        let over =
+            Extent2d::from_bounds(0.0, 0.0, turn * 20.0 * core::f64::consts::PI, 5.0).unwrap();
+        let n = Surface::Cylinder(c).to_nurbs(&over).unwrap();
+        let n = n.opened([true, true]);
+        Surface::Nurbs(Arc::new(n))
+    };
+    let whole = net(1.0);
+    let Surface::Nurbs(n) = &whole else { panic!() };
+    let d = n.domain();
+    assert!(n.closes_smoothly(ParamAxis::U) && !n.closes_smoothly(ParamAxis::V));
+    let g = scx_surface::grown_by(&whole, d, 2.0);
+    assert_eq!(g.x_interval(), d.x_interval());
+    assert!(g.y_min() < d.y_min() && g.y_max() > d.y_max());
+    let half = 0.5 * (d.x_min() + d.x_max());
+    let near = d.x_min() + 1e-3 * (d.x_max() - d.x_min());
+    let part = Extent2d::from_bounds(near, d.y_min(), half, d.y_max()).unwrap();
+    let g = scx_surface::grown_by(&whole, part, 2.0);
+    assert_eq!(g.x_min(), d.x_min());
+    assert!(g.x_max() > half && g.x_max() < d.x_max());
+    let open = net(0.75);
+    let Surface::Nurbs(n) = &open else { panic!() };
+    let g = scx_surface::grown_by(&open, n.domain(), 2.0);
+    assert!(g.x_min() < n.domain().x_min() && g.x_max() > n.domain().x_max());
+}
+
+/// A box grown to hold what is within 2 of a face on a cylinder's net that closes and records no
+/// period holds what lies across the net's cut: the face ends a thousandth of a turn (0.063 round
+/// the radius of 10) from one end or the other, and a point as far on the other side of the cut, the net's
+/// other end, is within the margin. The box is the whole turn, its ends the net's own bit for bit,
+/// round `u` and, the net exchanged, round `v`; so it is for a net whose ends stand 1e-3 apart. A
+/// face the margin leaves clear of the cut keeps its own box, and a box past an end by a rounding is
+/// not cut back (row PF7739).
+#[test]
+fn a_box_grown_to_hold_goes_round_a_net_that_closes_with_no_period() {
+    let c = Cylinder::new(frame(), Length::from_mm(10.0), Sense::Forward).unwrap();
+    let round = 20.0 * core::f64::consts::PI;
+    let net = |open: f64, swap: bool| {
+        // from a parameter no sum meets exactly
+        let over = Extent2d::from_bounds(0.1, 0.0, 0.1 + round - open, 5.0).unwrap();
+        let n = Surface::Cylinder(c).to_nurbs(&over).unwrap();
+        let n = n.opened([true, true]);
+        if swap { n.swapped() } else { n }
+    };
+    for swap in [false, true] {
+        let boxed = |lo: f64, hi: f64| {
+            if swap {
+                Extent2d::from_bounds(1.0, lo, 4.0, hi).unwrap()
+            } else {
+                Extent2d::from_bounds(lo, 1.0, hi, 4.0).unwrap()
+            }
+        };
+        let along = |e: Extent2d| if swap { e.y_interval() } else { e.x_interval() };
+        let across = |e: Extent2d| if swap { e.x_interval() } else { e.y_interval() };
+        for open in [0.0, 1e-3] {
+            let n = net(open, swap);
+            let axis = if swap { ParamAxis::V } else { ParamAxis::U };
+            assert_eq!(n.closes_smoothly(axis), open == 0.0);
+            let d = along(n.domain());
+            let s = Surface::Nurbs(Arc::new(n));
+            let at = |f: f64| d.min() + f * d.length();
+            let gap = |a: f64, b: f64| {
+                let p = |t: f64| s.point(boxed(t, t + 1e-9).min());
+                p(at(a)).distance(p(at(b)))
+            };
+            assert!(gap(0.001, 0.999) < 0.13);
+            for (lo, hi, far) in [(0.001, 0.5, 0.999), (0.5, 0.999, 0.001)] {
+                let to = grown_to_hold(&s, boxed(at(lo), at(hi)), 2.0).unwrap();
+                let g = along(to);
+                assert!(
+                    g.min() <= at(far) && at(far) <= g.max(),
+                    "{swap} {open}: {to:?}"
+                );
+                if open == 0.0 {
+                    assert_eq!(g, d);
+                }
+                assert!(across(to).min() < 1.0 && across(to).max() > 4.0);
+            }
+            // a quarter of the turn from the cut on both sides
+            let g = along(grown_to_hold(&s, boxed(at(0.25), at(0.75)), 2.0).unwrap());
+            assert!(g.min() < at(0.25) && g.max() > at(0.75));
+            assert!(g.min() > d.min() && g.max() < d.max());
+            if open == 0.0 {
+                let over = boxed(d.min() - 1e-13, at(0.5));
+                let g = along(scx_surface::grown_by(&s, over, 2.0));
+                assert_eq!(g.min(), d.min() - 1e-13);
+            }
+        }
+    }
+}
+
+/// A face the whole way round a closed net has no chord there, so its box does not grow and holds
+/// nothing. The net: a circle of 10 in `u`, straight up in `v`, each point raised by 4 times its
+/// `y`. A point 0.9 from the face's bottom rim at the cut is its own foot 3.594 up in `v`, where a margin of 2
+/// read along `v` alone gives 3 past the face (row PF7739). As it is, and the net exchanged.
+#[test]
+fn a_box_round_the_whole_of_a_skewed_net_holds_nothing() {
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let ring = [
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+        [-10.0, 10.0],
+        [-10.0, 0.0],
+        [-10.0, -10.0],
+        [0.0, -10.0],
+        [10.0, -10.0],
+        [10.0, 0.0],
+    ];
+    let points = ring
+        .iter()
+        .flat_map(|[x, y]| [0.0, 30.0].map(|v| [*x, *y, v + 4.0 * y]))
+        .collect();
+    let weights = (0..9)
+        .flat_map(|i| [if i % 2 == 0 { 1.0 } else { c }; 2])
+        .collect();
+    let u = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let n = NurbsSurface::new(
+        KnotVector::new(2, u.to_vec()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 30.0, 30.0]).unwrap(),
+        Net::new(9, 2, points).unwrap(),
+        Some(Net::new(9, 2, weights).unwrap()),
+    )
+    .unwrap();
+    assert!(n.closes_smoothly(ParamAxis::U));
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    let foot = s.point(Point2::new(3.9375, 13.594_178));
+    assert!(foot.distance(Point3::new(10.0, 0.0, 10.0)) < 0.9);
+    let face = Extent2d::from_bounds(0.0, 10.0, 4.0, 11.0).unwrap();
+    assert!(grown_to_hold(&s, face, 2.0).is_none());
+    let s = Surface::Nurbs(Arc::new(n.swapped()));
+    let face = Extent2d::from_bounds(10.0, 0.0, 11.0, 4.0).unwrap();
+    assert!(grown_to_hold(&s, face, 2.0).is_none());
+}
+
+/// A net that closes at a crease, a square loop of 10 drawn straight up from one of its corners:
+/// a face 1 from the corner on one side, and a point 0.5 from it on the other, at the net's other
+/// end. The box grown by 2 holds it (row PF7739), as it is and the net exchanged.
+#[test]
+fn a_box_grown_to_hold_goes_round_a_net_closed_at_a_crease() {
+    let loop_ = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+        [0.0, 0.0],
+    ];
+    let points = loop_
+        .iter()
+        .flat_map(|[x, y]| [0.0, 5.0].map(|z| [*x, *y, z]))
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 5.0, 5.0]).unwrap(),
+        Net::new(5, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert!(n.closes(ParamAxis::U) && !n.closes_smoothly(ParamAxis::U));
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    let face = Extent2d::from_bounds(0.1, 1.0, 1.5, 4.0).unwrap();
+    let far = Point2::new(3.95, 2.0);
+    assert!(s.point(far).distance(s.point(Point2::new(0.1, 2.0))) < 1.2);
+    let to = grown_to_hold(&s, face, 2.0).unwrap();
+    assert!(
+        to.x_min() < 0.1 && to.x_max() >= 4.0 && to.y_min() <= 1.0,
+        "{to:?}"
+    );
+    let s = Surface::Nurbs(Arc::new(n.swapped()));
+    let face = Extent2d::from_bounds(1.0, 0.1, 4.0, 1.5).unwrap();
+    let to = grown_to_hold(&s, face, 2.0).unwrap();
+    assert!(
+        to.y_min() < 0.1 && to.y_max() >= 4.0 && to.x_min() <= 1.0,
+        "{to:?}"
+    );
+}
+
+/// Row PF9495: the two sides of a cone's net run on round its axis do not run together
+/// where they are nearest, at its narrow end: by its health check, with the parameters either
+/// way round and with a knot line across the net near that end.
+#[test]
+fn a_cone_s_net_run_on_stays_apart_at_its_narrow_end() {
+    use scx_surface::{Flaw, nurbs_health};
+    let mut overlapping = Vec::new();
+    for degrees in [10.0_f64, 45.0, 80.0] {
+        let cone = Cone::new(frame(), mm(0.0), degrees.to_radians(), Sense::Forward).unwrap();
+        let known = Surface::Cone(cone);
+        let turn = known.domain().u.period().unwrap();
+        for open in [286.0, 340.0, 358.0] {
+            for (near, far) in [(2.5, 6.0), (2.0, 20.0), (1.0, 50.0), (0.1, 50.0)] {
+                for split in [None, Some(0.003), Some(0.03), Some(0.3)] {
+                    for swapped in [false, true] {
+                        for within in [1e-6, 1e-5] {
+                            let fb = boxed(0.0, near, turn * open / 360.0, far);
+                            let mut n = cone.to_nurbs(&fb).unwrap();
+                            if let Some(part) = split {
+                                let v = n.domain().y_interval();
+                                let at = v.min() + part * v.length();
+                                n = n.insert_knot(ParamAxis::V, at, 1).unwrap();
+                            }
+                            if swapped {
+                                n = n.swapped();
+                            }
+                            let (fb, s) = (n.domain(), Surface::Nurbs(Arc::new(n)));
+                            let within = Accuracy::new(mm(within)).unwrap();
+                            for margin in [0.5 * near, 0.2 * far] {
+                                let (grown, _) =
+                                    extend_short_of_itself(&s, fb, margin, &known, within);
+                                let Surface::Nurbs(g) = &grown else {
+                                    panic!("no net");
+                                };
+                                let flaws = nurbs_health(g).flaws;
+                                if flaws.iter().any(|f| matches!(f, Flaw::SidesOverlap { .. })) {
+                                    overlapping.push(format!(
+                                        "cone {degrees} open {open} {near}..{far} split {split:?} \
+                                         swapped {swapped} within {within:?} margin {margin}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        overlapping.is_empty(),
+        "{} {:#?}",
+        overlapping.len(),
+        overlapping.first()
+    );
 }

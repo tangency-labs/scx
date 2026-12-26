@@ -49,7 +49,7 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean_with};
 use scx_brep::op::{Cx, MergeFaces, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -542,12 +542,17 @@ fn wall_on(b: &Brep, [from, to, beyond]: [[f64; 2]; 3]) -> Brep {
     let rows = [from, to, beyond].map(|[x, y]| [[x, y, 20.0], [x, y, 40.0]]);
     let net = Net::new(3, 2, rows.concat()).unwrap();
     let patch = NurbsSurface::new(u, v, net, None).unwrap();
+    on_net(b, wall, patch)
+}
+
+/// `b` with `face` on `net`, its loops' images fitted there.
+fn on_net(b: &Brep, face: FaceId, net: NurbsSurface<3>) -> Brep {
     let mut draft = b.clone().into_draft();
-    draft.face_mut(wall).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(patch));
+    draft.face_mut(face).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
     let doc = Document::default();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     draft
-        .write_pcurves_fitting(wall, &doc, Proofs::Prove, &mut budget, &stop)
+        .write_pcurves_fitting(face, &doc, Proofs::Prove, &mut budget, &stop)
         .unwrap();
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
@@ -670,6 +675,15 @@ fn wedge_rounded(s: f64, w: f64) -> f64 {
     100.0 * 10.0 * (0.5 * long + 10.0) - (long - 2.0 * s * w) * K * r * r + s * r * r * r / 3.0
 }
 
+/// The end `x` = 100 of a [`wedge`].
+fn end_of(b: &Brep) -> Option<FaceId> {
+    b.faces().map(scx_brep::Face::id).find(|f| {
+        b.edges()
+            .filter(|e| e.fins().any(|g| g.face == *f))
+            .all(|e| (e.start().point().x - 100.0).abs() < 1e-9)
+    })
+}
+
 /// What is left of a wedge's end beside the rail is `w` wide, and its short sides slant: at a
 /// slope of 2 they are `w sqrt 5` long, past the reach at which the insert makes two vertices one
 /// though `w` is within the zone. No edge collapses, so nothing but the resting rail itself
@@ -692,6 +706,181 @@ fn a_wedge_s_end_within_the_zone_is_taken_whole_though_no_side_of_it_collapses()
             }
         }
     }
+}
+
+/// On the wedge's nets the round's rail runs out onto the slanting sides and ends where it crosses
+/// their edges (row `PF6877`): the round is built on the nets, geometry promotion on or off, and
+/// every other face is left the net it was. A trace that stopped short of those crossings was
+/// refused, and the round built again on faces made planes. A round between nets ends at its rail,
+/// so the far edge it takes stands off it by the strip's width, up to the zone, and says so.
+#[test]
+fn a_wedge_s_end_on_nets_is_taken_by_a_round_that_leaves_them_nets() {
+    let zone = wedge(2.0).resolution().zone().mm();
+    let nurbs = scx_bodyq::nurbs_twin(&wedge(2.0), &[]).unwrap().body;
+    for w in [0.9 * zone, zone * (1.0 - 1e-8), zone] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for off in [true, false] {
+                let what = format!("w {w:e} {proofs:?} promotion off {off}");
+                let out = rounded(&nurbs, 10.0 - w, proofs, off, &what);
+                let found = with_cx(Settings::new(), |cx| {
+                    scx_check::check(&out, cx, Scope::Full)
+                })
+                .unwrap();
+                assert!(found.is_clean(), "{what}: {found:?}");
+                let flat = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_));
+                assert_eq!(out.faces().filter(flat).count(), 0, "{what}");
+                assert_eq!(out.faces().count(), 6, "{what}");
+            }
+        }
+    }
+}
+
+/// The wedge's end on a net that is no plane to a rounding: biquadratic, its middle control point
+/// `4e-8` off the end, so the face bows by `1e-8`, far inside every tolerance of the body and far
+/// past any rounding of its copies. Whether the round takes the strip is told by the ball that
+/// touches the net at the rail, not by reading the net as a plane: a rule that asked for the
+/// plane left the strip here and failed.
+#[test]
+fn a_wedge_s_end_is_taken_without_reading_its_net_as_a_plane() {
+    let twin = scx_bodyq::nurbs_twin(&wedge(2.0), &[]).unwrap().body;
+    let zone = twin.resolution().zone().mm();
+    let end = end_of(&twin).unwrap();
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let row = |y: f64, x: f64| [[100.0, y, 0.0], [x, y, 30.0], [100.0, y, 60.0]];
+    let rows = [row(0.0, 100.0), row(5.0, 100.0 + 4e-8), row(10.0, 100.0)];
+    let net = Net::new(3, 3, rows.concat()).unwrap();
+    let bowed = NurbsSurface::new(k(), k(), net, None).unwrap();
+    let b = on_net(&twin, end, bowed);
+    let w = 0.9 * zone;
+    let want = [wedge_rounded(2.0, w), 60.0 * 10.0 * w + 1e-8 * 600.0];
+    let at = [(Point3::new(100.0, 10.0, 30.0), 10.0 - w)];
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let what = format!("bowed end {proofs:?}");
+        sound(&b, &at, proofs, [6, 14, 10], want, &what);
+        let out = rounded(&b, 10.0 - w, proofs, true, &what);
+        assert_eq!(out.faces().count(), 6, "{what}");
+    }
+}
+
+/// The parameters of a quartic in pieces that meet at `at`, evenly spaced over each: its control
+/// values where it is the straight line, and its knots.
+fn quartic(at: &[f64]) -> (Vec<f64>, KnotVector) {
+    let piece = |x: &[f64]| {
+        let (a, b) = (x[0], x[1]);
+        (1..=4).map(move |k| a + (b - a) * f64::from(k) / 4.0)
+    };
+    let mut points = vec![at[0]];
+    points.extend(at.windows(2).flat_map(piece));
+    let mut knots = vec![at[0]; 5];
+    knots.extend(at[1..].iter().flat_map(|x| [*x; 4]));
+    knots.push(at[at.len() - 1]);
+    (points, KnotVector::new(4, knots).unwrap())
+}
+
+/// The end of a [`wedge`] of slope `s` on a quartic net that lies on it everywhere but over `y` 0.2..0.8 of `w`,
+/// between the shares `part` of the height between its sides, where it bulges by `h` off it as
+/// `h 16 t^2 (1 - t)^2 16 s^2 (1 - s)^2`, `t` and `s` from 0 to 1 across the patch: nothing on the patch's
+/// edges, and no slope there.
+fn bulged_end(twin: &Brep, s: f64, w: f64, h: f64, part: [f64; 2]) -> Brep {
+    let end = end_of(twin).unwrap();
+    let ((ys, u), (ss, v)) = (
+        quartic(&[0.0, 0.2 * w, 0.8 * w, 10.0]),
+        quartic(&[0.0, part[0], part[1], 1.0]),
+    );
+    let mut points: Vec<[f64; 3]> = ys
+        .iter()
+        .flat_map(|&y| {
+            ss.iter()
+                .map(move |&z| [100.0, y, s * y + z * (20.0 * s + 20.0 - 2.0 * s * y)])
+        })
+        .collect();
+    points[6 * ss.len() + 6][0] += h * (16.0_f64 / 6.0).powi(2);
+    let net = Net::new(ys.len(), ss.len(), points).unwrap();
+    on_net(twin, end, NurbsSurface::new(u, v, net, None).unwrap())
+}
+
+/// A strip 9e-6 wide beside the rail whose every edge lies where a flat one's would and whose inside
+/// stands 1e-3 off, a hundred zones, is not without width: the round does not take it. Rail and far
+/// edge are nearer than the zone, so it is no face either, and the call is refused at that face by name. Taken, the body was
+/// Full-clean with the bulge lost. A
+/// bulge of 1e-7, far inside the zone, is taken whole. Out of the body and into it, over half
+/// the strip's height and over a hundredth of it, clear of both ends.
+#[test]
+fn a_wedge_s_end_that_bulges_inside_its_strip_is_not_given_to_the_round() {
+    let twin = scx_bodyq::nurbs_twin(&wedge(2.0), &[]).unwrap().body;
+    let w = 9e-6;
+    let mut wrong = Vec::new();
+    for part in [[0.25, 0.75], [0.7, 0.71]] {
+        for h in [1e-3, -1e-3, 1e-7, -1e-7] {
+            let b = bulged_end(&twin, 2.0, w, h, part);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("h {h:e} over {part:?} {proofs:?}");
+                let ask = BlendAsk {
+                    edges: vec![edge_at(&b, Point3::new(100.0, 10.0, 30.0))],
+                    size: Size::Radius(Length::from_mm(10.0 - w)),
+                    section: Section::Circle,
+                };
+                let made = with_cx(Settings::new().with_proofs(proofs), |cx| {
+                    blend(&b, &[ask], cx)
+                });
+                match made {
+                    Err(InsertError::StripInside { face })
+                        if f64::abs(h) > 1e-6 && Some(face) == end_of(&b) => {}
+                    Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    Ok(_) if f64::abs(h) > 1e-6 => wrong.push(format!("{what}: built")),
+                    Ok(_) => {
+                        let want = [wedge_rounded(2.0, w), 60.0 * 10.0 * w];
+                        let at = [(Point3::new(100.0, 10.0, 30.0), 10.0 - w)];
+                        sound(&b, &at, proofs, [6, 14, 10], want, &what);
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What came of `b`'s edge at `at` rounded by `r`, where it is not refused at `b`'s end for what lies
+/// inside the strip there.
+fn not_refused_inside(b: &Brep, at: Point3, r: f64, proofs: Proofs) -> Option<String> {
+    let ask = BlendAsk {
+        edges: vec![edge_at(b, at)],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    match with_cx(Settings::new().with_proofs(proofs), |cx| {
+        blend(b, &[ask], cx)
+    }) {
+        Err(InsertError::StripInside { face }) if Some(face) == end_of(b) => None,
+        Err(e) => Some(format!("{e:?}")),
+        Ok(_) => Some("built".to_owned()),
+    }
+}
+
+/// Row `PF7923`: the same bulge where both short sides collapse (slopes 0, 1/2 and 1, no longer
+/// than the reach), so the rail and the far edge are left as a pair and made one edge: refused at the
+/// end by name. It was lost in a Full-clean body. A bulge of 1e-7 goes with the strip.
+#[test]
+fn a_bulge_between_two_edges_made_one_is_not_lost() {
+    let w = 9e-6;
+    let mut wrong = Vec::new();
+    for s in [0.0, 0.5, 1.0] {
+        let twin = scx_bodyq::nurbs_twin(&wedge(s), &[]).unwrap().body;
+        let at = Point3::new(100.0, 10.0, 10.0 * s + 10.0);
+        for h in [1e-3, -1e-3, 1e-7, -1e-7] {
+            let b = bulged_end(&twin, s, w, h, [0.25, 0.75]);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("slope {s} h {h:e} {proofs:?}");
+                if h.abs() < 1e-6 {
+                    let want = [wedge_rounded(s, w), (20.0 * s + 20.0) * 10.0 * w];
+                    sound(&b, &[(at, 10.0 - w)], proofs, [6, 12, 8], want, &what);
+                } else if let Some(x) = not_refused_inside(&b, at, 10.0 - w, proofs) {
+                    wrong.push(format!("{what}: {x}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A strip wider than the zone, with no side that collapses, is face and keeps its width, though

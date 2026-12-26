@@ -2110,6 +2110,12 @@ impl Synthetic {
     /// 25 + 10 sin(2π · 2 x / 100) at those abscissae, so its trim on the top is curved. The
     /// bottom and the four walls are planes; the top's edges at y = 0 and 50 quadratic Béziers.
     pub fn split_top_block(&mut self, poles: usize) -> u64 {
+        self.rippled_split_top_block(poles, 0.0)
+    }
+
+    /// [`Self::split_top_block`] with every other control point of the splitting edge moved
+    /// `ripple` along y. The top runs straight along y, so the edge still lies on it.
+    pub fn rippled_split_top_block(&mut self, poles: usize, ripple: f64) -> u64 {
         let (l, w, h, c) = (100.0_f64, 50.0_f64, 10.0_f64, 0.003_f64);
         let top = |x: f64| h + c * x * x;
         let spans = poles - 3;
@@ -2118,9 +2124,10 @@ impl Synthetic {
             .map(|i| {
                 let (a, b, k) = (knot(i + 1), knot(i + 2), knot(i + 3));
                 let (x, x2) = ((a + b + k) / 3.0, (a * b + a * k + b * k) / 3.0);
+                let side = if i % 2 == 0 { 0.0 } else { ripple };
                 [
                     x,
-                    25.0 + 10.0 * (2.0 * std::f64::consts::TAU * x / l).det_sin(),
+                    25.0 + 10.0 * (2.0 * std::f64::consts::TAU * x / l).det_sin() + side,
                     h + c * x2,
                 ]
             })

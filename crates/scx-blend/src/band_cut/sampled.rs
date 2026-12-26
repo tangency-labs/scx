@@ -314,12 +314,8 @@ fn keeps_nearest(
     else {
         return Ok(None);
     };
-    let ball = |n: &FeetNear| Ball {
-        faces,
-        uv: n.uv,
-        feet: n.feet,
-        centre: n.centre,
-    };
+    let held = matches!(blend.size(), DefSize::Chords(_));
+    let ball = |n: &FeetNear| Ball::read(faces, n, held, at);
     let mut judged = ball(&first);
     *near = Some(first.uv);
     // row PF2688: a foot past a pole of its surface is another root, not judged
@@ -330,7 +326,7 @@ fn keeps_nearest(
     if !keeps
         && let Some(previous) = previous
         && let Some(other) = solve_from(licence, j, blend, s.t, previous)
-        && at.distance(other.centre) < at.distance(judged.centre)
+        && at.distance(ball(&other).centre) < at.distance(judged.centre)
         && !foot_past_a_pole(j.body, &ball(&other))
     {
         judged = ball(&other);

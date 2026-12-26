@@ -49,8 +49,27 @@ impl Curve2 {
     /// stays infinite after every halving.
     #[must_use]
     pub fn extent_over(&self, lo: f64, hi: f64, tol: f64) -> Option<Extent2d> {
+        self.extent_over_within(lo, hi, tol, &mut Budget::unlimited(), &Stop::new())
+            .ok()
+            .flatten()
+    }
+
+    /// [`Self::extent_over`] under a caller's work limit. Each search cell
+    /// costs one unit. Closed forms do not enter the search.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] before enclosing a cell.
+    pub fn extent_over_within(
+        &self,
+        lo: f64,
+        hi: f64,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Extent2d>, CurveError> {
         if !(lo.is_finite() && hi.is_finite() && tol.is_finite() && lo <= hi) {
-            return None;
+            return Ok(None);
         }
         let ends = [self.point(lo), self.point(hi)];
         let mut sides = [0.0; 4];
@@ -83,26 +102,35 @@ impl Curve2 {
                     best
                 }
                 None if lo == hi => best,
-                None => self.search(lo, hi, axis, sign, best, tol.abs())?,
+                None => {
+                    let Some(value) =
+                        self.search((lo, hi), (axis, sign), best, tol.abs(), budget, stop)?
+                    else {
+                        return Ok(None);
+                    };
+                    value
+                }
             };
             if !side.is_finite() {
-                return None;
+                return Ok(None);
             }
         }
-        Extent2d::from_bounds(-sides[0], -sides[2], sides[1], sides[3])
+        Ok(Extent2d::from_bounds(
+            -sides[0], -sides[2], sides[1], sides[3],
+        ))
     }
 
     /// The largest value of `sign` times coordinate `axis` over `[lo, hi]`, `best` the
     /// largest at a point so far: see the module notes.
     fn search(
         &self,
-        lo: f64,
-        hi: f64,
-        axis: usize,
-        sign: f64,
+        (lo, hi): (f64, f64),
+        (axis, sign): (usize, f64),
         mut best: f64,
         tol: f64,
-    ) -> Option<f64> {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, CurveError> {
         let at = |t: f64| {
             let p = self.point(t);
             sign * if axis == 0 { p.x } else { p.y }
@@ -113,6 +141,8 @@ impl Curve2 {
         let mut cells = 0u32;
         let mut stack = vec![(lo, hi, 0u32)];
         while let Some((a, b, depth)) = stack.pop() {
+            budget.charge(1)?;
+            stop.check()?;
             cells += 1;
             let j = self.enclose_jet_over(a, b);
             let e = pick(j.point);
@@ -133,13 +163,13 @@ impl Curve2 {
                     continue;
                 }
             } else if !can_split {
-                return None;
+                return Ok(None);
             }
             best = best.max(at(m));
             stack.push((m, b, depth + 1));
             stack.push((a, m, depth + 1));
         }
-        Some(best.max(over))
+        Ok(Some(best.max(over)))
     }
 }
 

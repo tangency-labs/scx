@@ -298,3 +298,69 @@ fn an_edge_with_no_ball_at_its_middle_is_judged_alike_in_every_mode() {
         "{volumes:?}"
     );
 }
+
+/// A ball of radius 25 cut to the slab `|x| <= 1`, with a slot through it from `z` 5 to 24 over
+/// `|y| <= 6`: a bridge 2 wide and at most 1 deep is left over the slot, the sphere's pole at
+/// `(0, 0, 25)` in the middle of its top. The sphere's seam lies toward `seam`.
+fn bridged_ball(seam: Vec3) -> Brep {
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let mut cx = cx.cx(&doc);
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, seam).unwrap();
+    let ball = scx_make::sphere(&frame, mm(25.0), &mut cx).unwrap().body;
+    let slab = boxed([-1.0, -30.0, -30.0], [2.0, 60.0, 60.0]);
+    let slot = boxed([-2.0, -6.0, 5.0], [4.0, 12.0, 19.0]);
+    let disc = boolean(&ball, &slab, BooleanOp::Intersect, &mut cx).unwrap();
+    boolean(&disc.body, &slot, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// Row `PF7787`: a band that does cut the part beside a sphere's pole is still found, on the
+/// exact sphere and on its net, though a section whose foot lies past the pole is not judged.
+/// The rim of [`bridged_ball`] at `x = 1` rounded: the ball's foot on the sphere stands across
+/// the pole from the rim. In the middle section (`y = 0`) its centre is `(1 - r, 0, c)`,
+/// `c^2 = (25 - r)^2 - (r - 1)^2`, and the bridge keeps material while its corner `(-1, 24)` lies
+/// in the ball, `(r - 2)^2 + (24 - c)^2 < r^2`: up to 4.41, and a little less toward the bridge's
+/// ends, where it is thinner. So 5 takes the whole bridge and 3 leaves some all along it. No size
+/// is compared: none of this body's rounds past its back builds, so the refusal names none.
+#[test]
+fn a_band_that_cuts_beside_a_sphere_s_pole_is_found_on_its_net_too() {
+    for seam in [Vec3::X, Vec3::Y] {
+        let ball = bridged_ball(seam);
+        let net = scx_bodyq::nurbs_twin(&ball, &[]).unwrap().body;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (body, off) in [(&ball, false), (&net, false), (&net, true)] {
+                let too_large = |r: f64| {
+                    let rim = body.edges().filter(|e| match e.shape() {
+                        EdgeShape::Curve { curve, interval } => {
+                            let p = curve.point(interval.mid());
+                            (p.x - 1.0).abs() < 1e-6 && (p.to_vec().length() - 25.0).abs() < 1e-6
+                        }
+                        EdgeShape::Collapsed => false,
+                    });
+                    let ask = BlendAsk {
+                        edges: rim.map(scx_brep::Edge::id).collect(),
+                        size: Size::Radius(mm(r)),
+                        section: Section::Circle,
+                    };
+                    let doc = Document::default();
+                    let settings = Settings::new()
+                        .with_proofs(proofs)
+                        .with_geometry_promotion_disabled(off);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let opts = BlendOptions {
+                        edge_overflow: EdgeOverflow::RollPast,
+                        ..BlendOptions::default()
+                    };
+                    let done = blend_with(body, &[ask], &opts, &mut cx);
+                    matches!(done, Err(InsertError::TooLarge { .. }))
+                };
+                let at = format!("seam {seam:?} {proofs:?} off {off}");
+                assert!(too_large(5.0), "{at}: the cut at 5 is not found");
+                assert!(!too_large(3.0), "{at}: 3 cuts nothing");
+            }
+        }
+    }
+}

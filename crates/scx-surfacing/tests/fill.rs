@@ -612,10 +612,13 @@ fn seams(body: &Brep, face: FaceId, share: f64) -> (f64, f64, f64) {
         };
         runs.push(rows);
         lengths.push(len);
-        tangents.push((
-            t0.normalized().unwrap().as_vec(),
-            t1.normalized().unwrap().as_vec(),
-        ));
+        let [t0, t1] = [t0, t1].map(|t| t.normalized().unwrap().as_vec());
+        // where the loop enters the edge, and where it leaves it
+        tangents.push(if u.sense.sign() > 0.0 {
+            (t0, t1)
+        } else {
+            (t1, t0)
+        });
     }
     let n = runs.len();
     // Corners: where the loop turns more than a degree.
@@ -730,7 +733,8 @@ fn the_r5_box_corner_is_filled_g2() {
         );
     }
     assert!(ang < 0.05f64.to_radians(), "{ang}");
-    assert!(clear <= 1e-3, "{clear}");
+    // read at an eighth of the fill's own stations: never over what it states
+    assert!(clear <= m.curvature, "{clear} {}", m.curvature);
     // The corner stays between the planes' rounds: inside the block.
     let v = vol(s);
     eprintln!("volume {v}");
@@ -1171,10 +1175,11 @@ fn a_form_surface_box_top_g2_passes_through_its_guide() {
 fn a_cylinder_end_g2_passes_through_4_guides_in_a_ring() {
     let (b, at, ring) = cylinder_end_ring();
     let (_, _, v) = iso_through(&b, &at, &ring, Continuity::G2, 5);
-    // The pin's general fill on this case (303f928276): 6677.3843693363 mm^3, through the
-    // guides within 1.29e-7, five faces (G1: 6696.1835821933). The faces across are read
-    // from the exact cylinder here, the pin's from its own forms, as at G1.
-    assert!((v - 6_677.384_369_336_3).abs() <= 5e-3, "{v}");
+    // The pin's general fill on this case (bce254529d, its ring cut at the rim's own vertex
+    // since #27981; 6677.3843693363 before): 6677.3796429602 mm^3, through the guides within
+    // 1.29e-7, five faces (G1: 6696.1787611316). The faces across are read from the exact
+    // cylinder here, the pin's from its own forms, as at G1.
+    assert!((v - 6_677.379_642_960_2).abs() <= 5e-3, "{v}");
 }
 
 /// The largest angle between the two faces' normals at 63 stations inside each of `joins` (a

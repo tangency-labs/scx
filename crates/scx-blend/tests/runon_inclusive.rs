@@ -34,7 +34,7 @@ use scx_bodyq::PointClass;
 use scx_brep::need::reach;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, RegionId, UseGeom};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Findings, Scope, Undecided, Why};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::expansion::Expansion;
@@ -157,6 +157,31 @@ fn misses(
     want: impl Fn(f64) -> f64,
     tol: f64,
 ) -> Vec<String> {
+    misses_but_ties(b, e, sizes, want, tol, None)
+}
+
+/// Whether nothing but a tie is open in `report`: an edge along a chain whose gap is enclosed on
+/// both sides of the allowance, so no more digits of this size decide it.
+fn only_tied(report: &Findings) -> bool {
+    report.list.is_empty()
+        && !report.ran_short()
+        && report.undecided.iter().all(|u| {
+            matches!(u, Undecided::EdgeAlongChain { why: Why::AtAllowance, gap, allowed, .. }
+                if (gap.lower()..=gap.upper()).contains(&allowed.mm())
+                    && gap.upper() - gap.lower() < 1e-8)
+        })
+}
+
+/// [`misses`], with the one size at which a tie ([`only_tied`]) is no miss, on a body with the
+/// faces, edges and vertices given with it.
+fn misses_but_ties(
+    b: &Brep,
+    e: &[EdgeId],
+    sizes: &[f64],
+    want: impl Fn(f64) -> f64,
+    tol: f64,
+    tie: Option<(f64, [usize; 3])>,
+) -> Vec<String> {
     let mut missed = Vec::new();
     for &r in sizes {
         let want = want(r);
@@ -168,7 +193,11 @@ fn misses(
                         missed.push(format!("r {r} {proofs:?}: {v:.9} vs {want:.9}"));
                     }
                     let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
-                    if !(report.is_clean() && report.class == Class::Solid) {
+                    let tied = tie.is_some_and(|(size, counts)| {
+                        size == r && only_tied(&report) && counts == counts_of(&out)
+                    });
+                    let clean = report.is_clean() || tied;
+                    if !(clean && report.class == Class::Solid) {
                         let said = format!("{report:?}").chars().take(600).collect::<String>();
                         missed.push(format!(
                             "r {r} {proofs:?}: {} faces, {} edges, {said}",
@@ -182,6 +211,11 @@ fn misses(
         }
     }
     missed
+}
+
+/// The faces, edges and vertices of `b`.
+fn counts_of(b: &Brep) -> [usize; 3] {
+    [b.faces().count(), b.edges().count(), b.vertices().count()]
 }
 
 /// The removal of case 39 below the cube's top: the corner region `10 - sqrt(r^2 - (y - c)^2) - c`
@@ -305,6 +339,11 @@ fn rounding_across(b: &Brep, m: &Map) -> f64 {
 /// Case 39 wherever the part stands: at 10 and the doubles next under it the round rolls down,
 /// and past 10 by more than the coordinates across the face can tell it is a shelf. Moved along
 /// the edge that is the very next double, as where it was drawn.
+///
+/// At 9.99999 the strip left beside the rail is the coincidence allowance, 1e-5, to the last
+/// place: the check may leave it open there ([`only_tied`]), on the body that keeps the strip, 10
+/// faces, 23 edges and 15 vertices, as it is where the check closes. At 9.99998, twice the
+/// allowance, nothing is open.
 #[test]
 fn the_side_a_round_as_wide_as_its_face_falls_on_does_not_turn_on_where_the_part_stands() {
     let b = column_on_round();
@@ -326,6 +365,7 @@ fn the_side_a_round_as_wide_as_its_face_falls_on_does_not_turn_on_where_the_part
             10.0 + 2.0 * rounding_across(&at, &m)
         };
         let sizes = [
+            9.99998,
             9.99999,
             10.0 - 1e-12,
             10_f64.next_down(),
@@ -333,7 +373,7 @@ fn the_side_a_round_as_wide_as_its_face_falls_on_does_not_turn_on_where_the_part
             least,
             10.0 + 1e-10,
         ];
-        for miss in misses(&at, &e, &sizes, law, 2e-6) {
+        for miss in misses_but_ties(&at, &e, &sizes, law, 2e-6, Some((9.99999, [10, 23, 15]))) {
             missed.push(format!("{}: {miss}", m.name));
         }
     }

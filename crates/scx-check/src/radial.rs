@@ -105,6 +105,7 @@ use crate::gaps::{Found, reach_mm};
 
 mod ball;
 mod coaxial;
+mod coil;
 #[cfg(test)]
 mod kinked;
 mod sections;
@@ -1256,7 +1257,7 @@ fn ball_normal_about_axis(
 /// [`NurbsSurface::knot_lines`](scx_nurbs_surface::NurbsSurface::knot_lines). Such a knot
 /// line counts whether or not the partials jump there: declining costs pieces, never
 /// soundness. A procedural face (its definition's profile may have such knots) and a box
-/// that is not finite are not shown smooth.
+/// that is not finite, or whose knot lines cannot be told, are not shown smooth.
 fn smooth_normal(leg: &Leg<'_>, a: f64, b: f64) -> bool {
     match leg.surface {
         Surface::Plane(_)
@@ -1275,12 +1276,14 @@ fn smooth_normal(leg: &Leg<'_>, a: f64, b: f64) -> bool {
                     // rounding, cut off where the normal is read ([`leg_normal`]).
                     r.lo.is_finite()
                         && r.hi.is_finite()
-                        && n.knot_lines(axis, r.lo, r.hi).all(|l| {
-                            if l.own == lo || l.own == hi {
-                                !seam
-                            } else {
-                                l.times < p
-                            }
+                        && n.knot_lines(axis, r.lo, r.hi).is_some_and(|mut lines| {
+                            lines.all(|l| {
+                                if l.own == lo || l.own == hi {
+                                    !seam
+                                } else {
+                                    l.times < p
+                                }
+                            })
                         })
                 })
         }
@@ -1523,6 +1526,9 @@ fn settle(
     let two = w.pairs().len() == 1;
     // Each pair's angle, and whether an untied pair's was read by the lens rule, its sign then the
     // bends': the sections read every pair past the faces' band, whatever their directions.
+    // Where the tie is read at one place alone (its order changes along the edge), that place; and
+    // the pairs whose faces are not seen to part, whose order proves no fault.
+    let (mut place, mut faint) = (None, Vec::new());
     let (thetas, by_lens): (Vec<f64>, bool) = if w.pairs().iter().any(|p| p.tied()) {
         // A two-fin fold is the contact classifier's; a tie among more fins is read past
         // the tangent faces' band where their sections allow, else not decided.
@@ -1530,15 +1536,26 @@ fn settle(
             return;
         }
         // Faces whose sections change along the edge (a cone's on its ruling) are read by
-        // the sides of their shared tangent plane instead (PF3355); a ball inscribed in a
+        // how they bend off their shared tangent plane (PF3355, PF7645); a ball inscribed in a
         // torus's tube, along the meridian of contact, by the torus's side of the ball
-        // (PF4414).
-        let read = sections::tie_angles(w, edge, zone, contact)
-            .map(|read| (read, false))
-            .or_else(|| {
-                let read = sides::tie_angles(w, contact).or_else(|| ball::tie_angles(w, contact));
-                read.map(|read| (read, true))
-            });
+        // (PF4414); a coil's wall and the cylinder it touches, along their helix, by the side
+        // of the radius its profile bends to (PF7888).
+        let read = sections::tie_angles(w, edge, zone, contact).map(|(angles, touch)| {
+            if touch {
+                faint = w.pairs().iter().map(|p| p.tied()).collect();
+            }
+            (angles, false)
+        });
+        let read = read.or_else(|| {
+            let read = match sides::tie_angles(w, edge, zone, contact) {
+                Some(read) => {
+                    (place, faint) = (read.at, read.faint);
+                    Some(read.angles)
+                }
+                None => ball::tie_angles(w, contact).or_else(|| coil::tie_angles(w, contact)),
+            };
+            read.map(|read| (read, true))
+        });
         let Some(read) = read else {
             out.undecided.push(Undecided::RadialOrder {
                 edge: id,
@@ -1560,7 +1577,8 @@ fn settle(
             thetas
                 .iter()
                 .zip(w.pairs())
-                .map(|(&t, p)| (t, estimated(p))),
+                .enumerate()
+                .map(|(k, (&t, p))| (t, estimated(p) || faint.get(k) == Some(&true))),
         ) {
             out.undecided.push(Undecided::RadialOrder {
                 edge: id,
@@ -1569,7 +1587,7 @@ fn settle(
             });
             return;
         }
-        let s = 0.5 * (w.lo + w.hi);
+        let s = place.unwrap_or(0.5 * (w.lo + w.hi));
         out.list.push(Finding::RadialOrder {
             edge: id,
             fins: None,
@@ -1580,8 +1598,10 @@ fn settle(
     // an order read by an estimated lens owes its proof under every mode (row PF6831); a pair
     // within its spread was certified above by its faces' sections, or the edge left undecided
     out.unchecked.extend(w.lens_owed().map(|owed| (id, owed)));
-    // A tied pair's order, read past the band, holds along the whole line edge: its faces'
-    // sections are the same at every point of it. The others are certified.
+    // A tied pair's order holds along the whole line edge: its faces' sections are the same at
+    // every point of it ([`sections`]), or the difference of their bends is linear along it and
+    // has one sign at both ends ([`sides`]), or they are a ball and its torus ([`ball`]). The
+    // others are certified.
     let ask: Vec<usize> = (0..w.pairs().len())
         .filter(|&k| {
             w.pairs()
@@ -1716,6 +1736,145 @@ mod tests {
         }
     }
 
+    /// PF7645: faces that part by less than the contact tolerance inside their trims are ordered by
+    /// their curvatures, a convention, and a ring listed the other way round is not proved wrong by
+    /// it, however far the uses' bounds let the first step go. Faces that part by more are found,
+    /// and so is a ring that the other fins alone put out of order.
+    #[test]
+    fn a_tie_read_as_touching_proves_no_fault() {
+        use super::{Finding, Found, Pair, Proofs, Scope, Undecided, Why, sections, settle};
+        use super::{Length, TAU, Vec3, turns_once};
+        use core::f64::consts::FRAC_PI_2;
+        use scx_brep::EdgeShape;
+        use scx_curve::{Curve2, Line, Line2};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::Point3;
+        use scx_surface::{Cylinder, Plane, Surface};
+
+        let body = kinked::finish(generate(Kind::Touching, 0, 1).unwrap().draft);
+        let edge = body.edges().find(|e| e.fins().len() == 4).unwrap();
+        let zone = body.resolution().zone().mm();
+        let contact = Length::from_mm(zone);
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            panic!("a curve edge");
+        };
+        let end = curve.point(interval.max());
+        let t = (end - curve.point(interval.min())).normalized().unwrap();
+        let t = t.as_vec();
+        let n = t.cross(Vec3::new(0.3, 0.5, 0.7)).normalized().unwrap();
+        let n = n.as_vec();
+        // A wall through the line leaving along `n x t`, bent toward `-n` with radius `r` (flat
+        // for `None`), `off` along `n`; a flat one leaving along `n` or `-n`.
+        let wall = |p: Point3, r: Option<f64>, off: f64| match r {
+            Some(r) => {
+                let frame = Frame::new(p + n * (off - r), t, n).unwrap();
+                Surface::Cylinder(Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+            }
+            None => Surface::Plane(Plane::new(Frame::new(p + n * off, n, t).unwrap())),
+        };
+        let square = |p: Point3, side: f64| {
+            Surface::Plane(Plane::new(Frame::new(p, t.cross(n) * side, t).unwrap()))
+        };
+        let curved = |s: &Surface| {
+            let along = if matches!(s, Surface::Cylinder(_)) {
+                Vec2::new(0.0, 1.0)
+            } else {
+                Vec2::new(1.0, 0.0)
+            };
+            Curve2::Line(Line2::new(Point2::new(0.0, 0.0), along).unwrap())
+        };
+        // the first two fins' walls, the angles of the others, how far in from the edge's end, and
+        // each use's bound: whether read as touching and in order, found, and left open
+        let read = |walls: [(Option<f64>, f64); 2], rest: &[f64], out: f64, lift: f64| {
+            let p = end - t * out;
+            let line = Curve::Line(Line::new(p, t).unwrap());
+            let mut faces: Vec<Surface> = (walls.iter()).map(|&(r, off)| wall(p, r, off)).collect();
+            faces.extend(rest.iter().map(|&a| square(p, a.signum())));
+            let pcs: Vec<Curve2> = faces.iter().map(curved).collect();
+            let mut w = Edgewise::new(edge, zone).unwrap();
+            (w.curve, w.lo, w.hi) = (&line, -0.5 * out, 0.5 * out);
+            w.legs.truncate(faces.len());
+            for (leg, (surface, pc)) in w.legs.iter_mut().zip(faces.iter().zip(&pcs)) {
+                (leg.surface, leg.pc, leg.sense) = (surface, pc, Ivl::from(1.0));
+                leg.lift = lift;
+            }
+            let angles = [&[0.0, 0.0], rest].concat();
+            w.pairs = (0..angles.len())
+                .map(|a| {
+                    let b = (a + 1) % angles.len();
+                    let theta = angles[b] - angles[a];
+                    Pair {
+                        a,
+                        b,
+                        theta: theta - TAU * (theta / TAU).round(),
+                        spread: 1e-5,
+                    }
+                })
+                .collect();
+            let how = sections::tie_angles(&w, edge, zone, contact)
+                .map(|(angles, touch)| (touch, turns_once(&angles)));
+            let (mut out, mut budget) = (Found::default(), Budget::unlimited());
+            settle(
+                &w,
+                edge,
+                zone,
+                contact,
+                Scope::Full,
+                Proofs::Prove,
+                &mut budget,
+                &mut out,
+            );
+            let found = (out.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. }));
+            let open = (out.undecided.iter()).any(|u| {
+                matches!(
+                    u,
+                    Undecided::RadialOrder {
+                        why: Why::Tangent,
+                        ..
+                    }
+                )
+            });
+            (how, found, open)
+        };
+        let (touch, right, wrong) = (true, true, false);
+        let third = [FRAC_PI_2];
+        // radii 10 and 10.001 part by 1.25e-8 over 0.05; the tighter one's start 1e-6 out turns
+        // their true order round, which the convention does not see
+        for off in [0.0, 1e-6] {
+            let (tight, slack) = ((Some(10.0), off), (Some(10.001), 0.0));
+            for lift in [zone, 1e-3, 1e-2] {
+                let (how, found, _) = read([slack, tight], &third, 0.05, lift);
+                assert!(!found, "{off} {lift}: {how:?}");
+                let (how, found, _) = read([tight, slack], &third, 0.05, lift);
+                assert!(!found, "{off} {lift}: {how:?}");
+            }
+            let got = read([tight, slack], &third, 0.05, 1e-2);
+            assert_eq!(got.0, Some((touch, right)), "{off}");
+            assert!(!got.2, "{off}");
+            let got = read([slack, tight], &third, 0.05, 1e-2);
+            assert_eq!(got, (Some((touch, wrong)), false, true), "{off}");
+        }
+        // the plane 1e-8 inside a cylinder of 1 that ends 1e-3 out
+        let (round, flat) = ((Some(1.0), 0.0), (None, -1e-8));
+        let got = read([round, flat], &third, 1.05e-3, zone);
+        assert!(got.0 == Some((touch, right)) && !got.1 && !got.2, "{got:?}");
+        let got = read([flat, round], &third, 1.05e-3, zone);
+        assert_eq!(got, (Some((touch, wrong)), false, true));
+        // seen past the tolerance apart: 1.2e-4 at 0.05
+        let (tight, slack) = ((Some(5.0), 0.0), (Some(10.0), 0.0));
+        let got = read([tight, slack], &third, 0.05, zone);
+        assert!(got.0 == Some((false, right)) && !got.1 && !got.2, "{got:?}");
+        let got = read([slack, tight], &third, 0.05, zone);
+        assert_eq!(got, (Some((false, wrong)), true, false));
+        // two more fins the wrong way round, whichever way the tie lies
+        let (tight, slack) = ((Some(10.0), 0.0), (Some(10.001), 0.0));
+        for walls in [[tight, slack], [slack, tight]] {
+            let got = read(walls, &[-FRAC_PI_2, FRAC_PI_2], 0.05, 1e-2);
+            assert_eq!(got, (Some((touch, wrong)), true, false));
+        }
+    }
+
     /// Row PF6831: beside a cone and a cylinder touching along the edge, whose tie is read by their
     /// sides ([`super::sides`]), a sheet a thousandth of a radian behind a plane that bends past it
     /// is read by its bends all the same: listed before the plane it is out of order, by a proof on a
@@ -1778,7 +1937,7 @@ mod tests {
                 })
                 .collect();
             let contact = Length::from_mm(zone);
-            let read = sides::tie_angles(&w, contact).unwrap();
+            let read = sides::tie_angles(&w, edge, zone, contact).unwrap().angles;
             assert_eq!(read, [1e-5, 2.0, -1e-3, -2.001], "{quadric:?}");
             let (mut out, mut budget) = (Found::default(), Budget::unlimited());
             settle(

@@ -156,6 +156,29 @@ impl<'a> FaceSurface<'a> {
         self.recognized_kinds(accuracy, RecognizeKinds::All, budget, stop)
     }
 
+    /// The box [`FaceSurface::recognized`]'s bound is proved over: the face's, inside a bounded
+    /// surface's own domain.
+    ///
+    /// # Errors
+    ///
+    /// A [`Defect`](BodyqDefect::NoUvBox) where the two share no box.
+    pub fn box_read(&self) -> Result<Extent2d, BodyqError> {
+        // The face's box is grown by rounding past a NURBS surface's own knots: read it inside.
+        let dom = self.surface().domain();
+        let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
+            ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
+            _ => d.up_to_cut(lo, hi),
+        };
+        let b = self.domain;
+        let (x0, x1) = clip(b.x_min(), b.x_max(), dom.u);
+        let (y0, y1) = clip(b.y_min(), b.y_max(), dom.v);
+        Extent2d::from_bounds(x0, y0, x1, y1).ok_or_else(|| {
+            BodyqError::Defect(BodyqDefect::NoUvBox {
+                face: self.face.id(),
+            })
+        })
+    }
+
     /// [`FaceSurface::recognized`]'s answer where its surface is one of `kinds`, else `None`
     /// ([`scx_surface::recognize_kinds`]: the kinds left out cost nothing).
     ///
@@ -169,20 +192,7 @@ impl<'a> FaceSurface<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Recognized>, BodyqError> {
-        // The face's box is grown by rounding past a NURBS surface's own knots: read it inside.
-        let dom = self.surface().domain();
-        let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
-            ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
-            _ => d.up_to_cut(lo, hi),
-        };
-        let b = self.domain;
-        let (x0, x1) = clip(b.x_min(), b.x_max(), dom.u);
-        let (y0, y1) = clip(b.y_min(), b.y_max(), dom.v);
-        let over = Extent2d::from_bounds(x0, y0, x1, y1).ok_or_else(|| {
-            BodyqError::Defect(BodyqDefect::NoUvBox {
-                face: self.face.id(),
-            })
-        })?;
+        let over = self.box_read()?;
         recognize_kinds(self.surface(), &over, accuracy, kinds, budget, stop)
             .map_err(|e| BodyqError::of_surface(e, self.face.id()))
     }

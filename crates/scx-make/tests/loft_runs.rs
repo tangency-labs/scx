@@ -1109,3 +1109,47 @@ fn skew_squares_with_a_connector(joins: [Option<&[bool]>; 2]) -> Made<LoftFaces>
     assert_eq!(worst.iter().filter(|&&a| a > 45.0).count(), 4, "{worst:?}");
     m
 }
+
+/// PF8088: closed sections of curves that end at none of their control points, given as pieces: two
+/// halves of the closed curve `(t - t^2, t (1 - t) (1 - 2 t))` on knots past their ends, and the
+/// same on their end knots. Each run's curve is the drawn one.
+#[test]
+fn runs_of_pieces_that_end_at_no_control_point_are_the_drawn_curves() {
+    let at = |t: f64| [t - t * t, t * (1.0 - t) * (1.0 - 2.0 * t), 0.0];
+    // The blossom of `at`, y being t - 3 t^2 + 2 t^3.
+    let polar = |a: f64, b: f64, c: f64| {
+        let (one, two) = ((a + b + c) / 3.0, (a * b + b * c + c * a) / 3.0);
+        [one - two, one - 3.0 * two + 2.0 * a * b * c, 0.0]
+    };
+    let piece = |[a, b]: [f64; 2], past: f64| {
+        let k = [-3.0, -2.0, -1.0, 0.0].map(|i| a + i * past);
+        let l = [0.0, 1.0, 2.0, 3.0].map(|i| b + i * past);
+        let knots = [k, l].concat();
+        let points = (1..5)
+            .map(|i| polar(knots[i], knots[i + 1], knots[i + 2]))
+            .collect();
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap()
+    };
+    for past in [0.25, 0.0] {
+        let halves = [[0.0, 0.5], [0.5, 1.0]];
+        for joins in [vec![false, false], vec![false, true]] {
+            let one = joins[1];
+            let section = RunSection {
+                pieces: halves.map(|h| piece(h, past)).to_vec(),
+                joins,
+            };
+            let runs = section_runs(&[section], true, 1e-9).unwrap();
+            assert_eq!(runs[0].len(), if one { 1 } else { 2 });
+            for (j, run) in runs[0].iter().enumerate() {
+                assert!(run.curve.knot_vector().is_clamped());
+                for i in 0..=8 {
+                    let u = f64::from(i) / 8.0;
+                    let t = if one { u } else { (j as f64 + u) / 2.0 };
+                    let p = Point3::from_array(run.curve.point(u, Approach::Below).unwrap());
+                    let off = p.distance(Point3::from_array(at(t)));
+                    assert!(off < 1e-14, "past {past}, run {j} at {u}: {off} off");
+                }
+            }
+        }
+    }
+}

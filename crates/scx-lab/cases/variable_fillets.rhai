@@ -33,17 +33,28 @@
 //             SolidCraft's round since its decision 103: one law once round the loop by
 //             length, from the corner at (+, +) anticlockwise about +z, each edge taking its
 //             part in one blend, so both rounds at a corner have the same radius there (but
-//             at the start, where the law's end meets its start). per_edge is its round
-//             before that: the edges one after another, each with the whole law over the
-//             edge as the rounds before it left it, from its end nearest that corner (the
-//             order +y, -x, -y, +x, case 40's picks). With
+//             at the start, where the law's end meets its start). per_edge gives every tangent
+//             chain of the loop (each edge, where its corners are sharp) the whole law to
+//             itself, corner to corner, from its own end nearest that corner, all in one blend
+//             too: a law with like ends makes the four corners alike, one of unlike ends lets
+//             two rounds of unlike radii meet at a corner, the larger trimming the smaller, which
+//             leaves a step at the corner's upright edge: what was asked, so no warning. With
 //             `corners` rounded the loop's corners are rounded 8 first, so the loop is one
 //             closed tangent chain, given the law in one round from the vertex nearest the
-//             start (SolidCraft itself gives a closed chain's picked edge alone).
+//             start (SolidCraft itself gives a closed chain's picked edge alone). `corners`
+//             opposite rounds only those at (-, +) and (+, -), so the loop is two chains of
+//             three edges, a sharp corner at each end; per_edge only, the first chain's law
+//             from the corner (+, +), the second's from (-, -).
 //   corner3   three edges meeting at a corner of a 40 cube (`side` convex) or at the inside
-//             corner where an octant 20 on a side is cut from it (concave), each rounded in
-//             turn with the law `r0` at its far end to its own radius at the corner:
-//             `corner_radii` equal (3, 3, 3), or unequal (2, 3, 4).
+//             corner where an octant 20 on a side is cut from it (concave), all rounded in one
+//             blend, each with its own law, `r0` at its far end to its own radius at the
+//             corner: `corner_radii` equal (3, 3, 3), or unequal (2, 3, 4).
+//   boss      half a tapered boss flush with a plate's side, its foot rounded, then the same boss
+//             drawn 10 longer and joined (row PF8516): the tool's wall is the cone the round
+//             leaves, touching it along the whole rail. A clean check and a face count, no rails.
+//   corner2   two of those three edges rounded by one radius `r0`, no law, the third left sharp,
+//             the corner asked set back (row PF8521, user case 48). The sharp edge ends short of
+//             the corner and the two rounds run into each other past it, bending one way.
 //
 // The gate (edge, arc, chain) is the rails, not a volume: the ball of radius r(s) touches each
 // face at the foot of its centre, so each rail lies r(s) / tan(angle / 2) from the edge at the
@@ -59,15 +70,14 @@
 // clean check alone and its report says why (`reduced`).
 //
 // loop_out, loop_in and corner3 are clean checks and pin comparisons only. Neither proves
-// the law at a corner, nor that the rounds were taken in the order wanted. The volumes of the
-// whole loop's linear laws are held to an integral apart from both kernels, but in
-// tests/variable_fillets.rs, not here.
+// the law at a corner. The volumes of the loops and of corner3's equal radii are held to
+// integrals apart from both kernels, but in tests/variable_fillets.rs, not here.
 //
 // Every point's body is also checked clean.
 
 describe("variable_fillets", "Variable-radius rounds (user cases 40 and 41): a straight edge at several angles, a half-cylinder's arc, a tangent chain, a box's top loop and a pocket's floor loop, three edges at a corner; linear and smooth laws. The rails are sampled against the law on edges, arcs and chains; loops and corners are clean checks and pin comparisons only");
 
-let shape   = choice("shape", "edge", ["edge", "arc", "chain", "loop_out", "loop_in", "corner3"]);
+let shape   = choice("shape", "edge", ["edge", "arc", "chain", "loop_out", "loop_in", "corner3", "boss", "corner2"]);
 let side    = choice("side", "convex", ["convex", "concave"]);
 let angle   = param("angle", 90.0, #{ min: 45.0, max: 135.0, unit: "deg" });
 let law     = choice("law", "linear", ["linear", "smooth"]);
@@ -82,7 +92,7 @@ let split   = choice("split", "on", ["on", "off"]);
 let start_end = choice("start_end", "a", ["a", "b"]);
 let chain_end = choice("chain_end", "cut", ["cut", "runs_on"]);
 let loop_law = choice("loop_law", "whole", ["whole", "per_edge"]);
-let corners = choice("corners", "sharp", ["sharp", "rounded"]);
+let corners = choice("corners", "sharp", ["sharp", "rounded", "opposite"]);
 let corner_radii = choice("corner_radii", "equal", ["equal", "unequal"]);
 
 // The stations after t 0.
@@ -119,7 +129,7 @@ fn held(out, reach, room, path, angle) {
 }
 
 // Why the loops and the corners have no gate of their own.
-const COMPARED = "clean check and pin comparison only: no independent proof of the law at the corners, or of the order of the rounds";
+const COMPARED = "clean check and pin comparison only: no independent proof of the law at the corners";
 
 if shape == "edge" {
     let c = cos_deg(angle);
@@ -208,9 +218,12 @@ if shape == "edge" {
     }
     let start = [h, h, z];
     let sides = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]];
-    if corners == "rounded" {
+    if corners == "opposite" && loop_law != "per_edge" {
+        throw "corners opposite goes with loop_law per_edge";
+    }
+    if corners != "sharp" {
         let upright = [];
-        for i in 0..4 {
+        for i in if corners == "rounded" { [0, 1, 2, 3] } else { [0, 2] } {
             let a = sides[i];
             let b = sides[(i + 1) % 4];
             upright.push(meeting(body, [a[0] * h, a[1] * h, 0.0], a, [b[0] * h, b[1] * h, 0.0], b));
@@ -222,18 +235,48 @@ if shape == "edge" {
     let out = body;
     if corners == "rounded" {
         out = round(body, in_plane(body, [0.0, 0.0, z], Z), r0, #{ law: rest, smooth: smooth, start: start });
-    } else if loop_law == "whole" {
+    } else if corners == "opposite" {
+        // a chain on each side of the diagonal from (-, -) to (+, +), where both have their ends:
+        // the planes stand off it, clear of them
+        let rim = in_plane(body, [0.0, 0.0, z], Z);
+        let picks = [
+            on_side(rim, [1.0, -1.0, 0.0], [-1.0, 1.0, 0.0]),
+            on_side(rim, [-1.0, 1.0, 0.0], [1.0, -1.0, 0.0]),
+        ];
+        out = round(body, picks, r0, #{ law: rest, smooth: smooth, start: start, each: [#{}, #{ start: [-h, -h, z] }] });
+    } else {
         let picks = [];
         for a in sides {
             picks.push(meeting(body, [0.0, 0.0, z], Z, [a[0] * h, a[1] * h, 0.0], a));
         }
-        out = round(body, picks, r0, #{ law: rest, smooth: smooth, start: start, along: true });
-    } else {
-        for a in sides {
-            out = round(out, meeting(out, [0.0, 0.0, z], Z, [a[0] * h, a[1] * h, 0.0], a), r0, #{ law: rest, smooth: smooth, start: start });
-        }
+        let whole = loop_law == "whole";
+        out = round(body, picks, r0, #{ law: rest, smooth: smooth, start: start, along: whole, each: !whole });
     }
     expect(out, #{ check: "clean", reduced: COMPARED });
+    show(out);
+} else if shape == "boss" {
+    let plate = box(frame([-30.0, -30.0, 0.0], Z, X), 60.0, 60.0, 10.0);
+    let behind = box(frame([-40.0, -40.0, -5.0], Z, X), 80.0, 40.0, 60.0);
+    let foot = frame([0.0, 0.0, 6.0], Z, X);
+    let stands = tapered(foot, disc([0.0, 0.0], 12.0), 20.0, 5.0);
+    let body = subtract(union(plate, stands), behind);
+    expect(body, #{ check: "clean" });
+    show(body);
+    let rounded = round(body, between(plate, stands), r0, #{ law: rest, smooth: smooth, start: [12.0, 0.0, 10.0] });
+    expect(rounded, #{ check: "clean", reduced: COMPARED });
+    show(rounded);
+    let out = union(rounded, subtract(tapered(foot, disc([0.0, 0.0], 12.0), 30.0, 5.0), behind));
+    // the plate's six, the boss's wall and top, the round in two at the law's station
+    expect(out, #{ check: "clean", faces: 10, reduced: COMPARED });
+    show(out);
+} else if shape == "corner2" {
+    let body = box(frame([0.0, 0.0, 0.0], Z, X), 40.0, 40.0, 40.0);
+    expect(body, #{ check: "clean" });
+    show(body);
+    let top = [40.0, 40.0, 40.0];
+    let picks = [meeting(body, top, Z, top, X), meeting(body, top, Z, top, [0.0, 1.0, 0.0])];
+    let out = round(body, picks, r0, #{ corner: "setback" });
+    expect(out, #{ check: "clean" });
     show(out);
 } else {
     let body = box(frame([0.0, 0.0, 0.0], Z, X), 40.0, 40.0, 40.0);
@@ -247,7 +290,8 @@ if shape == "edge" {
     show(body);
     let far = if side == "convex" { 0.0 } else { 40.0 };
     let at = if corner_radii == "equal" { [3.0, 3.0, 3.0] } else { [2.0, 3.0, 4.0] };
-    let out = body;
+    let picks = [];
+    let laws = [];
     for i in 0..3 {
         // the two planes through the corner the edge along axis i lies in
         let a = [0.0, 0.0, 0.0];
@@ -256,8 +300,10 @@ if shape == "edge" {
         b[(i + 2) % 3] = 1.0;
         let start = [k, k, k];
         start[i] = far;
-        out = round(out, meeting(out, [a[0] * k, a[1] * k, a[2] * k], a, [b[0] * k, b[1] * k, b[2] * k], b), r0, #{ law: [[1.0, at[i]]], smooth: false, start: start });
+        picks.push(meeting(body, [a[0] * k, a[1] * k, a[2] * k], a, [b[0] * k, b[1] * k, b[2] * k], b));
+        laws.push(#{ law: [[1.0, at[i]]], start: start });
     }
+    let out = round(body, picks, r0, #{ law: rest, smooth: false, start: [k, k, k], each: laws });
     expect(out, #{ check: "clean", reduced: COMPARED });
     show(out);
 }
@@ -295,3 +341,4 @@ gate(#{ shape: "loop_in", stations: "two", r0: 4.0, r1: 6.0 });
 gate(#{ shape: "loop_in", loop_law: "per_edge", r0: 4.0, r_mid: 6.0, r1: 4.0 });
 gate(#{ shape: "loop_in", loop_law: "per_edge", stations: "two", r0: 4.0, r1: 6.0 });
 gate(#{ shape: "corner3", corner_radii: "unequal" });
+gate(#{ shape: "corner2" });

@@ -7,7 +7,8 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::Brep;
+use scx_brep::op::WarningKind;
+use scx_brep::{Brep, Entity};
 use scx_local::GapCause;
 use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, offset_faces};
 
@@ -42,6 +43,7 @@ fn a_floor_raised_past_its_chamfer_with_a_dome_on_the_top_builds() {
     let b = union(&step(), &sphere([24.0, 10.0, 10.0], 2.0));
     let floor = face_at(&b, [6.0, 4.0, 10.0]);
     let dome = face_at(&b, [24.0, 12.0, 10.0]);
+    let chamfered = face_at(&b, [11.5, 4.5, 10.0]);
     let made =
         with_cx(|cx| offset_faces(&b, &[(floor, mm(2.0)), (dome, mm(0.5))], Join::Extend, cx))
             .unwrap();
@@ -49,7 +51,24 @@ fn a_floor_raised_past_its_chamfer_with_a_dome_on_the_top_builds() {
     let truth = 5040.0 + 2.0 / 3.0 * PI * 2.5 * 2.5 * 2.5;
     let v = vol(&made.body);
     assert!((v - truth).abs() <= 1e-9 * truth, "{v} vs {truth}");
-    assert!(made.report.warnings.is_empty(), "{:?}", made.report);
+    // The chamfer closes 1 up, and the edge now stands 2 up: the floor's plane and the wall meet
+    // `1 / sqrt 2` off the chamfer's (Brett's D128, row PF7500).
+    let [w] = made.report.warnings.as_slice() else {
+        panic!("{:?}", made.report)
+    };
+    assert_eq!(w.entity, Entity::Face(chamfered));
+    let WarningKind::FaceUsedUp {
+        at: [x, y, _],
+        after: Some(after),
+        others: 0,
+        ..
+    } = w.kind
+    else {
+        panic!("{w:?}")
+    };
+    for (got, want) in [(x, 12.0), (y, 6.0), (after, 1.0)] {
+        assert!((got.mm() - want).abs() < 1e-9, "{w:?}");
+    }
 }
 
 /// A block's top lowered 2 past its two chamfers of 1, with a ball lump asked 0.5 (row

@@ -622,16 +622,9 @@ fn a_curved_face_slid_across_its_axis_is_cut_on_its_silhouette() {
     let across = Motion::Translate(Vec3::new(5.0, 0.0, 0.0));
     let (out, undecided) = run_cut(&b, &faces(&[wall]), &across);
     // The plane wall leaves each silhouette ruling (and its slid copy) tangent to the cone's
-    // pieces: the full check does not yet order fins that leave in one direction on an
-    // edge of three or more (`Why::Tangent`), which it names rather than guesses.
-    assert_eq!(undecided.len(), 4, "{undecided:?}");
-    assert!(undecided.iter().all(|u| matches!(
-        u,
-        scx_check::Undecided::RadialOrder {
-            why: scx_check::Why::Tangent,
-            ..
-        }
-    )));
+    // pieces, so fins leave those edges in one direction: the full check orders them by how
+    // the cone bends off the plane (row PF7645), and `run_cut` holds that it finds none wrong.
+    assert!(undecided.is_empty(), "{undecided:?}");
     close(
         volume(&out),
         PI * 10.0 * 175.0 / 3.0 + 2.0 * 5.0 * 10.0 * 15.0 / 2.0,

@@ -1370,10 +1370,18 @@ fn copies_hold_the_partials_of_a_ring_closed_to_its_scale() {
 fn a_range_just_below_a_copys_cut_lists_the_cut() {
     let s = ring_of_period_0_7(1e-7, 1.0);
     let lo = 3.499_999_999_999_999_6_f64;
-    let at: Vec<f64> = s.knot_lines(ParamAxis::U, lo, 3.6).map(|l| l.at).collect();
+    let at: Vec<f64> = s
+        .knot_lines(ParamAxis::U, lo, 3.6)
+        .unwrap()
+        .map(|l| l.at)
+        .collect();
     assert_eq!(at, vec![5.0 * 0.7], "{at:?}");
     // From further below, as before.
-    let at: Vec<f64> = s.knot_lines(ParamAxis::U, 3.3, 3.6).map(|l| l.at).collect();
+    let at: Vec<f64> = s
+        .knot_lines(ParamAxis::U, 3.3, 3.6)
+        .unwrap()
+        .map(|l| l.at)
+        .collect();
     assert_eq!(at, vec![4.0 * 0.7 + 0.525, 5.0 * 0.7], "{at:?}");
 }
 

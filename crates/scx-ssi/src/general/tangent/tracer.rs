@@ -464,13 +464,16 @@ impl<'a> Tracer<'a> {
     /// points over the parameters within one ulp of `x` overlap. Points apart by more than the
     /// rounding of their evaluation and a parameter step read as not meeting, as the pin's
     /// counted bound reads them; here the bound is the enclosure's, for every kind a patch
-    /// encloses (the pin has none for a cone). `None` where a point cannot be enclosed.
+    /// encloses (the pin has none for a cone), and on a knot line through the pieces either side: past
+    /// the cut of a net with a period the line rounds, and the point may be on the span below it
+    /// (row `PF8464`). `None` where a point cannot be enclosed.
     pub(in crate::general) fn meets(&self, x: &[f64; 4]) -> Option<bool> {
         let [ua, ub] = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
         let point = |k: usize, uv: Point2| {
             let ulp = |t: f64| Ivl::outward_ulp(t, t);
-            Patch::at(self.s.get(k)?, uv)?
-                .jet1(ulp(uv.x), ulp(uv.y))
+            let (u, v) = (ulp(uv.x), ulp(uv.y));
+            Patch::jet1_over_pieces(self.s.get(k)?, u, v, &mut Budget::unlimited())
+                .ok()?
                 .map(|j| j.p)
         };
         let (a, b) = (point(0, ua)?, point(1, ub)?);

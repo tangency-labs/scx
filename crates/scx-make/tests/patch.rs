@@ -326,6 +326,63 @@ fn two_arcs_and_two_lines_are_the_exact_cylinder() {
     assert!((area_of(&m.body) - want).abs() < 1e-9 * want);
 }
 
+/// Row PF7472: the two arcs of a cylinder's piece, each on a circle of its own turn and running
+/// its own way, cross a quarter of their circles at the same share of the arc, read from angles
+/// that round differently. The patch has that joint once: no span of rounding's width. It is
+/// the exact cylinder, and each side's proved distance stays at rounding.
+#[test]
+fn opposite_arcs_divided_alike_have_one_joint() {
+    let (r, h) = (40.0, 28.0);
+    let mut apart = 0;
+    for (below, above) in [(0.35, 0.35), (0.2, 0.5), (0.61, 0.13)] {
+        for turns in 1..4 {
+            let q = FRAC_PI_2 * f64::from(turns);
+            // the same arc, about the quarter `turns` of the upper circle, whose x is turned back
+            let x = Vec3::new(scx_num::fmath::cos(q), -scx_num::fmath::sin(q), 0.0);
+            let low = arc(
+                Point3::ORIGIN,
+                Vec3::Z,
+                Vec3::X,
+                r,
+                FRAC_PI_2 - below,
+                FRAC_PI_2 + above,
+            );
+            let q = q + FRAC_PI_2;
+            let high = arc(p(0.0, 0.0, h), Vec3::Z, x, r, q - below, q + above);
+            let ends =
+                |s: &PatchSide| [s.interval.min(), s.interval.max()].map(|t| s.curve.point(t));
+            let ([a, b], [d, c]) = (ends(&low), ends(&high));
+            // each arc's joint as a share of it, from its own angles
+            let share = |s: &PatchSide, joint: f64| {
+                (joint - s.interval.min()) / (s.interval.max() - s.interval.min())
+            };
+            apart += i32::from(share(&low, FRAC_PI_2) != share(&high, q));
+            let sides = [low, line(b, c), high, line(d, a)];
+            let m = make_coons(&sides).unwrap();
+            let s = nurbs_of(&m.body, m.faces.face);
+            let mut knots = s.knots(scx_nurbs_surface::ParamAxis::U).to_vec();
+            knots.dedup();
+            assert_eq!(knots.len(), 3, "{below} {above} {turns}: {knots:?}");
+            // The proved distance of the arc made on the other's division is that of the other,
+            // which is written as it was: rounding where the arc's halves are alike, loose
+            // elsewhere (the certificate's straight correspondence crosses the joint off it).
+            let [low, _, high, _] = m.faces.sides.map(bounded);
+            assert!(
+                (low - high).abs() < 1e-9,
+                "{below} {above} {turns}: {low} {high}"
+            );
+            assert!(below != above || low < 1e-12 * r, "{low}");
+            for i in 0..=16 {
+                for j in 0..=4 {
+                    let q = at(&s, f64::from(i) / 16.0, f64::from(j) / 4.0);
+                    assert!((scx_num::fmath::hypot(q.x, q.y) - r).abs() < 1e-12 * r);
+                }
+            }
+        }
+    }
+    assert!(apart > 0, "no case whose shares round differently");
+}
+
 /// A quarter arc as a NURBS curve whose end weights are not 1 (weights `1, c, d`): put in
 /// standard form, the patch is still the exact cylinder.
 #[test]

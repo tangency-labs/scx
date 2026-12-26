@@ -430,6 +430,8 @@ fn sheet(
 ) -> Result<Done<NoItems>, BooleanError> {
     let mut budget = cx.budget();
     let ops = Operands { a: body, b: tool };
+    let drawn = crate::clearance::drawn_in(ops, *cx.doc, cx.promotes(), &mut budget, cx.stop)?;
+    let ops = drawn.ops(ops);
     let mut found = interfere_only(ops, only, &mut budget, cx.stop)?;
     let ff = face_face(ops, &mut found, &mut budget, cx.stop)?;
     let report = Report::empty(budget.used());

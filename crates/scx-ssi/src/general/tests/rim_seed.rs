@@ -42,8 +42,8 @@ fn net(ku: Vec<f64>, du: usize, kv: Vec<f64>, rows: usize, pts: Vec<[f64; 3]>) -
 /// `top = 1.6` it is tapered along `v` (`k = 1/5`), so that no line of it has its tangent plane
 /// parallel to the plane's; at `top = 2` it is straight, its crest a line of tangent planes
 /// parallel to the plane's (row PF2285).
-/// And the plane `x = 0.7` as a bilinear net, `y` in `[-1, 2]`, `z` in `[-1, 3]`.
-fn sheet_and_plane(top: f64) -> [(Surface, Extent2d); 2] {
+/// And the plane `x = 0.7` as a bilinear net on `corners`, each a `[y, z]`.
+fn sheet_and_plane(top: f64, corners: [[f64; 2]; 4]) -> [(Surface, Extent2d); 2] {
     let sheet = net(
         vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
         2,
@@ -63,12 +63,7 @@ fn sheet_and_plane(top: f64) -> [(Surface, Extent2d); 2] {
         1,
         vec![0.0, 0.0, 1.0, 1.0],
         2,
-        vec![
-            [0.7, -1.0, -1.0],
-            [0.7, -1.0, 3.0],
-            [0.7, 2.0, -1.0],
-            [0.7, 2.0, 3.0],
-        ],
+        corners.iter().map(|&[y, z]| [0.7, y, z]).collect(),
     );
     let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
     [(sheet, unit), (plane, unit)]
@@ -79,28 +74,30 @@ fn sheet_and_plane(top: f64) -> [(Surface, Extent2d); 2] {
 /// ([`two_branches_on_truth`]). Both orders.
 #[test]
 fn a_quadratic_side_crossing_a_grid_plane_twice_starts_one_branch_at_each() {
-    two_branches_on_truth(1.6);
+    two_branches_on_truth(1.6, [[-1.0, -1.0], [-1.0, 3.0], [2.0, -1.0], [2.0, 3.0]]);
 }
 
 /// The straight sheet (`x = 4 t (1 - t)` at every `v`): its crest line `t = 1/2` has its tangent
 /// planes parallel to the plane's, `0.3` from it, so the critical system's roots there are a
 /// line, not points: the stalled box's gap is proved above the tolerance, so the pair is split
 /// until the crest's pieces are apart from the plane (row PF2285). The truth is the two lines
-/// `x = 0.7` at the roots of `4 t (1 - t) = 0.7`, each one branch.
+/// `x = 0.7` at the roots of `4 t (1 - t) = 0.7`, each one branch. The patch's sides lean to
+/// the sheet's lines: with one along them the two are extrusions along one line, and answered
+/// as such (row PF7702).
 #[test]
 fn a_straight_quadratic_sheet_crossing_a_grid_plane_is_two_lines() {
-    two_branches_on_truth(2.0);
+    two_branches_on_truth(2.0, [[-1.0, -2.0], [-2.0, 4.0], [3.0, -1.0], [2.0, 5.0]]);
 }
 
-/// Both orders of [`sheet_and_plane`]`(top)`: two branches, the curves `4 t (1 - t) (1 - k v) =
+/// Both orders of [`sheet_and_plane`]`(top, corners)`: two branches, the curves `4 t (1 - t) (1 - k v) =
 /// 0.7` (`k = 1 - top / 2`) on either side of the crest, each across the sheet from `v = 0` to
 /// `v = 1`, its points on the plane and on the sheet (`t = z / 2`, `v = y`) to `1e-6`.
-fn two_branches_on_truth(top: f64) {
+fn two_branches_on_truth(top: f64, corners: [[f64; 2]; 4]) {
     let taper = 1.0 - 0.5 * top;
     let acc = Accuracy::new(mm(1e-9)).unwrap();
     let res = Resolution::new(mm(1e-9)).unwrap();
     let within = scx_num::units::coincident(res, acc, acc);
-    let [s, p] = sheet_and_plane(top);
+    let [s, p] = sheet_and_plane(top, corners);
     for (a, b) in [(&s, &p), (&p, &s)] {
         let t = match intersect(
             &a.0,

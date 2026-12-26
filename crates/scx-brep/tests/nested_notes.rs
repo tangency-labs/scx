@@ -158,6 +158,35 @@ fn a_rebuilt_entity_leaves_its_notes_on_the_body() {
     assert_eq!(marked(w.clone(), &out), w);
 }
 
+/// Row PF1992: a pass notes debts on a face, and a later pass takes the face away before the
+/// notes are settled. They are the body's, warned of once each on the outside region: no edge
+/// left has to do with them. Before, each went on the first edge that owed nothing. A deferral,
+/// which the body's own notes do not hold, is warned of there too.
+#[test]
+fn a_note_on_a_face_a_later_pass_took_is_on_no_edge() {
+    let deferred = Owed::RibTrace;
+    let (out, w) = run(|cx| {
+        let first = body(Kind::Block);
+        let taken = first.faces().last().unwrap().id();
+        cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(taken)));
+        cx.defer_at(deferred, Some(Entity::Face(taken)));
+        let later = body(Kind::Cylinder);
+        assert!(later.face(taken).is_none());
+        later
+    });
+    assert!(out.edges().all(|e| e.accuracy().is_none()));
+    assert!(out.vertices().all(|v| v.accuracy().is_none()));
+    assert_eq!(out.noted(), [RETRY]);
+    assert_eq!(marks(&w), [(OUTSIDE, BOTH[0])]);
+    assert!(
+        w.contains(&Warning {
+            entity: OUTSIDE,
+            kind: WarningKind::Deferred { owed: deferred }
+        }),
+        "{w:?}"
+    );
+}
+
 /// The outer operation builds its result afresh from another body, or sets the inner
 /// result aside: its own settle adds the notes the inner one settled since its mark.
 #[test]

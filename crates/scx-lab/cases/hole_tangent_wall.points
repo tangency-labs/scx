@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point plate_only
   note The plate, back wall and hole, no blend: the rim touches the wall's foot.
@@ -24,7 +24,7 @@ point plate_only_nurbs
   param s 2.0
   param side_gap 0.0
   param walls back
-  pin {"area":4957.079686216101,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":15607.30091830128}
+  pin {"area":4957.079686216101,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":15607.300918301276}
   expect match
 
 point chamfer_2
@@ -280,8 +280,7 @@ point three_walls_gaps_round_nurbs
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
 
 point three_walls_chamfer_2
-  note Walls back and both sides, the rim touching all three, chamfered 2: both refuse; expected to build (closed form 21567.431089).
-  row PF5983
+  note Walls back and both sides, the rim touching all three, chamfered 2, cut off by the three walls carried down (closed form 21567.431089).
   mode sample
   param a 5.0
   param blend chamfer
@@ -291,8 +290,7 @@ point three_walls_chamfer_2
   param side_gap 0.0
   param walls back+sides
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":9,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_face_closes_to_point","node":9,"outcome":"blend_face_closes_to_point","rank":0,"volume":null}
+  expect ahead
 
 point three_walls_chamfer_2_nurbs
   note NURBS twin of three_walls_chamfer_2: Walls back and both sides, the rim touching all three, chamfered 2: both refuse; expected to build (closed form 21567.431089).
@@ -306,10 +304,11 @@ point three_walls_chamfer_2_nurbs
   param walls back+sides
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":9,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
   expect match
+  twin scx PF6001 verdict right=analytic
+  equivalence required the shape exists on either input, by its closed form: the images are the same planes and cylinder held as nets, so a refusal of them is no answer
 
 point three_walls_round_2
-  note Walls back and both sides, the rim touching all three, rounded 2: both refuse; expected to build (closed form 21588.427301).
-  row PF5983
+  note Walls back and both sides, the rim touching all three, rounded 2, cut off by the three walls carried down (closed form 21588.427301).
   mode sample
   param a 5.0
   param blend round
@@ -319,8 +318,7 @@ point three_walls_round_2
   param side_gap 0.0
   param walls back+sides
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":9,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_face_closes_to_point","node":9,"outcome":"blend_face_closes_to_point","rank":0,"volume":null}
+  expect ahead
 
 point three_walls_round_2_nurbs
   note NURBS twin of three_walls_round_2: Walls back and both sides, the rim touching all three, rounded 2: both refuse; expected to build (closed form 21588.427301).
@@ -334,6 +332,8 @@ point three_walls_round_2_nurbs
   param walls back+sides
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":9,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
   expect match
+  twin scx PF6001 verdict right=analytic
+  equivalence required the shape exists on either input, by its closed form: the images are the same planes and cylinder held as nets, so a refusal of them is no answer
 
 point clear_chamfer_0_5
   note The default: the rim 1 clear of the wall, chamfered 0.5, the blend stopping short of the wall: both build (closed form 15603.243028).
@@ -358,7 +358,7 @@ point clear_chamfer_0_5_nurbs
   param s 0.5
   param side_gap 0.0
   param walls back
-  pin {"area":4948.203454648214,"edges":23,"faces":11,"outcome":"valid","rank":4,"vertices":15,"volume":15603.243027790393}
+  pin {"area":4948.203454648214,"edges":23,"faces":11,"outcome":"valid","rank":4,"vertices":15,"volume":15603.24302779039}
   expect match
 
 point chamfer_1

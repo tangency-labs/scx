@@ -375,7 +375,14 @@ impl<'a> RingReader<'a> {
             return Ok(false);
         };
         let surface = &f.record().surface;
-        let held = round_holds(surface, o.curve, o.over, self.res, true, budget, self.stop)?;
+        let held = round_holds(
+            surface,
+            (o.curve, o.over),
+            (self.res, self.res.zone().mm()),
+            true,
+            budget,
+            self.stop,
+        )?;
         Ok(held.unwrap_or_else(|| pcurve_of(o.curve, surface, o.over, self.res).is_ok()))
     }
 

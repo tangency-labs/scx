@@ -189,6 +189,29 @@ fn every_parameter_form_round_trips() {
     round_trip(&ex);
 }
 
+/// The writer puts nothing between short parameters, two bytes each: what it wrote of a file in
+/// a looser form is read again.
+#[test]
+fn lists_of_short_parameters_round_trip() {
+    let one = || Param::Int(1);
+    for list in [
+        vec![one(); 1000],
+        vec![Param::Unset; 1000],
+        vec![Param::List(vec![]); 1000],
+        vec![Param::List(vec![one()]); 1000],
+        vec![Param::List(vec![Param::List(vec![one(), one()])]); 1000],
+    ] {
+        for params in [list.clone(), vec![Param::List(list)]] {
+            let e = Instance::Simple(Record::new("A", params));
+            let (data, _) = DataSection::new(None, vec![(1, e)]);
+            round_trip(&Exchange::new(header(), data));
+        }
+    }
+    let loose = format!("#1=A(({} 1));", "1 , ".repeat(1000));
+    let t = format!("ISO-10303-21;HEADER;ENDSEC;DATA;{loose}ENDSEC;END-ISO-10303-21;");
+    round_trip(&parse(&t).unwrap().exchange);
+}
+
 #[test]
 fn a_value_with_no_part21_form_is_refused() {
     let refused = |p: Param| {
@@ -288,6 +311,55 @@ fn the_writer_shares_identical_instances_and_numbers_from_one() {
     round_trip(&Exchange::new(header(), data));
 }
 
+/// The entity `name` is refused as the short name of.
+fn short_for(name: &str) -> Option<&'static str> {
+    match Writer::new().add(Instance::simple(name, vec![])) {
+        Err(P21Error::Refused(Refusal::Unwritable {
+            cause: Unwritable::ShortName { long, .. },
+            ..
+        })) => Some(long),
+        _ => None,
+    }
+}
+
+/// An entity's short name reads as its long one (§12.2.11), so writing it would not give the
+/// exchange back: it is refused (scx#292). As a type's or an enumeration's name it stays.
+#[test]
+fn a_short_entity_name_is_not_written() {
+    assert_eq!(short_for("SL"), Some("SURFACE_OF_LINEAR_EXTRUSION"));
+    assert_eq!(short_for("CRTPNT"), Some("CARTESIAN_POINT"));
+    let part = Instance::complex(vec![Record::new("SUNT", vec![])]);
+    assert!(Writer::new().add(part).is_err());
+    for name in ["LINE", "CARTESIAN_POINT", "WIBBLE", "!SL"] {
+        assert_eq!(short_for(name), None, "{name}");
+    }
+    let mut w = Writer::new();
+    let params = vec![
+        Param::typed("SL", Param::Int(1)),
+        Param::Enum("SL".into()),
+        Param::Str("SL".into()),
+    ];
+    w.add(Instance::simple("WIBBLE", params)).unwrap();
+    round_trip(&Exchange::new(header(), w.finish(None)));
+}
+
+/// A HEADER record is no entity: its name is read as written, a short name of an entity too, so
+/// it is written as it is.
+#[test]
+fn a_header_record_with_a_short_name_is_written() {
+    let sl = Record::new("SL", vec![Param::Int(1)]);
+    let mut ex = Exchange {
+        header: header(),
+        ..Exchange::default()
+    };
+    ex.header.records.push(sl.clone());
+    round_trip(&ex);
+    let text = "ISO-10303-21;\nHEADER;\nSL(1);\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
+    let read = parse(text).unwrap().exchange;
+    assert_eq!(read.header.records, [sl]);
+    assert_eq!(write(&read).unwrap(), text);
+}
+
 /// SplitMix64 (Steele, Lea, Flood 2014): a fixed stream for generated cases.
 struct Rng(u64);
 
@@ -343,7 +415,12 @@ impl Rng {
     }
     fn record(&mut self) -> Record {
         let n = self.below(5);
-        Record::new(self.name(), (0..n).map(|_| self.param(0)).collect())
+        let mut name = self.name();
+        // A few of these are entities' short names, which are not written.
+        while short_for(&name).is_some() {
+            name = self.name();
+        }
+        Record::new(name, (0..n).map(|_| self.param(0)).collect())
     }
 }
 
@@ -369,7 +446,7 @@ fn generated_exchanges_round_trip() {
         }
         let mut ex = Exchange {
             header: header(),
-            sections,
+            sections: sections.into(),
             ..Exchange::default()
         };
         // Unique ids across sections, so the read gives no warning.
@@ -432,4 +509,38 @@ fn corpus_files_round_trip() {
             once.len()
         );
     }
+}
+
+/// solidcore's parser takes one parameter for every four bytes of a text. One of shorter parameters is
+/// written with blanks after them, whatever they are, and reads back; any other one has none.
+#[test]
+fn a_text_of_short_parameters_is_written_so_that_it_reads() {
+    let one = |p: Param| vec![p; 500];
+    let typed = |value| Param::Typed {
+        name: "A".into(),
+        value: Box::new(value),
+    };
+    let short = [
+        Param::Int(1),
+        Param::Real(0.0),
+        Param::Unset,
+        Param::Derived,
+        Param::Str(String::new()),
+        Param::List(Vec::new()),
+        Param::List(vec![Param::Int(1)]),
+        Param::List(vec![Param::List(vec![Param::Unset; 2]); 3]),
+        typed(Param::Int(1)),
+        typed(typed(Param::Unset)),
+    ];
+    for p in short {
+        let mut w = Writer::new();
+        w.add(Instance::simple("B", one(p.clone()))).unwrap();
+        let ex = Exchange::new(Header::default(), w.finish(None));
+        let text = write(&ex).unwrap();
+        assert_eq!(parse(&text).unwrap().exchange, ex, "{p:?}");
+    }
+    let mut w = Writer::new();
+    w.add(Instance::simple("B", one(Param::Int(1234)))).unwrap();
+    let ex = Exchange::new(Header::default(), w.finish(None));
+    assert!(!write(&ex).unwrap().contains(' '));
 }

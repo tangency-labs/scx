@@ -229,13 +229,29 @@ impl Mesh {
     /// component. Returns Unknown on unresolved, intersecting or open data.
     /// This does not establish shell nesting or the source field's signs.
     pub fn shell_orientations(&self, pair_budget: usize) -> Result<Vec<Shell>, MeshError> {
+        self.orientations(pair_budget, &mut Work::Legacy)
+    }
+
+    /// Check links, candidate contacts and signed volumes with a shared
+    /// work counter. Each swept pair spends one unit, even on a miss.
+    pub fn shell_orientations_with_budget(
+        &self,
+        budget: &mut scx_num::budget::Budget,
+        stop: &scx_num::budget::Stop,
+    ) -> Result<Vec<Shell>, MeshError> {
+        self.orientations(usize::MAX, &mut Work::Shared(budget, stop))
+    }
+
+    fn orientations(&self, pair_budget: usize, work: &mut Work) -> Result<Vec<Shell>, MeshError> {
         use scx_num::expansion::Expansion;
         let unknown = || MeshError::Field(super::Error::Unknown);
-        if !self.is_closed_preview() || self.self_contact(pair_budget)? != Contact::Clear {
+        self.check_closed(work)?;
+        if self.contacts(pair_budget, work)? != Contact::Clear {
             return Err(unknown());
         }
         let mut incident = vec![Vec::new(); self.vertices.len()];
         for (i, ids) in self.triangles.iter().enumerate() {
+            work.step()?;
             for &v in ids {
                 incident
                     .get_mut(v as usize)
@@ -252,6 +268,7 @@ impl Mesh {
             let mut pending = vec![first];
             let mut volume = Expansion::of(0.);
             while let Some(i) = pending.pop() {
+                work.step()?;
                 let visited = seen.get_mut(i).ok_or(MeshError::InvalidInput)?;
                 if *visited {
                     continue;

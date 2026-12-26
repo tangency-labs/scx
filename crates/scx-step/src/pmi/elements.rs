@@ -12,8 +12,9 @@
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_p21::product::representation_params;
-use scx_p21::units::{UnitKind, unit_factor};
+use scx_p21::units::length_mm;
 
+use crate::units::scaled;
 use crate::validation::scale;
 
 const PROPERTY: &str = "pmi validation property";
@@ -34,12 +35,13 @@ pub struct Stated {
 
 /// The element-level `pmi validation property` of each element of `ex` that states any of the
 /// three figures, in file order of the properties; an element with several properties has them
-/// merged, the first figure of a name kept. A property on a `PRODUCT_DEFINITION_SHAPE` is the
+/// merged, the first figure of a name kept. An area or a length in a unit whose size the file does
+/// not state ([`length_mm`]) is no figure. A property on a `PRODUCT_DEFINITION_SHAPE` is the
 /// part's own ([`counts`](super::counts)).
 #[must_use]
 pub fn stated(ex: &Exchange) -> Vec<Stated> {
     let mut out: Vec<Stated> = Vec::new();
-    for (_, link) in ex.instances() {
+    for (_, link) in ex.in_id_order().iter() {
         let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
             continue;
         };
@@ -115,13 +117,12 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
                 ("affected area", "AREA_MEASURE") => {
                     found.area = found
                         .area
-                        .or_else(|| scale(ex, unit, 2).map(|s| v * s).filter(|x| x.is_finite()));
+                        .or_else(|| scale(ex, unit, 2).and_then(|s| scaled(v, s)));
                 }
                 ("affected curve length", "LENGTH_MEASURE") => {
-                    found.length = found.length.or_else(|| match unit_factor(ex, unit) {
-                        Some((UnitKind::Length, mm)) => Some(v * mm).filter(|x| x.is_finite()),
-                        _ => None,
-                    });
+                    found.length = found
+                        .length
+                        .or_else(|| length_mm(ex, unit).and_then(|s| scaled(v, s)));
                 }
                 _ => {}
             }

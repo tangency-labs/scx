@@ -81,6 +81,26 @@ pub fn orient2d(a: Point2, b: Point2, c: Point2) -> Ordering {
     orient2d_exact(a, b, c)
 }
 
+/// Orientation of the directed edge `a b` against `q + (ε, ε²)` for
+/// infinitesimal positive ε. Use the same perturbation on every edge of a
+/// projected mesh to assign boundary hits consistently. For finite input
+/// only a zero-length edge returns `Equal`.
+#[must_use]
+pub fn orient2d_perturbed(a: Point2, b: Point2, q: Point2) -> Ordering {
+    // After the constant determinant, the coefficients are ay - by and
+    // bx - ax. Comparing the operands directly avoids overflow.
+    orient2d(a, b, q).then_with(|| {
+        // Opposite signed zeros are the same coordinate.
+        if a.y != b.y {
+            a.y.total_cmp(&b.y)
+        } else if a.x != b.x {
+            b.x.total_cmp(&a.x)
+        } else {
+            Ordering::Equal
+        }
+    })
+}
+
 /// Stages B and C of [`orient2d`]; `None` when neither proves the sign.
 fn orient2d_adapt(a: Point2, b: Point2, c: Point2, detsum: f64) -> Option<Ordering> {
     let (acx, bcx) = (a.x - c.x, b.x - c.x);
@@ -626,6 +646,24 @@ mod tests {
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
+    }
+
+    #[test]
+    fn infinitesimal_orientation_breaks_only_ties() {
+        let o = p(0., 0.);
+        let x = p(1., 0.);
+        let y = p(0., 1.);
+        assert_eq!(orient2d_perturbed(o, x, o), Ordering::Greater);
+        assert_eq!(orient2d_perturbed(o, y, y), Ordering::Less);
+        assert_eq!(orient2d_perturbed(o, o, x), Ordering::Equal);
+        assert_eq!(orient2d_perturbed(o, p(-0., -0.), x), Ordering::Equal);
+        let q = p(0.5, 0.5);
+        assert_eq!(orient2d_perturbed(x, y, q), Ordering::Less);
+        assert_eq!(orient2d_perturbed(y, x, q), Ordering::Greater);
+        assert_eq!(
+            orient2d_perturbed(o, x, p(0., -f64::from_bits(1))),
+            Ordering::Less
+        );
     }
 
     #[test]

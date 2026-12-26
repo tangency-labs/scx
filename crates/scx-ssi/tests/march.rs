@@ -973,3 +973,43 @@ fn one_net_through_itself_is_found_to_cross() {
     let whole = Surface::Nurbs(Arc::new(s));
     assert!(!ask([whole.clone(), whole]).is_empty(), "one net");
 }
+
+/// Row `PF5548`, t2 1252I: a unit cylinder, its seam a hair beside its lowest line, cut by a plane
+/// that ends at that line or a hair below it, and 0.5 to the side. At the seam the curve's tangent
+/// takes it over the plane's edge within the coincidence, but it turns back and runs on: it is one
+/// arc, from the plane's side round to it again. All four ways round.
+#[test]
+fn a_curve_that_nears_an_edge_at_a_seam_and_turns_back_runs_on() {
+    let tol = COARSE;
+    for side in [1.0, -1.0] {
+        for turn in [0.5, -0.5] {
+            for part in [0.0, 0.125, 0.2] {
+                let a: f64 = turn * tol;
+                let lift = part * tol * tol;
+                let at = frame([0.0, 1.0 + lift, 0.0], [0.0, 0.0, 1.0], [a, -1.0, 0.0]);
+                let wall = Surface::Cylinder(Cylinder::new(at, mm(1.0), Sense::Forward).unwrap());
+                let round = ex(0.0, -1.0, TAU, 1.0);
+                let wall = Surface::Nurbs(Arc::new(wall.to_nurbs(&round).unwrap()));
+                let [lo, hi] = if side > 0.0 { [-2.0, 0.5] } else { [-0.5, 2.0] };
+                let flat = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+                let sheet = ex(lo, 0.0, hi, 3.0);
+                let flat = Surface::Plane(flat).to_nurbs(&sheet).unwrap();
+                let flat = (Surface::Nurbs(Arc::new(flat)), sheet);
+                let what = format!("side {side}, turn {turn}, part {part}");
+                let pair = [(wall, round), flat];
+                let t = run(&pair, tol, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                // its pieces together go round but for the 120 degrees past the plane's side
+                let length: f64 = polylines(&t)
+                    .iter()
+                    .flat_map(|l| l.windows(2).map(|w| dist(w[0], w[1])).collect::<Vec<_>>())
+                    .sum();
+                assert!((length - TAU * 2.0 / 3.0).abs() < 1e-4, "{what}: {length}");
+            }
+        }
+    }
+}
+
+fn dist(p: [f64; 3], q: [f64; 3]) -> f64 {
+    hypot(hypot(p[0] - q[0], p[1] - q[1]), p[2] - q[2])
+}

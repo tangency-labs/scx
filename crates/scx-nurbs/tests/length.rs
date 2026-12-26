@@ -535,3 +535,31 @@ fn a_far_heavy_tail_changes_no_length_of_a_light_segment() {
     let apart = holds(&chain(&[60, -180]));
     assert!(!matches!(apart, Ok((false, _))), "{apart:?}");
 }
+
+/// PF8637: a part one rounding long that ends on a knot is measured, wherever the middle of its
+/// two ends rounds to: onto the knot, whose own span starts past the part, as well as onto the
+/// lower end.
+#[test]
+fn a_part_one_rounding_long_before_a_knot_is_measured() {
+    for knot in [0.7_f64, 0.7_f64.next_up(), 0.7_f64.next_up().next_up()] {
+        // a straight cubic of constant speed 3, in two spans that meet at the knot
+        let at = |t: f64| [3.0 * t, 0.0, 0.0];
+        let points = [0.0, knot / 3.0, 2.0 * knot / 3.0, knot]
+            .into_iter()
+            .chain([1.0, 2.0, 3.0].map(|k| knot + (1.0 - knot) * k / 3.0))
+            .map(at)
+            .collect::<Vec<_>>();
+        let knots = [0.0, 0.0, 0.0, 0.0, knot, knot, knot, 1.0, 1.0, 1.0, 1.0];
+        let c = spline(&points, 3, &knots);
+        for (a, b) in [(knot.next_down(), knot), (knot, knot.next_up())] {
+            let got = c
+                .length_bracket(ext(a, b), 1e-9)
+                .unwrap_or_else(|e| panic!("[{a}, {b}]: {e:?}"));
+            assert!(
+                got.lower <= 3.0 * (b - a) && got.upper >= 3.0 * (b - a),
+                "{got:?}"
+            );
+            assert!(got.upper <= 1e-9, "{got:?}");
+        }
+    }
+}

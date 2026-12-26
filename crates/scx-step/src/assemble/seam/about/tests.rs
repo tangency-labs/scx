@@ -200,6 +200,8 @@ fn overlapping_arcs_are_paired_round_the_turn() {
         on: [0.0, 1.0],
         heights: [0.0, 0.0],
         ends: [a, b],
+        levels: [0.0, 0.0],
+        travel: b - a,
     };
     let pieces = [piece(6.0, 6.5), piece(1.0, 2.0), piece(0.1, 0.3)];
     assert_eq!(overlapping_pairs(&pieces), vec![(0, 2)]);
@@ -256,18 +258,20 @@ fn a_near_miss_piece_blocks_a_seam_over_its_whole_height_range() {
 #[test]
 fn a_loop_winds_by_its_pieces_ends_followed_along_it() {
     let quarter = |i: i32, way: f64| {
-        let a = f64::from(i) * core::f64::consts::FRAC_PI_2;
+        let a = f64::from(i) * FRAC_PI_2;
         Piece {
-            arc: [a, a + core::f64::consts::FRAC_PI_2],
+            arc: [a, a + FRAC_PI_2],
             pad: 0.0,
             runs: Some(1),
             on: [0.0, 1.0],
             heights: [0.0, 0.0],
             ends: if way > 0.0 {
-                [a, a + core::f64::consts::FRAC_PI_2]
+                [a, a + FRAC_PI_2]
             } else {
-                [a + core::f64::consts::FRAC_PI_2, a]
+                [a + FRAC_PI_2, a]
             },
+            levels: [0.0, 0.0],
+            travel: FRAC_PI_2,
         }
     };
     let up: Vec<Piece> = (0..6).map(|i| quarter(i, 1.0)).collect();

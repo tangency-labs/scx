@@ -299,11 +299,15 @@ fn a_chamfer_past_a_low_riser_whose_top_rail_lies_on_a_tangent_arc_runs_on_the_a
     // the other rail is on the arc's face, not the edge's own top
     let own: Vec<FaceId> = body.edge(e).unwrap().fins().map(|f| f.face).collect();
     assert!(!own.contains(&run.faces()[1 - j]), "{:?}", run.faces());
-    // the centre lies 0.4 inside both: on x = 4.6 and 0.6 from the arc's axis, so at
-    // y = 0.2 + sqrt(0.32); the riser's foot is level with it on x = 5, the arc's on the
-    // ray from the axis through it at radius 1
-    let cy = 0.2 + 0.32_f64.sqrt();
-    let (ax, ay) = (4.8 + (-0.2 / 0.6), 0.2 + (cy - 0.2) / 0.6);
+    // the chamfer is held from the edge (ruling D59, row PF5695): each foot 0.4 from the
+    // edge along its section in the plane z = const. On the riser's plane continued that is
+    // y = 1.2 - 0.4; over the top, 0.2 wide, and on along the arc for 0.2, an angle of 0.2
+    // about the arc's axis (4.8, 0.2) from the top's end (4.8, 1.2). Read with the edge's
+    // constant offsets (the straight-section shortcut's law carried onto the arc), the
+    // feet were the ones of a centre 0.4 inside both faces: the riser's at
+    // y = 0.2 + sqrt(0.32) = 0.766, 0.034 low: a setback of 0.434, past the 0.4 asked
+    let cy = 0.8;
+    let (ax, ay) = (4.8 - fmath::sin(0.2), 0.2 + fmath::cos(0.2));
     check_rails(run, |past, p| {
         if past {
             (p.x - 5.0).abs().max((p.y - cy).abs())

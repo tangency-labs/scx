@@ -17,7 +17,7 @@
 )]
 
 use scx_brep::Document;
-use scx_mesh::{MeshError, MeshRefusal, TriMesh, Weld, weld};
+use scx_mesh::{MeshError, MeshRefusal, TriMesh, TriangleId, Weld, weld};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Point3;
 
@@ -416,4 +416,63 @@ fn a_nonorientable_closed_surface_is_refused_for_its_winding() {
         matches!(e, MeshError::Refused(MeshRefusal::Winding { .. })),
         "{e:?}"
     );
+}
+
+/// The pin's fin: two opposite triangles on one side of a closed tetrahedron, ahead of its own
+/// triangles and among them. Both go, with the vertex they alone are on.
+#[test]
+fn a_fin_is_taken_out_and_named() {
+    let clean = exact(&soup(&TETRA, &TETRA_TRIS)).unwrap();
+    assert!(clean.fins().is_empty());
+    let mut points = TETRA.to_vec();
+    points.push(p(0.5, -1.0, 0.0));
+    for at in [[0, 0], [1, 4], [4, 5]] {
+        let mut tris = TETRA_TRIS.to_vec();
+        tris.insert(at[0], [0, 1, 4]);
+        tris.insert(at[1], [1, 0, 4]);
+        let w = exact(&soup(&points, &tris)).unwrap();
+        let named: Vec<_> = tris
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.contains(&4))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(w.fins().len(), 1);
+        assert_eq!(w.fins()[0].map(TriangleId::index).to_vec(), named);
+        assert_eq!(soup_of(&w), soup(&TETRA, &TETRA_TRIS));
+        assert_eq!(w.positions().len(), 4);
+        w.check_closed().unwrap();
+    }
+}
+
+/// What is left once a fin goes is checked as any mesh is, and named as it lies in the soup: the
+/// fin is first, so the tetrahedron's triangle `i` is the soup's `i + 2`.
+#[test]
+fn a_mesh_still_bad_without_its_fin_is_refused_by_its_place_in_the_soup() {
+    let mut points = TETRA.to_vec();
+    points.push(p(0.5, -1.0, 0.0));
+    let with = |rest: &[[usize; 3]]| {
+        let fin = [[0, 1, 4], [1, 0, 4]];
+        exact(&soup(&points, &[&fin[..], rest].concat()))
+    };
+    // The last triangle turned over: it runs the side it shares with the first the same way.
+    let mut turned = TETRA_TRIS;
+    turned[3].swap(1, 2);
+    assert!(matches!(
+        refusal(with(&turned)),
+        MeshRefusal::Winding { triangle } if triangle.index() == 5
+    ));
+    // A triangle given twice the same way is no fin: three triangles on each of its sides.
+    let mut twice = TETRA_TRIS.to_vec();
+    twice.push(TETRA_TRIS[0]);
+    assert!(matches!(
+        refusal(with(&twice)),
+        MeshRefusal::NonManifoldEdge { .. }
+    ));
+    // One missing: open, and said so.
+    let open = with(&TETRA_TRIS[1..]).unwrap();
+    assert!(matches!(
+        open.check_closed(),
+        Err(MeshError::Refused(MeshRefusal::OpenEdge { .. }))
+    ));
 }

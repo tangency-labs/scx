@@ -19,10 +19,13 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
+use super::super::march::Rule;
 use super::super::region::Region;
 use super::super::rims::{Cut, is_within, on_stretch, parallel_limit, rims};
 use super::super::same_place::{self, Proof, Within};
-use super::super::{Branch, SharedRegion, Traced, intersect_crossing_under, intersect_sampled};
+use super::super::{
+    Branch, SharedRegion, SideReach, Traced, intersect_crossing_under, intersect_sampled,
+};
 use super::{acc, frame, mm};
 use crate::SsiError;
 
@@ -548,6 +551,7 @@ fn a_refit_tipped_over_the_sheets_side_shares_a_region_and_no_curve() {
                     mm(1e-3),
                     true,
                     proofs,
+                    SideReach::Half,
                     &mut Budget::unlimited(),
                     &Stop::new(),
                 );
@@ -580,6 +584,7 @@ fn both_modes(pair: &[Patch; 2]) -> Vec<(Proofs, Result<Traced, SsiError>)> {
                 mm(1e-3),
                 true,
                 proofs,
+                SideReach::Half,
                 &mut Budget::unlimited(),
                 &Stop::new(),
             );
@@ -645,7 +650,7 @@ fn a_start_on_a_sheet_that_comes_back_is_not_the_regions() {
         } else {
             ([&a.0, &b.0], [&a.1, &b.1])
         };
-        let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+        let found = rims(s, e, res, mm(TOL), Rule::CERTIFIED, budget, &stop);
         let found = found.unwrap().unwrap();
         let region = Region::of(s, e, &found, res, true, budget, &stop);
         let region = region.ok().flatten().unwrap();
@@ -736,7 +741,7 @@ fn a_touch_of_a_sheet_that_comes_back_is_not_the_films() {
             } else {
                 ([&a.0, &b.0], [&a.1, &b.1])
             };
-            let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+            let found = rims(s, e, res, mm(TOL), Rule::CERTIFIED, budget, &stop);
             let found = found.unwrap().unwrap();
             let region = Region::of(s, e, &found, res, true, budget, &stop);
             let Some(region) = region.ok().flatten() else {
@@ -854,7 +859,7 @@ fn a_crossing_inside_the_resolution_is_no_film_of_a_region() {
     for (b, is_film) in [(&level, true), (&crossing, false)] {
         for [p, q] in [[&a, b], [b, &a]] {
             let (s, e) = ([&p.0, &q.0], [&p.1, &q.1]);
-            let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+            let found = rims(s, e, res, mm(TOL), Rule::CERTIFIED, budget, &stop);
             let found = found.unwrap().unwrap();
             let region = Region::of(s, e, &found, res, true, budget, &stop);
             let side = Point3::new(0.0, 0.5, 0.0);
@@ -899,7 +904,7 @@ fn a_start_on_a_crossing_inside_the_resolution_is_not_the_regions() {
         } else {
             ([&a.0, &b.0], [&a.1, &b.1])
         };
-        let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+        let found = rims(s, e, res, mm(TOL), Rule::CERTIFIED, budget, &stop);
         let found = found.unwrap().unwrap();
         let region = Region::of(s, e, &found, res, true, budget, &stop);
         let region = region.ok().flatten().unwrap();
@@ -924,7 +929,7 @@ fn a_crossing_beside_an_ordinary_stretch_is_found_or_refused() {
     let budget = &mut Budget::unlimited();
     for [p, q] in [[&a, &b], [&b, &a]] {
         let (s, e) = ([&p.0, &q.0], [&p.1, &q.1]);
-        let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+        let found = rims(s, e, res, mm(TOL), Rule::CERTIFIED, budget, &stop);
         let mut found = found.unwrap().unwrap();
         assert_eq!((found.stretches.len(), found.films.len()), (4, 0));
         let region = Region::of(s, e, &found, res, true, budget, &stop);
@@ -1439,7 +1444,7 @@ fn a_knot_a_hair_inside_a_lattice_step_does_not_hide_a_region() {
     let budget = &mut Budget::unlimited();
     for [p, q] in [[&a, &b], [&b, &a]] {
         let (s, e) = ([&p.0, &q.0], [&p.1, &q.1]);
-        let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+        let found = rims(s, e, res, mm(TOL), Rule::CERTIFIED, budget, &stop);
         let found = found.unwrap().unwrap();
         assert_eq!(found.stretches.len(), 4);
         let region = Region::of(s, e, &found, res, true, budget, &stop);
@@ -1461,7 +1466,7 @@ fn a_touch_whose_distance_from_a_film_is_undecided_stays() {
     let (res, stop) = (Resolution::new(mm(TOL)).unwrap(), Stop::new());
     let budget = &mut Budget::unlimited();
     let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
-    let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+    let found = rims(s, e, res, mm(TOL), Rule::CERTIFIED, budget, &stop);
     let found = found.unwrap().unwrap();
     let region = Region::of(s, e, &found, res, true, budget, &stop);
     let region = region.ok().flatten().unwrap();
@@ -1532,7 +1537,7 @@ fn a_side_the_other_net_turns_about_is_no_film_of_a_region() {
         let budget = &mut Budget::unlimited();
         for [p, q] in [[&a, &b], [&b, &a]] {
             let (s, e) = ([&p.0, &q.0], [&p.1, &q.1]);
-            let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+            let found = rims(s, e, res, mm(TOL), Rule::CERTIFIED, budget, &stop);
             let found = found.unwrap().unwrap();
             assert_eq!((found.stretches.len(), found.films.len()), (0, 1), "{c}");
             let region = Region::of(s, e, &found, res, true, budget, &stop);

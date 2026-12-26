@@ -93,7 +93,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, NotHonoured, Rad, Report, Undrafted, Warning, WarningKind};
-use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, UvSide, VertexId};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, RegionId, UvSide, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -120,7 +120,7 @@ use crate::replace::{
     Finish, Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, is_analytic,
     loops_hold_read, replace_open,
 };
-use crate::roof::{Roof, roof_draft};
+use crate::roof::{Roof, roof_draft, solid_behind};
 
 pub(crate) mod contract;
 mod covered;
@@ -620,13 +620,44 @@ fn draft_made(
         });
     }
     // The sides of a right prism may meet and consume its top: the roof route (`roof` module
-    // docs), decided from the drafted planes.
+    // docs), decided from the drafted planes, each lump's sides by themselves. The roofs are
+    // built first and the lumps whose tops stay are drafted on the body they leave.
     // perf: every draft of a prism whose top stays pays one reading of the front, each corner
-    // against its neighbours and each reflex corner against every side.
-    let looked = match roof_draft(body, &with, neutral, pull, cx)? {
-        Roof::Built(roof) => return Ok(*roof),
-        Roof::No { work } => work,
-    };
+    // against its neighbours and each reflex corner against every side; beside a lump that
+    // is roofed it is read once more.
+    let mut looked = 0;
+    let mut roofed: Option<Done<Drafted>> = None;
+    let mut under: BTreeSet<FaceId> = BTreeSet::new();
+    for sides in by_lump(body, &with).values() {
+        let on = roofed.as_ref().map_or(body, |done| &done.body);
+        match roof_draft(on, sides, neutral, pull, cx)? {
+            Roof::Built(roof) => {
+                under.extend(sides.iter().map(|w| w.0));
+                roofed = Some(match roofed.take() {
+                    Some(done) => done.then(*roof),
+                    None => *roof,
+                });
+            }
+            Roof::No { work } => looked += work,
+        }
+    }
+    if let Some(done) = roofed {
+        let left = |f: FaceId| !under.contains(&f);
+        let rest: Vec<FaceId> = faces.iter().copied().filter(|&f| left(f)).collect();
+        if rest.is_empty() {
+            return Ok(done);
+        }
+        let made = (
+            with.into_iter().filter(|w| left(w.0)).collect(),
+            moves.into_iter().filter(|m| left(m.0)).collect(),
+            leans.into_iter().filter(|l| left(l.0)).collect(),
+            fits.into_iter().filter(|f| left(f.0)).collect(),
+        );
+        let next = draft_made(&done.body, &rest, made, (neutral, pull, angle), draft, cx)?;
+        let mut done = done.then(next);
+        done.report.work = done.report.work.saturating_add(looked);
+        return Ok(done);
+    }
     // Drafted faces sharing a smooth ruling have no transverse section there: give
     // the common line (`wall`).
     let known = Known {
@@ -638,6 +669,7 @@ fn draft_made(
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
+        passing: false,
         reaches: BTreeMap::new(),
         pinches: crate::replace::Pinches::Part,
         definitions: Vec::new(),
@@ -684,12 +716,25 @@ fn draft_made(
     let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
-    loops_hold_read(&replaced.body, &touched, &found.read)?;
+    loops_hold_read(&replaced.body, &touched, &found.read, cx.stop)?;
     Ok(Done::new(
         replaced.body,
         replaced.changes,
         Report::empty(looked + replaced.report.work + checked),
     ))
+}
+
+/// `with` by the lump each face bounds, those of no one lump together.
+fn by_lump(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+) -> BTreeMap<Option<RegionId>, Vec<(FaceId, Surface)>> {
+    let mut lumps: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (f, s) in with {
+        let lump = solid_behind(body, *f);
+        lumps.entry(lump).or_default().push((*f, s.clone()));
+    }
+    lumps
 }
 
 /// The drafted faces' new surfaces, their moves for the break-through bound, the leans of the
@@ -1524,12 +1569,14 @@ fn break_through(
         budget: &mut budget,
         stop: cx.stop,
         calls: 0,
+        balls: BTreeMap::new(),
         carry: None,
         given: BTreeMap::new(),
         images: BTreeMap::new(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
+        traced: Vec::new(),
         feet: crate::feet::Feet::default(),
         sampled: None,
         fits: BTreeMap::new(),
@@ -1538,11 +1585,13 @@ fn break_through(
         proposed: None,
         grown: None,
         riding: BTreeMap::new(),
+        rounds: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
         inverts: false,
+        passing: false,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
     };

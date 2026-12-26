@@ -29,6 +29,9 @@ class Words(unittest.TestCase):
         self.assertEqual((disk, target), ("lab", "crates/scx-lab/target"))
         self.assertEqual(cmd[-4:], ["points", "check", "a.rhai", "a.points"])
         self.assertEqual(files, ["a.rhai", "a.points"])
+        for part in ("--regular", "--marked"):  # PF8070
+            _, _, _, _, cmd, files = plan(["lab", "points", "check", "a.rhai", "a.points", part])
+            self.assertEqual((cmd[-1], files), (part, ["a.rhai", "a.points"]))
         plan(["lab", "run", "c/a.rhai", "w=1.5", "side=left", "--mode", "sample"])
         plan(["lab", "sweep", "a.rhai", "--sweep", "near"])
 
@@ -54,7 +57,7 @@ class Words(unittest.TestCase):
 
     def test_the_lab_commands_that_write_or_read_elsewhere_are_refused(self):
         for words in ([], ["record", "a.rhai", "--out", "x"], ["points", "adopt", "a.rhai", "a.points"], ["points"],
-                      ["points", "check", "a.rhai"], ["compare", "a.pin"], ["compare-all"], ["notes", "rows", "x"],
+                      ["points", "check", "a.rhai"], ["points", "check", "a.rhai", "a.points", "--all"], ["points", "check", "a.rhai", "a.points", "--marked", "--regular"], ["compare", "a.pin"], ["compare-all"], ["notes", "rows", "x"],
                       ["gate", "../x.rhai"], ["gate", "/x.rhai"], ["gate", "a/../x.rhai"], ["gate", "a//x.rhai"],
                       ["gate", "x.txt"], ["gate", "--mode"], ["gate", "a.rhai", "--out", "x"], ["gate", "a.rhai", "--sweep", "x"],
                       ["run", "a.rhai", "k=/etc/passwd"], ["run", "a.rhai", "--mode", "x"], ["params", "a.rhai", "k=1"]):

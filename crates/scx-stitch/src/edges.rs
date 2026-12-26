@@ -15,6 +15,7 @@
 
 use core::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::sync::Arc;
 
 use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::op::{Raise, Warning, WarningKind};
@@ -25,7 +26,9 @@ use scx_brep::{
 };
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{BoundSite, DecisionSite, Mark, Proofs};
+use scx_num::cert::{
+    Basis, BoundSite, Cert, Claim, DecisionSite, Mark, Method, Proofs, Reads, Recorded,
+};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
@@ -33,7 +36,10 @@ use scx_num::invert::Inversion;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::{Aim, Bracket, GapError, Short, curve_curve_gap, point_curve_gap};
+use scx_surface::{
+    Aim, Bracket, Definition, GapError, Short, Surface, curve_curve_gap, pcurve_edge_gap,
+    point_curve_gap,
+};
 
 use crate::error::{
     EdgePending, StitchDefect, StitchError, StitchRefusal, StitchUnsupported, too_large,
@@ -1062,7 +1068,7 @@ impl<'a> Build<'a> {
                         },
                         [v0, v1],
                     );
-                    g.accuracy = before.map(std::sync::Arc::new);
+                    g.accuracy = before.map(Arc::new);
                     let id = self.draft.add_edge(g).map_err(too_large)?;
                     self.draft
                         .derive(id, Origin::Edge(e.at))
@@ -1645,7 +1651,8 @@ impl<'a> Build<'a> {
     /// exact pcurve on such a face, the use gets its projection's, with the certified gap
     /// recorded as its bound (74 §40); a gap past the kept edge's reach raises that too.
     /// Where `gone` is the same curve as `keep` over the same interval, its faces' uses
-    /// stay as they are (row PF2024).
+    /// stay as they are (row PF2024); so do those on an offset face whose images follow
+    /// `keep`'s curve ([`Self::followed`], row PF7493).
     #[allow(clippy::too_many_arguments)]
     fn glue(
         &mut self,
@@ -1704,6 +1711,16 @@ impl<'a> Build<'a> {
         let mut faces: Vec<FaceId> = fa.iter().map(|f| f.face).collect();
         faces.sort_unstable();
         faces.dedup();
+        let same = !reversed && ek.curve == eg.curve && pk.interval == pg.interval;
+        let zone = doc.resolution().zone().mm();
+        let mut followed = BTreeMap::new();
+        if !same && !reversed && pk.interval == pg.interval {
+            for &f in &faces {
+                if let Some(far) = self.followed(f, a, (ek, pk), near, zone, budget, stop)? {
+                    followed.insert(f, far);
+                }
+            }
+        }
         for &f in &faces {
             self.draft
                 .edit_face(f, |rec| {
@@ -1725,8 +1742,7 @@ impl<'a> Build<'a> {
         // they are, each pcurve written for these very bits, with its recorded bound (the
         // pin's glue keeps the deleted edge's trims, `edit_glue_edges`). Nothing is
         // projected or fitted again; the kept edge reaches as far as those bounds.
-        if !reversed && ek.curve == eg.curve && pk.interval == pg.interval {
-            let zone = doc.resolution().zone().mm();
+        if same {
             let mut far = zone;
             for &f in &faces {
                 let face = self
@@ -1746,7 +1762,8 @@ impl<'a> Build<'a> {
                 Ok((s, vec![[s0, s1]]))
             };
         }
-        let mut worst: Option<f64> = None;
+        let mut worst: Option<f64> = followed.values().copied().reduce(f64::max);
+        faces.retain(|f| !followed.contains_key(f));
         let cancelled = |c: &PcurveWriteError| {
             matches!(
                 c,
@@ -1802,7 +1819,6 @@ impl<'a> Build<'a> {
                 worst = Some(worst.map_or(g, |w| w.max(g)));
             }
         }
-        let zone = doc.resolution().zone().mm();
         if let Some(far) = worst {
             self.raise_edge(s, far, zone, warnings, raised)?;
         }
@@ -1810,6 +1826,87 @@ impl<'a> Build<'a> {
             return self.radial((ek, eg), s, zone);
         }
         Ok((s, vec![[s0, s1]]))
+    }
+
+    /// The uses of the draft edge `a` on the face `f` kept for `keep`'s curve: on an offset
+    /// surface each pcurve of `a` whose image stays within `near` of that curve, parameter by
+    /// parameter, is its trim still, with the certified gap as its bound, and the largest gap
+    /// is returned. `None`, the face unchanged, where the face is another kind or a use is not
+    /// proved so. The pin's glue keeps the deleted edge's trims (`edit_glue_edges`). Written
+    /// anew they would be the curve's drop onto the surface, which finds one of a closed
+    /// surface's two ends for both sides of its seam, and a procedural offset records no
+    /// closure to tell them by (row PF7493).
+    // perf: one gap search a use, in place of the drop and the fit
+    #[allow(clippy::too_many_arguments)]
+    fn followed(
+        &mut self,
+        f: FaceId,
+        a: EdgeId,
+        (keep, piece): (&SheetEdge<'_>, &Piece),
+        near: f64,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, StitchError> {
+        let defect = || StitchError::Defect(StitchDefect::Draft);
+        let face = self.draft.face(f).ok_or_else(defect)?;
+        let offset = matches!(face.surface(), Surface::Procedural(p)
+            if matches!(p.definition(), Definition::Offset(_)));
+        if !offset {
+            return Ok(None);
+        }
+        let aim = Aim::Bound {
+            allowance: near,
+            width: zone / 64.0,
+        };
+        let mut bounds = Vec::new();
+        let mut far = 0.0_f64;
+        let uses = face.record().loops.iter().flat_map(|l| &l.uses);
+        for u in uses.filter(|u| u.edge == a) {
+            let UseGeom::Pcurve { curve, .. } = &u.geom else {
+                return Ok(None);
+            };
+            let found = pcurve_edge_gap(
+                face.surface(),
+                curve,
+                keep.curve,
+                &piece.interval,
+                aim,
+                budget,
+                stop,
+            );
+            let gap = match found {
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(StitchError::Cancelled),
+                Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => gap.upper(),
+                Err(_) => return Ok(None),
+            };
+            let bound = Length::from_mm(gap);
+            let (true, Some(acc)) = (gap <= near, Accuracy::new(bound)) else {
+                return Ok(None);
+            };
+            far = far.max(gap);
+            bounds.push(Arc::new(Recorded {
+                acc,
+                basis: Basis::Certified(Cert {
+                    claim: Claim::PcurveOnSurface,
+                    bound,
+                    method: Method::Interval,
+                    reads: Reads::NONE,
+                }),
+            }));
+        }
+        self.draft
+            .edit_face(f, |rec| {
+                let uses = rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut());
+                for (u, b) in uses.filter(|u| u.edge == a).zip(bounds) {
+                    u.bound = Some(b);
+                }
+            })
+            .ok_or_else(defect)?;
+        Ok(Some(far))
     }
 
     /// The joined edge `s` of more than two fins put in radial order

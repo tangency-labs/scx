@@ -661,17 +661,63 @@ fn held_setbacks(blend: &Blend, st: &scx_surface::blend::Station) -> [f64; 2] {
     [(x - f1).length(), (x - f2).length()]
 }
 
-/// An equal chamfer where the wedge varies keeps the offsets of the wedge it was measured
-/// at, the pin's definition and the one the curved-support truths take (80 "BL54 as
-/// built"): the trace is the round of that one radius, so its setbacks match each other at
-/// every station and drift from the size asked away from where the wedge was read. This
-/// replaces `BL17c`'s held setbacks for equal sizes on purpose (row `BL54a`). The rim is
-/// one closed edge, so it is read at its narrowest wedge, not opposite its seam (pin #25530;
-/// it was read at its widest before, row `BL54b`): the size holds there, and the setbacks
-/// shrink from it everywhere else.
+/// The feet of the chamfer `[plane, bar]` held at every station of the tilted bar's rim
+/// (rulings D59, D70 = B), from the bar's plain values: at the rim's point `rim` in the plane
+/// square to its tangent `along`, `plane` straight in over the tilted plane, and `bar` of arc
+/// down the cylinder's section (64 Runge-Kutta steps of its unit tangent).
+fn walked_feet(rim: Point3, along: Vec3, [plane, bar]: [f64; 2]) -> [Point3; 2] {
+    let unit = |v: Vec3| v * (1.0 / v.length());
+    let (s, c) = fmath::sin_cos(20f64.to_radians());
+    let inward = unit(Vec3::new(0.0, -s, c).cross(along));
+    let axis = Vec3::new(-rim.x, -rim.y, 0.0);
+    let inward = if inward.dot(axis) > 0.0 {
+        inward
+    } else {
+        -inward
+    };
+    let down = |q: Point3| {
+        let t = unit(Vec3::new(q.x, q.y, 0.0).cross(along));
+        if t.z < 0.0 { t } else { -t }
+    };
+    let h = bar / 64.0;
+    let mut q = rim;
+    for _ in 0..64 {
+        let k1 = down(q);
+        let k2 = down(q + k1 * (0.5 * h));
+        let k3 = down(q + k2 * (0.5 * h));
+        let k4 = down(q + k3 * h);
+        q += (k1 + k2 * 2.0 + k3 * 2.0 + k4) * (h / 6.0);
+    }
+    [rim + inward * plane, q]
+}
+
+/// The farthest a foot of `run`'s stations stands from the held chamfer's ([`walked_feet`]),
+/// `asked` along the tilted plane and down the bar.
+fn off_the_held_feet(run: &scx_blend::Run, top: FaceId, asked: [f64; 2]) -> f64 {
+    let blend = run.blend();
+    let k = usize::from(run.faces()[1] == top);
+    let mut worst = 0.0_f64;
+    for span in run.spans() {
+        let t = span.t()[0];
+        let st = blend
+            .station_from(t, span.controls().map(|c| c[0]))
+            .unwrap();
+        let ahead = blend.spine().point(t + 1e-4) - blend.spine().point(t - 1e-4);
+        let want = walked_feet(blend.spine().point(t), ahead, asked);
+        worst = worst
+            .max((st.feet()[k] - want[0]).length())
+            .max((st.feet()[1 - k] - want[1]).length());
+    }
+    worst
+}
+
+/// An equal chamfer where the wedge varies stands its distance from the edge along both faces
+/// at every station (row `PF1992`, rulings D59, D70 = B), so its offsets change with the
+/// wedge. It kept the offsets of the rim's narrowest wedge before (rows `BL54a`, `BL54b`), and
+/// its feet drew in where the wedge opens.
 #[test]
-fn an_equal_chamfer_keeps_its_offsets_where_the_wedge_varies() {
-    let (body, rim, _) = tilted_bar();
+fn an_equal_chamfer_holds_its_distance_along_both_faces_where_the_wedge_varies() {
+    let (body, rim, top) = tilted_bar();
     let chain = Chain::new(&body, &[rim]).unwrap();
     let got = trace(
         &body,
@@ -684,37 +730,20 @@ fn an_equal_chamfer_keeps_its_offsets_where_the_wedge_varies() {
     )
     .unwrap();
     let run = &got.runs()[0];
-    let blend = run.blend();
     assert!(run.exact().is_none());
-    assert!(
-        matches!(blend.size(), DefSize::Constant(_)),
-        "{:?}",
-        blend.size()
-    );
-    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
-    for span in run.spans() {
-        let st = blend
-            .station_from(span.t()[0], span.controls().map(|c| c[0]))
-            .unwrap();
-        let [a, b] = held_setbacks(blend, &st);
-        assert!((a - b).abs() < 1e-9, "{a} {b}");
-        least = least.min(a);
-        most = most.max(a);
-    }
-    // the size holds at the narrowest wedge and shrinks where the wedge opens
-    assert!(most < 1.0 + 1e-9 && least < 1.0, "{least}..{most}");
-    assert!(most - least > 1e-2, "{least}..{most}");
+    let size = run.blend().size();
+    assert!(matches!(size, DefSize::Chords(_)), "{size:?}");
+    let off = off_the_held_feet(run, top, [1.0, 1.0]);
+    assert!(off < 1e-8, "{off}");
 }
 
-/// Unequal sizes where the wedge varies take fixed offsets that do not fold (row `BL54b`):
-/// on this rim the narrowest wedge's offsets would put the second setback past the edge at
-/// 110 degrees. The rim is one closed edge, so the chamfer is measured at its narrowest
-/// wedge, wherever its seam lies (pin #25530), then moved up to the least wedge at which no
-/// station folds, and every station keeps both setbacks positive. This replaces
-/// `BL17c`'s held setbacks for unequal sizes on purpose; held setbacks themselves are still
-/// checked here on the same supports and spine.
+/// An unequal chamfer where the wedge varies holds each distance along its own face at every
+/// station (row `PF1992`, rulings D59, D70 = B): no foot folds past the edge, as the offsets
+/// of the rim's narrowest wedge would put the second at 110 degrees, so none has to be moved to
+/// another wedge (row `BL54b`, which this replaces). Setbacks held off the feet's tangent
+/// planes ([`DefSize::Setbacks`]) are still checked here on the same supports and spine.
 #[test]
-fn an_unequal_chamfer_takes_offsets_that_do_not_fold_where_the_wedge_varies() {
+fn an_unequal_chamfer_holds_both_distances_where_the_wedge_varies() {
     let (body, rim, top) = tilted_bar();
     let want_along_top = [1.0, 0.6];
     let size = Size::Chamfer(Chamfer::Distances {
@@ -740,7 +769,7 @@ fn an_unequal_chamfer_takes_offsets_that_do_not_fold_where_the_wedge_varies() {
     let blend = run.blend();
     assert!(run.exact().is_none());
     assert!(
-        matches!(blend.size(), DefSize::Offsets(_)),
+        matches!(blend.size(), DefSize::Chords(_)),
         "{:?}",
         blend.size()
     );
@@ -750,18 +779,8 @@ fn an_unequal_chamfer_takes_offsets_that_do_not_fold_where_the_wedge_varies() {
     } else {
         [want_along_top[1], want_along_top[0]]
     };
-    let (mut least, mut drift) = (f64::INFINITY, 0.0_f64);
-    for span in run.spans() {
-        let st = blend
-            .station_from(span.t()[0], span.controls().map(|c| c[0]))
-            .unwrap();
-        for (g, w) in held_setbacks(blend, &st).iter().zip(want) {
-            least = least.min(*g);
-            drift = drift.max((g - w).abs());
-        }
-    }
-    assert!(least > 0.0, "a setback folds: {least}");
-    assert!(drift > 1e-2, "the wedge varies: setbacks drift {drift}");
+    let off = off_the_held_feet(run, top, want_along_top);
+    assert!(off < 1e-8, "{off}");
     // a second trace gives the same spans, bit for bit
     assert_eq!(traced().runs()[0].spans(), run.spans());
     // held setbacks on the same supports and spine hold the sizes at every station

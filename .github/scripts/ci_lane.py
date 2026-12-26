@@ -20,6 +20,8 @@ The three case-lab jobs (`lab`, `lab-view`, `lab-pin`) are decided here for ever
   main          lab and lab-view (they write main's build disks); lab-pin ran on the gate.
   merge gates   all three, always.
   a light lane  as above, and never lab-pin: it links the pin, and the gate runs it.
+  a full request (a branch name ending in -full)  the rules below, and lab always: every test point.
+                The suffix counts for a push only: a pull request's branch name does not ask for it.
   full lane     the jobs whose crates the changed paths can reach: crates/scx-lab/ runs lab, and
                 also the viewer and the pin comparison, which compile its library and read its
                 cases, unless only its tests/ or baselines/ changed; crates/scx-lab-pin/ runs
@@ -31,16 +33,30 @@ The three case-lab jobs (`lab`, `lab-view`, `lab-pin`) are decided here for ever
                 name. A branch name that holds `lab` also asks for all three, in this lane only.
                 A kernel crate, or the root Cargo.toml it reads, does not: the gate checks those.
 
+The lab's points test (PF8070): some test points are marked full runs only (`runs full` in a
+.points file), and `points=` says which points the `lab` job builds (SCX_LAB_POINTS, read by
+scx_lab::points::Runs):
+
+  all             every point: main, the merge gates, a `-full` request, and any doubt (no paths, an
+                  odd path, a ref that is no branch or pull request, a path under the lab's cases/
+                  that is not one case's script or points file, published.txt among them).
+  regular         a branch or pull request: every point but the marked ones.
+  regular:A,B     the same, and every point of the cases A and B, whose .rhai or .points it changed.
+
+The job is named `lab` where it is given `all`, and `lab (regular)` where it is not: its name in the
+run's record says whether every point ran, and a pass of `lab (regular)` is none of `lab`.
+
 Usage: ci_lane.py [--ref REF] [--head NAME] [-z] < paths
 Reads the changed paths (one per line, or NUL-separated with -z; give a rename's old and new path
-both) and prints `lane=`, `light=`, `lab=`, `view=` and `pin=` lines for $GITHUB_OUTPUT; the last
-three say whether `lab`, `lab-view` and `lab-pin` must run. NAME is a pull request's branch, which
+both) and prints `lane=`, `light=`, `lab=`, `view=`, `pin=` and `points=` lines for $GITHUB_OUTPUT;
+`lab`, `view` and `pin` say whether `lab`, `lab-view` and `lab-pin` must run. NAME is a pull request's branch, which
 its REF does not carry. Case does not matter in a gate's, a `-full` or a `lab` name, as in the
 workflow's own conditions; only refs/heads/main itself is main. With no paths at all the answer is the one for doubt: full, every lab job.
 The coordinator's side runs this same file from main's tree: its merge check accepts a lane PASS
 only while the branch's diff stays inside the lane, and its record is a PASS only when the lab jobs
 named here ran.
 """
+import re
 import sys
 
 LAB = "crates/scx-lab/"
@@ -58,6 +74,8 @@ WARM = "xtask/src/warm_target.rs"
 MAIN = "refs/heads/main"
 GATE = "refs/heads/ci/gate-"
 ALL = (True, True, True)
+CASES = "crates/scx-lab/cases/"
+CASE = re.compile(re.escape(CASES) + r"([A-Za-z0-9_]{1,64})\.(?:rhai|points)")
 
 
 def plain(path):
@@ -99,17 +117,37 @@ def decide(paths, ref="", head=""):
     paths = [p for p in paths if p != ""]
     if not paths:
         return ("full", *ALL)
-    jobs = lab_jobs(paths)
-    if not ref.endswith("-full") and all(plain(p) and p.startswith((LAB, VIEW)) for p in paths):
+    jobs, asked = lab_jobs(paths), ref.endswith("-full")
+    if not asked and all(plain(p) and p.startswith((LAB, VIEW)) for p in paths):
         return ("lab" if jobs[0] else "lab-view", jobs[0], jobs[1], False)
     if "lab" in ref or "lab" in head:
         jobs = ALL
+    if asked:  # it promises every test point, which only `lab` builds
+        jobs = (True, *jobs[1:])
     return ("full", *jobs)
 
 
-def output(lane, lab, view, pin):
+def points(paths, ref=""):
+    """Which test points the `lab` job builds: "all", "regular" or "regular:CASE,CASE"."""
+    ref = ref.lower()
+    if ref == MAIN or ref.startswith(GATE) or ref.endswith("-full") or not ref.startswith(("refs/heads/", "refs/pull/")):
+        return "all"
+    paths = [p for p in paths if p != ""]
+    if not paths or not all(plain(p) for p in paths):
+        return "all"
+    changed = set()
+    for p in paths:
+        if p.startswith(CASES):
+            m = CASE.fullmatch(p)
+            if not m:
+                return "all"
+            changed.add(m[1])
+    return "regular" + (":" + ",".join(sorted(changed)) if changed else "")
+
+
+def output(lane, lab, view, pin, which="all"):
     b = lambda x: "true" if x else "false"
-    return f"lane={lane}\nlight={b(lane != 'full')}\nlab={b(lab)}\nview={b(view)}\npin={b(pin)}\n"
+    return f"lane={lane}\nlight={b(lane != 'full')}\nlab={b(lab)}\nview={b(view)}\npin={b(pin)}\npoints={which}\n"
 
 
 def main(argv):
@@ -125,7 +163,8 @@ def main(argv):
             sys.stderr.write(__doc__)
             return 2
     data = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
-    sys.stdout.write(output(*decide(data.split(sep), ref, head)))
+    paths = data.split(sep)
+    sys.stdout.write(output(*decide(paths, ref, head), points(paths, ref)))
     return 0
 
 

@@ -341,7 +341,7 @@ fn a_solid_over_one_neck_leaves_an_equal_neck_its_record() {
 
 /// A slot through the plate's top parts the ring's touch into two arcs on one pair of faces:
 /// each stretch has its record (the ring's seam parts one arc in two), each with the bound of the
-/// whole ring. The union is not asked: it is refused as non-manifold, at an exact touch too.
+/// whole ring.
 #[test]
 fn a_ring_over_a_slot_is_recorded_for_both_its_arcs() {
     let part = run(
@@ -382,6 +382,69 @@ fn a_ring_over_a_slot_is_recorded_for_both_its_arcs() {
     }
 }
 
+/// United, the ring meets the slotted plate along both arcs, at an exact touch and sunk under the
+/// zone, wherever its seam lies (PF7624): over the slot, or across an arc, which the seam parts in
+/// two. Each piece ends inside the ring's face at the slot's rim and on its seam at the other end,
+/// where the face's boundary passes twice. The same for one arc of a ring reaching past the
+/// plate's end.
+#[test]
+fn a_ring_over_a_slot_or_an_end_is_united_wherever_its_seam_is() {
+    let whole = plate([0.0; 3], [40.0, 20.0, 5.0]);
+    let slotted = run(
+        &whole,
+        &plate([24.0, 9.0, 3.0], [12.0, 2.0, 4.0]),
+        BooleanOp::Subtract,
+    )
+    .body;
+    let (major, minor) = (4.0, 1.0);
+    // The part, its volume and faces, the ring's centre and its seam's direction, and the pieces
+    // of the touch.
+    let over_slot = (&slotted, 3952.0, 11, 30.0);
+    let over_end = (&whole, 4000.0, 6, 1.0);
+    for ((part, solid, faces, x), seam, pieces) in [
+        (over_slot, Vec3::X, 2),
+        (over_slot, Vec3::Y, 3),
+        (over_slot, Vec3::new(0.6, 0.8, 0.0), 3),
+        (over_end, -Vec3::X, 1),
+        (over_end, Vec3::X, 2),
+    ] {
+        for h in [0.0, 1e-6, 5e-6] {
+            let at = Frame::new(Point3::new(x, 10.0, 5.0 + minor - h), Vec3::Z, seam).unwrap();
+            let ring = torus(&at, mm(major), mm(minor), &Document::default())
+                .unwrap()
+                .body;
+            for (a, b) in [(part, &ring), (&ring, part)] {
+                let tag = format!("x {x} seam {seam:?} h {h}");
+                let done = run(a, b, BooleanOp::Union);
+                let four = done.body.edges().filter(|e| e.fins().len() == 4).count();
+                assert_eq!(four, pieces, "{tag}");
+                // The slot's floor and walls, or the plate's, and the ring; the ring's face whole.
+                let extra = done.body.faces().count() - faces;
+                assert!((1..=3).contains(&extra), "{tag}: {extra}");
+                let sum = solid + 2.0 * PI * PI * major * minor * minor;
+                let v = volume(&done.body);
+                let (chord, lens) = segment(minor, h);
+                let ring_round = 2.0 * PI * major;
+                assert!(
+                    (v - sum).abs() <= ring_round * lens + 1e-9 * sum,
+                    "{tag}: {v}"
+                );
+                let left = done.body.removed();
+                assert_eq!(
+                    left.len(),
+                    if h == 0.0 { 0 } else { pieces },
+                    "{tag}: {left:?}"
+                );
+                for r in left {
+                    assert_eq!(r.how, Removal::Collapsed, "{tag}");
+                    assert!(ring_round * chord <= r.area, "{tag}: {left:?}");
+                    assert!(ring_round * lens <= r.bound, "{tag}: {left:?}");
+                }
+            }
+        }
+    }
+}
+
 /// A ring a little off its bore's axis stands deeper on one side: its record holds the lens at
 /// its deepest, all the way round.
 #[test]
@@ -416,15 +479,16 @@ fn a_ring_off_its_bore_s_axis_is_bounded_at_its_deepest() {
 }
 
 /// A cone tilted along its generator, sunk 5e-6 at its wide end: its narrow end on the plate, just
-/// under it, and half as deep. One lens, one record. A narrow end just clear of the plate is not
-/// asked: there a subtraction leaves the lens out unnamed and one intersection is refused.
+/// under it, half as deep, and clear of it by a hair, by half that
+/// depth, and by more than it, the middle of the contact clear too (PF7624). One lens, one
+/// record.
 #[test]
 fn a_tilted_cone_is_recorded_once_from_its_far_rim_s_touch_on() {
     let part = plate([0.0; 3], [40.0, 20.0, 5.0]);
     let (small, big, height, h) = (1.0, 2.0, 8.0, 5e-6);
     let half = f64::atan2(big - small, height);
     let long = f64::hypot(big - small, height);
-    for near in [0.0, 1e-7, 2.5e-6] {
+    for near in [0.0, 1e-7, 2.5e-6, -1e-7, -2.5e-6, -7.5e-6] {
         // The generator falls by `h - near` over its length.
         let lean = half - (h - near) / long;
         let axis = Vec3::new(lean.cos(), 0.0, lean.sin());
@@ -456,9 +520,64 @@ fn a_tilted_cone_is_recorded_once_from_its_far_rim_s_touch_on() {
             &lying,
             side * (1.0 - 1e-6),
             lens,
-            // The deepest, widest chord stands for them all: at most 1.5 times 1.2.
-            1.8,
+            // The deepest, widest chord stands for them all, at the whole height: `(h - near) / h`
+            // times 1.5 times 1.2.
+            1.8 * (h - near.min(0.0)) / h,
             &format!("near end {near}"),
+        );
+    }
+}
+
+/// A rod leaning along a plate, one end 5e-6 in it and the other clear of its plane (PF7624): the
+/// contact's middle is clear, or the clear end reaches past the plate's side and what lies on the
+/// plate overlaps all along. One lens, one record, of the line's own bound.
+#[test]
+fn a_leaning_rod_s_lens_is_recorded_where_an_end_is_clear() {
+    let part = plate([0.0; 3], [40.0, 20.0, 5.0]);
+    let (r, height, h) = (1.0_f64, 8.0_f64, 5e-6_f64);
+    for (past, clear) in [
+        (0.0_f64, 7.5e-6_f64),
+        (4.0, 0.0),
+        (4.0, 1e-9),
+        (4.0, 1e-7),
+        (4.0, 3e-6),
+        (1.0, 1e-7),
+        (1.0, 1e-6),
+    ] {
+        let lean = -(h + clear) / height;
+        let start = if past > 0.0 { -past } else { 20.0 };
+        let rod = cylinder(
+            &Frame::new(
+                Point3::new(start, 10.0, 5.0 + r * lean.cos() + clear),
+                Vec3::new(lean.cos(), 0.0, lean.sin()),
+                Vec3::Y,
+            )
+            .unwrap(),
+            mm(r),
+            mm(height),
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let on = height - past;
+        let steps = 1000_u32;
+        let (mut side, mut lens) = (0.0, 0.0);
+        for k in 0..steps {
+            let along = (past + on * (f64::from(k) + 0.5) / f64::from(steps)) / height;
+            let (chord, area) = segment(r, ((h + clear) * along - clear).max(0.0));
+            side += chord * on / f64::from(steps);
+            lens += area * on / f64::from(steps);
+        }
+        bounded(
+            &part,
+            &ball([8.0, 10.0, 2.5], 2.0),
+            &rod,
+            side * (1.0 - 1e-6),
+            lens,
+            // The deepest chord at the whole height: 1.5 (h + clear) / h, and the rod's part past
+            // the plate.
+            1.51 * (h + clear) / h * height / on * 1.2,
+            &format!("rod past {past} clear {clear}"),
         );
     }
 }

@@ -22,11 +22,16 @@ fn text(s: &str) -> Value {
 /// The volume and face count of the shown body under Sample, which must be built and clean
 /// (rank 4, or 3 owing only sampled bounds).
 fn built(source: &str, point: &[(&str, Value)]) -> (f64, usize) {
+    built_saying(source, point, &[])
+}
+
+/// [`built`], where the body carries exactly the warnings `said`.
+fn built_saying(source: &str, point: &[(&str, Value)], said: &[&str]) -> (f64, usize) {
     let case = load(source, &at(point)).unwrap_or_else(|e| unreachable!("{e}"));
     let r = run(&case, &[Mode::Sample]);
     let m = r.modes.first().unwrap_or_else(|| unreachable!("one mode"));
     assert!(
-        m.outcome.rank == 4 || (m.outcome.rank == 3 && m.warnings.is_empty()),
+        m.warnings == said && (m.outcome.rank == 4 || m.outcome.rank == 3),
         "{m:?}"
     );
     let v = m.volume.unwrap_or_else(|| unreachable!("{m:?}")).0;
@@ -564,15 +569,19 @@ fn hole_rim_over_round_unblended_has_its_closed_form() {
 /// A round's face carries the origins of the faces it joins (PF5977): the hole's rim on the
 /// round lies between the hole and the box `l` that gave the rounded edge's left face (which
 /// the round took whole), so `between(hole, l)` picks it; and the default chamfer of 8 over
-/// `between(hole, t)`, the whole rim, builds PF5366's truth 21698.958397 mm^3 (a chamfer of
-/// the top arcs alone would stop at the round's tangent line).
+/// `between(hole, t)`, the whole rim, builds the held distances' truth 21698.958082 mm^3 (a
+/// chamfer of the top arcs alone would stop at the round's tangent line). The truth is the
+/// section integral of PF5366 in the limit of its chords (400 a face section: 21698.95898,
+/// falling as their square). The chamfer's 250 mm^2 of net at the accuracy asked, 1e-5, could
+/// miss it by 2.5e-3; held tighter here, so that a rail off between its knots (row PF6732,
+/// 3.1e-4 high) is seen.
 #[test]
 fn a_rounds_face_keeps_the_origins_of_the_faces_it_joins() {
     let on_round = HOLE_RIM_OVER_ROUND.replace("between(hole, t), d)", "between(hole, l), d)");
     let (_, faces) = built(&on_round, &[("d", Value::Num(0.5))]);
     assert_eq!(faces, 10);
     let (v, _) = built(HOLE_RIM_OVER_ROUND, &[]);
-    assert!((v - 21698.958397).abs() <= 1e-6, "{v}");
+    assert!((v - 21_698.958_082).abs() <= 1e-4, "{v}");
 }
 
 /// H, the whole rim chamfered 0.5 (row PF5986): each foot 0.5 along its face's section in the
@@ -580,7 +589,8 @@ fn a_rounds_face_keeps_the_origins_of_the_faces_it_joins() {
 /// the wedge's section in each normal plane of the rim, swept, 10-point Gauss on 8 and 16
 /// panels per quarter, 50 to 400 chords per face section) gives 23150.293600 at every
 /// resolution from 100 chords on (23150.293602 at 50), the base 23154.281738 less 3.988138.
-/// scx builds 9 faces at it (6e-6 high under Sample). The pin's 23150.323154 (10 faces) holds
+/// scx builds 9 faces at it, the two arcs on the top, of one circle, one exact cone (row PF1992;
+/// one net before). The pin's 23150.323154 (10 faces) holds
 /// the setback at every station, short on the round: docs/12
 /// `chamfer-held-at-feet-short-on-a-round`.
 #[test]
@@ -708,7 +718,12 @@ fn overflowed_disc(big_r: f64, h: f64, r: f64, keep: bool) -> f64 {
 fn the_overflow_laws_have_their_closed_forms() {
     const DISC: &str = include_str!("../cases/disc_rim_overflow.rhai");
     for (law, keep) in [("roll_past", false), ("keep_edges", true)] {
-        let (v, _) = built(DISC, &[("b", Value::Num(0.0)), ("overflow", text(law))]);
+        let at = [
+            ("b", Value::Num(0.0)),
+            ("r", Value::Num(22.0)),
+            ("overflow", text(law)),
+        ];
+        let (v, _) = built(DISC, &at);
         let want = overflowed_disc(50.0, 20.0, 22.0, keep);
         assert!((v - want).abs() <= 1e-9 * want, "{law}: {v} {want}");
     }
@@ -1328,19 +1343,19 @@ fn flat_disc_corner_is_one_body_however_it_is_drawn() {
 }
 
 /// Row PF6819, `low_step_edges`: a slab's front edge and the top edge of a step 0.5 behind it,
-/// chamfered 1 in one blend. Stopped at the riser's foot the front one takes `g - g^2 / 2` by the
-/// length and the top one 1/2, or on a riser `h` lower than 1 `h - h^2 / 2`; cut under it each
-/// takes 1/2, less the triangle `(1 - h)^2 / 2` both take there. The front edge alone tells the
-/// two choices apart as well.
+/// chamfered 1 in one blend. The riser's foot kept (row PF7858), the front one takes `g / 2` by the
+/// length and the top one 1/2, or on a riser `h` lower than 1 `h / 2`; cut under it each
+/// takes 1/2, less the triangle `(1 - h)^2 / 2` both take there. The front edge alone tells
+/// the two choices apart as well.
 #[test]
 fn the_wall_foot_choice_stops_at_a_low_step_or_cuts_under_it() {
     const STEP: &str = include_str!("../cases/low_step_edges.rhai");
     for (h, edges, foot, takes) in [
-        (1.2, "both", "stop", 0.875),
+        (1.2, "both", "stop", 0.75),
         (1.2, "both", "cut_under", 1.0),
-        (0.8, "both", "stop", 0.375 + 0.48),
+        (0.8, "both", "stop", 0.25 + 0.4),
         (0.8, "both", "cut_under", 0.98),
-        (1.2, "front", "stop", 0.375),
+        (1.2, "front", "stop", 0.25),
         (1.2, "front", "cut_under", 0.5),
     ] {
         let at = [
@@ -1348,7 +1363,13 @@ fn the_wall_foot_choice_stops_at_a_low_step_or_cuts_under_it() {
             ("edges", text(edges)),
             ("wall_foot", text(foot)),
         ];
-        let (v, _) = built(STEP, &at);
+        // the kept foot shortens the distance asked on that side, which is said
+        let said: &[&str] = if foot == "stop" {
+            &["PickNotHonoured"]
+        } else {
+            &[]
+        };
+        let (v, _) = built_saying(STEP, &at, said);
         let want = 60.0 * (300.0 + 29.5 * h - takes);
         assert!(
             (v - want).abs() < 1e-6,

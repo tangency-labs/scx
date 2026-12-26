@@ -846,6 +846,7 @@ mod tests {
                     stated: None,
                     gaps: [None, None],
                     near: Length::from_mm(0.0),
+                    near_faces: false,
                     sampled: None,
                 });
                 ids.push(e);

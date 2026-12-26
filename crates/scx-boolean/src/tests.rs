@@ -25,6 +25,7 @@ use crate::geom::{Operands, Side};
 use crate::{BooleanError, BooleanOp, BooleanRefusal, boolean};
 
 mod apart;
+mod bowed_wall;
 mod chains;
 mod cleanup;
 mod contacts;
@@ -32,17 +33,22 @@ mod corner_cut;
 mod end_cuts;
 mod face_face;
 mod films;
+mod flat_walls;
 mod imprint;
 mod joins;
 mod kept_patch;
+mod loss;
 mod nary;
 mod nonmanifold;
 mod own_crossing;
 mod own_edge;
+mod own_net;
+mod rim_fold;
 mod runs_beside;
 mod sampled_span;
 pub(crate) mod seam_on_rim;
 mod seams;
+mod short_cut;
 mod shortened_held;
 mod stage6;
 mod support;
@@ -352,4 +358,44 @@ fn a_chain_whose_split_cuts_one_vertex_twice_is_refused() {
     };
     assert_eq!(operand, Operand::from_raw(1));
     assert_eq!(b.vertex(v).unwrap().point(), pt([1.0, 1.0, 0.75 * r]));
+}
+
+#[test]
+fn successful_empty_checks_report_their_work() {
+    let doc = Document::default();
+    let a = cuboid([-1.; 3], [1.; 3], doc);
+    let b = cuboid([-2.; 3], [2.; 3], doc);
+    let op = BooleanOp::Subtract;
+    let mut plain = scx_brep::op::PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let combined = crate::combine(&a, &b, &crate::cells::Rule::of(op), &mut cx).unwrap();
+    assert_eq!(combined.body.faces().len(), 0);
+    let done = boolean(&a, &b, op, &mut cx).unwrap();
+    let (proved, _) = crate::boolean_proved(&a, &b, op, &mut cx).unwrap();
+    let mut spent = Budget::unlimited();
+    crate::witness::refute_empty(&a, &b, op, false, cx.settings.proofs, &mut spent, cx.stop)
+        .unwrap();
+    assert!(spent.used() > 0);
+    assert_eq!(done.report.work, combined.report.work + spent.used());
+    assert_eq!(proved.report.work, done.report.work);
+    for prove in [false, true] {
+        let total = done.report.work;
+        for limit in [total - 1, total] {
+            let mut plain = scx_brep::op::PlainCx::with_budget(limit);
+            let mut cx = plain.cx(&doc);
+            let result = if prove {
+                crate::boolean_proved(&a, &b, op, &mut cx).map(|(d, _)| d)
+            } else {
+                boolean(&a, &b, op, &mut cx)
+            };
+            if limit == total {
+                assert_eq!(result.unwrap().report.work, total);
+                assert_eq!(cx.scratch.unreported(), 0);
+            } else {
+                assert!(matches!(result, Err(BooleanError::Exhausted { .. })));
+                assert_eq!(cx.scratch.unreported(), total);
+                assert_eq!(cx.scratch.overruns(), 1);
+            }
+        }
+    }
 }

@@ -25,6 +25,19 @@
 //! measure's branch and bound: the forms prove it at no size. A cell the forms prove keeps
 //! their bound. This is a proof cascade, per cell (PF2628's dip; [`forms_settle`]).
 //!
+//! A source whose forms cost less than a box (a path sweep's, row PF8132) says so
+//! ([`PieceBound::FORMS_FIRST`]): a search then asks the forms first, and the boxes only for a
+//! cell the forms do not settle. The same two proofs, the cheaper one first.
+//!
+//! A search halves a cell past the aim; a net read from a record is only judged. So where a
+//! path sweep's net is read ([`ByPieces::judging`]), every cell the forms leave past the
+//! stated bound goes to the interval measure's branch and bound: a net an earlier version
+//! proved by the boxes is not read with a larger bound because the forms' is (row PF8132).
+//! The same net read turned round (its wall reversed) computes the same forms in another
+//! order, a rounding apart, so the bound a forms-first search states has twice its rounding
+//! share (a radius: the forms' spread) on top. Without it a cell stated at its forms' very
+//! number is past that number by its last bit when read, and the boxes cannot take it back.
+//!
 //! The forms cost far more than a box (products of degree up to about 34), so a cell the boxes
 //! already prove within the aim never builds them (PF2628: SD237's face 15 took 15 to 30
 //! thousand forms a round before). A cell's rank depends on the aim through whether its boxes
@@ -44,6 +57,10 @@ use super::{ApproximateError, Bound, Cell, Certified, Effort, Measure, Measured,
 pub(crate) trait PieceBound: SurfaceFn<3> {
     /// What bounds one piece, and is quartered.
     type Forms;
+
+    /// Whether a search asks the forms before the first boxes: for a source whose forms cost
+    /// less than a box (module docs).
+    const FORMS_FIRST: bool = false;
 
     /// The closed bound's forms of `|F(u, v) - S(u, v)|` over `uv`, a box inside one span of
     /// `fit` each way and between two neighbouring breaks of the source
@@ -87,15 +104,43 @@ fn forms_settle(p: &PieceProof, within: f64) -> bool {
     p.bound <= within || FLOOR_UNITS * p.rounding <= within
 }
 
+/// A cell as the forms' proof `p` measures it, `past` whether a point is surely past the aim.
+fn settled(p: &PieceProof, past: bool) -> Measured {
+    Measured {
+        bound: Bound::Certified {
+            bound: p.bound,
+            method: Method::Bernstein,
+        },
+        rank: p.bound,
+        lead: p.bound,
+        eu: p.bend_u,
+        ev: p.bend_v,
+        width: p.rounding,
+        past,
+        open: None,
+    }
+}
+
 /// The measure over a [`PieceBound`] source (module docs).
 pub(crate) struct ByPieces<'a, S> {
     boxes: Certified<'a, S, 3>,
+    /// Whether the net is given and none of its cells will be halved (module docs).
+    judging: bool,
 }
 
 impl<'a, S: PieceBound> ByPieces<'a, S> {
     pub(crate) fn new(source: &'a S) -> Self {
         Self {
             boxes: Certified::new(source),
+            judging: false,
+        }
+    }
+
+    /// The measure of a given net, which no search refines (module docs).
+    pub(crate) fn judging(source: &'a S) -> Self {
+        Self {
+            judging: true,
+            ..Self::new(source)
         }
     }
 
@@ -226,6 +271,15 @@ impl<S: PieceBound> Measure<3> for ByPieces<'_, S> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Measured, ApproximateError> {
+        if S::FORMS_FIRST && !self.judging {
+            let mut closed = self.closed(fit, cell, budget, stop)?;
+            // room for another reading of the same net (module docs)
+            closed.bound += 2.0 * closed.rounding;
+            if forms_settle(&closed, within) {
+                return Ok(settled(&closed, false));
+            }
+            return self.boxes.cell(fit, cell, within, budget, stop);
+        }
         let m = self.boxes.cell(fit, cell, within, budget, stop)?;
         if m.open.is_none() {
             return Ok(m);
@@ -241,26 +295,16 @@ impl<S: PieceBound> Measure<3> for ByPieces<'_, S> {
         // their bound ([`forms_settle`]). Both routes are complete certified proofs, chosen
         // per cell, and the forms' bound is never asked again with other settings: a proof
         // cascade, as the 12-10 PF2643 ruling (pole_read's pass order), not a retry.
-        if !forms_settle(&closed, within) {
+        // Where the net is only judged, no halving brings a cell in: each one past goes there.
+        let halvable = !self.judging && forms_settle(&closed, within);
+        if !(closed.bound <= within || halvable) {
             return Ok(m);
         }
-        Ok(Measured {
-            bound: Bound::Certified {
-                bound: closed.bound,
-                method: Method::Bernstein,
-            },
-            rank: closed.bound,
-            lead: closed.bound,
-            eu: closed.bend_u,
-            ev: closed.bend_v,
-            width: closed.rounding,
-            // The forms bound from above only. The first boxes' point enclosures still prove
-            // a point surely past the aim from below ([`Measured::past`]): a net read off its
-            // definition ([`net_bound_by_pieces`](super::net_bound_by_pieces)) is refused by
-            // that proof, as by the interval measure.
-            past: m.past,
-            open: None,
-        })
+        // The forms bound from above only. The first boxes' point enclosures still prove
+        // a point surely past the aim from below ([`Measured::past`]): a net read off its
+        // definition ([`net_bound_by_pieces`](super::net_bound_by_pieces)) is refused by
+        // that proof, as by the interval measure.
+        Ok(settled(&closed, m.past))
     }
 }
 

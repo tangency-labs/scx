@@ -28,6 +28,7 @@ use scx_brep::{Brep, Document};
 use scx_check::{Contacts, ContractError};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -186,6 +187,34 @@ fn strip_cases(width: f64, d: f64, regions: usize, lump: bool) -> Vec<String> {
         }
     }
     failed
+}
+
+/// PF7598: the wedge a wide A (12) and B have in common. The smaller face of a lost pair is B's, 4 by 4,
+/// so its area is read there. A pair of planes square to each other has no height over the first: its
+/// amount is an estimate and says so. With B first the intersection is refused, thinner than the
+/// resolution, so only this order is asked.
+#[test]
+fn a_wedge_lost_beside_a_wider_box_is_read_on_the_smaller_face() {
+    for d in [1e-5, 5e-6, 2.5e-6] {
+        let (a, b) = (a_box(12.0), b_box(d));
+        assert_eq!(wedge_gone(&a, &b, overlap(d)), None, "d {d}");
+        let done = intersect(&a, &b).unwrap();
+        for r in done.body.removed() {
+            assert!(r.area <= 1.01 * SIDE * SIDE, "d {d}: {r:?}");
+            match r.owed {
+                // An area times twice the resolution holds any estimate.
+                Some(Owed::FilmLocal) => {
+                    assert!(r.bound <= 2.0 * r.area * 1e-5, "d {d}: {r:?}");
+                }
+                // Between the two faces at a slope of 0.1, along all the leaning walls: a
+                // bound, but as loose as the boxes are large (PF8480).
+                None => assert!(r.bound >= overlap(d), "d {d}: {r:?}"),
+                Some(_) => panic!("d {d}: {r:?}"),
+            }
+        }
+        let owes = done.body.removed().iter().any(|r| r.owed.is_some());
+        assert!(owes, "d {d}");
+    }
 }
 
 /// The narrow A ([-2, 2]) at the pin's offsets from 1e-5 down to 1.2e-6: one solid, the

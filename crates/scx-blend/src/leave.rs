@@ -75,6 +75,7 @@ use scx_surface::patch::Patch;
 
 use crate::chain::{accuracy, curve_of};
 use crate::far_edge::Wedge;
+use crate::link_edge::LinkEdge;
 use crate::{Run, TraceEnd, TraceError};
 
 mod fence;
@@ -113,12 +114,18 @@ pub struct Leave {
     /// whose faces meet at a kink, not smooth.
     pub(crate) slight: bool,
     /// The proof owed where the crossing is found at samples, not certified (row `PF1144`'s
-    /// meeting with a side edge, [`scx_num::cert::Owed::RailEnd`]); `None` where nothing sampled was
-    /// used, a certified crossing or a [`Leave::contact`].
+    /// meeting with a side edge, [`scx_num::cert::Owed::RailEnd`]), or on a chamfer held along
+    /// its sections, the rail's rate read by differences (row `PF6732`,
+    /// [`scx_num::cert::Owed::ChamferAlong`]); `None` where nothing sampled was used, a certified
+    /// crossing or a [`Leave::contact`].
     pub(crate) owed: Option<scx_num::cert::Owed>,
     /// How far outside the surface across the rail passes at its nearest, where the two are not
     /// proved to meet (row `PF6353`, [`Leave::contact`]).
     pub(crate) contact: Option<[f64; 2]>,
+    /// Where the rail's run ends, outside [`Leave::t`]: the spine's end or a turn of the rail
+    /// that a sampled crossing stands beside by its feet's rounding (row `PF6966`,
+    /// [`Leaver::beside`]). `None` where the run ends in the window.
+    pub(crate) beside: Option<f64>,
 }
 
 impl Leave {
@@ -131,6 +138,13 @@ impl Leave {
     #[must_use]
     pub const fn owed(&self) -> Option<scx_num::cert::Owed> {
         self.owed
+    }
+
+    /// [`Leave::owed`] where it is a held chamfer's rate along its sections
+    /// ([`scx_num::cert::Owed::ChamferAlong`], row `PF6732`).
+    pub(crate) fn owed_along(&self) -> Option<scx_num::cert::Owed> {
+        self.owed
+            .filter(|o| *o == scx_num::cert::Owed::ChamferAlong)
     }
 
     /// `None` for a crossing, certified where [`Leave::owed`] is `None` too. Else the leave is a contact within the rounding of the stored
@@ -208,7 +222,8 @@ impl Leave {
     }
 
     /// The distance from [`Leave::point`] to [`Leave::on_edge`], rounded up: within
-    /// [`Leave::bound`] plus the edge's accuracy.
+    /// [`Leave::bound`] plus the edge's accuracy. Where the rail's run ends beside a sampled
+    /// crossing (row `PF6966`), with the distance from there to [`Leave::point`] added.
     #[must_use]
     pub const fn gap(&self) -> f64 {
         self.gap
@@ -368,6 +383,7 @@ pub(crate) fn leaves_read(
             slight: false,
             owed: None,
             contact: None,
+            beside: None,
         });
     }
     Ok(out)
@@ -421,7 +437,7 @@ fn at_far_end(
         return Ok(None);
     };
     let zone = body.resolution().zone().mm();
-    let candidates = candidates(body, run.sole(), face)?;
+    let candidates = candidates_beside(body, &run.along(body)?, face)?;
     // the edge beside the rail, both ends of it, and its end the rail runs on to
     let far_end = candidates.iter().find_map(|c| {
         c.curve
@@ -475,21 +491,20 @@ fn at_far_end(
     }
     let lv = Leaver {
         body,
-        end_vertex: body
-            .edge(run.sole())
-            .and_then(|x| [x.start().id(), x.end().id()].get(end).copied()),
+        end_vertex: (run.pieces().ends(body)).and_then(|x| x.get(end).copied()),
         run,
         blend: run.blend(),
         j,
         face,
         surface: s.surface(),
         licence: None,
+        inward: if end == 0 {
+            Approach::Above
+        } else {
+            Approach::Below
+        },
     };
-    let root = Root {
-        t: found.t,
-        point: found.point,
-        bound: found.bound,
-    };
+    let root = Root::at(found.t, found.point, found.bound);
     let mut best = None;
     lv.offer(&mut best, k, c, root, end, budget, stop)?;
     Ok(best.map(|best| Leave {
@@ -508,6 +523,7 @@ fn at_far_end(
         slight: false,
         owed: None,
         contact: found.contact.map(|c| [c.lo, c.hi]),
+        beside: None,
     }))
 }
 
@@ -581,7 +597,7 @@ enum Unsettled {
     Passed,
     /// No reading holds it: the crossing stays undecided.
     Refused,
-    /// Read below on the edge's nearly iso pcurve as a graph ([`iso::Band`], row `PF5771`),
+    /// Read below on the edge's pcurve as a graph ([`iso::Band`], rows `PF5771`, `PF6367`),
     /// and undecided unless a crossing is read there.
     Graph,
 }
@@ -593,6 +609,23 @@ struct Root {
     t: Ivl,
     point: Point3,
     bound: f64,
+    /// Where the rail's run ends beside the crossing and how far the rail's point there stands
+    /// from `point`, at a sampled crossing with the spine's end or a turn of the rail just beside
+    /// its window ([`Leaver::beside`]). No part of the crossing: which edge and vertex it is on,
+    /// and which crossing comes first, are read from the window, the point and the bound.
+    beside: Option<(f64, f64)>,
+}
+
+impl Root {
+    /// A crossing with nothing read beside it.
+    const fn at(t: Ivl, point: Point3, bound: f64) -> Self {
+        Self {
+            t,
+            point,
+            bound,
+            beside: None,
+        }
+    }
 }
 
 /// The first certified crossing so far: its candidate, root, point and bound, and its
@@ -623,6 +656,8 @@ struct Leaver<'a, 'l> {
     face: FaceId,
     /// The rail's support's surface (of the piece read).
     surface: &'a Surface,
+    /// The side of a station at the end read that the run lies on.
+    inward: Approach,
     /// The licence of the decision site `LeaveCross`'s Sample arm, where the crossings are
     /// narrowed as it narrows them ([`sampled`]): at the rail's feet in `f64`, no proof.
     licence: Option<&'a Licence<'l>>,
@@ -813,7 +848,7 @@ fn leave_read(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Leave, TraceError> {
-    let e = run.sole();
+    let e = run.lead();
     let face_id = run
         .faces()
         .get(j)
@@ -824,18 +859,17 @@ fn leave_read(
         .supports()
         .get(j)
         .ok_or(TraceError::NotTwoFaces { edge: e })?;
-    let mut candidates = candidates(body, e, face_id)?;
+    let mut candidates = candidates_beside(body, &run.along(body)?, face_id)?;
     // the face's own sharp seams, listed after its edges onto other faces (row PF1930)
-    let sharp: Vec<(usize, [(usize, f64); 2])> = seam::sharp(body, e, face_id, support.surface())
-        .into_iter()
-        .map(|s| {
-            candidates.push(s.candidate);
-            (candidates.len() - 1, s.isos)
-        })
-        .collect();
-    let end_vertex = body
-        .edge(e)
-        .and_then(|x| [x.start().id(), x.end().id()].get(end).copied());
+    let sharp: Vec<(usize, [(usize, f64); 2])> =
+        seam::sharp(body, run.pieces(), face_id, support.surface())
+            .into_iter()
+            .map(|s| {
+                candidates.push(s.candidate);
+                (candidates.len() - 1, s.isos)
+            })
+            .collect();
+    let end_vertex = run.pieces().ends(body).and_then(|x| x.get(end).copied());
     let lv = Leaver {
         body,
         end_vertex,
@@ -844,6 +878,11 @@ fn leave_read(
         j,
         face: face_id,
         surface: support.surface(),
+        inward: if end == 0 {
+            Approach::Above
+        } else {
+            Approach::Below
+        },
         licence,
     };
     let mut best: Option<Best> = None;
@@ -865,11 +904,12 @@ fn leave_read(
     // mid-bracket, a hair past its turn). The edge's seam is smooth or a kink as `crate::sides`
     // reads it, as for any crossing read on an iso line below: a rail on a helix piece ruled
     // past its open end crosses the smooth seam to the next piece and rolls on across it (row
-    // PF1955, pt-859a93d35e74df8c)
+    // PF1955, pt-859a93d35e74df8c). An angle line at one height is that iso line too (row PF7124: the
+    // seam between two bands of a wall revolved as a net)
     let mut ruled_iso: Vec<usize> = Vec::new();
     if lv.run.ruled().get(j).copied().unwrap_or(false) {
         for (k, c) in candidates.iter().enumerate() {
-            let Some((axis, at)) = iso::pcurve_iso(body, face_id, c, iso::iso_of) else {
+            let Some((axis, at)) = iso::pcurve_iso(body, face_id, c, iso::iso_or_still_of) else {
                 continue;
             };
             stop.check()?;
@@ -1093,9 +1133,8 @@ fn leave_read(
             // round's net reaching the top plane short of the End)
             // the gauge is a still angle line, not an exact iso line ([`iso::iso_or_still`])
             let mut still = false;
-            // an iso line to its fit's rounding, read as the graph it is where the band moves
-            // a point on the support by no more than the edge's accuracy (row PF5771); the
-            // crossing is checked below
+            // an iso line to its fit's rounding (row PF5771) or a seam slanted across a
+            // cylinder (row PF6367), read as the graph it is; the crossing is checked below
             let mut band = None;
             if form.is_none()
                 && seams
@@ -1103,8 +1142,8 @@ fn leave_read(
                 && iso::iso_or_still(body, face_id, support.surface(), c, lv.continued()).is_none()
             {
                 match iso::iso_band(body, face_id, support.surface(), c, lv.continued()) {
-                    Some(b) if lv.band_within(&b, c, budget)? => band = Some(b),
-                    _ => continue,
+                    Some(b) => band = Some(b),
+                    None => continue,
                 }
             }
             let gauge = match (&form, seams && joins) {
@@ -1338,13 +1377,18 @@ fn leave_read(
         edge: c.edge,
         at,
         on_edge,
-        gap,
+        // the rail's end beside the crossing is as much farther from the edge's point
+        gap: root.beside.map_or(gap, |(_, moved)| up(gap + moved)),
         onto: c.onto,
         vertex,
         smooth: fenced.contains(&k),
         slight: kinked.contains(&k),
-        owed: None,
+        owed: run
+            .blend()
+            .held_along()
+            .then_some(scx_num::cert::Owed::ChamferAlong),
         contact: None,
+        beside: root.beside.map(|(t, _)| t),
     })
 }
 
@@ -1353,10 +1397,10 @@ fn leave_read(
 /// spine point farther from the spine's at that end than the trace's bound and four of the
 /// edge's accuracies (row `PF1143`). A rail that leaves at or past its end vertex did not.
 fn mid_run(body: &Brep, run: &Run, end: usize, [a, b]: [f64; 2]) -> Result<bool, TraceError> {
-    let e = run.sole();
-    let (_, [t0, t1]) = curve_of(body, e)?;
-    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
-    let reach = run.bound() + 4.0 * accuracy(body, edge);
+    let e = run.along(body)?;
+    let (_, [t0, t1]) = e.curve(body)?;
+    let missing = || TraceError::NoEdge { edge: e.named() };
+    let reach = run.bound() + 4.0 * e.accuracy(body).ok_or_else(missing)?;
     let (own, short) = if end == 0 {
         (t0, a.min(b) > t0)
     } else {
@@ -1366,20 +1410,30 @@ fn mid_run(body: &Brep, run: &Run, end: usize, [a, b]: [f64; 2]) -> Result<bool,
     Ok(short && spine.point(b).distance(spine.point(own)) > reach)
 }
 
-/// The boundary edges of face `face` other than `own`, with the surface across each.
-pub(crate) fn candidates(
-    body: &Brep,
-    own: EdgeId,
+/// The boundary edges of face `face` other than the link's `own`, both of a pair, with the
+/// surface across each.
+pub(crate) fn candidates_beside<'a>(
+    body: &'a Brep,
+    own: &LinkEdge<'_>,
     face: FaceId,
-) -> Result<Vec<Candidate<'_>>, TraceError> {
-    candidates_of(body, Some(own), face)
+) -> Result<Vec<Candidate<'a>>, TraceError> {
+    listed(body, |e| own.covers(e), face)
 }
 
-/// [`candidates`], every boundary edge where `own` is `None`: the list a face's links share,
+/// [`candidates_beside`], every boundary edge where `own` is `None`: the list a face's links share,
 /// each passing over its own edge in it.
 pub(crate) fn candidates_of(
     body: &Brep,
     own: Option<EdgeId>,
+    face: FaceId,
+) -> Result<Vec<Candidate<'_>>, TraceError> {
+    listed(body, |e| Some(e) == own, face)
+}
+
+/// The boundary edges of `face` but those `own` names.
+fn listed(
+    body: &Brep,
+    own: impl Fn(EdgeId) -> bool,
     face: FaceId,
 ) -> Result<Vec<Candidate<'_>>, TraceError> {
     let f = body.face(face).ok_or(TraceError::RegionUnproved { face })?;
@@ -1391,7 +1445,7 @@ pub(crate) fn candidates_of(
             // an edge used twice by the face's loops has two fins on it: only then can it
             // be listed already
             let twice = edge.fins().filter(|fin| fin.face == face).nth(1).is_some();
-            if Some(id) == own || (twice && out.iter().any(|c| c.edge == id)) {
+            if own(id) || (twice && out.iter().any(|c| c.edge == id)) {
                 continue;
             }
             let Some(onto) = edge.fins().map(|fin| fin.face).find(|g| *g != face) else {
@@ -1496,12 +1550,16 @@ impl<'l> Leaver<'_, 'l> {
         let swept = match (&form, iso) {
             (None, None) => {
                 let Some(s) = fence::swept(self.surface, c) else {
-                    // a nearly iso pcurve, read below as its graph (row PF5771): the system's
+                    // a pcurve read below as its graph (rows PF5771, PF6367): the system's
                     // double root at a smooth seam, read only in the pass that reads seams and
-                    // passed in the other, as an iso line's is
-                    let band =
-                        iso::iso_band(self.body, self.face, self.surface, c, self.continued());
-                    if !matches!(&band, Some(b) if self.band_within(b, c, budget)?) {
+                    // passed in the other, as an iso line's is. So is a curved support's fence,
+                    // which only that pass is given (row PF7124: the star's round between two
+                    // bands of a net wall, its rail on the cylinder's side reaching their seam)
+                    let fenced = !seams && fence::fence(self.surface, c, true, ruling).is_some();
+                    if !fenced
+                        && iso::iso_band(self.body, self.face, self.surface, c, self.continued())
+                            .is_none()
+                    {
                         return Ok(Unsettled::Refused);
                     }
                     if seams {
@@ -1582,10 +1640,12 @@ impl<'l> Leaver<'_, 'l> {
     }
 
     /// Whether the rail's support is its face's sweep carried past the face's domain by its
-    /// definition ([`Run::continued`]): the face's parameters over a wider domain. Only on the
+    /// definition ([`Run::continued`]), or its net ruled past it ([`Run::ruled`]): the face's
+    /// parameters over a wider domain. Only on the
     /// run's own blend, not a piece past a knot line.
     fn continued(&self) -> bool {
-        self.run.continued().get(self.j).copied().unwrap_or(false)
+        let of = |past: [bool; 2]| past.get(self.j).copied().unwrap_or(false);
+        (of(self.run.continued()) || of(self.run.ruled()))
             && self
                 .run
                 .blend()
@@ -1594,24 +1654,7 @@ impl<'l> Leaver<'_, 'l> {
                 .is_some_and(|s| core::ptr::eq(s.surface(), self.surface))
     }
 
-    /// Row `PF5771`: whether band `b` of candidate `c`'s pcurve moves a point on the
-    /// support by no more than the edge's accuracy: its width times the support's largest
-    /// rate along its parameter over the box the pcurve lies in, enclosed. Only then does a
-    /// foot inside the band stand within that accuracy of the pcurve's point of the same other
-    /// parameter, so a band wide in space (a slanted curve's, or a rail beside the seam inside
-    /// it) is never read as a crossing (t2 1218zzFY).
-    fn band_within(
-        &self,
-        b: &iso::Band,
-        c: &Candidate<'_>,
-        budget: &mut Budget,
-    ) -> Result<bool, TraceError> {
-        Ok(b.moves(self.surface, budget)?
-            .is_some_and(|moved| moved <= c.accuracy))
-    }
-
-    /// Row `PF5771`: whether the crossing `found` of band `b`'s graph ([`Self::band_within`])
-    /// is one of candidate `c`'s edge: the rail's foot there takes an other parameter inside
+    /// Row `PF5771`: whether the crossing `found` of the graph `b` ([`iso::Band`]) is one of candidate `c`'s edge: the rail's foot there takes an other parameter inside
     /// the band's [`iso::Band::span`] (the proved box's, at the root window's middle), and the
     /// faces continue each other at the edge's point there, a smooth seam with no crease or
     /// cusp ([`crate::chain::smooth_at`]).
@@ -1800,7 +1843,7 @@ impl<'l> Leaver<'_, 'l> {
                 else {
                     continue;
                 };
-                self.root_sampled(lic, c, form, w, budget)?
+                self.root_sampled(lic, c, form, w, budget, stop)?
             } else if proved {
                 self.root_first(c, form, ends, budget)?
             } else {
@@ -1817,7 +1860,7 @@ impl<'l> Leaver<'_, 'l> {
             let Some(c) = candidates.get(k) else { continue };
             // the Sample arm narrows the proved bracket at the rail's `f64` feet ([`sampled`])
             let root = if let Some(lic) = self.licence {
-                self.root_sampled(lic, c, form, window, budget)?
+                self.root_sampled(lic, c, form, window, budget, stop)?
             } else {
                 self.root(c, form, sa, sb, budget)?
             };
@@ -1898,7 +1941,13 @@ impl<'l> Leaver<'_, 'l> {
     /// signs at the window's ends, the root enclosed between them, and that no crossing comes
     /// before it.
     ///
-    /// perf: one knot and one rate per undecided sign at a window's ends, before it is widened.
+    /// On a knot line of the support (row `PF6126`: the sampled march ends a step on a crease,
+    /// so a rail leaving its face by the face's old rim ends its bracket on the rim itself,
+    /// `[1, 1]`) there is a rate on each side and none proved at the line: both are read by
+    /// differences on their own side, and the longer reach is taken. They too only propose.
+    ///
+    /// perf: one knot and one rate per undecided sign at a window's ends, before it is widened;
+    /// two of each, by stations, on a knot line.
     fn unresolved(
         &self,
         forms: &[(usize, Gauge<'_>)],
@@ -1914,22 +1963,36 @@ impl<'l> Leaver<'_, 'l> {
             let Some(g) = self.value(gauge, s, budget)? else {
                 continue;
             };
-            let knot = match self.knot(s, Approach::Above, budget) {
-                Ok(knot) => knot,
-                // no one rate at the station (a knot line, a rail standing still)
+            let Some((u, v)) = self.proved(s) else {
+                continue;
+            };
+            let ends = match self.knot(s, Approach::Above, budget) {
+                Ok(knot) => vec![knot],
+                // on a knot line the rail has a rate on each side of it
+                Err(TraceError::Rail {
+                    cause: RailError::KnotLine { .. },
+                    ..
+                }) => {
+                    budget.charge(4)?;
+                    [Approach::Below, Approach::Above]
+                        .into_iter()
+                        .filter_map(|side| self.blend().rail_knot_sampled(s, side).ok())
+                        .collect()
+                }
+                // no one rate at the station (a rail standing still)
                 Err(TraceError::Rail { .. }) => continue,
                 Err(e) => return Err(e),
             };
-            let d = knot.velocity_enclosure();
-            let (Some((u, v)), Some(&du), Some(&dv)) =
-                (self.proved(s), d.get(2 * self.j), d.get(2 * self.j + 1))
-            else {
-                continue;
-            };
-            let Some(rate) = self.rate_over(gauge, [u, v], [du, dv], budget)? else {
-                continue;
-            };
-            let far = (g.hi - g.lo) / rate.mig();
+            let mut far: f64 = 0.0;
+            for knot in ends {
+                let d = knot.velocity_enclosure();
+                let (Some(&du), Some(&dv)) = (d.get(2 * self.j), d.get(2 * self.j + 1)) else {
+                    continue;
+                };
+                if let Some(rate) = self.rate_over(gauge, [u, v], [du, dv], budget)? {
+                    far = far.max((g.hi - g.lo) / rate.mig());
+                }
+            }
             let speed = self.blend().spine().jet::<1>(s.t(), Approach::Above).d[0].length();
             if far * speed <= self.run.tolerance() {
                 reach = reach.max(far);
@@ -1952,7 +2015,7 @@ impl<'l> Leaver<'_, 'l> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, TraceError> {
-        let Root { t: _, point, bound } = root;
+        let Root { point, bound, .. } = root;
         budget.charge(1)?;
         let domain = Extent1d::new(c.interval[0], c.interval[1]);
         let inv = c
@@ -2061,7 +2124,8 @@ impl<'l> Leaver<'_, 'l> {
         found: &Best,
         budget: &mut Budget,
     ) -> Result<bool, TraceError> {
-        let Ok((_, ends)) = curve_of(self.body, self.run.sole()) else {
+        let link = self.run.along(self.body);
+        let Ok((_, ends)) = link.and_then(|e| e.curve(self.body)) else {
             return Ok(false);
         };
         let Some(&te) = ends.get(end) else {
@@ -2091,7 +2155,9 @@ impl<'l> Leaver<'_, 'l> {
             })
     }
 
-    /// The rail's knot at `s`, an end of a window read on `side` of it.
+    /// The rail's knot at `s`, an end of a window read on `side` of it. A held chamfer's sampled
+    /// rate is read from the run's side of `s`, but at a knot of the spine: a rail that leaves
+    /// where its foot rolled over the seam has no station past it (row `PF1992`).
     fn knot(
         &self,
         s: &Station,
@@ -2099,12 +2165,16 @@ impl<'l> Leaver<'_, 'l> {
         budget: &mut Budget,
     ) -> Result<RailKnot, TraceError> {
         budget.charge(1)?;
-        self.blend()
-            .rail_knot(s, side)
-            .map_err(|cause| TraceError::Rail {
-                edge: self.run.lead(),
-                cause,
-            })
+        let blend = self.blend();
+        let knot = if blend.held_along() && !blend.at_spine_knot(s.t()) {
+            blend.rail_knot_sampled_at_end(s, self.inward)
+        } else {
+            blend.rail_knot(s, side)
+        };
+        knot.map_err(|cause| TraceError::Rail {
+            edge: self.run.lead(),
+            cause,
+        })
     }
 
     /// The rail's foot over the parameters `u x v`, enclosed: the hull over every piece of the
@@ -2189,6 +2259,19 @@ impl<'l> Leaver<'_, 'l> {
             .collect()
     }
 
+    /// The rail's sweep between the knots ([`Blend::rail_sweep`]): sampled for a chamfer held
+    /// along its sections, whose leave owes its lengths' enclosure ([`Leave::owed`], row
+    /// `PF6732`).
+    fn swept(&self, ka: &RailKnot, kb: &RailKnot, sub: [f64; 2]) -> Option<RailSweep> {
+        let blend = self.blend();
+        let both = if blend.held_along() {
+            blend.rail_sweep_sampled(ka, kb, sub)
+        } else {
+            blend.rail_sweep(ka, kb, sub)
+        };
+        both.and_then(|s| s.get(self.j).copied())
+    }
+
     /// `g'` over `sub` (inside the knots' span), enclosed, with the rail's sweep there;
     /// `None` where the sweep is not proved.
     fn slope(
@@ -2200,11 +2283,7 @@ impl<'l> Leaver<'_, 'l> {
         budget: &mut Budget,
     ) -> Result<Option<(Ivl, RailSweep)>, TraceError> {
         budget.charge(2)?;
-        let Some(r) = self
-            .blend()
-            .rail_sweep(ka, kb, sub)
-            .and_then(|s| s.get(self.j).copied())
-        else {
+        let Some(r) = self.swept(ka, kb, sub) else {
             return Ok(None);
         };
         Ok(self
@@ -2330,7 +2409,7 @@ impl<'l> Leaver<'_, 'l> {
         let t = self.newton(form, Ivl::new(lo.t(), hi.t()), slope, budget)?;
         let station = self.station(t.mid(), budget)?;
         let (point, bound) = self.reach(t, &station, &sweep, budget)?;
-        Ok(Root { t, point, bound })
+        Ok(Root::at(t, point, bound))
     }
 
     /// Row `PF5771` (t2 1218zzGM): the candidate's first crossing of the graph `form` from
@@ -2381,7 +2460,7 @@ impl<'l> Leaver<'_, 'l> {
         let t = self.newton(form, Ivl::new(lo, hi), slope, budget)?;
         let station = self.station(t.mid(), budget)?;
         let (point, bound) = self.reach(t, &station, &sweep, budget)?;
-        Ok(Root { t, point, bound })
+        Ok(Root::at(t, point, bound))
     }
 
     /// `g'` over the window `lo..hi` on this leaver's blend, with the rail's sweep there
@@ -2452,7 +2531,7 @@ impl<'l> Leaver<'_, 'l> {
             let t = lv.newton(form, t, d, budget)?;
             let station = lv.station(t.mid(), budget)?;
             let (point, bound) = lv.reach(t, &station, r, budget)?;
-            Ok::<_, TraceError>(Root { t, point, bound })
+            Ok::<_, TraceError>(Root::at(t, point, bound))
         };
         let near_part = Ivl::new(lo.t(), tj);
         let far_part = Ivl::new(tj, hi.t());
@@ -2464,11 +2543,11 @@ impl<'l> Leaver<'_, 'l> {
                 let b = read(&far, far_part, df, &rf, budget)?;
                 // one point for both parts: the near part's, its bound reaching the far's
                 let apart = up((b.point - a.point).length());
-                Ok(Some(Root {
-                    t: a.t.hull(b.t),
-                    point: a.point,
-                    bound: a.bound.max(up(apart + b.bound)),
-                }))
+                Ok(Some(Root::at(
+                    a.t.hull(b.t),
+                    a.point,
+                    a.bound.max(up(apart + b.bound)),
+                )))
             }
         }
     }
@@ -2818,16 +2897,20 @@ mod tests {
 
     /// A cubic pcurve `(u, v)` over `[0, 1]`, `v` its parameter, `u` from its controls.
     pub(super) fn pcurve(u: [f64; 4]) -> Curve2 {
-        let knots =
-            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
-        let pts = vec![
+        pcurve_through([
             [u[0], 0.0],
             [u[1], 1.0 / 3.0],
             [u[2], 2.0 / 3.0],
             [u[3], 1.0],
-        ];
+        ])
+    }
+
+    /// A cubic pcurve over `[0, 1]` with the control points `at`.
+    pub(super) fn pcurve_through(at: [[f64; 2]; 4]) -> Curve2 {
+        let knots =
+            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
         Curve2::Nurbs(std::sync::Arc::new(
-            scx_nurbs::NurbsCurve::new(knots, pts, None).unwrap(),
+            scx_nurbs::NurbsCurve::new(knots, at.to_vec(), None).unwrap(),
         ))
     }
 
@@ -2912,9 +2995,146 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(holds(down, roots[2]) && !holds(down, roots[1]), "{down:?}");
-        // the band alone: both ends outside it, opposite sides, as the old read took it
+        // the hull of the pcurve's `u` alone: both ends outside it, opposite sides, as the
+        // old read took it
         let ends = [rail_u(Ivl::from(0.01)), rail_u(Ivl::from(0.99))];
-        assert!(ends[0].hi < band.at.lo && ends[1].lo > band.at.hi);
+        assert!(ends[0].hi < 0.0 && ends[1].lo > w);
+    }
+
+    /// t2 1245C point 1: a chamfer held 1 along a plate and a wall that bends with its edge, and
+    /// the stored cubic between two of its knots, read inward at both ends as a window's are
+    /// ([`super::Leaver::window_slope`]). At both ends the rails cross the plate at ten times the
+    /// span's mean rate, so the cubic goes out, turns back and goes out again: a line half way is
+    /// left, come back over and left. Walked either way by the sweep a leave reads, each crossing is
+    /// found, nearest first.
+    ///
+    /// The last two spans are far shorter than the differences' step, the last a few last places
+    /// of `t` long. The edge cannot turn back so soon, only the stored cubic does, by its
+    /// differences' error: there the first crossing is found alone, and the farther ones, where the
+    /// exact feet's box does not follow the cubic, may stay undecided (a leave refuses).
+    #[test]
+    fn a_stored_span_that_leaves_and_comes_back_is_read_at_each_crossing() {
+        use scx_curve::{Curve, Line2};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::blend::{Blend, Section, Side, Size, Support};
+        use scx_surface::{Plane, Surface};
+        use std::sync::Arc;
+        // the differences' step at the span, `2^-20 (1 + t)`
+        let (t0, step) = (2_097_152.0, 2.000_000_953_674_316_4);
+        // the span's length in steps, and the edge's `y = scale (p s + q s^3 + w s^5)` over `s`,
+        // steps from the span's middle. In the first three the differences are the edge's own
+        // rates at the span's ends (their error there is none), so the edge itself turns back
+        let spans = [
+            (1.0, 1e-4, [-17.0 / 40.0, 2.4, -1.2], true),
+            (
+                0.25,
+                2e-6,
+                [-787.0 / 2240.0, 1014.0 / 35.0, -192.0 / 35.0],
+                true,
+            ),
+            (
+                0.0625,
+                1e-8,
+                [-5209.0 / 14880.0, 214_336.0 / 465.0, -32_768.0 / 465.0],
+                true,
+            ),
+            (fmath::powi(2.0, -12), 1e-3, [0.1, -0.45, 0.0], false),
+            (fmath::powi(2.0, -29), 1e-3, [0.1, -0.45, 0.0], false),
+        ];
+        for (r, scale, [p, q, w], turns) in spans {
+            let y = |s: f64| scale * s * (p + s * s * (q + s * s * w));
+            let dy = |s: f64| scale * (p + s * s * (3.0 * q + s * s * 5.0 * w));
+            // its Bezier points over `s` in -2..2
+            let sums = [
+                [-5.0, -10.0, -1.0],
+                [-3.0, 2.0, 1.0],
+                [-1.0, 2.0, -1.0],
+                [1.0, -2.0, 1.0],
+                [3.0, -2.0, -1.0],
+                [5.0, 10.0, 1.0],
+            ];
+            let pts = sums.map(|[one, three, five]| {
+                let y = 0.4 * p * one + 0.8 * q * three + 32.0 * w * five;
+                [0.4 * one, scale * y]
+            });
+            let h = 2.0 * r;
+            let mid = t0 + 0.5 * h;
+            let knots = [[mid - 2.0 * step; 6], [mid + 2.0 * step; 6]].concat();
+            let knots = KnotVector::new(5, knots).unwrap();
+            let spine = pts.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+            let spine = NurbsCurve::new(knots.clone(), spine, None).unwrap();
+            let net = pts.iter().flat_map(|&[x, y]| [0.0, 4.0].map(|z| [x, y, z]));
+            let net = Net::new(6, 2, net.collect()).unwrap();
+            let up = KnotVector::new(1, vec![0.0, 0.0, 4.0, 4.0]).unwrap();
+            let wall = Surface::Nurbs(Arc::new(NurbsSurface::new(knots, up, net, None).unwrap()));
+            let plate = Surface::Plane(Plane::new(Frame::WORLD));
+            let rail = Curve2::Line(Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap());
+            let blend = Blend::new(
+                [plate, wall].map(|s| Support::new(Arc::new(s), Side::Front, rail.clone())),
+                Curve::Nurbs(Arc::new(spine)),
+                Size::Chords([Length::from_mm(1.0); 2]),
+                Section::Chord,
+            )
+            .unwrap();
+            assert!(blend.held_along());
+            let knot = |t: f64, inward: Approach| {
+                let s = (t - mid) / step;
+                // the plate's foot stands off the edge, square to it, on the wall's front
+                let off = 1.0 / fmath::hypot(1.0, dy(s));
+                let foot = Point2::new(s + off * dy(s), y(s) - off);
+                let s = blend.station_from(t, [foot, Point2::new(t, 1.0)]).unwrap();
+                blend.rail_knot_sampled_at_end(&s, inward).unwrap()
+            };
+            let span = [t0, t0 + h];
+            let (a, b) = (
+                knot(span[0], Approach::Above),
+                knot(span[1], Approach::Below),
+            );
+            let rail = [
+                a.ahead(0.0)[0],
+                a.ahead(h / 3.0)[0],
+                b.ahead(-h / 3.0)[0],
+                b.ahead(0.0)[0],
+            ];
+            let line = 0.5 * (rail[0].y + rail[3].y);
+            let off = |t: f64| seed_on(span, [rail; 2], t)[0].y - line;
+            // it is over the line and back
+            let quarters = [0.0, 0.25, 0.75, 1.0].map(|k| off(t0 + k * h) > 0.0);
+            assert_eq!(quarters, [false, true, false, true], "{r}");
+            let sign = |t: f64, _: &mut Budget| {
+                let g = off(t);
+                Ok::<_, ()>((g != 0.0).then_some(g > 0.0))
+            };
+            let over = |sub: [f64; 2], _: &mut Budget| {
+                let sweep = blend.rail_sweep_sampled(&a, &b, sub).map(|s| s[0]);
+                Ok::<_, ()>(sweep.map(|s| (s.uv()[1] - Ivl::from(line), s.slope()[1])))
+            };
+            let mut budget = Budget::unlimited();
+            for [from, to] in [span, [span[1], span[0]]] {
+                let far = |w: [f64; 2]| if from < to { w[1] } else { w[0] };
+                let (mut found, mut near) = (Vec::new(), from);
+                while let Some((w, _)) =
+                    first_root([near, to], 256, &mut budget, sign, over).unwrap()
+                {
+                    found.push(w);
+                    near = far(w);
+                }
+                assert!(
+                    found.len() == 3 || (!turns && !found.is_empty()),
+                    "{r}: {found:?}"
+                );
+                // the first alone: its window ends short of the second, at the middle
+                let first = far(found[0]);
+                assert!(
+                    (first - from).abs() <= 0.5 * h,
+                    "{r}: {found:?} from {from}"
+                );
+            }
+        }
     }
 
     /// Row `PF5771` (t2 1218zzFY): a window's outside end widened past the march's bracket

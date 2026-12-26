@@ -156,7 +156,7 @@ pub fn edge_or_vertex_at(
     stop.check()?;
     match body.bounding_box() {
         Some(b) if !b.contains_point(p, 0.0) => Ok(None),
-        _ => on_kinds(body, p, false, budget, stop),
+        _ => on_kinds(body, None, p, false, budget, stop),
     }
 }
 

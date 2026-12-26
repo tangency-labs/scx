@@ -8,7 +8,7 @@
 //! | flaw | test | when run |
 //! |---|---|---|
 //! | [`Flaw::Point`] | the net's box is point sized (base test 2) | always |
-//! | [`Flaw::Curve`] | `Su` and `Sv` parallel, or one of them zero, at 13 points (base test 3) | not a point |
+//! | [`Flaw::Curve`] | `Su` and `Sv` parallel at 13 points, or the net within [`NET_TOL`] of its first control curve along `u` or `v` (base test 3) | not a point |
 //! | [`Flaw::FlatCorner`] | at a corner both partials are longer than the section tolerance and parallel within half a degree (base test 1) | neither of the above |
 //! | [`Flaw::Crease`] | across an interior knot of full multiplicity the one-sided tangents turn by more than half a degree and the normals by more than one (base test 4) | neither of the above |
 //! | [`Flaw::NearlySingular`] | a side is point sized within half the zone but not to rounding (base test 5) | neither of the above |
@@ -43,6 +43,11 @@
 //! stays. A net planar to the zone is asked [`NurbsSurface::planar_fold`] instead (PF7028): its
 //! normal has one direction, and one that only touches zero is no fold. The verdict as a whole stays [`Basis::Sampled`]: the other tests are the pin's.
 //!
+//! A round that runs out to a point has no normal there, folded or not. Its zero is divided out
+//! and the rest asked, the point included ([`NurbsSurface::certify_unfolded_to_points`], PF8632):
+//! where the round's speed along its edge dips, its control points may turn back though it never
+//! does.
+//!
 //! A second step past it (PF2123): a point-sized interior row that test 3 reads is cleared
 //! where the surface is proved regular ([`NurbsSurface::certify_regular`]: its normal
 //! vanishes nowhere). A row the surface does not pass through is an off-surface control
@@ -57,13 +62,17 @@
 //! a point ([`pole_rows`]). The surface is then a point nowhere in the span but on the side. A loft between two circles touching
 //! at a point, cut there, ends so: both circles leave the touch along one tangent, so their
 //! next control points are one point too. The normal does vanish on the side, as on any pole,
-//! so the regularity proof cannot clear it.
+//! so the regularity proof cannot clear it. The span may keep more rows that are not points
+//! where they all run the same way across (PF8076): a chamfer between two faces that turn
+//! tangent narrows to its end as the square of the way left, so of a cubic span's four rows
+//! two are the end's point and two are not.
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, gamma};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_DEG};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -94,8 +103,10 @@ const MAX_REFINED_POINTS: usize = 32_768;
 pub enum Flaw {
     /// The whole surface is one point: its net's box is point sized.
     Point,
-    /// The surface is a curve: its partials are parallel, or one of them zero, everywhere
-    /// sampled.
+    /// The surface is a curve: its partials are parallel at the 13 points sampled, or its net
+    /// shows it within [`NET_TOL`] of its first control curve, the one its first row or its
+    /// first column of control points makes. Two rows on opposite sides of that curve may
+    /// stand up to twice as far from each other.
     Curve,
     /// The iso line at the interior knot `knot` of `axis` collapses to a point over a span:
     /// the control points that carry that span coincide.
@@ -276,10 +287,14 @@ fn partials(s: &NurbsSurface<3>, uv: [f64; 2]) -> Option<[Vec3; 2]> {
 
 /// `SmSurface::IsDegenerateCurve` (the base body, which the B-spline surface keeps): at the
 /// corners, four interior points, four diagonal points and the centre of the domain, in
-/// that order, the partials are all parallel within `EFF_ZERO_DEG`, or all `Su` (or all
-/// `Sv`) are zero within `tol` (or within the scaled zero of the corners when the length
-/// they span across the domain is too). A surface that cannot be evaluated is not shown a
-/// curve.
+/// that order, the partials are all parallel within `EFF_ZERO_DEG`; or the surface is within
+/// `tol` of its first control curve, along `u` or along `v` ([`is_thin`]). That is read off the
+/// net, not off the partials at those points (row `PF7499`): the pin holds the partials to
+/// `tol`, and calls a 20 mm round a curve where its edge runs `2e-7` mm to a unit of parameter;
+/// and what they span across the domain misses a short span that runs fast between the points.
+/// Nor does `tol` grow with the distance from the origin, as the pin's scaled zero of the
+/// corners does: that called a sound strip `2^-14` mm wide a curve at `x = 2^26`. A surface that
+/// cannot be evaluated is not shown a curve.
 fn is_curve(s: &NurbsSurface<3>, tol: f64) -> bool {
     let (u0, u1) = s.knot_vector(ParamAxis::U).ends();
     let (v0, v1) = s.knot_vector(ParamAxis::V).ends();
@@ -314,21 +329,90 @@ fn is_curve(s: &NurbsSurface<3>, tol: f64) -> bool {
     if d.iter().all(|[su, sv]| su.is_parallel_to(*sv, angle)) {
         return true;
     }
-    let tol = tol.max(EFF_ZERO);
-    // the scaled zero of the corners (0, 0) and (0, 1), as the pin's `d0[0]` and `d0[2]`
-    let size = |uv| {
-        s.point(uv, [Approach::Above; 2])
-            .map_or(0.0, |p| Point3::from_array(p).max_dimension())
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .any(|axis| is_thin(s, axis, tol))
+}
+
+/// Whether the net shows that `s` stays within `tol` of one curve, the one its first control
+/// line across `axis` makes: a bound over every span, on any knots. Where it is not shown the
+/// surface may still be that thin, by the factor its net stands wider than itself.
+///
+/// With `P_ij = P_0j + e_ij` and `w_ij = c_i d_j (1 + r_ij)`, `i` along `axis`, a point of `s`
+/// is a mean of the `P_ij` whose weights stand within `(1 + r) / (1 - r)` of those of a point
+/// of the curve of the `P_0j` and `d_j`, so within `e + 2 r reach / (1 - r)` of it.
+///
+/// Rounding is charged to that measure, never added to `tol`: where it alone passes `tol` (a
+/// rational net some `1e9` mm from the origin) nothing is shown. The difference of two stored
+/// points rounds by a share of itself, wherever they stand. A rational surface is evaluated from
+/// `w P`, stored beside `P`, and the two agree only to a rounding of the coordinates, so there
+/// the points' own size counts.
+fn is_thin(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
+    fn get<P: Copy>(net: &Net<P>, axis: ParamAxis, i: usize, j: usize) -> Option<P> {
+        match axis {
+            ParamAxis::U => net.get(i, j).copied(),
+            ParamAxis::V => net.get(j, i).copied(),
+        }
+    }
+    let net = s.points();
+    let (along, across) = match axis {
+        ParamAxis::U => (net.nrows(), net.ncols()),
+        ParamAxis::V => (net.ncols(), net.nrows()),
     };
-    let scaled_zero = EFF_ZERO * (1.0 + size(at(0.0, 0.0)).max(size(at(0.0, 1.0))));
-    [(0, u1 - u0), (1, v1 - v0)].into_iter().any(|(k, side)| {
-        d.iter().all(|pair| {
-            let speed_sq = pair.get(k).map_or(0.0, |v| v.length_squared());
-            speed_sq <= tol * tol
-                || (speed_sq <= scaled_zero * scaled_zero
-                    && speed_sq * side * side <= scaled_zero * scaled_zero)
-        })
-    })
+    let point = |i, j| get(net, axis, i, j).map(Point3::from_array);
+    let Some(origin) = point(0, 0) else {
+        return false;
+    };
+    let (mut e, mut reach, mut size) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for j in 0..across {
+        let Some(first) = point(0, j) else {
+            return false;
+        };
+        reach = reach.max(first.distance(origin));
+        size = size.max(first.max_dimension());
+        for i in 1..along {
+            let Some(p) = point(i, j) else {
+                return false;
+            };
+            e = e.max(p.distance(first));
+            // perf: a surface of any width stops at its first control points
+            if e > tol {
+                return false;
+            }
+            size = size.max(p.max_dimension());
+        }
+    }
+    // a distance: three differences, their squares' sum and its root
+    let up = 1.0 + gamma(8);
+    let Some(weights) = s.weights() else {
+        return e * up <= tol;
+    };
+    let weight = |i, j| get(weights, axis, i, j).unwrap_or(f64::NAN);
+    // how each weight of a control line stands to the line's first; NaN where a weight or the
+    // quotient is too small to round by a share of itself
+    let share = |i, j| {
+        let (w, first) = (weight(i, j), weight(i, 0));
+        let q = w / first;
+        if w.is_normal() && first.is_normal() && q.is_normal() {
+            q
+        } else {
+            f64::NAN
+        }
+    };
+    let mut r = 0.0_f64;
+    for (i, j) in (1..along).flat_map(|i| (1..across).map(move |j| (i, j))) {
+        let off = (share(i, j) / share(0, j) - 1.0).abs();
+        if off.is_nan() || off >= 0.5 {
+            return false;
+        }
+        // three quotients, the ratio they make below 1.5
+        r = r.max(off + gamma(8));
+    }
+    // two points, each off its `w P` by a rounding of every coordinate (the 1: where that
+    // product is too small to round by a share of itself)
+    let slip = gamma(8) * (1.0 + size);
+    let (e, reach) = (e * up + slip, reach * up + slip);
+    (e + 2.0 * r * reach / (1.0 - r)) * up <= tol
 }
 
 /// The internal pole of `s` as [`nurbs_health`] finds it (its test 2, `HasInternalPole`, at
@@ -438,15 +522,22 @@ fn degenerate_row(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<
     None
 }
 
-/// How many rows of the net along `axis` at its low and its high end make a pole of that side
-/// (0 for a side that is no such pole), `points` saying which rows are point sized: the end's
-/// whole Bezier span but its innermost row, where that one is not a point, each of the others
-/// is one control point stored alike throughout, the span ends in a knot of full multiplicity
-/// (or is the only one), and each of its rows has one weight. On the span
-/// `S(t, .) = (point sum + B(t) w Q(.)) / W(t)` with `B` the innermost row's basis function,
-/// which is 0 on the side only: every other iso line is a copy of the row `Q`, so none is a
-/// point. A row whose points differ at all, however little, is no such row: near the side it
-/// outweighs `B Q`, and can cancel it there.
+/// How many rows of the net along `axis` at its low and its high end make a pole of that side (0
+/// for a side that is no such pole), `points` saying which rows are point sized: in the end's whole
+/// Bezier span the rows from the side on that are points, two at least, where each of them is one
+/// control point throughout, the span ends in a knot of full multiplicity (or is the only one) and
+/// the rows left, one at least, are not points. On the span `S(t, .) = (point sum + sum B_k(t) w_k
+/// Q_k(.)) / W(t, .)`, its numerator the stored homogeneous points, with `B_k` the basis functions
+/// of the rows `Q_k` left, which are 0 on the side only. The point sum has no width where the point
+/// rows' stored homogeneous points are equal (their quotients are rounded, and two that round alike
+/// may differ), so that is asked of them: throughout in the first case below, of each row's first
+/// and last in the second. Where one row is left and each row has one weight, every other iso line
+/// is a copy of it. Where the rows left all run one way across ([`one_way`]) and each row's first
+/// and last weights are one, the iso line's two ends share `W`, and each `Q_k` takes them apart by
+/// a positive way along one direction, so their positive sum does too (the knots across clamped, so
+/// the rows' ends are the iso lines'). Either way no other iso line is a point. A row whose points
+/// differ at all, however little, is no such row: near the side it outweighs the rows left, and can
+/// cancel them there. A way whose sign its enclosure does not decide is none.
 fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2] {
     /// Row `i` along `axis` of `net`, no entries past its end.
     fn along<T: Copy>(net: &Net<T>, axis: ParamAxis, i: usize) -> Vec<T> {
@@ -456,6 +547,12 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         }
     }
     let p = s.degree(axis);
+    let clamped = s
+        .knot_vector(match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        })
+        .is_clamped();
     let runs: Vec<usize> = s
         .knot_vector(axis)
         .knots()
@@ -466,6 +563,30 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
     let one_weight = |i: usize| {
         s.weights()
             .is_none_or(|w| along(w, axis, i).windows(2).all(|w| w.first() == w.last()))
+    };
+    let ends_weigh_alike = |i: usize| {
+        s.weights().is_none_or(|w| {
+            let w = along(w, axis, i);
+            w.first() == w.last()
+        })
+    };
+    // the homogeneous points, a surface without weights its own points at weight 1
+    let homogeneous = |i: usize| -> Vec<([f64; 3], f64)> {
+        match s.weighted_points().zip(s.weights()) {
+            Some((q, w)) => along(q, axis, i)
+                .into_iter()
+                .zip(along(w, axis, i))
+                .collect(),
+            None => along(s.points(), axis, i)
+                .into_iter()
+                .map(|p| (p, 1.0))
+                .collect(),
+        }
+    };
+    let alike = |i: usize| homogeneous(i).windows(2).all(|w| w.first() == w.last());
+    let ends_alike = |i: usize| {
+        let row = homogeneous(i);
+        row.first() == row.last()
     };
     let one_point = |i: usize| {
         along(s.points(), axis, i)
@@ -486,12 +607,48 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
                 .copied()
         };
         let span = run(0) == Some(p + 1) && run(1).is_some_and(|m| m >= p);
+        let m = (0..=p)
+            .take_while(|&k| row(k).and_then(|i| points.get(i)) == Some(&true))
+            .count();
+        let left = || (m..=p).map(|k| row(k).map_or_default(homogeneous));
         let pole = span
-            && row(p).and_then(|i| points.get(i)) == Some(&false)
-            && (0..p).all(|k| row(k).is_some_and(one_point))
-            && (0..=p).all(|k| row(k).is_some_and(one_weight));
-        if pole { p } else { 0 }
+            && (2..=p).contains(&m)
+            && (m..=p).all(|k| row(k).and_then(|i| points.get(i)) == Some(&false))
+            && (0..m).all(|k| row(k).is_some_and(one_point))
+            && (m == p
+                && (0..m).all(|k| row(k).is_some_and(alike))
+                && (0..=p).all(|k| row(k).is_some_and(one_weight))
+                || clamped
+                    && (0..m).all(|k| row(k).is_some_and(ends_alike))
+                    && (0..=p).all(|k| row(k).is_some_and(ends_weigh_alike))
+                    && one_way(left()));
+        if pole { m } else { 0 }
     })
+}
+
+/// Whether every one of `rows`, homogeneous control points whose first and last have one weight,
+/// goes from its first to its last by more than [`NET_TOL`] along one direction, the last row's
+/// own way: proved, each way enclosed from the stored numerators.
+fn one_way(rows: impl DoubleEndedIterator<Item = Vec<([f64; 3], f64)>>) -> bool {
+    let rows: Vec<_> = rows.collect();
+    let Some([(a, _), .., (b, _)]) = rows.last().map(Vec::as_slice) else {
+        return false;
+    };
+    let d: [f64; 3] = core::array::from_fn(|i| part(b, i) - part(a, i));
+    let length = Vec3::new(d[0], d[1], d[2]).length();
+    rows.iter().all(|row| match row.as_slice() {
+        [(a, w), .., (b, _)] => {
+            let way = (0..3).fold(Ivl::from(0.0), |s, i| {
+                s + (Ivl::from(part(b, i)) - Ivl::from(part(a, i))) * Ivl::from(part(&d, i))
+            });
+            way.lo > NET_TOL * w * length
+        }
+        _ => false,
+    })
+}
+
+fn part(p: &[f64; 3], i: usize) -> f64 {
+    p.get(i).copied().unwrap_or(f64::NAN)
 }
 
 /// A bound on the rounding of the step from `p0` to `p1`, two Euclidean control points read
@@ -532,9 +689,16 @@ pub fn step_rounding(p: Point3, q: Point3) -> f64 {
     step_within_rounding(p, q)
 }
 
-/// Whether the polyline `line` turns back (`closed`: also across its closing step, from its
-/// last step to its first). A step within the rounding of its two points carries no
-/// direction and is passed over; the last step that had one is compared with the next.
+/// Whether the polyline `line` turns back (`closed`: also across its seam, from its last step to
+/// its first). A step within the rounding of its two points carries no direction and is passed
+/// over; the last step that had one is compared with the next.
+///
+/// The step that closes a closed line, from its last point to its first, carries none either
+/// where it is within [`NET_TOL`], the tolerance the direction was found closed at: it is the gap
+/// the closure allows, whatever made it. Every step between two points of the line is kept as it
+/// is, so a line and its reverse answer alike. The pin's `seam_turns_back` also wants a reversal
+/// read through the gap, so there a corner passes or not by the side its last point lies on
+/// (`sharp-seam-read-through-its-gap`).
 fn line_folds(line: &[Point3], closed: bool) -> bool {
     let n = line.len();
     if n < 2 {
@@ -543,7 +707,12 @@ fn line_folds(line: &[Point3], closed: bool) -> bool {
     let step = |(&p, &q): (&Point3, &Point3)| step_has_direction(p, q).then(|| q - p);
     let mut steps: Vec<Vec3> = Vec::with_capacity(n);
     if closed {
-        steps.extend(line.last().zip(line.first()).and_then(step));
+        let closing = line.last().zip(line.first());
+        steps.extend(
+            closing
+                .filter(|&(&p, &q)| (q - p).length() > NET_TOL)
+                .and_then(step),
+        );
     }
     steps.extend(line.iter().zip(line.iter().skip(1)).filter_map(step));
     if steps
@@ -653,6 +822,9 @@ fn turns_back_nowhere(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> bo
 /// seams of the directions it closes in (`closed_u`, `closed_v`) included. Not proved,
 /// including where the proof cannot form a patch (an error), the net's verdict stands: this
 /// only clears a flag test 5 raised, never raises one.
+///
+/// Beside a side that is one point ([`sides_at_a_point`]) the normal vanishes, folded or not, and
+/// is asked with that zero divided out (row `PF8632`).
 // perf: runs only on a net test 5 flags; the twisted-cubic pipe wall (9 x 1131 net, 4512
 // patches) costs 4,754M instructions more than main's flag (check 1,373M -> 6,127M), mostly
 // the per-patch `X'^4` forms of `certify_regular` (PF1532, declared slow-down).
@@ -662,8 +834,31 @@ fn certify_unfolded(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> bool
         .filter_map(|(a, closed)| closed.then_some(a))
         .collect();
     // No stop here either, as in `proved_regular`.
-    s.certify_unfolded(&seams, HALF_ZONE, &Stop::new())
+    let points = sides_at_a_point(s, closed_u, closed_v);
+    s.certify_unfolded_to_points(&seams, &points, HALF_ZONE, &Stop::new())
         .is_ok_and(|r| r == Regularity::Regular)
+}
+
+/// The sides of `s` that are one point, as numbers ([`NurbsSurface::one_point_exactly`]): a
+/// direction and its low end or, where true, its high one. A round runs out so where its edge
+/// fades, its two rails meeting in a point. None in a direction that closes. A side a rounding off
+/// one point is none, and a flag on it stays. Whether the surface leaves the point in one plane, a
+/// smooth pole's factor, is not asked: a round's tip does so but for rounding, and of four rounds
+/// alike one read as a pole and was not proved by its factor (row `PF8632`).
+fn sides_at_a_point(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> Vec<(ParamAxis, bool)> {
+    let mut out = Vec::new();
+    for (axis, along, closed) in [
+        (ParamAxis::U, ParamAxis::V, closed_u),
+        (ParamAxis::V, ParamAxis::U, closed_v),
+    ] {
+        let ends = s.knot_vector(axis).domain();
+        for (high, end) in [(false, ends.min()), (true, ends.max())] {
+            if !closed && s.one_point_exactly(along, end) {
+                out.push((axis, high));
+            }
+        }
+    }
+    out
 }
 
 /// Whether knot refinement shows the net of `s` monotone after all: a high-degree control
@@ -736,9 +931,12 @@ mod base;
 mod crossing;
 #[path = "health/procedural.rs"]
 mod procedural;
+#[path = "health/seam.rs"]
+mod seam;
+
 #[cfg(test)]
 #[path = "health/tests.rs"]
 mod tests;
 
 pub use base::{crease, creased_at, flat_corner_params, flat_corners, partials_flat};
-pub use procedural::procedural_health;
+pub use procedural::{crossings_beside, procedural_health};

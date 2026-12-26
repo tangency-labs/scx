@@ -132,9 +132,18 @@ impl Plane {
     /// direction, and [`SurfaceError::OutsideDomain`] for one that leaves the domain.
     /// [`SurfaceError::Nurbs`] only on overflow, for sizes near the largest double.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
+        self.image_about(over, 0.0)
+    }
+
+    /// [`Plane::to_nurbs`]: a plane has no arc to run on.
+    pub(crate) fn image_about(
+        &self,
+        over: &Extent2d,
+        apart: f64,
+    ) -> Result<NurbsSurface<3>, SurfaceError> {
         let [ru, rv] = Self::REACHES;
-        let u = Dir::new(ParamAxis::U, over.x_interval(), ru)?;
-        let v = Dir::new(ParamAxis::V, over.y_interval(), rv)?;
+        let u = Dir::new(ParamAxis::U, over.x_interval(), ru, apart)?;
+        let v = Dir::new(ParamAxis::V, over.y_interval(), rv, apart)?;
         build(u, v, false, |(a, _), (b, _)| self.point(Point2::new(a, b)))
     }
 

@@ -39,6 +39,7 @@ mod cusps;
 mod error;
 mod heal;
 mod hold;
+mod loops;
 mod patch;
 mod rebuild;
 mod repair;
@@ -50,13 +51,15 @@ mod tighten;
 pub use centre::centre_wide_vertices;
 pub use cusps::{CuspsHealed, CuspsKept, heal_cusps, heal_cusps_found, heal_cusps_kept, mends};
 pub use error::{
-    CentreCause, CuspCause, HealCause, HoldCause, PatchCause, RebuildCause, RepairCause,
+    CentreCause, CuspCause, HealCause, HoldCause, LoopCause, PatchCause, RebuildCause, RepairCause,
     RepairDefect, RepairError, SewCause,
 };
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items, squeezed_into};
 pub use hold::hold_gaps;
+pub use loops::heal_loops;
 pub use patch::{
-    Continuity, Fill, Hole, Join, Matched, Patched, patch_holes, patch_loop, patch_on_face,
+    Continuity, Fill, Hole, Join, Matched, Patched, crown_sheet, patch_holes, patch_loop,
+    patch_on_face,
 };
 pub use rebuild::{FaceRebuild, Outcome, Rebuild, rebuild_analytic, rebuild_items};
 pub use repair::{Step, StepCause, repair};

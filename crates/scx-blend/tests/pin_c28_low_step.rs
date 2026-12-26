@@ -2,9 +2,8 @@
 //! What stands on a low step within a blend wider than the step stays joined (row `PF7423`,
 //! solidcore's #36355, solidcraft#36291), each case held to its closed form in both proof modes.
 //!
-//! Two answers differ from solidcore's on purpose. A chamfer rolls past the step's foot, asked to
-//! keep edges or not (`EdgeOverflow::KeepEdges` is a round's; a chamfer's is row `PF6677`), where
-//! solidcore's keeps the foot. And a peg on the side wall the round takes whole keeps the
+//! A chamfer asked to keep edges ends at the step's foot, as solidcore's (row `PF7858`). One
+//! answer differs from solidcore's on purpose: a peg on the side wall the round takes whole keeps the
 //! material behind it, within its own sides carried on (the owner's D69 and D113), where
 //! solidcore leaves it loose and nicks it (docs/12 `wide-round-nicks-a-peg-on-the-step-side`).
 #![allow(
@@ -98,9 +97,11 @@ struct Stands {
 
 /// The pin's `what_stands_on_a_low_step_within_a_wide_blend_stays_joined` (solidcraft#36291): what
 /// stands within the band keeps the material under it. The round of 1 has dropped
-/// `1 - sqrt(1 - u^2)` at `u` past where it leaves the top. A chamfer of 2 on the step of 0.5
-/// rolls past the foot: it takes the trapezium `0.5 (2 + 1.5) / 2` cut off at the foot's level,
-/// the whole height under each block.
+/// `1 - sqrt(1 - u^2)` at `u` past where it leaves the top. A chamfer of 2 on the step of 0.5,
+/// kept, ends at the foot: it drops `u / 4` at `u` from where it leaves the top, takes the triangle
+/// `2 * 0.5 / 2` and keeps `(u1^2 - u0^2) / 8` for each unit of a block's length. Rolled past the
+/// foot it takes the trapezium `0.5 (2 + 1.5) / 2` cut off at the foot's level, the whole height
+/// under each block.
 #[test]
 fn what_stands_on_a_low_step_within_a_wide_blend_stays_joined() {
     let dropped = |u: f64| u - 0.5 * (u * (1.0 - u * u).sqrt() + fmath::asin(u));
@@ -148,17 +149,26 @@ fn what_stands_on_a_low_step_within_a_wide_blend_stays_joined() {
             false,
             strip - middle,
         ),
-        case("bare, chamfer", true, None, false, false, 17.5),
+        case("bare, chamfer", true, None, false, false, 10.0),
         case(
-            "block at the middle",
+            "block at the middle, chamfer",
             true,
             Some([[9.1, 9.6], [9.0, 11.0]]),
             false,
             false,
-            17.5 - 0.5,
+            10.0 - 2.0 * (1.6 * 1.6 - 1.1 * 1.1) / 8.0,
         ),
         case(
-            "block",
+            "block, chamfer",
+            true,
+            Some([[8.75, 9.25], [5.0, 7.0]]),
+            false,
+            false,
+            10.0 - 2.0 * (1.25 * 1.25 - 0.75 * 0.75) / 8.0,
+        ),
+        case("bare, chamfer past", true, None, false, false, 17.5),
+        case(
+            "block, chamfer past",
             true,
             Some([[8.75, 9.25], [5.0, 7.0]]),
             false,
@@ -166,10 +176,11 @@ fn what_stands_on_a_low_step_within_a_wide_blend_stays_joined() {
             17.5 - 0.5,
         ),
     ] {
-        let (h, d, overflow) = if c.chamfer {
-            (0.5, 2.0, EdgeOverflow::KeepEdges)
+        let (h, d) = if c.chamfer { (0.5, 2.0) } else { (0.2, 1.0) };
+        let overflow = if c.chamfer && !c.what.ends_with("past") {
+            EdgeOverflow::KeepEdges
         } else {
-            (0.2, 1.0, EdgeOverflow::RollPast)
+            EdgeOverflow::RollPast
         };
         let top = 10.0 + h;
         let pts = [

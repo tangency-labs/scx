@@ -14,7 +14,7 @@
 use core::f64::consts::PI;
 use scx_num::fmath;
 
-use scx_boolean::{BooleanError, BooleanOp, Tool, split, split_faces};
+use scx_boolean::{BooleanOp, Tool, split, split_faces};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId, RegionId};
 use scx_num::budget::{Budget, Stop};
@@ -23,24 +23,12 @@ use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::Segment;
 
 use crate::sc::{
-    area, clean, cuboid, frame, near, p, polygon, prism, quad, rod, run, strip, try_run, volume,
+    area, clean, cuboid, frame, near, p, polygon, prism, quad, rod, run, strip, volume,
 };
 
-/// SolidCraft's `grazing_cut_names_the_original_selectable_face`
-/// (`apps/solidcraft-cli/tests/run_strict.rs`, #27977): a triangle prism (z -50 to 50) cut
-/// by a cylinder along x (x -16 to 6.5) about the line y 0, z 25, whose bottom grazes the
-/// near-flat side from (-2.3934, -7.5499) to (2.3928, -7.5501). Diameters 15.09 (clear of
-/// that side) and 15.11 (crossing it) build one solid, Full-clean, to the volume the
-/// quadrature of the cylinder's section strips gives (SolidCraft's recorded 846.30598672909
-/// and 845.82867782461 agree with it to 3e-11). At 15.10 the cylinder's bottom line crosses the
-/// side's plane at a 2e-5 slope: SolidCraft refuses there (the pin's `CurveCusp`); here
-/// it builds to truth or refuses by name, never a defect. The triangle given from each of its
-/// corners first (SolidCraft rotates its DXF order) must not change the answer.
-#[test]
-fn grazing_cut_names_the_original_selectable_face() {
-    let (a, b, c): ([f64; 2], [f64; 2], [f64; 2]) =
-        ([8.2373, -3.7476], [-2.3934, -7.5499], [2.3928, -7.5501]);
-    let tri = [a, b, c];
+/// The volume of the prism on `[a, b, c]`, 100 long, less the cylinder of radius `r` of
+/// [`grazing_cut_names_the_original_selectable_face`], by quadrature of its section strips.
+fn grazed([a, b, c]: [[f64; 2]; 3], r: f64) -> f64 {
     let prism_area = 0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
     let along = |x: f64| -> Option<(f64, f64)> {
         let ys: Vec<f64> = [(a, b), (b, c), (c, a)]
@@ -52,31 +40,50 @@ fn grazing_cut_names_the_original_selectable_face() {
         let hi = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         (lo <= hi).then_some((lo, hi))
     };
-    let truth = |r: f64| {
-        let mut breaks = vec![b[0], c[0], 6.5];
-        for (p, q) in [(a, b), (b, c), (c, a)] {
-            for yy in [-r, r] {
-                if (p[1] - yy) * (q[1] - yy) < 0.0 {
-                    breaks.push(p[0] + (yy - p[1]) / (q[1] - p[1]) * (q[0] - p[0]));
-                }
+    let mut breaks = vec![b[0], c[0], 6.5];
+    for (p, q) in [(a, b), (b, c), (c, a)] {
+        for yy in [-r, r] {
+            if (p[1] - yy) * (q[1] - yy) < 0.0 {
+                breaks.push(p[0] + (yy - p[1]) / (q[1] - p[1]) * (q[0] - p[0]));
             }
         }
-        breaks.retain(|x| (b[0]..=6.5).contains(x));
-        breaks.sort_by(f64::total_cmp);
-        breaks.dedup();
-        let removed = quad(
-            |x| along(x).map_or(0.0, |(lo, hi)| strip(r, lo, hi)),
-            &breaks,
-            400,
-        );
-        prism_area * 100.0 - removed
-    };
-    for (d, recorded) in [
-        (15.09, Some(846.305_986_729_093_8)),
-        (15.11, Some(845.828_677_824_610_6)),
-        (15.10, None),
+    }
+    breaks.retain(|x| (b[0]..=6.5).contains(x));
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup();
+    let removed = quad(
+        |x| along(x).map_or(0.0, |(lo, hi)| strip(r, lo, hi)),
+        &breaks,
+        400,
+    );
+    prism_area * 100.0 - removed
+}
+
+/// SolidCraft's `grazing_cut_names_the_original_selectable_face`
+/// (`apps/solidcraft-cli/tests/run_strict.rs`, #27977, #36771): a triangle prism (z -50 to 50)
+/// cut by a cylinder along x (x -16 to 6.5) about the line y 0, z 25, whose bottom grazes the
+/// near-flat side from (-2.3934, -(7.55 - rise)) to (2.3928, -(7.55 + rise)). Diameters 15.09
+/// (clear of that side), 15.10 (its bottom line crosses the side's plane at a slope of 2e-5 or
+/// 4e-5, leaving a slit that ends in a sharp tip) and 15.11 (crossing it) build one solid,
+/// Full-clean, to the volume the quadrature of the cylinder's section strips gives
+/// (SolidCraft's recorded volumes agree with it to 3e-11). At the smaller rise SolidCraft
+/// refuses 15.10 by its `CurveCusp`; the cut is a solid all the same. The triangle given from
+/// each of its corners first (SolidCraft rotates its DXF order) must not change the answer.
+#[test]
+fn grazing_cut_names_the_original_selectable_face() {
+    for (d, rise, recorded) in [
+        (15.09, 1e-4, Some(846.305_986_729_093_8)),
+        (15.10, 1e-4, Some(846.063_239_004_219)),
+        (15.11, 1e-4, Some(845.828_677_824_610_6)),
+        (15.10, 5e-5, None),
     ] {
-        let want = truth(d / 2.0);
+        let (a, b, c) = (
+            [8.2373, -3.7476],
+            [-2.3934, -(7.55 - rise)],
+            [2.3928, -(7.55 + rise)],
+        );
+        let tri = [a, b, c];
+        let want = grazed([a, b, c], d / 2.0);
         if let Some(sc) = recorded {
             near(want, sc, 1e-12, "SolidCraft's recorded volume");
         }
@@ -84,20 +91,10 @@ fn grazing_cut_names_the_original_selectable_face() {
             let corners: Vec<[f64; 2]> = (0..3).map(|i| tri[(first + i) % 3]).collect();
             let body = prism(polygon(&corners), vec![], &Frame::WORLD, -50.0, 50.0);
             let tool = rod([-16.0, 0.0, 25.0], [1.0, 0.0, 0.0], d / 2.0, 22.5);
-            let what = format!("diameter {d}, corner {first} first");
-            match try_run(&body, &tool, BooleanOp::Subtract) {
-                Ok(res) => {
-                    clean(&res, 1, &what);
-                    near(volume(&res), want, 1e-9, &what);
-                }
-                Err(e) => {
-                    assert!(recorded.is_none(), "{what}: {e:?}");
-                    assert!(
-                        matches!(e, BooleanError::Refused(_) | BooleanError::Unsupported(_)),
-                        "{what}: {e:?}"
-                    );
-                }
-            }
+            let what = format!("diameter {d}, rise {rise:e}, corner {first} first");
+            let res = run(&body, &tool, BooleanOp::Subtract);
+            clean(&res, 1, &what);
+            near(volume(&res), want, 1e-9, &what);
         }
     }
 }

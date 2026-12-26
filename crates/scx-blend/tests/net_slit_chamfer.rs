@@ -244,21 +244,15 @@ fn a_chamfer_whose_net_wall_bends_across_the_rim_is_refused() {
     }
 }
 
-/// What stands on the end face where a region runs on past it is not cut: refused. The same
-/// boss clear of both regions stands, and the rims are chamfered.
+/// What stands on the end face where a region runs on past it is not cut: the region is cut back
+/// by the end face's own plane (row `PF7157`; refused before it). The boss, 2 by 1.5 by 1.5, stands
+/// whole beside the chamfered rims, as one clear of both regions does.
 #[test]
-fn a_boss_on_the_end_face_in_a_regions_way_is_refused() {
+fn a_boss_on_the_end_face_in_a_regions_way_stands() {
     let with =
         |lo: [f64; 3], hi: [f64; 3]| all_nets(&combine(&slit(), &block(lo, hi), BooleanOp::Union));
     let beside = with([LONG, 5.5, 7.5], [LONG + 2.0, 7.0, 9.0]);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let got = chamfered(&beside, &RIMS, 3.0, proofs);
-        assert!(
-            matches!(got, Err(InsertError::Unrolled { .. })),
-            "{proofs:?}: {:?}",
-            got.map(|b| b.done.body.faces().count())
-        );
-    }
+    chamfers_to(&beside, &RIMS, 3.0, 17, 10_770.0 + 4.5);
     let clear = with([LONG, 12.0, 4.0], [LONG + 2.0, 15.0, 6.0]);
     chamfers_to(&clear, &RIMS, 3.0, 16, 10_770.0 + 12.0);
 }

@@ -244,7 +244,8 @@ pub enum SpringForm {
     /// at `at` on the edge, the degree-2 B-spline `P, inner[0], at, inner[1], Q` on knots
     /// `0, 0, 0, ½, ½, 1, 1, 1`. Each half lies on its own face, tangent to its rail at the
     /// rail end; `inner[k]` is where its rail's line meets the edge, so each half is tangent
-    /// to the edge at `at` and the two meet there in a cusp. The fill takes each half as a
+    /// to the edge at `at` and the two meet there in a cusp. The graph fill takes the edge's
+    /// end as a round of radius 0 (row `PF8521`), the n-sided patch each half as a
     /// side of its own, tangent to its own face ([`crate::fill`]): the sharp edge ends at
     /// `at` and fades into the fill, which is G1 to both faces up to that point (row
     /// `PF5177`, ruled 12-17: no crease at the corner).

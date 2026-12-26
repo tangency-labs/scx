@@ -203,10 +203,12 @@ fn inset(f: f64, d: f64) -> Vec<Segment> {
 /// `90 - lean` degrees), wall B twisted so the side edge's fold runs from `f` at its foot to
 /// `-f` at its top, `f` just under the acute wedge's bound. Its faces cross each other on the
 /// edge, a crease no round's sections continue over: it is not read smooth, and at 50 degrees
-/// the round and chamfer of the two bottom edges are refused, in either order, as before
-/// PF2725 (read smooth, they built with a Full fault between the two walls above the blend).
-/// At 60 degrees the chamfer builds Full-clean since PF3655, and the round builds since PF7642
-/// with one pair undecided ([`round_with_its_walls_undecided`]).
+/// the round of the two bottom edges is refused, in either order, as before PF2725 (read smooth,
+/// it built with a Full fault between the two walls above the blend). At 60 degrees it builds
+/// since PF7642 with one pair undecided ([`round_with_its_walls_undecided`]). The chamfer builds
+/// Full-clean, at 60 degrees since PF3655, at 50 since PF1992: the two bottom edges are one line to
+/// 1e-5 of fold and each has its chamfer, so there is nothing to refuse, and its feet run on to the
+/// side edge that leans away from the end. Its volume is the walls' and the base's own (see below).
 #[test]
 fn a_side_edge_whose_fold_changes_sign_is_not_smooth() {
     let r = 0.3;
@@ -255,10 +257,23 @@ fn a_side_edge_whose_fold_changes_sign_is_not_smooth() {
                 let got = with_cx(|cx| blend(&m.body, &asks, cx));
                 // The chamfer at 60 degrees builds Full-clean since PF3655: a crossing on the
                 // twisted wall runs within 1e-7 of its cell's side along it, a graph so steep
-                // over one parameter that it is now traced over the other.
-                if lean > 55_f64.to_radians() && matches!(size, Size::Chamfer(_)) {
+                // over one parameter that it is now traced over the other. At 50 it does since
+                // its feet are held at their distances and run on to the side edge (PF1992).
+                if matches!(size, Size::Chamfer(_)) {
                     let out = got.unwrap().done.body;
                     assert_clean(&out, &format!("lean {lean}: {size:?}"));
+                    // each foot `r` from its edge along the base and along the wall, the section
+                    // is a triangle of area `r^2 sin(wedge) / 2`, its centroid `r sin(wedge) / 3`
+                    // up, over the two edges' 20 less what the end walls, leaning in as well,
+                    // take at that height: `tan(lean)` of it at each end. The fold and wall B's
+                    // twist move the walls' lean by a few `f`, and the volume by less than `2 f`
+                    let (s, c) = (sin(wedge), cos(wedge));
+                    let want = 0.5 * r * r * s * (20.0 - 2.0 * r * c / 3.0);
+                    let removed = vol(&m.body).0 - vol(&out).0;
+                    assert!(
+                        (removed - want).abs() < 2.0 * f,
+                        "lean {lean}: removed {removed} for {want}, f {f}"
+                    );
                 } else {
                     assert!(got.is_err(), "lean {lean}: {size:?} built");
                 }

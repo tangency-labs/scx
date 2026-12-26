@@ -287,8 +287,7 @@ fn a_swept_cut_rounds_at_the_cylinder_seam() {
 }
 
 /// #24782's other half: the stock's seam stays where it was given. With the seam at 0
-/// degrees, in the cut's window, the round turns it away (to 180, or 90) and `seams_back`
-/// puts it back across the window: the input ruling cut where it crosses the window's edges
+/// degrees, in the cut's window, it is cut where its ruling crosses the window's edges
 /// and the round's rail, the window's loop merged into the seam's, as the pin's `turn_seam`
 /// back does. The body checks clean.
 #[test]

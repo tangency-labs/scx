@@ -57,6 +57,8 @@ pub struct RevolutionTwin {
     pub gap: f64,
     /// The greatest distance of either generator's control points from the axis (mm).
     pub reach: f64,
+    /// The distance between the two axes' unit vectors, the second's turned to the first's side.
+    pub tilt: f64,
     ranges: [Extent1d; 2],
     backwards: bool,
 }
@@ -105,17 +107,8 @@ pub fn revolution_twin(a: &Revolution, b: &Revolution, tol: f64) -> Option<Revol
         return None;
     }
     // The first's farthest control point gives its half plane, its mate the second's.
-    let radial = |r: &Revolution, k: Vec3, p: &[f64; 3]| {
-        let w = Point3::from_array(*p) - r.origin();
-        w - k * w.dot(k)
-    };
     let len = ca.points().len();
-    let (far, towards) = ca
-        .points()
-        .iter()
-        .map(|p| radial(a, n, p))
-        .enumerate()
-        .max_by(|(_, p), (_, q)| p.length_squared().total_cmp(&q.length_squared()))?;
+    let (far, towards) = farthest(a, n, ca.points())?;
     let fa = frame(n, towards)?;
     let net_a = a.generator_in(fa)?;
     [false, true].into_iter().find_map(|backwards| {
@@ -130,16 +123,84 @@ pub fn revolution_twin(a: &Revolution, b: &Revolution, tol: f64) -> Option<Revol
         }
         let [[ea, ya, _], [eb, _, _]] = [fa, fb];
         let shift = fmath::atan2(eb.dot(ya).mid(), eb.dot(ea).mid());
-        let (gap, reach) = apart((a, fa, &net_a), (b, fb, &net_b), shift)?;
+        let (gap, reach, tilt) = apart((a, fa, &net_a), (b, fb, &net_b), shift)?;
         (gap <= tol).then_some(RevolutionTwin {
             turn,
             shift,
             gap,
             reach,
+            tilt,
             ranges: [a.range(), b.range()],
             backwards,
         })
     })
+}
+
+/// The part of the control point `p` of `r`'s generator square to `k`, from `r`'s origin.
+fn radial(r: &Revolution, k: Vec3, p: &[f64; 3]) -> Vec3 {
+    let w = Point3::from_array(*p) - r.origin();
+    w - k * w.dot(k)
+}
+
+/// Which of the control `points` of `r`'s generator stands farthest from the axis along `n`,
+/// and its radial part.
+fn farthest(r: &Revolution, n: Vec3, points: &[[f64; 3]]) -> Option<(usize, Vec3)> {
+    points
+        .iter()
+        .map(|p| radial(r, n, p))
+        .enumerate()
+        .max_by(|(_, p), (_, q)| p.length_squared().total_cmp(&q.length_squared()))
+}
+
+/// How a generator that never turns back along its axis runs ([`climb`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Climb {
+    /// 1 where it goes the way of the revolution's own axis as its parameter grows, -1 where it
+    /// goes against it.
+    pub sense: f64,
+    /// The least part of a way along the generator that goes along the axis, in `(0, 1]`: two
+    /// of its points `h` apart along the axis are at most `h / least` apart.
+    pub least: f64,
+    /// The greatest distance of its control points from the revolution's origin (mm).
+    pub far: f64,
+}
+
+/// How `r`'s generator climbs its axis, `None` where it is not proved to climb all the way: then
+/// no two of its points stand at one height, and the revolution meets no other at a height only
+/// the other reaches.
+///
+/// Every leg of the control polygon goes the one way along the axis, by at least `least` of its
+/// length. The weights are above 0, so the generator's derivative is a sum of the control points'
+/// differences, later less earlier, with factors of 0 or more (each pair of basis functions has
+/// a ratio that grows), and those differences are sums of legs: a cone holds the legs, so it
+/// holds every chord. Read in enclosures; nothing is sampled.
+#[must_use]
+pub fn climb(r: &Revolution) -> Option<Climb> {
+    let n = r.axis().as_vec();
+    let (_, towards) = farthest(r, n, r.generator_nurbs()?.points())?;
+    let (_, _, net) = r.generator_in(frame(n, towards)?)?;
+    let points: Vec<Vec3<Ivl>> = net.iter().map(place).collect::<Option<_>>()?;
+    let up = points.last()?.z.mid() > points.first()?.z.mid();
+    let (mut least, mut far) = (1.0_f64, 0.0_f64);
+    for p in &points {
+        far = far.max(most(p.norm())?);
+    }
+    for (p, q) in points.iter().zip(points.iter().skip(1)) {
+        let leg = if up { *q - *p } else { *p - *q };
+        let long = most(leg.norm())?;
+        let part = (leg.z / Ivl::from(long)).lo;
+        if part.is_nan() || part <= 0.0 {
+            return None;
+        }
+        least = least.min(part);
+    }
+    let sense = if up { 1.0 } else { -1.0 };
+    Some(Climb { sense, least, far })
+}
+
+/// The place of a homogeneous control point, enclosed; `None` where its weight is not above 0.
+fn place(&[x, y, h, w]: &[Ivl; 4]) -> Option<Vec3<Ivl>> {
+    (w.is_finite() && w.is_positive()).then(|| Vec3::new(x / w, y / w, h / w))
 }
 
 /// The frame `(e, n x e, n)` of the unit vector along `n`, `e` square to it on the side of
@@ -156,25 +217,22 @@ fn most(x: Ivl) -> Option<f64> {
     x.is_finite().then_some(x.hi)
 }
 
-/// Bounds on how far the two surfaces are apart at paired uv and on the generators' distance
-/// from their axes, from each one's frame and generator in it, control point for control point
+/// Bounds on how far the two surfaces are apart at paired uv, on the generators' distance from
+/// their axes and on the distance between the axes' unit vectors, from each one's frame and generator in it, control point for control point
 /// (module docs). `None` where a weight is not above 0 or a value is not finite.
 fn apart(
     (a, [ea, ya, na], net_a): (&Revolution, [Vec3<Ivl>; 3], &HomogeneousControls),
     (b, [eb, yb, nb], net_b): (&Revolution, [Vec3<Ivl>; 3], &HomogeneousControls),
     shift: f64,
-) -> Option<(f64, f64)> {
+) -> Option<(f64, f64, f64)> {
     let between = a.origin().map(Ivl::from) - b.origin().map(Ivl::from);
     let h0 = -between.dot(na);
     let (mut first, mut ratio) = (None, None::<Ivl>);
     let (mut net, mut span, mut reach_a, mut reach_b) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     let mut heights: Option<Ivl> = None;
-    let point = |&[x, y, h, w]: &[Ivl; 4]| {
-        (w.is_finite() && w.is_positive()).then(|| Vec3::new(x / w, y / w, h / w))
-    };
     let from_axis = |p: Vec3<Ivl>| most((p.x.square() + p.y.square()).sqrt());
     for (ga, gb) in net_a.2.iter().zip(&net_b.2) {
-        let (p, q) = (point(ga)?, point(gb)?);
+        let (p, q) = (place(ga)?, place(gb)?);
         net = net.max(most((p - Vec3::new(q.x, q.y, q.z + h0)).norm())?);
         span = span.max(most((p - *first.get_or_insert(p)).norm())?);
         reach_a = reach_a.max(from_axis(p)?);
@@ -199,7 +257,7 @@ fn apart(
         + Ivl::from(net)
         + Ivl::from(most(frames)?) * Ivl::from(reach_b)
         + Ivl::from(most(bend)?) * Ivl::from(span);
-    Some((most(gap)?, reach_a.max(reach_b)))
+    Some((most(gap)?, reach_a.max(reach_b), most(lean.norm())?))
 }
 
 /// Whether the affine map of the first's range onto the second's (onto it reversed when
