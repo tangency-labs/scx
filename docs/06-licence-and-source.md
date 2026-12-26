@@ -52,6 +52,10 @@ Rules that follow, until Brett says otherwise:
   with Claude, and offers it to SCX under the Apache License, Version 2.0 (statement of 2026-12-26). The
   statement also covers their other code in Fushimi. It does not cover code of inari, from which Fushimi
   is a fork (Copyright (c) 2020 Masashi Mizuno), and none of that is here.
+- The fast paths of `sin`, `cos` and `sin_cos` (`crates/scx-num/src/fmath/wave.rs` and `wave_table.rs`) were
+  written for this repository. No code, constant or table is copied from Fushimi, Rattle or CORE-MATH. The
+  method, a table of sines and short series of the rest, is well known, and these three also use it. The
+  table and the parts of `pi/128` were computed with exact rational numbers.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101

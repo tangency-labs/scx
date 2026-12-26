@@ -1,5 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! `sin`, `cos`, `sin_cos` and `tan`.
+//! `tan`, and the paths of `sin`, `cos` and `sin_cos` for the arguments that their fast paths
+//! (in `wave`) leave: `sin_rare`, `cos_rare` and `sin_cos_rare`. They are the whole functions
+//! from before the fast paths, and give the same results for every argument.
 //!
 //! Reduction to `x = n pi/2 + y` with `|y| <= pi/4` (a hair over is harmless): below
 //! `2^20` by Cody-Waite with `pi/2` in four pieces (152 bits); above, by Payne-Hanek with
@@ -191,8 +193,11 @@ const RED_ABS: f64 = 1.1754943508222875e-38;
 /// Below this, `sin x` rounds to `x` and `cos x` to 1.
 const TINY: f64 = 7.450580596923828e-9; // 2^-27
 
-/// `sin(x)`.
-pub(super) fn sin(x: f64) -> f64 {
+/// `sin(x)`, where the rounding test of `wave::sin` fails, and for the arguments that it does
+/// not take.
+#[cold]
+#[inline(never)]
+pub(super) fn sin_rare(x: f64) -> f64 {
     if !x.is_finite() {
         return f64::NAN;
     }
@@ -203,8 +208,10 @@ pub(super) fn sin(x: f64) -> f64 {
     sin_quadrant(x, 0, n, y)
 }
 
-/// `cos(x)`, as `sin(x + pi/2)`.
-pub(super) fn cos(x: f64) -> f64 {
+/// `cos(x)`, as `sin(x + pi/2)`, like [`sin_rare`].
+#[cold]
+#[inline(never)]
+pub(super) fn cos_rare(x: f64) -> f64 {
     if !x.is_finite() {
         return f64::NAN;
     }
@@ -275,8 +282,10 @@ pub(super) fn fast_cos(y: (f64, f64)) -> (f64, f64) {
     fast_two_sum(c, lo)
 }
 
-/// `(sin x, cos x)`.
-pub(super) fn sin_cos(x: f64) -> (f64, f64) {
+/// `(sin x, cos x)`, like [`sin_rare`].
+#[cold]
+#[inline(never)]
+pub(super) fn sin_cos_rare(x: f64) -> (f64, f64) {
     if !x.is_finite() {
         return (f64::NAN, f64::NAN);
     }
@@ -348,10 +357,11 @@ mod tests {
     use super::*;
     use crate::hash::Rng;
 
-    /// `cos`, `sin`, `sin_cos` and `tan` against their slow paths alone, bit for bit.
+    /// `cos_rare`, `sin_rare`, `sin_cos_rare` and `tan` against their slow paths alone, bit for
+    /// bit.
     fn check(x: f64, st: &mut Stats) {
-        let (s, c) = sin_cos(x);
-        for (quarters, got, paired) in [(1, cos(x), c), (0, sin(x), s)] {
+        let (s, c) = sin_cos_rare(x);
+        for (quarters, got, paired) in [(1, cos_rare(x), c), (0, sin_rare(x), s)] {
             let want = if !x.is_finite() {
                 f64::NAN
             } else if x.abs() < TINY {

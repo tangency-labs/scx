@@ -134,6 +134,9 @@ mod root;
 #[rustfmt::skip]
 mod tables;
 mod trig;
+mod wave;
+#[rustfmt::skip]
+mod wave_table;
 
 /// `e^x`.
 #[inline]
@@ -224,21 +227,21 @@ pub fn log10(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn sin(x: f64) -> f64 {
-    trig::sin(x)
+    wave::sin(x)
 }
 
 /// The cosine, of any finite argument (reduced exactly).
 #[inline]
 #[must_use]
 pub fn cos(x: f64) -> f64 {
-    trig::cos(x)
+    wave::cos(x)
 }
 
 /// `(sin x, cos x)`, sharing one reduction.
 #[inline]
 #[must_use]
 pub fn sin_cos(x: f64) -> (f64, f64) {
-    trig::sin_cos(x)
+    wave::sin_cos(x)
 }
 
 /// `(sin x, cos x)` of a finite `x`, each as three doubles whose exact sum is within `2^-150` of

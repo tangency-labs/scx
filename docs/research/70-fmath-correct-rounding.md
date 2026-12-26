@@ -199,6 +199,44 @@ The old `2^-63` middle kernel was replaced. As a middle stage its `2^-64.5` radi
 of calls to the fallback. `sin` now takes the fast path, which only `cos` had before. `tan`
 divides the fast pair and runs the same test.
 
+**12-26: `sin`, `cos` and `sin_cos` have a fast path of their own**, in `wave.rs`, for `|x| <= 2048`. The
+text above holds for `tan`, and for `sin_rare`, `cos_rare` and `sin_cos_rare` in `trig.rs`. These three are
+the functions from before, with the same code. They take the arguments that the fast path leaves.
+
+- **The reduction** is `x = k pi/128 + y + yl`, with `pi/128` in three parts. The first two products with `k`
+  are exact, and so is the first difference. The size of `y + yl` is about `pi/256` at most.
+- **The table** has the sine of each multiple of `pi/128` for a full turn. The cosine is 64 entries further.
+  So the quadrant needs no branch.
+- **The sum** is `s + c y`, exact in two parts, and small terms: `c (sin(y) - y) - s (1 - cos(y))`. Doubles are
+  enough for them.
+- **The bound** is `80 2^-68` of the result. The rounding test allows `127 2^-68`.
+- **What the fast path leaves.** The rounding test fails for less than 1 in 100 arguments in `[-4, 4]`. A
+  result below `2^-27` also goes to the function from before, and so does an argument above 2048.
+- **The last phase does not change.** `accurate::sin_quadrant` takes what the two double-double phases leave:
+  128 bits, and then 512. It is the same code as before.
+- **What decides at the limit.** No result is a midpoint of two doubles (§5), so some precision decides each
+  argument. It is not proved that 512 bits are sufficient for each double. Of the 1,000 vendored worst
+  cases of each function, 128 bits decide 487 (`sin`) and 488 (`cos`), and 512 bits decide all others. If
+  512 bits did not decide, `ziv` would return its 512-bit value rounded, as for every function.
+- **The time has a limit.** A call of `sin` or `cos` makes at most two evaluations, at 128 and at 512 bits. A
+  call of `sin_cos` makes at most two for each of its results. The functions before had the same limit.
+  The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 13 µs on x86-64 and 42 µs on
+  wasm32, for each of the three functions, before and now.
+- **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `trig-1`. A value that the fast path returns is the
+  double nearest to the true value. The proof covers all functions of `wave.rs` and its table, on the
+  targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts.
+- **What is not proved.** The three `*_rare` functions and `accurate::sin_quadrant` as they are here (the
+  repository has proofs of later texts of them), and the product without an FMA, `two_prod_split`, which
+  wasm32 uses. Tests cover these parts.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part trig --scx SCX`
+  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+  Rattle, and its `README.md` says how to build it.
+- **The source.** The fast path was written for this repository. `docs/06-licence-and-source.md` has an entry.
+- **Seen.** The functions before and these agree bit for bit on 100 million inputs for each function on x86-64,
+  101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`. These include the vendored worst cases.
+  The `sin`, `cos` and `sin_cos` rows of §6 are of the functions before.
+
 ### 4.4 `asin`, `acos`, `atan`, `atan2`
 
 | path | bound | radius | seen |
