@@ -588,6 +588,20 @@ fn a_wall_witness_excludes_an_adjacent_polynomial_cap() -> Result<(), Error> {
 }
 
 #[test]
+fn plane_support_needs_exact_orthogonality_and_the_correct_side() {
+    let w = Point3::new(1., 2., 0.);
+    let p = Point3::new(1., 2., 1.);
+    let check = |q, hit| support::plane_beyond(&Frame::WORLD, q, hit);
+    assert!(check(p, w));
+    assert!(!check(w, w));
+    assert!(!check(Point3::new(1_f64.next_up(), 2., 1.), w));
+    assert!(!check(Point3::new(1., 2_f64.next_down(), 1.), w));
+    let tiny = f64::from_bits(1);
+    assert!(check(p, Point3::new(1., 2., tiny)));
+    assert!(!check(p, Point3::new(1., 2., -tiny)));
+}
+
+#[test]
 fn rational_support_requires_both_control_nets() -> Result<(), Error> {
     let p = Point3::new(0., 1., 0.);
     let w = Point3::new(0.1, 1., 0.);

@@ -48,6 +48,17 @@ pub(super) fn control_hull(
     Ok(true)
 }
 
+// The same supporting half-space test for an entire plane. Use both
+// stored parametric directions directly. A rounded normal need not be
+// exactly perpendicular to either one. This includes a tie on the rim.
+pub(super) fn plane_beyond(frame: &scx_num::frame::Frame, p: Point3, w: Point3) -> bool {
+    use scx_num::predicates::{angle_dot_sign, dot_sign};
+    p != w
+        && dot_sign(w, p, frame.x().as_vec()).is_eq()
+        && dot_sign(w, p, frame.y().as_vec()).is_eq()
+        && angle_dot_sign(w, frame.origin(), p).is_le()
+}
+
 fn offset(p: Point3, origin: Point3) -> [Ivl; 3] {
     let delta = |x, y| Ivl::from(x).sub_ulp(Ivl::from(y));
     [

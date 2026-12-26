@@ -53,11 +53,37 @@ fn straight_wall_distances_survive_rational_step_import() -> Result<(), String> 
         [1.5, 0.75, 1.25],
         [2.25, 1.5, 2.75],
         [1.5, 2.25, 2.75],
+        // The projection is shared by a planar wall and a rational cap.
+        [0.75, 1.5, 1.5],
+        [0.75, 1.5, 0.75],
     ] {
         let d = solid
             .query(p, &mut Budget::new(50_000), &stop)
             .map_err(explain)?;
         assert_eq!(d.to_bits(), 0.25_f64.to_bits(), "{p:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn near_cap_foot_does_not_hide_the_closer_inside_wall() -> Result<(), String> {
+    let solid = saddle()?;
+    let stop = Stop::new();
+    // The upper cap foot is near its y=1 trim. The query is on the
+    // material side so its wall witness cannot separate the cap hull.
+    let p = [1.5, 1.03125, 1.25];
+    let mut budget = Budget::new(50_000);
+    let d = solid.query(p, &mut budget, &stop).map_err(explain)?;
+    assert_eq!(d.to_bits(), (-0.03125_f64).to_bits());
+    assert_eq!(
+        solid.query(p, &mut Budget::new(budget.used() - 1), &stop),
+        Err(scx_field::Error::Limit)
+    );
+    // Even a resolved minimum cannot settle the sign in the coincidence band.
+    let almost_on = [1.5, 1_f64.next_up(), 1.25];
+    assert_eq!(
+        solid.query(almost_on, &mut Budget::new(50_000), &stop),
+        Err(scx_field::Error::Unknown)
+    );
     Ok(())
 }

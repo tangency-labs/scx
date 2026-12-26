@@ -18,8 +18,9 @@ radius and a radius that admits the surviving minimum.
 
 `scx_bodyq::excludes_interior_minimum` asks whether every interior minimum
 is strictly beyond a supplied radius. It leaves boundary distances to the
-caller. The native field adapter uses it only after an exterior foot and
-a completed rim search. Its radius includes the upper distance to the
+caller. The native field adapter uses it after a completed rim search
+for an exterior foot or a spline foot in the trim coincidence band.
+Its radius includes the upper distance to the
 selected witness, the coincidence zone and the recorded rim accuracy.
 
 For a point p and a differentiable surface S, both partial derivatives
@@ -112,8 +113,7 @@ guarantee for other models, readers or builds.
 
 ## A witness on the supporting plane of a control hull
 
-The stationary test requires an exterior foot. A different, sufficient
-condition also works when inversion puts the foot near a trim. Suppose
+One sufficient condition needs no subdivision. Suppose
 the numerical search found the boundary witness w for query p and has
 compared the rim candidates. For a polynomial spline, test every control
 point c against the plane through w normal to p − w. Require
@@ -131,9 +131,33 @@ is t. Taking t as the least positive subnormal and subtracting first
 in floating point gives a false tie. The regression checks both signs.
 
 The test requires a UV cover inside the domain and charges work for each
-control visited. It skips rational nets because the stored Cartesian
-points and weighted coordinates may be rounded separately. Failure of
-this test leaves the previous distance checks in place.
+control visited. A failed support test leaves the other checks in place.
+
+### Positive weights and a shared rim
+
+A rational spline stores Cartesian controls P and numerators H with
+positive weights r. The two representations can round separately.
+Check every P as above and additionally charge and test every H with
+`scx_num::predicates::homogeneous_angle_dot_sign`. The condition is
+(H − r w) · (p − w) ≤ 0. Dividing by positive r gives the same
+half-space test for H/r. The normalized products of the basis functions
+and weights are nonnegative and sum to one throughout the domain.
+
+The predicate retains the exact products and differences. With w.x
+equal to binary64 0.1 and p.x = 0, the control H.x = 1 with r = 10 lies
+strictly on the query side when all other coordinates tie. Both ordinary
+division by 10 and ordinary multiplication of w.x by 10 hide this.
+
+For a planar wall sharing a rim with the cap, apply the same inequality
+to the plane origin and require p − w to be exactly orthogonal to both
+stored parametric directions. The inequality then holds for every point
+of the plane, including equality at the shared rim.
+
+When the query is inside the solid its wall witness can fail to separate
+the cap controls. A spline foot classified `Near` has already caused the
+edge search to run. In this case use the stationary test over all retained
+cells, including the possible interior foot near the trim. Every cell must
+resolve. A failed proof or an ambiguous sign can still give `Unknown`.
 
 ## Through-opening experiment
 
@@ -158,3 +182,40 @@ centre and 256 Halton points (bases 2, 3, 5 from index 1) in
 independent OCC membership and minimum distance over the exchanged
 faces to within 1e-15 mm in this run. The previous 331 signed values
 were unchanged. The other drafts supply these experimental inputs only.
+
+## Weighted STEP checks
+
+The regression in `crates/scx-hybrid/tests/rational.rs` reads a six-face
+STEP solid. Both caps have 3 × 3 biquadratic nets with P sampled at
+x,y ∈ {1, 1.5, 2} from xy and xy − 0.75. Each centre weight is 1.5 and
+the perimeter weights are 1. The changed interior is rational. The four
+wall boundaries remain straight. At (1.5, 1.03125, 1.25) the wall is
+0.03125 mm away on the material side. The upper cap foot is near its
+trim and the stationary test excludes a closer cap point.
+
+A second experiment changes only the two 18 × 18 cap weight grids of
+the #513 layer before the through cut. For zero-based i,j use
+1 + i(17 − i)j(17 − j)/32768. Remove the original validation properties
+after changing the surfaces.
+
+For each layer probe both (a ± g,t,at − d) and its x,y swap. Take a = 1
+or 2, move outwards by g ∈ {1/32, 1/4}, use t = 1 + k/8 for k = 1…7
+and d = j/8 for j = 1…5. The small layer adds two rim probes at
+(0.75, 1.5, z) for z = 0.75 and 1.5. Also take Halton triples (u,v,h)
+in bases 2, 3 and 5 from index 1. Use x = 0.875 + 1.25u,
+y = 0.875 + 1.25v and z = xy − 1 + 1.25h. All lengths are in mm.
+
+| Net | Wall and rim | Halton | Answered on #514 | Answered here |
+| --- | ---: | ---: | ---: | ---: |
+| 3 × 3 | 282 | 1024 | 567 | 1305 |
+| 18 × 18 | 280 | 256 | 162 | 536 |
+
+Both builds used the same metered native query with 50 million units per
+point. All 729 earlier answers were bitwise unchanged. All 562 wall and
+rim distances equalled g exactly. A separate Open CASCADE import through
+CadQuery 2.6.1 and OCP 7.8.1.1 checked membership and minimum distance
+over the faces. All 1841 returned signs agreed and the maximum absolute
+difference was below 1.12e-15 mm. The remaining point on the small layer
+was classified on the lower cap with a nonzero numerical gap. The adapter
+declined to assign a sign. These are sample comparisons on two solids.
+The results supply no general error bound for signed distance or toolpaths.
