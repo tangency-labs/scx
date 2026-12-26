@@ -365,3 +365,94 @@ fn look_left() {
         eprintln!("LEFT wall {t} built {}", made.is_ok());
     }
 }
+
+/// A groove whose right wall leans out at 45 degrees under a cone of 60 degrees that stands on the
+/// top, its foot 0.1 from the rim.
+#[test]
+fn look_cone() {
+    let run = |t: f64| {
+        let slope = 60f64.to_radians();
+        let (foot, high) = (6.0, 6.0);
+        let yc = 26.1 + foot;
+        let base = block([0.0; 3], [50.0, 60.0, 20.0]);
+        let cone = crate::sc_b12::with_cx(|cx| {
+            scx_make::cone(
+                &crate::sc_b12::at([25.0, yc, 20.0]),
+                [mm(foot), mm(foot - high / slope.tan())],
+                mm(high),
+                cx,
+            )
+            .unwrap()
+            .body
+        });
+        let f = crate::sc_b12::frame([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let g = crate::sc_b12::extrude_in(
+            &f,
+            crate::sc_b12::polygon(&[
+                [20.0, 12.0],
+                [34.0, 12.0],
+                [26.0, 20.0],
+                [26.0, 40.0],
+                [20.0, 40.0],
+            ]),
+            Vec::new(),
+            -1.0,
+            51.0,
+        );
+        let b = cut(&union(&base, &cone), &g);
+        let b = cut(&b, &cylinder([25.0, 4.0, 12.0], [0.0, 0.0, 1.0], 3.0, 30.0));
+        // The block's part, in closed form, less the hole's; then the cone's column, by its height.
+        let long = 50.0 - 2.0 * t;
+        let q = 2f64.sqrt() * t;
+        let (lo, hi) = (12.0 - t, 20.0 - t);
+        let low = (60.0 - 2.0 * t) * (lo - t);
+        let mid = (hi - lo) * (20.0 - 2.0 * t + 60.0 - t - 46.0 - q) + 0.5 * (hi * hi - lo * lo);
+        let n = 400_000;
+        let h = high / f64::from(n);
+        let column = |stays: bool| -> f64 {
+            (0..n)
+                .map(|i| {
+                    let z = 20.0 - t + h * (f64::from(i) + 0.5);
+                    let r = foot - t / slope.sin() - (z - 20.0) / slope.tan();
+                    let wall = if stays && z > 20.0 {
+                        -100.0
+                    } else {
+                        46.0 + q - z
+                    };
+                    h * (0.5 * PI * r * r + half(r, (yc - wall).clamp(-r, r)) * 2.0 - 0.0)
+                })
+                .sum()
+        };
+        let base = (low + mid) * long - 8.0 * disc_in_box(3.0 + t, 20.0, t - 4.0, 20.0);
+        let (want, thin) = (base + column(false), base + column(true));
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = shell(&b, &[], mm(-t), Join::Extend, &mut cx);
+        let who = std::thread::current().name().map(str::to_owned);
+        match made {
+            Ok(m) => eprintln!(
+                "CONE {who:?} wall {t}: off by {:.6} of {want:.6}; a cap that stays gives {:.6} more",
+                vol(&b) - vol(&m.body) - want,
+                thin - want
+            ),
+            Err(e) => eprintln!(
+                "CONE {who:?} wall {t}: REFUSED {}",
+                format!("{e:?}").chars().take(160).collect::<String>()
+            ),
+        }
+    };
+    for name in ["all-stay", "judged"] {
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                for t in [1.0, 1.5, 2.0] {
+                    run(t);
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}

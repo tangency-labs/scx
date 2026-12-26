@@ -5798,6 +5798,10 @@ impl Work<'_, '_> {
         let Some(mut hits) = self.crossings(c, s, old, corners)? else {
             return Ok(None);
         };
+        eprintln!(
+            "LOOK hits from {old:?} {hits:?} into {} touching {touching:?}",
+            into.len()
+        );
         let run = match run {
             Some(OnRun::Never(run)) => {
                 hits.retain(|&(t, _, _)| !self.on_run(c, run, t));
@@ -5823,6 +5827,7 @@ impl Work<'_, '_> {
         // its faces' old domains, the tee's round, PF2571), and hits that overrun alike all
         // stay: the order below decides among the rest as before (on the run, nearest the
         // old point, `prefer`).
+        eprintln!("LOOK hits kept by side {}", hits.len());
         if !touching.is_empty() && hits.len() > 1 {
             let mut past = Vec::with_capacity(hits.len());
             for (_, p, _) in &hits {
@@ -5832,6 +5837,7 @@ impl Work<'_, '_> {
                 }
                 past.push((worst, p.distance(old)));
             }
+            eprintln!("LOOK past {past:?}");
             let tol = self.tol;
             let gives_way = |&(over, near): &(f64, f64)| {
                 past.iter()
