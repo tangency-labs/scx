@@ -171122,12 +171122,25 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - **Left in**, and refused by name where the result holds one of its walls turned round: a feature that closes while another one that opens from it
   stays (a recess over its stem, a pit round a boss or across a bore), and a neck by which the rest hangs together. Those close rightly one way
   across and are refused both ways, where the count is wrong.
-- **Not convex, two faces on one plane, a mouth on another outline:** as before, and closed both ways across still wrong without a word: a
-  6 x 6 hole with one wall split in two on its plane, walls in by 4, is left 2 x 2 (71880 for 72000).
+- **Not convex, two faces on one plane that go differently far, a mouth on another outline:** as before, and can be wrong without a word:
+  a 6 x 6 hole with its walls split in three, in by 3 and the middle third by 4, leaves 71960 for 72000.
   Not cured by the count: a result face covered only by faces that looked the other way, each with an edge turned round between two
-  that look at each other, was refused in a trial. That caught this hole and also refused right bodies, so it is not here.
+  that look at each other, was refused in a trial. That also refused right bodies, so it is not here.
 - **What is left is measured between the planes** as they are recorded, not between corners, which lie on them only to the resolution, and
   something is left only where one point clears every side by half the zone, read exactly. Rounding, which grows with the body, picks
   the sides and the points and decides nothing.
 - **Moves that `grows` takes** keep their stages (PF8509). The stages split at 0.31, 0.5 and 0.618, and this in place of the stages, give the same volumes in 6153 rows.
 - **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and three in `reach.rs`.
+
+## PF10050 as built (2026-12-26): a wall split into pieces on its plane is one wall
+
+- **What was wrong.** `gone.rs` read no feature with two faces on one plane, so a hole with split walls that closed both ways came back
+  turned inside out: 71880 for 72000 with walls in by 4.
+- **Now** pieces on one plane that go equally far, or all stand, count as one wall, and the hole closes as one with whole walls does.
+  Every piece stays in the list of planes; equal half-spaces change nothing in what they have in common.
+- **Partly picked, or picked with different distances:** apart, and as before.
+- **Survey**, 888 answers before and after, as it stands, turned and as nets, both proof modes: 84 wrong ones are right (36 with all pieces
+  moved, 48 with a split wall that stands), 28 with different distances are wrong as before, no right one lost.
+- **The pin** builds such a hole while it is open and refuses every closing of it, whole or split, so there was no route to port.
+- **Tests**: three in `scx-offset/tests/gone_by_its_own_walls.rs`, for walls split in two, in three and by a patch round the corners, and one
+  for pieces that part.
