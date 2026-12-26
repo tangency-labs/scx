@@ -470,7 +470,11 @@ pub(crate) fn cavity(
         .into_iter()
         .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
         .collect();
-    match split(body, opened, thickness, join, pieces, &[], cx) {
+    let made = split(body, opened, thickness, join, pieces, &[], cx);
+    if let Err(Unsplit::Step(e)) = &made {
+        eprintln!("LOOK step {e:?}");
+    }
+    match made {
         Ok(made) => Ok(Some(made)),
         Err(Unsplit::NoFeature) => Ok(None),
         Err(Unsplit::Step(e)) => kept(e),
@@ -633,7 +637,9 @@ fn split(
             .filter(|f| !stay.contains(f))
             .map(|f| (f, out))
             .collect();
+        eprintln!("LOOK caps stay {stay:?}");
         let grown = offset_body_by(&b, &b_asks, join, cx)?;
+        eprintln!("LOOK grown");
         let grown = crate::apex::capped(&b, &b_asks, join, grown, cx)?;
         made.report.extend(grown.report);
         let less = solid_boolean(&made.body, &grown.body, BooleanOp::Subtract, cx)
@@ -669,6 +675,10 @@ fn resting(
         let Some(plane) = outward_plane(cap) else {
             continue;
         };
+        if std::thread::current().name() == Some("all-stay") {
+            stay.insert(cap.id());
+            continue;
+        }
         let mut clear = true;
         for &w in &walls {
             clear = clear && !leans_past(w, plane, stop)?;

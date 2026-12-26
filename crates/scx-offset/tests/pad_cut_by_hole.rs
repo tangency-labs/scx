@@ -177,3 +177,173 @@ fn a_pad_a_hole_cuts_is_shelled_as_by_hand() {
 fn a_pad_a_hole_cuts_is_shelled_as_by_hand_sampled() {
     shells(Proofs::Sample);
 }
+
+/// The area of the disc of radius `r` about `(c, c)` in the quadrant `x <= t, y <= t`.
+fn corner_bite(r: f64, c: f64, t: f64) -> f64 {
+    let n = 400_000;
+    let (lo, hi) = (c - r, t.min(c + r));
+    if hi <= lo {
+        return 0.0;
+    }
+    let h = (hi - lo) / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let x = lo + h * (f64::from(i) + 0.5) - c;
+            let s = (r * r - x * x).max(0.0).sqrt();
+            h * (t.min(c + s) - (c - s)).max(0.0)
+        })
+        .sum()
+}
+
+#[test]
+fn look_boss() {
+    let up = [0.0, 0.0, 1.0];
+    let (doc, stop) = (Document::default(), Stop::new());
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let settings = Settings::new().with_proofs(proofs);
+        for t in [1.0, 1.2, 1.5] {
+            for part in [0.1, 0.2, 0.4, 0.5] {
+                // The pocket's corner at (28, 22); the boss's near point `part` walls from it.
+                let (rho, high) = (4.0, 5.0);
+                let c = (part * t + rho) / 2f64.sqrt();
+                let boss = cylinder([28.0 + c, 22.0 + c, TOP], up, rho, high);
+                let b = union(&block([0.0; 3], [50.0, 40.0, TOP]), &boss);
+                let b = cut(&b, &block([22.0, 14.0, TOP - DEEP], [6.0, 8.0, 30.0]));
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = shell(&b, &[], mm(-t), Join::Extend, &mut cx);
+                let r = rho - t;
+                let want = (50.0 - 2.0 * t) * (40.0 - 2.0 * t) * (TOP - 2.0 * t)
+                    - (6.0 + 2.0 * t) * (8.0 + 2.0 * t) * DEEP
+                    + PI * r * r * high;
+                let bite = corner_bite(r, c, t);
+                match made {
+                    Ok(m) => {
+                        let got = vol(&b) - vol(&m.body);
+                        eprintln!(
+                            "ROW {proofs:?} wall {t} gap {part}: got {got:.6} column whole {want:.6} lost {:.6} corner area {bite:.6} height lost {:.4}",
+                            want - got,
+                            (want - got) / bite
+                        );
+                    }
+                    Err(e) => eprintln!(
+                        "ROW {proofs:?} wall {t} gap {part}: REFUSED {}",
+                        format!("{e:?}").chars().take(150).collect::<String>()
+                    ),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn look_boss_table() {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    for pad in [Pad::Square, Pad::Round] {
+        for hole in [Hole::Slot, Hole::Blind, Hole::Through] {
+            for d in [0.0, 0.35, 0.7, 1.0, 1.4] {
+                let b = body(pad, hole, d);
+                for t in [0.1, 0.3, 0.5, 0.8, 1.0, 1.2, 1.5] {
+                    let mut scratch = Scratch::new();
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let made = shell(&b, &[], mm(-t), Join::Extend, &mut cx);
+                    let want = cavity(pad, hole, d, t);
+                    match made {
+                        Ok(m) => eprintln!(
+                            "TAB {pad:?} {hole:?} {d} {t} built off {:.2e}",
+                            vol(&b) - vol(&m.body) - want
+                        ),
+                        Err(e) => eprintln!(
+                            "TAB {pad:?} {hole:?} {d} {t} REFUSED {}",
+                            format!("{e:?}").chars().take(160).collect::<String>()
+                        ),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A groove whose right wall leans out at 45 degrees under a ramp of 60 degrees that rises 0.1
+/// beside its rim, 50 long; its cavity's section by hand, both walls in planes.
+#[test]
+fn look_undercut() {
+    let prism = |pts: &[[f64; 2]], at: f64, long: f64| {
+        let f = crate::sc_b12::frame([at, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        crate::sc_b12::extrude_in(&f, crate::sc_b12::polygon(pts), long)
+    };
+    let run = move |t: f64| {
+        let foot = 26.1;
+        let slope = 60f64.to_radians();
+        let a = prism(
+            &[
+                [0.0, 0.0],
+                [60.0, 0.0],
+                [60.0, 30.0],
+                [foot + 10.0 / slope.tan(), 30.0],
+                [foot, 20.0],
+                [0.0, 20.0],
+            ],
+            0.0,
+            50.0,
+        );
+        let g = prism(
+            &[
+                [20.0, 12.0],
+                [34.0, 12.0],
+                [26.0, 20.0],
+                [26.0, 40.0],
+                [20.0, 40.0],
+            ],
+            -1.0,
+            52.0,
+        );
+        let b = cut(&a, &g);
+        let n = 2_000_000;
+        let h = (30.0 - 2.0 * t) / f64::from(n);
+        let area: f64 = (0..n)
+            .map(|i| {
+                let z = t + h * (f64::from(i) + 0.5);
+                let wall = 46.0 + 2f64.sqrt() * t - z;
+                let ramp = foot + (z - 20.0) / slope.tan() + t / slope.sin();
+                h * if z < 12.0 - t {
+                    60.0 - 2.0 * t
+                } else if z < 20.0 - t {
+                    20.0 - 2.0 * t + (60.0 - t - wall)
+                } else {
+                    60.0 - t - ramp.max(wall)
+                }
+            })
+            .sum();
+        let want = area * (50.0 - 2.0 * t);
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = shell(&b, &[], mm(-t), Join::Extend, &mut cx);
+        let who = std::thread::current().name().map(str::to_owned);
+        match made {
+            Ok(m) => eprintln!(
+                "UND {who:?} wall {t}: off by {:.6} of {want:.6}",
+                vol(&b) - vol(&m.body) - want
+            ),
+            Err(e) => eprintln!(
+                "UND {who:?} wall {t}: REFUSED {}",
+                format!("{e:?}").chars().take(160).collect::<String>()
+            ),
+        }
+    };
+    for name in ["all-stay", "judged"] {
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                for t in [0.5, 1.0, 1.5, 2.0] {
+                    run(t);
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
