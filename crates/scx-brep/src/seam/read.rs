@@ -2770,6 +2770,62 @@ mod tests {
         }
     }
 
+    /// A tube of flat sides whose two ends stand `step` apart at the cut `u = 0`, its period stated by a
+    /// record: a curve that turns back on the far side of the cut is a touch where the ends meet, and
+    /// not where the step takes it out of the seam's reach (review 1315W of row PF9561).
+    #[test]
+    fn a_wall_s_step_at_its_cut_counts_in_a_touch() {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let (a, b) = (-0.01, 0.01);
+        let at = |step: f64| {
+            let round = [
+                (0.0, 0.0),
+                (0.0, 1.0),
+                (-1.0, 0.0),
+                (0.0, -1.0),
+                (0.0, -step),
+            ];
+            let net = round
+                .iter()
+                .flat_map(|&(x, y)| [-1.0, 1.0].map(|z| [2000.0 + x, y, z]))
+                .collect();
+            let us = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+            let vs = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+            let wall = NurbsSurface::new(us, vs, Net::new(5, 2, net).unwrap(), None)
+                .and_then(|n| n.with_stated_period(ParamAxis::U))
+                .unwrap();
+            let piece = SeamPiece::new(
+                &Surface::Nurbs(Arc::new(wall)),
+                &Line::new(Point3::new(2000.0, 0.0, 0.0), Vec3::Z)
+                    .unwrap()
+                    .into(),
+                exact(&Curve2::Line(
+                    Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap(),
+                )),
+                over(-0.5, 0.5),
+                REACH,
+            );
+            let u = bernstein(|t| -0.5 * t * t - 1e-9, a, b);
+            // the curve stands 3.9e-6 off its pcurve's points, that are `step` below the seam
+            let knots = || KnotVector::new(3, [[a; 4], [b; 4]].concat()).unwrap();
+            let z = |i: usize| a + (b - a) * [0.0, 1.0, 2.0, 3.0][i] / 3.0;
+            let three = (0..4)
+                .map(|i| [2000.0, u[i] - step - 3.9e-6, z(i)])
+                .collect();
+            let two = (0..4).map(|i| [u[i], z(i)]).collect();
+            let r = (
+                Curve::Nurbs(Arc::new(NurbsCurve::new(knots(), three, None).unwrap())),
+                Curve2::Nurbs(Arc::new(NurbsCurve::new(knots(), two, None).unwrap())),
+            );
+            read(&piece, &r, (a, b), 4e-6, [None; 2])
+        };
+        let met = proved(at(0.0));
+        let turns: Vec<Turn> = met.events.iter().map(|e| e.turn).collect();
+        assert_eq!(turns, [Turn::Touch { side: -1.0 }], "{met:?}");
+        let got = at(9e-6);
+        assert!(is_undecided(&got), "{got:?}");
+    }
+
     /// A curve that leaves the seam from its end so slowly that its gap lets it cross again a
     /// millimetre on is undecided, though its pcurve does not.
     #[test]
