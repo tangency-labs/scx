@@ -3575,7 +3575,7 @@ impl Work<'_, '_> {
                 c.clone()
             } else {
                 match self.edge_section(e, a, b, &boxed(&corners)?)? {
-                    NewCurve::Coincident => self.ruling(e, a, b)?,
+                    NewCurve::Coincident => self.ruling(e, a, b, &boxed(&corners)?)?,
                     c => c,
                 }
             };
@@ -4329,11 +4329,63 @@ impl Work<'_, '_> {
         }
     }
 
+    /// The straight generator at a split pinned by one stationary seam.
+    /// A cone is linear in v at fixed u. Keep the old direction along
+    /// the split and let the other end be cut by its adjoining support.
+    fn seam_ruling(
+        &mut self,
+        e: EdgeId,
+        cone: &Surface,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Line>, LocalError> {
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let mut anchor = None;
+        for at in [edge.start(), edge.end()] {
+            for seam in at.edges().filter(|other| other.id() != e) {
+                let fins = self.around(seam.id())?;
+                let &[a, b] = fins.as_slice() else { continue };
+                if a != b || self.new.contains_key(&a) {
+                    continue;
+                }
+                let EdgeShape::Curve { curve, .. } = seam.shape() else {
+                    continue;
+                };
+                if anchor.is_some() {
+                    return Ok(None);
+                }
+                anchor = Some((curve, at.point()));
+            }
+        }
+        let Some((seam, old)) = anchor else {
+            return Ok(None);
+        };
+        let Some(p) = self.hit(seam, cone, old, corners)? else {
+            return Ok(None);
+        };
+        let (uv, miss) = self.foot(cone, p)?;
+        if miss > self.tol || cone.normal(uv, SIDES).is_none() {
+            return Ok(None);
+        }
+        let Some(mut dir) = cone.jet::<1>(uv, SIDES).get(0, 1) else {
+            return Ok(None);
+        };
+        if (edge.end().point() - edge.start().point()).dot(dir) < 0. {
+            dir = -dir;
+        }
+        Ok(Some(Line::new(cone.point(uv), dir)?))
+    }
+
     /// The new curve of `e` between two faces of one surface that still are after the
     /// replacement (a wall in pieces, as between two others that touch it): a straight edge's
     /// line through the feet of its ends, where the old middle's foot is on it too. Any other
     /// is [`NewCurve::Coincident`], which closes no gap.
-    fn ruling(&mut self, e: EdgeId, a: FaceId, b: FaceId) -> Result<NewCurve, LocalError> {
+    fn ruling(
+        &mut self,
+        e: EdgeId,
+        a: FaceId,
+        b: FaceId,
+        corners: &[Point3; 8],
+    ) -> Result<NewCurve, LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve {
             curve: curve @ Curve::Line(_),
@@ -4345,6 +4397,15 @@ impl Work<'_, '_> {
         let s = self.surface_of(a)?.clone();
         if s != *self.surface_of(b)? || matches!(s, Surface::Plane(_)) || !is_analytic(&s) {
             return Ok(NewCurve::Coincident);
+        }
+        // A seam on a fixed neighbour determines where the divider meets
+        // that neighbour. The feet of the old ends can have different
+        // longitudes on a moved cone. Their chord is then not a ruling,
+        // even when its middle is close to the surface.
+        if matches!(s, Surface::Cone(_))
+            && let Some(line) = self.seam_ruling(e, &s, corners)?
+        {
+            return Ok(NewCurve::Given(Curve::Line(line)));
         }
         let mut feet = [Point3::ORIGIN; 3];
         for (foot, t) in feet
@@ -6123,12 +6184,13 @@ impl Work<'_, '_> {
     /// section winds round more than once (a helix on a cylinder, a thread's flank moved
     /// against its root, row PF3146: one piece per turn, the edge running over several). Each
     /// joint is C0 at the shared point; the joined curve's deviation is the largest of its
-    /// pieces' where they were sampled. `None` where no such run holds both ends.
+    /// pieces' where they were sampled. `None` where no such run holds both ends. A stop or
+    /// exhausted budget while locating either end interrupts the whole search.
     fn across_joint(
         &mut self,
         pieces: &[IntersectionCurve],
         ends: [Point3; 2],
-    ) -> Option<(Curve, Option<Taken>)> {
+    ) -> Result<Option<(Curve, Option<Taken>)>, LocalError> {
         let tol = self.tol;
         // A clamped NURBS piece whose span is its whole domain.
         let whole = |pc: &IntersectionCurve| -> Option<Arc<NurbsCurve<3>>> {
@@ -6140,10 +6202,13 @@ impl Work<'_, '_> {
                 && (d.max() - pc.span.max()).abs() <= f64::EPSILON * (1.0 + d.max().abs()))
             .then(|| Arc::clone(n))
         };
-        let holds = |w: &mut Self, c: &Curve, p: Point3| -> bool {
-            w.feet
-                .invert(c, p, None, w.budget, w.stop)
-                .is_ok_and(|i| i.foot().distance <= tol)
+        let holds = |w: &mut Self, c: &Curve, p: Point3| -> Result<bool, LocalError> {
+            match w.feet.invert(c, p, None, w.budget, w.stop) {
+                Ok(i) => Ok(i.foot().distance <= tol),
+                Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => Err(e.into()),
+                // A piece with no foot misses the end.
+                Err(_) => Ok(false),
+            }
         };
         // Whether piece `x`'s end runs into piece `y`'s start.
         let runs_into = |x: &IntersectionCurve, y: &IntersectionCurve| {
@@ -6176,7 +6241,7 @@ impl Work<'_, '_> {
                 continue;
             }
             for (end, held) in ends.iter().zip(&mut at) {
-                if holds(self, &pc.curve, *end) {
+                if holds(self, &pc.curve, *end)? {
                     held.push(k);
                 }
             }
@@ -6219,35 +6284,54 @@ impl Work<'_, '_> {
                 let Some(chain) = chain else {
                     continue;
                 };
-                let nets: Vec<Arc<NurbsCurve<3>>> = chain
-                    .iter()
-                    .filter_map(|&k| pieces.get(k).and_then(whole))
-                    .collect();
-                let Some((first, rest)) = nets.split_first() else {
-                    continue;
-                };
-                let one = rest
-                    .iter()
-                    .try_fold(NurbsCurve::clone(first), |acc, n| acc.joined(n, tol));
-                let Ok(one) = one else { continue };
-                let joint = Curve::Nurbs(Arc::new(one));
-                if !(holds(self, &joint, ends[0]) && holds(self, &joint, ends[1])) {
-                    continue;
-                }
-                let dev = self.sampled.as_ref().and_then(|s| {
-                    nets.iter()
-                        .filter_map(|n| {
-                            s.curves
-                                .iter()
-                                .find(|(c, _)| Arc::ptr_eq(c, n))
-                                .map(|&(_, d)| d)
+                // A seam can put an end on two pieces. The first run
+                // between the ends may then give only the complementary
+                // arc. On a simple cycle keep both arcs and let the face
+                // normals choose the run, as for an unsplit section.
+                // Keep the open run if the rest cannot be joined.
+                let cycle = (i != j && chain.len() < pieces.len())
+                    .then(|| round(i))
+                    .flatten()
+                    .filter(|path| path.len() > chain.len() && path.contains(&j))
+                    .filter(|path| {
+                        path.iter().all(|&k| {
+                            pieces.get(k).is_some_and(|a| {
+                                pieces.iter().filter(|b| runs_into(a, b)).count() == 1
+                                    && pieces.iter().filter(|b| runs_into(b, a)).count() == 1
+                            })
                         })
-                        .reduce(Taken::join)
-                });
-                return Some((joint, dev));
+                    });
+                for chain in cycle.iter().chain([&chain]) {
+                    let nets: Vec<Arc<NurbsCurve<3>>> = chain
+                        .iter()
+                        .filter_map(|&k| pieces.get(k).and_then(whole))
+                        .collect();
+                    let Some((first, rest)) = nets.split_first() else {
+                        continue;
+                    };
+                    let one = rest
+                        .iter()
+                        .try_fold(NurbsCurve::clone(first), |acc, n| acc.joined(n, tol));
+                    let Ok(one) = one else { continue };
+                    let joint = Curve::Nurbs(Arc::new(one));
+                    if !(holds(self, &joint, ends[0])? && holds(self, &joint, ends[1])?) {
+                        continue;
+                    }
+                    let dev = self.sampled.as_ref().and_then(|s| {
+                        nets.iter()
+                            .filter_map(|n| {
+                                s.curves
+                                    .iter()
+                                    .find(|(c, _)| Arc::ptr_eq(c, n))
+                                    .map(|&(_, d)| d)
+                            })
+                            .reduce(Taken::join)
+                    });
+                    return Ok(Some((joint, dev)));
+                }
             }
         }
-        None
+        Ok(None)
     }
 
     /// The run across the cuts of `pieces` ([`Self::across_joint`]) from `ends[0]` to
@@ -6266,7 +6350,7 @@ impl Work<'_, '_> {
         if !matches!(through, Curve::Nurbs(_)) || closure(through, self.tol).is_some() {
             return Ok(None);
         }
-        let Some((joint, dev)) = self.across_joint(pieces, ends) else {
+        let Some((joint, dev)) = self.across_joint(pieces, ends)? else {
             return Ok(None);
         };
         let Some(whole) = closure(&joint, self.tol) else {
@@ -6621,7 +6705,7 @@ impl Work<'_, '_> {
                         sampled.touches.insert(e);
                     }
                     Some(pc.curve.clone())
-                } else if let Some((joint, dev)) = self.across_joint(sure, [p0, p1]) {
+                } else if let Some((joint, dev)) = self.across_joint(sure, [p0, p1])? {
                     if let (Some(sampled), Some(dev)) = (self.sampled.as_mut(), dev) {
                         sampled.edges.insert(e, dev);
                     }
@@ -8437,6 +8521,47 @@ mod reach_extent_tests {
             assert_eq!(work.rounds.len(), 1);
             assert_eq!(work.steps(&changed).unwrap().len(), want, "bowed {up}");
         }
+    }
+
+    /// A closed section split into three pieces. The two ends lie inside
+    /// different pieces. A short read of the joined curve must end the
+    /// search, even though there is also an open chain between the ends.
+    #[test]
+    fn an_interrupted_joint_search_is_not_a_missing_section() {
+        let (profile, at) = tiny_ring(0.0);
+        let r = ringed(profile, at, is_bore, -0.005);
+        let arc = |a, b, c| {
+            let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+            let net = NurbsCurve::new(knots, vec![a, b, c], None).unwrap();
+            IntersectionCurve::new(
+                Curve::Nurbs(Arc::new(net)),
+                Extent1d::new(0., 1.).unwrap(),
+                analytic::Contact::Transversal,
+            )
+        };
+        let (a, b, c) = ([0., 0., 0.], [2., 0., 0.], [1., 2., 0.]);
+        let pieces = [
+            arc(a, [1., -1., 0.], b),
+            arc(b, [2., 1., 0.], c),
+            arc(c, [0., 1., 0.], a),
+        ];
+        let ends = [pieces[0].curve.point(0.5), pieces[1].curve.point(0.5)];
+        let ask = |budget: &mut Budget, stop: &Stop| {
+            let mut work = beside_open(&r.body, BTreeMap::new(), r.open, budget, stop);
+            work.across_joint(&pieces, ends)
+        };
+        let stop = Stop::new();
+        let mut full = Budget::unlimited();
+        let (joint, _) = ask(&mut full, &stop).unwrap().unwrap();
+        assert!(closure(&joint, 1e-9).is_some());
+        assert!(full.used() > 0);
+        for limit in [0, full.used() - 1] {
+            let err = ask(&mut Budget::new(limit), &stop).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::Exhausted);
+        }
+        stop.set();
+        let err = ask(&mut Budget::unlimited(), &stop).unwrap_err();
+        assert!(matches!(err, LocalError::Stopped));
     }
 
     /// A bore of radius 1e-4 under a mouth rounded 0.02, `degrees` off tangent at their ring:
