@@ -8,7 +8,7 @@ use scx_num::{
     units::Length,
     vector3d::{Point3, Vec3},
 };
-use scx_nurbs_surface::ParamAxis::{U, V};
+use scx_nurbs_surface::ParamAxis::{self, U, V};
 use scx_surface::Surface;
 
 use crate::{
@@ -30,9 +30,9 @@ const MAX_DEPTH: usize = 16;
 ///
 /// This checks spheres and clamped nonperiodic continuous splines through
 /// degree seven. Apart from the axial sphere shortcut, each closed cell
-/// must lie outside the trim, be too far away or exclude zero from the
-/// range of at least one first partial of squared distance. On a knot
-/// crease this range includes the one-sided slopes from both sides.
+/// must lie outside the trim, be too far away or have a strict descent
+/// direction for squared distance. At a crease the one-sided slopes
+/// must allow descent even on the crease itself.
 /// Subdivision stops after 16 levels or 8192 cells. Unsupported surfaces,
 /// discontinuous knots, missing bounds and unresolved cells return false.
 ///
@@ -238,50 +238,78 @@ struct Search<'a> {
     stop: &'a Stop,
 }
 
-// At a retained interior minimum on a crease the left derivative
-// of squared distance is nonpositive and the right one nonnegative.
-// Neither need vanish. The hull of the two must contain zero. This
-// holds separately in both directions, also where two creases meet.
-//
-// A cell lies within a single knot span. jet1_over cuts at knots
-// *strictly inside* its box, so at each crease endpoint step one
-// representable value into the adjacent span. No other knot can be
-// strictly between the endpoint and that value. Both spans are then
-// enclosed even if the neighbour is only one ulp wide. Use the extra
-// piece only for the jet, never to remove a cell by its trim.
-fn across(lo: f64, hi: f64, creases: &[f64]) -> (f64, f64, u64) {
-    let on = |t| creases.get(creases.partition_point(|x| *x < t)) == Some(&t);
-    let a = on(lo);
-    let b = on(hi);
-    (
-        if a { lo.next_down() } else { lo },
-        if b { hi.next_up() } else { hi },
-        1 + u64::from(a) + u64::from(b),
-    )
+// A cell lies in one smooth span. A positive slope gives descent
+// toward the lower end, a negative one toward the upper end. Only a
+// crease at that end can block descent. Read one representable step
+// beyond it. No other knot can lie strictly inside this strip, even
+// when the adjacent span is just one ulp wide.
+fn neighbour(lo: f64, hi: f64, creases: &[f64], rising: bool) -> Option<(f64, f64)> {
+    let t = if rising { lo } else { hi };
+    if creases.get(creases.partition_point(|x| *x < t)) != Some(&t) {
+        return None;
+    }
+    Some(if rising {
+        (lo.next_down(), lo)
+    } else {
+        (hi, hi.next_up())
+    })
 }
 
 impl Search<'_> {
+    // A crease minimum needs left slope <= 0 and right slope >= 0.
+    // Thus a strict sign on the cell excludes it if the neighbour in
+    // the descent direction has the same sign. Along a transverse
+    // crease both pieces restrict to the same curve by continuity,
+    // so the tangential slope agrees. No diagonal strip is needed,
+    // even at a crossing. Only the original cell goes to the trim test.
+    fn descends(
+        &mut self,
+        cell: Extent2d,
+        axis: ParamAxis,
+        slope: Ivl,
+    ) -> Result<bool, BodyqError> {
+        if !slope.is_finite() || slope.mig() == 0. {
+            return Ok(false);
+        }
+        let rising = slope.lo > 0.;
+        let [u, v] = &self.creases;
+        let span = match axis {
+            U => neighbour(cell.x_min(), cell.x_max(), u, rising),
+            V => neighbour(cell.y_min(), cell.y_max(), v, rising),
+        };
+        let Some((lo, hi)) = span else {
+            return Ok(true);
+        };
+        let strip = match axis {
+            U => Extent2d::from_bounds(lo, cell.y_min(), hi, cell.y_max()),
+            V => Extent2d::from_bounds(cell.x_min(), lo, cell.x_max(), hi),
+        };
+        self.stop.check()?;
+        self.budget.charge(self.piece_work)?;
+        let Some(j) = strip.and_then(|s| self.surface.jet1_over(s)) else {
+            return Ok(false);
+        };
+        let other = (j.p - self.p).dot(match axis {
+            U => j.su,
+            V => j.sv,
+        });
+        Ok(other.is_finite() && if rising { other.lo > 0. } else { other.hi < 0. })
+    }
+
     fn check(&mut self, cell: Extent2d, depth: usize) -> Result<bool, BodyqError> {
         self.stop.check()?;
         if self.left == 0 {
             return Ok(false);
         }
-        let [u, v] = &self.creases;
-        let (u0, u1, nu) = across(cell.x_min(), cell.x_max(), u);
-        let (v0, v1, nv) = across(cell.y_min(), cell.y_max(), v);
-        self.budget.charge(nu * nv * self.piece_work)?;
+        self.budget.charge(self.piece_work)?;
         self.left -= 1;
-        let Some(enclosure) = Extent2d::from_bounds(u0, v0, u1, v1) else {
-            return Ok(false);
-        };
         // d |S - p|² / dt = 2 (S - p) . S_t on each smooth piece.
-        if let Some(j) = self.surface.jet1_over(enclosure) {
+        if let Some(j) = self.surface.jet1_over(cell) {
             let r = j.p - self.p;
             let distance = (r.x.square() + r.y.square() + r.z.square()).sqrt_ulp();
             if (distance.is_finite() && distance.lo > self.limit)
-                || [r.dot(j.su), r.dot(j.sv)]
-                    .iter()
-                    .any(|a| a.is_finite() && a.mig() > 0.)
+                || self.descends(cell, U, r.dot(j.su))?
+                || self.descends(cell, V, r.dot(j.sv))?
             {
                 return Ok(true);
             }

@@ -180,6 +180,36 @@ fn a_knot_crease_can_minimise_without_a_stationary_foot() {
 }
 
 #[test]
+fn a_ridge_in_squared_distance_excludes_both_spans() {
+    // At (1/2,1/2,2) above z=|2u-1|, half the squared-distance
+    // slope in u is 5u+3/2 on the left and 5u-13/2 on the right.
+    // Distance decreases away from the crease. A joined range
+    // contains zero even though the minima are on the outer rim.
+    let s = trough(true);
+    for patch in [&s, &s.swapped()] {
+        let body = sheet(patch, None);
+        let face = body.faces().next().unwrap();
+        let run = |work: &mut Budget| {
+            excludes_interior_minimum(
+                face,
+                Point3::new(0.5, 0.5, 2.),
+                Length::from_mm(2.5),
+                work,
+                &Stop::new(),
+            )
+        };
+        let mut work = Budget::unlimited();
+        assert!(run(&mut work).unwrap());
+        // One call, four uses, five breakpoints and two single-piece cells.
+        assert_eq!(work.used(), 12);
+        assert!(matches!(
+            run(&mut Budget::new(11)),
+            Err(BodyqError::Exhausted { .. })
+        ));
+    }
+}
+
+#[test]
 fn only_the_missing_pole_in_the_axial_direction_can_be_excluded() {
     use scx_num::frame::{Frame, Sense};
     let make = |sense| scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(2.), sense).unwrap();
@@ -237,7 +267,10 @@ fn prove_cut(s: &NurbsSurface<3>, p: Point3, through: f64) {
 fn a_hole_can_exclude_the_only_minimum_on_a_knot_crease() {
     // At the bottom of z=|2x-1| both u-slopes are nonzero. The
     // retained interior after cutting has no local minimum.
-    prove_cut(&trough(true), Point3::new(0.5, 0.5, -0.125), 0.25);
+    let s = trough(true);
+    for patch in [&s, &s.swapped()] {
+        prove_cut(patch, Point3::new(0.5, 0.5, -0.125), 0.25);
+    }
 }
 
 #[test]
@@ -297,9 +330,45 @@ fn adjacent_knots_are_enclosed_without_passing_a_second_line() {
     let lo = 0.5_f64;
     let hi = lo.next_up();
     let lines = [lo.next_down(), lo, hi, hi.next_up()];
-    assert_eq!(across(lo, hi, &lines), (lo.next_down(), hi.next_up(), 3));
-    assert_eq!(across(-0., lo, &[0.]), (0_f64.next_down(), lo, 2));
-    assert_eq!(across(lo, hi, &[]), (lo, hi, 1));
+    assert_eq!(neighbour(lo, hi, &lines, true), Some((lo.next_down(), lo)));
+    assert_eq!(neighbour(lo, hi, &lines, false), Some((hi, hi.next_up())));
+    assert_eq!(
+        neighbour(-0., lo, &[0.], true),
+        Some((0_f64.next_down(), 0.))
+    );
+    assert_eq!(neighbour(lo, hi, &[hi], true), None);
+    assert_eq!(neighbour(lo, hi, &[lo], false), None);
+}
+
+#[test]
+fn a_degree_one_grid_checks_only_the_downhill_neighbour() {
+    let a = [0., 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.];
+    let k = KnotVector::new(1, [vec![0.], a.to_vec(), vec![1.]].concat()).unwrap();
+    let points = a.into_iter().flat_map(|x| a.map(|y| [x, y, 0.])).collect();
+    let s = NurbsSurface::new(k.clone(), k, Net::new(9, 9, points).unwrap(), None).unwrap();
+    let body = sheet(&s, None);
+    let face = body.faces().next().unwrap();
+    // For either sign, the u slope alone excludes every cell. Eight
+    // cells touch the downhill outer rim and need no adjacent piece.
+    for x in [-1., 2.] {
+        let run = |work: &mut Budget| {
+            excludes_interior_minimum(
+                face,
+                Point3::new(x, -1., 1.),
+                Length::from_mm(4.),
+                work,
+                &Stop::new(),
+            )
+        };
+        let mut work = Budget::unlimited();
+        assert!(run(&mut work).unwrap());
+        assert_eq!(work.used(), 1 + 4 + 18 + 64 + 56);
+        assert!(run(&mut Budget::new(work.used())).unwrap());
+        assert!(matches!(
+            run(&mut Budget::new(work.used() - 1)),
+            Err(BodyqError::Exhausted { .. })
+        ));
+    }
 }
 
 fn bracket(body: &Brep, p: Point3, cap: f64, tol: f64) -> TrimmedSplineDistance {
