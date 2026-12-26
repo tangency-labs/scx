@@ -171142,12 +171142,13 @@ Left as it was: a rational curve (its stored numerators `w P` do not move exactl
 - Two closed splines that cross, each drawn up: a column 20 high a level and a shelf from 5 to 15 of it, one level or up to three stacked. The edges where a shelf's flats meet the
   column's wall are rounded, two a level. The shelves are 10 apart, so rounds of 5 above and below a gap touch. The pin builds every size to 5 and refuses more (`TooLarge`, 4.999).
   scx refused the body as an application draws it (the shelf's part outside the column alone) for most picks from r 0.5 or 1 on, and from r 4 on for all but one edge at 5 in Prove. Of 214 lines measured on
-  1fd30f20f3 and with the cure, 127 are newly right, 31 right in both, 56 refused in both (44 of them past 5, 12 `geom_rib_trace` below), none lost, none wrong.
+  1fd30f20f3 and with the cure, 127 are newly right, 31 right in both, 56 refused in both (44 of them past 5, 12 `geom_rib_trace` below), none lost, none wrong: told by the import and the volume.
+  Full ran on a part of them, on earlier code.
 - Three causes, each in the construction or its written bound, none a proof that Sample could go without:
   1. **`blend_unbounded`: a bound too wide.** The shelf's wall is a net that is not closed; the round's cut runs past its end, so it is continued by far more than its own
      length. Two cuts made on two such continuations were charged the rounding of both over the whole boxes (2.4e-6 at r 2, 3.3e-6 at r 4), past the approximation
      tolerance. `NurbsSurface::extended_within_over` bounds it over the box the cut runs in: at a clamped end the only points that are off have basis functions that add up to at
-     most `p s` at the share `s` of the continuation. Every step rounds outward: a share under the normal range is not lost, zero is only the domain itself. `Grown::owed` asks that, and only where the whole box's bound would take a
+     most `p s` at the share `s` of the continuation. Every step rounds outward: a share under the normal range is not lost, zero is only the domain itself. A net run on along its rulings as themselves (PF7972) is another surface and keeps the whole box's bound. `Grown::owed` asks that, and only where the whole box's bound would take a
      traced cut past the tolerance: asked for every cut, it left one pair of a coil's chamfered groove undecided in Prove (`coil_groove_tip_chamfer` at 0.3, a cell of 6.7e-6), which the
      wider record covers.
   2. **`blend_strip`: two loops of the wall that touch.** At 5 the rail lies on the column's rim, and the rail is in a hole of the wall, the rim in its outer loop. `Insert::part`
@@ -171285,25 +171286,6 @@ cylinder. The line's two crossings are one point there but for rounding, so the 
 - A slot's straight wall running into its half-round end: the chamfer stops square at the wall's end, as before.
 - With Tangent Chain off the chamfer still runs on past the smooth end, as it does without a bore. Row PF7967 makes the square end the default for both.
 - Tests: scx-blend `cylinder_end_overflow` (the PR's, and `a_chamfer_ending_along_a_rounds_ruling_keeps_its_plane`: four bodies against the integral), `crease_end::tests::a_line_touches_a_solid_it_goes_no_deeper_into_than_the_length_given` and `a_line_that_goes_deep_past_its_chords_middle_or_far_out_is_no_touch` and `a_cones_touch_is_the_same_far_out`, `a_weighted_straight_edge_is_read_by_its_stored_poles` and `an_edge_off_its_line_has_that_much_less_room`, `crease::tests::a_circle_is_the_same_started_elsewhere_only_once_round`.
-
-### PF9296 as built (2026-12-25): the first contact of two bodies along a motion (PR #543, maxwxyz)
-
-- `scx_bodyq::first_contact` says where a body that is shifted, turned or screwed (`Travel`) first comes within a clearance of another, proved for the whole way: `Clear`, `At` between two places, `Already`, or `Short` with how far
-  the way is proved. It stands beside `contact` (`crates/scx-bodyq/src/contact/first/`) and uses its parts, boxes and ranges. The pin has no such query. Nothing calls it yet (D164).
-- Landing it, five things were changed:
-  - A cylinder's or cone's `v` runs against its frame's `z` on a face of reversed sense, as the wall of a bore or a countersink. Two bounds read it along `z` and so put the wall on the wrong side of the frame's origin. Four of 1600
-    random ways then had a wrong answer: a way called clear at 0.0466 whose gap was 0.0216 at the start, and a first contact given at 0.839 of a way that touches by 0.786.
-  - The bound across a moving axis looked at the stretch of the axis near the feet of the other part, widened by what the axis itself moves there. A foot runs on by what its own point moves: a rod that turns 36 degrees about its
-    middle was put 1.9 from a ball it comes within 0.04 of.
-  - A pair of faces that is left out is also left out where a meeting is looked for a little beside two edges.
-  - The distance from an axis was read along what is left between the axis and the middle of a part, square to the axis but for rounding. Where the middle is all but on the axis that rest may point along it: a ball going through a
-    rod of 10,000 at its middle was called clear by 11 and by 3194. The direction is now made square to the axis, or any that is where nothing but rounding tells it.
-  - A meeting was taken as on the way when the last place that may have it was. Two blocks 1e-12 apart that part were said to meet: their faces met just before the start. All of the places that may have it must now be on the way.
-- The proof of a root is `scx_algo::krawczyk`, in place of a second copy. A box wider than the face is refused before the face's boundary is read, as near a graze it may be a million turns wide.
-- Tests: `first_contact::a_ball_meets_the_wall_of_a_countersink`, `first_contact::a_rod_that_turns_about_its_middle_meets_a_ball_beside_it`, `first_contact::a_ball_through_a_long_rod_meets_it`, `first_contact::blocks_that_part_never_meet` (closed forms),
-  `apart::tests::a_bound_across_an_axis_holds_while_the_axis_turns` and `strike::tests::faces_left_out_are_not_met_beside_their_edges`.
-- Cost: a pin that goes down through the middle of its own hole takes about 200,000 units for the proof and four times that to narrow the least gap (12 s in a release build), as its end passes the plate's two faces 0.08 from the rim all round. The other ordinary ways of a pin or an arm at a plate take 400 to 8,000.
-  A ball at the wall of a countersink takes 12,000 to 67,000 (0.15 to 0.8 s), at a bore 270 to 650: the bound at a cone narrows only with the cells' length along it. Open: a bound that takes a cone's lean into account.
 
 ### PF9296 as built (2026-12-25): every nearest place of two bodies, and the rate of their gap (PR #540, maxwxyz)
 
