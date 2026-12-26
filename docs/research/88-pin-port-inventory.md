@@ -171107,3 +171107,29 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9872 as built (2026-12-26): a round stored as a net goes back at its new radius
+
+Offset Face on a round stored as a NURBS net and asked itself moved the net onto its offset surface, which keeps the
+round's axis: it stopped short of one of its faces and passed through the other. Often the body was clean and its volume
+wrong, with no word. A chain of net rounds beside a moved face stood still in the same way, and the face stepped.
+
+- **Route** (`scx_offset::blends::nets`, the pin's `picked_rounds` and `with_rounds_at_their_ends`): before anything moves,
+  each asked net and each net beside an asked face is read by `scx_local::blend::identify`. One asked without both the
+  faces it rolls on is made again at `r - d` on a convex edge, `r + d` in a concave one. The rounds that end on it come off
+  with it whatever their sizes and go back mitred. The side its centre is on is the way the net bends across its rail.
+- **Beside a moved face** a chain of net rounds of one radius comes off and goes back whole. A round that ends on another
+  size goes back alone where the other rolls on no moved face, as before.
+- **Refused by name:** a face the round rolls on asked by another distance (`Distance`), and a pick that ends on a round or
+  ball that is no net, or the other way round (`Chain`).
+- **Table:** 2,111 moves (one to four rounds, equal and not, ball corners, walls leaning -20 to 30 degrees, corners of 60 to
+  150, inside corners, a drum's rim, turned bodies, chamfers; -9 to 4 mm; alone and with one to three faces), each against
+  an own integral or closed form, or the blend asked on the moved body. Of the moves both ran, with the rounds alone as nets
+  363 were wrong in Prove and with every face a net 67; none is now, and 1417 and 1182 former refusals build. No right body
+  is lost. In Sample and with promotion off none is wrong either.
+- **Left:** a round of varying radius on a net moves as a face, as its procedural twin does and as in the pin. With every
+  face a net 645 of the 2,111 are still refused in Prove (1,819 before) and 180 in Sample (1,814), most of them by the blend
+  on the moved edge (`KnotLine`, `Stalled`), two of these among the 67 that were wrong. With the rounds alone as nets 90 of
+  2,072 are (1,508). Eleven moves of the varying round have no reference, nor has the rim's 8 mm round on a drum 7 mm high.
+- **Not from here:** a flat net wall grown twice can keep a patch 1e-14 wide at its old end. The check finds
+  `InternalPole` on it in 20 of the moves, 10 of them built on main too; the volumes are right.
