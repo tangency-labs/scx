@@ -220,6 +220,47 @@ nonzero multiple of a fixed unit. So `atan(y/x)` rounds as `y/x` does. The comme
 branch in `inverse.rs` gives the proof. The worst-case counter-example was `y =
 5.13067100162297e-290`, `x = 2.305843009213694e18`.
 
+**12-26: `atan` and `atan2` have a fast path of their own**, in `angle.rs`, within `127 2^-68` relative.
+`asin` and `acos` do not change. The text above now holds for `atan_rare` and `atan2_rare` in
+`inverse.rs`. These are the functions as they were before. They take over where the rounding test fails,
+which is about 1 call in 130 for random arguments.
+
+- **One division.** With `t = n/d` and `c` the nearest multiple of 1/64, `u = (t - c)/(1 + t c)` needs a
+  second division. The code takes `y = (t - c)/(1 + c^2)`, with `1/(1 + c^2)` from the table. For
+  `s = c y`, `(1 - s)(1 + s^2)(1 + s^4)` is `(1 - s^8)/(1 + s)`, and `u = y - y s/(1 + s)`.
+- **The limits.** `atan` takes the fast path for `2^-27 <= |x| <= 2^60`. In `atan2` the shorter side is at
+  least `2^-500`, the longer side is at most `2^500`, and their ratio is at least `2^-60`. All other
+  arguments go to the functions as they were.
+- **The last phase does not change.** `accurate::atan` and `accurate::atan2` evaluate at 128 bits, and
+  then at 512. It is the same code as before.
+- **The end of the ladder.** No result of the fast path's domain is a midpoint (§5). How near one can be
+  is not proved, and no complete search is known to us. Of the vendored worst cases, the nearest for
+  `atan` is at `2^-106.4` of the value (`0x1.cfcfec31de1f1p-10`). The nearest for `atan2`, without the tiny
+  ratios, is at `2^-150.3` (`y = 0x1.2d3d9a4b9aefap+70`, `x = 0x1.4534432011dc4p+51`). The 512-bit phase
+  resolves `2^-464`. If it did not decide, `ziv` would return its 512-bit value rounded, as for every
+  function.
+- **The time has a limit.** After the fast path, a call makes at most two evaluations in double-double and
+  two in `Big`, at 128 and at 512 bits. The function before had the same four. The slowest call
+  seen, MEASURED 2026-12-26 on the vendored worst cases: 31 µs on x86-64 and 116 µs on wasm32 (before:
+  32 µs and 118 µs).
+- **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `atan-1`. It covers all functions of `angle.rs` and
+  the table, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A value that the fast
+  path returns is the double nearest to the angle. A script compares the two texts.
+- **What is not proved.** `atan_rare`, `atan2_rare` and their last phases as they are here (the repository
+  has proofs of later texts of them), and the product without an FMA, `two_prod_split`, which wasm32 uses.
+  Tests cover these parts.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part atan --scx SCX`
+  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+  Rattle, and its `README.md` says how to build it.
+- **The source.** The code and the table were written for SCX. The points `i/64` and the values
+  `atan(i/64)` are those of `ATAN_TAB`; a test compares the two tables and computes `1/(1 + c^2)` again.
+- **Seen.** The functions before and these agree bit for bit on 100 million random inputs each on x86-64,
+  101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`, and on the vendored worst cases. The
+  fast path leaves 486 of the worst cases of `atan` and 387 of `atan2`. All of these are within `2^-80`
+  of a midpoint, so they need the 512 bits. The docs of `angle.rs` give the time
+  of a call. The `atan` and `atan2` rows of §6 are of the functions before.
+
 ### 4.5 `hypot`, `cbrt`
 
 | path | bound | radius |
