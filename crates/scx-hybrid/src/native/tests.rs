@@ -172,6 +172,98 @@ fn missing_face_makes_a_sheet_not_a_solid() -> Result<(), Error> {
 }
 
 #[test]
+fn primitive_queries_respect_the_vertex_box_band() -> Result<(), Error> {
+    let block = scx_make::block(
+        &Frame::WORLD,
+        [Length::from_mm(4.); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let block = BrepSolid::new(block.body, 100_000)?;
+    let cap = motor(&Frame::WORLD, 3.)?;
+    let zone = block.body().resolution().zone().mm();
+    let d = 0.8 * zone;
+    let stop = Stop::new();
+    // Away from a vertex, a gap just over one zone still clears the wall.
+    let p = [0., 3. + 1.2 * zone, 3.];
+    assert!(cap.query(p, &mut Budget::new(1), &stop)? > 0.);
+    assert!(cap.distance_range(Aabb { min: p, max: p })?.lo > 0.);
+    for (src, p) in [(block, [-d, 4. + d, 4. + d]), (cap, [3. + d, -d, -d])] {
+        // The Euclidean gap clears the zone but the kernel still finds a vertex.
+        assert!(src.primitive.as_ref().ok_or(Error::Defect)?.sample(p)? > zone);
+        assert!(matches!(
+            classify_point(src.body(), p.into(), &mut Budget::unlimited(), &stop),
+            Ok(PointClass::On(Entity::Vertex(_)))
+        ));
+        assert_eq!(src.signed_distance(p), Err(Error::Unknown));
+        assert_eq!(src.normal(p), Err(Error::Unknown));
+        let range = src.distance_range(Aabb {
+            min: p,
+            max: [p[0] + 0.05 * zone, p[1], p[2]],
+        })?;
+        assert!(range.lo <= 0. && range.hi >= 0.);
+        let mut refs = Registry::new();
+        refs.insert(1, 1, src, 0.)?;
+        assert_eq!(refs.inside_keepout(1, 1, p), Err(Error::Unknown));
+    }
+    Ok(())
+}
+
+#[test]
+fn sparse_vertex_ids_keep_all_eight_corner_bands() -> Result<(), Error> {
+    use scx_brep::EntityKind;
+
+    let doc = Document::default();
+    let block = scx_make::block(
+        &Frame::WORLD,
+        [Length::from_mm(4.); 3],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|_| Error::Invalid)?
+    .body;
+    // Move one corner past a long run of vacant slots without changing its position.
+    let old = block.vertices().next().ok_or(Error::Defect)?.id();
+    let mut draft = block.edit();
+    let corner = draft.remove_vertex(old).ok_or(Error::Defect)?;
+    draft
+        .skip(EntityKind::Vertex, 4096)
+        .map_err(|_| Error::Limit)?;
+    let new = draft.add_vertex(corner).map_err(|_| Error::Limit)?;
+    for edge in block.edges() {
+        for end in &mut draft.edge_mut(edge.id()).ok_or(Error::Defect)?.ends {
+            if *end == old {
+                *end = new;
+            }
+        }
+    }
+    let (body, _) = draft.finish(&doc).map_err(|_| Error::Defect)?;
+    let src = BrepSolid::metered_only(body)?;
+    assert!(src.primitive.is_some());
+    assert!(new.raw() >= 4096 && src.body().vertex(new).is_some());
+    assert_eq!(src.body().vertices().len(), 8);
+    let stop = Stop::new();
+    let d = 0.8 * src.body().resolution().zone().mm();
+    for v in src.body().vertices() {
+        let p = v
+            .point()
+            .to_array()
+            .map(|x| if x == 0. { -d } else { x + d });
+        let cell = Aabb { min: p, max: p };
+        assert!(
+            src.distance_range_with(cell, &mut Budget::new(1), &stop)?
+                .lo
+                <= 0.
+        );
+        assert_eq!(
+            src.query(p, &mut Budget::unlimited(), &stop),
+            Err(Error::Unknown)
+        );
+    }
+    assert_eq!(src.query([7., 8., 2.], &mut Budget::new(1), &stop)?, 5.);
+    Ok(())
+}
+
+#[test]
 fn tightening_resolution_rechecks_coincidence() -> Result<(), Error> {
     use scx_num::units::Resolution;
     let coarse = motor(&Frame::WORLD, 3.)?;
