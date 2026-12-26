@@ -22,13 +22,14 @@ use std::sync::Arc;
 use scx_brep::pcurve::shifted;
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
-    LoopRecord, RegionId, ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
+    GeometryCause, LoopRecord, RegionId, ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::cert::Recorded;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -72,31 +73,116 @@ pub(crate) struct RegionFace {
 /// pcurve and its record.
 type Placed = (EdgeId, Extent1d, Sense, Curve2, Option<Arc<Recorded>>);
 
+/// The whole periods that take `start` to the turn `end` stands on, both enclosed: per axis the one
+/// `k` with the whole gap less `k` periods strictly within half a period of zero (`0` along an axis
+/// with no period). `None` where an axis has none: a gap of half a period and some, to within what
+/// the two are known, is on neither turn.
+fn whole_turns(
+    end: Point2<Ivl>,
+    start: Point2<Ivl>,
+    periods: [Option<f64>; 2],
+) -> Option<[f64; 2]> {
+    let axis = |gap: Ivl, period: Option<f64>| {
+        let Some(p) = period else {
+            return Some(0.0);
+        };
+        let k = (gap.mid() / p).round();
+        let left = gap - Ivl::from(k) * Ivl::from(p);
+        // (a gap that is not bounded leaves a NaN or an infinity, below nothing)
+        (left.mag() < 0.5 * p).then_some(k)
+    };
+    let [pu, pv] = periods;
+    Some([axis(end.x - start.x, pu)?, axis(end.y - start.y, pv)?])
+}
+
+/// The roundings a stored move may leave, as a share of the period: what additions leave that land
+/// within a few periods of zero, no more than reading the surface there rounds.
+const MOVE_ROUNDINGS: f64 = 16.0 * f64::EPSILON;
+
+/// Whether `now` is `was` moved by `by` whole `periods` all over `over` as it is stored, to
+/// [`MOVE_ROUNDINGS`]: far from zero an addition can lose part of a period, or all of it, and the
+/// record `was` came with then says nothing of `now`.
+fn moved_whole(
+    was: &Curve2,
+    now: &Curve2,
+    by: [f64; 2],
+    periods: [Option<f64>; 2],
+    over: Extent1d,
+) -> bool {
+    let off = |a: Ivl, b: Ivl, k: f64, period: Option<f64>| {
+        let p = period.unwrap_or(0.0);
+        // (an axis with no period does not move at all)
+        (b - a - Ivl::from(k) * Ivl::from(p)).mag() <= MOVE_ROUNDINGS * p || (a == b && k == 0.0)
+    };
+    let [pu, pv] = periods;
+    let apart =
+        |a: Point2<Ivl>, b: Point2<Ivl>| off(a.x, b.x, by[0], pu) && off(a.y, b.y, by[1], pv);
+    let of = |[x, y]: [f64; 2]| Point2::new(Ivl::from(x), Ivl::from(y));
+    match (was, now) {
+        // one step between them all along
+        (Curve2::Line(a), Curve2::Line(b)) => {
+            let (p, q) = (a.origin(), b.origin());
+            a.direction() == b.direction() && apart(of([p.x, p.y]), of([q.x, q.y]))
+        }
+        // each point is a mean of the control points, so its step is one of theirs
+        (Curve2::Nurbs(a), Curve2::Nurbs(b)) => {
+            a.points().len() == b.points().len()
+                && a.points()
+                    .iter()
+                    .zip(b.points())
+                    .all(|(p, q)| apart(of(*p), of(*q)))
+        }
+        (Curve2::OnChart(a), Curve2::OnChart(b)) => {
+            a.periods_on(b, over.min(), over.max()) == Some(by)
+        }
+        // the rest step by one amount all along, but for the rounding of reading them
+        _ => [(over.min(), Approach::Above), (over.max(), Approach::Below)]
+            .into_iter()
+            .all(|(t, side)| {
+                let at = |c: &Curve2| c.jet_over::<Ivl, 0>(Ivl::from(t), side).point;
+                apart(at(was), at(now))
+            }),
+    }
+}
+
+/// A loop's uses as placed, and the edge of the first use whose turn is not decided, if any.
+type PlacedLoop = (Vec<Placed>, Option<usize>);
+
 /// The uses of one loop, in order, each with its pcurve and record: a given pcurve with its own
 /// bound, else the exact writer's form with its gap ([`crate::insert::form_bound`]).
 ///
 /// Each pcurve is asked for by itself, so on a surface that closes in uv each may come back on
-/// its own copy of the turn, a given one (a rail's from its trace) included. A use that starts
-/// half a period or more from where the one before it ends is therefore moved by the whole
-/// periods between ([`shifted`]): a loop that runs over its surface's seam closes in uv, and one
-/// that already closes keeps every pcurve as it came (row `PF9920`). A net that is closed but
-/// not periodic has no other copy to move to, and stays as it is.
+/// its own copy of the turn, a given one (a rail's from its trace) included. A use on another turn
+/// than the end of the one before it is therefore moved by the whole periods between
+/// ([`shifted`]): a loop that runs over its surface's seam closes in uv, and one that already
+/// closes keeps every pcurve as it came (row `PF9920`). A net that is closed but not periodic has
+/// no other copy to move to, and stays as it is.
+///
+/// The turn is read from enclosures of the two ends, each on the side its use runs on
+/// ([`whole_turns`]), and nothing rests on one that is not decided: a loop is moved only where
+/// every one of its joints is, the last back to the first among them, and where each move is
+/// stored whole ([`moved_whole`]). A loop with a joint not decided and nothing to move comes back
+/// as it came, with that joint's edge: the draft's finish says whether it is closed ([`finished`]).
 ///
 /// # Errors
 ///
 /// [`RegionError::Index`] for a use that names no edge, [`RegionError::Pcurve`] where the curve
-/// has no form on the surface or no exact move by a period.
+/// has no form on the surface or no exact move by a period, [`RegionError::Turns`] where a use
+/// has to be moved and the loop's turns are not decided or do not close.
 fn placed_loop(
     face: usize,
     surface: &Surface,
     uses: Vec<RegionUse>,
     edges: &[(EdgeId, Extent1d, Curve)],
     res: Resolution,
-) -> Result<Vec<Placed>, RegionError> {
+) -> Result<PlacedLoop, RegionError> {
     let domain = surface.domain();
     let periods = [domain.u.period(), domain.v.period()];
     let mut out: Vec<Placed> = Vec::with_capacity(uses.len());
-    let mut end: Option<Point2> = None;
+    // the first use's start and edge, and the last one's end so far
+    let mut first: Option<(Point2<Ivl>, usize)> = None;
+    let mut end: Option<Point2<Ivl>> = None;
+    let (mut moves, mut undecided) = (false, None);
     for u in uses {
         let (id, over, curve) = edges.get(u.edge).ok_or(RegionError::Index)?;
         let (id, over) = (*id, *over);
@@ -109,22 +195,32 @@ fn placed_loop(
         let Some(mut pcurve) = pcurve else {
             return Err(none);
         };
+        let ends = [(over.min(), Approach::Above), (over.max(), Approach::Below)];
         let [from, to] = match u.sense {
-            Sense::Forward => [over.min(), over.max()],
-            Sense::Reversed => [over.max(), over.min()],
+            Sense::Forward => ends,
+            Sense::Reversed => [ends[1], ends[0]],
+        };
+        let at = |pc: &Curve2, (t, side): (f64, Approach)| {
+            pc.jet_over::<Ivl, 0>(Ivl::from(t), side).point
         };
         if let Some(end) = end {
-            let gap = end - pcurve.point(from);
-            let turns = |gap: f64, period: Option<f64>| period.map_or(0.0, |p| (gap / p).round());
-            let by = [turns(gap.x, periods[0]), turns(gap.y, periods[1])];
-            if by != [0.0, 0.0] {
-                let Some(moved) = shifted(&pcurve, by, periods) else {
-                    return Err(none);
-                };
-                pcurve = moved;
+            match whole_turns(end, at(&pcurve, from), periods) {
+                Some([0.0, 0.0]) => {}
+                Some(by) => {
+                    let Some(moved) = shifted(&pcurve, by, periods) else {
+                        return Err(none);
+                    };
+                    if !moved_whole(&pcurve, &moved, by, periods, over) {
+                        return Err(RegionError::Turns { face, edge: u.edge });
+                    }
+                    pcurve = moved;
+                    moves = true;
+                }
+                None => undecided = undecided.or(Some(u.edge)),
             }
         }
-        end = Some(pcurve.point(to));
+        first = first.or_else(|| Some((at(&pcurve, from), u.edge)));
+        end = Some(at(&pcurve, to));
         let bound = if given || u.bound.is_some() {
             u.bound
         } else {
@@ -135,7 +231,39 @@ fn placed_loop(
         };
         out.push((id, over, u.sense, pcurve, bound));
     }
-    Ok(out)
+    if let (Some((start, edge)), Some(end)) = (first, end)
+        && whole_turns(end, start, periods) != Some([0.0, 0.0])
+    {
+        undecided = undecided.or(Some(edge));
+    }
+    match undecided {
+        Some(edge) if moves => Err(RegionError::Turns { face, edge }),
+        _ => Ok((out, undecided)),
+    }
+}
+
+/// The finished draft; `undecided` holds each face with a joint whose turn was not decided, and
+/// that joint's refusal, given where the finish finds that face's loop open in uv.
+///
+/// # Errors
+///
+/// [`RegionError::Finish`], or the refusal of `undecided`.
+fn finished(
+    draft: Draft,
+    undecided: Vec<(FaceId, RegionError)>,
+    doc: &Document,
+) -> Result<Brep, RegionError> {
+    match draft.finish(doc) {
+        Ok((body, _)) => Ok(body),
+        Err(un) => {
+            let open = match &un.cause {
+                FinishCause::Geometry(GeometryCause::LoopOpenInUv { face, .. }) => Some(*face),
+                _ => None,
+            };
+            let named = undecided.into_iter().find(|(f, _)| Some(*f) == open);
+            Err(named.map_or(RegionError::Finish(un.cause), |(_, e)| e))
+        }
+    }
 }
 
 /// Why a [`closed_region`] is not written: a region valid input can fail to make (a
@@ -159,6 +287,14 @@ pub enum RegionError {
         /// The face's index.
         face: usize,
     },
+    /// The turn of its closed surface that edge `edge` takes on face `face` is not decided from
+    /// the edge before it (indices), or not stored whole, and the loop is not closed as it came.
+    Turns {
+        /// The face's index.
+        face: usize,
+        /// The edge's index.
+        edge: usize,
+    },
     /// The draft does not finish.
     Finish(FinishCause),
     /// A table is full.
@@ -174,7 +310,7 @@ impl RegionError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Index => ErrorKind::Defect,
-            Self::Pcurve { .. } | Self::Turn { .. } => ErrorKind::Refused,
+            Self::Pcurve { .. } | Self::Turn { .. } | Self::Turns { .. } => ErrorKind::Refused,
             Self::Finish(c) => c.kind(),
             Self::Full(e) => e.kind(),
         }
@@ -189,6 +325,12 @@ impl core::fmt::Display for RegionError {
                 write!(f, "edge {edge} has no exact curve on face {face}")
             }
             Self::Turn { face } => write!(f, "the loop of face {face} has no turn"),
+            Self::Turns { face, edge } => {
+                write!(
+                    f,
+                    "the turn edge {edge} takes round face {face} is not decided"
+                )
+            }
             Self::Finish(c) => write!(f, "the draft does not finish: {}", c.name()),
             Self::Full(e) => write!(f, "a table is full: {}", e.name()),
         }
@@ -273,9 +415,10 @@ fn solid(
     }
     let res = doc.resolution();
     let mut out = Vec::with_capacity(faces.len());
+    let mut undecided = Vec::new();
     for (i, f) in faces.into_iter().enumerate() {
         // each use with its pcurve, given or the exact writer's
-        let uses = placed_loop(i, &f.surface, f.uses, &ids, res)?;
+        let (uses, open) = placed_loop(i, &f.surface, f.uses, &ids, res)?;
         let turn = RegionError::Turn { face: i };
         let (uses, at) = counter_clockwise(uses).ok_or_else(|| turn.clone())?;
         // the front is the outside where the surface's normal points away from `inside`, read
@@ -302,16 +445,15 @@ fn solid(
                 u
             })
             .collect();
-        out.push(draft.add_face(FaceRecord::new(
+        let id = draft.add_face(FaceRecord::new(
             f.surface,
             sides,
             vec![LoopRecord::new(records)],
-        ))?);
+        ))?;
+        undecided.extend(open.map(|edge| (id, RegionError::Turns { face: i, edge })));
+        out.push(id);
     }
-    match draft.finish(&doc) {
-        Ok((body, _)) => Ok((body, out)),
-        Err(un) => Err(RegionError::Finish(un.cause)),
-    }
+    Ok((finished(draft, undecided, &doc)?, out))
 }
 
 /// One open face as a sheet (the round a crease trim sections, row `PF1545`): its surface,
@@ -369,8 +511,9 @@ pub(crate) fn open_sheet(
     }
     let res = doc.resolution();
     let mut out = Vec::with_capacity(faces.len());
+    let mut undecided = Vec::new();
     for (i, face) in faces.into_iter().enumerate() {
-        let uses = placed_loop(i, &face.surface, face.uses, &ids, res)?;
+        let (uses, open) = placed_loop(i, &face.surface, face.uses, &ids, res)?;
         let (uses, _) = counter_clockwise(uses).ok_or(RegionError::Turn { face: i })?;
         let records = uses
             .into_iter()
@@ -380,16 +523,15 @@ pub(crate) fn open_sheet(
                 u
             })
             .collect();
-        out.push(draft.add_face(FaceRecord::new(
+        let id = draft.add_face(FaceRecord::new(
             face.surface,
             [outside, outside],
             vec![LoopRecord::new(records)],
-        ))?);
+        ))?;
+        undecided.extend(open.map(|edge| (id, RegionError::Turns { face: i, edge })));
+        out.push(id);
     }
-    match draft.finish(&doc) {
-        Ok((body, _)) => Ok((body, out)),
-        Err(un) => Err(RegionError::Finish(un.cause)),
-    }
+    Ok((finished(draft, undecided, &doc)?, out))
 }
 
 /// The loop `uses` turned to run counter-clockwise in uv: the signed area of the polygon
@@ -433,7 +575,11 @@ impl scx_brep::Located for RegionError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Finish(c0) => c0.loci(),
-            Self::Index | Self::Pcurve { .. } | Self::Turn { .. } | Self::Full(..) => Vec::new(),
+            Self::Index
+            | Self::Pcurve { .. }
+            | Self::Turn { .. }
+            | Self::Turns { .. }
+            | Self::Full(..) => Vec::new(),
         }
     }
 }
@@ -445,6 +591,7 @@ mod tests {
     use scx_num::budget::{Budget, Stop};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_num::vector2d::Vec2;
     use scx_surface::{Cone, Cylinder, Plane, Sphere, Torus};
 
     use super::*;
@@ -724,6 +871,176 @@ mod tests {
                 assert!((v - whole / 6.0).abs() < 1e-9, "{kind} at {about}: {v}");
             }
         }
+    }
+
+    fn at(x: f64, y: f64) -> Point2<Ivl> {
+        Point2::new(Ivl::from(x), Ivl::from(y))
+    }
+
+    /// Half a period between two uses is on neither turn: at the tie no whole number of periods is
+    /// given, beside it only the nearer one ever is, and it is from a few roundings on.
+    #[test]
+    fn half_a_turn_between_two_uses_is_on_neither() {
+        for (p, k) in [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (1.0, -3.0),
+            (10.0 * std::f64::consts::PI, 2.0),
+        ] {
+            let tie = (k + 0.5) * p;
+            let of = |gap: f64| whole_turns(at(gap, 7.0), at(0.0, 0.0), [Some(p), None]);
+            assert_eq!(of(tie), None, "{p} {k}");
+            let step = |n: i64| tie + (n as f64) * tie.abs().max(p) * f64::EPSILON;
+            for n in [1, 2, 8, 64] {
+                for (gap, near) in [(step(-n), k), (step(n), k + 1.0)] {
+                    let got = of(gap);
+                    assert!(
+                        got == Some([near, 0.0]) || (n < 8 && got.is_none()),
+                        "{p} {k} {n}: {got:?}"
+                    );
+                }
+            }
+        }
+        // both axes at once, each with its own count, and one that is not decided leaves none
+        let both = [Some(1.0), Some(2.0)];
+        assert_eq!(
+            whole_turns(at(3.2, -4.1), at(0.1, 0.0), both),
+            Some([3.0, -2.0])
+        );
+        assert_eq!(whole_turns(at(3.2, 1.0), at(0.1, 0.0), both), None);
+        // an end known only to a period is on no turn, nor is one that is not bounded
+        let wide = Point2::new(Ivl::new(2.0, 3.0), Ivl::from(0.0));
+        assert_eq!(whole_turns(wide, at(0.0, 0.0), both), None);
+        let none = Point2::new(Ivl::new(0.0, f64::INFINITY), Ivl::from(0.0));
+        assert_eq!(whole_turns(none, at(0.0, 0.0), both), None);
+    }
+
+    /// A given use: its pcurve over its interval, and the way the loop runs it.
+    type Given = (Curve2, [f64; 2], Sense);
+
+    fn straight(from: [f64; 2], to: [f64; 2]) -> Curve2 {
+        let (a, b) = (Point2::new(from[0], from[1]), Point2::new(to[0], to[1]));
+        Curve2::Line(scx_curve::Line2::new(a, b - a).unwrap())
+    }
+
+    /// [`placed_loop`] of `uses` on `surface`: the pcurves it gives, and the edge not decided.
+    fn placed(
+        surface: &Surface,
+        uses: &[Given],
+    ) -> Result<(Vec<Curve2>, Option<usize>), RegionError> {
+        // (no given use reads its edge's curve)
+        let curve = Curve::Line(Line::through(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).unwrap());
+        let edges: Vec<(EdgeId, Extent1d, Curve)> = uses
+            .iter()
+            .zip(0..)
+            .map(|((_, [a, b], _), k)| {
+                (
+                    EdgeId::from_raw(k),
+                    Extent1d::new(*a, *b).unwrap(),
+                    curve.clone(),
+                )
+            })
+            .collect();
+        let uses = uses
+            .iter()
+            .enumerate()
+            .map(|(edge, (pc, _, sense))| RegionUse {
+                edge,
+                sense: *sense,
+                pcurve: Some(pc.clone()),
+                bound: None,
+            })
+            .collect();
+        placed_loop(4, surface, uses, &edges, Document::default().resolution())
+            .map(|(uses, open)| (uses.into_iter().map(|u| u.3).collect(), open))
+    }
+
+    fn torus() -> Surface {
+        let mm = Length::from_mm;
+        Surface::Torus(Torus::new(Frame::WORLD, mm(5.0), mm(2.0), Sense::Forward).unwrap())
+    }
+
+    fn cone() -> Surface {
+        let mm = Length::from_mm;
+        Surface::Cone(Cone::new(Frame::WORLD, mm(4.0), 0.5, Sense::Forward).unwrap())
+    }
+
+    /// A square over the corner where a torus's two seams cross, its sides given on four copies of
+    /// the turns, run forward and back: each is moved both ways round onto the first one's.
+    #[test]
+    fn a_loop_over_both_seams_is_moved_round_both() {
+        let q = 0.125;
+        let c = [[-q, -q], [q, -q], [q, q], [-q, q]];
+        let on = |[x, y]: [f64; 2], [i, j]: [f64; 2]| [x + i, y + j];
+        let one = [0.0, 1.0];
+        for by in [[1.0, -1.0], [-2.0, 1.0], [0.0, 3.0]] {
+            let given = [
+                (straight(c[0], c[1]), one, Sense::Forward),
+                (straight(on(c[2], by), on(c[1], by)), one, Sense::Reversed),
+                (
+                    straight(on(c[2], [1.0, 0.0]), on(c[3], [1.0, 0.0])),
+                    one,
+                    Sense::Forward,
+                ),
+                (straight(on(c[0], by), on(c[3], by)), one, Sense::Reversed),
+            ];
+            let want = [
+                straight(c[0], c[1]),
+                straight(c[2], c[1]),
+                straight(c[2], c[3]),
+                straight(c[0], c[3]),
+            ];
+            let (got, open) = placed(&torus(), &given).unwrap();
+            assert_eq!((got.as_slice(), open), (want.as_slice(), None), "{by:?}");
+        }
+    }
+
+    /// Review 1328G: a side so far out that its end is known only to a period (it is 3, and reads as
+    /// 2) puts nothing on a turn. Alone it leaves the loop as it came, and says which joint is not
+    /// decided; where another side has to be moved the loop is refused.
+    #[test]
+    fn a_side_whose_end_is_not_known_to_half_a_turn_moves_nothing() {
+        let far = Curve2::Line(
+            scx_curve::Line2::new(
+                Point2::new(-9_007_199_456_067_582.0, 0.0),
+                Vec2::new(67_108_865.0, 0.0),
+            )
+            .unwrap(),
+        );
+        let far = (far, [134_217_728.0, 134_217_729.0], Sense::Forward);
+        let one = [0.0, 1.0];
+        let up = (straight([0.0, 0.0], [0.0, 1.0]), one, Sense::Forward);
+        let back = |u: f64| (straight([u, 1.0], [u - 0.25, 0.0]), one, Sense::Forward);
+        let (got, open) = placed(&cone(), &[far.clone(), up.clone(), back(0.0)]).unwrap();
+        assert_eq!(open, Some(1));
+        assert_eq!(got[1], up.0);
+        let refused = RegionError::Turns { face: 4, edge: 1 };
+        assert_eq!(placed(&cone(), &[far, up, back(5.0)]).err(), Some(refused));
+    }
+
+    /// A side moved by a turn has to be stored moved: here a control point far out would take none of
+    /// it. And a loop that comes back a turn on is not closed by moving its sides.
+    #[test]
+    fn a_move_not_stored_whole_or_not_closing_is_refused() {
+        let one = [0.0, 1.0];
+        let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let bent = |far: f64| {
+            let points = vec![[1.25, 0.0], [far, 0.5], [1.5, 1.0]];
+            let c = scx_nurbs::NurbsCurve::new(knots.clone(), points, None).unwrap();
+            (Curve2::Nurbs(Arc::new(c)), one, Sense::Forward)
+        };
+        let first = (straight([0.5, 1.0], [0.25, 0.0]), one, Sense::Forward);
+        let (got, open) = placed(&cone(), &[first.clone(), bent(2.0)]).unwrap();
+        assert_eq!(open, None);
+        assert_eq!(got[1].point(1.0), Point2::new(0.5, 1.0));
+        let refused = |edge| Some(RegionError::Turns { face: 4, edge });
+        assert_eq!(placed(&cone(), &[first, bent(1e17)]).err(), refused(1));
+        // twice half way round, the second half given a turn back
+        let round = [
+            (straight([0.0, 0.0], [0.5, 0.0]), one, Sense::Forward),
+            (straight([-0.5, 0.0], [0.0, 0.0]), one, Sense::Forward),
+        ];
+        assert_eq!(placed(&cone(), &round).err(), refused(0));
     }
 
     #[test]
