@@ -8639,3 +8639,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, every fix on, run): refused, `Status(1001)`, at whichever end they touch. With both ends inside, 0.01 and 0.1, it builds 7975.053546, right.
 - scx (PF9428): builds all of them, Full clean.
 - Row: none (scx right). Evidence: crates/scx-offset/tests/moved_round.rs.
+
+### `a-scaled-round-and-a-turned-wall-meet-in-either-ruling`
+
+**solidcore ends a round scaled with its wall turned a little on either of the two rulings, without a pattern.**
+- Input: a block of 20, one edge rounded 4. The round scaled about the origin by 1.001, the top turned by a slope of 0.0006 about the ruling carried with the round, either way. The top cuts the round in two rulings 0.0048 apart.
+- Truth: the round's face stays on its side of its axis, so it ends on the carried ruling where the top falls away from it, and on the other one where the top turns into it.
+- solidcore (0b976da3bc, every fix on, run): the other way about at both slopes, and its check finds nothing. Of 144 requests on this block and a notch, those with the round unscaled are right; at 1.001, 1.004 and 1.1 it takes either ruling, in some requests one at each end; at 0.999 most are refused, `Status(1001)`.
+- scx (PF9517): right in all of these, Full clean. Main before it took a line midway between the two.
+- Row: none (scx right). Evidence: crates/scx-offset/tests/rail.rs.
