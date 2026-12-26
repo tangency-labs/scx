@@ -5,7 +5,7 @@ use scx_curve::{AngleAxis, Curve2};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::Point3;
+use scx_nurbs::deviation::distance;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
@@ -15,8 +15,10 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 /// control points do (its weights are positive). The net's speed across, bounded over the strip
 /// they take, is what a parameter is worth.
 ///
-/// Read on `n`'s own parameters, where the pcurve may stand whole periods off them. The strip is
-/// moved there as an enclosure and never by a rounded value: a seam of no width stands on the cut
+/// The pcurve is read from the numbers it is stored as, each an enclosure before anything is made of
+/// it: beside a line's origin or rate a small parameter is lost in the rounding of their sum, and
+/// where the net is fast it is not small in space. Read on `n`'s own parameters, where the pcurve
+/// may stand whole periods off them, the strip is moved as an enclosure too: a seam of no width stands on the cut
 /// or a rounding to either side of it, and the net reads the two sides on two rows. Where the
 /// strip reaches the cut, the piece on each side of it and the step between the two rows count
 /// together, and the line is the row at the domain's start. `None` where any of it is not known.
@@ -26,23 +28,15 @@ pub(super) fn on(
     run: &Extent1d,
     tol: f64,
 ) -> Option<(ParamAxis, NurbsCurve<3>)> {
-    let places: Vec<[f64; 2]> = match c {
-        Curve2::Line(_) | Curve2::AngleLine(_) => [run.min(), run.max()]
-            .map(|t| c.point(t))
-            .map(|p| [p.x, p.y])
-            .to_vec(),
-        Curve2::Nurbs(c) => c.points().to_vec(),
-        _ => return None,
-    };
+    let places = places(c, run)?;
     let range = |k: usize| {
-        (places.iter()).try_fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-            let x = *p.get(k)?;
-            Some((lo.min(x), hi.max(x)))
-        })
+        (places.iter())
+            .filter_map(|(_, held)| held.get(k).copied())
+            .reduce(Ivl::hull)
     };
     let (u, v) = (range(0)?, range(1)?);
     let whole = n.domain();
-    let (axis, (lo, hi), own) = if u.1 - u.0 <= v.1 - v.0 {
+    let (axis, held, own) = if u.hi - u.lo <= v.hi - v.lo {
         (ParamAxis::U, u, whole.x_interval())
     } else {
         (ParamAxis::V, v, whole.y_interval())
@@ -54,7 +48,7 @@ pub(super) fn on(
         return None;
     }
     // the farthest a parameter from `from` to `to` moves a point
-    let across = |from: f64, to: f64| -> Option<f64> {
+    let across = |from: f64, to: f64| -> Option<Ivl> {
         let strip = Extent1d::new(from, to)?;
         let over = match axis {
             ParamAxis::U => Extent2d::from_intervals(strip, whole.y_interval()),
@@ -65,27 +59,25 @@ pub(super) fn on(
             ParamAxis::U => su,
             ParamAxis::V => sv,
         };
-        Some((Ivl::from(speed) * (Ivl::from(to) - Ivl::from(from))).hi)
+        Some(Ivl::from(speed) * (Ivl::from(to) - Ivl::from(from)))
     };
     let (start, end) = (own.min(), own.max());
     let period = n.period(axis);
-    // what reading a parameter, and bringing it home, may round by
-    let size = [lo, hi, start, end, period.unwrap_or(0.0)];
+    // what bringing a parameter home rounds by where the net is read
+    let size = [held.lo, held.hi, start, end, period.unwrap_or(0.0)];
     let slack = 4.0 * f64::EPSILON * size.into_iter().fold(0.0, |m, x| x.abs().max(m));
-    let held = Ivl::new(lo, hi) + Ivl::new(-slack, slack);
+    let held = held + Ivl::new(-slack, slack);
     let held = match period {
-        Some(p) => held - Ivl::from(((lo - start) / p).floor()) * Ivl::from(p),
+        Some(p) => held - Ivl::from(((held.mid() - start) / p).floor()) * Ivl::from(p),
         None => held,
     };
     // past each end of a net that repeats: the piece before the cut, and the one after it
     let cut = match period {
-        Some(_) if held.lo <= start && held.hi < end => {
-            let before = (Ivl::from(end) - (Ivl::from(start) - Ivl::from(held.lo))).lo;
-            Some((before, held.hi))
+        Some(p) if held.lo <= start && held.hi < end => {
+            Some(((held + Ivl::from(p)).lo.min(end), held.hi.max(start)))
         }
-        Some(_) if held.lo > start && held.hi >= end => {
-            let after = (Ivl::from(start) + (Ivl::from(held.hi) - Ivl::from(end))).hi;
-            Some((held.lo, after))
+        Some(p) if held.lo > start && held.hi >= end => {
+            Some((held.lo.min(end), (held - Ivl::from(p)).hi.max(start)))
         }
         // all the way round
         Some(_) if held.lo <= start => return None,
@@ -100,44 +92,87 @@ pub(super) fn on(
         let [Some(first), Some(last)] = rows else {
             return None;
         };
-        let off = apart(&first, &last)? + across(before, end)? + across(start, after)?;
-        return (off <= tol).then_some((axis, first));
+        let step = Ivl::from(distance(&first, &last).ok()?);
+        let off = step + across(before, end)? + across(start, after)?;
+        return (off.hi <= tol).then_some((axis, first));
     }
-    // from the line that is taken to the farthest the pcurve goes from it
-    let at = n.home(axis, lo, Approach::Above).0.clamp(start, end);
-    if across(at.min(held.lo), at.max(held.hi))? > tol {
-        return None;
-    }
-    Some((axis, n.iso(axis, at).ok()?))
+    // from the line that is taken, where the pcurve reads it, to the farthest the pcurve goes from it
+    let seen = (places.iter())
+        .map(|([u, v], _)| if axis == ParamAxis::U { *u } else { *v })
+        .fold(f64::INFINITY, f64::min);
+    let at = n.home(axis, seen, Approach::Above).0.clamp(start, end);
+    let line = n.iso(axis, at).ok()?;
+    let off = across(at.min(held.lo), at.max(held.hi))? + inserted(n, axis, &line)?;
+    (off.hi <= tol).then_some((axis, line))
 }
 
-/// Whether two lines of one net are one curve within `tol` ([`apart`]).
+/// Places of `c` that hold all of its run between them, each as it is read and as an enclosure of
+/// what it is stored as: a line's ends from its origin, rate and parameter, a net curve's control
+/// points from the homogeneous ones, whose quotients its own points are, rounded. The angle of a
+/// line in angle and height is given as read: nothing is held by it.
+fn places(c: &Curve2, run: &Extent1d) -> Option<Vec<([f64; 2], [Ivl; 2])>> {
+    let ends = [run.min(), run.max()];
+    let along = |at: f64, rate: f64, t: f64| Ivl::from(at) + Ivl::from(rate) * Ivl::from(t);
+    let read = |t: f64| {
+        let p = c.point(t);
+        [p.x, p.y]
+    };
+    Some(match c {
+        Curve2::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            ends.map(|t| (read(t), [along(o.x, d.x, t), along(o.y, d.y, t)]))
+                .to_vec()
+        }
+        Curve2::AngleLine(l) => ends
+            .map(|t| {
+                let (p, height) = (read(t), along(l.other(), l.rate(), t));
+                let held = match l.axis() {
+                    AngleAxis::U => [Ivl::from(p[0]), height],
+                    AngleAxis::V => [height, Ivl::from(p[1])],
+                };
+                (p, held)
+            })
+            .to_vec(),
+        Curve2::Nurbs(c) => match (c.weighted_points(), c.weights()) {
+            (Some(weighted), Some(weights)) => (c.points().iter().zip(weighted).zip(weights))
+                .map(|((p, h), w)| (*p, h.map(|x| Ivl::from(x).div_ulp(Ivl::from(*w)))))
+                .collect(),
+            _ => (c.points().iter())
+                .map(|p| (*p, p.map(Ivl::from)))
+                .collect(),
+        },
+        _ => return None,
+    })
+}
+
+/// How far `line`, a line of `n` across `axis`, may stand off the net for the rounding of the knots
+/// inserted for it. Each homogeneous coordinate goes through at most the degree's number of
+/// combinations with shares that sum to 1, each of which rounds by less than 12 units of the
+/// largest coordinate in the net (its second share is 1 less the first, so by that much however
+/// small it is). A point is the quotient, and the weights' part of it goes with how far out the
+/// net lies.
+fn inserted(n: &NurbsSurface<3>, axis: ParamAxis, line: &NurbsCurve<3>) -> Option<Ivl> {
+    let largest = |all: &[[f64; 3]]| (all.iter().flatten()).fold(0.0_f64, |m, x| x.abs().max(m));
+    let points = n.points().points();
+    let share = Ivl::from(12.0 * f64::EPSILON) * Ivl::from(n.degree(axis) as f64);
+    // what a product may lose below the floating range
+    let lost = |most: f64| share * Ivl::from(most) + Ivl::from(f64::MIN_POSITIVE);
+    let root = Ivl::from(3.0).sqrt();
+    let (Some(weights), Some(own)) = (n.weights(), line.weights()) else {
+        return Some(root * lost(largest(points)));
+    };
+    let least = own.iter().copied().fold(f64::INFINITY, f64::min);
+    let most = weights.points().iter().copied().fold(0.0, f64::max);
+    let weighted = lost(largest(n.weighted_points()?.points()));
+    let moved = root * (weighted + Ivl::from(largest(points)) * lost(most));
+    let off = moved / Ivl::from(least);
+    off.is_finite().then_some(off)
+}
+
+/// Whether two lines of one net are one curve within `tol` at every parameter, every rounding
+/// counted ([`distance`]).
 pub(super) fn are_one(a: &NurbsCurve<3>, b: &NurbsCurve<3>, tol: f64) -> bool {
-    apart(a, b).is_some_and(|d| d <= tol)
-}
-
-/// How far two curves on the same knots stand apart at one parameter, at most; `None` on other
-/// knots, where their control points are not each other's. A point is a mean of the control
-/// points by shares. Where the weights' ratios are within `k` of each other the shares move by
-/// `k - 1` in all, and the point by that much of the farthest control point's distance from the
-/// first, on top of what the control points themselves move.
-fn apart(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Option<f64> {
-    if a.knot_vector() != b.knot_vector() {
-        return None;
-    }
-    let (p, q) = (a.points(), b.points());
-    let first = Point3::from(*p.first()?);
-    let far = |x: f64, p: &[f64; 3]| x.max(first.distance(Point3::from(*p)));
-    let moved = (p.iter().zip(q))
-        .map(|(p, q)| Point3::from(*p).distance(Point3::from(*q)))
-        .fold(0.0, f64::max);
-    let weight = |c: &NurbsCurve<3>, i: usize| c.weights().map_or(Some(1.0), |w| w.get(i).copied());
-    let ratios: Vec<f64> = (0..p.len())
-        .map(|i| Some(weight(a, i)? / weight(b, i)?))
-        .collect::<Option<_>>()?;
-    let (lo, hi) =
-        (ratios.iter()).fold((f64::INFINITY, 0.0_f64), |(l, h), r| (l.min(*r), h.max(*r)));
-    Some(moved + (hi / lo - 1.0) * p.iter().fold(0.0, far))
+    distance(a, b).is_ok_and(|d| d <= tol)
 }
 
 #[cfg(test)]
@@ -149,6 +184,7 @@ mod tests {
     use scx_curve::{AngleLine2, Line2};
     use scx_num::frame::Sense;
     use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::Point3;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
 
@@ -306,5 +342,88 @@ mod tests {
         };
         assert!(are_one(&on(0.5), &on(0.5), 0.0));
         assert!(!are_one(&on(0.5), &on(0.25), 1.0e-5));
+    }
+
+    /// A line stored from far off, at a parameter near 1e6: its `u` at the end is 5.55e-12, which
+    /// the sum of its origin and its way there rounds to 0. Just past the cut a net as fast as 1e7
+    /// is 5.55e-5 on by then.
+    #[test]
+    fn a_line_from_far_off_is_held_by_the_numbers_it_is_stored_as() {
+        let run = Extent1d::new(1.0e6 - 1.0 / 524_288.0, 1.0e6).unwrap();
+        let slope = Vec2::new(0.1, 524_288.0);
+        let line = Line2::new(Point2::new(-1.0e5, -524_287_999_999.0), slope).unwrap();
+        let height = AngleLine2::new(
+            Arcs::turn(4.0),
+            AngleAxis::V,
+            -1.0e6,
+            Sense::Forward,
+            -1.0e5,
+            0.1,
+        );
+        for c in [Curve2::Line(line), Curve2::AngleLine(height.unwrap())] {
+            let taken = |k: f64| on(&round_with_a_step(k, 0.0), &c, &run, 1.0e-5).is_some();
+            assert!(!taken(1.0e-7), "{c:?}");
+            assert!(taken(0.25), "{c:?}");
+        }
+    }
+
+    /// The control points of a rational pcurve are quotients: the enclosure holds the stored one.
+    #[test]
+    fn a_rational_pcurve_is_held_by_its_homogeneous_points() {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let c = NurbsCurve::from_homogeneous(knots, vec![[1.0, 0.0], [1.0, 3.0]], vec![3.0; 2]);
+        let all = places(
+            &Curve2::Nurbs(Arc::new(c.unwrap())),
+            &Extent1d::new(0.0, 1.0).unwrap(),
+        );
+        for (p, [u, _]) in all.unwrap() {
+            assert_eq!(p[0], 1.0 / 3.0);
+            assert!(u.lo < p[0] && p[0] < u.hi);
+        }
+    }
+
+    /// Weights 1 to 1.1 beside equal ones: 0.5238 against 0.5 halfway, whichever is asked first and
+    /// however small one curve's weights are beside the other's. A common factor is no difference.
+    #[test]
+    fn weights_far_apart_in_size_are_compared_by_their_shares() {
+        let line = |w: [f64; 2]| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0; 3], [1.0, 0.0, 0.0]];
+            NurbsCurve::new(knots, points, Some(w.to_vec())).unwrap()
+        };
+        let (small, large) = (line([1.0e-300, 1.1e-300]), line([1.0e23, 1.0e23]));
+        let halfway = |c: &NurbsCurve<3>| c.point(0.5, Approach::Above).unwrap()[0];
+        assert!(halfway(&small) - halfway(&large) > 0.0238);
+        assert!(!are_one(&small, &large, 1.0e-5));
+        assert!(!are_one(&large, &small, 1.0e-5));
+        let even = line([1.0e-300, 1.0e-300]);
+        assert!(are_one(&even, &large, 1.0e-5));
+        assert!(are_one(&large, &even, 1.0e-5));
+    }
+
+    /// Beside a weight of 1e15 the second share of an inserted row, 1 less the first, is a rounding
+    /// and moves the row by a part of the net. With even weights it moves it by a rounding.
+    #[test]
+    fn a_row_between_knots_counts_what_its_insertion_rounds() {
+        let net = |w: f64| {
+            let u = KnotVector::new(1, vec![0.0, 0.0, 3.0, 3.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+            let weights = Net::new(2, 2, vec![w, w, 1.0, 1.0]).unwrap();
+            NurbsSurface::new(u, v, Net::new(2, 2, points).unwrap(), Some(weights)).unwrap()
+        };
+        let at = 3.0 - 8.0 * f64::EPSILON;
+        // the exact shares are at / 3 and (3 - at) / 3
+        let exact = |w: f64| at / (at + w * (3.0 - at));
+        let read = |w: f64| {
+            let n = net(w);
+            let line = n.iso(ParamAxis::U, at).unwrap();
+            let off = (line.points()[0][0] - exact(w)).abs();
+            (off, inserted(&n, ParamAxis::U, &line).unwrap().hi)
+        };
+        let (off, bound) = read(1.0e15);
+        assert!(1.0e-3 < off && off <= bound, "{off} {bound}");
+        let (off, bound) = read(1.0);
+        assert!(off <= bound && bound < 1.0e-13, "{off} {bound}");
     }
 }
