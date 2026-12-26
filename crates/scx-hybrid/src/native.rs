@@ -378,6 +378,24 @@ impl BrepSolid {
         Ok(None)
     }
 
+    /// Classify a local point even when the nearest boundary point is uncertain.
+    /// Charges one unit plus the kernel's classification work. If the original
+    /// face boxes are unproved, charges just one and returns [`Error::Unsupported`].
+    /// Resolve region and boundary identifiers against [`Self::body`].
+    pub fn classify_at(
+        &self,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<PointClass, Error> {
+        point(p.to_array())?;
+        scx_field::charge(budget, stop, 1)?;
+        if !self.point_domains_proved() {
+            return Err(Error::Unsupported);
+        }
+        classify_point(&self.body, p, budget, stop).map_err(query_error)
+    }
+
     /// Signed distance in the body's local frame. An uncertain nearest
     /// point, unproved sphere trim or ambiguous classification returns an
     /// undecided answer. An unproved trim costs one unit.
@@ -432,8 +450,7 @@ impl BrepSolid {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Estimate, Error> {
-        scx_field::charge(budget, stop, 1)?;
-        match classify_point(&self.body, point, budget, stop).map_err(query_error)? {
+        match self.classify_at(point, budget, stop)? {
             PointClass::On(_) if d == 0.0 => Ok(Estimate::Value(0.0)),
             PointClass::On(member) => Ok(Estimate::Undecided(DistanceLimit::Sign {
                 member: Some(member),
