@@ -5,6 +5,7 @@ mod index;
 mod primitive;
 mod report;
 mod support;
+mod threshold;
 use crate::kernel_error;
 use crate::{NativeSolid, finite, point};
 use primitive::Primitive;
@@ -23,6 +24,7 @@ use scx_num::fmath::hypot;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+pub use threshold::Threshold;
 
 /// Boundary witness in the source's local frame. Ties select one member in
 /// kernel order and do not imply a unique closest point or normal.
@@ -48,6 +50,7 @@ pub struct BrepSolid {
     // both forms of pruning for this snapshot.
     boxes: Option<Vec<Extent3d>>,
     index: Option<index::FaceIndex>,
+    threshold_boxes: bool,
     legacy_limit: Option<u64>,
     bounds: Aabb,
     primitive: Option<Primitive>,
@@ -117,6 +120,7 @@ impl BrepSolid {
             .collect::<Option<Vec<_>>>();
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
+            threshold_boxes: boxes.is_some() && body.faces().all(threshold::covered),
             boxes,
             primitive: Primitive::recognize(&body),
             body,

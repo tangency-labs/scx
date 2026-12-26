@@ -43,6 +43,35 @@ The STEP reader belongs higher in the workspace layers. Resolve assembly placeme
 
 Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
 
+## Comparing a distance with a radius
+
+`BrepSolid::distance_threshold_at(p, radius, budget, stop)` asks whether the
+signed distance to the registered solid is greater than a nonnegative
+radius in local millimetres. `Threshold::Farther` means strict separation.
+`Within` includes a centre in material and equality. `Undecided` means the
+comparison was inconclusive. Numerical nearest points never set a bound.
+
+The initial unit includes a check against the outer box. For a general
+body, a second test asks whether the closed ball misses every face box
+and a coordinate ray to infinity misses those same boxes. One such ray
+puts the centre outside the bounded solid. Charge one unit per visited
+node or box. If this test fails, pay for `distance_bounds_at` and compare
+the endpoints. A primitive skips the ray test. All paths share the
+caller's budget and stop token.
+
+Registration records whether the boxes are available and a sphere or
+procedural face may have a trim beyond its bounded domain. An unverified
+box leaves this query undecided for the whole snapshot. This does not
+change the scalar distance API. The bounds concern the stored body and
+do not cover STEP import or placement errors.
+
+Run `cargo test --locked -p scx-hybrid --lib threshold -- --nocapture`
+for the [drilled plate](src/native/tests/indexed.rs), primitive, corner
+and six blocked ray checks. On the plate the query settled 368 of 512
+comparisons. The tree and the flat scan agreed on every outcome. Work
+can exceed a direct bounds comparison when the early test fails.
+
+
 ## Undecided distances
 
 Use `BrepSolid::distance_report_at(point, &mut budget, &stop)` for a point in
