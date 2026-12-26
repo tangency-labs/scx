@@ -8973,3 +8973,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): 9063.464519, valid, 0.307429 more. It rounds the edge that is left, y 4..50, and the tip x 51.6..53, y 0..4 keeps its sharp foot, a step at y 4. Also 2 thick with 6 and 8 moved -1.6 (0.018015), 4 thick with 1 and 5 moved -3.2 and -1.2 (1.464115, 0.001067), and the inside wall of the last moved out by 1.2, past the relief from the other side (-0.005366).
 - scx gives the same bodies. Whether a user wants the tip rounded is open: the edge it would lie on is gone.
 - Row: none yet. Evidence: the size table of PF9490 (docs/research/88).
+
+### `round-over-a-ball-that-touches-its-side-refused`
+
+**A lid edge is not rounded where a ball pocket just touches the side below it.**
+
+- Input: a block 20 x 19.7 x 20 less a ball of 0.08 whose centre is 0.08 behind the side, 0.8 under the lid; the lid's edge over it rounded 1. Also 0.9 under the lid with a round of 1.2, and a ball of 0.3.
+- Truth: 7875.705927905 for the first, the rounded block less the ball's part in it, by the discs' closed areas.
+- solidcore (e5dbdcde30, every fix on, run): `TooLarge`, `BreaksThrough`, below 0.79; a round of 1 on the plain block with the ball taken out after it builds, and has that volume. With the ball's centre on the side it builds either way.
+- scx: builds both ways, Full clean.
+- Row: PF9820. Evidence: crates/scx-blend/tests/ball_under_round.rs.
