@@ -29,14 +29,16 @@ struct Patch {
     closed: Option<(UsedUp, f64)>,
 }
 
-/// How far short of its place the ridge `limit` can be read, with every stored number of the
-/// moving plane `(p, n)` and of the two `sides` rounded once, each on its own. A normal is
-/// off over the whole way from its plane's own origin. `y` only names the direction across.
+/// The rounding allowed for at a ridge: how far short of `limit` it can lie when every stored
+/// number of the moving plane `(p, n)` and of the two `sides` was rounded once, each on its
+/// own. It does not know which planes were meant. A coordinate rounded once lies between the
+/// neighbours of the double it gave, a normal's component within half an epsilon of it. A
+/// normal is off over the whole way from its plane's own origin. `y` only names the direction
+/// across.
 fn ridge_error(limit: f64, (p, n): (Point3, Vec3), sides: [(Point3, Vec3); 2], y: Vec3) -> f64 {
     let half = f64::EPSILON / 2.;
-    let round = |c: f64, e: f64| Ivl::new(c - e, c + e);
-    let at = |q: Point3| [q.x, q.y, q.z].map(|c| round(c, half * c.abs()));
-    let unit = |v: Vec3| [v.x, v.y, v.z].map(|c| round(c, half));
+    let at = |q: Point3| [q.x, q.y, q.z].map(|c| Ivl::outward_ulp(c, c));
+    let unit = |v: Vec3| [v.x, v.y, v.z].map(|c| Ivl::outward_ulp(c - half, c + half));
     let dot = |a: [Ivl; 3], b: [Ivl; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let (p, n) = (at(p), unit(n));
     let [left, right] = sides.map(|(q, v)| {
@@ -599,7 +601,7 @@ mod tests {
     };
     use scx_surface::Surface;
 
-    use super::{Segment, closes_at, opens_at, plan, travel};
+    use super::{Segment, closes_at, opens_at, plan, ridge_error, travel};
 
     /// The block 20 x 20 x 20 at the origin less the ball of radius 3 at `at`, and the recess.
     #[allow(clippy::unwrap_used)]
@@ -681,6 +683,24 @@ mod tests {
             -0.5,
             zone
         ));
+    }
+
+    /// A 45 degree bevel at `h = 1024`, whose neighbours are `h - u` and `h + 2 u`. All
+    /// three origins read `h`, but the bevel's was `h + 15 u / 16` and the sides'
+    /// `h - 7 u / 16`: the ridge is `1.375 u` nearer than the doubles say. Three `u` are
+    /// allowed for in all, and the cap is far off.
+    #[test]
+    fn a_ridge_is_allowed_the_whole_rounding_of_its_origins() {
+        let (h, b, zone) = (1024., 0.208_496_093_75, 1e-5);
+        let u = h * f64::EPSILON / 2.;
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let side = |z: f64| (Point3::new(h, 0., z * b), Vec3::new(s, 0., z * s));
+        let bevel = (Point3::new(h, 0., 0.), Vec3::new(1., 0., 0.));
+        let error = ridge_error(b, bevel, [side(-1.), side(1.)], Vec3::new(0., 0., 1.));
+        let closes = |short: f64| closes_at(b - short * u, (b, error), 1., -1., zone);
+        assert!(closes(0.) && closes(1.375) && closes(3.));
+        assert!(!closes(3.25), "{}", error / u);
+        assert!(closes_at(b - 3.25 * u, (b, 4. * u), 1., -1., zone));
     }
 
     /// A bored block with its ridge on the y axis, a side on `x + z = 0` and one on
