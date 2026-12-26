@@ -170788,3 +170788,24 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
 - Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+
+
+
+## PF9559, PF9560 as built (12-26): the corners of a low top blended wider than its walls are high
+
+- The case: a pad 30 x 30 x 4 on a plate, two of its top edges and the upright between them rounded 5 in one request. The crease trim has one region for each round and none for the ball
+  between three, so it refused from 4 up, rolled past or kept. Two top edges alone were built, but rolled past the foot under `KeepEdges`.
+- `scx_blend::low_corner`, decided before anything is built: a plane top whose walls beside the picks are planes or cylinders square to it, without a window, all of one height.
+- Rolled past: the blend of a column with the top's outline and long walls, what it takes off that column cut at the walls' height and taken off the part. The plate's top cuts the ball.
+- Kept (feet only, as PF7858): the ball tangent to the top and through the foot is the ball tangent to that wall moved out by `r - sqrt(r^2 - (r - h)^2)`, so the kept blend is the rolled one of the
+  column with those walls moved out. Two kept rounds meet in their mitre. A round upright keeps its own arc at the foot, and the ball turns about that arc's axis: a torus in the mitre's place.
+- The rounds that rest on a foot are recorded so (`MadeBlend::OnEdge`), and the torus is the corner's face.
+- Still rolled past, with `EdgeRolledPast`: chamfers; an inner corner of the pad; one top edge with an upright at its end; tops of unlike sizes at a round upright; and a round so little wider than the wall is high
+  that the arc it leaves on the top is within `4 sqrt(2 r t)`, `t` the approximation tolerance (4 to about 4.49 on a wall of 4). The ball lies on the top within `t` as far as `sqrt(2 r t)` from the arc, and
+  the Boolean cuts the torus there, held as a net, in some directions of the part and not in others: with the pad square to the axes it builds from one such length on, turned it is refused at up to three.
+  From four on, 280 of 280 build in ten directions on walls of 1 to 10; on walls of 0.5 and 0.25, 15 of 80 are still refused, none wrong. The limit is on the size alone, so a part turned is blended alike.
+- Left to the routes before: a plain block, whose walls end at its own bottom (its corners have rules and tests of their own, some of them refusals the pin shares), walls written as nets, leaning walls, walls of unlike height (a pad flush with the plate's side), a boss standing on the top, laws, offsets and typed distances, corner or turn styles, `CutUnder`.
+- solidcore (0b976da3bc, every fix on) builds none of the three-edge corners from 4 up, rounds or chamfers, nor two or four top edges rounded wider than 4. Its chamfers of the top edges alone build at every size asked, as here.
+- Tests: `low_corner`, each volume against an integral over the height.
+
+sampled: none. retries: none.

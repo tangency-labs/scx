@@ -4119,7 +4119,15 @@ fn blend_picked_once(
     // (on one allowance with the blend; a request that holds no such edge has been read for one:
     // the report's work too)
     let mut left = cx.budget();
-    let feet = cx.metered(&mut left, |cx| feet_in_turns(body, asks, opts, cx))?;
+    // a low top's corner between edges blended wider than its walls are high (rows PF9559, PF9560):
+    // the blend of a column on the top's outline, decided from the topology before anything is built
+    let feet = if let Some(low) = crate::low_corner::plan(body, asks, opts) {
+        Some(cx.metered(&mut left, |cx| {
+            crate::low_corner::build(body, asks, &low, opts, cx, blend_given)
+        })?)
+    } else {
+        cx.metered(&mut left, |cx| feet_in_turns(body, asks, opts, cx))?
+    };
     let decided;
     let opts = if opts.edge_overflow == crate::EdgeOverflow::KeepGrooveRim {
         decided = BlendOptions {
@@ -4174,7 +4182,7 @@ fn picked_whole(
 /// `PF7858`, [`crate::outline::decided`]) and share no corner with another picked edge: those
 /// built first, one after another, each as alone, then the others together. A picked edge that
 /// shares a corner with one, or stands on the foot, leaves that one with the others: the kept
-/// section would need a corner of its own there, which is not built, so it rolls past, and that is said
+/// section would need a corner of its own there, which only [`crate::low_corner`] builds, so it rolls past, and that is said
 /// ([`crate::outline::feet_passed`]). Where another pick's cut overlaps one that keeps its foot, or
 /// reaches that foot ([`crate::outline::with_room`]), none is kept apart and the request is built as
 /// a whole at once (`None`), its feet rolled past. All of it is read on `body` before anything is

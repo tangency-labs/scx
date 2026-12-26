@@ -23,7 +23,8 @@
 //! blend is not resized, and stops on it by the wall's own rule. A foot that runs along the whole
 //! edge at a slant takes no one section: rolled past, and said ([`feet_passed`]). In a request
 //! of several edges a foot is kept where no other picked edge shares a corner with it
-//! (`insert::feet_in_turns`), else rolled past and said.
+//! (`insert::feet_in_turns`), and by rounds that meet at a corner of a low top ([`crate::low_corner`]),
+//! else rolled past and said.
 //!
 //! **A chamfer** (row `PF7858`) wider than one of its two faces ends at that face's far edge
 //! too where that is a foot, and keeps its distance on the other: the region is the triangle `P F

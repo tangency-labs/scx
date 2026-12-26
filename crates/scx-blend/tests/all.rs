@@ -262,6 +262,7 @@ mod loft_seam_orders;
 mod loft_seam_run_out;
 mod loft_square_rim;
 mod loose_beside_tools;
+mod low_corner;
 mod low_step_chamfers;
 mod low_step_pairs;
 mod made_merge;
