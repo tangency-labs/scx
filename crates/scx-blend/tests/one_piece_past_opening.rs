@@ -393,6 +393,50 @@ fn a_wall_beside_a_very_wide_opening_is_flat_to_the_resolution() {
     }
 }
 
+/// A round of 0.0014 from a shallow square slot, `h` deep, to a wide one whose wall leans 10
+/// degrees and is half as deep as the round (row PF10054): it runs out over the shallow slot's low
+/// riser at the one end, and ends on the plane of the leaning wall at the other, its lower rail at
+/// `30 +- r tan 10`. Without the opening's fill it stopped square at the wall's foot, half as far, 2.3e-11
+/// less in volume: the corner tells the two apart.
+#[test]
+fn a_tiny_round_from_a_shallow_slot_ends_on_the_wide_openings_wall() {
+    let r = 0.0014;
+    for (w, h, lean) in [
+        (20.0, 0.0012, 10.0_f64),
+        (20.0, 0.0001, 10.0),
+        (20.0, 0.0012, -10.0),
+        (20000.0, 0.0012, 10.0),
+        (20000.0, 0.0001, 10.0),
+    ] {
+        let (t, d) = (fmath::tan(lean.to_radians()), 0.5 * r);
+        let f = frame([30.0, 0.0, 20.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let wide = [
+            [d * t, -d],
+            [w - d * t, -d],
+            [w + 6.0 * t, 6.0],
+            [-6.0 * t, 6.0],
+        ];
+        let wide = crate::sc::extrude_in(&f, crate::sc::polygon(&wide), vec![], -45.0, 12.0);
+        let body = cut(&block([0.0; 3], [90.0 + w, 30.0, 20.0]), &wide);
+        let body = cut(&body, &block([14.0, -1.0, 20.0 - h], [2.0, 40.0, 5.0]));
+        let truth = r * r * (1.0 - core::f64::consts::FRAC_PI_4) * 14.0;
+        for proofs in MODES {
+            let what = format!("{w} {h} {lean} {proofs:?}");
+            let done = blended(&body, &[[22.0, 0.0, 20.0]], true, r, proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let out = &done.done.body;
+            sound(&what, out);
+            let v = vol(&body) - vol(out);
+            assert!((v - truth).abs() < 1e-7, "{what}: {v} vs {truth}");
+            let at = scx_num::vector3d::Point3::new(30.0 + r * t, 0.0, 20.0 - r);
+            assert!(
+                out.vertices().any(|v| v.point().distance(at) < 1e-9),
+                "{what}: no corner at {at:?}"
+            );
+        }
+    }
+}
+
 /// The opening is the same wall after the blend: its face keeps its name and its surface, and the
 /// rim where it comes out of the part away from the blend is the edges it was.
 #[test]

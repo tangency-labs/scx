@@ -170846,6 +170846,14 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   seen to go on past it with promotion off, and the end is the ordinary blend's, as on main.
 - *Near by the opening's own size.* The flat end's clearance is asked to the resolution (`resolved`), not to a
   millionth of the gap: beside an opening 20000 wide a chamfer of 0.014 was `Crowded` by the notch's own sides.
+- *A round's other end over a low riser* (row PF10054). Rounds of 0.0014 from a slot 0.0001 or 0.0012 deep to
+  a leaning wall were refused `NotBuilt`: the ordinary blend's own `RunOut` at the shallow slot, the spoke
+  end of row BL35s, which main refuses alike where the wall leans the other way. The spoke's search ran
+  over the round's padded box, where a floor less than `r (1 - cos 22.5)` down meets the circle twice, at
+  any size; now only a place on the end's cut counts. Two corners there are two if the zone tells them apart
+  (1.44e-5 here), not four plan tolerances. Main's body for the wall that leans away is not right: it
+  stops square at the wall's foot, at 30.000123429 where the wall's plane is at 30.000246858. The
+  volumes differ by 2.3e-11, so the tests ask the corner.
 - *Each opening by its own bend.* An opening is filled by the bend of the edges it parts, not the
   last picked end's; edges of one opening that bend both ways are `BesideWhy::MixedBends`.
 - *One balance.* The bend is read once, and the reading of spline faces, their preparation and the
