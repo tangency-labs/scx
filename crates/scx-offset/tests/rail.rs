@@ -379,3 +379,154 @@ fn an_open_round_goes_where_it_is_put_and_leaves_a_sharp_edge() {
         }
     }
 }
+
+// The whole L-shaped strip spans the bore. Neither individual round reaches
+// it. Recover both sharp edges before moving the lid.
+#[test]
+fn tilt_past_a_bore_between_mitred_rounds() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let mm = Length::from_mm;
+    let block = scx_make::block(
+        &Frame::new(P::new(-10., -11., -10.), V::Z, V::X).unwrap(),
+        [mm(20.), mm(22.), mm(20.)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let drill = scx_make::cylinder(
+        &Frame::new(P::new(0., -15., 0.), V::Y, V::X).unwrap(),
+        mm(1.5),
+        mm(30.),
+        cx,
+    )
+    .unwrap()
+    .body;
+    let blank = scx_boolean::boolean(&block, &drill, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let edges = blank
+        .edges()
+        .filter(|e| {
+            [-V::X, V::Z].iter().any(|d| {
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| v.point().y == 11. && (v.point() - P::ORIGIN).dot(*d) == 10.)
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect::<Vec<_>>();
+    assert_eq!(edges.len(), 2);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.75)),
+        section: Section::Circle,
+    };
+    let part = scx_blend::blend(&blank, &[ask], cx)
+        .unwrap()
+        .done
+        .body
+        .compact()
+        .0;
+    let rounds = |body: &Brep| {
+        body.faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm()==1.75))
+            .map(scx_brep::Face::id)
+            .collect::<Vec<_>>()
+    };
+    let ids = rounds(&part);
+    assert_eq!(ids.len(), 2);
+    let healed = scx_local::delete_faces(&part, &ids, cx).unwrap().body;
+    let checked = scx_check::check(&healed, cx, scx_check::Scope::Full).unwrap();
+    assert!(checked.is_clean() && checked.class == scx_check::Class::Solid);
+    assert_eq!(healed.faces().count(), 7);
+    let volume = scx_mass::volume(
+        &healed,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((volume - 22. * (400. - core::f64::consts::PI * 2.25)).abs() < 1e-8);
+    let lid = part
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+            if p.frame().origin().y == 11. && p.frame().z().as_vec().y.abs() > 0.99)
+        })
+        .unwrap();
+    let turn = Affine::rotation(P::new(0., 11., 0.), V::X, 0.025).unwrap();
+    let target = lid.surface().transformed(&turn).unwrap().0;
+    let tilted = scx_offset::direct::replace_faces(&part, &[(lid.id(), target)], cx)
+        .unwrap()
+        .body;
+    let checked = scx_check::check(&tilted, cx, scx_check::Scope::Full).unwrap();
+    assert!(checked.is_clean() && checked.class == scx_check::Class::Solid);
+    assert_eq!(tilted.faces().count(), 9);
+    assert_eq!(rounds(&tilted).len(), 2);
+    for id in rounds(&tilted) {
+        let contacts = tilted
+            .face(id)
+            .unwrap()
+            .uses()
+            .filter(|u| {
+                matches!(
+                    scx_bodyq::tangent_all_along(
+                        &tilted,
+                        u.edge().id(),
+                        scx_local::TANGENT_ANGLE,
+                        &mut Budget::unlimited(),
+                        &Stop::new()
+                    ),
+                    Ok(scx_bodyq::Tangency::Tangent { .. })
+                )
+            })
+            .count();
+        assert_eq!(contacts, 2);
+    }
+    // The mitre is now split where the adjacent wall trims it.
+    // The whole transverse chain still closes to one junction.
+    let lid_after = tilted
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+            if p.frame().z().as_vec().y.abs() > 0.99 && p.frame().z().as_vec().z.abs() > 0.01)
+        })
+        .unwrap();
+    let back =
+        scx_offset::direct::replace_faces(&tilted, &[(lid_after.id(), lid.surface().clone())], cx)
+            .unwrap()
+            .body;
+    let checked = scx_check::check(&back, cx, scx_check::Scope::Full).unwrap();
+    assert!(checked.is_clean() && checked.class == scx_check::Class::Solid);
+    assert_eq!(back.faces().count(), part.faces().count());
+    assert_eq!(rounds(&back).len(), 2);
+    // A separate piece of stock crosses the would-be sharp edge.
+    let stop = scx_make::block(
+        &Frame::new(P::new(-10.1, 10.85, -1.), V::Z, V::X).unwrap(),
+        [mm(0.25), mm(0.25), mm(2.)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let blocked = scx_boolean::boolean(&part, &stop, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    assert_eq!(rounds(&blocked).len(), 2);
+    let result = scx_local::delete_faces(&blocked, &rounds(&blocked), cx);
+    assert!(
+        matches!(
+            result,
+            Err(scx_local::LocalError::Refused(
+                scx_local::LocalRefusal::Delete(
+                    scx_local::DeleteRefusal::PatchIntersectsFace { .. }
+                )
+            ))
+        ),
+        "{:?}",
+        result.err()
+    );
+}
