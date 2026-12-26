@@ -122,8 +122,10 @@ pub const SIDES_LEAN_APART: f64 = 1e-9;
 /// leaning chain did place, nearest first, counted in shared faces: an upright edge beside a
 /// notch's rim takes their shared face's size as the rim's upright edges do. A tangent chain of
 /// tied edges is placed as one. Where the placed edges next to it disagree, none of them sets it:
-/// it takes the first face of its edge lowest in the body, as that edge does alone, whatever the
-/// order of `leans`.
+/// its edge lowest in the body takes the side it takes alone, and the others follow it.
+/// The order of `leans` changes none of this step, from the sides the leaning chains fixed: the
+/// first leaning edge of a tangent chain still sets that chain, and tied edges that no placed
+/// edge reaches start from the first of them.
 ///
 /// The answer is in the order of `leans`. The work is one turn per pair of edges that share a
 /// vertex and a face, each two edge tangents, and two face comparisons at most per pair of tied
@@ -197,7 +199,8 @@ pub fn sides_kept_along_chains(
     // tied edges take part, and a leaning chain's edges are left as it set them.
     //
     // First outward from the tied edges a leaning chain placed, all of them at once, one shared
-    // face a round, so that the order of the edges decides nothing.
+    // face a round, so that the order of the edges
+    // decides nothing on the way out from there.
     let mut held: Vec<bool> = run.iter().map(apart).collect();
     let mut front: Vec<usize> = (0..leans.len())
         .filter(|i| !apart(i) && held.get(*i) == Some(&true))

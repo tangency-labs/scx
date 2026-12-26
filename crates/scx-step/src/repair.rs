@@ -24,13 +24,18 @@ pub enum RepairStage {
 }
 
 /// What became of one copy of a source edge at a repair.
+///
+/// Read for each result piece: `Ambiguous` and `Undecided` go before the other names, so a piece
+/// of a split edge may carry one of them instead of `Split`. The pieces of a split are all the
+/// rows of one [`stage`](EdgeRepair::stage), [`entity`](EdgeRepair::entity) and
+/// [`input`](EdgeRepair::input) together, not those named `Split` alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EdgeReference {
     /// The input edge survived, possibly with new geometry.
     Kept,
     /// Another edge now stands for the input.
     Replaced,
-    /// One row per piece. No single piece inherits the reference alone.
+    /// One of several pieces, a row for each. No single piece inherits the reference alone.
     Split,
     /// No surviving edge.
     Removed,
@@ -59,7 +64,8 @@ pub struct EdgeRepair {
     pub after: Option<Length>,
     /// How the result relates to the input, independently of its accuracy.
     pub reference: EdgeReference,
-    /// [`edge_deviation`] in mm. `None` if undecided or removed.
+    /// [`edge_deviation`] in mm: `None` if the edge was removed or how far it moved could not be
+    /// bounded. An edge whose join was left `Undecided` may well have one.
     pub deviation: Option<Length>,
 }
 

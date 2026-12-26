@@ -3577,7 +3577,9 @@ impl SpanCertificate<2> for EdgeGap<'_> {
             // those to the rounding, never this one (PF1905). Where the samples stand above the
             // proved upper end, the rest is their own rounding: the image's parameter is rounded
             // too, and on a net that runs far to a step of it that is more than
-            // [`point_rounding`] allows (PF9321).
+            // [`point_rounding`] allows (PF9321). So `lower` only ranks the spans to halve: a
+            // sample held under the upper end does not prove that the largest distance reaches
+            // it, and the bracket's own lower end alone is a distance proved to be reached.
             *slot = match gap(span, budget, stop) {
                 Ok(b) => Certified {
                     bound: b.upper(),
