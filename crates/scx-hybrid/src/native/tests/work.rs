@@ -223,3 +223,44 @@ fn metered_snapshot_refuses_private_work_through_a_bound_field() -> Result<(), E
     assert_eq!(shared.used(), 5);
     Ok(())
 }
+
+#[test]
+fn native_probe_batch_keeps_near_wall_uncertainty_local() -> Result<(), Box<dyn std::error::Error>>
+{
+    use scx_field_eval::Sample;
+    let motor = BrepSolid::metered_only(motor_body(&Frame::WORLD, 3.)?)?;
+    let near = 3. + motor.body().resolution().zone().mm() * 0.25;
+    let mut registry = Registry::new();
+    let solid = registry.insert_brep(4, 2, motor)?;
+    let field = solid.bind(&registry)?;
+    let points = [2., near, 4.].map(|x| Point3::new(0., x, 3.));
+    let mut work = Budget::unlimited();
+    let stop = Stop::new();
+    let expected = |value| {
+        Answer::Value(Sample {
+            value,
+            gradient: Answer::Value(Axis::Y),
+        })
+    };
+    assert_eq!(
+        field.samples_at(&points, &mut work, &stop)?,
+        [
+            expected(-1.),
+            Answer::Undecided { node: Some(0) },
+            expected(1.)
+        ]
+    );
+    let mut separate = Budget::unlimited();
+    for p in points {
+        field.gradient_at(p, &mut separate, &stop)?;
+    }
+    assert_eq!(work.used(), separate.used());
+    let mut short = Budget::new(work.used() - 1);
+    let failure = field.samples_at(&points, &mut short, &stop).err();
+    assert_eq!(
+        failure.map(|e| (e.point, e.error.cause)),
+        Some((Some(2), Error::Limit))
+    );
+    assert_eq!(short.used(), work.used());
+    Ok(())
+}

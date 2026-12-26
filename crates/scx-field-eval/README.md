@@ -2,9 +2,10 @@
 
 Compile a validated graph once with `Evaluator::new`. The plan shares each
 reachable node within its coordinate frame. Keep the provider alive while
-using the plan. References are resolved afresh for each sample. Gradients
-are spatial derivatives in the parent frame, with `Unknown` at ambiguous
-Boolean ties and primitive singularities. For derivatives with respect to selected constants, use the separate
+using the plan. References are resolved afresh for each scalar query or
+typed batch. Gradients are spatial derivatives in the parent frame, with
+`Unknown` at ambiguous Boolean ties and primitive singularities. For
+derivatives with respect to selected constants, use the separate
 [study API](PARAMETER.md).
 
 Use `batch_with_budget(&points, &mut budget, &stop)` for self-contained
@@ -46,6 +47,32 @@ square root. Rigid pullbacks use outward-rounded `scx_num::interval::Ivl`
 operations on the supplied matrix coefficients. Bounds refer to the
 mathematical field, without allowance for manufacturing tolerance or
 measurement error. Point samples alone do not certify clearance.
+
+## Batches with undecided points
+
+Use `values_at(&points, &mut budget, &stop)` to keep sampling after a
+numerical uncertainty. An `Answer::Undecided { node }` occupies that point's
+place in the result. Use `samples_at` for both value and gradient. A known
+scalar survives an ambiguous gradient in `Sample { value, gradient }`. A
+selected derivative that the provider does not support fails the request.
+These are numerical samples, with the same interpretation as `value_at` and
+`gradient_at`. For pruning, use cell bounds.
+
+Both APIs accept up to 1,048,576 kernel points. They reuse scalar scratch and
+charge in input order. The first admitted point pays for resolving all
+reachable external instructions before any frame transform or arithmetic.
+An empty batch with externals checks revisions for the cost of one tape.
+Providers must keep each borrowed snapshot immutable during the call.
+The following batch resolves afresh. Any binding failure, cancellation,
+exhaustion or hard point error discards the entire batch. `BatchQueryError`
+includes a zero-based point index for point failures and a `QueryError`
+with the cause and source node when known.
+
+In the six-point test with an external field shared across two placements,
+`samples_at` charges 79 units for six tapes, 11 provider samples and nine
+gradients. Separate `value_at` and `gradient_at` calls charge 131 units.
+The batch resolves the two external instructions once each, compared with
+22 lookups across those individual calls. Provider work remains scalar.
 
 ## Reproduce
 

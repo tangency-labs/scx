@@ -62,6 +62,14 @@ Cancellation, exhausted work, refusal and kernel defects remain distinct
 from an undecided numerical result. A failed batch, preview or ray query
 returns no partial result.
 
+After binding a solid to the registry, use
+`plan.values_at(&points, &mut budget, &stop)` for a set of STEP probes.
+A point in the coincidence band can be undecided while its neighbors
+still report signed values. [The flange example](examples/field_flange.rs)
+compares these results with independent kernel membership checks after
+STEP reimport. For spatial gradients, `plan.samples_at` keeps the value
+even when the normal is ambiguous. See the [typed batch contract](../scx-field-eval/README.md#batches-with-undecided-points).
+
 ## Checks
 
 Run `cargo test -p scx-hybrid` and `cargo xtask layers`. The native cylinder tests check rotated placement, revision replacement, clearance, upper estimates, cancellation and box enclosures. The inscribed-prism test compares a native cylinder with a 16-sided approximation at a facet midpoint and propagates the sagitta. It covers that measurement only.
