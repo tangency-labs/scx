@@ -450,7 +450,7 @@ fn a_perforated_plate_names_a_bore_and_preserves_a_two_bore_tie() -> Result<(), 
 // The circular arc reaches y=5 between the samples taken by finish.
 // Restate the cap with exactly the same affine map (u,v,8), changing
 // only its stated V domain. The trims and all 3D edges are unchanged.
-fn procedural_cap(end: f64) -> Result<BrepSolid, String> {
+fn procedural_cap(end: f64) -> Result<Brep, String> {
     use scx_curve::{Curve, Line};
     use scx_num::extent1d::Extent1d;
     use scx_surface::{Extrusion, Procedural, Surface};
@@ -499,12 +499,12 @@ fn procedural_cap(end: f64) -> Result<BrepSolid, String> {
     let (body, _) = draft.finish(&doc).map_err(|e| explain(e.cause))?;
     let checked = scx_check::contract(&body, &mut plain.cx(&doc), scx_check::Contacts::Manifold)
         .map_err(explain)?;
-    BrepSolid::metered_only(checked.into_body()).map_err(explain)
+    Ok(checked.into_body())
 }
 
 #[test]
 fn shortened_procedural_cap_does_not_certify_a_gap() -> Result<(), String> {
-    let full = procedural_cap(10.)?;
+    let full = BrepSolid::metered_only(procedural_cap(10.)?).map_err(|e| format!("{e:?}"))?;
     let short = procedural_cap(4.999)?;
     // The cap is 0.0003 mm above the point. The cylindrical wall is
     // 0.0005 mm away. Previously the report named the wall and returned
@@ -516,24 +516,14 @@ fn shortened_procedural_cap_does_not_certify_a_gap() -> Result<(), String> {
         .map_err(|e| format!("{e:?}"))?;
     let d = p.z - 8.;
     assert!(range.lo <= d && d <= range.hi);
-    let run = |n| short.distance_bounds_at(p, &mut Budget::new(n), &stop);
-    assert_eq!(run(0), Err(Error::Limit));
-    assert_eq!(run(1), Err(Error::Unsupported));
+    let actual = full
+        .query(p.to_array(), &mut Budget::unlimited(), &stop)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!((actual - d).abs() < 1e-12);
     assert_eq!(
-        short.distance_report_at(p, &mut Budget::new(1), &stop),
-        Err(Error::Unsupported)
+        full.distance_at(p, &mut Budget::unlimited(), &stop),
+        Ok(Answer::Value(Length::from_mm(actual)))
     );
-    stop.set();
-    assert_eq!(run(1), Err(Error::Cancelled));
-    Ok(())
-}
-
-#[test]
-fn a_clipped_procedural_cap_refuses_projection_and_normal_before_search() -> Result<(), String> {
-    let full = procedural_cap(10.)?;
-    let short = procedural_cap(4.999)?;
-    let p = Point3::new(0., 4.9995, 7.9997);
-    let stop = Stop::new();
     let Answer::Value(hit) = full
         .projection_at(p, &mut Budget::unlimited(), &stop)
         .map_err(|e| format!("{e:?}"))?
@@ -548,20 +538,31 @@ fn a_clipped_procedural_cap_refuses_projection_and_normal_before_search() -> Res
         Err(Error::Unknown)
     );
 
-    // The shortened face box previously hid the cap. Projection
-    // selected the wall and flipped the sign to +0.0005 mm.
-    let project = |b: &mut Budget| short.projection_at(p, b, &stop);
-    let normal = |b: &mut Budget| short.normal_with(p.to_array(), b, &stop);
-    let mut work = Budget::unlimited();
-    assert_eq!(project(&mut work), Err(Error::Unsupported));
-    assert_eq!(work.used(), 1);
-    assert_eq!(normal(&mut work), Err(Error::Unsupported));
-    assert_eq!(work.used(), 2);
-    assert_eq!(project(&mut Budget::new(0)), Err(Error::Limit));
-    assert_eq!(normal(&mut Budget::new(0)), Err(Error::Limit));
+    // The shortened cap is rejected before any projection can use its box.
+    let read =
+        |body| BrepSolid::metered_only(body)?.distance_at(p, &mut Budget::unlimited(), &stop);
+    assert_eq!(read(short.clone()), Err(Error::Unsupported));
+    assert!(matches!(
+        BrepSolid::new(short, 100_000),
+        Err(Error::Unsupported)
+    ));
+    Ok(())
+}
+
+#[test]
+fn unverified_report_domain_still_charges_and_observes_cancel() -> Result<(), Error> {
+    let mut solid = drilled_plate()?;
+    solid.report_domains = false;
+    let p = Point3::new(0., 4.9995, 7.9997);
+    let stop = Stop::new();
+    let run = |n| solid.distance_bounds_at(p, &mut Budget::new(n), &stop);
+    assert_eq!(run(0), Err(Error::Limit));
+    assert_eq!(run(1), Err(Error::Unsupported));
+    assert_eq!(
+        solid.distance_report_at(p, &mut Budget::new(1), &stop),
+        Err(Error::Unsupported)
+    );
     stop.set();
-    assert_eq!(project(&mut work), Err(Error::Cancelled));
-    assert_eq!(normal(&mut work), Err(Error::Cancelled));
-    assert_eq!(work.used(), 2);
+    assert_eq!(run(1), Err(Error::Cancelled));
     Ok(())
 }

@@ -123,3 +123,38 @@ fn the_cylinder_axis_cannot_supply_a_radial_direction() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[test]
+fn clipped_sphere_requires_a_proved_meridian_before_projection_or_normal() -> Result<(), Error> {
+    // A ball centred at (4,4,7) with radius 2 cuts a pocket in the block.
+    // The nearest point in the equatorial plane is on the retained wall.
+    let p = Point3::new(4., 5.5, 7.);
+    let stop = Stop::new();
+    let full = clipped_sphere(false)?;
+    let hit = projection(&full, p.to_array())?;
+    assert_eq!(hit.distance.mm(), 0.5);
+    assert_eq!(hit.point, Point3::new(4., 6., 7.));
+    let inward = [0., -1., 0.];
+    assert_eq!(hit.gradient, ProjectionGradient::Direction(inward));
+    assert_eq!(
+        full.normal_with(p.to_array(), &mut Budget::unlimited(), &stop)?,
+        inward
+    );
+
+    // The same query cannot rely on a meridian extending past the pole.
+    let shifted = clipped_sphere(true)?;
+    let project = |b: &mut Budget| shifted.projection_at(p, b, &stop);
+    let normal = |b: &mut Budget| shifted.normal_with(p.to_array(), b, &stop);
+    let mut work = Budget::new(2);
+    assert_eq!(project(&mut work), Err(Error::Unsupported));
+    assert_eq!(work.used(), 1);
+    assert_eq!(normal(&mut work), Err(Error::Unsupported));
+    assert_eq!(work.used(), 2);
+    assert_eq!(project(&mut Budget::new(0)), Err(Error::Limit));
+    assert_eq!(normal(&mut Budget::new(0)), Err(Error::Limit));
+    stop.set();
+    assert_eq!(project(&mut work), Err(Error::Cancelled));
+    assert_eq!(normal(&mut work), Err(Error::Cancelled));
+    assert_eq!(work.used(), 2);
+    Ok(())
+}

@@ -31,6 +31,12 @@ Even [passing every face to the kernel](../../docs/research/113-field-body-round
 can miss the nearest point on a continuation and report a farther wall
 as exact.
 
+Registration also checks the trim domain of every procedural face.
+A cap can run past a cut between the samples checked by the body
+builder. The resulting face box may cause both a wrong nearest point
+and an incorrect sign, even on a full scan. If the domain check fails,
+registration returns `Error::Unsupported` before exposing the snapshot.
+
 The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 
 - `body()` retains the original B-rep topology. `closest()` reports a boundary witness and its entity. An inexact witness gives an upper estimate only. Multiple points can minimize distance, so a selected witness does not guarantee a unique gradient.
@@ -45,13 +51,20 @@ Positive clearance expands the keep-out. `Registry::inside_keepout` uses only co
 
 ## Undecided distances
 
-`distance_report_at`, `distance_bounds_at`, `projection_at` and
-`normal_with` require procedural and spherical trims to stay inside the
-domain used for their face boxes. For spheres a box covering both poles
-and a full turn suffices independently. The snapshot checks
-this once. An unproved trim costs one query unit and returns
-`Error::Unsupported`. A clipped domain can otherwise hide a closer face
-and reverse the reported sign, even after the sampled finish checks pass.
+The snapshot checks all spherical trims once for point queries.
+For a meridian in the sphere's half-turn parameter, latitude varies
+linearly with the curve parameter. Test both endpoint angles against
+the poles, keeping the exact addition residual when the rounded sum
+lands on a pole. This admits trims that end exactly at the pole.
+
+When the check is inconclusive, registration keeps the snapshot
+with spatial and cell bounds grown to cover the complete sphere,
+including rim accuracy and resolution. These broad bounds cannot
+justify a particular witness or sign. A point query then charges
+one unit. `distance_at` returns `Answer::Undecided`. Both `closest_with`
+and `query` return `Error::Unknown`. The two distance reports,
+`projection_at` and `normal_with` return `Error::Unsupported` before
+searching for a face. Exhaustion and cancellation remain errors.
 
 Use `BrepSolid::distance_report_at(point, &mut budget, &stop)` for a point in
 the stored body's local frame. `DistanceReport::Value` is the same numerical

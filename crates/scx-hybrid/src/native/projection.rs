@@ -57,7 +57,7 @@ impl BrepSolid {
     ///
     /// # Errors
     /// Invalid input, exhausted work, cancellation or an underlying kernel error.
-    /// An unproved procedural or spherical trim domain costs one unit and
+    /// An unproved spherical trim domain costs one unit and
     /// returns [`Error::Unsupported`] before the nearest-face search.
     pub fn projection_at(
         &self,
