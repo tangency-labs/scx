@@ -523,13 +523,12 @@ fn read_ends(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let past = match scx_bodyq::edges_across_openings(
-        body,
-        &asked,
-        super::TURN_OVER_ANGLE,
-        budget,
-        cx.stop,
-    ) {
+    let across = if cx.promotes() {
+        scx_bodyq::edges_across_openings
+    } else {
+        scx_bodyq::edges_across_openings_as_stored
+    };
+    let past = match across(body, &asked, super::TURN_OVER_ANGLE, budget, cx.stop) {
         Ok(p) => p,
         Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
         Err(_) => return Ok(out),
@@ -560,22 +559,23 @@ fn read_ends(
         let next = match past.past {
             PastEnd::Next {
                 edge,
+                enters,
                 leaves,
                 length,
                 ..
-            } if !picked.contains(&edge) => Some((edge, leaves, length.mm(), false)),
+            } if !picked.contains(&edge) => Some((edge, [enters, leaves], length.mm(), false)),
             // a slot's or a notch's far wall may be another: its piece is found by the gap's length
             PastEnd::NotCrossed { length, .. } => match piece_past(body, e, v, length.mm(), near) {
                 Some((far, [enters, leaves])) if !picked.contains(&far) => {
                     let apart = !faces_at(body, enters).contains(&wall);
-                    Some((far, leaves, length.mm(), apart))
+                    Some((far, [enters, leaves], length.mm(), apart))
                 }
                 Some(_) => continue,
                 None => None,
             },
             _ => continue,
         };
-        let Some((next, leaves, gap, apart)) = next else {
+        let Some((next, [enters, leaves], gap, apart)) = next else {
             continue;
         };
         // a straight edge
@@ -732,7 +732,16 @@ fn read_ends(
             continue;
         }
         if apart {
-            return Err(refuse(BesideWhy::TwoWalls));
+            // a stored wall may go on in a spline one, which is not read as it
+            let nets = !cx.promotes()
+                && faces_at(body, enters)
+                    .iter()
+                    .any(|f| !faces.contains(f) && Forms::is_net(body, *f));
+            return Err(refuse(if nets {
+                BesideWhy::FreeForm
+            } else {
+                BesideWhy::TwoWalls
+            }));
         }
         out.push(LoneEnd {
             edge: e,
@@ -1370,6 +1379,16 @@ pub(crate) fn beside_openings(
     ))
 }
 
+/// Sets that the opening of `wall` is filled by edges of this `bend`; `false`, and nothing set,
+/// where one of the other is set for it: one filling cannot serve both.
+fn bends_one_way(bends: &mut Vec<(FaceId, Bend)>, wall: FaceId, bend: Bend) -> bool {
+    let one = bends.iter().all(|(w, b)| *w != wall || *b == bend);
+    if one {
+        bends.push((wall, bend));
+    }
+    one
+}
+
 /// Whether one of the `plans` fills an opening of one of the `walls`.
 fn planned(plans: &[PastOpening], walls: &[FaceId]) -> bool {
     plans
@@ -1455,11 +1474,8 @@ fn on_quadrics(
             return Ok(Err((l.edge, l.wall, BesideWhy::PastThePart)));
         };
         notches.push(notch);
-        if l.fill {
-            if bends.iter().any(|(w, b)| *w == l.wall && *b != l.bend) {
-                return Ok(Err((l.edge, l.wall, BesideWhy::MixedBends)));
-            }
-            bends.push((l.wall, l.bend));
+        if l.fill && !bends_one_way(&mut bends, l.wall, l.bend) {
+            return Ok(Err((l.edge, l.wall, BesideWhy::MixedBends)));
         }
         if !l.fill || plans.iter().any(|p| p.walls.contains(&l.wall)) {
             continue;
@@ -1503,10 +1519,9 @@ fn on_quadrics(
             Ok(_) => None,
             Err(e) => meter.failed(e.kind(), || crate::insert::OverOpeningWhy::Plan(e), cx)?,
         };
-        let Some(bend) = bend.filter(|b| bends.iter().all(|(w, x)| *w != at.wall || x == b)) else {
+        let Some(bend) = bend.filter(|b| bends_one_way(&mut bends, at.wall, *b)) else {
             return Ok(Err((first.edge, at.wall, BesideWhy::MixedBends)));
         };
-        bends.push((at.wall, bend));
         if planned(&plans, &[at.wall]) {
             continue;
         }
@@ -1548,5 +1563,26 @@ fn on_quadrics(
             .ok_or((first.edge, first.wall, BesideWhy::NotBuilt))),
         Err(InsertError::BesideOpening { edge, wall, why }) => Ok(Err((edge, wall, why))),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::past_opening::tests::bitten_disc;
+
+    /// No body is known whose one opening parts edges of both bends; the reading refuses one all
+    /// the same, whichever comes first.
+    #[test]
+    fn one_opening_is_not_filled_by_both_bends() {
+        let (_, _, wall, other) = bitten_disc(false);
+        for [a, b] in [[Bend::Convex, Bend::Concave], [Bend::Concave, Bend::Convex]] {
+            let mut bends = Vec::new();
+            assert!(bends_one_way(&mut bends, wall, a));
+            assert!(bends_one_way(&mut bends, wall, a));
+            assert!(!bends_one_way(&mut bends, wall, b));
+            assert!(bends_one_way(&mut bends, other, b));
+        }
     }
 }

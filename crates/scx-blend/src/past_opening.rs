@@ -3726,7 +3726,7 @@ mod tests {
     /// cylinder of radius 20 about the rim point at -30 degrees, and with `slot` a through slot
     /// 16 wide from radius 60 out at 180 degrees (flat walls). Its top rim's edges, the bite's
     /// wall and the top face.
-    fn bitten_disc(slot: bool) -> (Brep, Vec<EdgeId>, FaceId, FaceId) {
+    pub(super) fn bitten_disc(slot: bool) -> (Brep, Vec<EdgeId>, FaceId, FaceId) {
         let z = Vec3::new(0.0, 0.0, 1.0);
         let x = Vec3::new(1.0, 0.0, 0.0);
         let mm = Length::from_mm;

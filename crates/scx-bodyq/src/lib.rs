@@ -204,6 +204,7 @@ mod walls;
 
 pub use across_opening::{
     EdgeOpenings, EndOpening, NoOpenEnds, NotAcross, OpeningWall, PastEnd, edges_across_openings,
+    edges_across_openings_as_stored,
 };
 pub use betti::{Betti, betti};
 pub use boundary_ends::{cylinder_generator_meets_faces, face_boundary_ends};

@@ -170824,9 +170824,12 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   a cube 1.3 km off turned the wall end square (58.796 for 59.337987). The allowance is now the
   opening's own (`allowance`): the document's and the body's resolution, a millionth of the gap and
   the blend, and the rounding of coordinates that far out. The filling's reach is read off the wall
-  and the blend, not off the body's box.
+  and the blend, not off the body's box. So a solid far off that nobody picks changes nothing; with
+  several openings picked at once, the build finds its picks and notches again by the largest of
+  their allowances.
 - *The promotion switch.* With geometry promotion off no spline face or curve is read as a plane,
-  cylinder, cone or line. Where a free-form wall is not seen to meet every line of the blend, and is
+  cylinder, cone or line, nor in the search for the edge's next piece
+  (`edges_across_openings_as_stored`). Where a free-form wall is not seen to meet every line of the blend, and is
   no flat square to the edge, the end is refused by name (`BesideWhy::FreeForm`). So the case lab's
   spline copies of a square bore, which slice 2's first build blended by that substitution, are
   refused, as they were before slice 2 (row PF9084); with promotion on they build.

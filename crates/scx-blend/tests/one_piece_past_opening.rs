@@ -553,6 +553,66 @@ fn free_form_faces_are_not_read_as_simpler_ones_with_promotion_off() {
     }
 }
 
+/// With promotion off, a bore's wall in two faces, the one the pick ends on stored as a cylinder
+/// and the one past the opening a spline: the search for the next piece does not read the spline
+/// as the cylinder either, and a blend that passes beside the bore is refused by name. One that
+/// stays within it is the ordinary blend's, as on the body drawn.
+#[test]
+fn a_stored_wall_that_goes_on_in_a_spline_one_is_not_read_as_one_with_promotion_off() {
+    let arc = |a: [f64; 2], b: [f64; 2]| {
+        let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
+        Segment::arc(p([30.0, 0.0]), p(a), p(b), scx_planar::Sense::Reversed)
+    };
+    let line =
+        |a: [f64; 2], b: [f64; 2]| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]));
+    let drawn = with_cx(|cx| {
+        let (a, b) = ([30.0 - BORE, 0.0], [30.0 + BORE, 0.0]);
+        let sides = vec![
+            line(b, [60.0, 0.0]),
+            line([60.0, 0.0], [60.0, 30.0]),
+            line([60.0, 30.0], [0.0, 30.0]),
+            line([0.0, 30.0], [0.0, 0.0]),
+            line([0.0, 0.0], a),
+            arc(a, [30.0, BORE]),
+            arc([30.0, BORE], b),
+        ];
+        let region = Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::extrude(&region, &f, Span::new(mm(0.0), mm(20.0)), cx)
+            .unwrap()
+            .body
+    });
+    let far = drawn
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Cylinder(_))
+                && f.bounding_box().unwrap().max().x > 30.0 + 0.5 * BORE
+        })
+        .unwrap()
+        .id();
+    let mixed = scx_bodyq::nurbs_twin_of(&drawn, &[far]).unwrap().body;
+    for proofs in MODES {
+        let off = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true);
+        let took = |b: &Brep, size| {
+            blended_under(b, &[LEFT], size, &off).map(|d| {
+                sound(&format!("{proofs:?} {size}"), &d.done.body);
+                vol(b) - vol(&d.done.body)
+            })
+        };
+        let (truth, v) = (took(&drawn, 0.4).unwrap(), took(&mixed, 0.4).unwrap());
+        assert!((v - truth).abs() < 1e-6, "{proofs:?}: {v} vs {truth}");
+        match took(&mixed, 2.0) {
+            Err(InsertError::BesideOpening {
+                why: BesideWhy::FreeForm,
+                ..
+            }) => {}
+            other => panic!("{proofs:?}: {other:?}"),
+        }
+    }
+}
+
 /// A foot parted by one bore and a top edge parted by another, chamfered 2 together: one piece of
 /// the one with both of the other, and one piece of each. Each opening is filled by the bend of its
 /// own edge, whatever the order of the picks.

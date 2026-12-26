@@ -92,18 +92,32 @@ const FREE_CLEAR: f64 = 3.0;
 struct Reads<'r> {
     budget: &'r mut Budget,
     stop: &'r Stop,
-    /// The analytic surface each spline face asked about is proved to be, if one.
+    /// Whether a spline face may be read as the analytic surface it is proved to be.
+    promotes: bool,
+    /// The analytic surface each spline face asked about is proved to be, if one: an entry for
+    /// each face [`FaceSurface::recognized`](crate::FaceSurface::recognized) was asked of.
     forms: BTreeMap<FaceId, Option<Surface>>,
 }
 
-impl Reads<'_> {
+impl<'r> Reads<'r> {
+    /// Nothing read yet.
+    const fn new(promotes: bool, budget: &'r mut Budget, stop: &'r Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            promotes,
+            forms: BTreeMap::new(),
+        }
+    }
+
     /// `f`'s surface: for a spline face the analytic one it is proved to be within the
-    /// resolution, the same way out ([`FaceSurface::recognized`]), if there is one.
+    /// resolution, the same way out ([`FaceSurface::recognized`]), if there is one and it may be
+    /// read so.
     ///
     /// [`FaceSurface::recognized`]: crate::FaceSurface::recognized
     fn form(&mut self, body: &Brep, f: Face<'_>) -> Result<Surface, BodyqError> {
         let own = f.surface();
-        if !matches!(own, Surface::Nurbs(_)) {
+        if !self.promotes || !matches!(own, Surface::Nurbs(_)) {
             return Ok(own.clone());
         }
         if !self.forms.contains_key(&f.id()) {
@@ -464,7 +478,9 @@ struct Walk<'a, 'q> {
 
 /// What lies past each end of each of `edges`, one answer an entry in the order given (the
 /// module docs). `smooth` (radians, in `(0, pi / 2)`) is the caller's angle within which an
-/// edge's faces are tangent, as [`ChainAngles::smooth`](crate::ChainAngles::smooth).
+/// edge's faces are tangent, as [`ChainAngles::smooth`](crate::ChainAngles::smooth). A spline
+/// face is read as the plane, cylinder or other analytic surface it is proved to be;
+/// [`edges_across_openings_as_stored`] reads it as it is.
 ///
 /// An edge that cannot be asked about is answered by name in [`EdgeOpenings::ends`], and the
 /// others still are.
@@ -481,14 +497,38 @@ pub fn edges_across_openings(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<EdgeOpenings>, BodyqError> {
+    read(body, edges, smooth, &mut Reads::new(true, budget, stop))
+}
+
+/// [`edges_across_openings`] with every face on the surface it is stored on: for an operation
+/// that may not promote geometry
+/// ([`scx_brep::op::Settings::disable_geometry_promotion`]). Two walls, or two carrying faces, of
+/// which one is a spline are then one surface only where they cover each other, which is sampled
+/// ([`PastEnd::Next::owed`]); else the opening is not crossed.
+///
+/// # Errors
+///
+/// As [`edges_across_openings`].
+pub fn edges_across_openings_as_stored(
+    body: &Brep,
+    edges: &[EdgeId],
+    smooth: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<EdgeOpenings>, BodyqError> {
+    read(body, edges, smooth, &mut Reads::new(false, budget, stop))
+}
+
+/// [`edges_across_openings`] by the reads `at`.
+fn read(
+    body: &Brep,
+    edges: &[EdgeId],
+    smooth: f64,
+    at: &mut Reads<'_>,
+) -> Result<Vec<EdgeOpenings>, BodyqError> {
     if !(smooth > 0.0 && smooth < core::f64::consts::FRAC_PI_2) {
         return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
     }
-    let at = &mut Reads {
-        budget,
-        stop,
-        forms: BTreeMap::new(),
-    };
     let pieces = pieces(body, at)?;
     let mut known: BTreeMap<EdgeId, EdgeOpenings> = BTreeMap::new();
     let mut out = Vec::with_capacity(edges.len());
@@ -1249,4 +1289,113 @@ struct Wall {
     /// Whether the ends are joined only through faces sampled as one surface, or a face at an
     /// end was taken for no wall because it was sampled on a carrying surface.
     sampled: bool,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    use scx_testkit::bodies::made::{Span, extrude};
+
+    use super::*;
+
+    /// A block 60 by 30 by 20 with a round bite of radius 1 at (30, 0) through it from top to
+    /// bottom, its wall two faces that meet at the bite's deepest line.
+    fn bitten() -> Brep {
+        let p = Point2::new;
+        let corners = [
+            p(31.0, 0.0),
+            p(60.0, 0.0),
+            p(60.0, 30.0),
+            p(0.0, 30.0),
+            p(0.0, 0.0),
+            p(29.0, 0.0),
+        ];
+        let mut outline: Vec<Segment> = corners
+            .iter()
+            .zip(corners.iter().skip(1))
+            .map(|(a, b)| Segment::line(*a, *b))
+            .collect();
+        for (a, b) in [(p(29.0, 0.0), p(30.0, 1.0)), (p(30.0, 1.0), p(31.0, 0.0))] {
+            outline.push(Segment::arc(p(30.0, 0.0), a, b, Sense::Reversed));
+        }
+        let doc = Document::default();
+        let region = Region::new(outline, Vec::new(), doc.resolution()).unwrap();
+        let span = Span::new(Length::ZERO, Length::from_mm(20.0));
+        extrude(&region, &Frame::WORLD, span, &doc).unwrap().body
+    }
+
+    /// The top front edge's piece before the bite, and the one past it.
+    fn pieces_of(body: &Brep) -> [EdgeId; 2] {
+        [14.5, 45.5].map(|x| {
+            let on = Point3::new(x, 0.0, 20.0);
+            body.edges()
+                .find(|e| {
+                    let [a, b] = e.ends().map(|v| body.vertex(v).unwrap().point());
+                    (a + (b - a) * 0.5).distance(on) < 1e-9
+                })
+                .unwrap()
+                .id()
+        })
+    }
+
+    /// The bite's wall on the side of the piece past it.
+    fn far_wall(body: &Brep) -> FaceId {
+        body.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Cylinder(_))
+                    && f.bounding_box().unwrap().max().x > 30.5
+            })
+            .unwrap()
+            .id()
+    }
+
+    /// The answer at the bite, and how many faces were asked to be recognized.
+    fn asked(body: &Brep, edge: EdgeId, promotes: bool) -> (PastEnd, usize) {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let at = &mut Reads::new(promotes, &mut budget, &stop);
+        let got = read(body, &[edge], 0.01, at).unwrap();
+        let ends = got.first().unwrap().ends.unwrap();
+        let past = ends
+            .into_iter()
+            .map(|e| e.past)
+            .find(|p| *p != PastEnd::NoOpening)
+            .unwrap();
+        (past, at.forms.len())
+    }
+
+    /// Where a spline face may not be read as a simpler one it is never asked to be, on an
+    /// all-spline copy and where a stored wall goes on in a spline one past the opening; where it
+    /// may, the copies answer as the body drawn.
+    #[test]
+    fn a_read_of_stored_faces_recognizes_none() {
+        let drawn = bitten();
+        let all = crate::nurbs_twin(&drawn, &[]).unwrap().body;
+        let mixed = crate::nurbs_twin_of(&drawn, &[far_wall(&drawn)])
+            .unwrap()
+            .body;
+        for (body, nets) in [(&drawn, false), (&all, true), (&mixed, true)] {
+            for (here, there) in [(0, 1), (1, 0)] {
+                let pieces = pieces_of(body);
+                let (past, read) = asked(body, pieces[here], true);
+                assert!(
+                    matches!(past, PastEnd::Next { edge, wall: OpeningWall::Hollow, owed: None, .. }
+                        if edge == pieces[there]),
+                    "{past:?}"
+                );
+                assert_eq!(read > 0, nets);
+                let (past, read) = asked(body, pieces[here], false);
+                assert_eq!(read, 0);
+                // the opening is as long, crossed or not
+                let (PastEnd::Next { length, .. } | PastEnd::NotCrossed { length, .. }) = past
+                else {
+                    panic!("{past:?}");
+                };
+                assert!((length.mm() - 2.0).abs() < 1e-9, "{past:?}");
+            }
+        }
+    }
 }
