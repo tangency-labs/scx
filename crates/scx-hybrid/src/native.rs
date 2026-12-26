@@ -36,7 +36,10 @@ pub struct Witness {
     pub distance: Length,
     /// Whether this is the global minimum according to the numerical query.
     /// If false, only an upper estimate is available. Neither case is a
-    /// floating-point error certificate.
+    /// floating-point error certificate. A spline's rounding past
+    /// its end is not searched, so the distance may be too large by the
+    /// travel [`BrepSolid::metered_only`] admits, at most 1/1024 of the
+    /// resolution zone.
     pub exact: bool,
 }
 
@@ -66,8 +69,14 @@ fn continuation(face: Face<'_>) -> Option<f64> {
     let scx_surface::Surface::Nurbs(net) = face.surface() else {
         return Some(0.);
     };
+    let uv = face.uv_box()?;
+    // Nothing runs past the box. This includes a face across the cut of
+    // a closed net, whose control points are read a whole period.
+    if face.net_reach()?.is_contained_by(&uv, 0.) {
+        return Some(0.);
+    }
     let (cover, past) = face.net_cover_past()?;
-    if !cover.is_contained_by(&face.uv_box()?, 0.) {
+    if !cover.is_contained_by(&uv, 0.) {
         return None;
     }
     if past == 0. {
@@ -129,9 +138,9 @@ impl BrepSolid {
     /// resolution zone. Both the body and face boxes carry the extra
     /// distance. Point inversions remain numerical at that resolution.
     /// Also reject a procedural trim that cannot be proved inside the
-    /// kernel's box domain. Recheck
-    /// orientation if it was skipped on import. The caller is still responsible
-    /// for geometric validity, including absence of self-intersections.
+    /// kernel's box domain. Recheck orientation if it was skipped on import.
+    /// The caller is still responsible for geometric validity, including
+    /// absence of self-intersections.
     /// An unproved sphere trim keeps only the broad bounds, grown to
     /// cover the whole sphere. Point queries then remain undecided.
     ///

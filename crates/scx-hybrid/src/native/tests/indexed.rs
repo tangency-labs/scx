@@ -632,6 +632,50 @@ fn unverified_report_domain_still_charges_and_observes_cancel() -> Result<(), Er
     Ok(())
 }
 
+/// A face across the cut of a closed net lies in its box, whichever period the net is read on.
+#[test]
+fn a_cap_across_the_cut_of_a_closed_net_is_registered() -> Result<(), Error> {
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis::U};
+    let doc = Document::default();
+    let made = scx_make::block(
+        &Frame::WORLD,
+        [Length::from_mm(1.); 3],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let id = made.faces.top;
+    // A loop of four straight parts. About its cut at u = 0.5 it is x = u, y = v, z = 1.
+    let ring = [[0.5, 1.], [1.5, 1.], [0.5, 3.], [-0.5, 1.], [0.5, 1.]];
+    let points = ring.iter().flat_map(|&[x, z]| [0., 1.].map(|y| [x, y, z]));
+    let knots = |k: &[f64]| scx_nurbs::KnotVector::new(1, k.to_vec()).map_err(|_| Error::Invalid);
+    let net = NurbsSurface::new(
+        knots(&[0.5, 0.5, 1.5, 2.5, 3.5, 4.5, 4.5])?,
+        knots(&[0., 0., 1., 1.])?,
+        Net::new(5, 2, points.collect()).map_err(|_| Error::Invalid)?,
+        None,
+    )
+    .and_then(|n| n.with_period(U))
+    .map_err(|_| Error::Invalid)?;
+    let mut draft = made.body.edit();
+    draft.face_mut(id).ok_or(Error::Defect)?.surface = net.into();
+    let (body, _) = draft.finish(&doc).map_err(|_| Error::Defect)?;
+    let face = body.face(id).ok_or(Error::Defect)?;
+    let uv = face.uv_box().ok_or(Error::Defect)?;
+    assert!(uv.x_min() < 0.5 && 0.5 < uv.x_max(), "{uv:?}");
+    assert_eq!(continuation(face), Some(0.));
+    let solid = BrepSolid::metered_only(body)?;
+    for (x, z, d) in [(0.25, 1.25, 0.25), (0.75, 1.25, 0.25), (0.25, 0.75, -0.25)] {
+        let p = Point3::new(x, 0.5, z);
+        let range = solid.distance_bounds_at(p, &mut Budget::unlimited(), &Stop::new())?;
+        assert!(range.lo <= d && d <= range.hi, "{p:?} {range:?}");
+        match solid.distance_at(p, &mut Budget::unlimited(), &Stop::new())? {
+            Answer::Value(got) => assert!((got.mm() - d).abs() < 1e-12, "{p:?} {got:?}"),
+            Answer::Undecided { .. } => {}
+        }
+    }
+    Ok(())
+}
+
 /// The cap's curved side has a control point past the end of the cap, and the curve stops short of it.
 #[test]
 fn a_procedural_cap_is_proved_by_parts_of_its_trims() -> Result<(), String> {

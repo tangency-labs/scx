@@ -79,6 +79,8 @@ end that the trim may cross can be a clamped projection. Keep the
 witness as an upper estimate and return `Unknown` for signed distance,
 even if a different face supplied that witness. This check charges
 one unit per continued face plus any required inversions.
+A place on the continuation can still be nearer than an exact witness
+elsewhere, by at most the admitted travel.
 
 For interior exclusion the spline walk checks the end polynomial
 on separate cells past the knots, including at corners and on both

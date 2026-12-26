@@ -8,7 +8,7 @@
 use scx_boolean::BooleanOp;
 use scx_brep::{Document, op::PlainCx};
 use scx_field::Error;
-use scx_hybrid::native::BrepSolid;
+use scx_hybrid::native::{BrepSolid, DistanceReport};
 use scx_num::{
     budget::{Budget, Stop},
     frame::Frame,
@@ -16,7 +16,9 @@ use scx_num::{
     vector2d::Point2,
     vector3d::{Point3, Vec3},
 };
+use scx_nurbs_surface::ParamAxis::{U, V};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 /// The prism's side over the section's top: `y` of the graph over `x` in `[0, 4]`.
 type Top = fn(f64) -> f64;
@@ -180,6 +182,68 @@ impl Case {
         }
     }
 
+    /// The same solid, its spline wall's net cut `by` short in the parameter while the trims stay:
+    /// the wall runs on past the net's end as the same polynomial. With it, the strip's middle in
+    /// the parameter.
+    fn cut_short(&self, by: f64) -> Result<(BrepSolid, f64), String> {
+        let say = |e: &dyn std::fmt::Debug| format!("{e:?}");
+        let mut draft = self.solid.body().edit();
+        let mut wall = None;
+        for face in self.solid.body().faces() {
+            let Surface::Nurbs(net) = face.surface() else {
+                continue;
+            };
+            let along = if net.degree(U) > 1 { U } else { V };
+            let end = net.knot_vector(along).domain().max();
+            let (short, _) = net.split_rounded(along, end - by).map_err(|e| say(&e))?;
+            draft.face_mut(face.id()).ok_or("no face")?.surface = short.into();
+            let mid = end - 0.5 * by;
+            let at = if along == U {
+                Point2::new(mid, 0.5)
+            } else {
+                Point2::new(0.5, mid)
+            };
+            wall = Some(face.surface().point(at).x);
+        }
+        let (body, _) = draft
+            .finish(&Document::default())
+            .map_err(|e| say(&e.cause))?;
+        let solid = BrepSolid::metered_only(body).map_err(|e| say(&e))?;
+        Ok((solid, wall.ok_or("no spline wall")?))
+    }
+
+    /// The bounds at `p`, with and without a limiting feature, hold the distance to within the
+    /// places' spacing and never the wrong sign.
+    fn bounded(&self, p: Point3, near: f64, slack: f64) -> Result<(), Error> {
+        let stop = Stop::new();
+        let (lo, hi) = if self.inside(p) {
+            (-near, 0.06 - near)
+        } else {
+            (near - 0.06, near)
+        };
+        let mut ranges = vec![
+            self.solid
+                .distance_bounds_at(p, &mut Budget::unlimited(), &stop)?,
+        ];
+        if let DistanceReport::Undecided { range, .. } =
+            self.solid
+                .distance_report_at(p, &mut Budget::unlimited(), &stop)?
+        {
+            ranges.push(range);
+        }
+        for r in ranges {
+            assert!(
+                r.lo <= hi + slack && lo - slack <= r.hi,
+                "{p:?}: {r:?}, a place is {near} away"
+            );
+            assert!(
+                if self.inside(p) { r.lo < 0. } else { r.hi > 0. },
+                "{p:?}: {r:?}"
+            );
+        }
+        Ok(())
+    }
+
     /// How many of `n` spread places, in the box round `about`, are answered: each answer has the
     /// right sign and is the distance to the nearest place, to within the places' spacing.
     fn answered(&self, [x, y, z]: [f64; 3], reach: f64, n: u32) -> Result<u32, Error> {
@@ -196,6 +260,11 @@ impl Case {
                 middle + reach * (2. * r - 1.)
             };
             let p = Point3::new(along(2, x), along(3, y), along(5, z));
+            let near = self
+                .places
+                .iter()
+                .fold(f64::INFINITY, |m, q| m.min(q.distance(p)));
+            self.bounded(p, near, 1e-9)?;
             let d = match self
                 .solid
                 .query(p.to_array(), &mut Budget::unlimited(), &stop)
@@ -205,13 +274,9 @@ impl Case {
                 Err(e) => return Err(e),
             };
             many += 1;
-            let near = self
-                .places
-                .iter()
-                .fold(f64::INFINITY, |m, q| m.min(q.distance(p)));
             assert_eq!(d < 0., self.inside(p), "{p:?}: {d}");
             assert!(
-                d.abs() <= near + 1e-9,
+                d.abs() <= near + 1e-9 + self.solid.body().resolution().zone().mm() / 1024.,
                 "{p:?}: {d}, but a place is {near} away"
             );
             assert!(
@@ -286,6 +351,61 @@ fn a_rational_wall_is_measured_beside_its_trims() -> Result<(), String> {
             .answered([2., 3.5, 2.], 2.4, 300)
             .map_err(|e| format!("{name}: {e:?}"))?;
         assert_eq!(many, 300, "{name}");
+    }
+    Ok(())
+}
+
+/// A wall that runs on past its net's end by nearly all that is admitted. Answers are too large
+/// by no more than that, no sign is lost, and a longer run past the end is refused.
+#[test]
+fn a_wall_a_little_past_its_nets_end_keeps_its_distances() -> Result<(), String> {
+    for (name, over, at, least) in [
+        ("wave", Over::Wave, [2., 3., 2.], 200),
+        ("arch", Over::Arch, [2., 3.5, 2.], 270),
+    ] {
+        let mut case = Case::new(over, None)?;
+        // The longest halving that is admitted.
+        let mut by = 1e-6;
+        while case.cut_short(by).is_err() {
+            by *= 0.5;
+            assert!(by > 1e-11, "{name}: nothing is admitted");
+        }
+        assert!(by < 1e-7, "{name}: {by} is admitted");
+        let (solid, x) = case.cut_short(by)?;
+        case.solid = solid;
+        let zone = case.solid.body().resolution().zone().mm();
+        let many = case
+            .answered(at, 2.4, 300)
+            .map_err(|e| format!("{name}: {e:?}"))?;
+        println!("{name}: {by:e} short, {many} of 300 answered");
+        assert!(many >= least, "{name}: {many}");
+        // Square off the strip itself, out of the solid.
+        let (top, h) = (case.top, 1e-4);
+        let end = if x < 2. { [0., h] } else { [WIDE - h, WIDE] };
+        let slope = (top(end[1]) - top(end[0])) / h;
+        let out = Vec3::new(-slope, 1., 0.) * (1. / scx_num::fmath::hypot(slope, 1.));
+        let stop = Stop::new();
+        for (z, far) in [(0.7, 0.25), (2., 0.25), (2., 1e-3), (3.1, 0.01)] {
+            let p = Point3::new(x, top(x), z) + out * far;
+            for d in [
+                case.solid
+                    .query(p.to_array(), &mut Budget::unlimited(), &stop),
+                case.solid
+                    .closest_with(p, &mut Budget::unlimited(), &stop)
+                    .map(|w| w.distance.mm()),
+            ] {
+                match d {
+                    Ok(d) => assert!(
+                        d >= far - 1e-7 && d <= far + 1e-7 + zone / 1024.,
+                        "{name} {p:?}: {d}, not {far}"
+                    ),
+                    Err(Error::Unknown) => {}
+                    Err(e) => return Err(format!("{name}: {e:?}")),
+                }
+            }
+            case.bounded(p, far, 1e-7)
+                .map_err(|e| format!("{name}: {e:?}"))?;
+        }
     }
     Ok(())
 }
