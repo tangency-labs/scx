@@ -77,7 +77,7 @@ pub fn trimmed_spline_distance(
     use SplineDistanceTermination::{CellLimit, Converged, DepthLimit, Stalled};
     let tolerance = positive(tolerance)?;
     let (mut visit, cover) = Search::begin(face, p, through, budget, stop)?;
-    let grid = visit.grid(cover)?;
+    let grid = visit.grid(cover, super::Purpose::Distance)?;
     let mut search = Frontier {
         open: BinaryHeap::new(),
         witness: None,
