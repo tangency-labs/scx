@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "field-opt"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+scx-num = { path = "../../crates/scx-num" }
+scx-field = { path = "../../crates/scx-field" }
+
+[dev-dependencies]
+scx-field-eval = { path = "../../crates/scx-field-eval" }
