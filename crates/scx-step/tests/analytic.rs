@@ -5647,3 +5647,95 @@ fn a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored() {
         }
     }
 }
+
+/// Prints what a ball less a cap reads as, its side a half circle turned about its chord, every
+/// number of the file rounded to nine decimals.
+#[test]
+#[allow(clippy::print_stdout)]
+fn c35_turned_half_circle() {
+    let nine = |x: f64| (x * 1e9).round() / 1e9;
+    let r9 = |v: V| v.map(nine);
+    let add = |a: V, b: V| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let by = |a: V, s: f64| a.map(|x| x * s);
+    let cross = |a: V, b: V| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = |a: V| by(a, 1.0 / dot(a, a).sqrt());
+    for (r, h) in [(6.0_f64, 4.2_f64), (60.0, 42.0), (0.6, 0.42)] {
+        let rim = (r * r - h * h).sqrt();
+        let cap = r - h;
+        let want = 4.0 / 3.0 * PI * r.powi(3) - PI * cap * cap * (3.0 * r - cap) / 3.0;
+        for i in 0..8 {
+            let t = f64::from(i);
+            let k = unit([0.3 + 0.17 * t, -0.8 + 0.21 * t, 0.55 - 0.13 * t]);
+            let n = unit(cross(k, [0.31, 0.77, -0.42 + 0.1 * t]));
+            let open = unit(cross(n, k));
+            let c = [31.7 - 9.1 * t, -12.3 + 7.7 * t, 48.9 - 11.3 * t];
+            let rounded = i % 2 == 0;
+            let r9 = |v: V| if rounded { r9(v) } else { v };
+            let (c9, k9, n9, o9) = (r9(c), r9(k), r9(n), r9(open));
+            let nu = unit(n9);
+            let xp = unit(sub3(k9, by(nu, dot(k9, nu))));
+            let off = cross(by(xp, r), unit(k9));
+            let mut w = W::default();
+            let rc = r9(add(c, by(open, h)));
+            let v = w.vertex(r9(add(rc, by(k, rim))));
+            let ring = w.circle(rc, o9, k9, nine(rim));
+            let edge = w.add(format!("EDGE_CURVE('',#{v},#{v},#{ring},.T.)"));
+            let whole = w.circle(c9, n9, k9, r);
+            let half = w.add(format!(
+                "TRIMMED_CURVE('',#{whole},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({})),.T.,.PARAMETER.)",
+                nine(PI)
+            ));
+            let (o, d) = (w.pt(c9), w.dir(k9));
+            let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{d})"));
+            let side = w.add(format!("SURFACE_OF_REVOLUTION('',#{half},#{axis})"));
+            let u = w.oe(edge, false);
+            let b1 = w.bound(&[u], false, true);
+            let ball = w.face(&[b1], side, false);
+            let u = w.oe(edge, true);
+            let b2 = w.bound(&[u], true, true);
+            let plane = w.plane(rc, o9, k9);
+            let lid = w.face(&[b2], plane, true);
+            let shell = closed_shell(&mut w, &[lid, ball]);
+            let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+            let ex = w.file(&[solid]);
+            let head = format!(
+                "C35 ball r {r} #{i} rounded {rounded} ends off {:.2e} | want {want:.6}",
+                dot(off, off).sqrt()
+            );
+            let got = std::panic::catch_unwind(|| try_built(&ex));
+            match got {
+                Err(_) => println!("{head} | not read"),
+                Ok(Err(e)) => println!("{head} | refused {} {e}", e.name()),
+                Ok(Ok(b)) => {
+                    let kinds: Vec<&str> = b
+                        .body
+                        .faces()
+                        .map(|f| match f.surface() {
+                            Surface::Sphere(_) => "sphere",
+                            Surface::Plane(_) => "plane",
+                            _ => "other",
+                        })
+                        .collect();
+                    let v = vol(&b);
+                    println!(
+                        "{head} | {v:.6} off {:+.2e} | {kinds:?} | findings {} undecided {} | notes {}",
+                        v - want,
+                        b.findings.list.len(),
+                        b.findings.undecided.len(),
+                        format!("{:?}", b.notes)
+                            .chars()
+                            .take(160)
+                            .collect::<String>()
+                    );
+                }
+            }
+        }
+    }
+}

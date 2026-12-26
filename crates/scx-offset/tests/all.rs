@@ -166,6 +166,7 @@ mod probe_offset_cases;
 mod probe_rim_chamfer_shell;
 mod probe_spline_boss_top;
 mod pulled_past_flush;
+mod probe_c35;
 mod rail;
 mod railed_loft_shell;
 mod raw_face_inside_out;
