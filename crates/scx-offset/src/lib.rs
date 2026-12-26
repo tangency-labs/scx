@@ -36,6 +36,7 @@ mod error;
 mod extinct;
 mod faces;
 mod features;
+mod gone;
 mod holes;
 mod join;
 mod landing;

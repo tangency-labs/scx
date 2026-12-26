@@ -170788,3 +170788,23 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
 - Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+
+
+## PF9262 as built (2026-12-26): only the end places count in one Offset Face call on a body of planes
+
+- **What was wrong.** A hole, boss or void whose own walls had passed each other both ways across came back turned inside out, clean and
+  unsaid: a 6 x 6 hole, walls in by 4 and 3.5, left 2 x 1. Closed one way it could still fill or cut what ended at its place: a second hole moved
+  over it lost 2 mm.
+- **Now** (`gone.rs`). A *feature* is a set of faces joined to the rest only through whole inner loops, or a whole void or solid. It is gone where the
+  moved half-spaces of its own faces have nothing in common, or a part thinner than the resolution at every point (`reach::common`, exact
+  bounds about its own centre; the sides are taken one at a time). It is taken out of the input, and the other faces make their whole move on what is left. No stages, no pairs of walls.
+  A part left out though something is left of it is `FeatureRemoved` with a record.
+- **Each solid counts for itself** (`planar.rs`): stock is where some solid of the input winds at least once. A void's walls count with the solid
+  the void is in. A face pushed in clears only its own solid.
+- **Left in**, and refused by name where the result holds one of its walls turned round: a feature that closes while another one that opens from it
+  stays (a recess over its stem, a pit round a boss or across a bore), and a neck by which the rest hangs together. Those close rightly one way
+  across and are refused both ways, where the count is wrong.
+- **Not convex, two faces on one plane, a mouth on another outline:** as before. A result face covered only by faces turned between two that
+  look at each other is refused.
+- **Moves that `grows` takes** keep their stages (PF8509). The stages split at 0.31, 0.5 and 0.618, and this in place of the stages, give the same volumes in 6153 rows.
+- **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and one in `reach.rs`.

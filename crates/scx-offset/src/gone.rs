@@ -119,6 +119,18 @@ pub(crate) fn closed(
     if out.len() == body.faces().len() {
         return Ok(None);
     }
+    // One face pushed through the whole solid it is on: the one-face rule takes the solid, for this
+    // operation and the face move alike, with one body to the bit.
+    if let [(f, _)] = asks
+        && body.face(*f).is_some_and(|f| {
+            [FaceSide::Front, FaceSide::Back].iter().any(|&s| {
+                let r = f.shell(s).region();
+                r.is_solid() && whole.contains(&r.id())
+            })
+        })
+    {
+        return Ok(None);
+    }
     out.sort_unstable();
     // Whole voids and solids first: no face beside them has an outline to give up.
     let of_whole = |f: &FaceId| {
