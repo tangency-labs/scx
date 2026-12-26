@@ -993,6 +993,15 @@ fn a_shallow_conical_band_needs_both_sides_of_the_chord_cut() {
     check_chords(&b, &[0.05, 0.025, 0.01, 0.005, 0.05]);
 }
 
+// A cylinder of radius 10 displaced 0.20001 laterally relative to
+// two conical end cuts. One end contains a sub-resolution strip.
+// That strip must not prevent a cut on the other end of the bar.
+#[test]
+fn a_distant_cusp_does_not_block_a_shared_chord_cut() {
+    let b = read(include_str!("data/eccentric_bevels.txt"));
+    check_chords(&b, &[0.02, 0.02762214635103564, 0.04, 0.08, 0.1, 0.02]);
+}
+
 fn check_chords(b: &Brep, chords: &[f64]) {
     let (area, volume) = measure(b);
     let mut cache = scx_tess::DisplayCache::default();

@@ -3821,7 +3821,10 @@ pub(crate) fn refine(
                         // When a failing triangle already has an interior
                         // corner closer than the boundary side's sag,
                         // bisect that side on both incident faces.
-                        if round > 0 && cap.is_none() && s.cut_folds && s.unresolved.is_empty() {
+                        // The wire shares unresolved segments across faces.
+                        // Check the candidate segment in shape::cuttable,
+                        // since another strip may be on a different face.
+                        if round > 0 && cap.is_none() && s.cut_folds {
                             let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
                             chords_past(s, surface, on, *t, zone, &mut cuts).ok_or_else(lost)?;
                         }
@@ -4027,12 +4030,7 @@ pub(crate) fn refine(
                 )?;
                 // As in the rounds above: a chord of an edge that sags past the corner of a
                 // triangle left failing on it is halved, for both faces.
-                if in_place
-                    && room.is_none()
-                    && !done.failing.is_empty()
-                    && s.cut_folds
-                    && s.unresolved.is_empty()
-                {
+                if in_place && room.is_none() && !done.failing.is_empty() && s.cut_folds {
                     let on = boundary_sides(s);
                     for &t in &done.failing {
                         chords_past(s, surface, &on, t, zone, &mut cuts).ok_or_else(lost)?;
