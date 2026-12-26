@@ -1638,10 +1638,9 @@ fn a_round_beside_a_side_that_goes_on_says_it_rolls_past() {
     let want = arc_over(11.0, false, &|_| 10.0);
     let mut cases = Cases::default();
     for (what, to, side) in [
-        ("arc", far, crate::sc::arc([-30.0, 10.0], 30.0, 0.2, -0.2)),
-        ("straight", straight, crate::sc::line(straight, [0.0, 10.0])),
+        ("arc", far, arc([-30.0, 10.0], 30.0, 0.2, -0.2)),
+        ("straight", straight, line(straight, [0.0, 10.0])),
     ] {
-        let line = crate::sc::line;
         let outline = vec![
             line([0.0, 0.0], [10.0, 0.0]),
             line([10.0, 0.0], [10.0, to[1]]),
@@ -1649,7 +1648,7 @@ fn a_round_beside_a_side_that_goes_on_says_it_rolls_past() {
             side,
             line([0.0, 10.0], [0.0, 0.0]),
         ];
-        let b = crate::sc::extrude_xy(outline, Vec::new(), 0.0, 20.0);
+        let b = extrude_xy(outline, Vec::new(), 0.0, 20.0);
         let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
         for (form, b) in [("planes", &b), ("nets", &nets)] {
             let e = edge_at(b, [0.0, 5.0, 20.0]);

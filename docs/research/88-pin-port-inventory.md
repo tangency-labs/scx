@@ -167897,10 +167897,14 @@ nothing where the edge's ends are curved (row PF9129) or where a side goes on pa
 - `outline/open_ends.rs`: the kept round's strip runs on past an end that is a plane or a hollow curved face facing out along the
   edge, into clear air, and the end face cuts it. An end that bulges, one that turns out past the edge, and a strip another face stands in are left to
   the other routes.
-- Facing out is proved on the face's own surface, stored or a net, by one rule (`Strip::one_way`): nothing is read as the cylinder it may be, so the
-  promotion switch does not enter. Each piece of the face has its normals within a quarter turn of the way, or may leave behind it, on a line along
-  the edge, a stretch of the part no thicker than its reach along the edge times the tangent of what it is past that. The sum over the pieces, 256 at most, is to be
-  within the approximation tolerance. An upright bite of 10 whose wall turns back 5e-8 beside the edge keeps it, one that turns back 5e-4 does not.
+- Facing out is proved on the face's own surface, stored or a net, by one rule (`Past::within`): nothing is read as the cylinder it may be, so the
+  promotion switch does not enter. Each piece of a face has its normals within a quarter turn of the way along the edge, or is `e` past that. Then the part's outline in
+  the section square to the edge moves out there, square to itself, by no more than the piece's reach along the edge times `tan e`. The sum, over all
+  the pieces of all the faces the strip meets at one end (256 at most, counted before one is read), rounded outward, is to be within the approximation tolerance.
+  What is bounded is how thick, across the edge, the material is that the blend takes from a second stretch of a line; that stretch may be as long as the face. The
+  part's faces stand off by that thickness and no more. An upright bite of 10 whose wall turns back 5e-8 beside the edge keeps it, one that turns back 5e-4 does not.
+- A piece's reach is its certified range along the edge as the surface is written, so far from the origin it is never read as less than it is. Where a place along the edge is not read to half the zone (some 3e8 mm out) the route declines.
+- Whether an end bulges is read in the middle of its uv box. That proves nothing about the face; it only leaves an end to the other routes.
 - A slab 30 by 40 by 10, bites of radius 10 along the side's normal at both ends, round of 12: 614.188, the ball's section integrated over the slab's
   width at each height. Rolled past, as before, it took 649.212.
 - `outline::feet_passed`, one place after the route is chosen, reads every round's far edges. A round asked to keep one and
