@@ -83,6 +83,7 @@ mod chamfer_past_rounds;
 mod chamfer_past_slivers;
 mod chamfer_patch;
 mod chamfer_round_wall;
+mod chamfer_sides_beside_a_run;
 mod chamfer_sides_chain;
 mod chamfer_spline_notch;
 mod chamfer_turn;
