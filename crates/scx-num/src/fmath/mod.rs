@@ -134,6 +134,7 @@ mod root;
 #[rustfmt::skip]
 mod tables;
 mod trig;
+mod whole_power;
 
 /// `e^x`.
 #[inline]
@@ -387,7 +388,7 @@ pub fn cbrt(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn powi(x: f64, n: i32) -> f64 {
-    pow::powi(x, n)
+    whole_power::powi(x, n)
 }
 
 /// `x^y`.
