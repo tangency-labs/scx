@@ -6852,7 +6852,7 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
 }
 
 /// Whether the edge of the straight round `r` only touches at its end `v` (at `at`) the solid
-/// that `g`'s surface bounds: its line goes no deeper into it than `tol`, a length
+/// that `g`'s surface bounds: its line is shown to go no deeper into it than `tol`, a length
 /// ([`EndSolid::touched`]). So a flat top runs on smoothly into the round of its front edge,
 /// and the top's side edge ends along the round's ruling (row `PF9554`). The line's two
 /// crossings with the surface are then one point but for rounding, which does not say on
@@ -8469,8 +8469,8 @@ fn constant_circle(r: &Round) -> Option<f64> {
 /// Whether the plane face `id` of `at` is in `out` the same face, some of its round edges
 /// started at another point. A cut across a bore's wall can turn the wall's seam, and with it
 /// the start of the full circle the wall ends on at the opposite face, which the cut did not
-/// reach: the same plane, sides, loops and edges, each edge as it was or a closed edge on the
-/// same circle run the same way. The edit stays in the result's history.
+/// reach: the same plane, sides, loops and edges, each edge as it was or a circle started
+/// elsewhere ([`turned_start`]). The edit stays in the result's history.
 fn reseamed_plane(at: &Brep, out: &Brep, id: FaceId) -> bool {
     let (Some(a), Some(b)) = (at.face(id), out.face(id)) else {
         return false;
@@ -8499,38 +8499,41 @@ fn reseamed_plane(at: &Brep, out: &Brep, id: FaceId) -> bool {
             {
                 continue;
             }
-            // one vertex at both ends: a circle's edge is the whole circle, whatever the
-            // last digits of its interval
             if old.len() != 1
                 || e.start().id() != e.end().id()
                 || e.start().point() == f.start().point()
+                || !turned_start((e.shape(), x.record().sense), (f.shape(), y.record().sense))
             {
-                return false;
-            }
-            let circle = |shape: &EdgeShape, sense: Sense| {
-                let EdgeShape::Curve {
-                    curve: Curve::Circle(c),
-                    ..
-                } = shape
-                else {
-                    return None;
-                };
-                Some((
-                    c.frame().origin(),
-                    c.radius(),
-                    c.frame().z().as_vec() * (c.sense().sign() * sense.sign()),
-                ))
-            };
-            let Some(before) = circle(e.shape(), x.record().sense) else {
-                return false;
-            };
-            if circle(f.shape(), y.record().sense) != Some(before) {
                 return false;
             }
             moved = true;
         }
     }
     moved
+}
+
+/// Whether two edges, each used in its sense, are one circle run once round the same way,
+/// started anywhere. A turn is told to an angle of 1e-9: the ends of an interval are rounded,
+/// so a seam at 6.7e-16 leaves it a last digit short of `TAU`.
+fn turned_start(old: (&EdgeShape, Sense), new: (&EdgeShape, Sense)) -> bool {
+    let circle = |(shape, sense): (&EdgeShape, Sense)| {
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } = shape
+        else {
+            return None;
+        };
+        let sweep = interval.max() - interval.min();
+        ((sweep - std::f64::consts::TAU).abs() <= 1e-9).then(|| {
+            (
+                c.frame().origin(),
+                c.radius(),
+                c.frame().z().as_vec() * (c.sense().sign() * sense.sign()),
+            )
+        })
+    };
+    circle(old).is_some_and(|c| circle(new) == Some(c))
 }
 
 /// A face of `body` a run-on region (one cut past an end face `pasts`, [`line_cap`]) changed
@@ -12073,6 +12076,33 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
+
+    /// A circle once round is the same started at any point; a part of it, two turns of it,
+    /// the other way round or another circle is not.
+    #[test]
+    fn a_circle_is_the_same_started_elsewhere_only_once_round() {
+        use core::f64::consts::TAU;
+        let arc = |radius: f64, from: f64, to: f64| EdgeShape::Curve {
+            curve: Curve::Circle(
+                Circle::new(Frame::WORLD, Length::from_mm(radius), Sense::Forward).unwrap(),
+            ),
+            interval: Extent1d::new(from, to).unwrap(),
+        };
+        let (old, same) = (arc(2.0, 0.0, TAU), Sense::Forward);
+        let is = |new: &EdgeShape, sense| turned_start((&old, same), (new, sense));
+        for from in [6.7e-16, 1.0, -2.5, 0.75 * TAU] {
+            assert!(is(&arc(2.0, from, from + TAU), same), "{from}");
+        }
+        // a last digit short of a turn
+        assert!(is(&arc(2.0, 6.7e-16, TAU), same));
+        for (from, sweep) in [(1.0, 0.5 * TAU), (1.0, 2.0 * TAU), (0.0, TAU - 1e-6)] {
+            let new = arc(2.0, from, from + sweep);
+            assert!(!is(&new, same), "{from} {sweep}");
+            assert!(!turned_start((&new, same), (&new, same)), "{from} {sweep}");
+        }
+        assert!(!is(&arc(2.0, 1.0, 1.0 + TAU), Sense::Reversed));
+        assert!(!is(&arc(2.1, 1.0, 1.0 + TAU), same));
+    }
 
     /// The side of a cylinder of radius 5 and height 2 is what a net end's cylinder made at the end
     /// beside it, not at the edge's other end, nor where that cylinder leans or is another.
