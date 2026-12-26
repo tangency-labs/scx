@@ -9,6 +9,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO;
+use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
@@ -296,17 +297,34 @@ struct Read {
     one: f64,
 }
 
+/// Whether a control point in the first or last row or column of `n` is within about `tol` of the
+/// line `l`, to rounding: where none is, no span of a side lies along it.
+fn passes_by(l: &Line, n: &NurbsSurface<3>, tol: f64) -> bool {
+    let net = n.points();
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let (o, d) = (l.origin(), l.direction());
+    let reach = 4.0 * tol * tol * d.length_squared();
+    let near = |i: usize, j: usize| {
+        net.get(i, j)
+            .is_some_and(|&[x, y, z]| (Point3::new(x, y, z) - o).cross(d).length_squared() <= reach)
+    };
+    (0..cols).any(|j| near(0, j) || near(rows - 1, j))
+        || (0..rows).any(|i| near(i, 0) || near(i, cols - 1))
+}
+
 /// `c` over `ce` as the line the search reads it as: a [`Curve::Line`] itself, which lies along any
 /// side within `tol` of it, or a NURBS curve that [`is_line`]. That one lies along a side only
-/// where side and line are one to the [`EFF_ZERO`] its samples are a line by: nothing says there whether it passes
-/// through the patch, so the search would end undecided, while from a side farther off it finds
-/// where the curve crosses. `None` for any other curve, for one asked past its knots or of unequal
-/// weights, and for one not shown within `tol` of its line: ten samples do not show it.
+/// where side and line are one to the [`EFF_ZERO`] its samples are a line by: nothing says there
+/// whether it passes through the patch, so the search would end undecided. Beside a side farther
+/// off it is searched as before: a crossing is found, one within `tol` all along is cut to pieces.
+/// `None` for any other curve, for one asked past its knots or of unequal weights, for one no side
+/// of `wall` can lie along ([`passes_by`]), and for one not shown within `tol` of its line: ten
+/// samples do not show it.
 ///
 /// A NURBS curve of one weight is `sum N_i P_i`, and the line is `sum N_i L(g_i)` with `g_i` the
 /// mean of the `p` knots of `P_i` (its Greville abscissa; linear precision). So the curve is no
 /// farther from the line at any one parameter than the most of `|P_i - L(g_i)|`, over intervals.
-fn read_as_line(c: &Curve, ce: &Extent1d, tol: f64) -> Option<Read> {
+fn read_as_line(c: &Curve, ce: &Extent1d, wall: &NurbsSurface<3>, tol: f64) -> Option<Read> {
     let n = match c {
         Curve::Line(l) => {
             return Some(Read {
@@ -316,7 +334,7 @@ fn read_as_line(c: &Curve, ce: &Extent1d, tol: f64) -> Option<Read> {
                 one: tol,
             });
         }
-        Curve::Nurbs(n) if is_line(c) => n,
+        Curve::Nurbs(n) => n,
         _ => return None,
     };
     let over = n.domain();
@@ -329,6 +347,11 @@ fn read_as_line(c: &Curve, ce: &Extent1d, tol: f64) -> Option<Read> {
     let (from, to) = (c.point(over.min()), c.point(over.max()));
     let along = (to - from) / over.length();
     let line = Line::new(from - along * over.min(), along).ok()?;
+    // perf: the samples and the bound below are read only for a line some point of the net's rim is
+    // near: a curve elsewhere pays for its two ends and a pass over that rim
+    if !passes_by(&line, wall, tol) || !is_line(c) {
+        return None;
+    }
     let weight = Ivl::from(n.weights().and_then(|w| w.first()).copied().unwrap_or(1.0));
     let stored = n.weighted_points().unwrap_or_else(|| n.points());
     let (p, inner) = (n.degree(), n.knots().get(1..)?);
@@ -384,7 +407,7 @@ pub(super) fn along_straight_side(
     tol: f64,
     work: &mut Work<'_>,
 ) -> Result<Vec<Along>, SurfaceError> {
-    let Some(read) = read_as_line(c, ce, tol) else {
+    let Some(read) = read_as_line(c, ce, n, tol) else {
         return Ok(Vec::new());
     };
     // `tol` from here on for what the line is within, `past` for what it is farther than
@@ -748,14 +771,18 @@ mod tests {
     #[test]
     fn a_curve_off_its_line_between_the_samples_is_seen() {
         let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let points = vec![[0.0; 3], [9.0, 0.0, 0.0], [0.0, 4.0, 1.0], [9.0, 4.0, 0.0]];
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(2, 2, points).unwrap();
+        let wall = NurbsSurface::new(knots(), knots(), net, None).unwrap();
         for by in [[0.0, 1e-3, 0.0], [-0.6, 0.0, 0.0]] {
             let c = bumped(by);
             assert!(is_line(&c), "{by:?}");
-            assert!(read_as_line(&c, &whole, TOL).is_none(), "{by:?}");
+            assert!(read_as_line(&c, &whole, &wall, TOL).is_none(), "{by:?}");
         }
         let c = bumped([0.0, 0.5 * TOL, 0.0]);
         assert!(is_line(&c));
-        let read = read_as_line(&c, &whole, TOL).unwrap();
+        let read = read_as_line(&c, &whole, &wall, TOL).unwrap();
         assert!(read.within <= 0.5 * TOL && read.within > 0.499 * TOL);
         assert!(read.past >= 1.5 * TOL && read.past < 1.501 * TOL);
         for i in 0..=1000 {
