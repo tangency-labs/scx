@@ -170788,3 +170788,18 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
 - Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+
+## PF9769, PF9774 as built (2026-12-26): a chamfer's end cut on a round's tangent edge
+
+- Outside PRs #633 and #634 by voki6. A chamfer on the curved end of a round ends at the round's tangent edge with the flat face. Where that end leans off square by less than the part
+  resolves, the cut square to the arc and the tangent edge are one line to the part: main built a cap that ran back along the edge (`EdgesOverlap`), a cap up to 0.2% too large, or
+  refused (`CapShort`, `Loop`). The cap now lies in the plane through the edge (`corner::held`, `HeldCap::contact`), and the roll-on reads the same plane (`plan::ahead_of_cap`).
+- The choice is made before anything is built, from the one straight smooth edge at the vertex, its foot and its lean: a cut that stays on the round's face is held where it departs from
+  the edge by no more than the edge's recorded reach; one that crosses the edge where it departs by no more than the zone, or where a rail's part past the edge is shorter than the
+  insert's vertex reach (`short_roll`, #634).
+- Ours: #633 read the recorded reach on both sides, so an edge recording 1e-3 hid a crossing of 5e-5 to 1e-3 that main builds. A crossing is read against the zone alone.
+- Ours: under Sample the net took an exact row at each rail's end on the cap (`geom::cap_stations`). On a chamfer of 0.098 at a round of 0.1 one rail has radius 0.002 and moves 2e-7 between
+  the two rows, a span the check fails (`InnerPoles`). Rows were told apart by the edge's length alone. Where a rail moves less than `INNER_POLE_ZONE` between them, the net now takes the
+  other rail's row only.
+- Volumes against the integral of the section: within the strip's fit. The plane through the edge takes at most `c^2 1e-5 / 6` more or less than the square one: 2.7e-9 mm3 at chamfer 0.04, 1.5e-5 at 3.
+- pin (0b976da3bc): builds the same three faces from square to 2.5e-5 across the edge and on the whole other side; from 5e-5 to 1e-3 across it refuses (`ContinuesInto`), where scx builds four faces.
