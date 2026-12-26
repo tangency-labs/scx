@@ -27,8 +27,6 @@ doubt torus_box_corner one_curve_0_75
 doubt torus_box_corner one_curve_1
 doubt torus_box_corner one_curve_1_nurbs
 doubt torus_groove_rim after_rim_chamfer_0_1
-doubt two_cylinders seam_beside_corner_15_nurbs
-doubt two_cylinders seam_beside_corner_16_nurbs
 doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_9_twisted_loft bore_ball_nurbs
