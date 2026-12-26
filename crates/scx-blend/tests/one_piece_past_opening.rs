@@ -732,6 +732,25 @@ fn a_solid_far_off_does_not_change_the_end() {
     }
 }
 
+/// Nor does it change the blend of both pieces across the bore, 2 wide on the edge's faces: the
+/// whole edge's chamfer less the bore.
+#[test]
+fn a_solid_far_off_does_not_change_the_blend_of_both_pieces() {
+    let bore = opening(0.0, 0.0, 0.0, 0.0);
+    let bored = cut(&plain(), &bore);
+    let whole = blended(&plain(), &[[30.0, 0.0, 20.0]], false, 2.0, Proofs::Prove).unwrap();
+    let truth = vol(&cut(&whole.done.body, &bore));
+    for far in [100.0, 1_500_000.0] {
+        let body = union(&bored, &block([far, 0.0, 0.0], [1.0; 3]));
+        for proofs in MODES {
+            let done = blended(&body, &[LEFT, RIGHT], false, 2.0, proofs)
+                .unwrap_or_else(|e| panic!("{far} {proofs:?}: {e:?}"));
+            let v = vol(&done.done.body) - 1.0;
+            assert!((v - truth).abs() < 1e-4, "{far} {proofs:?}: {v} vs {truth}");
+        }
+    }
+}
+
 /// With geometry promotion off no spline face is read as the plane or cylinder it is: a blend that
 /// passes beside the bore of an all-spline copy is refused by name, not ended square; one whose
 /// every line meets the bore's wall is the ordinary blend's, and so is any at a square slot. A

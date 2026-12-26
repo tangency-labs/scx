@@ -815,3 +815,27 @@ fn an_edge_that_meets_the_pick_square_at_a_filled_bore_is_not_taken_along() {
         }
     }
 }
+
+/// A solid far off does not change the round over a bite: how near two places are one is read off
+/// the bite, not off the whole body. Read off that, a bite of 0.6 beside a solid 1 km off was
+/// refused: its two rims were taken for one.
+#[test]
+fn a_solid_far_off_does_not_change_the_round_over_a_bite() {
+    for (big, h, b, at, r) in [
+        (80.0, 40.0, 20.0, -30.0, 26.0),
+        (80.0, 5.0, 0.6, -30.0, 0.9),
+    ] {
+        let bitten = cut(&disc(big, h), &bite(big, h, b, at));
+        let whole = round_rim(&disc(big, h), big, h, at, r, Proofs::Prove);
+        let truth = vol(&cut(&whole, &bite(big, h, b, at)));
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for far in [200.0, 1_500_000.0, 6_000_000.0] {
+                let body = union(&bitten, &block([far, 0.0, 0.0], [1.0; 3]));
+                let done = round_rim(&body, big, h, at, r, proofs);
+                sound(&format!("{far} {proofs:?}"), &done);
+                let v = vol(&done) - 1.0;
+                assert!((v - truth).abs() < 1e-3, "{far} {proofs:?}: {v} vs {truth}");
+            }
+        }
+    }
+}

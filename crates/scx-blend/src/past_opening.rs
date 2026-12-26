@@ -1087,14 +1087,6 @@ fn profile_box(profile: &Region) -> Option<[[f64; 2]; 2]> {
 /// is carried on across the opening, one plan per such end (the pin's `plan`); `None` where
 /// no end does, or the chain is not a run of concave edges.
 fn plan(body: &Brep, edges: &[EdgeId], radius: f64, cx: &mut Cx<'_>) -> Step<Vec<PastOpening>> {
-    let Some(ext) = body.bounding_box() else {
-        return Ok(None);
-    };
-    let size = ext.min().distance(ext.max());
-    if !(size > 0.0 && size.is_finite()) {
-        return Ok(None);
-    }
-    let tol = (size * SQUARE).max(1e-9);
     let mut budget = cx.budget();
     let mut seen_at: Vec<(VertexId, usize, EdgeId)> = Vec::new();
     for &e in edges {
@@ -1125,7 +1117,17 @@ fn plan(body: &Brep, edges: &[EdgeId], radius: f64, cx: &mut Cx<'_>) -> Step<Vec
         if n != 1 {
             continue;
         }
-        if let Some(p) = plan_at(body, e, v, radius, tol, size * FIND, size, cx)? {
+        // how near is by the opening's own wall and the round, not by a body that may reach far off
+        let sides = faces_of(body, e);
+        let wall = faces_at(body, v).into_iter().find(|f| !sides.contains(f));
+        let ext = wall.and_then(|w| body.face(w)?.bounding_box());
+        let (Some(at), Some(ext)) = (body.vertex(v).map(scx_brep::Vertex::point), ext) else {
+            continue;
+        };
+        let size = ext.min().distance(ext.max()) + radius;
+        let near = lone_piece::allowance(body, at, size, cx);
+        let tol = (size * SQUARE).max(1e-9);
+        if let Some(p) = plan_at(body, e, v, radius, tol, near, size, cx)? {
             plans.push(p);
         }
     }
@@ -1476,13 +1478,6 @@ fn plan_over(
     if !edges.contains(&failed.0) {
         return Ok(None);
     }
-    let Some(ext) = body.bounding_box() else {
-        return Ok(None);
-    };
-    let size = ext.min().distance(ext.max());
-    if !(size > 0.0 && size.is_finite()) {
-        return Ok(None);
-    }
     let before = meter.budget.used();
     let mut bend = None;
     let mut seen_at: Vec<(VertexId, usize, EdgeId)> = Vec::new();
@@ -1529,7 +1524,6 @@ fn plan_over(
         .filter(|&(_, n, _)| n == 1)
         .filter_map(|(v, _, e)| opened_at(body, e, v))
         .collect();
-    let near = size * FIND;
     let mut plans: Vec<PastOpening> = Vec::new();
     let mut witnessed = false;
     for at in &openings {
@@ -1547,6 +1541,9 @@ fn plan_over(
                 walls.push(o.wall);
             }
         }
+        // how near is by the opening and the blend, not by a body that may reach far off
+        let size = 2.0 * at.radius + radius;
+        let near = lone_piece::allowance(body, at.end.0, size, cx);
         if let Some(p) = plan_over_at(body, at, &walls, &openings, radius, near, size, both, cx) {
             witnessed |= of_one
                 .iter()
@@ -1623,13 +1620,9 @@ pub(crate) fn parted_picks(
             });
         }
     }
-    let Some(ext) = body.bounding_box().filter(|_| ends.len() > 1) else {
-        return Ok(None);
-    };
-    let whole = ext.min().distance(ext.max());
     for (i, a) in ends.iter().enumerate() {
         for b in ends.iter().skip(i + 1) {
-            if a.faces_across(b, body, whole) && a.passes_beside(body, (&size, reach), cx)? {
+            if a.faces_across(b, body, reach) && a.passes_beside(body, (&size, reach), cx)? {
                 return Ok(Some((a.edge, a.wall)));
             }
         }
@@ -1717,10 +1710,11 @@ struct Parted {
 
 impl Parted {
     /// Whether `b` is the end of the same straight edge's next piece, across the same wall.
-    /// How near is by the opening as well as the part, so a small opening in a large part does not
-    /// take two edges beside each other for one.
-    fn faces_across(&self, b: &Self, body: &Brep, size: f64) -> bool {
-        let near = FIND * size.min(self.axis.2);
+    /// How near is by the opening, so that no solid far off, nor the part's own size, takes two
+    /// edges beside each other for one.
+    fn faces_across(&self, b: &Self, body: &Brep, reach: f64) -> bool {
+        let near = FIND * self.axis.2;
+        let size = 2.0 * self.axis.2 + reach;
         let gap = b.at - self.at;
         let straight = |e: EdgeId| {
             matches!(
