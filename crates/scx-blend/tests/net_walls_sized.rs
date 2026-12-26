@@ -14,7 +14,8 @@
 use std::sync::Arc;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, EdgeOverflow, InsertError, RollWhy, Size, blend, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, RollWhy, Size, blend,
+    blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, FaceRecord, UseGeom};
@@ -511,4 +512,91 @@ fn a_side_not_read_at_the_edges_end_is_never_taken_as_turned_out() {
             }
         }
     }
+}
+
+/// Row `PF9187`: nets, promotion off, a side turned in by up to 10 degrees past the edge's end. A blend wider than
+/// one face beside the edge, or than both, ends square at the edge's end and takes its section times the
+/// edge's 10, chamfer and round alike, from a hair past the width on. A chamfer of 10.1 took 752.531667 for
+/// 509.95 with a clean check, over the side; rounds did too, or were refused.
+#[test]
+fn a_blend_on_nets_as_they_are_ends_square_beside_a_side_turned_in() {
+    let mut wrong = Vec::new();
+    for (w, h) in [(10.0, 10.0), (20.0, 10.0), (10.0, 20.0)] {
+        let mut sides: Vec<(String, Vec<scx_planar::Segment>)> = Vec::new();
+        for turned in [0.5, 0.8, 5.0 * fmath::tan(9.9_f64.to_radians())] {
+            let corners = [[0.0, 0.0], [w, 0.0], [w, 15.0], [turned, 15.0], [0.0, 10.0]];
+            sides.push((format!("in {turned}"), polygon(&corners)));
+        }
+        // a side that turns by so many degrees and goes on in an arc of 30
+        for deg in [9.0_f64, -5.0].into_iter().filter(|_| w > h) {
+            let turned = deg.to_radians();
+            let c = [30.0 * fmath::cos(turned), 10.0 - 30.0 * fmath::sin(turned)];
+            let far = [c[0] - (900.0 - (15.0 - c[1]) * (15.0 - c[1])).sqrt(), 15.0];
+            let from = fmath::atan2(far[1] - c[1], far[0] - c[0]);
+            let run = core::f64::consts::PI - turned - from;
+            let outline = vec![
+                crate::sc::line([0.0, 0.0], [w, 0.0]),
+                crate::sc::line([w, 0.0], [w, 15.0]),
+                crate::sc::line([w, 15.0], far),
+                crate::sc::arc(c, 30.0, from, run),
+                crate::sc::line([0.0, 10.0], [0.0, 0.0]),
+            ];
+            sides.push((format!("an arc in {deg} degrees"), outline));
+        }
+        for (side, outer) in sides {
+            let body = scx_bodyq::nurbs_twin(&extrude_xy(outer, Vec::new(), 0.0, h), &[])
+                .unwrap()
+                .body;
+            for d in [10.0 + 1e-9, 10.00002, 10.0001, 10.1, 11.0_f64] {
+                let past = d - 10.0;
+                let both = w == h;
+                // under the ball's circle out to `u` from its centre
+                let under =
+                    |u: f64| 0.5 * (u * (d * d - u * u).sqrt() + d * d * fmath::asin(u / d));
+                let level = (d * d - past * past).sqrt();
+                let round = if both {
+                    let from = d - level;
+                    10.0 * from + d * (10.0 - from) - (under(level) - under(past))
+                } else {
+                    10.0 * d - (0.25 * core::f64::consts::PI * d * d - under(past))
+                };
+                let chamfer = 0.5 * d * d - past * past * if both { 1.0 } else { 0.5 };
+                for (kind, size, section, took) in [
+                    (
+                        "chamfer",
+                        Size::Chamfer(Chamfer::Equal(mm(d))),
+                        Section::Chord,
+                        chamfer,
+                    ),
+                    ("round", Size::Radius(mm(d)), Section::Circle, round),
+                ] {
+                    let asks = [BlendAsk {
+                        edges: vec![edge_at(&body, [0.0, 5.0, h])],
+                        size,
+                        section,
+                    }];
+                    let options = BlendOptions {
+                        edge_overflow: EdgeOverflow::RollPast,
+                        ..BlendOptions::default()
+                    };
+                    let s = Settings::new()
+                        .with_proofs(Proofs::Sample)
+                        .with_geometry_promotion_disabled(true);
+                    let made = with_cx(&s, |cx| {
+                        let b = blend_with(&body, &asks, &options, cx)
+                            .map_err(|e| format!("{e:.200}"))?;
+                        let clean = scx_check::check(&b.done.body, cx, Scope::Full);
+                        Ok::<_, String>((vol(&body) - vol(&b.done.body), clean.unwrap().is_clean()))
+                    });
+                    let want = 10.0 * took;
+                    if !matches!(made, Ok((got, true)) if (got - want).abs() < 2e-6) {
+                        wrong.push(format!(
+                            "{w} by {h}, {side}, {kind} {d}: {made:?}, not {want}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
