@@ -972,6 +972,7 @@ fn the_filter_of_a_tolerance_goes_with_it() {
         assert_eq!(read.parts[0].pmi.tolerances.len(), 1);
         let filter = Loss::Filter {
             specification: all_of(ex, "GPS_FILTRATION_SPECIFICATION")[0],
+            filter: Some(all_of(ex, "GPS_FILTER")[0]),
             word: "GAUSSIAN".into(),
             lengths_mm: vec![Some(0.8)],
         };

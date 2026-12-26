@@ -206,6 +206,7 @@ fn filters(more: &str) -> Vec<(u64, String, Vec<Option<f64>>)> {
                 specification,
                 word,
                 lengths_mm,
+                ..
             },
         ) => (specification, word, lengths_mm),
         other => panic!("{more}: {other:?}"),
@@ -225,6 +226,22 @@ fn the_filters_of_a_tolerance_are_said_with_it() {
 #62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#63));{cut_off}"
     );
     assert_eq!(filters(&one), [said(61, "GAUSSIAN", &[Some(0.8)])]);
+    // One that is listed twice is said once.
+    let twice = one.replace("(#62)", "(#62,#62)");
+    assert_eq!(filters(&twice), [said(61, "GAUSSIAN", &[Some(0.8)])]);
+    // Two that differ in what is no length are two.
+    let undulations = "#61=GPS_FILTRATION_SPECIFICATION(#46,(#62,#64));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_UPR.),(#65));
+#64=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_UPR.),(#66));
+#65=(MEASURE_WITH_UNIT(COUNT_MEASURE(50.),#67)RATIO_MEASURE_WITH_UNIT());
+#66=(MEASURE_WITH_UNIT(COUNT_MEASURE(100.),#67)RATIO_MEASURE_WITH_UNIT());
+#67=(NAMED_UNIT(*)RATIO_UNIT());";
+    let got = changed("", "", undulations).partial;
+    let of = |p: &Partial| match &p.lost {
+        Loss::Filter { filter, .. } => *filter,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(got.iter().map(of).collect::<Vec<_>>(), [Some(62), Some(64)]);
     // Two filters of one specification, and another specification.
     let more = format!(
         "#61=GPS_FILTRATION_SPECIFICATION(#46,(#62,#64));
@@ -256,6 +273,7 @@ fn the_filters_of_a_tolerance_are_said_with_it() {
     let got = changed("", "", &bare);
     let filter = Loss::Filter {
         specification: 61,
+        filter: Some(62),
         word: "GAUSSIAN".into(),
         lengths_mm: vec![Some(0.8)],
     };

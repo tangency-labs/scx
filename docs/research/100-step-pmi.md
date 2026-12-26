@@ -1076,8 +1076,8 @@ does that on bodies of its own.
 **A tolerance's filter** (12-26). A `GPS_FILTRATION_SPECIFICATION` (from edition 2 on) has what it is
 of as its first attribute, a tolerance, a shape aspect or a property, and a list of `GPS_FILTER`s as
 its second; each of these has a word and a list of measures. One of a tolerance is a `Loss::Filter`
-of that tolerance, read or skipped, for each filter: the specification, the word and the values that
-are lengths, in mm. One that names no filter, or something else, is one entry without a word, and no
+of that tolerance, read or skipped, for each filter: the specification, the filter, the word and the
+values that are lengths, in mm. One that names no filter, or something else, is one entry without a word, and no
 reference is followed past the values, so a ring ends there. The lists count as looked at, as all
 that records share. The record does not hold the filter: the schema does not say which measures a
 word asks for, nor in which order or unit, so a filter that is made could not be checked. So the
