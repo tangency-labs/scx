@@ -73,10 +73,7 @@ fn rounded(profile: &[[f64; 2]], mids: &[Point3]) -> Brep {
 /// the top's front edge rounded and, with `pair`, the top's right one.
 fn block(lean: f64, pair: bool) -> Brep {
     let [x, y, z] = SIZE;
-    let mids = [
-        Point3::new(x / 2.0, 0.0, z),
-        Point3::new(x, y / 2.0, z),
-    ];
+    let mids = [Point3::new(x / 2.0, 0.0, z), Point3::new(x, y / 2.0, z)];
     let profile = [[lean, 0.0], [y, 0.0], [y, z], [0.0, z]];
     rounded(&profile, &mids[..1 + usize::from(pair)])
 }
@@ -125,7 +122,13 @@ fn moved(b: &Brep, faces: &[FaceId], d: f64, settings: &Settings) -> (f64, usize
     });
     assert!(clean, "d {d}");
     let (to, stop) = (RelAccuracy::new(1e-11).unwrap(), Stop::new());
-    let v = volume(&body, to, &mut Scratch::new(), &mut Budget::unlimited(), &stop);
+    let v = volume(
+        &body,
+        to,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &stop,
+    );
     (v.unwrap().value, body.faces().count())
 }
 
@@ -193,6 +196,27 @@ fn a_mitred_pair_of_nets_beside_a_leaning_front_moves_with_the_top() {
             let (v, faces) = moved(&net, &asked, d, &s);
             close(v, want, &format!("d {d}"));
             assert_eq!(faces, if d < R { 8 } else { 6 }, "d {d}");
+        }
+    }
+}
+
+/// The top or a wall moved alone takes a mitred pair of nets with it, each at its own radius: the
+/// rounds ride up with the top, which has no step beside them.
+#[test]
+fn a_mitred_pair_of_nets_rides_with_a_moved_face() {
+    let b = block(0.0, true);
+    let net = nets(&b);
+    let (top, front) = (flat(&b, Vec3::Z), flat(&b, -Vec3::Y));
+    for asked in [&[top][..], &[front], &[top, front]] {
+        for d in [2.0, 0.3, -0.3, -2.0] {
+            let by = |f: FaceId| if asked.contains(&f) { d } else { 0.0 };
+            let size = [SIZE[0], SIZE[1] + by(front), SIZE[2] + by(top)];
+            let want = integral(size, 0.0, [R; 2]);
+            for s in ways() {
+                let (v, faces) = moved(&net, asked, d, &s);
+                close(v, want, &format!("{asked:?} d {d}"));
+                assert_eq!(faces, 8, "{asked:?} d {d}");
+            }
         }
     }
 }

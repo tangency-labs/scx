@@ -42,13 +42,17 @@ struct Round {
 type Read = BTreeMap<FaceId, Option<Round>>;
 
 /// The net rounds among `asked` that are picks, each with the rounds that end on it, to come off
-/// and go back in one blend. Empty where no net is a pick.
+/// and go back in one blend; and the net rounds that end on each other where one of them rolls on
+/// an asked face, which follow it at their own radii (moved as faces the rounds stood still and
+/// the asked face stepped). Empty where there is neither.
 ///
 /// A net asked with both the faces it rolls on by its own distance is none: the three offsets are
 /// tangent again, so it moves as a face, unless it ends on a pick and comes off with it.
 ///
-/// **Cost.** `identify`'s sampled test on each asked net, and for a pick on each net across its
-/// ends. A body with no asked net costs a look at each ask.
+/// **Cost.** `identify`'s sampled test on each asked net and each net beside an asked face, and on
+/// each net across the ends of those that come off. perf: a net round alone beside a moved face is
+/// identified here and again by [`super::sampled`]. A body with no such net costs a look at each
+/// edge of the asked faces.
 ///
 /// # Errors
 ///
@@ -63,16 +67,32 @@ pub(super) fn picked(
     let mut read: Read = BTreeMap::new();
     let mut taken: BTreeSet<FaceId> = BTreeSet::new();
     let mut out: Vec<Carried> = Vec::new();
-    for (&f, &d) in asked {
-        if taken.contains(&f) || d.mm() == 0.0 {
+    // the asked nets, then those beside an asked face
+    let beside: BTreeSet<FaceId> = asked
+        .keys()
+        .filter_map(|&f| body.face(f))
+        .flat_map(|x| x.uses().flat_map(|u| u.edge().fins()))
+        .map(|n| n.face)
+        .filter(|n| !asked.contains_key(n))
+        .collect();
+    for f in asked.keys().copied().chain(beside) {
+        if taken.contains(&f) {
             continue;
         }
         let Some(first) = round(body, f, &mut read, cx)? else {
             continue;
         };
-        if both_asked(first, d, asked) {
-            continue;
-        }
+        let follows = match asked.get(&f) {
+            Some(&d) => {
+                if d.mm() == 0.0 || both_asked(first, d, asked) {
+                    continue;
+                }
+                false
+            }
+            // one that only ends on an asked face stays
+            None if first.supports.iter().any(|s| asked.contains_key(s)) => true,
+            None => continue,
+        };
         let mut group = vec![(f, first)];
         taken.insert(f);
         let mut next = 0;
@@ -105,6 +125,10 @@ pub(super) fn picked(
             }
         }
         let linked = group.len() > 1;
+        // a round alone beside a moved face is followed by [`super::sampled`]
+        if follows && !linked {
+            continue;
+        }
         for (g, r) in group {
             out.push(carried(body, g, r, (asked, linked), cx)?);
         }
