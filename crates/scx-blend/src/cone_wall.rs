@@ -47,6 +47,9 @@
 //! their supports are proved mirrored as far as either region reaches ([`back_to_back`]). Two
 //! that are no mirror images are not built here.
 //!
+//! **A round that ends where its edge runs on smoothly** (row `PF9703`: one of those uprights
+//! alone) is capped through its edge's end there as a round that stays on its faces is ([`smooth_end`]).
+//!
 //! The strips and caps are exact. The round is the insert's net, certified, or sampled where
 //! the caller samples: its rails then record what they owe, as the insert's do.
 //! A chamfer's net, held along its faces' sections, is sampled in every mode
@@ -63,6 +66,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -411,6 +415,8 @@ fn tool(
     let mut caps = Vec::with_capacity(2);
     let mut run_on = Vec::new();
     let mut turns = Vec::new();
+    // the ends capped where the edge runs on smoothly
+    let mut smooth_at = Vec::new();
     for (v, t, way) in [(v0, ts, -1.0), (v1, te, 1.0)] {
         if plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::Turn) {
             let Some(m) = mitred(body, plan, planned, whole, (v, tol), budget, cx.stop)? else {
@@ -424,6 +430,25 @@ fn tool(
             caps.push((on, m.cut));
             turns.push(m);
             continue;
+        }
+        // where the edge runs on smoothly the round ends on the same cap as one that stays on
+        // its faces ([`crate::corner::smooth_cap`]), through the vertex
+        if planned.bend() == Bend::Convex {
+            let size = ask.size.scale().mm();
+            let smooth = smooth_end(
+                body,
+                (plan, run),
+                (v, way),
+                (&spine, t),
+                (size, tol),
+                budget,
+                cx.stop,
+            )?;
+            if let Some(c) = smooth {
+                caps.push((t, c));
+                smooth_at.push(v);
+                continue;
+            }
         }
         let cap = match end_plane(body, v, &chain_faces, keep) {
             Some(c) => Some((t, c)),
@@ -498,6 +523,13 @@ fn tool(
         frames.push(frame);
         for (s, [r_lo, r_hi]) in run.blend().supports().iter().zip(rails) {
             let rail = |t: f64| s.surface().point(s.rail().point(t));
+            // a rail whose foot at `t` stands on the plane already ends at `t` itself, where the
+            // spine has a knot: a crossing solved for comes a rounding beside it, and the rail
+            // then keeps a hair of its next span, which turns on the spot (row PF9187)
+            if smooth_at.contains(&v) && r_lo <= t && t <= r_hi && on_plane(rail(t), frame, tol) {
+                crossings.push(t);
+                continue;
+            }
             // settled to rounding: the rail's end there is a vertex on the cap's plane
             let spans = run.spans().iter().map(scx_surface::blend::RailSpan::t);
             let Some(c) = crate::corner::crossing_in_spans(rail, (through, dir), t, spans, tol)
@@ -774,6 +806,26 @@ pub(crate) fn turns(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &crate:
         && mirrored(body, plan, one, asks, corner.vertex(), tol).is_some()
 }
 
+/// Whether `p` stands on the plane of `frame` to the rounding of the numbers its distance is
+/// read from, and that rounding leaves it within `tol`: false in doubt.
+///
+/// The distance is enclosed from the frame's origin, so how far off the two lie together counts
+/// only as far as the plane's normal has a part that way (review 1320E: a rail 1e-4 off a plane
+/// square to `z`, both 2^35 along `x`, is off it). What the two were rounded to is that weighted
+/// size, and for the rail's own evaluation the way between them and [`EFF_ZERO`].
+fn on_plane(p: Point3, frame: Frame, tol: f64) -> bool {
+    let from = frame.origin();
+    let z = frame.z().as_vec();
+    let parts = [(p.x, from.x, z.x), (p.y, from.y, z.y), (p.z, from.z, z.z)];
+    let (mut off, mut size) = (Ivl::from(0.0), (p - from).length());
+    for (p, o, n) in parts {
+        off = off + Ivl::difference(p, o) * Ivl::from(n);
+        size += (p.abs() + o.abs()) * n.abs();
+    }
+    let rounding = 8.0 * f64::EPSILON * size;
+    off.mag() <= EFF_ZERO + rounding && off.mag() + rounding <= tol
+}
+
 /// The edge's end at its station `t` and the frame of the cap there, square to `dir`: through
 /// that end, or at a mitre (`turn`) through the vertex the two rounds share, so that both are
 /// written on one plane. The parameter of a line stored far off is too coarse to put its point
@@ -1011,6 +1063,71 @@ impl Leg {
             cone,
         })
     }
+}
+
+/// The cap of `W` at the vertex `v` the round's edge runs on from smoothly into one not asked,
+/// `t` its parameter on the edge and `way` the edge's way out there (row `PF9703`: one upright
+/// of a waisted bore alone): square to the edge, or holding the crease that leans over the round
+/// there, as [`crate::corner::held_out`] reads it for a round that stays on its faces. Its normal
+/// is toward the edge. `None` where that is not read. It passes through the edge's end as its
+/// curve gives it at `t`, which the vertex's own point stands off by what the edge records.
+///
+/// The one other edge at `v`, the crease between a support and the face past it, must be convex
+/// as the round's is, or a line in the cap's plane (the side of a plate turned out past the
+/// edge's end, row `PF9187`): the support then runs on over the cap up to `v`. Where a concave one
+/// leaves that plane (a bore widest in the middle) the face past it cuts back under the cap, which
+/// would leave a step in that face: `None`, as the round that stays on its faces is refused there.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn smooth_end(
+    body: &Brep,
+    (plan, run): (&Plan, &crate::Run),
+    (v, way): (VertexId, f64),
+    (spine, t): (&Curve, f64),
+    (size, tol): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Cut>, InsertError> {
+    let Some(corner) = plan.corner(v) else {
+        return Ok(None);
+    };
+    let CornerKind::End(_) = corner.kind() else {
+        return Ok(None);
+    };
+    let edge = run.lead();
+    let (on, creases): (Vec<EdgeId>, Vec<EdgeId>) = (corner.others().iter().copied())
+        .partition(|&o| crate::plan::continues_at(body, edge, o, v));
+    if on.is_empty() {
+        return Ok(None);
+    }
+    let &[crease] = creases.as_slice() else {
+        return Ok(None);
+    };
+    let out = match crate::corner::held_out(body, run, v) {
+        Some(Some(held)) => held,
+        Some(None) => match spine.tangent_dir(t, Approach::Above) {
+            Some(d) => d.as_vec() * way,
+            None => return Ok(None),
+        },
+        None => return Ok(None),
+    };
+    let at = spine.point(t);
+    let in_plane = || {
+        crate::side_trim::straight(body, crease, tol)
+            && body.edge(crease).is_some_and(|x| {
+                [x.start(), x.end()]
+                    .iter()
+                    .all(|q| (q.point() - at).dot(out).abs() <= tol)
+            })
+    };
+    if !crate::plan::convex(body, crease, size, budget, stop).map_err(InsertError::Plan)?
+        && !in_plane()
+    {
+        return Ok(None);
+    }
+    Ok(Some(Cut { at, normal: -out }))
 }
 
 /// An end of the edge whose cap [`past_end`] places.
@@ -2212,5 +2329,27 @@ mod tests {
             assert!((tip - at).length() < 1e-6, "{tip:?}");
         }
         assert_eq!(ends[0], ends[1]);
+    }
+
+    /// Review 1320E: a rail's point 1e-4 off a cap square to `z` is off it wherever the two lie
+    /// along `x`, and one on it stays on it. A cap that leans the way they are far off, where a
+    /// double there steps by more than the tolerance, decides nothing.
+    #[test]
+    fn a_rail_is_on_a_cap_by_their_distance_not_by_how_far_off_they_lie() {
+        let tol = Resolution::DEFAULT.approx().mm();
+        let far = 34_359_738_368.0;
+        let cap = |x: f64, z: Vec3| {
+            Frame::new(Point3::new(x, 0.0, 0.0), z, Vec3::new(0.0, 1.0, 0.0)).unwrap()
+        };
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        for x in [0.0, far] {
+            assert!(!on_plane(Point3::new(x, 0.0, 1e-4), cap(x, up), tol), "{x}");
+            assert!(!on_plane(Point3::new(x, 2.0, 1e-9), cap(x, up), tol), "{x}");
+            assert!(on_plane(Point3::new(x, 2.0, 0.0), cap(x, up), tol), "{x}");
+            assert!(on_plane(Point3::new(x, 2.0, 1e-15), cap(x, up), tol), "{x}");
+        }
+        let lean = Vec3::new(1.0, 0.0, 1.0);
+        assert!(on_plane(Point3::new(0.0, 2.0, 0.0), cap(0.0, lean), tol));
+        assert!(!on_plane(Point3::new(far, 2.0, 0.0), cap(far, lean), tol));
     }
 }

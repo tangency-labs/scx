@@ -170826,7 +170826,26 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - Compared with main 27c3cbc410, 770 rows in Prove, and again in both modes with PF9673 and PF9703 on top (seven bores, one to four uprights, r 0.3 to 2.4, upright and turned): nothing main built is lost or changed; new are only the mirrored pairs at 5 and 10 degrees.
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
-- Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+- Left: the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers, and an upright whose round covers
+  the bore's start line on the wall (row PF9920). One upright alone: row PF9703, below.
+
+## PF9703 as built (2026-12-26)
+
+One upright of a waisted bore alone, or the two upper ones, from the size whose rail passes the side beside it (r 1.7745 at 5 degrees).
+
+- Built: where another edge runs on from the picked one within 10 degrees, the round ends on the plane square to the edge through the
+  edge's end (`cone_wall::smooth_end`), as smaller sizes do. The end is the curve's own at its parameter; the vertex may stand off it
+  by what the edge records. The one other edge there must be convex, or a line in that plane.
+- A rail whose foot already stands on the cap ends there (`on_plane`): the distance is enclosed from the cap's origin, and what
+  rounding leaves in doubt by more than the tolerance is solved for instead.
+- Volumes: an independent quadrature agrees to 1e-6 from r 1.77 to 3. At 3 the rail leaves the cube at `x = 10` and the quadrature is
+  clipped there: 6006.659678. The pin refuses that size (`NoRoom`) and gives the others.
+- Also cures blends on nets beside a side turned in (row PF9187): `net_walls_sized`.
+- Left: a bore widest in the middle (refused by name; the pin builds just -5 degrees, whose 10 degrees of turn it reads as sharp), and
+  10 degrees each way, whose end the pin cuts on the lower cone (row PF9825).
+- Tests: `waisted_bore_side::a_lone_upright_past_the_side_ends_square_at_the_waist`,
+  `waisted_bore_side::a_lone_upright_of_a_bore_widest_in_the_middle_is_refused`,
+  `cone_wall::tests::a_rail_is_on_a_cap_by_their_distance_not_by_how_far_off_they_lie`.
 
 ## PF9719 as built (2026-12-26): a round along a groove floor's end comes out on the ramp past it
 
