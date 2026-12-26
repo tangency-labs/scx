@@ -65,7 +65,7 @@ mod stages;
 
 pub(crate) use stages::BETWEEN;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Removal, Removed, Warning, WarningKind};
 use scx_brep::{
@@ -316,11 +316,15 @@ const SLAB_PROBE: f64 = 100.0;
 /// (winding one again), not solid.
 struct Slabs {
     faces: Vec<Slab>,
+    /// The solid each face of the body bounds.
+    of_face: BTreeMap<FaceId, RegionId>,
     tol: f64,
 }
 
 /// A face's plane (outward `n . x = h`), depth, frame and loops in its frame.
 struct Slab {
+    /// The solid it takes from.
+    of: RegionId,
     n: Vec3,
     h: f64,
     depth: f64,
@@ -364,6 +368,7 @@ impl Slabs {
                 })
                 .collect();
             faces.push(Slab {
+                of: me.of,
                 n: me.n,
                 h: me.h,
                 depth: -me.d,
@@ -375,14 +380,17 @@ impl Slabs {
         }
         Some(Self {
             faces,
+            of_face: ins.iter().map(|i| (i.id, i.of)).collect(),
             tol: body.resolution().zone().mm(),
         })
     }
 
-    /// Whether `q` lies inside some face's removal slab, clear of its bounds.
-    fn holds(&self, q: Vec3) -> bool {
+    /// Whether `q` lies inside some face's removal slab, clear of its bounds: of a face of one of the
+    /// solids `of`, as a solid beside it loses nothing there (row PF9262), or of any where `of` has none.
+    fn holds(&self, q: Vec3, of: &BTreeSet<RegionId>) -> bool {
         let pad = SLAB_PAD * self.tol;
-        self.faces.iter().any(|f| {
+        let near = |f: &&Slab| of.is_empty() || of.contains(&f.of);
+        self.faces.iter().filter(near).any(|f| {
             let depth = f.h - f.n.dot(q);
             if depth <= pad || depth >= f.depth - pad {
                 return false;
@@ -2290,12 +2298,27 @@ fn assemble(
     if let Some(slabs) = slabs {
         let eps = SLAB_PROBE * tol;
         let mut drop = vec![false; outs.len()];
+        let solid = |f: FaceId| slabs.of_face.get(&f).copied();
         for &s in &shells {
+            // The solids of the input the shell is made of.
+            let of: BTreeSet<RegionId> = outs
+                .iter()
+                .zip(&comp)
+                .filter(|&(_, &c)| c == s)
+                .flat_map(|(o, _)| &o.srcs)
+                .filter_map(|src| match src {
+                    Src::Face(f) => solid(*f),
+                    Src::Step(e) => {
+                        let fin = body.edge(*e).and_then(|e| e.fins().next());
+                        fin.and_then(|x| solid(x.face))
+                    }
+                })
+                .collect();
             let inner: Vec<bool> = outs
                 .iter()
                 .zip(&comp)
                 .filter(|&(_, &c)| c == s)
-                .map(|(o, _)| slabs.holds(o.inside - o.n * eps))
+                .map(|(o, _)| slabs.holds(o.inside - o.n * eps, &of))
                 .collect();
             if inner.iter().all(|&b| b) {
                 for (d, &c) in drop.iter_mut().zip(&comp) {

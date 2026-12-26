@@ -159,3 +159,23 @@ fn a_hole_moved_out_of_its_solid_cuts_no_neighbour() {
         }
     }
 }
+
+/// A face pushed in past the far side of its arm takes nothing from a block under the arm. The arm goes, the
+/// block it is on is 19 x 20 x 9 after its own sides moved by 1, and the one beside is 6 x 10 x 8.
+#[test]
+fn a_face_takes_nothing_from_a_solid_beside_its_own() {
+    let main: Bx = [[0., 20.], [0., 20.], [10., 20.]];
+    let arm: Bx = [[20., 30.], [0., 20.], [10., 14.]];
+    let under: Bx = [[22., 28.], [5., 15.], [0., 8.]];
+    let b = with(&block(main), arm, BooleanOp::Union);
+    let b = with(&b, under, BooleanOp::Union);
+    // The sides the arm shares with its block stay.
+    let both: Bx = [[0., 30.], main[1], main[2]];
+    let goes = [
+        (both, both),
+        (arm, [arm[0], arm[1], [10., 5.]]),
+        (main, [[1., 20.], main[1], [10., 19.]]),
+        (under, under),
+    ];
+    builds(&b, &goes, 3420. + 480., 2, 12);
+}
