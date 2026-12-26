@@ -1999,11 +1999,7 @@ impl Joint<'_> {
         let mut least = f64::INFINITY;
         // a flat face, read where the planar bead's section is not the bead's
         let flat = read && sagitta == 0.0 && self.chord_read();
-        let mut cut = None;
-        let cut_at = |s: &Station, budget: &mut Budget| -> Result<_, BeadError> {
-            let cut = self.cut_at(s, zone, budget, cx)?;
-            Ok(cut.and_then(|i| Some((i, s.feet.get(i).copied()?))))
-        };
+        let mut chord = clear::Chord::Clear;
         let mut near: Option<Station> = None;
         for t in self.check_stations(&plan.within) {
             cx.stop.check()?;
@@ -2014,8 +2010,12 @@ impl Joint<'_> {
                     match self.try_station(t, scaled, near.as_ref(), None, budget, cx)? {
                         Ok(s) => {
                             self.toes_on_faces(&s, scaled, plan, budget, cx)?;
-                            if flat && cut.is_none() {
-                                cut = cut_at(&s, budget)?;
+                            // (nothing else reads the chord here: open stays open)
+                            if flat && !matches!(chord, clear::Chord::Cuts(..)) {
+                                match self.chord_at(&s, zone, budget, cx)? {
+                                    clear::Chord::Clear => {}
+                                    other => chord = other,
+                                }
                             }
                             near = Some(s);
                         }
@@ -2053,8 +2053,11 @@ impl Joint<'_> {
                 }
             };
             self.toes_on_faces(&s, legs, plan, budget, cx)?;
-            if flat && cut.is_none() {
-                cut = cut_at(&s, budget)?;
+            if flat
+                && !matches!(chord, clear::Chord::Cuts(..))
+                && let cuts @ clear::Chord::Cuts(..) = self.chord_at(&s, zone, budget, cx)?
+            {
+                chord = cuts;
             }
             if bound {
                 least = least.min(self.arc_bound(&s, sagitta)?);
@@ -2064,7 +2067,7 @@ impl Joint<'_> {
         self.strips_on_faces(plan, budget, cx)?;
         self.toes_go_on(sagitta, &plan.within, budget, cx)?;
         if flat {
-            self.chord_clears(cut, plan, &laws, budget, cx)?;
+            self.chord_clears(chord, plan, &laws, budget, cx)?;
         }
         if bound && sagitta > 0.0 {
             self.toe_normals_clear(legs, plan, budget, cx)?;

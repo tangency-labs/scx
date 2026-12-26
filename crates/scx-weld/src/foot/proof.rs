@@ -1224,22 +1224,22 @@ impl Joint<'_> {
             c.boxes
                 .push(([lo, hi], Vec3::new(e.x + ball, e.y + ball, e.z + ball)));
         }
-        // the same points less the joint's: `ρ W`, and those nearer than `start`
-        let ball = |r: f64| Ivl::new(-r, r);
-        if let Some(rays) = cover.as_deref_mut().and_then(|c| c.rays.as_mut()) {
-            let reach = Ivl::new(0.0, first);
+        // the same points from `start` on, less the joint's: `ρ W`. Nearer, `gap/ρ` is not
+        // enclosed, so neither the points' place on the support nor the section's direction
+        // is: `near` says so
+        if let Some(c) = cover.as_deref_mut()
+            && let Some(rays) = c.rays.as_mut()
+        {
+            let reach = Ivl::new(start, first);
             let [ky0, ky1] = ky;
-            let near = Vec3::new(ball(start), ball(start), ball(start));
-            let (Some((w, ..)), Some(at_root)) =
-                (lift(first, ky), Ray::over(sup, path, [0.0, start], near, d))
-            else {
+            let Some((w, ..)) = lift(first, ky) else {
                 return Ok(None);
             };
             let at = [p0 + reach * ky0, p1 + reach * ky1];
-            let Some(low) = Ray::over(sup, at, [0.0, first], w * reach, d) else {
+            let Some(low) = Ray::over(sup, at, [start, first], w * reach, d) else {
                 return Ok(None);
             };
-            rays.push(at_root);
+            c.near = start;
             rays.push(low);
         }
         // the point at (t̃, ρ₁) in its region: y = (x − r(t̃))/ρ₁

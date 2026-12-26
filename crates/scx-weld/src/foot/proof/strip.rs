@@ -103,9 +103,12 @@ fn pieces(curve: &Curve, a: f64, b: f64) -> Vec<[f64; 2]> {
 #[derive(Debug, Default)]
 pub(in crate::foot) struct StripCover {
     pub(super) boxes: Vec<([f64; 2], Vec3<Ivl>)>,
-    /// Where asked for, the boxes as [`Joint::branch_clear`] reads them, from the root to the
-    /// toe.
+    /// Where asked for, the boxes as [`Joint::branch_clear`] reads them, from the distance
+    /// `near` from the root to the toe.
     pub(in crate::foot) rays: Option<Vec<Ray>>,
+    /// Where the chain starts: of the points nearer the root than this no more is proved, so
+    /// no ray stands for them.
+    pub(in crate::foot) near: f64,
     /// How often each of the chain's steps up the leg is cut in two before it is tried.
     pub(super) halved: usize,
 }
@@ -166,7 +169,8 @@ impl StripCover {
     }
 
     /// The least curvature of the section where it bends away from the side `towards` (a sign)
-    /// of the support's normal, or not at all, in every ray, and turns by less than half a
+    /// of the support's normal, or not at all, in every ray (not nearer the root than
+    /// [`Self::near`]), and turns by less than half a
     /// turn in all: every ray's direction within a right angle of one direction. `None` where
     /// that is not shown.
     pub(in crate::foot) fn bends_away(&self, towards: f64) -> Option<f64> {
