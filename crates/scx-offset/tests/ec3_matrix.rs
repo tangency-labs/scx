@@ -925,8 +925,17 @@ fn closing_gap_of_the_tolerance_sweep() {
                 to: p3(0.0, k * t, 0.0),
             },
         ];
-        // a gap within the zone closes the path (four mitres), a wider one leaves it open (three)
-        let want = 0.5 * (40.0 - if k <= 1.0 { 8.0 } else { 6.0 } * 0.55);
+        // a gap within the zone closes the path: a ring of four mitres, 17.8. A wider one leaves
+        // it open with three, and the first and the last leg, each 0.5 wide and 0.3 inside the
+        // path, run through each other in the corner the ring has there: a block 0.5 by 0.5 by
+        // 1 that both hold and the body holds once (issue 638). The legs' sum, 0.5 * (40 - 6 *
+        // 0.55) = 18.35, counts it twice; less it, 18.1, which is the ring and what each leg
+        // runs on past it, 0.3 long: 17.8 + 2 * 0.15. The gap itself, 1e-5, is under 1e-4 of it.
+        let want = if k <= 1.0 {
+            0.5 * (40.0 - 8.0 * 0.55)
+        } else {
+            0.5 * (40.0 - 6.0 * 0.55) - 0.5 * 0.5
+        };
         c.cell(
             &format!("gap {k}x sweep"),
             &swept_on(

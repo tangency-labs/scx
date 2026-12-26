@@ -77,11 +77,13 @@
 //!   ([`Refusal::ShortPiece`], certified by `rail_length`: a line about the resolution long,
 //!   or an arc turning a vertex that far).
 //!
-//! What is not checked here: the swept body meeting itself across pieces that are not
-//! neighbours (a path that comes back near itself). For an oblique plain profile `along`
-//! checks that (PF2805, module `clear`); a square one and a framed chain stay unchecked, as
-//! in the pin.
+//! The swept body meeting itself across pieces that are not neighbours (a path that comes back
+//! near itself) is not seen while the walls are made. For a region square to a path with a corner
+//! or a closed one, the finished walls are asked (module `crossing`, issue 638); for an oblique
+//! plain profile `along` checks it (PF2805, module `clear`), and for a smooth open path `ends`
+//! does (PF4127). A chain's sheet and a framed chain's stay unchecked, as in the pin.
 
+pub(super) mod crossing;
 mod in_place;
 mod past_axis;
 
@@ -146,12 +148,13 @@ type Snaps = BTreeSet<(usize, usize)>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SweepFaces {
     /// Every face of the cap at the path's start, its front facing back along the path;
-    /// empty for a closed path. One face, except where the sweep is several solids (a lone
+    /// empty for a closed path, and where the path comes back over its start and the cap lies
+    /// inside the body (issue 638). One face, except where the sweep is several solids (a lone
     /// bend the profile reaches past, swept by its two sides, module `bent`: each side's cap)
     /// or a union splits the cap (PF3238).
     pub start: Vec<FaceId>,
     /// Every face of the cap at the path's end, its front facing on along it, as `start`;
-    /// empty for a closed path.
+    /// empty for a closed path, and where the path ends inside the body.
     pub end: Vec<FaceId>,
     /// The walls, `[piece][loop][segment]`: each path piece's in order (the pieces of a run
     /// of collinear lines all name the run's one wall); loop 0 is the
@@ -163,7 +166,9 @@ pub struct SweepFaces {
     /// lying on an arc piece's axis sweeps no face there: [`Wall::OnAxis`]. An arc or circle
     /// of the outer loop touching an arc piece's axis inside itself is split at the touch
     /// along every piece: [`Wall::Split`] (a circle's `before` part from the touch, a third
-    /// of a turn on in its sense).
+    /// of a turn on in its sense). Where another piece of the path runs through a wall and
+    /// parts it, it names every face left of it, [`Wall::Split`] for two and [`Wall::Pieces`]
+    /// for more (issue 638).
     pub walls: Vec<Vec<Vec<Wall>>>,
     /// The faces made at corners that are no piece's wall and no cap, by corner (PF1706): what
     /// is left of a cornered sweep's leads past a corner next to an arc piece and its faces on
@@ -592,6 +597,9 @@ pub(super) fn renamed(e: MakeError, given: impl Fn(usize) -> usize) -> MakeError
                 piece: given(piece),
                 angle,
             },
+            Refusal::PiecesMeet { first, second, at } => {
+                crossing::meet((given(first), given(second)), at)
+            }
             other => other,
         }),
         MakeError::Unsupported(Unsupported::HelixPiece { piece }) => {

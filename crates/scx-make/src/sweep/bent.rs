@@ -2227,21 +2227,11 @@ pub(super) fn side_joins(
 /// [`Wall::Split`] for two, [`Wall::Pieces`] past two; on the axis where none has a face but
 /// one lies on it; [`Wall::Buried`] where none has a face.
 fn joined(ws: &[Wall]) -> Wall {
-    let mut faces: Vec<FaceId> = Vec::new();
-    for w in ws {
-        for f in w.faces() {
-            if !faces.contains(&f) {
-                faces.push(f);
-            }
-        }
+    let faces: Vec<FaceId> = ws.iter().flat_map(Wall::faces).collect();
+    if faces.is_empty() && ws.contains(&Wall::OnAxis) {
+        return Wall::OnAxis;
     }
-    match faces[..] {
-        [] if ws.contains(&Wall::OnAxis) => Wall::OnAxis,
-        [] => Wall::Buried,
-        [f] => Wall::Face(f),
-        [before, after] => Wall::Split { before, after },
-        _ => Wall::Pieces(faces),
-    }
+    super::cornered::wall_of(faces)
 }
 
 /// The walls a bend's sides name, merged ([`joined`]): a segment's faces on the sides that

@@ -87,13 +87,24 @@ fn halves(
         // are strict
         return super::bent::plain(profile, joins, plane, path, closed, cx);
     }
-    if super::cornered::takes_region(profile, plane, path, res)? {
-        return super::cornered::plain(profile, joins, plane, path, cx);
+    let cut = super::cornered::takes_region(profile, plane, path, res)?;
+    if cut || closed || path.corners().next().is_some() {
+        let made = if cut {
+            super::cornered::plain(profile, joins, plane, path, cx)
+        } else {
+            walls::build(profile, joins, plane, path, doc)
+                .and_then(|made| walls::crossing::clear(made, profile, plane, path, cx))
+        };
+        // two pieces proved to cross are one volume of the union of the runs between their
+        // corners (issue 638); most paths have none and are done here
+        return match made {
+            Err(e @ MakeError::Refused(Refusal::PiecesMeet { .. })) => {
+                super::cornered::parted(profile, joins, plane, path, e, cx)
+            }
+            made => made,
+        };
     }
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
-    if path.is_closed(res) || path.corners().next().is_some() {
-        return walls::build(profile, joins, plane, path, doc);
-    }
     if pieces.len() < 2 {
         if half {
             sections_apart(profile, plane, path, res.zone().mm())?.map_err(MakeError::Refused)?;

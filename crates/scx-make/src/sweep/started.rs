@@ -265,6 +265,9 @@ impl Restart {
                     piece: self.piece(piece),
                     angle,
                 },
+                Refusal::PiecesMeet { first, second, at } => {
+                    super::walls::crossing::meet((self.piece(first), self.piece(second)), at)
+                }
                 Refusal::MeetsItself { first, second } => {
                     let (a, b) = (self.fraction(first), self.fraction(second));
                     Refusal::MeetsItself {
