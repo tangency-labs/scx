@@ -34,6 +34,7 @@ mod boss_chamfer_position;
 mod boss_drawn_longer;
 mod boss_foot_cut;
 mod boss_on_rail;
+mod boss_out_twice;
 mod boss_past_disc_rim;
 mod boss_past_leaning_rim;
 mod boss_past_rim;

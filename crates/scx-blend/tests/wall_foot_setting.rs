@@ -1341,7 +1341,8 @@ fn an_edge_picked_on_both_sides_of_a_wall_is_blended_up_to_it() {
 /// on below its foot (row `PF6778`, Brett D113): at each depth its section, the foot's ellipse
 /// moved along the axis. Leaning back, chamfers 2 and 3 leave 0.725655 and 8.238269; its near side
 /// touches the round of 3 at depth 1.2 and parts from it again, so rounds just either side of 3
-/// are asked too. Leaning back, out over the edge and along it, at the
+/// are asked too: up to 3 what the sides hold below that is joined to the boss nowhere and goes, past
+/// it the boss stands in one piece down to the round's end (row `PF9565`). Leaning back, out over the edge and along it, at the
 /// edge's middle and off it, on a block square to the axes and turned in space. Cut under, a chamfer
 /// takes all.
 #[test]

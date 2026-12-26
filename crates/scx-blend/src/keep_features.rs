@@ -108,6 +108,15 @@
 //! closed form ([`sides_meet`]). The footprint is read by its own arcs, not by the curves they
 //! are cut from, and walls that are upright each but cross along a leaning line count as leaning.
 //!
+//! **Once only** (row `PF9565`, Brett). A boss's walls end where they first meet the round. Further
+//! down a round is steeper than a leaning wall, or turns back under an upright one where the edge's
+//! other face leans in, and the walls carried on would come out of it again: that piece is joined to
+//! the boss nowhere and is not kept. It is told by the regions of what the boss puts back past the
+//! round, never by size: the boss keeps the region it stands in. So where the round grows until the two
+//! run into one, the whole of it is the boss's again, and the volume steps there (by 2.7 mm³ on
+//! the user's part, between r 15.48 and 15.5). A cut carried up through a fill is held to the same: fill it
+//! would meet again past the air above its mouth stays.
+//!
 //! Anything else (a boss on a curved support, or one
 //! reaching below its support's plane) takes the blend as it is, which refuses a footprint in
 //! the band as [`InsertError::Consumed`]; the pin refuses a boss on a curved support too
@@ -4934,6 +4943,8 @@ pub(crate) fn blend_kept(
     // the bosses alone, by the body's own ids: the body less the body without its features
     let mut stood: Option<Brep> = None;
     let mut unbossed: Option<Brep> = None;
+    // the round before any boss is put back, once one is
+    let mut rounded: Option<Brep> = None;
     for f in &kept.features {
         let Some(Column {
             frame,
@@ -5102,14 +5113,48 @@ pub(crate) fn blend_kept(
                 Some(tool)
             }
         };
-        let tool = tool.ok_or_else(|| {
+        let not_told = || {
             refuse(f.support)(KeepError::SidesNotTold {
                 support: f.support,
                 sides: walls.clone(),
             })
-        })?;
-        let step = boolean(&at, &tool.body, BooleanOp::Union, cx)
+        };
+        let mut tool = tool.ok_or_else(not_told)?;
+        let mut step = boolean(&at, &tool.body, BooleanOp::Union, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        work += step.report.work;
+        // the sides end where they first meet the round: where they come out of it again further
+        // down, that piece is not joined to the boss, and goes (row PF9565)
+        // perf: only where the tool shows in several places, one Boolean more to part it at the
+        // round and, where a piece goes, the union again
+        if places_of_tool(&step.body, &step.changes) > 1 {
+            let past = boolean(
+                &tool.body,
+                rounded.as_ref().unwrap_or(&at),
+                BooleanOp::Subtract,
+                cx,
+            )
+            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+            work += past.report.work;
+            let mut joined = at_mouth(body, &past.body, f.support, walls, cx)?;
+            joined.extend(above(&past.body, o, up));
+            let apart = apart_from(&past.body, &joined);
+            if !apart.is_empty() {
+                if joined.is_empty() {
+                    return Err(not_told());
+                }
+                let piece =
+                    crate::carry_on::without(&past.body, &apart, cx)?.ok_or_else(not_told)?;
+                let parted = operand_origins(past.changes, |_| vec![Origin::Free]);
+                tool = Kit {
+                    changes: tool.changes.then(parted, &piece, |o| o),
+                    body: piece,
+                };
+                step = boolean(&at, &tool.body, BooleanOp::Union, cx)
+                    .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+                work += step.report.work;
+            }
+        }
         if let (Some(cap), Some(s)) = (cap, slopes) {
             // the sides close where nothing is left of the face moved down
             let left = from_tool(&step.changes, &from_tool(&tool.changes, &[cap]));
@@ -5117,7 +5162,6 @@ pub(crate) fn blend_kept(
                 return Err(refuse(f.support)(s.open(f.support, None)));
             }
         }
-        work += step.report.work;
         // the tool's entities stand for the body's they came from, where the round left them. A part
         // less its bosses may have ids of its own, which name nothing here
         let ours = |e: Entity| {
@@ -5152,7 +5196,8 @@ pub(crate) fn blend_kept(
         let mapped = operand_origins(step.changes, of_tool);
         carry_made(&mut made, &mut shaped, &mapped, &step.body);
         changes = changes.then(mapped, &step.body, |o| o);
-        at = step.body;
+        let before = core::mem::replace(&mut at, step.body);
+        rounded.get_or_insert(before);
     }
     // what the deletion filled is taken away before the prisms, whose sides then graze no wall that
     // leaves them by a hair
@@ -5254,9 +5299,46 @@ pub(crate) fn blend_kept(
         // at the cut's walls directly would save the Booleans
         let tool = boolean(&column, body, BooleanOp::Subtract, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-        let step = boolean(&at, &tool.body, BooleanOp::Subtract, cx)
+        let mut step = boolean(&at, &tool.body, BooleanOp::Subtract, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         work += tool.report.work + step.report.work;
+        // the walls end where they first come out of the fill, as a boss's end where they first meet
+        // the round: a wall that leans over the cut may have fill further up that no cut reaches from
+        // its mouth, and that stays (row PF9565)
+        // perf: only where the prism shows in several places, one Boolean more to part what it
+        // takes and, where a piece stays, the cut again
+        if places_of_tool(&step.body, &step.changes) > 1 {
+            let taken = boolean(&tool.body, &at, BooleanOp::Intersect, cx)
+                .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+            work += taken.report.work;
+            // what holds a part of a cut the deletion filled, by a face of that cut or by a mouth
+            let mut joined: BTreeSet<scx_brep::RegionId> = from_tool(&tool.changes, &gone)
+                .into_iter()
+                .flat_map(|w| taken.changes.faces.kept(w))
+                .filter_map(|w| taken.body.face(w))
+                .flat_map(solids)
+                .collect();
+            for g in [f].into_iter().chain(opens.iter().map(|(g, _)| *g)) {
+                joined.extend(at_mouth(body, &taken.body, g.support, &g.faces, cx)?);
+            }
+            let apart = apart_from(&taken.body, &joined);
+            if !apart.is_empty() {
+                let not_told = || {
+                    refuse(f.support)(KeepError::SidesNotTold {
+                        support: f.support,
+                        sides: f.faces.clone(),
+                    })
+                };
+                if joined.is_empty() {
+                    return Err(not_told());
+                }
+                let near =
+                    crate::carry_on::without(&taken.body, &apart, cx)?.ok_or_else(not_told)?;
+                step = boolean(&at, &near, BooleanOp::Subtract, cx)
+                    .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+                work += step.report.work;
+            }
+        }
         // the cut's walls continued through the fill are new faces
         let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
         carry_made(&mut made, &mut shaped, &mapped, &step.body);
@@ -5424,6 +5506,177 @@ fn boss_and_under(
     ))
 }
 
+/// In how many places the tool of the union `out` shows: its faces there that came from the tool
+/// alone, those that share an edge counted as one. Two pieces of the tool past the other operand
+/// never share one, so where this is one the tool is in one piece there.
+fn places_of_tool(out: &Brep, c: &Changes) -> usize {
+    let of_tool = |o: &Origin| matches!(*o, Origin::Operand(op, _) if op.raw() == 1);
+    let mut left: BTreeSet<FaceId> = c
+        .faces
+        .created
+        .iter()
+        .filter(|(f, os)| os.iter().all(of_tool) && out.face(*f).is_some())
+        .map(|(f, _)| *f)
+        .collect();
+    let mut places = 0;
+    while let Some(first) = left.pop_first() {
+        places += 1;
+        let mut reached = vec![first];
+        while let Some(face) = reached.pop().and_then(|f| out.face(f)) {
+            for u in face.uses() {
+                for fin in u.edge().fins() {
+                    if left.remove(&fin.face) {
+                        reached.push(fin.face);
+                    }
+                }
+            }
+        }
+    }
+    places
+}
+
+/// The solid regions of `piece` that reach the rim between the body's faces `support` and `walls`, the
+/// foot of a boss or the mouth of a cut: with the middle of an edge of that rim on their boundary, or
+/// with an edge whose own middle is on it (a fill may end within a mouth and hold only part of it).
+///
+/// # Errors
+///
+/// A spent budget or a stop, and where a point is not placed for a defect.
+fn at_mouth(
+    body: &Brep,
+    piece: &Brep,
+    support: FaceId,
+    walls: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<BTreeSet<scx_brep::RegionId>, InsertError> {
+    let rim: BTreeSet<scx_brep::EdgeId> = body
+        .face(support)
+        .into_iter()
+        .flat_map(|s| s.uses().map(scx_brep::Use::edge).collect::<Vec<_>>())
+        .filter(|e| e.fins().any(|fin| walls.contains(&fin.face)))
+        .map(scx_brep::Edge::id)
+        .collect();
+    let mut budget = cx.budget();
+    let mut held = BTreeSet::new();
+    for &e in &rim {
+        if let Some(beside) = at_middle(body, piece, e, support, &mut budget, cx)? {
+            held.extend(beside);
+        }
+    }
+    for e in piece.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let p = curve.point(0.5 * (interval.min() + interval.max()));
+            if let Some(Entity::Edge(g)) = placed(body, p, support, &mut budget, cx)?
+                && rim.contains(&g)
+            {
+                let beside = e.fins().filter_map(|fin| piece.face(fin.face));
+                held.extend(beside.flat_map(solids));
+            }
+        }
+    }
+    Ok(held)
+}
+
+/// The solid regions of `past`, a boss and what its sides hold below it past the round, with an end or
+/// a middle of an edge above the boss's support, whose plane goes through `o` square to `up`: nothing
+/// but the boss is there.
+fn above(past: &Brep, o: Point3, up: Vec3) -> BTreeSet<scx_brep::RegionId> {
+    let zone = past.resolution().zone().mm();
+    past.edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let [lo, hi] = [interval.min(), interval.max()];
+                [lo, 0.5 * (lo + hi), hi]
+                    .iter()
+                    .any(|&t| (curve.point(t) - o).dot(up) > zone)
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
+        .filter_map(|f| past.face(f))
+        .flat_map(solids)
+        .collect()
+}
+
+/// The solid regions of `piece` that are none of `joined`.
+fn apart_from(piece: &Brep, joined: &BTreeSet<scx_brep::RegionId>) -> Vec<scx_brep::RegionId> {
+    piece
+        .regions()
+        .filter(|r| r.is_solid() && !joined.contains(&r.id()))
+        .map(scx_brep::Region::id)
+        .collect()
+}
+
+/// The solid regions beside `face`.
+fn solids(face: scx_brep::Face<'_>) -> impl Iterator<Item = scx_brep::RegionId> {
+    [FaceSide::Front, FaceSide::Back]
+        .map(|s| face.shell(s).region())
+        .into_iter()
+        .filter(|r| r.is_solid())
+        .map(scx_brep::Region::id)
+}
+
+/// The solid regions of `tool` with the middle of the edge `e` of `body` on a face or an edge of
+/// theirs: `None` where the edge has no curve or its middle is on neither.
+///
+/// # Errors
+///
+/// A spent budget or a stop, and where the point is not placed for a defect.
+fn at_middle(
+    body: &Brep,
+    tool: &Brep,
+    e: scx_brep::EdgeId,
+    support: FaceId,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<BTreeSet<scx_brep::RegionId>>, InsertError> {
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape) else {
+        return Ok(None);
+    };
+    let p = curve.point(0.5 * (interval.min() + interval.max()));
+    Ok(match placed(tool, p, support, budget, cx)? {
+        Some(Entity::Face(f)) => tool.face(f).map(|f| solids(f).collect()),
+        Some(Entity::Edge(g)) => tool.edge(g).map(|g| {
+            g.fins()
+                .filter_map(|fin| tool.face(fin.face))
+                .flat_map(solids)
+                .collect()
+        }),
+        _ => None,
+    })
+}
+
+/// The face, edge or vertex of `body` that `p` is on, `None` where it is on none.
+///
+/// # Errors
+///
+/// A spent budget or a stop, and where the point is not placed for a defect.
+fn placed(
+    body: &Brep,
+    p: Point3,
+    support: FaceId,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Entity>, InsertError> {
+    match scx_bodyq::classify_point(body, p, budget, cx.stop) {
+        Ok(scx_bodyq::PointClass::On(e)) => Ok(Some(e)),
+        Ok(_) => Ok(None),
+        Err(e) => match e.kind() {
+            kind @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => {
+                Err(crate::carry_on::stopped(kind, cx))
+            }
+            ErrorKind::Defect => Err(InsertError::Kept {
+                face: support,
+                cause: KeepError::Unbounded {
+                    support,
+                    why: Some(e),
+                },
+            }),
+            _ => Ok(None),
+        },
+    }
+}
+
 /// Of `tool` ([`boss_and_under`]), the piece the boss stands on, the one its foot's edges in `body`
 /// lie on the side of: past a gap in the part the carried sides hold other pieces. `None` where the
 /// foot lies on none or on several.
@@ -5444,40 +5697,19 @@ fn piece_at_foot(
     let mut held = None;
     let mut budget = cx.budget();
     for &e in rim {
-        let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape)
-        else {
+        let shape = body.edge(e).map(scx_brep::Edge::shape);
+        if !matches!(shape, Some(EdgeShape::Curve { .. })) {
             continue;
+        }
+        let beside = at_middle(body, tool, e, support, &mut budget, cx)?.unwrap_or_default();
+        let mut beside = beside.into_iter();
+        let (Some(solid), None) = (beside.next(), beside.next()) else {
+            return Ok(None);
         };
-        let p = curve.point(0.5 * (interval.min() + interval.max()));
-        let side = match scx_bodyq::classify_point(tool, p, &mut budget, cx.stop) {
-            Ok(scx_bodyq::PointClass::On(Entity::Face(f))) => f,
-            Ok(_) => return Ok(None),
-            Err(e) => match e.kind() {
-                kind @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => {
-                    return Err(crate::carry_on::stopped(kind, cx));
-                }
-                ErrorKind::Defect => {
-                    return Err(InsertError::Kept {
-                        face: support,
-                        cause: KeepError::Unbounded {
-                            support,
-                            why: Some(e),
-                        },
-                    });
-                }
-                _ => return Ok(None),
-            },
-        };
-        let solid = tool
-            .face(side)
-            .into_iter()
-            .flat_map(|f| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region()))
-            .find(|r| r.is_solid())
-            .map(scx_brep::Region::id);
-        if solid.is_none() || held.is_some_and(|h| solid != Some(h)) {
+        if held.is_some_and(|h| solid != h) {
             return Ok(None);
         }
-        held = solid;
+        held = Some(solid);
     }
     match held {
         Some(one) => crate::carry_on::piece(tool, one, cx),

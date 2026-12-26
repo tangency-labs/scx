@@ -1649,13 +1649,19 @@ pub(crate) fn piece(within: &Brep, held: RegionId, cx: &mut Cx<'_>) -> Step {
         .filter(|r| r.is_solid() && r.id() != held)
         .map(scx_brep::Region::id)
         .collect();
+    without(within, &others, cx)
+}
+
+/// `within` less its solid regions `others`, its entities' ids kept: `None` where one is not parted
+/// from the rest.
+pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> Step {
     if others.is_empty() {
         return Ok(Some(within.clone()));
     }
     // each other solid region's shells taken out with the outside's shells facing them
     let mut faces = Vec::new();
     let mut shells = Vec::new();
-    for &r in &others {
+    for &r in others {
         let Some(region) = within.region(r) else {
             return Ok(None);
         };
@@ -1706,7 +1712,7 @@ pub(crate) fn piece(within: &Brep, held: RegionId, cx: &mut Cx<'_>) -> Step {
     for s in shells {
         draft.remove_shell(s);
     }
-    for r in others {
+    for &r in others {
         draft.remove_region(r);
     }
     match draft.finish(cx.doc) {

@@ -554,7 +554,9 @@ pub fn mesh_points(b: &Brep, chord: f64) -> Vec<Point3> {
 /// What a chamfer or a round of size `d` along a block's edge would take from inside a boss's own
 /// sides carried on below its foot (row `PF6778`): at each depth `t` below the top the blend takes
 /// `y` from 0 to its line there, and `area(t, y)` is the boss's section inside that. Simpson's rule
-/// over the angle `t = d (1 - cos s)`, in which the round's line is smooth.
+/// over the angle `t = d (1 - cos s)`, in which the round's line is smooth. It ends at the first depth
+/// that leaves nothing: what the sides would hold further down, out of the blend again, is joined to
+/// the boss nowhere and goes (row `PF9565`), also where the two just touch.
 pub fn kept_below(rolled: bool, d: f64, area: impl Fn(f64, f64) -> f64) -> f64 {
     let n = 40_000_u32;
     let h = core::f64::consts::FRAC_PI_2 / f64::from(n);
@@ -564,8 +566,11 @@ pub fn kept_below(rolled: bool, d: f64, area: impl Fn(f64, f64) -> f64) -> f64 {
         let y = if rolled { d * (1.0 - sin) } else { d * cos };
         d * sin * area(d * (1.0 - cos), y)
     };
+    let none = |a: &f64| *a <= 1e-10;
     (0..n / 2)
         .map(|i| at(2 * i) + 4.0 * at(2 * i + 1) + at(2 * i + 2))
+        .skip_while(none)
+        .take_while(|a| !none(a))
         .sum::<f64>()
         * h
         / 3.0

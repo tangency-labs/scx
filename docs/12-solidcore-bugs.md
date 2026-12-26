@@ -8735,3 +8735,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   a split between two picks only where another edge ends there (`without_splits_with_ends`). A boss 1 high, its own rim in two pieces and chamfered or rounded 4: refused, where the whole rim builds.
 - scx did the same until PF9244; now 716.283125 for both.
 - Row: PF9244, PF9245. Evidence: crates/scx-blend/tests/split_rim.rs. Seen: pin d917cbe37f.
+
+### `boss-s-walls-come-out-of-the-round-again`
+
+**A round under a boss with leaning flat sides keeps a second piece of the sides carried down, apart from the boss.**
+
+- Input: a block 30 x 30 x 20 (x, y -15..15) with a frustum on its top, 20 x 20 at z 20 and 8 x 8 at z 35, both about the z axis; the top edge at y -15 rounded with 13 to 15.4, `KeepEdges` or `RollPast`.
+- Also an upright boss of r 10 where the front leans in by 35 degrees, round 4.9 to 5.2: there the round turns back under the top.
+- Truth: the sides end where they first meet the round. Below that the round is steeper than they are and they would come out of it again; that piece touches the boss nowhere.
+- solidcore (0b976da3bc, every fix on, run): keeps the piece too: 0.0582 too much at r 13, 1.5468 at 14, 8.3966 at 15, 14.6962 at 15.4; the upright boss 0.0834 at r 5. At 12 and below, and from 15.6 on, where the two pieces are one, it is right. A cone, a leaning cylinder or a flared side in the frustum's place it refuses (`TooLarge`).
+- scx did the same on all of them until PF9565; now right.
+- Row: PF9565. Evidence: crates/scx-blend/tests/boss_out_twice.rs.
